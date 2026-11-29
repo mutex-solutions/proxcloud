@@ -38,6 +38,27 @@ invoice line) at the price the owner decided on 2026-11-28.
 - `c4-code.md` C4.4: the registry row names `function`, and a row for `FunctionProvider`. No diagram changes:
   the provider sits in the existing "billingresource providers" and "billingresource registry" nodes.
 
+## 2026-11-30: no function service for a sandbox provider with no placement (#553, functions, no new element)
+
+**What changed:** no component, container, route or relation.
+
+- `internal/platform/project/cloud_function.go`: `functionSvc` returns `errNoPlacement` (an `ErrDisabled`) with the
+  provider, and builds no service, when `SandboxOffSince` reports no placement. `functionOf` takes that as a function
+  read from its records (`c.fs` nil); `functionLive`, `functionDelete` and `functionLogs` ask no cluster then.
+- `internal/platform/project/cloud_function_scale.go`: `DeleteProjectFunctions` skips the namespace delete for such a
+  provider and drops the records and rows as before; the reaper logs nothing for it; a wake of one of its functions
+  is `403`, as where functions are off.
+- `internal/platform/project/cloud_function_deploy.go`: the deploy sync's pass over stuck rollouts logs nothing for
+  such a provider and leaves the rollout to a run with a placement.
+- `internal/platform/project/cloud_function_integration_test.go`: `TestFunctionNoPlacement`.
+
+**Why:** the off of sandboxes takes the provider's identity away, and the function side still built a service from
+it for every call. Each tenant call of a function route logged an ERROR (drills of v0.12.0-rc.3 and v0.12.0), and a
+project with a function on that provider could not be deleted. The sandbox side already treats such a provider as
+holding nothing on a cluster (2026-11-28, #524); the function side now does the same, at the one function every
+caller goes through.
+
+**Diagrams updated:** `c3-components.md` (C3e: the row "Functions, portal side", one sentence).
 ## 2026-11-30: a provider keeps at most 64 records of sandbox-proxy replicas (finding 6 of the review of #518)
 
 **What changed:** no component, container, route, job or relation. In C3e **Functions, portal side**,
