@@ -4,7 +4,7 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
-## 2026-11-29: a first charge that closes a month ends no job dead (billing, no new element)
+## 2026-11-29: a first charge that closes a month ends no job dead (#530, billing, no new element)
 
 **What changed:** no component, container, route or relation.
 
