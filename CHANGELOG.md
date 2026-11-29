@@ -26,7 +26,8 @@ are the current state.
   four release gates, the job scheduler and a price rule for sandbox minutes stand before "live".
 - **The E2B-compatible API.** Four built-in templates on gVisor; each sandbox answers at
   `https://<port>-<id>.<domain>`. On the lab the E2B Python SDK 2.63.0, the version the compatibility suite pins,
-  passed it 24 of 24 in 5 of 5 runs, and so did 2.34.0.
+  passed it 24 of 24 in 5 runs in a row, after a first run that stopped at the suite's own preview-URL check (R2-a);
+  2.34.0 passed it 24 of 24 in its one run.
 - **The price of a sandbox minute is modelled on AWS Lambda list prices** (#527): the seed default is `0.00142` per
   vCPU and `0.00018` per GiB, per minute (the smallest sandbox, 1 vCPU with 1 GiB, `0.00160` a minute). An existing
   site keeps the rule it has.
@@ -110,7 +111,8 @@ recomputed its figures. Nothing ran on the images of this release. By candidate 
   adopted; INFO, not ERROR, for a sync during the build. The fence by a timed sync and the taint off at the next one;
   all four gates held. A server certificate (CA:FALSE, server authentication only), the same as the operator's
   download. The price rule set, live, attach by the operator and by policy. e2b 2.63.0 (pinned) passed the
-  compatibility suite 24 of 24 in 5 of 5 runs, and so did 2.34.0; cold start p50 3.93 s (`base`) and 21.59 s
+  compatibility suite 24 of 24 in 5 runs in a row, after a first run that got a `502` at the suite's one preview-URL
+  request (R2-a), and 2.34.0 24 of 24 in one run; cold start p50 3.93 s (`base`) and 21.59 s
   (`code-interpreter-v1`), 10 each, 0 failures; 20 create-and-kill cycles with no failure; ended sandboxes archived
   within 60 s (74 of 74); one bill item per sandbox, one `base` minute = 0.0016. From inside a sandbox 81 private TCP
   and 12 ICMP targets, another project's sandbox among them, gave no answer; DNS, 443 and 587 answered, port 25 did
@@ -1372,8 +1374,9 @@ whose code this is, as the audit of its drill corrected it.
   fail falsely on a slow site; run it again.
 - **The rule's name.** The seed's sandbox rule keeps the name "PLACEHOLDER sandbox: CPU + RAM per minute" while it
   carries the price.
-- **Billing at a month boundary.** Switching the scheduler on between 23:59:30 and 00:00:30 UTC on the 1st leaves two
-  dead closing rows; harmless.
+- **Billing at a month boundary.** If the API's scheduler first starts between 23:59:30 UTC on a month's last day and
+  00:00:30 UTC on the 1st, the first charge pass finds no bill of the month before to close: two charge jobs per
+  billing profile with resources end dead after 8 failed tries. Harmless: later passes bill normally.
 - **Open findings of the fixes of rc.3.** With `separate` stored on a platform of 0.12.0-rc.1 or 0.12.0-rc.2 the plan
   lists the build's rows and no blocking line, while every apply stops at stage 1 on the Check's `spec` row. No route
   detaches a project from a provider. An installer site without a sandbox domain has no system group: Cilium's
@@ -1395,7 +1398,8 @@ whose code this is, as the audit of its drill corrected it.
   provider settings and the firewall objects it removes, nor the projects' sb- namespaces and the sandbox
   definitions. The token of `separate` lives until its Application is gone: 69 s after the last machine on the lab.
   Switching the scheduler on bills the whole current cycle. On a lab with slow disks, both offs of shared made the
-  platform cluster's control plane lose its leases (22 restarts), and once its API address was away about 3 minutes;
+  platform cluster's control plane lose its leases (22 restarts in the second), and once its API address was away
+  about 3 minutes;
   the workers read Unknown under NoExecute for up to about 2 minutes (eviction starts at 300 s); a build lost leases
   once too, and the seed's controllers once; the run waits it out. After a failed build of `separate` the Check is
   ok, the plan shows nothing to do, and every timed sync logs an ERROR for the missing kubeconfig until the off. The

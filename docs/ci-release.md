@@ -936,7 +936,8 @@ s; the API's start repaired the site the second drill had left (the stuck projec
 sweep, the stale running row ended at its timeout); the platform run of two record-only rows took 13.6 s, and
 nothing rolled (298 ticks, 0 objects modified or deleted, 0 Proxmox writes). `shared` was built with the scheduler
 on (16 min 30 s, one pool create and one ACL write), went live and ran sandboxes: the pinned SDK, e2b 2.63.0,
-passed the compatibility suite 24 of 24 in 5 of 5 runs against the new server certificate, ended sandboxes were
+passed the compatibility suite 24 of 24 in 5 runs in a row against the new server certificate (after a first run
+that got a `502` at the suite's one preview-URL request, finding R2-a), ended sandboxes were
 archived within 60 s, no private target answered from inside a sandbox, and its off (7 min 05 s) deleted the
 projects' namespaces and left the access list byte-equal. `separate` was built at the product's minimum up to
 `register` and its fence (18 min 21 s, Cilium's operator on the system node only) and switched off cleanly (2 min

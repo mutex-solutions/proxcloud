@@ -222,7 +222,8 @@ those corrected, took `shared` live and ran real sandboxes, and found four more:
 SDK refused, ended sandboxes left running, `separate` never coming up, and projects that could not be deleted after
 an off. The third showed those corrected: the upgrade from rc.2 with the scheduler on and its start-up repair, the
 two-row BOM move with nothing rolled, `shared` built, live and switched off with the pinned SDK passing the
-compatibility suite 24 of 24 in 5 of 5 runs and no private target answering from inside a sandbox, and `separate`
+compatibility suite 24 of 24 in 5 runs in a row (after one false `502` of the suite's own preview-URL check) and
+no private target answering from inside a sandbox, and `separate`
 at the product's minimum built up to `register` and its fence and switched off. Its audit found no must-fix defect,
 and its verdict was that the candidate can become the release unchanged. What the drills do not show: `separate`
 beyond its fence (go-live, sandboxes, packets), because the lab's node reached the drill's memory stop line; the
