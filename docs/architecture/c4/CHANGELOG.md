@@ -4,7 +4,7 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
-## 2026-11-30: functions are off under the external billing provider (#PRNUM, finding 5 of the review of #518, no new element)
+## 2026-11-30: functions are off under the external billing provider (#552, finding 5 of the review of #518, no new element)
 
 **What changed:** no component, container, route, job or relation.
 

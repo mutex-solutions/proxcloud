@@ -132,7 +132,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Functions: a portal started with the external billing provider stops them instead of running them until the
-  provider's next save** (finding 5 of the review of #518). An external billing service is not sent a function's
+  provider's next save** (#552; finding 5 of the review of #518). An external billing service is not sent a function's
   running intervals and would bill its idle time, so the provider save refuses the functions block under
   `PROXCLOUD_BILLING_PROVIDER=external`. But a portal switched to it while a block was on kept running those
   functions: the reaper left them, a wake started them and the load scaled them, until someone saved the provider.
