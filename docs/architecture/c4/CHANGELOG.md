@@ -4,6 +4,22 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-11-30: the rollout poller of a function is handed its period and bound (test harness, no new element)
+
+**What changed:** no component, container, route or relation.
+
+- `startDeployment` (`internal/platform/project/cloud_function_deploy.go`) reads `functionPollEvery` and
+  `rolloutTime(functionRolloutBound, instances)` where it starts the poller, in the request's goroutine, and passes
+  them to `watchDeployment(fs, dep, bound, period)`. The poller reads no package variable. The values are the same.
+- `.github/workflows/test.yml`: the function integration line runs with `-race`. `docs/testing.md` lists it.
+
+**Why:** the tests set and restore those two variables (`newFnEnv`) while a poller started by the same or an earlier
+test read them, so `go test -race` failed every function test (finding 3 of the review of #518). Per-handler fields
+were not taken: the poller would still read them, and two tests change them in the middle
+(`TestFunctionPollerAndBackstop`, `TestFunctionScaleRolloutTime`).
+
+**Diagrams updated:** none. [c3-components.md](c3-components.md) names `watchDeployment` without its parameters.
+
 ## 2026-11-29: functions scale to zero and wake, and two jobs keep record and cluster equal (#518, v0.13.0, cannot be switched on)
 
 **What changed**

@@ -185,6 +185,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Found by checking a survey of an installed site. Test: `test/integration/billing_month_boundary_test.go`, which
     drives each cron tick through `chargefanout.Publish`, the durable queue and the bill send.
 
+- **The function tests pass under the race detector, and CI runs them with it (finding 3 of the review of #518).**
+  `go test -race -tags=integration ./internal/platform/project -run '^TestFunction'` failed: each test parks the
+  rollout poller by setting `functionPollEvery` and `functionRolloutBound` (`newFnEnv`) and puts them back at its
+  end, while the poller goroutine of a deployment read both when it began. CI ran these tests without `-race`.
+  - *The fix.* `startDeployment` reads the period and the bound in the request's goroutine and hands them to the
+    poller (`watchDeployment(fs, dep, bound, period)`), which reads no shared variable. The values are the same as
+    before (every 2 s, 130 s per instance), so nothing changes outside the tests.
+  - *Tests.* CI's function line runs with `-race`. Without the fix it fails: 66 reports in all 33 tests on Go
+    1.26.0, 3 reports in 2 tests on Go 1.27.4 (the race detector sees what the timing of the run shows it). With
+    it, three runs in a row (`-count=3`) were clean.
+
 ## [0.12.0] - 2026-11-29
 
 The release after `v0.11.1`. It offers sandboxes on the managed-services platform: an operator who runs managed
