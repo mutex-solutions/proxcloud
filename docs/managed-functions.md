@@ -358,8 +358,9 @@ Each of these is a later part of the same work; until all are in, functions cann
 - **Billing**: the meter of `FUNCTION` rows, its rule for a provider whose cluster was not seen (the heartbeat
   above), and its price rule.
 - **The cluster's side of a platform**: the role `proxcloud-function-namespace`, the policies and the proxy's
-  function mode in the sandbox chart, and the platform run that sets them up, mints the function wake token and
-  calls `EndFunctions` before it deletes a cluster.
+  function mode are in the sandbox chart's source (0.2.0, behind `functions.enabled`, #510), which no BOM pins; the
+  platform run that sets them up, mints the function wake token and calls `EndFunctions` before it deletes a
+  cluster is not built.
 - **The operator's forms** for the provider's functions block and the gate's rows.
 
 Known limits of what is built, to be measured on a lab before functions are offered:
