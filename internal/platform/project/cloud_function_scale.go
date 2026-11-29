@@ -398,7 +398,7 @@ func (h *Handler) functionWake(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	es, fs, err := h.functionSvc(ctx, fn.ServiceID)
-	if err != nil {
+	if err != nil && !errors.Is(err, errNoPlacement) { // no placement: functions are off there (fs nil), 403 below
 		unavailable("build the service", err)
 		return
 	}

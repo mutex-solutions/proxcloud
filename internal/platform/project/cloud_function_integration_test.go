@@ -2386,20 +2386,23 @@ func TestFunctionProjectDeletion(t *testing.T) {
 // written) holds nothing on a cluster and none is asked: no function or sandbox service is built for it. The routes
 // answer from the records and log no error, the reaper says nothing of it, a function there is deleted from its
 // records, and a project with a function there finishes its deletion with its rows archived (v0.12.0 drill R1: ten
-// ERROR lines for ten calls, and a deletion that would fail at every pass).
+// ERROR lines for ten calls, and a deletion that would fail at every pass). A wake is refused as where functions are
+// off, and a rollout caught by the off is left alone without a word.
 func TestFunctionNoPlacement(t *testing.T) {
 	e := newFnEnv(t)
 	base := "/project/p/functions"
 	gone := e.ready(`{"name":"gone","image":"nginx:1"}`)
 	kept := e.ready(`{"name":"kept","image":"nginx:1"}`)
+	busy := e.create(`{"name":"busy","image":"nginx:1"}`) // its rollout is in progress at the off
 
 	// The off as a platform run makes it: the intervals end in the records, then the mark replaces the identity.
 	if err := e.h.EndFunctions(e.ctx, "svc"); err != nil {
 		t.Fatal(err)
 	}
 	sb := map[string]any{"domain": "fn.example", "functions": fnBlock(), externalservice.SandboxOffSinceKey: time.Now().UTC().Format(time.RFC3339)}
+	// The off takes the cluster identities away and leaves the function wake token (platformlife.SandboxProviderOff).
 	off := pgdoc.M{"status": externalservice.StatusDisabled, "config": map[string]any{"provider": "sandbox", "region": "az1", "sandbox": sb},
-		"secret": e.h.esSvc.EncryptSecret(map[string]any{})}
+		"secret": e.h.esSvc.EncryptSecret(map[string]any{"functionWakeToken": fnWakeToken})}
 	if _, err := e.db.C("externalService").SetByID(e.ctx, "svc", off, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -2436,19 +2439,26 @@ func TestFunctionNoPlacement(t *testing.T) {
 	if code, body := e.raw("owner-p", "POST", base, `{"name":"more","image":"nginx:1"}`); code != 403 || !strings.Contains(body, "functions are not offered here") {
 		t.Errorf("a create: %d %s, want 403", code, body)
 	}
+	if got := e.proxy(fnWakeToken, gone+"/wake", ""); got != 403 {
+		t.Errorf("a wake: %d, want 403", got)
+	}
+	if got := e.proxy(fnWakeToken, "activity", `{"ids":["`+gone+`"],"every":5,"replica":"r1"}`); got != 204 {
+		t.Errorf("an activity report: %d, want 204", got)
+	}
 	e.reap()
+	e.seenAgo(busy, "updatedAt", functionStuckAfter+time.Second) // the stuck-rollout pass takes it up
 	e.sync()
 
 	// A delete takes the records and the row; the cluster is not asked (the fake still holds the Deployment).
 	if code, body := e.raw("owner-p", "DELETE", base+"/"+gone, ""); code != 202 {
 		t.Fatalf("delete: %d %s", code, body)
 	}
-	if rows := e.archived(gone); len(e.records()) != 1 || e.row(gone) != nil || len(rows) != 1 || rows[0].Data["status"] != functionRowDeleted ||
+	if rows := e.archived(gone); len(e.records()) != 2 || e.row(gone) != nil || len(rows) != 1 || rows[0].Data["status"] != functionRowDeleted ||
 		e.cluster.replicas("fn-p", gone) == -1 {
 		t.Fatalf("after the delete: %d records, row %v, archived %+v", len(e.records()), e.row(gone), rows)
 	}
 
-	// The project's deletion finishes: the last record goes, its row archived with the interval the off ended.
+	// The project's deletion finishes: the last records go, their rows archived with the interval the off ended.
 	e.project(pgdoc.M{"status": StatusDeleteInProgress})
 	if err := e.h.TeardownProject(e.ctx, "p"); err != nil {
 		t.Fatalf("teardown: %v", err)

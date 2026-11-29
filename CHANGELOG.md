@@ -194,11 +194,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - *The fix.* A provider with no placement (`config.sandbox.offSince` and no kubeconfig) gets no function service.
     The routes answer from the records without a log line: the list and a read show no instance, logs are empty, a
     delete removes the records and archives the row, and the rest is `403` as for any provider where functions are
-    off. The reaper passes it over without a warning. A project's deletion asks no cluster for it and removes its
-    functions from the records, as it does with the sandbox rows of such a provider.
+    off. A wake is refused with `403` (functions are off there), not `503`. The reaper, and the deploy sync's pass over
+    a rollout caught by the off, pass it over without a warning. A project's deletion asks no cluster for it and
+    removes its functions from the records, as it does with the sandbox rows of such a provider.
   - Test: `TestFunctionNoPlacement` (`internal/platform/project`, integration), which fails if a function or sandbox
-    service is built for the provider, if anything is logged at WARN or above, or if the delete or the project's
-    deletion fails.
+    service is built for the provider, if anything is logged at WARN or above, if a wake is not refused with `403`,
+    or if the delete or the project's deletion fails.
 
 ## [0.12.0] - 2026-11-29
 

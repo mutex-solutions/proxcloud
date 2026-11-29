@@ -104,7 +104,7 @@ again (one with a floor at once, the others on their next request).
 Reads and the delete stay open so that what is left where functions were switched off can be seen and removed.
 A provider whose sandboxes were switched off on a managed-services platform has no placement (its kubeconfig is
 gone and `config.sandbox.offSince` is set): no cluster is asked for it and no error is logged. Its functions are
-read from their records with no instance, and a delete removes the records and archives the row.
+read from their records with no instance, a delete removes the records and archives the row, and a wake is `403`.
 The service a project's console reads (`GET /project/{id}/service`) carries a `functions` block, with the limits
 the create form checks against, only where functions are offered (neither of the first two rows applies): the
 menu entry and the routes hide together.

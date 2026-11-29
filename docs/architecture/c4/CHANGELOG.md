@@ -12,7 +12,10 @@ and rules: [README.md](README.md#maintenance-rule).
   provider, and builds no service, when `SandboxOffSince` reports no placement. `functionOf` takes that as a function
   read from its records (`c.fs` nil); `functionLive`, `functionDelete` and `functionLogs` ask no cluster then.
 - `internal/platform/project/cloud_function_scale.go`: `DeleteProjectFunctions` skips the namespace delete for such a
-  provider and drops the records and rows as before; the reaper logs nothing for it.
+  provider and drops the records and rows as before; the reaper logs nothing for it; a wake of one of its functions
+  is `403`, as where functions are off.
+- `internal/platform/project/cloud_function_deploy.go`: the deploy sync's pass over stuck rollouts logs nothing for
+  such a provider and leaves the rollout to a run with a placement.
 - `internal/platform/project/cloud_function_integration_test.go`: `TestFunctionNoPlacement`.
 
 **Why:** the off of sandboxes takes the provider's identity away, and the function side still built a service from
