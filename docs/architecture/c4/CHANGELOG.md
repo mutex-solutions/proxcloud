@@ -4,7 +4,7 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
-## 2026-11-26: the billing engine can charge a resource by its running intervals (#495)
+## 2026-11-29: the billing engine can charge a resource by its running intervals (#495)
 
 **What changed:** no component, container, route, job or relation. Three optional fields on the wire contract of a
 billing resource and the engine's use of them; no provider sets them.
@@ -38,6 +38,7 @@ test show that no existing item moves.
 
 **Diagrams updated:** none (no element of C1 to C4 moves). `c4-code.md`: the two rows that name
 `getTimeUnitsDiff` say what it counts from, and their line hints are refreshed.
+
 ## 2026-11-29: a first charge that closes a month ends no job dead (#530, billing, no new element)
 
 **What changed:** no component, container, route or relation.
