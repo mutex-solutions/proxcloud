@@ -1104,6 +1104,13 @@ func TestFunctionSyncRestoresAndSweeps(t *testing.T) {
 		t.Errorf("a Deployment was applied where functions are off (%d instances)", got)
 	}
 	e.set(map[string]any{"enabled": true})
+	// Nor with the block on while billing is the external provider (SetFunctionBillingExternal).
+	e.h.SetFunctionBillingExternal(true)
+	e.sync()
+	if got := e.cluster.replicas("fn-p", sleeping); got != -1 {
+		t.Errorf("a Deployment was applied while billing is external (%d instances)", got)
+	}
+	e.h.SetFunctionBillingExternal(false)
 
 	// The sweep.
 	labels := func(service, project string) map[string]string {

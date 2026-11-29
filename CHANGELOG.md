@@ -141,9 +141,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reads and `DELETE` answers `403`, and the project's service (`GET /project/{id}/service`) carries no functions
   block, so the console's menu entry hides with the routes. The records stay; switching billing back to this
   portal brings them back as any other off does. Nothing changes on a site that never switched functions on, which
-  is every site today: no provider can have the block on in this release. Tests: `TestFunctionOffStopsEverything`
-  and `TestFunctionOffRule` (`internal/platform/project`, `-tags=integration`) each gain the case, and fail without
-  the change.
+  is every site today: no provider can have the block on in this release. Tests: `TestFunctionOffStopsEverything`,
+  `TestFunctionOffRule`, `TestFunctionSyncRestoresAndSweeps` (no missing Deployment applied again) and
+  `TestFunctionQuota` (no functions part in the quota answer) (`internal/platform/project`, `-tags=integration`)
+  each gain the case, and each fails when its caller skips the external check.
 
 - **On an installer site, the holders of Secrets ran on a sandbox worker (open finding 1 of the review of v0.12.0-rc.3,
   decided by the owner on 2026-11-29).** Without a sandbox domain the installer's sandbox cluster had no system

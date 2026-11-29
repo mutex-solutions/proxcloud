@@ -14,7 +14,8 @@ and rules: [README.md](README.md#maintenance-rule).
   `functionOf`), the wake, scaling on load, the reaper, the deploy sync's restore and the quota answer.
 - `internal/platform/project/clientcloud.go`: `projectServices` drops the functions block under it, so the console's
   menu entry hides with the routes.
-- Tests: `TestFunctionOffStopsEverything`, `TestFunctionOffRule` (`-tags=integration`).
+- Tests: `TestFunctionOffStopsEverything`, `TestFunctionOffRule`, `TestFunctionSyncRestoresAndSweeps`,
+  `TestFunctionQuota` (`-tags=integration`).
 - `docs/managed-functions.md` (the off table, the switching-on list), [c3-components.md](c3-components.md) (C3e: the
   off rule).
 

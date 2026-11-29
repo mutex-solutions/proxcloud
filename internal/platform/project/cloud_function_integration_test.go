@@ -1765,6 +1765,14 @@ func TestFunctionQuota(t *testing.T) {
 		}
 	}
 
+	// Where functions are not offered and the project holds none, the answer has no functions part: here the block is
+	// on and billing is the external provider (SetFunctionBillingExternal).
+	e.h.SetFunctionBillingExternal(true)
+	if code, data := e.call("owner-p", "GET", "/project/p/quota-usage?serviceId=svc", ""); code != 200 || data["functions"] != nil {
+		t.Fatalf("quota usage with billing external: %d %v", code, data)
+	}
+	e.h.SetFunctionBillingExternal(false)
+
 	// Resolution. The built-in default, held to the provider's maxFunctions (3 here) whatever the quota says.
 	limits, used := usage()
 	want("the built-in default", limits, 3, 8, 16384)
