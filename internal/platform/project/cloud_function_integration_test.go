@@ -1862,10 +1862,11 @@ func TestFunctionQuota(t *testing.T) {
 
 	// Concurrent creates at the limit: room for two more functions of the project's six, eight ask at once. The quota
 	// check, the namespace and the record are one transaction under the project's lock, so the two that fit reach the
-	// cluster one after the other and the six refused make nothing there. Without the lock more than two are told
-	// yes: the barrier holds the first two at the cluster together, and the creates behind them are let through.
+	// cluster one after the other (each waits out the barrier alone) and the six refused make nothing there. Without
+	// the lock a third is told yes every time: the barrier keeps the first creates' transactions open, uncommitted,
+	// until a third reaches the cluster.
 	e.project(pgdoc.M{"functionQuota": map[string]any{"functions": 4, "vcpus": 8, "ramMb": 8192}})
-	e.cluster.barrier(2)
+	e.cluster.barrier(3)
 	var wg sync.WaitGroup
 	codes := make([]int, 8)
 	for i := range codes {
