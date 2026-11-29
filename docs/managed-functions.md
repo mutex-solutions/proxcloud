@@ -88,7 +88,7 @@ failed`, with `detail`) and into no answer, record or audit event.
 | State | Answer |
 |---|---|
 | The portal has no function service | `503` "functions are not configured", on every route |
-| The provider's `functions` block is off or not valid, the provider is `DISABLED`, or the project has no sandbox provider | `GET` routes and `DELETE` are answered, everything else is `403` "functions are not offered here" |
+| The provider's `functions` block is off or not valid, the provider is `DISABLED`, billing is the external provider (`PROXCLOUD_BILLING_PROVIDER=external`), or the project has no sandbox provider | `GET` routes and `DELETE` are answered, everything else is `403` "functions are not offered here" |
 | A release gate of the provider does not hold | create, a deployment, a rollback and a resume answer `503`; the reason stays the operator's |
 | The job scheduler is off (`PROXCLOUD_JOBS_SCHEDULER_ENABLED`) | the same four answer `503`: nothing would stop an idle function or charge a running one |
 | The project cannot be billed (disabled, in deletion, its billing profile suspended) | the same four are refused (`403` or `409`) |
@@ -311,6 +311,10 @@ after the provider's release gates wherever the provider holds a function wake t
 - **Without a price rule functions run and bill nothing.** A rule added later bills a running function back to
   the start of the billing cycle or to its start, whichever is later.
 - **Off is always accepted**, and stops every function of the provider within 15 seconds.
+- **A portal started with the external billing provider offers functions nowhere**, also where a provider's block
+  is still on from before: every function is stopped within 15 seconds, a wake answers `403`, and the routes and
+  the console's menu entry are off as in the second row of "Where functions are off". Nothing waits for the
+  provider's next save, which the `function-billing` row then refuses until the block is switched off.
 
 ## MCP tools
 

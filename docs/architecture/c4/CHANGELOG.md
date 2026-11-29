@@ -4,6 +4,29 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-11-30: functions are off under the external billing provider (#PRNUM, finding 5 of the review of #518, no new element)
+
+**What changed:** no component, container, route, job or relation.
+
+- `internal/platform/project/cloud_function.go`: `functionsOffered` becomes a method of the handler and also answers
+  false while billing is the external provider, which `SetFunctionBillingExternal` sets (`cmd/api/main.go`, from
+  `PROXCLOUD_BILLING_PROVIDER`). Its callers are unchanged in what they do with the answer: the routes (`functionCaller`,
+  `functionOf`), the wake, scaling on load, the reaper, the deploy sync's restore and the quota answer.
+- `internal/platform/project/clientcloud.go`: `projectServices` drops the functions block under it, so the console's
+  menu entry hides with the routes.
+- Tests: `TestFunctionOffStopsEverything`, `TestFunctionOffRule` (`-tags=integration`).
+- `docs/managed-functions.md` (the off table, the switching-on list), [c3-components.md](c3-components.md) (C3e: the
+  off rule).
+
+**Why:** the provider save refuses the functions block under the external billing provider, which is not sent a
+function's running intervals and would bill its idle time. A portal switched to it while a block was on kept its
+functions running until the provider was saved again. Making the external provider a state of the existing off rule
+puts the stop in the one predicate every function path already asks, so the reaper, the wake and the routes cannot
+disagree about it.
+
+**Diagrams updated:** none (no element of C1 to C4 moves). [c3-components.md](c3-components.md): the C3e row's off
+rule.
+
 ## 2026-11-29: functions scale to zero and wake, and two jobs keep record and cluster equal (#518, v0.13.0, cannot be switched on)
 
 **What changed**
