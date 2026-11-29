@@ -59,7 +59,7 @@ what is there.
 | Node images | The BOM's two images, imported through [template updates](template-updates.md) | Templates you build first (`images/k8s-node-template.sh`) |
 | Tenant block volumes (proxmox-csi) | None on Compose: the compute provider holds no gateway token, also when the gateway listener is on (`--cluster-gateway`) | Through the CSI gateway |
 | Database backups | None: the database provider is registered without a backup store | To the installer's object store |
-| Sandboxes | From v0.12.0, when the settings ask for them ([Sandboxes on the platform](#sandboxes-on-the-platform)): the built-in templates of the release, no sandbox registry, no custom templates. Not run on a lab yet | Yes ([managed-sandbox.md](managed-sandbox.md)), with the sandbox registry and custom templates |
+| Sandboxes | From v0.12.0, when the settings ask for them ([Sandboxes on the platform](#sandboxes-on-the-platform)): the built-in templates of the release, no sandbox registry, no custom templates. On a lab (v0.12.0-rc.3): `shared` through live sandboxes and its off; `separate` up to `register`, its fence and its off | Yes ([managed-sandbox.md](managed-sandbox.md)), with the sandbox registry and custom templates |
 | Lab evidence | None yet | See [install.md](install.md) and [managed-k8s.md](managed-k8s.md) for what ran |
 
 Use the console path for a site that was not installed by the installer and wants tenant Kubernetes
@@ -2863,9 +2863,20 @@ stored the save and the Check's `spec` row name the way out (off, apply, the upg
 `separate`). From 0.11.1 and every other previous BOM it is the plan described for 0.12.0-rc.1 above
 with the tenant chart going to 0.1.20 (four rows from 0.11.1). The candidate exists for the drill of
 the fixes of the second candidate's drill ([ci-release.md](ci-release.md#release-candidates)); no
-move to 0.12.0-rc.3 had run on a lab when it was cut. `main` keeps it as a previous BOM too: from
-0.12.0-rc.3 the plan to the BOM on `main` has one row, the release, record only, and a platform on it
-is taken `spec.sandbox` in both placements.
+move to 0.12.0-rc.3 had run on a lab when it was cut. One move to it ran on a lab later, from
+0.12.0-rc.2 (2026-11-29, UTC): the plan had those two rows, the run took 13.6 s and nothing rolled.
+Later builds keep it as a previous BOM: from 0.12.0-rc.3 the plan to a BOM with its pins has one
+row, the release, record only, and a platform on it is taken `spec.sandbox` in both placements.
+
+The BOM of the release `v0.12.0` (`0.12.0`) has the pins of 0.12.0-rc.3 and the release alone
+different. From 0.12.0-rc.3 the plan has one row, the release, record only; from 0.12.0-rc.2 and
+0.12.0-rc.1 the two record-only rows of 0.12.0-rc.3; from 0.11.1 and its five candidates four rows (the
+release and the tenant chart to 0.1.20, record only, `pc-platform` 0.1.16 to 0.1.19, chart, stage
+`cluster`, and `sandbox`, added); from 0.11.0, its two candidates, 0.10.2 and 0.10.2-rc.1 the same
+four, from 0.10.1 and its two candidates six, and from every BOM on Kubernetes 1.35.10 a refusal, as
+above. The phrase is `upgrade <name> to 0.12.0`. No move to 0.12.0 itself has run on a lab: the three
+candidates' runs, with the pins of 0.12.0-rc.1 and then of 0.12.0-rc.3, did (above). What the drills
+showed of sandboxes is under [Not verified on a lab yet](#not-verified-on-a-lab-yet).
 
 "Moves" means that the Application's target is the new chart version and ArgoCD has compared the
 cluster with it. ArgoCD starts a sync only for an Application that is out of sync, and a hook is
@@ -3732,7 +3743,7 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
 
 ## Not implemented yet
 
-- **No release before v0.8.0.** The BOM of v0.8.0 is `0.8.0`, that of v0.8.1 is `0.8.1`, that of v0.8.2 is `0.8.2`, that of v0.9.0 is `0.9.0`, that of v0.9.1 is `0.9.1`, that of v0.10.0 is `0.10.0`, that of v0.10.1 is `0.10.1`, that of v0.10.2 is `0.10.2`, that of v0.11.0 is `0.11.0`, that of v0.11.1 is `0.11.1` (`main` carries a `-dev` one between releases, now `0.12.0-dev`; the candidates `v0.9.0-rc.1` and `v0.9.0-rc.2` carry `0.9.0-rc.1` and `0.9.0-rc.2`, release BOMs for a lab, and the candidates `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2` and `v0.12.0-rc.3` carry `0.10.0-rc.1`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.2-rc.1`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.12.0-rc.1`, `0.12.0-rc.2` and `0.12.0-rc.3`; v0.9.0 keeps both as previous BOMs, v0.9.1 keeps those and that of v0.9.0, v0.10.0 keeps that of v0.9.1 and that of the candidate `v0.10.0-rc.1` too, v0.10.1 keeps that of v0.10.0 and those of the candidates `v0.10.1-rc.1` and `v0.10.1-rc.2` as well, v0.10.2 keeps that of v0.10.1 and that of the candidate `v0.10.2-rc.1` too, v0.11.0 keeps that of v0.10.2 and those of the candidates `v0.11.0-rc.1` and `v0.11.0-rc.2` as well, v0.11.1 keeps that of v0.11.0 and those of the candidates `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4` and `v0.11.1-rc.5` too, and `main` keeps that of v0.11.1 and those of the candidates `v0.12.0-rc.1`, `v0.12.0-rc.2` and `v0.12.0-rc.3` as well). `--managed-services` needs v0.8.0 or later: no
+- **No release before v0.8.0.** The BOM of v0.8.0 is `0.8.0`, that of v0.8.1 is `0.8.1`, that of v0.8.2 is `0.8.2`, that of v0.9.0 is `0.9.0`, that of v0.9.1 is `0.9.1`, that of v0.10.0 is `0.10.0`, that of v0.10.1 is `0.10.1`, that of v0.10.2 is `0.10.2`, that of v0.11.0 is `0.11.0`, that of v0.11.1 is `0.11.1`, that of v0.12.0 is `0.12.0` (`main` carries a `-dev` one between releases; the candidates `v0.9.0-rc.1` and `v0.9.0-rc.2` carry `0.9.0-rc.1` and `0.9.0-rc.2`, release BOMs for a lab, and the candidates `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2` and `v0.12.0-rc.3` carry `0.10.0-rc.1`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.2-rc.1`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.12.0-rc.1`, `0.12.0-rc.2` and `0.12.0-rc.3`; v0.9.0 keeps both as previous BOMs, v0.9.1 keeps those and that of v0.9.0, v0.10.0 keeps that of v0.9.1 and that of the candidate `v0.10.0-rc.1` too, v0.10.1 keeps that of v0.10.0 and those of the candidates `v0.10.1-rc.1` and `v0.10.1-rc.2` as well, v0.10.2 keeps that of v0.10.1 and that of the candidate `v0.10.2-rc.1` too, v0.11.0 keeps that of v0.10.2 and those of the candidates `v0.11.0-rc.1` and `v0.11.0-rc.2` as well, v0.11.1 keeps that of v0.11.0 and those of the candidates `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4` and `v0.11.1-rc.5` too, and v0.12.0 keeps that of v0.11.1 and those of the candidates `v0.12.0-rc.1`, `v0.12.0-rc.2` and `v0.12.0-rc.3` as well). `--managed-services` needs v0.8.0 or later: no
   earlier released image reads `PROXCLOUD_PLATFORM_ENABLED`, and the images of v0.8.0 exist once
   its tag's workflows have succeeded. For a test ahead of a release,
   `proxcloud-up.sh` takes a build of main as its version (`--version dev-<sha>`, `upgrade dev-<sha>`;
@@ -3846,12 +3857,20 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
 
 ## Not verified on a lab yet
 
-**Sandboxes on the platform (`spec.sandbox`)** have run on no site. The BOM of v0.12.0 names the
-sandbox chart and the block is taken, and what the code does was run against fakes and against
-the renders of the two published charts only; the spike of 2026-11-21 ran the node side by hand
-on a throwaway tenant cluster, not this code. That also holds for the upgrade that brings the
-offer: a platform of 0.11.1 moved to the 0.12.0 BOM with every VM id as before, the plan showing
-the sandbox chart as `added` and no machines row. A lab must still show, for each placement: the portal token making pool
+**Sandboxes on the platform (`spec.sandbox`)** ran on one lab of three Proxmox nodes, in three drills
+of the release candidates (2026-11-26 to 2026-11-29, UTC), each followed by a read-only audit. On
+`v0.12.0-rc.3`, whose code `v0.12.0` is: the move from 0.12.0-rc.2 (two record-only rows, nothing
+rolled); `shared` built with the scheduler on, fenced, the four gates holding, live, sandboxes through
+the E2B-compatible API with the pinned SDK, no private target answering from inside a sandbox, and its
+off; `separate` at the product's minimum built up to `register` and its fence, then switched off. On
+`v0.12.0-rc.1`: the move from 0.11.1 with every VM id as before, the plan showing the sandbox chart as
+`added` and no machines row. **`separate` went no further than `register` on a lab**: its go-live,
+sandboxes and packet isolation were not run, because the lab's node reached the drill's memory stop
+line while the sandbox chart pulled its images. The full lists are in the [release notes of
+v0.12.0](releases/v0.12.0.md). The lists below are what a lab was asked to show; the items above ran,
+and for `separate` everything after the fence is still to be shown, with the rest named in the release
+notes.
+A lab must still show, for each placement: the portal token making pool
 `proxcloud-sbx` and writing the ACL row or minting the token (Proxmox accepting `Pool.Allocate`
 for a `ProxCloudCAPI` row there is run for tenant pools, not for this one); CAPMOX giving a
 sandbox machine its address from `nodeRange` and none from the cluster's range; the group built
