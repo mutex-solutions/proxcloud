@@ -1768,6 +1768,14 @@ func TestFunctionQuota(t *testing.T) {
 		}
 	}
 
+	// Where functions are not offered and the project holds none, the answer has no functions part: here the block is
+	// on and billing is the external provider (SetFunctionBillingExternal).
+	e.h.SetFunctionBillingExternal(true)
+	if code, data := e.call("owner-p", "GET", "/project/p/quota-usage?serviceId=svc", ""); code != 200 || data["functions"] != nil {
+		t.Fatalf("quota usage with billing external: %d %v", code, data)
+	}
+	e.h.SetFunctionBillingExternal(false)
+
 	// Resolution. The built-in default, held to the provider's maxFunctions (3 here) whatever the quota says.
 	limits, used := usage()
 	want("the built-in default", limits, 3, 8, 16384)
@@ -2035,21 +2043,45 @@ func TestFunctionUsageGates(t *testing.T) {
 	}
 }
 
-// Where functions are off (the provider's block is off, the block is not valid, the provider is disabled) a read and
-// a DELETE are answered, so that what is left can be seen and removed, and everything else is 403. A project with no
-// location for functions reads an empty list. Without a function service in the portal every route answers 503.
+// Where functions are off (the provider's block is off, the block is not valid, the provider is disabled, billing is
+// the external provider) a read and a DELETE are answered, so that what is left can be seen and removed, and
+// everything else is 403. A project with no location for functions reads an empty list. Without a function service
+// in the portal every route answers 503.
 func TestFunctionOffRule(t *testing.T) {
 	e := newFnEnv(t)
 	base := "/project/p/functions"
 	off := map[string]any{"enabled": false, "maxFunctions": 3}
+	// serviceBlock: the service the console reads (GET /project/{id}/service) carries the functions block.
+	serviceBlock := func() bool {
+		t.Helper()
+		code, body := e.raw("owner-p", "GET", "/project/p/service", "")
+		var env struct {
+			Data []map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(body), &env); code != 200 || err != nil || len(env.Data) == 0 {
+			t.Fatalf("the project's services: %d %s", code, body)
+		}
+		for _, svc := range env.Data {
+			if _, has := svc["functions"]; has {
+				return true
+			}
+		}
+		return false
+	}
 	for name, turnOff := range map[string]func(){
 		"the block is off": func() { e.provider(externalservice.StatusPublic, off) },
 		"the block is not valid": func() {
 			e.provider(externalservice.StatusPublic, map[string]any{"enabled": true, "maxInstances": 1000})
 		},
 		"the provider is disabled": func() { e.provider(externalservice.StatusDisabled, fnBlock()) },
+		// The portal restarted with PROXCLOUD_BILLING_PROVIDER=external; the provider is not saved again.
+		"billing is external": func() { e.h.SetFunctionBillingExternal(true) },
 	} {
+		e.h.SetFunctionBillingExternal(false)
 		e.provider(externalservice.StatusPublic, fnBlock())
+		if !serviceBlock() {
+			t.Fatalf("%s: the service of a location that offers functions has no functions block", name)
+		}
 		id := e.ready(`{"name":"api","image":"nginx:1","secrets":{"TOKEN":"x"}}`)
 		if code, _ := e.raw("owner-p", "PATCH", base+"/"+id, `{"env":{"A":"1"}}`); code != 200 || !e.settle(id, false) {
 			t.Fatalf("%s: a second deployment", name)
@@ -2081,11 +2113,7 @@ func TestFunctionOffRule(t *testing.T) {
 			}
 		}
 		// The service the console reads has no functions block: the menu entry hides with the routes.
-		es, err := e.h.esSvc.Get(e.ctx, "svc")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, has := externalServiceDto(es)["functions"]; has {
+		if serviceBlock() {
 			t.Errorf("%s: the project's service still carries the functions block", name)
 		}
 		// The delete: Deployment and Secret gone, records gone, the row archived with its end.
@@ -2099,6 +2127,7 @@ func TestFunctionOffRule(t *testing.T) {
 	}
 
 	// A project whose services run no functions: an empty list, and a create is 403.
+	e.h.SetFunctionBillingExternal(false)
 	e.provider(externalservice.StatusPublic, fnBlock())
 	if _, err := e.db.C("project").SetByID(e.ctx, "foreign", pgdoc.M{"services": []any{}}, nil); err != nil {
 		t.Fatal(err)

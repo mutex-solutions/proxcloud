@@ -641,8 +641,9 @@ func TestFunctionJobsLeaveASiteWithoutFunctionsAlone(t *testing.T) {
 	}
 }
 
-// Functions switched off on the provider, or the provider disabled: one run of the reaper later no function of it
-// runs and no row says one does, whatever its traffic and its floor. They come back when functions do.
+// Functions switched off on the provider, the provider disabled, or the portal's billing switched to the external
+// provider: one run of the reaper later no function of it runs and no row says one does, whatever its traffic and its
+// floor. They come back when functions do.
 func TestFunctionOffStopsEverything(t *testing.T) {
 	e := newFnEnv(t)
 	busy := e.ready(`{"name":"busy","image":"nginx:1","maxInstances":3,"concurrency":10}`)
@@ -694,6 +695,27 @@ func TestFunctionOffStopsEverything(t *testing.T) {
 		t.Fatalf("a report while the provider is disabled: %d, the function at %d (want it left at 1)", code, e.fn(busy).Instances)
 	}
 	off("the provider disabled")
+
+	// The portal restarted with PROXCLOUD_BILLING_PROVIDER=external while the provider's block stays on: that service
+	// is not sent the running intervals and would bill idle time. Nothing waits for the next provider save.
+	e.provider(externalservice.StatusPublic, fnBlock())
+	e.reap()
+	if got := e.proxy(fnWakeToken, busy+"/wake", ""); got != 200 || e.fn(floor).Instances != 1 {
+		t.Fatalf("functions on again: wake %d, the one with a floor at %d", got, e.fn(floor).Instances)
+	}
+	e.h.SetFunctionBillingExternal(true)
+	if got := e.proxy(fnWakeToken, idle+"/wake", ""); got != 403 || e.fn(idle).Instances != 0 {
+		t.Fatalf("a wake with billing external: %d, the function at %d (want 403 and 0)", got, e.fn(idle).Instances)
+	}
+	if code := e.proxy(fnWakeToken, "activity", `{"ids":["`+busy+`"],"every":5,"replica":"r1","load":{"`+busy+`":{"peak":30,"requests":30}}}`); code != 204 || e.fn(busy).Instances != 1 {
+		t.Fatalf("a report with billing external: %d, the function at %d (want it left at 1)", code, e.fn(busy).Instances)
+	}
+	off("billing external")
+	e.h.SetFunctionBillingExternal(false)
+	e.reap()
+	if fn := e.fn(floor); fn.Instances != 1 {
+		t.Fatalf("billing back to this portal: the one with a floor runs %d, want 1", fn.Instances)
+	}
 }
 
 // intervalsHold checks what every writer of the instance count must leave: a running function has a start and no
@@ -1082,6 +1104,13 @@ func TestFunctionSyncRestoresAndSweeps(t *testing.T) {
 		t.Errorf("a Deployment was applied where functions are off (%d instances)", got)
 	}
 	e.set(map[string]any{"enabled": true})
+	// Nor with the block on while billing is the external provider (SetFunctionBillingExternal).
+	e.h.SetFunctionBillingExternal(true)
+	e.sync()
+	if got := e.cluster.replicas("fn-p", sleeping); got != -1 {
+		t.Errorf("a Deployment was applied while billing is external (%d instances)", got)
+	}
+	e.h.SetFunctionBillingExternal(false)
 
 	// The sweep.
 	labels := func(service, project string) map[string]string {

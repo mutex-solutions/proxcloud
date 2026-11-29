@@ -555,7 +555,7 @@ func (h *Handler) reconcileFunctions(ctx context.Context, now time.Time) {
 		// The cluster: only where functions are, or were, in use (a sandbox provider that never offered them need
 		// not even grant the read).
 		es, fs, err := h.functionSvc(ctx, id)
-		if err != nil || (len(fns) == 0 && len(rows) == 0 && !functionsOffered(es, fs)) {
+		if err != nil || (len(fns) == 0 && len(rows) == 0 && !h.functionsOffered(es, fs)) {
 			continue
 		}
 		live, err := fs.ListAll(ctx)
@@ -593,7 +593,7 @@ func (h *Handler) reconcileFunctions(ctx context.Context, now time.Time) {
 				slog.Warn("function sync: repair scale", "function", fnID, "err", err)
 			}
 		}
-		offered := functionsOffered(es, fs)
+		offered := h.functionsOffered(es, fs)
 		for j := range fns {
 			fn := &fns[j]
 			if _, has := live[fn.ID]; has || fn.DeployingID != "" {

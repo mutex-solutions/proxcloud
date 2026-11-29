@@ -75,6 +75,13 @@ func (h *Handler) SetFunctions(f func(es *externalservice.ExternalService) (*fun
 // scheduler jobs: while it is off every start of usage is refused (functionUsageGate), a wake included. Unset = off.
 func (h *Handler) SetFunctionScheduler(on bool) { h.fnScheduler = on }
 
+// SetFunctionBillingExternal tells the handler whether billing is the external provider
+// (PROXCLOUD_BILLING_PROVIDER=external). That service is not sent a function's running intervals and would bill its
+// idle time, so functions are then offered nowhere (functionsOffered): the reaper stops every function within one
+// period, a wake answers 403 and the routes keep only reads and DELETE. The provider save refuses the block under it
+// too, but a portal switched to external while functions are on would otherwise run them until that save.
+func (h *Handler) SetFunctionBillingExternal(on bool) { h.fnBillingExternal = on }
+
 // FunctionSealingKey reports whether the portal can seal function secrets (an encryption key is configured): one of
 // the rows of the gate that lets an operator switch functions on.
 func (h *Handler) FunctionSealingKey() bool { return h.fnKeys != nil }
@@ -495,11 +502,12 @@ func (h *Handler) functionSvc(ctx context.Context, serviceID string) (*externals
 	return es, fs, err
 }
 
-// functionsOffered reports whether a location takes function work: its provider is live and its functions block is
-// on and valid. Where it is not, reads and DELETE stay open and everything else is refused (403); the functions
-// themselves stay, and come back when the location offers functions again.
-func functionsOffered(es *externalservice.ExternalService, fs *function.Service) bool {
-	return es != nil && fs != nil && !es.IsDisabled() && fs.Enabled()
+// functionsOffered reports whether a location takes function work: its provider is live, its functions block is on
+// and valid, and billing is not the external provider (SetFunctionBillingExternal). Where it is not, reads and DELETE
+// stay open and everything else is refused (403); the functions themselves stay, and come back when the location
+// offers functions again.
+func (h *Handler) functionsOffered(es *externalservice.ExternalService, fs *function.Service) bool {
+	return es != nil && fs != nil && !es.IsDisabled() && fs.Enabled() && !h.fnBillingExternal
 }
 
 // errFunctionsOff is the off rule's answer to everything but a read and a DELETE.
@@ -526,7 +534,7 @@ func (h *Handler) functionCaller(w http.ResponseWriter, r *http.Request, perm st
 		h.policy.RequireProjectPermission(r.Context(), u.Sub, proj, rbac.ProjectCloudResourceManage) == nil
 	for _, id := range proj.ServiceIDs() {
 		es, fs, err := h.functionSvc(r.Context(), id)
-		if err == nil && functionsOffered(es, fs) {
+		if err == nil && h.functionsOffered(es, fs) {
 			c.es, c.fs, c.on = es, fs, true
 			break
 		}
@@ -564,7 +572,7 @@ func (h *Handler) functionOf(w http.ResponseWriter, r *http.Request, c *fnCaller
 				httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "functions are not available")
 				return nil, false
 			}
-			c.es, c.fs, c.on = es, fs, functionsOffered(es, fs)
+			c.es, c.fs, c.on = es, fs, h.functionsOffered(es, fs)
 			return &fn, true
 		}
 	}
@@ -1528,7 +1536,7 @@ func (h *Handler) functionQuotaUsage(ctx context.Context, proj *Project, service
 		return nil
 	}
 	used, err := h.functionUsage(ctx, proj.ID, serviceID, "")
-	if err != nil || (used.Functions == 0 && !functionsOffered(es, fs)) {
+	if err != nil || (used.Functions == 0 && !h.functionsOffered(es, fs)) {
 		return nil
 	}
 	q := functionQuotaOf(&fnCaller{proj: proj, es: es, fs: fs})

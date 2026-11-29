@@ -403,7 +403,7 @@ func (h *Handler) functionWake(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case !functionsOffered(es, fs):
+	case !h.functionsOffered(es, fs):
 		proxyError(w, http.StatusForbidden, errFunctionsOff.Msg)
 		return
 	case fn.Suspended:
@@ -597,7 +597,7 @@ func loadTarget(instances, peak, concurrency, floor, maxN int, calm bool) (targe
 // It has never run on a cluster, and concurrency is not enforced per instance: the proxy picks an instance at random.
 func (h *Handler) scaleOnLoad(ctx context.Context, serviceID string) {
 	es, fs, err := h.functionSvc(ctx, serviceID)
-	if err != nil || !functionsOffered(es, fs) {
+	if err != nil || !h.functionsOffered(es, fs) {
 		return // the reaper stops what runs where functions are not offered
 	}
 	_, err = h.fns.DB().WithAdvisoryLock(ctx, "function-scale:"+serviceID, true, func() error {
@@ -753,7 +753,8 @@ func (h *Handler) projectBillable(ctx context.Context, projectID string, cache m
 // progress are left alone.
 //
 // Two things stop a function whatever its traffic and its floor, as suspending it does: a location that no longer
-// offers functions (the block switched off or not valid, a disabled provider), and a project that cannot be billed.
+// offers functions (the block switched off or not valid, a disabled provider, billing switched to the external
+// provider), and a project that cannot be billed.
 // A wake is refused for both, but a function that is warm never needs a wake: without this it would run, and be
 // charged, for as long as it gets requests. So after "off" every function of the provider is at zero within one
 // period.
@@ -794,7 +795,7 @@ func (h *Handler) ReapFunctions(ctx context.Context) {
 			es, fs, err := h.functionSvc(ctx, fn.ServiceID)
 			switch {
 			case err == nil:
-				loc = location{fs: fs, offered: functionsOffered(es, fs)}
+				loc = location{fs: fs, offered: h.functionsOffered(es, fs)}
 			case !errors.Is(err, errNoPlacement): // no placement: no cluster runs anything of it, every run alike
 				slog.Warn("function reaper: service", "service", fn.ServiceID, "err", err)
 			}

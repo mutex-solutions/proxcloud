@@ -38,6 +38,29 @@ invoice line) at the price the owner decided on 2026-11-28.
   that billing is not built.
 - `c4-code.md` C4.4: the registry row names `function`, and a row for `FunctionProvider`. No diagram changes:
   the provider sits in the existing "billingresource providers" and "billingresource registry" nodes.
+## 2026-11-30: functions are off under the external billing provider (#552, finding 5 of the review of #518, no new element)
+
+**What changed:** no component, container, route, job or relation.
+
+- `internal/platform/project/cloud_function.go`: `functionsOffered` becomes a method of the handler and also answers
+  false while billing is the external provider, which `SetFunctionBillingExternal` sets (`cmd/api/main.go`, from
+  `PROXCLOUD_BILLING_PROVIDER`). Its callers are unchanged in what they do with the answer: the routes (`functionCaller`,
+  `functionOf`), the wake, scaling on load, the reaper, the deploy sync's restore and the quota answer.
+- `internal/platform/project/clientcloud.go`: `projectServices` drops the functions block under it, so the console's
+  menu entry hides with the routes.
+- Tests: `TestFunctionOffStopsEverything`, `TestFunctionOffRule`, `TestFunctionSyncRestoresAndSweeps`,
+  `TestFunctionQuota` (`-tags=integration`).
+- `docs/managed-functions.md` (the off table, the switching-on list), [c3-components.md](c3-components.md) (C3e: the
+  off rule).
+
+**Why:** the provider save refuses the functions block under the external billing provider, which is not sent a
+function's running intervals and would bill its idle time. A portal switched to it while a block was on kept its
+functions running until the provider was saved again. Making the external provider a state of the existing off rule
+puts the stop in the one predicate every function path already asks, so the reaper, the wake and the routes cannot
+disagree about it.
+
+**Diagrams updated:** none (no element of C1 to C4 moves). [c3-components.md](c3-components.md): the C3e row's off
+rule.
 
 ## 2026-11-30: the rollout poller of a function is handed its period and bound (#554, test harness, no new element)
 

@@ -349,6 +349,9 @@ func run() error {
 	}
 	// Without the scheduler nothing stops an idle function and nothing charges a running one: no function usage starts.
 	projectH.SetFunctionScheduler(cfg.Jobs.SchedulerEnabled)
+	// An external billing service is not sent a function's running intervals: functions are offered nowhere under it,
+	// and what runs is stopped by the reaper (the provider save refuses the block too, but only at the next save).
+	projectH.SetFunctionBillingExternal(cfg.Billing.Provider == billingprovider.External)
 	// Custom templates and their builds (the E2B v3 template API).
 	projectH.SetSandboxTemplates(pg.C("sandbox_templates"))
 	if err := registrypins.EnsureSchema(context.Background(), pg); err != nil {

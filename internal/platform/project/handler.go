@@ -126,10 +126,12 @@ type Handler struct {
 	functionFor          func(es *externalservice.ExternalService) (*function.Service, error)
 	fns, fnDeps, fnHosts *pgdoc.Store
 	fnKeys               *textcrypt.BlobKeys
-	// fnScheduler: the job scheduler runs (SetFunctionScheduler; false = no function usage starts). fnTokens are the
-	// providers' function wake tokens as last read (functionTokenServices).
-	fnScheduler bool
-	fnTokens    fnTokens
+	// fnScheduler: the job scheduler runs (SetFunctionScheduler; false = no function usage starts). fnBillingExternal:
+	// billing is the external provider (SetFunctionBillingExternal; true = functions are offered nowhere). fnTokens are
+	// the providers' function wake tokens as last read (functionTokenServices).
+	fnScheduler       bool
+	fnBillingExternal bool
+	fnTokens          fnTokens
 	// lbCerts holds the projects' TLS certificates, each sealed with lbCertKeys (SetLBCertificates; nil = no
 	// certificate is taken, and no tls or https listener is served).
 	lbCerts    *pgdoc.Store
