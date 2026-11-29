@@ -4,7 +4,7 @@ package project
 // (the `function_proxies` records), and the bearer those replicas call it with.
 //
 // A replica reports every few seconds which functions have traffic and how much (functionActivity). Its last
-// complete report is kept per replica and provider. Three things read the records: scaling on load adds up the
+// complete report is kept per replica and provider, at most fnProxyMax per provider. Three things read the records: scaling on load adds up the
 // load of the replicas heard from lately (scaleOnLoad), the operator's gate takes a fresh report as the proof that a
 // proxy of this provider reaches this portal with the provider's token (FunctionProxiesReporting), and the deploy
 // sync forgets the replicas that are gone.
@@ -42,6 +42,11 @@ const (
 // asks for a report younger than it (and prints it), and the deploy sync forgets a replica not heard from for as
 // long. One constant for both, so a record the gate may count is never one the sync has already removed.
 const FunctionProxyWindow = 90 * time.Second
+
+// fnProxyMax is the most replica records one provider keeps: recordProxy drops the oldest past it. A sandbox-proxy
+// runs a few replicas and a roll adds as many new names for FunctionProxyWindow; more names than this come from a
+// holder of the token making them up, whose records would otherwise grow with every name for that window.
+const fnProxyMax = 64
 
 // fnLoad is the load of one function through one sandbox-proxy replica over a report period: the most requests it
 // had in flight at once, and how many requests it started.
@@ -81,6 +86,30 @@ func (h *Handler) FunctionProxiesReporting(ctx context.Context, serviceID string
 	}
 	proxies, err := h.proxiesOf(ctx, serviceID, time.Now().UTC())
 	return len(proxies), err
+}
+
+// recordProxy keeps a replica's complete report as its record, then deletes the provider's records past its
+// fnProxyMax newest. A replica that reports is the newest, so only names that went quiet are dropped.
+func (h *Handler) recordProxy(ctx context.Context, replica string, p fnProxy) error {
+	if err := h.fnProxies().Upsert(ctx, p.ServiceID+"/"+replica, p); err != nil {
+		return err
+	}
+	var old []struct {
+		ID string `json:"id"`
+	}
+	err := h.fnProxies().Find(ctx, pgdoc.M{"serviceId": p.ServiceID}, &old,
+		pgdoc.Sort(pgdoc.DescK("at", pgdoc.KTime), pgdoc.Asc("_id")), pgdoc.Skip(fnProxyMax))
+	if err == nil && len(old) > 0 {
+		ids := make([]string, len(old))
+		for i := range old {
+			ids[i] = old[i].ID
+		}
+		_, err = h.fnProxies().DeleteMany(ctx, pgdoc.M{"_id": pgdoc.M{"$in": ids}})
+	}
+	if err != nil { // the report is on record; the next one trims again
+		slog.Warn("function activity: drop the oldest sandbox-proxy replicas", "service", p.ServiceID, "err", err)
+	}
+	return nil
 }
 
 // forgetProxies deletes the records of the replicas not heard from for fnProxyKeep (every proxy pod that ever
