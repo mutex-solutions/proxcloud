@@ -190,6 +190,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     six refused make nothing there); it still fails when the quota lock is taken out. `docs/managed-functions.md`
     (`functionDeploySync`).
 
+- **Functions: a portal started with the external billing provider stops them instead of running them until the
+  provider's next save** (#552; finding 5 of the review of #518). An external billing service is not sent a function's
+  running intervals and would bill its idle time, so the provider save refuses the functions block under
+  `PROXCLOUD_BILLING_PROVIDER=external`. But a portal switched to it while a block was on kept running those
+  functions: the reaper left them, a wake started them and the load scaled them, until someone saved the provider.
+  Now the external provider is one more state of the off rule (`functionsOffered`): the reaper brings every function
+  to zero within one run (15 seconds), a wake answers `403`, a report's load adds no instance, every route but the
+  reads and `DELETE` answers `403`, and the project's service (`GET /project/{id}/service`) carries no functions
+  block, so the console's menu entry hides with the routes. The records stay; switching billing back to this
+  portal brings them back as any other off does. Nothing changes on a site that never switched functions on, which
+  is every site today: no provider can have the block on in this release. Tests: `TestFunctionOffStopsEverything`,
+  `TestFunctionOffRule`, `TestFunctionSyncRestoresAndSweeps` (no missing Deployment applied again) and
+  `TestFunctionQuota` (no functions part in the quota answer) (`internal/platform/project`, `-tags=integration`)
+  each gain the case, and each fails when its caller skips the external check.
+
 - **On an installer site, the holders of Secrets ran on a sandbox worker (open finding 1 of the review of v0.12.0-rc.3,
   decided by the owner on 2026-11-29).** Without a sandbox domain the installer's sandbox cluster had no system
   group, so Cilium's operator, whose ClusterRole reads the Secrets of every namespace, and MetalLB's controller, which

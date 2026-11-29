@@ -166,7 +166,11 @@ func (h *Handler) projectServices(w http.ResponseWriter, r *http.Request) {
 		if err != nil || es == nil {
 			continue
 		}
-		out = append(out, externalServiceDto(es))
+		dto := externalServiceDto(es)
+		if h.fnBillingExternal { // functions are offered nowhere (functionsOffered): the menu entry hides with the routes
+			delete(dto, "functions")
+		}
+		out = append(out, dto)
 	}
 	httpx.List(w, out)
 }
