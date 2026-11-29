@@ -523,7 +523,7 @@ func (h *Handler) functionActivity(w http.ResponseWriter, r *http.Request) {
 		_, err = h.fns.SetFields(ctx, pgdoc.M{"_id": pgdoc.M{"$in": ids}, "serviceId": pgdoc.M{"$in": svcIDs}}, pgdoc.M{"lastActiveAt": now}, nil)
 	}
 	for i := 0; err == nil && !b.Partial && i < len(svcIDs); i++ {
-		err = h.fnProxies().Upsert(ctx, svcIDs[i]+"/"+b.Replica, fnProxy{ServiceID: svcIDs[i], At: now, Every: b.Every, Load: b.Load})
+		err = h.recordProxy(ctx, b.Replica, fnProxy{ServiceID: svcIDs[i], At: now, Every: b.Every, Load: b.Load})
 	}
 	if err != nil {
 		slog.Error("function activity", "err", err)
