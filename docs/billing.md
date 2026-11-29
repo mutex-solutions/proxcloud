@@ -340,6 +340,8 @@ before these fields existed. It is rewritten (`-update`) only when a bill is mea
 its diff is then the change to review; a new billable type adds a row to the fixture. The function,
 the one type that sets the fields, is charged to a second profile whose bills follow the first's in
 the golden: adding it added lines and changed none.
+`pricing/bill_legacy_test.go` keeps that engine's accrual as a test-only copy and compares it with
+the engine over random pass sequences.
 
 #### Functions
 
@@ -373,8 +375,6 @@ rule added later bills a running function back to the cycle start or to its star
 later. `test/integration/function_billing_test.go` charges each of these cases through the charge
 job on PostgreSQL, to the cent at the seed's rule; `function_test.go` carries the provider's own
 cases through the engine pass by pass.
-`pricing/bill_legacy_test.go` keeps that engine's accrual as a test-only copy and compares it with
-the engine over random pass sequences.
 
 ### Month-end forecast
 
