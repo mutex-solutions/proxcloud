@@ -452,7 +452,10 @@ func (h *Handler) SyncFunctionDeployments(ctx context.Context) {
 		fn := &stuck[i]
 		_, fs, err := h.functionSvc(ctx, fn.ServiceID)
 		if err != nil {
-			slog.Warn("function sync: service", "function", fn.ID, "err", err)
+			// No placement: no cluster holds the rollout, and none is asked. It is left to a run with a placement.
+			if !errors.Is(err, errNoPlacement) {
+				slog.Warn("function sync: service", "function", fn.ID, "err", err)
+			}
 			continue
 		}
 		var dep functionDeployment
