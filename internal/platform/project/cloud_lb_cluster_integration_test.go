@@ -593,9 +593,21 @@ func TestLBClusterStateConverges(t *testing.T) {
 		defer f.mu.Unlock()
 		return f.guests[vm].loaded
 	}
+	// The pass that finds the holder waiting starts the platform's own retries of the cluster (lbRetry, one loop per
+	// cluster), and this package's tests space them an hour apart (cloud_lb_wire_test.go). Such a loop slept on
+	// through R2b-1 below: that step's hold found it and started none of its own, and "the end of the retries" waited
+	// for the hour (main's run for 5785d891). It was the loop of this PUT's own pass whenever that pass took the
+	// cluster's lock before the test's first look did. The retries get the figures of the two steps before either
+	// holds a change, and the PUT's pass is always the first one here.
+	every, tries := lbRetryEvery, lbRetryTries
+	lbRetryEvery, lbRetryTries = 200*time.Millisecond, 100
 	f.set("302", func(g *lbGuest) { g.upgrading = true })
 	moved := svc("a", 80, 30084)
 	state(moved)
+	until("the PUT's own pass holds the change and starts the platform's retries", func() bool {
+		_, running := h.lbRetries.Load("lbc-c1")
+		return running
+	})
 	lb = converge("the standby serves the change, the holder does not", func(lb *loadBalancer) bool {
 		return lb.Status == lbStatusActive && lb.StatusMessage != "" && strings.Contains(loaded("301"), worker1+":30084 check")
 	})
@@ -610,13 +622,15 @@ func TestLBClusterStateConverges(t *testing.T) {
 	converge("ready once the holder serves it", func(lb *loadBalancer) bool {
 		return lb.Status == lbStatusActive && lb.StatusMessage == "" && lb.Cluster.Services[0].State == lbgw.StateReady && strings.Contains(loaded("302"), worker1+":30084 check")
 	})
+	until("the retries of that change end", func() bool {
+		_, running := h.lbRetries.Load("lbc-c1")
+		return !running
+	})
 
 	// R2b-1 (v0.11.1-rc.2 drill): a worker leaves while both appliances wait. Nothing of the Service changed, and the
 	// appliance that holds the address serves it as it is: the Service stays ready, and the row is never DOWN
 	// (it read DOWN "No appliance answers" for 29 s, and every Service of the cluster got "building"). The change is
 	// then loaded by the platform's own retry, with no other call: not the controller's next send, not a sync.
-	every, tries := lbRetryEvery, lbRetryTries
-	lbRetryEvery, lbRetryTries = 200*time.Millisecond, 100
 	workers := nodes
 	nodes = slices.Delete(slices.Clone(workers), 1, 2) // w2 leaves
 	for _, vm := range []string{"301", "302"} {

@@ -115,9 +115,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   realm import and for the rest; neither is given `--no-deps`, so the first of the two already brings PostgreSQL
   to the file's state. Compose recreates a container whose image line changed, **on every install, whether or not
   the build it runs is the pinned one**: the container is stopped, removed and started from the pinned image on the
-  same volume. That is a restart of the portal's database and of Keycloak's: for a few seconds the API and Keycloak
-  have no database, and they connect again by themselves. Both builds are PostgreSQL 17.12, so the data directory
-  is read as it is; nothing is dumped and restored.
+  same volume. That is a restart of the portal's database and of Keycloak's, and both connect again by themselves.
+  Measured on a lab at the upgrade from 0.12.0-rc.1 to 0.12.0-rc.2 (one run): the database was away for 1.8 s; the
+  API answered its readiness probe with `503` and two client calls with `500` over 1.9 s; Keycloak answered
+  sign-ins (password grants) with `500` for about 10 s. Later in the same upgrade the API's own image swap took it
+  away for 7 s, as at every upgrade. Both builds are PostgreSQL 17.12, so the data directory is read as it is;
+  nothing is dumped and restored.
   - *What the script's backup covers:* before anything is pulled, `upgrade` writes `pg_dumpall` of the running
     container (both databases, roles included) and a copy of `.env` to `backups/`, and stops if the dump fails. The
     recreate does not touch the volume `<project>_postgres-data`; the dump is for the case that the new container
@@ -503,6 +506,218 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Placement `separate` could not be built: the sandbox cluster never came up (drill of v0.12.0-rc.2, finding
+  E4-A).** The run made the pool, the token and both machines, the machines joined, and then stage
+  `workload-platform` waited its 20 minutes and failed with `component_unhealthy`, "the sandbox chart has not filled
+  `sandbox-system/proxcloud-sandbox-token`". Nine hours later the cluster stood where it stood then.
+  - *The cause.* The control plane of `pc-sandbox` is hosted, so its two node groups are all the nodes it has, and
+    both join with a taint: `proxcloud.io/unsecured` on every machine until its VM firewall is written, and
+    `proxcloud.io/sandbox-system` on the system group for good. Cilium's operator tolerates neither (Cilium 1.18
+    tolerates a short list of its own), so it was never scheduled. The operator is what registers Cilium's CRDs:
+    without them no Cilium agent starts, no node becomes Ready, and the sandbox chart, which holds Cilium policies,
+    is refused. The run waited for that chart's two identities. The provider sync, which takes the `unsecured`
+    taint off, starts only with the kubeconfig that stage `register` stores, and `register` comes after the stage
+    that waited. A cycle, with no way out but by hand.
+  - *The fix.* Cluster chart `proxmox-kamaji-cluster` 0.1.20 has a new value, `ciliumOperatorTolerations`: taints
+    Cilium's operator tolerates on top of its own list. The run sets it for the sandbox cluster to its two taints,
+    and so does the installer's template for its sandbox cluster, which has the same nodes. Nothing else is let
+    onto a machine without a VM firewall: CoreDNS, MetalLB, konnectivity's agent, sandbox-proxy and the
+    agent-sandbox controller start, as before, once the provider sync has fenced a machine and taken its taint off,
+    and a sandbox never tolerates `unsecured`.
+  - *The operator stays on the system group.* A sandbox machine carries no taint but `unsecured`, so the toleration
+    alone would let the operator be scheduled there, before the fence and after it. Its ClusterRole reads the
+    Secrets of every namespace (Cilium 1.18.16 with this product's values, rendered and read), and a kubelet can ask
+    for the token of a pod on its node: code that escapes gVisor on that machine could then read the wildcard key,
+    the wake token and both of the portal's identities. Chart 0.1.20 therefore has a second value,
+    `ciliumOperatorNodeSelector`: node labels the operator's node must carry, added to Cilium's own
+    `kubernetes.io/os: linux`. The run sets it to `node-restriction.kubernetes.io/proxcloud-system: "true"`, the
+    label Cluster API puts on the system group's nodes and no kubelet can claim; the installer's template sets it
+    whenever it renders the system group (a sandbox domain is set). The label is on the system node while that node
+    is still tainted and not Ready (read in the drill's evidence), so the cluster comes up all the same.
+  - *MetalLB's controller moves to the system group.* It ran on a sandbox machine once that machine was fenced: it
+    has no toleration, and the system group keeps its taint for good. It reads no Secret of a tenant or of the
+    portal, but its ClusterRole may rewrite the ValidatingWebhookConfiguration `metallb-webhook-configuration`,
+    whose Service points at the controller's own pod, and it reads that webhook's serving key (MetalLB 0.16.2 with
+    this product's values, rendered and read). Code that escapes gVisor on the controller's machine could add a
+    rule for `secrets` to that configuration, and the API server would then send it every Secret that is written:
+    the wildcard key at each apply, each project's pull Secret, a tenant's own registry credentials at a build. It
+    could also refuse every write. Chart 0.1.20 therefore has `proxmox.metallb.controllerNodeSelector` and
+    `proxmox.metallb.controllerTolerations`. The run sets the selector to the system group's label and the
+    tolerations to that group's taint alone, `proxcloud.io/sandbox-system`; the installer's template does the same
+    whenever it renders the system group. The controller still waits for the fence, now the system machine's, and
+    the proxy's address is assigned after it; the run does not wait for the controller. An installer site whose
+    sandbox cluster already runs with a system group takes the values at its next stage 55 with this chart:
+    MetalLB's release is upgraded and its controller starts again on a system worker (read, not run). This was not
+    seen on a cluster in either direction: no build of `separate` came up before this change, and the path is read
+    from the rendered roles and Kubernetes' rules for webhook configurations.
+  - *What still runs on a sandbox machine,* and what it can reach from there, is a table in
+    [docs/managed-sandbox.md §4.5](docs/managed-sandbox.md#45-what-a-compromised-worker-can-reach-here): Cilium's
+    agent and envoy, kube-proxy, the sandbox chart's node-side pods, MetalLB's speaker, CoreDNS and konnectivity's
+    agent. None of them reads a Secret of a tenant or of the portal, and none may change a webhook's
+    configuration. MetalLB's speaker reads the Secrets of `metallb-system`, the certificate of the controller's
+    webhook among them; without the right to change that webhook's configuration it brings no other Secret. An
+    installer site without a sandbox domain has no system group: its operator and its MetalLB controller run on a
+    sandbox worker, as that layout always required, and the section says what that puts within reach.
+  - *The stage's time (finding E4-C).* The two machines were cloned, booted and joined on the time of stage
+    `workload-platform`, whose deadline is a wave's 20 minutes: 8.5 of them on the lab, and a slower store or more
+    machines would have ended the stage before a machine ran. The stage now has two clocks of its own for the
+    sandbox cluster, each started once. The machines get 60 minutes, the time stage `cluster` gives the platform's
+    own machines and the shared group's, from the first look that finds one missing. The wait for the sandbox chart
+    then gets a wave's 20 minutes from the moment every machine is Running: the add-on controller tries the chart
+    again at the latest when its cache resyncs, every 10 minutes by its default (Cluster API add-on provider Helm
+    v0.6.4, read in its source; the platform does not change the setting). With the last wave before them, a first
+    build of `separate` may keep the stage for up to 100 minutes before it fails, where it had 20; a build like the
+    lab's is done in the time it takes.
+  - *Refused instead of built in vain.* A sandbox cluster is built with the tenant cluster chart the platform's BOM
+    names (`tenantCharts.kubernetes`). Under a chart before 0.1.20, `placement: separate` is now refused at the
+    save and in the Check's `spec` row, with the reason and the order that works: set placement `off` (or `shared`,
+    while no run has begun a sandbox cluster), upgrade the platform, then set `separate`. The order matters. The
+    upgrade is an apply, and stage 1 of every apply runs the Check, whose `spec` row reads the BOM the platform is
+    on: while `separate` is stored the upgrade stops there with `preflight_failed`. And once a run has begun the
+    cluster, `shared` is refused at the save (`409 fixed_fields`), as every change of a begun placement but `off`.
+    The BOMs of v0.12.0-rc.1 and v0.12.0-rc.2 name chart 0.1.19.
+  - *A site without sandboxes:* nothing changes. A tenant cluster sets none of the new values, and chart 0.1.20
+    then renders the objects chart 0.1.19 renders, byte for byte: a test holds the render to the sha256 of what the published
+    0.1.19 renders with default values. The installer's ordinary clusters are not touched. This change does not move a pin of the BOM: the release that follows must publish
+    chart 0.1.20 (tag `proxmox-kamaji-cluster-v0.1.20`) and name it in `tenantCharts.kubernetes`. Until it does,
+    `separate` is refused at the save on this build's own BOM too, and a test stops a release that forgets the pin.
+  - *A site that runs v0.12.0-rc.2 with `shared` sandboxes:* nothing changes; `shared` is built with the platform's
+    own cluster chart and was not affected.
+  - *A site that tried `separate` with v0.12.0-rc.2* has a failed run, two machines that are not Ready and the
+    cluster's Application at chart 0.1.19. A sandbox cluster keeps the chart it was begun with, so no apply repairs
+    it, and no apply builds in vain any more:
+    - *On a platform that rc.2 installed,* every apply stops at stage 1 (`validate`, `preflight_failed`) on the
+      Check's `spec` row, the apply that would upgrade the platform included. Nothing is asked of Proxmox. The row
+      names chart 0.1.19 and the order: set `placement: off` and apply, which removes the machines, the token, the
+      pool and the Application; upgrade the platform; then set `separate` again. An upgrade that was tried first
+      and stopped at stage 1 has begun all the same: the apply that follows the `off` then goes on to its target,
+      removes the cluster and moves the BOM in one run, and `separate` can be set after it.
+    - *On a platform whose first install failed in that build* no BOM is on record, so the Retry runs under this
+      release's BOM and passes stage 1. It stops at stage `workload-platform` with `component_unhealthy`, before it
+      applies anything of the sandbox cluster, and its message is the render's: "under cluster chart 0.1.19 the
+      sandbox cluster never comes up (...): set placement off, apply, then set separate again".
+    - An `off` after the failed build was run on the lab with v0.12.0-rc.2 (2 min 58 s; machines, token, its six
+      rows, the pool and the Application gone, the ACL byte-equal to before). Under this change it is shown on
+      fakes only, in both orders above.
+  - *Known, and not changed (finding E4-D): a build of `separate` that fails leaves its machines running without a
+    VM firewall.* The VM firewall is written by the provider sync, which needs the identity the sandbox chart makes
+    and stage `register` stores; a build that fails before that has machines in the sandbox pool and nothing to
+    fence them with. No code of a tenant runs on them: the `unsecured` taint stays until a sync has fenced the
+    machine, the sandbox provider is not registered or stays disabled, and "live" is refused. What holds meanwhile
+    is the provider-wide isolation of the sandbox range, which the run writes before a machine exists: on the lab
+    the two machines reached no Proxmox node, no tenant network, not the seed and not the metadata address. They
+    did reach their own control plane, listeners on a private network that is in no blocked network of the
+    provider (the VM firewall alone closes those, a known issue of v0.12.0-rc.2), the management host's ssh port,
+    and the internet, port 25 included. They stay until an operator acts: **Retry** once the cause is gone, or `placement: off` and an apply,
+    which deletes them with their token and the pool (2 min 58 s on the lab). The run does not fence them itself:
+    that would be a second writer of the fence, without the Node to pin an address to.
+  - *Not verified:* no cluster was built with this change; the tests render the values and the chart, and the
+    rendered values were given to the real Cilium 1.18.16 chart by hand (no test of the repository can: it needs the
+    chart from the network), whose operator then carries its own tolerations and the two taints, and the selector
+    `kubernetes.io/os: linux` with the system group's label. One real build of `separate` on a lab is owed before a release offers it. The installer's
+    path was read, not run: its stage 55 waits for Cilium's agents and for Ready nodes, so it had the same fault.
+
+- **Managed platform, sandboxes: the stock E2B Python SDK refused the run's certificate (drill of v0.12.0-rc.2,
+  finding E2-A).** The certificate a run makes for the sandbox domain was one self-signed certificate marked as a
+  certificate authority (CA true, key usage keyCertSign), and sandbox-proxy served that same certificate. The
+  SDK's sandbox transport is rustls since e2b 2.36.0, and rustls refuses an authority's certificate from a server:
+  with e2b 2.63.0, the version `test/e2b-compat/requirements.txt` pins, create, list and kill worked and every
+  command and file call failed with "invalid peer certificate: CaUsedAsEndEntity". e2b 2.34.0 (OpenSSL), curl and
+  Go accepted it. `selfsigned` is the only mode of a managed platform, so no managed platform could serve the
+  current SDK.
+  - *The fix:* the run makes a server certificate: not an authority, key usage digitalSignature, extended key
+    usage serverAuth, the names `*.<domain>` and `<domain>` as before, ECDSA P-256, five years. It is still one
+    self-signed certificate, served as it is and trusted by adding the same file to the client's trust store
+    (`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`). In the drill both the old and the new transport accepted this shape.
+  - *Why one certificate and not an authority with a certificate signed by it:* the certificate reaches its users
+    as one file (the Ready card's download, `status.sandbox.certificate`) that tenants add to their trust store.
+    An authority would let a later certificate come without a new file, but nothing renews a certificate between
+    applies and the next one is five years away.
+  - *What the key of that file can sign* for a client that trusts the file depends on the client's library.
+    OpenSSL, Go and Node refuse a certificate for another name signed with it ("invalid CA certificate"), where
+    they accepted one signed with the key of rc.2's certificate. rustls does not read the authority mark of a
+    certificate it is told to trust, so the SDK's transport from 2.36.0 on accepts one: for that client the file
+    vouches for whatever its key signs, as rc.2's file did for every client. The key is in the Secret
+    sandbox-proxy reads. Give the file to the programs that call sandboxes, not to a system-wide trust store. An
+    authority whose key stays sealed in the record, with a certificate of its own for the proxy, would close this
+    for rustls too; this release does not make one.
+  - *A platform that built sandboxes with 0.12.0-rc.1 or rc.2* holds a certificate of the refused shape. The
+    upgrade of the portal changes nothing by itself. The plan then has a row `sandbox-certificate` that says the
+    certificate is replaced and that clients must fetch the new one, and the next apply makes it in stage
+    `workload-platform`: the record, `status.sandbox.certificate` and the Secret `sandbox-proxy-tls` get the new
+    certificate and key, sandbox-proxy reads them within a few minutes without a restart, and sandboxes that run
+    keep running. No machine, no pool, no ACL row and no token is touched. **Every client must replace the file it
+    trusts** with the one on the Ready card: until then its calls to a sandbox fail at the TLS handshake, the old
+    SDK's too. The old file must leave the trust store, not stay beside the new one: it is an authority's
+    certificate, and a client that still trusts it accepts whatever its key signed. Both are release candidates,
+    so no installation of a released version holds this certificate.
+  - *The end of the certificate:* it lives five years. A run makes a new one when an apply comes within its last
+    30 days (or after its end), or when `spec.sandbox.domain` changed; the plan carries the same row from that day
+    on. Nothing else renews it: a platform that gets no apply serves the certificate until it ends, and then every
+    client refuses it. Each new certificate is a new file for the clients.
+  - *A platform without sandboxes* gets no row and no write: the code runs only where `spec.sandbox` asks for a
+    placement.
+  - *The installer's sandbox path* (`docs/managed-sandbox.md`, stage 56) is not affected: its `selfsigned` issuer
+    is a cert-manager authority that issues the wildcard, so the proxy never served an authority's certificate
+    there.
+  - *The file name of the Ready card's download* is now `<installation>-sandbox.crt` (it was `-sandbox-ca.crt`,
+    and the file is no authority).
+  - Tests: `TestSandboxCertificateIsAServerCertificate` (a TLS server with the produced pair; the presented
+    certificate read as a strict client reads it, with the shape of rc.2 as the control; the names it covers and
+    does not), `TestCertificateProblem`, `TestApplyReplacesACertificateOfTheRefusedShape` (both placements: the
+    plan row, the apply, nothing else changed, the next apply keeps it), `TestPlanSaysWhenTheSandboxCertificateEnds`.
+    Not run on a lab, and the SDK has not run against a sandbox behind the new certificate. On a workstation, a
+    server with a certificate this code made, trusted by its own file, was reached at a sandbox name and at the
+    apex by the two transports of the pinned SDK (pyqwest 0.12.0 as e2b 2.63.0 installs it, httpx 0.29.0), by
+    OpenSSL 3.5 and 1.1.1, by Python 3.14 and by Node 22; pyqwest refused the shape of rc.2 with the drill's
+    error.
+
+- **Small findings of the drill of v0.12.0-rc.2.** None changes what a site without sandboxes of a managed platform
+  does.
+  - **A platform's sandbox provider is refused "live" while no price rule prices sandbox minutes (E2-c).** The
+    Check's `scheduler` row, the `409` of "live", the install form and the notes said that "the price rule for
+    sandbox minutes holds a placeholder rate until you set one". No such rule exists on a site set up with the
+    Platform setup defaults: their price plan has rules for servers and their traffic, volumes, addresses, images,
+    snapshots and protection, and nothing adds a sandbox rule afterwards (only `deploy/seed/seed-operator.py`, the
+    script an operator runs by hand from a checkout, as the development and chart guides tell, writes the two
+    placeholder rules). The charge rates a resource that no rule
+    matches as nothing, without an error or a log line, so such a site would have given every sandbox minute away
+    without knowing. Now the texts say what is true, and the save that sets the provider live answers `409` until
+    an enabled public price plan that bills the provider has a rule of resource type `sandbox` (any time unit; a
+    rule at 0 counts: that is giving them away knowingly). The answer names the missing rule together with the
+    scheduler and the release gates. We chose the refusal over adding the placeholder rule in the setup defaults:
+    the defaults run once, so no existing site would have got the rule, and a rule added by an upgrade would
+    start charging tenants a rate nobody signed.
+    - *At the upgrade from 0.12.0-rc.2:* a sandbox provider that is DISABLED is refused "live" until the rule
+      exists. A provider that is already live stays live, and its next save (any field) is refused until the rule
+      exists; add the rule under System, Price plans first. Nothing is written by the upgrade itself.
+    - *Not covered:* the installer's sandbox providers (`docs/managed-sandbox.md`) are not asked, as with the
+      scheduler; their documentation now says to check the plan. A plan scoped to single billing profiles is not
+      counted. A rule deleted while the provider is live is noticed at the provider's next save only.
+  - **A provider sync that falls into a sandbox build no longer logs an error (E2-d).** A run writes the sandbox
+    pool on the Proxmox provider at stage `cluster` and the sandbox cluster's kubeconfig at stage `register`,
+    about a quarter of an hour later. A timed sync in between logged one ERROR, "secret.sandboxKubeconfig is
+    missing; the workers stay as they are (tainted)", for a state the run itself creates. While a run of the
+    installation that owns the sandbox settings is not finished, the sync now logs one INFO line and goes on. With
+    no run in flight, on an installer's provider, or when the run cannot be read, it is the ERROR it was. The
+    sync did not write anything in that state before and does not now.
+  - **A run that the sandbox settings refuse leaves the installation's phase as it was (E3-d).** A run refused
+    with `sandbox_refused` ("Nothing was changed.") left the record in phase `failed` until the next successful
+    apply, on a platform that was ready and untouched. The three refusals (sandboxes switched off while their
+    provider is live; another placement than the one a run built; a BOM without the sandbox chart) are now given
+    at stage 1 (`validate`), before the run has written anything, and the installation keeps the phase it had
+    when the run started; the run itself still ends `failed` with the same code and message. Stage 7 asks again,
+    so a provider set live while the run was on its way is still refused there, and that run leaves `failed`
+    like any other failed run, because the stages before it ran. An upgrade's run is left out (its start already
+    recorded the target), and so is every other failure of stage 1: a failed check still ends in `failed`.
+    - *At the upgrade:* a record that reads `failed` from such a refusal stays `failed` until the next successful
+      apply; only runs started by this release keep the phase. A run now carries `fromPhase`.
+    - *Not changed:* an operator's cancel still leaves the record in phase `failed`. A cancelled run may have
+      built machines, and the run does not record whether it changed anything; that needs its own change.
+  - **The upgrade note said "a few seconds" without a database (E1-a).** Measured at the upgrade of the lab:
+    1.9 s for the API and about 10 s of refused sign-ins at Keycloak. The note above and
+    `deploy/compose/README.md` now give the figures.
+
 - **A shared sandbox machine was cut off from its own cluster by the product's own isolation rule (drill of
   v0.12.0-rc.1, finding Z2-A).** The provider-wide isolation rules drop the sandbox range towards every blocked
   network, and the platform's API address and node range are blocked networks (the Check's `isolation` row requires
@@ -626,6 +841,85 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     object with a finalizer that stays at a delete, a delete a webhook refuses, an Application that reads OutOfSync
     for an object its render no longer names.
 
+- **Managed platform: the sandbox read failed every minute for every project, so no ended sandbox was archived
+  (drill of v0.12.0-rc.2, findings E2-B and E3-e).** Each read of a project's sandboxes also lists its template
+  builds, in the namespace `sbx-build`. A managed platform has no sandbox registry and its sandbox chart makes no
+  such namespace, and on a shared cluster the portal's identity may do nothing in a namespace it did not bind: the
+  list answered 403, and that failed the whole read. On the lab the API log had one ERROR per attached project per
+  minute (`syncjob: reconcile sandboxes ... pods is forbidden ... in the namespace "sbx-build"`), a sandbox that had
+  ended by its timeout still read RUNNING, no sandbox row was archived, and the tenant's list grew by one row per
+  sandbox ever started. A sandbox lost before its timeout would have been charged until its timeout (up to 24
+  hours); the drill did not have that case. An installer's sandbox cluster was not affected.
+  - *The fix:* a provider without a template registry is not asked for builds at all: it has none (a build, an
+    import and a snapshot all push to that registry). With a registry, a build namespace that is not there yet
+    reads as "no builds": a 404, or a 403 when a read of the namespace itself says it does not exist. A 403 in a
+    build namespace that exists is still an error, and so is a refusal in any other namespace: a list that broke
+    never reads as empty. The same rule holds for every list in that namespace (active build workers, the mirror
+    workers of a template update, the images the registry prune keeps); those three still ask a provider that lost
+    its registry.
+  - *What a site that ran v0.12.0-rc.2 gets at the upgrade:* nothing to do by hand. The first read after the
+    upgrade, within a minute, archives every row the failing reads left. A sandbox that ended by its timeout is
+    archived with that time as its end and its charge ends there, not at the time of the upgrade; a deleted one
+    keeps the end of its delete. A sandbox that was lost before its timeout while the reads failed has no recorded
+    end: it ends at its timeout if that has passed, else at the first read.
+  - *A disabled sandbox provider* is still read, so what runs on it is ended when it ends; a project with no
+    sandbox row left on it is no longer read, and neither is its cluster asked. A read that fails is logged once
+    per provider and run with the number of projects, not once per project: an ERROR for a live provider, a WARN
+    for a disabled one. A row left on a provider whose sandboxes were switched off is ended by the next entry.
+  - Shown in unit tests on a fake of the shared cluster's permissions and in an integration test whose cluster
+    refuses the build namespace as the lab's did. Not run on a lab.
+- **Managed platform: after sandboxes were switched off, a project attached to the sandbox provider could never be
+  deleted (drill of v0.12.0-rc.2, findings E5-A and E3-B).** The project teardown asks the sandbox provider's
+  cluster to delete the project's namespace. The off took the sandbox machines and the sandbox chart away and
+  left the provider row the kubeconfig the run had stored, whose identity was gone with the chart: every teardown
+  answered `401: Unauthorized`, the project stayed `DELETE_IN_PROGRESS`, and the deletion sweep failed again every
+  minute with two ERROR lines (`teardown: delete sandbox namespace and templates`, `cascade cloud delete failed`).
+  With `attachToNewProjects`, every project made while sandboxes were on is attached. The only way out was to
+  build sandboxes again. With placement `shared` the off also left each project's namespace `sb-<project>` on the
+  platform cluster.
+  - *The off, a Remove, and the off that cleans a failed build:* when the last sandbox machine is gone the run takes
+    the sandbox provider's identities away (`secret.kubeconfig`, `secret.rotationKubeconfig`,
+    `secret.proxyWakeToken`) and writes `config.sandbox.offSince` with the time. Such a provider has **no
+    placement**. Not earlier: until the pool is empty its cluster may still run a sandbox. The next build adopts
+    the row as before, takes the mark off and stores a kubeconfig again (a rotation kubeconfig or a wake token set
+    by hand is not given back: set it again); the operator's settings on the row
+    (name, templates, limits, attach policy) are kept through both.
+  - *A provider with no placement holds nothing on a cluster.* The project teardown, the sandbox read (every
+    minute, and the 15-minute sync) and a suspension end and archive the project's sandbox rows on it and ask no
+    cluster: a project attached to it is deleted at the next sweep. A row ends at its timeout if that came
+    first, else at the time in `offSince`, and its charge ends there. The registry prune passes such a provider
+    over, and setting it live is refused with the reason (`sandboxes are switched off on this platform`).
+  - *Where the line is.* Both halves are needed: the mark, and no kubeconfig. Every other sandbox provider is
+    asked as before, and one whose cluster answers 401, 403 or not at all keeps failing the teardown, the read and
+    the suspension with that error: its namespace may still run a tenant's code, and no project is called deleted
+    over it. A kubeconfig set by hand on a row that carries the mark makes it a provider with a placement again,
+    also across a restart of the API; the next off takes it away and writes its own time.
+  - *The off of `shared`* now deletes the namespaces `sb-<project>` of that sandbox provider on the platform
+    cluster first, while the sandbox chart still runs, and waits for them (stage `cluster`: "deleting the sandbox
+    namespaces of N projects"). Only a namespace that carries the product's labels for that provider
+    (`app.kubernetes.io/managed-by: proxcloud`, `proxcloud.io/tenant`, `proxcloud.io/service`) and is named
+    `sb-` plus the project its `proxcloud.io/project` label names is deleted; a functions namespace, another
+    provider's and any namespace without those labels are never touched. One that is still being deleted after
+    five minutes is named in the API log (`a project's sandbox namespace is still being deleted`) and the off goes
+    on: it ends when its last pod is confirmed gone, which for a machine that no longer answers is when the off
+    has deleted that machine. With `separate` the namespaces go with the cluster, as before.
+  - *After sandboxes are built again* a project attached before has no namespace until its first sandbox create.
+    On a shared cluster its read then answered 403; it is now "no sandboxes" when a read of the namespace itself
+    says it does not exist, and still an error in a namespace that exists.
+  - *What a site that ran the off of v0.12.0-rc.2 gets at the upgrade:* nothing to do by hand. When the API
+    starts it gives every DISABLED sandbox provider that carries no mark yet, of an installation that records no
+    built sandboxes (`status.sandbox` is empty, or the installation is gone), the same write, with the time of that
+    start (the time of the off is recorded nowhere), and logs one INFO line per provider. The first deletion sweep
+    after it finishes a project left in `DELETE_IN_PROGRESS`, and the rows that were left RUNNING are archived at
+    their timeout, or at that start for one whose timeout had not come yet. A provider whose installation records
+    built sandboxes, one that is not DISABLED, and one that carries the mark already is not touched. The
+    namespaces such an off left on a shared platform cluster stay until the next off, or are deleted by
+    hand (`kubectl delete namespace sb-<project>`); no pod runs in them, the sandbox machines are gone.
+  - *Still not in this release:* no route detaches a project from a provider. A project stays attached to the
+    disabled sandbox provider after an off, and is attached again to the same row when sandboxes come back.
+  - Shown in unit tests of the run on fakes of the seed and the platform cluster, and in an integration test that
+    builds the state the lab was left in (a project in `DELETE_IN_PROGRESS`, a row still RUNNING, a kubeconfig
+    that answers 401) with the production sandbox service on PostgreSQL. Not run on a lab.
 - **A release that changed only the load balancer controller reached no cluster by itself.** The tenant's cluster
   page offered "Platform update available" only when the cluster's chart version differed from the provider's, and
   the operator's **Bump all** skipped every cluster whose chart was the provider's. The controller's image is pinned
