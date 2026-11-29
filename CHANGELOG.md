@@ -22,8 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **The billing engine can charge a resource by its running intervals**, for a resource that stops and starts
-  while its row lives. Nothing uses it yet: no provider sets the new fields, and a resource that sets none of them
-  is charged exactly as before. Three optional fields on a billing resource (`pkg/billingapi/resource.go`), all
+  while its row lives. Its one user is the function meter (below); a resource that sets none of the new fields is
+  charged exactly as before. Three optional fields on a billing resource (`pkg/billingapi/resource.go`), all
   omitted from the charge request when unset: `chargeFrom` (a minute or hour pass counts from the later of the bill
   item's watermark and the start of the running interval, cut to the unit, so the idle time between two intervals
   is not billed), `variableRate` (no money cap on minute and hour passes for a resource whose rate changes; the
@@ -36,8 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   billable type through 23 passes on PostgreSQL (a repeated pass, passes out of order, a stale meter, an archived
   row, the month-closing passes) and compares every bill after every pass, to the last decimal, with a result
   recorded from the engine before this change; `internal/platform/pricing/bill_legacy_test.go` compares the
-  accrual as it was with the engine over 2,000 random pass sequences. Not run on a lab or a site: the engine has
-  no caller of the new fields outside the tests.
+  accrual as it was with the engine over 2,000 random pass sequences. Not run on a lab or a site: its one caller,
+  the function meter, has nothing to charge until functions can be switched on.
 
 - **Serverless functions: scale to zero, wake, and the jobs that keep record and cluster equal (cannot be
   switched on yet)** ([managed-functions.md](docs/managed-functions.md)). The part of functions that acts by
@@ -118,6 +118,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     the old one at their start, and a digest of the domain, the URL and the CA. The token is never a chart value.
   Rendered and run through the API server's CEL in tests only (`internal/cloud/sandbox/chart_functions_test.go`,
   `test/policy`): none of it has been applied to a cluster from this chart.
+
+- **Functions are billed per minute while instances run** (billing resource type `function`,
+  `internal/cloud/billingresource/function.go`; [billing.md](docs/billing.md), "Functions"). Nothing is billed
+  yet on any site: no function can be created until functions can be switched on.
+  - **What is billed.** One item per function per monthly bill: the wall minutes in which at least one instance
+    ran, each running interval from the minute it started to its end rounded up to whole minutes, at least one,
+    at `vcpus` and `ram_gb` of all running instances. Nothing at zero instances or while suspended; a start nobody
+    has seen serving is held and billed from its start once it serves, and one the portal ends as void is billed
+    nothing. An interval no pass saw stopped is still billed to its end, at the count and size it ran with; a
+    minute two intervals share is billed once. A deleted function's last interval is billed once; nothing after
+    its project has left `ENABLED`. A function that did not run in a month has no item on that month's bill.
+  - **A sandbox provider whose cluster was not listed for 30 minutes** (`cloud.MeterStaleAfter`, the function
+    sync's heartbeat) has its function time written off, as a stale Proxmox provider's: a function recorded
+    running on a cluster nobody sees is billed at its last count for 30 minutes at most. Its sandboxes do not
+    depend on that heartbeat.
+  - **The month-end forecast** projects a running function to the end of its idle time when the reaper takes it
+    to zero, and to the month end when it keeps a floor of one; ended intervals are not projected.
+  - **The price.** The seed's rule `function: CPU + RAM per minute` holds the sandbox price of 2026-11-28, `vcpus`
+    0.00142 and `ram_gb` 0.00018 per minute: one instance of 250m and 256 MiB is 0.0004 a minute, invoiced 0.00
+    at 12 minutes in a month or less and 0.01 from 13 (a function item is not summed with others).
+    `seed-operator.py` now writes the `function` rules into the plan (`RULE_TYPES`); a site that offers no
+    functions has no `FUNCTION` row for it to bill. An existing site gets no function rule by itself: add it
+    before functions go live, since a rule added later bills running functions back to the cycle start.
+    [pricing-rate-card.md](docs/pricing-rate-card.md#functions-the-sandbox-price).
+  - What shows it: `test/integration/function_billing_test.go` charges each case through the charge job on
+    PostgreSQL at the seed's rule, to the cent (3 + 2 minutes, a suspended cycle, a count that changes inside a
+    minute, a shared minute, an interval between two passes, a delete, a project delete, an interval across 00:00
+    on the 1st, a billing profile suspended for an hour, a stop before the start, a rule added mid-month, a void
+    start, a held start, a stale heartbeat, the external charge request, an item below 0.005 at the send, the
+    forecast); `internal/cloud/billingresource/function_test.go` runs the provider through the engine pass by
+    pass; `test/integration/billing_equality_test.go` gains a function on a second profile, and its recorded bills
+    only gained lines. Not run on a lab or a site.
 
 ### Changed
 

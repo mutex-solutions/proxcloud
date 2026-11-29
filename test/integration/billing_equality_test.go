@@ -114,6 +114,32 @@ func TestBillingEquality(t *testing.T) {
 	}
 	put("sbx-snap", cloud.TypeSandboxSnapshot, tp(at(9, 25, 0)), map[string]any{"name": "sbx-snap", "kind": "pause", "sizeGB": 2, "createdAt": stamp(at(9, 25, 0))})
 
+	// A function runs on a sandbox provider and is charged to a second profile, so every recorded line of the first
+	// stays as it was: the second profile's bills follow the first's after each pass. It runs at two instances since
+	// 9:41:07, after an interval at one that ended at 9:33:40, and stops at 12:04:30 (see the passes).
+	profile2 := mustInsertID(t, db, "billingProfile", pgdoc.M{
+		"status": billing.StatusActive, "currency": "USD", "pricePlanConfig": pgdoc.M{"includePublicPricePlans": true},
+	})
+	org2 := mustInsertID(t, db, "organization", pgdoc.M{"name": "acme-fn", "billingProfileId": profile2})
+	project2 := mustInsertID(t, db, "project", pgdoc.M{
+		"name": "p2", "status": project.StatusEnabled, "organizationId": org2,
+		"memberships": []any{}, "services": []any{pgdoc.M{"serviceId": "svc-sbx"}},
+	})
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "svc-sbx", "type": externalservice.TypeCloud, "name": "sbx", "config": pgdoc.M{"provider": "sandbox"}})
+	fnData := map[string]any{"name": "fn-eq", "cpuMillis": 500, "memoryMi": 1024, "instances": 2, "billedInstances": 2, "status": "RUNNING",
+		"runningSince": stamp(at(9, 41, 7)), "readyAt": stamp(at(9, 41, 10)),
+		"endedIntervals": []any{map[string]any{"from": stamp(at(9, 30, 10)), "to": stamp(at(9, 33, 40)), "instances": 1, "cpuMillis": 250, "memoryMi": 512}}}
+	putFn := func() {
+		t.Helper()
+		res, err := cloudRepo.Insert(ctx, &cloud.CloudResource{ExternalID: "fn-eq", ServiceID: "svc-sbx", ProjectID: project2, Type: cloud.TypeFunction,
+			Region: "r1", Data: fnData, CreatedAt: tp(at(9, 30, 0)), UpdatedAt: tp(at(9, 30, 0))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		names[res.ID] = "fn-eq"
+	}
+	putFn()
+
 	// Traffic of vm-active: the month's total, and the next month's doc, which the closing pass must not read.
 	october, november := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	traffic := func(cycle time.Time, id, mb string) string {
@@ -146,7 +172,7 @@ func TestBillingEquality(t *testing.T) {
 	own := map[string]string{
 		"instance": "vcpus", "volume": "size", "image": "size_gb", "kubernetes_cluster": "cp_replicas",
 		"database_cluster": "vcpus_total", "bucket": "size_gb", "share": "quota_gb", "server_protection": "size_gb",
-		"server_snapshot": "size_gb", "sandbox": "vcpus", "sandbox_snapshot": "size_gb",
+		"server_snapshot": "size_gb", "sandbox": "vcpus", "sandbox_snapshot": "size_gb", "function": "vcpus",
 	}
 	catalog := billingresource.Catalog()
 	for _, typ := range catalog {
@@ -190,6 +216,7 @@ func TestBillingEquality(t *testing.T) {
 			cloud.TypeShare:             billingresource.NewShareProvider(),
 			cloud.TypeSandbox:           billingresource.NewSandboxProvider(),
 			cloud.TypeSandboxSnapshot:   billingresource.NewSandboxSnapshotProvider(),
+			cloud.TypeFunction:          billingresource.NewFunctionProvider(),
 		},
 	})
 
@@ -199,8 +226,10 @@ func TestBillingEquality(t *testing.T) {
 	// the pass is meant to find it stale.
 	pass := func(unit string, now time.Time, note string, heartbeatAge time.Duration) {
 		t.Helper()
-		if err := cloudRepo.SetMeterFields(ctx, "svc-pve", pgdoc.M{"lastOkAt": now.Add(-heartbeatAge)}); err != nil {
-			t.Fatal(err)
+		for _, svc := range []string{"svc-pve", "svc-sbx"} {
+			if err := cloudRepo.SetMeterFields(ctx, svc, pgdoc.M{"lastOkAt": now.Add(-heartbeatAge)}); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if err := driver.Charge(ctx, unit, now); err != nil {
 			t.Fatalf("pass %d (%s %s): %v", n+1, unit, stamp(now), err)
@@ -208,6 +237,8 @@ func TestBillingEquality(t *testing.T) {
 		n++
 		fmt.Fprintf(&got, "== pass %02d: %s at %s (%s)\n", n, unit, stamp(now), note)
 		got.WriteString(dumpBills(t, db, profileID, names))
+		got.WriteString("-- the profile of the function\n")
+		got.WriteString(dumpBills(t, db, profile2, names))
 	}
 	const fresh, stale = time.Minute, 31 * time.Minute
 	minute, hour, month := pricing.TimeUnitMinute, pricing.TimeUnitHour, pricing.TimeUnitMonth
@@ -229,6 +260,10 @@ func TestBillingEquality(t *testing.T) {
 	pass(hour, at(12, 0, 4), "stale on an hour pass", stale)
 	pass(minute, at(12, 2, 4), "after recovery", fresh)
 
+	// The function stops at 12:04:30: its interval since 9:41:07 is billed to 12:05.
+	fnData["instances"], fnData["status"], fnData["stoppedAt"] = 0, "IDLE", stamp(at(12, 4, 30))
+	fnData["endedIntervals"] = []any{map[string]any{"from": stamp(at(9, 41, 7)), "to": stamp(at(12, 4, 30)), "instances": 2, "cpuMillis": 500, "memoryMi": 1024}}
+	putFn()
 	if err := cloudRepo.DeleteAndArchive(ctx, volArchived, at(12, 5, 40)); err != nil { // off the minute and the hour
 		t.Fatal(err)
 	}

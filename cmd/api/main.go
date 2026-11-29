@@ -657,18 +657,7 @@ func run() error {
 		Pricing:          pricingRepo,
 		Engine:           pricing.NewEngine(nil),
 		Cloud:            cloudRepo,
-		Registry: map[string]billingresource.Provider{
-			cloud.TypeServer:            billingresource.NewServerProvider(metricsRepo),
-			cloud.TypeVolume:            billingresource.NewVolumeProvider(),
-			cloud.TypeFloatingIP:        billingresource.NewFloatingIPProvider(),
-			cloud.TypeImage:             billingresource.NewImageProvider(),
-			cloud.TypeKubernetesCluster: billingresource.NewKubernetesClusterProvider(),
-			cloud.TypeDatabaseCluster:   billingresource.NewDatabaseClusterProvider(),
-			cloud.TypeBucket:            billingresource.NewBucketProvider(),
-			cloud.TypeShare:             billingresource.NewShareProvider(),
-			cloud.TypeSandbox:           billingresource.NewSandboxProvider(),
-			cloud.TypeSandboxSnapshot:   billingresource.NewSandboxSnapshotProvider(),
-		},
+		Registry:         billingRegistry(metricsRepo),
 	})
 	// Month-end cost forecast on the cost-info reads: the charge job's own resolution and rating,
 	// read-only (billing/forecast.go), cached 60 s per profile with one resolution in flight and a
@@ -2075,4 +2064,21 @@ func (a attachingNotifier) SendTemplateWithAttachments(ctx context.Context, key 
 		out = append(out, mail.Attachment{Filename: at.Filename, ContentType: at.ContentType, Data: at.Data})
 	}
 	return a.Service.SendTemplateWithAttachments(ctx, key, to, vars, out)
+}
+
+// billingRegistry is the charge job's registry: the billing provider of each cloud row type that is billed.
+func billingRegistry(metricsRepo *metrics.Repo) map[string]billingresource.Provider {
+	return map[string]billingresource.Provider{
+		cloud.TypeServer:            billingresource.NewServerProvider(metricsRepo),
+		cloud.TypeVolume:            billingresource.NewVolumeProvider(),
+		cloud.TypeFloatingIP:        billingresource.NewFloatingIPProvider(),
+		cloud.TypeImage:             billingresource.NewImageProvider(),
+		cloud.TypeKubernetesCluster: billingresource.NewKubernetesClusterProvider(),
+		cloud.TypeDatabaseCluster:   billingresource.NewDatabaseClusterProvider(),
+		cloud.TypeBucket:            billingresource.NewBucketProvider(),
+		cloud.TypeShare:             billingresource.NewShareProvider(),
+		cloud.TypeSandbox:           billingresource.NewSandboxProvider(),
+		cloud.TypeSandboxSnapshot:   billingresource.NewSandboxSnapshotProvider(),
+		cloud.TypeFunction:          billingresource.NewFunctionProvider(),
+	}
 }

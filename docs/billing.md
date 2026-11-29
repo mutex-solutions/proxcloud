@@ -127,6 +127,7 @@ attribute schema (`BillingResourceType`):
 | `share` | `ShareProvider` (`share.go`) | `protocol`, `size_gb` (used), `quota_gb` (allocated) | — |
 | `sandbox` | `SandboxProvider` (`sandbox.go`) | `template`, `status`, `vcpus`, `ram_gb`, `gpu_count`, `gpu_model`. Priced with `minute` rules, from the minute the sandbox became RUNNING to its end rounded up to whole minutes (at least one) | while PENDING (no item at all) |
 | `sandbox_snapshot` | `SandboxSnapshotProvider` (`sandboxsnapshot.go`) | `kind` (`pause` or `snapshot`), `size_gb`. From the moment it is stored until it is deleted | — |
+| `function` | `FunctionProvider` (`function.go`) | `status`, `vcpus` and `ram_gb` (one instance's size times the running count), `instances`, `gpu_count` and `gpu_model` (always 0 and empty). Priced with `minute` rules, charged by its running intervals (below): the wall minutes with at least one instance, each interval from the minute it started to its end rounded up to whole minutes, at least one | at zero instances; while a start has not been seen serving (billed back from its start once it has); a start ended as void; a provider whose function sync has not listed its cluster for 30 minutes (written off, see *Metering staleness*) |
 
 Every resource additionally gets `region` and `service_id` stamped in (so plan
 filters on those resolve) and `createdAt` (drives mid-month proration) — see
@@ -165,7 +166,7 @@ Rounding is deliberate and centralized in `pricing/mathctx.go`:
 |---|---|---|
 | `divDecimal128` | 34 significant digits, HALF_EVEN (banker's) | month-proration per-hour division; percentage modifier `÷100` |
 | `percentFraction` / `divMathCtx2` | 2 significant digits, HALF_UP | tax percentage `÷100`; savings-discount fractions |
-| `scaleHalfUp` | scale 2, HALF_UP | final amounts, applied-credit sub-docs, unpaid total. At the send every item is rounded by itself, with one addition: what the `sandbox` items that round to 0.00 accrued is summed per project and added as one item, rounded once (`ScaleUpItems`), so many short sandboxes are not invoiced nothing |
+| `scaleHalfUp` | scale 2, HALF_UP | final amounts, applied-credit sub-docs, unpaid total. At the send every item is rounded by itself, with one addition: what the `sandbox` items that round to 0.00 accrued is summed per project and added as one item, rounded once (`ScaleUpItems`), so many short sandboxes are not invoiced nothing. A `function` item is not summed: it stays its own line |
 | `scaleTotal` | scale 4, HALF_UP | balance / due totals |
 | `round16` | scale 16, HALF_UP | the running bill-item accrual |
 
@@ -287,8 +288,8 @@ stops and starts while its row lives (one that scales to zero) must be charged f
 only, on one bill item. The watermark alone cannot do that: it moves only when a pass charges or
 skips, never with the clock, so after an idle hour the next pass would count the hour. Three optional
 fields on the billing resource (`pkg/billingapi/resource.go`, copied by `pricing.FromAPIResource`)
-say what such a resource needs. **No provider sets them yet**; a resource that sets none of them is
-charged exactly as before, and serializes as before (all three are `omitempty`).
+say what such a resource needs. The `function` provider sets them (*Functions*, below); a resource that sets
+none of them is charged exactly as before, and serializes as before (all three are `omitempty`).
 
 | Field | What it says | What the engine does with it |
 |---|---|---|
@@ -336,9 +337,44 @@ stale meter, an archived row, the month-closing passes, the first passes of the 
 compares every bill after every pass with `testdata/billing_equality.golden.txt`: each applied
 amount as an exact decimal, each counter, each watermark. The golden was written by the engine
 before these fields existed. It is rewritten (`-update`) only when a bill is meant to change, and
-its diff is then the change to review; a new billable type adds a row to the fixture.
+its diff is then the change to review; a new billable type adds a row to the fixture. The function,
+the one type that sets the fields, is charged to a second profile whose bills follow the first's in
+the golden: adding it added lines and changed none.
 `pricing/bill_legacy_test.go` keeps that engine's accrual as a test-only copy and compares it with
 the engine over random pass sequences.
+
+#### Functions
+
+`FunctionProvider` (`internal/cloud/billingresource/function.go`) reads the `FUNCTION` row the
+portal writes with every boundary of a running interval (`internal/platform/project`,
+`functionRowData`; [managed-functions.md](managed-functions.md)) and hands the engine:
+
+- the running or last interval with `chargeFrom` = `runningSince` and `variableRate`, at the
+  running count, or once stopped at `billedInstances` with `deletedAt` = the minute of
+  `runningSince` plus the runtime rounded up (a `stoppedAt` before `runningSince` is one minute);
+- every ended interval the row still keeps (`endedIntervals`, ten minutes) ahead of it, oldest
+  first, as an `earlierInterval` resource at the count and size it ran with. The row's own interval,
+  once stopped, is the last of them and is returned once;
+- `notEligibleForBilling` without `skipInterval` while it runs and `readyAt` is unset: a start
+  nobody has seen serving is held, then billed from `runningSince` once it is stamped. A start the
+  portal ends as void leaves no `runningSince`, and nothing of it is billed;
+- nothing for an interval that ended before the bill's cycle began: a function that did not run in
+  a month (idle, suspended) has no item on that month's bill.
+
+The invoice line: one item per function per monthly bill. Its minutes are the wall minutes in which
+at least one instance ran; its amount is the sum per minute pass at the count that pass saw, so
+the minutes times the size shown does not always give the amount. A count that changes between two
+passes is billed from the pass that sees it; a minute an ended interval shares with the next one is
+charged once, at the first one's count and size. A deleted function's row is archived with
+`stoppedAt` and charged to that end on the next pass, once; a project that has left `ENABLED` is
+not charged at all. At the seed's rule (vcpus 0.00142, ram_gb 0.00018 per minute) one instance of
+250m and 256 MiB is 0.0004 a minute: a function item is not summed with others (`ScaleUpItems`
+sums sandbox items only), so it is invoiced 0.00 at 12 minutes in a month or less and 0.01 from 13.
+Without a `function` rule nothing is charged and no watermark moves (an item is opened at zero): a
+rule added later bills a running function back to the cycle start or to its start, whichever is
+later. `test/integration/function_billing_test.go` charges each of these cases through the charge
+job on PostgreSQL, to the cent at the seed's rule; `function_test.go` carries the provider's own
+cases through the engine pass by pass.
 
 ### Month-end forecast
 
@@ -359,7 +395,11 @@ at the time-unit limit and the item cap.
   adds its amount once if it has not been charged this month (normally it has, up front).
 - A resource charged by its running intervals is projected from `chargeFrom` cut to the unit when
   that is after the watermark, and without the item cap on `minute` and `hour` rules when it is
-  `variableRate` (`ForecastResource.ChargeFrom`, `.VariableRate`), like the charge.
+  `variableRate` (`ForecastResource.ChargeFrom`, `.VariableRate`), like the charge. Its earlier
+  intervals are not projected (the next pass charges them, and the running interval already holds
+  a minute it shares with them). A running function the reaper takes to zero stops at the end of its
+  idle time after its last activity (`lastActiveAt` plus its idle seconds, on the charge's minute
+  rounding); one kept at a floor of one instance runs to the month end.
 - **Only what keeps accruing** is projected: an ineligible resource (a server in `BUILD`/`ERROR`) and a
   deleted one add nothing more; an ended or timed sandbox stops at its end. A suspended profile or a
   disabled project projects nothing: forecast = current.
@@ -397,6 +437,13 @@ not answer the cache keeps its last-known state and billing goes on from it. Pas
 instead of being back-billed on recovery. The same moment raises the alert: an `ERROR` log
 line with `alert=pve_metering_stale` and a `METERING_STALE` audit event, once per outage,
 closed by `METERING_RECOVERED`.
+
+A sandbox provider's heartbeat is the function sync's (`functionDeploySync` stamps `lastOkAt` after
+each good list of the provider's function Deployments). Past the same 30 minutes its `function`
+resources, and only those, are rated `NotEligibleForBilling` + `SkipInterval`: a function recorded
+running on a cluster nobody can see is billed at its last known count for 30 minutes at most, then
+written off until the sync lists the cluster again. Its sandboxes are read by their own job and do
+not depend on it. A provider the sync never stamped is not stale.
 
 ### Charge-time bill adjustments
 

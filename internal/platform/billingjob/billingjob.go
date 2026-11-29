@@ -310,7 +310,8 @@ func (s *Service) activeProjectsWithServices(ctx context.Context, billingProfile
 // up front when first rated, so an archived row owes it nothing.
 //
 // While the provider's state is stale nothing it reports is billed and the elapsed time is written
-// off: the resources behind that time could not be observed (plan decision 12).
+// off: the resources behind that time could not be observed (plan decision 12). For a sandbox
+// provider that is its function rows only.
 func (s *Service) billingResources(ctx context.Context, bc pricing.BillingContext, projects []project.Project, es *externalservice.ExternalService, timeUnit string, cycleStart, cycleTimestamp time.Time) ([]*billingapi.BillingResource, error) {
 	out := []*billingapi.BillingResource{}
 	pbc := pricing.ToAPIBillingContext(bc)
@@ -343,6 +344,24 @@ func (s *Service) billingResources(ctx context.Context, bc pricing.BillingContex
 		if state.Stale(cycleTimestamp) {
 			for _, b := range out {
 				b.NotEligibleForBilling, b.SkipInterval = true, true
+			}
+		}
+	}
+	// A sandbox provider's heartbeat is the function sync's: it is stamped after each good list of the provider's
+	// function Deployments. Only its function rows rest on that list, so only they are written off while it is stale
+	// (a function recorded running on a cluster nobody can see is billed for up to 30 minutes at its last count, then
+	// not any more). Its status is not asked: a disabled provider's functions are at zero, and one that is not would
+	// otherwise bill without end.
+	if es.IsSandbox() {
+		state, err := s.d.Cloud.MeterState(ctx, serviceID)
+		if err != nil {
+			return nil, err
+		}
+		if state.Stale(cycleTimestamp) {
+			for _, b := range out {
+				if b.ResourceType == "function" {
+					b.NotEligibleForBilling, b.SkipInterval = true, true
+				}
 			}
 		}
 	}

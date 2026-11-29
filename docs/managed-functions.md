@@ -277,8 +277,9 @@ such a function "running" for as long as its callers retry.
   record and the row say zero from that moment; the deploy sync repeats the call until the Deployment is at
   zero. For the time between, instances may run that nothing bills.
 - **The meter heartbeat** of the provider (`meterState.lastOkAt`) moves only when the deploy sync listed the
-  provider's Deployments. Nothing reads it for functions yet: the meter that writes off the time of a provider
-  not seen for 30 minutes is not built.
+  provider's Deployments. The charge reads it: once it is 30 minutes old (`cloud.MeterStaleAfter`) the provider's
+  function time is written off until the sync lists the cluster again, so a function recorded running on a cluster
+  nobody sees is billed for 30 minutes at its last count at most. Its sandboxes do not depend on it.
 - **A platform run that deletes the cluster** ends the intervals first: `EndFunctions` ends every running
   interval of a provider in the records without any cluster call, and `FunctionsExist` tells whether a provider
   holds a function record. Both are in the portal for the platform run to call; nothing calls them yet.
@@ -332,7 +333,7 @@ public endpoint or a hostname. A secret value and a registry password given to a
 conversation. The tool dispatch writes no log line of a call; the request it makes is logged like any API
 request (method and path), never its body.
 
-## The record, the cloud row, and what billing will read
+## The record, the cloud row, and what billing reads
 
 - `functions`: one record per function (configuration, host, the sealed values, the deployment that serves and
   the one in progress, the instance count, the running intervals). `function_deployments`: one per rollout.
@@ -343,7 +344,7 @@ request (method and path), never its body.
   `url`, `image`, `cpuMillis`, `memoryMi`, `instances`, `billedInstances`, `status`
   (`RUNNING`, `IDLE`, `SUSPENDED`, `DELETED`), `runningSince`, `readyAt`, `stoppedAt`, `endedIntervals
   [{from, to, instances, cpuMillis, memoryMi}]` (kept ten minutes).
-- **`readyAt` is what a meter must wait for.** A running interval without it is one nobody has seen serve: it
+- **`readyAt` is what the meter waits for.** A running interval without it is one nobody has seen serve: it
   is charged from `runningSince` once `readyAt` is stamped, or once it ends some other way than as void. A void
   interval leaves no `runningSince` and no `stoppedAt` on the row, and no entry in `endedIntervals`.
 - **The record and its row change in one transaction**, at every boundary of a running interval, at every
@@ -355,14 +356,22 @@ request (method and path), never its body.
   the project's function namespace on each sandbox provider that has a placement (one with no placement holds no
   namespace and is not asked); where a namespace cannot be deleted nothing is
   dropped, the project stays in deletion and the deletion job tries again.
-- **Nothing bills a function yet.** No billing resource reads `FUNCTION` rows in this release.
+- **The meter** is `internal/cloud/billingresource/function.go`, billing resource type `function`, priced with
+  `minute` rules on `vcpus` and `ram_gb` (one instance's size times the count). One item per function per bill:
+  its minutes are the wall minutes with at least one instance, and the amount is added up per minute pass at the
+  count that pass saw, so the minutes times the size shown does not always give the amount. Each interval is
+  charged from the minute it started to its end rounded up to whole minutes, at least one; an interval that ended
+  is charged at the count and size it ran with, also when no pass saw it stopped (`endedIntervals`); a minute two
+  intervals share is charged once, at the first one's count and size. A deleted function's archived row is charged
+  to the end of its last interval, once; nothing is charged once its project has left `ENABLED`. A function that
+  did not run in a month has no item on that month's bill. Without a `function` price rule nothing is charged. The
+  seed's rule is the sandbox price (`docs/pricing-rate-card.md`); an item below 0.005 stays its own line. The
+  rules for the charge engine: `docs/billing.md`, "Resources charged by their running intervals".
 
 ## What is not built yet
 
 Each of these is a later part of the same work; until all are in, functions cannot be switched on.
 
-- **Billing**: the meter of `FUNCTION` rows, its rule for a provider whose cluster was not seen (the heartbeat
-  above), and its price rule.
 - **The cluster's side of a platform**: the role `proxcloud-function-namespace`, the policies and the proxy's
   function mode are in the sandbox chart's source (0.2.0, behind `functions.enabled`, #510), which no BOM pins; the
   platform run that sets them up, mints the function wake token and calls `EndFunctions` before it deletes a
