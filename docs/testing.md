@@ -33,9 +33,10 @@ integration`), so they are excluded from `go test ./...` and only run when you
 ask for them:
 
 ```sh
-# Hosted CI runs both of these:
+# Hosted CI runs these (its second line names more tests of the package: .github/workflows/test.yml):
 go test -tags=integration ./test/integration/... ./cmd/api/...
 go test -tags=integration ./internal/platform/project -run '^TestBuildArchiveSurvivesCleanupAndRestart$'
+go test -race -tags=integration ./internal/platform/project -run '^TestFunction'
 # make test-integration runs the test/integration package subset
 ```
 

@@ -38,6 +38,21 @@ invoice line) at the price the owner decided on 2026-11-28.
   that billing is not built.
 - `c4-code.md` C4.4: the registry row names `function`, and a row for `FunctionProvider`. No diagram changes:
   the provider sits in the existing "billingresource providers" and "billingresource registry" nodes.
+## 2026-11-30: the rollout poller of a function is handed its period and bound (#554, test harness, no new element)
+
+**What changed:** no component, container, route or relation.
+
+- `startDeployment` (`internal/platform/project/cloud_function_deploy.go`) reads `functionPollEvery` and
+  `rolloutTime(functionRolloutBound, instances)` where it starts the poller, in the request's goroutine, and passes
+  them to `watchDeployment(fs, dep, bound, period)`. The poller reads no package variable. The values are the same.
+- `.github/workflows/test.yml`: the function integration line runs with `-race`. `docs/testing.md` lists it.
+
+**Why:** the tests set and restore those two variables (`newFnEnv`) while a poller started by the same or an earlier
+test read them, so `go test -race` failed every function test (finding 3 of the review of #518). Per-handler fields
+were not taken: the poller would still read them, and two tests change them in the middle
+(`TestFunctionPollerAndBackstop`, `TestFunctionScaleRolloutTime`).
+
+**Diagrams updated:** none. [c3-components.md](c3-components.md) names `watchDeployment` without its parameters.
 
 ## 2026-11-30: PR #510, the sandbox chart carries the function objects (off: `functions.enabled` is false and nothing pins 0.2.0)
 
