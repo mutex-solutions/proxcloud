@@ -20,7 +20,7 @@
     - name: Check the sandbox network settings
       vars:
         avoid: {services.network: "{{ svc_net }}", network.blocked_cidrs: "{{ pc.network.blocked_cidrs }}", network.public.cidr: "{{ pc.network.public.cidr | default('') }}"}
-        problem: "{{ net | pc_sandbox_net_problem(pc.network.cidr_pool, avoid) }}"
+        problem: "{{ net | pc_sandbox_net_problem(pc.network.cidr_pool, avoid, pc.sandbox.nodes.count | int + pc.sandbox.system_nodes.count | int) }}"
       ansible.builtin.assert: {that: problem == '', fail_msg: "{{ problem }}", quiet: true}
     # Tenants reach the services network, so the PVE isolation rules leave it open to the workers too; only the
     # guardrail keeps a sandbox pod off the control-plane APIs and the database load balancers.
@@ -364,7 +364,8 @@
         mode: preserve
     # The README's apply order. check-ipv4-only.sh stops the stage before agent-sandbox and the guardrail if IPv6 is on.
     # The workers join with the proxcloud.io/unsecured taint, which only the portal's sync takes off (after stage 60),
-    # so nothing here waits for a Deployment: the agent-sandbox controller and CoreDNS schedule once a worker is fenced.
+    # so nothing here waits for a Deployment: CoreDNS schedules once a worker is fenced, the agent-sandbox controller once
+    # a worker of the system group is.
     - name: Apply the runtime, the guardrail and the portal's identity
       ansible.builtin.shell: |
         set -euo pipefail
@@ -397,6 +398,11 @@
         done
         ./check-ipv4-only.sh
         kubectl apply --server-side -f agent-sandbox/sandbox-with-extensions.yaml
+        # The controller may create pods in every namespace, and so reach every Secret: the system group alone, as the
+        # sandbox chart places it (docs/managed-sandbox.md §4.5). Until a system worker is fenced it waits, as it did.
+        kubectl -n agent-sandbox-system patch deploy agent-sandbox-controller --type merge -p '{"spec":{"template":{"spec":{
+          "nodeSelector":{"node-restriction.kubernetes.io/proxcloud-system":"true"},
+          "tolerations":[{"key":"proxcloud.io/sandbox-system","operator":"Exists","effect":"NoSchedule"}]}}}}'
         kubectl apply -f network-policy.yaml -f rbac.yaml
       args: {executable: /bin/bash, chdir: /root/sandbox-bundle}
       environment:
@@ -404,7 +410,9 @@
         # envd + sandbox-init, which node-setup's init container installs on every node (SB5); only where stage 60 turns
         # envd on (a sandbox domain). The image is published from the release after v0.3.28; set sandbox.runtime_image
         # to run this stage from main before that release.
-        WORKER_COUNT: "{{ pc.sandbox.nodes.count | int }}"
+        # Both groups: on a site that had no system group, its machines join during this stage, and the IPv6 check
+        # below counts every Node.
+        WORKER_COUNT: "{{ pc.sandbox.nodes.count | int + pc.sandbox.system_nodes.count | int }}"
         ALLOW_SUID: "{{ 'true' if (pc.sandbox.allow_suid | default(true) | bool) else 'false' }}"
         RUNTIME: "{{ pc.sandbox.runtime_image or (pc.images.registry ~ '/proxcloud-sandbox-runtime:' ~ pc_ver.proxcloud) }}"
       changed_when: false
