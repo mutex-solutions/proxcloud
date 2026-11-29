@@ -4,6 +4,25 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-11-30: no function service for a sandbox provider with no placement (functions, no new element)
+
+**What changed:** no component, container, route or relation.
+
+- `internal/platform/project/cloud_function.go`: `functionSvc` returns `errNoPlacement` (an `ErrDisabled`) with the
+  provider, and builds no service, when `SandboxOffSince` reports no placement. `functionOf` takes that as a function
+  read from its records (`c.fs` nil); `functionLive`, `functionDelete` and `functionLogs` ask no cluster then.
+- `internal/platform/project/cloud_function_scale.go`: `DeleteProjectFunctions` skips the namespace delete for such a
+  provider and drops the records and rows as before; the reaper logs nothing for it.
+- `internal/platform/project/cloud_function_integration_test.go`: `TestFunctionNoPlacement`.
+
+**Why:** the off of sandboxes takes the provider's identity away, and the function side still built a service from
+it for every call. Each tenant call of a function route logged an ERROR (drills of v0.12.0-rc.3 and v0.12.0), and a
+project with a function on that provider could not be deleted. The sandbox side already treats such a provider as
+holding nothing on a cluster (2026-11-28, #524); the function side now does the same, at the one function every
+caller goes through.
+
+**Diagrams updated:** `c3-components.md` (C3e: the row "Functions, portal side", one sentence).
+
 ## 2026-11-29: functions scale to zero and wake, and two jobs keep record and cluster equal (#518, v0.13.0, cannot be switched on)
 
 **What changed**

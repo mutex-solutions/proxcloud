@@ -39,6 +39,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -470,9 +471,15 @@ func (c *fnCaller) view(fn *functionDoc, ready int) functionView {
 	return v
 }
 
+// errNoPlacement is functionSvc's ErrDisabled for a sandbox provider with no placement (sandboxes switched off:
+// externalservice.SandboxOffSince). No cluster holds anything of it and none is asked: its functions are read and
+// deleted from their records alone.
+var errNoPlacement = fmt.Errorf("%w: sandboxes are switched off, so the provider has no cluster", function.ErrDisabled)
+
 // functionSvc builds the function service of one location (a sandbox provider), whether or not the location offers
 // functions (functionsOffered): what already runs there must stay stoppable and deletable. ErrDisabled when the
-// service is not a sandbox provider.
+// service is not a sandbox provider; errNoPlacement, with the provider, when it has no placement (its identity is
+// gone, so a service built for it could only fail).
 func (h *Handler) functionSvc(ctx context.Context, serviceID string) (*externalservice.ExternalService, *function.Service, error) {
 	es, err := h.esSvc.Get(ctx, serviceID)
 	if err != nil {
@@ -480,6 +487,9 @@ func (h *Handler) functionSvc(ctx context.Context, serviceID string) (*externals
 	}
 	if es == nil || !es.IsSandbox() {
 		return nil, nil, function.ErrDisabled
+	}
+	if _, off := es.SandboxOffSince(); off {
+		return es, nil, errNoPlacement
 	}
 	fs, err := h.functionFor(es)
 	return es, fs, err
@@ -536,7 +546,8 @@ func (c *fnCaller) offered(w http.ResponseWriter) bool {
 }
 
 // functionOf loads the function named in the URL, 404 unless it is this project's, and switches the caller to the
-// location the function lives on, offered or not.
+// location the function lives on, offered or not. On a provider with no placement c.fs is nil: nothing of the
+// function is on a cluster, and it is read and deleted from its records.
 func (h *Handler) functionOf(w http.ResponseWriter, r *http.Request, c *fnCaller) (*functionDoc, bool) {
 	var fn functionDoc
 	id := chi.URLParam(r, "fn")
@@ -548,7 +559,7 @@ func (h *Handler) functionOf(w http.ResponseWriter, r *http.Request, c *fnCaller
 		}
 		if found && fn.ProjectID == c.proj.ID {
 			es, fs, err := h.functionSvc(r.Context(), fn.ServiceID)
-			if err != nil {
+			if err != nil && !errors.Is(err, errNoPlacement) {
 				slog.Error("function: build service", "service", fn.ServiceID, "function", fn.ID, "err", err)
 				httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "functions are not available")
 				return nil, false
@@ -705,7 +716,7 @@ func (h *Handler) functionList(w http.ResponseWriter, r *http.Request) {
 
 // functionLive renders one function with its live state off the cluster.
 func (h *Handler) functionLive(ctx context.Context, c *fnCaller, fn *functionDoc) functionView {
-	if fn.CurrentDeploymentID == "" && fn.DeployingID == "" { // nothing of it runs
+	if c.fs == nil || (fn.CurrentDeploymentID == "" && fn.DeployingID == "") { // no placement, or nothing of it runs
 		return c.view(fn, 0)
 	}
 	st, err := c.fs.Status(ctx, c.proj.ID, fn.ID)
@@ -1096,7 +1107,7 @@ func (h *Handler) dropFunctionRecords(ctx context.Context, filter pgdoc.M, now t
 
 // functionDelete stops the function (its Deployment and pods), then drops its records and archives its cloud row
 // with the end of its last running interval. It is answered also where functions are off: what is left there can
-// always be removed.
+// always be removed. On a provider with no placement (c.fs nil) only the records go: no cluster holds the function.
 func (h *Handler) functionDelete(w http.ResponseWriter, r *http.Request) {
 	c, ok := h.functionCaller(w, r, rbac.ProjectCloudResourceManage)
 	if !ok {
@@ -1107,9 +1118,11 @@ func (h *Handler) functionDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	if err := c.fs.Delete(ctx, c.proj.ID, fn.ID); err != nil {
-		h.functionFail(w, err)
-		return
+	if c.fs != nil {
+		if err := c.fs.Delete(ctx, c.proj.ID, fn.ID); err != nil {
+			h.functionFail(w, err)
+			return
+		}
 	}
 	row, _ := h.cloud.FindByServiceIDAndExternalID(ctx, fn.ServiceID, fn.ID) // for the audit event: gone after the drop
 	// The record goes with its row: every writer of the row first writes the record, so none can bring the row back
@@ -1121,8 +1134,10 @@ func (h *Handler) functionDelete(w http.ResponseWriter, r *http.Request) {
 	// A deploy or rollback racing this delete may have applied the Deployment again after it was removed above. One
 	// that applies from here on finds the record gone and removes it itself (applyFunction); one that applied before
 	// is removed now.
-	if err := c.fs.Delete(ctx, c.proj.ID, fn.ID); err != nil {
-		slog.Warn("function: delete after the record", "function", fn.ID, "err", err)
+	if c.fs != nil {
+		if err := c.fs.Delete(ctx, c.proj.ID, fn.ID); err != nil {
+			slog.Warn("function: delete after the record", "function", fn.ID, "err", err)
+		}
 	}
 	h.functionAudit(c, fn, row, "CLOUD_RESOURCE_DELETE", "")
 	httpx.Accepted(w)
@@ -1359,7 +1374,8 @@ func (h *Handler) functionLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	var logs string
 	var err error
-	if fn.CurrentDeploymentID != "" || fn.DeployingID != "" { // otherwise nothing of it runs: no instance has logged
+	// Otherwise nothing of it runs (or, with no placement, nothing of it is on a cluster): no instance has logged.
+	if c.fs != nil && (fn.CurrentDeploymentID != "" || fn.DeployingID != "") {
 		if logs, err = c.fs.Logs(r.Context(), c.proj.ID, fn.ID, tail); errors.Is(err, function.ErrNotFound) {
 			logs, err = "", nil
 		}
