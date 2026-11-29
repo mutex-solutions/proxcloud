@@ -167,7 +167,8 @@ func (h *Handler) startDeployment(ctx context.Context, fs *function.Service, fn 
 		return err
 	}
 	h.pruneDeployments(ctx, fn)
-	go h.watchDeployment(fs, dep, fn.Instances)
+	// The period and the bound are read here, not in the poller: tests change them while earlier pollers still run.
+	go h.watchDeployment(fs, dep, rolloutTime(functionRolloutBound, fn.Instances), functionPollEvery)
 	return nil
 }
 
@@ -246,11 +247,12 @@ func (h *Handler) pruneDeployments(ctx context.Context, fn *functionDoc) {
 	}
 }
 
-// watchDeployment polls one rollout, of so many instances, until it settles, in the API process that started it.
-func (h *Handler) watchDeployment(fs *function.Service, dep *functionDeployment, instances int) {
-	ctx, cancel := context.WithTimeout(context.Background(), rolloutTime(functionRolloutBound, instances))
+// watchDeployment polls one rollout every period until it settles, for at most bound, in the API process that
+// started it.
+func (h *Handler) watchDeployment(fs *function.Service, dep *functionDeployment, bound, period time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), bound)
 	defer cancel()
-	t := time.NewTicker(functionPollEvery)
+	t := time.NewTicker(period)
 	defer t.Stop()
 	for {
 		select {
