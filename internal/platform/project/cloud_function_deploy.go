@@ -709,13 +709,17 @@ func (h *Handler) restoreFunction(ctx context.Context, es *externalservice.Exter
 }
 
 // functionNamespaceGrace is how old a function namespace without any function record must be before the sweep
-// deletes it: a create makes the namespace a moment before it writes the record.
+// deletes it: one that a create made and then could not write its record for is left a while.
 const functionNamespaceGrace = 10 * time.Minute
 
 // sweepNamespaces deletes the provider's function namespaces nothing on record needs: one whose project is gone (a
 // deletion that lost its last step), and one that holds no function record and is older than
 // functionNamespaceGrace (the last function was deleted; the next create makes it again). With the namespace go
 // whatever Deployments, pods and Secrets were left in it.
+//
+// Each is decided and deleted under the project's quota lock, which a create holds from its namespace to its record
+// (functionCreate): a namespace without a record under the lock has no create on its way into it. A create that comes
+// after the delete waits until the namespace is gone and makes it again (function.Service.EnsureNamespace).
 func (h *Handler) sweepNamespaces(ctx context.Context, fs *function.Service, serviceID string, now time.Time) {
 	nss, err := fs.Namespaces(ctx)
 	if err != nil {
@@ -723,16 +727,22 @@ func (h *Handler) sweepNamespaces(ctx context.Context, fs *function.Service, ser
 		return
 	}
 	for _, ns := range nss {
-		if has, err := h.fns.Exists(ctx, pgdoc.M{"projectId": ns.ProjectID, "serviceId": serviceID}); err != nil || has {
-			continue
-		}
-		proj, err := h.svc.repo.FindByID(ctx, ns.ProjectID)
-		if err != nil || (proj != nil && (ns.Created.IsZero() || now.Sub(ns.Created) < functionNamespaceGrace)) {
-			continue
-		}
-		slog.Warn("function sync: deleting a function namespace nothing on record needs", "service", serviceID, "project", ns.ProjectID, "projectGone", proj == nil)
-		if err := fs.DeleteNamespace(ctx, ns.ProjectID); err != nil {
-			slog.Warn("function sync: delete namespace", "project", ns.ProjectID, "err", err)
+		err := h.fns.DB().WithTx(ctx, func(tc context.Context) error {
+			if err := h.fns.DB().LockXact(tc, "function-quota:"+ns.ProjectID); err != nil {
+				return err
+			}
+			if has, err := h.fns.Exists(tc, pgdoc.M{"projectId": ns.ProjectID, "serviceId": serviceID}); err != nil || has {
+				return err
+			}
+			proj, err := h.svc.repo.FindByID(tc, ns.ProjectID)
+			if err != nil || (proj != nil && (ns.Created.IsZero() || now.Sub(ns.Created) < functionNamespaceGrace)) {
+				return err
+			}
+			slog.Warn("function sync: deleting a function namespace nothing on record needs", "service", serviceID, "project", ns.ProjectID, "projectGone", proj == nil)
+			return fs.DeleteNamespace(tc, ns.ProjectID)
+		})
+		if err != nil {
+			slog.Warn("function sync: sweep namespace", "project", ns.ProjectID, "err", err)
 		}
 	}
 }

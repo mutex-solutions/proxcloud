@@ -742,4 +742,51 @@ func TestFunctionReconcile(t *testing.T) {
 	}
 }
 
+// The namespace sweep and a create in the same project. The project's last function was deleted, its namespace is
+// old, and the deploy sync runs while a create has made the namespace and not yet written its record: the sweep must
+// not take the namespace from under it (the create would answer 200 with its Deployment in a namespace that is gone).
+func TestFunctionSweepAndCreateCross(t *testing.T) {
+	e := newFnEnv(t)
+	first := e.ready(`{"name":"first","image":"nginx:1"}`)
+	if code, _ := e.call("owner-p", "DELETE", "/project/p/functions/"+first, ""); code != 202 {
+		t.Fatal(code)
+	}
+	e.cluster.mu.Lock()
+	e.cluster.nsCreated = map[string]time.Time{"fn-p": time.Now().Add(-time.Hour)}
+	synced := make(chan struct{})
+	e.cluster.afterQuota = func() {
+		go func() { e.h.SyncFunctionDeployments(e.ctx); close(synced) }()
+		select { // the sync's whole run when nothing holds it back; a create that holds the sweep off goes on
+		case <-synced:
+		case <-time.After(2 * time.Second):
+		}
+	}
+	e.cluster.mu.Unlock()
+	code, out := e.raw("owner-p", "POST", "/project/p/functions", `{"name":"second","image":"nginx:1"}`)
+	<-synced
+	if code != 200 {
+		t.Fatalf("create: %d %s", code, out)
+	}
+	var second []functionDoc
+	if err := e.h.fns.Find(e.ctx, pgdoc.M{"name": "second"}, &second); err != nil || len(second) != 1 {
+		t.Fatalf("the record of the create: %v %v", err, second)
+	}
+	left := func() (ns, quota bool) {
+		e.cluster.mu.Lock()
+		defer e.cluster.mu.Unlock()
+		_, ns = e.cluster.namespaces["fn-p"]
+		_, quota = e.cluster.quotas["fn-p"]
+		return ns, quota
+	}
+	if ns, quota := left(); !ns || !quota || e.cluster.replicas("fn-p", second[0].ID) != 1 {
+		t.Fatalf("after the sweep: namespace %v, quota %v, replicas %d; want the namespace, its quota and the new Deployment",
+			ns, quota, e.cluster.replicas("fn-p", second[0].ID))
+	}
+	// The next sweep, with the record there, leaves the namespace too.
+	e.sync()
+	if ns, _ := left(); !ns {
+		t.Fatal("a namespace that holds a function record was swept")
+	}
+}
+
 // lockedBuffer collects log output from any goroutine.

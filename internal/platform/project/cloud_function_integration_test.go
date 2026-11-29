@@ -73,6 +73,9 @@ type fnCluster struct {
 	// every one of them has by then passed whatever a request does before it.
 	hold, held int
 	release    chan struct{}
+	// afterQuota, when set, runs once right after a ResourceQuota is written (the last step of making a function
+	// namespace), outside the lock: what else may happen between a create's namespace and its record.
+	afterQuota func()
 }
 
 // barrier arms hold for n callers.
@@ -258,11 +261,16 @@ func (c *fnCluster) DeleteNamespace(_ context.Context, name string) error {
 }
 func (c *fnCluster) ApplyResourceQuota(_ context.Context, rq map[string]any) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.quotas == nil {
 		c.quotas = map[string]map[string]any{}
 	}
 	c.quotas[rq["metadata"].(map[string]any)["namespace"].(string)] = cloneObj(rq)
+	after := c.afterQuota
+	c.afterQuota = nil
+	c.mu.Unlock()
+	if after != nil {
+		after()
+	}
 	return nil
 }
 
@@ -1852,10 +1860,12 @@ func TestFunctionQuota(t *testing.T) {
 		t.Fatalf("the namespace's quota after the project's changed: %v", hard)
 	}
 
-	// Concurrent creates at the limit: room for two more functions of the project's six, eight ask at once.
+	// Concurrent creates at the limit: room for two more functions of the project's six, eight ask at once. The quota
+	// check, the namespace and the record are one transaction under the project's lock, so the two that fit reach the
+	// cluster one after the other and the six refused make nothing there. Without the lock more than two are told
+	// yes: the barrier holds the first two at the cluster together, and the creates behind them are let through.
 	e.project(pgdoc.M{"functionQuota": map[string]any{"functions": 4, "vcpus": 8, "ramMb": 8192}})
-	// Each of the eight has asked whether it fits before any of them writes: all eight were told yes.
-	e.cluster.barrier(8)
+	e.cluster.barrier(2)
 	var wg sync.WaitGroup
 	codes := make([]int, 8)
 	for i := range codes {
@@ -1866,8 +1876,8 @@ func TestFunctionQuota(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if e.cluster.held != 8 {
-		t.Fatalf("%d of the eight creates reached the cluster: the others were refused before the race", e.cluster.held)
+	if e.cluster.held != 2 {
+		t.Fatalf("%d of the eight creates reached the cluster, want the two that fit", e.cluster.held)
 	}
 	e.cluster.barrier(0)
 	slices.Sort(codes)

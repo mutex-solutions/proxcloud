@@ -86,6 +86,10 @@ func (s *Service) owns(obj map[string]any, projectID string) bool {
 		digStr(obj, "metadata", "labels", sandbox.LabelProject) == projectID
 }
 
+// namespaceGoneWait is how long EnsureNamespace waits for a namespace that is being deleted to be gone, looking every
+// namespaceGonePoll. An empty function namespace takes seconds.
+const namespaceGoneWait, namespaceGonePoll = 30 * time.Second, time.Second
+
 // EnsureNamespace creates/labels fn-<projectId> and applies its ResourceQuota with the project's limits q.
 // Idempotent; run before a project's first function and whenever its limits change. The namespace carries the tenant
 // label every tenant namespace carries (sandbox.LabelTenant: the pod policy and the egress guardrail) and
@@ -94,8 +98,28 @@ func (s *Service) owns(obj map[string]any, projectID string) bool {
 // role: its rights in a function namespace hold no exec and no sandbox kind.
 //
 // No registry credential is copied into the namespace: a function pulls with its own (BuildPullSecret) or with none.
+//
+// A namespace that is being deleted (the platform's sweep took it a moment ago) takes no new object: the call waits
+// until it is gone, up to namespaceGoneWait, and makes it again.
 func (s *Service) EnsureNamespace(ctx context.Context, projectID string, q sandbox.FunctionQuota) error {
 	ns := NamespaceFor(projectID)
+	for waited := time.Duration(0); ; waited += namespaceGonePoll {
+		obj, err := s.api.GetNamespace(ctx, ns)
+		if err != nil {
+			return err
+		}
+		if obj == nil || dig(obj, "metadata", "deletionTimestamp") == nil {
+			break
+		}
+		if waited >= namespaceGoneWait {
+			return fmt.Errorf("function: namespace %s is still being deleted", ns)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(namespaceGonePoll):
+		}
+	}
 	if err := sandbox.EnsureTenantNamespace(ctx, s.api, s.cfg.Shared, s.serviceID, projectID, ns, sandbox.FunctionRole, map[string]string{LabelTenant: "true"}); err != nil {
 		return err
 	}

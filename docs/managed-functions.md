@@ -241,7 +241,9 @@ offers functions and of a project that cannot be billed, and raises a function b
   Deployment that is missing (with its Secrets and, when it is gone too, the namespace and its quota): a sandbox
   cluster that was rebuilt gets its functions back. Not where functions are off;
 - deletes a function namespace whose project is gone, and one that holds no function record and is older than
-  10 minutes;
+  10 minutes. It decides and deletes under the project's function lock, which a create holds from making the
+  namespace to writing its record, so it never takes the namespace of a create in progress; a create that comes
+  while the namespace is still being deleted waits until it is gone (30 seconds at most) and makes it again;
 - settles whether a running interval serves (next section), and takes instances the cluster cannot place beside
   a ready one off the count;
 - forgets `sandbox-proxy` replicas not heard from for 90 seconds;

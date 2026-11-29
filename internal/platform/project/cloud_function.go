@@ -827,24 +827,21 @@ func (h *Handler) functionCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	}
-	// Asked once before anything is made on the cluster (a refused create leaves no namespace), and again below
-	// with the record.
-	if err = h.fns.DB().WithTx(ctx, fits); err == nil {
-		err = h.ensureFunctionNamespace(ctx, c)
-	}
-	if err != nil {
-		h.functionFail(w, err)
-		return
-	}
-	// The quota check, the host, the record and its row, or none of them: of two creates at the project's limit one
-	// is refused. Every host ever issued stays in function_hosts, also after its function is deleted: a URL is never
-	// handed out again (clients of the old function would reach the new one). A host that exists already (1 in 16M
-	// per name) fails the transaction, and the next try takes another.
+	// The quota check, the namespace, the host, the record and its row, or none of them: of two creates at the
+	// project's limit one is refused, and a refused create leaves no namespace. The namespace is made under the
+	// project's quota lock, with the record: the deploy sync deletes a namespace only under that lock and only when it
+	// holds no record (sweepNamespaces), so it cannot take the namespace between the two. Every host ever issued stays
+	// in function_hosts, also after its function is deleted: a URL is never handed out again (clients of the old
+	// function would reach the new one). A host that exists already (1 in 16M per name) fails the transaction, and the
+	// next try takes another.
 	var row *cloud.CloudResource
 	for try := 0; try < 3; try++ {
 		fn.Host = function.NewHost(spec.Name, c.fs.Domain())
 		err = h.fns.DB().WithTx(ctx, func(tc context.Context) error {
 			if err := fits(tc); err != nil {
+				return err
+			}
+			if err := h.ensureFunctionNamespace(tc, c); err != nil {
 				return err
 			}
 			if _, err := h.fnHosts.InsertOne(tc, pgdoc.M{"_id": fn.Host, "functionId": fn.ID, "projectId": fn.ProjectID, "createdAt": now}); err != nil {

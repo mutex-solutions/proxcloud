@@ -21,9 +21,10 @@ import (
 // hold the service to the rights of its role.
 type fakeAPI struct {
 	// created is the creationTimestamp the cluster tells of a namespace (absent = none); deleting are the namespaces
-	// that are being deleted.
+	// that are being deleted, and goneAfter how many more reads of one it takes until it is gone.
 	created    map[string]string
 	deleting   map[string]bool
+	goneAfter  map[string]int
 	namespaces map[string]map[string]string
 	quotas     map[string]map[string]any
 	deps       map[string]map[string]any // "ns/name"
@@ -63,6 +64,13 @@ func (f *fakeAPI) EnsureNamespace(_ context.Context, name string, labels, annota
 }
 func (f *fakeAPI) GetNamespace(_ context.Context, name string) (map[string]any, error) {
 	f.did("get", "namespaces (cluster)")
+	if f.deleting[name] {
+		if f.goneAfter[name]--; f.goneAfter[name] < 0 {
+			delete(f.namespaces, name)
+			delete(f.quotas, name)
+			delete(f.deleting, name)
+		}
+	}
 	l, ok := f.namespaces[name]
 	if !ok {
 		return nil, nil
@@ -71,7 +79,11 @@ func (f *fakeAPI) GetNamespace(_ context.Context, name string) (map[string]any, 
 	for k, v := range l {
 		lab[k] = v
 	}
-	return map[string]any{"metadata": map[string]any{"name": name, "labels": lab}}, nil
+	md := map[string]any{"name": name, "labels": lab}
+	if f.deleting[name] {
+		md["deletionTimestamp"] = "2026-11-27T10:00:00Z"
+	}
+	return map[string]any{"metadata": md}, nil
 }
 func (f *fakeAPI) DeleteNamespace(_ context.Context, name string) error {
 	f.did("delete", "namespaces (cluster)")
@@ -106,6 +118,9 @@ func (f *fakeAPI) ListNamespaces(_ context.Context, sel string) ([]map[string]an
 }
 func (f *fakeAPI) ApplyResourceQuota(_ context.Context, rq map[string]any) error {
 	f.did("apply", "resourcequotas")
+	if ns := digStr(rq, "metadata", "namespace"); f.deleting[ns] {
+		return &kamajik8s.APIError{Status: http.StatusForbidden, Message: "unable to create new content in namespace " + ns + " because it is being terminated"}
+	}
 	f.quotas[digStr(rq, "metadata", "namespace")] = rq
 	return nil
 }
@@ -833,6 +848,30 @@ var roleVerbs = map[string][]string{
 	"pods":              {"get", "list"},
 	"pods/log":          {"get"},
 	"resourcequotas":    {"get", "list", "create", "patch"},
+}
+
+// A namespace that is being deleted, as the platform's sweep leaves it, takes no new object: EnsureNamespace waits
+// until it is gone and makes it again, with its quota. It does not wait past its caller's deadline.
+func TestEnsureNamespaceWaitsForADeleteToFinish(t *testing.T) {
+	s, f := testService()
+	ctx := context.Background()
+	labels := map[string]string{"proxcloud.io/project": "p1", "proxcloud.io/service": testSvc, "app.kubernetes.io/managed-by": "proxcloud", "proxcloud.io/tenant": "true"}
+	f.namespaces["fn-p1"], f.deleting, f.goneAfter = labels, map[string]bool{"fn-p1": true}, map[string]int{"fn-p1": 1}
+	if err := s.EnsureNamespace(ctx, "p1", testQuota); err != nil {
+		t.Fatalf("made while the namespace was being deleted: %v", err)
+	}
+	if f.deleting["fn-p1"] || f.namespaces["fn-p1"]["proxcloud.io/function-tenant"] != "true" || f.quotas["fn-p1"] == nil {
+		t.Fatalf("the namespace after the wait: deleting %v, labels %v, quota %v", f.deleting["fn-p1"], f.namespaces["fn-p1"], f.quotas["fn-p1"])
+	}
+
+	// One that never goes: the caller's deadline ends the wait, and nothing is written into it.
+	f.deleting["fn-p1"], f.goneAfter["fn-p1"] = true, 1000
+	delete(f.quotas, "fn-p1")
+	short, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	if err := s.EnsureNamespace(short, "p1", testQuota); !errors.Is(err, context.DeadlineExceeded) || f.quotas["fn-p1"] != nil {
+		t.Fatalf("a namespace that stays in deletion: err %v, quota %v", err, f.quotas["fn-p1"])
+	}
 }
 
 func lifecycle(t *testing.T, s *Service, f *fakeAPI) {

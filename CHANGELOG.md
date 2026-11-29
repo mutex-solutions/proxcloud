@@ -131,6 +131,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Functions: the deploy sync's namespace sweep could delete the namespace of a create in progress (finding 4 of
+  the review of #518).** The sweep asked "does the project have a function record?" and then deleted the namespace;
+  a create that made the namespace before the question and wrote its record after it lost its Deployment with the
+  namespace (the project's last function deleted, its namespace older than 10 minutes, a new create in the same
+  minute). The create then failed at its Deployment, or answered 200 and its first deployment failed; nothing was
+  billed, and the next create worked. Not reachable on a site yet: no BOM switches functions on.
+  - *The change.* `sweepNamespaces` (`internal/platform/project/cloud_function_deploy.go`) decides and deletes each
+    namespace in a transaction under the project's function lock (`function-quota:<project>`, the lock the quota
+    check takes). `functionCreate` makes the namespace inside the transaction that checks the quota and writes the
+    record, under that lock, instead of before it: a refused create still leaves no namespace. A create that comes
+    after the sweep's delete finds the namespace being deleted: `function.Service.EnsureNamespace` now waits until it
+    is gone (every second, 30 seconds at most, or the caller's deadline) and makes it again, where the cluster would
+    have refused its quota and Deployment. The 10-minute rule by age stays. The cost: a create now holds the
+    project's function lock, and a database transaction, through its namespace calls to the cluster (and through
+    that wait, when a delete is in progress), so another create or a quota-raising change of the same project waits
+    for it.
+  - *Why not a rule by age.* Skipping young namespaces cannot close it: the sweep already skips one younger than
+    10 minutes, and the race needs a namespace older than that.
+  - *Tests.* `TestFunctionSweepAndCreateCross` (integration, PostgreSQL) runs the deploy sync at the moment a create
+    has made the namespace and not yet written its record; it fails on main, and with either half of the change taken
+    out. `TestEnsureNamespaceWaitsForADeleteToFinish` (unit) fails without the wait. `TestFunctionQuota`'s eight
+    concurrent creates at the limit now expect only the two that fit to reach the cluster, one after the other (the
+    six refused make nothing there); it still fails when the quota lock is taken out. `docs/managed-functions.md`
+    (`functionDeploySync`).
+
 - **On an installer site, the holders of Secrets ran on a sandbox worker (open finding 1 of the review of v0.12.0-rc.3,
   decided by the owner on 2026-11-29).** Without a sandbox domain the installer's sandbox cluster had no system
   group, so Cilium's operator, whose ClusterRole reads the Secrets of every namespace, and MetalLB's controller, which
