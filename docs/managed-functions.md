@@ -102,6 +102,9 @@ on. The functions, their deployments and their addresses are kept; they run agai
 again (one with a floor at once, the others on their next request).
 
 Reads and the delete stay open so that what is left where functions were switched off can be seen and removed.
+A provider whose sandboxes were switched off on a managed-services platform has no placement (its kubeconfig is
+gone and `config.sandbox.offSince` is set): no cluster is asked for it and no error is logged. Its functions are
+read from their records with no instance, a delete removes the records and archives the row, and a wake is `403`.
 The service a project's console reads (`GET /project/{id}/service`) carries a `functions` block, with the limits
 the create form checks against, only where functions are offered (neither of the first two rows applies): the
 menu entry and the routes hide together.
@@ -343,7 +346,8 @@ request (method and path), never its body.
 - **A delete archives the row at once**, marked `DELETED` with `stoppedAt` set when the function was running.
   No row lingers among the live ones. A create that could not be started leaves an archived row with no running
   interval at all. A project's deletion does the same for every function, after deleting
-  the project's function namespace on each sandbox provider; where a namespace cannot be deleted nothing is
+  the project's function namespace on each sandbox provider that has a placement (one with no placement holds no
+  namespace and is not asked); where a namespace cannot be deleted nothing is
   dropped, the project stays in deletion and the deletion job tries again.
 - **Nothing bills a function yet.** No billing resource reads `FUNCTION` rows in this release.
 
