@@ -38,6 +38,20 @@ and rules: [README.md](README.md#maintenance-rule).
 function namespace, Planned); c3-components.md (the status of the row "Functions, cluster side": the role it binds is
 in the chart's source).
 
+## 2026-11-30: a provider keeps at most 64 records of sandbox-proxy replicas (finding 6 of the review of #518)
+
+**What changed:** no component, container, route, job or relation. In C3e **Functions, portal side**,
+`internal/platform/project/cloud_function_proxies.go` gets `fnProxyMax` (64) beside `FunctionProxyWindow`, and
+`recordProxy`, through which the activity route now writes a replica's report: after the write it deletes the
+provider's `function_proxies` records past its 64 newest by report time. The collection of the entry below is
+therefore "the last complete report of each proxy replica per provider, kept 90 seconds, at most 64 per provider".
+
+**Why:** a record's id carries the replica name the report gives, and nothing bounded the names, so a holder of the
+provider's function wake token could add a record with every report for the 90-second window. A real proxy runs a
+few replicas and keeps reporting, so its records are the newest and never the ones dropped.
+
+**Diagrams updated:** none; no element or relation changes.
+
 ## 2026-11-29: functions scale to zero and wake, and two jobs keep record and cluster equal (#518, v0.13.0, cannot be switched on)
 
 **What changed**

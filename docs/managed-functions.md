@@ -207,7 +207,8 @@ long on each API replica.
 `POST /api/v1/internal/functions/activity` with `{ids, every, replica, partial, load: {id: {peak, requests}}}`
 answers `204`. It stamps `lastActiveAt` of the named functions **of the token's provider only**, keeps the
 replica's report (unless `partial`) and then scales that provider's functions to the load. At most 1000 ids and
-1000 loads; `replica` is a pod name.
+1000 loads; `replica` is a pod name. A provider keeps the reports of at most 64 replicas: the oldest is dropped
+first.
 
 What the token can do: keep every function of its provider awake, and through the load at its `maxInstances`,
 which its owner pays for; and write the report the gate below reads. It reads nothing and changes no function's
@@ -327,7 +328,8 @@ request (method and path), never its body.
 - `functions`: one record per function (configuration, host, the sealed values, the deployment that serves and
   the one in progress, the instance count, the running intervals). `function_deployments`: one per rollout.
   `function_hosts`: every host ever issued. `function_proxies`: the last complete report of each `sandbox-proxy`
-  replica per provider (kept 90 seconds), and the reaper's own last run (written only while a function exists).
+  replica per provider (kept 90 seconds, at most 64 per provider), and the reaper's own last run (written only
+  while a function exists).
 - Each function has one cloud resource row of type `FUNCTION`, a projection of its record: `name`, `host`,
   `url`, `image`, `cpuMillis`, `memoryMi`, `instances`, `billedInstances`, `status`
   (`RUNNING`, `IDLE`, `SUSPENDED`, `DELETED`), `runningSince`, `readyAt`, `stoppedAt`, `endedIntervals
