@@ -856,6 +856,7 @@ func lifecycle(t *testing.T, s *Service, f *fakeAPI) {
 		func() error { _, err := s.List(ctx, "p1"); return err },
 		func() error { _, err := s.ListAll(ctx); return err },
 		func() error { _, err := s.Logs(ctx, "p1", testID, 10); return err },
+		func() error { _, err := s.Namespaces(ctx); return err }, // the platform's sweep of function namespaces
 		func() error { return s.Delete(ctx, "p1", testID) },
 		func() error { return s.Delete(ctx, "p1", testID) }, // again: already gone
 		func() error { return s.DeleteNamespace(ctx, "p1") },
