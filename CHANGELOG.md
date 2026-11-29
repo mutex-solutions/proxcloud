@@ -7,6 +7,150 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-11-29
+
+The release after `v0.11.1`. It offers sandboxes on the managed-services platform: an operator who runs managed
+Kubernetes and databases from the portal can add sandboxes there, without the Ansible installer, in two placements,
+with the E2B-compatible API, priced per minute like AWS Lambda. It was prepared by the release candidates
+`v0.12.0-rc.1`, `v0.12.0-rc.2` and `v0.12.0-rc.3`, whose sections below are kept; everything they held is in this
+section, and the code is that of `v0.12.0-rc.3`: `git diff v0.12.0-rc.3` over the product's files (everything but
+`docs`, this file, `deploy/platform/previous` and `internal/platformlife/testdata/previous`) shows the version lines
+of this release and the test lines that the kept BOM of `0.12.0-rc.3` needed (#529), and nothing else. The entries
+under Upgrade notes, Added, Changed and Fixed were written when each change merged, before or between the three lab
+drills: where one says "not run on a lab", "read, not run" or names a candidate as the thing to come, the lists below
+are the current state.
+
+- **Sandboxes on the managed platform** (#483, with the code of #422, #423, #432 and #436 that `v0.11.1` held
+  switched off). Two placements: `shared`, a node group `sandbox` of the platform cluster, and `separate`, a hosted
+  cluster of its own, `pc-sandbox`. `off` is where every installation starts. The provider is registered disabled;
+  four release gates, the job scheduler and a price rule for sandbox minutes stand before "live".
+- **The E2B-compatible API.** Four built-in templates on gVisor; each sandbox answers at
+  `https://<port>-<id>.<domain>`. On the lab the E2B Python SDK 2.63.0, the version the compatibility suite pins,
+  passed it 24 of 24 in 5 of 5 runs, and so did 2.34.0.
+- **The price of a sandbox minute is modelled on AWS Lambda list prices** (#527): the seed default is `0.00142` per
+  vCPU and `0.00018` per GiB, per minute (the smallest sandbox, 1 vCPU with 1 GiB, `0.00160` a minute). An existing
+  site keeps the rule it has.
+- **The seven defects the drills of the first two candidates found are fixed** (#515, #523, #524, #525): a shared
+  machine cut off from its own cluster, runs stopped after an on or off, port 25 open from a sandbox machine, the
+  certificate the current SDK refused, ended sandboxes left RUNNING, `separate` never coming up, and projects that
+  could not be deleted after an off; with them the drills' other findings (#514, #522). None of these faults is in
+  `v0.11.1`: each is in code that is new in this release.
+- **`shared` ran in full on a lab; `separate` went no further than `register`.** `separate` was built on a lab up to
+  `register` and its fence, and switched off cleanly; its go-live, sandboxes and packet isolation were not run on a
+  lab (the lab's memory).
+- **Seven load balancer fixes** (#486 to #492), five of them known issues of `v0.11.1`, the follow-ups of the
+  `v0.11.1` drills (#485), the Workers column of the customer console (#493), twenty-two dependency updates (#484,
+  #517), two changes of CI (#499, #516) and two test fixes (#519, #526).
+- **Serverless function code is in the build, switched off** (#494, #496, #497, #513): no BOM pin names it and no
+  provider can enable it.
+
+The platform BOM of this release is `0.12.0`. It pins what `0.12.0-rc.3` pins, and the two files differ in the
+`release` line alone: against `0.11.1` the platform's own cluster chart `proxmox-kamaji-cluster` 0.1.16 to 0.1.19,
+`tenantCharts.kubernetes` 0.1.19 to 0.1.20
+(`sha256:a7e187f8504e88e321a43cd9a96172050e58d0c267f5b49b95963f51006caf32`), and the new component `sandbox`, chart
+`proxcloud-sandbox` 0.1.0, installed only where the settings ask for sandboxes. No k3s, Kubernetes version, node
+image, third-party chart, Cluster API provider or clusterctl image moves. The release carries the BOMs of `0.8.0` to
+`0.12.0-rc.3` (twenty-six) for the platforms those builds installed.
+
+Upgrading from `v0.11.1`. From an older release, read the sections of `v0.11.1`, `v0.11.0`, `v0.10.2` and `v0.10.1`
+as well: their steps still apply. The release notes (`docs/releases/v0.12.0.md`) give the steps in order.
+
+- **The platform run has four rows from `0.11.1` and its five candidates**, phrase `upgrade <name> to 0.12.0`,
+  allowed, with no part, no seed backup and no machines row: `release` and `tenantCharts.kubernetes` 0.1.19 to
+  0.1.20, both record only, `seed/pc-platform` 0.1.16 to 0.1.19 (class chart, stage `cluster`, wave 3) and
+  `workload/sandbox` to 0.1.0 (class added, stage `workload-platform`, wave 4). Before it syncs the cluster chart the
+  run lets ArgoCD compare the live cluster with it and stops with `unexpected_rollout` if a machine would be
+  replaced. The first drill ran the chart move from `0.11.1` on a lab (56 s): nothing rolled. The run to `0.12.0`
+  itself was read as a plan, not run.
+- **Every tenant cluster reads as behind after it**: the run writes chart 0.1.20 on the Kubernetes provider. For a
+  tenant cluster 0.1.20 renders what 0.1.19 does, byte for byte; nothing is applied until someone acts.
+- **The portal upgrade recreates the database container once** (#485: PostgreSQL pinned by digest). Measured on the
+  lab from rc.1 to rc.2: the database away 1.8 s, the API 1.9 s, Keycloak sign-ins about 10 s. Every cluster with a
+  load balancer controller is offered an update of it; nothing is applied by the upgrade.
+- **An existing platform gets nothing of sandboxes until its operator asks**, after the platform's own upgrade.
+  Asking writes on Proxmox with the portal token (the pool `proxcloud-sbx`, one ACL row or a token of its own, the
+  machines and their firewall, the isolation rules), with no new role or privilege.
+- **"Live" needs a price rule for sandbox minutes**, and a site set up with the Platform setup defaults has none: add
+  one first. A rule added later bills the current cycle back.
+- **A site with the installer's sandbox cluster: creates answer `503` until the first provider sync** (#515: port 25
+  closed, a new generation of the workers' firewall).
+- **Answers that change:** an `ssh-dss` key is refused (#484); a project's delete is refused while the scheduler is
+  off (#485); a certificate signed over SHA-1, MD5, MD2 or RIPEMD-160 is refused at the upload (#491); a node
+  selector term without a key selects no node once the controller is updated (#486). No balancer is pushed by the
+  upgrade.
+- **From other BOMs** (`PlanFor`, on the release commit): from `0.12.0-rc.3` one change, the release, record only;
+  from `0.12.0-rc.2` and `0.12.0-rc.1` two, the release and the tenant chart, both record only; from `0.11.0`,
+  `0.11.0-rc.1`, `0.11.0-rc.2`, `0.10.2` and `0.10.2-rc.1` the four of `0.11.1` (the tenant chart from 0.1.17 or
+  0.1.16); from `0.10.1`, `0.10.1-rc.1` and `0.10.1-rc.2` six, those and `cert-manager` v1.20.2 to v1.21.3 on the
+  seed and on the platform cluster; from the nine BOMs on Kubernetes 1.35.10 refused by the pair gate (22, 23 and 26
+  changes).
+- **From a candidate.** From rc.3 nothing but the release row, and the database container is not recreated
+  (`compose.yaml` did not change since rc.2). From rc.2 or rc.1: a platform whose `shared` either built gets a server
+  certificate at its next apply (settings plan row `sandbox-certificate`) and every client must fetch the new file;
+  the API's start marks a DISABLED sandbox provider with nothing built "no placement" and the next sweep finishes the
+  stuck project deletes; `separate` stored after a failed build goes off, apply, upgrade, then `separate`. From rc.1
+  also: the `fence` gate fails until one apply on a platform that built `shared`, and the objects its off left stay
+  until a new build of `shared`. On the lab the upgrade from rc.2 to rc.3 took 32.8 s and the two-row run 13.6 s.
+- The app chart is `0.12.0` with appVersion `v0.12.0`, and `pc_versions.proxcloud` and `DEFAULT_VERSION` of
+  `proxcloud-up.sh` name `v0.12.0`. The installer's k3s and Kubernetes pins stay at 1.35.10.
+
+Verified on a lab. One lab of three Proxmox nodes; three drills, on `v0.12.0-rc.1` (2026-11-26), `v0.12.0-rc.2`
+(2026-11-27 and 28) and `v0.12.0-rc.3` (2026-11-29), dates in UTC, each checked afterwards by a read-only audit that
+recomputed its figures. Nothing ran on the images of this release. By candidate and placement:
+
+- On rc.3, no placement: the portal upgrade from rc.2 with the scheduler on (32.8 s with the backup first; the
+  database container not recreated; the API away 7.5 s through Traefik, sign-ins and the database not interrupted).
+  The start-up repair: one INFO line, offSince the time of that start; the stuck project delete finished at the first
+  sweep, 28 s after the start, with 0 ERROR; the stale running row ended at its timeout, and its charge with it; the
+  minutely ERROR gone; two more restarts did not repeat the repair. The BOM move from rc.2: exactly two record-only
+  rows, 13.6 s; nothing rolled (298 ticks, 0 objects modified or deleted, one QEMU pid set, 0 Proxmox writes); new
+  tenants get chart 0.1.20. Functions stay dark.
+- On rc.3, `shared`: the build with the scheduler on, 16 min 30 s, no retry; the isolation rules written before any
+  sync; one pool create and one ACL write, exactly one new ACL row, the CSI token untouched; the same provider row
+  adopted; INFO, not ERROR, for a sync during the build. The fence by a timed sync and the taint off at the next one;
+  all four gates held. A server certificate (CA:FALSE, server authentication only), the same as the operator's
+  download. The price rule set, live, attach by the operator and by policy. e2b 2.63.0 (pinned) passed the
+  compatibility suite 24 of 24 in 5 of 5 runs, and so did 2.34.0; cold start p50 3.93 s (`base`) and 21.59 s
+  (`code-interpreter-v1`), 10 each, 0 failures; 20 create-and-kill cycles with no failure; ended sandboxes archived
+  within 60 s (74 of 74); one bill item per sandbox, one `base` minute = 0.0016. From inside a sandbox 81 private TCP
+  and 12 ICMP targets, another project's sandbox among them, gave no answer; DNS, 443 and 587 answered, port 25 did
+  not. The off with the scheduler on: refused while live (`409` at the save, a run refused at stage 1 with the phase
+  kept); 7 min 05 s, the projects' `sb-` namespaces deleted (only those), the access list byte-equal to before and
+  the isolation row ok at once; a second apply wrote nothing; a sandbox running at the off ended at the off's time;
+  an attached project deleted at the first sweep after the off, with 0 ERROR.
+- On rc.3, `separate` at the product's minimum, one node: the build reached `register` in 18 min 21 s, no retry; a
+  token with six rows, the shared tokens untouched; Cilium's operator on the system node from the join, never on a
+  sandbox node; the machines' 60 minutes, then 20 for the chart; INFO for a sync during the build; a server
+  certificate. After `register` the fence by the next sync, and the orphan sweep left the cluster alone for one sync.
+  The off of a built `separate`: 2 min 34 s, token and pool gone 69 s after the last machine, the access list
+  byte-equal to before. After that off a new project is not attached to the provider and deletes cleanly. The
+  scheduler switched off by the documented switch: no charge after it.
+- Carried from rc.2 and rc.1 (code unchanged): the load balancer regression, the address row, the SHA-1 refusals
+  (rc.2); the move from 0.11.1, the admission refusals, the capacity row, "live" refused with the scheduler off
+  (rc.1).
+
+Not verified on a lab:
+
+- Separate after the fence: the taint coming off; MetalLB's controller, the proxy, CoreDNS and konnectivity on their
+  nodes; the gates, go-live, sandboxes, the SDK; packets from a sandbox and from the machines, the proxy address from
+  outside, port 8132; three sync cycles, an off during a build, "off refused while live", an attached project deleted
+  after its off; `kubectl auth can-i` for the speaker, cilium and netguard, a restart of the operator. On the lab it
+  hit the memory stop line: this release does not claim both placements.
+- Certificates: replacing an old (CA) certificate at an apply on a site built by rc.1 or rc.2; the 30-day renewal; "a
+  second apply keeps the serial".
+- Price rules: "live" refused without a price rule (`409`); a rule at 0; a live provider's next save refused; the new
+  seed default on a fresh install.
+- Network: a node with `bridge-nf-call-iptables` at 0; a Cilium agent restart; the `503` window.
+- Sandbox life: a sandbox lost before its timeout; a project deleted during an off; `separate` refused on an rc.2
+  BOM.
+- Install and placement: a switch of placement; a new install; Remove; the installer path with chart 0.1.20.
+- Clients and billing: a sent bill with the sandbox line; a browser; the JavaScript SDK; the MCP gateway.
+- Other: Debian 13 appliances; the `v0.11.1` to `v0.12.0` upgrade on a site with sandboxes built by an earlier
+  candidate.
+
+Where an entry below says the BOM on `main` is `0.12.0-dev`, that was the state at that merge: this release's BOM is
+`0.12.0`, and the change after its tag sets `main` back to a `-dev` one.
+
 ### Upgrade notes
 
 - **Sandboxes: the isolation rules around a sandbox range, and what an upgrade does to them.** These notes belong
@@ -515,6 +659,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request's build step loses the upload (20 to 56 seconds a leg). Build steps, tags, pushes and gates are unchanged
   ([docs/ci-release.md](docs/ci-release.md#the-build-cache-of-the-product-images)).
   Not exercised: the write itself, which happens on `main` after the merge.
+- **The platform BOM's release is `0.12.0`** (`deploy/platform/platform-bom.yaml`), with the pins of `0.12.0-rc.3`:
+  the two files differ in the `release` line alone. No chart of the product differs from its newest tag (`git diff
+  proxmox-kamaji-cluster-v0.1.20 -- deploy/charts/proxmox-kamaji-cluster`, `git diff database-cluster-v0.5.2 --
+  deploy/charts/database-cluster`, `git diff proxcloud-platform-v0.1.3 -- deploy/charts/proxcloud-platform` and `git
+  diff proxcloud-sandbox-v0.1.0 -- deploy/charts/proxcloud-sandbox` print nothing), so no chart tag is needed. The
+  release gate passes on it and on the twenty-six previous BOMs. The app chart is `0.12.0`, appVersion `v0.12.0`, and
+  the installer's ProxCloud pin and `DEFAULT_VERSION` of `proxcloud-up.sh` name `v0.12.0`.
+  `TestUpgradeRollsNoMachine` compares seventeen of the twenty-six previous BOMs with it, none of them at step 0 of a
+  roll, and `TestPreviousBOMsMoveCertManager`, `TestRollTowardAKeptCandidateGoesOn` and
+  `TestUpgradeFromTheLastReleaseBuildsNoSandbox` pass under it unchanged.
+- **No product change against `v0.12.0-rc.3`.** Between that tag and the release commit the files outside `docs`,
+  this file and the kept previous BOMs differ in the BOM's `release` line and the two goldens that carry it, in the
+  version lines a final moves (the app chart, the installer's pin, `DEFAULT_VERSION`, the documents that name the
+  current stable release, `SECURITY.md`, the release-contract test) and in the four test files that name the kept BOM
+  of `0.12.0-rc.3` (#529). No Go source outside tests, no chart template, no workflow and no appliance file differs.
+- **The guides give what the three lab drills showed** (docs/managed-services.md, docs/managed-sandbox.md,
+  docs/proxmox-permissions.md, docs/ci-release.md, docs/release-readiness.md, deploy/compose/README.md): what ran on
+  which candidate and placement, that `separate` went no further than `register` on a lab, and that nothing ran on
+  the images of the release.
 
 ### Fixed
 
@@ -1183,6 +1346,78 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     signature. A signature over another short digest that neither Go nor this check names (MD4, RSA-PSS with MD5
     or with RIPEMD-160) is taken: OpenSSL 3.5 signs none of them, so no HAProxy was asked. Not run on a lab.
 
+### Known issues
+
+The release notes (`docs/releases/v0.12.0.md`) hold this list with its figures. It is the list of `v0.12.0-rc.3`,
+whose code this is, as the audit of its drill corrected it.
+
+- **Separate went no further than register on a lab.** `separate` was built on a lab up to `register` and its fence,
+  and switched off cleanly; its go-live, sandboxes and packet isolation were not run on a lab (the lab's memory).
+- **What a shared node group gives up.** Code that escapes a sandbox is root on a machine of the platform cluster,
+  beside every tenant's control plane and database, with the pod network open to it and the credentials of the Cilium
+  agent, the kubelet, the network guard and kube-proxy on it; a stolen portal token reaches a node of the platform
+  cluster through a sandbox machine. Sandboxes have no address of their own to the internet. `separate` limits the
+  same escape to the sandbox cluster.
+- **Sizing.** Separate at the minimum puts two 4 GiB machines on the nodes you name; on a lab node with 9.3 GiB
+  available, MemAvailable fell under 1.5 GiB while the sandbox chart pulled its images (ZFS ARC grew). Leave several
+  GiB beyond the machines' memory; the Check's capacity row counts configured memory only.
+- **R1-a.** A tenant's functions calls on a project attached to a sandbox provider with no placement log one ERROR
+  each; the answers are right.
+- **R3-a.** A provider sync that falls inside an off of shared logs two ERROR lines (403 VM.Audit on the machine
+  being deleted); it writes nothing.
+- **R5-a.** Attaching a project to a sandbox provider with no placement answers 500 "Cannot sync the project..." and
+  logs an ERROR; nothing is written.
+- **R4-a.** With separate, template-prepull also pulls every template image onto the system machine.
+- **R2-a.** The compatibility suite judges the preview URL from one request 2 s after starting the server and can
+  fail falsely on a slow site; run it again.
+- **The rule's name.** The seed's sandbox rule keeps the name "PLACEHOLDER sandbox: CPU + RAM per minute" while it
+  carries the price.
+- **Billing at a month boundary.** Switching the scheduler on between 23:59:30 and 00:00:30 UTC on the 1st leaves two
+  dead closing rows; harmless.
+- **Open findings of the fixes of rc.3.** With `separate` stored on a platform of 0.12.0-rc.1 or 0.12.0-rc.2 the plan
+  lists the build's rows and no blocking line, while every apply stops at stage 1 on the Check's `spec` row. No route
+  detaches a project from a provider. An installer site without a sandbox domain has no system group: Cilium's
+  operator and MetalLB's controller run on a sandbox worker there. On a sandbox worker of `separate`, code that
+  escapes gVisor can answer the admission calls for MetalLB's own definitions. For the SDK's own transport (rustls)
+  the certificate file still vouches for whatever its key signs; the certificate lives five years and only an apply
+  in its last 30 days renews it. A build of `separate` that fails leaves its machines running without a VM firewall
+  (E4-D) until a Retry or an off, and a first build may hold stage `workload-platform` for up to 100 minutes before
+  it fails. The API's start-up repair runs only when the API starts. A sandbox still running when an off begins is
+  charged to its timeout or to the off's time (about 2 minutes more on the lab). A site that bills nothing must still
+  add a rule at 0, and the installer's sandbox providers are not asked for one. An operator's cancel, and a failed
+  Check on a ready platform, leave phase `failed`. A provider row that cannot be read during a project's teardown is
+  passed over in the namespace step.
+- **Open findings of the network fixes of rc.2.** Addresses held by the VM firewall alone; the `503` window; a node
+  that does not report its networks; an off whose rule write is refused midway; a resolver in a blocked network; what
+  the `fence` gate does not read; a provider sync does not add the ACCEPTs to a rule set in place that lacks them.
+- **Seen in the drills, still true.** Switching `shared` on or off replaces the storage plugin's pods once. The
+  disabled provider row keeps the mode and domain of the placement that is gone. The off's plan does not name the
+  provider settings and the firewall objects it removes, nor the projects' sb- namespaces and the sandbox
+  definitions. The token of `separate` lives until its Application is gone: 69 s after the last machine on the lab.
+  Switching the scheduler on bills the whole current cycle. On a lab with slow disks, both offs of shared made the
+  platform cluster's control plane lose its leases (22 restarts), and once its API address was away about 3 minutes;
+  the workers read Unknown under NoExecute for up to about 2 minutes (eviction starts at 300 s); a build lost leases
+  once too, and the seed's controllers once; the run waits it out. After a failed build of `separate` the Check is
+  ok, the plan shows nothing to do, and every timed sync logs an ERROR for the missing kubeconfig until the off. The
+  first Check after a provider is set DISABLED with the placement still built took 19 to 34 s, four times. Cluster
+  API's delete of a VM answers `500` once or several times while the VM stops, or `403` for a VM already gone, in the
+  node's log. A replacement load balancer appliance that lives under one charge tick gets bill items of 0 units.
+  While stage `cluster` waits for ArgoCD's comparison, its message can end with the Application's last operation.
+- **Limits.** A machine of 2 cores holds one sandbox of one vCPU. No sandbox registry, no custom templates, no
+  snapshots; pause and resume are held. No entry appliance. The GPU and snapshot price rules are placeholders, and
+  the meter bills whole minutes. Fixed names (`proxcloud-sbx`, `capmox@pve!pc-sandbox`). A self-signed certificate
+  only. The placement, the range and the proxy address are fixed once built. `pc-sandbox` is not upgraded in place.
+  Template images move with a release only.
+- **Open findings of the earlier reviews.** Sandboxes cannot be asked for in the same step as the BOM move. The
+  sandbox chart's own images carry odd tags, pinned by digest. The sync fences every VM it finds in pool
+  `proxcloud-sbx`. A sandbox machine takes sandboxes about 20 minutes after it joined, and only once a provider sync
+  ran. "All projects" waits while the provider is disabled. A `shared` ACL row deleted by hand degrades the Check
+  until the next apply. No Check reads that the proxy address of `separate` is free.
+- **Still true from `v0.11.1`**, but for the five answered by #488 to #492 and the project delete with the scheduler
+  off (#485): UDP only on a pair, and a UDP server never sees the client's address; private keys of certificates in
+  clear on each appliance's disk; only `proxcloud.io/lb-*` annotations are read. The full list is in the section of
+  0.11.1.
+
 ## [0.12.0-rc.3] - 2026-11-29
 
 The third release candidate of 0.12.0, published as a prerelease and never as `latest`. It is not the release:
@@ -1192,10 +1427,10 @@ candidate not fit to become 0.12.0: four defects of the sandbox code. `shared` w
 but the E2B SDK version the compatibility tests pin refused the run's certificate (E2-A); ended sandboxes stayed
 RUNNING and a lost one would have been charged until its shutdown time (E2-B); `separate` could not be built
 (E4-A); and after sandboxes were switched off no project attached to the sandbox provider could be deleted (E5-A).
-It holds what is under Unreleased above, which is what `main` held at `f9fc30c8`, where its notes were closed: the
+It holds what is under 0.12.0 above, which is what `main` held at `f9fc30c8`, where its notes were closed: the
 fixes of the four (#523, #524, #525), the drill's small findings (#522), the default price of a sandbox minute
 (#527), two test fixes (#519, #526), the kept BOM of the second candidate (#521), and everything the earlier
-candidates held. A pull request merged after that commit and before the tag has its entry under Unreleased above
+candidates held. A pull request merged after that commit and before the tag has its entry under 0.12.0 above
 and is not in the notes. The entries above are not repeated here. None of the fixes has run on a lab: the candidate
 exists for the third drill. Not for a production site.
 
@@ -1235,7 +1470,7 @@ exists for the third drill. Not for a production site.
   0.10.1-rc.1 and 0.10.1-rc.2 six: those and `cert-manager` v1.20.2 to v1.21.3 on the seed and on the platform
   cluster. From the nine BOMs on Kubernetes 1.35.10 a refusal by the pair gate (22 changes from 0.10.0 and
   0.10.0-rc.1, 23 from the four of 0.9, 26 from the three of 0.8).
-- **What an installed site gets at the upgrade** is under Unreleased above, in the entries of #522 to #527. From
+- **What an installed site gets at the upgrade** is under 0.12.0 above, in the entries of #522 to #527. From
   `v0.12.0-rc.2`: the plan above; a platform whose `shared` it built gets a new certificate at the next apply and
   every client must fetch the new file; the API's start repairs a site whose sandboxes were switched off (projects
   stuck in `DELETE_IN_PROGRESS` are deleted at the next sweep, sandbox rows left RUNNING are ended at their
@@ -1313,12 +1548,12 @@ The second release candidate of 0.12.0, published as a prerelease and never as `
 `v0.11.1` stays the current stable release, and the chart, the installer's ProxCloud pin and the Compose default
 still name it. It exists because of the drill of `v0.12.0-rc.1` (one lab, 2026-11-26), which found that candidate
 not fit to become 0.12.0: three defects of the sandbox code, no placement that reached "live", and no sandbox
-started. It holds what is under Unreleased above, which is what `main` held at `e8094012`, where its notes were
+started. It holds what is under 0.12.0 above, which is what `main` held at `e8094012`, where its notes were
 closed: the fixes of the three defects (#515), what an off left behind and the writes a run repeated (#514), the
 load balancer fixes #486 to #492, the four follow-ups of the `v0.11.1` drills (#485), eight dependency updates
 (#517), two changes of CI (#499, #516), the kept BOM of the first candidate (#500), serverless function code that is
 switched off (#494, #496, #497, #513), and everything the first candidate held. A pull request merged after that
-commit and before the tag has its entry under Unreleased above and is not in the notes. The entries above are not
+commit and before the tag has its entry under 0.12.0 above and is not in the notes. The entries above are not
 repeated here. None of the fixes has run on a lab: the candidate exists for the second drill. Not for a production
 site.
 
@@ -1343,7 +1578,7 @@ site.
   and `cert-manager` v1.20.2 to v1.21.3 on the seed and on the platform cluster. From the nine BOMs on Kubernetes
   1.35.10 a refusal by the pair gate (22 changes from 0.10.0 and 0.10.0-rc.1, 23 from the four of 0.9, 26 from the
   three of 0.8).
-- **What an installed site gets at the upgrade** is under Unreleased above, Upgrade notes. From `v0.11.1`: the
+- **What an installed site gets at the upgrade** is under 0.12.0 above, Upgrade notes. From `v0.11.1`: the
   database container of a Compose install is recreated once; every cluster with a load balancer controller is
   offered an update of it; a project's delete is refused while the scheduler is off; a certificate signed over
   SHA-1, MD5, MD2 or RIPEMD-160 is refused at the upload; a site with sandbox workers answers `503` on sandbox
@@ -1416,11 +1651,11 @@ cycles, none left unanswered. No placement reached "live" and no sandbox ever st
 
 The first release candidate of 0.12.0, published as a prerelease and never as `latest`. It is not the release:
 `v0.11.1` stays the current stable release, and the chart, the installer's ProxCloud pin and the Compose default
-still name it. It holds what is under Unreleased above: sandboxes on the managed platform, switched on in the BOM
+still name it. It holds what is under 0.12.0 above: sandboxes on the managed platform, switched on in the BOM
 (#483; the code of #422, #423, #432 and #436 was in `v0.11.1`, switched off), the fourteen dependency updates (#484),
 the kept BOM of 0.11.1 (#482) and the Workers column of a Service with its health check off in the customer console
 (#493): what `main` held at `65c24cc0`, where its notes were closed. A pull request merged after that commit and
-before the tag has its entry under Unreleased above and is not in the notes. It exists so that the lab can run the
+before the tag has its entry under 0.12.0 above and is not in the notes. It exists so that the lab can run the
 drill of this code: nothing of it had run on a lab when it was tagged. The entries above are not repeated here. Not
 for a production site.
 
