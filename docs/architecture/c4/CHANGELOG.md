@@ -34,7 +34,8 @@ invoice line) at the price the owner decided on 2026-11-28.
 **Diagrams**
 
 - `c3-components.md` C3c: the rows "Staleness policy" and "Billing resources" name the function provider and the
-  sandbox provider's heartbeat.
+  sandbox provider's heartbeat. C3e: the rows "Functions, cluster side" and "Functions, portal side" no longer say
+  that billing is not built.
 - `c4-code.md` C4.4: the registry row names `function`, and a row for `FunctionProvider`. No diagram changes:
   the provider sits in the existing "billingresource providers" and "billingresource registry" nodes.
 
