@@ -46,8 +46,11 @@ owner UUID + epoch + DB-clock CAS. No new Go toolchain, broker or dependency add
   historical pricing/resource snapshot/replay system. Missing intervals require
   reconciliation. No external HTTP, SMTP, card or cloud exactly-once claim.
 - SENT/PAID cycles never reopen and closing work cannot silently acknowledge a
-  missing nonempty bill. Such work returns reconciliation errors and eventually
-  becomes visible dead letters with no receipt/ACK. Invoice issuance under the same
+  missing nonempty bill of a cycle that a pass inside it charged (it has a receipt).
+  Such work returns reconciliation errors and eventually becomes visible dead
+  letters with no receipt/ACK. A cycle no pass inside it charged never had a bill:
+  its closing work has nothing to close, logs it and succeeds (the cycle is not
+  billed, as if the scheduler started after it). Invoice issuance under the same
   primary profile lock defers on pending/running/dead jobs for that original cycle.
   A producer that arrives only after issuance is rejected by the issued-cycle guard;
   manual reconciliation, not implicit invoice mutation, is required.
