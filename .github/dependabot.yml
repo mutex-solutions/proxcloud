@@ -17,6 +17,12 @@ updates:
       # react and react-dom must carry the same version: a mismatch blanks the SPA at load.
       react:
         patterns: ["react", "react-dom", "@types/react", "@types/react-dom"]
+    ignore:
+      # Held at 1.36.0 (exact pin in package.json), to be looked at again on purpose: from 1.37.0 the SDK loads the
+      # card form's script from openpay.com when the Airwallex host does not answer, and that this domain is
+      # Airwallex's could not be established from public sources (#459, CHANGELOG).
+      - dependency-name: "@airwallex/components-sdk"
+        versions: [">=1.37.0"]
 
   # Operator console (React SPA)
   - package-ecosystem: "npm"
