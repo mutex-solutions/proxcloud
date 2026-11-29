@@ -2834,8 +2834,9 @@ cert-manager rows as well (six); from every BOM on Kubernetes 1.35.10 it is refu
 replaces no machine and checks that itself before it syncs the cluster chart (`unexpected_rollout`
 otherwise), and it builds nothing of sandboxes. The candidate exists for the lab drill
 ([ci-release.md](ci-release.md#release-candidates)). No move to it had run on a lab when it was cut.
-`main` keeps it as a previous BOM: from 0.12.0-rc.1 the plan to the BOM on `main` has one row, the
-release, record only, and a platform on it is taken `spec.sandbox` as one on the BOM of `main` is.
+`main` keeps it as a previous BOM: until the candidate `v0.12.0-rc.3` the plan from 0.12.0-rc.1 to the
+BOM on `main` had one row, the release, record only, and a platform on it is taken `spec.sandbox` as
+one on the BOM of `main` is.
 
 The BOM of the candidate `v0.12.0-rc.2` (`0.12.0-rc.2`) has the pins of 0.12.0-rc.1 and the release
 alone different. From 0.12.0-rc.1 the plan has one row, the release, record only, also for an
@@ -2846,8 +2847,23 @@ ArgoCD, in 56 s, and no machine, template, control plane or pod was replaced. Th
 candidate not fit to become the release (three defects of the sandbox code, fixed since; no placement
 reached "live"), and the second exists for the drill of the fixes
 ([ci-release.md](ci-release.md#release-candidates)). No move to 0.12.0-rc.2 had run on a lab when it
-was cut. `main` keeps it as a previous BOM too: from 0.12.0-rc.2 the plan to the BOM on `main` has one
-row, the release, record only, and a platform on it is taken `spec.sandbox`.
+was cut. `main` keeps it as a previous BOM too: until the candidate `v0.12.0-rc.3` the plan from
+0.12.0-rc.2 to the BOM on `main` had one row, the release, record only, and a platform on it is taken
+`spec.sandbox`.
+
+The BOM of the candidate `v0.12.0-rc.3` (`0.12.0-rc.3`) moves one pin against 0.12.0-rc.2:
+`tenantCharts.kubernetes`, cluster chart `proxmox-kamaji-cluster` 0.1.19 to 0.1.20, the first under
+which the sandbox cluster of `separate` comes up (above, "How `pc-sandbox` comes up"). `pc-platform`
+stays at 0.1.19. From 0.12.0-rc.2 and from 0.12.0-rc.1 the plan has two rows, both record only: the
+release and the tenant chart, which the run writes on the Kubernetes provider (new tenant clusters
+get it; an existing one keeps its chart until its own update, and reads as behind until then). The
+same two rows for an installation that built `shared` or stored `separate` under either; its settings
+plan has the row `sandbox-certificate` for a certificate of the earlier shape, and with `separate`
+stored the save and the Check's `spec` row name the way out (off, apply, the upgrade, then
+`separate`). From 0.11.1 and every other previous BOM it is the plan described for 0.12.0-rc.1 above
+with the tenant chart going to 0.1.20 (four rows from 0.11.1). The candidate exists for the drill of
+the fixes of the second candidate's drill ([ci-release.md](ci-release.md#release-candidates)); no
+move to 0.12.0-rc.3 had run on a lab when it was cut.
 
 "Moves" means that the Application's target is the new chart version and ArgoCD has compared the
 cluster with it. ArgoCD starts a sync only for an Application that is out of sync, and a hook is
@@ -3714,7 +3730,7 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
 
 ## Not implemented yet
 
-- **No release before v0.8.0.** The BOM of v0.8.0 is `0.8.0`, that of v0.8.1 is `0.8.1`, that of v0.8.2 is `0.8.2`, that of v0.9.0 is `0.9.0`, that of v0.9.1 is `0.9.1`, that of v0.10.0 is `0.10.0`, that of v0.10.1 is `0.10.1`, that of v0.10.2 is `0.10.2`, that of v0.11.0 is `0.11.0`, that of v0.11.1 is `0.11.1` (`main` carries a `-dev` one between releases, now `0.12.0-dev`; the candidates `v0.9.0-rc.1` and `v0.9.0-rc.2` carry `0.9.0-rc.1` and `0.9.0-rc.2`, release BOMs for a lab, and the candidates `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1` and `v0.12.0-rc.2` carry `0.10.0-rc.1`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.2-rc.1`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.12.0-rc.1` and `0.12.0-rc.2`; v0.9.0 keeps both as previous BOMs, v0.9.1 keeps those and that of v0.9.0, v0.10.0 keeps that of v0.9.1 and that of the candidate `v0.10.0-rc.1` too, v0.10.1 keeps that of v0.10.0 and those of the candidates `v0.10.1-rc.1` and `v0.10.1-rc.2` as well, v0.10.2 keeps that of v0.10.1 and that of the candidate `v0.10.2-rc.1` too, v0.11.0 keeps that of v0.10.2 and those of the candidates `v0.11.0-rc.1` and `v0.11.0-rc.2` as well, v0.11.1 keeps that of v0.11.0 and those of the candidates `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4` and `v0.11.1-rc.5` too, and `main` keeps that of v0.11.1 and those of the candidates `v0.12.0-rc.1` and `v0.12.0-rc.2` as well). `--managed-services` needs v0.8.0 or later: no
+- **No release before v0.8.0.** The BOM of v0.8.0 is `0.8.0`, that of v0.8.1 is `0.8.1`, that of v0.8.2 is `0.8.2`, that of v0.9.0 is `0.9.0`, that of v0.9.1 is `0.9.1`, that of v0.10.0 is `0.10.0`, that of v0.10.1 is `0.10.1`, that of v0.10.2 is `0.10.2`, that of v0.11.0 is `0.11.0`, that of v0.11.1 is `0.11.1` (`main` carries a `-dev` one between releases, now `0.12.0-dev`; the candidates `v0.9.0-rc.1` and `v0.9.0-rc.2` carry `0.9.0-rc.1` and `0.9.0-rc.2`, release BOMs for a lab, and the candidates `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2` and `v0.12.0-rc.3` carry `0.10.0-rc.1`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.2-rc.1`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.12.0-rc.1`, `0.12.0-rc.2` and `0.12.0-rc.3`; v0.9.0 keeps both as previous BOMs, v0.9.1 keeps those and that of v0.9.0, v0.10.0 keeps that of v0.9.1 and that of the candidate `v0.10.0-rc.1` too, v0.10.1 keeps that of v0.10.0 and those of the candidates `v0.10.1-rc.1` and `v0.10.1-rc.2` as well, v0.10.2 keeps that of v0.10.1 and that of the candidate `v0.10.2-rc.1` too, v0.11.0 keeps that of v0.10.2 and those of the candidates `v0.11.0-rc.1` and `v0.11.0-rc.2` as well, v0.11.1 keeps that of v0.11.0 and those of the candidates `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4` and `v0.11.1-rc.5` too, and `main` keeps that of v0.11.1 and those of the candidates `v0.12.0-rc.1` and `v0.12.0-rc.2` as well). `--managed-services` needs v0.8.0 or later: no
   earlier released image reads `PROXCLOUD_PLATFORM_ENABLED`, and the images of v0.8.0 exist once
   its tag's workflows have succeeded. For a test ahead of a release,
   `proxcloud-up.sh` takes a build of main as its version (`--version dev-<sha>`, `upgrade dev-<sha>`;

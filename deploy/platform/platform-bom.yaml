@@ -22,7 +22,7 @@
 # may stay one minor behind this file and are never ahead of it. They are at 1.35.10 while this file names 1.36.6 (the
 # installer path takes a minor step in a release of its own), and the kubectl in images.clusterctl follows them.
 schemaVersion: 1
-release: 0.12.0-dev                # "-dev" on main between releases; at a stable tag deploy/charts/proxcloud appVersion without "v" (a candidate keeps the chart of the last stable release)
+release: 0.12.0-rc.3              # "-dev" on main between releases; at a stable tag deploy/charts/proxcloud appVersion without "v" (a candidate keeps the chart of the last stable release)
 kubernetes:
   version: 1.36.6
   nodeImage: {package: proxcloud-vm-ubuntu-2604-k8s, tag: ubuntu-2604-k8s-1.36.6-20261116194043-72f0eaa3d0d4, digest: "sha256:53740d320b09de54fc3bae4a4ed68068a3ca9c7a45cf97e632dc771f5a3d738a"}
@@ -39,7 +39,7 @@ capi:
   seed:     {core: "cluster-api:v1.14.4", bootstrap: "kubeadm:v1.14.4", controlPlane: "kubeadm:v1.14.4", infrastructure: "proxmox:v0.9.2", ipam: "in-cluster:v1.1.1"}
   workload: {core: "cluster-api:v1.14.4", bootstrap: "kubeadm:v1.14.4", controlPlane: "kamaji:v0.22.0", infrastructure: "proxmox:v0.9.2", ipam: "in-cluster:v1.1.1", addon: "helm:v0.6.4"}
 tenantCharts:                      # what the providers pin for new tenant clusters and databases
-  kubernetes: {repo: ghcr.io/mutex-solutions/charts, name: proxmox-kamaji-cluster, version: 0.1.19, digest: "sha256:476950b5e841c9460c47960b1841ceac17998b5c06c7358c9966585f6602d5fa"}
+  kubernetes: {repo: ghcr.io/mutex-solutions/charts, name: proxmox-kamaji-cluster, version: 0.1.20, digest: "sha256:a7e187f8504e88e321a43cd9a96172050e58d0c267f5b49b95963f51006caf32"}
   database:   {repo: ghcr.io/mutex-solutions/charts, name: database-cluster, version: 0.5.2, digest: "sha256:8cd4be2e57f0b548767fe8fcb802240e78d23258b78c556031d8cb63c94a939c"}
 # Per component: cluster seed | workload; wave: applied and health-gated in ascending order per cluster (also the
 # upgrade order); install: application (default) | helmchart (the seed's ArgoCD only, the bootstrap exception);
@@ -53,6 +53,8 @@ tenantCharts:                      # what the providers pin for new tenant clust
 # `sandbox`: spec.sandbox with placement shared; with separate the sandbox cluster's own chart installs the same
 # chart inside pc-sandbox, by tenantCharts.kubernetes). Sandboxes also need pc-platform and tenantCharts.kubernetes
 # at 0.1.18 or newer, the first cluster chart that gives a node group a pool, an address range and DNS servers;
+# separate needs tenantCharts.kubernetes at 0.1.20 or newer, the first that lets Cilium's operator start on the
+# sandbox cluster's tainted system machine (pc-platform stays at 0.1.19: shared needs nothing of 0.1.20);
 # values: Helm values the component always gets.
 components:
   - name: argocd

@@ -115,15 +115,15 @@ func TestPreviousBOMsMoveAsTheirPinsDiffer(t *testing.T) {
 // above skips refused pairs): a BOM on this build's Kubernetes, k3s and node image plans exactly the rows named here,
 // cert-manager as class chart on both clusters (none from 0.10.2-rc.1, 0.10.2, 0.11.0-rc.1, 0.11.0-rc.2, 0.11.0,
 // 0.11.1-rc.1, 0.11.1-rc.2, 0.11.1-rc.3, 0.11.1-rc.4, 0.11.1-rc.5 or 0.11.1, which pin v1.21.3 already), and the
-// tenant chart to 0.1.19 record only from every one of them but 0.11.1-rc.1, 0.11.1-rc.2, 0.11.1-rc.3, 0.11.1-rc.4,
-// 0.11.1-rc.5 and 0.11.1, which pin 0.1.19 already (from 0.1.17 for 0.11.0-rc.1, 0.11.0-rc.2 and 0.11.0, from 0.1.16
-// for the four before them, from 0.1.15 for 0.10.1-rc.1): the run writes it on the Kubernetes provider and touches no
-// cluster. From 0.12.0 every one of them also has the two rows that switch sandboxes on: seed/pc-platform, the
-// platform's own cluster chart to 0.1.19 as class chart (from 0.1.16, and from 0.1.15 for 0.10.1-rc.1; no machine is
-// replaced, TestUpgradeRollsNoMachine), and workload/sandbox, the sandbox chart as class added, which no run renders
-// until the settings ask for sandboxes. Neither is a machines row. 0.12.0-rc.1 and 0.12.0-rc.2 have neither: each
-// pins the cluster chart 0.1.19 for pc-platform and names the sandbox chart already, as this build's BOM does, so it
-// plans the release alone, record only. Every BOM on Kubernetes 1.35.10 is refused by the pair gate on both cert-manager rows, because that
+// tenant chart to 0.1.20 record only from every one of them (from 0.1.19 for 0.11.1-rc.1 to 0.12.0-rc.2, from 0.1.17
+// for 0.11.0-rc.1, 0.11.0-rc.2 and 0.11.0, from 0.1.16 for the four before them, from 0.1.15 for 0.10.1-rc.1): the
+// run writes it on the Kubernetes provider and touches no cluster. From 0.12.0 every one of them also has the two
+// rows that switch sandboxes on: seed/pc-platform, the platform's own cluster chart to 0.1.19 as class chart (from
+// 0.1.16, and from 0.1.15 for 0.10.1-rc.1; no machine is replaced, TestUpgradeRollsNoMachine), and workload/sandbox,
+// the sandbox chart as class added, which no run renders until the settings ask for sandboxes. Neither is a machines
+// row. 0.12.0-rc.1 and 0.12.0-rc.2 have neither: each pins the cluster chart 0.1.19 for pc-platform and names the
+// sandbox chart already, as this build's BOM does, so it plans the release and the tenant chart, both record only.
+// Every BOM on Kubernetes 1.35.10 is refused by the pair gate on both cert-manager rows, because that
 // pair also moves k3s, Kubernetes and the node image. A newly kept BOM needs its line.
 func TestPreviousBOMsMoveCertManager(t *testing.T) {
 	cur := embedded(t)
@@ -133,12 +133,12 @@ func TestPreviousBOMsMoveCertManager(t *testing.T) {
 	}
 	charts, tenant := []string{"/release", "/tenantCharts.kubernetes", "seed/cert-manager", "seed/pc-platform", "workload/cert-manager", "workload/sandbox"},
 		[]string{"/release", "/tenantCharts.kubernetes", "seed/pc-platform", "workload/sandbox"}
-	own := []string{"/release", "seed/pc-platform", "workload/sandbox"}
+	candidate := []string{"/release", "/tenantCharts.kubernetes"}
 	allowed := map[string][]string{
 		"0.10.1-rc.1": charts, "0.10.1-rc.2": charts, "0.10.1": charts,
 		"0.10.2-rc.1": tenant, "0.10.2": tenant, "0.11.0-rc.1": tenant, "0.11.0-rc.2": tenant, "0.11.0": tenant,
-		"0.11.1-rc.1": own, "0.11.1-rc.2": own, "0.11.1-rc.3": own, "0.11.1-rc.4": own, "0.11.1-rc.5": own, "0.11.1": own,
-		"0.12.0-rc.1": {"/release"}, "0.12.0-rc.2": {"/release"},
+		"0.11.1-rc.1": tenant, "0.11.1-rc.2": tenant, "0.11.1-rc.3": tenant, "0.11.1-rc.4": tenant, "0.11.1-rc.5": tenant, "0.11.1": tenant,
+		"0.12.0-rc.1": candidate, "0.12.0-rc.2": candidate,
 	}
 	gate := "not supported by this release: a third-party chart moves only in an upgrade that changes no k3s, Kubernetes " +
 		"version or node image, and this one also changes kubernetes.version, kubernetes.nodeImage, seed.k3s. First finish an " +
@@ -169,8 +169,8 @@ func TestPreviousBOMsMoveCertManager(t *testing.T) {
 				t.Errorf("%s: %s is class %s, %s to %s (%q, %q), want added and not refused", b.Release, row, c.Class, c.From, c.To, c.Blocking, c.Impact)
 			}
 			if from := b.TenantCharts.Kubernetes.Version; c.Name == "tenantCharts.kubernetes" && (c.Class != ClassRecordOnly ||
-				!strings.Contains(c.From, "/proxmox-kamaji-cluster:"+from+"@") || !strings.Contains(c.To, "/proxmox-kamaji-cluster:0.1.19@")) {
-				t.Errorf("%s: %s is class %s and moves %s to %s, want record only from %s to 0.1.19", b.Release, row, c.Class, c.From, c.To, from)
+				!strings.Contains(c.From, "/proxmox-kamaji-cluster:"+from+"@") || !strings.Contains(c.To, "/proxmox-kamaji-cluster:0.1.20@")) {
+				t.Errorf("%s: %s is class %s and moves %s to %s, want record only from %s to 0.1.20", b.Release, row, c.Class, c.From, c.To, from)
 			}
 		}
 		if want, ok := allowed[b.Release]; ok {

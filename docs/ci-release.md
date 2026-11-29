@@ -6,7 +6,7 @@ the `v0.4.0-rc.1` prerelease (tag 2026-11-11, images and app chart `0.4.0-rc.1`)
 and the first stable release `v0.4.0` (tag 2026-11-12, images and app chart
 `0.4.0`), then the stable `v0.5.0` (tag 2026-11-13), the patches `v0.5.1` and `v0.5.2` and the stable `v0.6.0` (tags 2026-11-14),
 the `v0.7.0-rc.1` prerelease and the stable `v0.7.0` (tags 2026-11-15), the stable `v0.8.0` (tag 2026-11-17) and the patches `v0.8.1` and `v0.8.2` (tags 2026-11-18), and the release candidates
-`v0.9.0-rc.1` and `v0.9.0-rc.2`, prereleases, the stable `v0.9.0` and the patch `v0.9.1` (tags 2026-11-19; [Release candidates](#release-candidates)), and the first candidate of `v0.10.0`, `v0.10.0-rc.1`, a prerelease, the stable `v0.10.0` and the two candidates of `v0.10.1`, `v0.10.1-rc.1` and `v0.10.1-rc.2`, prereleases (tags 2026-11-20), and the stable `v0.10.1`, the first candidate of `v0.10.2`, `v0.10.2-rc.1`, a prerelease, the stable `v0.10.2` and the first candidate of `v0.11.0`, `v0.11.0-rc.1`, a prerelease (tags 2026-11-21), and its second candidate, `v0.11.0-rc.2`, a prerelease, and the stable `v0.11.0` (tags 2026-11-22), and the first candidate of `v0.11.1`, `v0.11.1-rc.1`, a prerelease (tag 2026-11-23), and its second and third candidates, `v0.11.1-rc.2` and `v0.11.1-rc.3`, prereleases (tags 2026-11-24), and its fourth and fifth candidates, `v0.11.1-rc.4` and `v0.11.1-rc.5`, prereleases (tags 2026-11-25), and the stable `v0.11.1` and the first candidate of `v0.12.0`, `v0.12.0-rc.1`, a prerelease (tags 2026-11-26), and its second candidate, `v0.12.0-rc.2`, a prerelease (tag 2026-11-27). Pushing the next tag runs the app image/chart publication and GitHub Release
+`v0.9.0-rc.1` and `v0.9.0-rc.2`, prereleases, the stable `v0.9.0` and the patch `v0.9.1` (tags 2026-11-19; [Release candidates](#release-candidates)), and the first candidate of `v0.10.0`, `v0.10.0-rc.1`, a prerelease, the stable `v0.10.0` and the two candidates of `v0.10.1`, `v0.10.1-rc.1` and `v0.10.1-rc.2`, prereleases (tags 2026-11-20), and the stable `v0.10.1`, the first candidate of `v0.10.2`, `v0.10.2-rc.1`, a prerelease, the stable `v0.10.2` and the first candidate of `v0.11.0`, `v0.11.0-rc.1`, a prerelease (tags 2026-11-21), and its second candidate, `v0.11.0-rc.2`, a prerelease, and the stable `v0.11.0` (tags 2026-11-22), and the first candidate of `v0.11.1`, `v0.11.1-rc.1`, a prerelease (tag 2026-11-23), and its second and third candidates, `v0.11.1-rc.2` and `v0.11.1-rc.3`, prereleases (tags 2026-11-24), and its fourth and fifth candidates, `v0.11.1-rc.4` and `v0.11.1-rc.5`, prereleases (tags 2026-11-25), and the stable `v0.11.1` and the first candidate of `v0.12.0`, `v0.12.0-rc.1`, a prerelease (tags 2026-11-26), and its second candidate, `v0.12.0-rc.2`, a prerelease (tag 2026-11-27). The next tag is its third candidate, `v0.12.0-rc.3`; pushing it runs the app image/chart publication and GitHub Release
 creation.
 This source change does none of those operations, and installation from released
 artifacts and later controlled PVE template canaries remain separate steps. Read
@@ -466,7 +466,9 @@ so `main` could not be tagged until the next release commit dropped `-dev`: the 
 `v0.12.0-rc.2` sets the release to `0.12.0-rc.2` (checked on 2026-11-27 on that commit: `--release`
 prints `all pins match`, on the BOM and on the twenty-four previous BOMs). The pull request after that
 tag set the BOM on `main` to `0.12.0-dev` again and added `deploy/platform/previous/0.12.0-rc.2.yaml`,
-so `main` cannot be tagged until the next release commit drops `-dev`. The gate does not
+so `main` could not be tagged until the next release commit dropped `-dev`: the commit of the candidate
+`v0.12.0-rc.3` sets the release to `0.12.0-rc.3` (checked on 2026-11-29 on that commit: `--release`
+prints `all pins match`, on the BOM and on the twenty-five previous BOMs). The gate does not
 compare the BOM's release with the tag
 (below): a commit whose BOM has no `-dev` passes this part for any tag.
 
@@ -903,6 +905,23 @@ the installer's ProxCloud pin and `DEFAULT_VERSION` stay on `v0.11.1`. Its tag i
 `v0.11.1` still the latest (read on 2026-11-27). The pull request after it added
 `deploy/platform/previous/0.12.0-rc.2.yaml` and set the BOM on `main` back to `0.12.0-dev`, with the pins of the
 candidate. When it was cut none of its fixes had run on a lab: the candidate exists for the second drill.
+
+`v0.12.0-rc.3` is the third candidate of `v0.12.0`, cut from `main` the same way. It exists because of the second
+candidate's drill (one lab, 2026-11-27 and 28), which found it not fit to become the release: `shared` went live and
+ran real sandboxes, but four defects must be fixed. The SDK version the E2B compatibility tests pin refused the
+run's certificate, an authority's certificate served as the proxy's own (#523); the minutely sandbox read failed for
+every project, so ended sandboxes stayed RUNNING and a lost one would have been charged until its timeout (#524);
+`separate` could not be built, because Cilium's operator tolerated none of the taints the sandbox cluster's nodes
+join with (#525); and after an off no project attached to the sandbox provider could be deleted (#524). With them
+the candidate holds the drill's small findings (#522), the default price of a sandbox minute (#527), two test fixes
+(#519, #526) and the kept BOM of the second candidate (#521). Its commit takes the BOM from `0.12.0-dev` to
+`0.12.0-rc.3` and moves one pin: `tenantCharts.kubernetes` to cluster chart `proxmox-kamaji-cluster` 0.1.20, which
+#525 made and the chart tag `proxmox-kamaji-cluster-v0.1.20` published from `main` before the release commit (its
+`helm` run succeeded on the first attempt); `separate` is refused under an older tenant chart. `pc-platform` stays
+at 0.1.19. No other chart of the product differs from its newest tag on its commit. The app chart, the installer's
+ProxCloud pin and `DEFAULT_VERSION` stay on `v0.11.1`. The pull request after its tag adds
+`deploy/platform/previous/0.12.0-rc.3.yaml` and sets the BOM on `main` back to `0.12.0-dev`. None of its fixes has
+run on a lab: the candidate exists for the third drill.
 
 Not verified on a lab: anything on the published images of `v0.9.0` or `v0.9.1`, the move
 of a platform from a candidate's BOM to that of `0.9.0`, and any move to that of `0.9.1`.
@@ -1379,14 +1398,29 @@ What a release must do when it changes a pin, before its tag:
    build of the release commit, `GET …/plan` of such an installation, or
    `PlanFor` in a test.
 
-The pairs of the BOM on `main` today (the twenty-four below and 0.12.0-rc.2 to it). `main` has the pins of the
-candidates `v0.12.0-rc.1` and `v0.12.0-rc.2`, so the pairs from 0.12.0-rc.1 and from 0.12.0-rc.2 differ in the
-release line alone: `Classify` gives one change, the release, record only, with no `seed/pc-platform` row, no
-`workload/sandbox` row, no seed part and no machine replaced. The twenty-three older pairs are the ones the second
-candidate had, below. `TestUpgradeRollsNoMachine` compares sixteen of the twenty-five and passes, none of them at
-step 0 of a roll, and `TestPreviousBOMsMoveAsTheirPinsDiffer` and `TestPreviousBOMsMoveCertManager` hold each pair
-to its answer (2026-11-27). A development BOM carries nothing, as before the candidates (below), and on `main` the
-release gate refuses `-dev` alone.
+The pairs of the BOM of the candidate `v0.12.0-rc.3` (the twenty-five previous BOMs to it). It moves one pin
+against the second candidate: `tenantCharts.kubernetes`, cluster chart 0.1.19 to 0.1.20, record only (the run
+writes it on the Kubernetes provider and touches no cluster). `PlanFor` gives (2026-11-29, on the candidate's commit,
+one control plane machine and one machine per group): from 0.12.0-rc.2 and from 0.12.0-rc.1 two changes, the
+release and the tenant chart, both record only, allowed, with no `seed/pc-platform` row, no `workload/sandbox` row,
+no seed part and no machine replaced, phrase `upgrade <name> to 0.12.0-rc.3`, and the same two for an installation
+that built `shared` or stored `separate` under either; from 0.11.1 and its five candidates four changes, the release
+(record only), the tenant chart 0.1.19 to 0.1.20 (record only), `seed/pc-platform` 0.1.16 to 0.1.19 (class chart,
+stage `cluster`, wave 3) and `workload/sandbox` to 0.1.0 (class added, stage `workload-platform`, wave 4), allowed,
+with no seed part and no machines row; from 0.11.0, 0.11.0-rc.1, 0.11.0-rc.2, 0.10.2 and 0.10.2-rc.1 the same four
+(the tenant chart from 0.1.17 or 0.1.16); from 0.10.1, 0.10.1-rc.1 and 0.10.1-rc.2 six; from the nine BOMs on
+Kubernetes 1.35.10 a refusal by the pair gate (22, 23 and 26 changes). `TestUpgradeRollsNoMachine` compares sixteen
+of the twenty-five and passes, none of them at step 0 of a roll, and `TestPreviousBOMsMoveAsTheirPinsDiffer` and
+`TestPreviousBOMsMoveCertManager` hold each pair to its answer. No move to 0.12.0-rc.3 was run anywhere.
+
+The pairs of the BOM on `main` before that candidate (the twenty-four below and 0.12.0-rc.2 to it). `main` had the
+pins of the candidates `v0.12.0-rc.1` and `v0.12.0-rc.2`, so the pairs from 0.12.0-rc.1 and from 0.12.0-rc.2
+differed in the release line alone: `Classify` gave one change, the release, record only, with no
+`seed/pc-platform` row, no `workload/sandbox` row, no seed part and no machine replaced. The twenty-three older
+pairs were the ones the second candidate had, below. `TestUpgradeRollsNoMachine` compared sixteen of the
+twenty-five and passed, none of them at step 0 of a roll, and `TestPreviousBOMsMoveAsTheirPinsDiffer` and
+`TestPreviousBOMsMoveCertManager` held each pair to its answer (2026-11-27). A development BOM carries nothing, as
+before the candidates (below), and on `main` the release gate refuses `-dev` alone.
 
 The pairs of the BOM of the candidate `v0.12.0-rc.2` (the twenty-four previous BOMs to it). It has the pins of the
 candidate `v0.12.0-rc.1`. `PlanFor` gives (2026-11-27, on the candidate's commit, one control plane machine and one
@@ -2157,7 +2191,7 @@ file (`docker.yml`, job `release`, step "Assemble release notes"). Without the
 file the step prints a warning and falls back to the `## [X.Y.Z]` section of
 `CHANGELOG.md`, as every release up to `v0.8.2` did; the script test below fails
 when a changelog section of a release from `0.8.0` on has no file, so only an rc tag
-without a file takes that path (`v0.9.0-rc.1`, `v0.9.0-rc.2`, `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1` and `v0.12.0-rc.2` have one). An empty file, or one over 120000 characters, fails
+without a file takes that path (`v0.9.0-rc.1`, `v0.9.0-rc.2`, `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2` and `v0.12.0-rc.3` have one). An empty file, or one over 120000 characters, fails
 the step, and no Release is created. GitHub's generated commit and pull request
 list (`--generate-notes`) follows the body either way.
 
