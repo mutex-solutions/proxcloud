@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **`tailwind-merge` 3.7.1 in both consoles, and the screens render as before** (#534; `web/client` and `web/admin`:
+  `package.json`, `package-lock.json`, `src/components/ui/card.tsx`, `src/components/ui/label.tsx`). Decided on
+  2026-11-29, the owner having left it to us. 3.7.1 follows Tailwind v4: a text size without a line-height modifier
+  no longer removes an earlier `leading-*` class, because Tailwind v4 applies both. The card title
+  (`leading-none`) and the form label (`text-sm leading-none`) relied on the old merge to drop their line height of
+  1 when a caller passes a text size; with the package alone, 44 of the 192 screenshots of the customer console and
+  74 of the 196 of the operator console differed by more than 20000 pixels. The two defaults now keep today's
+  rendering: the card title sets its line height of 1 inside `:where()`, which has no specificity, so a caller's
+  text size or `leading-*` wins; the label uses `text-sm/none`, one font-size class that a caller's text size
+  replaces whole. With them, every screenshot of both consoles equals `main` within the difference between two runs
+  of `main`. 3.7.1 also lets `sr-only` remove an earlier padding, so the hidden header of the mobile sidebar sheet
+  loses its `p-4`; nothing changes on screen. Both consoles move together, from 3.7.0.
+
 ## [0.12.0] - 2026-11-29
 
 The release after `v0.11.1`. It offers sandboxes on the managed-services platform: an operator who runs managed
