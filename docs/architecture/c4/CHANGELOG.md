@@ -49,6 +49,7 @@ holding nothing on a cluster (2026-11-28, #524); the function side now does the 
 caller goes through.
 
 **Diagrams updated:** `c3-components.md` (C3e: the row "Functions, portal side", one sentence).
+
 ## 2026-11-30: a provider keeps at most 64 records of sandbox-proxy replicas (finding 6 of the review of #518)
 
 **What changed:** no component, container, route, job or relation. In C3e **Functions, portal side**,
