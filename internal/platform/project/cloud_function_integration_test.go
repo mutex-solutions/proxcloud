@@ -528,6 +528,8 @@ func newFnEnv(t *testing.T) *fnEnv {
 	if err := h.EnsureFunctionIndexes(ctx); err != nil {
 		t.Fatal(err)
 	}
+	// No poller reads these: startDeployment hands each one its values, so a poller still parked from an earlier
+	// test does not race these writes (go test -race in CI).
 	oldPoll, oldBound := functionPollEvery, functionRolloutBound
 	functionPollEvery, functionRolloutBound = time.Hour, time.Hour
 	t.Cleanup(func() { functionPollEvery, functionRolloutBound = oldPoll, oldBound })
