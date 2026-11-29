@@ -210,6 +210,29 @@ func TestBillingMonthBoundaryFirstStart(t *testing.T) {
 			t.Fatalf("dead=%v errors=%v nov=%d %s dec=%d", d, s.errs, novH, st, decH)
 		}
 	})
+	// The hour and month crons both fire at 00:00:00. December's month pass may commit first: its bill and
+	// its receipt (cycleAt Dec 1) belong to December and must not count as a November charge.
+	t.Run("start 23:59:45 Nov 30, month pass first", func(t *testing.T) {
+		s := newMBSite(t)
+		s.tick(pricing.TimeUnitMonth, mbDec)
+		s.tick(pricing.TimeUnitHour, mbDec)
+		s.run(mbDec.Add(time.Second), time.Date(2026, 12, 1, 1, 0, 1, 0, time.UTC))
+		novH, st, decH := s.report("month first")
+		if d := s.dead(); len(d) != 0 || len(s.errs) != 0 || st != "none" || novH != 0 || decH != 1 {
+			t.Fatalf("dead=%v errors=%v nov=%d %s dec=%d", d, s.errs, novH, st, decH)
+		}
+	})
+	// On for 30 s at the start of November: its only pass closed October (cycleAt Nov 1 00:00). That
+	// receipt belongs to October, so November still never had a bill.
+	t.Run("on Nov 1 00:00:15-00:00:45, start 23:59:45 Nov 30", func(t *testing.T) {
+		s := newMBSite(t)
+		s.run(mbNov.Add(15*time.Second), mbNov.Add(45*time.Second))
+		s.run(time.Date(2026, 11, 30, 23, 59, 45, 0, time.UTC), time.Date(2026, 12, 1, 1, 0, 1, 0, time.UTC))
+		novH, st, decH := s.report("October's closing pass only")
+		if d := s.dead(); len(d) != 0 || len(s.errs) != 0 || st != "none" || novH != 0 || decH != 1 {
+			t.Fatalf("dead=%v errors=%v nov=%d %s dec=%d", d, s.errs, novH, st, decH)
+		}
+	})
 	t.Run("start 00:00:31 Dec 1", func(t *testing.T) {
 		s := newMBSite(t)
 		s.run(time.Date(2026, 12, 1, 0, 0, 31, 0, time.UTC), time.Date(2026, 12, 1, 1, 0, 1, 0, time.UTC))
