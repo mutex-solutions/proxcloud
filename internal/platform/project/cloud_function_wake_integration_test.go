@@ -428,6 +428,61 @@ func TestFunctionActivity(t *testing.T) {
 	}
 }
 
+// A provider keeps at most fnProxyMax replica records. A holder of the token who makes up replica names drops the
+// oldest records of its own provider: never a replica that still reports, another provider's or the reaper's.
+func TestFunctionProxyRecordsAreBounded(t *testing.T) {
+	e := newFnEnv(t)
+	e.otherProvider("token-of-svc2")
+	if code := e.proxy("token-of-svc2", "activity", `{"ids":[],"every":5,"replica":"r9"}`); code != 204 {
+		t.Fatal(code)
+	}
+	if err := e.h.fnProxies().Upsert(e.ctx, fnReaperID, pgdoc.M{"at": time.Now().UTC().Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	var order []string // the replicas by their last report, oldest first
+	report := func(replica string) {
+		t.Helper()
+		if code := e.proxy(fnWakeToken, "activity", `{"ids":[],"every":5,"replica":"`+replica+`"}`); code != 204 {
+			t.Fatalf("report of %s: %d", replica, code)
+		}
+		order = append(slices.DeleteFunc(order, func(r string) bool { return r == replica }), replica)
+	}
+	report("steady")
+	for i := range fnProxyMax + 10 {
+		report(fmt.Sprintf("made-up-%d", i))
+		if i%16 == 0 {
+			report("steady")
+		}
+	}
+	want := slices.Clone(order[len(order)-fnProxyMax:])
+	if !slices.Contains(want, "steady") || slices.Contains(want, "made-up-0") {
+		t.Fatalf("the test's own reports: %v", want)
+	}
+	var docs []struct {
+		ID string `json:"id"`
+	}
+	if err := e.h.fnProxies().Find(e.ctx, pgdoc.M{"serviceId": "svc"}, &docs); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, d := range docs {
+		got = append(got, strings.TrimPrefix(d.ID, "svc/"))
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("the provider's replica records (%d): %v\nwant the %d newest: %v", len(got), got, fnProxyMax, want)
+	}
+	if n, err := e.h.FunctionProxiesReporting(e.ctx, "svc"); err != nil || n != fnProxyMax {
+		t.Fatalf("proxies reporting: %d %v, want %d", n, err, fnProxyMax)
+	}
+	for _, id := range []string{"svc2/r9", fnReaperID} {
+		if found, err := e.h.fnProxies().Get(e.ctx, id, &fnProxy{}); err != nil || !found {
+			t.Fatalf("record %s dropped: found=%v err=%v", id, found, err)
+		}
+	}
+}
+
 // snapshot is everything the jobs may change of the functions: the records, their rows and the cluster's counts.
 func (e *fnEnv) snapshot() string {
 	e.t.Helper()
