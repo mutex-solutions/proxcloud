@@ -48,6 +48,11 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=1501.251291111110118 
   volume vol-old name="vol-old" net=1464.48 minute=43200 hour=0 month=0 marks=2026-10-31T10:00:00Z|2026-10-01T00:00:00Z|-
     rule-volume-minute existence=125.28 last="1"
     rule-volume-minute size=1339.2 last="100"
+-- the profile of the function
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=0.9187 items=1
+  function fn-eq name="fn-eq" net=0.9187 minute=23 hour=0 month=0 marks=2026-10-31T10:00:00Z|2026-10-31T09:30:00Z|-
+    rule-function-minute existence=0.8441 last="1"
+    rule-function-minute vcpus=0.0746 last="1"
 == pass 02: minute at 2026-10-31T10:00:31Z (the same minute again)
 bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=1501.251291111110118 items=17
   bucket bkt name="bkt" net=6.177 minute=300 hour=0 month=0 marks=2026-10-31T10:00:00Z|2026-10-31T05:00:01Z|-
@@ -98,6 +103,11 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=1501.251291111110118 
   volume vol-old name="vol-old" net=1464.48 minute=43200 hour=0 month=0 marks=2026-10-31T10:00:00Z|2026-10-01T00:00:00Z|-
     rule-volume-minute existence=125.28 last="1"
     rule-volume-minute size=1339.2 last="100"
+-- the profile of the function
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=0.9187 items=1
+  function fn-eq name="fn-eq" net=0.9187 minute=23 hour=0 month=0 marks=2026-10-31T10:00:00Z|2026-10-31T09:30:00Z|-
+    rule-function-minute existence=0.8441 last="1"
+    rule-function-minute vcpus=0.0746 last="1"
 == pass 03: hour at 2026-10-31T10:00:12Z (the first hour pass)
 bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3389.230341111110118 items=17
   bucket bkt name="bkt" net=17.122 minute=300 hour=5 month=0 marks=2026-10-31T10:00:00Z|2026-10-31T10:00:00Z|-
@@ -179,6 +189,13 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3389.230341111110118 
     rule-volume-minute size=1339.2 last="100"
     rule-volume-hour existence=266.4 last="1"
     rule-volume-hour size=2952 last="100"
+-- the profile of the function
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5.0917 items=1
+  function fn-eq name="fn-eq" net=5.0917 minute=23 hour=1 month=0 marks=2026-10-31T10:00:00Z|2026-10-31T10:00:00Z|-
+    rule-function-minute existence=0.8441 last="1"
+    rule-function-minute vcpus=0.0746 last="1"
+    rule-function-hour existence=3.79 last="1"
+    rule-function-hour vcpus=0.383 last="1"
 == pass 04: month at 2026-10-31T10:00:15Z (the first month pass)
 bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3389.5865112186369997 items=17
   bucket bkt name="bkt" net=17.122 minute=300 hour=5 month=0 marks=2026-10-31T10:00:00Z|2026-10-31T10:00:00Z|-
@@ -262,6 +279,13 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3389.5865112186369997
     rule-volume-minute size=1339.2 last="100"
     rule-volume-hour existence=266.4 last="1"
     rule-volume-hour size=2952 last="100"
+-- the profile of the function
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5.0917 items=1
+  function fn-eq name="fn-eq" net=5.0917 minute=23 hour=1 month=0 marks=2026-10-31T10:00:00Z|2026-10-31T10:00:00Z|-
+    rule-function-minute existence=0.8441 last="1"
+    rule-function-minute vcpus=0.0746 last="1"
+    rule-function-hour existence=3.79 last="1"
+    rule-function-hour vcpus=0.383 last="1"
 == pass 05: month at 2026-10-31T11:00:15Z (the month pass an hour later: the cap gate)
 bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3389.5865112186369997 items=17
   bucket bkt name="bkt" net=17.122 minute=300 hour=5 month=0 marks=2026-10-31T10:00:00Z|2026-10-31T10:00:00Z|-
@@ -345,6 +369,13 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3389.5865112186369997
     rule-volume-minute size=1339.2 last="100"
     rule-volume-hour existence=266.4 last="1"
     rule-volume-hour size=2952 last="100"
+-- the profile of the function
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5.0917 items=1
+  function fn-eq name="fn-eq" net=5.0917 minute=23 hour=1 month=0 marks=2026-10-31T10:00:00Z|2026-10-31T10:00:00Z|-
+    rule-function-minute existence=0.8441 last="1"
+    rule-function-minute vcpus=0.0746 last="1"
+    rule-function-hour existence=3.79 last="1"
+    rule-function-hour vcpus=0.383 last="1"
 == pass 06: minute at 2026-10-31T10:07:03Z (a later minute)
 bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3392.4185899681391128 items=17
   bucket bkt name="bkt" net=17.26613 minute=307 hour=5 month=0 marks=2026-10-31T10:07:00Z|2026-10-31T10:00:00Z|-
@@ -428,6 +459,13 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3392.4185899681391128
     rule-volume-minute size=1339.2 last="100"
     rule-volume-hour existence=266.4 last="1"
     rule-volume-hour size=2952 last="100"
+-- the profile of the function
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5.37471 items=1
+  function fn-eq name="fn-eq" net=5.37471 minute=30 hour=1 month=0 marks=2026-10-31T10:07:00Z|2026-10-31T10:00:00Z|-
+    rule-function-minute existence=1.101 last="1"
+    rule-function-minute vcpus=0.10071 last="1"
+    rule-function-hour existence=3.79 last="1"
+    rule-function-hour vcpus=0.383 last="1"
 == pass 07: minute at 2026-10-31T10:03:03Z (an earlier minute, out of order)
 bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3392.4185899681391128 items=17
   bucket bkt name="bkt" net=17.26613 minute=307 hour=5 month=0 marks=2026-10-31T10:07:00Z|2026-10-31T10:00:00Z|-
@@ -511,6 +549,13 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3392.4185899681391128
     rule-volume-minute size=1339.2 last="100"
     rule-volume-hour existence=266.4 last="1"
     rule-volume-hour size=2952 last="100"
+-- the profile of the function
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5.37471 items=1
+  function fn-eq name="fn-eq" net=5.37471 minute=30 hour=1 month=0 marks=2026-10-31T10:07:00Z|2026-10-31T10:00:00Z|-
+    rule-function-minute existence=1.101 last="1"
+    rule-function-minute vcpus=0.10071 last="1"
+    rule-function-hour existence=3.79 last="1"
+    rule-function-hour vcpus=0.383 last="1"
 == pass 08: minute at 2026-10-31T10:12:05Z (the BUILD server came up; more traffic)
 bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3394.1134961409785638 items=17
   bucket bkt name="bkt" net=17.36908 minute=312 hour=5 month=0 marks=2026-10-31T10:12:00Z|2026-10-31T10:00:00Z|-
@@ -596,6 +641,13 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3394.1134961409785638
     rule-volume-minute size=1339.2 last="100"
     rule-volume-hour existence=266.4 last="1"
     rule-volume-hour size=2952 last="100"
+-- the profile of the function
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5.57686 items=1
+  function fn-eq name="fn-eq" net=5.57686 minute=35 hour=1 month=0 marks=2026-10-31T10:12:00Z|2026-10-31T10:00:00Z|-
+    rule-function-minute existence=1.2845 last="1"
+    rule-function-minute vcpus=0.11936 last="1"
+    rule-function-hour existence=3.79 last="1"
+    rule-function-hour vcpus=0.383 last="1"
 == pass 09: hour at 2026-10-31T11:00:09Z (the usage total is replaced)
 bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3460.9586711409785638 items=17
   bucket bkt name="bkt" net=19.55808 minute=312 hour=6 month=0 marks=2026-10-31T10:12:00Z|2026-10-31T11:00:00Z|-
@@ -683,6 +735,13 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3460.9586711409785638
     rule-volume-minute size=1339.2 last="100"
     rule-volume-hour existence=266.4 last="1"
     rule-volume-hour size=2952 last="100"
+-- the profile of the function
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=9.74986 items=1
+  function fn-eq name="fn-eq" net=9.74986 minute=35 hour=2 month=0 marks=2026-10-31T10:12:00Z|2026-10-31T11:00:00Z|-
+    rule-function-minute existence=1.2845 last="1"
+    rule-function-minute vcpus=0.11936 last="1"
+    rule-function-hour existence=7.58 last="1"
+    rule-function-hour vcpus=0.766 last="1"
 == pass 10: minute at 2026-10-31T11:20:04Z (the heartbeat is 31 minutes old: written off)
 bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3460.9586711409785638 items=17
   bucket bkt name="bkt" net=19.55808 minute=312 hour=6 month=0 marks=2026-10-31T11:20:00Z|2026-10-31T11:00:00Z|-
@@ -770,6 +829,13 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3460.9586711409785638
     rule-volume-minute size=1339.2 last="100"
     rule-volume-hour existence=266.4 last="1"
     rule-volume-hour size=2952 last="100"
+-- the profile of the function
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=9.74986 items=1
+  function fn-eq name="fn-eq" net=9.74986 minute=35 hour=2 month=0 marks=2026-10-31T11:20:00Z|2026-10-31T11:00:00Z|-
+    rule-function-minute existence=1.2845 last="1"
+    rule-function-minute vcpus=0.11936 last="1"
+    rule-function-hour existence=7.58 last="1"
+    rule-function-hour vcpus=0.766 last="1"
 == pass 11: hour at 2026-10-31T12:00:04Z (stale on an hour pass)
 bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3460.9586711409785638 items=17
   bucket bkt name="bkt" net=19.55808 minute=312 hour=6 month=0 marks=2026-10-31T11:20:00Z|2026-10-31T12:00:00Z|-
@@ -857,6 +923,13 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3460.9586711409785638
     rule-volume-minute size=1339.2 last="100"
     rule-volume-hour existence=266.4 last="1"
     rule-volume-hour size=2952 last="100"
+-- the profile of the function
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=9.74986 items=1
+  function fn-eq name="fn-eq" net=9.74986 minute=35 hour=2 month=0 marks=2026-10-31T11:20:00Z|2026-10-31T12:00:00Z|-
+    rule-function-minute existence=1.2845 last="1"
+    rule-function-minute vcpus=0.11936 last="1"
+    rule-function-hour existence=7.58 last="1"
+    rule-function-hour vcpus=0.766 last="1"
 == pass 12: minute at 2026-10-31T12:02:04Z (after recovery)
 bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3474.9825229928299522 items=17
   bucket bkt name="bkt" net=20.42286 minute=354 hour=6 month=0 marks=2026-10-31T12:02:00Z|2026-10-31T12:00:00Z|-
@@ -944,6 +1017,13 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3474.9825229928299522
     rule-volume-minute size=1339.2 last="100"
     rule-volume-hour existence=266.4 last="1"
     rule-volume-hour size=2952 last="100"
+-- the profile of the function
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=11.44792 items=1
+  function fn-eq name="fn-eq" net=11.44792 minute=77 hour=2 month=0 marks=2026-10-31T12:02:00Z|2026-10-31T12:00:00Z|-
+    rule-function-minute existence=2.8259 last="1"
+    rule-function-minute vcpus=0.27602 last="1"
+    rule-function-hour existence=7.58 last="1"
+    rule-function-hour vcpus=0.766 last="1"
 == pass 13: minute at 2026-10-31T12:06:02Z (a volume was archived at 12:05:40)
 bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3476.318127931101513 items=17
   bucket bkt name="bkt" net=20.50522 minute=358 hour=6 month=0 marks=2026-10-31T12:06:00Z|2026-10-31T12:00:00Z|-
@@ -1031,6 +1111,13 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3476.318127931101513 
     rule-volume-minute size=1339.2 last="100"
     rule-volume-hour existence=266.4 last="1"
     rule-volume-hour size=2952 last="100"
+-- the profile of the function
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=11.56921 items=1
+  function fn-eq name="fn-eq" net=11.56921 minute=80 hour=2 month=0 marks=2026-10-31T12:05:00Z|2026-10-31T12:00:00Z|-
+    rule-function-minute existence=2.936 last="1"
+    rule-function-minute vcpus=0.28721 last="1"
+    rule-function-hour existence=7.58 last="1"
+    rule-function-hour vcpus=0.766 last="1"
 == pass 14: minute at 2026-10-31T12:07:02Z (the archived row again)
 bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3476.6460291656694032 items=17
   bucket bkt name="bkt" net=20.52581 minute=359 hour=6 month=0 marks=2026-10-31T12:07:00Z|2026-10-31T12:00:00Z|-
@@ -1118,6 +1205,13 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3476.6460291656694032
     rule-volume-minute size=1339.2 last="100"
     rule-volume-hour existence=266.4 last="1"
     rule-volume-hour size=2952 last="100"
+-- the profile of the function
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=11.56921 items=1
+  function fn-eq name="fn-eq" net=11.56921 minute=80 hour=2 month=0 marks=2026-10-31T12:05:00Z|2026-10-31T12:00:00Z|-
+    rule-function-minute existence=2.936 last="1"
+    rule-function-minute vcpus=0.28721 last="1"
+    rule-function-hour existence=7.58 last="1"
+    rule-function-hour vcpus=0.766 last="1"
 == pass 15: hour at 2026-10-31T13:00:02Z (the archived row on an hour pass)
 bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3512.1080291656694032 items=17
   bucket bkt name="bkt" net=22.71481 minute=359 hour=7 month=0 marks=2026-10-31T12:07:00Z|2026-10-31T13:00:00Z|-
@@ -1205,6 +1299,13 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3512.1080291656694032
     rule-volume-minute size=1339.2 last="100"
     rule-volume-hour existence=266.4 last="1"
     rule-volume-hour size=2952 last="100"
+-- the profile of the function
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=15.74221 items=1
+  function fn-eq name="fn-eq" net=15.74221 minute=80 hour=3 month=0 marks=2026-10-31T12:05:00Z|2026-10-31T12:05:00Z|-
+    rule-function-minute existence=2.936 last="1"
+    rule-function-minute vcpus=0.28721 last="1"
+    rule-function-hour existence=11.37 last="1"
+    rule-function-hour vcpus=1.149 last="1"
 == pass 16: hour at 2026-10-31T14:00:02Z (and again)
 bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3546.7900291656694032 items=17
   bucket bkt name="bkt" net=24.90381 minute=359 hour=8 month=0 marks=2026-10-31T12:07:00Z|2026-10-31T14:00:00Z|-
@@ -1292,6 +1393,13 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3546.7900291656694032
     rule-volume-minute size=1339.2 last="100"
     rule-volume-hour existence=266.4 last="1"
     rule-volume-hour size=2952 last="100"
+-- the profile of the function
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=15.74221 items=1
+  function fn-eq name="fn-eq" net=15.74221 minute=80 hour=3 month=0 marks=2026-10-31T12:05:00Z|2026-10-31T12:05:00Z|-
+    rule-function-minute existence=2.936 last="1"
+    rule-function-minute vcpus=0.28721 last="1"
+    rule-function-hour existence=11.37 last="1"
+    rule-function-hour vcpus=1.149 last="1"
 == pass 17: minute at 2026-10-31T23:59:02Z (the last minute pass inside the month)
 bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3780.2557081780072256 items=17
   bucket bkt name="bkt" net=39.56389 minute=1071 hour=8 month=0 marks=2026-10-31T23:59:00Z|2026-10-31T14:00:00Z|-
@@ -1379,6 +1487,13 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3780.2557081780072256
     rule-volume-minute size=1339.2 last="100"
     rule-volume-hour existence=266.4 last="1"
     rule-volume-hour size=2952 last="100"
+-- the profile of the function
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=15.74221 items=1
+  function fn-eq name="fn-eq" net=15.74221 minute=80 hour=3 month=0 marks=2026-10-31T12:05:00Z|2026-10-31T12:05:00Z|-
+    rule-function-minute existence=2.936 last="1"
+    rule-function-minute vcpus=0.28721 last="1"
+    rule-function-hour existence=11.37 last="1"
+    rule-function-hour vcpus=1.149 last="1"
 == pass 18: minute at 2026-11-01T00:00:03Z (the closing minute pass: 00:00 on the 1st bills October)
 bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3780.5836094125751158 items=17
   bucket bkt name="bkt" net=39.58448 minute=1072 hour=8 month=0 marks=2026-11-01T00:00:00Z|2026-10-31T14:00:00Z|-
@@ -1466,6 +1581,13 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=3780.5836094125751158
     rule-volume-minute size=1339.2 last="100"
     rule-volume-hour existence=266.4 last="1"
     rule-volume-hour size=2952 last="100"
+-- the profile of the function
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=15.74221 items=1
+  function fn-eq name="fn-eq" net=15.74221 minute=80 hour=3 month=0 marks=2026-10-31T12:05:00Z|2026-10-31T12:05:00Z|-
+    rule-function-minute existence=2.936 last="1"
+    rule-function-minute vcpus=0.28721 last="1"
+    rule-function-hour existence=11.37 last="1"
+    rule-function-hour vcpus=1.149 last="1"
 == pass 19: hour at 2026-11-01T00:00:06Z (the closing hour pass)
 bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=4127.4036094125751158 items=17
   bucket bkt name="bkt" net=61.47448 minute=1072 hour=18 month=0 marks=2026-11-01T00:00:00Z|2026-11-01T00:00:00Z|-
@@ -1553,6 +1675,13 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=4127.4036094125751158
     rule-volume-minute size=1339.2 last="100"
     rule-volume-hour existence=266.4 last="1"
     rule-volume-hour size=2952 last="100"
+-- the profile of the function
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=15.74221 items=1
+  function fn-eq name="fn-eq" net=15.74221 minute=80 hour=3 month=0 marks=2026-10-31T12:05:00Z|2026-10-31T12:05:00Z|-
+    rule-function-minute existence=2.936 last="1"
+    rule-function-minute vcpus=0.28721 last="1"
+    rule-function-hour existence=11.37 last="1"
+    rule-function-hour vcpus=1.149 last="1"
 == pass 20: minute at 2026-11-01T00:01:03Z (the first minute pass of November)
 bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=4127.4036094125751158 items=17
   bucket bkt name="bkt" net=61.47448 minute=1072 hour=18 month=0 marks=2026-11-01T00:00:00Z|2026-11-01T00:00:00Z|-
@@ -1685,6 +1814,14 @@ bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=0.3635012345678902 it
   volume vol-old name="vol-old" net=0.0339 minute=1 hour=0 month=0 marks=2026-11-01T00:01:00Z|2026-11-01T00:00:00Z|-
     rule-volume-minute existence=0.0029 last="1"
     rule-volume-minute size=0.031 last="100"
+-- the profile of the function
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=15.74221 items=1
+  function fn-eq name="fn-eq" net=15.74221 minute=80 hour=3 month=0 marks=2026-10-31T12:05:00Z|2026-10-31T12:05:00Z|-
+    rule-function-minute existence=2.936 last="1"
+    rule-function-minute vcpus=0.28721 last="1"
+    rule-function-hour existence=11.37 last="1"
+    rule-function-hour vcpus=1.149 last="1"
+bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=0 items=0
 == pass 21: hour at 2026-11-01T01:00:06Z (the first hour pass of November)
 bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=4127.4036094125751158 items=17
   bucket bkt name="bkt" net=61.47448 minute=1072 hour=18 month=0 marks=2026-11-01T00:00:00Z|2026-11-01T00:00:00Z|-
@@ -1846,6 +1983,14 @@ bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=39.8018012345678902 i
     rule-volume-minute size=0.031 last="100"
     rule-volume-hour existence=0.37 last="1"
     rule-volume-hour size=4.1 last="100"
+-- the profile of the function
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=15.74221 items=1
+  function fn-eq name="fn-eq" net=15.74221 minute=80 hour=3 month=0 marks=2026-10-31T12:05:00Z|2026-10-31T12:05:00Z|-
+    rule-function-minute existence=2.936 last="1"
+    rule-function-minute vcpus=0.28721 last="1"
+    rule-function-hour existence=11.37 last="1"
+    rule-function-hour vcpus=1.149 last="1"
+bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=0 items=0
 == pass 22: month at 2026-11-01T01:00:09Z (the month pass of November)
 bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=4127.4036094125751158 items=17
   bucket bkt name="bkt" net=61.47448 minute=1072 hour=18 month=0 marks=2026-11-01T00:00:00Z|2026-11-01T00:00:00Z|-
@@ -2035,6 +2180,14 @@ bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=4177 items=15
     rule-volume-hour size=4.1 last="100"
     rule-volume-month existence=43 last="1"
     rule-volume-month size=470 last="100"
+-- the profile of the function
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=15.74221 items=1
+  function fn-eq name="fn-eq" net=15.74221 minute=80 hour=3 month=0 marks=2026-10-31T12:05:00Z|2026-10-31T12:05:00Z|-
+    rule-function-minute existence=2.936 last="1"
+    rule-function-minute vcpus=0.28721 last="1"
+    rule-function-hour existence=11.37 last="1"
+    rule-function-hour vcpus=1.149 last="1"
+bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=0 items=0
 == pass 23: minute at 2026-11-01T01:02:03Z (November goes on)
 bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=4127.4036094125751158 items=17
   bucket bkt name="bkt" net=61.47448 minute=1072 hour=18 month=0 marks=2026-11-01T00:00:00Z|2026-11-01T00:00:00Z|-
@@ -2224,3 +2377,11 @@ bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=4238.7350165432091924
     rule-volume-hour size=4.1 last="100"
     rule-volume-month existence=43 last="1"
     rule-volume-month size=470 last="100"
+-- the profile of the function
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=15.74221 items=1
+  function fn-eq name="fn-eq" net=15.74221 minute=80 hour=3 month=0 marks=2026-10-31T12:05:00Z|2026-10-31T12:05:00Z|-
+    rule-function-minute existence=2.936 last="1"
+    rule-function-minute vcpus=0.28721 last="1"
+    rule-function-hour existence=11.37 last="1"
+    rule-function-hour vcpus=1.149 last="1"
+bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=0 items=0

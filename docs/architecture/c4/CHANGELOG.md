@@ -4,6 +4,40 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-11-30: the function meter (v0.13.0, nothing to charge until functions can be switched on)
+
+**What changed**
+
+- Component C3c **Metering and billing** gains a billing resource provider, `FunctionProvider`
+  (`internal/cloud/billingresource/function.go`), type `function` in `Catalog()` and in the charge job's registry
+  (`cmd/api/main.go`). It reads the `FUNCTION` cloud row the portal's functions component writes
+  (`functionRowData`: counts, size, `runningSince`, `readyAt`, `stoppedAt`, `endedIntervals`) and is the first
+  user of the engine's running-intervals fields: `chargeFrom`, `variableRate`, and each ended interval as an
+  `earlierInterval` resource; not eligible while a start has not served; nothing for an interval that ended
+  before the bill's cycle.
+- **A new relation: the charge reads a sandbox provider's meter heartbeat.** `Service.billingResources`
+  (`internal/platform/billingjob/billingjob.go`) writes off the `function` resources of a sandbox provider whose
+  `meterState.lastOkAt`, stamped by `functionDeploySync`, is older than `cloud.MeterStaleAfter`. Until now only
+  Proxmox providers' heartbeats were read.
+- **The month-end forecast** (`billingjob/forecast.go`) passes `chargeFrom` and `variableRate` on, skips earlier
+  intervals, and ends a running function at the end of its idle time, read from its record in `functions` and
+  the provider's functions block (the reaper's rule, `function.EffectiveFloor`).
+- **The seed** (`deploy/seed/price-plan-seed.json`) has the rule `function: CPU + RAM per minute` (vcpus 0.00142,
+  ram_gb 0.00018), and `seed-operator.py` writes `function` rules.
+
+**Why**
+
+Plan v0.13.0, B3: functions bill per minute while instances run, on one item per function, with the money rules
+of the plan's check (K20 a start that never served, K21c a cluster nobody sees, K24 deletion, K27 forecast and
+invoice line) at the price the owner decided on 2026-11-28.
+
+**Diagrams**
+
+- `c3-components.md` C3c: the rows "Staleness policy" and "Billing resources" name the function provider and the
+  sandbox provider's heartbeat.
+- `c4-code.md` C4.4: the registry row names `function`, and a row for `FunctionProvider`. No diagram changes:
+  the provider sits in the existing "billingresource providers" and "billingresource registry" nodes.
+
 ## 2026-11-29: functions scale to zero and wake, and two jobs keep record and cluster equal (#518, v0.13.0, cannot be switched on)
 
 **What changed**

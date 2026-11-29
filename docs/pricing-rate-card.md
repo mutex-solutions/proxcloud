@@ -8,8 +8,8 @@ Prices are stored in the platform base currency — set base currency **USD** be
 
 ## How the engine models this
 
-One PUBLIC plan, rules keyed `(resourceType, timeUnit)`: every rule is per `hour` except the sandbox ones, which are per
-`minute`. The seed (`deploy/seed/price-plan-seed.json`) carries these rules:
+One PUBLIC plan, rules keyed `(resourceType, timeUnit)`: every rule is per `hour` except the sandbox and function ones,
+which are per `minute`. The seed (`deploy/seed/price-plan-seed.json`) carries these rules:
 
 | Rule | resourceType | Filter | Priced attribute | Rate |
 |---|---|---|---|---|
@@ -29,6 +29,7 @@ One PUBLIC plan, rules keyed `(resourceType, timeUnit)`: every rule is per `hour
 | Sandbox CPU + RAM | sandbox (`minute`) | — | `vcpus`, `ram_gb` | $0.00142 / vCPU / min, $0.00018 / GiB / min; the smallest sandbox (1 vCPU, 1 GiB) is $0.00160 / min. The owner's decision of 2026-11-28, modelled on AWS Lambda: see [below](#sandbox-cpu--ram-modelled-on-aws-lambda) |
 | Sandbox GPU | sandbox (`minute`) | — | `gpu_count` | $0.0083 / GPU / min. **Placeholder** |
 | Sandbox snapshot | sandbox_snapshot | — | `size_gb` | $0.00007 / GB / hr. **Placeholder** |
+| Function CPU + RAM | function (`minute`) | — | `vcpus`, `ram_gb` (of all running instances) | $0.00142 / vCPU / min, $0.00018 / GiB / min, the sandbox's price; one instance of 250m and 256 MiB is $0.0004 / min. See [below](#functions-the-sandbox-price) |
 
 GPU rules are ADD_TO_TOTAL **on top of** the CPU/RAM component. RunPod/Lambda headline
 prices bundle CPU+RAM into the per-GPU rate, so either (a) accept our small premium
@@ -150,6 +151,31 @@ What else a reader needs:
   rule and do not add a second one: every matching rule adds up.
 
 `internal/platform/pricing/seed_sandbox_test.go` holds the seed to the two values and to the base minute of 0.00160.
+
+## Functions: the sandbox price
+
+The seed's rule `function: CPU + RAM per minute` holds the same pair as the sandbox rule, `vcpus` **0.00142** and
+`ram_gb` **0.00018** per minute (the owner's decision of 2026-11-28 covers both). Its name carries no PLACEHOLDER: the
+price is decided, and no seeded site holds an older function rule that would have to match it by name.
+
+- **What is priced.** `vcpus` and `ram_gb` are one instance's size times the instances running, so the rule bills
+  instance-minutes. A function is billed only for the wall minutes in which it had an instance, each running interval
+  from the minute it started to its end rounded up to whole minutes, at least one; nothing at zero instances, while
+  suspended, or for a start that never served (`internal/cloud/billingresource/function.go`, `docs/billing.md`).
+- **Small functions.** One instance of 250m and 256 MiB is 0.0004 a minute. A function's item is not summed with
+  others the way short sandboxes are: it is invoiced 0.00 at 12 minutes in a month or less and 0.01 from 13.
+- **No per-request price and no free tier**, as for sandboxes.
+- **Seeded sites.** `seed-operator.py` writes the rule into the plan (`function` is in its `RULE_TYPES`); the Platform
+  setup defaults add no function rule. A site whose sandbox provider does not offer functions has no `FUNCTION` row,
+  so the rule bills nothing there. An existing site gets the rule only by adding it (`POST
+  /api/v1/admin/price-plan/rule`, one rule with both prices); a rule added while functions run bills them back to the
+  start of the billing cycle or to their start, whichever is later.
+- **Two rules for whoever writes another one**: never filter a function rule on `status`, and never price an attribute
+  that is zero while a function is stopped. A stopped interval that rates to nothing is skipped, and its last minutes
+  are never charged.
+
+`internal/platform/pricing/seed_function_test.go` holds the rule to the two values, its name and the minute, and rates
+one minute of four function sizes with every rule of the seed.
 
 ## Seeding
 

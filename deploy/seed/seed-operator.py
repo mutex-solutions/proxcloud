@@ -21,9 +21,11 @@ TOKEN_URL = os.environ.get(
 # Resource types the platform bills today; the seed file also prices managed services. The sandbox CPU + RAM rule
 # holds the default price decided on 2026-11-28; the sandbox GPU and snapshot rules are placeholders until a rate is
 # signed. All three keep their PLACEHOLDER names: the rules are matched by name below, so a renamed rule would be
-# added beside the old one on a seeded site and both would be charged.
+# added beside the old one on a seeded site and both would be charged. The function rule carries the same decided
+# price under a name of its own (no seeded site has an older one); a site that offers no functions has no FUNCTION
+# row for it to bill.
 RULE_TYPES = {"instance", "instance_traffic", "volume", "floating_ip", "image", "bucket", "share", "server_protection",
-              "server_snapshot", "sandbox", "sandbox_snapshot"}
+              "server_snapshot", "sandbox", "sandbox_snapshot", "function"}
 DEFAULT_QUOTA = {"servers": 20, "vcpus": 80, "ramMb": 102400, "diskGb": 2000, "networks": 10, "floatingIps": 5}
 
 

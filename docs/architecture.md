@@ -459,9 +459,9 @@ flowchart LR
 - **`billingresource`** — the cloud→billing bridge: turns cached resources (plus
   traffic usage) into the priced `BillingResource`s the rating loop consumes:
   instance (+ instance traffic, server snapshots, server protection), volume,
-  floating IP, image, bucket, share, kubernetes cluster, database cluster, sandbox
-  and sandbox snapshot. A load balancer bills as the VM, disk and address it is
-  made of.
+  floating IP, image, bucket, share, kubernetes cluster, database cluster, sandbox,
+  sandbox snapshot and function. A load balancer bills as the VM, disk and address
+  it is made of.
 - **`kamaji` / `kamajik8s` / `dbaas`** — managed Kubernetes and databases. A
   provider is a management cluster reached over a stored kubeconfig; each
   customer cluster is one ArgoCD `Application` written to that cluster's API.
