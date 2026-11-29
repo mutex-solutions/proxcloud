@@ -27,6 +27,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   regenerated lockfile would have taken 1.37.1), and Dependabot ignores versions from 1.37.0 on. To take a later
   version: a statement from Airwallex that `openpay.com` is theirs, or a release without the fallback; then
   remove both.
+- **The platform BOM on `main` is `0.13.0-dev`, and the build carries the BOM of `0.12.0`**
+  (`deploy/platform/platform-bom.yaml`, `deploy/platform/previous/0.12.0.yaml`, sha256
+  `ef656edb1f3a719b8b7e3654b88d08320464f8e08c3b2ddd2c40141dcdefec21`, the file of the tag byte for byte). The
+  `v0.12.0` release commit left the BOM at `0.12.0`, and the release gate refuses only `-dev`. For an upgrade: a
+  platform installed by `v0.12.0` or moved to its BOM is not refused (`bom_unsupported`) under a later build while
+  the file is carried, and its pins are those of `main`, so the plan from it has one change, the release, record
+  only: no seed part, no machine replaced. `TestPreviousBOMsMoveCertManager` states that answer, and
+  `TestUpgradeRollsNoMachine` compares eighteen of the twenty-seven previous BOMs with the BOM on `main`, none of
+  them rolling. It pins tenant cluster chart 0.1.20, as `0.12.0-rc.3` does, so `TestSandboxIsOffered` holds that a
+  platform on it is taken `spec.sandbox` in both placements. No move to that BOM and no apply on such a platform was
+  run on a lab by this change.
 
 ## [0.12.0] - 2026-11-29
 
