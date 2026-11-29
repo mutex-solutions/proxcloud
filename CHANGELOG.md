@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`@airwallex/components-sdk` stays on 1.36.0 in `web/client`, on purpose** (#459; `web/client/package.json`,
+  `.github/dependabot.yml`; the built console is unchanged). Decided on 2026-11-29, the owner having left it to
+  us. The whole code change of 1.37.0 and 1.37.1 is a fallback: when the card form's script does not load from
+  `checkout.airwallex.com` / `static.airwallex.com`, the SDK loads it from `checkout.openpay.com` /
+  `static.openpay.com` (the demo environment: `checkout.demo.openpay.com` / `static.sandbox.openpay.com`), into
+  the page where the card is typed. That `openpay.com` is Airwallex's is likely and still not established: the
+  name lapsed early in 2026, was caught again on 2026-03-21 and was sold at a DropCatch auction to a buyer not
+  named, its registrant is withheld for privacy (NameCheap), no Airwallex or OpenPay document names it
+  (OpenPay's own SDK and site use `getopenpay.com`), and the only source is the SDK's changelog. In its favour,
+  measured: `openpay.com` redirects to `www.getopenpay.com`, whose
+  terms name Airwallex US, LLC, and `static.sandbox.openpay.com` serves the very object of
+  `static-demo.airwallex.com` (same Cloud Storage generation and ETag); a proxy in front of Airwallex's public
+  storage would show the same. Nothing is lost by waiting: the production fallback hosts answer 404 for both
+  scripts today, so the fallback could not load the form anyway, and the other change, an optional `loginAs`,
+  is not used by the console. The dependency is now pinned to exactly `1.36.0` (it was `^1.36.0`, so any
+  regenerated lockfile would have taken 1.37.1), and Dependabot ignores versions from 1.37.0 on. To take a later
+  version: a statement from Airwallex that `openpay.com` is theirs, or a release without the fallback; then
+  remove both.
 - **`tailwind-merge` 3.7.1 in both consoles, and the screens render as before** (#534; `web/client` and `web/admin`:
   `package.json`, `package-lock.json`, `src/components/ui/card.tsx`, `src/components/ui/label.tsx`). Decided on
   2026-11-29, the owner having left it to us. 3.7.1 follows Tailwind v4: a text size without a line-height modifier
@@ -21,6 +39,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replaces whole. With them, every screenshot of both consoles equals `main` within the difference between two runs
   of `main`. 3.7.1 also lets `sr-only` remove an earlier padding, so the hidden header of the mobile sidebar sheet
   loses its `p-4`; nothing changes on screen. Both consoles move together, from 3.7.0.
+
+### Fixed
+
+- **On an installer site, the holders of Secrets ran on a sandbox worker (open finding 1 of the review of v0.12.0-rc.3,
+  decided by the owner on 2026-11-29).** Without a sandbox domain the installer's sandbox cluster had no system
+  group, so Cilium's operator, whose ClusterRole reads the Secrets of every namespace, and MetalLB's controller, which
+  may rewrite its own webhook's configuration and then be sent every Secret that is written, ran on a sandbox worker,
+  where tenant code runs under gVisor. On every installer site, with a domain too, the agent-sandbox controller ran
+  there as well: its ClusterRole may create pods in every namespace, and a pod may mount any Secret of its namespace.
+  Code that escapes gVisor on that worker could use those tokens.
+  - *The decision.* Stage 55 always builds the node group `sandbox-system` when sandboxes are on; the domain decides
+    only whether sandbox-proxy is published (stage 56). Holding the pods to the control plane was not possible: it is
+    hosted on the services cluster, so the cluster has no node of its own that runs no tenant code but this group.
+    The cost is `sandbox.system_nodes` (two small VMs by default, one is enough without a proxy).
+  - *The change.* `installer/playbooks/templates/sandbox-cluster.yml.j2` renders the system group, the operator's
+    selector and MetalLB's controller's values without a condition: with a domain or without one it renders the same
+    values, which are the values a domain site had before. Stage 55 patches the agent-sandbox controller's
+    Deployment right after it applies the vendored file (the system group's label, its taint alone to tolerate), as
+    the sandbox chart places it on the platform's cluster, checks that `sandbox.network.nodes` holds both groups,
+    and waits for both groups' machines. The managed platform's sandbox cluster does not change.
+  - *What the next stage 55 does* (`make upgrade` runs it). On a site without a sandbox domain it adds the group:
+    two VMs by default (`sandbox.system_nodes`: 2 vCPU, 2 GiB and 30 GB each) with addresses from
+    `sandbox.network.nodes`. It stops, before it applies anything, when that range holds fewer addresses than
+    `sandbox.nodes.count` and `sandbox.system_nodes.count` together, and names both settings; it waits for the new
+    machines to be Ready. Nothing of the group `sandbox` changes: its MachineDeployment, machine template and join
+    configuration render as before, byte for byte, so no worker rolls and running sandboxes keep running. Cilium
+    1.18.16 rolls its operator with `maxUnavailable: 100%`, so the operator is down from the chart's move until the
+    first system machine has registered (a clone, a boot and a join; it tolerates the machine's taints); the
+    cluster's IPAM mode is `kubernetes`, so new pods still get addresses meanwhile. MetalLB's controller and the
+    agent-sandbox controller keep their old pod on a sandbox worker until the new one runs on a system machine, once
+    the provider sync has fenced it (20 minutes after its join by default, `sandbox.unsecured_min_age_minutes`);
+    sandboxes keep starting meanwhile. On a site with a sandbox domain the cluster's values are those of before; only
+    the agent-sandbox controller moves, to a system machine that is fenced already. Read in the rendered charts, not
+    run on a cluster.
+  - *Tests.* `installer/tests/test_sandbox_cluster.py` renders the template with and without a domain through
+    Ansible's templating and fails when the operator, MetalLB's controller or the agent-sandbox controller (read
+    from stage 55's script) may be scheduled on a sandbox worker, before the fence or after it;
+    `TestSandboxClusterComesUpOnTaintedNodes` fails when the template depends on the domain again.
 
 ## [0.12.0] - 2026-11-29
 

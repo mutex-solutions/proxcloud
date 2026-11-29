@@ -293,7 +293,12 @@ registers, once the operator sets it live (step 2).
    (`sandbox.network.vnet`, in the EVPN zone `sandbox.network.zone`, default the provider's default zone), applies an
    ArgoCD Application of the kamaji chart this checkout pushed (NodeRestriction on, checked), waits for the workers,
    keeps `generated/sandbox.kubeconfig`, and applies `deploy/sandbox-cluster` in its README's order, stopping if the
-   cluster has IPv6. It also puts `sandbox.network.snat` on the exit node (`/etc/network/interfaces.d/proxcloud-sandbox-snat`),
+   cluster has IPv6. The cluster has two node groups, both with addresses from `sandbox.network.nodes` (stage 55
+   stops if the range is too small for both): `sandbox` (`sandbox.nodes`) for tenant code, and `sandbox-system`
+   (`sandbox.system_nodes`, by default two VMs of 2 vCPU and 2 GiB) for Cilium's operator, MetalLB's controller, the
+   agent-sandbox controller and, with a sandbox domain, sandbox-proxy, which hold Secrets or rights over them and so
+   never run next to tenant code ([managed-sandbox.md §4.5](managed-sandbox.md#45-what-a-compromised-worker-can-reach-here)).
+   It also puts `sandbox.network.snat` on the exit node (`/etc/network/interfaces.d/proxcloud-sandbox-snat`),
    turns PVE's own SNAT off for the subnet, and keeps `generated/sandbox-firewall.kubeconfig` (nodes only). Stage 10
    also gives the portal token the `ProxCloudSandboxGuard` role on the sandbox pool and checks it. Stage 60 writes the
    subnet to the Proxmox provider's `network.sandboxCidrs` and the workers to `config.sandbox` with that kubeconfig;
@@ -388,8 +393,8 @@ Sandbox ports answer at `https://<port>-<sandboxId>.<sandbox.domain>` ([managed-
    sandbox vnet (outside the gateway, the workers and the MetalLB range) and its public bridge, address (CIDR) and
    gateway. No `entry.public.bridge`: no appliance; forward TCP 443 to `sandbox.proxy.address` yourself.
 3. Stages 10, 55, 56 and 60 (or `make install`). Stage 10 creates pool `proxcloud-sandbox-entry` with the
-   `ProxCloudSandboxEntry` role for the portal. Stage 55 adds the node group `sandbox-system`
-   (`sandbox.system_nodes`, its addresses from `sandbox.network.nodes`): sandbox-proxy runs there alone. Stage 56
+   `ProxCloudSandboxEntry` role for the portal. sandbox-proxy runs on the node group `sandbox-system` that stage 55
+   builds (`sandbox.system_nodes`), never on a sandbox worker. Stage 56
    writes the record and, for `acme`, the TSIG key (`generated/sandbox-tsig.json`), builds the appliance (VM
    `sandbox.entry.vmid`), applies the issuer, the certificate and cert-sync on the services cluster and `sandbox-proxy`
    on the sandbox cluster. It generates `generated/sandbox-wake-token`: put it into the sandbox provider's

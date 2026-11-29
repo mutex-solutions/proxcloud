@@ -58,8 +58,12 @@ kubectl -n sandbox-system logs -l app=node-setup --prefix | grep -E "done|REFUSE
 # 2. IPv4 only, before any tenant namespace exists.
 ./check-ipv4-only.sh
 
-# 3. agent-sandbox, pinned.
+# 3. agent-sandbox, pinned. Its controller may create pods in every namespace, so it runs on the sandbox-system nodes
+#    alone (stage 55's node group, docs/managed-sandbox.md §4.5) and starts once one of them is fenced.
 kubectl apply --server-side -f agent-sandbox/sandbox-with-extensions.yaml
+kubectl -n agent-sandbox-system patch deploy agent-sandbox-controller --type merge -p '{"spec":{"template":{"spec":{
+  "nodeSelector":{"node-restriction.kubernetes.io/proxcloud-system":"true"},
+  "tolerations":[{"key":"proxcloud.io/sandbox-system","operator":"Exists","effect":"NoSchedule"}]}}}}'
 kubectl -n agent-sandbox-system rollout status deploy/agent-sandbox-controller
 
 # 4. Guardrail and the portal's identity.

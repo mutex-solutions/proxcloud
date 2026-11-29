@@ -4,6 +4,33 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-11-29: the installer's sandbox cluster always has its system group (#533, installer only)
+
+**What changed:** no new component, container, route or relation. Three placements move on the installer's sandbox
+cluster; the managed platform's sandbox cluster and every chart are unchanged.
+
+- `installer/playbooks/templates/sandbox-cluster.yml.j2`: the node group `sandbox-system`, Cilium's operator's
+  selector (`ciliumOperatorNodeSelector`) and MetalLB's controller's values (`controllerNodeSelector`,
+  `controllerTolerations`) no longer depend on a sandbox domain (`pc_sandbox_edge_on` is gone from the template). A
+  domain site renders the values it rendered before; a site without one renders the same values.
+- `installer/playbooks/55-sandbox-cluster.yml`: after the vendored agent-sandbox apply, a merge patch gives the
+  controller's Deployment the system group's label as `nodeSelector` and that group's taint alone as toleration, the
+  placement the sandbox chart gives it on the platform's cluster. The stage checks that `sandbox.network.nodes` holds
+  `sandbox.nodes.count` plus `sandbox.system_nodes.count` addresses (`pc_sandbox_net_problem`'s new `machines`
+  argument) and waits for both groups' Nodes to be Ready.
+- Tests: `installer/tests/test_sandbox_cluster.py` (rendered both ways, the agent-sandbox patch read from the stage),
+  `installer/tests/test_filters.py` (the range check), `internal/platformlife/sandbox_test.go` (the template no
+  longer names the domain).
+
+**Why:** the design keeps every holder of Secrets, or of rights that reach them, off the nodes where tenant code
+runs (docs/managed-sandbox.md §4.5). Without a domain the installer's cluster had only sandbox workers, so Cilium's
+operator and MetalLB's controller ran there, and the agent-sandbox controller, which may create pods in every
+namespace, ran there on every installer site. The control plane is hosted on the services cluster, so the system
+group is the only place for them; the owner left the choice to the team on 2026-11-29.
+
+**Diagrams updated:** `c2-containers.md` (the sandbox cluster's row: the system group is always built and what runs
+there).
+
 ## 2026-11-28: the default price of a sandbox minute (#527, seed values and a test, no code)
 
 **What changed:** no component, container, route or relation, and no code of the product.
