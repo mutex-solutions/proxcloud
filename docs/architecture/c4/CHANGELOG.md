@@ -37,6 +37,7 @@ invoice line) at the price the owner decided on 2026-11-28.
   sandbox provider's heartbeat.
 - `c4-code.md` C4.4: the registry row names `function`, and a row for `FunctionProvider`. No diagram changes:
   the provider sits in the existing "billingresource providers" and "billingresource registry" nodes.
+
 ## 2026-11-30: a provider keeps at most 64 records of sandbox-proxy replicas (finding 6 of the review of #518)
 
 **What changed:** no component, container, route, job or relation. In C3e **Functions, portal side**,
