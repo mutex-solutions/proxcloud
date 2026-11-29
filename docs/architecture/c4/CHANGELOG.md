@@ -38,6 +38,7 @@ invoice line) at the price the owner decided on 2026-11-28.
   that billing is not built.
 - `c4-code.md` C4.4: the registry row names `function`, and a row for `FunctionProvider`. No diagram changes:
   the provider sits in the existing "billingresource providers" and "billingresource registry" nodes.
+
 ## 2026-11-30: the rollout poller of a function is handed its period and bound (#554, test harness, no new element)
 
 **What changed:** no component, container, route or relation.
