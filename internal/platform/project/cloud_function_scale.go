@@ -398,7 +398,7 @@ func (h *Handler) functionWake(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	es, fs, err := h.functionSvc(ctx, fn.ServiceID)
-	if err != nil {
+	if err != nil && !errors.Is(err, errNoPlacement) { // no placement: functions are off there (fs nil), 403 below
 		unavailable("build the service", err)
 		return
 	}
@@ -792,10 +792,11 @@ func (h *Handler) ReapFunctions(ctx context.Context) {
 		loc, seen := services[fn.ServiceID]
 		if !seen {
 			es, fs, err := h.functionSvc(ctx, fn.ServiceID)
-			if err != nil {
-				slog.Warn("function reaper: service", "service", fn.ServiceID, "err", err)
-			} else {
+			switch {
+			case err == nil:
 				loc = location{fs: fs, offered: functionsOffered(es, fs)}
+			case !errors.Is(err, errNoPlacement): // no placement: no cluster runs anything of it, every run alike
+				slog.Warn("function reaper: service", "service", fn.ServiceID, "err", err)
 			}
 			services[fn.ServiceID] = loc
 		}
@@ -894,7 +895,9 @@ func functionFloor(fn *functionDoc, fc sandbox.FunctionsConfig) int {
 // every sandbox location of the project, with whatever is left in it, then the records and the cloud rows, archived
 // with the end of their last running interval. A location with functions of the project that cannot be cleaned is an
 // error and nothing is dropped: records without a namespace delete would leave instances running that nothing bills
-// or stops.
+// or stops. A provider with no placement (sandboxes switched off) holds no namespace and is not asked: its functions
+// go from the records alone, as the sandbox rows of such a provider do. Asked of its emptied identity, the namespace
+// delete would fail at every pass and a project with a function there would never finish its deletion.
 func (h *Handler) DeleteProjectFunctions(ctx context.Context, projectID string) error {
 	if h.fns == nil || h.functionFor == nil {
 		return nil
@@ -909,6 +912,9 @@ func (h *Handler) DeleteProjectFunctions(ctx context.Context, projectID string) 
 	}
 	for _, id := range slices.Compact(slices.Sorted(slices.Values(append(p.ServiceIDs(), used...)))) {
 		_, fs, err := h.functionSvc(ctx, id)
+		if errors.Is(err, errNoPlacement) {
+			continue
+		}
 		if err == nil {
 			err = fs.DeleteNamespace(ctx, projectID)
 		}

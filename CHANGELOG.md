@@ -230,6 +230,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   release, so no site holds such records. Test: `TestFunctionProxyRecordsAreBounded` (75 names, one of them a
   replica that keeps reporting), which fails without the bound.
 
+- **Functions: a sandbox provider with no placement is no longer asked for a cluster** (#553). After sandboxes were
+  switched off on a managed-services platform, every tenant call of a function route on a project attached to that
+  provider logged one ERROR `function: build service ... kubeconfig: no current-context` (drill of v0.12.0-rc.3 and
+  of v0.12.0: ten calls, ten lines), because the portal built a function service from the emptied identity. The
+  answers were right. A function stored on such a provider would have answered `503` to a read and a delete, and a
+  project with one could never finish its deletion: the namespace delete failed at every pass.
+  - *The fix.* A provider with no placement (`config.sandbox.offSince` and no kubeconfig) gets no function service.
+    The routes answer from the records without a log line: the list and a read show no instance, logs are empty, a
+    delete removes the records and archives the row, and the rest is `403` as for any provider where functions are
+    off. A wake is refused with `403` (functions are off there), not `503`. The reaper, and the deploy sync's pass over
+    a rollout caught by the off, pass it over without a warning. A project's deletion asks no cluster for it and
+    removes its functions from the records, as it does with the sandbox rows of such a provider.
+  - Test: `TestFunctionNoPlacement` (`internal/platform/project`, integration), which fails if a function or sandbox
+    service is built for the provider, if anything is logged at WARN or above, if a wake is not refused with `403`,
+    or if the delete or the project's deletion fails.
+
 ## [0.12.0] - 2026-11-29
 
 The release after `v0.11.1`. It offers sandboxes on the managed-services platform: an operator who runs managed
