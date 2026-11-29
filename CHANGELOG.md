@@ -185,6 +185,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Found by checking a survey of an installed site. Test: `test/integration/billing_month_boundary_test.go`, which
     drives each cron tick through `chargefanout.Publish`, the durable queue and the bill send.
 
+- **Functions: a provider keeps at most 64 records of `sandbox-proxy` replicas (finding 6 of the review of #518).**
+  The activity route kept the last report of every replica name it was given, for 90 seconds, with no bound on the
+  names: a holder of a provider's function wake token could send a new name with each report (a body of up to
+  64 KiB each) and grow `function_proxies` for as long as it kept sending. A report now drops the provider's
+  records past its 64 newest (`fnProxyMax`, beside the 90-second window in
+  `internal/platform/project/cloud_function_proxies.go`). A replica that reports is the newest, so only names that
+  went quiet are dropped; a `sandbox-proxy` runs a few replicas, and a roll adds as many names for 90 seconds.
+  Another provider's records and the reaper's own record are not touched. Functions cannot be switched on in this
+  release, so no site holds such records. Test: `TestFunctionProxyRecordsAreBounded` (75 names, one of them a
+  replica that keeps reporting), which fails without the bound.
+
 ## [0.12.0] - 2026-11-29
 
 The release after `v0.11.1`. It offers sandboxes on the managed-services platform: an operator who runs managed
