@@ -111,15 +111,16 @@ func separateSandbox() *SandboxSpec {
 // This build's BOM offers sandboxes: it names the sandbox chart, published and marked with the feature, after every
 // other component of the platform cluster, and cluster charts that give a node group a pool and a range of its own.
 // An installation on it is taken the block in both placements, and so is one on a kept BOM that offers them too
-// (0.12.0-rc.1, the first, and 0.12.0-rc.2). No BOM of a release before 0.12.0 names the chart, so a platform one of
-// them installed is refused the block at the save and in the Check's spec row until an upgrade has moved it to this
-// one, and the sentence names that upgrade. A build whose BOM takes the offer away fails here: its release notes must
-// then say so.
+// (0.12.0-rc.1, the first, 0.12.0-rc.2 and 0.12.0-rc.3). No BOM of a release before 0.12.0 names the chart, so a
+// platform one of them installed is refused the block at the save and in the Check's spec row until an upgrade has
+// moved it to this one, and the sentence names that upgrade. A build whose BOM takes the offer away fails here: its
+// release notes must then say so.
 //
 // Placement separate is taken only on a BOM whose tenant cluster chart lets Cilium's operator start on the sandbox
 // cluster's tainted nodes (0.1.20): a platform that 0.12.0-rc.1 or 0.12.0-rc.2 installed (chart 0.1.19) is refused it
 // at the save, with the order that works (off or shared, the upgrade, then separate), where a run of rc.2 built the
-// machines and then waited for a cluster that could not come up (drill E4-A).
+// machines and then waited for a cluster that could not come up (drill E4-A). One that 0.12.0-rc.3 installed (chart
+// 0.1.20) is taken it.
 func TestSandboxIsOffered(t *testing.T) {
 	cur := separateChart(t)
 	c := cur.Feature(FeatureSandbox)
@@ -187,8 +188,9 @@ func TestSandboxIsOffered(t *testing.T) {
 			}
 		}
 	}
-	// 0.12.0-rc.1 and 0.12.0-rc.2 are kept and pin chart 0.1.19: both were refused separate above.
-	if refusedSeparate < 2 {
+	// 0.12.0-rc.1 and 0.12.0-rc.2 are kept and pin chart 0.1.19: both were refused separate above, and no other kept
+	// BOM was (0.12.0-rc.3 pins 0.1.20).
+	if refusedSeparate != 2 {
 		t.Errorf("placement separate was refused on %d kept BOMs, want the two candidates that pin tenant chart 0.1.19", refusedSeparate)
 	}
 	// Off and no block are never refused: an installation on any BOM says "no sandboxes".

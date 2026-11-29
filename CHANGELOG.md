@@ -422,6 +422,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sixteen of the twenty-five previous BOMs with the BOM on `main`, none of them rolling. It names the sandbox chart
   as `0.12.0-rc.1` does, so `TestSandboxIsOffered` holds that a platform on it is taken `spec.sandbox`. No apply on
   such a platform was run on a lab by this change.
+- **The platform BOM on `main` is `0.12.0-dev` again, and the build carries the BOM of `0.12.0-rc.3`**
+  (`deploy/platform/platform-bom.yaml`, `deploy/platform/previous/0.12.0-rc.3.yaml`, sha256
+  `7aac11c48e3baa3336d602f873fd97ac77abc92f6237e484086265cdd081f7f3`, the file of the tag byte for byte). The
+  candidate's commit left the BOM at `0.12.0-rc.3`, and the release gate refuses only `-dev`. A platform moved to
+  that BOM (the third candidate's drill) is not refused (`bom_unsupported`) under a later build while the file is
+  carried. Its pins are those of `main`, tenant cluster chart 0.1.20 among them, so the plan from it has one change,
+  the release, record only; from `0.12.0-rc.1` and `0.12.0-rc.2` the plan keeps the candidate's two record-only
+  rows (the release and the tenant chart). `TestPreviousBOMsMoveCertManager` states those answers, and
+  `TestUpgradeRollsNoMachine` compares seventeen of the twenty-six previous BOMs with the BOM on `main`, none of
+  them rolling. It is the first kept BOM whose tenant chart lets the sandbox cluster of `separate` come up, so
+  `TestSandboxIsOffered` holds that a platform on it is taken `spec.sandbox` in both placements, while one on
+  `0.12.0-rc.1` or `0.12.0-rc.2` is refused `separate`. No apply on such a platform was run on a lab by this change.
 
 - **Fourteen dependency updates (November)**, the open Dependabot pull requests taken together. Go modules:
   `aws-sdk-go-v2/service/s3` 1.116.0, `aws-sdk-go-v2/service/ecr` 1.69.0, `aws-sdk-go-v2/credentials` 1.21.3,
