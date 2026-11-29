@@ -32,7 +32,8 @@ accepted at a current site. Read the current boundaries below before following h
 > from this document (the VM firewall's rule set, the gates on a shared cluster, the portal's identity) is in
 > [managed-services.md](managed-services.md#sandboxes-on-the-platform), with what an operator does and what a tenant
 > sees, and with what switching sandboxes off does to the projects attached to the provider (section 3.5 below has
-> the short form). Offered from v0.12.0, whose platform BOM names the sandbox chart; not run on a lab yet. Section 6
+> the short form). Offered from v0.12.0, whose platform BOM names the sandbox chart; run on a lab under v0.12.0-rc.3
+> (`shared` through live sandboxes, `separate` up to `register` and its fence). Section 6
 > below (the
 > sandbox registry) does not apply there: the platform path has no registry, its machines pull the built-in templates
 > from the registries `deploy/templates/images.yaml` names (ghcr.io, and docker.io for the `python` template) at the
