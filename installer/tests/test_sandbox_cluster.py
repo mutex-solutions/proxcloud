@@ -116,6 +116,18 @@ class SandboxClusterTests(unittest.TestCase):
             self.assertTrue(fits(v, groups["sandbox-system"], True, selector, tolerations), "no node for the controller: no sandbox starts")
             self.assertFalse(fits(v, groups["sandbox"], True, selector, tolerations), "the controller may land beside tenant code")
 
+    def test_stage_counts_both_groups(self):
+        # Both groups take addresses from sandbox.network.nodes, and the IPv6 check counts every Node: on a site that had
+        # no system group its machines join during this stage, so the stage checks the range for both and waits for both.
+        stage = yaml.safe_load((PLAYBOOKS / "55-sandbox-cluster.yml").read_text())
+        tasks = {t["name"]: t for p in stage for t in p.get("tasks", [])}
+        templar = Templar(loader=DataLoader(), variables={"pc": {"sandbox": {"nodes": {"count": 3}, "system_nodes": {"count": 2}}}})
+        m = re.search(r"pc_sandbox_net_problem\(pc\.network\.cidr_pool, avoid, (.+)\) }}$", tasks["Check the sandbox network settings"]["vars"]["problem"])
+        self.assertIsNotNone(m, "the network check is not given the machine count")
+        self.assertEqual(str(templar.template("{{ " + m.group(1) + " }}", convert_data=False)), "5", "the network check counts one group only")
+        worker_count = tasks["Apply the runtime, the guardrail and the portal's identity"]["environment"]["WORKER_COUNT"]
+        self.assertEqual(str(templar.template(worker_count, convert_data=False)), "5", "stage 55 waits for one group only")
+
 
 if __name__ == "__main__":
     unittest.main()
