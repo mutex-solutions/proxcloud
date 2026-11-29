@@ -32,7 +32,9 @@ function CardTitle({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="card-title"
-      className={cn("leading-none font-semibold", className)}
+      // Line height 1 only when the caller gives no text size: :where() has no
+      // specificity, so a caller's text-* (with its own line height) or leading-* wins.
+      className={cn("font-semibold [:where(&)]:[line-height:1]", className)}
       {...props}
     />
   )

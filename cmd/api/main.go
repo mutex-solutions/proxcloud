@@ -24,6 +24,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/cephcred"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/csigw"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/lbgw"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/metrics"
@@ -336,6 +337,18 @@ func run() error {
 	// TLS certificates of load balancers, sealed with the portal's encryption key. blobKeys is nil when the key is
 	// missing or shorter than 32 characters: uploads then answer 503 and nothing is stored in clear.
 	projectH.SetLBCertificates(pg.C("lb_certificates"), blobKeys)
+	// Serverless functions, on a sandbox provider whose config.sandbox.functions block is on: their records, and the
+	// same key for their secrets and registry passwords (blobKeys nil: a write of one answers 503 and nothing is
+	// stored). No provider can have the block on in this release (the provider save refuses it), so the routes answer
+	// 403 to everything but a read and a DELETE.
+	projectH.SetFunctions(func(es *externalservice.ExternalService) (*function.Service, error) {
+		return function.New(es.SandboxConfig(), es.ID)
+	}, pg.C("functions"), pg.C("function_deployments"), pg.C("function_hosts"), blobKeys)
+	if err := projectH.EnsureFunctionIndexes(context.Background()); err != nil {
+		return fmt.Errorf("function stores: %w", err)
+	}
+	// Without the scheduler nothing stops an idle function and nothing charges a running one: no function usage starts.
+	projectH.SetFunctionScheduler(cfg.Jobs.SchedulerEnabled)
 	// Custom templates and their builds (the E2B v3 template API).
 	projectH.SetSandboxTemplates(pg.C("sandbox_templates"))
 	if err := registrypins.EnsureSchema(context.Background(), pg); err != nil {
@@ -687,6 +700,10 @@ func run() error {
 	// Sandbox release gates (docs/managed-sandbox.md §3): read through the Proxmox provider that fences the workers.
 	projectH.SetSandboxGates(syncJob.SandboxReleaseGates)
 	adminH.SetSandboxGates(syncJob.SandboxReleaseGates)
+	// What lets an operator switch a sandbox provider's functions block on, beside the scheduler: a sealing key, a
+	// sandbox-proxy that reports to this portal with the provider's token, and billing that is not external.
+	adminH.SetFunctionGate(admin.FunctionGate{SealingKey: projectH.FunctionSealingKey(), ExternalBilling: cfg.Billing.Provider == billingprovider.External,
+		Proxies: projectH.FunctionProxiesReporting, ProxyWindow: project.FunctionProxyWindow})
 	savingsSvc := billing.NewSavingsService(billingRepo)
 	savingsSvc.SetNotifier(mailSvc)
 	if cfg.Mail.SavingsExpiredOutboxEnabled {
@@ -1044,12 +1061,21 @@ func run() error {
 			return fmt.Errorf("platform store: %w", err)
 		}
 		adminH.SetPlatform(platformStore)
+		// What an off of v0.12.0-rc.2 left on the sandbox provider (its dead identity), before any job reads it.
+		if _, err := adminH.PlatformSandboxOffRepair(ctx); err != nil {
+			log.Error("platform: the sandbox providers of switched-off sandboxes could not be checked; the next start tries again", "err", err)
+		}
 		sdnLock := func(ctx context.Context) (func(), bool, error) {
 			return lock.New(pg).Wait(ctx, project.SDNApplyLockName, project.SDNApplyMaxFor, 30*time.Second)
 		}
 		adminH.SetPlatformSDNLock(sdnLock)
 		// The sync writes a provider's isolation rules without a project only where an installation is saved.
 		syncJob.WithPlatformInstallations(platformStore.HasInstallation)
+		// A sync that meets a provider whose sandboxes a run is still building says so quietly.
+		syncJob.WithPlatformRunActive(func(ctx context.Context, installationID string) (bool, error) {
+			run, err := platformStore.ActiveRun(ctx, installationID)
+			return run != nil, err
+		})
 		if cfg.Jobs.TemplateUpdatesVM {
 			adminH.SetPlatformRuns(jobStore)
 			prRunner := &platformlife.Runner{
@@ -1057,6 +1083,7 @@ func run() error {
 				Imports:  platformlife.TemplateUpdates{Service: tuSvc},
 				Register: adminH.PlatformRegister, Disable: adminH.PlatformDisable, Attach: adminH.PlatformAttach,
 				SandboxSite: adminH.PlatformSandboxSite,
+				SandboxOff:  adminH.PlatformSandboxOffRun,
 				SDNLock:     sdnLock,
 				Provider: func(ctx context.Context, id string) (*externalservice.ExternalService, error) {
 					es, err := esSvc.Get(ctx, id)
@@ -1117,7 +1144,8 @@ func run() error {
 				total := 0
 				for i := range services {
 					es := &services[i]
-					if !es.IsSandbox() {
+					// Not an installation's own provider without a mirror account: no worker pod can exist on its cluster.
+					if !es.IsSandbox() || platformlife.SandboxWithoutMirror(es) {
 						continue
 					}
 					ss, err := sandboxServiceFor(es)
@@ -1322,6 +1350,14 @@ func run() error {
 			"run-sandbox-autopause": func(w http.ResponseWriter, r *http.Request) {
 				projectH.AutoPauseSandboxes(r.Context())
 				jobResult(w, map[string]any{"ran": "sandbox-autopause"}, nil)
+			},
+			"run-function-reaper": func(w http.ResponseWriter, r *http.Request) {
+				projectH.ReapFunctions(r.Context())
+				jobResult(w, map[string]any{"ran": "function-reaper"}, nil)
+			},
+			"run-function-deploy-sync": func(w http.ResponseWriter, r *http.Request) {
+				projectH.SyncFunctionDeployments(r.Context())
+				jobResult(w, map[string]any{"ran": "function-deploy-sync"}, nil)
 			},
 			"run-registry-prune": func(w http.ResponseWriter, r *http.Request) {
 				// ?grace=10m lowers the age floor (default 24h) for a drill; the scheduled run always keeps 24h.
@@ -1671,6 +1707,11 @@ func registerJobs(sched *scheduler.Scheduler, billingProvider string, chargeDisp
 		{Name: "sandboxRotation", Spec: "0 */5 * * * *", AtMostFor: 4 * time.Minute, AtLeastFor: time.Minute, Fn: sandboxes.RunSandboxRotation},
 		// E2B autoPause: sandboxes past their end are paused (filesystem snapshot), not deleted.
 		{Name: "sandboxAutoPause", Spec: scheduler.SandboxAutoPauseSpec, AtMostFor: 30 * time.Minute, AtLeastFor: 20 * time.Second, Fn: sandboxes.AutoPauseSandboxes},
+		// Functions: idle ones down to their floor, and every function of a provider that no longer offers them to
+		// zero. The lock is held 10 s at least: under the 15 s period, so no fire is skipped behind the last one.
+		{Name: "functionReaper", Spec: scheduler.FunctionReaperSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: sandboxes.ReapFunctions},
+		// Functions: rollouts whose poller died, records against rows and the cluster, starts that serve nothing.
+		{Name: "functionDeploySync", Spec: scheduler.FunctionDeploySyncSpec, AtMostFor: 10 * time.Minute, AtLeastFor: 20 * time.Second, Fn: sandboxes.SyncFunctionDeployments},
 		// Unreferenced template images (off unless a sandbox provider sets registryPrune).
 		{Name: "sandboxRegistryPrune", Spec: scheduler.SandboxRegistryPruneSpec, AtMostFor: 30 * time.Minute, AtLeastFor: 5 * time.Minute, Fn: sandboxes.PruneSandboxRegistry},
 		{Name: "pveTaskPoll", Spec: scheduler.PVETaskPollSpec, AtMostFor: time.Minute, AtLeastFor: 10 * time.Second, Fn: func(ctx context.Context) {

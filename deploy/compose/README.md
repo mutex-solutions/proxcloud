@@ -222,7 +222,7 @@ feature off. The last lines of `install` (also with `--dry-run`) say what is on.
 
   No release before v0.8.0 reads `PROXCLOUD_PLATFORM_ENABLED`. A platform was built from this stack
   on the published images of v0.8.0 once, on a lab (2026-11-18), and on those of the candidate
-  v0.9.0-rc.2 once (the same lab, 2026-11-19); not on those of v0.8.1, v0.8.2, v0.9.0, v0.9.1, v0.10.0, v0.10.1, v0.10.2, v0.11.0 or v0.11.1 (the other
+  v0.9.0-rc.2 once (the same lab, 2026-11-19); not on those of v0.8.1, v0.8.2, v0.9.0, v0.9.1, v0.10.0, v0.10.1, v0.10.2, v0.11.0, v0.11.1 or v0.12.0 (the other
   lab runs used `dev-<sha>` builds of main, [managed-services.md](../../docs/managed-services.md#not-verified-on-a-lab-yet)).
 
   **Testing ahead of a release.** `--version dev-<sha>` and `upgrade dev-<sha>` take a build of main
@@ -370,9 +370,10 @@ checkout. PostgreSQL is pinned to its minor release and to one build of it, by d
 (`postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73`): the
 publisher rebuilds a version's tag, and by the tag alone a container made later would be another
 build than the one that ran. An upgrade restarts the database only when the release changes that
-line, and then it does: `upgrade` recreates the PostgreSQL container (a few seconds without a
-database for the API and Keycloak, which connect again by themselves; the volume and its data
-stay), after the backup it always takes first. A new PostgreSQL major version needs a dump and
+line, and then it does: `upgrade` recreates the PostgreSQL container, after the backup it always
+takes first. The API and Keycloak connect again by themselves; the volume and its data stay.
+Measured once on a lab: the database was away for about 2 seconds, the API answered errors for
+about 2 seconds, and Keycloak refused sign-ins for about 10 seconds. A new PostgreSQL major version needs a dump and
 restore, not just a new image.
 
 ### Uninstall

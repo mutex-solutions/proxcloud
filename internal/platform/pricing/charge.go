@@ -3,6 +3,7 @@ package pricing
 import (
 	"context"
 	"errors"
+	"log/slog"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"time"
@@ -11,6 +12,8 @@ import (
 // ErrChargeReconciliation prevents an async backlog from reopening an issued
 // month or acknowledging a missing closing interval. Operators must reconcile;
 // silently changing an issued/paid bill is never a queue retry side effect.
+// A month nothing charged has no bill and no closing interval: that is no
+// reconciliation.
 var ErrChargeReconciliation = errors.New("billing cycle requires reconciliation (issued bill or missing closing bill)")
 
 // ChargeBillingResources performs the per-(profile, service) charge step: under the profile lock,
@@ -30,6 +33,9 @@ var ErrChargeReconciliation = errors.New("billing cycle requires reconciliation 
 // closing that cycle's last interval: it tops up the OPEN bill and never opens one.
 // An issued cycle or a missing nonempty closing bill requires reconciliation,
 // not a success receipt or a fresh bill with reset month-long watermarks.
+// The one exception is a month no pass inside it ever charged (a scheduler whose first
+// pass is this closing one): it never had a bill, so the pass has nothing to close and
+// succeeds, and the month is not billed, as if the scheduler had started after it.
 func ChargeBillingResources(
 	ctx context.Context,
 	repo *Repo,
@@ -43,7 +49,7 @@ func ChargeBillingResources(
 	currency string,
 	adjust func(*Bill),
 ) (*Bill, error) {
-	if err := repo.ensureBills(ctx); err != nil {
+	if err := repo.PrepareCharges(ctx); err != nil {
 		return nil, err
 	}
 	var saved *Bill
@@ -65,9 +71,20 @@ func ChargeBillingResources(
 		}
 		if bill == nil {
 			if !now.Before(cycleEnd) {
-				if len(resources) > 0 {
+				if len(resources) == 0 {
+					return nil
+				}
+				charged, err := repo.cycleCharged(ctx, billingProfileID, cycleStart, cycleEnd)
+				if err != nil {
+					return err
+				}
+				if charged {
 					return ErrChargeReconciliation
 				}
+				// ponytail: a pass inside the month that is still queued (its attempt failed) and runs after this
+				// one opens the bill with its own charges only. Ask the durable backlog here if that matters.
+				slog.Warn("closing charge: nothing was charged in this month, so it has no bill and stays unbilled",
+					"billingProfileId", billingProfileID, "cycleStart", cycleStart, "timeUnit", rc.TimeUnit)
 				return nil
 			}
 			if bill, err = repo.createBill(ctx, billingProfileID, cycleStart, cycleEnd, currency); err != nil {
