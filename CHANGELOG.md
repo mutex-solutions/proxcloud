@@ -185,7 +185,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Found by checking a survey of an installed site. Test: `test/integration/billing_month_boundary_test.go`, which
     drives each cron tick through `chargefanout.Publish`, the durable queue and the bill send.
 
-- **Functions: a sandbox provider with no placement is no longer asked for a cluster.** After sandboxes were
+- **Functions: a sandbox provider with no placement is no longer asked for a cluster** (#553). After sandboxes were
   switched off on a managed-services platform, every tenant call of a function route on a project attached to that
   provider logged one ERROR `function: build service ... kubeconfig: no current-context` (drill of v0.12.0-rc.3 and
   of v0.12.0: ten calls, ten lines), because the portal built a function service from the emptied identity. The
