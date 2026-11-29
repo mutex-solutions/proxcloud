@@ -387,10 +387,18 @@ seen on it starts its watermark at the cycle start and charges the month to date
 so the pass landing on the 1st at 00:00 belongs to the month that just ended
 (`billingjob.chargeCycle`). It tops up that month's `OPEN` bill and rates usage from that month's
 metrics doc; the new month's bill opens on its next pass and starts at 00:00. A month rule is paid
-up front, so its pass at 00:00 opens the new bill. The closing pass never opens a bill: if the
-month's bill is gone (issued by a very late send, or deleted), that interval goes unbilled with a
-warning in the log rather than re-billing the month. A rollover the charge job misses altogether
-loses the same interval.
+up front, so its pass at 00:00 opens the new bill. The closing pass never opens a bill, because a
+fresh bill would start every item's watermark at the cycle start and charge the month again:
+- If the month's bill was issued, or was deleted after a pass inside the month charged it, the
+  closing pass fails with `ErrChargeReconciliation`. Its durable job retries and ends as a dead
+  letter (`docs/durable-jobs.md`), and that interval stays unbilled until an operator reconciles it.
+- If no pass inside the month ever charged (the scheduler's first pass is the closing one: switched
+  on between about 23:59:30 and 00:00:30 UTC on the last day), the month never had a bill. The
+  closing pass has nothing to close: it logs `closing charge: nothing was charged in this month`
+  and succeeds, and the month is not billed, the same as switching on after 00:00:30. The
+  billing charge receipts of the month's passes tell the two cases apart.
+
+A rollover the charge job misses altogether loses the same interval.
 
 ### Finalizing bills (send)
 

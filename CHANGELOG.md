@@ -506,6 +506,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Billing: a scheduler whose first charge closes a month no longer leaves two dead jobs per profile.** If the API's
+  scheduler started between about 23:59:30 and 00:00:30 UTC on a month's last day, its first passes were the hour
+  and minute passes that close that month (cycle timestamp 00:00 on the 1st). The month had no bill, because no pass
+  inside it had opened one, so `ChargeBillingResources` returned `ErrChargeReconciliation`. Each job failed 8 times,
+  logged with no reason, and ended dead (`<profile>|hour|…` and `<profile>|minute|…` in the durable jobs list). A
+  replay died again, since there is still no bill. No money was wrong: the month was not billed, as when the
+  scheduler starts after 00:00:30.
+  - *The fix.* The closing pass still never opens a bill, because a fresh bill starts every item's watermark at the
+    month's start and charges the month again. It now tells a month nothing charged from a month whose bill is gone:
+    the first has no billing charge receipt of a pass inside the month. Then the pass has nothing to close. It logs
+    `closing charge: nothing was charged in this month, so it has no bill and stays unbilled` and succeeds, and the
+    month is not billed. An issued bill, or a bill deleted after a pass inside the month charged it, still fails
+    with `ErrChargeReconciliation` and ends as a dead letter, as before.
+  - *What this means for switching the scheduler on.* A start before about 23:59:30 UTC on the last day bills the
+    month, as any start inside it does. A later start does not. There is no longer a time to avoid.
+  - Found by checking a survey of an installed site. Test: `test/integration/billing_month_boundary_test.go`, which
+    drives each cron tick through `chargefanout.Publish`, the durable queue and the bill send.
+
 - **Placement `separate` could not be built: the sandbox cluster never came up (drill of v0.12.0-rc.2, finding
   E4-A).** The run made the pool, the token and both machines, the machines joined, and then stage
   `workload-platform` waited its 20 minutes and failed with `component_unhealthy`, "the sandbox chart has not filled

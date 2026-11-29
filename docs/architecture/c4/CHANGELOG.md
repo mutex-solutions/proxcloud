@@ -4,6 +4,34 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-11-29: a first charge that closes a month ends no job dead (billing, no new element)
+
+**What changed:** no component, container, route or relation.
+
+- `pricing.ChargeBillingResources` (`internal/platform/pricing/charge.go`): a pass at the end of a cycle that finds
+  no `OPEN` bill and billable resources asks `Repo.cycleCharged` before it fails. With no receipt of a pass inside
+  the cycle, the cycle never had a bill: the pass logs it and succeeds without a bill. With one, it returns
+  `ErrChargeReconciliation` as before. The closing pass still never opens a bill. The function now calls
+  `PrepareCharges` (bills and receipts tables) instead of `ensureBills`, so the receipt read inside its transaction
+  never meets a missing table.
+- `Repo.cycleCharged` (`internal/platform/pricing/receipt.go`, new): reads `billingChargeReceipt` for the profile, a
+  month pass in `[cycleStart, cycleEnd)` or a minute or hour pass in `(cycleStart, cycleEnd)`: the passes that open
+  the cycle's bill. The bounds are those of `durablejobs.BillingBacklogTx` without the closing passes.
+- `test/integration/billing_month_boundary_test.go` (new): cron ticks through `chargefanout.Publish`, the durable
+  queue, `billingjob` and the bill send with its backlog check, for a first start around a month's end, a bill
+  deleted before the closing passes, and restarts across midnight.
+- `docs/billing.md` (the month's last interval), `docs/durable-jobs.md`, [c4-code.md](c4-code.md) (two rows).
+
+**Why:** a scheduler whose first pass is the one closing a month (started between about 23:59:30 and 00:00:30 UTC
+on the last day) met a month without a bill, and the guard written for a bill that is gone made both closing jobs of
+every profile with resources fail 8 times and end dead, with nothing to reconcile: no bill was ever there, and a
+replay died again. Opening a bill there instead was rejected: the hour and minute closing passes are separate jobs,
+so a start between them would get a bill with only one kind of rule, and a fresh bill re-bills a month whose bill
+was deleted. So the month is not billed, the same as a start after 00:00:30.
+
+**Diagrams updated:** none (no element of C1 to C3 moves). [c4-code.md](c4-code.md): the `ChargeBillingResources`
+rows.
+
 ## 2026-11-28: the default price of a sandbox minute (#527, seed values and a test, no code)
 
 **What changed:** no component, container, route or relation, and no code of the product.
