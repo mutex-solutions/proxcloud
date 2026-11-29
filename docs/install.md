@@ -14,10 +14,10 @@ The stages are designed for convergent re-runs, but `make install` is **not** a 
 
 **Back up `inventory/mysite/generated/`.** It holds the encryption key, database passwords and Proxmox token secrets. The encryption key cannot be recovered, and without it the stored provider secrets are lost. The directory is gitignored.
 
-The BOM pins the broker-free chart/API at the stable release **v0.11.1** (after the
+The BOM pins the broker-free chart/API at the stable release **v0.12.0** (after the
 first stable `v0.4.0`); its tag publishes the images and app chart. Use
 `images.build: true` (default) from a checkout containing the new core, or set
-`images.build: false` once you have verified the `v0.11.1` chart and images are
+`images.build: false` once you have verified the `v0.12.0` chart and images are
 pullable from your site.
 `images.build: false` with an older Rabbit-dependent release is refused before
 stage 40 writes secrets; the pin itself is not proof that images/packages exist.
@@ -293,7 +293,12 @@ registers, once the operator sets it live (step 2).
    (`sandbox.network.vnet`, in the EVPN zone `sandbox.network.zone`, default the provider's default zone), applies an
    ArgoCD Application of the kamaji chart this checkout pushed (NodeRestriction on, checked), waits for the workers,
    keeps `generated/sandbox.kubeconfig`, and applies `deploy/sandbox-cluster` in its README's order, stopping if the
-   cluster has IPv6. It also puts `sandbox.network.snat` on the exit node (`/etc/network/interfaces.d/proxcloud-sandbox-snat`),
+   cluster has IPv6. The cluster has two node groups, both with addresses from `sandbox.network.nodes` (stage 55
+   stops if the range is too small for both): `sandbox` (`sandbox.nodes`) for tenant code, and `sandbox-system`
+   (`sandbox.system_nodes`, by default two VMs of 2 vCPU and 2 GiB) for Cilium's operator, MetalLB's controller, the
+   agent-sandbox controller and, with a sandbox domain, sandbox-proxy, which hold Secrets or rights over them and so
+   never run next to tenant code ([managed-sandbox.md §4.5](managed-sandbox.md#45-what-a-compromised-worker-can-reach-here)).
+   It also puts `sandbox.network.snat` on the exit node (`/etc/network/interfaces.d/proxcloud-sandbox-snat`),
    turns PVE's own SNAT off for the subnet, and keeps `generated/sandbox-firewall.kubeconfig` (nodes only). Stage 10
    also gives the portal token the `ProxCloudSandboxGuard` role on the sandbox pool and checks it. Stage 60 writes the
    subnet to the Proxmox provider's `network.sandboxCidrs` and the workers to `config.sandbox` with that kubeconfig;
@@ -357,7 +362,7 @@ that reads its own images and the built-in ones only ([managed-sandbox.md §6](m
 The registry sync invokes `sandbox-proxy registry-users`, so its image must contain that subcommand; an
 older incompatible image stops with "unknown subcommand". The Docker workflow now builds five images, including
 `proxcloud-sandbox-proxy` and `proxcloud-sandbox-runtime`, and development tags are public. **Stage 35 still builds
-only API/web/admin**, and the BOM selects the stable release `v0.11.1`; this source pin does not prove its sandbox images were published or are pullable. On a source-build site,
+only API/web/admin**, and the BOM selects the stable release `v0.12.0`; this source pin does not prove its sandbox images were published or are pullable. On a source-build site,
 explicitly pin `sandbox.proxy.image` and `sandbox.runtime_image` to compatible, pullable development tags or digests;
 do not assume `<images.registry>/…:<release>` exists. A complete split/sandbox installation from coordinated public
 release artifacts has not been accepted yet.
@@ -388,8 +393,8 @@ Sandbox ports answer at `https://<port>-<sandboxId>.<sandbox.domain>` ([managed-
    sandbox vnet (outside the gateway, the workers and the MetalLB range) and its public bridge, address (CIDR) and
    gateway. No `entry.public.bridge`: no appliance; forward TCP 443 to `sandbox.proxy.address` yourself.
 3. Stages 10, 55, 56 and 60 (or `make install`). Stage 10 creates pool `proxcloud-sandbox-entry` with the
-   `ProxCloudSandboxEntry` role for the portal. Stage 55 adds the node group `sandbox-system`
-   (`sandbox.system_nodes`, its addresses from `sandbox.network.nodes`): sandbox-proxy runs there alone. Stage 56
+   `ProxCloudSandboxEntry` role for the portal. sandbox-proxy runs on the node group `sandbox-system` that stage 55
+   builds (`sandbox.system_nodes`), never on a sandbox worker. Stage 56
    writes the record and, for `acme`, the TSIG key (`generated/sandbox-tsig.json`), builds the appliance (VM
    `sandbox.entry.vmid`), applies the issuer, the certificate and cert-sync on the services cluster and `sandbox-proxy`
    on the sandbox cluster. It generates `generated/sandbox-wake-token`: put it into the sandbox provider's

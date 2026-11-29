@@ -193,8 +193,10 @@ pc_defaults:
       # exit node's own address instead (PVE's SNAT), for a site with one public address that accepts the risk.
       snat: ""
     nodes: {count: 2, cores: 4, memory: 8192, disk: 40}
-    # With a domain (stage 56): the node group sandbox-proxy runs on, apart from tenant code. Its workers take addresses
-    # from network.nodes too. 2 keeps the proxy up while one node rolls.
+    # The node group sandbox-system, always: Cilium's operator, MetalLB's controller, the agent-sandbox controller and,
+    # with a domain (stage 56), sandbox-proxy run there, apart from tenant code. Its workers take addresses from
+    # network.nodes too (stage 55 checks the range holds both groups). 2 keeps the proxy up while one node rolls; a site
+    # without a domain may set 1.
     system_nodes: {count: 2, cores: 2, memory: 2048, disk: 30}
     unsecured_min_age_minutes: 20  # a new worker takes tenant pods no earlier: CABPK's bootstrap token TTL (15) + margin
     # Stage 56, the public entry: https://<port>-<id>.<domain> -> entry appliance (TCP 443) -> sandbox-proxy, where TLS

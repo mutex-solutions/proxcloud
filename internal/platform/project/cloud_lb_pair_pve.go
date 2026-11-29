@@ -142,6 +142,7 @@ func (h *Handler) pveCreateLBPair(w http.ResponseWriter, r *http.Request, u *use
 		return
 	}
 	lb.VIPs, lb.PublicIP = []string{vip.IP}, vip.IP
+	h.lbOwnAddressRows(ctx, es, proj, lb)
 	if err := h.lbSave(ctx, row, lb); err != nil {
 		h.fail(w, err)
 		return
@@ -524,6 +525,13 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 		slog.Info("load balancer: push taken", "lb", lb.ID, "vm", a.ServerID, "push", what, "role", a.Role, "holdsAddress", a.HoldsVIP,
 			"position", position[a], "of", len(order))
 	}
+	// untoldBy: an appliance keepalived runs on refused the keepalived config of this pass, which is the one that
+	// tells it of a peer that joins. It answers and may hold the addresses, and it sends that peer no advert: an
+	// appliance keepalived never ran on is not given keepalived beside it in this pass, where it would hear no master
+	// and take the addresses too (review of #446). The next pass tries both again. A refusal only: an appliance
+	// that holds its push is waited for one window and no longer (hold), and one that is down, gone, or whose
+	// keepalived is stopped holds no address, so the new one is pushed and takes over.
+	var untoldBy *lbAppliance
 	for _, a := range order {
 		vmid, _ := strconv.Atoi(a.ServerID)
 		st, known := seen[a]
@@ -577,7 +585,8 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 			if editedKeepalived {
 				slog.Warn("load balancer: an appliance's keepalived config is not the one its row records; pushing it again", "lb", lb.ID, "vm", a.ServerID)
 			}
-			if (khash != a.KeepalivedHash && !behind) || restartKeepalived || editedKeepalived {
+			untold := untoldBy != nil && a.KeepalivedHash == ""
+			if (khash != a.KeepalivedHash && !behind && !untold) || restartKeepalived || editedKeepalived {
 				pushed[a] = true
 				if err := ps.PushKeepalived(ctx, a.Node, vmid, conf, a.PublicIface); err != nil {
 					if errors.Is(err, pve.ErrLBNotReady) {
@@ -585,6 +594,9 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 						continue
 					}
 					refuse(a, "keepalived", err)
+					if a.KeepalivedHash != "" && !restartKeepalived {
+						untoldBy = a
+					}
 					continue
 				}
 				a.KeepalivedHash, a.KeepalivedConfHash = khash, lbHash(conf)
@@ -597,11 +609,15 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 		}
 		// HAProxy binds the addresses, and without keepalived's files it cannot bind one the appliance does not hold:
 		// it would refuse its config (drill Q0b-1). keepalived is there on every pass but one whose public network
-		// this project may no longer use, and one that waits behind the other appliance.
+		// this project may no longer use, one that waits behind the other appliance, and one whose peer refused to be
+		// told of it (untoldBy).
 		if a.KeepalivedHash == "" {
 			a.State, a.Reason = lbAppBuilding, "its public network is not available to this project"
-			if behind {
+			switch {
+			case behind:
 				a.Reason = "it waits for appliance " + waitFor.ServerID + ", which takes every change first"
+			case untoldBy != nil:
+				a.Reason = "it waits for appliance " + untoldBy.ServerID + ", which did not take the change that tells it of this one"
 			}
 			continue
 		}
@@ -822,9 +838,24 @@ var (
 // then finds the window over and pushes them.
 func lbHoldWindow() time.Duration { return time.Duration(lbRetryTries-1) * lbRetryEvery }
 
+// lbRetrySays is what a row with a waiting change says of what happens next. It is true at any time, also after the
+// last retry (until v0.12.0-rc.1 the row kept saying "within half a minute" when nothing tried again), and its
+// figures are lbRetryEvery and lbRetryTries themselves, so the text cannot drift from the loop.
+func lbRetrySays() string {
+	span := func(d time.Duration) string {
+		if d >= time.Minute && d%time.Minute == 0 {
+			return strconv.Itoa(int(d/time.Minute)) + " minutes"
+		}
+		return strconv.Itoa(int(d/time.Second)) + " s"
+	}
+	return "the platform tries again by itself every " + span(lbRetryEvery) + " for " + span(time.Duration(lbRetryTries)*lbRetryEvery) +
+		", and after that at the next services sync or at the next change"
+}
+
 // lbRetry queues the platform's own retries of a balancer's apply, by key one loop at a time: pass runs the apply
 // and says whether a change still waits. It ends with the first pass that leaves nothing waiting, after lbRetryTries
-// of them, or with the process; the services sync stays the backstop, as for everything else a pass leaves.
+// of them, or with the process; the services sync stays the backstop, as for everything else a pass leaves. An end
+// with the change still waiting is one WARN line: from there nothing tries again before that sync or the next change.
 //
 // A pass gets a context with no deadline, as the passes of the sync and of the controller's sends have: a cluster's
 // pass may build an appliance (lbClusterBuild, up to lbBuildTimeout), and a build a deadline cuts off cannot remove
@@ -841,6 +872,8 @@ func (h *Handler) lbRetry(key string, pass func(ctx context.Context) (waiting bo
 				return
 			}
 		}
+		slog.Warn("load balancer: the platform's own retries ended and the change still waits; the next services sync or the next change tries again",
+			"key", key, "tries", lbRetryTries)
 	}()
 }
 
@@ -886,7 +919,7 @@ func lbPairStatus(apps []lbAppliance, stuck, replacing bool) (string, string) {
 	case up == 2 && holders == 1 && len(apps) == 2:
 		if why != "" {
 			// Both serve, and a change waits on one or both: what waits, why, and that nobody has to do anything.
-			return lbStatusActive, "A change waits (" + why + "). The load balancer serves meanwhile, with the configuration of before the change where it is not loaded; the platform tries again within half a minute, by itself."
+			return lbStatusActive, "A change waits (" + why + "). The load balancer serves meanwhile, with the configuration of before the change where it is not loaded; " + lbRetrySays() + "."
 		}
 		return lbStatusActive, ""
 	case up == 2:

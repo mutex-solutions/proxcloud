@@ -68,7 +68,7 @@ func TestPublishedPackagesArePinned(t *testing.T) {
 	if strings.HasSuffix(b.Images.Clusterctl, "/proxcloud-clusterctl:v1.14.4-1@pending") {
 		t.Errorf("images.clusterctl %s is pending", b.Images.Clusterctl)
 	}
-	published := map[string]string{"proxmox-kamaji-cluster": "0.1.19", "database-cluster": "0.5.2", "proxcloud-platform": "0.1.3"}
+	published := map[string]string{"proxmox-kamaji-cluster": "0.1.20", "database-cluster": "0.5.2", "proxcloud-platform": "0.1.3"}
 	charts := []Chart{b.TenantCharts.Kubernetes, b.TenantCharts.Database}
 	for _, c := range b.Components {
 		charts = append(charts, c.Chart)
@@ -457,6 +457,10 @@ var previousSHA256 = map[string]string{
 	"0.11.1-rc.4": "60c0281bd9723cb15585e92cc9087e05680798943c538d95044af77257f51222",
 	"0.11.1-rc.5": "a28b54343f999674a2ca0e53b255312845cb190a78f5570dbaeaadcc7e8d9000",
 	"0.11.1":      "b04cdabce8ffd004309fbb2e34ffe1a9871648db103553b4badc5bd17be69172",
+	"0.12.0-rc.1": "19671c44e78f4888cb06a277bfd1a655b7d3622bb7f8e640f9c6b256f47479a1",
+	"0.12.0-rc.2": "f45d5dd6e516798a5d178b01f81dd74dea4ec6df409eab1ceae8b99fd72c48a5",
+	"0.12.0-rc.3": "7aac11c48e3baa3336d602f873fd97ac77abc92f6237e484086265cdd081f7f3",
+	"0.12.0":      "ef656edb1f3a719b8b7e3654b88d08320464f8e08c3b2ddd2c40141dcdefec21",
 }
 
 // A previous BOM is the file of its tag, byte for byte: an installed platform names it by this sha256, so a changed

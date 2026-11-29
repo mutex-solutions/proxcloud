@@ -59,7 +59,7 @@ what is there.
 | Node images | The BOM's two images, imported through [template updates](template-updates.md) | Templates you build first (`images/k8s-node-template.sh`) |
 | Tenant block volumes (proxmox-csi) | None on Compose: the compute provider holds no gateway token, also when the gateway listener is on (`--cluster-gateway`) | Through the CSI gateway |
 | Database backups | None: the database provider is registered without a backup store | To the installer's object store |
-| Sandboxes | From v0.12.0, when the settings ask for them ([Sandboxes on the platform](#sandboxes-on-the-platform)): the built-in templates of the release, no sandbox registry, no custom templates. Not run on a lab yet | Yes ([managed-sandbox.md](managed-sandbox.md)), with the sandbox registry and custom templates |
+| Sandboxes | From v0.12.0, when the settings ask for them ([Sandboxes on the platform](#sandboxes-on-the-platform)): the built-in templates of the release, no sandbox registry, no custom templates. On a lab (v0.12.0-rc.3): `shared` through live sandboxes and its off; `separate` up to `register`, its fence and its off | Yes ([managed-sandbox.md](managed-sandbox.md)), with the sandbox registry and custom templates |
 | Lab evidence | None yet | See [install.md](install.md) and [managed-k8s.md](managed-k8s.md) for what ran |
 
 Use the console path for a site that was not installed by the installer and wants tenant Kubernetes
@@ -93,11 +93,13 @@ reading [section 3](#3-proxmox-identities): they share the pool `proxcloud-syste
 | The datacenter firewall | On, with the provider's isolation rules written by a provider sync once the installation is saved: the Check verifies that tenant traffic to the seed, the API address and the node range is dropped. Saving the settings adds those addresses to the provider's blocked networks. With the firewall on, a node drops what does not come from its own network, so the seed and the platform machines need a rule to reach the Proxmox API: the install writes it (`pve-api-rule`). The rule names the platform machines' own addresses: [a site whose router translates them](#when-a-router-translates-the-platform-network) needs a rule of its own. |
 
 The page also warns when the job scheduler is off, in three places with one text: **Before you
-start**, the Check (row `scheduler`, a warning, absent while the scheduler runs) and the ready card.
+start**, the Check (row `scheduler`: a warning while the scheduler is off, ok while it runs) and the
+ready card.
 With it off:
 
-- no project is deleted: "Delete now" is refused with a `409` that says so, and a delete with the
-  grace period is accepted but stays scheduled until the scheduler runs;
+- no project is deleted: a delete, with the grace period or "Delete now", is refused with a `409` that
+  says so, and nothing is changed (up to 0.11.1 a delete with the grace period was accepted and stayed
+  scheduled; such a project stays scheduled, and can be cancelled, until the scheduler runs);
 - the state of tenant clusters, databases and servers is refreshed only when an operator runs a
   provider sync;
 - no usage is charged and no bill is made.
@@ -949,12 +951,14 @@ first run.
    machines of a block that is switched on and never switches one on. `shared` prints what it
    gives up, in full, and is saved only with the tick under that text
    (**What `shared` gives up**, below).
-4. **Check and plan.** The Check adds the rows `sandbox` (the pool, its rights, no VM of
-   another's in it, the datacenter firewall, the proxy address free in the cluster) and
-   `scheduler`, and the `capacity` row counts the sandbox machines and one spare per node; it
-   fails for machines no run has placed yet that do not fit. The plan lists the row `sandbox`
-   (the machines per node, and how many sandboxes a machine of that size holds), `sandbox-pool`
-   and `sandbox-access` (the ACL row, or the token).
+4. **Check and plan.** The Check adds the row `sandbox` (the pool, its rights, no VM of
+   another's in it, the datacenter firewall, the proxy address free in the cluster). Its row
+   `scheduler`, which every Check has (ok while the scheduler runs), says while it is off what
+   sandboxes lose without it. The `capacity` row counts the sandbox machines and one spare per
+   node; it fails for machines no run has placed yet that do not fit. The plan lists the row
+   `sandbox` (the machines per node, how many sandboxes a machine of that size holds, and for
+   `shared` that the storage plugin's pods are replaced once, below), `sandbox-pool` and
+   `sandbox-access` (the ACL row, or the token).
 5. **Install or Apply.** The run builds the machines, syncs the sandbox chart and registers the
    provider "\<name> Sandboxes", **disabled**. No other machine of the platform cluster is
    replaced: the run's rollout check lets through the new group's templates and nothing else.
@@ -962,9 +966,11 @@ first run.
    written its VM firewall and taken its `unsecured` taint off. **Check the release gates** on
    the Ready card reads the four gates without changing anything
    ([The sandbox provider](#the-sandbox-provider)).
-7. **Go live.** On the provider's page under **Cloud providers**, set a price for sandbox
-   minutes, choose a status other than Disabled and save: the save is refused while a gate does
-   not hold, or while the scheduler is off. Attach the provider to projects as the two others.
+7. **Go live.** Add a price rule for sandbox minutes to the price plan (**System**, **Price
+   plans**, resource type `sandbox`; the Platform setup defaults add none, see below). Then, on
+   the provider's page under **Cloud providers**, choose a status other than Disabled and save:
+   the save is refused while a gate does not hold, while the scheduler is off, or while no rule
+   prices sandbox minutes. Attach the provider to projects as the two others.
    The self-signed certificate of `*.<domain>` is on the Ready card for clients to trust.
 
 **What a tenant sees.** Nothing until the provider is live and attached to the tenant's project.
@@ -1020,7 +1026,7 @@ warns until the next apply writes it again.
 | `dns` | Up to three resolvers of the sandbox machines; none takes the platform network's. |
 | `proxyAddress` | Where sandbox-proxy answers. `shared`: an address of `metallbRange` (not ArgoCD's). `separate`: a host address of the platform network outside every range, which the sandbox cluster's own MetalLB announces. |
 | `domain` | A sandbox answers at `https://<port>-<id>.<domain>`. |
-| `tls.mode` | `selfsigned` (also what an absent block means): the run makes one certificate for `*.<domain>`, keeps its key sealed and shows the certificate in `status.sandbox.certificate`. `secret` (the operator's certificate) is refused at the save: no route stores one yet. |
+| `tls.mode` | `selfsigned` (also what an absent block means): the run makes one server certificate for `*.<domain>` (five years; replaced by an apply in its last 30 days, see "The certificate" below), keeps its key sealed and shows the certificate in `status.sandbox.certificate`. `secret` (the operator's certificate) is refused at the save: no route stores one yet. |
 | `system` | `separate` only, and required there: the machines for sandbox-proxy and the sandbox controller, which never share a machine with a sandbox. |
 
 **How many sandboxes a machine holds.** By CPU a machine of n cores holds about n-1 sandboxes of
@@ -1046,16 +1052,69 @@ rights the setup scripts gave it for tenant pools
 ACL row, `capmox@pve!capi` with `ProxCloudCAPI` on `/pool/proxcloud-sbx`; the group is then built
 like the three others, with its machines in that pool, addresses from `nodeRange`, the taints
 `proxcloud.io/sandbox` and `proxcloud.io/unsecured` in place of the group taint, and the
-proxmox-csi node plugin kept off it. In stage `workload-platform` the run writes the Secret
+proxmox-csi node plugin kept off it. The plugin's DaemonSet tolerates every taint, so what keeps
+it off is a node affinity, written only while the group exists: adding the group, and switching
+it off, changes the DaemonSet, and Kubernetes replaces the plugin's pod on every other machine
+of `pc-platform` once, one machine at a time (16 seconds for four machines on the lab). A volume
+that is mounted stays mounted; a pod that mounts or unmounts one in those seconds waits. The
+plan's row `sandbox` says so. `separate` changes nothing of it. In stage `workload-platform` the
+run writes the Secret
 `sandbox-system/sandbox-proxy-tls` and then syncs the sandbox chart (Application
 `pc-platform-sandbox`), which installs runsc on the group's nodes and puts sandbox-proxy on the
 `system` group. `separate`: a token `capmox@pve!pc-sandbox`, minted as a tenant cluster's with the
 sandbox pool, the template pool, the platform's boot and ISO stores, `/nodes` and the platform
 network's vnet in its scope; after the last wave the namespace `pc-sandbox` on the platform
 cluster, the Secret `pc-sandbox-pve` with that token, and the Application `pc-sandbox` (the tenant
-cluster chart, with the sandbox chart as its add-on). The stage is done when every machine of the
-cluster is Running. A new sandbox machine takes sandboxes only once the provider sync has written
-its VM firewall and taken the `unsecured` taint off.
+cluster chart, with the sandbox chart as its add-on). The stage waits until every machine of the
+cluster is Running, for up to 60 minutes from its first look at them (the time stage `cluster`
+gives a machine), and then for up to 20 minutes more until the sandbox chart inside the cluster
+has made its two identities. A new sandbox machine takes sandboxes only once the
+provider sync has written its VM firewall and taken the `unsecured` taint off.
+
+**How `pc-sandbox` comes up.** Its control plane is hosted, so the two node groups are all the
+nodes it has, and both join with a taint: `proxcloud.io/unsecured` on every machine, and
+`proxcloud.io/sandbox-system` on the system group. Cilium's agents and `node-setup` tolerate every
+taint. Cilium's operator does not by itself, and it has to run first: it registers Cilium's CRDs,
+no agent starts and no node becomes Ready without them, and the sandbox chart is refused without
+them. The run therefore sets the cluster chart's `ciliumOperatorTolerations` to the two taints
+(cluster chart 0.1.20), and `ciliumOperatorNodeSelector` to the system group's label
+`node-restriction.kubernetes.io/proxcloud-system`: the operator starts on the system machine
+while it is still tainted, and is never scheduled on a sandbox machine, before the fence or
+after it. Its ClusterRole reads the Secrets of every namespace, and a kubelet can ask for the
+token of a pod on its node, so it stays off the machines that run tenants' code, as sandbox-proxy
+and the agent-sandbox controller do
+([managed-sandbox.md §4.5](managed-sandbox.md#45-what-a-compromised-worker-can-reach-here) has the
+table of what runs where). MetalLB's controller is held to the system group by the same label
+(`proxmox.metallb.controllerNodeSelector`, with that group's taint to tolerate): it may rewrite
+its own webhook's configuration, and from a sandbox machine that would bring every Secret that
+is written. Everything else waits for the fence, as it should: CoreDNS, MetalLB,
+konnectivity's agent, sandbox-proxy and the agent-sandbox controller are scheduled once stage
+`register` has stored the kubeconfig and a provider sync has taken the `unsecured` taint off,
+about 20 minutes after the machines joined. Until then `kubectl logs` and `exec` on `pc-sandbox`
+answer "No agent available". A platform whose BOM names a tenant cluster chart before 0.1.20
+(v0.12.0-rc.1 and v0.12.0-rc.2 name 0.1.19) is refused `placement: separate` at the save: under
+that chart the cluster never comes up.
+
+**A build of `separate` that fails** leaves what it made: the pool, the token, the Application
+and, if it got that far, the machines, running and joined. Until a run has registered the cluster
+and a provider sync has fenced them, **those machines have no VM firewall**. No sandbox can start
+on them (the `unsecured` taint stays, the sandbox provider is disabled or absent, and "live" is
+refused), and the isolation rules of the sandbox range, which the run writes before any machine
+exists, hold for them as for every sandbox machine: nothing from that range reaches a blocked
+network of the provider. What those rules do not cover stays open to the machines: a private
+address that is in no blocked network, which only the VM firewall would close, and the internet.
+Nothing ends that state by itself. **Retry** once the cause is gone, which
+goes on with the same machines, or set `placement: off` and apply, which deletes them with the
+token and the pool. Do not leave a failed build standing.
+
+**After a build of `separate` that failed under v0.12.0-rc.2.** The cluster keeps chart 0.1.19, so
+no apply repairs it. In this order: set `placement: off` and apply (the machines, the token, the
+pool and the Application go); upgrade the platform to a release whose BOM names chart 0.1.20;
+then set `separate` again. The upgrade alone does not work: it is an apply, and stage 1 of every
+apply stops on the Check's `spec` row while `separate` is stored. `shared` does not work either:
+the placement of a cluster a run has begun only goes to `off` (`409 fixed_fields`). If the upgrade
+was tried first, it has begun: the apply after the `off` then finishes it and removes the cluster
+in the same run.
 
 **Changing it.** Nodes, count, sizes, `dns` and `domain` change with an apply. Fixed once a run
 built it (`409 fixed_fields`): `placement`, which goes only to `off`, `nodeRange` and
@@ -1127,15 +1186,21 @@ the Ready card, and the release gates still required.
 **What a run writes on the Proxmox provider.** In stage `cluster`, before a sandbox machine
 exists, the run writes on the installation's Proxmox provider, in one write:
 
-- `config.network.sandboxCidrs`: the one entry `nodeRange`. The next provider sync writes the
-  isolation rules for it (tenant networks to and from the range, the range to the blocked and
-  management networks).
+- `config.network.sandboxCidrs`: the one entry `nodeRange`. In the same step the run writes the
+  provider's isolation rules for it itself (tenant networks to and from the range, the range to
+  the blocked and management networks, and for `shared` the ACCEPTs of the machines' own cluster)
+  and reads them back from the cluster firewall before it makes a machine. It does not wait for a
+  provider sync, so it works with the scheduler off and on a site with no project. It takes the
+  site's SDN lock for it, the one a provider sync and a tenant's network change take; while that
+  lock is held the stage waits. Every apply asserts the set again and writes nothing when it is in
+  place.
 - `config.sandbox`: `pool` (`proxcloud-sbx`), `nodes` (`[nodeRange]`), `dns`,
   `unsecuredMinAgeMinutes` (20), and what the platform network adds: `platformInstallationId` (the
   owner), `mode`, `bridge` and `vlan` (where the machines' NIC is: no vnet is looked up), and
   `deny` (the platform prefix, so that a platform network that is not RFC 1918 is as closed to a
   sandbox machine as one that is). `shared` adds `peers` and `kubeletSources`, both the cluster's
-  `nodeRange`. `separate` adds `loadBalancers` and `proxy` (the proxy address, port 443).
+  `nodeRange`, and `controlPlane` (the API address and port 6443). `separate` adds `loadBalancers`
+  and `proxy` (the proxy address, port 443).
 
 In stage `register` it adds `secret.sandboxKubeconfig` (sealed): the identity
 `proxcloud-sandbox-firewall` of the sandbox chart, which may read and patch Nodes, read the
@@ -1160,7 +1225,7 @@ bridge or tag. Both policies are DROP and every rule is an ACCEPT, so a missing 
 | MetalLB memberlist (7946) | none | inside the sandbox range |
 | sandbox-proxy | none: it runs on the `system` group | TCP 443 to the proxy address, from any source |
 | DNS | UDP and TCP 53 to `dns` | the same |
-| Internet | everything outside the private, CGNAT and link-local ranges, the platform prefix, the nodes' own addresses, the management and blocked networks and the tenant pool | the same |
+| Internet | TCP on every port but 25, UDP and ICMP, to everything outside the private, CGNAT and link-local ranges, the platform prefix, the nodes' own addresses, the management and blocked networks and the tenant pool. No other IP protocol | the same |
 
 - TCP 6443 to the whole `nodeRange` in `shared`: the Cilium agent, kube-proxy and the network
   guard reach the API through the `kubernetes` Service, which kube-proxy rewrites inside the VM to
@@ -1169,9 +1234,57 @@ bridge or tag. Both policies are DROP and every rule is an ACCEPT, so a missing 
 - The proxy address takes any source in `separate`: there is no entry appliance on a managed
   platform, so a client's own address arrives. The address must not be reachable from a network
   you do not want sandboxes served to; that is your router's rule.
+- **Mail.** Outbound TCP 25 is closed at the machine, on top of the sandbox chart's policy that
+  closes it for every sandbox pod: a tenant gets submission (TCP 587, and 465) to a relay of its
+  own, and no direct SMTP to a mail exchanger. v0.12.0-rc.1 left 25 open from the machine itself.
 - The IP filter of each machine admits its own address once its Node has reported it (and in
   `separate` the proxy address, which any machine of the sandbox cluster may announce). A sandbox
   machine cannot answer for the API address, a platform machine or a MetalLB address.
+
+**The cluster firewall around the sandbox range (layer 0).** The provider's isolation rules name
+the range as a sandbox network: `FORWARD DROP` and `IN DROP` from the tenant pool to it, and from
+it to the tenant pool and to every blocked and management network. The API address and the
+cluster's `nodeRange` are blocked networks (the Check's `isolation` row requires it), so in
+`shared` that DROP names the very machines a sandbox machine belongs to. Above it the rule set
+therefore holds, for `shared`, exactly what the VM firewall opens toward the cluster and nothing
+else, each as one `FORWARD ACCEPT` from the range:
+
+| Rule | To | Why |
+|---|---|---|
+| TCP 6443 | the API address | the kubelet's and the join's endpoint |
+| TCP 6443 | the cluster's `nodeRange` | the `kubernetes` Service, after kube-proxy's rewrite |
+| UDP 8472 | the cluster's `nodeRange` | Cilium's tunnel |
+| TCP 4240 | the cluster's `nodeRange` | Cilium's health check |
+| ICMP | the cluster's `nodeRange` | Cilium's health check |
+
+- **Where these rules apply.** A cluster `FORWARD` rule sees every packet a node routes. On a node
+  where `net.bridge.bridge-nf-call-iptables` is 1 it also sees every frame bridged between two
+  guests of one bridge: Proxmox's legacy firewall sets that switch, and a node moved to nftables
+  keeps it until its next boot. On a node where it is 0, traffic between two guests of the
+  platform bridge never reaches these rules, and the VM firewall alone decides. The rule set is
+  written to be right in both cases. v0.12.0-rc.1 wrote the DROP without the ACCEPTs: on a node
+  with the switch on, a shared sandbox machine could open no new connection to its cluster.
+- **Both layers come from one list** in the code, so a port opened in the VM firewall and
+  forgotten here cannot happen. Everything else stays dropped at both layers: every other port of
+  the API address and of the cluster's machines (kubelet, etcd, ssh), the seed, the portal's VM,
+  the gateway, the Proxmox nodes and the rest of the management network, and the tenant pool.
+- **What layer 0 does not hold.** A private address that is in no blocked network of the provider
+  (the MetalLB range, which tenants must reach; another site's networks) is not named by the
+  DROP: there the VM firewall alone closes it, for both placements.
+- **The resolvers are not opened at layer 0.** The VM firewall opens UDP and TCP 53 to `dns`;
+  the isolation rules have no ACCEPT for them. Name resolvers that are in no blocked and no
+  management network (a public resolver, as the lab's drill did): a resolver inside one, the
+  platform network's gateway for instance, is dropped wherever layer 0 sees the query, which is
+  always when a node routes it and, between two guests of one bridge, on a node with the switch
+  on. No check reads this yet.
+- **The kubelet** is reached from the cluster's `nodeRange`. No rule of layer 0 has that range as
+  a source, so nothing is needed for it.
+- **`separate` needs no ACCEPT.** Its control plane is a pod of the platform cluster's `kamaji`
+  group, published as a LoadBalancer Service at an address of the platform cluster's MetalLB
+  range, API on TCP 6443 and konnectivity on TCP 8132. That range is no blocked network, so no
+  DROP names it. The platform cluster's own API address and machines are not that machine's
+  cluster: they stay dropped at both layers. The `fence` gate checks this from the rule list (see
+  the gates below).
 - A NIC that is not on the platform bridge with the platform's VLAN tag gets an empty filter.
 
 **The portal's identities on the cluster.** The sandbox chart makes two service accounts and the
@@ -1214,8 +1327,8 @@ gates**).
 | Gate | Holds when | On a `shared` cluster |
 |---|---|---|
 | `noderestriction` | the API server refuses a node identity a `node-restriction.kubernetes.io/` label on its own Node | the same |
-| `isolation` | the cluster firewall holds the isolation rules for `nodeRange` | the same; with a bridged platform network those rules see routed traffic only, and the VM firewall is what holds inside the network |
-| `fence` | every Node that may take a sandbox is a VM of the sandbox pool whose firewall reads back as written, pinned to the Node's address | first the RuntimeClass `gvisor` must select exactly the sandbox group (`node-restriction.kubernetes.io/proxcloud-node-group: sandbox`) and tolerate `proxcloud.io/sandbox` alone; then only that group's Nodes are asked. A class changed by hand fails the gate |
+| `isolation` | the cluster firewall holds the isolation rules for `nodeRange`, exactly as written | the same, with the five ACCEPTs of the machines' own cluster. With a bridged platform network those rules see routed traffic, and on a node with `net.bridge.bridge-nf-call-iptables` at 1 also the frames between two guests of the bridge; where they do not, the VM firewall is what holds inside the network |
+| `fence` | every Node that may take a sandbox is a VM of the sandbox pool whose firewall reads back as written, pinned to the Node's address; and no `FORWARD` rule of the cluster firewall, read top down, drops what the VM firewall opens toward the machines' own cluster before an ACCEPT lets it through. The gate computes that from the rule list and names the rule; it does not probe a machine | first the RuntimeClass `gvisor` must select exactly the sandbox group (`node-restriction.kubernetes.io/proxcloud-node-group: sandbox`) and tolerate `proxcloud.io/sandbox` alone; then only that group's Nodes are asked. A class changed by hand fails the gate |
 | `network-guard` | Cilium leaves the CNI config to the network guard and its heartbeat is fresh, on every schedulable node | on the sandbox group's Nodes alone, by the label a kubelet cannot set |
 
 A new sandbox machine passes `fence` about 20 minutes after it joined (the join token on its disk
@@ -1228,18 +1341,138 @@ back on a machine that lost its fence runs on the scheduler
 operator sync (`POST /api/v1/admin/job/external-service/sync`) fences once, and nothing watches
 afterwards. So a platform's sandbox provider is refused "live" while the scheduler is off
 (`409`), the Check's `scheduler` row says so while the settings ask for sandboxes, and the Ready
-card repeats it. The same switch starts charging usage: the price rule for sandbox minutes holds a
-placeholder rate until you set one (or 0). The installer's sandbox providers are not asked for
-the scheduler.
+card repeats it. That `409` names the scheduler and, in the same answer, every release gate that
+does not hold with its reason (or says that none fails), so turning the scheduler on is not
+followed by a second refusal you could not see coming. The same switch starts charging usage. The
+installer's sandbox providers are not asked for the scheduler.
+
+**The price of a sandbox minute.** The price plan that the Platform setup defaults create has no
+rule for sandboxes: it prices servers and their traffic, volumes, addresses, images, snapshots
+and protection, and nothing adds a sandbox rule later. A resource that no rule matches is charged nothing, and no log
+line or bill says so. So a platform's sandbox provider is refused "live" (`409`, in the same
+answer as the scheduler and the gates) until an enabled public price plan that bills the provider
+has a rule of resource type `sandbox`. Add it under **System**, **Price plans**:
+[pricing-rate-card.md](pricing-rate-card.md) lists the default plan's rates per vCPU and per GB
+per minute: CPU + RAM at the default price decided on 2026-11-28, GPU and snapshot at
+placeholders; a rule at 0 gives sandbox minutes away
+knowingly. A plan that is scoped to single billing profiles is not counted, and a rule deleted
+later is noticed at the provider's next save, not before. The installer's sandbox providers are
+not asked: check their price plan yourself ([managed-sandbox.md](managed-sandbox.md), Billing).
 
 **Switching sandboxes off.** The save of `placement: off` is refused (`409
 sandbox_provider_live`) while the sandbox provider is not disabled, and so is the run: every
-running sandbox would end without notice. Disable the provider, let its sandboxes end, then save
-and apply. Once the machines are gone and the pool is empty, the run takes `config.sandbox`, the
-`sandboxCidrs` entry and `secret.sandboxKubeconfig` off the Proxmox provider, deletes the pool's
-firewall groups and IP sets from the cluster firewall, then the ACL row or the token and the
-pool. The sandbox provider row stays, disabled, and is adopted when sandboxes come back; a Remove
-disables it with the two others, and a new install does not give it its status back.
+running sandbox would end without notice. Such a run ends `failed` with `sandbox_refused` at its
+first stage, has changed nothing, and leaves the installation in the phase it had. Disable the
+provider, let its sandboxes end, then save and apply. A disabled provider is still read every
+minute for the projects that have a sandbox on it, so each one is ended and archived when it
+ends. Once the machines are gone and the pool is empty, the run takes the sandbox provider's
+placement away (below, "What an off does to the projects attached to the sandbox provider"), then
+takes `config.sandbox`, the
+`sandboxCidrs` entry and `secret.sandboxKubeconfig` off the Proxmox provider, writes the
+provider's isolation rules without the range (its DROPs and ACCEPTs go, the tenant pool's stay;
+read back before anything else is recorded), deletes the pool's firewall groups and IP sets from
+the cluster firewall, then the ACL row or the token and the pool. The Check's `isolation` row is
+`ok` right after it, with no provider sync, also on a site with no project. Rules of another owner
+in the cluster firewall are never rewritten or removed; a rewrite puts this provider's rules on
+top of the list, in a fixed order, so the others move down as a block.
+
+An apply is never stopped at its first stage by an `isolation` row that differs only in what names
+the installation's own sandbox range (a run cancelled between its two writes, or rules a release
+candidate left to a provider sync): the row is then a warning that names the range, and the run
+writes the rules itself. Every other cause of that row still stops a run, the one that switches
+sandboxes off included: a blocked network the rules do not drop, a disabled rule, the datacenter
+firewall off, a sandbox network that is not the installation's. The sandbox provider row stays, disabled and
+without its identities, and is adopted when sandboxes come back; a Remove disables it with the two
+others, and a new install does not give it its status back.
+
+**What an off does to the projects attached to the sandbox provider.** Nothing detaches a project:
+it stays attached to the disabled provider row, and is attached to the same row again when
+sandboxes come back. No route detaches a project from a provider in this release.
+
+- *While the off runs* (from the apply until the last sandbox machine is gone) the provider still
+  has a placement. A sandbox that still runs is ended when the read sees it gone; one the read
+  could no longer ask about (the identity goes with the sandbox chart) is ended once the pool is
+  empty, at its timeout or at `offSince`, whichever came first, so its charge can run on for the
+  minutes the off takes. A project
+  delete that comes in this window waits: its teardown asks the cluster, and a cluster that
+  refuses or does not answer keeps the project `DELETE_IN_PROGRESS` with the error in the API log
+  (`teardown: delete sandbox namespace and templates`), until the off is over.
+- *When the pool is empty* the run takes the provider's identities off the row
+  (`secret.kubeconfig`, `secret.rotationKubeconfig`, `secret.proxyWakeToken`) and writes
+  `config.sandbox.offSince` with the time. From then on the provider has **no placement**: it
+  holds nothing on any cluster. A Remove does the same, and so does the off that cleans a build
+  that failed. A rotation kubeconfig or a wake token that was set on the row by hand is not given
+  back by the next build: set it again.
+- *A provider with no placement* is never asked. The sandbox read, a suspension and the project
+  teardown end and archive the sandbox rows that are left on it, each at its timeout if that came
+  first, else at `offSince`, and the charge ends there. A project attached to it is deleted like
+  any other, at the next deletion sweep. Setting the provider live is refused: it has no cluster.
+- *What "no placement" is, exactly:* the mark `config.sandbox.offSince` and no
+  `secret.kubeconfig`, both. A provider with a kubeconfig is asked, whatever its cluster answers:
+  401, 403 or no answer fails the read, the suspension and the teardown with that error, because
+  the namespace may still run a tenant's code. Do not clear a kubeconfig by hand to get a project
+  deleted while sandbox machines exist; switch sandboxes off. A kubeconfig stored by hand on a
+  row that carries the mark is a placement again, across a restart of the API too, until the next
+  off takes it away. A save of the provider from the admin console writes back the
+  `config.sandbox` block the page loaded, the mark included. A save from a page that was loaded
+  before the off writes the block without the mark: the row then has neither half, its calls
+  fail with `secret.kubeconfig is required`, and the next start of the API writes the mark again.
+- *When sandboxes are built again* stage `register` adopts the row: the mark goes, a new
+  kubeconfig is stored, the mode and the domain follow the build, and the operator's name,
+  templates, limits and attach policy stay. A project attached before has no namespace on the new
+  placement until its first sandbox create; its read answers "no sandboxes" until then.
+- *A site that ran the off of v0.12.0-rc.2* (a release candidate) has the row with a kubeconfig
+  that answers 401 and no mark. The API repairs it when it starts: a DISABLED sandbox provider
+  without the mark, of an installation whose `status.sandbox` is empty or that is gone, gets the
+  write above with the time of that start, and the API log says so once per provider. The next
+  deletion sweep finishes every project that was stuck. A provider whose installation records
+  built sandboxes is never touched by this, and neither is a row that carries the mark already.
+
+The off of `shared` also deletes what neither ArgoCD nor Cluster API takes away, in this order,
+and waits for each:
+
+1. The namespaces `sb-<project>` of the sandbox provider's projects on the platform cluster, while
+   the sandbox chart still runs (its controller takes its objects away, and the portal's identity
+   goes with the chart). A namespace is deleted only when it carries the product's labels for
+   that provider (`app.kubernetes.io/managed-by: proxcloud`, `proxcloud.io/tenant: "true"`,
+   `proxcloud.io/service: <the provider's id>`) and its name is `sb-` plus the project its
+   `proxcloud.io/project` label names. A functions namespace (`fn-<project>`), a namespace of
+   another provider and any namespace without those labels are never deleted. The stage waits
+   with "deleting the sandbox namespaces of N projects". A namespace that is still being deleted
+   after five minutes is named in the API log (`a project's sandbox namespace is still being
+   deleted`) and the run goes on: a namespace ends when its last pod is confirmed gone, and a pod
+   on a machine that no longer answers is confirmed only when that machine is deleted, which
+   step 4 does.
+2. The sandbox chart's Application, with everything it deployed. While ArgoCD deletes, the run
+   asks it to look at the Application again (`argocd.argoproj.io/refresh`), so that the deletion
+   can end when the last object is gone and not at ArgoCD's next look by itself (that wait was
+   minutes on the lab without the ask; with it, it has not been measured yet). The same holds
+   for the Application of `pc-sandbox` with `separate`.
+3. The four definitions of agent-sandbox on the platform cluster (`sandboxes.agents.x-k8s.io`
+   and `sandboxclaims`, `sandboxtemplates`, `sandboxwarmpools` of
+   `extensions.agents.x-k8s.io`), which a deleted Application leaves behind. Each one goes only
+   when no object of its kind is left in any namespace, because deleting a definition deletes
+   its objects. A definition with objects is **kept**, the run goes on, and the API log names it
+   (`a sandbox definition is kept`). To remove it afterwards, with the platform cluster's admin
+   kubeconfig (the Secret `pc-platform/pc-platform-kubeconfig` on the seed; the page's platform
+   kubeconfig only reads): `kubectl get sandboxes.agents.x-k8s.io -A`, delete what it lists,
+   then `kubectl delete crd sandboxes.agents.x-k8s.io`. The run knows the four by their names
+   and takes them for the sandbox chart's: nothing on a definition says who installed it. An
+   agent-sandbox installed by hand on the platform cluster shares them, and loses each one that
+   holds no object.
+4. The group's MachineDeployment; Cluster API deletes the machines.
+5. When no MachineDeployment, MachineSet or Machine of the group is left: the group's machine
+   template and bootstrap template on the seed (`pc-platform-sandbox-<node>-<hash>`; they carry
+   Helm's keep policy, as every group's do), then its address pool (InClusterIPPool
+   `pc-platform-sandbox`). The address provider refuses the pool's delete while an address of
+   it is claimed; the run waits that out.
+6. Then the sandbox provider's placement and the access on Proxmox, as above.
+
+Afterwards the Application `pc-platform` reads Synced and Healthy again: the pool was the one
+object it would have had to prune, and it never prunes. Switching sandboxes on again builds
+all of it new. `separate` leaves none of this: its definitions are inside `pc-sandbox`, and its
+pool and templates are in the namespace `pc-sandbox`, which goes with the cluster, and so do the
+projects' namespaces, which are inside `pc-sandbox`.
 
 **The certificate.** With `separate` the run writes `sandbox-system/sandbox-proxy-tls` inside
 `pc-sandbox` as soon as its control plane answers. The certificate is self-signed for
@@ -1247,6 +1480,24 @@ disables it with the two others, and a new install does not give it its status b
 (`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` for the JavaScript SDK). `*.<domain>` must resolve to the
 proxy address where clients are: a DNS zone, a resolver entry on a workstation, or a wildcard
 service that maps a name to the address it contains.
+
+It is one server certificate, not a certificate authority: sandbox-proxy serves it as it is, and
+the file a client trusts is that same certificate, for `*.<domain>` and `<domain>`. A client
+built on OpenSSL, Go or Node accepts nothing else that was signed with its key. A client built on
+rustls (the E2B Python SDK from 2.36.0 on) does not read that mark on a certificate it is told to
+trust and accepts whatever the key signs. The key is in the Secret
+`sandbox-system/sandbox-proxy-tls`: give the file to the programs that call sandboxes, not to a
+system-wide trust store. It lives **five years**, and **nothing renews it but an apply**:
+a run makes a new one when it finds the stored one within 30 days of its end, made for another
+domain, or of the shape 0.12.0-rc.1 and rc.2 made (marked as an authority, which the E2B Python
+SDK from 2.36.0 on refuses from a server). The plan says so beforehand with the row
+`sandbox-certificate`. A platform that gets no apply in that time serves the certificate until
+it ends, and every client refuses it from then on: look at the plan before the five years are
+over. A new certificate is a new file: sandbox-proxy reads it within a few minutes without a
+restart and sandboxes keep running, but **every client must fetch the new file** from the Ready
+card, and its calls to a sandbox fail at the TLS handshake until it has. A file of 0.12.0-rc.1 or
+rc.2 must leave the client's trust store then: it is an authority's certificate, and a client
+that still trusts it accepts whatever its key signed.
 
 **Not in this release's code:** an operator's own certificate (`tls.mode secret` is refused at the
 save); waking a paused sandbox through sandbox-proxy (no wake URL is set); a sandbox registry,
@@ -1329,6 +1580,10 @@ blocked and management networks, with the comment `proxcloud:isolation` (pool pr
 `proxcloud:isolation/<poolPrefix>`. They do not depend on any project, and two things write them:
 a provider sync (the scheduler's, **Run a provider sync, then check again**, or
 `POST /api/v1/admin/job/external-service/sync`), and the first tenant network before it goes live.
+A third writer exists for one case: a platform run that adds or removes its sandbox range writes
+the set for the provider's new config itself, in the form a network create has (none of the
+refusals below), because nothing else would until some sync
+([The sandbox provider](#the-sandbox-provider)).
 
 A sync writes them without a project only for a provider that has a managed-services installation,
 in any phase, the saved draft of step 1 and a `removed` installation included, and only with `PROXCLOUD_PLATFORM_ENABLED=true`.
@@ -1797,7 +2052,7 @@ stage is still trying.
 | `platform_disabled` | start | The switch, or template updates, is off | `--managed-services` |
 | `stage_unavailable` | any | A run recorded by another release names a stage this one does not have | No action in this release |
 | `tenants_exist` | Remove | Tenant clusters or databases still run on the platform (the message names up to five) | Delete them, **Remove again** |
-| `sandbox_refused` | 7 | The settings ask for another sandbox placement than the one a run built, or the run's BOM has no sandbox chart (a platform an earlier release installed, before its upgrade). Nothing was changed | Set `placement: off`, apply, then the other placement; or leave `spec.sandbox` out |
+| `sandbox_refused` | 1, 7 | The settings ask for another sandbox placement than the one a run built, the run's BOM has no sandbox chart (a platform an earlier release installed, before its upgrade), or they switch sandboxes off while the sandbox provider is live. Refused at stage 1, before anything is written: nothing was changed, and the installation keeps the phase it had. At stage 7 only when the provider was set live while the run was on its way, or its Proxmox provider fences another sandbox pool; the installation then reads `failed` | Set `placement: off`, apply, then the other placement; or leave `spec.sandbox` out; or disable the provider first |
 | `sandbox_access_failed` | 7 | Proxmox refused pool `proxcloud-sbx`, the ACL row of the sandbox group or the token of the sandbox cluster. The portal token writes them with the rights the setup scripts gave it. Nothing of the cluster was changed | The Check's `sandbox` row names what is missing: run the managed-services script again as root on a node, then **Retry** |
 | `machine_delete_stuck` | Remove | Cluster API is still deleting machines after 45 minutes, or (missing seed) a tagged VM could not be stopped or deleted | Delete the VM the message names in Proxmox, **Remove again** |
 | `volume_delete_failed` | Remove | A recorded volume could not be deleted with the CSI token | Check `csi@pve!csi` and the storage the message names, **Remove again** |
@@ -2578,7 +2833,52 @@ three rows: the release (record only), `pc-platform` 0.1.16 to 0.1.19 (chart, st
 cert-manager rows as well (six); from every BOM on Kubernetes 1.35.10 it is refused as above. The run
 replaces no machine and checks that itself before it syncs the cluster chart (`unexpected_rollout`
 otherwise), and it builds nothing of sandboxes. The candidate exists for the lab drill
-([ci-release.md](ci-release.md#release-candidates)). No move to it has run on a lab.
+([ci-release.md](ci-release.md#release-candidates)). No move to it had run on a lab when it was cut.
+`main` keeps it as a previous BOM: until the candidate `v0.12.0-rc.3` the plan from 0.12.0-rc.1 to the
+BOM on `main` had one row, the release, record only, and a platform on it is taken `spec.sandbox` as
+one on the BOM of `main` is.
+
+The BOM of the candidate `v0.12.0-rc.2` (`0.12.0-rc.2`) has the pins of 0.12.0-rc.1 and the release
+alone different. From 0.12.0-rc.1 the plan has one row, the release, record only, also for an
+installation that built sandboxes under it; phrase `upgrade <name> to 0.12.0-rc.2`. From every other
+previous BOM it is the plan described for 0.12.0-rc.1 above. One move to these pins ran on a lab, under
+the first candidate's name: from 0.11.1 to 0.12.0-rc.1 (2026-11-26), with the rollout check on a real
+ArgoCD, in 56 s, and no machine, template, control plane or pod was replaced. That drill found the first
+candidate not fit to become the release (three defects of the sandbox code, fixed since; no placement
+reached "live"), and the second exists for the drill of the fixes
+([ci-release.md](ci-release.md#release-candidates)). No move to 0.12.0-rc.2 had run on a lab when it
+was cut. `main` keeps it as a previous BOM too: until the candidate `v0.12.0-rc.3` the plan from
+0.12.0-rc.2 to the BOM on `main` had one row, the release, record only, and a platform on it is taken
+`spec.sandbox`.
+
+The BOM of the candidate `v0.12.0-rc.3` (`0.12.0-rc.3`) moves one pin against 0.12.0-rc.2:
+`tenantCharts.kubernetes`, cluster chart `proxmox-kamaji-cluster` 0.1.19 to 0.1.20, the first under
+which the sandbox cluster of `separate` comes up (above, "How `pc-sandbox` comes up"). `pc-platform`
+stays at 0.1.19. From 0.12.0-rc.2 and from 0.12.0-rc.1 the plan has two rows, both record only: the
+release and the tenant chart, which the run writes on the Kubernetes provider (new tenant clusters
+get it; an existing one keeps its chart until its own update, and reads as behind until then). The
+same two rows for an installation that built `shared` or stored `separate` under either; its settings
+plan has the row `sandbox-certificate` for a certificate of the earlier shape, and with `separate`
+stored the save and the Check's `spec` row name the way out (off, apply, the upgrade, then
+`separate`). From 0.11.1 and every other previous BOM it is the plan described for 0.12.0-rc.1 above
+with the tenant chart going to 0.1.20 (four rows from 0.11.1). The candidate exists for the drill of
+the fixes of the second candidate's drill ([ci-release.md](ci-release.md#release-candidates)); no
+move to 0.12.0-rc.3 had run on a lab when it was cut. One move to it ran on a lab later, from
+0.12.0-rc.2 (2026-11-29, UTC): the plan had those two rows, the run took 13.6 s and nothing rolled.
+Later builds keep it as a previous BOM: from 0.12.0-rc.3 the plan to a BOM with its pins has one
+row, the release, record only, and a platform on it is taken `spec.sandbox` in both placements.
+
+The BOM of the release `v0.12.0` (`0.12.0`) has the pins of 0.12.0-rc.3 and the release alone
+different. From 0.12.0-rc.3 the plan has one row, the release, record only; from 0.12.0-rc.2 and
+0.12.0-rc.1 the two record-only rows of 0.12.0-rc.3; from 0.11.1 and its five candidates four rows (the
+release and the tenant chart to 0.1.20, record only, `pc-platform` 0.1.16 to 0.1.19, chart, stage
+`cluster`, and `sandbox`, added); from 0.11.0, its two candidates, 0.10.2 and 0.10.2-rc.1 the same
+four, from 0.10.1 and its two candidates six, and from every BOM on Kubernetes 1.35.10 a refusal, as
+above. The phrase is `upgrade <name> to 0.12.0`. No move to 0.12.0 itself has run on a lab: the three
+candidates' runs, with the pins of 0.12.0-rc.1 and then of 0.12.0-rc.3, did (above). What the drills
+showed of sandboxes is under [Not verified on a lab yet](#not-verified-on-a-lab-yet). Later builds keep
+it as a previous BOM: from 0.12.0 the plan to a BOM with its pins has one row, the release, record
+only, and a platform on it is taken `spec.sandbox` in both placements.
 
 "Moves" means that the Application's target is the new chart version and ArgoCD has compared the
 cluster with it. ArgoCD starts a sync only for an Application that is out of sync, and a hook is
@@ -3445,7 +3745,7 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
 
 ## Not implemented yet
 
-- **No release before v0.8.0.** The BOM of v0.8.0 is `0.8.0`, that of v0.8.1 is `0.8.1`, that of v0.8.2 is `0.8.2`, that of v0.9.0 is `0.9.0`, that of v0.9.1 is `0.9.1`, that of v0.10.0 is `0.10.0`, that of v0.10.1 is `0.10.1`, that of v0.10.2 is `0.10.2`, that of v0.11.0 is `0.11.0`, that of v0.11.1 is `0.11.1` (`main` carries a `-dev` one between releases, now `0.12.0-dev`; the candidates `v0.9.0-rc.1` and `v0.9.0-rc.2` carry `0.9.0-rc.1` and `0.9.0-rc.2`, release BOMs for a lab, and the candidates `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5` and `v0.12.0-rc.1` carry `0.10.0-rc.1`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.2-rc.1`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5` and `0.12.0-rc.1`; v0.9.0 keeps both as previous BOMs, v0.9.1 keeps those and that of v0.9.0, v0.10.0 keeps that of v0.9.1 and that of the candidate `v0.10.0-rc.1` too, v0.10.1 keeps that of v0.10.0 and those of the candidates `v0.10.1-rc.1` and `v0.10.1-rc.2` as well, v0.10.2 keeps that of v0.10.1 and that of the candidate `v0.10.2-rc.1` too, v0.11.0 keeps that of v0.10.2 and those of the candidates `v0.11.0-rc.1` and `v0.11.0-rc.2` as well, v0.11.1 keeps that of v0.11.0 and those of the candidates `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4` and `v0.11.1-rc.5` too, and `main` keeps that of v0.11.1 as well). `--managed-services` needs v0.8.0 or later: no
+- **No release before v0.8.0.** The BOM of v0.8.0 is `0.8.0`, that of v0.8.1 is `0.8.1`, that of v0.8.2 is `0.8.2`, that of v0.9.0 is `0.9.0`, that of v0.9.1 is `0.9.1`, that of v0.10.0 is `0.10.0`, that of v0.10.1 is `0.10.1`, that of v0.10.2 is `0.10.2`, that of v0.11.0 is `0.11.0`, that of v0.11.1 is `0.11.1`, that of v0.12.0 is `0.12.0` (`main` carries a `-dev` one between releases, now `0.13.0-dev`; the candidates `v0.9.0-rc.1` and `v0.9.0-rc.2` carry `0.9.0-rc.1` and `0.9.0-rc.2`, release BOMs for a lab, and the candidates `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2` and `v0.12.0-rc.3` carry `0.10.0-rc.1`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.2-rc.1`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.12.0-rc.1`, `0.12.0-rc.2` and `0.12.0-rc.3`; v0.9.0 keeps both as previous BOMs, v0.9.1 keeps those and that of v0.9.0, v0.10.0 keeps that of v0.9.1 and that of the candidate `v0.10.0-rc.1` too, v0.10.1 keeps that of v0.10.0 and those of the candidates `v0.10.1-rc.1` and `v0.10.1-rc.2` as well, v0.10.2 keeps that of v0.10.1 and that of the candidate `v0.10.2-rc.1` too, v0.11.0 keeps that of v0.10.2 and those of the candidates `v0.11.0-rc.1` and `v0.11.0-rc.2` as well, v0.11.1 keeps that of v0.11.0 and those of the candidates `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4` and `v0.11.1-rc.5` too, v0.12.0 keeps that of v0.11.1 and those of the candidates `v0.12.0-rc.1`, `v0.12.0-rc.2` and `v0.12.0-rc.3` as well, and `main` keeps that of v0.12.0 too). `--managed-services` needs v0.8.0 or later: no
   earlier released image reads `PROXCLOUD_PLATFORM_ENABLED`, and the images of v0.8.0 exist once
   its tag's workflows have succeeded. For a test ahead of a release,
   `proxcloud-up.sh` takes a build of main as its version (`--version dev-<sha>`, `upgrade dev-<sha>`;
@@ -3494,7 +3794,7 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
     stage 11 only. Any later change of the file, a digest filled in for an entry that said
     `pending` or a comment, is another BOM. Only the BOMs of releases are kept as previous ones. A
     platform installed on a `-dev` build (a `dev-<sha>` build of `main`, `0.8.0-dev`,
-    `0.9.0-dev`, `0.10.0-dev`, `0.11.0-dev` or `0.12.0-dev`) is therefore refused (`bom_unsupported`) by every later build whose BOM file
+    `0.9.0-dev`, `0.10.0-dev`, `0.11.0-dev`, `0.12.0-dev` or `0.13.0-dev`) is therefore refused (`bom_unsupported`) by every later build whose BOM file
     differs, a release included: keep the build that installed it, or Remove and install again.
     Finish an install you want to keep only on a release.
   - An installation that never finished has no recorded BOM. **Retry** after a ProxCloud upgrade
@@ -3559,12 +3859,20 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
 
 ## Not verified on a lab yet
 
-**Sandboxes on the platform (`spec.sandbox`)** have run on no site. The BOM of v0.12.0 names the
-sandbox chart and the block is taken, and what the code does was run against fakes and against
-the renders of the two published charts only; the spike of 2026-11-21 ran the node side by hand
-on a throwaway tenant cluster, not this code. That also holds for the upgrade that brings the
-offer: a platform of 0.11.1 moved to the 0.12.0 BOM with every VM id as before, the plan showing
-the sandbox chart as `added` and no machines row. A lab must still show, for each placement: the portal token making pool
+**Sandboxes on the platform (`spec.sandbox`)** ran on one lab of three Proxmox nodes, in three drills
+of the release candidates (2026-11-26 to 2026-11-29, UTC), each followed by a read-only audit. On
+`v0.12.0-rc.3`, whose code `v0.12.0` is: the move from 0.12.0-rc.2 (two record-only rows, nothing
+rolled); `shared` built with the scheduler on, fenced, the four gates holding, live, sandboxes through
+the E2B-compatible API with the pinned SDK, no private target answering from inside a sandbox, and its
+off; `separate` at the product's minimum built up to `register` and its fence, then switched off. On
+`v0.12.0-rc.1`: the move from 0.11.1 with every VM id as before, the plan showing the sandbox chart as
+`added` and no machines row. **`separate` went no further than `register` on a lab**: its go-live,
+sandboxes and packet isolation were not run, because the lab's node reached the drill's memory stop
+line while the sandbox chart pulled its images. The full lists are in the [release notes of
+v0.12.0](releases/v0.12.0.md). The lists below are what a lab was asked to show; the items above ran,
+and for `separate` everything after the fence is still to be shown, with the rest named in the release
+notes.
+A lab must still show, for each placement: the portal token making pool
 `proxcloud-sbx` and writing the ACL row or minting the token (Proxmox accepting `Pool.Allocate`
 for a `ProxCloudCAPI` row there is run for tenant pools, not for this one); CAPMOX giving a
 sandbox machine its address from `nodeRange` and none from the cluster's range; the group built
@@ -3578,15 +3886,21 @@ Proxmox for the VM firewall (it stores rules and does not filter a packet), fake
 gates and the registration, and a model of the shared identity's RBAC for the portal's calls. A lab
 must still show, for each placement:
 
-1. After stage `cluster`: the provider row holds `config.sandbox` and the one `sandboxCidrs` entry,
-   a provider sync writes the isolation rules for the range, and a tenant network create still
-   works.
+1. After stage `cluster`, with no provider sync run: the provider row holds `config.sandbox` and
+   the one `sandboxCidrs` entry, the cluster firewall holds the isolation rules for the range
+   (for `shared` with the five ACCEPTs above the range's DROP), the Check's `isolation` row is
+   `ok`, the rules of other owners are byte-equal, and a tenant network create still works.
 2. After stage `register`: the provider "… Sandboxes" exists DISABLED, a provider sync fences each
    sandbox VM (both policies DROP, the generation's group as its only rule, the IP filter pinned to
    its address) and takes the `unsecured` taint off after 20 minutes, and **no VM outside pool
    `proxcloud-sbx` changed** (compare `pvesh get /nodes/<n>/qemu/<id>/firewall/options` of a
    platform machine before and after).
-3. `shared`, from a sandbox machine with its firewall in force: the Cilium agent stays Ready across
+3. `shared`, from a sandbox machine with its firewall in force, **on a node where
+   `net.bridge.bridge-nf-call-iptables` is 1** (v0.12.0-rc.1 failed exactly there: after the first
+   sync the machine opened no connection to its cluster) and on one where it is 0: `node-setup`
+   stays Ready and the Application Healthy after the first and the second provider sync, new
+   connections to the API address and to a control plane machine on TCP 6443 open, the tunnel and
+   the health port of a `system` machine answer, and the `fence` gate holds; the Cilium agent stays Ready across
    a restart (the API through the `kubernetes` Service, which is TCP 6443 to a control plane
    machine), a pod on it reaches a pod on a `system` machine and back, `kubectl logs` and `exec`
    work (TCP 10250 from the control plane), image pulls and the runsc download work, and from the
@@ -3595,19 +3909,25 @@ must still show, for each placement:
 4. `separate`: the same from a machine of `pc-sandbox`, plus a client outside the range reaching
    `https://<port>-<id>.<domain>` at the proxy address, and `sandbox-proxy` starting with the run's
    certificate.
-5. The four gates on the Ready card: failing before the sync, holding after; then set the provider
-   live, start `base` with the E2B SDK (`sudo` works, egress to the internet works, a private
+5. The gates on the Ready card. Right after the run and before any provider sync, one of the four
+   fails, `fence` (no machine has its VM firewall yet, and every Node has the `unsecured` taint),
+   and three hold: `noderestriction`, `network-guard`, and `isolation`, whose rules the run wrote
+   itself. After a sync and the 20 minutes all four hold. (v0.12.0-rc.1 left the isolation rules
+   to the sync, so two failed there, `isolation` and `fence`, not four as its notes said.) Then
+   set the provider live, start `base` with the E2B SDK (`sudo` works, egress to the internet works, a private
    address and TCP 25 do not), and read the usage row.
 6. `shared`: with the portal identity's kubeconfig, `kubectl get pods -A` and a read of a pod in
    `kube-system` are refused, a Sandbox with a privileged, runc or hostPath pod is refused, and a
    second project gets its own `sb-` namespace and RoleBinding.
 7. Edit the RuntimeClass by hand (drop its `scheduling`): the `fence` gate fails and a sandbox
    create is refused within a minute.
-8. With the scheduler off: "live" is refused with the message about the scheduler; one operator
-   sync fences and untaints once.
+8. With the scheduler off: "live" is refused with one message that names the scheduler and each
+   gate that fails with its reason; one operator sync fences and untaints once.
 9. `placement: off` with the provider live is refused; disabled, the apply removes the machines,
-   the provider's sandbox settings, the firewall groups and IP sets (`pvesh get
-   /cluster/firewall/groups` names none of `sbx…`), the access and the pool.
+   the provider's sandbox settings, the range's isolation rules (the `isolation` row is `ok` right
+   after the run, with no provider sync, and the next apply passes stage `validate`), the firewall
+   groups and IP sets (`pvesh get /cluster/firewall/groups` names none of `sbx…` of this pool),
+   the access and the pool.
 10. The datacenter firewall off: the Check's `sandbox` row fails.
 
 **The address of the platform cluster's ArgoCD** (`spec.access.argocd`) was run once on a lab

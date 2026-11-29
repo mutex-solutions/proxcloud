@@ -192,7 +192,18 @@ sequenceDiagram
   services list, `GET /api/v1/project/{id}/service`) and shows "Platform update available" with both versions on the cluster's
   page. The operator's provider page lists `chartVersion` per cluster next to `providerChartVersion`
   (`GET /api/v1/admin/service/{id}/k8s-clusters`) and counts the clusters behind. The cluster's own row in the
-  tenant API carries `chart_version` only: a script reads the provider's version from the services list. Neither
+  tenant API carries `chart_version` only: a script reads the provider's version from the services list. A
+  cluster with a load balancer controller is behind in a second way, which no chart version shows: its controller
+  runs another image than the portal pins now (a portal release that changed nothing in the chart). The portal
+  compares the image in the cluster's Application with its own (`PROXCLOUD_LB_CONTROLLER_IMAGE`) and asks no
+  cluster: the tenant's row then carries `lb_controller_update: true` (absent otherwise, and on a provider without a
+  chart pin, where the tenant's action refuses) and the page offers the
+  update with the words "the load balancer controller only: no machine is replaced"; the operator's row carries
+  `lbControllerBehind`, shows "controller image behind" and **Update controller**, and counts as behind. The
+  tenant's action, **Update controller** and **Bump all** are the same apply: the controller's image, and its one
+  pod is replaced (`TestChartControllerImageMovesTheControllerAlone`). The portal's image name carries its release,
+  so every portal upgrade puts each cluster with a controller behind in this way, whether or not the release
+  changed the controller; a portal that is rolled back offers the move back to its own image. Neither
   place says what a newer chart adds; for 0.1.13 to 0.1.14 that is the automatic replacement of a worker that
   does not join ("A worker that does not join" below), while Replace and the worker firewall work on any chart
   version. Nothing moves a cluster by itself: a platform upgrade changes the provider's version only.
@@ -437,7 +448,8 @@ Proxmox node and a new join.
   an upgrade, an add-on change), replaces a block the cluster already has, and removes it when the provider says
   `0`. A change of the provider's keys does not reach a cluster by itself: on the provider's page, **Apply
   settings** on the row of a cluster that is already on the provider's chart writes it now
-  (`POST /api/v1/admin/service/{id}/k8s-clusters/{clusterId}/bump-chart`; **Bump all** skips such clusters). This
+  (`POST /api/v1/admin/service/{id}/k8s-clusters/{clusterId}/bump-chart`; **Bump all** skips such clusters,
+  unless their load balancer controller's image is behind the portal's). This
   is the way to stop a loop of clones on one cluster: raise the timeout or set `0` on the provider, then Apply
   settings on that cluster. A block edited by hand in the ArgoCD Application is overwritten at the portal's next
   change of the cluster. There is no per-cluster setting.
@@ -871,6 +883,24 @@ call for its own cluster, and minting it again rotates it.
   dropped, the valid ones too: their addresses then went by the state the portal last stored. While a Service is
   being deleted, a state over the limit costs that controller a second request a turn: it cannot tell this `413`
   from that of an older portal (the controller's part, below), so it asks once more without those Services.
+- A cluster's calls are limited: 30 at once, then one more every 2 s (30 a minute for as long as it lasts). A call
+  over that is answered `429` `TooManyRequests` with a `Retry-After` header before its body is read: nothing of it
+  is stored, the cluster's balancer and every address stay as they are, and the next call that is taken carries the
+  whole state, so a change arrives late and is never lost. A controller's turn is one call, two when a certificate
+  is asked for or a refused state is asked once more without its Services that are being deleted (above), and a
+  quiet cluster sends one per 30 s: the limit is met by a cluster whose Services, Nodes or TLS
+  Secrets change about once a second for a minute (a Service that flaps), which costs a call a second since the
+  controller watches (chart 0.1.19). The controller is the one of v0.11.1, unchanged: it says the refusal in a
+  Warning Event `TooManyRequests` on each of its Services, with the seconds until the next call is taken, takes no
+  address from that turn and sends again at the next change, or after its interval (10 s) with none: the newest
+  state is the one that arrives, at most about 10 s after the last change. A certificate the portal asks for is the
+  second call of a turn, which a cluster at the limit has refused, and the controller sends one Secret at most once
+  a minute: a new or renewed certificate of such a cluster is served up to a minute after its changes stop, and the
+  old one until then. While the changes go on, about every second turn is refused, and a Service's Events go
+  between that Warning and `EnsuredLoadBalancer`. The API logs `lb gateway: rate limit` with the cluster and writes one audit event of the
+  cluster's project, each at most once per cluster a minute. The figures are fixed, with no setting. A refused
+  credential takes none of a cluster's calls. The count is kept per API process: two API replicas take twice as
+  many, and a restart starts every cluster at 30.
 - The answer is the state as it is: per Service `ready` with its address, `building`, or `refused`. Nothing is built in
   the request: the state is stored (`lbGatewayState`) and a converge starts when there is something to converge. The
   controller sends its state when it changes and, unchanged, every 30 s (a controller of v0.11.0 every 10 s, whether
@@ -1066,7 +1096,8 @@ second one of the `proxcloud-api` image: no image, tag or workflow of its own.
 - The answers become Events on the Service, one per change: `EnsuringLoadBalancer`, `EnsuredLoadBalancer` with the
   address, and a Warning with the gateway's reason (`UDPNotSupported`, `NoNodePort`, `TooManySourceRanges`,
   `IPFamilyNotSupported`, `QuotaExceeded`, `PublicNetworkUnavailable`, `TooLarge`, `ProtocolNotSupported`,
-  `InternalNotSupported`, `InvalidAnnotation`; for the whole request `ControllerTooOld`, `ProjectNotEnabled`).
+  `InternalNotSupported`, `InvalidAnnotation`; for the whole request `ControllerTooOld`, `ProjectNotEnabled`,
+  `TooManyRequests`).
   `spec.loadBalancerIP` was ignored in v0.11.0 with a Warning `LoadBalancerIPIgnored`; from v0.11.1 the portal
   reads it, gives the Service that address when the cluster keeps it, and raises the same Warning when it does not
   ("Keeping a Service's address" below). From v0.11.1 it also says the Events of
@@ -1363,7 +1394,7 @@ spec:
   were asked for come on top.
 - **What the portal does with it.** It checks the Secret exactly as a certificate uploaded to a project (the key
   fits the certificate; RSA of 2048 to 8192 bits, or ECDSA P-256 or P-384; at most five certificates that sign
-  each other in order; no passphrase), seals chain and key with its encryption key into a row that belongs to the
+  each other in order, none of them signed over SHA-1, MD5, MD2 or RIPEMD-160 unless it signed itself; no passphrase), seals chain and key with its encryption key into a row that belongs to the
   cluster's balancer (`lb_certificates`, owner `lbc:<clusterId>`; no project lists, names or deletes it, and
   another cluster with the same Secret has a row of its own), and keeps only the hash in the cluster's state
   (`lbGatewayState`). The appliances get it as a project's certificate: a file named by the chain's fingerprint in

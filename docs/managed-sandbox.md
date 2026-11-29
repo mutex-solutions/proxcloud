@@ -31,7 +31,10 @@ accepted at a current site. Read the current boundaries below before following h
 > a platform-owned cluster, both on the platform network, and a platform run registers the provider. What differs
 > from this document (the VM firewall's rule set, the gates on a shared cluster, the portal's identity) is in
 > [managed-services.md](managed-services.md#sandboxes-on-the-platform), with what an operator does and what a tenant
-> sees. Offered from v0.12.0, whose platform BOM names the sandbox chart; not run on a lab yet. Section 6 below (the
+> sees, and with what switching sandboxes off does to the projects attached to the provider (section 3.5 below has
+> the short form). Offered from v0.12.0, whose platform BOM names the sandbox chart; run on a lab under v0.12.0-rc.3
+> (`shared` through live sandboxes, `separate` up to `register` and its fence). Section 6
+> below (the
 > sandbox registry) does not apply there: the platform path has no registry, its machines pull the built-in templates
 > from the registries `deploy/templates/images.yaml` names (ghcr.io, and docker.io for the `python` template) at the
 > digests that file holds in the release's build, and those move with a ProxCloud release and no other way.
@@ -139,6 +142,10 @@ in for code that escaped gVisor). Targets are named by role; the lab addresses a
 | Internet: 1.1.1.1:443, HTTPS GET example.com | open, 200 | open, 200 | open, 200 |
 | SMTP :25 / :587 (IPv4) | open / open | **blocked** / open | open / open |
 | Cluster DNS | ok | ok | not its resolver |
+
+The two outer columns of the SMTP row are that lab run: since v0.12.0 the workers' VM firewall closes TCP 25 to the
+internet as well (TCP on every other port, UDP and ICMP stay open; see section 2.1), so a worker
+namespace reaches 587 and not 25. A tenant sends mail through a relay's submission port; there is no direct SMTP.
 
 "Blocked" is a timeout: Cilium drops, nothing answers. The guardrail is two `CiliumClusterwideNetworkPolicy` objects
 (EE `sandbox-tenant-egress` with an added `egressDeny` on TCP 25, and `sandbox-tenant-ingress`) plus one namespace
@@ -324,7 +331,7 @@ Other consequences:
 |---|---|---|
 | Token and pool | installer stage 10, `sandbox.enabled` | pool `proxcloud-sandbox`; token `capmox@pve!sandbox` with the grants of a tenant cluster's token (token rows only, so `capmox@pve` keeps what it inherits), then a PVE check that it sees one `iso` store, the node-local one |
 | Vnet | stage 55 | `sandbox.network.vnet` in an existing EVPN zone, subnet with SNAT and no DHCP, alias `proxcloud-sandbox` (no `st:` alias, so no project owns it) |
-| Cluster | stage 55, `templates/sandbox-cluster.yml.j2` | an ArgoCD Application `pc-sandbox` of `proxmox-kamaji-cluster` at this checkout's chart version (0.1.8), namespace `pc-sandbox`, no project label: no portal sync lists it. No CSI, no StorageClass, no NAS dataset. Node group `sandbox` for sandboxes; with a sandbox domain also `sandbox-system` for sandbox-proxy (§4.5) |
+| Cluster | stage 55, `templates/sandbox-cluster.yml.j2` | an ArgoCD Application `pc-sandbox` of `proxmox-kamaji-cluster` at this checkout's chart version (0.1.8), namespace `pc-sandbox`, no project label: no portal sync lists it. No CSI, no StorageClass, no NAS dataset. Node group `sandbox` for sandboxes, and always `sandbox-system` for the pods that hold Secrets or rights over them: Cilium's operator, MetalLB's controller, the agent-sandbox controller and, with a sandbox domain, sandbox-proxy (§4.5) |
 | Release gate: NodeRestriction | stage 55 | the chart's `admissionControllers` include it; stage 55 reads the `KamajiControlPlane` and stops if it is missing |
 | Runtime, guardrail, identity | `deploy/sandbox-cluster/` (README has the order) | `cilium-node-config.yaml`, `node-setup.yaml` (runsc 20261116.0 from the release's package file, pinned by SHA256; systrap), `runtimeclass.yaml`, agent-sandbox v1.0.9 vendored, `network-policy.yaml` (private ranges and TCP 25 denied), `rbac.yaml` (`proxcloud-system/proxcloud`, no Secret access) |
 | Release gate: IPv4 only | `node-setup.yaml`, `check-ipv4-only.sh`, stage 55 | node-setup refuses a host with a global IPv6 address or an IPv6 default route; the check wants Cilium `enable-ipv6=false`, no IPv6 node address or pod CIDR, and node-setup Ready everywhere. Stage 55 stops before agent-sandbox and the guardrail when it fails |
@@ -417,10 +424,14 @@ theirs.
 
 ## 2. Layer 1: the VM firewall on the workers (SB2b)
 
-Layer 0 (§1.2) sees routed traffic only. Layer 1 sees every frame a worker sends or receives, frames switched inside
-the sandbox vnet included, and pins the worker's source address. The portal applies it, not the installer: the sync
-job's pass over each Proxmox provider (`syncjob.reconcileSandboxWorkers`, `pve.StartSandboxPass`) fences every VM of
-the provider's sandbox pool on every cycle, so a new worker, a replaced one and a hand edit all come back to it.
+Layer 0 (§1.2) sees the traffic a node routes, and on a node where `net.bridge.bridge-nf-call-iptables` is 1
+(Proxmox's legacy firewall sets it, and a node moved to nftables keeps it until its next boot) also the frames switched
+between two guests of one bridge. None of its rules has the sandbox subnet as both source and destination, so traffic
+inside the sandbox vnet is not its to decide either way. Layer 1 sees every frame a worker sends or receives, frames
+switched inside the sandbox vnet included, and pins the worker's source address. The portal applies it, not the
+installer: the sync job's pass over each Proxmox provider (`syncjob.reconcileSandboxWorkers`, `pve.StartSandboxPass`)
+fences every VM of the provider's sandbox pool on every cycle, so a new worker, a replaced one and a hand edit all come
+back to it.
 
 ### 2.1 What a worker may do
 
@@ -436,7 +447,7 @@ hash><content hash>`, which is the VM's only rule. Every rule in it ACCEPTs:
 | in | TCP 10250 | `sandbox.kubeletSources` (the services cluster's nodes) |
 | in | TCP 443 (`config.sandbox.proxy.port`) | the entry appliance's vnet address only, to `sandbox-proxy`'s MetalLB address (`config.sandbox.proxy`, SB4) |
 | out | TCP 443 (`config.sandbox.registry.port`) | the sandbox registry's address only (`config.sandbox.registry`, SB6a, §6.4) |
-| out | anything | IP set `<group>-o`: `0.0.0.0/1` and `128.0.0.0/1` minus the private, CGNAT, link-local, multicast and reserved ranges, the management networks, every address a PVE node holds on any interface (uplinks, bonds and VLANs too), the sandbox's own SNAT address, `blockedCidrs`, the tenant pool, the sandbox subnet itself (its gateway is a PVE node) and the control plane address |
+| out | TCP on every port but 25, UDP, ICMP (three rules; no other IP protocol) | IP set `<group>-o`: `0.0.0.0/1` and `128.0.0.0/1` minus the private, CGNAT, link-local, multicast and reserved ranges, the management networks, every address a PVE node holds on any interface (uplinks, bonds and VLANs too), the sandbox's own SNAT address, `blockedCidrs`, the tenant pool, the sandbox subnet itself (its gateway is a PVE node) and the control plane address |
 
 Nothing else comes in: there is no rule for a tenant, for the services cluster beyond the kubelet, or for anyone on the
 internet, except the entry appliance, which may reach `sandbox-proxy`'s address on 443 (SB4, §4.3).
@@ -454,6 +465,11 @@ give up a connect after 10 s.
 - **Why the kubelet between workers.** Kamaji starts the konnectivity server with the default proxy strategy, so
   exec and logs for a pod on one worker can leave through the agent on another. The kubelet still wants an API server
   credential.
+- **Why no TCP 25.** A sandbox pod never reached port 25 (the guardrail's deny). The worker itself did: its one
+  internet rule took every protocol and port, so code on the host network, or code that left gVisor, could deliver
+  mail directly from the site's address (found on a lab on 2026-11-26). The rule is now three ACCEPTs, TCP `1:24,26:65535`,
+  UDP and ICMP, and still no DROP: a tenant gets submission (587, 465) to a relay and no direct SMTP. A site upgraded
+  from a release before gets the new generation at the first provider sync, as for any changed rule set.
 - **Why all ACCEPT.** The policies drop, so no rule order matters and no partial state opens anything: a missing rule
   drops more. A changed rule set is a new generation. Its sets and group are built while nothing references them, each
   worker then gets the new reference before the old one is removed (for that moment it allows the union of two
@@ -495,8 +511,15 @@ The taint also comes back. A worker already cleared that a later pass fails on, 
 firewall off included), or whose filter no longer admits exactly its Node's address (the pin lost, or the Node now
 naming another address) gets `proxcloud.io/unsecured:NoSchedule` again, and the next pass treats it as new. The effect
 is `NoSchedule`: pods already there keep running. DaemonSets that tolerate every
-taint (Cilium, `node-setup`) run before; CoreDNS, the agent-sandbox controller, konnectivity's agent and MetalLB's
-speaker schedule after, which is why stage 55 no longer waits for the controller.
+taint (Cilium, `node-setup`) run before, and so does Cilium's operator: the template gives it the cluster's two taints
+to tolerate (`ciliumOperatorTolerations`, cluster chart 0.1.20). It has to: every worker joins tainted, the operator
+registers Cilium's CRDs, and stage 55 waits for Cilium's agents and for Ready workers, which need them. Cilium 1.18's
+operator tolerates only a short list of its own, and without the value it is never scheduled (found on the platform's
+sandbox cluster, v0.12.0-rc.2; this path was read, not run again). The template also holds the operator to the
+system group (`ciliumOperatorNodeSelector`, §4.5), so it starts on a system worker that is still tainted and never
+on a sandbox worker. CoreDNS, the agent-sandbox controller, konnectivity's agent and MetalLB's speaker schedule
+after, which is why stage 55 no longer waits for the controller. MetalLB's controller schedules after too, on the
+system group alone (`proxmox.metallb.controllerNodeSelector`, §4.5), and so does the agent-sandbox controller.
 
 ### 2.3 Its own egress address (D14)
 
@@ -703,7 +726,16 @@ ended row is `DELETED` with its end and archived; the charge rates archived rows
 sandbox can start and end between two reads: a row that ends without ever being read Ready is billed from the last
 read that saw it pending (`seenPendingAt`, else its create, marked `runningSinceAssumed`), so a short sandbox is
 never free and one that never started pays at most about a minute. `sandbox_snapshot` is per stored GB-hour (`size_gb`), written by pause and snapshot (section 8.4). The seed's rules for both
-are named `PLACEHOLDER ...` until a rate is signed. The worker VMs sit in the platform's pool and bill nobody.
+are named `PLACEHOLDER ...`: the CPU + RAM rule holds the default price decided on 2026-11-28 all the same ([pricing-rate-card.md](pricing-rate-card.md#sandbox-cpu--ram-modelled-on-aws-lambda)), the GPU and snapshot rules hold placeholders until a rate is signed. The worker VMs sit in the platform's pool and bill nobody.
+
+**The rules must be in the price plan, and not every setup puts them there.** `deploy/seed/seed-operator.py` adds the
+three sandbox rules: CPU + RAM at the default price, GPU and snapshot at placeholders. The Platform setup defaults of
+the operator console (the path of a Compose install) do not:
+their plan has no rule of resource type `sandbox` or `sandbox_snapshot`. A sandbox that no rule matches is charged
+nothing, with no error and no log line. Before a sandbox provider goes live, open **System**, **Price plans** and
+check that the plan has a `sandbox` rule at the rate you mean (or at 0). A managed platform's sandbox provider is
+refused "live" without one ([managed-services.md](managed-services.md#the-sandbox-provider)); a provider of this
+installer path is not checked.
 
 ### 3.3 Quota (D10)
 
@@ -723,7 +755,8 @@ project and ends every row (also one whose sandbox was already gone, since a DIS
 paused sandboxes and snapshots are kept and keep billing, but none can be resumed, forked or woken (section 8.5); a
 resume of the profile brings none back by itself. An operator's disable deletes them once, with
 no retry pass. A create already past the gate when the profile is suspended can survive until the next dunning pass;
-it is billed. A provider set `DISABLED` stops new usage (create, `EXEC`, `SET_TIMEOUT`) but deletes nothing.
+it is billed. A provider set `DISABLED` stops new usage (create, `EXEC`, `SET_TIMEOUT`) but deletes nothing. On a
+provider with no placement (section 3.5) the walk ends the rows and asks no cluster.
 
 ### 3.5 Project deletion
 
@@ -731,6 +764,27 @@ Teardown handles sandboxes first: every row's sandbox is deleted, the row ended 
 `sb-<project>` namespace is deleted. Each sandbox is read before it goes, so its archived row carries its start. A
 failure on either keeps the project `DELETE_IN_PROGRESS`, so the deletion job retries. A deleting project is not
 charged, so the time between the delete request and the teardown is not billed.
+
+**A provider whose cluster does not answer.** The teardown never calls a project deleted over a cluster it could not
+ask: a 401, a 403 or no answer keeps the project `DELETE_IN_PROGRESS` and the API log says why
+(`teardown: delete sandbox`, `teardown: delete sandbox namespace and templates`). The namespace may still run the
+tenant's code.
+
+**After sandboxes were switched off on a managed-services platform.** The off deletes every sandbox machine, and
+with placement `shared` the projects' `sb-<project>` namespaces before that. When the last machine is gone the run
+takes the provider's identities off its row and writes `config.sandbox.offSince`. A provider with that mark and no
+`secret.kubeconfig` has no placement: nothing of it is on a cluster. For such a provider:
+
+- the project teardown ends and archives the project's sandbox rows and asks no cluster, so an attached project is
+  deleted at the next sweep;
+- the sandbox read (every minute for an enabled project) and a suspension do the same for the rows that are left;
+- a row ends at its `shutdownTime` if that came first, else at `offSince`, and its charge ends there;
+- the provider cannot be set live, and the registry prune passes it over.
+
+A project stays attached to the disabled provider (no route detaches one in this release) and is served by the same
+row again once sandboxes are built: the next build stores a new kubeconfig and takes the mark off. Until its first
+create the project has no namespace on the new placement, and its list is empty. The rest is in
+[managed-services.md](managed-services.md#sandboxes-on-the-platform), "Switching sandboxes off".
 
 ### 3.6 Release gates: how the portal checks each
 
@@ -921,10 +975,12 @@ The proxy pods hold the wildcard key and the wake token, and a kubelet may read 
 node. Code that escapes gVisor on a node with a proxy pod could read both: impersonate every sandbox host to clients
 that reach it, and ask the portal to wake sandboxes. So the proxy never shares a node with tenant code:
 
-- Stage 55 adds the node group `sandbox-system` when a sandbox domain is set (`sandbox.system_nodes`, default 2 small
-  workers, addresses from `sandbox.network.nodes`). Its Machines carry `node-restriction.kubernetes.io/proxcloud-system`
-  (chart value `machineLabels`), which CAPI copies onto the Node from the management side; NodeRestriction keeps any
-  kubelet from setting it, so a compromised worker cannot pass itself off as a system node. Its taint
+- Stage 55 always adds the node group `sandbox-system` (`sandbox.system_nodes`, default 2 small workers, addresses from
+  `sandbox.network.nodes`, which must hold both groups). The control plane is hosted, so this group is the only node
+  of the cluster that runs no tenant code; a sandbox domain only decides whether the proxy runs there too. Its
+  Machines carry `node-restriction.kubernetes.io/proxcloud-system` (chart value `machineLabels`), which CAPI copies
+  onto the Node from the management side; NodeRestriction keeps any kubelet from setting it, so a compromised worker
+  cannot pass itself off as a system node. Its taint
   `proxcloud.io/sandbox-system:NoSchedule` keeps sandboxes off (they tolerate nothing but the GPU taint), and MetalLB's
   speaker tolerates it (chart value `proxmox.metallb.speakerTolerations`) so the proxy's address is announced there.
 - The proxy requires that label (required node affinity, no preferred fallback) and tolerates that taint alone. With no
@@ -932,6 +988,50 @@ that reach it, and ask the portal to wake sandboxes. So the proxy never shares a
 - The system workers sit in the sandbox pool: the sync fences them like the others (§2), and they join with the
   unsecured taint, so the proxy starts once the portal's sync has run (after stage 60; stage 56 then says so and checks
   the proxy on its next run).
+- Cilium's operator runs on the system group too, and nowhere else (cluster chart 0.1.20,
+  `ciliumOperatorNodeSelector`: that label, added to Cilium's own `kubernetes.io/os: linux`). It holds no Secret of
+  its own, but its ClusterRole reads the Secrets of every namespace, and a kubelet may ask for the token of a pod
+  bound to its node: with the operator on a sandbox worker, code that escapes gVisor there could read the wildcard
+  key, the wake token and both of the portal's identities with the operator's token. It has to tolerate
+  `proxcloud.io/unsecured` to start at all (§2.2), which is the only taint a sandbox worker carries, so the
+  toleration alone would let it land there; the selector is what keeps it off, before the fence and after it.
+- MetalLB's controller runs on the system group too, and nowhere else (cluster chart 0.1.20,
+  `proxmox.metallb.controllerNodeSelector`: that label, which MetalLB's chart adds to its own
+  `kubernetes.io/os: linux`, and `controllerTolerations`: the system group's taint alone). It reads no Secret of a
+  tenant or of the portal, but its ClusterRole may patch the ValidatingWebhookConfiguration
+  `metallb-webhook-configuration`, the Service of that webhook points at the controller's own pod, and the controller
+  reads the webhook's serving key. With the controller on a sandbox worker, code that escapes gVisor there could
+  add a rule for `secrets` in every namespace to that configuration: the API server would then send it every Secret
+  that is written (the wildcard key at each apply, each project's pull Secret, a tenant's registry credentials at a
+  build), and it could refuse every write. Kubernetes sets no limit on the rules a holder of that right may write.
+  The controller does not tolerate `proxcloud.io/unsecured`: it starts on a system worker once the sync has fenced
+  it, as the proxy does, and the proxy's address is assigned after that. This path was read from MetalLB 0.16.2's
+  rendered roles and Kubernetes' rules for webhook configurations, not run on a cluster.
+- The agent-sandbox controller runs on the system group too, and nowhere else. Its ClusterRole may create pods in
+  every namespace, and a pod may mount any Secret of its namespace or run as any of its service accounts: from a
+  sandbox worker, code that escapes gVisor could reach every Secret with the controller's token. The sandbox chart
+  places it on the platform's cluster; on the installer's, stage 55 patches its Deployment right after applying the
+  vendored file (that label, and the system group's taint alone to tolerate), so it waits for the fence as MetalLB's
+  controller does.
+
+What runs on which worker, and what it can reach there (Cilium 1.18.16 and MetalLB 0.16.2 as the cluster
+chart installs them, rendered and read; Kamaji's add-ons by their kubeadm defaults):
+
+| Workload | Tolerates | Runs on | Secrets and rights within reach of that node |
+|---|---|---|---|
+| Cilium agent, `cilium-envoy`, kube-proxy (DaemonSets) | every taint | every node, from the join | No Secret outside `cilium-secrets`, which this product leaves empty (no TLS interception, no Gateway). Reads pods, services, nodes and Cilium's policies; writes its own `CiliumNode`, endpoints and identities. A CNI agent has to run where the pods are. |
+| `node-setup`, `sandbox-telemetry`, `template-prepull` (DaemonSets of the sandbox chart) | every taint | every node, from the join | `sandbox-netguard`: `get` on pods, nodes and `nodes/stats`; in `kube-system`, `get` on the ConfigMap `cilium-config` and read of Cilium's node configs; the ConfigMaps of `sandbox-telemetry`, which it writes. No Secret. The prepull pods mount no token. |
+| MetalLB's speaker (DaemonSet) | `sandbox-system` | every node once it is fenced | Mounts the memberlist key, and its token reads the Secrets of `metallb-system`: that key and the certificate of the controller's webhook. Any worker may answer for the MetalLB range (§2.1), so the key adds nothing a worker does not have. The certificate without the right to change the webhook's configuration brings no Secret: that configuration names MetalLB's own definitions alone, and the speaker cannot write it. What the certificate does give: the API server's admission calls for those definitions leave through konnectivity's agent, which runs on the sandbox workers, so code that escapes gVisor on a sandbox worker could answer them in the controller's place and refuse or let through a change of the address pool; it reaches no Secret that way. |
+| CoreDNS, konnectivity's agent (Kamaji's add-ons) | neither taint | sandbox workers once fenced | No Secret. CoreDNS lists services, endpoints, pods and namespaces; the agent's token only opens its tunnel to the control plane (§2.1 has why exec may leave through another worker's agent). Kamaji's control plane provider v0.22.0 offers no toleration for CoreDNS, so it cannot be moved to the system group. |
+| sandbox-proxy, agent-sandbox controller | `sandbox-system` | system group only | The wildcard key and the wake token; create and patch on pods everywhere. Never on a sandbox worker (above). |
+| Cilium's operator | its own list, `unsecured`, `sandbox-system` | system group only, from the join | Reads every namespace's Secrets. Never on a sandbox worker (above). |
+| MetalLB's controller (Deployment) | `sandbox-system` | system group only, once it is fenced | Secrets of `metallb-system` (create, change and delete), status of Services, MetalLB's own definitions, and `patch` on its own ValidatingWebhookConfiguration: through that, every Secret that is written. Never on a sandbox worker (above). |
+
+Without a sandbox domain the installer builds the same system group and runs the same pods there, the proxy
+excepted. Up to v0.12.0 such a site had no system group: Cilium's operator and MetalLB's controller ran on a sandbox
+worker there, and on every installer site, with a domain too, the agent-sandbox controller did. What the group costs a site: `sandbox.system_nodes`, by default two VMs of
+2 vCPU, 2 GiB and 30 GB and two addresses of `sandbox.network.nodes`. Without a proxy one VM holds the pods
+(`system_nodes.count: 1`); two keep the proxy up while one rolls.
 
 Rotating means a new certificate (`kubectl -n pc-sandbox delete secret sandbox-wildcard-tls` on the services cluster)
 and a new wake token in both places.

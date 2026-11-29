@@ -17,6 +17,12 @@ updates:
       # react and react-dom must carry the same version: a mismatch blanks the SPA at load.
       react:
         patterns: ["react", "react-dom", "@types/react", "@types/react-dom"]
+    ignore:
+      # Held at 1.36.0 (exact pin in package.json), to be looked at again on purpose: from 1.37.0 the SDK loads the
+      # card form's script from openpay.com when the Airwallex host does not answer, and that this domain is
+      # Airwallex's could not be established from public sources (#459, CHANGELOG).
+      - dependency-name: "@airwallex/components-sdk"
+        versions: [">=1.37.0"]
 
   # Operator console (React SPA)
   - package-ecosystem: "npm"
@@ -28,8 +34,9 @@ updates:
       react:
         patterns: ["react", "react-dom", "@types/react", "@types/react-dom"]
 
-  # Docker Compose install: PostgreSQL alone. It is pinned to a minor release so that an upgrade does not
-  # restart the database unasked; a new major needs a dump and restore. Traefik, Keycloak and its config CLI
+  # Docker Compose install: PostgreSQL alone. It is pinned to a minor release and to its digest so that an upgrade
+  # does not restart the database unasked: a rebuild of the tag arrives as a pull request here, with the README's two
+  # mentions to move by hand (the test names them). A new major needs a dump and restore. Traefik, Keycloak and its config CLI
   # move by hand, together with the chart (deploy/tests/test_compose_production.py compares them).
   - package-ecosystem: "docker-compose"
     directory: "/deploy/compose"
@@ -40,6 +47,18 @@ updates:
     ignore:
       - dependency-name: "postgres"
         update-types: ["version-update:semver-major"]
+
+  # The guest images of the real-guest load balancer tests: each base is pinned by digest, and this moves the
+  # digest when the distribution publishes its image again (the packages on top follow the mirror every week,
+  # test.yml).
+  - package-ecosystem: "docker"
+    directory: "/test/integration/images"
+    schedule:
+      interval: "weekly"
+    # The digest of the pinned release only: another Ubuntu release is another appliance image, moved by hand.
+    ignore:
+      - dependency-name: "ubuntu"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
 
   # GitHub Actions workflows
   - package-ecosystem: "github-actions"

@@ -50,6 +50,9 @@ func (h *Handler) sandboxGatesFor(ctx context.Context, es *externalservice.Exter
 	if h.sandboxGates == nil {
 		return []sandbox.Gate{{Name: "checker", Detail: "no release-gate checker is wired in this API"}}
 	}
+	if _, off := es.SandboxOffSince(); off {
+		return []sandbox.Gate{{Name: "config", Detail: "sandboxes are switched off on this platform, so the provider has no cluster: set spec.sandbox.placement and apply, then check again"}}
+	}
 	if err := es.SandboxConfig().Validate(); err != nil {
 		return []sandbox.Gate{{Name: "config", Detail: err.Error()}}
 	}
@@ -66,15 +69,32 @@ func (h *Handler) checkSandboxGoLive(ctx context.Context, doc pgdoc.M) *httpx.HT
 	if err := es.SandboxConfig().ValidateAutomaticActions(); err != nil {
 		return httpx.BadRequest(err.Error())
 	}
+	if herr := refuseFunctionsEnabled(es); herr != nil {
+		return herr
+	}
 	if doc["status"] == externalservice.StatusDisabled {
 		return nil
 	}
-	if herr := h.sandboxNeedsScheduler(doc); herr != nil {
-		return herr
+	// Every reason in one answer. With the scheduler off the refusal used to name the scheduler alone, so an operator
+	// who then turned it on met the gates one save later (lab, 2026-11-26); the gates and the price rule are read
+	// either way.
+	herr, err := h.sandboxNeedsScheduler(doc), sandbox.GatesErr(h.sandboxGatesFor(ctx, es))
+	unpriced := h.sandboxUnpriced(ctx, doc)
+	if unpriced != "" {
+		unpriced = " " + unpriced
 	}
-	if err := sandbox.GatesErr(h.sandboxGatesFor(ctx, es)); err != nil {
+	switch {
+	case herr != nil && err != nil:
+		herr.Msg += unpriced + " Besides the scheduler: " + err.Error() + ". The provider stays DISABLED until they hold too (docs/managed-sandbox.md §3)."
+		return herr
+	case herr != nil:
+		herr.Msg += unpriced + " No release gate fails at this moment."
+		return herr
+	case err != nil:
 		return httpx.NewError(http.StatusConflict, http.StatusConflict,
-			"A sandbox provider cannot go live: "+err.Error()+". Store it with status DISABLED until they hold (docs/managed-sandbox.md §3).")
+			"A sandbox provider cannot go live: "+err.Error()+". Store it with status DISABLED until they hold (docs/managed-sandbox.md §3)."+unpriced)
+	case unpriced != "":
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, "This sandbox provider cannot go live."+unpriced)
 	}
 	return nil
 }
@@ -99,4 +119,16 @@ func (h *Handler) sandboxReleaseCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.OK(w, h.sandboxGatesFor(r.Context(), es))
+}
+
+// refuseFunctionsEnabled refuses a sandbox provider doc whose functions block is switched on, whatever its status.
+// Nothing can open it yet: enabling needs proof that the platform can stop and bill what it starts (a running
+// scheduler, an encryption key, a sandbox-proxy that reports to this portal), and the check of that proof is not part
+// of this portal. The rest of the block (limits, the default quota) is stored as written.
+func refuseFunctionsEnabled(es *externalservice.ExternalService) *httpx.HTTPError {
+	if !es.SandboxConfig().Functions.Enabled {
+		return nil
+	}
+	return httpx.NewError(http.StatusConflict, http.StatusConflict,
+		"Functions cannot be enabled on a sandbox provider in this release: store the provider with config.sandbox.functions.enabled false.")
 }

@@ -168,15 +168,19 @@ func TestPreflight(t *testing.T) {
 	if !OK(checks) {
 		t.Fatalf("a set-up site: %+v", checks)
 	}
-	if got := len(checks); got != 21 {
-		t.Errorf("%d rows, want 21: %+v", got, checks)
+	if got := len(checks); got != 22 {
+		t.Errorf("%d rows, want 22: %+v", got, checks)
 	}
 	for _, c := range checks {
 		if c.Status != CheckOK {
 			t.Errorf("a set-up site: row %s is %s: %s", c.ID, c.Status, c.Message)
 		}
 	}
-	// The scheduler is the operator's call: a warning with the command while it is off, no row while it is on.
+	// The scheduler is the operator's call: a warning with the command while it is off, and the row is there while it
+	// runs too (the lab's Check had none then, and the guide said it adds one: v0120-reports/drill-D4.md Z4-c).
+	if c, ok := checkMap(checks)["scheduler"]; !ok || c.Status != CheckOK || c.Message != SchedulerOnNote {
+		t.Errorf("scheduler on: %+v (a row: %t)", c, ok)
+	}
 	pf.SchedulerOff = true
 	if c := checkMap(pf.Run(ctx))["scheduler"]; c.Status != CheckWarn || !strings.Contains(c.Message, "--scheduler") || !strings.Contains(c.Message, "delete a project") {
 		t.Errorf("scheduler off: %+v", c)
@@ -386,6 +390,26 @@ func TestPreflight(t *testing.T) {
 	if c.Status != CheckFail || !strings.Contains(c.Message, "[local, local-lvm]") || !strings.Contains(c.Message, "boot-iso") ||
 		strings.Contains(c.Message, "pveum acl") {
 		t.Errorf("a boot store that takes ISO images: %+v", c)
+	}
+
+	// Placement separate stored on a platform whose BOM names a tenant cluster chart that builds no sandbox cluster
+	// (0.12.0-rc.2: chart 0.1.19): row spec fails, and says the order that works. The row reads the BOM the platform
+	// is on, and stage 1 of every apply runs this Check, so an apply that would upgrade the platform stops here too
+	// (TestFailedSeparateBuildOnAnOlderChartHasOneWayOut walks the way out).
+	rc2, ok := Lookup(previousSHA256["0.12.0-rc.2"])
+	if !ok {
+		t.Fatal("this build does not embed the 0.12.0-rc.2 BOM")
+	}
+	ref := refOf(rc2)
+	in.Spec.Sandbox, in.Status.BOM = separateSandbox(), &ref
+	c = checkMap(pf.Run(ctx))["spec"]
+	if c.Status != CheckFail || !strings.Contains(c.Message, "spec.sandbox.placement separate: the platform's BOM (release 0.12.0-rc.2) names cluster chart 0.1.19") ||
+		!strings.Contains(c.Message, "Set placement off, or shared") || !strings.Contains(c.Message, "every apply stops at this row while separate is stored") {
+		t.Errorf("row spec for separate on the BOM of 0.12.0-rc.2: %+v", c)
+	}
+	in.Spec.Sandbox = &SandboxSpec{Placement: SandboxOff}
+	if c = checkMap(pf.Run(ctx))["spec"]; c.Status != CheckOK {
+		t.Errorf("row spec with placement off on the BOM of 0.12.0-rc.2: %+v", c)
 	}
 }
 

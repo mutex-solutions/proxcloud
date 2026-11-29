@@ -240,10 +240,11 @@ def _cidrs(value):
     return [str(v) for v in (value if isinstance(value, (list, tuple)) else [value]) if v]
 
 
-def sandbox_net_problem(net, cidr_pool, avoid=None):
+def sandbox_net_problem(net, cidr_pool, avoid=None, machines=0):
     """Why sandbox.network cannot be used, or "". The isolation rules fence the sandbox subnet off the tenant pool and
     the blocked networks in both directions, so it must overlap none of them, nor any other network in avoid
-    ({setting name: CIDR or list of CIDRs}); every address the cluster takes must sit inside the subnet."""
+    ({setting name: CIDR or list of CIDRs}); every address the cluster takes must sit inside the subnet, and the node
+    range must hold one address for each of the cluster's machines."""
     import ipaddress
 
     try:
@@ -270,6 +271,10 @@ def sandbox_net_problem(net, cidr_pool, avoid=None):
             return "sandbox.network.%s must be a first-last range inside %s" % (key, sub)
         if lo not in sub or hi not in sub or lo > hi or lo <= gw <= hi:
             return "sandbox.network.%s %s must be inside %s and leave out the gateway" % (key, net.get(key), sub)
+        if key == "nodes" and int(hi) - int(lo) + 1 < int(machines):
+            return ("sandbox.network.nodes %s holds %d addresses and the cluster has %d machines (sandbox.nodes.count and "
+                    "sandbox.system_nodes.count): widen the range or lower a count"
+                    % (net.get(key), int(hi) - int(lo) + 1, int(machines)))
     snat = str(net.get("snat") or "").strip()
     if snat == "node":
         return ""

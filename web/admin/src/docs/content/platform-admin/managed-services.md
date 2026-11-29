@@ -20,7 +20,7 @@ Tenant Kubernetes clusters also need a network zone without DHCP: the Proxmox pr
 
 In a VLAN zone Proxmox provides no gateway, no DHCP and no SNAT: your own router must hold the first address of each tenant subnet on its VLAN and route it to the load balancer range. Without it a cluster's workers never join.
 
-The page also warns when the job scheduler is off, here, in step 3 (the row `scheduler`) and on the ready card. Until it is on, no project is deleted ("Delete now" is refused and says so, and a delete with the grace period is accepted but stays scheduled), tenant clusters, databases and servers update their state only when you run a provider sync, and no usage is charged or billed. It does not stop the install, and the page does not turn it on: it also starts charging usage on a timer, so set prices first. On the one-host install, run this on the host:
+The page also warns when the job scheduler is off, here, in step 3 (the row `scheduler`) and on the ready card. Until it is on, no project is deleted (a delete is refused and says so, with the grace period or "Delete now"; nothing is changed), tenant clusters, databases and servers update their state only when you run a provider sync, and no usage is charged or billed. It does not stop the install, and the page does not turn it on: it also starts charging usage on a timer, so set prices first. On the one-host install, run this on the host:
 
 ```sh
 ./proxcloud-up.sh install --scheduler
@@ -168,7 +168,7 @@ Then:
 
 1. Offer a Kubernetes version: press **Test, publish and offer Kubernetes <version>** under the Kubernetes provider on the ready card. Until then tenants cannot create a cluster.
 2. Add a backup job for the seed VM. The page prints the command: a daily snapshot, compressed, of which seven are kept. The backup holds the seed's credentials: use a backup store that is not the boot, ISO or import store of the settings, and that no API token other than your own can read. The operator guide (docs/managed-services.md, "Credentials and the seed backup") gives the checks. The page cannot see whether a job exists.
-3. Add price rules for clusters and databases: usage that matches no rule is billed as zero.
+3. Add price rules for clusters and databases, and for sandbox minutes (resource type `sandbox`) when you offer sandboxes: the default price plan has none of them, and usage that matches no rule is billed as zero. A sandbox provider cannot be set live without its rule.
 
 **Apply this release** in step 4 runs the stages again with the saved settings: it repairs what is missing, applies changed sizes and counts, and renews the seed's access to the platform cluster. A platform stays on the platform release that installed it until you upgrade it: after a ProxCloud upgrade the review lists that release's contents, and **Apply this release** runs with them. A platform installed by a development build is not kept this way: after an upgrade its run is refused with `bom_unsupported`.
 

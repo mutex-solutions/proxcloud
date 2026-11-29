@@ -24,6 +24,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/cephcred"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/csigw"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/lbgw"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/metrics"
@@ -336,6 +337,16 @@ func run() error {
 	// TLS certificates of load balancers, sealed with the portal's encryption key. blobKeys is nil when the key is
 	// missing or shorter than 32 characters: uploads then answer 503 and nothing is stored in clear.
 	projectH.SetLBCertificates(pg.C("lb_certificates"), blobKeys)
+	// Serverless functions, on a sandbox provider whose config.sandbox.functions block is on: their records, and the
+	// same key for their secrets and registry passwords (blobKeys nil: a write of one answers 503 and nothing is
+	// stored). No provider can have the block on in this release (the provider save refuses it), so the routes answer
+	// 403 to everything but a read and a DELETE.
+	projectH.SetFunctions(func(es *externalservice.ExternalService) (*function.Service, error) {
+		return function.New(es.SandboxConfig(), es.ID)
+	}, pg.C("functions"), pg.C("function_deployments"), pg.C("function_hosts"), blobKeys)
+	if err := projectH.EnsureFunctionIndexes(context.Background()); err != nil {
+		return fmt.Errorf("function stores: %w", err)
+	}
 	// Custom templates and their builds (the E2B v3 template API).
 	projectH.SetSandboxTemplates(pg.C("sandbox_templates"))
 	if err := registrypins.EnsureSchema(context.Background(), pg); err != nil {
@@ -830,18 +841,9 @@ func run() error {
 			}
 			return outcome, err
 		},
-		// Light pre-check before scheduling a project for deletion: the project must resolve (a
-		// deeper "no locked resources" gate could go here later).
-		CanDelete: func(ctx context.Context, projectID string) error {
-			p, err := projectSvc.GetProjectByID(ctx, projectID)
-			if err != nil {
-				return err
-			}
-			if p == nil {
-				return fmt.Errorf("project %s not found", projectID)
-			}
-			return nil
-		},
+		// Before a project is scheduled for deletion: the deletion job runs in this installation and the project
+		// resolves (a deeper "no locked resources" gate could go here later).
+		CanDelete: projectSvc.CanScheduleDeletion,
 		// Delete the project now: the deletion job's next sweep tears it down, and retries until it is clean.
 		DeleteNow: func(ctx context.Context, projectID string) error {
 			_, err := projectSvc.DeleteNow(ctx, projectID)
@@ -1053,12 +1055,21 @@ func run() error {
 			return fmt.Errorf("platform store: %w", err)
 		}
 		adminH.SetPlatform(platformStore)
+		// What an off of v0.12.0-rc.2 left on the sandbox provider (its dead identity), before any job reads it.
+		if _, err := adminH.PlatformSandboxOffRepair(ctx); err != nil {
+			log.Error("platform: the sandbox providers of switched-off sandboxes could not be checked; the next start tries again", "err", err)
+		}
 		sdnLock := func(ctx context.Context) (func(), bool, error) {
 			return lock.New(pg).Wait(ctx, project.SDNApplyLockName, project.SDNApplyMaxFor, 30*time.Second)
 		}
 		adminH.SetPlatformSDNLock(sdnLock)
 		// The sync writes a provider's isolation rules without a project only where an installation is saved.
 		syncJob.WithPlatformInstallations(platformStore.HasInstallation)
+		// A sync that meets a provider whose sandboxes a run is still building says so quietly.
+		syncJob.WithPlatformRunActive(func(ctx context.Context, installationID string) (bool, error) {
+			run, err := platformStore.ActiveRun(ctx, installationID)
+			return run != nil, err
+		})
 		if cfg.Jobs.TemplateUpdatesVM {
 			adminH.SetPlatformRuns(jobStore)
 			prRunner := &platformlife.Runner{
@@ -1066,6 +1077,7 @@ func run() error {
 				Imports:  platformlife.TemplateUpdates{Service: tuSvc},
 				Register: adminH.PlatformRegister, Disable: adminH.PlatformDisable, Attach: adminH.PlatformAttach,
 				SandboxSite: adminH.PlatformSandboxSite,
+				SandboxOff:  adminH.PlatformSandboxOffRun,
 				SDNLock:     sdnLock,
 				Provider: func(ctx context.Context, id string) (*externalservice.ExternalService, error) {
 					es, err := esSvc.Get(ctx, id)
@@ -1126,7 +1138,8 @@ func run() error {
 				total := 0
 				for i := range services {
 					es := &services[i]
-					if !es.IsSandbox() {
+					// Not an installation's own provider without a mirror account: no worker pod can exist on its cluster.
+					if !es.IsSandbox() || platformlife.SandboxWithoutMirror(es) {
 						continue
 					}
 					ss, err := sandboxServiceFor(es)
