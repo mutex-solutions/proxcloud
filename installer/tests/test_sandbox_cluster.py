@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Offline check of the sandbox cluster stage 55 writes (templates/sandbox-cluster.yml.j2): where the scheduler may put
-Cilium's operator and MetalLB's controller. The operator's ClusterRole reads the Secrets of every namespace, so with a
-system group (a sandbox domain is set) it runs there and nowhere else; it must still start on that group while every
-worker is tainted. The controller may rewrite its own webhook's configuration and so be sent every Secret that is
-written: it runs on the system group alone too, once that group is fenced. No cluster.
+"""Offline check of the sandbox cluster stage 55 writes (templates/sandbox-cluster.yml.j2) and the agent-sandbox
+controller it applies: where the scheduler may put the holders of Secrets. The control plane is hosted, so the system
+group is the only node that runs no tenant code, and the template always renders it, with a sandbox domain or without.
+Cilium's operator reads the Secrets of every namespace: it runs there and nowhere else, and must still start there
+while every worker is tainted. MetalLB's controller may rewrite its own webhook's configuration and so be sent every
+Secret that is written, and the agent-sandbox controller may create pods in every namespace: both run on the system
+group alone too, once that group is fenced. No cluster.
 
 Run with the installer venv: python installer/tests/test_sandbox_cluster.py
 """
+import json
+import re
 import unittest
 from pathlib import Path
 
@@ -14,7 +18,8 @@ import yaml
 from ansible.parsing.dataloader import DataLoader
 from ansible.template import Templar
 
-TEMPLATE = Path(__file__).resolve().parent.parent / "playbooks/templates/sandbox-cluster.yml.j2"
+PLAYBOOKS = Path(__file__).resolve().parent.parent / "playbooks"
+TEMPLATE = PLAYBOOKS / "templates/sandbox-cluster.yml.j2"
 SYSTEM = "node-restriction.kubernetes.io/proxcloud-system"
 
 
@@ -37,6 +42,21 @@ def values(edge):
     return app["spec"]["source"]["helm"]["valuesObject"]
 
 
+def agent_sandbox_placement():
+    """The nodeSelector and tolerations stage 55 patches into the agent-sandbox controller, read from the shell it runs
+    after the controller's apply (templated as Ansible templates it)."""
+    stage = yaml.safe_load((PLAYBOOKS / "55-sandbox-cluster.yml").read_text())
+    play = next(p for p in stage if p["name"] == "Build the sandbox cluster")
+    task = next(t for t in play["tasks"] if t["name"] == "Apply the runtime, the guardrail and the portal's identity")
+    script = Templar(loader=DataLoader(), variables={}).template(task["ansible.builtin.shell"], convert_data=False)
+    applied = script.index("kubectl apply --server-side -f agent-sandbox/sandbox-with-extensions.yaml")
+    m = re.search(r"kubectl -n agent-sandbox-system patch deploy agent-sandbox-controller --type merge -p '([^']*)'", script)
+    if m is None or m.start() < applied:
+        return None
+    spec = json.loads(m.group(1))["spec"]["template"]["spec"]
+    return spec.get("nodeSelector", {}), spec.get("tolerations", [])
+
+
 def fits(v, group, fenced, selector=None, tolerations=None):
     """Whether a pod with selector and tolerations may be scheduled on a node of group: by default the operator, as the
     cluster chart renders it from these values."""
@@ -54,35 +74,59 @@ def controller_fits(v, group, fenced):
 
 
 class SandboxClusterTests(unittest.TestCase):
+    def test_the_domain_decides_nothing_in_the_cluster(self):
+        # The domain only decides whether stage 56 publishes the proxy: the cluster, its system group included, is the
+        # same with it and without it.
+        self.assertEqual(values(True), values(False))
+        self.assertNotIn("pc_sandbox_edge_on", TEMPLATE.read_text())
+
     def test_operator_runs_on_the_system_group_alone(self):
-        v = values(True)
-        groups = {g["name"]: g for g in v["nodeGroups"]}
-        self.assertEqual(set(groups), {"sandbox", "sandbox-system"})
-        self.assertEqual(v.get("ciliumOperatorNodeSelector"), {SYSTEM: "true"})
-        for fenced in (False, True):
-            self.assertTrue(fits(v, groups["sandbox-system"], fenced), "the cluster does not come up: no node for the operator")
-            self.assertFalse(fits(v, groups["sandbox"], fenced), "the operator may land beside tenant code")
+        for edge in (True, False):
+            v = values(edge)
+            groups = {g["name"]: g for g in v["nodeGroups"]}
+            self.assertEqual(set(groups), {"sandbox", "sandbox-system"}, f"edge={edge}")
+            for fenced in (False, True):
+                self.assertTrue(fits(v, groups["sandbox-system"], fenced), f"edge={edge}: the cluster does not come up: no node for the operator")
+                self.assertFalse(fits(v, groups["sandbox"], fenced), f"edge={edge}: the operator may land beside tenant code")
+            self.assertEqual(v.get("ciliumOperatorNodeSelector"), {SYSTEM: "true"}, f"edge={edge}")
 
     def test_metallb_controller_runs_on_the_system_group_alone(self):
-        v = values(True)
-        groups = {g["name"]: g for g in v["nodeGroups"]}
-        self.assertEqual(v["proxmox"]["metallb"].get("controllerNodeSelector"), {SYSTEM: "true"})
-        self.assertEqual([t["key"] for t in v["proxmox"]["metallb"].get("controllerTolerations", [])], ["proxcloud.io/sandbox-system"])
-        for name, group in groups.items():
-            self.assertFalse(controller_fits(v, group, False), f"the controller may start on an unfenced {name} machine")
-        self.assertTrue(controller_fits(v, groups["sandbox-system"], True), "the proxy gets no address: no node for the controller")
-        self.assertFalse(controller_fits(v, groups["sandbox"], True), "the controller may land beside tenant code")
+        for edge in (True, False):
+            v = values(edge)
+            groups = {g["name"]: g for g in v["nodeGroups"]}
+            for name, group in groups.items():
+                self.assertFalse(controller_fits(v, group, False), f"edge={edge}: the controller may start on an unfenced {name} machine")
+            self.assertTrue(controller_fits(v, groups["sandbox-system"], True), f"edge={edge}: no node for the controller")
+            self.assertFalse(controller_fits(v, groups["sandbox"], True), f"edge={edge}: the controller may land beside tenant code")
+            self.assertEqual(v["proxmox"]["metallb"].get("controllerNodeSelector"), {SYSTEM: "true"}, f"edge={edge}")
+            self.assertEqual([t["key"] for t in v["proxmox"]["metallb"].get("controllerTolerations", [])], ["proxcloud.io/sandbox-system"])
 
-    def test_without_a_system_group_the_operator_still_has_a_node(self):
-        v = values(False)
-        self.assertEqual([g["name"] for g in v["nodeGroups"]], ["sandbox"])
-        self.assertNotIn("ciliumOperatorNodeSelector", v)
-        self.assertTrue(fits(v, v["nodeGroups"][0], False))
-        # MetalLB's controller too: neither value, and a node once the worker is fenced, as before.
-        self.assertNotIn("controllerNodeSelector", v["proxmox"]["metallb"])
-        self.assertNotIn("controllerTolerations", v["proxmox"]["metallb"])
-        self.assertFalse(controller_fits(v, v["nodeGroups"][0], False))
-        self.assertTrue(controller_fits(v, v["nodeGroups"][0], True))
+    def test_agent_sandbox_controller_runs_on_the_system_group_alone(self):
+        placement = agent_sandbox_placement()
+        self.assertIsNotNone(placement, "stage 55 does not place the agent-sandbox controller after applying it")
+        selector, tolerations = placement
+        for edge in (True, False):
+            v = values(edge)
+            groups = {g["name"]: g for g in v["nodeGroups"]}
+            # Where the sandbox chart puts it on the platform's separate cluster: MetalLB's controller's placement.
+            self.assertEqual(selector, v["proxmox"]["metallb"]["controllerNodeSelector"])
+            self.assertEqual(tolerations, v["proxmox"]["metallb"]["controllerTolerations"])
+            for name, group in groups.items():
+                self.assertFalse(fits(v, group, False, selector, tolerations), f"the controller may start on an unfenced {name} machine")
+            self.assertTrue(fits(v, groups["sandbox-system"], True, selector, tolerations), "no node for the controller: no sandbox starts")
+            self.assertFalse(fits(v, groups["sandbox"], True, selector, tolerations), "the controller may land beside tenant code")
+
+    def test_stage_counts_both_groups(self):
+        # Both groups take addresses from sandbox.network.nodes, and the IPv6 check counts every Node: on a site that had
+        # no system group its machines join during this stage, so the stage checks the range for both and waits for both.
+        stage = yaml.safe_load((PLAYBOOKS / "55-sandbox-cluster.yml").read_text())
+        tasks = {t["name"]: t for p in stage for t in p.get("tasks", [])}
+        templar = Templar(loader=DataLoader(), variables={"pc": {"sandbox": {"nodes": {"count": 3}, "system_nodes": {"count": 2}}}})
+        m = re.search(r"pc_sandbox_net_problem\(pc\.network\.cidr_pool, avoid, (.+)\) }}$", tasks["Check the sandbox network settings"]["vars"]["problem"])
+        self.assertIsNotNone(m, "the network check is not given the machine count")
+        self.assertEqual(str(templar.template("{{ " + m.group(1) + " }}", convert_data=False)), "5", "the network check counts one group only")
+        worker_count = tasks["Apply the runtime, the guardrail and the portal's identity"]["environment"]["WORKER_COUNT"]
+        self.assertEqual(str(templar.template(worker_count, convert_data=False)), "5", "stage 55 waits for one group only")
 
 
 if __name__ == "__main__":

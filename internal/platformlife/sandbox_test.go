@@ -975,18 +975,22 @@ func TestSandboxClusterComesUpOnTaintedNodes(t *testing.T) {
 			t.Errorf("the installer's sandbox cluster: Cilium's operator does not tolerate %s", key)
 		}
 	}
-	// And the operator is held to the system group whenever the template renders one (pc_sandbox_edge_on); without a
-	// sandbox domain the cluster has the sandbox group alone, and the selector would leave the operator no node.
-	if !regexp.MustCompile(`(?s)^.*\{% if pc_sandbox_edge_on \| bool %\}\n(\s*#[^\n]*\n)*\s*ciliumOperatorNodeSelector: \{` + regexp.QuoteMeta(sandboxSystemLabel) + `: "true"\}\n\{% endif %\}`).MatchString(block) {
-		t.Errorf("the installer's sandbox cluster does not hold Cilium's operator to the system group when it has one:\n%s", block)
+	// And the operator is held to the system group, which the template always renders: with a hosted control plane it
+	// is the only node that runs no tenant code, and a sandbox domain decides only whether the proxy is published
+	// (installer/tests/test_sandbox_cluster.py renders it both ways).
+	if strings.Contains(string(raw), "pc_sandbox_edge_on") {
+		t.Error("the installer's sandbox cluster depends on the sandbox domain: without one the operator would land on a sandbox worker")
 	}
-	if !regexp.MustCompile(`(?s)\{% if pc_sandbox_edge_on \| bool %\}[^%]*- name: sandbox-system\n[^%]*machineLabels: \{` + regexp.QuoteMeta(sandboxSystemLabel) + `: "true"\}`).MatchString(string(raw)) {
-		t.Errorf("the installer's system group does not carry %s under the same condition", sandboxSystemLabel)
+	if !regexp.MustCompile(`(?m)^\s*ciliumOperatorNodeSelector: \{` + regexp.QuoteMeta(sandboxSystemLabel) + `: "true"\}$`).MatchString(block) {
+		t.Errorf("the installer's sandbox cluster does not hold Cilium's operator to the system group:\n%s", block)
 	}
-	// MetalLB's controller the same, under the same condition, with the system group's taint alone to tolerate.
-	if !regexp.MustCompile(`(?m)^ *speakerTolerations: [^\n]*\n\{% if pc_sandbox_edge_on \| bool %\}\n( *#[^\n]*\n)* *controllerNodeSelector: \{` + regexp.QuoteMeta(sandboxSystemLabel) +
-		`: "true"\}\n *controllerTolerations: \[\{key: ` + regexp.QuoteMeta(sandboxSystemTaint) + `, operator: Exists, effect: NoSchedule\}\]\n\{% endif %\}`).MatchString(string(raw)) {
-		t.Errorf("the installer's sandbox cluster does not hold MetalLB's controller to the system group when it has one")
+	if !regexp.MustCompile(`(?s)- name: sandbox-system\n[^%]*machineLabels: \{` + regexp.QuoteMeta(sandboxSystemLabel) + `: "true"\}`).MatchString(string(raw)) {
+		t.Errorf("the installer's system group does not carry %s", sandboxSystemLabel)
+	}
+	// MetalLB's controller the same, with the system group's taint alone to tolerate.
+	if !regexp.MustCompile(`(?m)^ *speakerTolerations: [^\n]*\n( *#[^\n]*\n)* *controllerNodeSelector: \{` + regexp.QuoteMeta(sandboxSystemLabel) +
+		`: "true"\}\n *controllerTolerations: \[\{key: ` + regexp.QuoteMeta(sandboxSystemTaint) + `, operator: Exists, effect: NoSchedule\}\]\n`).MatchString(string(raw)) {
+		t.Errorf("the installer's sandbox cluster does not hold MetalLB's controller to the system group")
 	}
 	if n := strings.Count(string(raw), "taints:"); n != 2 {
 		t.Errorf("the installer's template names %d taint lists, this test knows two (sandbox, sandbox-system)", n)

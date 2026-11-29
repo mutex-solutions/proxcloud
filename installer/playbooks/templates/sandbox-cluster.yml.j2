@@ -40,13 +40,10 @@ spec:
         ciliumOperatorTolerations:
           - {key: proxcloud.io/unsecured, operator: Exists, effect: NoSchedule}
           - {key: proxcloud.io/sandbox-system, operator: Exists, effect: NoSchedule}
-{% if pc_sandbox_edge_on | bool %}
-        # With the system group: the operator runs there and nowhere else. Its ClusterRole reads the Secrets of every
-        # namespace, and a kubelet can ask for the token of a pod on its node, so it never shares a node with tenant code.
-        # Without a sandbox domain the cluster has no such group and no proxy: the operator then runs on a sandbox worker,
-        # the only kind of node there is (docs/managed-sandbox.md §4.5).
+        # The operator runs on the system group and nowhere else. Its ClusterRole reads the Secrets of every namespace,
+        # and a kubelet can ask for the token of a pod on its node, so it never shares a node with tenant code
+        # (docs/managed-sandbox.md §4.5).
         ciliumOperatorNodeSelector: {node-restriction.kubernetes.io/proxcloud-system: "true"}
-{% endif %}
         cloudCredentialsSecretName: pc-sandbox-cloud-config
         # kamajiControlPlane.admissionControllers stays the chart's list, NodeRestriction included; stage 55 checks it.
         kamajiControlPlane:
@@ -70,14 +67,11 @@ spec:
           metallb:
             addresses: {{ [net.metallb] | to_json }}
             speakerTolerations: [{key: proxcloud.io/sandbox-system, operator: Exists, effect: NoSchedule}]
-{% if pc_sandbox_edge_on | bool %}
-            # With the system group: MetalLB's controller runs there and nowhere else, once that group is fenced. It may
-            # rewrite its own ValidatingWebhookConfiguration, whose Service points at its pod: from its node the API
-            # server can be made to hand over every Secret that is written. Without a sandbox domain the cluster has no
-            # such group: the controller then runs on a sandbox worker (docs/managed-sandbox.md §4.5).
+            # MetalLB's controller runs on the system group and nowhere else, once that group is fenced. It may rewrite
+            # its own ValidatingWebhookConfiguration, whose Service points at its pod: from its node the API server can
+            # be made to hand over every Secret that is written (docs/managed-sandbox.md §4.5).
             controllerNodeSelector: {node-restriction.kubernetes.io/proxcloud-system: "true"}
             controllerTolerations: [{key: proxcloud.io/sandbox-system, operator: Exists, effect: NoSchedule}]
-{% endif %}
         nodeGroups:
           - name: sandbox
             machineFlavor: sandbox
@@ -92,10 +86,12 @@ spec:
             # Off only through the portal's sync, once the worker's VM firewall is in place and the join token its disk
             # holds has expired (docs/managed-sandbox.md §2). NodeRestriction keeps the kubelet from dropping it.
             taints: [{key: proxcloud.io/unsecured, value: "true", effect: NoSchedule}]
-{% if pc_sandbox_edge_on | bool %}
-          # sandbox-proxy holds the wildcard key and the wake token, and a kubelet can read the Secrets of the pods on its
-          # node: so the proxy runs here alone, never next to tenant code. The label is CAPI's to set (a kubelet cannot
-          # claim it), the taint keeps sandboxes off. In the sandbox pool, so the sync fences these workers too.
+          # The holders of Secrets and rights over them run here, never next to tenant code, because a kubelet can read
+          # the Secrets of the pods on its node: Cilium's operator, MetalLB's controller, the agent-sandbox controller
+          # (stage 55) and, with a sandbox domain, sandbox-proxy with the wildcard key and the wake token. Always, not
+          # only with a domain: the control plane is hosted, so this group is the only node that runs no tenant code.
+          # The label is CAPI's to set (a kubelet cannot claim it), the taint keeps sandboxes off. In the sandbox pool,
+          # so the sync fences these workers too.
           - name: sandbox-system
             machineFlavor: sandbox-system
             machineImageId: "{{ images }}"
@@ -109,7 +105,6 @@ spec:
             taints:
               - {key: proxcloud.io/unsecured, value: "true", effect: NoSchedule}
               - {key: proxcloud.io/sandbox-system, value: "true", effect: NoSchedule}
-{% endif %}
         addons:
           metricsServer: {enabled: false}
           certManager: {enabled: false}
