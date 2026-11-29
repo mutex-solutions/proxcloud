@@ -679,15 +679,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     sandbox minutes holds a placeholder rate until you set one". No such rule exists on a site set up with the
     Platform setup defaults: their price plan has rules for servers and their traffic, volumes, addresses, images,
     snapshots and protection, and nothing adds a sandbox rule afterwards (only `deploy/seed/seed-operator.py`, the
-    script an operator runs by hand from a checkout, as the development and chart guides tell, writes the two
-    placeholder rules). The charge rates a resource that no rule
+    script an operator runs by hand from a checkout, as the development and chart guides tell, writes the three
+    sandbox rules: CPU + RAM at the default price, GPU and snapshot at placeholders).
+    The charge rates a resource that no rule
     matches as nothing, without an error or a log line, so such a site would have given every sandbox minute away
     without knowing. Now the texts say what is true, and the save that sets the provider live answers `409` until
     an enabled public price plan that bills the provider has a rule of resource type `sandbox` (any time unit; a
     rule at 0 counts: that is giving them away knowingly). The answer names the missing rule together with the
     scheduler and the release gates. We chose the refusal over adding the placeholder rule in the setup defaults:
     the defaults run once, so no existing site would have got the rule, and a rule added by an upgrade would
-    start charging tenants a rate nobody signed.
+    start charging tenants a rate their operator never chose.
     - *At the upgrade from 0.12.0-rc.2:* a sandbox provider that is DISABLED is refused "live" until the rule
       exists. A provider that is already live stays live, and its next save (any field) is refused until the rule
       exists; add the rule under System, Price plans first. Nothing is written by the upgrade itself.

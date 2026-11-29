@@ -167,7 +167,8 @@ relation (client trusts the published certificate of sandbox-proxy) is the same.
   setup defaults add none. *Why:* a site set up with those defaults has no sandbox rule, the charge rates an unmatched
   resource as nothing without a word, and three texts said a placeholder rule existed. Saying the truth and refusing
   "live" is the smallest change that leaves no managed site charging nothing unknowingly: the defaults run once, so a
-  rule added there reaches no existing site, and a rule added at an upgrade would charge a rate nobody signed.
+  rule added there reaches no existing site, and a rule added at an upgrade would charge a rate its operator
+  never chose.
 - **E2-d, the sync during a sandbox build.** `internal/cloud/syncjob/sandboxfw.go`, `job.go`, `cmd/api/main.go`:
   `logSandboxWorkers` logs the sandbox pass's missing kubeconfig (`errSandboxKubeconfigMissing`) as INFO while a run of
   the owning installation is not finished, and as the ERROR it was otherwise. One new relation inside the API process:

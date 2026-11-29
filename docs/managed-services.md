@@ -1353,7 +1353,8 @@ line or bill says so. So a platform's sandbox provider is refused "live" (`409`,
 answer as the scheduler and the gates) until an enabled public price plan that bills the provider
 has a rule of resource type `sandbox`. Add it under **System**, **Price plans**:
 [pricing-rate-card.md](pricing-rate-card.md) lists the default plan's rates per vCPU and per GB
-per minute, which are placeholders and not signed prices; a rule at 0 gives sandbox minutes away
+per minute: CPU + RAM at the default price decided on 2026-11-28, GPU and snapshot at
+placeholders; a rule at 0 gives sandbox minutes away
 knowingly. A plan that is scoped to single billing profiles is not counted, and a rule deleted
 later is noticed at the provider's next save, not before. The installer's sandbox providers are
 not asked: check their price plan yourself ([managed-sandbox.md](managed-sandbox.md), Billing).
