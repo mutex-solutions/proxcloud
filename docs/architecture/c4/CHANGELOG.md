@@ -4,7 +4,7 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
-## 2026-11-29: the installer's sandbox cluster always has its system group (installer only)
+## 2026-11-29: the installer's sandbox cluster always has its system group (#533, installer only)
 
 **What changed:** no new component, container, route or relation. Three placements move on the installer's sandbox
 cluster; the managed platform's sandbox cluster and every chart are unchanged.
