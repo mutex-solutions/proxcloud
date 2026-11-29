@@ -515,6 +515,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request's build step loses the upload (20 to 56 seconds a leg). Build steps, tags, pushes and gates are unchanged
   ([docs/ci-release.md](docs/ci-release.md#the-build-cache-of-the-product-images)).
   Not exercised: the write itself, which happens on `main` after the merge.
+- **`@airwallex/components-sdk` stays on 1.36.0 in `web/client`, on purpose** (#459; `web/client/package.json`,
+  `.github/dependabot.yml`; the built console is unchanged). Decided on 2026-11-29, the owner having left it to
+  us. The whole code change of 1.37.0 and 1.37.1 is a fallback: when the card form's script does not load from
+  `checkout.airwallex.com` / `static.airwallex.com`, the SDK loads it from `checkout.openpay.com` /
+  `static.openpay.com` (the demo environment: `checkout.demo.openpay.com` / `static.sandbox.openpay.com`), into
+  the page where the card is typed. That `openpay.com` is Airwallex's is likely and still not established: its
+  registrant is withheld for privacy (NameCheap, registered 2026-03-21), its certificates name no organisation,
+  no Airwallex or OpenPay document names it (OpenPay's own SDK and site use `getopenpay.com`), and the only
+  source is the SDK's changelog. In its favour, measured: `openpay.com` redirects to `www.getopenpay.com`, whose
+  terms name Airwallex US, LLC, and `static.sandbox.openpay.com` serves the very object of
+  `static-demo.airwallex.com` (same Cloud Storage generation and ETag); a proxy in front of Airwallex's public
+  storage would show the same. Nothing is lost by waiting: the production fallback hosts answer 404 for both
+  scripts today, so the fallback could not load the form anyway, and the other change, an optional `loginAs`,
+  is not used by the console. The dependency is now pinned to exactly `1.36.0` (it was `^1.36.0`, so any
+  regenerated lockfile would have taken 1.37.1), and Dependabot ignores versions from 1.37.0 on. To take a later
+  version: a statement from Airwallex that `openpay.com` is theirs, or a release without the fallback; then
+  remove both.
 
 ### Fixed
 
