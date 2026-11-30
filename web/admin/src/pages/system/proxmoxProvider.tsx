@@ -284,11 +284,11 @@ export function ProxmoxProviderForm({
         <Button type="button" variant="outline" onClick={() => void test()} disabled={testing || !form.apiUrl.trim() || !form.tokenId.trim() || (!form.tokenSecret.trim() && !serviceId)}>
           {testing ? "Testing…" : "Test connection"}
         </Button>
-        {testResult ? <span className="text-xs text-emerald-600">{testResult}</span> : null}
+        {testResult ? <span className="text-xs text-success-text">{testResult}</span> : null}
         {testError ? <span className="text-xs text-destructive">{testError}</span> : null}
       </div>
       {testWarnings.length ? (
-        <ul className="list-disc space-y-1 pl-5 text-xs text-amber-600">
+        <ul className="list-disc space-y-1 pl-5 text-xs text-warning-text">
           {testWarnings.map((w) => <li key={w}>{w}</li>)}
         </ul>
       ) : null}

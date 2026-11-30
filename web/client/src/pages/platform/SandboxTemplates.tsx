@@ -150,7 +150,7 @@ function ProjectTemplates({ pid }: { pid: string }) {
   ], [caps, deleting, resetDelete, rememberOpener, setAction, setToDelete, pid])
   const importButton = <Button className="text-black" onFocus={rememberOpener} onClick={(event) => { actionOpenerId.current = null; opener.current = event.currentTarget; setImportOpen(true) }} disabled={!canImport}><Import aria-hidden="true" /> Import image digest</Button>
 
-  if (permissionDenied) return <p className="text-sm text-red-700 dark:text-red-400" role="alert">Project cloud resource management permission required. Template details and controls are no longer available. Reload after your access has been restored.</p>
+  if (permissionDenied) return <p className="text-sm text-destructive-text" role="alert">Project cloud resource management permission required. Template details and controls are no longer available. Reload after your access has been restored.</p>
 
   return (
     <div className="grid gap-4">
@@ -159,7 +159,7 @@ function ProjectTemplates({ pid }: { pid: string }) {
         <div className="flex flex-wrap gap-2"><Button variant="outline" disabled={list.isFetching || capabilities.isFetching} onClick={() => { void list.refetch(); void capabilities.refetch() }} aria-label="Refresh templates"><RefreshCw aria-hidden="true" /></Button>{importButton}</div>
       </div>
       {capabilities.isLoading ? <p className="text-xs text-muted-foreground" role="status">Loading location capabilities…</p>
-        : capabilities.error ? <p className="text-sm text-red-700 dark:text-red-400" role="alert">Location capabilities are unavailable. Import and new builds are disabled; existing details remain accessible. <Button variant="outline" size="sm" onClick={() => void capabilities.refetch()}>Retry capabilities</Button></p>
+        : capabilities.error ? <p className="text-sm text-destructive-text" role="alert">Location capabilities are unavailable. Import and new builds are disabled; existing details remain accessible. <Button variant="outline" size="sm" onClick={() => void capabilities.refetch()}>Retry capabilities</Button></p>
           : !canImport ? <p className="text-xs text-muted-foreground" role="status">Digest import is disabled or its trusted worker is unavailable at this location.</p> : null}
       {list.data?.some((template) => templateBusy(template)) && <p className="text-xs text-muted-foreground">Templates with active builds are busy. Alias changes and new builds are disabled until the active operation finishes.</p>}
       {list.data && list.data.length === 0 ? <EmptyState icon={Layers} title="No templates yet" hint="Import an immutable image digest here, or build a template with the E2B SDK or CLI." action={importButton} />
@@ -172,8 +172,8 @@ function ProjectTemplates({ pid }: { pid: string }) {
       <Dialog open={!!toDelete} onOpenChange={(open) => { if (!open) { setToDelete(null); del.reset() } }}>
         <DialogContent onCloseAutoFocus={restoreFocus}>
           <DialogHeader><DialogTitle>Delete {toDelete?.kind === "snapshot" ? "snapshot" : "template"}?</DialogTitle><DialogDescription>{toDelete ? `"${toDelete.name}" and all its aliases and builds are removed. New sandboxes can no longer start from it; running ones keep running.` : ""}</DialogDescription></DialogHeader>
-          {del.error && <p className="text-sm text-red-700 dark:text-red-400" role="alert">{del.error instanceof ApiError && del.error.status === 409 ? "An active worker still uses this template. Nothing was deleted. Retry after the worker finishes." : del.error.message}</p>}
-          <DialogFooter><Button variant="outline" onClick={() => { setToDelete(null); del.reset() }}>Cancel</Button><Button variant="outline" className="text-red-700 dark:text-red-400" disabled={del.isPending} onClick={() => toDelete && del.mutate(toDelete)}>{del.isPending ? "Deleting…" : "Delete"}</Button></DialogFooter>
+          {del.error && <p className="text-sm text-destructive-text" role="alert">{del.error instanceof ApiError && del.error.status === 409 ? "An active worker still uses this template. Nothing was deleted. Retry after the worker finishes." : del.error.message}</p>}
+          <DialogFooter><Button variant="outline" onClick={() => { setToDelete(null); del.reset() }}>Cancel</Button><Button variant="outline" className="text-destructive-text" disabled={del.isPending} onClick={() => toDelete && del.mutate(toDelete)}>{del.isPending ? "Deleting…" : "Delete"}</Button></DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

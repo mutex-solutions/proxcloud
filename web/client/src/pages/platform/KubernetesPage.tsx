@@ -190,7 +190,7 @@ function clusterAttention(c: Cluster): boolean {
 }
 function AttentionBadge() {
   return (
-    <Badge variant="outline" className="whitespace-nowrap border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-400">
+    <Badge variant="outline" className="whitespace-nowrap border-amber-500/50 bg-amber-500/10 text-warning-text">
       <AlertTriangle className="size-3" /> Needs attention
     </Badge>
   )
@@ -1699,7 +1699,7 @@ function ClusterDetail({
               {/* A live region: the background poll turns "Working on it" into "Needs attention", and back. */}
               <div role="status" className="mb-3 flex items-center gap-2">
                 {attention ? (
-                  <AlertTriangle className="size-4 text-amber-600" />
+                  <AlertTriangle className="size-4 text-warning-text" />
                 ) : (
                   <Loader2 className="size-4 animate-spin text-muted-foreground" />
                 )}
@@ -1719,9 +1719,9 @@ function ClusterDetail({
                   return (
                     <li key={i} className="flex items-start gap-2 text-sm">
                       {s.done ? (
-                        <CheckCircle2 className="mt-0.5 size-4 text-emerald-600" />
+                        <CheckCircle2 className="mt-0.5 size-4 text-success-text" />
                       ) : s.attention ? (
-                        <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600" />
+                        <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning-text" />
                       ) : i === firstPending ? (
                         <Loader2 className="mt-0.5 size-4 animate-spin text-muted-foreground" />
                       ) : (

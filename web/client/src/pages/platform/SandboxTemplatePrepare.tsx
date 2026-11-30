@@ -70,8 +70,8 @@ export function SandboxTemplatePrepare({ pid, template, capabilities, onClose, o
               <div><dt className="text-muted-foreground">Preparation expires</dt><dd>{data.expiresAt && Date.parse(data.expiresAt) > 0 ? fmtDateTime(data.expiresAt) : "No active preparation"}</dd></div>
             </dl>
           </div>}
-          {coverage.error && <p className="text-sm text-red-700 dark:text-red-400" role="alert">Coverage is unavailable: {coverage.error.message}{data ? " Last known coverage is shown above and may be stale." : ""}</p>}
-          {prepare.error && <p className="text-sm text-red-700 dark:text-red-400" role="alert">{prepare.error.message}</p>}
+          {coverage.error && <p className="text-sm text-destructive-text" role="alert">Coverage is unavailable: {coverage.error.message}{data ? " Last known coverage is shown above and may be stale." : ""}</p>}
+          {prepare.error && <p className="text-sm text-destructive-text" role="alert">{prepare.error.message}</p>}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Close</Button>

@@ -198,7 +198,7 @@ export function AdminShell() {
       </Sidebar>
 
       <SidebarInset>
-        <header className="sticky top-0 z-20 flex h-[var(--navbar-height)] items-center gap-2 border-b bg-background/80 px-4 backdrop-blur md:px-6">
+        <header className="sticky top-0 z-20 flex h-[var(--navbar-height)] shrink-0 items-center gap-2 border-b border-border-strong bg-background px-4 md:px-6">
           <SidebarTrigger />
 
           {/* Page jump: full trigger ≥md, icon-only below. */}

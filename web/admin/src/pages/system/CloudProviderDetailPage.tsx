@@ -321,7 +321,7 @@ function CapacityProfileNotes({ cfg }: { cfg: Record<string, any> }) {
     .map(([slug, p]) => (p.label ? `${p.label} (${slug})` : slug))
   if (capacity.length === 0) return null
   return (
-    <p className="text-xs text-amber-600 dark:text-amber-400">
+    <p className="text-xs text-warning-text">
       HDD — not for databases: {capacity.join(", ")}. Capacity-class profiles never take boot disks, managed databases
       or snapshots; tenants see this warning when they pick them. Set an optional "label", and "bootDisk": false or
       "dbaas": false to close other profiles too.
@@ -468,7 +468,7 @@ function KamajiClustersCard({ id }: { id: string }) {
                   </TableCell>
                   <TableCell className="text-sm">
                     {LB_MODES[c.loadBalancer ?? ""] ?? c.loadBalancer}
-                    {c.lbControllerBehind ? <span className="ml-2 text-xs text-amber-600" data-testid="lb-controller-behind">controller image behind</span> : null}
+                    {c.lbControllerBehind ? <span className="ml-2 text-xs text-warning-text" data-testid="lb-controller-behind">controller image behind</span> : null}
                   </TableCell>
                   <TableCell className="space-x-2 text-right">
                     <Button size="sm" variant="ghost" onClick={() => setMachinesOf(c)}>Machines</Button>
@@ -880,7 +880,7 @@ function ClusterMachinesDialog({ serviceId, cluster, onClose }: { serviceId: str
                       </TableCell>
                       <TableCell className="text-sm">
                         {m.code ? <span className="font-mono text-xs">{m.code}</span> : "ready"}
-                        {m.attention ? <Badge variant="outline" className="ml-2 border-amber-500/50 text-amber-700 dark:text-amber-400">Needs attention</Badge> : null}
+                        {m.attention ? <Badge variant="outline" className="ml-2 border-amber-500/50 text-warning-text">Needs attention</Badge> : null}
                       </TableCell>
                       <TableCell className="max-w-sm">
                         {m.failureMessage ? <div className="break-words text-xs text-destructive">{m.failureMessage}</div> : null}
@@ -1040,7 +1040,7 @@ function ManagementClusterTest({ id, path, noun }: { id: string; path: "k8s-clus
         {test.isPending ? "Testing…" : "Test connection"}
       </Button>
       {test.isSuccess ? (
-        <span className="text-xs text-emerald-600">
+        <span className="text-xs text-success-text">
           Connected: the management cluster answered, {n} {noun}{n === 1 ? "" : "s"}
         </span>
       ) : null}
@@ -1057,7 +1057,7 @@ function ObjectStoreTest({ id }: { id: string }) {
       <Button variant="outline" size="sm" onClick={() => test.mutate()} disabled={test.isPending}>
         {test.isPending ? "Testing…" : "Test connection"}
       </Button>
-      {test.isSuccess ? <span className="text-xs text-emerald-600">Connection OK</span> : null}
+      {test.isSuccess ? <span className="text-xs text-success-text">Connection OK</span> : null}
       {test.isError ? <span className="text-xs text-destructive">{test.error.message}</span> : null}
     </div>
   )

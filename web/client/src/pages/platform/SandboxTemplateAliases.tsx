@@ -49,9 +49,9 @@ export function SandboxTemplateAliases({ pid, template, onClose, onCloseAutoFocu
           </form>
           {confirm && <div className="grid gap-3 rounded-md border p-3" role="group" aria-label="Confirm alias change">
             <p className="text-sm">{confirm.remove ? `Remove alias "${confirm.alias}"? New sandboxes will no longer resolve this name.` : `Add alias "${confirm.alias}" to ${template.name}?`}</p>
-            <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" className={confirm.remove ? "text-red-700 dark:text-red-400" : undefined} disabled={update.isPending} onClick={() => update.mutate(confirm)}>{update.isPending ? "Saving…" : confirm.remove ? "Confirm remove" : "Confirm add"}</Button><Button size="sm" variant="outline" disabled={update.isPending} onClick={() => { setConfirm(null); update.reset() }}>Cancel change</Button></div>
+            <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" className={confirm.remove ? "text-destructive-text" : undefined} disabled={update.isPending} onClick={() => update.mutate(confirm)}>{update.isPending ? "Saving…" : confirm.remove ? "Confirm remove" : "Confirm add"}</Button><Button size="sm" variant="outline" disabled={update.isPending} onClick={() => { setConfirm(null); update.reset() }}>Cancel change</Button></div>
           </div>}
-          {update.error && <p className="text-sm text-red-700 dark:text-red-400" role="alert">{update.error.message}</p>}
+          {update.error && <p className="text-sm text-destructive-text" role="alert">{update.error.message}</p>}
         </div>
         <DialogFooter><Button variant="outline" onClick={onClose}>Close</Button></DialogFooter>
       </DialogContent>

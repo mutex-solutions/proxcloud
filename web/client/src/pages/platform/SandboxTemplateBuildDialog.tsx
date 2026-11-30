@@ -89,7 +89,7 @@ export function SandboxTemplateBuildDialog({ pid, template, capabilities, onClos
             </div></details>
           </fieldset>
           {!template.ready && <p className="text-sm text-muted-foreground" role="status">The base template has no ready artifact.</p>}
-          {build.error && <p className="text-sm text-red-700 dark:text-red-400" role="alert">{build.error.message}</p>}
+          {build.error && <p className="text-sm text-destructive-text" role="alert">{build.error.message}</p>}
           <DialogFooter><Button type="button" variant="outline" onClick={onClose}>Cancel</Button><Button type="submit" className="text-black" disabled={!valid || build.isPending}>{build.isPending ? "Building…" : "Start build"}</Button></DialogFooter>
         </form>
       </DialogContent>

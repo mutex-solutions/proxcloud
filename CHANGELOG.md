@@ -298,6 +298,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Both consoles take the "Terminal" look** (web/client, web/admin). Square corners, hard 1 px lines and offset
+  shadows; IBM Plex Sans for text and IBM Plex Mono, in capitals, for labels, table headers, tabs, buttons and
+  badges. Primary buttons are near-black on orange (5.9:1), so the accessibility suites no longer exempt them. Light
+  and dark both change; the theme switch is unchanged. The top bar no longer shrinks on pages that scroll.
+
 - **Compose TLS mode `internal` serves a certificate of the site's own CA, which stays the same** (spike S5,
   finding S0-a; `deploy/compose`). Until now the mode served Traefik's own default certificate: self-signed, with
   none of the portal's hostnames (only `<hash>.traefik.default`), and a new one after each of 3 API restarts on the

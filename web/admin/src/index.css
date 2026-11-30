@@ -1,31 +1,30 @@
 /* ============================================================================
- * ProxCloud Console — design system
+ * ProxCloud Console — design system, "Terminal" direction (decision D1 in
+ * the mutex context repo, products/proxcloud/ui-redesign-2026-11).
  *
- * Token source: the upstream design system, ported from the canonical
- * tokens (colors / typography / spacing / effects). Brand rules that are
- * binding here: Blaze Orange #FF5C00 is the only accent and never the sole
- * signal; warm neutrals, never gray; borders do the structural work, shadows
- * stay gentle (dark mode adds an inset top highlight); hover on solid brand
- * surfaces is a brightness filter, not a color swap; sentence case; Lucide at
- * 1.5 stroke; no emoji in product UI.
+ * Square corners, hard 1px lines, offset (never blurred) shadows, IBM Plex.
+ * Mono uppercase is for LABELS only: eyebrows, table headers, tabs, buttons,
+ * badges, sidebar labels. Body copy and table cells stay in the sans face —
+ * long text in mono caps is slow to read.
+ * Blaze Orange is the one accent and never the sole signal. Text on orange
+ * fills is near-black (5.9:1); orange TEXT uses --primary-text.
+ * Two border weights: --border (quiet rules between rows, inputs use --input)
+ * and --border-strong (panels, chrome, the primary button's edge).
+ * Sentence case in copy; Lucide at 1.5 stroke; no emoji in product UI.
  *
- * Fonts: brand faces (GC Arbiter, SF Mono, …) are licensed and NOT shipped in
- * this repo. Stacks are declared brand-first so a licensed deployment can
- * inject the real @font-face rules at runtime (see config.js); everyone else
- * gets the open substitutes bundled via @fontsource (Space Grotesk display,
- * Inter body, JetBrains Mono).
+ * Fonts: IBM Plex Sans (variable) and IBM Plex Mono, bundled via @fontsource.
  *
  * NOTE: this file intentionally shadows a few Tailwind default theme vars
- * (--text-*, --tracking-*, --shadow-sm) with the design-system scale — that is the
- * design system's type/elevation ramp taking precedence.
+ * (--text-*, --tracking-*, --shadow-sm) with the design-system scale.
  * ========================================================================== */
 
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-@import "@fontsource-variable/inter";
-@import "@fontsource-variable/space-grotesk";
-@import "@fontsource-variable/jetbrains-mono";
+@import "@fontsource-variable/ibm-plex-sans";
+@import "@fontsource/ibm-plex-mono/400.css";
+@import "@fontsource/ibm-plex-mono/500.css";
+@import "@fontsource/ibm-plex-mono/600.css";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -34,10 +33,10 @@
  * re-resolve them at the element (so .dark overrides apply). No --color-* vars
  * are emitted — hand-written CSS references the raw tokens (--primary, …). */
 @theme inline {
-    --font-sans: "Inter Variable", "Inter", ui-sans-serif, system-ui, sans-serif;
-    --font-display: "GC Arbiter", "Space Grotesk Variable", "Inter Variable", sans-serif;
+    --font-sans: "IBM Plex Sans Variable", "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+    --font-display: "IBM Plex Mono", ui-monospace, "SFMono-Regular", monospace;
     --font-heading: var(--font-display);
-    --font-mono: "SF Mono", "JetBrains Mono Variable", ui-monospace, monospace;
+    --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", monospace;
 
     --color-background: var(--background);
     --color-foreground: var(--foreground);
@@ -66,6 +65,7 @@
     --color-info: var(--info);
     --color-info-foreground: var(--info-foreground);
     --color-border: var(--border);
+    --color-border-strong: var(--border-strong);
     --color-input: var(--input);
     --color-ring: var(--ring);
 
@@ -111,15 +111,16 @@
     --color-identity-8: var(--identity-8);
     --color-identity-9: var(--identity-9);
 
-    /* design-system radius ramp: additive around --radius (0.625rem). */
-    --radius-xs: calc(var(--radius) - 6px);
-    --radius-sm: calc(var(--radius) - 4px);
-    --radius-md: calc(var(--radius) - 2px);
+    /* Radius ramp: every step follows --radius, which Terminal sets to 0.
+       rounded-full (status dots, avatars, switches) is untouched. */
+    --radius-xs: max(0px, calc(var(--radius) - 6px));
+    --radius-sm: max(0px, calc(var(--radius) - 4px));
+    --radius-md: max(0px, calc(var(--radius) - 2px));
     --radius-lg: var(--radius);
-    --radius-xl: calc(var(--radius) + 4px);
-    --radius-2xl: 1rem;
-    --radius-3xl: 1.25rem;
-    --radius-4xl: 1.5rem;
+    --radius-xl: calc(var(--radius) * 1.4);
+    --radius-2xl: calc(var(--radius) * 1.6);
+    --radius-3xl: calc(var(--radius) * 2);
+    --radius-4xl: calc(var(--radius) * 2.4);
 
     /* Semantic elevation utilities (shadow-card, shadow-popover, …). */
     --shadow-card: var(--shadow-card);
@@ -151,27 +152,25 @@
     --palette-gray-light: #9CA3AF;
     --palette-slate: #64748B;
 
-    /* Surfaces — warm off-white, never gray. #FFFDF6 is frozen as the darkest
-       allowed light surface: the orange focus ring passes 3:1 on it by 0.04. */
-    --background: #FFFDF6;
-    --foreground: #000000;
-    --card: #FFFFFF;
-    --card-foreground: #000000;
+    /* Surfaces — warm paper ground, lighter panels. */
+    --background: #F1F0EA;
+    --foreground: #141414;
+    --card: #FBFAF6;
+    --card-foreground: #141414;
     --popover: #FFFFFF;
-    --popover-foreground: #000000;
+    --popover-foreground: #141414;
 
-    /* Blaze Orange — the one accent. White-on-orange (3.10:1) is the
-       documented brand exception, allowed on primary buttons/fills only.
-       Orange TEXT on light surfaces must use --primary-text instead. */
+    /* Blaze Orange — the one accent. Near-black on orange is 5.95:1.
+       Orange TEXT must use --primary-text (5.6:1 on the ground). */
     --primary: #FF5C00;
-    --primary-foreground: #FFFFFF;
-    --primary-text: #B34000; /* 5.65:1 on --background — links, orange copy */
-    --secondary: #ECEADE;
-    --secondary-foreground: #000000;
-    --muted: #ECEADE;
-    --muted-foreground: oklch(0.45 0.005 60);
-    --accent: #ECEADE;
-    --accent-foreground: #000000;
+    --primary-foreground: #141414;
+    --primary-text: #A83B00;
+    --secondary: #E7E5DC;
+    --secondary-foreground: #141414;
+    --muted: #E7E5DC;
+    --muted-foreground: #5E5E57; /* 5.7:1 on the ground */
+    --accent: #E7E5DC;
+    --accent-foreground: #141414;
 
     --destructive: #B91C1C;
     --destructive-foreground: #FFFFFF;
@@ -183,17 +182,20 @@
     --info-foreground: #FFFFFF;
     /* Text-safe status hues: raw green/amber fail AA as TEXT on the warm
        off-white (2.49/2.11) — use these for colored copy in light mode. */
-    --success-text: #047857;
-    --warning-text: #B45309;
-    --destructive-text: #B91C1C; /* 6.5:1 on --background — destructive copy */
+    --success-text: #047857; /* 4.8:1 on the ground */
+    --warning-text: #92400E;
+    --destructive-text: #B91C1C; /* 5.7:1 on the ground */
 
     /* Status-dot aliases used by the console's status badges. */
     --ok: var(--palette-green);
     --warn: var(--palette-amber);
 
-    --border: oklch(0.92 0.005 60);
-    --input: oklch(0.92 0.005 60);
-    --ring: #FF5C00;
+    --border: #CFCCC0;
+    --border-strong: #1A1A1A;
+    --input: #807D72; /* 3.9:1 on panels: input edges pass WCAG 1.4.11 */
+    /* Raw orange is 2.7:1 on the ground (fails 1.4.11), so the focus ring
+       uses the text-safe orange. */
+    --ring: #A83B00;
 
     /* Charts: chart-1 is the brand; slots alternate warm/cool so adjacent
        categories (donut slices, stacked series) never read as near-neighbors
@@ -210,15 +212,16 @@
     --chart-9: var(--palette-slate);
     --chart-other: var(--palette-gray-light);
 
-    /* Sidebar — Satin Linen rail in light mode (design-system convention). */
-    --sidebar: #ECEADE;
-    --sidebar-foreground: #000000;
-    --sidebar-primary: #FF5C00;
-    --sidebar-primary-foreground: #FFFFFF;
-    --sidebar-accent: #FFFDF6;
-    --sidebar-accent-foreground: #000000;
-    --sidebar-border: oklch(0.92 0.005 60);
-    --sidebar-ring: #FF5C00;
+    /* Sidebar — same ground as the page, separated by a hard line. The
+       active item is inverted (--sidebar-primary on --sidebar-primary-fg). */
+    --sidebar: #F1F0EA;
+    --sidebar-foreground: #141414;
+    --sidebar-primary: #141414;
+    --sidebar-primary-foreground: #F1F0EA;
+    --sidebar-accent: #E7E5DC;
+    --sidebar-accent-foreground: #141414;
+    --sidebar-border: #1A1A1A;
+    --sidebar-ring: #A83B00;
 
     /* Workflow status hues (shared platform vocabulary). */
     --status-backlog: var(--palette-gray-light);
@@ -264,42 +267,47 @@
     --tracking-normal: 0;
     --tracking-wide: 0.05em;
 
-    /* Radius base (tokamak "industrial" value) + chrome metrics. */
-    --radius: 0.625rem;
+    /* Radius base: square. + chrome metrics. */
+    --radius: 0px;
     --navbar-height: 52px;
     --sidebar-width: 16rem;
     --sidebar-width-icon: 3rem;
 
-    /* Semantic elevation (light). --shadow-sm deliberately overrides the
-       Tailwind default so shadcn primitives inherit the design-system elevation. */
-    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.08), 0 4px 12px rgba(0, 0, 0, 0.10);
-    --shadow-card-hover: 0 2px 4px rgba(0, 0, 0, 0.10), 0 8px 20px rgba(0, 0, 0, 0.14);
-    --shadow-card-drag: 0 8px 28px rgba(0, 0, 0, 0.20), 0 4px 8px rgba(0, 0, 0, 0.10);
-    --shadow-popover: 0 4px 16px rgba(0, 0, 0, 0.12), 0 1px 4px rgba(0, 0, 0, 0.08);
-    --shadow-modal: 0 8px 32px rgba(0, 0, 0, 0.16), 0 2px 8px rgba(0, 0, 0, 0.10);
-    --shadow-sm: 0 1px 3px 0 rgba(0, 0, 0, 0.10), 0 1px 2px -1px rgba(0, 0, 0, 0.10);
+    /* Elevation: flat panels; floating things get a hard offset shadow.
+       --shadow-sm / --shadow-xs / --shadow-md / --shadow-lg override the
+       Tailwind defaults so shadcn primitives inherit them. */
+    --shadow-offset: #141414;
+    --shadow-card: none;
+    --shadow-card-hover: 3px 3px 0 var(--shadow-offset);
+    --shadow-card-drag: 6px 6px 0 var(--shadow-offset);
+    --shadow-popover: 4px 4px 0 var(--shadow-offset);
+    --shadow-modal: 6px 6px 0 var(--shadow-offset);
+    --shadow-xs: none;
+    --shadow-sm: none;
+    --shadow-md: 4px 4px 0 var(--shadow-offset);
+    --shadow-lg: 6px 6px 0 var(--shadow-offset);
 
     color-scheme: light;
 }
 
 /* ── design-system color tokens — dark (warm dark-olive, Off White text) ─────────── */
 .dark {
-    --background: #0c0b09;
-    --foreground: #FFFDF6;
-    --card: #1e1c15;
-    --card-foreground: #FFFDF6;
-    --popover: #1e1c15;
-    --popover-foreground: #FFFDF6;
+    --background: #0D0D0C;
+    --foreground: #ECEBE4;
+    --card: #121211;
+    --card-foreground: #ECEBE4;
+    --popover: #181816;
+    --popover-foreground: #ECEBE4;
 
-    --primary: #FF5C00;
-    --primary-foreground: #FFFFFF;
-    --primary-text: #FF5C00; /* 6.35:1 on the dark bg — raw brand passes */
-    --secondary: #201e16;
-    --secondary-foreground: #FFFDF6;
-    --muted: #201e16;
-    --muted-foreground: hsl(47, 15%, 72%);
-    --accent: hsla(47, 20%, 60%, 0.2);
-    --accent-foreground: #FFFDF6;
+    --primary: #FF6A1A;
+    --primary-foreground: #0D0D0C; /* 6.8:1 */
+    --primary-text: #FF8F52; /* 8.6:1 on the dark ground */
+    --secondary: #1D1D1B;
+    --secondary-foreground: #ECEBE4;
+    --muted: #1D1D1B;
+    --muted-foreground: #918F86; /* 6.0:1 on the dark ground */
+    --accent: #1D1D1B;
+    --accent-foreground: #ECEBE4;
 
     --destructive: #EF4444;
     --destructive-foreground: #FFFFFF;
@@ -311,18 +319,19 @@
     --warning-text: var(--palette-amber);
     --destructive-text: #F87171; /* 6.9:1 on the dark bg — destructive copy */
 
-    --border: hsla(47, 15%, 70%, 0.18);
-    --input: hsla(47, 15%, 70%, 0.18);
-    --ring: #FF5C00;
+    --border: #2D2D2A;
+    --border-strong: #D9D7CE;
+    --input: #6B6963; /* 3.4:1 on dark panels */
+    --ring: #FF6A1A;
 
-    --sidebar: #080706;
-    --sidebar-foreground: #FFFDF6;
-    --sidebar-primary: #FF5C00;
-    --sidebar-primary-foreground: #FFFFFF;
-    --sidebar-accent: hsla(47, 20%, 60%, 0.2);
-    --sidebar-accent-foreground: #FFFDF6;
-    --sidebar-border: hsla(47, 15%, 70%, 0.18);
-    --sidebar-ring: #FF5C00;
+    --sidebar: #0D0D0C;
+    --sidebar-foreground: #ECEBE4;
+    --sidebar-primary: #ECEBE4;
+    --sidebar-primary-foreground: #0D0D0C;
+    --sidebar-accent: #1D1D1B;
+    --sidebar-accent-foreground: #ECEBE4;
+    --sidebar-border: #D9D7CE;
+    --sidebar-ring: #FF6A1A;
 
     /* Primitives re-tinted lighter for the dark bg — success/warning/info,
        ok/warn, chart-*, status-*, identity-* re-resolve automatically. */
@@ -346,12 +355,8 @@
     --card-glass-shadow-near: rgba(0, 0, 0, 0.45);
     --card-glass-highlight: rgba(255, 255, 255, 0.08);
 
-    /* Dark elevation keeps an inset top highlight for a beveled feel. */
-    --shadow-card: 0 2px 8px rgba(0, 0, 0, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.05);
-    --shadow-card-hover: 0 4px 14px rgba(0, 0, 0, 0.20), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-    --shadow-card-drag: 0 12px 32px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.10);
-    --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.40), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-    --shadow-modal: 0 16px 48px rgba(0, 0, 0, 0.50), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    /* Dark: the offset shadow is the accent, as in the mock. */
+    --shadow-offset: #FF6A1A;
 
     color-scheme: dark;
 }
@@ -372,6 +377,7 @@
   h1, h2, h3 {
     font-family: var(--font-display);
     letter-spacing: var(--tracking-tight);
+    font-weight: 600;
   }
 }
 
@@ -399,15 +405,25 @@
     inset 0 1px 0 var(--card-glass-highlight);
 }
 
-/* Small-caps section label / eyebrow — panel headers, sidebar group labels,
-   settings subsections. NOT body copy or titles. */
+/* Mono uppercase section label / eyebrow — panel headers, sidebar group
+   labels, settings subsections. NOT body copy or titles. */
 @utility text-eyebrow {
   font-family: var(--font-mono);
   font-size: 0.6875rem;
-  font-weight: 600;
-  letter-spacing: var(--tracking-wide);
+  font-weight: 500;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--muted-foreground);
+}
+
+/* Mono uppercase label text for controls: buttons, tabs, badges, table
+   headers. Same rhythm everywhere so the chrome reads as one system. */
+@utility text-label {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
 }
 
 /* Ambient dot-grid + scanline texture; additive, layer over a soft surface. */
@@ -448,38 +464,28 @@
   animation: cursor-blink 1s step-end infinite;
 }
 
-/* Signature: the horizon line under page titles — Blaze Orange burning into
-   the warm linen, fading out. */
+/* The rule under page titles: a short solid orange bar on a hard line. */
 @utility horizon {
-  height: 2px;
-  border-radius: 9999px;
-  background: linear-gradient(
-    90deg,
-    var(--primary) 0%,
-    color-mix(in srgb, var(--primary) 45%, var(--secondary)) 45%,
-    transparent 85%
-  );
+  height: 1px;
+  background: linear-gradient(90deg, var(--primary) 0 48px, var(--border-strong) 48px 100%);
 }
 
 @utility font-display {
   font-family: var(--font-display);
 }
 
-/* Status dots with a soft glow — resource tables, health indicators. */
+/* Status dots — resource tables, health indicators. Flat, no glow. */
 @utility status-dot {
   @apply inline-block size-2 rounded-full;
 }
 @utility status-dot-ok {
   background: var(--ok);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--ok) 70%, transparent);
 }
 @utility status-dot-warn {
   background: var(--warn);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--warn) 70%, transparent);
 }
 @utility status-dot-error {
   background: var(--destructive);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--destructive) 70%, transparent);
 }
 @utility status-dot-muted {
   background: var(--muted-foreground);

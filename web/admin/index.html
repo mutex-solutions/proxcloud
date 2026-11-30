@@ -4,9 +4,9 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/brand/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#FFFDF6" />
-    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0c0b09" />
-    <meta name="theme-color" content="#FFFDF6" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F1F0EA" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0D0D0C" />
+    <meta name="theme-color" content="#F1F0EA" />
     <title>ProxCloud Admin</title>
     <script src="/config.js"></script>
     <script>
@@ -20,7 +20,7 @@
             (t !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
           document.documentElement.classList.toggle("dark", dark);
           var meta = document.querySelector('meta[name="theme-color"]:not([media])');
-          if (meta) meta.setAttribute("content", dark ? "#0c0b09" : "#FFFDF6");
+          if (meta) meta.setAttribute("content", dark ? "#0D0D0C" : "#F1F0EA");
         } catch (e) {}
       })();
     </script>

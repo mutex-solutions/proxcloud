@@ -627,8 +627,8 @@ function GateRows({ gates, label }: { gates: Gate[]; label: string }) {
     <ul className="grid gap-2" aria-label={label}>
       {gates.map((g) => (
         <li key={g.name} className="flex items-start gap-2 rounded-md border p-3 text-sm">
-          {g.ok ? <CheckCircle2 className="mt-0.5 size-4 text-emerald-600" aria-label="holds" />
-            : isFunctionWarning(g.name) ? <AlertTriangle className="mt-0.5 size-4 text-amber-600" aria-label="warning" />
+          {g.ok ? <CheckCircle2 className="mt-0.5 size-4 text-success-text" aria-label="holds" />
+            : isFunctionWarning(g.name) ? <AlertTriangle className="mt-0.5 size-4 text-warning-text" aria-label="warning" />
               : <XCircle className="mt-0.5 size-4 text-destructive" aria-label="does not hold" />}
           <div className="grid gap-1">
             <span className="font-medium">{GATE_LABEL[g.name] ?? g.name}</span>

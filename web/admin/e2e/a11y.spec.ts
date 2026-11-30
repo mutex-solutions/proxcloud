@@ -1,7 +1,6 @@
 // Axe accessibility matrix: every route × {light, dark}.
-// The single documented exception is white-on-Blaze-Orange primary buttons
-// (3.10:1 brand exception, mirroring mono's BRAND_ORANGE_A11Y) — excluded by
-// node, never by disabling the color-contrast rule globally.
+// No exceptions: primary buttons are near-black on Blaze Orange (5.9:1), so
+// the old white-on-orange brand exception is gone.
 import { AxeBuilder } from "@axe-core/playwright"
 import { expect, test } from "@playwright/test"
 import { routes, themes } from "./routes.ts"
@@ -17,9 +16,6 @@ for (const theme of themes) {
 
       const results = await new AxeBuilder({ page })
         .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
-        // Documented Blaze Orange brand exception: primary buttons only.
-        .exclude('button[class*="bg-primary"]')
-        .exclude('a[class*="bg-primary"]')
         .analyze()
 
       const violations = results.violations.map((v) => ({
