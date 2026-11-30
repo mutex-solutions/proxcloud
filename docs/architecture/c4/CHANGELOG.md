@@ -18,8 +18,13 @@ provider and cycle.
   read keeps the last state. It writes nothing to Proxmox.
 - `externalServiceDto` (`internal/platform/project/clientcloud.go`) adds `firewallEnforced {ok, at}` to a Proxmox
   entry of the service list a project's console reads, without the reason.
-- The admin console's provider page (`CloudProviderDetailPage.tsx`) shows the reason in a red row.
-- Tests: `TestFirewallNotEnforcing`, `TestFirewallStateInTheServiceDTO`, integration
+- After the firewall spike (V9), `FirewallNotEnforcing` also reads every VM's rule list and the rules of the
+  product's groups (`missingFirewallRefs`): a VM that names a group the cluster does not hold is a reason (its node
+  applies no firewall change at all), a product rule that names a missing IP set is `config.firewallEnforced.warning`
+  (one `WARN` line), a foreign one changes nothing.
+- The admin console's provider page (`CloudProviderDetailPage.tsx`) shows the reason in a red row and the warning as
+  a note.
+- Tests: `TestFirewallNotEnforcing`, `TestFirewallMissingReferences`, `TestFirewallStateInTheServiceDTO`, integration
   `TestSyncReportsASiteWhoseFirewallIsNotEnforcing`, admin e2e `provider-connection.spec.ts`.
 - `docs/api.md`, `docs/cloud-integration.md`, `docs/proxmox-permissions.md`, the admin guide "Connect a cloud".
 

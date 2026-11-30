@@ -588,7 +588,10 @@ point (`proxmox.go` header):
   (`syncjob.checkFirewallEnforced`, `pve.Client.FirewallNotEnforcing`) and stores `config.firewallEnforced
   {ok, reason, at}` on the provider. Not enforcing is an `ERROR` line (`alert=pve_firewall_not_enforced`) and an audit
   event once per change, a red row on the provider's page, and `firewallEnforced.ok: false` in the service a
-  project's console reads. Nothing is refused or repaired by it ([api.md](api.md)).
+  project's console reads. A VM whose rule list names a security group the cluster does not hold is not enforcing
+  too, with the node and the VM named: Proxmox stops every firewall update on that node. A rule of the product's
+  groups that names an IP set that is gone is a warning only (Proxmox skips that rule). Nothing is refused or
+  repaired by it ([api.md](api.md)).
 - With `config.sandbox`, the sync puts every VM of that pool behind its own VM firewall (both policies DROP, address
   pinned, only its control plane, DNS, the other workers and the internet allowed) and takes the
   `proxcloud.io/unsecured` taint off a worker once that is in place:

@@ -311,20 +311,25 @@ const (
 // checkFirewallEnforced reads, once per sync cycle, whether the provider's site applies firewall rules at all
 // (pve.FirewallNotEnforcing) and stores the answer as config.firewallEnforced {ok, reason, at}: the provider's page
 // and the tenant's service answer show it. A change of the answer is an ERROR line (INFO when it enforces again) and
-// one audit row; a pass that reads what the last one read writes only the time. A site that cannot be asked keeps its
-// last state: an unreachable Proxmox is not a firewall that is off. Nothing is refused or repaired here.
+// one audit row; a pass that reads what the last one read writes only the time. A rule of the product's that Proxmox
+// skips is the state's warning (operator only, ok stays true): one WARN line when it changes. A site that cannot be
+// asked keeps its last state: an unreachable Proxmox is not a firewall that is off. Nothing is refused or repaired here.
 func (j *Job) checkFirewallEnforced(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) {
-	reason, err := ps.C.FirewallNotEnforcing(ctx)
+	reason, warning, err := ps.C.FirewallNotEnforcing(ctx)
 	if err != nil {
 		j.log.Warn("syncjob: read the site's firewall state; the stored state stays", "serviceId", es.ID, "err", err)
 		return
 	}
 	now := j.now()
-	next := externalservice.PVEFirewallEnforced{OK: reason == "", Reason: reason, At: now}
+	next := externalservice.PVEFirewallEnforced{OK: reason == "", Reason: reason, Warning: warning, At: now}
 	prev, known := es.PVEFirewallEnforced()
 	if err := j.services.SetPVEFirewallEnforced(ctx, es.ID, next); err != nil {
 		j.log.Error("syncjob: save the site's firewall state", "serviceId", es.ID, "err", err)
 		return // not announced: the next pass still sees the change
+	}
+	if warning != "" && warning != prev.Warning {
+		j.log.Warn("proxmox firewall skips a rule of this product: a rule names an IP set that is gone",
+			"serviceId", es.ID, "service", es.Name, "warning", warning)
 	}
 	switch {
 	case known && prev.OK == next.OK && prev.Reason == next.Reason, !known && next.OK:

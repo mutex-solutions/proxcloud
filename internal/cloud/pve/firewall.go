@@ -1,7 +1,9 @@
 package pve
 
 import (
+	"cmp"
 	"context"
+	"fmt"
 	"net/url"
 	"slices"
 	"strings"
@@ -166,29 +168,115 @@ func (c *Client) NodesWithoutNFTables(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
-// FirewallNotEnforcing reads whether the site applies firewall rules at all, and answers why not ("" = it does): the
-// datacenter switch is off, so Proxmox enforces no group, VM or cluster rule, or an online node runs the stock
-// iptables firewall, which ignores the rules that isolate tenant networks. It reads the two options and no rule: a
-// rule somebody else wrote, also one that names a set that is gone, is not this product's state. An error means the
-// site could not be asked, which is not an answer. With the switch read as off the answer is known whatever the nodes
-// say: a node that cannot be asked then must not hold it back.
-func (c *Client) FirewallNotEnforcing(ctx context.Context) (string, error) {
+// FirewallNotEnforcing reads whether the site applies firewall rules at all, and answers why not (reason "" = it
+// does):
+//   - the datacenter switch is off, so Proxmox enforces no group, VM or cluster rule;
+//   - an online node runs the stock iptables firewall, which ignores the rules that isolate tenant networks;
+//   - a VM's rule list names a security group the cluster does not hold, whoever made the VM: Proxmox then applies no
+//     firewall change on that VM's node, keeps the node's last rule set and still answers every write with 200
+//     (v0.14.0 spike, V9).
+//
+// warning is what is enforced only in part: a rule of one of this product's groups names an IP set the cluster does
+// not hold, and Proxmox skips that one rule (V9). A rule somebody else wrote that names a missing set is not this
+// product's state and changes nothing. An error means the site could not be asked, which is not an answer; a reason
+// found is one whatever else could not be read (a node or VM that cannot be asked must not keep a site that is off
+// looking enforcing).
+func (c *Client) FirewallNotEnforcing(ctx context.Context) (reason, warning string, err error) {
+	var why []string
+	var failed error
 	on, err := c.DatacenterFirewallEnabled(ctx)
 	if err != nil {
-		return "", err
-	}
-	legacy, err := c.NodesWithoutNFTables(ctx)
-	if err != nil && on {
-		return "", err
-	}
-	var why []string
-	if !on {
+		failed = err
+	} else if !on {
 		why = append(why, "the datacenter firewall is switched off (Datacenter > Firewall > Options): no security group, address filter or tenant isolation rule is enforced")
 	}
-	if len(legacy) > 0 {
+	if legacy, err := c.NodesWithoutNFTables(ctx); err != nil {
+		failed = cmp.Or(failed, err)
+	} else if len(legacy) > 0 {
 		why = append(why, "node "+strings.Join(legacy, ", ")+" runs the legacy iptables firewall (Node > Firewall > Options, nftables: 1), which does not isolate tenant networks")
 	}
-	return strings.Join(why, "; "), nil
+	frozen, skipped, err := c.missingFirewallRefs(ctx)
+	failed = cmp.Or(failed, err)
+	why = append(why, frozen...)
+	if len(why) == 0 && failed != nil {
+		return "", "", failed
+	}
+	return strings.Join(why, "; "), strings.Join(skipped, "; "), nil
+}
+
+// missingFirewallRefs reads what the site's rules name and the cluster does not hold. frozen: per node, the VMs whose
+// rule list names a security group that is gone (every VM the token sees, also one the product did not make: the
+// node stops for all). skipped: the rules of this product's groups (tenant groups "st:...", the sandbox generations
+// "proxcloud:...") whose source or destination names a cluster IP set that is gone. One GET per VM and per product
+// group, as the security-group sync reads them. A VM or group that cannot be read is the error, and the reading goes
+// on: what the others show is still an answer.
+func (c *Client) missingFirewallRefs(ctx context.Context) (frozen, skipped []string, failed error) {
+	groups, err := c.ListFirewallGroups(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	sets, err := c.ListClusterIPSets(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	vms, err := c.ClusterResources(ctx, "vm")
+	if err != nil {
+		return nil, nil, err
+	}
+	heldGroup, heldSet := map[string]bool{}, map[string]bool{}
+	for _, g := range groups {
+		heldGroup[g.Group] = true
+	}
+	for _, s := range sets {
+		heldSet[s.Name] = true
+	}
+	slices.SortFunc(vms, func(a, b ClusterResource) int {
+		return cmp.Or(cmp.Compare(a.Node, b.Node), cmp.Compare(a.VMID, b.VMID))
+	})
+	var nodes []string
+	perNode := map[string][]string{}
+	for _, vm := range vms {
+		if vm.Type != "qemu" || vm.NodeDown {
+			continue
+		}
+		rules, err := c.ListVMFirewallRules(ctx, vm.Node, vm.VMID)
+		if err != nil {
+			if !IsNotFound(err) { // else gone since the list
+				failed = cmp.Or(failed, err)
+			}
+			continue
+		}
+		for _, r := range rules {
+			if r.Type == "group" && !heldGroup[r.Action] {
+				if perNode[vm.Node] == nil {
+					nodes = append(nodes, vm.Node)
+				}
+				perNode[vm.Node] = append(perNode[vm.Node], fmt.Sprintf("VM %d (%s) names the security group %s", vm.VMID, vm.Name, r.Action))
+			}
+		}
+	}
+	for _, n := range nodes {
+		frozen = append(frozen, "node "+n+" applies no firewall change at all, because a VM there names a security group the cluster does not hold (delete that rule or make the group again): "+strings.Join(perNode[n], ", "))
+	}
+	for _, g := range groups {
+		if _, _, ours := aliasProject(g.Comment); !ours && !strings.HasPrefix(g.Comment, "proxcloud:") {
+			continue
+		}
+		rules, err := c.ListFirewallRules(ctx, g.Group)
+		if err != nil {
+			failed = cmp.Or(failed, err)
+			continue
+		}
+		for _, r := range rules {
+			for _, ref := range []string{r.Source, r.Dest} {
+				name, isSet := strings.CutPrefix(ref, "+")
+				if name = strings.TrimPrefix(name, "dc/"); isSet && !heldSet[name] {
+					skipped = append(skipped, fmt.Sprintf("rule %d of the security group %s names the IP set %s, which the cluster does not hold: Proxmox skips that rule", r.Pos, g.Group, name))
+				}
+			}
+		}
+	}
+	return frozen, skipped, failed
 }
 
 func vmFirewallPath(node string, vmid int) string { return qemuPath(node, vmid) + "/firewall" }

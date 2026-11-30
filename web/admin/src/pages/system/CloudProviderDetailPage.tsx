@@ -1824,6 +1824,12 @@ export default function CloudProviderDetailPage() {
           clears on the first sync after the site enforces again.
         </p>
       ) : null}
+      {p.config?.firewallEnforced?.warning ? (
+        <p role="status" className="mb-4 rounded-md border border-amber-500/50 bg-amber-500/5 p-3 text-sm break-words">
+          Proxmox skips a rule of this product: {p.config.firewallEnforced.warning}. Every such rule only allows
+          traffic, so it allows nothing until the set is there again; this clears on the first sync after that.
+        </p>
+      ) : null}
       {p.configNotes?.length ? (
         <ul aria-label="Notes on this provider's settings" className="mb-4 space-y-1 rounded-lg border border-amber-500/50 bg-amber-500/5 p-3 text-sm">
           {p.configNotes.map((n) => <li key={n} className="break-words">{n}</li>)}

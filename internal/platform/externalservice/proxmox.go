@@ -55,7 +55,8 @@ package externalservice
 //	      "storages": {"local-zfs": {"type": "zfspool", "class": "performance", ...}}
 //	    },
 //	    "firewallEnforced": {                  // written by the services sync on every pass, never hand-edited:
-//	      "ok": false, "reason": "the datacenter firewall is switched off ...", "at": "2026-11-30T10:00:00Z"
+//	      "ok": false, "reason": "the datacenter firewall is switched off ...", "at": "2026-11-30T10:00:00Z",
+//	      "warning": "rule 2 of the security group ... names the IP set ..., which the cluster does not hold ..."
 //	    },                                     // absent = no sync has read the site yet
 //	    "storageClasses": {                    // per storage: admin override + installer fio suggestion
 //	      "nas-capacity": {"class": "capacity", "suggestedClass": "standard"}
@@ -941,11 +942,14 @@ func (s *Service) DetectPVECapabilities(ctx context.Context, es *ExternalService
 
 // PVEFirewallEnforced is config.firewallEnforced: what the services sync last read about the site's firewall. OK false
 // means Proxmox enforces no rule there, or not on every node, and Reason says why (it names nodes: an operator's text,
-// not a tenant's). At is the time of that read. The sync is its only writer (SetPVEFirewallEnforced).
+// not a tenant's). Warning, with OK true or false, names the product's rules that Proxmox skips because they name an IP
+// set that is gone (operator text too). At is the time of that read. The sync is its only writer
+// (SetPVEFirewallEnforced).
 type PVEFirewallEnforced struct {
-	OK     bool      `json:"ok"`
-	Reason string    `json:"reason,omitempty"`
-	At     time.Time `json:"at"`
+	OK      bool      `json:"ok"`
+	Reason  string    `json:"reason,omitempty"`
+	Warning string    `json:"warning,omitempty"`
+	At      time.Time `json:"at"`
 }
 
 // PVEFirewallEnforced reads config.firewallEnforced; known is false while no sync has read the site yet.

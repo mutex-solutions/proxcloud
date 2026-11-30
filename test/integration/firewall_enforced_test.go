@@ -31,15 +31,17 @@ import (
 )
 
 // fwSite is a Proxmox site as far as the firewall state check reads it: the datacenter switch, two nodes and their
-// firewall kind, and a cluster rule list that holds one rule the product did not write, naming a set that is gone (as
-// a site's cluster.fw may: Proxmox skips such a rule and goes on). Every other read answers an empty list; a write
-// fails the test.
+// firewall kind, a cluster rule list and a group of somebody else's that each hold one rule naming a set that is gone
+// (as a site's cluster.fw may: Proxmox skips such a rule and goes on), one product group, one IP set, and one VM on n1
+// whose rule list names a group. Every other read answers an empty list; a write fails the test.
 type fwSite struct {
 	t          *testing.T
 	mu         sync.Mutex
 	datacenter int            // enable of /cluster/firewall/options
 	nftables   map[string]int // per node
 	unreadable bool           // the options answer 500
+	vmGroup    string         // the group VM 101 names ("web" is held)
+	productSet string         // the set a rule of the product group "web" names ("" = none; "held" is held)
 	writes     []string
 }
 
@@ -71,8 +73,24 @@ func (f *fwSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		write(map[string]any{"nftables": f.nftables[node]})
 	case path == "/nodes":
 		write([]any{map[string]any{"node": "n1", "status": "online"}, map[string]any{"node": "n2", "status": "online"}})
-	case path == "/cluster/firewall/rules":
+	case path == "/cluster/firewall/rules", path == "/cluster/firewall/groups/foreign":
 		write([]any{map[string]any{"pos": 0, "type": "in", "action": "ACCEPT", "source": "+dc/gone", "enable": 1, "comment": "an operator's own rule"}})
+	case path == "/cluster/resources" && r.URL.Query().Get("type") == "vm":
+		write([]any{map[string]any{"type": "qemu", "node": "n1", "vmid": 101, "name": "tenant-web", "status": "running"}})
+	case path == "/cluster/resources" && r.URL.Query().Get("type") == "node":
+		write([]any{map[string]any{"type": "node", "node": "n1", "status": "online"}, map[string]any{"type": "node", "node": "n2", "status": "online"}})
+	case path == "/nodes/n1/qemu/101/firewall/rules":
+		write([]any{map[string]any{"pos": 0, "type": "group", "action": f.vmGroup, "enable": 1}})
+	case path == "/cluster/firewall/groups":
+		write([]any{map[string]any{"group": "web", "comment": "st:p1:web"}, map[string]any{"group": "foreign", "comment": "an operator's group"}})
+	case path == "/cluster/firewall/groups/web":
+		rules := []any{map[string]any{"pos": 0, "type": "in", "action": "ACCEPT", "proto": "tcp", "dport": "22", "source": "+dc/held", "enable": 1}}
+		if f.productSet != "" {
+			rules = append(rules, map[string]any{"pos": 1, "type": "in", "action": "ACCEPT", "source": "+dc/" + f.productSet, "enable": 1})
+		}
+		write(rules)
+	case path == "/cluster/firewall/ipset":
+		write([]any{map[string]any{"name": "held"}})
 	default:
 		write([]any{})
 	}
@@ -87,11 +105,14 @@ func (f *fwSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 //   - a site that cannot be asked keeps its last state;
 //   - the next good pass brings the state back to ok, with one audit row;
 //   - a rule of somebody else that names a missing set never turns the state red;
+//   - a VM whose rule list names a group the cluster does not hold turns it red with the node and the VM named (spike
+//     V9: Proxmox then stops every firewall update on that node and still answers 200);
+//   - a product rule that names a missing set is a warning for the operator (one WARN line), the state stays ok;
 //   - the check writes nothing to Proxmox.
 func TestSyncReportsASiteWhoseFirewallIsNotEnforcing(t *testing.T) {
 	ctx := context.Background()
 	db := freshPG(t)
-	site := &fwSite{t: t, datacenter: 1, nftables: map[string]int{"n1": 1, "n2": 1}}
+	site := &fwSite{t: t, datacenter: 1, nftables: map[string]int{"n1": 1, "n2": 1}, vmGroup: "web"}
 	srv := httptest.NewServer(site)
 	t.Cleanup(srv.Close)
 
@@ -189,9 +210,10 @@ func TestSyncReportsASiteWhoseFirewallIsNotEnforcing(t *testing.T) {
 		t.Fatalf("before any sync the service carries %v", flag)
 	}
 
-	// 1. An enforcing site, with a foreign rule that names a missing set in its cluster rules: green and silent.
+	// 1. An enforcing site, with a foreign rule that names a missing set in its cluster rules and in a foreign group,
+	// and a VM that names a group the cluster holds: green and silent.
 	pass(nil)
-	if st, known := stored(); !known || !st.OK || st.Reason != "" || !st.At.Equal(now) {
+	if st, known := stored(); !known || !st.OK || st.Reason != "" || st.Warning != "" || !st.At.Equal(now) {
 		t.Fatalf("pass 1: stored %+v (known %v)", st, known)
 	}
 	if flag, _ := tenantSees(); flag == nil || flag["ok"] != true {
@@ -268,6 +290,48 @@ func TestSyncReportsASiteWhoseFirewallIsNotEnforcing(t *testing.T) {
 	if rows("FIREWALL_NOT_ENFORCED", 2); alerts() != 2 {
 		t.Fatalf("pass 7: %d alert lines, want 2", alerts())
 	}
+
+	// 8. The group the VM names is deleted (a hand delete, or a product bug): its node applies no firewall change any
+	// more. Red, with the node and the VM named, said once.
+	pass(func(f *fwSite) { f.vmGroup = "deleted-group" })
+	if st, _ = stored(); st.OK || !strings.Contains(st.Reason, "node n1 applies no firewall change") ||
+		!strings.Contains(st.Reason, "VM 101 (tenant-web) names the security group deleted-group") || strings.Contains(st.Reason, "n2") {
+		t.Fatalf("pass 8: stored %+v", st)
+	}
+	if flag, body := tenantSees(); flag == nil || flag["ok"] != false || strings.Contains(body, "tenant-web") {
+		t.Fatalf("pass 8: the tenant sees %v in %s", flag, body)
+	}
+	if rows("FIREWALL_NOT_ENFORCED", 3); alerts() != 3 {
+		t.Fatalf("pass 8: %d alert lines, want 3", alerts())
+	}
+
+	// 9. The reference is gone again, and a rule of the product's group names a set that is gone: Proxmox skips that
+	// rule alone. Enforcing, with the warning for the operator (one WARN line), never for the tenant.
+	pass(func(f *fwSite) { f.vmGroup, f.productSet = "web", "web-m" })
+	if st, _ = stored(); !st.OK || st.Reason != "" || !strings.Contains(st.Warning, "rule 1 of the security group web names the IP set web-m") ||
+		strings.Contains(st.Warning, "held") || strings.Contains(st.Warning, "foreign") || strings.Contains(st.Warning, "set gone") {
+		t.Fatalf("pass 9: stored %+v", st)
+	}
+	if flag, body := tenantSees(); flag == nil || flag["ok"] != true || strings.Contains(body, "web-m") {
+		t.Fatalf("pass 9: the tenant sees %v in %s", flag, body)
+	}
+	rows("FIREWALL_ENFORCED", 2)
+	warned := func() int { return strings.Count(logged.String(), "skips a rule of this product") }
+	if warned() != 1 {
+		t.Fatalf("pass 9: %d warning lines, want 1:\n%s", warned(), logged.String())
+	}
+
+	// 10. The same again: nothing said twice. 11. The set is made: the warning clears.
+	pass(nil)
+	if warned() != 1 || alerts() != 3 {
+		t.Fatalf("pass 10: %d warning lines, %d alert lines", warned(), alerts())
+	}
+	pass(func(f *fwSite) { f.productSet = "held" })
+	if st, _ = stored(); !st.OK || st.Warning != "" {
+		t.Fatalf("pass 11: stored %+v", st)
+	}
+	rows("FIREWALL_ENFORCED", 2)
+	rows("FIREWALL_NOT_ENFORCED", 3)
 	if len(site.writes) != 0 {
 		t.Fatalf("the check wrote to Proxmox: %v", site.writes)
 	}

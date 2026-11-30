@@ -103,7 +103,7 @@ sync/refresh afterward. Unrelated projects with a single owner are not blocked.
 | `Sys.Console` | HA resources and rules of protected servers (`/cluster/ha/*` checks it on `/`) |
 | `Pool.Allocate`, `Pool.Audit` | create, read, fill and delete project pools |
 | `VM.Allocate`, `VM.Clone` | clone templates into a project pool, delete VMs, convert snapshots to images |
-| `VM.Audit` | read VM config, status, snapshots and firewall |
+| `VM.Audit` | read VM config, status, snapshots and firewall (also the services sync's read of every VM's rule list for a group that is gone: `config.firewallEnforced`; a VM the token cannot see is not read) |
 | `VM.Config.CDROM`, `.CPU`, `.Cloudinit`, `.Disk`, `.HWType`, `.Memory`, `.Network`, `.Options` | flavor, cloud-init, disks, GPU `hostpciN`, NICs, VM firewall/ipset, tags |
 | `VM.Backup` | server backups: vzdump, restore and deleting an archive all check it on the VM, through its pool. The same check hides an archive of a VM that is gone from this token, which is why backups go with their server. On the backup store, `Datastore.AllocateSpace` (below) is the other half |
 | `VM.Console` | VNC and serial console |
