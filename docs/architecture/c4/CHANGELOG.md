@@ -17,6 +17,19 @@ remove them later. The order "end every running interval, then delete" is unchan
 
 **Diagrams updated:** none (no element or relation changes).
 
+## 2026-11-30: chart `proxcloud-sandbox` 0.2.1 pins a proxy image that drains (sandbox runtime, no new element)
+
+**What changed:** no component, container, route or relation. `images.proxy` of chart `proxcloud-sandbox` 0.2.1
+(`values.yaml`, the four goldens) moves from the build of `main` `fd0afa97` to the build of `main` `6948c22a`
+(`dev-6948c22`, by digest), the first that reads `DRAIN_TIMEOUT`. The chart's version stays 0.2.1, which is not
+published.
+
+**Why:** the entry "sandbox-proxy drains when it stops" below left the pin for a follow-up: the build of the change
+did not exist while the change was in review. With the old image the chart's `DRAIN_TIMEOUT=120s` was ignored (a
+20 s drain, a WebSocket cut at the SIGTERM), so the tag `proxcloud-sandbox-v0.2.1` waited for this.
+
+**Diagrams updated:** none (C2's chart label already says 0.2.1).
+
 ## 2026-11-30: PR #512, a platform run builds the function side of its sandboxes (off: no BOM pins the chart)
 
 **What changed:** no new container or component. Components "Platform installations" and "Platform runs" gain

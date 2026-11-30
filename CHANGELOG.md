@@ -338,12 +338,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - *What is still cut.* A request still open 120 s after the SIGTERM, about 125 s after the pod's delete. Every
     rollout of the proxy (a new image, a new function wake token) and every eviction or node drain of its node does
     that to the replicas it replaces.
-  - *Not yet in effect anywhere.* `images.proxy` of the chart is still the build of `fd0afa97`, which ignores
-    `DRAIN_TIMEOUT`: with it the pod has the `preStop` and the grace period but drains 20 s, and a WebSocket ends at
-    the SIGTERM. The pin moves to the first `main` build of this change in a follow-up before the tag
-    `proxcloud-sandbox-v0.2.1`; the platform BOM still pins 0.1.0 until C1. With functions off, 0.2.1 renders what
-    0.1.0 rendered but for the proxy image and these three lines of the proxy's Deployment, so the move rolls
-    sandbox-proxy and nothing else. An installer site takes it with its release's proxy image.
+  - *The chart's proxy image.* `images.proxy` of 0.2.1 is the build of `main` `6948c22a`, the first that reads
+    `DRAIN_TIMEOUT` (`dev-6948c22`, `sha256:89304af85df20d13b68d8fb39313276c664b146d0eb268209e909373811baa50`). The
+    build of `fd0afa97` that 0.2.0 pins ignores it: with that image the pod would have the `preStop` and the grace
+    period but drain 20 s, and a WebSocket would end at the SIGTERM. Between the two builds the proxy's own code
+    changed in the drain only; the image also takes `golang.org/x/net` 0.63.0 (#517).
+  - *Not yet in effect anywhere.* 0.2.1 is not published, and the platform BOM still pins 0.1.0 until C1. With
+    functions off, 0.2.1 renders what 0.1.0 rendered but for the proxy image and these three lines of the proxy's
+    Deployment, so the move rolls sandbox-proxy and nothing else. An installer site takes it with its release's
+    proxy image.
   - *Tests.* `TestStopServingWaitsForStreamsAndWebSockets` and `TestStopServingEndsAtTheDeadline`
     (`cmd/sandbox-proxy`, a real listener with a stream and a hijacked connection), `TestDrainFor`;
     `TestSandboxProxyDrains` renders the four chart examples and reads the installer manifest;
