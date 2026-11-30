@@ -60,7 +60,7 @@ reads, `project:cloud_resource:manage` for everything else. No new permission.
 | `DELETE /functions/{fn}` | Stop it and remove it (`202`) |
 | `GET /functions/{fn}/deployments` | Its deployments, newest first. Ten are kept, and the one that serves |
 | `POST /functions/{fn}/rollback` | `{deploymentId, registryAuth?}`: roll back to a deployment that once served |
-| `POST /functions/{fn}/action` | `{action: "suspend" \| "resume"}` |
+| `POST /functions/{fn}/action` | `{action: "suspend" \| "resume"}`. While it is suspended, a `PATCH` that makes a new deployment and a rollback answer `409` "the function is suspended: resume it first" (at zero instances a rollout would finish without running and serve); the scale settings may still change |
 | `GET /functions/{fn}/logs?tail=` | The newest log lines of its instances (200 by default, 5000 at most) |
 
 A function's `status` is derived: `DEPLOYING` (a rollout is in progress), `READY` (an instance is ready),
@@ -148,7 +148,9 @@ functions is also held to the provider's `maxFunctions`.
   portal lets wake a function is never refused by the namespace's own quota.
 - Checked at a create, at an update or rollback that raises what the function holds, and at a resume (`429`).
   A change that does not raise it is never refused, so a project over a quota that was lowered can still make
-  its functions smaller or delete them. Of several creates at the limit only as many as fit succeed.
+  its functions smaller or delete them. A suspended function is made smaller only after its resume, and the resume
+  is held to the quota: one that does not fit until it is smaller waits for the operator to raise the quota, or is
+  deleted. Of several creates at the limit only as many as fit succeed.
 - The namespace's ResourceQuota `proxcloud-function` is written from the same three numbers before anything
   may start an instance (a create, a deployment, a change of the scale settings, a resume). It is the backstop:
   at the limit a rollout's one extra instance does not fit, the new deployment fails with "the instance could

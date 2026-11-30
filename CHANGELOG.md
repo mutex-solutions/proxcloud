@@ -197,6 +197,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Functions: a deployment or rollback of a suspended function became the serving one without ever running
+  (finding F1 of the review of #513).** A suspended function is applied at zero instances, and a rollout at zero
+  instances finishes at once: the rollout was recorded active with no image digest, the deployment that served was
+  marked superseded, and `lastError` stayed empty. A `PATCH` to an image that never pulls, on a suspended function,
+  left that image serving at the next wake. Not reachable on a site yet: no BOM switches functions on.
+  - *The change.* `startDeployment` (`internal/platform/project/cloud_function_deploy.go`) does not claim a suspended
+    function (`suspended` is not `true` in the claim's filter), so a `PATCH` that makes a new deployment and a
+    rollback answer `409` "the function is suspended: resume it first", with nothing recorded, claimed or sent to the
+    cluster. A `PATCH` of the scale settings alone is still taken. The other order is closed too: a suspend now
+    writes its record only while no rollout is claimed (`functionAction`), where it checked only the copy it read at
+    the start of the request.
+  - *The cost.* A suspended function over a quota the operator lowered can no longer be made smaller (a new size is
+    a deployment) to fit its resume: the operator raises the quota, or the function is deleted. Lowering its
+    `maxInstances`, a scale setting, still lowers what it holds.
+  - *Tests.* `TestFunctionSuspendedDeploysNothing` (`internal/platform/project`, `-tags=integration`) suspends, then
+    expects `409` for a deploying `PATCH` and a rollback, no change to the record, the deployments or the cluster,
+    `200` for an `idleSeconds` change, a refused claim from a copy read before the suspend, and after a resume a
+    rollout on one warm instance; then a suspend whose function is claimed between its read and its write answers
+    `409`. It fails with either half of the change taken out. `TestFunctionQuota` and `TestFunctionUsageGates`
+    deployed a suspended function on the way and now resume it first. `docs/managed-functions.md` (the route table,
+    Quota).
+
 - **Functions: the deploy sync's namespace sweep could delete the namespace of a create in progress (finding 4 of
   the review of #518).** The sweep asked "does the project have a function record?" and then deleted the namespace;
   a create that made the namespace before the question and wrote its record after it lost its Deployment with the

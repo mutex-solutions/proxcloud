@@ -109,7 +109,10 @@ func (h *Handler) startDeployment(ctx context.Context, fs *function.Service, fn 
 	if fn.RegistryAuth != nil {
 		registryBasis = fn.RegistryAuth.Version
 	}
-	claim := pgdoc.M{"_id": fn.ID, "deployingId": nil, "secretsVersion": basis, "registryAuth.version": registryBasis}
+	// Nor is a suspended function claimed: at zero instances the rollout would finish at once and serve, never run.
+	// A deploying PATCH and a rollback answer 409 here (errFunctionSuspended); a suspend that read the function before
+	// this claim refuses on it in functionAction.
+	claim := pgdoc.M{"_id": fn.ID, "deployingId": nil, "suspended": pgdoc.M{"$ne": true}, "secretsVersion": basis, "registryAuth.version": registryBasis}
 	set := pgdoc.M{"deployingId": dep.ID, "deploySeq": dep.Seq, "updatedAt": now}
 	changes := snap.SecretsVersion != fn.SecretsVersion
 	if changes {
@@ -134,8 +137,11 @@ func (h *Handler) startDeployment(ctx context.Context, fs *function.Service, fn 
 			return err
 		}
 		if !won {
-			if exists, err := h.fns.Exists(tc, pgdoc.M{"_id": fn.ID}); err == nil && !exists {
+			var cur functionDoc
+			if found, err := h.fns.Get(tc, fn.ID, &cur); err == nil && !found {
 				return function.ErrNotFound
+			} else if err == nil && cur.Suspended {
+				return errFunctionSuspended
 			}
 			return errFunctionBusy
 		}

@@ -4,6 +4,24 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-11-30: a suspended function is not deployed (functions, no new element)
+
+**What changed:** no component, container, route or relation.
+
+- `Handler.startDeployment` (`internal/platform/project/cloud_function_deploy.go`): the rollout claim also requires
+  the record not suspended; a lost claim on a suspended function is `errFunctionSuspended` (`409`). A deploying
+  `PATCH` and a rollback of a suspended function are refused there.
+- `Handler.functionAction` (`internal/platform/project/cloud_function.go`): a suspend writes its record only while
+  no rollout is claimed (`deployingId` absent in the write's filter).
+- Tests: `TestFunctionSuspendedDeploysNothing` (integration), `TestFunctionHTTPError`.
+- `docs/managed-functions.md` (the route table).
+
+**Why:** finding F1 of the review of #513. A rollout at zero instances finishes at once, so a deployment or rollback
+of a suspended function became the serving one without running. The guard sits in the claim that every rollout
+takes, and the suspend's write takes the same record condition from the other side, so the two never cross.
+
+**Diagrams updated:** none (no element of C1 to C3 moves).
+
 ## 2026-11-30: the function namespace sweep and a create are serialized (functions, no new element)
 
 **What changed:** no component, container, route or relation.
