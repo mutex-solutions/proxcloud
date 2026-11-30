@@ -22,6 +22,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/templateupdates"
 )
 
@@ -182,6 +183,20 @@ func (x *acq) renderInput() RenderInput {
 		if rs.Mode == SandboxSeparate {
 			for _, g := range sp.sandboxGroups() {
 				rs.Groups = append(rs.Groups, RenderNodeGroup{Name: g.Name, Nodes: g.Nodes, Count: g.Count, Cores: g.Cores, MemoryMiB: g.MemoryMiB, DiskGiB: g.DiskGiB})
+			}
+		}
+		// Functions: what the settings ask for, and the version of the token a run has written into the cluster.
+		// Never under a BOM whose sandbox chart has none (sandboxAccess refuses the run there).
+		if fn := sp.functions(); fn != nil && x.full != nil && functionsChartProblem(sp, x.full) == "" {
+			if p, err := parsePortal(fn.PortalURL); err == nil {
+				rf := &RenderFunctions{WakeURL: p.wakeURL, PortalCA: fn.PortalCA}
+				if rs.Mode == SandboxSeparate && p.addr.IsValid() {
+					rf.PortalAddress, rf.PortalPort = p.addr.String(), p.port
+				}
+				if st := x.in.Status.Sandbox; st != nil && st.Functions != nil {
+					rf.TokenVersion = st.Functions.TokenVersion
+				}
+				rs.Functions = rf
 			}
 		}
 		in.Sandbox = rs
@@ -1178,6 +1193,10 @@ func (x *acq) cluster(ctx context.Context) error {
 		note += machineNote + appNote
 		return waiting(CodeControlPlaneTimeout, "%d of %d machines are Running (%d exist); control plane initialized: %t.%s", running, total, len(machines), initialized, clip(note))
 	}
+	// After an off of the shared group: what neither ArgoCD nor Cluster API takes away, before the access goes.
+	if err := x.sandboxGroupGone(ctx, seed); err != nil {
+		return err
+	}
 	if err := x.sandboxSettled(ctx); err != nil {
 		return err
 	}
@@ -1465,6 +1484,16 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 	}
 	if err := x.sandboxCertificate(ctx, wl); err != nil {
 		return err
+	}
+	// The wake token of functions before the sandbox chart's wave, and the Applications rendered again after it: the
+	// functions block is in the chart's values only once the token's Secret is on the cluster.
+	if x.in.Spec.sandboxMode() == SandboxShared {
+		if err := x.functionWake(ctx, wl); err != nil {
+			return err
+		}
+		if apps, err = x.apps(ClusterWorkload); err != nil {
+			return err
+		}
 	}
 	err = x.waves(ctx, seed, wl, apps, waveStall, func(wave int) error {
 		if wave == first {
@@ -2043,6 +2072,10 @@ func AdoptProvider(rows []map[string]any, body map[string]any) (map[string]any, 
 			at = next
 		}
 		at[path[len(path)-1]] = v
+	}
+	// Sandboxes are built again: the row has a placement, and the caller stores its kubeconfig (SandboxProviderOff).
+	if sb, ok := dig(found, "config", "sandbox").(map[string]any); ok {
+		delete(sb, externalservice.SandboxOffSinceKey)
 	}
 	offered, _ := dig(body, "config", "cluster", "versions").(map[string]any)
 	for version, line := range offered {

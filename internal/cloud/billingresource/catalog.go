@@ -21,5 +21,6 @@ func Catalog() []*billingapi.BillingResourceType {
 		serverSnapshotType(),
 		sandboxType(),
 		sandboxSnapshotType(),
+		functionType(),
 	}
 }

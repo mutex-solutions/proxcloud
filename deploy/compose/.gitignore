@@ -4,3 +4,6 @@
 cf-token
 operator-password
 backups/
+# TLS mode internal: the site CA and the certificate issued from it.
+portal-ca.*
+traefik-tls/

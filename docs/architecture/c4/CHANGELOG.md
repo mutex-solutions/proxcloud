@@ -4,6 +4,853 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-11-30: an off of shared deletes the projects' function namespaces (platform runs, no new element)
+
+**What changed:** no new container, component or relation. Component "Platform runs":
+`sandboxProjectNamespacesGone` (`internal/platformlife/sandbox_off.go`) deletes, in an off of placement `shared`,
+the provider's `fn-<project>` namespaces beside its `sb-<project>` ones, on the relation it already used (the
+platform's own identity to the platform cluster), selected by the same labels and the name rule.
+
+**Why:** fix P2 of the v0.13.0 plan. The function namespaces were left on the platform cluster after the off, and
+with functions off the sandbox chart's policy refuses the portal's identity any write in `fn-*`, so nothing could
+remove them later. The order "end every running interval, then delete" is unchanged.
+
+**Diagrams updated:** none (no element or relation changes).
+
+## 2026-11-30: a suspended function is not deployed, a rollback and the function quota are bounded (functions, no new element)
+
+**What changed:** no component, container, route or relation.
+
+- `Handler.startDeployment` (`internal/platform/project/cloud_function_deploy.go`): the rollout claim also requires
+  the record not suspended; a lost claim on a suspended function is `errFunctionSuspended` (`409`). A deploying
+  `PATCH` and a rollback of a suspended function are refused there.
+- `Handler.functionAction` (`internal/platform/project/cloud_function.go`): a suspend writes its record only while
+  no rollout is claimed (`deployingId` absent in the write's filter).
+- `Handler.functionRollback`: the deployment's size is checked against the provider's limits of today with
+  `function.CheckSize` (`internal/cloud/function/function.go`, split out of `Spec.Validate`).
+- `sandbox.MaxFunctionQuota` (`internal/cloud/sandbox/config.go`) caps each number of a function quota:
+  `normalizeFunctionQuota` (`internal/platform/admin/projectquota.go`) refuses a project's above it (`400`), and
+  `FunctionsConfig.Validate` a provider's `projectQuota` above it.
+- Tests: `TestFunctionSuspendedDeploysNothing`, `TestFunctionRollbackHeldToTodaysLimits` (integration),
+  `TestFunctionHTTPError`, `TestNormalizeFunctionQuota`, `TestFunctionsConfig`.
+- `docs/managed-functions.md` (the route table, rollback, Quota), `docs/api.md` (function quota).
+
+**Why:** findings F1, F3 and F4 of the review of #513. A rollout at zero instances finishes at once, so a deployment or
+rollback of a suspended function became the serving one without running. The guard sits in the claim that every
+rollout takes, and the suspend's write takes the same record condition from the other side, so the two never cross.
+A rollback skipped the per-function size check an update makes. A quota of more than about 9.2e15 vCPUs overflowed
+the quota check.
+
+**Diagrams updated:** none (no element of C1 to C3 moves).
+
+## 2026-11-30: only a platform run stores a function wake token (admin API, no new element)
+
+**What changed:** no component, container, route or relation.
+
+- `createExternalService` and `applyServiceConnectionBody` (`internal/platform/admin/externalservicemut.go`) refuse a
+  `secret` carrying `functionWakeToken` (`platformOnlySecretErr`, `400`) before anything is merged or written. The
+  relation "Platform run to the provider rows" (`admin.PlatformFunctionWakeToken`) is now the only writer of the key.
+- Tests: `TestProviderAPIRefusesTheFunctionWakeToken`, integration `TestAdminFunctionGate`.
+- `docs/api.md`, `docs/managed-services.md`.
+
+**Why:** finding 7 of the review of #518 (plan v0.13.0, P7). A token written by hand onto a sandbox provider whose
+chart has no function objects let a proxy that holds it report and open the functions gate. With the decision that
+the token is minted once and replaced only by `rotateFunctionWakeToken`, the operator's way to a new token is that
+apply.
+
+**Diagrams updated:** none; no element of C1 to C3 moves.
+
+## 2026-11-30: chart `proxcloud-sandbox` 0.2.1 pins a proxy image that drains (sandbox runtime, no new element)
+
+**What changed:** no component, container, route or relation. `images.proxy` of chart `proxcloud-sandbox` 0.2.1
+(`values.yaml`, the four goldens) moves from the build of `main` `fd0afa97` to the build of `main` `6948c22a`
+(`dev-6948c22`, by digest), the first that reads `DRAIN_TIMEOUT`. The chart's version stays 0.2.1, which is not
+published.
+
+**Why:** the entry "sandbox-proxy drains when it stops" below left the pin for a follow-up: the build of the change
+did not exist while the change was in review. With the old image the chart's `DRAIN_TIMEOUT=120s` was ignored (a
+20 s drain, a WebSocket cut at the SIGTERM), so the tag `proxcloud-sandbox-v0.2.1` waited for this.
+
+**Diagrams updated:** none (C2's chart label already says 0.2.1).
+
+## 2026-11-30: PR #512, a platform run builds the function side of its sandboxes (off: no BOM pins the chart)
+
+**What changed:** no new container or component. Components "Platform installations" and "Platform runs" gain
+`internal/platformlife/sandbox_functions.go` (new):
+
+- `spec.sandbox.functions {enabled, portalURL, portalCA}` and `status.sandbox.functions {portalURL, portalCA,
+  tokenVersion}` (`portalCA` as its sha256)
+  on the installation; `functionWake {token, version}` in `platformSecret`, the token sealed.
+- Platform run to the cluster that runs the sandbox chart: one more Secret, `sandbox-system/sandbox-proxy-wake`
+  (the functions' wake token), written before the chart's values carry `functions`, and deleted when functions are
+  switched off.
+- Platform run to the provider rows: `secret.functionWakeToken` of the sandbox provider
+  (`admin.PlatformFunctionWakeToken`, through `Runner.FunctionWakeToken`), and with placement `separate`
+  `config.sandbox.portal {address, port}` of the Proxmox provider, which the provider sync already reads for the
+  fence and the isolation rules.
+- Platform run to the functions API, two calls behind `Runner.FunctionsExist` and `Runner.EndFunctions` (whether the
+  sandbox provider holds a function record; end every running interval in the records before a cluster is
+  deleted), wired to the project handler's `FunctionsExist` and `EndFunctions` in `cmd/api` (`wireFunctionRecords`).
+  The admin handler gets the same read for the save of functions off, and `ForgetFunctionTokens` after a run
+  stored a token.
+- Platform run and save to the sandbox provider row: a read of `config.sandbox.functions.enabled`; functions off
+  is refused while it is on.
+- Check and save to the portal's own API address: one TLS connection to `portalURL` (Check row
+  `functions-portal`), which verifies the certificate as sandbox-proxy would.
+- `plan.go`: the row of a feature component's chart move is made per installation (`featureRows`), and the plan of
+  the settings gains the row `sandbox-functions` (on, off, another portal URL, another portalCA).
+- Run start: `rotateFunctionWakeToken` on `POST …/runs` (`Run.RotateFunctionWake`); without it an apply keeps the
+  token, so the proxy is not replaced.
+
+**Why:** functions run on the sandbox machines behind sandbox-proxy, which must reach the portal with a token of its
+own to wake a function and to report activity. On the managed platform nothing wrote a wake URL, a token or a path
+through the fence. The token is a second one because the sandbox wake token staying empty is what keeps autoResume
+refused there. The functions spike (2026-11-29) added three: every replacement of a proxy replica cut every open
+stream (S1-a), so the token is minted once and replaced only on request; a portal whose certificate the proxy
+cannot verify, as compose TLS mode `internal` before its site CA (S0-a, #559), is refused at the save and in the
+Check; and placement `separate` could not be built on the lab, so v0.13.0 offers functions with `shared` only.
+
+**Diagrams updated:** none (no element of C1 to C3 is added; the relations above are between existing elements).
+`c3-components.md`: the file lists of the two components.
+
+## 2026-11-30: Compose TLS mode `internal` serves a certificate of the site's own CA (deployment, no new element)
+
+**What changed:** no container, component or relation. In the one-host Compose install (`deploy/compose`), TLS
+mode `internal`:
+
+- `proxcloud-up.sh` makes a CA for the site once (`portal-ca.crt`, `portal-ca.key`, mode 600 next to `.env`, never
+  mounted) and issues Traefik's certificate for the four hostnames from it (`traefik-tls/portal.pem`), again only
+  when it is missing, names other hostnames, does not verify against the CA or ends within 90 days; `backup`
+  copies the CA.
+- `traefik-internal` reads that certificate as its default through a file provider (`traefik-internal.yaml`,
+  `./traefik-tls` read-only), and carries its fingerprint as a label (`PORTAL_CERT_SHA256` in `.env`), so a new
+  certificate recreates it. It no longer mounts the ACME volume. The ACME modes are unchanged.
+- Tests: `deploy/tests/test_compose_production.py` (the CA and the certificate across install, upgrade, backup,
+  a hostname change and a near end; the Compose model of each mode; `openssl` required by `internal` only).
+
+**Why:** spike S5, finding S0-a. Traefik's own certificate named none of the hostnames and changed after restarts,
+so no portal CA could let the sandbox proxy verify the portal, and browsers had to accept each new one. What a
+client trusts is now one file that stays.
+
+**Diagrams updated:** none (no element of C1 to C3 moves; the sentence on the Compose install in
+`c2-containers.md` stays true).
+
+## 2026-11-30: a start still pulling its image is left to finish (functions, no new element)
+
+**What changed:** no component, container, route or relation.
+
+- `Handler.settleReadiness` (`internal/platform/project/cloud_function_deploy.go`): before it ends a running
+  interval that has had no ready instance on two runs, it asks the cluster for the function's status (one more
+  `get deployments` and `list pods`, rights the portal identity already uses, only for a function about to be
+  ended). While the status reason is `pulling the image and starting the container`, the interval is left until
+  `functionRolloutBound` (130 s) after the newest such pod was made.
+- `function.Status` (`internal/cloud/function/service.go`) gains `StartingSince` (not marshalled), read from the
+  pods' `creationTimestamp` by `podReason`.
+- Tests: `TestFunctionStartStillPullingIsNotEndedEarly` (integration, a clock of the test's),
+  `TestStatusSaysSinceWhenAnInstanceIsStarting`.
+- `docs/managed-functions.md` ("A start that never serves"), `web/client/src/docs/content/guides/functions.md`.
+
+**Why:** finding 1 of the review of #518 (plan v0.13.0, P8, written as a defensive fix: the spike's PULL item did
+not run). A wake onto a machine without the image was ended 60 to 120 s after it began, while a pull can take
+127 s, and the next request started it over. The bound is the one a rollout gives an instance, since an image that
+deployed was pulled within it.
+
+**Diagrams updated:** `c3-components.md`, the "Functions, portal side" row (`functionDeploySync`'s sentence); no
+element of C1 to C3 moves.
+
+## 2026-11-30: sandbox-proxy drains when it stops (sandbox runtime, no new element)
+
+**What changed:** no component, container, route or relation.
+
+- `cmd/sandbox-proxy` `serve`: on SIGTERM it closes the listener and waits up to `DRAIN_TIMEOUT` (`drainFor`, 20 s
+  when unset) for the requests in flight, counted by `counted` so that an upgraded connection (a WebSocket) is waited
+  for too (`stopServing`); before, a fixed 20 s for `http.Server.Shutdown`, which waits for neither.
+- Chart `proxcloud-sandbox` 0.2.1 (`templates/proxy.yaml`) and `deploy/sandbox-cluster/sandbox-proxy.yaml`: the proxy
+  container's `preStop` sleep of 5 s, `DRAIN_TIMEOUT=120s`, `terminationGracePeriodSeconds: 135`.
+- Tests: `TestStopServingWaitsForStreamsAndWebSockets`, `TestStopServingEndsAtTheDeadline`, `TestDrainFor`,
+  `TestSandboxProxyDrains`; the goldens and `TestSandboxChartWithoutFunctionsIsChart010` allow the three lines.
+- `docs/managed-sandbox.md` §4.1, `docs/managed-functions.md` (known limits); C2's chart label says 0.2.1, and its
+  chart row (which still said 0.1.0 was not published) lists 0.1.0 and 0.2.0 as published and 0.2.1 as not yet.
+
+**Why:** spike S1-a of v0.13.0. Every rollout of the proxy cut every open sandbox stream 20 s after the SIGTERM and
+refused new connections for up to a second, because the listener closed while the pod was still an endpoint and the
+wait ended at 20 s. A stream still open 120 s after the SIGTERM is still cut. The chart's proxy image reads
+`DRAIN_TIMEOUT` only once its pin moves to a build of this change, before the tag `proxcloud-sandbox-v0.2.1`.
+
+**Diagrams updated:** C2 (the chart's version in the CI and artifacts view).
+
+## 2026-11-30: the function namespace sweep and a create are serialized (functions, no new element)
+
+**What changed:** no component, container, route or relation.
+
+- `Handler.sweepNamespaces` (`internal/platform/project/cloud_function_deploy.go`): each namespace is decided and
+  deleted in a PostgreSQL transaction holding the advisory lock `function-quota:<project>`.
+- `Handler.functionCreate` (`internal/platform/project/cloud_function.go`): the namespace and its quota are made
+  inside the transaction that checks the quota and writes the host, the record and the row, under that same lock
+  (taken by `reserveFunction`); the separate quota check before the namespace is gone.
+- `function.Service.EnsureNamespace` (`internal/cloud/function/service.go`): reads the namespace first and, while it
+  carries a `deletionTimestamp`, waits (1 s steps, 30 s at most) before applying it. One more `get namespaces` per
+  call, a right the portal identity already uses for `DeleteNamespace`.
+- Tests: `TestFunctionSweepAndCreateCross` (integration), `TestEnsureNamespaceWaitsForADeleteToFinish`;
+  `TestFunctionQuota`'s concurrent creates now expect only the two that fit to reach the cluster.
+- `docs/managed-functions.md` (`functionDeploySync`).
+
+**Why:** finding 4 of the review of #518. The sweep's "no record, so delete" and a create's "namespace, then record"
+could cross: the create failed at its Deployment, or lost it with the namespace after answering 200. A rule by the
+namespace's age cannot close it (the race needs a namespace older than the 10-minute rule), so the two now share the
+project's lock, and a create that follows a delete waits for the namespace to be gone instead of writing into one
+that is being terminated. The cost: a create holds that lock, and a transaction, through its namespace calls.
+
+**Diagrams updated:** none (no element of C1 to C3 moves).
+
+## 2026-11-30: the function meter (v0.13.0, nothing to charge until functions can be switched on)
+
+**What changed**
+
+- Component C3c **Metering and billing** gains a billing resource provider, `FunctionProvider`
+  (`internal/cloud/billingresource/function.go`), type `function` in `Catalog()` and in the charge job's registry
+  (`cmd/api/main.go`). It reads the `FUNCTION` cloud row the portal's functions component writes
+  (`functionRowData`: counts, size, `runningSince`, `readyAt`, `stoppedAt`, `endedIntervals`) and is the first
+  user of the engine's running-intervals fields: `chargeFrom`, `variableRate`, and each ended interval as an
+  `earlierInterval` resource; not eligible while a start has not served; nothing for an interval that ended
+  before the bill's cycle.
+- **A new relation: the charge reads a sandbox provider's meter heartbeat.** `Service.billingResources`
+  (`internal/platform/billingjob/billingjob.go`) writes off the `function` resources of a sandbox provider whose
+  `meterState.lastOkAt`, stamped by `functionDeploySync`, is older than `cloud.MeterStaleAfter`. Until now only
+  Proxmox providers' heartbeats were read.
+- **The month-end forecast** (`billingjob/forecast.go`) passes `chargeFrom` and `variableRate` on, skips earlier
+  intervals, and ends a running function at the end of its idle time, read from its record in `functions` and
+  the provider's functions block (the reaper's rule, `function.EffectiveFloor`).
+- **The seed** (`deploy/seed/price-plan-seed.json`) has the rule `function: CPU + RAM per minute` (vcpus 0.00142,
+  ram_gb 0.00018), and `seed-operator.py` writes `function` rules.
+
+**Why**
+
+Plan v0.13.0, B3: functions bill per minute while instances run, on one item per function, with the money rules
+of the plan's check (K20 a start that never served, K21c a cluster nobody sees, K24 deletion, K27 forecast and
+invoice line) at the price the owner decided on 2026-11-28.
+
+**Diagrams**
+
+- `c3-components.md` C3c: the rows "Staleness policy" and "Billing resources" name the function provider and the
+  sandbox provider's heartbeat. C3e: the rows "Functions, cluster side" and "Functions, portal side" no longer say
+  that billing is not built.
+- `c4-code.md` C4.4: the registry row names `function`, and a row for `FunctionProvider`. No diagram changes:
+  the provider sits in the existing "billingresource providers" and "billingresource registry" nodes.
+
+## 2026-11-30: functions are off under the external billing provider (#552, finding 5 of the review of #518, no new element)
+
+**What changed:** no component, container, route, job or relation.
+
+- `internal/platform/project/cloud_function.go`: `functionsOffered` becomes a method of the handler and also answers
+  false while billing is the external provider, which `SetFunctionBillingExternal` sets (`cmd/api/main.go`, from
+  `PROXCLOUD_BILLING_PROVIDER`). Its callers are unchanged in what they do with the answer: the routes (`functionCaller`,
+  `functionOf`), the wake, scaling on load, the reaper, the deploy sync's restore and the quota answer.
+- `internal/platform/project/clientcloud.go`: `projectServices` drops the functions block under it, so the console's
+  menu entry hides with the routes.
+- Tests: `TestFunctionOffStopsEverything`, `TestFunctionOffRule`, `TestFunctionSyncRestoresAndSweeps`,
+  `TestFunctionQuota` (`-tags=integration`).
+- `docs/managed-functions.md` (the off table, the switching-on list), [c3-components.md](c3-components.md) (C3e: the
+  off rule).
+
+**Why:** the provider save refuses the functions block under the external billing provider, which is not sent a
+function's running intervals and would bill its idle time. A portal switched to it while a block was on kept its
+functions running until the provider was saved again. Making the external provider a state of the existing off rule
+puts the stop in the one predicate every function path already asks, so the reaper, the wake and the routes cannot
+disagree about it.
+
+**Diagrams updated:** none (no element of C1 to C4 moves). [c3-components.md](c3-components.md): the C3e row's off
+rule.
+
+## 2026-11-30: the rollout poller of a function is handed its period and bound (#554, test harness, no new element)
+
+**What changed:** no component, container, route or relation.
+
+- `startDeployment` (`internal/platform/project/cloud_function_deploy.go`) reads `functionPollEvery` and
+  `rolloutTime(functionRolloutBound, instances)` where it starts the poller, in the request's goroutine, and passes
+  them to `watchDeployment(fs, dep, bound, period)`. The poller reads no package variable. The values are the same.
+- `.github/workflows/test.yml`: the function integration line runs with `-race`. `docs/testing.md` lists it.
+
+**Why:** the tests set and restore those two variables (`newFnEnv`) while a poller started by the same or an earlier
+test read them, so `go test -race` failed every function test (finding 3 of the review of #518). Per-handler fields
+were not taken: the poller would still read them, and two tests change them in the middle
+(`TestFunctionPollerAndBackstop`, `TestFunctionScaleRolloutTime`).
+
+**Diagrams updated:** none. [c3-components.md](c3-components.md) names `watchDeployment` without its parameters.
+
+## 2026-11-30: PR #510, the sandbox chart carries the function objects (off: `functions.enabled` is false and nothing pins 0.2.0)
+
+**What changed**
+
+- Chart `proxcloud-sandbox` (`deploy/charts/proxcloud-sandbox`, 0.2.0 in the source): behind the value
+  `functions.enabled`, default false. Off, the render is 0.1.0's but for the proxy image (the build of `main`
+  `fd0afa97`, which holds the function mode of #494).
+- Trust boundary, the portal's sandbox identity on the sandbox cluster: a second namespaced role,
+  `proxcloud-function-namespace` (Deployments, their scale, Secrets write-only, pod lists, logs, the quota; no exec, no
+  Sandbox kind). Mode shared: bound per `fn-*` namespace, and the RoleBinding policy holds each of the two roles to
+  its prefix. Mode separate: cluster-wide rules, held by the new policy `proxcloud-function-objects` (both modes) to
+  `fn-*` tenant namespaces and to Secrets of type `Opaque` or `kubernetes.io/dockerconfigjson`.
+- The pod policy gains two rules that hold in `fn-*` alone: no mounted service account token, no volume.
+- New policy `function-tenant-egress-internet`: internet egress for pods of a namespace labelled as a tenant and as a
+  function tenant, under the guardrail's denies.
+- Component `Sandbox proxy` in the chart: `FUNCTION_DOMAIN`, `PROXCLOUD_FUNCTION_WAKE_URL`, a cluster-wide list of
+  Deployments, the portal's CA through `SSL_CERT_FILE`, and the wake token's version as a pod template annotation.
+- No container, route, collection or job is added, and the platform BOM is not touched.
+
+**Why**
+
+- Serverless functions (v0.13.0) run as Deployments the portal's identity writes, so that identity needs rights on
+  Deployments and Secrets it never had. A second role bound only in `fn-*` keeps a stolen token from gaining Secret
+  writes in sandbox namespaces or exec in function namespaces. In mode separate no RoleBinding narrows the identity,
+  and a Deployment in the release namespace would be a pod outside gVisor that could mount the proxy's key: an
+  admission policy is the only place to refuse it.
+- A function pod has no reason for a token or a volume, and a volume is how a Secret or a host path would reach it.
+- The proxy reads its token once at start and the token is written outside the chart: without the version on the
+  pod template a rotated token would leave every wake answered 401.
+
+**Diagrams updated:** c2-containers.md (the chart's node; trust boundaries: the row of the portal's identity in a
+function namespace, Planned); c3-components.md (the status of the row "Functions, cluster side": the role it binds is
+in the chart's source).
+
+## 2026-11-30: no function service for a sandbox provider with no placement (#553, functions, no new element)
+
+**What changed:** no component, container, route or relation.
+
+- `internal/platform/project/cloud_function.go`: `functionSvc` returns `errNoPlacement` (an `ErrDisabled`) with the
+  provider, and builds no service, when `SandboxOffSince` reports no placement. `functionOf` takes that as a function
+  read from its records (`c.fs` nil); `functionLive`, `functionDelete` and `functionLogs` ask no cluster then.
+- `internal/platform/project/cloud_function_scale.go`: `DeleteProjectFunctions` skips the namespace delete for such a
+  provider and drops the records and rows as before; the reaper logs nothing for it; a wake of one of its functions
+  is `403`, as where functions are off.
+- `internal/platform/project/cloud_function_deploy.go`: the deploy sync's pass over stuck rollouts logs nothing for
+  such a provider and leaves the rollout to a run with a placement.
+- `internal/platform/project/cloud_function_integration_test.go`: `TestFunctionNoPlacement`.
+
+**Why:** the off of sandboxes takes the provider's identity away, and the function side still built a service from
+it for every call. Each tenant call of a function route logged an ERROR (drills of v0.12.0-rc.3 and v0.12.0), and a
+project with a function on that provider could not be deleted. The sandbox side already treats such a provider as
+holding nothing on a cluster (2026-11-28, #524); the function side now does the same, at the one function every
+caller goes through.
+
+**Diagrams updated:** `c3-components.md` (C3e: the row "Functions, portal side", one sentence).
+
+## 2026-11-30: a provider keeps at most 64 records of sandbox-proxy replicas (finding 6 of the review of #518)
+
+**What changed:** no component, container, route, job or relation. In C3e **Functions, portal side**,
+`internal/platform/project/cloud_function_proxies.go` gets `fnProxyMax` (64) beside `FunctionProxyWindow`, and
+`recordProxy`, through which the activity route now writes a replica's report: after the write it deletes the
+provider's `function_proxies` records past its 64 newest by report time. The collection of the entry below is
+therefore "the last complete report of each proxy replica per provider, kept 90 seconds, at most 64 per provider".
+
+**Why:** a record's id carries the replica name the report gives, and nothing bounded the names, so a holder of the
+provider's function wake token could add a record with every report for the 90-second window. A real proxy runs a
+few replicas and keeps reporting, so its records are the newest and never the ones dropped.
+
+**Diagrams updated:** none; no element or relation changes.
+
+## 2026-11-29: functions scale to zero and wake, and two jobs keep record and cluster equal (#518, v0.13.0, cannot be switched on)
+
+**What changed**
+
+- Component C3e **Functions, portal side** grows the half that acts by itself, in
+  `internal/platform/project/cloud_function_scale.go` (the wake and activity routes, scaling on load, the reaper),
+  `cloud_function_deploy.go` (the deploy sync) and the new `cloud_function_proxies.go` (what the portal knows of
+  the proxy's replicas, and the token lookup). One function, `scale`, stays the only writer of a function's
+  instance count; the reaper, the wake, the load and the sync all go through it.
+- **A new relation: `sandbox-proxy` calls the portal** on `POST /api/v1/internal/functions/{id}/wake` and
+  `POST /api/v1/internal/functions/activity`, in the main router beside the sandbox wake route and public in
+  `pkg/auth` (no user credential). The trust boundary row "sandbox-proxy to the function routes" moves from
+  Planned to Implemented on the portal's side: the bearer is the provider's `secret.functionWakeToken`
+  (`sandbox.Config.FunctionWakeToken`, now read by `ExternalService.SandboxConfig`), compared in constant time
+  against every provider before any lookup, and never `proxyWakeToken`. Nothing mints that token yet.
+- **Two scheduler jobs**: `functionReaper` (every 15 s, lock held 10 s at least) and `functionDeploySync` (every
+  minute at second 20, between the sandbox read at 10 and the charge at 30), with the debug triggers
+  `run-function-reaper` and `run-function-deploy-sync`.
+- **New data**: collection `function_proxies` (the last complete report of each proxy replica per provider, kept
+  90 seconds, and the reaper's own last run); on a function record `readyAt` and `unreadyAt` per running interval
+  and the four marks of scaling on load; `readyAt` on the `FUNCTION` cloud row. The deploy sync stamps the
+  provider's `meterState.lastOkAt` after each good list of its Deployments.
+- **The gate replaces the outright refusal** in `internal/platform/admin/sandboxprovider.go`
+  (`checkFunctionsEnabled`, `functionGates`): the functions block is accepted while the job scheduler is on, a
+  sealing key is configured, a proxy of the provider reported within 90 seconds (asked at the switch) and billing
+  is not external. The release check lists the rows where the function side exists.
+- `function.Service.Namespaces` lists a provider's function namespaces, for the sweep of the ones nothing on
+  record needs.
+- The MCP tenant toolset gains nine function tools (`internal/platform/mcp/tools_client.go`); a tool parameter
+  can now send a body field as null (`param.nulls`), which is how stored registry credentials are removed.
+- No new container, no new external system, no new network path from the portal: the proxy's calls come in on
+  the portal's existing listener.
+
+**Why**
+
+- Without a reaper a function never stops and without a wake a stopped one never starts: this is what makes a
+  function a function. It is also where the money is decided, since a function is billed for the time it is
+  recorded as running. Hence the rules that have no counterpart for a VM: a start that never had a ready instance
+  is no running interval at all; a stop is recorded even when the cluster does not take it; a reaper that was
+  away ends an interval when its idle time ran out, not when it came back; after "off" nothing runs within one
+  period.
+- The proxy holds the request and the portal decides, so the billing check, suspension and the row that is
+  billed have one writer. That needs a path from the proxy to the portal, which no platform had: the gate asks
+  for a report that arrived over that path, with the provider's token, before functions may be offered. It is
+  evidence that the wake works at this site, not an assumption about its routes.
+- A token of its own because the sandbox wake token being empty is one of the two refusals of autoResume, a
+  feature that stays held: filling it for functions would open that route to the function bearer.
+- The sync applies a missing Deployment again from the record because a sandbox cluster of its own is rebuilt on
+  a Kubernetes or image move: the functions come back from the portal's records, and nothing else would notice
+  they are gone (the proxy only knows a function by its Deployment).
+
+**Diagrams updated:** `c2-containers.md` (the trust boundary row), `c3-components.md` (C3e: the row "Functions,
+portal side"). The relation sandbox-proxy to portal exists in the diagrams since the sandbox wake route; no
+element moves.
+
+## 2026-11-29: the billing engine can charge a resource by its running intervals (#495)
+
+**What changed:** no component, container, route, job or relation. Three optional fields on the wire contract of a
+billing resource and the engine's use of them; no provider sets them.
+
+- `pkg/billingapi/resource.go`, `internal/platform/pricing/resource.go`, `apiadapter.go`: `chargeFrom`,
+  `variableRate`, `earlierInterval`, all omitted when unset, so the charge request of every existing resource is
+  byte for byte what it was (`internal/platform/billingclient/testdata/charge_request.golden.json` is untouched).
+- `internal/platform/pricing/bill_build.go`: `getTimeUnitsDiff` counts from the later of the watermark and
+  `ChargeFrom` cut to the unit; `updateBillItems` lifts the money cap for a `VariableRate` resource on minute and
+  hour passes, never on a month pass; `SaveChargingToBill` rates an `EarlierInterval` on minute passes only and only
+  when it is closed; `ProjectedAccrual` takes the resource's `VariableRate`. `advanceWatermark`, the first watermark,
+  the cap and the two rounding functions are unchanged.
+- `internal/platform/billing/forecast.go`: `ForecastResource` carries `ChargeFrom` and `VariableRate`; `unitsLeft`
+  counts from the start of the running interval when that is after the watermark.
+- `internal/platform/billingjob/remote.go`: `ResolveByProfileID` does not post a resource that sets any of the
+  three fields to an external billing service.
+- Tests: `test/integration/billing_equality_test.go` with `testdata/billing_equality.golden.txt` (the bills of
+  every billable type after each of 23 passes, recorded before the engine changed),
+  `test/integration/billing_intervals_test.go`, `internal/platform/pricing/bill_legacy_test.go` (the accrual as it
+  was, compared over random pass sequences), `bill_interval_test.go`, `internal/platform/billing/forecast_interval_test.go`.
+
+**Why:** a resource that scales to zero and wakes again (the functions of v0.13.0) must be billed for the minutes
+it ran, on one bill item for its life. This engine's watermark moves only on a pass that charges or skips, never
+with the clock, so without the start of the interval every wake would be billed back to the end of the interval
+before it. One row per running interval (what a sandbox does) needs no engine change but charges a shared minute
+twice at every scale change and puts one item per interval on the invoice. The engine of the product these
+functions come from could not be carried: it counts whole units down and keeps a minute watermark that follows
+the clock, where this one counts started units up and keeps `SkipInterval`. The change stands alone, before any
+provider uses it, because it is on the path that bills every resource: the recorded bills and the old-against-new
+test show that no existing item moves.
+
+**Diagrams updated:** none (no element of C1 to C4 moves). `c4-code.md`: the two rows that name
+`getTimeUnitsDiff` say what it counts from, and their line hints are refreshed.
+
+## 2026-11-29: a first charge that closes a month ends no job dead (#530, billing, no new element)
+
+**What changed:** no component, container, route or relation.
+
+- `pricing.ChargeBillingResources` (`internal/platform/pricing/charge.go`): a pass at the end of a cycle that finds
+  no `OPEN` bill and billable resources asks `Repo.cycleCharged` before it fails. With no receipt of a pass inside
+  the cycle, the cycle never had a bill: the pass logs it and succeeds without a bill. With one, it returns
+  `ErrChargeReconciliation` as before. The closing pass still never opens a bill. The function now calls
+  `PrepareCharges` (bills and receipts tables) instead of `ensureBills`, so the receipt read inside its transaction
+  never meets a missing table.
+- `Repo.cycleCharged` (`internal/platform/pricing/receipt.go`, new): reads `billingChargeReceipt` for the profile, a
+  month pass in `[cycleStart, cycleEnd)` or a minute or hour pass in `(cycleStart, cycleEnd)`: the passes that open
+  the cycle's bill. The bounds are those of `durablejobs.BillingBacklogTx` without the closing passes.
+- `test/integration/billing_month_boundary_test.go` (new): cron ticks through `chargefanout.Publish`, the durable
+  queue, `billingjob` and the bill send with its backlog check, for a first start around a month's end, a bill
+  deleted before the closing passes, and restarts across midnight.
+- `docs/billing.md` (the month's last interval), `docs/durable-jobs.md`, [c4-code.md](c4-code.md) (two rows).
+
+**Why:** a scheduler whose first pass is the one closing a month (started between about 23:59:30 and 00:00:30 UTC
+on the last day) met a month without a bill, and the guard written for a bill that is gone made both closing jobs of
+every profile with resources fail 8 times and end dead, with nothing to reconcile: no bill was ever there, and a
+replay died again. Opening a bill there instead was rejected: the hour and minute closing passes are separate jobs,
+so a start between them would get a bill with only one kind of rule, and a fresh bill re-bills a month whose bill
+was deleted. So the month is not billed, the same as a start after 00:00:30.
+
+**Diagrams updated:** none (no element of C1 to C3 moves). [c4-code.md](c4-code.md): the `ChargeBillingResources`
+rows.
+
+## 2026-11-29: the installer's sandbox cluster always has its system group (#533, installer only)
+
+**What changed:** no new component, container, route or relation. Three placements move on the installer's sandbox
+cluster; the managed platform's sandbox cluster and every chart are unchanged.
+
+- `installer/playbooks/templates/sandbox-cluster.yml.j2`: the node group `sandbox-system`, Cilium's operator's
+  selector (`ciliumOperatorNodeSelector`) and MetalLB's controller's values (`controllerNodeSelector`,
+  `controllerTolerations`) no longer depend on a sandbox domain (`pc_sandbox_edge_on` is gone from the template). A
+  domain site renders the values it rendered before; a site without one renders the same values.
+- `installer/playbooks/55-sandbox-cluster.yml`: after the vendored agent-sandbox apply, a merge patch gives the
+  controller's Deployment the system group's label as `nodeSelector` and that group's taint alone as toleration, the
+  placement the sandbox chart gives it on the platform's cluster. The stage checks that `sandbox.network.nodes` holds
+  `sandbox.nodes.count` plus `sandbox.system_nodes.count` addresses (`pc_sandbox_net_problem`'s new `machines`
+  argument) and waits for both groups' Nodes to be Ready.
+- Tests: `installer/tests/test_sandbox_cluster.py` (rendered both ways, the agent-sandbox patch read from the stage),
+  `installer/tests/test_filters.py` (the range check), `internal/platformlife/sandbox_test.go` (the template no
+  longer names the domain).
+
+**Why:** the design keeps every holder of Secrets, or of rights that reach them, off the nodes where tenant code
+runs (docs/managed-sandbox.md §4.5). Without a domain the installer's cluster had only sandbox workers, so Cilium's
+operator and MetalLB's controller ran there, and the agent-sandbox controller, which may create pods in every
+namespace, ran there on every installer site. The control plane is hosted on the services cluster, so the system
+group is the only place for them; the owner left the choice to the team on 2026-11-29.
+
+**Diagrams updated:** `c2-containers.md` (the sandbox cluster's row: the system group is always built and what runs
+there).
+
+## 2026-11-28: the default price of a sandbox minute (#527, seed values and a test, no code)
+
+**What changed:** no component, container, route or relation, and no code of the product.
+
+- `deploy/seed/price-plan-seed.json`: the two values of the rule `PLACEHOLDER sandbox: CPU + RAM per minute` are
+  `0.00142` (`vcpus`) and `0.00018` (`ram_gb`), before `0.000134` and `0.000067`. Name, time unit, resource type and
+  apply method are as they were; the GPU rule and the snapshot rule are not touched. The `_readme` gives the
+  derivation.
+- `internal/platform/pricing/seed_sandbox_test.go` (new, package `pricing_test`): reads the embedded seed, holds the
+  rule to the two decimal strings, its name and its shape, and rates one minute of a sandbox as
+  `billingresource.SandboxProvider` hands it over with `pricing.Engine` and every rule of the seed: `0.00160` for
+  1 vCPU with 1 GiB. It is an external test package, as billing's cloud-type parity test: the pricing package itself
+  still imports nothing of `internal/cloud`.
+- `docs/pricing-rate-card.md`, `docs/managed-sandbox.md`, the comment in `deploy/seed/seed-operator.py`: the CPU + RAM
+  rule is no placeholder any more; the rate card says what the price is modelled on and what it is not.
+
+**Why:** the owner decided on 2026-11-28 that sandboxes are priced like AWS Lambda and its peers; the seed held
+placeholders (the server rates divided by 60) until then. The rule's name keeps the word PLACEHOLDER because
+`seed-operator.py` matches rules by name: a renamed rule would be added beside the old one on a seeded site, and
+every matching rule adds up in the charge. The test is there because nothing held the numbers before, and a seed
+value that drifts is a price that changes without a decision.
+
+**Diagrams updated:** none (no element or relation of the model changed).
+
+## 2026-11-28: the separate sandbox cluster comes up on its tainted nodes (#525, drill of v0.12.0-rc.2: E4-A)
+
+**What changed:** no new component, container, route or relation. Four new values of the cluster chart, and the two
+writers of a sandbox cluster set them. One placement moves: MetalLB's controller of a sandbox cluster with a system
+group runs on that group, no longer on a sandbox machine.
+
+- `deploy/charts/proxmox-kamaji-cluster` 0.1.20: `ciliumOperatorTolerations` (`templates/addons.yaml`). When set,
+  Cilium's operator gets its own list of tolerations (repeated from Cilium 1.18's values, which the value would
+  otherwise replace) and the taints named. Empty, the operator's values are what they were.
+  `ciliumOperatorNodeSelector`, same file: node labels the operator's node must carry, with Cilium's own
+  `kubernetes.io/os: linux`. Empty, no selector is rendered.
+  `proxmox.metallb.controllerNodeSelector` and `proxmox.metallb.controllerTolerations`, same file: they become
+  `controller.nodeSelector` and `controller.tolerations` of MetalLB's values. Both empty, MetalLB's values have no
+  `controller` key and are what they were.
+- `internal/platformlife/sandbox.go`: `SandboxClusterValues` sets it to the two taints a machine of `pc-sandbox`
+  joins with (`sandboxJoinTolerations`) and the selector to the system group's label (`sandboxSystemLabel`), holds
+  MetalLB's controller to the same label with the system group's taint alone to tolerate, and
+  refuses a cluster chart before 0.1.20, the one a cluster keeps from the run that began it included. `SandboxProblems` refuses `placement: separate` at the save and in the Check's `spec` row on a BOM
+  whose tenant cluster chart is older, and names the order that works (off, the upgrade, then separate). `internal/cloud/kamaji/config.go`: `OperatorTolerationsChartVersion`.
+- `installer/playbooks/templates/sandbox-cluster.yml.j2`: the same tolerations for the installer's sandbox cluster,
+  and the operator's selector and MetalLB's controller values when it renders the system group
+  (`pc_sandbox_edge_on`).
+- `internal/platformlife/sandbox_run.go`: `sandboxCluster` gives the machines of the cluster 60 minutes of stage
+  `workload-platform`, from its first look that finds one missing (`sandboxMachinesStall`, noted in the stage's
+  receipt as `sandboxMachinesAt`), and starts the stage's 20 minutes again, once, when every machine is Running.
+
+**Why:** the drill of v0.12.0-rc.2 could not build `separate`. The cluster's control plane is hosted, both node
+groups join tainted, and Cilium's operator tolerates neither taint, so it was never scheduled. It registers Cilium's
+CRDs: without them no agent starts, no node becomes Ready, and the sandbox chart is refused. The run waited for that
+chart's identities, and the provider sync that takes the taint off needs the kubeconfig the run stores only after
+that wait. Only the operator gets the toleration: it is the one thing a node needs before it can be Ready, and
+nothing that serves tenants moves onto a machine without a VM firewall. The selector is there because the operator's
+ClusterRole reads the Secrets of every namespace: a sandbox machine carries no taint but `unsecured`, so the
+toleration alone would let the operator share a node with tenants' code, whose kubelet can ask for its token.
+MetalLB's controller is moved for the same threat: its ClusterRole may rewrite its own ValidatingWebhookConfiguration,
+whose Service points at the controller's pod, so a holder of its token on a sandbox machine could have the API server
+send it every Secret that is written. It gets the system group's taint alone to tolerate, so it starts once that
+group is fenced, and no run waits for it. The stage has two clocks because the
+machines were cloned on the stage's time (8.5 of 20 minutes on the lab; a slower store would have ended the stage
+before a machine ran) and the chart's next try comes minutes after Cilium is up. The refusal at the save is there because a BOM that names an older chart builds two machines and then
+waits in vain. The BOM is not moved here: chart 0.1.20 has to be published by its tag first.
+
+**Diagrams:** none changed. `c2-containers.md` names chart 0.1.20 in the row of the cluster chart.
+
+## 2026-11-28: a sandbox provider with no placement (#524, drill of v0.12.0-rc.2: E5-A, E3-B)
+
+**What changed:** no new component, container or route. One new relation inside the API: the platform run tells the
+admin handler when the sandbox provider's placement ends, and the API makes one pass over the sandbox providers when
+it starts.
+
+- `internal/platform/externalservice/sandbox.go`: `SandboxOffSince` (new) reads a sandbox provider with no placement:
+  `config.sandbox.offSince` and no `secret.kubeconfig`, both.
+- `internal/platformlife`: `SandboxProviderOff` (new, `sandbox_off.go`) takes the identities off a sandbox provider
+  row and writes the mark; `Runner.SandboxOff` (new hook) is called by `removeSandboxAccess` when the sandbox pool is
+  empty (an off, a Remove, the off after a failed build); `AdoptProvider` takes the mark off at the next build.
+  `sandboxProjectNamespacesGone` (new) deletes the provider's `sb-<project>` namespaces on the platform cluster at the
+  start of an off of `shared`, before the sandbox chart's Application.
+- `internal/platform/admin/platform_sandbox.go`: `PlatformSandboxOff` (new) is the hook's write, under the
+  installation's run lock; `PlatformSandboxOffRepair` (new) runs once from `cmd/api` at the start and gives the same
+  write to a DISABLED sandbox provider without the mark, of an installation that records no built sandboxes.
+- `internal/cloud/sandbox`: `EndRowsOff` (new, `syncprovider.go`) ends and archives SANDBOX rows without a cluster;
+  `Service.live` reads a 403 in a project namespace that a read of the namespace says is absent as no sandboxes.
+- `internal/platform/project/cloud_sandbox.go` (`teardownSandboxes`, `DeleteProjectSandboxes`),
+  `internal/cloud/syncjob/sandboxgate.go` (`syncSandboxService`) and `e2b_registry.go` (the prune) ask no cluster for
+  a provider with no placement. `admin/sandboxprovider.go`: the release check names the reason.
+
+**Why:** the off took the cluster's identity away and left the provider row its kubeconfig, so the teardown of
+every attached project answered 401 for good and no such project could be deleted; with `shared` the projects'
+namespaces stayed on the platform cluster. The state is written by the one actor that knows it (the run, when the
+pool is empty) and read by the three callers that would otherwise ask a cluster that is gone. It is not inferred
+from an error: a provider with a kubeconfig whose cluster refuses or does not answer keeps failing, since its
+namespace may still run a tenant's code. The pass at the start exists because v0.12.0-rc.2 left rows that no run
+will visit again. No route detaches a project from a provider; that stays out of this release.
+
+**Diagrams updated:** none.
+
+## 2026-11-28: the sandbox read no longer rests on a build namespace (#524, drill of v0.12.0-rc.2: E2-B, E3-e)
+
+**What changed:** no new component, container, route or relation. Two functions of the sandbox service and the
+minutely read of the sync job.
+
+- `internal/cloud/sandbox/build.go`: `buildPods` (new) is the one list of pods in `sbx-build`; `ListBuilds`,
+  `ActiveBuildWorkers`, `RegistryRefsInUse` (`service.go`), `ListMirrorPods` and `ListAllMirrorPods` (`mirror.go`) go
+  through it. It reads a 404, and a 403 while `GetNamespace` says the namespace does not exist, as no pods; every
+  other error stands. `ListBuilds` returns nothing without asking when the provider has no `templateRegistry`.
+- `internal/cloud/syncjob/sandboxgate.go`: `syncSandboxService` returns its error and skips a project with no SANDBOX
+  row on a DISABLED provider; `RunSandboxState` logs a failing read once per provider and run (ERROR live, WARN
+  disabled). `job.go`: the 15-minute sync leaves the report of a DISABLED provider's failing read to that line.
+
+**Why:** a managed platform's sandbox provider has no registry and its chart makes no `sbx-build`; on a shared
+cluster the portal's identity holds no right there, so the list of builds answered 403 and `SyncProvider.List`
+failed the whole read of every project, every minute. No ended sandbox was archived and a lost one would have been
+charged until its timeout. A refusal is read as "nothing" only where the namespace is proved absent, because three of
+the callers delete or end things on the word of that list. The read of a DISABLED provider goes on because its
+sandboxes run until they end; it stops per project when no row is left, since after an "off" the cluster is gone.
+
+**Diagrams updated:** none.
+
+## 2026-11-28: the run's certificate for sandbox-proxy is a server certificate, and a run replaces one that is not (#523, drill of v0.12.0-rc.2: E2-A)
+
+**What changed:** no new component, container, route or relation. What a client of a managed platform's sandboxes
+trusts changes shape, not place: it is still the one PEM in `status.sandbox.certificate`.
+
+- `internal/platformlife/sandbox_run.go`: `selfSignedWildcard` makes one self-signed server certificate (CA false,
+  key usage digitalSignature, serverAuth, `*.<domain>` and `<domain>`, five years) instead of one marked as a
+  certificate authority. `certificateProblem` (it replaces `certificateFor`) says why a run does not keep a stored
+  certificate: marked as an authority, another domain, or within 30 days of its end. `applySandboxTLS` makes a new
+  one then, for both placements, and logs that it did.
+- `internal/platformlife/sandbox.go`: `sandboxCertificateChange`, the plan row `sandbox-certificate` (stage
+  `workload-platform`, no class), from the same reading.
+- `web/admin/src/pages/platform/PlatformPage.tsx`: the download is named `<installation>-sandbox.crt`.
+
+**Why:** the drill of v0.12.0-rc.2 ran the E2B Python SDK at the version the repository pins (2.63.0) against a
+managed platform, and every command and file call failed: sandbox-proxy served a certificate marked as a certificate
+authority, and the SDK's transport since 2.36.0 (rustls) refuses that from a server. One certificate was kept, rather
+than an authority and a certificate signed by it, because the certificate is handed over as one file that tenants add
+to their trust store, and nothing renews a certificate between applies. What the key of that file can sign depends on
+the client's library: OpenSSL, Go and Node accept nothing else signed with it, and rustls accepts whatever it signs (it
+does not read the authority mark of a certificate it is told to trust), as every client did with the certificate of
+rc.2. The key is in the proxy's Secret. An authority whose key stays sealed in the record would close that for rustls
+too; this change does not make one. The detection exists because platforms built by the two release candidates hold
+the refused shape, and the row because a new certificate is a new file for every client.
+
+**Diagrams:** none changed. `c3-components.md` names `sandbox_run.go` under Platform runs already; the trust
+relation (client trusts the published certificate of sandbox-proxy) is the same.
+
+## 2026-11-28: small findings of the drill of v0.12.0-rc.2 (#522, E2-c price rule, E2-d sync log, E3-d phase, E1-a wording)
+
+**What changed and why**, one finding of the lab drill each. No new component, container or route.
+
+- **E2-c, a sandbox price rule before "live".** `internal/platform/admin/platform_sandbox.go`, `sandboxprovider.go`:
+  `sandboxUnpriced` refuses a platform's sandbox provider "live" (`409`, in the answer of `checkSandboxGoLive`, beside
+  the scheduler and the release gates) while no enabled public price plan that bills the provider has a rule of
+  resource type `sandbox`. It reads the plans as the unpriced flavors guard does
+  (`pricing.SelectPricePlansForService`, `ApplicableRules`). The texts that promised a placeholder rule
+  (`sandboxNeedsScheduler`, `platformlife.SchedulerOffSandboxNote`, the install form, the docs) say that the Platform
+  setup defaults add none. *Why:* a site set up with those defaults has no sandbox rule, the charge rates an unmatched
+  resource as nothing without a word, and three texts said a placeholder rule existed. Saying the truth and refusing
+  "live" is the smallest change that leaves no managed site charging nothing unknowingly: the defaults run once, so a
+  rule added there reaches no existing site, and a rule added at an upgrade would charge a rate its operator
+  never chose.
+- **E2-d, the sync during a sandbox build.** `internal/cloud/syncjob/sandboxfw.go`, `job.go`, `cmd/api/main.go`:
+  `logSandboxWorkers` logs the sandbox pass's missing kubeconfig (`errSandboxKubeconfigMissing`) as INFO while a run of
+  the owning installation is not finished, and as the ERROR it was otherwise. One new relation inside the API process:
+  the provider sync asks the platform runs (`Job.WithPlatformRunActive`, wired to `platformlife.Store.ActiveRun`).
+  *Why:* a run writes the sandbox pool at stage `cluster` and the kubeconfig at stage `register`, so every build passes
+  through that state, and a timed sync logged an ERROR for it.
+- **E3-d, the phase after a refused run.** `internal/platformlife/sandbox_run.go`, `stages.go`, `runner.go`, `run.go`,
+  `job.go`: `sandboxRefusal` holds the three refusals of the sandbox settings; stage `validate` asks it before the
+  preflight and stage `cluster` asks it again (`sandboxAccess`). `Run.FromPhase` records the installation's phase at
+  `StartRun`; `finish` puts it back for a run that `validate` refused this way and that is not an upgrade's. *Why:* a
+  refused run that changed nothing left a ready platform's record in phase `failed`. Refusing at the first stage,
+  which writes nothing, is what makes "nothing was changed" true for the whole run and not only for stage 7.
+- **E1-a, wording.** The upgrade note's "a few seconds" without a database is replaced by the lab's figures
+  (`CHANGELOG.md`, `deploy/compose/README.md`). No code.
+
+**Diagrams updated:** none (no element or relation of the model's diagrams changed; the new call stays inside the API
+container).
+
+## 2026-11-27: an off of sandboxes leaves nothing behind (#514, drill of v0.12.0-rc.1: Z3-B, Z2-c, Z4-d, Z3-C, Z4-e, Z4-c, Z2-d, Z4-b)
+
+**What changed:** no new component, container, route or relation. One new file in the platform runs, and existing
+functions read before they write.
+
+- `internal/platformlife/sandbox_off.go` (new): `sandboxCRDsGone` deletes the four agent-sandbox definitions
+  (`sandboxCRDs`) from the platform cluster once the sandbox chart's Application is gone, each only when no object of
+  its kind is left in any namespace, and waits for them. `sandboxGroupGone` deletes the shared group's machine and
+  bootstrap templates and then its InClusterIPPool from the seed when no MachineDeployment, MachineSet or Machine of
+  the group is left, and waits for the pool. `cluster.go` calls it at the end of stage `cluster`, before
+  `sandboxSettled` takes the access on Proxmox away; `sandbox_run.go` calls the first from `sandboxAppsGone`.
+- `internal/platformlife/sandbox_run.go`: `sandboxAccess` lists the pools and creates the sandbox pool only when it is
+  missing. `sandboxAppsGone` sets `argocd.argoproj.io/refresh` on an Application that is in deletion.
+- `internal/cloud/pve/access.go`: `SetSandboxPoolAccess` reads the ACL and writes the row only when it is not there;
+  `RevokeStaleClusterTokens` (new, the sandbox mint's) lists the user's tokens before each delete (`revokeMinted`,
+  the listing `RevokeClusterCSIToken` already did). `RevokeClusterTokens`, and with it what a tenant cluster's mint
+  and release send, is unchanged.
+- `internal/cloud/kamajik8s/client.go`: `DeleteClusterScoped`.
+- `internal/platformlife/sandbox.go`: the plan row `sandbox` names the storage plugin's pods being replaced for the
+  shared group (`sandboxCSIRoll`), and the row `sandbox-access` of an off has its own text.
+- `internal/platformlife/preflight.go`: the Check's row `scheduler` is always there (`SchedulerOnNote` while it runs).
+- `internal/platformlife/sandbox_provider.go`, `cmd/api/main.go`: `SandboxWithoutMirror`; the sandbox template update
+  runner's look for mirror worker pods skips an installation's own sandbox provider without a mirror account.
+
+**Why:** the drill of v0.12.0-rc.1 on the lab. After an off of `shared` the address pool, two templates and four
+definitions stayed, and the Application `pc-platform` read OutOfSync from then on, because it never prunes. A run
+created the pool at each of its 23 looks at stage `cluster` (22 answers of 500) and wrote the row 23 times; the first
+mint deleted a token that did not exist. The API logged a WARN every ten minutes for a namespace the platform's
+sandbox chart does not make. The off of `separate` kept its token 8.5 minutes after the last machine was gone.
+
+The proxmox-csi node plugin's pods are still replaced when the shared group comes or goes: the node affinity that
+keeps the plugin off the sandbox machines is rendered with the group alone, so that an installation without
+sandboxes renders the storage component as before. It is now said in the plan and in the guide.
+
+The access is not taken away earlier in the off of `separate`: CAPMOX needs the token until the ProxmoxCluster and
+the ProxmoxMachines have lost their finalizers, and the record that drives the rest of the off is deleted last.
+
+**Diagrams updated:** none (no element of C1 to C3 moves). [c3-components.md](c3-components.md): the file list of
+the row Platform runs.
+## 2026-11-27: a sandbox machine's own cluster passes the cluster firewall, and the run writes the isolation rules (#515, drill of v0.12.0-rc.1)
+
+**What changed:** no new component, container, listener or route. One rule kind more in the managed rule set of the
+cluster firewall, one key more in a provider's `config.sandbox`, one more reading in the `fence` gate, and one more
+writer of the isolation set (the platform runner).
+
+- `internal/cloud/pve/sandboxfw.go`: `clusterFlows` is the one list of what a sandbox worker opens toward its own
+  cluster outside its range (a cluster of its own: TCP API and konnectivity to the control plane; a node group of a
+  shared cluster: TCP API to the endpoint and the peers, and `sandboxNodeFlows`, UDP 8472, TCP 4240 and ICMP, with
+  the peers). `SandboxFirewall.generation` renders the VM firewall from it; `SandboxClusterAllow` writes it as
+  allow entries (`proto dest[,dest] [dport]`); `sandboxReach` and `forwardVerdict` read a cluster rule list top
+  down and say whether a flow is dropped before an ACCEPT covers it. `CheckSandboxFence` reads the cluster rules
+  and calls `sandboxReach`.
+- `internal/cloud/pve/network.go`: `isolationRules` writes one `FORWARD ACCEPT` per cluster flow of its allow
+  entries (`clusterAccepts`), below the endpoint ACCEPTs and above the sandbox DROPs. A flow into `cidrPool` is
+  skipped.
+- `internal/platform/externalservice/proxmox.go`: `PVESandbox.ControlPlane` (`config.sandbox.controlPlane`,
+  `address:port`); `PVESandboxEndpoints` puts `pve.SandboxClusterAllow(controlPlane, peers)` before the endpoints,
+  so every caller of the isolation reconcile and check gets it with no change of its own.
+- `internal/platformlife/sandbox_provider.go`: `SandboxSiteConfig` writes `controlPlane` for `shared` (the address
+  and port `WorkloadServer` gives the kubeconfigs).
+
+- `internal/cloud/pve/sandboxfw.go`: the workers' rule for the internet is three ACCEPTs (TCP
+  `sandboxInternetTCP` = every port but 25, UDP, ICMP) in place of one for every protocol and port (finding Z2-e:
+  TCP 25 was open from the machine itself). A changed rule set is a new generation.
+- `internal/platform/admin/sandboxprovider.go`: `Handler.checkSandboxGoLive` reads the release gates also when the
+  scheduler is off, and its `409` names both (findings Z2-f, Z2-g; no route, status or field changes).
+- `internal/cloud/pve/network.go`: `Service.WriteProviderIsolation` (the provider-wide set for a config, with no
+  project and without the refusals of `ReconcileProviderIsolation`, read back; `ErrIsolationNotInPlace`) and
+  `Service.IsolationDiffersOnlyIn` (the set in place differs from the config's only in what names given networks).
+- `internal/platformlife/sandbox_provider.go`: `acq.sandboxIsolation` reads the provider again and calls
+  `WriteProviderIsolation` under `Runner.SDNLock`; `sandbox_run.go` calls it after the write of the range in
+  `sandboxAccess` (stage `cluster`) and after its removal in `removeSandboxAccess` (off, Remove). A new relation in
+  words only: the platform runner now writes cluster firewall rules of the isolation set, which until now only the
+  sync job and the project handlers did.
+- `internal/platformlife/preflight.go`: `Preflight.isolationRow` (the row, taken out of `Run`) answers a warning
+  when `Preflight.ownSandboxOnly` holds, so stage `validate` does not stop on the installation's own range.
+
+**Why:** two findings of the drill of v0.12.0-rc.1 (2026-11-26). Z3-A and Z4-A: the run left the rules to the next
+provider sync, and until then its own Check failed and every run stopped at stage `validate`, the off included.
+Z2-A: the DROP of the sandbox range to the blocked networks
+covers the platform's API address and node range, and on a node with `net.bridge.bridge-nf-call-iptables` at 1 the
+forward chain also sees bridged frames, so a shared sandbox machine could not open a connection to its cluster while
+the gates read ok. ACCEPTs above the DROP rather than holes in it: a destination list cannot leave out a port.
+
+**Diagrams updated:** none (no element of C1 to C3 moves). [c4-code.md](c4-code.md): rule 6 of the managed rule
+set, the sentence on what the forward rules see, the `Service.CheckSandboxFence` row, the rows
+`Service.WriteProviderIsolation` and `acq.sandboxIsolation`.
+
+## 2026-11-27: PR #513 functions API with deploy, roll back and secrets (v0.13.0, switched off)
+
+**What changed**
+
+- New component, C3e, **Functions, portal side** (`internal/platform/project/cloud_function*.go`): Implemented,
+  switched off. The project routes `/api/v1/project/{id}/functions` (list, create, get, change, delete,
+  deployments, rollback, suspend and resume, logs), the records `functions`, `function_deployments` and
+  `function_hosts`, the deploy flow with its in-process poller, and the one writer of a function's instance count.
+  No function can be created: the provider save refuses `config.sandbox.functions.enabled: true`
+  (`refuseFunctionsEnabled`), and without that block on the routes answer `403` to all but a read and a delete.
+- **Functions, cluster side** (`internal/cloud/function`): from "not wired" to used by those routes. Still no job
+  and no chart object.
+- New data: three collections, one `FUNCTION` cloud row per function (the row type exists since #496), and
+  `functionQuota` on the project document, written only by the new operator route
+  `PUT /api/v1/admin/project/{id}/function-quota`.
+- `ExternalService.SandboxConfig` now reads the provider's `functions` block; `GET /project/{id}/service` carries
+  a `functions` block only where functions are offered; `GET /project/{id}/quota-usage` carries `functions` on a
+  sandbox service.
+- `TeardownProject` gains a first leg, `DeleteProjectFunctions`: the project's `fn-<project>` namespace on every
+  sandbox provider, then records and rows. A failure keeps the project in deletion.
+- No new container, no new external system, no new credential and no new network path: the portal reaches the
+  sandbox cluster with the identity and kubeconfig it already holds for sandboxes. The trust boundary row
+  "sandbox-proxy to the function routes" stays Planned: those routes are not in this change.
+
+**Why**
+
+- v0.13.0 brings serverless functions from container images. This is the API half that has no timing of its own:
+  what a function is in the portal's records, how a deployment is made and undone, how its secrets are kept. The
+  half that acts by itself (scale to zero, wake, the jobs that repair, the gate that lets an operator switch
+  functions on) follows, and until it does nothing may be enabled: without a reaper a function never stops, and
+  without a meter it is never billed.
+- Secrets are sealed with the key and the construction the load balancer certificates use, bound to their place:
+  a database row copied or edited by hand cannot make one tenant's value run in another tenant's function.
+- The function quota is a document of its own because the project's quota document is read as a Proxmox quota as
+  soon as it holds a key that is not a sandbox key, and an absent key there is unlimited: a function limit in it
+  would lift a project's server, vCPU, memory and disk limits.
+- Record and cloud row are written in one transaction, and the count under the record's lock, because the row is
+  what the meter will read: a boundary of a running interval that is in one and not in the other is a minute
+  billed twice or never.
+
+**Diagrams updated:** `c3-components.md` (C3e: the new row, the status of "Functions, cluster side"). No diagram
+element moves: the relation portal to sandbox cluster exists.
+## 2026-11-26: the load balancer gateway bounds a cluster's calls (#492, Known issues of v0.11.1)
+
+**What changed:** no new component, container, listener, route or relation, and no new wire field. One existing
+handler refuses one case more.
+
+- `internal/cloud/lbgw/gateway.go`: `Handler.ServeHTTP` asks `Handler.overLimit` once the credential is accepted
+  and before it writes the last call or reads the body. Each cluster id has 30 calls at once and one more every
+  2 s (`rateBurst`, `rateEvery`), kept in the handler's memory beside `audited` and `denied`. Over it the answer is
+  `429` with `Retry-After` and the reason `TooManyRequests` (`ReasonTooManyRequests`), with one log line and one
+  audit event per cluster a minute (`rateSaidEvery`). A refused credential never reaches it.
+- `internal/cloud/lbgw/gateway_test.go`: `TestClusterRateLimit`, on the tests' clock, with another cluster's call
+  in the same instant as its control.
+- `cmd/lb-controller/watch_test.go`: `TestStateRefusedAtTheGatewaysLimitStillLands`, the controller with its
+  watch against `lbgw.Handler`: the state the gateway refused is at the portal with no further change in the
+  cluster. No controller code changes.
+
+**Why:** the gateway took every `PUT /lb/v1/state`, and since the controller watches (chart 0.1.19) a Service that
+flaps makes about one a second, each one a credential lookup, a body of up to 64 KiB and a write of the state. One
+tenant could keep the portal's database busy for as long as it liked. The controller is not changed: the one of
+v0.11.1 reports any refusal as a Warning Event on each Service, takes no address from that turn and sends its
+whole state again later. The count is per API process, so two replicas take twice as many; a count in the
+database is the step after, if that shows.
+
+**Diagrams updated:** none (no element of C1 to C3 moves). [c4-code.md](c4-code.md): the `lbgw.Handler` row.
+## 2026-11-26: a balancer's row says when the platform tries a waiting change again (review of v0.11.1-rc.3, #490)
+
+**What changed:** no component, container, relation or wire field. One sentence of `statusMessage` and one log line.
+
+- `internal/platform/project/cloud_lb_pair_pve.go`, `lbRetrySays`: what a row with a waiting change says of the
+  retries, built from `lbRetryEvery` and `lbRetryTries`, the values `Handler.lbRetry` runs on: "the platform tries
+  again by itself every 20 s for 2 minutes, and after that at the next services sync or at the next change".
+  `lbPairStatus` (a tenant's pair and a cluster's pair) and `Handler.lbApplyLocked` (a balancer on one VM) end
+  their message with it.
+- `Handler.lbRetry`: a loop that ends after its last pass with the change still waiting writes one WARN line with
+  the balancer's key and the number of tries. A loop that a pass ended writes none.
+
+**Why:** the row said "the platform tries again within half a minute, by itself", also after the sixth and last
+retry, when nothing tried again before the next services sync or the next change; on a site without a scheduler
+that is the next change. The log had no line for the end of the retries either (review of `v0.11.1-rc.3`, open
+finding 4; a known issue in the release notes of v0.11.1). No state was added and nothing tries more often or
+longer than before.
+
+**Diagrams updated:** none (no element of C1 to C4 moves). The row of `Handler.lbApplyPair` in
+[c4-code.md](c4-code.md) names the sentence and the line.
+
 ## 2026-11-26: a cluster is offered its update when only the controller image changed (lab drill of v0.11.1-rc.3, step F)
 
 **What changed:** no component, container, route or relation. Two read fields, and what two existing actions go by.

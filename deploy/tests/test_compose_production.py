@@ -109,7 +109,8 @@ class Install:
         tmp = tempfile.TemporaryDirectory(prefix="pc-compose-test-")
         test.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name) / "compose"
-        shutil.copytree(COMPOSE, self.dir, ignore=shutil.ignore_patterns(".env*", "cf-token", "operator-password", "backups"))
+        shutil.copytree(COMPOSE, self.dir, ignore=shutil.ignore_patterns(".env*", "cf-token", "operator-password", "backups",
+                                                                         "portal-ca.*", "traefik-tls"))
         self.log = Path(tmp.name) / "docker.log"
         self.bin = Path(tmp.name) / "bin"
         self.bin.mkdir()
@@ -261,6 +262,14 @@ class ComposeFileTests(unittest.TestCase):
         self.assertEqual(len(re.findall(r"(?m)^\s+ports:$", self.text)), 1)
         self.assertIn('traefik.http.services.api.loadbalancer.server.port: "8080"', self.text)
 
+    def test_internal_traefik_serves_the_issued_certificate_for_every_hostname(self):
+        # Without a default certificate Traefik makes its own at every start, which names none of the hostnames.
+        text = (COMPOSE / "traefik-internal.yaml").read_text()
+        self.assertIn("    default:\n      defaultCertificate:\n        certFile: /etc/traefik/tls/portal.pem\n"
+                      "        keyFile: /etc/traefik/tls/portal.pem\n", text)
+        self.assertIn("      - ./traefik-tls:/etc/traefik/tls:ro\n", self.text)
+        self.assertIn('PORTAL_PEM=traefik-tls/portal.pem\n', (COMPOSE / SCRIPT).read_text())
+
     def test_the_cluster_gateway_file_publishes_on_its_address_only(self):
         text = (COMPOSE / "compose.cluster-gateway.yaml").read_text()
         self.assertEqual(re.findall(r"(?m)^\s+- \"(.+)\"$", text), ["${CLUSTER_GATEWAY_ADDRESS:?run ./proxcloud-up.sh}:8444:8444"])
@@ -368,6 +377,10 @@ class ScriptDryRunTests(unittest.TestCase):
                 self.assertEqual(steps, sorted(steps))
                 self.assertFalse((install.dir / "cf-token").exists())
                 self.assertNotIn("render-only-token", result.stdout + result.stderr)
+                # Only internal has a certificate of its own, and a dry run only says so.
+                self.assertEqual("+ openssl: keep or issue traefik-tls/portal.pem" in result.stdout, mode == "internal")
+                self.assertEqual([p.name for p in install.dir.glob("portal-ca.*")] + [p.name for p in install.dir.glob("traefik-tls")], [])
+                self.assertNotIn("PORTAL_CERT_SHA256", values)
                 # The next steps lead to the setup page; only a self-signed certificate needs ISO seeds.
                 self.assertIn("System -> Platform setup", result.stdout)
                 self.assertEqual('choose "On an ISO" in Platform setup -> Network' in result.stdout, mode == "internal")
@@ -404,6 +417,19 @@ class ScriptDryRunTests(unittest.TestCase):
         self.assertEqual("httpchallenge.entrypoint=web" in command, mode == "acme-http")
         self.assertEqual("dnschallenge.provider=cloudflare" in command, mode == "acme-dns-cloudflare")
         self.assertEqual("secrets" in traefik, mode == "acme-dns-cloudflare")
+        volumes = sorted((Path(v["source"]).name, v["target"]) for v in traefik["volumes"])
+        if mode == "internal":
+            # The certificate proxcloud-up.sh issues, by Traefik's file provider; never the CA's key.
+            self.assertIn("--providers.file.filename=/etc/traefik/internal.yaml", traefik["command"])
+            self.assertEqual(volumes, [("docker.sock", "/var/run/docker.sock"),
+                                       ("traefik-internal.yaml", "/etc/traefik/internal.yaml"), ("traefik-tls", "/etc/traefik/tls")])
+            self.assertTrue(all(v.get("read_only") for v in traefik["volumes"]))
+            self.assertEqual(traefik["labels"], {"proxcloud.portal-cert-sha256": ""})  # a dry run issues nothing
+        else:
+            # The ACME modes as before this change.
+            self.assertEqual(volumes, [("docker.sock", "/var/run/docker.sock"), ("traefik-acme", "/acme")])
+            self.assertNotIn("providers.file", command)
+            self.assertNotIn("labels", traefik)
         for name in ("api", "web", "admin", "seed"):
             self.assertTrue(services[name]["image"].endswith(":" + values["PROXCLOUD_VERSION"]))
         api = services["api"]["environment"]
@@ -938,6 +964,125 @@ class ScriptRealRunTests(unittest.TestCase):
         self.assertNotIn("render-only-token", result.stdout + result.stderr + install.log.read_text())
         self.assertIn("api.cloud.example.com does not resolve", result.stderr)
         self.assertNotIn("app.cloud.example.com does not resolve", result.stderr)
+
+    def openssl(self, *args):
+        result = subprocess.run(["openssl", *args], capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_internal_tls_certificate_comes_from_a_site_ca_that_stays(self):
+        # Traefik's own certificate names none of the hostnames and changed at every restart (spike S0-a), so no CA
+        # could verify the portal. Now a CA made once signs a certificate for the four hostnames, and install,
+        # upgrade and backup keep both: what a client trusts stays the same.
+        install = Install(self)
+        result = install.real(*self.ARGS)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        ca, key, pem = (install.dir / name for name in ("portal-ca.crt", "portal-ca.key", "traefik-tls/portal.pem"))
+        for path in (ca, key, pem):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600, path)
+        self.assertEqual(sorted(p.name for p in pem.parent.iterdir()), ["portal.pem"])  # no CA key, no leftover
+        self.assertEqual(self.openssl("verify", "-CAfile", str(ca), str(pem)).strip(), "%s: OK" % pem)
+        hosts = ["app.cloud.example.com", "admin.cloud.example.com", "api.cloud.example.com", "id.cloud.example.com"]
+        self.assertEqual(self.openssl("x509", "-in", str(pem), "-noout", "-ext", "subjectAltName").splitlines()[1].strip(),
+                         ", ".join("DNS:" + host for host in hosts))
+        self.assertIn("CA:FALSE", self.openssl("x509", "-in", str(pem), "-noout", "-ext", "basicConstraints"))
+        self.assertIn("CA:TRUE, pathlen:0", self.openssl("x509", "-in", str(ca), "-noout", "-ext", "basicConstraints"))
+        self.openssl("x509", "-in", str(pem), "-noout", "-checkend", str(824 * 86400))
+        self.assertIn("will expire", subprocess.run(["openssl", "x509", "-in", str(pem), "-noout", "-checkend", str(826 * 86400)],
+                                                    capture_output=True, text=True).stdout)
+        fingerprint = lambda: self.openssl("x509", "-in", str(pem), "-noout", "-fingerprint", "-sha256").split("=")[1].strip().replace(":", "")
+        values = read_env(install.dir, ".env")
+        self.assertEqual(values["PORTAL_CERT_SHA256"], fingerprint())
+        self.assertIn("Made the site CA %s/portal-ca.crt" % install.dir, result.stdout)
+        self.assertIn("Trust that file once", result.stdout)
+        # No private key is printed or reaches a docker command line.
+        keys = [b for b in re.findall(r"-----BEGIN PRIVATE KEY-----\n(.+?)\n-----END", key.read_text() + pem.read_text(), re.S)]
+        self.assertEqual(len(keys), 2)
+        for body in keys:
+            for line in body.splitlines():
+                self.assertNotIn(line, result.stdout + result.stderr + install.log.read_text())
+
+        kept = {path: path.read_bytes() for path in (ca, key, pem)}
+        for args in (("install",), ("upgrade", "v9.9.9"), ("backup",)):
+            with self.subTest(args=args):
+                again = install.real(*args)
+                self.assertEqual(again.returncode, 0, again.stderr)
+                self.assertEqual({path: path.read_bytes() for path in kept}, kept)
+                self.assertNotIn("Issued", again.stdout)
+        self.assertEqual(read_env(install.dir, ".env")["PORTAL_CERT_SHA256"], values["PORTAL_CERT_SHA256"])
+        self.assertEqual({p.read_bytes() for p in (install.dir / "backups").glob("portal-ca-*.key")}, {kept[key]})
+        self.assertEqual({p.read_bytes() for p in (install.dir / "backups").glob("portal-ca-*.crt")}, {kept[ca]})
+
+        # Another hostname: the same CA, a certificate that names it, and a new fingerprint (Compose recreates Traefik).
+        moved = install.real("install", "--admin-host", "ops.example.com")
+        self.assertEqual(moved.returncode, 0, moved.stderr)
+        self.assertEqual((ca.read_bytes(), key.read_bytes()), (kept[ca], kept[key]))
+        self.assertIn("DNS:ops.example.com", self.openssl("x509", "-in", str(pem), "-noout", "-ext", "subjectAltName"))
+        self.assertNotIn("admin.cloud.example.com", self.openssl("x509", "-in", str(pem), "-noout", "-ext", "subjectAltName"))
+        self.assertEqual(self.openssl("verify", "-CAfile", str(ca), str(pem)).strip(), "%s: OK" % pem)
+        self.assertNotEqual(read_env(install.dir, ".env")["PORTAL_CERT_SHA256"], values["PORTAL_CERT_SHA256"])
+        self.assertEqual(read_env(install.dir, ".env")["PORTAL_CERT_SHA256"], fingerprint())
+
+        # A certificate that ends within 90 days is issued again by the next install or upgrade. It names the same
+        # hostnames and verifies against the CA, so its end alone is what makes it issued again.
+        work = Path(tempfile.mkdtemp(dir=install.dir.parent))
+        sans = self.openssl("x509", "-in", str(pem), "-noout", "-ext", "subjectAltName").splitlines()[1].strip()
+        (work / "ext").write_text("subjectAltName = %s\n" % sans)
+        self.openssl("req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-subj", "/CN=x",
+                     "-keyout", str(work / "k"), "-out", str(work / "csr"))
+        self.openssl("x509", "-req", "-in", str(work / "csr"), "-CA", str(ca), "-CAkey", str(key), "-days", "30",
+                     "-extfile", str(work / "ext"), "-out", str(work / "c"))
+        pem.write_text((work / "k").read_text() + (work / "c").read_text())
+        self.assertEqual(self.openssl("x509", "-in", str(pem), "-noout", "-ext", "subjectAltName").splitlines()[1].strip(), sans)
+        self.assertEqual(self.openssl("verify", "-CAfile", str(ca), str(pem)).strip(), "%s: OK" % pem)
+        short = fingerprint()
+        renewed = install.real("upgrade", "v9.9.10")
+        self.assertEqual(renewed.returncode, 0, renewed.stderr)
+        self.assertIn("Issued the portal's certificate", renewed.stdout)
+        self.assertNotEqual(fingerprint(), short)
+        self.openssl("x509", "-in", str(pem), "-noout", "-checkend", str(824 * 86400))
+        self.assertEqual(read_env(install.dir, ".env")["PORTAL_CERT_SHA256"], fingerprint())
+
+        # Half a CA is never replaced silently: the clients trust the one that is there.
+        key.unlink()
+        before = len(install.calls())
+        refused = install.real("install")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("portal-ca.crt and portal-ca.key go together", refused.stderr)
+        self.assertFalse(any(" up -d" in call for call in install.calls()[before:]))
+        self.assertEqual(ca.read_bytes(), kept[ca])
+
+    def test_internal_tls_needs_openssl_and_the_acme_modes_do_not(self):
+        install = Install(self)
+        # Every command of PATH but openssl.
+        nossl = install.dir.parent / "nossl"
+        nossl.mkdir()
+        for directory in os.environ["PATH"].split(os.pathsep):
+            for tool in Path(directory).glob("*") if Path(directory).is_dir() else ():
+                if tool.name != "openssl" and not (nossl / tool.name).exists() and os.access(tool, os.X_OK):
+                    (nossl / tool.name).symlink_to(tool)
+        env = {"PATH": "%s:%s" % (install.bin, nossl), "FAKE_LOG": str(install.log)}
+        refused = install.run(*self.ARGS, env=env)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("TLS mode internal needs openssl on this host", refused.stderr)
+        self.assertFalse((install.dir / ".env").exists())  # refused before anything is written
+        self.assertFalse(any(" up -d" in call for call in install.calls()))
+        acme = install.run(*self.ARGS[:-4], "--tls", "acme-http", "--acme-email", "acme@example.com",
+                           "--operator-email", "ops@example.com", env=env)
+        self.assertEqual(acme.returncode, 0, acme.stderr)
+        self.assertEqual(list(install.dir.glob("portal-ca.*")) + list(install.dir.glob("traefik-tls")), [])
+        self.assertNotIn("PORTAL_CERT_SHA256", read_env(install.dir, ".env"))
+
+        # An OpenSSL before 1.1.1 cannot print the certificate's hostnames (x509 -ext): refused before anything is
+        # written as well.
+        old = Install(self)
+        (old.bin / "openssl").write_text('#!/bin/sh\n[ "$1" != version ] || echo "OpenSSL 1.0.2k-fips  26 Jan 2017"\n')
+        (old.bin / "openssl").chmod(0o755)
+        refused = old.real(*self.ARGS)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("needs OpenSSL 1.1.1 or later on this host (found: OpenSSL 1.0.2k-fips", refused.stderr)
+        self.assertFalse((old.dir / ".env").exists())
+        self.assertFalse(any(" up -d" in call for call in old.calls()))
 
     def test_an_unreachable_front_door_is_a_warning_and_the_operator_is_still_created(self):
         install = Install(self)

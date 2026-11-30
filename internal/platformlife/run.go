@@ -136,10 +136,13 @@ type Run struct {
 	Kind           string `json:"kind"`
 	BOM            BOMRef `json:"bom"` // frozen at creation
 	// FromBOM is set on an upgrade run: the installed BOM it moves the platform from. BOM is then the target.
-	FromBOM         *BOMRef `json:"fromBom,omitempty"`
-	JobID           string  `json:"jobId,omitempty"`
-	RequestedBy     string  `json:"requestedBy"`
-	CancelRequested bool    `json:"cancelRequested,omitempty"`
+	FromBOM *BOMRef `json:"fromBom,omitempty"`
+	// FromPhase is the installation's phase when the run started: a run that is refused before it changed anything
+	// puts it back (acq.unchanged, finish). Empty on a run started by a release before 0.12.0.
+	FromPhase       string `json:"fromPhase,omitempty"`
+	JobID           string `json:"jobId,omitempty"`
+	RequestedBy     string `json:"requestedBy"`
+	CancelRequested bool   `json:"cancelRequested,omitempty"`
 	// Confirmed: the operator typed "remove <name>" when starting a Remove. It lets the run go on where it cannot
 	// observe: the seed VM is gone, or the workload cluster does not answer whether tenants still run on it. On an apply
 	// it records the typed "upgrade <name> to <release>" of the run that started an upgrade.
@@ -147,6 +150,9 @@ type Run struct {
 	// SeedBackupTaken: the apply that started an upgrade which replaces the seed's k3s said a backup of the seed VM was
 	// taken that the portal could not see (seedBackupTaken).
 	SeedBackupTaken bool `json:"seedBackupTaken,omitempty"`
+	// RotateFunctionWake: the apply was started with rotateFunctionWakeToken, and mints a new wake token of functions in
+	// place of the one every apply keeps (functionWake). Only an apply of an installation whose functions a run built.
+	RotateFunctionWake bool `json:"rotateFunctionWakeToken,omitempty"`
 	// Part is "seed" on a run that stops after the seed's own charts (stageIDs); "" on every other run.
 	Part string `json:"part,omitempty"`
 	// DeleteFirst are the units ("group/node") the plan this run was confirmed with replaces by deleting the machine
@@ -202,6 +208,9 @@ type StageReceipt struct {
 	Resynced []string `json:"resynced,omitempty"`
 	// CAPMOXWokenAt is when this run made CAPMOX look at a ProxmoxCluster an earlier run had left without a condition.
 	CAPMOXWokenAt *time.Time `json:"capmoxWokenAt,omitempty"`
+	// SandboxMachinesAt is when this run first found machines of the separate sandbox cluster that were not Running yet:
+	// from then they have sandboxMachinesStall, once for a run (sandboxCluster).
+	SandboxMachinesAt *time.Time `json:"sandboxMachinesAt,omitempty"`
 	// RolloutChecked: this upgrade run compared the cluster chart of the target BOM with the live cluster before its
 	// sync and found no machine to replace (rolloutGate).
 	RolloutChecked bool `json:"rolloutChecked,omitempty"`

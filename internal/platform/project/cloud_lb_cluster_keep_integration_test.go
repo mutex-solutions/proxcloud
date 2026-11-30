@@ -534,8 +534,10 @@ func testLBClusterKeepAddress(t *testing.T) {
 	// h is stored without the annotation, and named with it at its delete: kept. The pass is held before its first
 	// call to Proxmox each time, to read what the row says before the appliances are pushed: the new Service's
 	// address with its FLOATING_IP row, and then the kept address as kept, in the cluster's row and in quota-usage
-	// (drill R2a-o1: both followed the delete by a whole pass, 44 s on the lab).
-	inThePass := func(what string, request func(), done func(*loadBalancer) bool) {
+	// (drill R2a-o1: both followed the delete by a whole pass, 44 s on the lab). held reads the appliances while the pass
+	// still waits: once the gate opens the pass pushes them within milliseconds, and a slow runner read them after it
+	// (h's address served before its pushes, or the kept one no longer served).
+	inThePass := func(what string, request func(), done func(*loadBalancer) bool, held func()) {
 		t.Helper()
 		hold := make(chan struct{})
 		f.mu.Lock()
@@ -553,18 +555,21 @@ func testLBClusterKeepAddress(t *testing.T) {
 				t.Fatalf("%s: not in the row while the pass waits for Proxmox: %+v", what, read().Cluster)
 			}
 		}
+		held()
 	}
 	vipH := ""
-	inThePass("h's address", func() { put(g, svc("h", 98, "", "")) }, func(lb *loadBalancer) bool {
+	// The FLOATING_IP row is written after the row and before the first call to Proxmox: waited for too.
+	inThePass("h's address with its floating row", func() { put(g, svc("h", 98, "", "")) }, func(lb *loadBalancer) bool {
 		i := slices.IndexFunc(lb.Cluster.Services, func(s lbClusterSvc) bool { return s.UID == "h" })
 		if i >= 0 {
 			vipH = lb.Cluster.Services[i].VIP
 		}
-		return vipH != ""
+		return vipH != "" && slices.Contains(billed(), vipH)
+	}, func() {
+		if served(vipH) {
+			t.Fatalf("h's address %s is served before the pushes", vipH)
+		}
 	})
-	if served(vipH) || !slices.Contains(billed(), vipH) {
-		t.Fatalf("h's address %s before the pushes: served %v, floating rows %v, want the row from the allocation on", vipH, served(vipH), billed())
-	}
 	converge("h ready", settled(2))
 	if lb = read(); lb.Cluster.Services[0].State != lbgw.StateReady {
 		t.Fatalf("g: %+v", lb.Cluster.Services[0])
@@ -574,21 +579,22 @@ func testLBClusterKeepAddress(t *testing.T) {
 		if got := state().KeepGone; !slices.Equal(got, []string{"h"}) {
 			t.Fatalf("h was annotated just before its delete, and the state carries %v", got)
 		}
-	}, func(lb *loadBalancer) bool { return slices.Contains(lb.Cluster.Kept, vipH) })
-	if lb = read(); !served(vipH) || len(lb.Cluster.Services) != 1 || lb.Cluster.Services[0].State != lbgw.StateReady {
-		t.Fatalf("before the pushes: h's address served %v, the row's Services %+v (g stays ready)", served(vipH), lb.Cluster.Services)
-	}
-	all, err := h.cloud.FindAllByProjectID(ctx, "p1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	nq, err := h.pveNetworkQuota(ctx, "p1", "svc", map[string]any{"floatingIps": 20}, all)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if i := slices.IndexFunc(nq.Addresses, func(a quotaAddress) bool { return a.IP == vipH }); i < 0 || nq.Addresses[i].Kind != "kept" {
-		t.Fatalf("quota-usage before the pushes: %+v, want %s as kept", nq.Addresses, vipH)
-	}
+	}, func(lb *loadBalancer) bool { return slices.Contains(lb.Cluster.Kept, vipH) }, func() {
+		if lb := read(); !served(vipH) || len(lb.Cluster.Services) != 1 || lb.Cluster.Services[0].State != lbgw.StateReady {
+			t.Fatalf("before the pushes: h's address served %v, the row's Services %+v (g stays ready)", served(vipH), lb.Cluster.Services)
+		}
+		all, err := h.cloud.FindAllByProjectID(ctx, "p1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		nq, err := h.pveNetworkQuota(ctx, "p1", "svc", map[string]any{"floatingIps": 20}, all)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i := slices.IndexFunc(nq.Addresses, func(a quotaAddress) bool { return a.IP == vipH }); i < 0 || nq.Addresses[i].Kind != "kept" {
+			t.Fatalf("quota-usage before the pushes: %+v, want %s as kept", nq.Addresses, vipH)
+		}
+	})
 	lb = converge("h kept", settled(1))
 	if !slices.Contains(lb.Cluster.Kept, vipH) || len(lb.Cluster.Kept) != lbgw.MaxKeptAddresses || !slices.Contains(owned(), vipH) ||
 		!slices.Contains(billed(), vipH) || served(vipH) {

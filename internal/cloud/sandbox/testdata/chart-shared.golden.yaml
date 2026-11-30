@@ -501,15 +501,17 @@ spec:
       labels: {app: sandbox-proxy}
     spec:
       serviceAccountName: sandbox-proxy
+      terminationGracePeriodSeconds: 135
       nodeSelector: {"node-restriction.kubernetes.io/proxcloud-node-group":"system"}
       topologySpreadConstraints:
         - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: sandbox-proxy}}}
       securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: proxy
-          image: ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:v0.11.0-rc.1@sha256:afc0e6e53262ce517d341c428093f7e81106272dda9af0dda6297498bca0e37e
+          image: ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:dev-6948c22@sha256:89304af85df20d13b68d8fb39313276c664b146d0eb268209e909373811baa50
           env:
             - {name: SANDBOX_TLS_DIR, value: /etc/sandbox-proxy/tls}
+            - {name: DRAIN_TIMEOUT, value: "120s"}
           envFrom:
             - configMapRef: {name: sandbox-proxy-config}
             - secretRef: {name: sandbox-proxy-wake, optional: true}
@@ -518,6 +520,7 @@ spec:
             - {name: health, containerPort: 8081}
           readinessProbe: {httpGet: {path: /readyz, port: health}, periodSeconds: 5}
           livenessProbe: {httpGet: {path: /healthz, port: health}, periodSeconds: 10}
+          lifecycle: {preStop: {sleep: {seconds: 5}}}
           resources:
             requests: {cpu: 100m, memory: 64Mi}
             limits: {memory: 256Mi}

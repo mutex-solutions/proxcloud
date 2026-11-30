@@ -217,6 +217,9 @@ func (h *Handler) createExternalService(ctx context.Context, body map[string]any
 	if name == "" {
 		return nil, httpx.BadRequest("Name is required")
 	}
+	if herr := platformOnlySecretErr(body["secret"]); herr != nil {
+		return nil, herr
+	}
 	doc := pgdoc.M{}
 	for k, v := range body {
 		if k == "id" || k == "_id" || k == "_class" {
@@ -390,6 +393,10 @@ func (h *Handler) applyServiceConnectionBody(req *http.Request, doc pgdoc.M) *ht
 	var body map[string]any
 	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 		return httpx.BadRequest("Invalid request body")
+	}
+	// Checked before anything is merged: a refused body leaves the stored doc as it was.
+	if herr := platformOnlySecretErr(body["secret"]); herr != nil {
+		return herr
 	}
 	for _, k := range []string{"name", "status", "defaultPricePlan"} {
 		if v, ok := body[k]; ok {
@@ -731,6 +738,20 @@ func storedPromURL(metricsCfg pgdoc.M) string {
 		return s
 	}
 	return ""
+}
+
+// platformOnlySecretErr refuses a provider secret that carries secret.functionWakeToken, at a create or an update of
+// the provider API (operator input, and stage 10's body, which never has it). Only a platform run stores that token
+// (PlatformFunctionWakeToken): it mints it once and replaces it on an apply started with rotateFunctionWakeToken.
+// A token written by hand would let a proxy that holds it report and so open the functions gate on a sandbox chart
+// that has no function objects. Any value is refused, blank too: there is nothing an operator may do with this key.
+func platformOnlySecretErr(secret any) *httpx.HTTPError {
+	if s, _ := secret.(map[string]any); s != nil {
+		if _, ok := s["functionWakeToken"]; ok {
+			return httpx.BadRequest("secret.functionWakeToken is stored only by a platform run, which mints it once; to replace it, start an apply with rotateFunctionWakeToken")
+		}
+	}
+	return nil
 }
 
 // setSecretLeaf applies the blank-keeps / "-"-clears convention to one encrypted secret

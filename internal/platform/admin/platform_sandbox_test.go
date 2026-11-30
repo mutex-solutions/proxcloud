@@ -107,9 +107,26 @@ func TestPlatformSandboxProviderNeedsTheScheduler(t *testing.T) {
 	}
 	h := &Handler{}
 	h.SetSandboxGates(gates)
-	if herr := h.checkSandboxGoLive(ctx, doc("PUBLIC", "pi-1")); herr == nil || herr.Status != http.StatusConflict || !strings.Contains(herr.Msg, "job scheduler is off") || !strings.Contains(herr.Msg, "placeholder rate") {
+	// No text promises a price rule any more: the Platform setup defaults add none for sandboxes (lab, v0.12.0-rc.2).
+	if herr := h.checkSandboxGoLive(ctx, doc("PUBLIC", "pi-1")); herr == nil || herr.Status != http.StatusConflict || !strings.Contains(herr.Msg, "job scheduler is off") || strings.Contains(herr.Msg, "placeholder") {
 		t.Fatalf("live with the scheduler off: %+v", herr)
 	}
+	// The same answer names the gates that fail as well (lab, 2026-11-26: with the scheduler off the 409 named none,
+	// so the operator who turned it on met the gates one save later), and says so when none fails.
+	if herr := h.checkSandboxGoLive(ctx, doc("PUBLIC", "pi-1")); herr == nil || !strings.Contains(herr.Msg, "No release gate fails") {
+		t.Fatalf("live with the scheduler off and every gate holding: %+v", herr)
+	}
+	h.SetSandboxGates(func(context.Context, *externalservice.ExternalService) []sandbox.Gate {
+		return []sandbox.Gate{{Name: sandbox.GateNodeRestriction, OK: true, Detail: "refused"}, {Name: sandbox.GateIsolation, OK: true},
+			{Name: sandbox.GateFence, Detail: "no worker is open to sandboxes yet"}, {Name: "network-guard", Detail: "its node-setup pod is not Ready"}}
+	})
+	herr := h.checkSandboxGoLive(ctx, doc("PUBLIC", "pi-1"))
+	if herr == nil || herr.Status != http.StatusConflict || !strings.Contains(herr.Msg, "job scheduler is off") ||
+		!strings.Contains(herr.Msg, "fence: no worker is open to sandboxes yet") || !strings.Contains(herr.Msg, "network-guard: its node-setup pod is not Ready") ||
+		strings.Contains(herr.Msg, "noderestriction") || strings.Contains(herr.Msg, "isolation:") {
+		t.Fatalf("live with the scheduler off and two gates failing: %+v", herr)
+	}
+	h.SetSandboxGates(gates)
 	if herr := h.checkSandboxGoLive(ctx, doc("DISABLED", "pi-1")); herr != nil {
 		t.Fatalf("stored disabled: %+v", herr)
 	}
@@ -117,7 +134,143 @@ func TestPlatformSandboxProviderNeedsTheScheduler(t *testing.T) {
 		t.Fatalf("the installer's provider was asked for the scheduler: %+v", herr)
 	}
 	h.SetJobsScheduler(true)
-	if herr := h.checkSandboxGoLive(ctx, doc("PUBLIC", "pi-1")); herr != nil && strings.Contains(herr.Msg, "scheduler") {
+	if herr := h.checkSandboxGoLive(ctx, doc("PUBLIC", "pi-1")); herr != nil && strings.Contains(herr.Msg, "scheduler is off") {
 		t.Fatalf("live with the scheduler on: %+v", herr)
+	}
+}
+
+// The wake token of a platform's functions on its sandbox provider: stored under its own key, taken away by "", and
+// never on a row that is not that installation's sandbox provider. The sandbox wake token is not touched: the provider
+// read by the sandbox service still has none, which keeps autoResume refused.
+func TestSetFunctionWakeToken(t *testing.T) {
+	seal := func(secret pgdoc.M, v string) { secret["functionWakeToken"] = "sealed(" + v + ")" }
+	doc := pgdoc.M{"_id": "svc-sandbox", "type": "CLOUD", "config": map[string]any{"provider": "sandbox", platformlife.ProviderMarker: "pi-1", "sandbox": map[string]any{"mode": "shared"}},
+		"secret": map[string]any{"kubeconfig": "sealed-kubeconfig"}}
+	if !setFunctionWakeToken(doc, "pi-1", "TOKEN", seal) {
+		t.Fatal("the installation's own sandbox provider was refused")
+	}
+	secret := doc["secret"].(map[string]any)
+	if len(secret) != 2 || secret["functionWakeToken"] != "sealed(TOKEN)" || secret["kubeconfig"] != "sealed-kubeconfig" {
+		t.Fatalf("secret keys %v", secret)
+	}
+	es := &externalservice.ExternalService{Type: externalservice.TypeCloud, Config: doc["config"].(map[string]any), Secret: map[string]any{"kubeconfig": "KUBECONFIG", "functionWakeToken": "TOKEN"}}
+	if cfg := es.SandboxConfig(); cfg.ProxyWakeToken != "" {
+		t.Fatal("the functions' token became the sandbox wake token: autoResume would no longer be refused")
+	}
+	if !setFunctionWakeToken(doc, "pi-1", "", seal) || len(secret) != 1 || secret["kubeconfig"] != "sealed-kubeconfig" {
+		t.Fatalf("taking it away: %v", secret)
+	}
+	for name, other := range map[string]pgdoc.M{
+		"another installation's": {"config": map[string]any{"provider": "sandbox", platformlife.ProviderMarker: "pi-2"}},
+		"the installer's":        {"config": map[string]any{"provider": "sandbox"}},
+		"a Kubernetes provider":  {"config": map[string]any{"provider": "kamaji", platformlife.ProviderMarker: "pi-1"}},
+	} {
+		if setFunctionWakeToken(other, "pi-1", "TOKEN", seal) || other["secret"] != nil {
+			t.Errorf("%s provider took the token: %v", name, other)
+		}
+	}
+}
+
+// Functions a run built are not switched off at the save while their provider holds a function, nor by a build that
+// cannot read the records. Sandboxes switched off as a whole, and functions never built, are not this refusal's.
+func TestFunctionsOffRefused(t *testing.T) {
+	old := &platformlife.Installation{}
+	old.Spec.Sandbox = &platformlife.SandboxSpec{Placement: platformlife.SandboxShared, Functions: &platformlife.SandboxFunctions{Enabled: true, PortalURL: "https://portal.example.org"}}
+	old.Status.Sandbox = &platformlife.SandboxStatus{Placement: platformlife.SandboxShared, Functions: &platformlife.FunctionsStatus{PortalURL: "https://portal.example.org", TokenVersion: "pr-1"}}
+	old.Status.Providers = &platformlife.ProviderIDs{Sandbox: "svc-sandbox"}
+	off := &platformlife.Installation{}
+	off.Spec.Sandbox = &platformlife.SandboxSpec{Placement: platformlife.SandboxShared, Functions: &platformlife.SandboxFunctions{}}
+	h := &Handler{}
+	if _, why := h.functionsOffRefused(context.Background(), old, off); !strings.Contains(why, "cannot read the function records") {
+		t.Fatalf("without a read of the records: %q", why)
+	}
+	exist, asked := true, ""
+	h.SetPlatformFunctions(func(_ context.Context, id string) (bool, error) { asked = id; return exist, nil }, nil)
+	if _, why := h.functionsOffRefused(context.Background(), old, off); why != platformlife.FunctionsOffBlocked || asked != "svc-sandbox" {
+		t.Fatalf("with a function: %q (asked %q)", why, asked)
+	}
+	exist = false
+	if _, why := h.functionsOffRefused(context.Background(), old, off); why != "" {
+		t.Fatalf("no function left: %q", why)
+	}
+	h.SetPlatformFunctions(func(context.Context, string) (bool, error) { return false, errors.New("no answer") }, nil)
+	if _, why := h.functionsOffRefused(context.Background(), old, off); !strings.Contains(why, "could not be read") {
+		t.Fatalf("a failed read: %q", why)
+	}
+	h.SetPlatformFunctions(func(context.Context, string) (bool, error) { t.Fatal("asked"); return true, nil }, nil)
+	gone := &platformlife.Installation{}
+	gone.Spec.Sandbox = &platformlife.SandboxSpec{Placement: platformlife.SandboxOff}
+	never := &platformlife.Installation{Spec: old.Spec}
+	never.Status.Sandbox = &platformlife.SandboxStatus{Placement: platformlife.SandboxShared}
+	for name, pair := range map[string][2]*platformlife.Installation{"functions stay": {old, old}, "sandboxes off as a whole": {old, gone}, "never built": {never, off}} {
+		if _, why := h.functionsOffRefused(context.Background(), pair[0], pair[1]); why != "" {
+			t.Errorf("%s: %q", name, why)
+		}
+	}
+}
+
+// Functions that name no portal URL get the API's own at the save, and only they do.
+func TestDefaultPortalURL(t *testing.T) {
+	spec := func(fn *platformlife.SandboxFunctions) *platformlife.Spec {
+		return &platformlife.Spec{Sandbox: &platformlife.SandboxSpec{Placement: platformlife.SandboxShared, Functions: fn}}
+	}
+	for name, tc := range map[string]struct {
+		fn   *platformlife.SandboxFunctions
+		want string
+	}{
+		"enabled, none named": {&platformlife.SandboxFunctions{Enabled: true}, "https://api.example.org"},
+		"enabled, one named":  {&platformlife.SandboxFunctions{Enabled: true, PortalURL: "https://10.0.0.5"}, "https://10.0.0.5"},
+		"not enabled":         {&platformlife.SandboxFunctions{}, ""},
+	} {
+		s := spec(tc.fn)
+		if defaultPortalURL(s, "https://api.example.org"); s.Sandbox.Functions.PortalURL != tc.want {
+			t.Errorf("%s: %q", name, s.Sandbox.Functions.PortalURL)
+		}
+	}
+	defaultPortalURL(spec(nil), "https://api.example.org")
+	defaultPortalURL(&platformlife.Spec{}, "https://api.example.org")
+}
+
+// A platform's sandbox provider is refused live while no price rule prices sandbox minutes: the charge rates a
+// resource no rule matches as nothing, and the default plan of the Platform setup defaults has no sandbox rule. Here
+// without a plan store (no rule can be read: refused); TestPlatformSandboxProviderNeedsAPriceRule in test/integration
+// runs it against stored plans. The same answer names the scheduler and the gates; the installer's is not asked.
+func TestPlatformSandboxProviderUnpricedIsRefused(t *testing.T) {
+	ctx := context.Background()
+	doc := func(status, marker string) pgdoc.M {
+		cfg := map[string]any{"provider": "sandbox", "region": "az1", "sandbox": map[string]any{"templates": map[string]any{"base": map[string]any{"image": "x@sha256:1", "cpu": 1, "memoryGiB": 1}}}}
+		if marker != "" {
+			cfg[platformlife.ProviderMarker] = marker
+		}
+		return pgdoc.M{"_id": "sbx", "status": status, "config": cfg, "secret": map[string]any{"kubeconfig": "apiVersion: v1\nclusters: []\n"}}
+	}
+	h := &Handler{}
+	h.SetJobsScheduler(true)
+	h.SetSandboxGates(func(context.Context, *externalservice.ExternalService) []sandbox.Gate {
+		return []sandbox.Gate{{Name: sandbox.GateFence, OK: true}}
+	})
+	herr := h.checkSandboxGoLive(ctx, doc("PUBLIC", "pi-1"))
+	if herr == nil || herr.Status != http.StatusConflict || !strings.Contains(herr.Msg, "resource type sandbox") || !strings.Contains(herr.Msg, "charged nothing") || !strings.Contains(herr.Msg, "a rule at 0") {
+		t.Fatalf("live with no sandbox price rule: %+v", herr)
+	}
+	if herr := h.checkSandboxGoLive(ctx, doc("DISABLED", "pi-1")); herr != nil {
+		t.Fatalf("stored disabled: %+v", herr)
+	}
+	if herr := h.checkSandboxGoLive(ctx, doc("PUBLIC", "")); herr != nil {
+		t.Fatalf("the installer's provider was asked for a price rule: %+v", herr)
+	}
+	// With the scheduler off and a gate failing, one answer carries all three.
+	h.SetJobsScheduler(false)
+	h.SetSandboxGates(func(context.Context, *externalservice.ExternalService) []sandbox.Gate {
+		return []sandbox.Gate{{Name: sandbox.GateFence, Detail: "no worker is open to sandboxes yet"}}
+	})
+	herr = h.checkSandboxGoLive(ctx, doc("PUBLIC", "pi-1"))
+	if herr == nil || !strings.Contains(herr.Msg, "job scheduler is off") || !strings.Contains(herr.Msg, "charged nothing") || !strings.Contains(herr.Msg, "fence: no worker is open to sandboxes yet") {
+		t.Fatalf("scheduler off, unpriced, a gate failing: %+v", herr)
+	}
+	h.SetJobsScheduler(true)
+	herr = h.checkSandboxGoLive(ctx, doc("PUBLIC", "pi-1"))
+	if herr == nil || !strings.Contains(herr.Msg, "charged nothing") || !strings.Contains(herr.Msg, "fence: no worker is open to sandboxes yet") {
+		t.Fatalf("unpriced and a gate failing: %+v", herr)
 	}
 }

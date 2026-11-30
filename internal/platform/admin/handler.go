@@ -102,7 +102,10 @@ type Handler struct {
 	dbaasFor func(es *externalservice.ExternalService) (*dbaas.Service, error)
 	hmacEnc  *textcrypt.Encryptor // seals the secrets of generated hmac keys
 	// sandboxGates checks a sandbox provider's release gates (SetSandboxGates; nil = none can go live).
-	sandboxGates         func(ctx context.Context, es *externalservice.ExternalService) []sandbox.Gate
+	sandboxGates func(ctx context.Context, es *externalservice.ExternalService) []sandbox.Gate
+	// functionGate is what the gate of a sandbox provider's functions block reads beside the scheduler
+	// (SetFunctionGate; unset = functions cannot be switched on).
+	functionGate         FunctionGate
 	seedArtifacts        *pve.SeedArtifactRepo // secret-free operator cleanup status
 	pveIncidents         chi.Router            // operator-only DB observation reads; nil until explicitly wired
 	mailOutbox           mailOutboxReader
@@ -131,6 +134,11 @@ type Handler struct {
 	// platform is the managed-services platform store (SetPlatform, PROXCLOUD_PLATFORM_ENABLED; nil → its
 	// installation routes answer 404).
 	platform *platformlife.Store
+	// platformFunctionsExist reports whether a sandbox provider holds a function record (SetPlatformFunctions; nil =
+	// no read: functions a run built are then not switched off).
+	platformFunctionsExist func(ctx context.Context, providerID string) (bool, error)
+	// platformForgetFunctionTokens drops the function wake tokens the project handler keeps in memory (SetPlatformFunctions).
+	platformForgetFunctionTokens func()
 	// platformSDNLock is the SDN apply lock the tenant path test takes (SetPlatformSDNLock; nil in tests).
 	platformSDNLock func(ctx context.Context) (release func(), acquired bool, err error)
 	// platformJobs is the durable job store runs are enqueued on (SetPlatformRuns: only when the runner runs; nil →

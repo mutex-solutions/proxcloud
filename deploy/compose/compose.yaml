@@ -32,7 +32,9 @@ x-traefik: &traefik
     - traefik-acme:/acme
 
 services:
-  # TLS mode "internal": Traefik's own self-signed certificate. For a LAN evaluation.
+  # TLS mode "internal": a certificate for the four hostnames from this site's own CA, which clients trust
+  # (portal-ca.crt). proxcloud-up.sh makes the CA once and issues the certificate into traefik-tls/; the CA's key is
+  # never mounted. For a LAN.
   traefik-internal:
     <<: *traefik
     profiles: [internal]
@@ -40,12 +42,20 @@ services:
       - --providers.docker=true
       - --providers.docker.exposedbydefault=false
       - --providers.docker.constraints=Label(`com.docker.compose.project`,`${COMPOSE_PROJECT_NAME}`)
+      - --providers.file.filename=/etc/traefik/internal.yaml
       - --entrypoints.web.address=:80
       - --entrypoints.web.http.redirections.entrypoint.to=:${HTTPS_PORT}
       - --entrypoints.web.http.redirections.entrypoint.scheme=https
       - --entrypoints.websecure.address=:443
       - --entrypoints.websecure.http.tls=true
       - --log.level=INFO
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro # as in x-traefik; this mode keeps no ACME state
+      - ./traefik-internal.yaml:/etc/traefik/internal.yaml:ro
+      - ./traefik-tls:/etc/traefik/tls:ro
+    labels:
+      # The certificate's fingerprint, written by proxcloud-up.sh: a new certificate recreates this container.
+      proxcloud.portal-cert-sha256: ${PORTAL_CERT_SHA256-}
 
   # TLS mode "acme-http": Let's Encrypt, HTTP-01. The four names must resolve to this host on the
   # public internet and port 80 must be reachable from it.

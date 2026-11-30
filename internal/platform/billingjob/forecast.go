@@ -6,7 +6,9 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/billingresource"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 )
 
@@ -86,12 +88,24 @@ func (s *Service) ForecastInput(ctx context.Context, profileID string, now time.
 				}
 				continue
 			}
+			// An interval that ended is charged by the next minute pass. Commonly the function started again in the
+			// minute it ended in, and the resource's own interval, projected from its start cut to the minute, holds
+			// that minute already: projecting both would count it twice.
+			// ponytail: the tail of an ended interval that no pass charged before the next start's minute (passes
+			// missed) is not projected; a running watermark across the resources of one item would.
+			if res.EarlierInterval {
+				continue
+			}
 			fr := billing.ForecastResource{
 				ResourceID: res.ResourceID, ResourceType: res.ResourceType, ProjectID: res.ProjectID,
 				CreatedAt: res.CreatedAt, EndsAt: res.DeletedAt,
+				ChargeFrom: res.ChargeFrom, VariableRate: res.VariableRate,
 			}
 			if fr.EndsAt == nil && res.ResourceType == "sandbox" {
 				fr.EndsAt = s.sandboxPlannedEnd(ctx, res.ResourceID)
+			}
+			if fr.EndsAt == nil && res.ResourceType == "function" {
+				fr.EndsAt = s.functionIdleEnd(ctx, es, res.ResourceID)
 			}
 			rated := true
 			for _, tu := range forecastTimeUnits {
@@ -127,6 +141,35 @@ func (s *Service) sandboxPlannedEnd(ctx context.Context, resourceID string) *tim
 		return nil
 	}
 	return billingresource.SandboxPlannedEnd(cr)
+}
+
+// functionIdleEnd is where a running function's charge stops on its own: when its idle time runs out after its last
+// activity, for one the reaper takes to zero (its floor is zero), as the reaper decides it (project.functionIdleOut,
+// function.EffectiveFloor), on the minute rounding of the charge. nil when it keeps an instance, has had no activity,
+// or its record cannot be read: it is then projected to the end of the month, like any running resource. A request
+// before that end moves it: the forecast holds what is known now.
+func (s *Service) functionIdleEnd(ctx context.Context, es *externalservice.ExternalService, resourceID string) *time.Time {
+	if s.d.DB == nil {
+		return nil
+	}
+	cr, err := s.d.Cloud.FindByID(ctx, resourceID)
+	if err != nil || cr == nil || cr.Type != cloud.TypeFunction {
+		return nil
+	}
+	var rec struct {
+		MinInstances int        `json:"minInstances"`
+		IdleSeconds  int        `json:"idleSeconds"`
+		LastActiveAt *time.Time `json:"lastActiveAt"`
+	}
+	if found, err := s.d.DB.C("functions").Get(ctx, cr.ExternalID, &rec); err != nil || !found || rec.LastActiveAt == nil {
+		return nil
+	}
+	fc := es.SandboxConfig().Functions.WithDefaults()
+	if function.EffectiveFloor(fc, rec.MinInstances) > 0 {
+		return nil
+	}
+	idle := time.Duration(min(max(rec.IdleSeconds, fc.MinIdleSeconds), fc.MaxIdleSeconds)) * time.Second
+	return billingresource.FunctionPlannedEnd(cr, rec.LastActiveAt.Add(idle))
 }
 
 var _ billing.Forecaster = (*Service)(nil)
