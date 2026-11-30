@@ -1,0 +1,9 @@
+# Traefik's dynamic configuration in TLS mode "internal" (compose.yaml): the certificate it serves for every
+# hostname. proxcloud-up.sh issues it from this site's CA (portal-ca.crt) into traefik-tls/portal.pem, the key and
+# the certificate in one file.
+tls:
+  stores:
+    default:
+      defaultCertificate:
+        certFile: /etc/traefik/tls/portal.pem
+        keyFile: /etc/traefik/tls/portal.pem

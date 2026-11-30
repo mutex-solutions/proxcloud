@@ -4,6 +4,28 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-11-30: Compose TLS mode `internal` serves a certificate of the site's own CA (deployment, no new element)
+
+**What changed:** no container, component or relation. In the one-host Compose install (`deploy/compose`), TLS
+mode `internal`:
+
+- `proxcloud-up.sh` makes a CA for the site once (`portal-ca.crt`, `portal-ca.key`, mode 600 next to `.env`, never
+  mounted) and issues Traefik's certificate for the four hostnames from it (`traefik-tls/portal.pem`), again only
+  when it is missing, names other hostnames, does not verify against the CA or ends within 90 days; `backup`
+  copies the CA.
+- `traefik-internal` reads that certificate as its default through a file provider (`traefik-internal.yaml`,
+  `./traefik-tls` read-only), and carries its fingerprint as a label (`PORTAL_CERT_SHA256` in `.env`), so a new
+  certificate recreates it. It no longer mounts the ACME volume. The ACME modes are unchanged.
+- Tests: `deploy/tests/test_compose_production.py` (the CA and the certificate across install, upgrade, backup,
+  a hostname change and a near end; the Compose model of each mode; `openssl` required by `internal` only).
+
+**Why:** spike S5, finding S0-a. Traefik's own certificate named none of the hostnames and changed after restarts,
+so no portal CA could let the sandbox proxy verify the portal, and browsers had to accept each new one. What a
+client trusts is now one file that stays.
+
+**Diagrams updated:** none (no element of C1 to C3 moves; the sentence on the Compose install in
+`c2-containers.md` stays true).
+
 ## 2026-11-30: the function namespace sweep and a create are serialized (functions, no new element)
 
 **What changed:** no component, container, route or relation.
