@@ -209,7 +209,9 @@ func (c *Client) FirewallNotEnforcing(ctx context.Context) (reason, warning stri
 // node stops for all). skipped: the rules of this product's groups (tenant groups "st:...", the sandbox generations
 // "proxcloud:...") whose source or destination names a cluster IP set that is gone. One GET per VM and per product
 // group, as the security-group sync reads them. A VM or group that cannot be read is the error, and the reading goes
-// on: what the others show is still an answer.
+// on: what the others show is still an answer. A name missing from the first list is looked up once more in a list
+// read after the rules: a group made and attached, or a set made and named, while this reads is not gone (each list
+// is read again only when something is missing).
 func (c *Client) missingFirewallRefs(ctx context.Context) (frozen, skipped []string, failed error) {
 	groups, err := c.ListFirewallGroups(ctx)
 	if err != nil {
@@ -233,8 +235,8 @@ func (c *Client) missingFirewallRefs(ctx context.Context) (frozen, skipped []str
 	slices.SortFunc(vms, func(a, b ClusterResource) int {
 		return cmp.Or(cmp.Compare(a.Node, b.Node), cmp.Compare(a.VMID, b.VMID))
 	})
-	var nodes []string
-	perNode := map[string][]string{}
+	type missing struct{ node, name, line string }
+	var groupRefs, setRefs []missing
 	for _, vm := range vms {
 		if vm.Type != "qemu" || vm.NodeDown {
 			continue
@@ -248,12 +250,27 @@ func (c *Client) missingFirewallRefs(ctx context.Context) (frozen, skipped []str
 		}
 		for _, r := range rules {
 			if r.Type == "group" && !heldGroup[r.Action] {
-				if perNode[vm.Node] == nil {
-					nodes = append(nodes, vm.Node)
-				}
-				perNode[vm.Node] = append(perNode[vm.Node], fmt.Sprintf("VM %d (%s) names the security group %s", vm.VMID, vm.Name, r.Action))
+				groupRefs = append(groupRefs, missing{vm.Node, r.Action, fmt.Sprintf("VM %d (%s) names the security group %s", vm.VMID, vm.Name, r.Action)})
 			}
 		}
+	}
+	if len(groupRefs) > 0 {
+		if again, err := c.ListFirewallGroups(ctx); err == nil {
+			for _, g := range again {
+				heldGroup[g.Group] = true
+			}
+		}
+	}
+	var nodes []string
+	perNode := map[string][]string{}
+	for _, m := range groupRefs {
+		if heldGroup[m.name] {
+			continue
+		}
+		if perNode[m.node] == nil {
+			nodes = append(nodes, m.node)
+		}
+		perNode[m.node] = append(perNode[m.node], m.line)
 	}
 	for _, n := range nodes {
 		frozen = append(frozen, "node "+n+" applies no firewall change at all, because a VM there names a security group the cluster does not hold (delete that rule or make the group again): "+strings.Join(perNode[n], ", "))
@@ -271,9 +288,21 @@ func (c *Client) missingFirewallRefs(ctx context.Context) (frozen, skipped []str
 			for _, ref := range []string{r.Source, r.Dest} {
 				name, isSet := strings.CutPrefix(ref, "+")
 				if name = strings.TrimPrefix(name, "dc/"); isSet && !heldSet[name] {
-					skipped = append(skipped, fmt.Sprintf("rule %d of the security group %s names the IP set %s, which the cluster does not hold: Proxmox skips that rule", r.Pos, g.Group, name))
+					setRefs = append(setRefs, missing{"", name, fmt.Sprintf("rule %d of the security group %s names the IP set %s, which the cluster does not hold: Proxmox skips that rule", r.Pos, g.Group, name)})
 				}
 			}
+		}
+	}
+	if len(setRefs) > 0 {
+		if again, err := c.ListClusterIPSets(ctx); err == nil {
+			for _, s := range again {
+				heldSet[s.Name] = true
+			}
+		}
+	}
+	for _, m := range setRefs {
+		if !heldSet[m.name] {
+			skipped = append(skipped, m.line)
 		}
 	}
 	return frozen, skipped, failed

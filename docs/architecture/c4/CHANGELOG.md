@@ -21,7 +21,8 @@ provider and cycle.
 - After the firewall spike (V9), `FirewallNotEnforcing` also reads every VM's rule list and the rules of the
   product's groups (`missingFirewallRefs`): a VM that names a group the cluster does not hold is a reason (its node
   applies no firewall change at all), a product rule that names a missing IP set is `config.firewallEnforced.warning`
-  (one `WARN` line), a foreign one changes nothing.
+  (one `WARN` line), a foreign one changes nothing. A name missing from the first list counts only if a list read
+  after the rules misses it too, so a group or set made while the check reads is not reported.
 - The admin console's provider page (`CloudProviderDetailPage.tsx`) shows the reason in a red row and the warning as
   a note.
 - Tests: `TestFirewallNotEnforcing`, `TestFirewallMissingReferences`, `TestFirewallStateInTheServiceDTO`, integration

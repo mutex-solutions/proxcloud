@@ -394,6 +394,9 @@ rules of the product's groups (tenant groups, comment `st:...`; sandbox generati
   warning is one `WARN` log line; it writes no audit event.
 - A rule that is not the product's, also one that names an IP set that is gone, changes nothing.
 
+A group or set missing from the first list is looked up once more in a list read after the rules: one made while the
+check reads (a group made and then attached, a set made and then named) is not reported.
+
 A VM or group that cannot be read is an unanswered read, as a node is: without anything found the stored state
 stays. Nothing is refused and nothing is repaired: servers and groups can still be created on such a site.
 

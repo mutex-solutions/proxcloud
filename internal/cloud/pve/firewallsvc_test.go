@@ -361,6 +361,8 @@ func TestFirewallMissingReferences(t *testing.T) {
 		groups      string            // rows of /cluster/firewall/groups
 		groupRules  map[string]string // group -> body of its rules; absent = the read fails
 		sets        string            // rows of /cluster/firewall/ipset
+		groupsLater string            // rows of every later read of /cluster/firewall/groups ("" = groups)
+		setsLater   string            // rows of every later read of /cluster/firewall/ipset ("" = sets)
 		want, not   []string          // what the reason names / must not name
 		warn, quiet []string          // what the warning names / must not name
 		failed      bool
@@ -370,14 +372,26 @@ func TestFirewallMissingReferences(t *testing.T) {
 	}
 	groupRef := func(g string) string { return `{"data":[{"pos":0,"type":"group","action":"` + g + `","enable":1}]}` }
 	none := `{"data":[]}`
+	// A VM's own rules: only a rule of type "group" names a group (the action of the others is ACCEPT, DROP, ...).
+	direct := `{"data":[{"pos":0,"type":"in","action":"ACCEPT","proto":"tcp","dport":"22","enable":1},{"pos":1,"type":"out","action":"DROP","enable":1}]}`
 	ours := `{"group":"g1abc","comment":"st:p1:web"},{"group":"sbx12ab0000","comment":"proxcloud:sandbox"},{"group":"other","comment":"an operator's group"}`
 	rulesNaming := func(src, dst string) string {
 		return fmt.Sprintf(`{"data":[{"pos":0,"type":"in","action":"ACCEPT","proto":"tcp","dport":"22","enable":1},{"pos":1,"type":"in","action":"ACCEPT","source":%q,"dest":%q,"enable":1}]}`, src, dst)
 	}
 	twoVMs := "[" + vm("n1", 101, "web") + "," + vm("n1", 102, "db") + "," + vm("n2", 201, "app") + "]"
+	// later answers first with the first rows and with the later ones ever after (none given: the first again).
+	later := func(first, then string) func(http.ResponseWriter, *http.Request) {
+		reads := 0
+		return func(w http.ResponseWriter, r *http.Request) {
+			if reads++; reads > 1 && then != "" {
+				first = then
+			}
+			fmt.Fprintf(w, `{"data":%s}`, first)
+		}
+	}
 	for name, tc := range map[string]site{
 		"every reference held": {vms: twoVMs, groups: `[{"group":"kept","comment":"st:p1:kept"}]`, sets: `[]`,
-			vmRules: map[string]string{"n1/101": groupRef("kept"), "n1/102": none, "n2/201": groupRef("kept")}, groupRules: map[string]string{"kept": none}},
+			vmRules: map[string]string{"n1/101": groupRef("kept"), "n1/102": direct, "n2/201": groupRef("kept")}, groupRules: map[string]string{"kept": none}},
 		"a VM names a group that is gone": {vms: twoVMs, groups: `[{"group":"kept","comment":"st:p1:kept"}]`, sets: `[]`,
 			vmRules: map[string]string{"n1/101": groupRef("gone1"), "n1/102": groupRef("kept"), "n2/201": groupRef("kept")}, groupRules: map[string]string{"kept": none},
 			want: []string{"node n1 applies no firewall change", "VM 101 (web) names the security group gone1"}, not: []string{"n2", "102", "201", "datacenter"}},
@@ -400,6 +414,17 @@ func TestFirewallMissingReferences(t *testing.T) {
 			groupRules: map[string]string{"g1abc": none, "sbx12ab0000": rulesNaming("", "+dc/sbx12ab0000-o"), "other": rulesNaming("+dc/gone", "")}},
 		"a product group that cannot be read": {vms: `[]`, groups: "[" + ours + "]", sets: `[]`,
 			groupRules: map[string]string{"sbx12ab0000": none}, failed: true},
+		// A tenant makes a group and attaches it while the check reads: the VM's read names a group the first list did
+		// not hold, and a later list holds it. Not a frozen node.
+		"a group made and named while the check reads": {vms: twoVMs, groups: `[]`, groupsLater: `[{"group":"new1","comment":"st:p1:new"}]`, sets: `[]`,
+			vmRules: map[string]string{"n1/101": groupRef("new1"), "n1/102": none, "n2/201": none}},
+		"a group gone in both lists": {vms: twoVMs, groups: `[]`, groupsLater: `[{"group":"new1","comment":"st:p1:new"}]`, sets: `[]`,
+			vmRules: map[string]string{"n1/101": groupRef("new1"), "n1/102": none, "n2/201": groupRef("gone2")}, groupRules: map[string]string{"new1": none},
+			want: []string{"node n2 applies no firewall change", "VM 201 (app) names the security group gone2"}, not: []string{"new1", "n1"}},
+		// A set made before the rule that names it (the order the product writes): the rule's read names a set the
+		// first list did not hold, and a later list holds it. Not skipped.
+		"a set made and named while the check reads": {vms: `[]`, groups: `[{"group":"g1abc","comment":"st:p1:web"}]`, sets: `[]`, setsLater: `[{"name":"g1abc-m"}]`,
+			groupRules: map[string]string{"g1abc": rulesNaming("+dc/g1abc-m", "")}},
 	} {
 		routes := map[string]func(http.ResponseWriter, *http.Request){
 			"GET /api2/json/cluster/firewall/options": func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"data":{"enable":1}}`) },
@@ -418,8 +443,8 @@ func TestFirewallMissingReferences(t *testing.T) {
 				}
 				fmt.Fprintf(w, `{"data":%s}`, tc.vms)
 			},
-			"GET /api2/json/cluster/firewall/groups": func(w http.ResponseWriter, r *http.Request) { fmt.Fprintf(w, `{"data":%s}`, tc.groups) },
-			"GET /api2/json/cluster/firewall/ipset":  func(w http.ResponseWriter, r *http.Request) { fmt.Fprintf(w, `{"data":%s}`, tc.sets) },
+			"GET /api2/json/cluster/firewall/groups": later(tc.groups, tc.groupsLater),
+			"GET /api2/json/cluster/firewall/ipset":  later(tc.sets, tc.setsLater),
 		}
 		for key, body := range tc.vmRules {
 			node, id, _ := strings.Cut(key, "/")
