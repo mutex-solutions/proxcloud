@@ -4,6 +4,24 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-11-30: the platform BOM pins the sandbox chart with the function objects (no new element)
+
+**What changed:** no container, component or relation. The platform bill of materials
+(`deploy/platform/platform-bom.yaml`) moves the component `sandbox` from chart `proxcloud-sandbox` 0.1.0 to 0.2.1,
+with `upgradeFrom: ["0.1.0"]`. With it the relations this log already describes for functions can exist on a site:
+`sandbox-proxy` calling the API's function routes with the function wake token, and the portal's sandbox identity
+writing in `fn-*` namespaces. They exist only on a platform whose install settings tick functions (placement
+`shared` only) and whose sandbox provider then switches its functions block on; the upgrade that moves the chart
+creates none of them and replaces `sandbox-proxy`'s replicas once.
+
+**Why:** PR C1 of the v0.13.0 plan, the switch: every part of functions was merged dark behind this pin. The chart is
+0.2.1 and not 0.2.0 because the lab spike found that every rollout of the proxy cut every open stream (S1-a); 0.2.1
+drains.
+
+**Diagrams updated:** `c2-containers.md`: the label of the chart `proxcloud-sandbox` ("0.2.1, pinned by the BOM"),
+and the row of the portal's sandbox identity in a function namespace, from Planned to Implemented (not run on a
+lab). No element or relation is added.
+
 ## 2026-11-30: functions in the operator console (web/admin, no new element)
 
 **What changed:** no container, component or relation. The operator console (`web/admin`) gains the Functions box

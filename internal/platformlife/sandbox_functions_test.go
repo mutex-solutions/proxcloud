@@ -7,11 +7,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -28,14 +30,27 @@ const (
 	portalURL      = "https://portal.example.org:8443"
 )
 
-// functionsBOM is sandboxBOM with the sandbox chart at the first version that has functions, as the release that
-// offers them will pin it: no BOM this build embeds does. Call it before sandboxPlatform.
+// functionsBOM is sandboxBOM, which pins a sandbox chart with functions from 0.13.0 on
+// (TestFunctionsNeedTheChartThisBuildPins): every test of functions that are built runs against the real pin, and stops
+// here when a BOM change takes the offer away. Call it before sandboxPlatform.
 func functionsBOM(t *testing.T) Embedded {
 	t.Helper()
 	cur := sandboxBOM(t)
-	c := cur.Feature(FeatureSandbox)
-	c.Chart.Version, c.Chart.Digest, c.UpgradeFrom = FunctionsChartVersion, "sha256:"+strings.Repeat("f", 64), []string{"0.1.0"}
+	if v := cur.Feature(FeatureSandbox).Chart.Version; !SandboxChartHasFunctions(v) {
+		t.Fatalf("release %s offers no functions: its BOM pins sandbox chart %s, and they need %s or newer", cur.Release, v, FunctionsChartVersion)
+	}
 	return cur
+}
+
+// bom0120 is the BOM of 0.12.0, the release a site runs before this one: it pins sandbox chart 0.1.0, the last without
+// functions.
+func bom0120(t *testing.T) Embedded {
+	t.Helper()
+	old, ok := Lookup(previousSHA256["0.12.0"])
+	if !ok || old.Feature(FeatureSandbox) == nil || old.Feature(FeatureSandbox).Chart.Version != "0.1.0" {
+		t.Fatal("this build does not embed the 0.12.0 BOM with sandbox chart 0.1.0")
+	}
+	return old
 }
 
 func withFunctions(sb *SandboxSpec, url string) *SandboxSpec {
@@ -80,10 +95,11 @@ func (p *platform) newApply(id string) {
 	}
 }
 
-// The sandbox chart has functions from 0.2.0 on, and every BOM this build embeds pins an older one or none: under each
-// of them the save refuses the block, so nothing of functions can be built by this build. With the chart that has
-// them the block is taken.
-func TestFunctionsAreRefusedUnderEveryBOMOfThisBuild(t *testing.T) {
+// The sandbox chart has functions from 0.2.0 on. This build's BOM pins 0.2.1, by the digest its tag published, and may
+// move a platform there from 0.1.0 and from nothing else: a new installation and one this BOM installed are taken the
+// block. Every BOM of an earlier release pins 0.1.0 or no sandbox chart: under each of them the save refuses the block,
+// and under 0.12.0 it names the upgrade to this release. Without the tick the block changes nothing of what a BOM takes.
+func TestFunctionsNeedTheChartThisBuildPins(t *testing.T) {
 	for v, want := range map[string]bool{"0.1.0": false, "0.1.99": false, "0.2.0": true, "0.2.1": true, "0.10.0": true, "1.0.0": true, "": false, "0.2": false, "v": false, "0.2.0-rc.1": false} {
 		if SandboxChartHasFunctions(v) != want {
 			t.Errorf("chart %q has functions: %v, want %v", v, !want, want)
@@ -93,31 +109,33 @@ func TestFunctionsAreRefusedUnderEveryBOMOfThisBuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if c := cur.Feature(FeatureSandbox); c == nil || c.Chart.Version != "0.2.1" || c.Chart.Digest != "sha256:2e37030950d392aa6b0858d839b5da335ec628dc87fb6582082357a8b5c7f358" ||
+		!slices.Equal(c.UpgradeFrom, []string{"0.1.0"}) {
+		t.Fatalf("the sandbox chart this build pins: %+v", c)
+	}
 	in := validInstallation(t)
 	in.Spec.Sandbox = withFunctions(sharedSandbox(), portalURL)
-	refs := []*BOMRef{nil, {Release: cur.Release, SHA256: cur.SHA256}}
-	for release, sha := range previousSHA256 {
-		refs = append(refs, &BOMRef{Release: release, SHA256: sha})
-	}
-	for _, ref := range refs {
+	for _, ref := range []*BOMRef{nil, {Release: cur.Release, SHA256: cur.SHA256}} {
 		in.Status.BOM = ref
-		if probs := in.SandboxProblems(); len(probs) == 0 {
-			t.Errorf("BOM %+v takes spec.sandbox.functions", ref)
+		if probs := in.SandboxProblems(); probs != nil {
+			t.Errorf("this build's BOM (%+v) refuses spec.sandbox.functions: %v", ref, probs)
 		}
 	}
-	in.Status.BOM = nil
-	if probs := in.SandboxProblems(); len(probs) != 1 || !strings.Contains(probs[0], "pins sandbox chart 0.1.0, which has no functions") {
-		t.Fatalf("under this build's BOM: %v", probs)
+	for release, sha := range previousSHA256 {
+		in.Status.BOM = &BOMRef{Release: release, SHA256: sha}
+		if probs := in.SandboxProblems(); len(probs) == 0 {
+			t.Errorf("the BOM of %s takes spec.sandbox.functions", release)
+		}
 	}
-	// Without the tick the block changes nothing of what the BOM takes.
+	old := refOf(bom0120(t))
+	in.Status.BOM = &old
+	if probs := in.SandboxProblems(); len(probs) != 1 || !strings.Contains(probs[0], "(release 0.12.0) pins sandbox chart 0.1.0, which has no functions") ||
+		!strings.Contains(probs[0], "Upgrade the platform to release "+cur.Release+" first") {
+		t.Fatalf("under the BOM of 0.12.0: %v", probs)
+	}
 	in.Spec.Sandbox.Functions.Enabled = false
 	if probs := in.SandboxProblems(); probs != nil {
-		t.Fatalf("functions not enabled: %v", probs)
-	}
-	in.Spec.Sandbox.Functions.Enabled = true
-	functionsBOM(t)
-	if probs := in.SandboxProblems(); probs != nil {
-		t.Fatalf("under a BOM with chart %s: %v", FunctionsChartVersion, probs)
+		t.Fatalf("functions not enabled, under the BOM of 0.12.0: %v", probs)
 	}
 }
 
@@ -606,10 +624,12 @@ func TestApplyBuildsTheFunctionSide(t *testing.T) {
 	}
 }
 
-// A record that asks for functions under a BOM whose sandbox chart has none (the save refuses it, so only a record
-// written past the save can): the run stops in stage cluster before it writes anything.
+// A record that asks for functions under a BOM whose sandbox chart has none, here the one 0.12.0 installed (the save
+// refuses it, so only a record written past the save can): the run stops in stage cluster before it writes anything.
 func TestFunctionsRunRefusedUnderAChartWithoutThem(t *testing.T) {
+	from := refOf(bom0120(t))
 	p := sandboxPlatform(t, RunApply, withFunctions(sharedSandbox(), portalURL))
+	p.mutate(func(run *Run, in *Installation, _ *Secrets) { run.BOM, in.Status.BOM = from, &from })
 	fns := p.functions()
 	p.upTo(stageCluster)
 	if end := p.until(5); end != "fail:"+CodeSandboxRefused || len(p.pve.writes) != 0 || len(fns.calls) != 0 || len(p.sites) != 0 {
@@ -893,74 +913,303 @@ func TestFunctionsPlanRows(t *testing.T) {
 	}
 }
 
-// The move of the sandbox chart from the version without functions to the one with them, from the BOM of 0.12.0, the
-// release a site runs before this one. The two BOMs differ in that chart for every installation; what the move does differs:
-// nothing without sandboxes (no row), the Application's sync with placement shared, the add-on's upgrade inside
-// pc-sandbox with separate. No machine is replaced in any of them, so the separate cluster does not refuse the move.
+// The upgrade a site makes to this release, on the real pair: from the BOM of 0.12.0 to this build's. The two differ in
+// the release line and in the sandbox chart, 0.1.0 to 0.2.1, for every installation; what the move does differs, and
+// the three plans are files to review (testdata/upgrade/0.12.0-to-0.13.0-sandbox-*):
+//
+//   - none: no sandboxes. The release row alone, record only: nothing of the chart runs there, so it has no row.
+//   - shared: the Application pc-platform-sandbox moves. The new chart renders sandbox-proxy differently (its image
+//     and its drain) and nothing else (TestSandboxChartMoveReplacesOnlyTheProxy), so the proxy's replicas are replaced
+//     once, one at a time.
+//   - separate: the add-on's version in the Application of pc-sandbox, upgraded in place inside that cluster.
+//
+// None of them has a machines row or a roll row, so the separate cluster does not refuse the move, and none has a row
+// of functions: the move builds nothing of them. With placement separate the tick stays refused, before the move and
+// after it. `go test ./internal/platformlife -run TestSandboxChartMovePlansByPlacement -update` rewrites the files.
 func TestSandboxChartMovePlansByPlacement(t *testing.T) {
-	old, ok := Lookup(previousSHA256["0.12.0"])
-	if !ok || old.Feature(FeatureSandbox) == nil || old.Feature(FeatureSandbox).Chart.Version != "0.1.0" {
-		t.Fatal("this build does not embed the 0.12.0 BOM with sandbox chart 0.1.0")
-	}
+	old := bom0120(t)
 	cur := functionsBOM(t)
-	cur.Release = "0.13.0"
-	from := refOf(old)
-	now := time.Now()
-	row := func(edit func(*Installation)) (*PlanChange, *Upgrade) {
+	cur.Release = "0.13.0" // main's "-dev" BOM is no target of an upgrade; the pins are the ones under test
+	from, to := refOf(old), cur.Feature(FeatureSandbox).Chart.Version
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	shared := &SandboxStatus{Placement: SandboxShared, NodeRange: "10.200.200.64/28", ProxyAddress: "10.200.200.210", Count: 1, Nodes: []string{"pve1"}, BuiltAt: &now}
+	separate := &SandboxStatus{Placement: SandboxSeparate, NodeRange: "10.200.200.64/28", ProxyAddress: "10.200.200.150", Count: 1, Nodes: []string{"pve1"},
+		SystemCount: 1, SystemNodes: []string{"pve2"}, BuiltAt: &now}
+	// row plans the move for an installation of 0.12.0 and answers the sandbox chart's row (nil when there is none) and
+	// the rows of the move. With a name the installation's settings are as built: the plan is that file, and the
+	// apply has no row of its own.
+	row := func(name string, edit func(*Installation)) (*PlanChange, []string) {
 		t.Helper()
 		in := validInstallation(t)
 		in.Status.BOM = &from
 		in.Status.Clusters = []ClusterStatus{{Name: ClusterName}}
 		edit(in)
-		_, up, err := move(in, cur.SHA256)
-		if err != nil || up == nil || !up.Allowed || hasMachines(up.Changes) {
-			t.Fatalf("the move: %+v %v", up, err)
+		p, err := PlanFor(in, "")
+		up := p.Upgrade
+		if err != nil || up == nil || !up.Allowed || len(up.Blocking) != 0 || up.Confirm != "upgrade lab to 0.13.0" || hasMachines(up.Changes) || p.Target != from {
+			t.Fatalf("%s: the move: %+v, blocking %v: %v", name, up, p.Blocking, err)
 		}
+		var chart *PlanChange
+		var rows []string
 		for i, c := range up.Changes {
+			rows = append(rows, strings.TrimPrefix(c.Cluster+"/", "/")+c.Name+" ("+c.Class+")")
+			if strings.HasPrefix(c.Name, "roll/") || c.Class == ClassSeed || c.Class == ClassSite || strings.Contains(c.Name, "functions") {
+				t.Errorf("%s: the move has the row %+v", name, c)
+			}
 			if c.Cluster == ClusterWorkload && c.Name == "sandbox" {
-				return &up.Changes[i], up
+				chart = &up.Changes[i]
 			}
 		}
-		return nil, up
+		if name != "" {
+			if len(p.Changes) != 0 || len(p.Blocking) != 0 {
+				t.Errorf("%s: the apply has rows of its own: %+v (blocking %v)", name, p.Changes, p.Blocking)
+			}
+			golden(t, filepath.Join("upgrade", "0.12.0-to-0.13.0-sandbox-"+name, "plan.golden.json"), planJSON(t, up))
+		}
+		return chart, rows
 	}
-	if c, up := row(func(*Installation) {}); c != nil {
-		t.Errorf("no sandboxes: the move has a row for a chart nothing renders: %+v (of %d rows)", c, len(up.Changes))
+	if c, rows := row("none", func(*Installation) {}); c != nil || !slices.Equal(rows, []string{"release (" + ClassRecordOnly + ")"}) {
+		t.Errorf("no sandboxes: %v, with a row for a chart nothing renders: %+v", rows, c)
 	}
 	// Asked for and not built: this apply installs the chart; nothing is moved.
-	if c, _ := row(func(in *Installation) { in.Spec.Sandbox = sharedSandbox() }); c != nil {
+	if c, _ := row("", func(in *Installation) { in.Spec.Sandbox = sharedSandbox() }); c != nil {
 		t.Errorf("sandboxes not built yet: %+v", c)
 	}
-	c, _ := row(func(in *Installation) {
-		in.Spec.Sandbox, in.Status.Sandbox = sharedSandbox(), &SandboxStatus{Placement: SandboxShared, Count: 1, BuiltAt: &now}
-	})
-	if c == nil || c.Class != ClassChart || c.From != "0.1.0" || c.To != "0.2.0" || c.Stage != stageWorkloadPlatform || c.Wave == nil ||
-		!strings.Contains(c.Impact, "The Application pc-platform-sandbox moves") || !strings.Contains(c.Impact, "its replicas are replaced one at a time") || !strings.Contains(c.Impact, "no machine is replaced") {
-		t.Errorf("shared: %+v", c)
+	moved := []string{"release (" + ClassRecordOnly + ")", "workload/sandbox (" + ClassChart + ")"}
+	c, rows := row("shared", func(in *Installation) { in.Spec.Sandbox, in.Status.Sandbox = sharedSandbox(), shared })
+	if c == nil || !slices.Equal(rows, moved) || c.From != "0.1.0" || c.To != to || c.Stage != stageWorkloadPlatform || c.Wave == nil ||
+		!strings.Contains(c.Impact, "The Application pc-platform-sandbox moves") || !strings.Contains(c.Impact, "its replicas are replaced one at a time") ||
+		!strings.Contains(c.Impact, "is cut once") || !strings.Contains(c.Impact, "Running sandboxes stay, and no machine is replaced") {
+		t.Errorf("shared: %v: %+v", rows, c)
 	}
-	c, _ = row(func(in *Installation) {
-		in.Spec.Sandbox, in.Status.Sandbox = separateSandbox(), &SandboxStatus{Placement: SandboxSeparate, Count: 1, SystemCount: 1, BuiltAt: &now}
-	})
-	if c == nil || c.Class != ClassChart || c.From != "0.1.0" || c.To != "0.2.0" || c.Stage != stageWorkloadPlatform || c.Wave != nil ||
+	c, rows = row("separate", func(in *Installation) { in.Spec.Sandbox, in.Status.Sandbox = separateSandbox(), separate })
+	if c == nil || !slices.Equal(rows, moved) || c.From != "0.1.0" || c.To != to || c.Stage != stageWorkloadPlatform || c.Wave != nil ||
 		!strings.Contains(c.Impact, "add-on of the cluster pc-sandbox") || !strings.Contains(c.Impact, "addonCharts.sandbox.version") || !strings.Contains(c.Impact, "in place") ||
-		strings.Contains(c.Impact, "The Application pc-platform-sandbox") {
-		t.Errorf("separate: %+v", c)
+		!strings.Contains(c.Impact, "no machine is replaced") || strings.Contains(c.Impact, "The Application pc-platform-sandbox") {
+		t.Errorf("separate: %v: %+v", rows, c)
 	}
 	// Built, and the settings switch them off in this apply: the chart is deleted, not moved.
-	if c, _ := row(func(in *Installation) {
-		in.Spec.Sandbox, in.Status.Sandbox = &SandboxSpec{Placement: SandboxOff}, &SandboxStatus{Placement: SandboxShared, Count: 1, BuiltAt: &now}
+	if c, _ := row("", func(in *Installation) {
+		in.Spec.Sandbox, in.Status.Sandbox = &SandboxSpec{Placement: SandboxOff}, shared
 	}); c != nil {
 		t.Errorf("sandboxes switched off: %+v", c)
 	}
+	// Separate and the functions tick: refused at the save on the BOM the platform leaves and on the one it moves to
+	// (owner item A), each time with what to do. Shared is told to upgrade first, and is taken after the move.
+	for _, ref := range []BOMRef{from, refOf(cur)} {
+		in := validInstallation(t)
+		in.Status.BOM, in.Status.Sandbox = &ref, separate
+		in.Spec.Sandbox = withFunctions(separateSandbox(), "https://192.168.33.10:8443")
+		if err := in.Validate(); err == nil || !strings.Contains(err.Error(), "offers functions with placement shared only") || !strings.Contains(err.Error(), "Set placement shared for functions") {
+			t.Errorf("separate with the tick on %s: %v", ref.Release, err)
+		}
+		in.Spec.Sandbox, in.Status.Sandbox = withFunctions(sharedSandbox(), portalURL), shared
+		if probs := in.SandboxProblems(); in.Validate() != nil || (len(probs) != 0) != (ref == from) {
+			t.Errorf("shared with the tick on %s: %v %v", ref.Release, in.Validate(), probs)
+		}
+	}
 }
 
-// The upgrade run of that move reaches what it must change: with placement shared the sandbox chart's Application is
-// applied at the new version; with separate the cluster's Application is applied again with the add-on's new version
-// (the run's last act of stage workload-platform), which is the only way the new chart reaches pc-sandbox.
-func TestUpgradeMovesTheSandboxChart(t *testing.T) {
-	old, ok := Lookup(previousSHA256["0.12.0"])
-	if !ok {
-		t.Fatal("this build does not embed the 0.12.0 BOM")
+// planJSON is the plan of a move as its golden file holds it: without the sha256 of this build's BOM file, which
+// changes with every pin.
+func planJSON(t *testing.T, up *Upgrade) []byte {
+	t.Helper()
+	shown := *up
+	shown.To.SHA256 = ""
+	raw, err := json.MarshalIndent(shown, "", "  ")
+	if err != nil {
+		t.Fatal(err)
 	}
+	return append(raw, '\n')
+}
+
+// byKindName are the objects of a render by kind and name.
+func byKindName(t *testing.T, helm, chart, release, namespace string, values any) map[string]map[string]any {
+	t.Helper()
+	f := filepath.Join(t.TempDir(), "values.yaml")
+	if err := os.WriteFile(f, yamlDoc(t, values), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(helm, "template", release, chart, "-n", namespace, "-f", f).CombinedOutput()
+	if err != nil {
+		t.Fatalf("helm template %s: %v\n%s", chart, err, out)
+	}
+	objs := map[string]map[string]any{}
+	for _, o := range yamlObjects(t, out) {
+		kind, _ := o["kind"].(string)
+		objs[kind+"/"+str(o, "metadata", "name")] = o
+	}
+	return objs
+}
+
+// differing names the objects two renders do not share or render differently.
+func differing(a, b map[string]map[string]any) (out []string) {
+	for k, o := range a {
+		if other, ok := b[k]; !ok || !sameJSON(o, other) {
+			out = append(out, k)
+		}
+	}
+	for k := range b {
+		if _, ok := a[k]; !ok {
+			out = append(out, k)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// What that move changes on a cluster, with the two charts as published (each by the digest its BOM pins) and the
+// values a run writes under each BOM, no functions asked. It is the roll check of the pair for the sandbox chart, as
+// TestUpgradeRollsNoMachine is for the platform's cluster chart, which this pair does not move (0.1.19 on both sides).
+//
+// Shared: the Application's values are the same under both BOMs, and of everything the chart renders only the
+// Deployment sandbox-proxy differs: its image, and its drain (5 s of preStop, DRAIN_TIMEOUT 120 s, a grace period of
+// 135 s). Its rollout keeps both replicas serving (maxUnavailable 0 by the Deployment's default of 25% of two, and a
+// disruption budget of one), so the proxy is replaced once, one replica at a time. The replicas this move stops are
+// those of chart 0.1.0, which have no drain: a stream open through one is cut about 20 s after its SIGTERM (spike
+// S1-a), once. The replicas it starts drain, which is for every rollout after this one. Every other object is the
+// same bytes: node-setup's DaemonSet, so no sandbox machine restarts containerd; agent-sandbox; the RuntimeClass; the
+// policies. The chart renders no Cluster API object, and the platform cluster's own chart renders the same machines
+// for a platform with the sandbox group under both BOMs: nothing of the machines rolls.
+//
+// Separate: the values of pc-sandbox's Application differ in the add-on's version alone, and the cluster chart renders
+// from them the same control plane, machine deployments and templates; only the add-on's HelmChartProxy differs, in
+// its version. What the add-on controller then changes inside pc-sandbox is the shared comparison above, for the
+// chart in mode separate; the in-place upgrade itself has not run on a lab (docs/managed-services.md).
+func TestSandboxChartMoveReplacesOnlyTheProxy(t *testing.T) {
+	helm, err := exec.LookPath("helm")
+	if err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatal("helm is required in CI, or this test proves nothing")
+		}
+		t.Skip("helm not installed")
+	}
+	old, cur := bom0120(t), functionsBOM(t)
+	oldChart, newChart := old.Feature(FeatureSandbox).Chart, cur.Feature(FeatureSandbox).Chart
+	values := func(b *BOM, sb *SandboxSpec) map[string]any {
+		t.Helper()
+		spec := validInstallation(t).Spec
+		spec.Sandbox = sb
+		for _, a := range renderAll(t, b.For(spec), sandboxRender(sb)).apps {
+			if str(a, "metadata", "name") == "pc-platform-sandbox" {
+				if rev := str(a, "spec", "source", "targetRevision"); rev != b.Feature(FeatureSandbox).Chart.Version {
+					t.Fatalf("release %s: the Application names sandbox chart %s", b.Release, rev)
+				}
+				v, _ := dig(a, "spec", "source", "helm", "valuesObject").(map[string]any)
+				return v
+			}
+		}
+		t.Fatalf("release %s renders no Application of the sandbox chart", b.Release)
+		return nil
+	}
+	isMachine := func(k string) bool {
+		return slices.ContainsFunc([]string{"Machine", "Kubeadm", "Kamaji", "Proxmox", "Cluster/"}, func(p string) bool { return strings.HasPrefix(k, p) })
+	}
+
+	// Shared.
+	before, after := values(old.BOM, sharedSandbox()), values(cur.BOM, sharedSandbox())
+	if !sameJSON(before, after) || before["functions"] != nil {
+		t.Fatalf("the sandbox chart's values change with the BOM, or carry functions nobody asked for:\n%v\n%v", before, after)
+	}
+	was := byKindName(t, helm, pinnedChart(t, oldChart), "sandbox", sandboxNamespace, before)
+	is := byKindName(t, helm, pinnedChart(t, newChart), "sandbox", sandboxNamespace, after)
+	if diff := differing(was, is); !slices.Equal(diff, []string{"Deployment/sandbox-proxy"}) || was["DaemonSet/node-setup"] == nil {
+		t.Fatalf("sandbox chart %s to %s changes %v, want the Deployment sandbox-proxy alone (%d and %d objects)", oldChart.Version, newChart.Version, diff, len(was), len(is))
+	}
+	for k := range is {
+		if isMachine(k) {
+			t.Errorf("the sandbox chart renders %s", k)
+		}
+	}
+	proxy := func(objs map[string]map[string]any) (dep, pod, container map[string]any) {
+		dep, _ = objs["Deployment/sandbox-proxy"]["spec"].(map[string]any)
+		pod, _ = dig(dep, "template", "spec").(map[string]any)
+		cs, _ := pod["containers"].([]any)
+		if len(cs) != 1 {
+			t.Fatalf("sandbox-proxy has %d containers", len(cs))
+		}
+		return dep, pod, cs[0].(map[string]any)
+	}
+	oldDep, oldPod, oldC := proxy(was)
+	dep, pod, c := proxy(is)
+	if raw, _ := json.Marshal(c); oldC["image"] == c["image"] || oldPod["terminationGracePeriodSeconds"] != nil || pod["terminationGracePeriodSeconds"] != 135 ||
+		dig(c, "lifecycle", "preStop", "sleep", "seconds") != 5 || !strings.Contains(string(raw), `{"name":"DRAIN_TIMEOUT","value":"120s"}`) || oldC["lifecycle"] != nil {
+		t.Errorf("the proxy's drain: grace %v, container %s", pod["terminationGracePeriodSeconds"], raw)
+	}
+	// What is left of the two Deployments once the image and the drain are taken out is the same: nothing else of the
+	// proxy changes, and its rollout is the one a site has seen before, both replicas kept serving.
+	delete(pod, "terminationGracePeriodSeconds")
+	delete(c, "lifecycle")
+	c["image"] = oldC["image"]
+	c["env"] = slices.DeleteFunc(c["env"].([]any), func(e any) bool { return e.(map[string]any)["name"] == "DRAIN_TIMEOUT" })
+	if !sameJSON(oldDep, dep) || dep["replicas"] != 2 || dep["strategy"] != nil || dig(is["PodDisruptionBudget/sandbox-proxy"], "spec", "minAvailable") != 1 {
+		t.Errorf("sandbox-proxy changes in more than its image and its drain, or no longer rolls one replica at a time with both serving:\n%v\n%v", oldDep, dep)
+	}
+	// The machines of a platform with the sandbox group, under each BOM's cluster chart and values.
+	machines := func(b *BOM) map[string]any {
+		t.Helper()
+		v, err := ClusterValues(b, sandboxRender(sharedSandbox()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := filepath.Join(t.TempDir(), "cluster.yaml")
+		if err := os.WriteFile(f, yamlDoc(t, v), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return machineFacts(t, helm, clusterChart(t, helm, comp(t, b, ClusterSeed, ClusterName).Chart), f)
+	}
+	if facts := machines(cur.BOM); !reflect.DeepEqual(machines(old.BOM), facts) || !slices.ContainsFunc(slices.Collect(maps.Keys(facts)), func(k string) bool {
+		return strings.HasPrefix(k, "MachineDeployment pc-platform-sandbox-")
+	}) {
+		t.Errorf("the platform cluster with the sandbox group renders other machines under %s than under %s", cur.Release, old.Release)
+	}
+
+	// Separate.
+	sep := func(b *BOM) (map[string]any, map[string]map[string]any) {
+		t.Helper()
+		v, err := SandboxClusterValues(b, sandboxRender(separateSandbox()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v, byKindName(t, helm, clusterChart(t, helm, b.TenantCharts.Kubernetes), SandboxClusterName, SandboxClusterName, v)
+	}
+	oldV, wasSep := sep(old.BOM)
+	newV, isSep := sep(cur.BOM)
+	if dig(oldV, "addonCharts", "sandbox", "version") != oldChart.Version || dig(newV, "addonCharts", "sandbox", "version") != newChart.Version {
+		t.Fatalf("the add-on's version: %v then %v", dig(oldV, "addonCharts", "sandbox"), dig(newV, "addonCharts", "sandbox"))
+	}
+	dig(newV, "addonCharts", "sandbox").(map[string]any)["version"] = oldChart.Version
+	if !sameJSON(oldV, newV) {
+		t.Errorf("the values of pc-sandbox change in more than the add-on's version:\n%v\n%v", oldV, newV)
+	}
+	diff := differing(wasSep, isSep)
+	if len(diff) != 1 || !strings.HasPrefix(diff[0], "HelmChartProxy/") || str(wasSep[diff[0]], "spec", "version") != oldChart.Version || str(isSep[diff[0]], "spec", "version") != newChart.Version {
+		t.Fatalf("the cluster chart of pc-sandbox changes %v, want the sandbox add-on's HelmChartProxy alone", diff)
+	}
+	n := 0
+	for k := range isSep {
+		if isMachine(k) {
+			n++
+		}
+	}
+	if n < 5 {
+		t.Errorf("the render of pc-sandbox has %d control plane and machine objects: the comparison saw too few", n)
+	}
+	isSep[diff[0]]["spec"].(map[string]any)["version"] = oldChart.Version
+	if !sameJSON(wasSep[diff[0]], isSep[diff[0]]) {
+		t.Errorf("the add-on's HelmChartProxy changes in more than its version")
+	}
+}
+
+// The upgrade run of that move reaches what it must change, and builds nothing of functions. With placement shared the
+// sandbox chart's Application is applied at the new version; with separate the cluster's Application is applied again
+// with the add-on's new version (the run's last act of stage workload-platform), which is the only way the new chart
+// reaches pc-sandbox. Functions are off until an operator ticks them: after the run there is no wake token, no Secret,
+// no functions block in the chart's values and no record, and the run asked the portal nothing about functions. With
+// shared, the tick (spec.sandbox.functions.enabled, which the save takes only now) plans one row, and the apply after
+// it builds the function side. With separate the tick stays refused.
+func TestUpgradeMovesTheSandboxChart(t *testing.T) {
+	old := bom0120(t)
 	for _, placement := range []string{SandboxShared, SandboxSeparate} {
 		t.Run(placement, func(t *testing.T) {
 			cur := functionsBOM(t)
@@ -972,6 +1221,7 @@ func TestUpgradeMovesTheSandboxChart(t *testing.T) {
 				sb.System.Nodes = []string{"pve1"}
 			}
 			p := sandboxPlatform(t, RunApply, sb)
+			fns := p.functions()
 			p.mutate(func(run *Run, in *Installation, _ *Secrets) {
 				run.BOM, in.Status.BOM = from, &from
 				if placement == SandboxSeparate {
@@ -987,6 +1237,15 @@ func TestUpgradeMovesTheSandboxChart(t *testing.T) {
 			if end := p.until(30); end != "complete" {
 				t.Fatalf("the installing run: %s: %+v\n%+v", end, p.stage(stageCluster), p.stage(stageWorkloadPlatform))
 			}
+			chartValues := func() map[string]any {
+				path := []string{"spec", "source", "helm", "valuesObject"}
+				if placement == SandboxSeparate {
+					v, _ := dig(p.seed.obj(appsPath+SandboxClusterName), append(path, "addons", "sandbox", "values")...).(map[string]any)
+					return v
+				}
+				v, _ := dig(p.seed.obj(sandboxApp), path...).(map[string]any)
+				return v
+			}
 			installed := func() string {
 				if placement == SandboxShared {
 					return str(p.seed.obj(sandboxApp), "spec", "source", "targetRevision")
@@ -996,17 +1255,50 @@ func TestUpgradeMovesTheSandboxChart(t *testing.T) {
 			if installed() != "0.1.0" {
 				t.Fatalf("installed with sandbox chart %q", installed())
 			}
+			valuesBefore := chartValues()
 			p.start(t, to.SHA256, "upgrade lab to "+cur.Release)
 			if end := p.until(30); end != "complete" {
 				t.Fatalf("the upgrade: %s: %+v\n%+v", end, p.stage(stageCluster), p.stage(stageWorkloadPlatform))
 			}
 			_, in, sec := p.state.snapshot()
-			if installed() != FunctionsChartVersion || *in.Status.BOM != to {
+			if installed() != cur.Feature(FeatureSandbox).Chart.Version || *in.Status.BOM != to {
 				t.Fatalf("after the upgrade the sandbox chart is %q, the BOM %+v", installed(), in.Status.BOM)
 			}
-			// The move alone builds nothing of functions: the tick comes after it.
-			if sec.FunctionWake != nil || in.Status.Sandbox.Functions != nil || p.wl.obj(wakeSecretPath) != nil {
-				t.Error("the upgrade built something of functions")
+			// The move alone builds nothing of functions, and changes no value of the chart: the tick comes after it.
+			if sec.FunctionWake != nil || in.Status.Sandbox.Functions != nil || p.wl.obj(wakeSecretPath) != nil || fns.token != "" || len(fns.calls) != 0 {
+				t.Errorf("the upgrade built something of functions (calls %v)", fns.calls)
+			}
+			if v := chartValues(); len(v) == 0 || v["functions"] != nil || !sameJSON(v, valuesBefore) {
+				t.Errorf("the upgrade changed the sandbox chart's values, or rendered functions: %v", v)
+			}
+			in.Spec.Sandbox.Functions = &SandboxFunctions{Enabled: true, PortalURL: portalURL}
+			if placement == SandboxSeparate {
+				in.Spec.Sandbox.Functions.PortalURL = "https://192.168.33.10:8443"
+				if err := in.Validate(); err == nil || !strings.Contains(err.Error(), "offers functions with placement shared only") {
+					t.Fatalf("separate, the tick after the upgrade: %v", err)
+				}
+				return
+			}
+			// Shared: the save takes the tick now, the plan has its one row, and the apply builds the function side.
+			if err, probs := in.Validate(), in.SandboxProblems(); err != nil || probs != nil {
+				t.Fatalf("the tick after the upgrade: %v %v", err, probs)
+			}
+			plan, err := PlanFor(in, "")
+			if err != nil || len(plan.Blocking) != 0 || plan.Upgrade != nil || len(plan.Changes) != 1 || plan.Changes[0].Name != "sandbox-functions" || plan.Changes[0].To != "on ("+portalURL+")" {
+				t.Fatalf("the plan of the tick: %+v %v", plan, err)
+			}
+			p.mutate(func(_ *Run, in *Installation, _ *Secrets) {
+				in.Spec.Sandbox.Functions = &SandboxFunctions{Enabled: true, PortalURL: portalURL}
+			})
+			p.newApply("pr-tick")
+			if end := p.until(30); end != "complete" {
+				t.Fatalf("the apply of the tick: %s: %+v\n%+v", end, p.stage(stageCluster), p.stage(stageWorkloadPlatform))
+			}
+			_, in, sec = p.state.snapshot()
+			fn, _ := chartValues()["functions"].(map[string]any)
+			if sec.FunctionWake == nil || fns.token != sec.FunctionWake.Token || p.wl.obj(wakeSecretPath) == nil || in.Status.Sandbox.Functions == nil ||
+				fn["enabled"] != true || fn["wakeTokenVersion"] != "pr-tick" || installed() != cur.Feature(FeatureSandbox).Chart.Version {
+				t.Fatalf("after the tick: status %+v, the chart's functions block %v, provider token set %v", in.Status.Sandbox.Functions, fn, fns.token != "")
 			}
 		})
 	}

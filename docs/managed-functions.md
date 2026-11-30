@@ -4,13 +4,17 @@ A function is a customer's container image behind a stable internal HTTPS URL, r
 sandbox provider's cluster. This page says what the portal does for a function, what it stores, and what it
 does not do yet.
 
-**State of this page: the portal's side is built and cannot be switched on yet.** A sandbox provider's
-functions block is accepted only through [its gate](#switching-functions-on), and one row of that gate asks for
-a `sandbox-proxy` that reports to this portal with the provider's function wake token. No platform this release
-can build has such a proxy (the sandbox chart with the function objects is not pinned), so the row cannot hold,
-the routes below answer `403` to everything but a read and a delete, and there is nothing to read. The parts that
-are still missing are listed under [What is not built yet](#what-is-not-built-yet). Nothing on this page has run
-on a cluster: every statement about the cluster was tested against an in-memory one
+**State of this page: functions can be switched on from 0.13.0, on a managed platform with a shared sandbox
+group, and they are off until an operator switches them on. Not verified on a lab.** Three steps, each the
+operator's: the platform is on the BOM of 0.13.0, which pins the sandbox chart with the function objects (0.2.1;
+an upgrade from 0.12.0 moves the chart and builds nothing of functions); the install settings tick **Functions**
+(`spec.sandbox.functions.enabled`), and the apply builds the function side
+([managed-services.md](managed-services.md#functions-on-the-sandbox-machines)); the sandbox provider's functions
+block is switched on through [its gate](#switching-functions-on), one row of which asks for a `sandbox-proxy` that
+reports to this portal with the provider's function wake token. Until the third step the routes below answer `403`
+to everything but a read and a delete, and there is nothing to read. What this release does not offer is listed
+under [What is not built yet](#what-is-not-built-yet). Nothing on this page has run on a cluster: every statement
+about the cluster was tested against an in-memory one
 (`internal/platform/project/cloud_function_*_integration_test.go`), every statement about records against a
 real PostgreSQL. Scaling on load has never run on a cluster anywhere.
 
@@ -396,15 +400,19 @@ request (method and path), never its body.
 
 ## What is not built yet
 
-Each of these is a later part of the same work; until all are in, functions cannot be switched on.
+What a platform needs for functions is in this release: the cluster's side (the role
+`proxcloud-function-namespace`, the policies and the proxy's function mode, in sandbox chart 0.2.1 behind
+`functions.enabled`, which the BOM pins from 0.13.0), the platform run that sets them up, mints the function wake
+token and ends the functions before it deletes a cluster, and the operator's forms. Not offered:
 
-- **The cluster's side of a platform**: the role `proxcloud-function-namespace`, the policies and the proxy's
-  function mode are in the sandbox chart's source (0.2.0, behind `functions.enabled`, #510), which no BOM pins; the
-  platform run that sets them up, mints the function wake token and calls `EndFunctions` before it deletes a
-  cluster is not built.
-- **The operator's forms** for the provider's functions block and the gate's rows.
+- **Placement `separate`**: the install settings refuse the Functions tick there
+  ([managed-services.md](managed-services.md#functions-on-the-sandbox-machines)).
+- **A sandbox provider the installer built** (`deploy/sandbox-cluster`): its `sandbox-proxy` has no function mode,
+  and only a platform run stores a function wake token, so the gate's `function-proxy` row never holds there.
+- **Builds from source, public endpoints, hostnames of the tenant's own and GPUs**: refused by the API as not
+  offered ([The API](#the-api)).
 
-Known limits of what is built, to be measured on a lab before functions are offered:
+Known limits of what is built, none of them measured on a lab yet:
 
 - Scaling on load has not run on a cluster, and `concurrency` is not enforced per instance.
 - Record and cluster can differ for up to a minute after two writers raced in opposite directions, until the
@@ -422,8 +430,11 @@ Known limits of what is built, to be measured on a lab before functions are offe
 
 Nothing changes for an installation that upgrades: four empty collections (`functions`,
 `function_deployments`, `function_hosts`, `function_proxies`) and their indexes are created at start, and two
-scheduler jobs run that find nothing to do. No `FUNCTION` row can exist while the provider's block cannot be
-switched on.
+scheduler jobs run that find nothing to do. A managed platform's move to the BOM of 0.13.0 brings the sandbox
+chart with the function objects and switches nothing on
+([managed-services.md](managed-services.md#functions-on-the-sandbox-machines), "The upgrade that brings the
+chart"). No `FUNCTION` row exists until an operator has ticked Functions in the install settings, applied, and
+switched the provider's block on.
 
 **Before a portal is rolled back to a release without functions, once functions exist:** switch the functions
 block of every sandbox provider off and wait until no function runs (one run of the reaper, 15 seconds; `GET`

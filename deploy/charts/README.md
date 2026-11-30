@@ -93,7 +93,8 @@ Five charts live here:
   with `scheduling`, a CiliumNodeConfig, the portal's two identities and the admission policies that narrow them in
   shared mode. Bare defaults do not render (`proxy.address`, `proxy.domain`); `examples/values-{shared,separate}.yaml`
   do. `internal/cloud/sandbox/chart_test.go` pins both renders and keeps what it shares with `deploy/sandbox-cluster`
-  equal; `test/policy` runs its policies through the API server's CEL. The platform BOM pins 0.1.0.
+  equal; `test/policy` runs its policies through the API server's CEL. The platform BOM pinned 0.1.0 up to 0.12.0 and
+  pins 0.2.1 from 0.13.0.
 
   0.2.0 adds what serverless functions need on that cluster, behind `functions.enabled` (default `false`):
   ClusterRole `proxcloud-function-namespace` (Deployments, their scale, Secrets write-only, pod lists, logs, the
@@ -107,13 +108,15 @@ Five charts live here:
   `main` `fd0afa97`, by digest. With the value off the render is what 0.1.0 gave but for that image, node-setup's
   DaemonSet included, so a platform moved to it rolls sandbox-proxy and nothing else
   (`TestSandboxChartWithoutFunctionsIsChart010`). `examples/values-{shared,separate}-functions.yaml` render with it
-  on. Published (`proxcloud-sandbox-v0.2.0`); not pinned by the platform BOM yet.
+  on. Published (`proxcloud-sandbox-v0.2.0`); no platform BOM pins it.
 
   0.2.1 lets sandbox-proxy drain when it stops: a `preStop` sleep of 5 s, `DRAIN_TIMEOUT=120s` and
   `terminationGracePeriodSeconds: 135` on the proxy's Deployment
   ([managed-sandbox.md §4.1](../../docs/managed-sandbox.md#41-sandbox-proxy)). Its proxy image is the build of `main`
   `6948c22a`, by digest, the first that reads `DRAIN_TIMEOUT` (the one 0.2.0 pins drains 20 s whatever the value).
-  Published (`proxcloud-sandbox-v0.2.1`); not pinned by the platform BOM yet.
+  Published (`proxcloud-sandbox-v0.2.1`) and pinned by the platform BOM from 0.13.0, with `upgradeFrom: ["0.1.0"]`:
+  the move replaces sandbox-proxy and nothing else (`TestSandboxChartMoveReplacesOnlyTheProxy`), and the replicas of
+  0.1.0 it stops do not drain yet.
 
   0.1.18 of `proxmox-kamaji-cluster` reads three optional keys of a node group: `pool` (its Proxmox pool instead of
   `proxmox.pool`), `addresses` (its own ranges: an `InClusterIPPool` `<release>-<group>` with the network's prefix and

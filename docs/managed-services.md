@@ -1534,16 +1534,21 @@ cluster's Services only); the scheduler split into sandbox jobs and charging.
 
 #### Functions on the sandbox machines
 
-**Not offered by this build.** Functions need sandbox chart 0.2.0, and every BOM this build embeds
-pins 0.1.0 or none: the save refuses `spec.sandbox.functions` with `enabled: true` ("pins sandbox
-chart 0.1.0, which has no functions"), the Check's `spec` row says the same, and a run that finds
-the block in a record all the same stops in stage `cluster` with `sandbox_refused` before it writes
-anything. What follows is what a run builds once a release pins that chart; it has run against
-fakes only. This release offers functions with placement `shared` only: `enabled: true` with
-`separate` is refused at the save, by the Check's `spec` row and by a run, because `separate` was
-never built on a lab within its memory limit, so the upgrade of the sandbox chart inside
-`pc-sandbox` and a rebuild that deploys the functions again are not verified. What this section
-says of `separate` is what a run builds once a release offers it.
+**Offered from 0.13.0 with placement `shared`, and off until the settings tick them. Not verified on
+a lab.** Functions need sandbox chart 0.2.0 or newer, and the BOM of 0.13.0 pins 0.2.1 (0.2.0 has
+the function objects; 0.2.1 is the first whose `sandbox-proxy` drains when it stops): a new
+installation, and a platform an upgrade has moved to that BOM, are taken `spec.sandbox.functions`.
+On a platform still on an older BOM the save refuses the block with `enabled: true` ("pins sandbox
+chart 0.1.0, which has no functions", and names the upgrade to make first), the Check's `spec` row
+says the same, and a run that finds the block in a record all the same stops in stage `cluster` with
+`sandbox_refused` before it writes anything. Without the tick a run builds nothing of functions, on
+any BOM: the upgrade moves the chart and nothing else ([The upgrade that brings the
+chart](#the-upgrade-that-brings-the-chart)). What follows has run against fakes and as renders only.
+This release offers functions with placement `shared` only: `enabled: true` with `separate` is
+refused at the save, by the Check's `spec` row and by a run, because `separate` was never built on a
+lab within its memory limit, so the upgrade of the sandbox chart inside `pc-sandbox` and a rebuild
+that deploys the functions again are not verified. What this section says of `separate` is what a
+run builds once a release offers it.
 
 Functions are serverless functions from container images: one Deployment per function, under
 gVisor, on the machines sandboxes run on (`shared`: the node group `sandbox` of the platform
@@ -1655,14 +1660,44 @@ starts them again.
 A run reads and ends the function records through the portal's own functions API; a run that had
 no read of them would refuse each of the three for a platform on which a run built functions.
 
-**The upgrade that brings the chart.** The move from sandbox chart 0.1.0 to 0.2.0 is a `chart` row
-of the upgrade plan for an installation whose sandboxes a run built: with `shared` the Application
-`pc-platform-sandbox` moves to the new version; with `separate` the run writes the new version into
-`addonCharts.sandbox.version` of the Application `pc-sandbox`, and the add-on controller upgrades
-the release inside `pc-sandbox` in place. Where the new chart changes `sandbox-proxy`, its replicas
-are replaced one at a time. No machine is replaced, so the move is not refused for a `separate`
-cluster. An installation without sandboxes has no row: nothing of the chart runs there. The move
-alone builds nothing of functions; the tick comes after it.
+##### The upgrade that brings the chart
+
+The BOM of 0.13.0 differs from the BOM of 0.12.0 in the release line and in the sandbox chart,
+0.1.0 to 0.2.1 (`upgradeFrom: ["0.1.0"]`). What the upgrade plan shows depends on the installation:
+
+| Installation on the BOM of 0.12.0 | Rows of the move |
+|---|---|
+| No sandboxes | `release`, record only. Nothing of the chart runs there, so it has no row |
+| `shared`, built | `release`, record only; `workload/sandbox` 0.1.0 to 0.2.1, class `chart`, stage `workload-platform`, wave 4: the Application `pc-platform-sandbox` moves to the new version |
+| `separate`, built | `release`, record only; `workload/sandbox` 0.1.0 to 0.2.1, class `chart`, stage `workload-platform`: the run writes the new version into `addonCharts.sandbox.version` of the Application `pc-sandbox`, and the add-on controller upgrades the release inside `pc-sandbox` in place |
+
+No plan has a machines row or a roll row, so the move is not refused for a `separate` cluster. An
+installation whose settings ask for sandboxes that no run has built has no chart row either: the
+apply installs the chart at the new version.
+
+- **What the new chart changes.** With no functions asked, chart 0.2.1 renders what 0.1.0 rendered
+  but for the Deployment `sandbox-proxy`: its image, and its drain (a `preStop` sleep of 5 s,
+  `DRAIN_TIMEOUT=120s`, a grace period of 135 s). The values a run writes for the chart are the
+  same under both BOMs. Its two replicas are replaced once, one at a time, with both kept serving.
+  node-setup's DaemonSet is the same bytes, so no sandbox machine restarts containerd and running
+  sandboxes stay. The platform cluster's own chart stays at 0.1.19 and renders the same machines.
+- **The first replacement still cuts open streams.** The replicas this move stops are those of chart
+  0.1.0, which do not drain: a stream open through one (a terminal, a long command) is cut about
+  20 seconds after that replica is stopped, a WebSocket as early as the stop itself, and a new
+  connection can be refused for under a second. On a lab the move from 0.1.0 to 0.2.0, done by hand, cut 4 of 4 open
+  streams; the move to 0.2.1 through an upgrade run is not measured. From then on a replaced
+  replica lets the requests it holds finish for up to 120 s
+  ([managed-sandbox.md §4.1](managed-sandbox.md#41-sandbox-proxy)).
+- **Functions stay off.** The move builds nothing of functions: no wake token, no Secret
+  `sandbox-proxy-wake`, no `functions` block in the chart's values, no record, and the run asks the
+  portal nothing about functions. The tick comes after it, as an apply of its own with the one plan
+  row `sandbox-functions`. With `separate` the tick stays refused after the move.
+
+Tests: `TestSandboxChartMovePlansByPlacement` (the three plans as files,
+`internal/platformlife/testdata/upgrade/0.12.0-to-0.13.0-sandbox-*`),
+`TestSandboxChartMoveReplacesOnlyTheProxy` (both charts as published, rendered with a run's values),
+`TestUpgradeMovesTheSandboxChart` (the run, then the tick). With `separate`, the add-on's upgrade
+in place inside `pc-sandbox` is **not verified on a lab**.
 
 ### Step 2: Proxmox identities
 
@@ -4016,15 +4051,20 @@ run's certificate; `pc-sandbox` built on the kamaji group and the memory its con
 there; `off` taking all of it away, and Remove in the order it promises; a roll with a `shared`
 group as its last unit; the mint on a platform network that is an SDN vnet.
 
-**Functions on the sandbox machines (`spec.sandbox.functions`)** have run on no site, and no BOM
-of this build lets them. Run against fakes and compared as renders: the token's path (sealed,
-Secret, provider), the values of both placements, the fence input, the plan rows and the upgrade
-run that moves the chart. The chart that takes those values is not in this build. A lab must still
-show: `sandbox-proxy` reaching the portal from the system group (`shared`) and from a fenced
-machine with the one address open (`separate`), and which certificate it meets there; the add-on
-controller upgrading the release inside `pc-sandbox` in place for a changed value and for a new
-chart version, with the node setup of the sandbox machines not restarting; the proxy's replicas
-replaced one at a time when the token changes, and for how long a wake is refused; that the
+**Functions on the sandbox machines (`spec.sandbox.functions`)** have run on no site. The BOM of
+0.13.0 pins the chart that takes their values (0.2.1), and they are off until the settings tick
+them. Run against fakes and compared as renders: the token's path (sealed, Secret, provider), the
+values of both placements, the fence input, the plan rows and the upgrade run that moves the chart,
+and the two published charts rendered with a run's values. On a lab, by hand and with chart 0.2.0
+(not through an upgrade run, and not with 0.2.1): the Application moved from 0.1.0 with only
+`sandbox-proxy` replaced, node-setup not restarted and the machines unchanged, and the function
+objects rendered as the chart's files hold them; the proxy's function mode never ran there. A lab
+must still show: the upgrade run from the BOM of 0.12.0 moving the chart, and what the first
+replacement of the proxy cuts; `sandbox-proxy` reaching the portal from the system group (`shared`)
+and from a fenced machine with the one address open (`separate`), and which certificate it meets
+there; the add-on controller upgrading the release inside `pc-sandbox` in place for a changed value
+and for a new chart version, with the node setup of the sandbox machines not restarting; the proxy's
+replicas replaced one at a time when the token changes, and for how long a wake is refused; that the
 function records' intervals are ended before `off` and Remove delete a cluster.
 
 **The sandbox provider and the fence on the platform network** were run against fakes only: a fake

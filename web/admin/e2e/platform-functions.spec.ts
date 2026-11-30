@@ -2,7 +2,7 @@
 // Sandboxes in the install settings, the Functions group and the function gates of the sandbox provider, and a
 // project's function quota. Presets: functions (nothing saved, the BOM pins sandbox chart 0.2.0), functionsready (a
 // shared group with the function side built, functions off on the provider), functionson (on, and a project attached).
-// Under every other preset the BOM pins chart 0.1.0, as every BOM of this release does: nothing of functions is on
+// Under every other preset the BOM pins chart 0.1.0, as the BOM of 0.12.0 does: nothing of functions is on
 // any page and nothing of them is sent. The first tests are the forms' own rules, called in the page.
 import { AxeBuilder } from "@axe-core/playwright"
 import { expect, test, type Page } from "@playwright/test"
@@ -141,7 +141,7 @@ test("install settings: which BOM offers functions, what is sent, and what the f
       shared: m.FUNCTIONS_GIVE_UP, pem,
     }
   }, MODEL)
-  // The first chart with the function objects is 0.2.0: every BOM on main pins an older one.
+  // The first chart with the function objects is 0.2.0; the BOM pins 0.2.1 from 0.13.0.
   expect(got.offers).toEqual([["", false], ["0.1.0", false], ["0.1.9", false], ["0.2.0", true], ["v0.2.0", true], ["0.2.0-rc.1", true], ["0.10.0", true], ["1.0.0", true], ["main", false]])
   expect(got.three, "the cluster chart's own rule is unchanged").toBe(true)
   expect(got.untouched, "no tick and nothing stored: the block is the one of a release without functions").toBe(false)

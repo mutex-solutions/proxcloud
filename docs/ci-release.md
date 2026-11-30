@@ -1407,6 +1407,25 @@ in a pair that changes no k3s, Kubernetes version or node image. `go test
   test also fails when step 0 already renders the target's machines. The steps
   after 0 are `TestRollRendersOneUnitAtATime`'s. The comparison of a pair that
   replaces no machine is unchanged.
+- **A sandbox chart move replaces the proxy alone
+  (`TestSandboxChartMoveReplacesOnlyTheProxy`, `sandbox_functions_test.go`).**
+  The sandbox chart is a feature component: a pair that moves it has a row
+  only for an installation whose sandboxes a run built
+  (`TestSandboxChartMovePlansByPlacement`, with the three plans from the BOM
+  `0.12.0` as files under `testdata/upgrade/0.12.0-to-0.13.0-sandbox-*`). For
+  the pair `0.12.0` to this build the test takes both charts as published, by
+  each BOM's digest (the test chart cache, below), and renders them with the
+  values a run writes under each BOM. Placement `shared`: the values must be
+  equal, and of everything the chart renders only the Deployment
+  `sandbox-proxy` may differ, in its image and its drain; node-setup's
+  DaemonSet must be the same bytes (a change there restarts containerd on
+  every sandbox machine, which ends every sandbox), the chart must render no
+  Cluster API object, and the platform's cluster chart must render the same
+  machines with the sandbox group under both BOMs. Placement `separate`: the
+  values of `pc-sandbox` may differ in the add-on's version alone, and its
+  cluster chart then only in the add-on's HelmChartProxy. List a version in
+  `upgradeFrom` of `sandbox` only for a pair this test compared: a new sandbox
+  chart version needs the comparison from every version it lists.
 - **A cert-manager move was read (`TestCertManagerMoveRenders`).** Every
   cert-manager row a pair allows must be a move listed in `certManagerReads`
   (`upgrade_chart_test.go`), where the release records what it read in
@@ -1419,7 +1438,7 @@ in a pair that changes no k3s, Kubernetes version or node image. `go test
   the objects the new chart stops and starts rendering to be exactly the ones
   listed. List the old version in cert-manager's `upgradeFrom` only with such
   an entry.
-- **The test chart cache (`chartcache_test.go`).** The two tests above read a
+- **The test chart cache (`chartcache_test.go`).** The three tests above read a
   published chart from the registry once per digest per machine, not once per
   call. The cache is `proxcloud-test-charts` under the user's cache directory
   (`~/.cache` on Linux), or the directory `PROXCLOUD_TEST_CHART_CACHE` names;

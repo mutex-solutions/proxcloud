@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
+- **A managed platform with sandboxes: its upgrade to this release's BOM replaces `sandbox-proxy` once, and streams
+  open through it are cut once.** The BOM moves the sandbox chart `proxcloud-sandbox` from 0.1.0 to 0.2.1; the plan
+  shows the row `workload/sandbox` (class `chart`) where a run built sandboxes, and the release row alone where none
+  did. The new chart changes the proxy's Deployment and nothing else: no machine is replaced, node-setup does not
+  restart, and running sandboxes stay. The two replicas are replaced one at a time with both kept serving, but the
+  replicas being stopped are those of 0.1.0, which do not drain: a stream open through one (a terminal, a long
+  command) is cut about 20 seconds after it is stopped, a WebSocket as early as the stop itself, and a new
+  connection can be refused for under a second. Make the upgrade when that is acceptable. From then on a replaced replica lets the requests it holds
+  finish for up to 120 s. Functions stay off after the upgrade: nothing of them is built until you tick
+  **Functions** in the install settings
+  ([managed-services.md](docs/managed-services.md#the-upgrade-that-brings-the-chart)).
+
 - **Compose sites in TLS mode `internal`: the certificate changes once, then stays; the host needs `openssl`.**
   The first `install` or `upgrade` with this script makes the site's CA (`deploy/compose/portal-ca.crt` and
   `portal-ca.key`, mode 600) and Traefik serves a certificate issued from it in place of its own. Browsers that
@@ -18,14 +30,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Functions: nothing to do at this upgrade, and the rollback rule that 0.12.0 fixed for them changes** (#518).
   This change creates a fourth empty collection (`function_proxies`, beside the three of 0.12.0) and runs two
   scheduler jobs that find nothing to do (`functionReaper`, `functionDeploySync`); a portal rolled back to 0.12.x
-  ignores all of it. No function can be created, so there is no `FUNCTION` row. For the release that lets an
-  operator switch functions on, the rule of 0.12.0 (#513: switch the functions block off and delete or stop every
-  function) becomes: **before rolling the portal back, switch the provider's functions block off and wait until no
+  ignores all of it. No function exists until an operator has switched functions on (the tick in the install
+  settings, then the sandbox provider's functions block), so there is no `FUNCTION` row at the upgrade. This
+  release lets an operator do that, and the rule of 0.12.0 (#513: switch the functions block off and delete or stop
+  every function) becomes: **before rolling the portal back, switch the provider's functions block off and wait until no
   function runs** (the reaper stops them within 15 seconds; a function shows `instances: 0`), and delete the
   functions of any project that is to be deleted meanwhile. What a 0.12.x portal does with a `FUNCTION` row is as
   0.12.0's upgrade notes say.
 
 ### Added
+
+- **Functions are offered on the managed platform: the BOM pins sandbox chart 0.2.1, and they are off until an
+  operator ticks them** ([managed-services.md](docs/managed-services.md#functions-on-the-sandbox-machines),
+  [managed-functions.md](docs/managed-functions.md)). The switch of the function work of this release: every part
+  below was merged behind this pin, and none of it could run on a site before it.
+  - **The BOM.** Component `sandbox` goes from `proxcloud-sandbox` 0.1.0 to 0.2.1, by the digest its tag published
+    (`sha256:2e37030950d392aa6b0858d839b5da335ec628dc87fb6582082357a8b5c7f358`), with `upgradeFrom: ["0.1.0"]`.
+    0.2.0 has the function objects; 0.2.1 is the first whose `sandbox-proxy` drains when it stops (below, Fixed).
+    No other pin moves: Kubernetes, k3s, the node image and the cluster charts are those of 0.12.0.
+  - **Who is taken the tick.** A new installation, and a platform an upgrade has moved to this BOM, with
+    placement `shared`. A platform still on the BOM of 0.12.0 is refused it at the save, with the upgrade to make
+    first; with placement `separate` it is refused before and after the upgrade (this release offers functions in
+    `shared` only). Tenants get functions only after a third step, the sandbox provider's functions block, through
+    its gate.
+  - **The upgrade from 0.12.0, by installation.** No sandboxes: the release row, record only, and no row for the
+    chart. `shared`, built: the release row and `workload/sandbox` 0.1.0 to 0.2.1 (class `chart`, stage
+    `workload-platform`, wave 4), the Application `pc-platform-sandbox` moving to the new version. `separate`,
+    built: the release row and the same chart row, as the add-on's version in the Application of `pc-sandbox`,
+    upgraded in place inside that cluster. No plan has a machines row or a roll row. The three plans are files:
+    `internal/platformlife/testdata/upgrade/0.12.0-to-0.13.0-sandbox-{none,shared,separate}/plan.golden.json`.
+  - **What the move changes on the cluster.** Both charts as published, rendered with the values a run writes
+    (which are the same under both BOMs): only the Deployment `sandbox-proxy` differs, in its image and its drain.
+    node-setup's DaemonSet is the same bytes, the chart renders no Cluster API object, and the platform's cluster
+    chart renders the same machines with the sandbox group under both BOMs. With `separate`, the values of
+    `pc-sandbox` differ in the add-on's version alone, and its cluster chart then only in the add-on's
+    HelmChartProxy. The first replacement stops replicas that do not drain yet (Upgrade notes).
+  - **Functions stay off.** The upgrade run builds nothing of them: no wake token, no Secret, no `functions` block
+    in the chart's values, no record, and it asks the portal nothing about functions. The tick is an apply of its
+    own with the one plan row `sandbox-functions`.
+  - *Tests.* `TestFunctionsNeedTheChartThisBuildPins` (this BOM takes the tick, every earlier one refuses it),
+    `TestSandboxChartMovePlansByPlacement` (the three plans, and `separate` refused the tick on both BOMs),
+    `TestSandboxChartMoveReplacesOnlyTheProxy` (the two published charts; needs `helm` and the test chart cache),
+    `TestUpgradeMovesTheSandboxChart` (the run for both placements, nothing of functions after it, then the tick
+    with `shared`), `TestPreviousBOMsMoveCertManager` (the sandbox row from every kept BOM). `bom_verify.py` reads
+    the pin from the registry.
+  - *Verified on a lab:* nothing yet. Left for the release candidate's drill: the upgrade run from the BOM of
+    0.12.0 with a running sandbox, and what the first replacement of the proxy cuts; a function end to end.
 
 - **The billing engine can charge a resource by its running intervals**, for a resource that stops and starts
   while its row lives. Its one user is the function meter (below); a resource that sets none of the new fields is
@@ -92,8 +142,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     records are on real PostgreSQL.
 - **Serverless functions, the chart objects (off by default, pinned by nothing)** (#510,
   `deploy/charts/proxcloud-sandbox`). Chart `proxcloud-sandbox` 0.2.0 (published by its tag; 0.2.1 under Fixed) gains
-  the value `functions {enabled, wakeURL, portalCA, wakeTokenVersion}`. The platform BOM still pins the published
-  0.1.0, and nothing sets the value: no platform renders any of it.
+  the value `functions {enabled, wakeURL, portalCA, wakeTokenVersion}`. When this chart was added the platform BOM
+  still pinned the published 0.1.0 and nothing set the value; the BOM pins 0.2.1 now (the first entry of this list).
   - **With `functions.enabled: false` (the default) the chart renders what 0.1.0 rendered but for the proxy image.**
     That image is the build of `main` `fd0afa97`
     (`sha256:e80c082ee158a7d98528ce45927a86c2bffe80bbce082f9ef0aa04db7f3cd0d0`), the first after the proxy's function
@@ -127,7 +177,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Functions are billed per minute while instances run** (billing resource type `function`,
   `internal/cloud/billingresource/function.go`; [billing.md](docs/billing.md), "Functions"). Nothing is billed
-  yet on any site: no function can be created until functions can be switched on.
+  on a site until an operator has switched functions on there.
   - **What is billed.** One item per function per monthly bill: the wall minutes in which at least one instance
     ran, each running interval from the minute it started to its end rounded up to whole minutes, at least one,
     at `vcpus` and `ram_gb` of all running instances. Nothing at zero instances or while suspended; a start nobody
@@ -157,11 +207,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     pass; `test/integration/billing_equality_test.go` gains a function on a second profile, and its recorded bills
     only gained lines. Not run on a lab or a site.
 
-- **Functions on the managed platform, the platform's side (not reachable yet)** (#512,
+- **Functions on the managed platform, the platform's side** (#512,
   [managed-services.md](docs/managed-services.md#functions-on-the-sandbox-machines)). What a platform run builds
   for functions beside the sandboxes it already builds, for settings that ask for it:
-  `spec.sandbox.functions {enabled, portalURL, portalCA}`. **No BOM this build embeds lets a run build it**: functions
-  need sandbox chart 0.2.0, the save refuses `enabled: true` under a BOM that pins an older one ("pins sandbox chart
+  `spec.sandbox.functions {enabled, portalURL, portalCA}`. **A run builds it only under a BOM that pins sandbox chart 0.2.0 or newer** (this release's: the first entry of
+  this list): the save refuses `enabled: true` under a BOM that pins an older one ("pins sandbox chart
   0.1.0, which has no functions"), and a run that meets the block in a record stops with `sandbox_refused` before it
   writes anything. An installation without the tick plans, renders and runs as before: the render files of both
   placements are unchanged, and a run asks nothing about functions.
@@ -209,9 +259,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Run against fakes, as renders, with the sandbox chart rendered by Helm for the proxy's pod template, and for the
   provider writes, the saves and the run start against PostgreSQL. Nothing of it has run on a site.
 
-- **Functions in the operator console (nothing of them is shown yet)** (#511). The third console part of functions
+- **Functions in the operator console** (#511). The third console part of functions
   on the managed platform (v0.13.0), in `web/admin` only. Every piece is on a page only where functions can exist;
-  under every BOM of this release (sandbox chart 0.1.0) the console looks and saves as before.
+  under a BOM that pins sandbox chart 0.1.0 (every one before this release's) the console looks and saves as before.
   - **Managed services, Settings, Sandboxes: the box "Functions"**, with a shared node group only, and the portal URL
     the sandbox proxy calls and its CA. Offered only when the platform's BOM pins sandbox chart 0.2.0 or newer, or
     when the stored settings already name functions. Above the box, in full, is what functions add to what a shared
@@ -339,13 +389,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `cluster` now deletes them beside the `sb-*` ones, with the platform's own identity, the same labels and name
   rule (`fn-` plus the project the label names), and the same five-minute wait; every running interval is still
   ended in the records before the first delete, and the records are kept. The stage's message is now "deleting N
-  sandbox and function namespaces of projects". Not reachable on a site yet: no BOM switches functions on.
+  sandbox and function namespaces of projects". Never reachable on a site: no release before this one could switch functions on.
 
 - **Functions: a deployment or rollback of a suspended function became the serving one without ever running
   (finding F1 of the review of #513).** A suspended function is applied at zero instances, and a rollout at zero
   instances finishes at once: the rollout was recorded active with no image digest, the deployment that served was
   marked superseded, and `lastError` stayed empty. A `PATCH` to an image that never pulls, on a suspended function,
-  left that image serving at the next wake. Not reachable on a site yet: no BOM switches functions on.
+  left that image serving at the next wake. Never reachable on a site: no release before this one could switch functions on.
   - *The change.* `startDeployment` (`internal/platform/project/cloud_function_deploy.go`) does not claim a suspended
     function (`suspended` is not `true` in the claim's filter), so a `PATCH` that makes a new deployment and a
     rollback answer `409` "the function is suspended: resume it first", with nothing recorded, claimed or sent to the
@@ -393,8 +443,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Functions: a start still pulling its image is no longer ended before the pull can finish (finding 1 of the
   review of #518).** The deploy sync ended a running interval with no ready instance on its second run, 60 to 120
   seconds after the start, whatever the instance was doing. A wake onto a machine without the image was therefore
-  stopped mid-pull (a pull of the lab's `base` image took 127 seconds), and the next request started it over. Not
-  reachable on a site yet: no BOM switches functions on.
+  stopped mid-pull (a pull of the lab's `base` image took 127 seconds), and the next request started it over. Never
+  reachable on a site: no release before this one could switch functions on.
   - *The rule.* `settleReadiness` (`internal/platform/project/cloud_function_deploy.go`) asks the cluster before it
     ends such an interval. While an instance is on a machine with no container yet and no failure (the status
     reason `pulling the image and starting the container`), the start is left until `functionRolloutBound` (130
@@ -435,22 +485,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     build of `fd0afa97` that 0.2.0 pins ignores it: with that image the pod would have the `preStop` and the grace
     period but drain 20 s, and a WebSocket would end at the SIGTERM. Between the two builds the proxy's own code
     changed in the drain only; the image also takes `golang.org/x/net` 0.63.0 (#517).
-  - *Not yet in effect anywhere.* 0.2.1 is not published, and the platform BOM still pins 0.1.0 until C1. With
+  - *In effect from the move to this release's BOM*, which pins 0.2.1 (the first entry under Added). With
     functions off, 0.2.1 renders what 0.1.0 rendered but for the proxy image and these three lines of the proxy's
-    Deployment, so the move rolls sandbox-proxy and nothing else. An installer site takes it with its release's
+    Deployment, so the move rolls sandbox-proxy and nothing else. The replicas that move stops are those of 0.1.0,
+    which stop as before; the drain is for every rollout after it. An installer site takes it with its release's
     proxy image.
   - *Tests.* `TestStopServingWaitsForStreamsAndWebSockets` and `TestStopServingEndsAtTheDeadline`
     (`cmd/sandbox-proxy`, a real listener with a stream and a hijacked connection), `TestDrainFor`;
     `TestSandboxProxyDrains` renders the four chart examples and reads the installer manifest;
     `TestSandboxChartWithoutFunctionsIsChart010` and the goldens allow exactly the three new lines. Not run on a
-    cluster: drill D1 measures it again (no refused connection, and cuts only for streams past the drain).
+    cluster: the drill measures a rollout of 0.2.1's own replicas (no refused connection, and cuts only for streams
+    past the drain); the move from 0.1.0 is expected to cut as the spike measured.
 
 - **Functions: the deploy sync's namespace sweep could delete the namespace of a create in progress (finding 4 of
   the review of #518).** The sweep asked "does the project have a function record?" and then deleted the namespace;
   a create that made the namespace before the question and wrote its record after it lost its Deployment with the
   namespace (the project's last function deleted, its namespace older than 10 minutes, a new create in the same
   minute). The create then failed at its Deployment, or answered 200 and its first deployment failed; nothing was
-  billed, and the next create worked. Not reachable on a site yet: no BOM switches functions on.
+  billed, and the next create worked. Never reachable on a site: no release before this one could switch functions on.
   - *The change.* `sweepNamespaces` (`internal/platform/project/cloud_function_deploy.go`) decides and deletes each
     namespace in a transaction under the project's function lock (`function-quota:<project>`, the lock the quota
     check takes). `functionCreate` makes the namespace inside the transaction that checks the quota and writes the
@@ -546,8 +598,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   records past its 64 newest (`fnProxyMax`, beside the 90-second window in
   `internal/platform/project/cloud_function_proxies.go`). A replica that reports is the newest, so only names that
   went quiet are dropped; a `sandbox-proxy` runs a few replicas, and a roll adds as many names for 90 seconds.
-  Another provider's records and the reaper's own record are not touched. Functions cannot be switched on in this
-  release, so no site holds such records. Test: `TestFunctionProxyRecordsAreBounded` (75 names, one of them a
+  Another provider's records and the reaper's own record are not touched. No release before this one could switch
+  functions on, so no site holds such records. Test: `TestFunctionProxyRecordsAreBounded` (75 names, one of them a
   replica that keeps reporting), which fails without the bound.
 
 - **Functions: a sandbox provider with no placement is no longer asked for a cluster** (#553). After sandboxes were

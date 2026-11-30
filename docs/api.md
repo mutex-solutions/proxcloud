@@ -885,7 +885,8 @@ are several, `errors.details.problems`.
   `spec.sandbox.functions` (`{enabled, portalURL, portalCA}`: [managed-services.md](managed-services.md#functions-on-the-sandbox-machines))
   asks a run for the function side of the sandboxes. `enabled: true` is refused while the installation's BOM pins a
   sandbox chart older than 0.2.0 (`400 invalid_installation`, "pins sandbox chart 0.1.0, which has no functions"):
-  under every BOM this build embeds. `portalURL` is the portal's API as sandbox-proxy reaches it, `https` only; left
+  under every BOM before 0.13.0, whose own pins 0.2.1; a platform is moved there by an upgrade, which builds nothing
+  of functions. `portalURL` is the portal's API as sandbox-proxy reaches it, `https` only; left
   empty, the save stores the API's own base URL (`PROXCLOUD_SELF_API_BASE_URL`), and with neither the block is
   refused. `enabled: true` with `placement: separate` is refused (`400 invalid_installation`): this release offers
   functions with placement `shared` only. `portalCA` is PEM certificates only, at most 64 KiB. `enabled: true` is also
