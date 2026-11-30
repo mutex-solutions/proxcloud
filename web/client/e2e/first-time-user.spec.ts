@@ -125,18 +125,18 @@ test("UX 5: the rule form has a protocol list, a description, says its direction
 
   await page.getByRole("button", { name: "Add rule" }).click()
   const dialog = page.getByRole("dialog")
-  await expect(dialog.getByTestId("rule-direction")).toContainText("Ingress (inbound)")
+  await expect(dialog.getByRole("combobox", { name: "Direction" })).toContainText("Inbound")
   // Protocol is a list of what the API takes; one without ports closes the port fields.
   await dialog.getByRole("combobox", { name: "Protocol" }).click()
-  for (const name of ["TCP", "UDP", "SCTP", "ICMP", "GRE", "ESP", "AH", "Any protocol"]) {
+  for (const name of ["TCP", "UDP", "SCTP", "ICMP", "GRE", "ESP", "AH", "IP in IP", "OSPF", "UDP-Lite", "Any protocol"]) {
     await expect(page.getByRole("option", { name, exact: true })).toBeVisible()
   }
-  await page.getByRole("option", { name: "ICMP", exact: true }).click()
+  await page.getByRole("option", { name: "GRE", exact: true }).click()
   await expect(dialog.getByLabel("Port from")).toBeDisabled()
   await dialog.getByRole("combobox", { name: "Protocol" }).click()
   await page.getByRole("option", { name: "TCP", exact: true }).click()
   await dialog.getByLabel("Port from").fill("22")
-  await dialog.getByLabel(/Source/).fill("203.0.113.0/24")
+  await dialog.getByLabel(/Source range/).fill("203.0.113.0/24")
   await dialog.getByLabel("Description (optional)").fill("ssh, office")
   await dialog.getByRole("button", { name: "Add rule" }).click()
   await expect(page.getByText("Rule added")).toBeVisible()

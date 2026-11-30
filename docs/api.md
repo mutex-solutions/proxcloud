@@ -178,7 +178,7 @@ that changes it. A group made in Proxmox itself, or before v0.14.0, has an empty
   Services carries `local_ip_prefix` with the cluster's MetalLB addresses (it
   admits traffic to those addresses alone). A client that shows rules must show
   `action` and `enabled`: without them a DROP reads as an opening. The client
-  console does not show them yet.
+  console shows them in an Action column and offers no edit for such a rule.
 - `ADD_RULE`, data `direction` (`ingress`, the default, or `egress`), `protocol`
   (a string: `tcp`, `udp`, `sctp`, `icmp`, `gre`, `esp`, `ah`, `ipencap`, `ospf`
   or `udplite`, or the number of one of them as text, `"6"`, `"17"`, `"132"`,

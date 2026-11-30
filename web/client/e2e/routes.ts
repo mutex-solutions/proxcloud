@@ -42,6 +42,9 @@ export const routes: RouteEntry[] = [
   { path: `${P}/floating-ips`, name: "floating-ips", hasTable: true, hasDialogs: true },
   { path: `${P}/security-groups`, name: "security-groups", hasTable: true, hasDialogs: true },
   { path: `${P}/security-groups/res-security-group-001`, name: "security-group-detail", hasTable: true, hasDialogs: true },
+  // Rules as they are (ping only, an operator's DROP) and a rule from the servers of another group with an outbound rule.
+  { path: `${P}/security-groups/res-security-group-002`, name: "security-group-rules", hasTable: true, hasDialogs: true },
+  { path: `${P}/security-groups/res-security-group-003`, name: "security-group-by-group", hasTable: true, hasDialogs: true },
   { path: `${P}/load-balancers`, name: "load-balancers", hasTable: true, hasDialogs: true },
   { path: `${P}/certificates`, name: "certificates", hasTable: true, hasDialogs: true },
   { path: `${P}/dns`, name: "dns-zones", hasTable: true, hasDialogs: true },

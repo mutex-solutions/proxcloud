@@ -132,7 +132,8 @@ export const volumeTypes = [
   { id: "high-iops", name: "high-iops", displayName: "High IOPS SSD" },
 ]
 
-function server(name: string, status: string, flavor: any, addr: string) {
+// egress: the outbound policy the API stamps on a Proxmox server row (egressPolicy, and egressEnforced on a deny one).
+function server(name: string, status: string, flavor: any, addr: string, egress: Record<string, unknown> = { egressPolicy: "allow" }) {
   return res(
     "SERVER",
     name,
@@ -141,6 +142,7 @@ function server(name: string, status: string, flavor: any, addr: string) {
         id: `vm-${name}`,
         name,
         status,
+        ...egress,
         key_name: "ops-key",
         addresses: { "net-private": [{ addr, version: 4 }] },
         flavor: {
@@ -160,8 +162,9 @@ function server(name: string, status: string, flavor: any, addr: string) {
 export function seedCloudResources(): CloudResource[] {
   const servers = [
     server("web-01", "ACTIVE", flavorMedium, "10.0.0.11"),
-    server("web-02", "ACTIVE", flavorMedium, "10.0.0.12"),
-    server("worker-01", "SHUTOFF", flavorLarge, "10.0.0.21"),
+    // Set to deny, and its last check found it open (a restore, a hand edit): the sync is writing the filter back.
+    server("web-02", "ACTIVE", flavorMedium, "10.0.0.12", { egressPolicy: "deny", egressEnforced: false }),
+    server("worker-01", "SHUTOFF", flavorLarge, "10.0.0.21", { egressPolicy: "deny", egressEnforced: true }),
     server("gpu-trainer", "BUILD", flavorGpu, "10.0.0.31"),
   ]
   const webExt = servers[0].externalId!
@@ -173,7 +176,7 @@ export function seedCloudResources(): CloudResource[] {
   const networkPrivate = res("NETWORK", "net-private", {
     network: {
       id: "net-priv-1", name: "net-private", status: "ACTIVE", shared: false, "router:external": false, subnets: ["sub-priv-1"],
-      cidr: "10.0.0.0/24", gateway: "10.0.0.1", snat: true,
+      cidr: "10.0.0.0/24", gateway: "10.0.0.1", snat: true, dhcp: false,
     },
   }, { externalId: "net-priv-1" })
   const networkPublic = res("NETWORK", "public", {
@@ -362,6 +365,23 @@ export function seedCloudResources(): CloudResource[] {
         security_group_rules: [
           { id: "sgr-1", direction: "ingress", protocol: "tcp", port_range: "80", remote_ip_prefix: "0.0.0.0/0", description: "" },
           { id: "sgr-2", direction: "ingress", protocol: "tcp", port_range: "443", remote_ip_prefix: "0.0.0.0/0", description: "HTTPS" },
+          // Ping and nothing else of ICMP (LIST_RULES: the number ADD_RULE took and the name Proxmox stores).
+          { id: "sgr-3", direction: "ingress", protocol: "icmp", port_range: "", remote_ip_prefix: "10.0.0.0/24", icmp_type: 8, icmp_type_name: "echo-request", description: "ping" },
+          // Made by the operator in Proxmox: a DROP, listed as it is, which the console can delete and not edit.
+          { id: "sgr-4", direction: "ingress", protocol: "tcp", port_range: "3389", remote_ip_prefix: "", action: "DROP", description: "no RDP" },
+        ],
+      },
+    }),
+
+    // A group whose rules name another group: the servers of web-ingress reach the database, wherever they run.
+    res("SECURITY_GROUP", "db", {
+      securityGroup: {
+        id: "sg-2",
+        name: "db",
+        description: "PostgreSQL from the web servers",
+        security_group_rules: [
+          { id: "sgr-5", direction: "ingress", protocol: "tcp", port_range: "5432", remote_ip_prefix: "", remote_group_id: "sg-1", description: "web servers" },
+          { id: "sgr-6", direction: "egress", protocol: "tcp", port_range: "443", remote_ip_prefix: "203.0.113.0/24", description: "package mirror" },
         ],
       },
     }),

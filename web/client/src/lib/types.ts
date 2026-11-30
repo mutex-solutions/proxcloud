@@ -132,6 +132,8 @@ export type ProjectService = {
   // the server-side tunable catalog per engine (the configuration form renders from it).
   databaseBackupConfigured?: boolean
   databaseParameters?: Record<string, unknown[]>
+  // Proxmox services only, once the services sync has read the site: whether its firewall enforces any rule.
+  firewallEnforced?: { ok: boolean; at?: string }
   [k: string]: unknown
 }
 

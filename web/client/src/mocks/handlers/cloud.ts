@@ -60,10 +60,26 @@ on("GET /project/:pid/cloud/:resourceId", ({ params }) => ({
   data: db.cloud.find((r) => r.id === params.resourceId),
 }))
 
+// --- Security groups: the limits and refusals of a Proxmox provider ---------------
+// The project's own groups and the rules in them count; the platform's (default, k8s-*) do not. A spec lowers the
+// numbers with __mockSgLimits and makes a group's member sit on a network with DHCP with __mockDhcpMember.
+const sgHooks = () => globalThis as { __mockSgLimits?: { groups?: number; rules?: number }; __mockDhcpMember?: string; __lastRuleData?: unknown }
+const platformGroup = (name: string) => name === "default" || name.startsWith("k8s-")
+const ownGroups = () => db.cloud.filter((x) => x.type === "SECURITY_GROUP" && !platformGroup(String(x.data?.securityGroup?.name ?? x.name)))
+function sgQuota(key: "securityGroups" | "securityGroupRules", used: number, limit: number) {
+  if (used + 1 > limit) throw new ApiError(409, 409, `Quota exceeded for ${key}: ${used} in use, 1 requested, limit ${limit}`)
+}
+const sgOf = (ref: unknown) => db.cloud.find((x) => x.type === "SECURITY_GROUP" && (x.id === ref || (x.data?.securityGroup?.id ?? x.externalId) === ref))
+// The six ICMP types ADD_RULE takes, by the name Proxmox stores (docs/api.md "ICMP types").
+const icmpNames: Record<string, string> = {
+  "0": "echo-reply", "3": "destination-unreachable", "3/4": "fragmentation-needed", "8": "echo-request", "11": "time-exceeded", "13": "timestamp-request",
+}
+
 // --- Create / delete --------------------------------------------------------
 
 on("POST /project/:pid/cloud", ({ params, opts }) => {
   const body = opts.body as { type: string; data?: Record<string, any> }
+  if (body.type === "SECURITY_GROUP") sgQuota("securityGroups", ownGroups().length, sgHooks().__mockSgLimits?.groups ?? 10)
   const id = db.nextId("res-new")
   const name = body.data?.name ?? body.data?.bucketName ?? id
   const kindKey: Record<string, string> = {
@@ -307,20 +323,54 @@ on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
     case "ADD_INTERFACE": case "DELETE_INTERFACE":
     case "ADD_EXTERNAL_GATEWAY": case "DELETE_EXTERNAL_GATEWAY": return ok()
     case "LIST_RULES": return ok(r?.data?.securityGroup?.security_group_rules ?? [])
-    // Rules as Proxmox keeps them: a new rule lands first. UPDATE_RULE is the API's add-then-delete.
+    // Rules as Proxmox keeps them: a new rule lands first. UPDATE_RULE is the API's add-then-delete and replaces the
+    // whole rule: what the page leaves out of it is gone.
     case "ADD_RULE": case "UPDATE_RULE": case "DELETE_RULE": {
       const sg = r?.data?.securityGroup
       if (!sg) return ok()
+      if (action !== "DELETE_RULE") sgHooks().__lastRuleData = data
       const rules = ((sg.security_group_rules ?? []) as Array<Record<string, unknown>>).filter((x) => action === "ADD_RULE" || x.id !== data?.ruleId)
       if (action !== "DELETE_RULE") {
+        const remote = data?.remoteGroupId ? sgOf(data.remoteGroupId) : undefined
+        if (data?.remoteGroupId && !remote) throw new ApiError(404, 404, "Security group not found")
+        const member = sgHooks().__mockDhcpMember
+        if (remote && member) {
+          throw new ApiError(409, 409, `Server ${member} uses security group ${remote.data?.securityGroup?.name} and is on a network with DHCP. A rule can allow the members of a group only while all of them are on networks whose addresses the platform assigns (networks without DHCP)`)
+        }
+        if (action === "ADD_RULE" && !platformGroup(String(sg.name ?? ""))) {
+          const used = ownGroups().reduce((n, g) => n + (g.data?.securityGroup?.security_group_rules?.length ?? 0), 0)
+          sgQuota("securityGroupRules", used, sgHooks().__mockSgLimits?.rules ?? 100)
+        }
+        const icmpKey = data?.icmpType === undefined ? "" : [data.icmpType, data.icmpCode].filter((v) => v !== undefined).join("/")
         rules.unshift({
           id: db.nextId("sgr"), direction: data?.direction ?? "ingress", protocol: data?.protocol ?? "",
           port_range: [data?.portRangeMin, data?.portRangeMax].filter(Boolean).join(":"),
           remote_ip_prefix: data?.remoteIpPrefix ?? "", description: data?.description ?? "",
+          ...(remote ? { remote_group_id: remote.data?.securityGroup?.id ?? remote.externalId } : {}),
+          ...(icmpKey ? { icmp_type: data?.icmpType, ...(data?.icmpCode !== undefined ? { icmp_code: data.icmpCode } : {}), icmp_type_name: icmpNames[icmpKey] } : {}),
         })
       }
       sg.security_group_rules = rules
-      return ok({})
+      // An outbound rule's answer says on how many of the group's servers it is enforced (sgEgressNote).
+      return ok(data?.direction === "egress" && action !== "DELETE_RULE"
+        ? { warning: "Enforced on 1 of 2 servers that use this group. An outbound rule restricts a server's traffic only when the server's outbound policy is deny (SET_EGRESS_POLICY); DNS stays open on such a server and answers every name" }
+        : {})
+    }
+
+    // A server's outbound filter: refused while the site's firewall is not enforcing; the answer is the row.
+    case "SET_EGRESS_POLICY": {
+      const policy = data?.egressPolicy
+      if (policy !== "allow" && policy !== "deny") throw new ApiError(400, 400, "egressPolicy must be allow or deny")
+      if (policy === "deny" && (globalThis as { __mockFirewallNotEnforcing?: boolean }).__mockFirewallNotEnforcing) {
+        throw new ApiError(409, 409, "The firewall of this site is not enforcing, so an outbound filter would not hold. Nothing was changed: ask the operator")
+      }
+      const srv = r?.data?.server
+      if (srv) {
+        srv.egressPolicy = policy
+        if (policy === "deny") srv.egressEnforced = true
+        else delete srv.egressEnforced
+      }
+      return { data: { result: r } }
     }
 
     default:

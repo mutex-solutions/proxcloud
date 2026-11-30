@@ -60,7 +60,12 @@ on("PUT /project/:pid/organization", () => ({ data: {} }))
 on("POST /project/:pid/billing/:bpId", () => ({ data: {} }))
 on("GET /project/:pid/service", ({ params }) => ({
   data: [
-    { id: "svc-proxmox-1", name: "ProxCloud Compute", type: "CLOUD", status: "ACTIVE" },
+    // firewallEnforced: what the services sync last read of the site's firewall (a spec turns it off with
+    // __mockFirewallNotEnforcing).
+    {
+      id: "svc-proxmox-1", name: "ProxCloud Compute", type: "CLOUD", status: "ACTIVE",
+      firewallEnforced: { ok: !(globalThis as { __mockFirewallNotEnforcing?: boolean }).__mockFirewallNotEnforcing, at: new Date(Date.now() - 4 * 60_000).toISOString() },
+    },
     { id: "svc-ceph-1", name: "ProxCloud S3", type: "CLOUD", status: "ACTIVE" },
     {
       id: "svc-k8s-1", name: "ProxCloud Kubernetes", type: "CLOUD", status: "ACTIVE",
