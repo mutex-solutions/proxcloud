@@ -1,6 +1,7 @@
 package platformlife
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -453,9 +454,9 @@ func TestSandboxOffAsksArgoCDToLookAgain(t *testing.T) {
 // the projects' namespaces stayed on the platform cluster, and the provider row kept an identity that answered 401, so
 // no attached project could be deleted any more).
 //
-// The namespaces of the provider's projects are deleted first and waited for, while the sandbox chart's Application
-// still stands, and nothing else is: not a namespace of another provider, not one whose name is not its project's,
-// not a functions namespace, not one without the product's labels. The provider is marked as having no placement only
+// The namespaces of the provider's projects, sandboxes' and functions', are deleted first and waited for, while the
+// sandbox chart's Application still stands, and nothing else is: not a namespace of another provider, not one whose
+// name is not its project's, not one without the product's labels. The provider is marked as having no placement only
 // when the last sandbox machine is gone, also when the group never stood (the off that cleans a failed build).
 func TestSandboxOffTakesTheProjectsNamespacesAndTheProvidersIdentity(t *testing.T) {
 	const provider = "svc-sandbox"
@@ -468,9 +469,17 @@ func TestSandboxOffTakesTheProjectsNamespacesAndTheProvidersIdentity(t *testing.
 		t.Run(name, func(t *testing.T) {
 			p := sandboxPlatform(t, RunApply, &SandboxSpec{Placement: SandboxOff})
 			p.mutate(func(_ *Run, in *Installation, _ *Secrets) {
-				in.Status.Sandbox = &SandboxStatus{Placement: SandboxShared, NodeRange: "10.200.200.64/28", ProxyAddress: "10.200.200.210", Count: 1, BuiltAt: builtAt}
+				in.Status.Sandbox = &SandboxStatus{Placement: SandboxShared, NodeRange: "10.200.200.64/28", ProxyAddress: "10.200.200.210", Count: 1, BuiltAt: builtAt,
+					Functions: &FunctionsStatus{PortalURL: portalURL, TokenVersion: "pr-0"}}
 				in.Status.Providers = &ProviderIDs{Kubernetes: "svc-kamaji", Database: "svc-dbaas", Sandbox: provider}
 			})
+			// The running intervals are ended before any namespace is deleted (and again at every later look).
+			end, ended := p.functions(), []bool(nil)
+			p.r.EndFunctions = func(_ context.Context, id string) error {
+				ended = append(ended, p.wl.obj(nsPath+"fn-p1") != nil && !slices.ContainsFunc(p.wl.writes, func(w string) bool { return strings.HasPrefix(w, "DELETE "+nsPath) }))
+				end.calls = append(end.calls, "end "+id)
+				return nil
+			}
 			p.pve.pools = []string{pve.SandboxPool}
 			p.pve.templates = []pve.ClusterResource{{Type: "qemu", VMID: 140, Node: "pve1", Pool: pve.SandboxPool}}
 			p.seed.put(sandboxApp, meta("pc-platform-sandbox", nil))
@@ -480,6 +489,11 @@ func TestSandboxOffTakesTheProjectsNamespacesAndTheProvidersIdentity(t *testing.
 			slow["metadata"].(map[string]any)["finalizers"] = []any{"kubernetes"}
 			p.wl.put(nsPath+"sb-p1", slow)
 			p.wl.put(nsPath+"sb-p2", meta("sb-p2", own("p2", provider, sandbox.ManagedByValue)))
+			// A functions namespace of the provider goes too (fix P2: the portal's identity cannot delete it once the
+			// chart renders no function objects).
+			fn := own("p1", provider, sandbox.ManagedByValue)
+			fn[sandbox.LabelFunctionTenant] = "true"
+			p.wl.put(nsPath+"fn-p1", meta("fn-p1", fn))
 			// One that has been going for longer than the off waits: named in the log, and the off goes on.
 			stuck := meta("sb-p8", own("p8", provider, sandbox.ManagedByValue))
 			stuck["metadata"].(map[string]any)["finalizers"] = []any{"kubernetes"}
@@ -488,7 +502,8 @@ func TestSandboxOffTakesTheProjectsNamespacesAndTheProvidersIdentity(t *testing.
 			foreign := map[string]map[string]any{
 				"sb-p3":  own("p3", "svc-other", sandbox.ManagedByValue), // another provider's
 				"sb-p4":  own("p5", provider, sandbox.ManagedByValue),    // not the namespace of the project it names
-				"fn-p1":  own("p1", provider, sandbox.ManagedByValue),    // a functions namespace
+				"fn-p3":  own("p3", "svc-other", sandbox.ManagedByValue), // another provider's functions namespace
+				"fn-p4":  own("p5", provider, sandbox.ManagedByValue),    // a functions namespace not of the project it names
 				"sb-p6":  {},                                             // no label of the product
 				"sb-p7":  own("p7", provider, "helm"),                    // not managed by the product
 				"team-a": {"team": "a"},
@@ -498,11 +513,11 @@ func TestSandboxOffTakesTheProjectsNamespacesAndTheProvidersIdentity(t *testing.
 			}
 			p.upTo(stageCluster)
 
-			if end := p.once(); !strings.HasPrefix(end, "defer:") || !strings.Contains(p.stage(stageCluster).Message, "sandbox namespaces of 2 projects (sb-p1, sb-p2)") {
+			if end := p.once(); !strings.HasPrefix(end, "defer:") || !strings.Contains(p.stage(stageCluster).Message, "3 sandbox and function namespaces of projects (fn-p1, sb-p1, sb-p2)") {
 				t.Fatalf("the first look: %s %+v\n%s", end, p.stage(stageCluster), p.logs)
 			}
-			p.waits(t, "sandbox namespaces of 1 projects (sb-p1)")
-			if p.seed.obj(sandboxApp) == nil || slices.Contains(p.seed.writes, "DELETE "+sandboxApp) || p.wl.obj(nsPath+"sb-p2") != nil || len(p.offs) != 0 {
+			p.waits(t, "1 sandbox and function namespaces of projects (sb-p1)")
+			if p.seed.obj(sandboxApp) == nil || slices.Contains(p.seed.writes, "DELETE "+sandboxApp) || p.wl.obj(nsPath+"sb-p2") != nil || p.wl.obj(nsPath+"fn-p1") != nil || len(p.offs) != 0 {
 				t.Fatalf("while a project's namespace is going: Application %v, writes %v, sb-p2 %v, marked %v", p.seed.obj(sandboxApp) != nil, p.seed.writes, p.wl.obj(nsPath+"sb-p2") != nil, p.offs)
 			}
 			p.wl.drop(nsPath + "sb-p1")
@@ -518,6 +533,9 @@ func TestSandboxOffTakesTheProjectsNamespacesAndTheProvidersIdentity(t *testing.
 			if end := p.until(30); end != "complete" {
 				t.Fatalf("end %s: %+v\n%s", end, p.stage(stageCluster), p.logs)
 			}
+			if len(ended) == 0 || !ended[0] {
+				t.Errorf("the intervals were not ended before the first namespace delete: %v", ended)
+			}
 			_, in, _ := p.state.snapshot()
 			if in.Status.Sandbox != nil || !slices.Equal(p.offs, []string{in.ID}) {
 				t.Fatalf("after the off: status %+v, the provider marked for %v", in.Status.Sandbox, p.offs)
@@ -528,7 +546,7 @@ func TestSandboxOffTakesTheProjectsNamespacesAndTheProvidersIdentity(t *testing.
 				}
 			}
 			for _, w := range p.wl.writes {
-				if strings.HasPrefix(w, "DELETE "+nsPath) && !slices.Contains([]string{"sb-p1", "sb-p2", "sandbox-system"}, strings.TrimPrefix(w, "DELETE "+nsPath)) {
+				if strings.HasPrefix(w, "DELETE "+nsPath) && !slices.Contains([]string{"sb-p1", "sb-p2", "fn-p1", "sandbox-system"}, strings.TrimPrefix(w, "DELETE "+nsPath)) {
 					t.Errorf("the off sent %s", w)
 				}
 			}

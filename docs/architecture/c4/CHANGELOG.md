@@ -4,6 +4,19 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-11-30: an off of shared deletes the projects' function namespaces (platform runs, no new element)
+
+**What changed:** no new container, component or relation. Component "Platform runs":
+`sandboxProjectNamespacesGone` (`internal/platformlife/sandbox_off.go`) deletes, in an off of placement `shared`,
+the provider's `fn-<project>` namespaces beside its `sb-<project>` ones, on the relation it already used (the
+platform's own identity to the platform cluster), selected by the same labels and the name rule.
+
+**Why:** fix P2 of the v0.13.0 plan. The function namespaces were left on the platform cluster after the off, and
+with functions off the sandbox chart's policy refuses the portal's identity any write in `fn-*`, so nothing could
+remove them later. The order "end every running interval, then delete" is unchanged.
+
+**Diagrams updated:** none (no element or relation changes).
+
 ## 2026-11-30: PR #512, a platform run builds the function side of its sandboxes (off: no BOM pins the chart)
 
 **What changed:** no new container or component. Components "Platform installations" and "Platform runs" gain

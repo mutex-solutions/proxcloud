@@ -289,6 +289,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Sandboxes: an off of placement `shared` now deletes the projects' function namespaces too (fix P2 of the
+  v0.13.0 plan).** The off deleted the provider's `sb-<project>` namespaces and left every `fn-<project>`: with
+  functions off the sandbox chart's policy refuses the portal's identity any write in `fn-*`, so a later project
+  teardown could not remove them, and their Deployments, Secrets and quota stayed on the platform cluster. Stage
+  `cluster` now deletes them beside the `sb-*` ones, with the platform's own identity, the same labels and name
+  rule (`fn-` plus the project the label names), and the same five-minute wait; every running interval is still
+  ended in the records before the first delete, and the records are kept. The stage's message is now "deleting N
+  sandbox and function namespaces of projects". Not reachable on a site yet: no BOM switches functions on.
+
 - **Functions: a start still pulling its image is no longer ended before the pull can finish (finding 1 of the
   review of #518).** The deploy sync ended a running interval with no ready instance on its second run, 60 to 120
   seconds after the start, whatever the instance was doing. A wake onto a machine without the image was therefore

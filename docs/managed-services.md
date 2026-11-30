@@ -1431,14 +1431,16 @@ sandboxes come back. No route detaches a project from a provider in this release
 The off of `shared` also deletes what neither ArgoCD nor Cluster API takes away, in this order,
 and waits for each:
 
-1. The namespaces `sb-<project>` of the sandbox provider's projects on the platform cluster, while
-   the sandbox chart still runs (its controller takes its objects away, and the portal's identity
-   goes with the chart). A namespace is deleted only when it carries the product's labels for
-   that provider (`app.kubernetes.io/managed-by: proxcloud`, `proxcloud.io/tenant: "true"`,
-   `proxcloud.io/service: <the provider's id>`) and its name is `sb-` plus the project its
-   `proxcloud.io/project` label names. A functions namespace (`fn-<project>`), a namespace of
+1. The namespaces `sb-<project>` and `fn-<project>` of the sandbox provider's projects on the
+   platform cluster, while the sandbox chart still runs (its controller takes its objects away,
+   and the portal's identity goes with the chart). Every running interval of the provider's
+   functions is ended in the records before the first delete, and the records are kept. The
+   platform's own identity deletes them, not the portal's. A namespace is deleted only when it
+   carries the product's labels for that provider (`app.kubernetes.io/managed-by: proxcloud`,
+   `proxcloud.io/tenant: "true"`, `proxcloud.io/service: <the provider's id>`) and its name is
+   `sb-` or `fn-` plus the project its `proxcloud.io/project` label names. A namespace of
    another provider and any namespace without those labels are never deleted. The stage waits
-   with "deleting the sandbox namespaces of N projects". A namespace that is still being deleted
+   with "deleting N sandbox and function namespaces of projects". A namespace that is still being deleted
    after five minutes is named in the API log (`a project's sandbox namespace is still being
    deleted`) and the run goes on: a namespace ends when its last pod is confirmed gone, and a pod
    on a machine that no longer answers is confirmed only when that machine is deleted, which
