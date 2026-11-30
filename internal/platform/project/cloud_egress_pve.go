@@ -204,7 +204,8 @@ func stampRows(rows []cloud.CloudResource) []*cloud.CloudResource {
 }
 
 // sgEgressNote is the answer of an outbound rule of a group: on how many of the servers that use the group it is in
-// force. A server filters its outbound traffic only once it is set to deny.
+// force. A server filters its outbound traffic only once it is set to deny, and a server set to deny that the last
+// read did not find filtered (a repair pending, a deny that failed half-way) is not counted.
 func (h *Handler) sgEgressNote(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, groupID string) string {
 	const tail = "An outbound rule restricts a server's traffic only when the server's outbound policy is deny (SET_EGRESS_POLICY); DNS stays open on such a server and answers every name"
 	vmids, err := ps.GroupServers(ctx, proj.ID, groupID)
@@ -218,7 +219,7 @@ func (h *Handler) sgEgressNote(ctx context.Context, ps *pve.Service, es *externa
 	n := 0
 	for _, vmid := range vmids {
 		for _, r := range recs {
-			if r.ServerID == fmt.Sprint(vmid) {
+			if r.ServerID == fmt.Sprint(vmid) && r.Enforced {
 				n++
 			}
 		}

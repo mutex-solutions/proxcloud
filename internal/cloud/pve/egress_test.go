@@ -197,6 +197,21 @@ func TestReadEgress(t *testing.T) {
 	if st, _ := s.ReadEgress(ctx, "pve1", 101); !st.Enforced || st.RulesMatch {
 		t.Errorf("a changed resolver: %+v, want enforced with rules to rewrite", st)
 	}
+	// A second copy of a platform rule (a create and the sync's repair adding it at once) does not read as matching,
+	// and the repair leaves one copy: without that every later pass would write and audit the server again.
+	if _, err := s.DenyEgress(ctx, "pve1", 101); err != nil {
+		t.Fatal(err)
+	}
+	vm.rules = append(vm.rules, platformRules(vm)...)
+	if st, _ := s.ReadEgress(ctx, "pve1", 101); st.RulesMatch {
+		t.Errorf("duplicated platform rules read as matching: %+v", vm.rules)
+	}
+	if _, err := s.DenyEgress(ctx, "pve1", 101); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := s.ReadEgress(ctx, "pve1", 101); !st.Enforced || !st.RulesMatch || len(platformRules(vm)) != 2 {
+		t.Errorf("after the repair of a duplicate: %+v, rules %+v", st, vm.rules)
+	}
 }
 
 // Rule A11: after deny, a NIC change (SecureVM), a group attach and detach, a power action and a sync's read leave

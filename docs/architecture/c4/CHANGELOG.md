@@ -12,7 +12,10 @@ Proxmox VE":
 - `internal/cloud/pve/egress.go`: `DenyEgress` (the platform's DNS rules on the VM, comment `proxcloud:egress`, UDP
   and TCP 53 to `EgressResolvers`; then `firewall=1` on every NIC; then `policy_out=DROP`), `AllowEgress`
   (`ACCEPT` first, then the rules), `ReadEgress` (the sync's check), `EgressTarget` (refuses a worker and a load
-  balancer's VM inside the service), `GroupServers` (the "N of M" of an outbound rule's answer).
+  balancer's VM inside the service), `GroupServers` (the "N of M" of an outbound rule's answer; N counts only a
+  record whose last read found the server filtered). `setEgressRules` also removes a second copy of a platform
+  rule, so a duplicate (a create and the sync's repair adding one at once) cannot keep the sync writing and auditing
+  the server on every pass.
   `vmFirewallOptions` lost `policy_out`, so `SecureVM` (every NIC change) keeps it; `CreateServer` writes it from the
   request before the first boot.
 - `internal/platform/project/cloud_egress_pve.go`: `SET_EGRESS_POLICY`, the create's `egressPolicy`, the collection

@@ -515,15 +515,33 @@ func TestServerEgressSyncRepairs(t *testing.T) {
 	}
 }
 
-// The answer of a group's outbound rule says on how many of the group's servers it is enforced.
+// The answer of a group's outbound rule says on how many of the group's servers it is enforced. A server set to deny
+// that the last read did not find filtered is not counted: the sentence is what holds, not what was asked.
 func TestSecurityGroupEgressRuleSaysWhereItIsEnforced(t *testing.T) {
 	g := newEgRig(t)
 	if code, body := g.egress(101, "deny"); code != http.StatusOK {
 		t.Fatalf("deny: %d %s", code, body)
 	}
-	code, body := g.act("ADD_RULE", `{"direction":"egress","protocol":"tcp","portRangeMin":443,"remoteIpPrefix":"203.0.113.0/24"}`)
-	if code != http.StatusOK || !strings.Contains(body, "Enforced on 1 of 2 servers that use this group") || !strings.Contains(body, "DNS stays open") {
-		t.Fatalf("an outbound rule: %d %s", code, body)
+	addRule := func(port int) string {
+		code, body := g.act("ADD_RULE", fmt.Sprintf(`{"direction":"egress","protocol":"tcp","portRangeMin":%d,"remoteIpPrefix":"203.0.113.0/24"}`, port))
+		if code != http.StatusOK {
+			t.Fatalf("an outbound rule: %d %s", code, body)
+		}
+		return body
+	}
+	if body := addRule(443); !strings.Contains(body, "Enforced on 1 of 2 servers that use this group") || !strings.Contains(body, "DNS stays open") {
+		t.Fatalf("an outbound rule: %s", body)
+	}
+	// Reopened by hand: the sync reads it not filtered (and writes it back); until a read finds it filtered again the
+	// rule is not counted as enforced there.
+	g.pve.set(101, func(v *egVM) { v.opts["policy_out"] = "ACCEPT" })
+	g.sync()
+	if body := addRule(444); !strings.Contains(body, "Enforced on 0 of 2 servers that use this group") {
+		t.Fatalf("a server whose last read was not filtered was counted: %s", body)
+	}
+	g.sync()
+	if body := addRule(445); !strings.Contains(body, "Enforced on 1 of 2 servers that use this group") {
+		t.Fatalf("a server read filtered again was not counted: %s", body)
 	}
 }
 

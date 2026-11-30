@@ -186,7 +186,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     server, `egressEnforced` (false when the last read found the server not filtered). Both are put on the row
     when it is answered and never stored on it. The answer of an outbound rule of a security group now says on how
     many of the group's servers it is enforced ("Enforced on 1 of 3 servers that use this group. ...") in place of
-    "restricts nothing".
+    "restricts nothing": a server counts when it is `deny` and its last read found it filtered.
   - *The sync checks and repairs a filtered server.* Each pass reads every server that has a record: the firewall
     on, `policy_out DROP`, `firewall=1` on every NIC, and the platform's DNS rules against the server's resolver
     now. One that does not read so (a restore of a backup taken before the flip, a hand edit in Proxmox) gets

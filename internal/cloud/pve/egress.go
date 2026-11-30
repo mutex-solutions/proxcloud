@@ -138,18 +138,29 @@ func egressRulesMatch(rules, want []FirewallRule) bool {
 	return true
 }
 
-// setEgressRules makes the VM's platform rules exactly want: a rule of the platform's that is not wanted goes (one
-// delete per read, with that list's digest: a delete moves every rule below it), then each missing one is added.
-// A rule that is not the platform's is never touched.
+// setEgressRules makes the VM's platform rules exactly want: a rule of the platform's that is not wanted, or a second
+// copy of one that is, goes (one delete per read, with that list's digest: a delete moves every rule below it), then
+// each missing one is added. A rule that is not the platform's is never touched. Without the copy check a duplicate
+// (a create and the sync's repair adding the same rule at once) would never match egressRulesMatch again, and every
+// sync pass would write and audit the server for good.
 func (s *Service) setEgressRules(ctx context.Context, node string, vmid int, want []FirewallRule) error {
 	for {
 		rules, err := s.C.ListVMFirewallRules(ctx, node, vmid)
 		if err != nil {
 			return err
 		}
-		i := slices.IndexFunc(rules, func(r FirewallRule) bool {
-			return r.Comment == EgressRuleComment && !slices.ContainsFunc(want, func(w FirewallRule) bool { return sameEgressRule(r, w) })
-		})
+		i := -1
+		for j, r := range rules {
+			if r.Comment != EgressRuleComment {
+				continue
+			}
+			wanted := slices.ContainsFunc(want, func(w FirewallRule) bool { return sameEgressRule(r, w) })
+			copied := slices.ContainsFunc(rules[:j], func(p FirewallRule) bool { return p.Comment == EgressRuleComment && sameEgressRule(p, r) })
+			if !wanted || copied {
+				i = j
+				break
+			}
+		}
 		if i < 0 {
 			for _, w := range want {
 				if !slices.ContainsFunc(rules, func(r FirewallRule) bool { return r.Comment == EgressRuleComment && sameEgressRule(r, w) }) {

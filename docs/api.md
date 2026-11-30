@@ -200,7 +200,8 @@ that changes it. A group made in Proxmox itself, or before v0.14.0, has an empty
   (`SET_EGRESS_POLICY` below); on every other server outbound traffic is open.
   The answer of an egress `ADD_RULE` or `UPDATE_RULE` carries `result.warning`,
   which says on how many of the group's servers the rule is enforced ("Enforced
-  on 1 of 3 servers that use this group. ...").
+  on 1 of 3 servers that use this group. ..."): a server counts when it is
+  `deny` and its last read found it filtered (`egressEnforced`).
 
   **Protocols.** The ten above are the ones written into a group on the lab
   (Proxmox VE 9.2) and read back as rules of the node firewall. Proxmox's own
