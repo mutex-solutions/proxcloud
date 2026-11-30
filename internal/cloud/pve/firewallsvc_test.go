@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -356,5 +357,38 @@ func TestListedGroupRule(t *testing.T) {
 		if gotKeys := keys(tt.rule); !slices.Equal(gotKeys, wantKeys) {
 			t.Errorf("%s: listed with %v, want %v", name, gotKeys, wantKeys)
 		}
+	}
+}
+
+// The rules the platform writes into a project's default group and a Kubernetes cluster's group, read back from
+// Proxmox (enabled), are listed by the seven plain keys, with one exception: the cluster group's rule for LoadBalancer
+// Services is limited to the MetalLB addresses on the workers' own side, and is listed with them. Without the key it
+// reads as "anything from anywhere". This pins what the first sync after an upgrade writes into such a group's row.
+func TestListedGroupRuleOfThePlatformGroups(t *testing.T) {
+	worker, err := WorkerFirewall{ProjectID: "p1", ClusterID: "pc-c-0a1b2c3d", Workers: []string{"10.100.0.10", "10.100.0.11"},
+		LoadBalancers: []string{"10.100.0.200", "10.100.0.201"}, CIDRPool: "10.100.0.0/16"}.rules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := []string{"description", "direction", "id", "port_range", "pos", "protocol", "remote_ip_prefix"}
+	narrowed := 0
+	for _, r := range append(defaultGroupRules("10.100.0.0/16"), worker...) {
+		r.Enable = 1
+		row := listedGroupRule("g", r)
+		want := slices.Clone(plain)
+		if r.Dest != "" {
+			narrowed++
+			want = append(slices.Clone(plain[:3]), "local_ip_prefix", "port_range", "pos", "protocol", "remote_ip_prefix")
+			if row["local_ip_prefix"] != "10.100.0.200/31" || r.Comment != "LoadBalancer Services (MetalLB addresses)" {
+				t.Errorf("rule %q is listed with local_ip_prefix %v, want the MetalLB addresses on the LoadBalancer rule alone", r.Comment, row["local_ip_prefix"])
+			}
+		}
+		got := slices.Sorted(maps.Keys(row))
+		if !slices.Equal(got, want) {
+			t.Errorf("rule %q is listed with %v, want %v", r.Comment, got, want)
+		}
+	}
+	if narrowed != 1 {
+		t.Errorf("%d platform rules are listed with local_ip_prefix, want the LoadBalancer rule alone", narrowed)
 	}
 }

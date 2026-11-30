@@ -136,18 +136,22 @@ characters, or the answer is `400`.
   rule), `description` and `pos`. The `id` is
   `<group>-<position>-<fingerprint of the rule's content>`: it names that rule at
   that position and stops matching when the rule moves or changes.
-  A rule of this API is an enabled allow rule and has those keys alone. A rule an
-  operator made in Proxmox can be something else, and is listed with what makes
-  it so, each key present only when it applies: `action` (`DROP` or `REJECT`;
-  absent means allow), `enabled` (`false` for a rule switched off in Proxmox,
+  A rule made with `ADD_RULE` is an enabled allow rule and has those keys alone.
+  A rule an operator made in Proxmox can be something else, and is listed with
+  what makes it so, each key present only when it applies: `action` (`DROP` or
+  `REJECT`; absent means allow), `enabled` (`false` for a rule switched off in
+  Proxmox,
   which filters nothing; absent means in force), `macro` (a Proxmox macro such as
   `SSH`, which stands for the protocol and ports), `source_port`,
   `local_ip_prefix` (the address on the server's own side that the rule is
   limited to), and a `direction` that is Proxmox's own word when it is neither
   inbound nor outbound (`forward`). Such a rule can be deleted here and cannot be
-  edited (`UPDATE_RULE` below). A client that shows rules must show `action` and
-  `enabled`: without them a DROP reads as an opening. The client console does
-  not show them yet.
+  edited (`UPDATE_RULE` below). One rule the platform writes itself is listed
+  this way too: in the group of a Kubernetes cluster, the rule for LoadBalancer
+  Services carries `local_ip_prefix` with the cluster's MetalLB addresses (it
+  admits traffic to those addresses alone). A client that shows rules must show
+  `action` and `enabled`: without them a DROP reads as an opening. The client
+  console does not show them yet.
 - `ADD_RULE`, data `direction` (`ingress`, the default, or `egress`), `protocol`
   (`tcp`, `udp`, `sctp`, `icmp`, `gre`, `esp`, `ah`; absent or empty for any),
   `portRangeMin` and `portRangeMax` (whole numbers from 1 to 65535, destination
@@ -182,8 +186,9 @@ characters, or the answer is `400`.
   is refreshed, so the list shows both. An edit that changes nothing writes
   nothing. A rule made in Proxmox that holds what `ADD_RULE` cannot express (an
   action other than ACCEPT, a source port, a port list, a macro, an ICMP type,
-  a remote on the near side, or the rule switched off) is not edited: the answer is a `409` that says to
-  delete it and add a new one, because the edit would drop those settings. Not
+  a remote on the near side, or the rule switched off) is not edited: the answer
+  is a `409` that says to delete it and add a new one, because the edit would
+  drop those settings. Not
   verified on a lab. An edit takes the project's lock and is allowed at the rule
   limit (the group holds one rule more for a moment); above the limit it answers
   `409`, as an add does.

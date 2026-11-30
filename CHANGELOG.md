@@ -316,7 +316,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Security groups: four places where the firewall said or did something other than what was there.** No site
-  setting, nothing to do at the upgrade; a group that holds only rules made here is listed exactly as before.
+  setting, nothing to do at the upgrade, and nothing is written to Proxmox by it. A group that holds only rules
+  made with `ADD_RULE`, and a project's `default` group as the platform made it, are listed exactly as before. One
+  row changes at the first sync: the group of a Kubernetes cluster that has LoadBalancer addresses, whose rule
+  "LoadBalancer Services (MetalLB addresses)" was listed as "anything from anywhere" and now carries
+  `local_ip_prefix` with those addresses.
   - *A security group cannot be put on a load balancer's server by any caller.* The refusal was in the request
     handler alone; `pve.Service.AttachSecurityGroup` now makes it itself (`409`), as it does for a worker node. A
     balancer's server keeps its rules whole, and a group on it would be dropped by the next push.

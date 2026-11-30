@@ -14,9 +14,11 @@ and rules: [README.md](README.md#maintenance-rule).
   reads the list again before each further delete, and turns Proxmox's "detected modified configuration" into a
   `ConflictError` (`409`). At most 8 passes.
 - `listedGroupRule`: the rule rows of `SecurityGroupSyncProvider.List` carry `action` (not ACCEPT), `enabled: false`,
-  `macro`, `source_port`, `local_ip_prefix` and Proxmox's own direction word, each only when it applies. A rule the
-  API made keeps its seven keys, so no cache row of such a group is rewritten. `madeOutsideAPI` counts a rule that
-  is switched off, so `UPDATE_RULE` refuses to edit one.
+  `macro`, `source_port`, `local_ip_prefix` and Proxmox's own direction word, each only when it applies. A rule
+  made with `ADD_RULE` keeps its seven keys, and so do the platform's own rules but one: the rule for LoadBalancer
+  Services in a Kubernetes cluster's group (`WorkerFirewall.rules`) names the MetalLB addresses as its destination,
+  so that group's cache row gains `local_ip_prefix` on it at the first sync (`TestListedGroupRuleOfThePlatformGroups`).
+  `madeOutsideAPI` counts a rule that is switched off, so `UPDATE_RULE` refuses to edit one.
 - `sgRuleFromPayload` (`internal/platform/project/cloud_writes_pve.go`) refuses an IPv6 `remoteIpPrefix`,
   IPv4-mapped forms included, with a `400` of its own.
 - Tests: unit `TestAttachSecurityGroupRefusesAnAppliance`, `TestListedGroupRule`; integration

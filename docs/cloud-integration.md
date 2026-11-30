@@ -304,7 +304,10 @@ by sync and the charge loop.
   (a delete changes the digest), and answers a `ConflictError` when Proxmox
   says the list changed. The rule list of a group (`listedGroupRule`) says
   what a rule made in Proxmox is (`action`, `enabled`, `macro`, `source_port`,
-  `local_ip_prefix`) and adds none of those keys to a rule the API made.
+  `local_ip_prefix`) and adds none of those keys to a rule made with
+  `ADD_RULE`. Of the platform's own rules one gets a key: the rule for
+  LoadBalancer Services in a Kubernetes cluster's group is listed with
+  `local_ip_prefix`, the cluster's MetalLB addresses.
 - **Scheduler** (`scheduler.go`, `PickNode`) — capacity-ranked node choice with
   CPU overcommit, storage-profile node restriction, free space on the profile's
   storage (minus headroom) and free GPU slots. Memory taken on a node is the
