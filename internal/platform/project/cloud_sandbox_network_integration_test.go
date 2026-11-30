@@ -101,6 +101,8 @@ func TestSandboxSetNetworkAction(t *testing.T) {
 		{"a deny by domain", "owner-p", path, set(`{"denyOut":["example.com"]}`), 400},
 		{"an IPv6 address", "owner-p", path, set(`{"allowInternet":false,"allowOut":["2001:db8::1"]}`), 400},
 		{"both switches", "owner-p", path, set(`{"allowInternet":true,"denyOut":["0.0.0.0/0"]}`), 400},
+		{"a deny beside an allow list", "owner-p", path, set(`{"allowInternet":false,"allowOut":["8.0.0.0/8"],"denyOut":["8.8.8.8"]}`), 400},
+		{"a domain as the exception to a deny", "owner-p", path, set(`{"allowOut":["example.com"],"denyOut":["1.0.0.0/8"]}`), 400},
 		{"over the cap", "owner-p", path, set(`{"allowInternet":false,"allowOut":["` + strings.Repeat(`1.1.1.1","`, 63) + `1.1.1.1"]}`), 400},
 	} {
 		w := consoleSessionRequest(router, ctx, tc.sub, "POST", tc.path, tc.body)

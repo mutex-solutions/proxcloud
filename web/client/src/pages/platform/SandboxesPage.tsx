@@ -68,9 +68,12 @@ function outboundLabel(n?: SandboxNetwork): string {
 function parseAllowed(text: string): string[] {
   return text.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean)
 }
-// The block a create and SET_NETWORK take. Open keeps a deny list that was set through the API.
-function networkBody(mode: OutboundMode, allowed: string, keepDeny: string[] = []): Record<string, unknown> {
-  if (mode === "open") return keepDeny.length > 0 ? { allowInternet: true, denyOut: keepDeny } : {}
+// The block a create and SET_NETWORK take. Open keeps a deny list that was set through the API while the internet
+// was open, with its exceptions (allowOut): a save that changes nothing in the form changes no rule.
+function networkBody(mode: OutboundMode, allowed: string, keep?: SandboxNetwork): Record<string, unknown> {
+  if (mode === "open") {
+    return keep?.allowInternet && keep.denyOut.length > 0 ? { allowInternet: true, allowOut: keep.allowOut, denyOut: keep.denyOut } : {}
+  }
   return { allowInternet: false, allowOut: mode === "allow" ? parseAllowed(allowed) : [] }
 }
 function outboundValid(mode: OutboundMode, allowed: string): boolean {
@@ -531,13 +534,14 @@ function OutboundDialog({
   const current = sandbox ? sbNetwork(sandbox) : undefined
   const [mode, setMode] = useState<OutboundMode>(outboundMode(current))
   const [allowed, setAllowed] = useState((current?.allowOut ?? []).join("\n"))
-  const denied = current?.denyOut ?? []
+  // A deny list is in force on the open internet only; beside an allow list it does nothing and is not shown as a block.
+  const denied = current?.allowInternet ? current.denyOut : []
   const save = useMutation({
     mutationFn: () =>
       apiFetch(`/project/${pid}/cloud/${sandbox!.id}/action`, {
         method: "POST",
         cloud: scope,
-        body: { action: "SET_NETWORK", data: { network: networkBody(mode, allowed, denied) } },
+        body: { action: "SET_NETWORK", data: { network: networkBody(mode, allowed, current) } },
       }),
     onSuccess: () => {
       toast.success("Outbound rules replaced")

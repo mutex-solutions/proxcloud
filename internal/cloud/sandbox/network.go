@@ -31,7 +31,8 @@ type Network struct {
 
 // NetworkFromData decodes the `network` block of a native create or of SET_NETWORK. Absent or null is no policy
 // (open internet). A field it does not know is an error, never ignored: a misspelt "allowInternet" would otherwise
-// start a sandbox with the open internet behind a request that asked for none.
+// start a sandbox with the open internet behind a request that asked for none. A rule the policy cannot carry is an
+// error too (inexpressible), so the row never shows a rule that is not in force.
 func NetworkFromData(v any) (*Network, error) {
 	if v == nil {
 		return nil, nil
@@ -49,7 +50,31 @@ func NetworkFromData(v any) (*Network, error) {
 	if err := dec.Decode(n); err != nil {
 		return nil, fmt.Errorf("network: %s (fields: allowInternet, allowOut, denyOut, dnsServers)", strings.TrimPrefix(err.Error(), "json: "))
 	}
+	if err := n.inexpressible(); err != nil {
+		return nil, err
+	}
 	return n, nil
+}
+
+// inexpressible names a rule that BuildEgressPolicy would store and not render. The native path refuses it. The
+// SDK path does not ask: it keeps E2B's reading, and parse must go on accepting what a sandbox already stores, or
+// its resume would fail. A malformed policy is not this function's business (Validate reports it).
+//
+//   - a deny beside the allow-list mode: everything outside allowOut is dropped already, and an allowOut that
+//     contains the deny wins over it, so the deny would be shown and never in force;
+//   - a domain in allowOut beside a deny list on the open internet: a deny has exceptions by address only, so the
+//     name would be shown as allowed and dropped whenever it resolves into a denied range.
+func (n *Network) inexpressible() error {
+	p, err := n.parse()
+	switch {
+	case err != nil:
+		return nil
+	case p.allowList && len(p.denyCIDRs) > 0:
+		return fmt.Errorf("network: denyOut takes no entry while allowInternet is false: everything outside allowOut is blocked already")
+	case !p.allowList && len(p.allowDomains) > 0 && len(p.denyCIDRs) > 0:
+		return fmt.Errorf("network: a domain in allowOut cannot be an exception to denyOut; name its addresses, or set allowInternet false")
+	}
+	return nil
 }
 
 // folded is the stored form: allowInternet false becomes "0.0.0.0/0" in denyOut, as the SDK path writes it.
@@ -72,7 +97,8 @@ func (n *Network) stored() string {
 }
 
 // View is the native API's read of a stored policy: allowInternet false in allow-list mode, and denyOut without the
-// "0.0.0.0/0" that stands for it. It is what a native create or SET_NETWORK takes back unchanged.
+// "0.0.0.0/0" that stands for it. A native create or SET_NETWORK takes it back unchanged, unless an SDK caller
+// stored a rule the native path refuses (inexpressible).
 func (n *Network) View() map[string]any {
 	n = n.folded()
 	allow, deny, open := []any{}, []any{}, true

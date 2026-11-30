@@ -127,6 +127,34 @@ func TestNativeNetworkBlock(t *testing.T) {
 		t.Errorf("read of an allow list: %v", v)
 	}
 
+	// What the policy cannot carry is refused on the native path, never stored: a deny beside an allow list (the
+	// allowOut that contains it wins, so 8.8.8.8 would be shown as blocked and be reachable), and a domain as the
+	// exception to a deny list (a deny has exceptions by address only).
+	for _, bad := range []string{
+		`{"allowInternet":false,"allowOut":["8.0.0.0/8"],"denyOut":["8.8.8.8"]}`,
+		`{"allowOut":["8.0.0.0/8"],"denyOut":["0.0.0.0/0","8.8.8.8"]}`,
+		`{"allowInternet":false,"denyOut":["10.9.0.0/16"]}`,
+		`{"allowOut":["example.com"],"denyOut":["1.0.0.0/8"]}`,
+		`{"allowInternet":true,"allowOut":["1.2.3.4","*.example.com"],"denyOut":["1.0.0.0/8"]}`,
+	} {
+		var v any
+		_ = json.Unmarshal([]byte(bad), &v)
+		if n, err := NetworkFromData(v); err == nil {
+			t.Errorf("%s names a rule the policy does not carry and must be refused, got %+v", bad, n)
+		}
+	}
+	// A domain on the open internet with no deny list is true as stored (reachable), and stays accepted.
+	mustNetwork(t, `{"allowOut":["example.com"]}`)
+	// The SDK path and a stored policy are read as before: a resume must not fail on what a sandbox already holds.
+	for _, sdk := range []*Network{
+		{AllowOut: []string{"8.0.0.0/8"}, DenyOut: []string{"0.0.0.0/0", "8.8.8.8"}},
+		{AllowOut: []string{"example.com"}, DenyOut: []string{"1.0.0.0/8"}},
+	} {
+		if _, err := BuildEgressPolicy("sb-p1", "sbx-00000001", "uid-1", sdk); err != nil {
+			t.Errorf("the SDK form %+v must render as before: %v", sdk, err)
+		}
+	}
+
 	// Never guessed towards the open side.
 	if err := mustNetwork(t, `{"allowInternet":true,"denyOut":["0.0.0.0/0"]}`).Validate(); err == nil {
 		t.Error("allowInternet true with a deny of everything must be refused")

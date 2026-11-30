@@ -115,9 +115,9 @@ A create (`POST /project/{pid}/cloud` with `type: "SANDBOX"`) takes an optional 
 | Field | Meaning |
 |---|---|
 | `allowInternet` | `false`: only `allowOut` is reachable. Omitted or `true`: the open internet, minus `denyOut`. |
-| `allowOut` | IPv4 addresses, CIDRs or domains (`example.com`, `*.example.com`). |
-| `denyOut` | IPv4 addresses or CIDRs. |
+| `allowOut` | IPv4 addresses, CIDRs or domains (`example.com`, `*.example.com`). With `allowInternet: false`: the only destinations. On the open internet: an address or CIDR inside a `denyOut` range stays reachable. |
+| `denyOut` | IPv4 addresses or CIDRs, blocked on the open internet. |
 
-The row returns the rules as `data.network` (`{allowInternet, allowOut, denyOut}`); it is absent when none were set. `SET_NETWORK` replaces all rules, requires `network` to be an object (`{}` is the open internet) and answers **400** without it. An unknown field in the block, more than 64 entries, an IPv6 address or a domain in `denyOut` answer **400**. A disabled project answers **409**.
+The row returns the rules as `data.network` (`{allowInternet, allowOut, denyOut}`); it is absent when none were set. `SET_NETWORK` replaces all rules, requires `network` to be an object (`{}` is the open internet) and answers **400** without it. An unknown field in the block, more than 64 entries, an IPv6 address or a domain in `denyOut` answer **400**. So does a rule that could not be enforced as written: a `denyOut` entry together with `allowInternet: false`, or a domain in `allowOut` together with a `denyOut` list on the open internet. A disabled project answers **409**.
 
 A domain rule opens the addresses its name resolved to. Name lookups answer for every name, so the rules do not stop data from leaving through DNS. Private address ranges are never reachable. See the [Sandboxes guide](/docs/guides/sandboxes).

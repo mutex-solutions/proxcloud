@@ -717,13 +717,18 @@ On the project cloud routes (`/api/v1/project/{id}/...`), for a project attached
 | Field | Meaning |
 |---|---|
 | `allowInternet` | `false`: the sandbox reaches only `allowOut` (and the cluster DNS). Omitted or `true`: the open internet, minus `denyOut` |
-| `allowOut` | IPv4 addresses, CIDRs or domains (`example.com`, `*.example.com`) that are always reachable |
-| `denyOut` | IPv4 addresses or CIDRs that are blocked. `0.0.0.0/0` is the SDK's spelling of `allowInternet: false`; the two together with `allowInternet: true` are refused |
+| `allowOut` | IPv4 addresses, CIDRs or domains (`example.com`, `*.example.com`). With `allowInternet: false`: the only destinations. On the open internet: an address or CIDR that lies inside a `denyOut` range stays reachable (a hole in that deny); any other entry changes nothing |
+| `denyOut` | IPv4 addresses or CIDRs that are blocked on the open internet. `0.0.0.0/0` is the SDK's spelling of `allowInternet: false`; the two together with `allowInternet: true` are refused |
 | `dnsServers` | Resolvers a sandbox with a domain in `allowOut` may ask directly, on port 53 (UDP and TCP) only. Default `8.8.8.8` |
 
 At most 64 `allowOut` and `denyOut` entries together, counting the one that `allowInternet: false` stands for. A field
 the block does not know is refused (400), on the create too: a misspelt `allowInternet` must not start a sandbox with
-the open internet. What the rules do not do:
+the open internet. A rule the policy cannot carry is refused (400) and never stored, so the row shows only rules
+that are in force: a `denyOut` entry beside `allowInternet: false` (everything outside `allowOut` is blocked
+already, and an `allowOut` range that contains it would win), and a domain in `allowOut` beside a `denyOut` list on
+the open internet (a deny has exceptions by address only). The E2B-compatible API accepts both shapes as E2B does and
+enforces them the same way: there the deny has no effect, and the domain does not lift a deny. What the rules do
+not do:
 
 - A domain rule allows the **addresses** the name resolved to, not the name: another site on the same address is
   reachable too. `*.example.com` matches one label (`a.example.com`), not `example.com` and not `a.b.example.com`.
@@ -734,7 +739,8 @@ the open internet. What the rules do not do:
 - `SET_NETWORK` changes the rules for new connections. Whether a connection that is already open is cut is not
   promised either way.
 - A sandbox made before this change keeps the policy it was given (its resolvers on every port) until its rules
-  are set again or it is created anew.
+  are set again, it is resumed from a pause (a resume writes the policy again from the stored rules), or it is
+  created anew.
 
 A DISABLED or deleting project cannot change rules (409): `SET_NETWORK` is not a read and lowers no usage.
 

@@ -10,7 +10,9 @@ and rules: [README.md](README.md#maintenance-rule).
 row, and one narrower rule in the policy the portal already writes.
 
 - `sandbox.Network` (`internal/cloud/sandbox/network.go`) takes the native switch `allowInternet`; `NetworkFromData`
-  decodes the block of a native create and of the action strictly (an unknown field is refused); the stored form
+  decodes the block of a native create and of the action strictly (an unknown field is refused, and so is a rule
+  `BuildEgressPolicy` would store and not render: a deny beside the allow-list mode, a domain beside a deny list);
+  the stored form
   (the `proxcloud.io/network` annotation) is the SDK's, so every reader sees one shape; `View` is the row's read.
 - `BuildEgressPolicy`: the rule that opens `dnsServers` for an allow list with a domain carries `toPorts` 53, UDP
   and TCP (`testdata/egress-allowlist-domain.golden.json` moved by that alone).

@@ -35,6 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **Outbound traffic** block (open internet, an allow list, no internet), the list an **Outbound** column, and the row
   menu **Outbound rules**. The MCP `create_sandbox` tool describes the block. For the same rules the native create
   and the SDK create render the same policy. A sandbox created without the block is unchanged: the open internet.
+  The native block refuses a rule the policy cannot carry, so the row never shows a rule that is not in force: a
+  `denyOut` entry beside `allowInternet: false`, and a domain in `allowOut` beside a `denyOut` list on the open
+  internet. The E2B-compatible API takes both as before.
   The console and the docs say what the rules do not do: a domain rule opens addresses, and DNS answers every name,
   so an allow list is no proof against data leaving through DNS.
 
@@ -226,7 +229,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   domain in `allowOut` the sandbox may ask the `dnsServers` (default `8.8.8.8`) directly; the policy opened those
   addresses whole, so `8.8.8.8:443` was reachable behind an allow list. The rule now carries port 53, UDP and TCP,
   and nothing else. This holds for the SDK path and the native path. A sandbox that is already running keeps the
-  policy it has until its rules are set again (`PUT /sandboxes/{id}/network`, `SET_NETWORK`) or it is created anew.
+  policy it has until its rules are set again (`PUT /sandboxes/{id}/network`, `SET_NETWORK`), it is resumed from a
+  pause, or it is created anew.
 - **The native sandbox create refuses a `network` block it does not fully understand** (#568, plan v0.14.0, FW7). A field
   it does not know (a misspelt `allowInternet`, an SDK-only field) was ignored and the sandbox started with the open
   internet; it now answers 400. A create without `network`, or with `allowOut`, `denyOut` and `dnsServers` as before,
