@@ -409,8 +409,8 @@ Network, offers the two answers under **Server seeds** and saves `metadata.force
 
 - **By URL** (`forceIso: false`): tenant servers reach that URL with a certificate they trust, for example
   a public ACME certificate on an address the tenant vnets route to. Disabled when there is no seed URL.
-- **On an ISO** (`forceIso: true`): a LAN install, or a self-signed certificate such as Compose TLS mode
-  `internal`. The seed needs no network; it lives on `isoStorage` (see Secrets below).
+- **On an ISO** (`forceIso: true`): a LAN install, or a certificate tenant servers do not trust, such as the
+  site CA's of Compose TLS mode `internal`. The seed needs no network; it lives on `isoStorage` (see Secrets below).
 
 Both carry the same files. `meta-data` holds the instance id, hostname and tenant metadata under `meta`
 (`cloud-init query ds.meta_data.meta`), so a tenant key can never set `instance-id`, `dsmode` or

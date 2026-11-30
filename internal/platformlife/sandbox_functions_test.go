@@ -1074,7 +1074,7 @@ func TestFunctionsPortalCheck(t *testing.T) {
 		"verified with portalCA":              {spec(portal.URL, portalCA), CheckOK, []string{"can verify"}},
 		"no portalCA for a private authority": {spec(portal.URL, ""), CheckFail, []string{"cannot verify", "unknown authority", "acme-http", "portalCA"}},
 		"a certificate for another name, its own CA given": {spec(traefik.URL, certPEM), CheckFail,
-			[]string{"cannot verify", "127.0.0.1", "names 127.0.0.1", "TLS mode acme-http or acme-dns-cloudflare", "mode internal"}},
+			[]string{"cannot verify", "127.0.0.1", "names 127.0.0.1", "TLS mode acme-http or acme-dns-cloudflare", "mode internal with its site CA portal-ca.crt"}},
 		"nothing answers": {spec(gone.URL, ""), CheckWarn, []string{"got no certificate", "sandbox system machines"}},
 	} {
 		c, ok := tc.spec.FunctionsPortalCheck(ctx)

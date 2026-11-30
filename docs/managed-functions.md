@@ -17,8 +17,8 @@ real PostgreSQL. Scaling on load has never run on a cluster anywhere.
 **On the managed platform** functions are offered with placement `shared` only in this release, and only for a
 portal whose certificate `sandbox-proxy` can verify: the platform's save and its Check (row `functions-portal`)
 refuse them while the portal's certificate at `portalURL` does not verify with the system's roots and
-`portalCA`, which is always the case for a compose portal in TLS mode `internal`
-([managed-services.md](managed-services.md#functions-on-the-sandbox-machines)).
+`portalCA` (a compose portal in TLS mode `internal` passes with its site CA `portal-ca.crt` as `portalCA`;
+[managed-services.md](managed-services.md#functions-on-the-sandbox-machines)).
 
 ## What a function is
 

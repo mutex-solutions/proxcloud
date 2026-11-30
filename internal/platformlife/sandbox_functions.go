@@ -253,8 +253,9 @@ func functionsChartProblem(s Spec, bom *BOM) string {
 // as the proxy's client does, sending nothing. fail: the certificate does not verify; the proxy's wakes and activity
 // reports would fail at the handshake, so the save and stage 1 of an apply refuse the block. warn: the API did not
 // get a certificate from there (no route, no answer), which says nothing of what the proxy meets. A compose portal
-// in TLS mode internal fails it every time: Traefik serves its default certificate, which names none of the
-// portal's hosts and is made anew at every API restart, so no portalCA verifies it (spike S0-a).
+// in TLS mode internal passes with its site CA (portal-ca.crt) as portalCA once its script issued the certificate
+// from it; before that the mode served Traefik's default certificate, which names none of the portal's hosts and is
+// made anew at every restart, so no portalCA verifies it (spike S0-a).
 func (s Spec) FunctionsPortalCheck(ctx context.Context) (Check, bool) {
 	fn := s.functions()
 	if fn == nil {
@@ -290,9 +291,10 @@ func (s Spec) FunctionsPortalCheck(ctx context.Context) (Check, bool) {
 		c.Status = CheckFail
 		c.Message = "spec.sandbox.functions: sandbox-proxy cannot verify the portal's certificate at " + shown + " with the trust a run gives it (the system's roots and " +
 			"spec.sandbox.functions.portalCA): " + clip(bad.Err.Error()) + ". Its wakes and activity reports would fail at the handshake. Give the portal a certificate " +
-			"that names " + u.Hostname() + ": on a compose portal, TLS mode acme-http or acme-dns-cloudflare (deploy/compose/README.md; mode internal serves Traefik's " +
-			"default certificate, which names no portal host and changes at every API restart, so no portalCA verifies it). Set portalCA to the certificate that " +
-			"signed it when no public authority did. Then save again."
+			"that names " + u.Hostname() + ", and set portalCA to the certificate that signed it when no public authority did. On a compose portal: TLS mode " +
+			"acme-http or acme-dns-cloudflare, or mode internal with its site CA portal-ca.crt (next to its .env) as portalCA, once an install or upgrade with " +
+			"the current script issued the certificate from that CA; before that, mode internal serves Traefik's default certificate, which names no portal " +
+			"host and changes at every restart, so no portalCA verifies it (deploy/compose/README.md). Then save again."
 	default:
 		c.Status = CheckWarn
 		c.Message = "The API got no certificate from " + shown + " (" + clip(err.Error()) + "), so whether sandbox-proxy can verify the portal there is not known. " +
