@@ -1583,6 +1583,8 @@ functions does not switch them off; `enabled: false` is the explicit off.
    `sandbox-proxy` sends to `<portalURL>/api/v1/internal/functions` to wake a function and to
    report activity. It is not the sandbox wake token: `secret.proxyWakeToken` is never written on a
    platform's sandbox provider, which is one of the two things that keep autoResume refused there.
+   Nothing else writes `secret.functionWakeToken`: the provider API refuses the key in a create or
+   an update (`400`), so a token cannot be set on a provider by hand.
 2. *The chart's values.* `functions: {enabled: true, wakeURL, portalCA, wakeTokenVersion}`, in the
    Application `pc-platform-sandbox` (`shared`) or in `addons.sandbox.values` of the Application
    `pc-sandbox` (`separate`). The block is rendered only after the token's Secret is on that
