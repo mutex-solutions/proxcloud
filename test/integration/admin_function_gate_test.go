@@ -216,9 +216,41 @@ func TestAdminFunctionGate(t *testing.T) {
 		t.Fatal(got)
 	}
 	create, _ := json.Marshal(pgdoc.M{"name": "new", "type": "CLOUD", "status": "DISABLED", "config": pgdoc.M{"provider": "sandbox", "sandbox": sandboxBlock(true)},
-		"secret": pgdoc.M{"kubeconfig": "x", "functionWakeToken": token}})
+		"secret": pgdoc.M{"kubeconfig": "x"}})
 	if code, body := call(http.MethodPost, "/service", string(create)); code != http.StatusConflict || !strings.Contains(body, "function-proxy: ") {
 		t.Fatalf("create with functions on: %d %s", code, body)
+	}
+	if n, err := db.C("externalService").Count(ctx, pgdoc.M{}); err != nil || n != 2 {
+		t.Fatalf("providers after the refused create: %d %v", n, err)
+	}
+
+	// Only a platform run stores a function wake token (P7). The provider API refuses one in operator input: on a
+	// provider that has one, the run's token stays and a hand-written one is no bearer; on a provider without the
+	// function side (a chart with no function objects), none can be written, so its gate never opens; a create
+	// carrying one stores nothing.
+	const handToken = "a-hand-written-function-wake-token"
+	for _, id := range []string{"sbx", "plain"} {
+		put, _ := json.Marshal(pgdoc.M{"secret": pgdoc.M{"functionWakeToken": handToken}})
+		if code, body := call(http.MethodPut, "/service/"+id, string(put)); code != http.StatusBadRequest || !strings.Contains(body, "only by a platform run") {
+			t.Fatalf("a hand-written token on %s: %d %s", id, code, body)
+		}
+	}
+	if es, err := esSvc.Get(ctx, "sbx"); err != nil || es.SandboxConfig().FunctionWakeToken != token {
+		t.Fatalf("the run's token after a refused save: %v", err)
+	}
+	if es, err := esSvc.Get(ctx, "plain"); err != nil || es.SandboxConfig().FunctionWakeToken != "" {
+		t.Fatalf("a provider without the function side holds a token after a refused save: %v", err)
+	}
+	if got := report(handToken, "sandbox-proxy-3"); got != http.StatusUnauthorized {
+		t.Fatalf("a report with the refused token: %d, want 401", got)
+	}
+	if got := rows("plain"); len(got) != 0 {
+		t.Fatalf("a provider without the function side lists function rows after a refused save: %v", got)
+	}
+	create, _ = json.Marshal(pgdoc.M{"name": "new", "type": "CLOUD", "status": "DISABLED", "config": pgdoc.M{"provider": "sandbox", "sandbox": sandboxBlock(false)},
+		"secret": pgdoc.M{"kubeconfig": "x", "functionWakeToken": handToken}})
+	if code, body := call(http.MethodPost, "/service", string(create)); code != http.StatusBadRequest || !strings.Contains(body, "only by a platform run") {
+		t.Fatalf("create with a hand-written token: %d %s", code, body)
 	}
 	if n, err := db.C("externalService").Count(ctx, pgdoc.M{}); err != nil || n != 2 {
 		t.Fatalf("providers after the refused create: %d %v", n, err)

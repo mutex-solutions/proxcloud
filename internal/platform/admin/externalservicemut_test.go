@@ -498,3 +498,38 @@ func TestPVENetworkStoredProblemsKept(t *testing.T) {
 		})
 	}
 }
+
+// Only a platform run stores a function wake token (P7, finding 7 of the review of #518): the provider API refuses
+// secret.functionWakeToken in a create and in an update, blank too, before anything is merged or written, so the
+// stored token stays as the run wrote it and none can be written by hand onto a provider that has none.
+func TestProviderAPIRefusesTheFunctionWakeToken(t *testing.T) {
+	h := &Handler{}
+	stored := func() pgdoc.M {
+		return pgdoc.M{"_id": "s1", "name": "sbx", "secret": map[string]any{"kubeconfig": "sealed-k", "functionWakeToken": "sealed-run-token"},
+			"config": map[string]any{"provider": "sandbox", "sandbox": map[string]any{"domain": "sbx.example.org"}}}
+	}
+	for _, value := range []string{`"hand-written-token"`, `""`, `"-"`} {
+		body := `{"name":"renamed","config":{"sandbox":{"domain":"other.example.org"}},"secret":{"kubeconfig":"k2","functionWakeToken":` + value + `}}`
+		doc := stored()
+		herr := h.applyServiceConnectionBody(httptest.NewRequest(http.MethodPut, "/service/s1", strings.NewReader(body)), doc)
+		if herr == nil || herr.Status != http.StatusBadRequest || !strings.Contains(herr.Msg, "rotateFunctionWakeToken") {
+			t.Fatalf("update with functionWakeToken %s: %#v", value, herr)
+		}
+		if !reflect.DeepEqual(doc, stored()) {
+			t.Fatalf("a refused update with functionWakeToken %s changed the stored doc: %v", value, doc)
+		}
+		// A nil repo: the refusal comes before any write.
+		rec := httptest.NewRecorder()
+		ctx := httpx.WithRC(t.Context(), &httpx.RequestContext{SigV4KeyID: "pk-test"})
+		create := `{"name":"sbx","status":"DISABLED","config":{"provider":"sandbox","sandbox":{"domain":"sbx.example.org"}},"secret":{"kubeconfig":"x","functionWakeToken":` + value + `}}`
+		h.externalServiceCreate(rec, httptest.NewRequest(http.MethodPost, "/service", strings.NewReader(create)).WithContext(ctx))
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "only by a platform run") {
+			t.Fatalf("create with functionWakeToken %s: %d %s", value, rec.Code, rec.Body.String())
+		}
+	}
+	// Other secret keys are still taken.
+	doc := stored()
+	if herr := h.applyServiceConnectionBody(httptest.NewRequest(http.MethodPut, "/service/s1", strings.NewReader(`{"secret":{"kubeconfig":"k2"}}`)), doc); herr != nil || doc["secret"].(map[string]any)["kubeconfig"] != "k2" {
+		t.Fatalf("an update without the token: %#v %v", herr, doc["secret"])
+	}
+}

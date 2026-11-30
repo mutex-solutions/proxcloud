@@ -289,6 +289,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Functions: only a platform run stores a function wake token (finding 7 of the review of #518).** The provider
+  API took `secret.functionWakeToken` like any other secret, so an operator could write one by hand onto a sandbox
+  provider whose chart has no function objects; a proxy holding it could report and open the functions gate there.
+  `POST /api/v1/admin/service` and `PUT /api/v1/admin/service/{id}` now answer `400` to a body whose `secret`
+  carries the key, with any value, before anything is merged or written; stage 10's body never carries it. The
+  token a run stored stays as it is; an apply started with `rotateFunctionWakeToken` replaces it
+  (`platformOnlySecretErr`, `internal/platform/admin/externalservicemut.go`). Tests:
+  `TestProviderAPIRefusesTheFunctionWakeToken`, integration `TestAdminFunctionGate`.
+
 - **Functions: a start still pulling its image is no longer ended before the pull can finish (finding 1 of the
   review of #518).** The deploy sync ended a running interval with no ready instance on its second run, 60 to 120
   seconds after the start, whatever the instance was doing. A wake onto a machine without the image was therefore

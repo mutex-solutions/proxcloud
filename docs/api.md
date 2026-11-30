@@ -441,7 +441,10 @@ provider's release gates, where the provider holds a function wake token or has 
 no user credential): `POST /api/v1/internal/functions/{functionID}/wake` (`200 {functionID, instances}`, `401`,
 `404`, `403`, `409`, `429`, `503`) and `POST /api/v1/internal/functions/activity` (`{ids, every, replica,
 partial, load}`, `204`). They are not for tenants or operators
-([managed-functions.md](managed-functions.md#the-two-routes-sandbox-proxy-calls)).
+([managed-functions.md](managed-functions.md#the-two-routes-sandbox-proxy-calls)). Only a platform run stores that
+token: `POST /api/v1/admin/service` and `PUT /api/v1/admin/service/{id}` answer `400` to a body whose `secret`
+carries `functionWakeToken`, with any value, and store nothing; an apply started with `rotateFunctionWakeToken`
+replaces it.
 
 Cloud service selection: the project cloud routes (`/project/{id}/cloud`, its
 actions and deletes, `quota-usage`, `gpu-capacity`, `public-networks`, the S3
