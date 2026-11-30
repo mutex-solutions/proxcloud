@@ -122,16 +122,16 @@ func MemberAddrs(ips *PublicIPRepo, serviceID string) func(ctx context.Context, 
 		if err != nil {
 			return out, err
 		}
-		reserved := map[string][]string{}
+		reserved := map[string][]PublicIP{}
 		for _, row := range rows {
 			if vmid, err := strconv.Atoi(row.ServerID); err == nil && row.NIC == privateNIC {
 				out.VM[vmid] = row.IP
-			} else if cluster, ok := strings.CutPrefix(row.ServerID, kamajiReservationPrefix); ok && row.NIC == ReservedNIC {
-				reserved[cluster] = append(reserved[cluster], row.IP)
+			} else if cluster, ok := strings.CutPrefix(row.ServerID, kamajiReservationPrefix); ok {
+				reserved[cluster] = append(reserved[cluster], row)
 			}
 		}
 		for cluster, held := range reserved {
-			out.Workers[cluster] = kamajiWorkerAddresses(held)
+			out.Workers[cluster] = kamajiWorkerPart(held)
 		}
 		return out, nil
 	}
