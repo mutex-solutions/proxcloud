@@ -44,6 +44,7 @@ func TestFunctionsConfig(t *testing.T) {
 		"maxCpuMillis must be at least":    func(f *FunctionsConfig) { f.MaxCPUMillis = 100 },
 		"maxMemoryMi must be at least":     func(f *FunctionsConfig) { f.MaxMemoryMi = 64 },
 		"maxInstances must be between 1 a": func(f *FunctionsConfig) { f.MaxInstances = MaxFunctionInstances + 1 },
+		"projectQuota must be at most":     func(f *FunctionsConfig) { f.ProjectQuota.VCPUs = MaxFunctionQuota.VCPUs + 1 },
 	} {
 		f := on
 		mut(&f)

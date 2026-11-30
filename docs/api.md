@@ -513,6 +513,47 @@ several findings puts one on each line of `message`. Rows after `connect` or
 The rows from `version` down exist only in `checks`: they never turn the default
 call into a `400` and never add to `warnings`.
 
+**After the save, the same two reads run on every services sync.** A site passes `firewall-datacenter` and
+`firewall-nodes` once, at Test connection; the switch can be turned off, or a node added on the legacy firewall,
+later. Each sync cycle (15 minutes) reads both again for every enabled Proxmox provider and stores the answer on the
+provider as `config.firewallEnforced`:
+
+```json
+{"ok": false, "reason": "the datacenter firewall is switched off (Datacenter > Firewall > Options): no security group, address filter or tenant isolation rule is enforced", "at": "2026-11-30T10:00:00Z"}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `ok` | `false`: Proxmox enforces no rule on this site, or not on every online node |
+| `reason` | Why, for the operator; it names nodes, and VMs when a VM names a group that is gone. Absent when `ok` is `true` |
+| `warning` | The product's rules that Proxmox skips because they name an IP set the cluster does not hold, for the operator. Absent when there is none; it never makes `ok` false |
+| `at` | When the sync last read the site. A site that cannot be asked keeps its last state and its last `at`. With the switch read as off, a node that cannot be asked does not hold the answer back |
+
+The key is absent until a sync has read the site. The sync is its only writer. A change of `ok` or of `reason` is
+one `ERROR` log line with `alert=pve_firewall_not_enforced` and one audit event `FIREWALL_NOT_ENFORCED` on the provider
+(the reason is its error message); the pass that reads an enforcing site again writes one `FIREWALL_ENFORCED`. A pass
+that reads what the last one read writes only `at`.
+
+Besides the two options the check reads every VM's rule list (every VM the token can see, whoever made it) and the
+rules of the product's groups (tenant groups, comment `st:...`; sandbox generations, comment `proxcloud:...`):
+
+- A VM whose rule list names a security group the cluster does not hold makes `ok` false, with the node and the VM
+  in `reason`. Proxmox then applies no firewall change on that node at all, keeps the node's last rule set and still
+  answers every write with `200` (measured in the v0.14.0 firewall spike).
+- A rule of the product's groups that names an IP set the cluster does not hold is the `warning`: Proxmox skips that
+  rule alone, and as every such rule is an ACCEPT it allows nothing until the set is there again. A change of the
+  warning is one `WARN` log line; it writes no audit event.
+- A rule that is not the product's, also one that names an IP set that is gone, changes nothing.
+
+A group or set missing from the first list is looked up once more in a list read after the rules: one made while the
+check reads (a group made and then attached, a set made and then named) is not reported.
+
+A VM or group that cannot be read is an unanswered read, as a node is: without anything found the stored state
+stays. Nothing is refused and nothing is repaired: servers and groups can still be created on such a site.
+
+A project's console gets the flag without the reason: each Proxmox entry of `GET /api/v1/project/{id}/service`
+carries `firewallEnforced: {"ok": bool, "at": time}` once a sync has read the site, and no such key before.
+
 With `?checks=all` a caller with `admin:service:manage` also gets `bridges`,
 the bridges of every node as `{node, iface, type, cidr, management}`
 (`management`: the bridge carries the node's own address or a default gateway,
@@ -576,7 +617,7 @@ portal without a function service; `503` for whatever starts usage while the job
 the portal's encryption key), the quota (`429`) and the off states are in
 [managed-functions.md](managed-functions.md). The operator sets a project's function quota with
 `PUT /api/v1/admin/project/{id}/function-quota` (`{functions, vcpus, ramMb}`, each a non-negative integer and
-optional; an empty body removes it; `ADMIN_PROJECT_UPDATE`). It is a document of its own:
+optional, at most 10000, 100000 and 1073741824 (`400` above); an empty body removes it; `ADMIN_PROJECT_UPDATE`). It is a document of its own:
 `PUT /api/v1/admin/project/{id}/quota` refuses the keys `functions`, `functionVcpus`, `functionRamMb` and
 `functionQuota` (`400`), because a key there that is not a sandbox key turns the project's quota into a Proxmox
 quota in which every absent key is unlimited. A save of a sandbox provider with

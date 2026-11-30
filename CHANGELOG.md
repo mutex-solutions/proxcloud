@@ -136,6 +136,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   set matching nothing, both dangling cases); the portal's own path is tested against a fake Proxmox and PostgreSQL
   and has not run on a site.
 
+- **A site whose Proxmox firewall is not enforcing is reported.** Test connection refuses a cluster whose
+  datacenter firewall is off or whose nodes run the legacy iptables firewall, but only when the provider is saved:
+  switched off later, no security group, address filter or tenant isolation rule was applied and nobody was told.
+  The services sync now reads both on every cycle for every enabled Proxmox provider and stores
+  `config.firewallEnforced {ok, reason, at}` on the provider. A change is one `ERROR` log line
+  (`alert=pve_firewall_not_enforced`) and one audit event (`FIREWALL_NOT_ENFORCED`, then `FIREWALL_ENFORCED` when the
+  site enforces again), not one per pass. The provider's page in the admin console shows a red row with the reason,
+  and the service a project's console reads (`GET /project/{id}/service`) carries `firewallEnforced: {ok, at}`
+  without the reason, for the warning the client console shows from a later change. Nothing is refused and nothing
+  is repaired; a site that cannot be asked keeps its last state; a rule that is not the product's does not change
+  it. A site that enforces sees one new key on its provider and nothing else. A third reading comes from the
+  firewall spike: a VM whose rule list names a security group the cluster does not hold stops every firewall
+  update on its node, silently (Proxmox answers 200 and keeps the node's last rule set), so the sync also reads
+  every VM's rule list and such a VM turns the state red with the node and the VM named. A rule of the product's
+  groups that names an IP set that is gone only loses that rule: it is `config.firewallEnforced.warning`, a note
+  on the provider's page and one `WARN` line, and the state stays ok. `docs/api.md`,
+  `docs/cloud-integration.md`.
+
 - **The billing engine can charge a resource by its running intervals**, for a resource that stops and starts
   while its row lives. Its one user is the function meter (below); a resource that sets none of the new fields is
   charged exactly as before. Three optional fields on a billing resource (`pkg/billingapi/resource.go`), all
@@ -451,6 +469,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Security groups: a rule list that could not be read no longer empties the group's row.** The sync stored a group
   whose rule read failed with no rules, so the console showed a group that allows nothing while Proxmox went on
   enforcing its rules. The pass now ends with the error and the row keeps what it had.
+
+- **Functions: a deployment or rollback of a suspended function became the serving one without ever running
+  (finding F1 of the review of #513).** A suspended function is applied at zero instances, and a rollout at zero
+  instances finishes at once: the rollout was recorded active with no image digest, the deployment that served was
+  marked superseded, and `lastError` stayed empty. A `PATCH` to an image that never pulls, on a suspended function,
+  left that image serving at the next wake. Not reachable on a site yet: no BOM switches functions on.
+  - *The change.* `startDeployment` (`internal/platform/project/cloud_function_deploy.go`) does not claim a suspended
+    function (`suspended` is not `true` in the claim's filter), so a `PATCH` that makes a new deployment and a
+    rollback answer `409` "the function is suspended: resume it first", with nothing recorded, claimed or sent to the
+    cluster. A `PATCH` of the scale settings alone is still taken. The other order is closed too: a suspend now
+    writes its record only while no rollout is claimed (`functionAction`), where it checked only the copy it read at
+    the start of the request.
+  - *The cost.* A suspended function over a quota the operator lowered can no longer be made smaller (a new size is
+    a deployment) to fit its resume: the operator raises the quota, or the function is deleted. Lowering its
+    `maxInstances`, a scale setting, still lowers what it holds.
+  - *Tests.* `TestFunctionSuspendedDeploysNothing` (`internal/platform/project`, `-tags=integration`) suspends, then
+    expects `409` for a deploying `PATCH` and a rollback, no change to the record, the deployments or the cluster,
+    `200` for an `idleSeconds` change, a refused claim from a copy read before the suspend, and after a resume a
+    rollout on one warm instance; then a suspend whose function is claimed between its read and its write answers
+    `409`. It fails with either half of the change taken out. `TestFunctionQuota` and `TestFunctionUsageGates`
+    deployed a suspended function on the way and now resume it first. `docs/managed-functions.md` (the route table,
+    Quota).
+
+- **Functions: a rollback was not held to the provider's per-function limits of today (finding F3 of the review of
+  #513).** After an operator lowered `maxCpuMillis` or `maxMemoryMi`, an update to the old size was refused but a
+  rollback to a deployment of that size rolled it out. The project quota still held, so it was a bypass of the
+  per-instance cap only. A rollback now checks the deployment's `cpuMillis` and `memoryMi` against the limits of
+  today (`function.CheckSize`, the size check `Spec.Validate` also uses) and answers `400` "that deployment's size is
+  above this location's limits now" with the limit. Test: `TestFunctionRollbackHeldToTodaysLimits`
+  (`-tags=integration`), which fails without the check. `docs/managed-functions.md` (rollback).
+
+- **Functions: the function quota had no upper bound (finding F4 of the review of #513).** The operator's
+  `PUT /api/v1/admin/project/{id}/function-quota` took any non-negative integer a JSON number holds exactly; above
+  about 9.2e15 vCPUs the check `vcpus * 1000` overflowed, the limit turned negative and every create answered `429`,
+  and the figure went into the namespace's ResourceQuota. Each key is now capped at the write: at most 10000
+  functions, 100000 vCPUs and 1073741824 MiB (`sandbox.MaxFunctionQuota`), `400` above. A provider's
+  `config.sandbox.functions.projectQuota` above the same caps makes the functions block not valid, so functions are
+  off there as for any other bad value of the block. Operator input only; no stored quota is changed. Tests:
+  `TestNormalizeFunctionQuota` and `TestFunctionsConfig` (unit), each failing without its check. `docs/api.md`,
+  `docs/managed-functions.md` (Quota).
 
 - **Functions: only a platform run stores a function wake token (finding 7 of the review of #518).** The provider
   API took `secret.functionWakeToken` like any other secret, so an operator could write one by hand onto a sandbox

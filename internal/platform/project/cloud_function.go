@@ -583,6 +583,10 @@ func (h *Handler) functionOf(w http.ResponseWriter, r *http.Request, c *fnCaller
 // errFunctionBusy: one rollout at a time.
 var errFunctionBusy = errors.New("a deployment of this function is already in progress")
 
+// errFunctionSuspended: a suspended function runs no instance, and a rollout at zero instances finishes at once: it
+// would become the serving deployment without ever having run.
+var errFunctionSuspended = errors.New("the function is suspended: resume it first")
+
 // errFunctionsUnavailable is what a tenant sees while a release gate of the location does not hold: the reason is
 // the operator's.
 var errFunctionsUnavailable = httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable,
@@ -639,7 +643,7 @@ func functionHTTPError(err error) (status int, msg string, ok bool) {
 		return http.StatusNotFound, "function not found", true
 	case errors.Is(err, function.ErrDisabled):
 		return http.StatusForbidden, errFunctionsOff.Msg, true
-	case errors.Is(err, errFunctionBusy):
+	case errors.Is(err, errFunctionBusy), errors.Is(err, errFunctionSuspended):
 		return http.StatusConflict, err.Error(), true
 	case errors.Is(err, kamajik8s.ErrUnreachable):
 		return http.StatusServiceUnavailable, "functions are not available", true
@@ -1222,6 +1226,11 @@ func (h *Handler) functionRollback(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, httpx.BadRequest("only a superseded deployment can be rolled back to"))
 		return
 	}
+	// A rollback is a rollout: held to the limits of today, as an update is.
+	if err := function.CheckSize(c.fs.Config(), dep.CPUMillis, dep.MemoryMi); err != nil {
+		h.fail(w, httpx.BadRequest("that deployment's size is above this location's limits now: "+err.Error()))
+		return
+	}
 	if err := h.functionUsageGate(ctx, c); err != nil {
 		h.functionFail(w, err)
 		return
@@ -1312,18 +1321,27 @@ func (h *Handler) functionAction(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	var row *cloud.CloudResource
-	// The mark in the record and the row's status, or neither.
+	// The mark in the record and the row's status, or neither. A suspend holds only while no rollout is claimed: one
+	// claimed since the function was read above would finish at zero instances (startDeployment's claim refuses a
+	// suspended function, for the other order).
 	record := func() error {
 		return h.fns.DB().WithTx(ctx, func(tc context.Context) error {
-			if _, err := h.fns.SetByID(tc, fn.ID, pgdoc.M{"suspended": suspend, "updatedAt": now}, nil); err != nil {
+			filter := pgdoc.M{"_id": fn.ID}
+			if suspend {
+				filter["deployingId"] = nil
+			}
+			won, err := h.fns.SetFieldsOne(tc, filter, pgdoc.M{"suspended": suspend, "updatedAt": now}, nil)
+			if err != nil {
 				return err
 			}
 			var cur functionDoc
 			if found, err := h.fns.Get(tc, fn.ID, &cur); err != nil || !found {
 				return cmp.Or(err, function.ErrNotFound)
 			}
+			if !won {
+				return errFunctionBusy
+			}
 			*fn = cur
-			var err error
 			row, err = h.syncFunctionRow(tc, fn, now)
 			return err
 		})

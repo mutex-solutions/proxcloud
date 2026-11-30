@@ -188,6 +188,63 @@ name a group, which add more to that file. The limits are on by default because 
 The size test on the lab kept the numbers (entry above).
 
 **Diagrams updated:** none; no element of C1 to C3 moves.
+## 2026-11-30: the services sync reports a site whose firewall is not enforcing (sync job, no new element)
+
+**What changed:** no component, container, route or relation. Component "Sync job" gains one pass per Proxmox
+provider and cycle.
+
+- `pve.Client.FirewallNotEnforcing` (`internal/cloud/pve/firewall.go`) joins the two reads Test connection already
+  makes (`DatacenterFirewallEnabled`, `NodesWithoutNFTables`) into one answer: why the site does not enforce, or "".
+- `syncjob.checkFirewallEnforced` (`internal/cloud/syncjob/job.go`, called from `detectProxmoxCapabilities`) stores
+  it as `config.firewallEnforced {ok, reason, at}` (`externalservice.PVEFirewallEnforced`,
+  `Service.SetPVEFirewallEnforced`: a partial update, as the capabilities). A change is one `ERROR` line
+  (`alert=pve_firewall_not_enforced`) and one audit event (`FIREWALL_NOT_ENFORCED`, `FIREWALL_ENFORCED`); a failed
+  read keeps the last state. It writes nothing to Proxmox.
+- `externalServiceDto` (`internal/platform/project/clientcloud.go`) adds `firewallEnforced {ok, at}` to a Proxmox
+  entry of the service list a project's console reads, without the reason.
+- After the firewall spike (V9), `FirewallNotEnforcing` also reads every VM's rule list and the rules of the
+  product's groups (`missingFirewallRefs`): a VM that names a group the cluster does not hold is a reason (its node
+  applies no firewall change at all), a product rule that names a missing IP set is `config.firewallEnforced.warning`
+  (one `WARN` line), a foreign one changes nothing. A name missing from the first list counts only if a list read
+  after the rules misses it too, so a group or set made while the check reads is not reported.
+- The admin console's provider page (`CloudProviderDetailPage.tsx`) shows the reason in a red row and the warning as
+  a note.
+- Tests: `TestFirewallNotEnforcing`, `TestFirewallMissingReferences`, `TestFirewallStateInTheServiceDTO`, integration
+  `TestSyncReportsASiteWhoseFirewallIsNotEnforcing`, admin e2e `provider-connection.spec.ts`.
+- `docs/api.md`, `docs/cloud-integration.md`, `docs/proxmox-permissions.md`, the admin guide "Connect a cloud".
+
+**Why:** v0.14.0, FW2 (rule A9, the site part). The two conditions were checked once, at Test connection. With the
+datacenter firewall switched off afterwards Proxmox applies no group, no address filter and no isolation rule, and
+neither the operator nor a tenant was told. The state is also what a later change reads before it lets a server's
+outbound traffic be filtered.
+
+**Diagrams updated:** none; no element of C1 to C3 moves (the row "Sync job" of `c3-components.md` names the pass).
+
+## 2026-11-30: a suspended function is not deployed, a rollback and the function quota are bounded (functions, no new element)
+
+**What changed:** no component, container, route or relation.
+
+- `Handler.startDeployment` (`internal/platform/project/cloud_function_deploy.go`): the rollout claim also requires
+  the record not suspended; a lost claim on a suspended function is `errFunctionSuspended` (`409`). A deploying
+  `PATCH` and a rollback of a suspended function are refused there.
+- `Handler.functionAction` (`internal/platform/project/cloud_function.go`): a suspend writes its record only while
+  no rollout is claimed (`deployingId` absent in the write's filter).
+- `Handler.functionRollback`: the deployment's size is checked against the provider's limits of today with
+  `function.CheckSize` (`internal/cloud/function/function.go`, split out of `Spec.Validate`).
+- `sandbox.MaxFunctionQuota` (`internal/cloud/sandbox/config.go`) caps each number of a function quota:
+  `normalizeFunctionQuota` (`internal/platform/admin/projectquota.go`) refuses a project's above it (`400`), and
+  `FunctionsConfig.Validate` a provider's `projectQuota` above it.
+- Tests: `TestFunctionSuspendedDeploysNothing`, `TestFunctionRollbackHeldToTodaysLimits` (integration),
+  `TestFunctionHTTPError`, `TestNormalizeFunctionQuota`, `TestFunctionsConfig`.
+- `docs/managed-functions.md` (the route table, rollback, Quota), `docs/api.md` (function quota).
+
+**Why:** findings F1, F3 and F4 of the review of #513. A rollout at zero instances finishes at once, so a deployment or
+rollback of a suspended function became the serving one without running. The guard sits in the claim that every
+rollout takes, and the suspend's write takes the same record condition from the other side, so the two never cross.
+A rollback skipped the per-function size check an update makes. A quota of more than about 9.2e15 vCPUs overflowed
+the quota check.
+
+**Diagrams updated:** none (no element of C1 to C3 moves).
 
 ## 2026-11-30: only a platform run stores a function wake token (admin API, no new element)
 
