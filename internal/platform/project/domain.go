@@ -73,10 +73,16 @@ type Project struct {
 	ScheduledForDeletionAt *time.Time     `json:"scheduledForDeletionAt,omitempty"`
 	// StatusBeforeDeletion is the status a cancelled deletion restores. DisabledByOperator marks a DISABLED an operator set,
 	// which a billing resume must not lift. Both stay on the stored doc; MarshalJSON leaves them out of API answers.
-	StatusBeforeDeletion string     `json:"statusBeforeDeletion,omitempty"`
-	DisabledByOperator   bool       `json:"disabledByOperator,omitempty"`
-	CreatedAt            *time.Time `json:"createdAt,omitempty"`
-	UpdatedAt            *time.Time `json:"updatedAt,omitempty"`
+	StatusBeforeDeletion string `json:"statusBeforeDeletion,omitempty"`
+	DisabledByOperator   bool   `json:"disabledByOperator,omitempty"`
+	// BillingStoppedAt is when the project last left ENABLED (a disable, a billing suspension, a scheduled
+	// deletion): the moment rating stops. Stamped by the status writes (Repo.SaveIfStatus, the operator's status
+	// write) and read by the charge job, which bills what the project ran up to it and nothing after. It is not
+	// cleared on enable: a value older than the last charge counts nothing. It stays on the stored doc;
+	// MarshalJSON leaves it out of API answers.
+	BillingStoppedAt *time.Time `json:"billingStoppedAt,omitempty"`
+	CreatedAt        *time.Time `json:"createdAt,omitempty"`
+	UpdatedAt        *time.Time `json:"updatedAt,omitempty"`
 }
 
 // ProvisionFailure is one provider's failed attempt to provision the project.

@@ -51,6 +51,8 @@ type Handler struct {
 	// forecaster projects the cost-info month-end forecast (SetForecaster; nil = forecast stays the
 	// current cost, flagged approximate).
 	forecaster billing.Forecaster
+	// billingMover wraps a move to another paying profile (billing_move.go; nil = the write alone).
+	billingMover BillingMover
 	// metadata reads the admin-configured instanceMetadataOption collection for the create-form
 	// metadata panel.
 	metadata *InstanceMetadataReader
@@ -545,7 +547,10 @@ func (h *Handler) changeBillingProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	proj.BillingProfileID = target.ID
-	if _, err := h.svc.SaveIfStatus(r.Context(), proj, expect); err != nil {
+	if err := h.moveBilling(r.Context(), proj.ID, func(ctx context.Context) error {
+		_, err := h.svc.SaveIfStatus(ctx, proj, expect)
+		return err
+	}); err != nil {
 		h.fail(w, err)
 		return
 	}
@@ -934,7 +939,10 @@ func (h *Handler) updateOrganization(w http.ResponseWriter, r *http.Request) {
 	}
 	proj.OrganizationID = target.ID
 	proj.BillingProfileID = ""
-	if _, err := h.svc.SaveIfStatus(r.Context(), proj, expect); err != nil {
+	if err := h.moveBilling(r.Context(), proj.ID, func(ctx context.Context) error {
+		_, err := h.svc.SaveIfStatus(ctx, proj, expect)
+		return err
+	}); err != nil {
 		h.fail(w, err)
 		return
 	}

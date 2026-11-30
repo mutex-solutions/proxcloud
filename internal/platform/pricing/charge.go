@@ -104,6 +104,7 @@ func ChargeBillingResources(
 		if adjust != nil {
 			adjust(bill)
 		}
+		ClampAdjustments(bill)
 		saved, err = repo.saveBill(ctx, bill)
 		return err
 	})

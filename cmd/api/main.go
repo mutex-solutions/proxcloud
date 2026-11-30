@@ -17,8 +17,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/shopspring/decimal"
-
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/billingresource"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/cephcred"
@@ -674,6 +672,14 @@ func run() error {
 		Cloud:            cloudRepo,
 		Registry:         billingRegistry(metricsRepo),
 	})
+	// A project moving to another paying profile is settled on both by the charge job, in the move's own
+	// transaction (billingjob.Service.MoveProject). Native only: under the external provider the bills
+	// are that service's, and the move stays the plain write it was.
+	var billingMove project.BillingMover
+	if cfg.Billing.Provider != billingprovider.External {
+		billingMove = chargeJob.MoveProject
+	}
+	projectH.SetBillingMover(billingMove)
 	// Month-end cost forecast on the cost-info reads: the charge job's own resolution and rating,
 	// read-only (billing/forecast.go), cached 60 s per profile with one resolution in flight and a
 	// 3 s bound, so a cost-info request is not a charge pass. Resolution is local under both
@@ -803,6 +809,7 @@ func run() error {
 	// PVE suspend/resume, scoped sync, project bootstrap.
 	adminH.SetProjectCloudOps(&admin.ProjectCloudOps{
 		HoldForMove: projectH.HoldForOperatorMove,
+		BillingMove: billingMove,
 		PauseServers: func(ctx context.Context, projectID string, pause bool) error {
 			p, err := projectRepo.FindByID(ctx, projectID)
 			if err != nil {
@@ -873,22 +880,11 @@ func run() error {
 	})
 	payService.SetReviewer(suspensionJob) // auto-resume a suspended profile when a bill is paid
 	adminH.SetPayService(payService)      // admin record-payment shares the same mail + review hooks
-	// bindOrderPaid flips an order PAID only when it belongs to the PAYING profile AND the settled
-	// gross covers net+tax — a foreign txn.OrderID or a short settlement is a silent no-op (never
-	// errors the payment). Shared by add-funds + collect; the write filters on {_id, billingProfileId}.
-	bindOrderPaid := func(ctx context.Context, orderID, billingProfileID string, gross decimal.Decimal, status string) error {
-		if orderID == "" {
-			return nil
-		}
-		o, err := orderRepo.Get(ctx, orderID)
-		if err != nil {
-			return err
-		}
-		if !order.ShouldMarkPaid(o, billingProfileID, gross) {
-			return nil
-		}
-		return orderRepo.UpdateStatusForProfile(ctx, orderID, billingProfileID, status)
-	}
+	// bindOrderPaid flips an order PAID only when it belongs to the PAYING profile, the settled gross
+	// covers net+tax and nothing paid it before. It answers whether the order took the payment: a
+	// foreign txn.OrderID, a short settlement or an order already paid is false (never an error), and
+	// the payment flow then keeps the money as account credit. Shared by add-funds + collect.
+	bindOrderPaid := orderRepo.BindPaid
 	// Side-effects when a deposit or collect transaction succeeds: suspension re-review, the
 	// order PAID flip, and the deposit-targets-a-bill settle leg.
 	addFundsSvc.SetReviewer(suspensionJob)
@@ -935,6 +931,10 @@ func run() error {
 	// Project-deletion job: cascade-delete a scheduled project's cloud resources (live
 	// WriteService.Delete per resource) then remove the doc. ⚠ performs LIVE cloud DELETEs.
 	deletionJob := project.NewDeletionJob(projectRepo, projectTeardownDeleter(projectH.TeardownProject), log)
+	// What the project ran up to its deletion is charged before its rows go (native billing only).
+	if cfg.Billing.Provider != billingprovider.External {
+		deletionJob.SetFinalCharger(chargeJob.ChargeStoppedProject)
+	}
 	sched := scheduler.New(lock.New(pg))
 	// Which engine charges bills. NATIVE (the default) rates in-process with the billing engine in
 	// this repository and needs nothing but PostgreSQL — that is what a plain checkout of proxcloud

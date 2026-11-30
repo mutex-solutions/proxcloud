@@ -44,6 +44,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Proxmox: a new collection, `pveQuotaReservation`.** It is created on first use and holds one small document per
   server create that is running. A portal rolled back to an earlier release ignores it.
+- **Billing: invoices change for some customers, and there are things to look at before the 1st.** What changes
+  on a site that upgrades (native billing; details in [docs/billing.md](docs/billing.md)):
+  - *Profiles in a zero-decimal or three-decimal currency (JPY, KRW, VND, XOF, ISK, …; KWD, BHD, JOD, OMR, TND).*
+    Stripe was asked for a hundred times the amount (zero-decimal), or a tenth of it (three-decimal), on every
+    deposit, card charge and card verification. From this release the amount is right. **Look for past charges
+    in those currencies and refund or re-bill them by hand**: nothing does it for you. List them with
+    `SELECT id, doc->>'billingProfileId', doc->>'currency', doc->>'grossAmount', doc->>'status' FROM
+    "collectTransaction" WHERE upper(doc->>'currency') IN ('BIF','CLP','DJF','GNF','ISK','JPY','KMF','KRW','MGA',
+    'PYG','RWF','UGX','VND','VUV','XAF','XOF','XPF','BHD','JOD','KWD','OMR','TND') AND doc->>'status' = 'SUCCESS';`
+    and the same on `"accountCreditTransaction"`. A site whose profiles are all in two-decimal currencies has
+    nothing to do. Airwallex was sent the right amount for whole-unit prices already.
+  - *Old `OPEN` bills are sent.* The first run of the daily send after the upgrade issues every `OPEN` bill whose
+    month has ended, not only last month's: a customer can receive an invoice for a month long past. See them
+    first with `SELECT id, doc->>'billingProfileId', doc#>>'{billingCycle,startDate}' FROM bill WHERE
+    doc->>'status' = 'OPEN' AND (doc#>>'{billingCycle,endDate}')::timestamptz < date_trunc('month', now()) -
+    interval '1 month';` and delete the ones you do not want invoiced (`DELETE /api/v1/admin/bill/{id}`) before
+    the upgrade.
+  - *Suspended profiles, disabled projects, servers in `ERROR`/`UNKNOWN`: no bill for the gap.* The time they
+    were down is no longer billed when they come back. A profile that is `SUSPENDED` at the upgrade is passed
+    over from the first pass after it, so what it is not billed for starts then; a gap that began earlier is
+    billed back once more up to the upgrade if the profile resumes within the same month. A suspended profile
+    now gets an empty bill each month while it holds resources; the send deletes it.
+  - *Deleted and moved projects are charged their last interval.* A project deleted, disabled or moved to
+    another profile is charged up to that moment (one started hour at most on hourly rules). A project moved
+    between two active profiles is no longer billed the month to date by the second one.
+  - *Savings contracts with a fractional discount rate* (12.5%, 7.25%) are discounted at that rate. They were
+    discounted at the rate rounded to two significant digits (13%, 7.3%), so their next bill is slightly higher
+    or lower. Whole rates up to 99% do not change.
+  - *`billingConfiguration.settings.timeUnitLimits` now caps the charge too.* Check it in **System → Billing
+    configuration** before upgrading: the charge ignored it and used 720 hours / 43200 minutes a month. A site
+    that set `hour` to 744 is billed up to 744 hours from now on; a site that set a small value by mistake is
+    billed that many hours a month and no more. Unset, or 0, keeps the defaults.
+  - *A promotional credit that expired during a month still pays that month's bill*, and a bill whose discounts
+    exceed its usage is issued at 0, not below it (the difference used to be added to the account credit).
 
 - **A managed platform with sandboxes: its upgrade to this release's BOM replaces `sandbox-proxy` once, and streams
   open through it are cut once.** The BOM moves the sandbox chart `proxcloud-sandbox` from 0.1.0 to 0.2.1; the plan
@@ -544,6 +578,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Keycloak realms of the chart and the Compose install: the customer console's client no longer allows the
   password grant, refresh tokens rotate (`revokeRefreshToken`, `refreshTokenMaxReuse: 0`) and access tokens last
   300 s** (upgrade notes above).
+
+- **Billing: a project deleted before its next charge pass was never charged, and a project leaving `ENABLED`
+  lost its last interval.** The charge listed `ENABLED` projects only, and a deleted project's archived rows were
+  fed only while the project was listed. A project created and deleted within an hour cost nothing. The
+  deletion job now charges the project up to the moment it stopped before the cascade
+  (`billingjob.Service.ChargeStoppedProject`, safe to repeat), and the passes bill a stopped project up to
+  `billingStoppedAt`, which every status write that leaves `ENABLED` stamps.
+- **Billing: moving a project between two active profiles billed the month to date again on the second one.**
+  Its items were opened there at the start of the month. The move (`POST /project/{id}/billing/{bp}`, the
+  organization change, `PUT /admin/project/{id}`) now runs through `billingjob.Service.MoveProject`: in one
+  transaction with the write and under both profiles' locks, the profile left is charged up to the move and the
+  profile joined starts the project's items there.
+- **Billing: the time a profile was suspended, a project disabled or a server in `ERROR`/`UNKNOWN` was billed
+  in one go when it came back.** Nothing moved the watermarks meanwhile. Minute and hour passes now cover
+  `SUSPENDED` profiles and projects that are not `ENABLED`, charging nothing and moving the watermarks, across
+  month boundaries too; `ERROR` and `UNKNOWN` are written off the same way (`BUILD` is still billed back).
+  [docs/billing.md](docs/billing.md#what-is-rated-and-what-is-not) states the policy.
+- **Payments: Stripe was sent every amount times 100, whatever the currency.** A charge in JPY, KRW or VND was a
+  hundred times the bill; one in KWD or BHD a tenth of it. Amounts now travel in major units and each gateway
+  converts from one table of minor-unit exponents (`payment/currency.go`: ISO 4217 with Stripe's zero-decimal,
+  three-decimal and ISK/UGX cases). The gross stored on a transaction is rounded to what its currency carries.
+- **Payments: a deposit or card charge for an order that did not take it kept the money and credited nothing.**
+  The binder answered nothing either way. `order.Repo.BindPaid` says whether the order took the payment (the
+  paying profile's, covered, not paid before; idempotent for the paying transaction), and money no order took
+  becomes account credit, with `metadata.orderNotBound` on the transaction and an
+  `alert=payment_order_not_bound` log line.
+- **Billing: a bill not sent in the month after its cycle was never sent.** The send looked at the previous
+  month only. It now sends every `OPEN` bill whose cycle has ended, oldest first; pending or dead charge work
+  for the cycle is still the only thing that holds a bill back.
+- **Billing: a savings discount rate was rounded to two significant digits** (12.5% discounted 13%). The
+  division is exact now. The branch that would have charged a shortfall below the commitment could never run
+  and is removed; the policy it hid is documented and tested: below the commitment there is no discount and no
+  shortfall charge.
+- **Billing: the charge ignored `settings.timeUnitLimits`**, which the price display reads: a site showing a
+  744-hour month was billed 720 hours. Both read the setting now.
+- **Billing: a bill with more discount than usage minted account credit at the send.** Its negative total was
+  settled, which added the difference to the balance. Adjustments are clamped so a bill's net is never below
+  zero (on every pass and at the send), and `SettleBillAmount` refuses a negative amount.
+- **Billing: a promotional credit that expired between the start of a cycle and the send was dropped.** A
+  credit pays for a cycle it was valid in at any point.
+- **Billing, smaller ones.** An operator's recorded payment above what a bill owes leaves the excess as account
+  credit, not nowhere. A deposit by card rounds its net to two decimals, like a deposit. An operator's edit or
+  delete of an account credit takes the profile's credit lock and writes on a fresh read. Two activations of one
+  profile at once mint its sign-up and provisioning credits once. `docs/billing.md` said a bill is due 3 days
+  after it is sent; it is 7, as the code has it.
 
 - **Two documentation sentences that had become false** (#511). `docs/managed-functions.md` said the policy that
   opens the internet for function pods was not in the sandbox chart; it is there since chart 0.2.0
