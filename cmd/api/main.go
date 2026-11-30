@@ -1075,8 +1075,11 @@ func run() error {
 				Imports:  platformlife.TemplateUpdates{Service: tuSvc},
 				Register: adminH.PlatformRegister, Disable: adminH.PlatformDisable, Attach: adminH.PlatformAttach,
 				SandboxSite: adminH.PlatformSandboxSite,
-				SandboxOff:  adminH.PlatformSandboxOffRun,
-				SDNLock:     sdnLock,
+				// The wake token of a platform's functions on its sandbox provider (FunctionsExist and EndFunctions:
+				// wireFunctionRecords below).
+				FunctionWakeToken: adminH.PlatformFunctionWakeToken,
+				SandboxOff:        adminH.PlatformSandboxOffRun,
+				SDNLock:           sdnLock,
 				Provider: func(ctx context.Context, id string) (*externalservice.ExternalService, error) {
 					es, err := esSvc.Get(ctx, id)
 					if errors.Is(err, externalservice.ErrNotFound) {
@@ -1108,6 +1111,7 @@ func run() error {
 					auditSvc.LogAsync(ev)
 				},
 			}
+			wireFunctionRecords(prRunner, adminH.SetPlatformFunctions, projectH)
 			prCtx, stopPR := context.WithCancel(ctx)
 			prDone := make(chan struct{})
 			go func() { defer close(prDone); prRunner.Run(prCtx) }()
@@ -2064,6 +2068,22 @@ func (a attachingNotifier) SendTemplateWithAttachments(ctx context.Context, key 
 		out = append(out, mail.Attachment{Filename: at.Filename, ContentType: at.ContentType, Data: at.Data})
 	}
 	return a.Service.SendTemplateWithAttachments(ctx, key, to, vars, out)
+}
+
+// functionRecords is what a platform run and the admin handler need of the portal's function records: the project
+// handler's functions.
+type functionRecords interface {
+	FunctionsExist(ctx context.Context, providerID string) (bool, error)
+	EndFunctions(ctx context.Context, providerID string) error
+	ForgetFunctionTokens()
+}
+
+// wireFunctionRecords gives a platform run the read and the end of function records (functions off, sandboxes off,
+// Remove: a run that finds them nil refuses), and the admin handler the same read for the save of functions off and
+// the drop of the cached wake tokens after a run stored a new one.
+func wireFunctionRecords(r *platformlife.Runner, setAdmin func(exist func(context.Context, string) (bool, error), forget func()), fns functionRecords) {
+	r.FunctionsExist, r.EndFunctions = fns.FunctionsExist, fns.EndFunctions
+	setAdmin(fns.FunctionsExist, fns.ForgetFunctionTokens)
 }
 
 // billingRegistry is the charge job's registry: the billing provider of each cloud row type that is billed.

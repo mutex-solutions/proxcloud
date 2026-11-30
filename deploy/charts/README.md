@@ -107,7 +107,13 @@ Five charts live here:
   `main` `fd0afa97`, by digest. With the value off the render is what 0.1.0 gave but for that image, node-setup's
   DaemonSet included, so a platform moved to it rolls sandbox-proxy and nothing else
   (`TestSandboxChartWithoutFunctionsIsChart010`). `examples/values-{shared,separate}-functions.yaml` render with it
-  on. Not published and not pinned by the platform BOM yet.
+  on. Published; not pinned by the platform BOM yet.
+
+  0.2.1 lets sandbox-proxy drain when it stops: a `preStop` sleep of 5 s, `DRAIN_TIMEOUT=120s` and
+  `terminationGracePeriodSeconds: 135` on the proxy's Deployment
+  ([managed-sandbox.md §4.1](../../docs/managed-sandbox.md#41-sandbox-proxy)). Its proxy image is the build of `main`
+  `6948c22a`, by digest, the first that reads `DRAIN_TIMEOUT` (the one 0.2.0 pins drains 20 s whatever the value).
+  Not published and not pinned by the platform BOM yet.
 
   0.1.18 of `proxmox-kamaji-cluster` reads three optional keys of a node group: `pool` (its Proxmox pool instead of
   `proxmox.pool`), `addresses` (its own ranges: an `InClusterIPPool` `<release>-<group>` with the network's prefix and

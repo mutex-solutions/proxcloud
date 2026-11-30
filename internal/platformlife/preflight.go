@@ -372,6 +372,9 @@ func (p Preflight) Run(ctx context.Context) []Check {
 	if c := p.sandboxCheck(ctx); c != nil {
 		out = append(out, *c)
 	}
+	if c, ok := s.FunctionsPortalCheck(ctx); ok {
+		out = append(out, c)
+	}
 
 	// The mint grant reaches the users of pve.KubeMintGroup alone. On /access/groups itself (where sites set up before
 	// the group hold it) PVE lets the token create an API token for every user of the cluster, root@pam included.

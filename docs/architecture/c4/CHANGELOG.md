@@ -30,6 +30,59 @@ the quota check.
 
 **Diagrams updated:** none (no element of C1 to C3 moves).
 
+## 2026-11-30: chart `proxcloud-sandbox` 0.2.1 pins a proxy image that drains (sandbox runtime, no new element)
+
+**What changed:** no component, container, route or relation. `images.proxy` of chart `proxcloud-sandbox` 0.2.1
+(`values.yaml`, the four goldens) moves from the build of `main` `fd0afa97` to the build of `main` `6948c22a`
+(`dev-6948c22`, by digest), the first that reads `DRAIN_TIMEOUT`. The chart's version stays 0.2.1, which is not
+published.
+
+**Why:** the entry "sandbox-proxy drains when it stops" below left the pin for a follow-up: the build of the change
+did not exist while the change was in review. With the old image the chart's `DRAIN_TIMEOUT=120s` was ignored (a
+20 s drain, a WebSocket cut at the SIGTERM), so the tag `proxcloud-sandbox-v0.2.1` waited for this.
+
+**Diagrams updated:** none (C2's chart label already says 0.2.1).
+
+## 2026-11-30: PR #512, a platform run builds the function side of its sandboxes (off: no BOM pins the chart)
+
+**What changed:** no new container or component. Components "Platform installations" and "Platform runs" gain
+`internal/platformlife/sandbox_functions.go` (new):
+
+- `spec.sandbox.functions {enabled, portalURL, portalCA}` and `status.sandbox.functions {portalURL, portalCA,
+  tokenVersion}` (`portalCA` as its sha256)
+  on the installation; `functionWake {token, version}` in `platformSecret`, the token sealed.
+- Platform run to the cluster that runs the sandbox chart: one more Secret, `sandbox-system/sandbox-proxy-wake`
+  (the functions' wake token), written before the chart's values carry `functions`, and deleted when functions are
+  switched off.
+- Platform run to the provider rows: `secret.functionWakeToken` of the sandbox provider
+  (`admin.PlatformFunctionWakeToken`, through `Runner.FunctionWakeToken`), and with placement `separate`
+  `config.sandbox.portal {address, port}` of the Proxmox provider, which the provider sync already reads for the
+  fence and the isolation rules.
+- Platform run to the functions API, two calls behind `Runner.FunctionsExist` and `Runner.EndFunctions` (whether the
+  sandbox provider holds a function record; end every running interval in the records before a cluster is
+  deleted), wired to the project handler's `FunctionsExist` and `EndFunctions` in `cmd/api` (`wireFunctionRecords`).
+  The admin handler gets the same read for the save of functions off, and `ForgetFunctionTokens` after a run
+  stored a token.
+- Platform run and save to the sandbox provider row: a read of `config.sandbox.functions.enabled`; functions off
+  is refused while it is on.
+- Check and save to the portal's own API address: one TLS connection to `portalURL` (Check row
+  `functions-portal`), which verifies the certificate as sandbox-proxy would.
+- `plan.go`: the row of a feature component's chart move is made per installation (`featureRows`), and the plan of
+  the settings gains the row `sandbox-functions` (on, off, another portal URL, another portalCA).
+- Run start: `rotateFunctionWakeToken` on `POST …/runs` (`Run.RotateFunctionWake`); without it an apply keeps the
+  token, so the proxy is not replaced.
+
+**Why:** functions run on the sandbox machines behind sandbox-proxy, which must reach the portal with a token of its
+own to wake a function and to report activity. On the managed platform nothing wrote a wake URL, a token or a path
+through the fence. The token is a second one because the sandbox wake token staying empty is what keeps autoResume
+refused there. The functions spike (2026-11-29) added three: every replacement of a proxy replica cut every open
+stream (S1-a), so the token is minted once and replaced only on request; a portal whose certificate the proxy
+cannot verify, as compose TLS mode `internal` before its site CA (S0-a, #559), is refused at the save and in the
+Check; and placement `separate` could not be built on the lab, so v0.13.0 offers functions with `shared` only.
+
+**Diagrams updated:** none (no element of C1 to C3 is added; the relations above are between existing elements).
+`c3-components.md`: the file lists of the two components.
+
 ## 2026-11-30: Compose TLS mode `internal` serves a certificate of the site's own CA (deployment, no new element)
 
 **What changed:** no container, component or relation. In the one-host Compose install (`deploy/compose`), TLS

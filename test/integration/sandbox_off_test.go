@@ -164,13 +164,16 @@ func TestProjectDeleteAfterSandboxesWereSwitchedOff(t *testing.T) {
 	if ids, err := adminH.PlatformSandboxOffRepair(ctx); err != nil || len(ids) != 0 {
 		t.Fatalf("a provider whose installation records built sandboxes was marked: %v %v", ids, err)
 	}
+	// The status as the client words it. A bare "401" is also in one random port in a hundred, and the line of a
+	// cluster that does not answer quotes its URL.
+	const unauthorized = "kubernetes api: 401"
 	refused := func(why, reason string) {
 		t.Helper()
 		logs.Reset()
 		if _, err := read.RunSandboxState(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if out := logs.String(); strings.Count(out, "level=WARN") != 1 || !strings.Contains(out, "reconcile sandboxes") || strings.Contains(out, "401") != (reason == "401") || f.row(inPB.ID) == nil {
+		if out := logs.String(); strings.Count(out, "level=WARN") != 1 || !strings.Contains(out, "reconcile sandboxes") || strings.Contains(out, unauthorized) != (reason == "401") || f.row(inPB.ID) == nil {
 			t.Fatalf("%s: the read of a provider with a placement: one WARN with the reason and the row kept, got\n%s", why, out)
 		}
 		if n, err := f.h.DeleteProjectSandboxes(ctx, pb()); err == nil || n != 0 || f.row(inPB.ID).Data["status"] != sandbox.StatusRunning {
@@ -192,7 +195,7 @@ func TestProjectDeleteAfterSandboxesWereSwitchedOff(t *testing.T) {
 	f.setProvider(externalservice.StatusDisabled)
 	// The lab's state: the sweep fails at every pass, and says 401.
 	stuck("401, the state of the lab")
-	if out := logs.String(); !strings.Contains(out, "401") {
+	if out := logs.String(); !strings.Contains(out, unauthorized) {
 		t.Fatalf("the reason is not in the log:\n%s", out)
 	}
 	// A cluster that does not answer at all is no different.

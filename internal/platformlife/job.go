@@ -30,15 +30,17 @@ type Payload struct {
 const JobAttempts = 20
 
 var (
-	ErrBadKind      = errors.New("kind must be apply or remove")
-	ErrBadConfirm   = errors.New(`confirm must be "remove <installation name>" on a remove; "upgrade <installation name> to <release>" on an apply that starts an upgrade (targetBom); or "upgrade <installation name> to <release> and replace its machines" on the apply that begins the replacement of the platform cluster's machines, whether it starts the upgrade or continues it (GET …/plan names the phrase of each part); no other run takes one`)
-	ErrBadPart      = errors.New(CodeBadPart + `: part must be "seed" or empty, and only an apply of an upgrade that replaces the platform cluster's machines takes "seed" (GET …/plan lists the parts)`)
-	ErrBadTarget    = errors.New("targetBom must be the sha256 of this build's own BOM (GET /admin/platform/bom), or of the target of the upgrade in progress: a platform moves to no other BOM, and only an apply takes one")
-	ErrSameBOM      = errors.New("targetBom is the BOM the platform is on: there is nothing to upgrade. An apply of the installed BOM takes neither targetBom nor confirm")
-	ErrRunNotFound  = errors.New("no run with that id")
-	ErrRunFinished  = errors.New("this run has finished")
-	ErrBOMNotHere   = errors.New(CodeBOMUnsupported + ": the installed BOM, or the target of its unfinished upgrade, is not one this release embeds, so it can neither apply nor upgrade the platform; run the ProxCloud release that installed the platform, or delete every tenant cluster and database, then remove managed services and install again")
-	errInvalidInput = errors.New("platform run: invalid job payload")
+	ErrBadKind     = errors.New("kind must be apply or remove")
+	ErrBadConfirm  = errors.New(`confirm must be "remove <installation name>" on a remove; "upgrade <installation name> to <release>" on an apply that starts an upgrade (targetBom); or "upgrade <installation name> to <release> and replace its machines" on the apply that begins the replacement of the platform cluster's machines, whether it starts the upgrade or continues it (GET …/plan names the phrase of each part); no other run takes one`)
+	ErrBadPart     = errors.New(CodeBadPart + `: part must be "seed" or empty, and only an apply of an upgrade that replaces the platform cluster's machines takes "seed" (GET …/plan lists the parts)`)
+	ErrBadTarget   = errors.New("targetBom must be the sha256 of this build's own BOM (GET /admin/platform/bom), or of the target of the upgrade in progress: a platform moves to no other BOM, and only an apply takes one")
+	ErrSameBOM     = errors.New("targetBom is the BOM the platform is on: there is nothing to upgrade. An apply of the installed BOM takes neither targetBom nor confirm")
+	ErrRunNotFound = errors.New("no run with that id")
+	ErrRunFinished = errors.New("this run has finished")
+	// ErrNoFunctionWake: rotateFunctionWakeToken on a run that has no wake token of functions to replace.
+	ErrNoFunctionWake = errors.New("rotateFunctionWakeToken: only an apply of an installation whose functions a run built (status.sandbox.functions), and whose settings keep them, replaces the wake token of functions; not the seed part of an upgrade (part seed), which ends before the token is made")
+	ErrBOMNotHere     = errors.New(CodeBOMUnsupported + ": the installed BOM, or the target of its unfinished upgrade, is not one this release embeds, so it can neither apply nor upgrade the platform; run the ProxCloud release that installed the platform, or delete every tenant cluster and database, then remove managed services and install again")
+	errInvalidInput   = errors.New("platform run: invalid job payload")
 )
 
 // DecodePayload decodes a job payload; an unknown field or a missing id is refused.
@@ -79,12 +81,20 @@ func stageIDs(kind, part string) []string {
 // part "seed" makes an apply the seed part of an upgrade that replaces the platform cluster's machines; without it
 // such an apply is the platform part, which begins the roll only with roll (what the route read of the site: RollRead)
 // free of blocking reasons, and with the longer phrase.
-func (s *Store) StartRun(ctx context.Context, jobs *durablejobs.Store, installationID, kind, actor, confirm, targetBOM, part string, backup SeedBackup, roll RollRead) (*Run, error) {
+//
+// rotateWake is rotateFunctionWakeToken: the apply mints a new wake token of functions in place of the one every apply
+// keeps (functionWake). ErrNoFunctionWake on a remove, on part seed, or for an installation without functions a run built.
+func (s *Store) StartRun(ctx context.Context, jobs *durablejobs.Store, installationID, kind, actor, confirm, targetBOM, part string, backup SeedBackup, roll RollRead, rotateWake bool) (*Run, error) {
 	if kind != RunApply && kind != RunRemove {
 		return nil, ErrBadKind
 	}
 	if part != "" && (part != PartSeed || kind != RunApply) {
 		return nil, ErrBadPart
+	}
+	// The seed part ends before stage workload-platform, where the token is minted: it would record a rotation that
+	// never happens.
+	if rotateWake && (kind != RunApply || part == PartSeed) {
+		return nil, ErrNoFunctionWake
 	}
 	cur, err := Current()
 	if err != nil {
@@ -117,6 +127,10 @@ func (s *Store) StartRun(ctx context.Context, jobs *durablejobs.Store, installat
 			return ErrBadConfirm
 		}
 		run.Confirmed = confirm != ""
+		if st := in.Status.Sandbox; rotateWake && (st == nil || st.Functions == nil || in.Spec.functions() == nil) {
+			return ErrNoFunctionWake
+		}
+		run.RotateFunctionWake = rotateWake
 		if active, err := s.ActiveRun(tc, installationID); err != nil {
 			return err
 		} else if active != nil {

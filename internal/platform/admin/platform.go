@@ -155,6 +155,8 @@ func platformStoreErr(w http.ResponseWriter, err error) bool {
 		platformErr(w, http.StatusConflict, "no_cluster", err.Error(), nil)
 	case errors.Is(err, platformlife.ErrBadPart):
 		platformErr(w, http.StatusBadRequest, platformlife.CodeBadPart, err.Error(), nil)
+	case errors.Is(err, platformlife.ErrNoFunctionWake):
+		platformErr(w, http.StatusConflict, "no_function_wake_token", err.Error(), nil)
 	case errors.As(err, &noRoll):
 		platformErr(w, http.StatusConflict, noRoll.Code, err.Error(), map[string]any{"reasons": noRoll.Reasons})
 	case errors.Is(err, platformlife.ErrBadKind):
@@ -317,6 +319,7 @@ func (h *Handler) checked(r *http.Request, in *platformlife.Installation, preset
 	if in.Spec.Storage.Import == "" {
 		in.Spec.Storage.Import = es.PVEImportStorage()
 	}
+	defaultPortalURL(&in.Spec, h.apiBaseURL)
 	in.Normalize()
 	var problems []string
 	if err := in.Validate(); err != nil {
@@ -326,6 +329,8 @@ func (h *Handler) checked(r *http.Request, in *platformlife.Installation, preset
 	problems = append(problems, in.ControlPlaneCountProblems()...)
 	problems = append(problems, in.SandboxProblems()...)
 	problems = append(problems, in.SiteProblems(platformlife.SiteOf(es))...)
+	// One TLS connection to the portal while functions are asked for: refused when sandbox-proxy could not verify it.
+	problems = append(problems, in.Spec.FunctionsPortalRefusal(r.Context())...)
 	if len(problems) > 0 {
 		return &invalidInstallation{status: http.StatusBadRequest, code: "invalid_installation", msg: "The installation is not valid", problems: problems}
 	}
@@ -408,6 +413,9 @@ func (h *Handler) platformUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		if why := h.sandboxOffRefused(r.Context(), &old, &next); why != "" {
 			return nil, &invalidInstallation{status: http.StatusConflict, code: "sandbox_provider_live", msg: why, problems: []string{"spec.sandbox.placement"}}
+		}
+		if code, why := h.functionsOffRefused(r.Context(), &old, &next); why != "" {
+			return nil, &invalidInstallation{status: http.StatusConflict, code: code, msg: why, problems: []string{"spec.sandbox.functions.enabled"}}
 		}
 		if err := h.checked(r, &next, req.Preset, &old.Spec); err != nil {
 			return nil, err
@@ -812,6 +820,10 @@ func (h *Handler) platformRunStart(w http.ResponseWriter, r *http.Request) {
 		// machines (GET …/plan lists the parts): the node image, the seed's k3s and the seed's charts, no tenant touched.
 		// Without it such an apply is the platform part, which replaces the machines.
 		Part string `json:"part"`
+		// RotateFunctionWakeToken makes the apply mint a new wake token of functions in place of the one every apply
+		// keeps; sandbox-proxy's replicas are then replaced one at a time. Only for an installation whose functions a run
+		// built; recorded on the run and in the audit entry.
+		RotateFunctionWakeToken bool `json:"rotateFunctionWakeToken"`
 	}
 	if !decodeStrictLimited(w, r, &req, 1<<10) {
 		return
@@ -839,12 +851,19 @@ func (h *Handler) platformRunStart(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	run, err := h.platform.StartRun(r.Context(), h.platformJobs, chi.URLParam(r, "id"), req.Kind, adminActor(r), req.Confirm, req.TargetBOM, req.Part, backup, roll)
+	run, err := h.platform.StartRun(r.Context(), h.platformJobs, chi.URLParam(r, "id"), req.Kind, adminActor(r), req.Confirm, req.TargetBOM, req.Part, backup, roll, req.RotateFunctionWakeToken)
 	if platformStoreErr(w, err) {
 		return
 	}
+	before, after := map[string]any{}, map[string]any{}
 	if run.SeedBackupTaken {
-		audit.RecordSnapshots(r.Context(), map[string]any{"seedBackupTaken": false}, map[string]any{"seedBackupTaken": true})
+		before["seedBackupTaken"], after["seedBackupTaken"] = false, true
+	}
+	if run.RotateFunctionWake {
+		before["rotateFunctionWakeToken"], after["rotateFunctionWakeToken"] = false, true
+	}
+	if len(after) > 0 {
+		audit.RecordSnapshots(r.Context(), before, after)
 	}
 	httpx.Raw(w, http.StatusAccepted, httpx.Response[map[string]string]{Data: &map[string]string{"runId": run.ID}})
 }

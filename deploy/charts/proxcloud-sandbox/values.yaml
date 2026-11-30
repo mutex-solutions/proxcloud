@@ -91,13 +91,12 @@ functions:
 
 # -- By digest. runtime: envd, sandbox-init and sandbox-netguard (deploy/sandbox-runtime.Dockerfile), the CI build of
 # main d26edd2e, the first whose sandbox-netguard reads a node's CiliumNodeConfig (shared mode needs it: an older one
-# never lets node-setup become Ready there); proxy: cmd/sandbox-proxy, the CI build of main fd0afa97, the first build
-# after the function mode (FUNCTION_DOMAIN; without it the binary serves sandboxes as before) and the function names
-# it shares with the portal were both on main. That build ignores DRAIN_TIMEOUT (0.2.1) and drains 20 s: before the tag
-# proxcloud-sandbox-v0.2.1 the pin moves to the first main build that reads it. busybox as
+# never lets node-setup become Ready there); proxy: cmd/sandbox-proxy, the CI build of main 6948c22a, the first build
+# that reads DRAIN_TIMEOUT (0.2.1; the build of fd0afa97 that 0.2.0 pins ignores it and drains 20 s). It holds the
+# function mode of 0.2.0 (FUNCTION_DOMAIN; without it the binary serves sandboxes as before). busybox as
 # deploy/sandbox-cluster/registry.yaml, pause as the installer's versions.yml.
 images:
   runtime: ghcr.io/mutex-solutions/proxcloud-sandbox-runtime:dev-d26edd2@sha256:cd4173bec686383ac25147f0851f7c1633b1ee8a2e68a3e061eea23f5d6873fb
-  proxy: ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:dev-fd0afa9@sha256:e80c082ee158a7d98528ce45927a86c2bffe80bbce082f9ef0aa04db7f3cd0d0
+  proxy: ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:dev-6948c22@sha256:89304af85df20d13b68d8fb39313276c664b146d0eb268209e909373811baa50
   busybox: docker.io/library/busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
   pause: registry.k8s.io/pause:3.10@sha256:ee6521f290b2168b6e0935a181d4cff9be1ac3f505666ef0e3c98fae8199917a
