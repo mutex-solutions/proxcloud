@@ -250,8 +250,14 @@ func ReconcileServerEgress(ctx context.Context, db *pgdoc.DB, a *audit.Service, 
 	return errors.Join(errs...)
 }
 
-func reconcileOneEgress(ctx context.Context, db *pgdoc.DB, a *audit.Service, ps *pve.Service, rec serverEgress, now time.Time) error {
+func reconcileOneEgress(ctx context.Context, db *pgdoc.DB, a *audit.Service, ps *pve.Service, listed serverEgress, now time.Time) error {
 	store := egressStore(db)
+	// Read again under the lock: a server set back to allow (or deleted) since the list was read has no record, and
+	// writing DROP and the record back would undo the tenant's change.
+	var rec serverEgress
+	if found, err := store.Get(ctx, listed.ID, &rec); err != nil || !found {
+		return err
+	}
 	vm, err := ps.ResolveVM(ctx, rec.ProjectID, rec.ServerID)
 	switch {
 	case errors.Is(err, pve.ErrNotInProject): // another project's pool holds the vmid: this server is gone

@@ -5,6 +5,7 @@ package project
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -64,5 +65,14 @@ func TestServerEgressRecordAndStamp(t *testing.T) {
 	h.forgetEgress(ctx, "pve", "101")
 	if found, _ := egressStore(db).Get(ctx, "pve/101", &rec); found {
 		t.Fatal("the record outlived its server")
+	}
+	// A sync pass that listed the record before the server was set back to allow reads it again under the lock: it
+	// finds none, and neither writes the server (no Proxmox here) nor brings the record back.
+	stale := serverEgress{ID: "pve/101", ServiceID: "pve", ProjectID: "p1", ServerID: "101", VMUUID: "uuid-101", Enforced: true}
+	if err := reconcileOneEgress(ctx, db, nil, nil, stale, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if found, _ := egressStore(db).Get(ctx, "pve/101", &rec); found {
+		t.Fatal("a pass with a stale list brought the record back")
 	}
 }
