@@ -170,14 +170,15 @@ func (c *Client) NodesWithoutNFTables(ctx context.Context) ([]string, error) {
 // datacenter switch is off, so Proxmox enforces no group, VM or cluster rule, or an online node runs the stock
 // iptables firewall, which ignores the rules that isolate tenant networks. It reads the two options and no rule: a
 // rule somebody else wrote, also one that names a set that is gone, is not this product's state. An error means the
-// site could not be asked, which is not an answer.
+// site could not be asked, which is not an answer. With the switch read as off the answer is known whatever the nodes
+// say: a node that cannot be asked then must not hold it back.
 func (c *Client) FirewallNotEnforcing(ctx context.Context) (string, error) {
 	on, err := c.DatacenterFirewallEnabled(ctx)
 	if err != nil {
 		return "", err
 	}
 	legacy, err := c.NodesWithoutNFTables(ctx)
-	if err != nil {
+	if err != nil && on {
 		return "", err
 	}
 	var why []string

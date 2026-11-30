@@ -375,7 +375,7 @@ provider as `config.firewallEnforced`:
 |-------|---------|
 | `ok` | `false`: Proxmox enforces no rule on this site, or not on every online node |
 | `reason` | Why, for the operator; it names nodes. Absent when `ok` is `true` |
-| `at` | When the sync last read the site. A site that cannot be asked keeps its last state and its last `at` |
+| `at` | When the sync last read the site. A site that cannot be asked keeps its last state and its last `at`. With the switch read as off, a node that cannot be asked does not hold the answer back |
 
 The key is absent until a sync has read the site. The sync is its only writer. A change of `ok` or of `reason` is
 one `ERROR` log line with `alert=pve_firewall_not_enforced` and one audit event `FIREWALL_NOT_ENFORCED` on the provider

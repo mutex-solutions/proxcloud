@@ -303,6 +303,9 @@ func TestFirewallNotEnforcing(t *testing.T) {
 		"an offline node cannot be asked and is skipped": {dc: `{"data":{"enable":1}}`, nodes: map[string]string{"n1": "online", "n2": "offline"}, nft: map[string]string{"n1": on}},
 		"the switch cannot be read":                      {nodes: map[string]string{"n1": "online"}, nft: map[string]string{"n1": on}, failed: true},
 		"a node cannot be read":                          {dc: `{"data":{"enable":1}}`, nodes: map[string]string{"n1": "online", "n2": "online"}, nft: map[string]string{"n1": on}, failed: true},
+		// The switch alone answers: a node that cannot be asked must not keep a site that is off looking enforcing.
+		"the switch is off and a node cannot be read": {dc: `{"data":{"enable":0}}`, nodes: map[string]string{"n1": "online", "n2": "online"}, nft: map[string]string{"n1": on},
+			want: []string{"datacenter firewall is switched off"}, not: []string{"n1", "n2"}},
 	} {
 		routes := map[string]func(http.ResponseWriter, *http.Request){
 			"GET /api2/json/nodes": func(w http.ResponseWriter, r *http.Request) {
