@@ -137,6 +137,8 @@ type Handler struct {
 	// platformFunctionsExist reports whether a sandbox provider holds a function record (SetPlatformFunctions; nil =
 	// no read: functions a run built are then not switched off).
 	platformFunctionsExist func(ctx context.Context, providerID string) (bool, error)
+	// platformForgetFunctionTokens drops the function wake tokens the project handler keeps in memory (SetPlatformFunctions).
+	platformForgetFunctionTokens func()
 	// platformSDNLock is the SDN apply lock the tenant path test takes (SetPlatformSDNLock; nil in tests).
 	platformSDNLock func(ctx context.Context) (release func(), acquired bool, err error)
 	// platformJobs is the durable job store runs are enqueued on (SetPlatformRuns: only when the runner runs; nil →

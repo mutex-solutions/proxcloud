@@ -97,6 +97,9 @@ func (x *acq) sandboxRefusal(ctx context.Context) error {
 		return permanent(CodeSandboxRefused, "%s. Nothing was changed.", why)
 	}
 	if fn := sp.functions(); fn != nil {
+		if want == SandboxSeparate && !SeparateFunctions {
+			return permanent(CodeSandboxRefused, "%s. Nothing was changed.", separateFunctionsRefused)
+		}
 		if p, err := parsePortal(fn.PortalURL); err != nil || (want == SandboxSeparate && !p.addr.IsValid()) {
 			return permanent(CodeSandboxRefused, "spec.sandbox.functions.portalURL %q is not the portal's URL as sandbox-proxy reaches it (with placement separate: an IPv4 address). Nothing was changed.", shownURL(fn.PortalURL))
 		}

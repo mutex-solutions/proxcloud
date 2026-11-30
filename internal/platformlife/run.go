@@ -150,6 +150,9 @@ type Run struct {
 	// SeedBackupTaken: the apply that started an upgrade which replaces the seed's k3s said a backup of the seed VM was
 	// taken that the portal could not see (seedBackupTaken).
 	SeedBackupTaken bool `json:"seedBackupTaken,omitempty"`
+	// RotateFunctionWake: the apply was started with rotateFunctionWakeToken, and mints a new wake token of functions in
+	// place of the one every apply keeps (functionWake). Only an apply of an installation whose functions a run built.
+	RotateFunctionWake bool `json:"rotateFunctionWakeToken,omitempty"`
 	// Part is "seed" on a run that stops after the seed's own charts (stageIDs); "" on every other run.
 	Part string `json:"part,omitempty"`
 	// DeleteFirst are the units ("group/node") the plan this run was confirmed with replaces by deleting the machine

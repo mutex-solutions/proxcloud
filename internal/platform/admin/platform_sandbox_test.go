@@ -181,29 +181,29 @@ func TestFunctionsOffRefused(t *testing.T) {
 	off := &platformlife.Installation{}
 	off.Spec.Sandbox = &platformlife.SandboxSpec{Placement: platformlife.SandboxShared, Functions: &platformlife.SandboxFunctions{}}
 	h := &Handler{}
-	if why := h.functionsOffRefused(context.Background(), old, off); !strings.Contains(why, "cannot read the function records") {
+	if _, why := h.functionsOffRefused(context.Background(), old, off); !strings.Contains(why, "cannot read the function records") {
 		t.Fatalf("without a read of the records: %q", why)
 	}
 	exist, asked := true, ""
-	h.SetPlatformFunctions(func(_ context.Context, id string) (bool, error) { asked = id; return exist, nil })
-	if why := h.functionsOffRefused(context.Background(), old, off); why != platformlife.FunctionsOffBlocked || asked != "svc-sandbox" {
+	h.SetPlatformFunctions(func(_ context.Context, id string) (bool, error) { asked = id; return exist, nil }, nil)
+	if _, why := h.functionsOffRefused(context.Background(), old, off); why != platformlife.FunctionsOffBlocked || asked != "svc-sandbox" {
 		t.Fatalf("with a function: %q (asked %q)", why, asked)
 	}
 	exist = false
-	if why := h.functionsOffRefused(context.Background(), old, off); why != "" {
+	if _, why := h.functionsOffRefused(context.Background(), old, off); why != "" {
 		t.Fatalf("no function left: %q", why)
 	}
-	h.SetPlatformFunctions(func(context.Context, string) (bool, error) { return false, errors.New("no answer") })
-	if why := h.functionsOffRefused(context.Background(), old, off); !strings.Contains(why, "could not be read") {
+	h.SetPlatformFunctions(func(context.Context, string) (bool, error) { return false, errors.New("no answer") }, nil)
+	if _, why := h.functionsOffRefused(context.Background(), old, off); !strings.Contains(why, "could not be read") {
 		t.Fatalf("a failed read: %q", why)
 	}
-	h.SetPlatformFunctions(func(context.Context, string) (bool, error) { t.Fatal("asked"); return true, nil })
+	h.SetPlatformFunctions(func(context.Context, string) (bool, error) { t.Fatal("asked"); return true, nil }, nil)
 	gone := &platformlife.Installation{}
 	gone.Spec.Sandbox = &platformlife.SandboxSpec{Placement: platformlife.SandboxOff}
 	never := &platformlife.Installation{Spec: old.Spec}
 	never.Status.Sandbox = &platformlife.SandboxStatus{Placement: platformlife.SandboxShared}
 	for name, pair := range map[string][2]*platformlife.Installation{"functions stay": {old, old}, "sandboxes off as a whole": {old, gone}, "never built": {never, off}} {
-		if why := h.functionsOffRefused(context.Background(), pair[0], pair[1]); why != "" {
+		if _, why := h.functionsOffRefused(context.Background(), pair[0], pair[1]); why != "" {
 			t.Errorf("%s: %q", name, why)
 		}
 	}

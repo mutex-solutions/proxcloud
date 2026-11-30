@@ -798,7 +798,7 @@ func TestPlatformProbeEndsWithThePlatform(t *testing.T) {
 	// run starts a run of kind and ends it; wipe is what the Remove's last stage does to the status.
 	run := func(kind string, wipe bool) {
 		t.Helper()
-		r, err := store.StartRun(ctx, jobs, in.ID, kind, "admin-sub", "", "", "", platformlife.SeedBackup{}, platformlife.RollRead{})
+		r, err := store.StartRun(ctx, jobs, in.ID, kind, "admin-sub", "", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -845,7 +845,7 @@ func TestPlatformRunMutate(t *testing.T) {
 	if err := store.Create(ctx, in); err != nil {
 		t.Fatal(err)
 	}
-	run, err := store.StartRun(ctx, jobs, in.ID, platformlife.RunApply, "admin-sub", "", "", "", platformlife.SeedBackup{}, platformlife.RollRead{})
+	run, err := store.StartRun(ctx, jobs, in.ID, platformlife.RunApply, "admin-sub", "", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -905,13 +905,13 @@ func TestPlatformRunMutate(t *testing.T) {
 		t.Fatalf("stored %+v, raw %v", got.Status.Seed, raw)
 	}
 	// The typed confirmation belongs to a remove and must name the installation.
-	if _, err := store.StartRun(ctx, jobs, in.ID, platformlife.RunApply, "admin-sub", "remove lab", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}); !errors.Is(err, platformlife.ErrBadConfirm) {
+	if _, err := store.StartRun(ctx, jobs, in.ID, platformlife.RunApply, "admin-sub", "remove lab", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false); !errors.Is(err, platformlife.ErrBadConfirm) {
 		t.Fatalf("confirm on an apply: %v", err)
 	}
-	if _, err := store.StartRun(ctx, jobs, in.ID, platformlife.RunRemove, "admin-sub", "remove other", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}); !errors.Is(err, platformlife.ErrBadConfirm) {
+	if _, err := store.StartRun(ctx, jobs, in.ID, platformlife.RunRemove, "admin-sub", "remove other", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false); !errors.Is(err, platformlife.ErrBadConfirm) {
 		t.Fatalf("a wrong confirmation: %v", err)
 	}
-	if r, err := store.StartRun(ctx, jobs, in.ID, platformlife.RunRemove, "admin-sub", "remove lab", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}); err != nil || !r.Confirmed {
+	if r, err := store.StartRun(ctx, jobs, in.ID, platformlife.RunRemove, "admin-sub", "remove lab", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false); err != nil || !r.Confirmed {
 		t.Fatalf("confirmed remove: %+v %v", r, err)
 	}
 }
@@ -1072,9 +1072,12 @@ func TestPlatformFunctionWakeToken(t *testing.T) {
 		return nil
 	}
 	in := &platformlife.Installation{ID: "pi-1"}
-	for _, token := range []string{"function-wake-token-one-0123456789", "function-wake-token-two-0123456789"} {
-		if err := h.PlatformFunctionWakeToken(ctx, in, id, token); err != nil {
-			t.Fatal(err)
+	// After each token stored, this process's proxy routes forget the tokens they keep (finding 2 of the review of #518).
+	forgot := 0
+	h.SetPlatformFunctions(nil, func() { forgot++ })
+	for i, token := range []string{"function-wake-token-one-0123456789", "function-wake-token-two-0123456789"} {
+		if err := h.PlatformFunctionWakeToken(ctx, in, id, token); err != nil || forgot != i+1 {
+			t.Fatalf("token %d: %v, forgotten %d times", i, err, forgot)
 		}
 		s := secret(id)
 		stored, _ := s["functionWakeToken"].(string)
@@ -1096,6 +1099,9 @@ func TestPlatformFunctionWakeToken(t *testing.T) {
 		if err := call(); !errors.Is(err, platformlife.ErrProviderConflict) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+	if forgot != 2 {
+		t.Errorf("a refused write dropped the cached tokens: %d", forgot)
 	}
 	if err := h.PlatformFunctionWakeToken(ctx, in, "svc-none", "x-0123456789"); err == nil {
 		t.Error("a provider that does not exist took the token")
@@ -1197,7 +1203,7 @@ func TestPlatformClusterKubeconfig(t *testing.T) {
 	if err := store.Create(ctx, in); err != nil {
 		t.Fatal(err)
 	}
-	run, err := store.StartRun(ctx, jobs, in.ID, platformlife.RunApply, "admin-sub", "", "", "", platformlife.SeedBackup{}, platformlife.RollRead{})
+	run, err := store.StartRun(ctx, jobs, in.ID, platformlife.RunApply, "admin-sub", "", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

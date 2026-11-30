@@ -2,7 +2,16 @@ package platformlife
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -62,9 +71,10 @@ func (p *platform) functions() *fakeFunctions {
 	return f
 }
 
-// newApply makes the next acquisition another apply of the same installation: a run of its own, from stage cluster.
+// newApply makes the next acquisition another apply of the same installation: a run of its own, from stage cluster,
+// started without rotateFunctionWakeToken.
 func (p *platform) newApply(id string) {
-	p.mutate(func(run *Run, _ *Installation, _ *Secrets) { run.ID = id })
+	p.mutate(func(run *Run, _ *Installation, _ *Secrets) { run.ID, run.RotateFunctionWake = id, false })
 	for _, s := range []string{stageCluster, stageWorkloadAccess, stageWorkloadPlatform, stageRegister, stageDone} {
 		p.again(s)
 	}
@@ -111,7 +121,34 @@ func TestFunctionsAreRefusedUnderEveryBOMOfThisBuild(t *testing.T) {
 	}
 }
 
+// offerSeparate lets the code of functions with placement separate run in a test, as the release that offers them will.
+func offerSeparate(t *testing.T) {
+	SeparateFunctions = true
+	t.Cleanup(func() { SeparateFunctions = false })
+}
+
+// This release offers functions with placement shared only (owner item A): the save and the Check's spec row refuse
+// separate with the tick, and say what to do; separate without the tick, and shared, are not refused for it.
+func TestFunctionsAreSharedOnly(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sb      *SandboxSpec
+		refused bool
+	}{
+		"separate with functions": {withFunctions(separateSandbox(), "https://192.168.33.10:8443"), true},
+		"separate, not enabled":   {separateSandbox(), false},
+		"shared with functions":   {withFunctions(sharedSandbox(), portalURL), false},
+	} {
+		in := validInstallation(t)
+		in.Spec.Sandbox = tc.sb
+		err := in.Validate()
+		if got := err != nil && strings.Contains(err.Error(), "offers functions with placement shared only") && strings.Contains(err.Error(), "Set placement shared for functions"); got != tc.refused || (!tc.refused && err != nil) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 func TestValidateFunctions(t *testing.T) {
+	offerSeparate(t)
 	ca, key, err := selfSignedWildcard("portal.example.org", time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -345,11 +382,47 @@ func TestFunctionWakeTokenIsSealed(t *testing.T) {
 
 var hex64 = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+// proxyTemplateHash renders this tree's sandbox chart with the values of an Application of it and returns the sha256 of
+// sandbox-proxy's pod template: what ArgoCD replaces the proxy's replicas on when it changes.
+func proxyTemplateHash(t *testing.T, values any) string {
+	t.Helper()
+	helm, err := exec.LookPath("helm")
+	if err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatal("helm is required in CI, or this test proves nothing")
+		}
+		t.Skip("helm not installed")
+	}
+	raw, err := json.Marshal(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := filepath.Join(t.TempDir(), "values.json")
+	if err := os.WriteFile(f, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(helm, "template", "sandbox", "../../deploy/charts/proxcloud-sandbox", "-n", sandboxNamespace, "-f", f).CombinedOutput()
+	if err != nil {
+		t.Fatalf("helm template: %v\n%s", err, out)
+	}
+	for _, o := range yamlObjects(t, out) {
+		if o["kind"] == "Deployment" && str(o, "metadata", "name") == "sandbox-proxy" {
+			tpl, _ := json.Marshal(dig(o, "spec", "template"))
+			sum := sha256.Sum256(tpl)
+			return hex.EncodeToString(sum[:])
+		}
+	}
+	t.Fatal("the chart renders no Deployment sandbox-proxy")
+	return ""
+}
+
 // An apply with functions, placement shared: the token is 32 random bytes, sealed in the installation's secrets,
 // written as its own key of Secret sandbox-proxy-wake on the platform cluster, in the chart's values only as the
 // version, and given to the provider in stage register. It is in no Application, no message and no record. A look
-// again in the same run keeps token and version; the next apply replaces both, and the version changes when and only
-// when the token does. Functions are switched off only when the provider holds no function.
+// again in the same run keeps token and version, and so do the next applies: the Application and sandbox-proxy's pod
+// template stay byte-equal, so the proxy is not replaced (spike S1-a: every replacement cuts open streams). Only an
+// apply started with rotateFunctionWakeToken replaces both, and its Retry keeps what it minted; the version changes
+// when and only when the token does. Functions are switched off only when the provider holds no function.
 func TestApplyBuildsTheFunctionSide(t *testing.T) {
 	functionsBOM(t)
 	p := sandboxPlatform(t, RunApply, withFunctions(sharedSandbox(), portalURL))
@@ -418,19 +491,64 @@ func TestApplyBuildsTheFunctionSide(t *testing.T) {
 	if tok, ver := built(); tok != token || ver != version {
 		t.Fatal("a second look of the same run changed the token or its version")
 	}
-	// The next apply: a new token and a new version, and the provider follows in stage register.
-	p.newApply("pr-2")
+	// Two applies in a row that change nothing: the same token and version, the same Application, and the same pod
+	// template of sandbox-proxy, so nothing replaces its replicas.
+	values := func() any { return dig(p.seed.obj(sandboxApp), "spec", "source", "helm", "valuesObject") }
+	spec, hash := p.seed.obj(sandboxApp)["spec"], proxyTemplateHash(t, values())
+	for _, id := range []string{"pr-2", "pr-3"} {
+		p.newApply(id)
+		if end := p.until(30); end != "complete" {
+			t.Fatalf("apply %s: %s: %+v", id, end, p.stage(stageWorkloadPlatform))
+		}
+		if tok, ver := built(); tok != token || ver != version {
+			t.Fatalf("apply %s replaced the token (version %s then %s)", id, version, ver)
+		}
+		if !sameJSON(p.seed.obj(sandboxApp)["spec"], spec) || proxyTemplateHash(t, values()) != hash {
+			t.Fatalf("apply %s changed the sandbox chart's Application or sandbox-proxy's pod template", id)
+		}
+	}
+	// An apply started with rotateFunctionWakeToken: a new token and a new version, the proxy's pod template changes
+	// with it, and the provider follows in stage register.
+	p.newApply("pr-rotate")
+	p.mutate(func(run *Run, _ *Installation, _ *Secrets) { run.RotateFunctionWake = true })
 	if end := p.until(30); end != "complete" {
-		t.Fatalf("the next apply: %s: %+v", end, p.stage(stageWorkloadPlatform))
+		t.Fatalf("the rotation: %s: %+v", end, p.stage(stageWorkloadPlatform))
 	}
 	token2, version2 := built()
-	if token2 == token || version2 == version || version2 != "pr-2" {
-		t.Fatalf("the next apply: token changed %v, version %s then %s", token2 != token, version, version2)
+	if token2 == token || version2 != "pr-rotate" || proxyTemplateHash(t, values()) == hash {
+		t.Fatalf("the rotation: token changed %v, version %s then %s", token2 != token, version, version2)
+	}
+	// The next apply, a Retry of it or any other, keeps what the rotation minted.
+	p.newApply("pr-after")
+	if end := p.until(30); end != "complete" {
+		t.Fatalf("after the rotation: %s", end)
+	}
+	if tok, ver := built(); tok != token2 || ver != version2 {
+		t.Fatal("the apply after a rotation replaced the token again")
 	}
 
+	// Off while the sandbox provider's functions block is on: refused in stage cluster before the records are asked,
+	// since a project may create a function until the objects are gone (review of #512, owner item 3).
+	p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.Spec.Sandbox.Functions.Enabled = false })
+	pveES := p.r.Provider
+	p.r.Provider = func(ctx context.Context, id string) (*externalservice.ExternalService, error) {
+		if id == "svc-sandbox" {
+			return &externalservice.ExternalService{ID: id, Type: externalservice.TypeCloud, Status: "DISABLED",
+				Config: map[string]any{"provider": "sandbox", "sandbox": map[string]any{"functions": map[string]any{"enabled": true}}}}, nil
+		}
+		return pveES(ctx, id)
+	}
+	fns.calls = nil
+	p.newApply("pr-block")
+	if end := p.until(30); end != "fail:"+CodeSandboxRefused || !strings.Contains(p.stage(stageCluster).Message, "functions block of the sandbox provider is on") || len(fns.calls) != 0 {
+		t.Fatalf("off with the provider's block on: %s %+v, calls %v", end, p.stage(stageCluster), fns.calls)
+	}
+	if tok, _ := built(); tok != token2 {
+		t.Fatal("a refused off changed the token")
+	}
+	p.r.Provider = pveES
 	// Off while the provider holds a function: refused in stage cluster, and nothing is taken away.
 	fns.exist, fns.running["fn-0123456789abcdef"] = true, 1
-	p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.Spec.Sandbox.Functions.Enabled = false })
 	p.newApply("pr-3")
 	if end := p.until(30); end != "fail:"+CodeSandboxRefused || !strings.Contains(p.stage(stageCluster).Message, "still holds functions") {
 		t.Fatalf("off with a function: %s %+v", end, p.stage(stageCluster))
@@ -485,10 +603,29 @@ func TestFunctionsRunRefusedUnderAChartWithoutThem(t *testing.T) {
 	}
 }
 
-// Placement separate: the token's Secret is written inside pc-sandbox, the cluster's Application carries the functions
-// block (in addons.sandbox.values) only after it, and the fence input names the portal's address and port.
+// A record that asks for functions with placement separate (the save refuses it in this release): the run stops in
+// stage cluster before it writes anything, and says that functions are offered with shared only.
+func TestSeparateFunctionsRunRefused(t *testing.T) {
+	functionsBOM(t)
+	sb := withFunctions(separateSandbox(), "https://192.168.33.10:8443")
+	sb.System.Nodes = []string{"pve1"}
+	p := sandboxPlatform(t, RunApply, sb)
+	fns := p.functions()
+	p.upTo(stageCluster)
+	if end := p.until(5); end != "fail:"+CodeSandboxRefused || len(p.pve.writes) != 0 || len(fns.calls) != 0 || len(p.sites) != 0 {
+		t.Fatalf("end %s, Proxmox writes %v, calls %v", end, p.pve.writes, fns.calls)
+	}
+	if s := p.stage(stageCluster); !strings.Contains(s.Message, "offers functions with placement shared only") {
+		t.Errorf("stage %+v", s)
+	}
+}
+
+// Placement separate, as the release that offers it will build it: the token's Secret is written inside pc-sandbox,
+// the cluster's Application carries the functions block (in addons.sandbox.values) only after it, and the fence input
+// names the portal's address and port.
 func TestApplyBuildsTheFunctionSideOfTheSeparateCluster(t *testing.T) {
 	functionsBOM(t)
+	offerSeparate(t)
 	sb := withFunctions(separateSandbox(), "https://192.168.33.10:8443")
 	sb.System.Nodes = []string{"pve1"}
 	p := sandboxPlatform(t, RunApply, sb)
@@ -632,8 +769,9 @@ func TestRemoveEndsTheFunctionsFirst(t *testing.T) {
 }
 
 // The plan rows of functions on an installed platform: on (what is rendered, the token, where the proxy calls, and
-// with separate the one address the fence opens), the token every later apply replaces, off, and what the row that
-// deletes the sandboxes says of the functions on them.
+// with separate the one address the fence opens), no row for functions that stay as they are (the token is kept and
+// sandbox-proxy is not replaced), another portal URL, off, and what the row that deletes the sandboxes says of the
+// functions on them.
 func TestFunctionsPlanRows(t *testing.T) {
 	b := functionsBOM(t)
 	in := validInstallation(t)
@@ -670,7 +808,8 @@ func TestFunctionsPlanRows(t *testing.T) {
 		t.Fatalf("on: %+v", r)
 	}
 	for _, want := range []string{"sandbox-system/sandbox-proxy-wake", "32 random bytes", "it is in no Application", portalURL + "/api/v1/internal/functions", "is cut once",
-		"reads the Secrets", "A machine rotation does not wait for function instances", "<name>-<6 hex>.sbx.example.org", "Every later apply replaces the token"} {
+		"reads the Secrets", "A machine rotation does not wait for function instances", "<name>-<6 hex>.sbx.example.org", "Later applies keep the token and leave sandbox-proxy as it is",
+		"rotateFunctionWakeToken"} {
 		if !strings.Contains(c.Impact, want) {
 			t.Errorf("on, shared: the row lacks %q: %s", want, c.Impact)
 		}
@@ -693,14 +832,16 @@ func TestFunctionsPlanRows(t *testing.T) {
 			t.Errorf("on, separate: the row lacks %q: %s", want, c.Impact)
 		}
 	}
-	// Built: every apply replaces the token, and the row says so and names a new URL.
+	// Built and kept as it is: no row. The apply keeps the token and renders the chart as before.
 	in.Status.Sandbox.Functions = &FunctionsStatus{PortalURL: "https://192.168.33.10:8443", TokenVersion: "pr-1"}
-	c = rows()["sandbox-functions"]
-	if !strings.Contains(c.To, "a new wake token") || !strings.Contains(c.Impact, "may be answered 503") || strings.Contains(c.Impact, "then calls the portal") {
-		t.Errorf("built: %+v", c)
+	if c, ok := rows()["sandbox-functions"]; ok {
+		t.Errorf("built, nothing changed: %+v", c)
 	}
+	// Another URL: the proxy calls there with the same token.
 	in.Spec.Sandbox.Functions.PortalURL = "https://192.168.33.11"
-	if c = rows()["sandbox-functions"]; !strings.Contains(c.Impact, "then calls the portal at https://192.168.33.11/api/v1/internal/functions") || !strings.Contains(c.Impact, "opens 192.168.33.11 port 443") {
+	if c = rows()["sandbox-functions"]; c.From != "on (https://192.168.33.10:8443)" || c.To != "on (https://192.168.33.11)" ||
+		!strings.Contains(c.Impact, "calls the portal at https://192.168.33.11/api/v1/internal/functions from then on, with the same wake token") ||
+		!strings.Contains(c.Impact, "opens 192.168.33.11 port 443") || !strings.Contains(c.Impact, "is cut once") {
 		t.Errorf("another URL: %+v", c)
 	}
 	// Off, sandboxes stay.
@@ -861,4 +1002,82 @@ func (f *fakeSeed) callsOfApply(name string) (out []string) {
 		}
 	}
 	return out
+}
+
+// The Check row functions-portal (spike S0-a): it verifies the certificate the portal serves at portalURL as
+// sandbox-proxy will, with the system's roots and portalCA, for the URL's host. A certificate that names none of the
+// portal's hosts (Traefik's default on a compose portal in TLS mode internal) fails whatever portalCA says, and so
+// does one no root or portalCA signed; the row then names the way out. No certificate at all is a warning. The row
+// is in the Check, which stage 1 of every apply runs, and only while functions are asked for.
+func TestFunctionsPortalCheck(t *testing.T) {
+	portal := httptest.NewTLSServer(http.NotFoundHandler()) // a certificate for 127.0.0.1 from its own authority
+	t.Cleanup(portal.Close)
+	portalCA := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: portal.Certificate().Raw}))
+	certPEM, keyPEM, err := selfSignedWildcard("0123456789abcdef.traefik.default", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair, err := tls.X509KeyPair([]byte(certPEM), []byte(keyPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	traefik := httptest.NewUnstartedServer(http.NotFoundHandler())
+	traefik.TLS = &tls.Config{Certificates: []tls.Certificate{pair}}
+	traefik.StartTLS()
+	t.Cleanup(traefik.Close)
+	gone := httptest.NewTLSServer(http.NotFoundHandler())
+	gone.Close()
+	spec := func(url, ca string) Spec {
+		in := validInstallation(t)
+		in.Spec.Sandbox = withFunctions(sharedSandbox(), url)
+		in.Spec.Sandbox.Functions.PortalCA = ca
+		return in.Spec
+	}
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		spec   Spec
+		status string
+		want   []string
+	}{
+		"verified with portalCA":              {spec(portal.URL, portalCA), CheckOK, []string{"can verify"}},
+		"no portalCA for a private authority": {spec(portal.URL, ""), CheckFail, []string{"cannot verify", "unknown authority", "acme-http", "portalCA"}},
+		"a certificate for another name, its own CA given": {spec(traefik.URL, certPEM), CheckFail,
+			[]string{"cannot verify", "127.0.0.1", "names 127.0.0.1", "TLS mode acme-http or acme-dns-cloudflare", "mode internal"}},
+		"nothing answers": {spec(gone.URL, ""), CheckWarn, []string{"got no certificate", "sandbox system machines"}},
+	} {
+		c, ok := tc.spec.FunctionsPortalCheck(ctx)
+		if !ok || c.ID != "functions-portal" || c.Status != tc.status {
+			t.Errorf("%s: %+v", name, c)
+			continue
+		}
+		for _, w := range tc.want {
+			if !strings.Contains(c.Message, w) {
+				t.Errorf("%s: the row lacks %q: %s", name, w, c.Message)
+			}
+		}
+		if refused := tc.spec.FunctionsPortalRefusal(ctx); (len(refused) == 1) != (tc.status == CheckFail) {
+			t.Errorf("%s: the save's refusal %v", name, refused)
+		}
+	}
+	off := spec(traefik.URL, "")
+	off.Sandbox.Functions.Enabled = false
+	if c, ok := off.FunctionsPortalCheck(ctx); ok {
+		t.Errorf("functions not asked for: %+v", c)
+	}
+	// In the Check itself.
+	in := validInstallation(t)
+	in.Spec = spec(traefik.URL, certPEM)
+	f := &preflightPVE{perms: map[string]map[string][]string{}, extra: map[string]string{}}
+	srv := httptest.NewServer(http.HandlerFunc(f.serve))
+	t.Cleanup(srv.Close)
+	pf := Preflight{Installation: in, Portal: &pve.Service{C: f.client(t, srv.URL, pve.DefaultPlatformTokenID), ServiceID: "svc-pve"}}
+	var row *Check
+	for _, c := range pf.Run(ctx) {
+		if c.ID == "functions-portal" {
+			row = &c
+		}
+	}
+	if row == nil || row.Status != CheckFail {
+		t.Fatalf("the Check's row: %+v", row)
+	}
 }

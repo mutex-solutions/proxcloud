@@ -8,7 +8,8 @@ package platformlife
 //
 //   - the functions block of the sandbox chart's values (sandboxChartValues): the chart then renders the function
 //     role, the admission policies and the egress policy, and sandbox-proxy serves function hosts and calls the portal;
-//   - a wake token of 32 random bytes, a new one at every apply: sealed in the installation's secrets, written as
+//   - a wake token of 32 random bytes, minted by the first apply that builds functions and kept by every later one
+//     (an apply started with rotateFunctionWakeToken replaces it): sealed in the installation's secrets, written as
 //     Secret sandbox-system/sandbox-proxy-wake (key PROXCLOUD_FUNCTION_WAKE_TOKEN) on the cluster that runs the chart,
 //     and stored as secret.functionWakeToken of the sandbox provider. It is in no Application and in no message;
 //   - with placement separate, the portal's address and port in the fence of the sandbox machines (SandboxSiteConfig):
@@ -21,22 +22,28 @@ package platformlife
 // FunctionWakeToken): this package holds no function record.
 //
 // The sandbox chart has functions from FunctionsChartVersion on. Under a BOM that pins an older one the save refuses
-// the block (SandboxProblems) and so does a run (sandboxAccess).
+// the block (SandboxProblems) and so does a run (sandboxRefusal). This release offers them with placement shared only
+// (SeparateFunctions), and only for a portal whose certificate sandbox-proxy can verify (FunctionsPortalCheck).
 
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
 
 const (
@@ -49,7 +56,21 @@ const (
 	// functionRoutes is where the portal's API answers sandbox-proxy for functions (wake and activity), below portalURL.
 	functionRoutes = "/api/v1/internal/functions"
 	maxPortalCA    = 64 << 10
+	// portalDialTimeout bounds the one TLS connection FunctionsPortalCheck opens to the portal.
+	portalDialTimeout = 10 * time.Second
 )
+
+// SeparateFunctions says whether this release offers functions with placement separate. It does not (the owner's
+// item A for v0.13.0): the lab cannot build separate under its memory line, so the in-place upgrade of the sandbox
+// chart inside pc-sandbox and a rebuild that deploys the functions again were never run. The save, the Check's spec
+// row and a run refuse the combination; what a run builds for it stays, for the release that offers it. A variable
+// only so the tests of that code can still run it.
+var SeparateFunctions = false
+
+// separateFunctionsRefused is the refusal of functions with placement separate.
+const separateFunctionsRefused = "spec.sandbox.functions: this release offers functions with placement shared only. Placement separate was never built on a lab " +
+	"under its memory limit, so the upgrade of the sandbox chart inside pc-sandbox and a rebuild that deploys the functions again are not verified. " +
+	"Set placement shared for functions, or leave spec.sandbox.functions out"
 
 // SandboxFunctions is spec.sandbox.functions: enabled, portalURL, portalCA.
 type SandboxFunctions struct {
@@ -75,7 +96,8 @@ type FunctionsStatus struct {
 }
 
 // FunctionWake is the wake token of functions in the installation's secrets. Version is the id of the run that
-// minted Token, and both are saved in one write: the version changes when, and only when, the token does.
+// minted Token, and both are saved in one write: the version changes when, and only when, the token does. A token is
+// minted once and kept by every later apply; only an apply started with rotateFunctionWakeToken mints another.
 type FunctionWake struct {
 	Token   string `json:"token"`
 	Version string `json:"version"`
@@ -192,6 +214,10 @@ func (sb *SandboxSpec) validateFunctions(bad func(string, ...any), nodeRange net
 	if sb.Placement != SandboxSeparate {
 		return
 	}
+	if !SeparateFunctions {
+		bad("%s", separateFunctionsRefused)
+		return
+	}
 	proxy, _ := netip.ParseAddr(sb.ProxyAddress)
 	switch {
 	case !p.addr.IsValid():
@@ -213,6 +239,69 @@ func functionsChartProblem(s Spec, bom *BOM) string {
 		return why + "Upgrade the platform to release " + cur.Release + " first; until then leave spec.sandbox.functions out, or set enabled false"
 	}
 	return why + "Leave spec.sandbox.functions out, or set enabled false"
+}
+
+// FunctionsPortalCheck is the Check row functions-portal, present while the settings ask for functions: whether
+// sandbox-proxy can verify the portal's certificate at spec.sandbox.functions.portalURL with the trust a run gives it,
+// the system's roots and portalCA (the chart makes portalCA the proxy's SSL_CERT_FILE, beside the image's own roots).
+// It opens one TLS connection to the portal from where the API runs and verifies the certificate for the URL's host,
+// as the proxy's client does, sending nothing. fail: the certificate does not verify; the proxy's wakes and activity
+// reports would fail at the handshake, so the save and stage 1 of an apply refuse the block. warn: the API did not
+// get a certificate from there (no route, no answer), which says nothing of what the proxy meets. A compose portal
+// in TLS mode internal fails it every time: Traefik serves its default certificate, which names none of the
+// portal's hosts and is made anew at every API restart, so no portalCA verifies it (spike S0-a).
+func (s Spec) FunctionsPortalCheck(ctx context.Context) (Check, bool) {
+	fn := s.functions()
+	if fn == nil {
+		return Check{}, false
+	}
+	u, err := url.Parse(fn.PortalURL)
+	if _, perr := parsePortal(fn.PortalURL); err != nil || perr != nil {
+		return Check{}, false // the row spec refuses it (Validate)
+	}
+	c := Check{ID: "functions-portal", Status: CheckOK}
+	roots, err := x509.SystemCertPool()
+	if err != nil {
+		roots = x509.NewCertPool()
+	}
+	if fn.PortalCA != "" {
+		roots.AppendCertsFromPEM([]byte(fn.PortalCA))
+	}
+	port := u.Port()
+	if port == "" {
+		port = "443"
+	}
+	ctx, cancel := context.WithTimeout(ctx, portalDialTimeout)
+	defer cancel()
+	d := tls.Dialer{NetDialer: &net.Dialer{}, Config: &tls.Config{RootCAs: roots, ServerName: u.Hostname(), MinVersion: tls.VersionTLS12}}
+	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(u.Hostname(), port))
+	shown := shownURL(fn.PortalURL)
+	var bad *tls.CertificateVerificationError
+	switch {
+	case err == nil:
+		_ = conn.Close()
+		c.Message = "sandbox-proxy can verify the portal's certificate at " + shown + " with the system's roots and spec.sandbox.functions.portalCA."
+	case errors.As(err, &bad):
+		c.Status = CheckFail
+		c.Message = "spec.sandbox.functions: sandbox-proxy cannot verify the portal's certificate at " + shown + " with the trust a run gives it (the system's roots and " +
+			"spec.sandbox.functions.portalCA): " + clip(bad.Err.Error()) + ". Its wakes and activity reports would fail at the handshake. Give the portal a certificate " +
+			"that names " + u.Hostname() + ": on a compose portal, TLS mode acme-http or acme-dns-cloudflare (deploy/compose/README.md; mode internal serves Traefik's " +
+			"default certificate, which names no portal host and changes at every API restart, so no portalCA verifies it). Set portalCA to the certificate that " +
+			"signed it when no public authority did. Then save again."
+	default:
+		c.Status = CheckWarn
+		c.Message = "The API got no certificate from " + shown + " (" + clip(err.Error()) + "), so whether sandbox-proxy can verify the portal there is not known. " +
+			"The proxy reaches that URL from the sandbox system machines, not from the API's host: make sure it answers there with a certificate that names " + u.Hostname() + "."
+	}
+	return c, true
+}
+
+// FunctionsPortalRefusal is the refusal of the save while FunctionsPortalCheck fails, nil otherwise.
+func (s Spec) FunctionsPortalRefusal(ctx context.Context) []string {
+	if c, ok := s.FunctionsPortalCheck(ctx); ok && c.Status == CheckFail {
+		return []string{c.Message}
+	}
+	return nil
 }
 
 // FunctionsSwitchedOff reports that next takes away the functions a run built for old while its sandboxes stay
@@ -240,13 +329,36 @@ const FunctionsOffBlocked = "The sandbox provider still holds functions: switchi
 // functionsUnknown is the refusal of a build that cannot ask the portal about function records.
 const functionsUnknown = "This build has no way to read or end the function records of the sandbox provider, so it does not take functions or their cluster away."
 
+// FunctionsBlockOn is why functions are not taken away from sandboxes that stay while es, the installation's sandbox
+// provider, has its functions block on (config.sandbox.functions.enabled); "" when it is off, or es is no sandbox
+// provider. With the block on a project may create a function at any time: one created after the run asked whether
+// any exists (stage cluster) and before the function objects leave the cluster (stage workload-platform) would be
+// stranded, with nothing on the cluster to run, stop or delete it.
+func FunctionsBlockOn(es *externalservice.ExternalService) string {
+	if es == nil || !es.IsSandbox() || !es.SandboxConfig().Functions.Enabled {
+		return ""
+	}
+	return "The functions block of the sandbox provider is on, so projects can still create functions: one created while the run takes the function objects away " +
+		"would be left with nothing on the cluster to run, stop or delete it. Switch the block off on the sandbox provider's page first (no function is created " +
+		"from then on, and running ones stop within 15 seconds), have every function deleted, then set spec.sandbox.functions.enabled false."
+}
+
 // functionsOff runs in stage cluster for settings that take functions away from sandboxes that stay: refused while the
-// provider holds a function record; then every running interval is ended in the records (there is none left to end
-// unless a function was made since the save).
+// provider's functions block is on or the provider holds a function record; then every running interval is ended in
+// the records (there is none left to end unless a function was made since the save).
 func (x *acq) functionsOff(ctx context.Context) error {
 	id, off := FunctionsSwitchedOff(x.in, x.in)
 	if !off {
 		return nil
+	}
+	if id != "" && x.r.Provider != nil {
+		es, err := x.r.Provider(ctx, id)
+		if err != nil {
+			return classify(CodeSandboxRefused, err)
+		}
+		if why := FunctionsBlockOn(es); why != "" {
+			return permanent(CodeSandboxRefused, "%s Nothing was changed.", why)
+		}
 	}
 	if id != "" {
 		if x.r.FunctionsExist == nil {
@@ -307,14 +419,17 @@ func (x *acq) builtWakeToken() string {
 // functionWake keeps the wake token of functions on target, the cluster that runs the sandbox chart: the platform
 // cluster before the chart's wave (shared), pc-sandbox once its control plane answers (separate).
 //
-// Settings that ask for functions: every apply mints a token of its own, once (a leaked token is replaced by an
-// apply), writes its Secret and records the token's version. Only that record makes the next render carry the
-// functions block with the version, so sandbox-proxy never starts for functions before its token is there, and is
-// replaced when the token is: it reads the token only when it starts. The provider takes the new token, and no other,
-// in stage register (registerSandbox), after the chart's wave: until then the replicas not yet replaced go on with
-// the token the provider still holds, so a run that fails before the proxy is replaced leaves functions as they
-// were. Between a replica's start with the new token and stage register that replica's wakes and reports are
-// refused: a request it holds for a sleeping function is answered 503 for that time.
+// Settings that ask for functions: the first apply that builds them mints the token, once, and every later apply keeps
+// it, so an apply that changes nothing else renders the chart as before and sandbox-proxy is not replaced (every
+// replacement cuts the streams open through a replica 20 s after its SIGTERM: spike S1-a). Only an apply started with
+// rotateFunctionWakeToken (Run.RotateFunctionWake: a leaked token, or the operator's own schedule) mints another; its
+// Retry keeps the one it minted. The run writes the Secret and records the token's version. Only that record makes
+// the next render carry the functions block with the version, so sandbox-proxy never starts for functions before its
+// token is there, and is replaced when the token is: it reads the token only when it starts. The provider takes the
+// new token, and no other, in stage register (registerSandbox), after the chart's wave: until then the replicas not
+// yet replaced go on with the token the provider still holds, so a run that fails before the proxy is replaced
+// leaves functions as they were. Between a replica's start with a new token and stage register that replica's wakes
+// and reports are refused: a request it holds for a sleeping function is answered 503 for that time.
 //
 // Settings that ask for none, after a run built them: the provider's token, the Secret, the sealed token and the
 // record go. Nothing is read or written when no run ever built functions.
@@ -342,7 +457,7 @@ func (x *acq) functionWake(ctx context.Context, target *kamajik8s.Client) error 
 			}
 		})
 	}
-	if wake := x.sec.FunctionWake; wake == nil || wake.Version != x.run.ID {
+	if wake := x.sec.FunctionWake; wake == nil || (x.run.RotateFunctionWake && wake.Version != x.run.ID) {
 		raw := make([]byte, 32)
 		if _, err := rand.Read(raw); err != nil {
 			return permanent(CodeSandboxRefused, "The wake token of functions could not be made: no random bytes.")
@@ -375,7 +490,8 @@ func (x *acq) functionWake(ctx context.Context, target *kamajik8s.Client) error 
 }
 
 // functionsChanges are the plan rows of spec.sandbox.functions on an installed platform whose sandboxes stay or are
-// being added, against what a run built: on, off, and for functions that stay the token every apply replaces.
+// being added, against what a run built: on, off, and another portal URL. Functions that stay as they are have no
+// row: the apply keeps the token, renders the chart as before and does not replace sandbox-proxy.
 func (in *Installation) functionsChanges() []PlanChange {
 	fn, sb, built := in.Spec.functions(), in.Spec.Sandbox, (*FunctionsStatus)(nil)
 	if st := in.Status.Sandbox; st != nil {
@@ -400,12 +516,11 @@ func (in *Installation) functionsChanges() []PlanChange {
 		}
 	}
 	if built != nil {
-		row.From, row.To = "on ("+built.PortalURL+")", "on ("+fn.PortalURL+", a new wake token)"
-		row.Impact = "Every apply replaces the wake token of functions: the run mints a new one, the sandbox provider takes only the new one from then on, and until the last replica of " +
-			"sandbox-proxy is replaced a request to a sleeping function may be answered 503. " + roll
-		if built.PortalURL != fn.PortalURL {
-			row.Impact += " sandbox-proxy then calls the portal at " + fn.PortalURL + functionRoutes + "." + where
+		if built.PortalURL == fn.PortalURL {
+			return nil
 		}
+		row.From, row.To = "on ("+built.PortalURL+")", "on ("+fn.PortalURL+")"
+		row.Impact = "sandbox-proxy calls the portal at " + fn.PortalURL + functionRoutes + " from then on, with the same wake token." + where + " " + roll
 		return []PlanChange{row}
 	}
 	row.To = "on (" + fn.PortalURL + ")"
@@ -413,7 +528,7 @@ func (in *Installation) functionsChanges() []PlanChange {
 		"namespaces only), the admission policies that hold a function pod to gVisor without a volume, a policy that opens the internet to function pods, and sandbox-proxy serving " +
 		"https://<name>-<6 hex>." + sb.Domain + " on the sandboxes' address and certificate. The run mints a wake token of 32 random bytes, keeps it sealed, and writes it as Secret " +
 		sandboxNamespace + "/" + sandboxWakeSecret + " on that cluster and on the sandbox provider; it is in no Application. sandbox-proxy posts wakes and activity to " + fn.PortalURL + functionRoutes + "." + where +
-		" " + roll + " Every later apply replaces the token and sandbox-proxy with it. Tenants get functions only once the sandbox provider's functions block is enabled on its page. "
+		" " + roll + " Later applies keep the token and leave sandbox-proxy as it is; an apply started with rotateFunctionWakeToken replaces both. Tenants get functions only once the sandbox provider's functions block is enabled on its page. "
 	if sb.Placement == SandboxShared {
 		row.Impact += "Function instances run on the sandbox machines of " + ClusterName + ": code that escapes gVisor there also reads the Secrets (environment secrets, registry logins) of every " +
 			"function with an instance on that machine. A machine rotation does not wait for function instances: they end with the machine and their Deployment starts them again."

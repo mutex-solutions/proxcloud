@@ -257,29 +257,42 @@ func (h *Handler) sandboxOffRefused(ctx context.Context, old, next *platformlife
 	return platformlife.SandboxOffBlocked(es)
 }
 
-// SetPlatformFunctions gives the handler the read of function records it refuses "functions off" by: exist reports
-// whether a sandbox provider holds one. Nil (the default): functions a run built are not switched off at all.
-func (h *Handler) SetPlatformFunctions(exist func(ctx context.Context, providerID string) (bool, error)) {
-	h.platformFunctionsExist = exist
+// SetPlatformFunctions gives the handler what it needs of the portal's functions: exist reports whether a sandbox
+// provider holds a function record, which "functions off" is refused by (nil, the default: functions a run built are
+// not switched off at all); forget drops the function wake tokens this process keeps in memory, after a run stored a
+// new one (nil: the proxy routes take a new token once their copy is older than its few seconds).
+func (h *Handler) SetPlatformFunctions(exist func(ctx context.Context, providerID string) (bool, error), forget func()) {
+	h.platformFunctionsExist, h.platformForgetFunctionTokens = exist, forget
 }
 
 // functionsOffRefused is why an update may not take the functions a run built away from sandboxes that stay: their
-// provider still holds a function record (a run refuses it too: the record may be made after this save), or nothing
-// here can say whether it does.
-func (h *Handler) functionsOffRefused(ctx context.Context, old, next *platformlife.Installation) string {
+// provider's functions block is on, or it still holds a function record (a run refuses both too: they may change
+// after this save), or nothing here can say whether it does. code is the answer's: functions_block_on for the first,
+// functions_exist for the others.
+func (h *Handler) functionsOffRefused(ctx context.Context, old, next *platformlife.Installation) (code, why string) {
 	id, off := platformlife.FunctionsSwitchedOff(old, next)
 	if !off || id == "" {
-		return ""
+		return "", ""
+	}
+	const exist = "functions_exist"
+	if h.esSvc != nil {
+		es, err := h.esSvc.Get(ctx, id)
+		if err != nil {
+			return exist, "The sandbox provider could not be read: " + err.Error()
+		}
+		if why := platformlife.FunctionsBlockOn(es); why != "" {
+			return "functions_block_on", why
+		}
 	}
 	if h.platformFunctionsExist == nil {
-		return "This build cannot read the function records of the sandbox provider, so it does not switch functions off."
+		return exist, "This build cannot read the function records of the sandbox provider, so it does not switch functions off."
 	}
-	if exist, err := h.platformFunctionsExist(ctx, id); err != nil {
-		return "The function records of the sandbox provider could not be read: " + err.Error()
-	} else if exist {
-		return platformlife.FunctionsOffBlocked
+	if found, err := h.platformFunctionsExist(ctx, id); err != nil {
+		return exist, "The function records of the sandbox provider could not be read: " + err.Error()
+	} else if found {
+		return exist, platformlife.FunctionsOffBlocked
 	}
-	return ""
+	return "", ""
 }
 
 // PlatformFunctionWakeToken stores the wake token of functions a platform run minted as secret.functionWakeToken of
@@ -290,7 +303,7 @@ func (h *Handler) functionsOffRefused(ctx context.Context, old, next *platformli
 // is gone, or is not the installation's, is no error: there is nothing of the installation's to take, and a Remove
 // must still end.
 func (h *Handler) PlatformFunctionWakeToken(ctx context.Context, in *platformlife.Installation, providerID, token string) error {
-	return h.repo.db.WithTx(ctx, func(ctx context.Context) error {
+	err := h.repo.db.WithTx(ctx, func(ctx context.Context) error {
 		if err := h.repo.db.LockXact(ctx, "platform-run:"+in.ID); err != nil {
 			return err
 		}
@@ -311,6 +324,12 @@ func (h *Handler) PlatformFunctionWakeToken(ctx context.Context, in *platformlif
 		}
 		return h.repo.ReplaceDoc(ctx, externalServiceCollection, providerID, doc)
 	})
+	// This replica's proxy routes read the providers again at their next call (finding 2 of the review of #518); the
+	// other replicas' copies are at most a few seconds old.
+	if err == nil && h.platformForgetFunctionTokens != nil {
+		h.platformForgetFunctionTokens()
+	}
+	return err
 }
 
 // setFunctionWakeToken makes the change on the provider document; false when the row is not the installation's
