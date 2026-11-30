@@ -657,3 +657,46 @@ func TestNoFailureLeavesADanglingReference(t *testing.T) {
 		run(at)
 	}
 }
+
+// One writer per provider, on every path that writes a group, a group's rules, a member set or a server's reference
+// to a group. The sync's pass deletes a set that no rule names: a rule write outside the lock could lose its set
+// between the two writes, and that rule would then match nothing (lab, V9). Delete, attach, a worker's attach and the
+// pass itself are held to the lock by the tests above; these are the others (the create's attach only in the drill:
+// no test here runs a create that far).
+func TestEveryGroupWriterTakesTheFirewallLock(t *testing.T) {
+	ctx := context.Background()
+	g := newMemberRig(t)
+	firstRule := func(group string) string {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		r := g.groups[group][0]
+		r.Pos = 0
+		return SecurityGroupRuleID(group, r)
+	}
+	for _, w := range []struct {
+		name string
+		do   func() error
+	}{
+		{"add a rule by group", func() error { return g.s.SGAddRule(ctx, "p1", "gdb", fromWeb()) }},
+		{"edit it", func() error {
+			r := fromWeb()
+			r.DPort = "5433"
+			return g.s.SGReplaceRule(ctx, "p1", "gdb", firstRule("gdb"), r)
+		}},
+		{"an address goes back to the pool", func() error { return g.s.RemoveMemberAddresses(ctx, "p1", []string{"10.0.0.11"}) }},
+		{"detach", func() error { return g.s.DetachSecurityGroup(ctx, "p1", "101", "gweb") }},
+		{"delete the rule", func() error { return g.s.SGDeleteRule(ctx, "p1", "gdb", firstRule("gdb")) }},
+		{"the default group", func() error { _, err := g.s.EnsureDefaultSecurityGroup(ctx, "p1", "10.0.0.0/24"); return err }},
+		{"a cluster's release", func() error { return g.s.DeleteWorkerGroup(ctx, "p1", "c1") }},
+		{"the worker firewall removed", func() error { return g.s.UnsecureClusterWorkers(ctx, "p1", "c1") }},
+		{"teardown", func() error { return g.s.DeleteProjectSecurityGroups(ctx, "p1") }},
+	} {
+		g.locks = nil
+		if err := w.do(); err != nil {
+			t.Fatalf("%s: %v", w.name, err)
+		}
+		if !slices.Equal(g.locks, []string{"pve-firewall-svc"}) {
+			t.Errorf("%s took the locks %v, want the provider's firewall lock once", w.name, g.locks)
+		}
+	}
+}
