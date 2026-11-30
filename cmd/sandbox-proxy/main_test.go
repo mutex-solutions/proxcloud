@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const (
@@ -137,5 +141,158 @@ func TestFunctionModeOn(t *testing.T) {
 		if call != "/internal/functions/activity Bearer fn-token" {
 			t.Errorf("portal call %q, want the function routes with the function token", call)
 		}
+	}
+}
+
+// DRAIN_TIMEOUT sets how long a stopping proxy waits for its open requests; without it, or with a value that is not a
+// positive duration, the wait is the 20 s it always was.
+func TestDrainFor(t *testing.T) {
+	for v, want := range map[string]time.Duration{"": 20 * time.Second, "120s": 120 * time.Second, "2m30s": 150 * time.Second,
+		"120": 20 * time.Second, "0s": 20 * time.Second, "-5s": 20 * time.Second} {
+		if got := drainFor(func(string) string { return v }); got != want {
+			t.Errorf("DRAIN_TIMEOUT=%q: %v, want %v", v, got, want)
+		}
+	}
+}
+
+// drainServer serves h, counted as serve counts it, on a local port.
+func drainServer(t *testing.T, h http.Handler) (*http.Server, *atomic.Int64, string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var n atomic.Int64
+	s := &http.Server{Handler: counted(h, &n), ReadHeaderTimeout: 5 * time.Second}
+	go func() { _ = s.Serve(ln) }()
+	return s, &n, ln.Addr().String()
+}
+
+// upgrade opens a raw connection to path, as a WebSocket client does, and returns it once the first byte after the
+// 101 arrived.
+func upgrade(t *testing.T, addr, path string) (net.Conn, *bufio.Reader) {
+	t.Helper()
+	c, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintf(c, "GET %s HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: test\r\n\r\n", path)
+	r := bufio.NewReader(c)
+	if res, err := http.ReadResponse(r, nil); err != nil || res.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("upgrade: %v %v", res, err)
+	}
+	if b, err := r.ReadByte(); err != nil || b != 'a' {
+		t.Fatalf("upgrade: first byte %q %v", b, err)
+	}
+	return c, r
+}
+
+// hijackThenWrite answers 101, writes "a", waits for release, writes "b" and closes: the shape of a WebSocket the
+// reverse proxy copies (its handler runs until the connection ends).
+func hijackThenWrite(release <-chan struct{}, done chan<- struct{}) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		defer close(done)
+		conn, rw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: test\r\n\r\na")
+		_ = rw.Flush()
+		<-release
+		_, _ = rw.WriteString("b")
+		_ = rw.Flush()
+	}
+}
+
+// A stopping proxy lets an open stream and an open WebSocket finish: it returns only once both handlers are done and
+// both clients read their last byte. http.Server.Shutdown alone waits for the stream but not for the hijacked
+// connection, and the process would then exit under the WebSocket.
+func TestStopServingWaitsForStreamsAndWebSockets(t *testing.T) {
+	endStream, endWS := make(chan struct{}), make(chan struct{})
+	wsDone, streamDone := make(chan struct{}), make(chan struct{})
+	mux := http.NewServeMux()
+	mux.Handle("/ws", hijackThenWrite(endWS, wsDone))
+	mux.HandleFunc("/stream", func(w http.ResponseWriter, _ *http.Request) {
+		defer close(streamDone)
+		_, _ = io.WriteString(w, "a")
+		_ = http.NewResponseController(w).Flush()
+		<-endStream
+		_, _ = io.WriteString(w, "b")
+	})
+	s, n, addr := drainServer(t, mux)
+
+	ws, wsr := upgrade(t, addr, "/ws")
+	defer ws.Close()
+	res, err := http.Get("http://" + addr + "/stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	first := make([]byte, 1)
+	if _, err := io.ReadFull(res.Body, first); err != nil || first[0] != 'a' {
+		t.Fatalf("stream: first byte %q %v", first, err)
+	}
+
+	stopped := make(chan struct{})
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		stopServing(ctx, s, n)
+		close(stopped)
+	}()
+	stillOpen := func(what string) {
+		t.Helper()
+		time.Sleep(300 * time.Millisecond) // a few of Shutdown's and stopServing's polls
+		select {
+		case <-stopped:
+			t.Fatalf("stopServing returned while %s open", what)
+		default:
+		}
+	}
+	stillOpen("a stream and a WebSocket were")
+	if c, err := net.DialTimeout("tcp", addr, time.Second); err == nil {
+		c.Close()
+		t.Error("a stopping proxy still accepts new connections")
+	}
+	close(endStream)
+	if rest, err := io.ReadAll(res.Body); err != nil || string(rest) != "b" {
+		t.Errorf("stream: read %q after the drain (%v), want \"b\"", rest, err)
+	}
+	stillOpen("a WebSocket was")
+	close(endWS)
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stopServing did not return after both finished")
+	}
+	for name, done := range map[string]chan struct{}{"WebSocket": wsDone, "stream": streamDone} {
+		select {
+		case <-done:
+		default:
+			t.Errorf("stopServing returned before the %s's handler ended", name)
+		}
+	}
+	if rest, err := io.ReadAll(wsr); err != nil || string(rest) != "b" {
+		t.Errorf("WebSocket: read %q after the drain (%v), want \"b\" and the close", rest, err)
+	}
+}
+
+// The drain is bounded: a connection still open when the wait ends does not hold the proxy past it.
+func TestStopServingEndsAtTheDeadline(t *testing.T) {
+	release, done := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	s, n, addr := drainServer(t, hijackThenWrite(release, done))
+	c, _ := upgrade(t, addr, "/")
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	stopServing(ctx, s, n)
+	if d := time.Since(start); d < 250*time.Millisecond || d > 2*time.Second {
+		t.Errorf("stopServing took %v with a 300ms deadline", d)
+	}
+	if n.Load() != 1 {
+		t.Errorf("%d requests counted open, want the one left", n.Load())
 	}
 }

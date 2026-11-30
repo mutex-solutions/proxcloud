@@ -27,6 +27,27 @@ deployed was pulled within it.
 **Diagrams updated:** `c3-components.md`, the "Functions, portal side" row (`functionDeploySync`'s sentence); no
 element of C1 to C3 moves.
 
+## 2026-11-30: sandbox-proxy drains when it stops (sandbox runtime, no new element)
+
+**What changed:** no component, container, route or relation.
+
+- `cmd/sandbox-proxy` `serve`: on SIGTERM it closes the listener and waits up to `DRAIN_TIMEOUT` (`drainFor`, 20 s
+  when unset) for the requests in flight, counted by `counted` so that an upgraded connection (a WebSocket) is waited
+  for too (`stopServing`); before, a fixed 20 s for `http.Server.Shutdown`, which waits for neither.
+- Chart `proxcloud-sandbox` 0.2.1 (`templates/proxy.yaml`) and `deploy/sandbox-cluster/sandbox-proxy.yaml`: the proxy
+  container's `preStop` sleep of 5 s, `DRAIN_TIMEOUT=120s`, `terminationGracePeriodSeconds: 135`.
+- Tests: `TestStopServingWaitsForStreamsAndWebSockets`, `TestStopServingEndsAtTheDeadline`, `TestDrainFor`,
+  `TestSandboxProxyDrains`; the goldens and `TestSandboxChartWithoutFunctionsIsChart010` allow the three lines.
+- `docs/managed-sandbox.md` §4.1, `docs/managed-functions.md` (known limits); C2's chart label says 0.2.1, and its
+  chart row (which still said 0.1.0 was not published) lists 0.1.0 and 0.2.0 as published and 0.2.1 as not yet.
+
+**Why:** spike S1-a of v0.13.0. Every rollout of the proxy cut every open sandbox stream 20 s after the SIGTERM and
+refused new connections for up to a second, because the listener closed while the pod was still an endpoint and the
+wait ended at 20 s. A stream still open 120 s after the SIGTERM is still cut. The chart's proxy image reads
+`DRAIN_TIMEOUT` only once its pin moves to a build of this change, before the tag `proxcloud-sandbox-v0.2.1`.
+
+**Diagrams updated:** C2 (the chart's version in the CI and artifacts view).
+
 ## 2026-11-30: the function namespace sweep and a create are serialized (functions, no new element)
 
 **What changed:** no component, container, route or relation.

@@ -82,6 +82,9 @@ spec:
       labels: {app: sandbox-proxy}
     spec:
       serviceAccountName: sandbox-proxy
+      # Drains when it stops, as the chart's proxy does (deploy/charts/proxcloud-sandbox/templates/proxy.yaml): 5 s of
+      # preStop while the endpoints move off it, then up to DRAIN_TIMEOUT for the requests it holds; the grace covers both.
+      terminationGracePeriodSeconds: 135
       # The pod holds the wildcard key and the wake token, and a kubelet reads the Secrets of the pods on its node: a
       # gVisor escape on a node that runs tenant code would get both. So the proxy runs on the system node group alone
       # (installer stage 55): its label is one CAPI sets and a kubelet cannot claim (NodeRestriction), and its taint,
@@ -101,6 +104,7 @@ spec:
           image: ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:latest # stage 56 pins the release
           env:
             - {name: SANDBOX_TLS_DIR, value: /etc/sandbox-proxy/tls}
+            - {name: DRAIN_TIMEOUT, value: "120s"}
           envFrom:
             - configMapRef: {name: sandbox-proxy-config}
             - secretRef: {name: sandbox-proxy-wake, optional: true}
@@ -109,6 +113,7 @@ spec:
             - {name: health, containerPort: 8081}
           readinessProbe: {httpGet: {path: /readyz, port: health}, periodSeconds: 5}
           livenessProbe: {httpGet: {path: /healthz, port: health}, periodSeconds: 10}
+          lifecycle: {preStop: {sleep: {seconds: 5}}}
           resources:
             requests: {cpu: 100m, memory: 64Mi}
             limits: {memory: 256Mi}
