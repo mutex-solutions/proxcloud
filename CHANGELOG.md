@@ -314,6 +314,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Functions: a deployment or rollback of a suspended function became the serving one without ever running
+  (finding F1 of the review of #513).** A suspended function is applied at zero instances, and a rollout at zero
+  instances finishes at once: the rollout was recorded active with no image digest, the deployment that served was
+  marked superseded, and `lastError` stayed empty. A `PATCH` to an image that never pulls, on a suspended function,
+  left that image serving at the next wake. Not reachable on a site yet: no BOM switches functions on.
+  - *The change.* `startDeployment` (`internal/platform/project/cloud_function_deploy.go`) does not claim a suspended
+    function (`suspended` is not `true` in the claim's filter), so a `PATCH` that makes a new deployment and a
+    rollback answer `409` "the function is suspended: resume it first", with nothing recorded, claimed or sent to the
+    cluster. A `PATCH` of the scale settings alone is still taken. The other order is closed too: a suspend now
+    writes its record only while no rollout is claimed (`functionAction`), where it checked only the copy it read at
+    the start of the request.
+  - *The cost.* A suspended function over a quota the operator lowered can no longer be made smaller (a new size is
+    a deployment) to fit its resume: the operator raises the quota, or the function is deleted. Lowering its
+    `maxInstances`, a scale setting, still lowers what it holds.
+  - *Tests.* `TestFunctionSuspendedDeploysNothing` (`internal/platform/project`, `-tags=integration`) suspends, then
+    expects `409` for a deploying `PATCH` and a rollback, no change to the record, the deployments or the cluster,
+    `200` for an `idleSeconds` change, a refused claim from a copy read before the suspend, and after a resume a
+    rollout on one warm instance; then a suspend whose function is claimed between its read and its write answers
+    `409`. It fails with either half of the change taken out. `TestFunctionQuota` and `TestFunctionUsageGates`
+    deployed a suspended function on the way and now resume it first. `docs/managed-functions.md` (the route table,
+    Quota).
+
+- **Functions: a rollback was not held to the provider's per-function limits of today (finding F3 of the review of
+  #513).** After an operator lowered `maxCpuMillis` or `maxMemoryMi`, an update to the old size was refused but a
+  rollback to a deployment of that size rolled it out. The project quota still held, so it was a bypass of the
+  per-instance cap only. A rollback now checks the deployment's `cpuMillis` and `memoryMi` against the limits of
+  today (`function.CheckSize`, the size check `Spec.Validate` also uses) and answers `400` "that deployment's size is
+  above this location's limits now" with the limit. Test: `TestFunctionRollbackHeldToTodaysLimits`
+  (`-tags=integration`), which fails without the check. `docs/managed-functions.md` (rollback).
+
+- **Functions: the function quota had no upper bound (finding F4 of the review of #513).** The operator's
+  `PUT /api/v1/admin/project/{id}/function-quota` took any non-negative integer a JSON number holds exactly; above
+  about 9.2e15 vCPUs the check `vcpus * 1000` overflowed, the limit turned negative and every create answered `429`,
+  and the figure went into the namespace's ResourceQuota. Each key is now capped at the write: at most 10000
+  functions, 100000 vCPUs and 1073741824 MiB (`sandbox.MaxFunctionQuota`), `400` above. A provider's
+  `config.sandbox.functions.projectQuota` above the same caps makes the functions block not valid, so functions are
+  off there as for any other bad value of the block. Operator input only; no stored quota is changed. Tests:
+  `TestNormalizeFunctionQuota` and `TestFunctionsConfig` (unit), each failing without its check. `docs/api.md`,
+  `docs/managed-functions.md` (Quota).
+
 - **Functions: only a platform run stores a function wake token (finding 7 of the review of #518).** The provider
   API took `secret.functionWakeToken` like any other secret, so an operator could write one by hand onto a sandbox
   provider whose chart has no function objects; a proxy holding it could report and open the functions gate there.

@@ -31,6 +31,31 @@ console user could neither ask for "no internet" nor see what a sandbox may reac
 independent check found: an allow list that names one domain also opened the resolver's address on every port.
 
 **Diagrams updated:** none; no element of C1 to C3 moves.
+## 2026-11-30: a suspended function is not deployed, a rollback and the function quota are bounded (functions, no new element)
+
+**What changed:** no component, container, route or relation.
+
+- `Handler.startDeployment` (`internal/platform/project/cloud_function_deploy.go`): the rollout claim also requires
+  the record not suspended; a lost claim on a suspended function is `errFunctionSuspended` (`409`). A deploying
+  `PATCH` and a rollback of a suspended function are refused there.
+- `Handler.functionAction` (`internal/platform/project/cloud_function.go`): a suspend writes its record only while
+  no rollout is claimed (`deployingId` absent in the write's filter).
+- `Handler.functionRollback`: the deployment's size is checked against the provider's limits of today with
+  `function.CheckSize` (`internal/cloud/function/function.go`, split out of `Spec.Validate`).
+- `sandbox.MaxFunctionQuota` (`internal/cloud/sandbox/config.go`) caps each number of a function quota:
+  `normalizeFunctionQuota` (`internal/platform/admin/projectquota.go`) refuses a project's above it (`400`), and
+  `FunctionsConfig.Validate` a provider's `projectQuota` above it.
+- Tests: `TestFunctionSuspendedDeploysNothing`, `TestFunctionRollbackHeldToTodaysLimits` (integration),
+  `TestFunctionHTTPError`, `TestNormalizeFunctionQuota`, `TestFunctionsConfig`.
+- `docs/managed-functions.md` (the route table, rollback, Quota), `docs/api.md` (function quota).
+
+**Why:** findings F1, F3 and F4 of the review of #513. A rollout at zero instances finishes at once, so a deployment or
+rollback of a suspended function became the serving one without running. The guard sits in the claim that every
+rollout takes, and the suspend's write takes the same record condition from the other side, so the two never cross.
+A rollback skipped the per-function size check an update makes. A quota of more than about 9.2e15 vCPUs overflowed
+the quota check.
+
+**Diagrams updated:** none (no element of C1 to C3 moves).
 
 ## 2026-11-30: only a platform run stores a function wake token (admin API, no new element)
 

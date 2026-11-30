@@ -29,6 +29,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
@@ -209,8 +210,11 @@ var FunctionQuotaKeys = []string{"functions", "vcpus", "ramMb"}
 // there would limit no function and, on a project that held no Proxmox key, lift every Proxmox limit.
 var functionQuotaStrayKeys = []string{"functions", "functionVcpus", "functionRamMb", "functionQuota"}
 
-// normalizeFunctionQuota checks a function quota body: only FunctionQuotaKeys, each a non-negative integer.
+// normalizeFunctionQuota checks a function quota body: only FunctionQuotaKeys, each a non-negative integer no larger
+// than sandbox.MaxFunctionQuota's.
 func normalizeFunctionQuota(body pgdoc.M) (pgdoc.M, *httpx.HTTPError) {
+	m := sandbox.MaxFunctionQuota
+	caps := map[string]int{"functions": m.Functions, "vcpus": m.VCPUs, "ramMb": m.RAMMb}
 	out := pgdoc.M{}
 	for key, v := range body {
 		if !slices.Contains(FunctionQuotaKeys, key) {
@@ -218,6 +222,8 @@ func normalizeFunctionQuota(body pgdoc.M) (pgdoc.M, *httpx.HTTPError) {
 		}
 		if f, ok := v.(float64); !ok || f < 0 || f != float64(int64(f)) {
 			return nil, httpx.BadRequest(fmt.Sprintf("functionQuota.%s must be a non-negative integer", key))
+		} else if f > float64(caps[key]) {
+			return nil, httpx.BadRequest(fmt.Sprintf("functionQuota.%s must be at most %d", key, caps[key]))
 		}
 		out[key] = v
 	}
