@@ -17,6 +17,23 @@ remove them later. The order "end every running interval, then delete" is unchan
 
 **Diagrams updated:** none (no element or relation changes).
 
+## 2026-11-30: only a platform run stores a function wake token (admin API, no new element)
+
+**What changed:** no component, container, route or relation.
+
+- `createExternalService` and `applyServiceConnectionBody` (`internal/platform/admin/externalservicemut.go`) refuse a
+  `secret` carrying `functionWakeToken` (`platformOnlySecretErr`, `400`) before anything is merged or written. The
+  relation "Platform run to the provider rows" (`admin.PlatformFunctionWakeToken`) is now the only writer of the key.
+- Tests: `TestProviderAPIRefusesTheFunctionWakeToken`, integration `TestAdminFunctionGate`.
+- `docs/api.md`, `docs/managed-services.md`.
+
+**Why:** finding 7 of the review of #518 (plan v0.13.0, P7). A token written by hand onto a sandbox provider whose
+chart has no function objects let a proxy that holds it report and open the functions gate. With the decision that
+the token is minted once and replaced only by `rotateFunctionWakeToken`, the operator's way to a new token is that
+apply.
+
+**Diagrams updated:** none; no element of C1 to C3 moves.
+
 ## 2026-11-30: chart `proxcloud-sandbox` 0.2.1 pins a proxy image that drains (sandbox runtime, no new element)
 
 **What changed:** no component, container, route or relation. `images.proxy` of chart `proxcloud-sandbox` 0.2.1
