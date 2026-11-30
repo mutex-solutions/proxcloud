@@ -572,6 +572,48 @@ func TestStatusReasonIsFixedAndTheClustersWordsStayWithTheOperator(t *testing.T)
 	}
 }
 
+// An instance on a machine with no container yet is starting: in practice its image is being pulled. Status says
+// since when it was made, so the platform can give a pull as long as a rollout has before it ends the start (#518
+// review finding 1). An instance that failed, runs or waits for a machine is not starting, and the time is in no
+// answer.
+func TestStatusSaysSinceWhenAnInstanceIsStarting(t *testing.T) {
+	s, f := testService()
+	ctx := context.Background()
+	_ = s.Apply(ctx, testFunction(), testSnap, nil, "")
+	f.deps["fn-p1/"+testID]["status"] = map[string]any{"replicas": float64(1), "updatedReplicas": float64(1), "availableReplicas": float64(0)}
+	made := func(p map[string]any, at string) map[string]any {
+		p["metadata"].(map[string]any)["creationTimestamp"] = at
+		return p
+	}
+	older, newer := "2026-11-30T10:00:00Z", "2026-11-30T10:01:00Z"
+	for name, c := range map[string]struct {
+		pods   []map[string]any
+		reason string
+		since  string
+	}{
+		"pulling":                 {[]map[string]any{made(pod("a", "n1", "waiting:ContainerCreating", false), older)}, ReasonStarting, older},
+		"no container status yet": {[]map[string]any{made(pod("a", "n1", "", false), older)}, ReasonStarting, older},
+		"two pulling: the newest": {[]map[string]any{made(pod("a", "n1", "waiting:ContainerCreating", false), newer), made(pod("b", "n2", "waiting:ContainerCreating", false), older)}, ReasonStarting, newer},
+		"no time told":            {[]map[string]any{pod("a", "n1", "waiting:ContainerCreating", false)}, ReasonStarting, ""},
+		"a failed pull":           {[]map[string]any{made(pod("a", "n1", "waiting:ImagePullBackOff", false), older)}, ReasonPull, ""},
+		"running, not listening":  {[]map[string]any{made(pod("a", "n1", "running", false), older)}, ReasonNotListening, ""},
+		"no machine":              {[]map[string]any{made(pod("a", "", "", false), older)}, ReasonUnplaced, ""},
+	} {
+		f.pods = c.pods
+		var want time.Time
+		if c.since != "" {
+			want, _ = time.Parse(time.RFC3339, c.since)
+		}
+		st, err := s.Status(ctx, "p1", testID)
+		if err != nil || st.Reason != c.reason || !st.StartingSince.Equal(want) {
+			t.Errorf("%s: reason %q since %v (err %v), want %q since %v", name, st.Reason, st.StartingSince, err, c.reason, want)
+		}
+		if raw, _ := json.Marshal(st); strings.Contains(string(raw), "2026-11-30") {
+			t.Errorf("%s: the time is in what is answered: %s", name, raw)
+		}
+	}
+}
+
 func TestList(t *testing.T) {
 	s, f := testService()
 	ctx := context.Background()
