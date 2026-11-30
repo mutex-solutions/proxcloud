@@ -237,6 +237,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Functions: a start still pulling its image is no longer ended before the pull can finish (finding 1 of the
+  review of #518).** The deploy sync ended a running interval with no ready instance on its second run, 60 to 120
+  seconds after the start, whatever the instance was doing. A wake onto a machine without the image was therefore
+  stopped mid-pull (a pull of the lab's `base` image took 127 seconds), and the next request started it over. Not
+  reachable on a site yet: no BOM switches functions on.
+  - *The rule.* `settleReadiness` (`internal/platform/project/cloud_function_deploy.go`) asks the cluster before it
+    ends such an interval. While an instance is on a machine with no container yet and no failure (the status
+    reason `pulling the image and starting the container`), the start is left until `functionRolloutBound` (130
+    seconds, what a rollout gives one instance) after that instance's pod was made, and ended at the first run past
+    it if it still does not serve: within about three minutes. A deployment fails when its instance is not ready
+    within 120 seconds, so an image that deployed was pulled within that bound on its machine. A failure the
+    cluster tells meanwhile (a pull refused, a crash, nothing on the port) ends it at that run, as before; a start
+    that never serves is still void and bills nothing; one that serves is billed from its start, its pull
+    included, as every start that serves. Kubernetes reports no pull progress to the portal's identity (no events),
+    so the signal is the container's state, and the bound covers whatever else keeps a container from being
+    created. `function.Status` gains `StartingSince` (not marshalled), the creation time of the newest instance
+    still starting.
+  - *Tests.* `TestFunctionStartStillPullingIsNotEndedEarly` (`internal/platform/project`, `-tags=integration`)
+    drives the deploy sync on a clock of its own: a pull that finishes within the bound serves and is stamped
+    ready, one that does not is ended as void at the first run past it and not before, and a crash within the
+    bound is ended at that run. It fails on main (ended 70 seconds after the pod was made) and fails again with the
+    bound taken out (still on past it). `TestStatusSaysSinceWhenAnInstanceIsStarting` (unit) covers the new field.
+    `docs/managed-functions.md` ("A start that never serves") and the console's functions guide.
+
 - **sandbox-proxy drains when it stops: a rollout no longer cuts every open sandbox stream after 20 s** (spike S1-a
   of v0.13.0; chart `proxcloud-sandbox` 0.2.1 and `deploy/sandbox-cluster/sandbox-proxy.yaml`;
   [managed-sandbox.md §4.1](docs/managed-sandbox.md#41-sandbox-proxy)). On the lab, 10 rollouts of the proxy cut 40
