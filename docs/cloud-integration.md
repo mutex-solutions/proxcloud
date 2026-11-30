@@ -583,6 +583,12 @@ point (`proxmox.go` header):
   They also keep tenants off the nodes' management networks and `blockedCidrs`, and fence the
   sandbox cluster's workers (`sandboxCidrs`) off tenants and those networks in both directions. Details:
   [C4.1 tenant network isolation](architecture/c4/c4-code.md#c41-tenant-network-isolation).
+- All of the above is enforced by the Proxmox firewall, and only while the datacenter firewall is on and every node
+  runs nftables. Test connection checks both once; the services sync reads both again on every cycle
+  (`syncjob.checkFirewallEnforced`, `pve.Client.FirewallNotEnforcing`) and stores `config.firewallEnforced
+  {ok, reason, at}` on the provider. Not enforcing is an `ERROR` line (`alert=pve_firewall_not_enforced`) and an audit
+  event once per change, a red row on the provider's page, and `firewallEnforced.ok: false` in the service a
+  project's console reads. Nothing is refused or repaired by it ([api.md](api.md)).
 - With `config.sandbox`, the sync puts every VM of that pool behind its own VM firewall (both policies DROP, address
   pinned, only its control plane, DNS, the other workers and the internet allowed) and takes the
   `proxcloud.io/unsecured` taint off a worker once that is in place:

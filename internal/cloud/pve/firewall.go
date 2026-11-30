@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/url"
 	"slices"
+	"strings"
 )
 
 // Cluster firewall security groups (GET /cluster/firewall/groups). No pool scoping
@@ -163,6 +164,30 @@ func (c *Client) NodesWithoutNFTables(ctx context.Context) ([]string, error) {
 	}
 	slices.Sort(out)
 	return out, nil
+}
+
+// FirewallNotEnforcing reads whether the site applies firewall rules at all, and answers why not ("" = it does): the
+// datacenter switch is off, so Proxmox enforces no group, VM or cluster rule, or an online node runs the stock
+// iptables firewall, which ignores the rules that isolate tenant networks. It reads the two options and no rule: a
+// rule somebody else wrote, also one that names a set that is gone, is not this product's state. An error means the
+// site could not be asked, which is not an answer.
+func (c *Client) FirewallNotEnforcing(ctx context.Context) (string, error) {
+	on, err := c.DatacenterFirewallEnabled(ctx)
+	if err != nil {
+		return "", err
+	}
+	legacy, err := c.NodesWithoutNFTables(ctx)
+	if err != nil {
+		return "", err
+	}
+	var why []string
+	if !on {
+		why = append(why, "the datacenter firewall is switched off (Datacenter > Firewall > Options): no security group, address filter or tenant isolation rule is enforced")
+	}
+	if len(legacy) > 0 {
+		why = append(why, "node "+strings.Join(legacy, ", ")+" runs the legacy iptables firewall (Node > Firewall > Options, nftables: 1), which does not isolate tenant networks")
+	}
+	return strings.Join(why, "; "), nil
 }
 
 func vmFirewallPath(node string, vmid int) string { return qemuPath(node, vmid) + "/firewall" }

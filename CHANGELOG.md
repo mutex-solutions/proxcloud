@@ -27,6 +27,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A site whose Proxmox firewall is not enforcing is reported.** Test connection refuses a cluster whose
+  datacenter firewall is off or whose nodes run the legacy iptables firewall, but only when the provider is saved:
+  switched off later, no security group, address filter or tenant isolation rule was applied and nobody was told.
+  The services sync now reads both on every cycle for every enabled Proxmox provider and stores
+  `config.firewallEnforced {ok, reason, at}` on the provider. A change is one `ERROR` log line
+  (`alert=pve_firewall_not_enforced`) and one audit event (`FIREWALL_NOT_ENFORCED`, then `FIREWALL_ENFORCED` when the
+  site enforces again), not one per pass. The provider's page in the admin console shows a red row with the reason,
+  and the service a project's console reads (`GET /project/{id}/service`) carries `firewallEnforced: {ok, at}`
+  without the reason, for the warning the client console shows from a later change. Nothing is refused and nothing
+  is repaired; a site that cannot be asked keeps its last state; a rule that is not the product's does not change
+  it. A site that enforces sees one new key on its provider and nothing else. `docs/api.md`,
+  `docs/cloud-integration.md`.
+
 - **The billing engine can charge a resource by its running intervals**, for a resource that stops and starts
   while its row lives. Its one user is the function meter (below); a resource that sets none of the new fields is
   charged exactly as before. Three optional fields on a billing resource (`pkg/billingapi/resource.go`), all

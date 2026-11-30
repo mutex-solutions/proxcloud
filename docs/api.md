@@ -362,6 +362,31 @@ several findings puts one on each line of `message`. Rows after `connect` or
 The rows from `version` down exist only in `checks`: they never turn the default
 call into a `400` and never add to `warnings`.
 
+**After the save, the same two reads run on every services sync.** A site passes `firewall-datacenter` and
+`firewall-nodes` once, at Test connection; the switch can be turned off, or a node added on the legacy firewall,
+later. Each sync cycle (15 minutes) reads both again for every enabled Proxmox provider and stores the answer on the
+provider as `config.firewallEnforced`:
+
+```json
+{"ok": false, "reason": "the datacenter firewall is switched off (Datacenter > Firewall > Options): no security group, address filter or tenant isolation rule is enforced", "at": "2026-11-30T10:00:00Z"}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `ok` | `false`: Proxmox enforces no rule on this site, or not on every online node |
+| `reason` | Why, for the operator; it names nodes. Absent when `ok` is `true` |
+| `at` | When the sync last read the site. A site that cannot be asked keeps its last state and its last `at` |
+
+The key is absent until a sync has read the site. The sync is its only writer. A change of `ok` or of `reason` is
+one `ERROR` log line with `alert=pve_firewall_not_enforced` and one audit event `FIREWALL_NOT_ENFORCED` on the provider
+(the reason is its error message); the pass that reads an enforcing site again writes one `FIREWALL_ENFORCED`. A pass
+that reads what the last one read writes only `at`. The check reads the two options and no rule: a rule that is not
+the product's, also one that names an IP set that is gone, does not change the state. Nothing is refused and nothing
+is repaired: servers and groups can still be created on such a site.
+
+A project's console gets the flag without the reason: each Proxmox entry of `GET /api/v1/project/{id}/service`
+carries `firewallEnforced: {"ok": bool, "at": time}` once a sync has read the site, and no such key before.
+
 With `?checks=all` a caller with `admin:service:manage` also gets `bridges`,
 the bridges of every node as `{node, iface, type, cidr, management}`
 (`management`: the bridge carries the node's own address or a default gateway,

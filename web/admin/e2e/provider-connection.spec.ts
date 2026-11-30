@@ -59,3 +59,32 @@ test("a stored Kubernetes provider without an AppProject saves proxcloud-k8s", a
   const [put] = await calls(page, "PUT", "/admin/service/svc-k8s-01")
   expect(put.body.config.argocd.project).toBe("proxcloud-k8s")
 })
+
+// The services sync stores what it read about the site's firewall on the provider (config.firewallEnforced). A site
+// that is not enforcing is a red row on the provider's page with the reason; an enforcing site, and one no sync has
+// read yet, show nothing.
+test("a provider whose site firewall is not enforcing says so, with the reason", async ({ page }) => {
+  const reason = "the datacenter firewall is switched off (Datacenter > Firewall > Options): no security group, address filter or tenant isolation rule is enforced"
+  const svc = (firewallEnforced?: object) => ({
+    id: "svc-fw", name: "Site one", type: "CLOUD", status: "PUBLIC",
+    config: { provider: "proxmox", apiUrl: "https://pve1.example:8006", region: "az1", regions: { az1: { name: "az1" } }, ...(firewallEnforced ? { firewallEnforced } : {}) },
+  })
+  const row = page.getByRole("alert").filter({ hasText: "The firewall of this site is not enforcing" })
+  await page.goto("/system/cloud-providers")
+  await expect(page.getByRole("button", { name: "Add provider" })).toBeVisible()
+
+  await recordCalls(page, { "GET /admin/service/svc-fw": svc({ ok: false, reason, at: "2026-11-30T10:00:00Z" }) })
+  await navigate(page, "/system/cloud-providers/svc-fw")
+  await expect(row).toContainText(reason)
+
+  await page.goto("/system/cloud-providers")
+  await expect(page.getByRole("button", { name: "Add provider" })).toBeVisible()
+  await recordCalls(page, { "GET /admin/service/svc-fw": svc({ ok: true, at: "2026-11-30T10:15:00Z" }) })
+  await navigate(page, "/system/cloud-providers/svc-fw")
+  await expect(page.getByLabel("API URL", { exact: true })).toBeVisible()
+  await expect(row).toHaveCount(0)
+
+  await navigate(page, "/system/cloud-providers/svc-proxmox-01") // the fixture: never read
+  await expect(page.getByLabel("API URL", { exact: true })).toBeVisible()
+  await expect(row).toHaveCount(0)
+})

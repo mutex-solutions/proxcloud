@@ -4,6 +4,32 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-11-30: the services sync reports a site whose firewall is not enforcing (sync job, no new element)
+
+**What changed:** no component, container, route or relation. Component "Sync job" gains one pass per Proxmox
+provider and cycle.
+
+- `pve.Client.FirewallNotEnforcing` (`internal/cloud/pve/firewall.go`) joins the two reads Test connection already
+  makes (`DatacenterFirewallEnabled`, `NodesWithoutNFTables`) into one answer: why the site does not enforce, or "".
+- `syncjob.checkFirewallEnforced` (`internal/cloud/syncjob/job.go`, called from `detectProxmoxCapabilities`) stores
+  it as `config.firewallEnforced {ok, reason, at}` (`externalservice.PVEFirewallEnforced`,
+  `Service.SetPVEFirewallEnforced`: a partial update, as the capabilities). A change is one `ERROR` line
+  (`alert=pve_firewall_not_enforced`) and one audit event (`FIREWALL_NOT_ENFORCED`, `FIREWALL_ENFORCED`); a failed
+  read keeps the last state. It writes nothing to Proxmox.
+- `externalServiceDto` (`internal/platform/project/clientcloud.go`) adds `firewallEnforced {ok, at}` to a Proxmox
+  entry of the service list a project's console reads, without the reason.
+- The admin console's provider page (`CloudProviderDetailPage.tsx`) shows the reason in a red row.
+- Tests: `TestFirewallNotEnforcing`, `TestFirewallStateInTheServiceDTO`, integration
+  `TestSyncReportsASiteWhoseFirewallIsNotEnforcing`, admin e2e `provider-connection.spec.ts`.
+- `docs/api.md`, `docs/cloud-integration.md`, `docs/proxmox-permissions.md`, the admin guide "Connect a cloud".
+
+**Why:** v0.14.0, FW2 (rule A9, the site part). The two conditions were checked once, at Test connection. With the
+datacenter firewall switched off afterwards Proxmox applies no group, no address filter and no isolation rule, and
+neither the operator nor a tenant was told. The state is also what a later change reads before it lets a server's
+outbound traffic be filtered.
+
+**Diagrams updated:** none; no element of C1 to C3 moves (the row "Sync job" of `c3-components.md` names the pass).
+
 ## 2026-11-30: only a platform run stores a function wake token (admin API, no new element)
 
 **What changed:** no component, container, route or relation.

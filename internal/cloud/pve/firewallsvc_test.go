@@ -277,3 +277,66 @@ func TestDeleteProjectSecurityGroups(t *testing.T) {
 		t.Fatalf("calls = %v, want %v", calls, want)
 	}
 }
+
+// TestFirewallNotEnforcing: the site check of the services sync (rule A9). It answers "" only for a site whose
+// datacenter switch is on and whose online nodes all run nftables; a site it could not ask is an error, never "".
+func TestFirewallNotEnforcing(t *testing.T) {
+	type site struct {
+		dc     string            // body of /cluster/firewall/options; "" = the read fails
+		nodes  map[string]string // node -> status
+		nft    map[string]string // node -> body of its firewall options; absent = the read fails
+		want   []string          // what the reason names
+		not    []string          // what it must not name
+		failed bool
+	}
+	on, legacy := `{"data":{"nftables":1}}`, `{"data":{}}`
+	for name, tc := range map[string]site{
+		"enforcing": {dc: `{"data":{"enable":1}}`, nodes: map[string]string{"n1": "online", "n2": "online"}, nft: map[string]string{"n1": on, "n2": on}},
+		"the datacenter switch is off": {dc: `{"data":{"enable":0}}`, nodes: map[string]string{"n1": "online"}, nft: map[string]string{"n1": on},
+			want: []string{"datacenter firewall is switched off"}, not: []string{"n1"}},
+		"the switch was never set": {dc: `{"data":{}}`, nodes: map[string]string{"n1": "online"}, nft: map[string]string{"n1": on},
+			want: []string{"datacenter firewall is switched off"}},
+		"a node on the legacy firewall": {dc: `{"data":{"enable":1}}`, nodes: map[string]string{"n1": "online", "n2": "online"}, nft: map[string]string{"n1": on, "n2": legacy},
+			want: []string{"node n2 ", "legacy iptables"}, not: []string{"datacenter", "n1"}},
+		"both": {dc: `{"data":{"enable":0}}`, nodes: map[string]string{"n1": "online"}, nft: map[string]string{"n1": legacy},
+			want: []string{"datacenter firewall is switched off", "node n1 "}},
+		"an offline node cannot be asked and is skipped": {dc: `{"data":{"enable":1}}`, nodes: map[string]string{"n1": "online", "n2": "offline"}, nft: map[string]string{"n1": on}},
+		"the switch cannot be read":                      {nodes: map[string]string{"n1": "online"}, nft: map[string]string{"n1": on}, failed: true},
+		"a node cannot be read":                          {dc: `{"data":{"enable":1}}`, nodes: map[string]string{"n1": "online", "n2": "online"}, nft: map[string]string{"n1": on}, failed: true},
+	} {
+		routes := map[string]func(http.ResponseWriter, *http.Request){
+			"GET /api2/json/nodes": func(w http.ResponseWriter, r *http.Request) {
+				rows := []string{}
+				for n, st := range tc.nodes {
+					rows = append(rows, fmt.Sprintf(`{"node":%q,"status":%q}`, n, st))
+				}
+				fmt.Fprintf(w, `{"data":[%s]}`, strings.Join(rows, ","))
+			},
+		}
+		if tc.dc != "" {
+			routes["GET /api2/json/cluster/firewall/options"] = func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, tc.dc) }
+		}
+		for n, body := range tc.nft {
+			routes["GET /api2/json/nodes/"+n+"/firewall/options"] = func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }
+		}
+		_, c := fakePVE(t, routes)
+		reason, err := c.FirewallNotEnforcing(context.Background())
+		if (err != nil) != tc.failed || tc.failed && reason != "" {
+			t.Errorf("%s: reason %q, err %v", name, reason, err)
+			continue
+		}
+		if len(tc.want) == 0 && !tc.failed && reason != "" {
+			t.Errorf("%s: an enforcing site answers %q", name, reason)
+		}
+		for _, w := range tc.want {
+			if !strings.Contains(reason, w) {
+				t.Errorf("%s: %q does not say %q", name, reason, w)
+			}
+		}
+		for _, w := range tc.not {
+			if strings.Contains(reason, w) {
+				t.Errorf("%s: %q names %q", name, reason, w)
+			}
+		}
+	}
+}
