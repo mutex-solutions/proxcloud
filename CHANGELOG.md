@@ -303,6 +303,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   badges. Primary buttons are near-black on orange (5.9:1), so the accessibility suites no longer exempt them. Light
   and dark both change; the theme switch is unchanged. The top bar no longer shrinks on pages that scroll.
 
+- **Billing is one page in the customer console** (web/client). The five sidebar entries (Funds, Cards, Billing
+  history, Savings plans, Promotional credits) become one, **Billing**, whose page has a tab for each: Funds, Cards,
+  History, Savings plans, Credits. Each tab keeps its address (`/billing/funds`, `/billing/cards`, `/billing/history`,
+  `/billing/savings`, `/billing/credits`), so saved links, refresh and the back button still work; `/billing` opens
+  Funds. A strip above the tabs shows the balance (with account and promotional credit), the month so far, the
+  month-end estimate and the days of credit left at today's rate, for the whole billing profile; it replaces the
+  three figures that stood on the Funds page. A bill still opens as its own page, with a way back to History. The
+  page links to the organization's spend by project.
+
 - **Compose TLS mode `internal` serves a certificate of the site's own CA, which stays the same** (spike S5,
   finding S0-a; `deploy/compose`). Until now the mode served Traefik's own default certificate: self-signed, with
   none of the portal's hostnames (only `<hash>.traefik.default`), and a new one after each of 3 API restarts on the

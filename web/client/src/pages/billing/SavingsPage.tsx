@@ -3,7 +3,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { CalendarPlus, CreditCard, Landmark, MoreHorizontal, PiggyBank, XCircle } from "lucide-react"
-import { PageHeader } from "@/components/layout/PageHeader"
 import { DataTable, sortableHeader, sortableRightHeader } from "@/components/data-table"
 import { EmptyState } from "@/components/empty-state"
 import { StatusBadge } from "@/components/status-badge"
@@ -27,6 +26,7 @@ import { apiFetch } from "@/lib/api"
 import { fmtDate, fmtMoney, fmtMoneyTight } from "@/lib/format"
 import { useBillingSummary, useProjectId } from "@/lib/hooks"
 import type { Gateway } from "@/lib/types"
+import { BillingSection } from "./BillingLayout"
 import { NewCardDepositDialog, cardGateways } from "./NewCardDepositDialog"
 import { cn } from "@/lib/utils"
 
@@ -93,21 +93,17 @@ export default function SavingsPage() {
 
   if (isLoading || !bp) {
     return (
-      <>
-        <PageHeader title="Savings plans" eyebrow="Billing" />
+      <BillingSection title="Savings plans">
         <Skeleton className="h-64" />
-      </>
+      </BillingSection>
     )
   }
 
   return (
-    <>
-      <PageHeader
-        title="Savings plans"
-        eyebrow="Billing"
-        description="Commit to monthly usage in exchange for a discount on matching resources."
-      />
-
+    <BillingSection
+      title="Savings plans"
+      description="Commit to monthly usage in exchange for a discount on matching resources."
+    >
       {plansLoading ? (
         <Skeleton className="h-40" />
       ) : plansError ? (
@@ -132,7 +128,7 @@ export default function SavingsPage() {
           onOpenChange={(o) => !o && setPurchasing(null)}
         />
       ) : null}
-    </>
+    </BillingSection>
   )
 }
 

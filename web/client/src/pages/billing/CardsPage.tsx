@@ -3,7 +3,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { CreditCard as CreditCardIcon, MoreHorizontal, Plus, Star, Trash2 } from "lucide-react"
-import { PageHeader } from "@/components/layout/PageHeader"
 import { DataTable, sortableHeader } from "@/components/data-table"
 import { EmptyState } from "@/components/empty-state"
 import { Badge } from "@/components/ui/badge"
@@ -19,6 +18,7 @@ import { apiFetch } from "@/lib/api"
 import { fmtDate, fmtMoney } from "@/lib/format"
 import { useBillingSummary, useProjectId } from "@/lib/hooks"
 import type { CreditCard, Gateway } from "@/lib/types"
+import { BillingSection } from "./BillingLayout"
 import {
   GatewaySelect, cardGateways, defaultGatewayId, errMsg, gatewaySlug, useCardElement,
 } from "./NewCardDepositDialog"
@@ -151,17 +151,15 @@ export default function CardsPage() {
   )
 
   return (
-    <>
-      <PageHeader
-        title="Cards"
-        eyebrow="Billing"
-        description="Saved payment cards on this billing profile."
-        actions={
-          <Button size="sm" onClick={() => setAddOpen(true)} disabled={!bp || !cardGws.length}>
-            <Plus className="size-4" /> Add card
-          </Button>
-        }
-      />
+    <BillingSection
+      title="Cards"
+      description="Saved payment cards on this billing profile."
+      actions={
+        <Button size="sm" onClick={() => setAddOpen(true)} disabled={!bp || !cardGws.length}>
+          <Plus className="size-4" /> Add card
+        </Button>
+      }
+    >
 
       {isLoading || !bp ? (
         <Skeleton className="h-64" />
@@ -220,7 +218,7 @@ export default function CardsPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </>
+    </BillingSection>
   )
 }
 

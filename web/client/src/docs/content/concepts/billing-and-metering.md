@@ -14,15 +14,15 @@ When the operator has enabled scheduled billing, recurring producers enqueue wor
 2. Any **savings plan** discount is applied to the usage that matches the plan. The plan's committed amount is a floor — if your matching usage falls below it in a given month, you're billed the committed minimum instead. Upfront savings payments are drawn down against these bills rather than charged again. See [Savings Plans](/docs/guides/savings-plans) for the tiers and terms.
 3. The resulting bill is charged against your account.
 
-Finished bills and the payments that settled them are kept under **Billing → Billing history**.
+Finished bills and the payments that settled them are kept under **Billing → History**.
 
 ## Balance, credits, and how charges are covered
 
-Your account carries a few different pots of value, all visible on **Billing → Funds**:
+Your account carries a few different pots of value, all visible at the top of **Billing**:
 
 - **Balance** — money you've deposited. Deposits are credited here and drawn down by future bills.
 - **Account credit** — credit the operator has granted you.
-- **Promotional credit** — credit from a redeemed promo code (there's a **Promo code** box on the Funds page) or a sign-up/activation bonus.
+- **Promotional credit** — credit from a redeemed promo code (there's a **Promo code** box on the Funds tab) or a sign-up/activation bonus.
 
 A saved card, meanwhile, isn't stored value — it's a way for the platform to charge you directly when that's how your account settles.
 

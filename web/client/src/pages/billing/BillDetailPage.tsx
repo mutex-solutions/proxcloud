@@ -139,7 +139,13 @@ export default function BillDetailPage() {
       <BreadcrumbList>
         <BreadcrumbItem>
           <BreadcrumbLink asChild>
-            <Link to={`/p/${pid}/billing/history`}>Billing history</Link>
+            <Link to={`/p/${pid}/billing`}>Billing</Link>
+          </BreadcrumbLink>
+        </BreadcrumbItem>
+        <BreadcrumbSeparator />
+        <BreadcrumbItem>
+          <BreadcrumbLink asChild>
+            <Link to={`/p/${pid}/billing/history`}>History</Link>
           </BreadcrumbLink>
         </BreadcrumbItem>
         <BreadcrumbSeparator />
@@ -153,7 +159,7 @@ export default function BillDetailPage() {
   if (isLoading || !bp) {
     return (
       <>
-        <PageHeader title="Bill" eyebrow="Billing" breadcrumb={crumbs} />
+        <PageHeader title="Bill" breadcrumb={crumbs} />
         <Skeleton className="h-72" />
       </>
     )
@@ -161,7 +167,7 @@ export default function BillDetailPage() {
   if (error || !bill) {
     return (
       <>
-        <PageHeader title="Bill" eyebrow="Billing" breadcrumb={crumbs} />
+        <PageHeader title="Bill" breadcrumb={crumbs} />
         <div className="rounded-md border bg-muted/40 p-4 text-sm text-muted-foreground">
           {(error as Error | null)?.message ?? "Bill not found."}
         </div>
@@ -209,7 +215,6 @@ export default function BillDetailPage() {
     <>
       <PageHeader
         title={`Bill — ${fmtDate(bill.createdAt)}`}
-        eyebrow="Billing"
         breadcrumb={crumbs}
         description={`Created ${fmtDateTime(bill.createdAt)}`}
         actions={

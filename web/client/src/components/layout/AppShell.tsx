@@ -1,8 +1,8 @@
 import { NavLink, Outlet, useLocation, useNavigate, useParams } from "react-router-dom"
 import {
-  Boxes, BarChart3, BookOpen, Camera, Check, ChevronsUpDown, CreditCard, Database, DatabaseZap, FileClock, FolderKanban, HardDrive,
-  Image, KeyRound, LayoutDashboard, LogOut, Monitor, Moon, Network, Receipt, Scale,
-  ExternalLink, Gift, PiggyBank, Search as SearchIcon, Server, Settings, Shield, ShieldCheck, SquareFunction, SquareTerminal, Sun, UserCircle, Users, Wallet, FolderTree, Globe } from "lucide-react"
+  Boxes, BarChart3, BookOpen, Camera, Check, ChevronsUpDown, Database, DatabaseZap, FileClock, FolderKanban, HardDrive,
+  Image, KeyRound, LayoutDashboard, LogOut, Monitor, Moon, Network, Scale,
+  ExternalLink, Search as SearchIcon, Server, Settings, Shield, ShieldCheck, SquareFunction, SquareTerminal, Sun, UserCircle, Users, Wallet, FolderTree, Globe } from "lucide-react"
 import { useEffect, useState } from "react"
 import { useAuth } from "@/lib/auth"
 import { useCloudFeatures, useFeatures, useLocations, useProjects, useProjectInit, useProjectServices, useUIMenu, type CloudFeature } from "@/lib/hooks"
@@ -86,11 +86,8 @@ function navGroups(pid: string): Group[] {
     {
       label: "Billing",
       items: [
-        { to: `${p}/billing/funds`, label: "Funds", icon: Wallet, feature: "billing" },
-        { to: `${p}/billing/cards`, label: "Cards", icon: CreditCard, feature: "billing" },
-        { to: `${p}/billing/history`, label: "Billing history", icon: Receipt, feature: "billing" },
-        { to: `${p}/billing/savings`, label: "Savings plans", icon: PiggyBank, feature: "billing" },
-        { to: `${p}/billing/credits`, label: "Promotional credits", icon: Gift, feature: "billing" },
+        // One entry: Funds, Cards, History, Savings plans and Credits are tabs of the Billing page.
+        { to: `${p}/billing`, label: "Billing", icon: Wallet, feature: "billing" },
       ],
     },
     {
