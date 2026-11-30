@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **A sandbox's outbound rules from the console and the native API** (plan v0.14.0, FW7;
+- **A sandbox's outbound rules from the console and the native API** (#568, plan v0.14.0, FW7;
   [managed-sandbox.md](docs/managed-sandbox.md#31-the-native-api)). The engine existed and only the E2B-compatible
   API reached it. Now the native create takes `network {allowInternet, allowOut, denyOut}`
   (`allowInternet: false` is "only what `allowOut` names"), the new action `SET_NETWORK` replaces the rules of a
@@ -222,12 +222,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **A sandbox's allow list by domain no longer opens its resolvers on every port** (plan v0.14.0, FW7). With a
+- **A sandbox's allow list by domain no longer opens its resolvers on every port** (#568, plan v0.14.0, FW7). With a
   domain in `allowOut` the sandbox may ask the `dnsServers` (default `8.8.8.8`) directly; the policy opened those
   addresses whole, so `8.8.8.8:443` was reachable behind an allow list. The rule now carries port 53, UDP and TCP,
   and nothing else. This holds for the SDK path and the native path. A sandbox that is already running keeps the
   policy it has until its rules are set again (`PUT /sandboxes/{id}/network`, `SET_NETWORK`) or it is created anew.
-- **The native sandbox create refuses a `network` block it does not fully understand** (plan v0.14.0, FW7). A field
+- **The native sandbox create refuses a `network` block it does not fully understand** (#568, plan v0.14.0, FW7). A field
   it does not know (a misspelt `allowInternet`, an SDK-only field) was ignored and the sandbox started with the open
   internet; it now answers 400. A create without `network`, or with `allowOut`, `denyOut` and `dnsServers` as before,
   is unchanged.

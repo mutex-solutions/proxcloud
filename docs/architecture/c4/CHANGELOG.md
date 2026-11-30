@@ -24,7 +24,7 @@ row, and one narrower rule in the policy the portal already writes.
   `TestSandboxSetNetworkAction`, `web/client/e2e/sandbox-outbound.spec.ts`.
 - `docs/managed-sandbox.md` section 3.1, the console's Sandboxes guide and Sandbox API page.
 
-**Why:** plan v0.14.0, FW7 (egress filtering, the sandbox form). The rules could be set by SDK callers only; a
+**Why:** #568, plan v0.14.0, FW7 (egress filtering, the sandbox form). The rules could be set by SDK callers only; a
 console user could neither ask for "no internet" nor see what a sandbox may reach. The port limit closes a door the
 independent check found: an allow list that names one domain also opened the resolver's address on every port.
 
