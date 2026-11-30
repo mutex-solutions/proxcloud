@@ -227,7 +227,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     rules changed still closes and reloads the list.
   - *A server's outbound traffic*: a **Filter outbound traffic** switch on the Security tab (`SET_EGRESS_POLICY`),
     with the sentence that DNS stays open and answers every name, so data can still leave inside DNS lookups; a
-    filtered server whose last check found it open says that the check wrote the filter back.
+    server set to filtered whose last check did not find it so (`egressEnforced` false) is not called filtered: the
+    tab says each check writes the filter again and to treat its outbound traffic as open until one finds it.
   - *A site whose firewall is not enforcing* (`firewallEnforced.ok` false on the project's service): a banner on
     the security group pages and the server pages, and the switch cannot be turned on there.
   - The networks guide's security group section is rewritten for all of it. Mock e2e with axe in light and dark

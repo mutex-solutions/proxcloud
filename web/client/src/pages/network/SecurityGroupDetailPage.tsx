@@ -118,10 +118,12 @@ function ruleData(form: RuleForm): Record<string, unknown> {
 }
 
 // A rule made in Proxmox with settings the form does not have is deleted here, never edited: the edit would drop them
-// (the API refuses it with 409).
+// (the API refuses most with 409). A protocol outside the form's list (a number such as "6") or a port list is one
+// too: the form would open with no protocol and no ports, and the edit would store the protocol on every port.
 function editable(rule: SgRule): boolean {
   return !!rule.id && !rule.action && rule.enabled !== false && !rule.macro && !rule.source_port && !rule.local_ip_prefix &&
-    !(rule.icmp_type_name && rule.icmp_type === undefined) && (rule.direction === "ingress" || rule.direction === "egress" || !rule.direction)
+    !(rule.icmp_type_name && rule.icmp_type === undefined) && (rule.direction === "ingress" || rule.direction === "egress" || !rule.direction) &&
+    PROTOCOLS.some((p) => p.value === (rule.protocol || "any")) && /^(\d+(:\d+)?)?$/.test(rule.port_range ?? "")
 }
 
 const directionLabel = (d?: string) => (!d || d === "ingress" ? "Inbound" : d === "egress" ? "Outbound" : d)
@@ -179,8 +181,10 @@ export default function SecurityGroupDetailPage() {
   const [editing, setEditing] = useState<SgRule | null>(null)
   const [form, setForm] = useState<RuleForm>(EMPTY_RULE)
   const [ruleError, setRuleError] = useState("")
-  // The answer of the last outbound rule saved: on how many of the group's servers it is enforced.
-  const [egressWarning, setEgressWarning] = useState("")
+  // The answer of the last outbound rule saved: on how many of the group's servers it is enforced. Kept with the
+  // group it was about: a link to another group keeps this page mounted, and the number is not that group's.
+  const [egressAnswer, setEgressAnswer] = useState({ group: "", text: "" })
+  const egressWarning = egressAnswer.group === resourceId ? egressAnswer.text : ""
   const [ruleToDelete, setRuleToDelete] = useState<SgRule | null>(null)
   const openRule = (rule: SgRule | null) => {
     setEditing(rule)
@@ -219,7 +223,7 @@ export default function SecurityGroupDetailPage() {
     onSuccess: (d) => {
       toast.success(editing ? "Rule changed" : "Rule added")
       // Its first sentence ("Enforced on N of M servers that use this group."); the note above says the rest.
-      setEgressWarning(d?.result?.warning ? `${d.result.warning.split(". ")[0].replace(/\.$/, "")}.` : "")
+      setEgressAnswer({ group: resourceId, text: d?.result?.warning ? `${d.result.warning.split(". ")[0].replace(/\.$/, "")}.` : "" })
       setRuleOpen(false)
       refreshRules()
     },

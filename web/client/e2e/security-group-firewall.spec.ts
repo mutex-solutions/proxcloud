@@ -115,12 +115,23 @@ for (const theme of ["light", "dark"]) {
       await axe(page)
       await noSideScroll(page)
       await shot(page, "rules", theme)
+
+      // The link to the remote group keeps this page mounted: that group's page shows its own outbound note and no
+      // "Enforced on" number of the group the rule was saved in. Its rule made in Proxmox with a protocol number
+      // cannot be edited (the form would store TCP on every port), only deleted.
+      await page.getByRole("row", { name: /path MTU from the database/ }).getByRole("link", { name: "servers of db" }).click()
+      await expect(page.getByRole("row", { name: /package mirror/ })).toBeVisible()
+      await expect(page.getByTestId("sg-egress-note")).toBeVisible()
+      await expect(page.getByTestId("sg-egress-enforced")).toHaveCount(0)
+      const byNumber = page.getByRole("row", { name: /ssh by number/ })
+      await expect(byNumber.getByRole("button", { name: "Edit rule" })).toBeDisabled()
+      await expect(byNumber.getByRole("button", { name: "Delete rule" })).toBeEnabled()
     })
 
     test("the project's limits and a member on a network with DHCP are refused in the dialog", async ({ page }) => {
-      // The project holds two groups and six rules of its own (the cluster's group is the platform's).
+      // The project holds two groups and seven rules of its own (the cluster's group is the platform's).
       await page.addInitScript(() => {
-        ;(globalThis as { __mockSgLimits?: unknown }).__mockSgLimits = { groups: 2, rules: 6 }
+        ;(globalThis as { __mockSgLimits?: unknown }).__mockSgLimits = { groups: 2, rules: 7 }
       })
       await page.goto(`${P}/security-groups`)
       await page.getByRole("button", { name: "Create security group" }).first().click()
@@ -136,7 +147,7 @@ for (const theme of ["light", "dark"]) {
       await page.getByRole("button", { name: "Add rule" }).click()
       await dialog.getByLabel("Port from").fill("8080")
       await dialog.getByRole("button", { name: "Add rule" }).click()
-      await expect(dialog.getByRole("alert")).toHaveText("Quota exceeded for securityGroupRules: 6 in use, 1 requested, limit 6")
+      await expect(dialog.getByRole("alert")).toHaveText("Quota exceeded for securityGroupRules: 7 in use, 1 requested, limit 7")
       await expect(dialog.getByLabel("Port from")).toHaveValue("8080")
       await axe(page, '[role="dialog"]')
       await shot(page, "rule-limit", theme)
@@ -172,11 +183,13 @@ for (const theme of ["light", "dark"]) {
       await toggle.click()
       await expect(toggle).not.toBeChecked()
 
-      // Set to deny, and its last check found it open: the page says the filter was written back.
+      // Set to deny, and its last check did not find it filtered: the page does not call it filtered.
       await page.goto(`${P}/servers/res-server-002`)
       await page.getByRole("tab", { name: "Security" }).click()
       await expect(page.getByRole("switch", { name: "Filter outbound traffic" })).toBeChecked()
-      await expect(page.getByTestId("server-outbound-not-enforced")).toContainText("The last check found this server not filtered")
+      await expect(page.getByTestId("server-outbound-state")).toContainText("Asked to be filtered, not confirmed")
+      await expect(page.getByTestId("server-outbound-state")).not.toContainText("Filtered:")
+      await expect(page.getByTestId("server-outbound-not-enforced")).toContainText("treat this server's outbound traffic as open")
       await axe(page)
       await shot(page, "server-outbound-not-enforced", theme)
     })

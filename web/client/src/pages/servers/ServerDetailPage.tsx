@@ -879,9 +879,11 @@ function OutboundCard({
           />
         </div>
         <p data-testid="server-outbound-state">
-          {deny
-            ? "Filtered: this server reaches only what the outbound rules of its security groups name, plus DNS."
-            : "Open: this server can send to any address. The outbound rules of its security groups apply only once the filter is on."}
+          {!deny
+            ? "Open: this server can send to any address. The outbound rules of its security groups apply only once the filter is on."
+            : s.egressEnforced === false
+              ? "Asked to be filtered, not confirmed: the last read of this server did not find its outbound traffic filtered."
+              : "Filtered: this server reaches only what the outbound rules of its security groups name, plus DNS."}
         </p>
         <p className="text-muted-foreground">
           With the filter on, DNS stays open to the resolver the server was given, and DNS answers every name: data can
@@ -889,8 +891,9 @@ function OutboundCard({
         </p>
         {deny && s.egressEnforced === false ? (
           <p role="status" className="font-medium text-destructive" data-testid="server-outbound-not-enforced">
-            The last check found this server not filtered (a restore from a backup, or a change made in Proxmox). The
-            check has written the filter back; the next one, within 15 minutes, confirms it.
+            The last check did not find this server filtered (a restore from a backup, a change made in Proxmox, or a
+            switch that did not finish). Each check writes the filter again; until one finds it in place, treat this
+            server's outbound traffic as open.
           </p>
         ) : null}
         {!deny && notEnforcing ? (

@@ -49,7 +49,7 @@ The rule form asks for:
 
 The pencil on a rule opens the same form on that rule. Saving an edit is one action: the changed rule is added and then the old one is removed, so the traffic the rule allows is not interrupted. The edit sends the whole rule again, its ICMP type and its group included. If someone else changes the group in between, you are told that both rules are there; delete the old one.
 
-The list shows each rule as the firewall holds it. A rule your operator made in Proxmox can be something this form does not make: a **Drop** or **Reject** in the Action column, a rule **switched off** (it filters nothing), a macro, a source port, or a limit to one address on the server's side. Such a rule can be deleted here, not edited: the edit would lose those settings, so the pencil is greyed out. Delete it and add a new rule instead.
+The list shows each rule as the firewall holds it. A rule your operator made in Proxmox can be something this form does not make: a **Drop** or **Reject** in the Action column, a rule **switched off** (it filters nothing), a macro, a source port, a list of ports, a protocol given as a number, or a limit to one address on the server's side. Such a rule can be deleted here, not edited: the edit would lose those settings, so the pencil is greyed out. Delete it and add a new rule instead.
 
 ### Rules by group
 

@@ -382,6 +382,9 @@ export function seedCloudResources(): CloudResource[] {
         security_group_rules: [
           { id: "sgr-5", direction: "ingress", protocol: "tcp", port_range: "5432", remote_ip_prefix: "", remote_group_id: "sg-1", description: "web servers" },
           { id: "sgr-6", direction: "egress", protocol: "tcp", port_range: "443", remote_ip_prefix: "203.0.113.0/24", description: "package mirror" },
+          // Made in Proxmox with the protocol as a number: the form has no such entry, so the console deletes it and
+          // does not edit it (an edit would store TCP on every port).
+          { id: "sgr-7", direction: "ingress", protocol: "6", port_range: "22", remote_ip_prefix: "198.51.100.7", description: "ssh by number" },
         ],
       },
     }),
