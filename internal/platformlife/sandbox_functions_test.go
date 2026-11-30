@@ -297,12 +297,12 @@ func TestFunctionsRenderGolden(t *testing.T) {
 	read := func(in RenderInput) []string {
 		return (&externalservice.ExternalService{Config: map[string]any{"sandbox": SandboxSiteConfig(in)}}).PVESandboxEndpoints()
 	}
-	if got := read(in); !slices.Equal(got, []string{"198.51.100.10:8443"}) || len(read(plain)) != 0 {
+	if got, want := read(in), append(read(plain), "198.51.100.10:8443"); !slices.Equal(got, want) || slices.Contains(read(plain), "198.51.100.10:8443") {
 		t.Errorf("the endpoints the fence opens: %v with functions, %v without", got, read(plain))
 	}
 	shared := sandboxRender(sharedSandbox())
 	shared.Sandbox.Functions = &RenderFunctions{WakeURL: "https://198.51.100.10/api/v1/internal/functions", TokenVersion: "pr-1", PortalAddress: "198.51.100.10", PortalPort: 443}
-	if got := read(shared); len(got) != 0 {
+	if got := read(shared); !slices.Equal(got, read(sandboxRender(sharedSandbox()))) {
 		t.Errorf("shared: the fence opens %v", got)
 	}
 	delete(site, "portal")
@@ -720,14 +720,14 @@ func TestFunctionsPlanRows(t *testing.T) {
 	}
 }
 
-// The move of the sandbox chart from the version without functions to the one with them, from the BOM of the release
-// that first pinned the chart. The two BOMs differ in that chart for every installation; what the move does differs:
+// The move of the sandbox chart from the version without functions to the one with them, from the BOM of 0.12.0, the
+// release a site runs before this one. The two BOMs differ in that chart for every installation; what the move does differs:
 // nothing without sandboxes (no row), the Application's sync with placement shared, the add-on's upgrade inside
 // pc-sandbox with separate. No machine is replaced in any of them, so the separate cluster does not refuse the move.
 func TestSandboxChartMovePlansByPlacement(t *testing.T) {
-	old, ok := Lookup(previousSHA256["0.12.0-rc.1"])
+	old, ok := Lookup(previousSHA256["0.12.0"])
 	if !ok || old.Feature(FeatureSandbox) == nil || old.Feature(FeatureSandbox).Chart.Version != "0.1.0" {
-		t.Fatal("this build does not embed the 0.12.0-rc.1 BOM with sandbox chart 0.1.0")
+		t.Fatal("this build does not embed the 0.12.0 BOM with sandbox chart 0.1.0")
 	}
 	cur := functionsBOM(t)
 	cur.Release = "0.13.0"
@@ -784,9 +784,9 @@ func TestSandboxChartMovePlansByPlacement(t *testing.T) {
 // applied at the new version; with separate the cluster's Application is applied again with the add-on's new version
 // (the run's last act of stage workload-platform), which is the only way the new chart reaches pc-sandbox.
 func TestUpgradeMovesTheSandboxChart(t *testing.T) {
-	old, ok := Lookup(previousSHA256["0.12.0-rc.1"])
+	old, ok := Lookup(previousSHA256["0.12.0"])
 	if !ok {
-		t.Fatal("this build does not embed the 0.12.0-rc.1 BOM")
+		t.Fatal("this build does not embed the 0.12.0 BOM")
 	}
 	for _, placement := range []string{SandboxShared, SandboxSeparate} {
 		t.Run(placement, func(t *testing.T) {

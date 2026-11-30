@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
@@ -19,6 +20,11 @@ import (
 // It keeps every call it gets as the verbs the API server would ask of the caller (calls), which is how the tests
 // hold the service to the rights of its role.
 type fakeAPI struct {
+	// created is the creationTimestamp the cluster tells of a namespace (absent = none); deleting are the namespaces
+	// that are being deleted, and goneAfter how many more reads of one it takes until it is gone.
+	created    map[string]string
+	deleting   map[string]bool
+	goneAfter  map[string]int
 	namespaces map[string]map[string]string
 	quotas     map[string]map[string]any
 	deps       map[string]map[string]any // "ns/name"
@@ -58,6 +64,13 @@ func (f *fakeAPI) EnsureNamespace(_ context.Context, name string, labels, annota
 }
 func (f *fakeAPI) GetNamespace(_ context.Context, name string) (map[string]any, error) {
 	f.did("get", "namespaces (cluster)")
+	if f.deleting[name] {
+		if f.goneAfter[name]--; f.goneAfter[name] < 0 {
+			delete(f.namespaces, name)
+			delete(f.quotas, name)
+			delete(f.deleting, name)
+		}
+	}
 	l, ok := f.namespaces[name]
 	if !ok {
 		return nil, nil
@@ -66,7 +79,11 @@ func (f *fakeAPI) GetNamespace(_ context.Context, name string) (map[string]any, 
 	for k, v := range l {
 		lab[k] = v
 	}
-	return map[string]any{"metadata": map[string]any{"name": name, "labels": lab}}, nil
+	md := map[string]any{"name": name, "labels": lab}
+	if f.deleting[name] {
+		md["deletionTimestamp"] = "2026-11-27T10:00:00Z"
+	}
+	return map[string]any{"metadata": md}, nil
 }
 func (f *fakeAPI) DeleteNamespace(_ context.Context, name string) error {
 	f.did("delete", "namespaces (cluster)")
@@ -83,13 +100,27 @@ func (f *fakeAPI) ListNamespaces(_ context.Context, sel string) ([]map[string]an
 			ok = ok && labels[k] == v
 		}
 		if ok {
-			out = append(out, map[string]any{"metadata": map[string]any{"name": name}})
+			lab := map[string]any{}
+			for k, v := range labels {
+				lab[k] = v
+			}
+			md := map[string]any{"name": name, "labels": lab}
+			if at, dated := f.created[name]; dated {
+				md["creationTimestamp"] = at
+			}
+			if f.deleting[name] {
+				md["deletionTimestamp"] = "2026-11-27T10:00:00Z"
+			}
+			out = append(out, map[string]any{"metadata": md})
 		}
 	}
 	return out, nil
 }
 func (f *fakeAPI) ApplyResourceQuota(_ context.Context, rq map[string]any) error {
 	f.did("apply", "resourcequotas")
+	if ns := digStr(rq, "metadata", "namespace"); f.deleting[ns] {
+		return &kamajik8s.APIError{Status: http.StatusForbidden, Message: "unable to create new content in namespace " + ns + " because it is being terminated"}
+	}
 	f.quotas[digStr(rq, "metadata", "namespace")] = rq
 	return nil
 }
@@ -231,6 +262,33 @@ var testQuota = sandbox.FunctionQuota{Functions: 20, VCPUs: 8, RAMMb: 16384}
 func testService() (*Service, *fakeAPI) {
 	f := newFake()
 	return NewWithAPI(f, testConfig(), testSvc), f
+}
+
+// Namespaces are this service's function namespaces and nothing else: not another service's, not a sandbox
+// namespace, not one whose name is not the namespace of the project it names, not one that is being deleted. The age
+// is the cluster's, and absent when the cluster tells none.
+func TestNamespaces(t *testing.T) {
+	s, f := testService()
+	labels := func(service, project string) map[string]string {
+		return map[string]string{"proxcloud.io/project": project, "proxcloud.io/service": service, "app.kubernetes.io/managed-by": "proxcloud", "proxcloud.io/tenant": "true"}
+	}
+	f.namespaces["fn-p1"] = labels(testSvc, "p1")
+	f.namespaces["fn-p2"] = labels(testSvc, "p2")
+	f.namespaces["fn-p3"] = labels("other", "p3")
+	f.namespaces["sb-p1"] = labels(testSvc, "p1")
+	f.namespaces["fn-p4"] = labels(testSvc, "p5")
+	f.namespaces["fn-p6"] = labels(testSvc, "p6")
+	f.namespaces["fn-p7"] = map[string]string{"proxcloud.io/project": "p7", "proxcloud.io/service": testSvc, "proxcloud.io/tenant": "true"}
+	f.created, f.deleting = map[string]string{"fn-p1": "2026-11-27T09:00:00Z"}, map[string]bool{"fn-p6": true}
+	got, err := s.Namespaces(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.SortFunc(got, func(a, b Namespace) int { return strings.Compare(a.ProjectID, b.ProjectID) })
+	want := []Namespace{{ProjectID: "p1", Created: time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)}, {ProjectID: "p2"}}
+	if len(got) != 2 || got[0].ProjectID != "p1" || !got[0].Created.Equal(want[0].Created) || got[1] != want[1] {
+		t.Fatalf("Namespaces: %+v, want %+v", got, want)
+	}
 }
 
 func testFunction() Function {
@@ -780,16 +838,41 @@ func TestImageDigest(t *testing.T) {
 }
 
 // What the portal's identity may do in a function namespace is the chart's ClusterRole proxcloud-function-namespace,
-// held to these verbs. Everything the service does on the cluster, in the whole life of a function with secrets and
-// registry credentials, is among them: in particular it never reads a Secret, never deletes one, never watches, and
-// never reads a scale.
+// held to these verbs (functionRoleRules in internal/cloud/sandbox/chart_functions_test.go is the same list, read
+// from the chart's render). Everything the service does on the cluster, in the whole life of a function with secrets
+// and registry credentials, is among them, and each of them is something it does: in particular it never reads a
+// Secret, never deletes one, never watches, never reads a scale, and reads neither a single pod nor a quota.
 var roleVerbs = map[string][]string{
 	"deployments":       {"get", "list", "create", "patch", "delete"},
 	"deployments/scale": {"patch"},
 	"secrets":           {"create", "patch"},
-	"pods":              {"get", "list"},
+	"pods":              {"list"},
 	"pods/log":          {"get"},
-	"resourcequotas":    {"get", "list", "create", "patch"},
+	"resourcequotas":    {"create", "patch"},
+}
+
+// A namespace that is being deleted, as the platform's sweep leaves it, takes no new object: EnsureNamespace waits
+// until it is gone and makes it again, with its quota. It does not wait past its caller's deadline.
+func TestEnsureNamespaceWaitsForADeleteToFinish(t *testing.T) {
+	s, f := testService()
+	ctx := context.Background()
+	labels := map[string]string{"proxcloud.io/project": "p1", "proxcloud.io/service": testSvc, "app.kubernetes.io/managed-by": "proxcloud", "proxcloud.io/tenant": "true"}
+	f.namespaces["fn-p1"], f.deleting, f.goneAfter = labels, map[string]bool{"fn-p1": true}, map[string]int{"fn-p1": 1}
+	if err := s.EnsureNamespace(ctx, "p1", testQuota); err != nil {
+		t.Fatalf("made while the namespace was being deleted: %v", err)
+	}
+	if f.deleting["fn-p1"] || f.namespaces["fn-p1"]["proxcloud.io/function-tenant"] != "true" || f.quotas["fn-p1"] == nil {
+		t.Fatalf("the namespace after the wait: deleting %v, labels %v, quota %v", f.deleting["fn-p1"], f.namespaces["fn-p1"], f.quotas["fn-p1"])
+	}
+
+	// One that never goes: the caller's deadline ends the wait, and nothing is written into it.
+	f.deleting["fn-p1"], f.goneAfter["fn-p1"] = true, 1000
+	delete(f.quotas, "fn-p1")
+	short, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	if err := s.EnsureNamespace(short, "p1", testQuota); !errors.Is(err, context.DeadlineExceeded) || f.quotas["fn-p1"] != nil {
+		t.Fatalf("a namespace that stays in deletion: err %v, quota %v", err, f.quotas["fn-p1"])
+	}
 }
 
 func lifecycle(t *testing.T, s *Service, f *fakeAPI) {
@@ -812,6 +895,7 @@ func lifecycle(t *testing.T, s *Service, f *fakeAPI) {
 		func() error { _, err := s.List(ctx, "p1"); return err },
 		func() error { _, err := s.ListAll(ctx); return err },
 		func() error { _, err := s.Logs(ctx, "p1", testID, 10); return err },
+		func() error { _, err := s.Namespaces(ctx); return err }, // the platform's sweep of function namespaces
 		func() error { return s.Delete(ctx, "p1", testID) },
 		func() error { return s.Delete(ctx, "p1", testID) }, // again: already gone
 		func() error { return s.DeleteNamespace(ctx, "p1") },
@@ -854,6 +938,13 @@ func TestClusterCallsAreTheRolesVerbs(t *testing.T) {
 			if !used[w] && !(w == "list deployments" && !shared && used["list deployments (cluster)"]) {
 				t.Errorf("shared=%v: the lifecycle never did %q", shared, w)
 			}
+		}
+		granted := 0
+		for _, verbs := range roleVerbs {
+			granted += len(verbs)
+		}
+		if granted != len(want) {
+			t.Errorf("the role grants %d verbs and the lifecycle needs %d: every right of the role is one the service uses", granted, len(want))
 		}
 		if shared && used["list deployments (cluster)"] {
 			t.Error("a shared cluster was asked for every Deployment on it")

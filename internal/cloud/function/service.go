@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
@@ -85,6 +86,10 @@ func (s *Service) owns(obj map[string]any, projectID string) bool {
 		digStr(obj, "metadata", "labels", sandbox.LabelProject) == projectID
 }
 
+// namespaceGoneWait is how long EnsureNamespace waits for a namespace that is being deleted to be gone, looking every
+// namespaceGonePoll. An empty function namespace takes seconds.
+const namespaceGoneWait, namespaceGonePoll = 30 * time.Second, time.Second
+
 // EnsureNamespace creates/labels fn-<projectId> and applies its ResourceQuota with the project's limits q.
 // Idempotent; run before a project's first function and whenever its limits change. The namespace carries the tenant
 // label every tenant namespace carries (sandbox.LabelTenant: the pod policy and the egress guardrail) and
@@ -93,8 +98,28 @@ func (s *Service) owns(obj map[string]any, projectID string) bool {
 // role: its rights in a function namespace hold no exec and no sandbox kind.
 //
 // No registry credential is copied into the namespace: a function pulls with its own (BuildPullSecret) or with none.
+//
+// A namespace that is being deleted (the platform's sweep took it a moment ago) takes no new object: the call waits
+// until it is gone, up to namespaceGoneWait, and makes it again.
 func (s *Service) EnsureNamespace(ctx context.Context, projectID string, q sandbox.FunctionQuota) error {
 	ns := NamespaceFor(projectID)
+	for waited := time.Duration(0); ; waited += namespaceGonePoll {
+		obj, err := s.api.GetNamespace(ctx, ns)
+		if err != nil {
+			return err
+		}
+		if obj == nil || dig(obj, "metadata", "deletionTimestamp") == nil {
+			break
+		}
+		if waited >= namespaceGoneWait {
+			return fmt.Errorf("function: namespace %s is still being deleted", ns)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(namespaceGonePoll):
+		}
+	}
 	if err := sandbox.EnsureTenantNamespace(ctx, s.api, s.cfg.Shared, s.serviceID, projectID, ns, sandbox.FunctionRole, map[string]string{LabelTenant: "true"}); err != nil {
 		return err
 	}
@@ -526,6 +551,33 @@ func (s *Service) ListAll(ctx context.Context) (map[string]Deployed, error) {
 		if ValidID(id) && digStr(it, "metadata", "namespace") == NamespaceFor(project) && s.owns(it, project) && dig(it, "metadata", "deletionTimestamp") == nil {
 			out[id] = Deployed{ProjectID: project, Status: statusOf(it)}
 		}
+	}
+	return out, nil
+}
+
+// Namespace is one function namespace of this service found on the cluster.
+type Namespace struct {
+	ProjectID string
+	// Created is when the cluster made it; zero when the cluster told none.
+	Created time.Time
+}
+
+// Namespaces returns the function namespaces of this service on the cluster (fn-<projectId>, owned by this service,
+// not being deleted): what the platform's records are swept against, since a namespace whose project and functions
+// are gone holds nothing ListAll would return.
+func (s *Service) Namespaces(ctx context.Context) ([]Namespace, error) {
+	items, err := s.api.ListNamespaces(ctx, sandbox.LabelTenant+"=true,"+sandbox.LabelService+"="+s.serviceID)
+	if err != nil {
+		return nil, err
+	}
+	var out []Namespace
+	for _, it := range items {
+		project := digStr(it, "metadata", "labels", sandbox.LabelProject)
+		if project == "" || digStr(it, "metadata", "name") != NamespaceFor(project) || !s.owns(it, project) || dig(it, "metadata", "deletionTimestamp") != nil {
+			continue
+		}
+		created, _ := time.Parse(time.RFC3339, digStr(it, "metadata", "creationTimestamp"))
+		out = append(out, Namespace{ProjectID: project, Created: created})
 	}
 	return out, nil
 }

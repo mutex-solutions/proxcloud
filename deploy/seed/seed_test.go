@@ -43,3 +43,25 @@ func TestDefaultQuotaMatchesSeedOperator(t *testing.T) {
 		t.Fatalf("seed-operator.py %v, seed.go %v", py, DefaultQuota)
 	}
 }
+
+// seed-operator.py writes the rules of the per-minute types into a seeded site's plan: the sandbox and the function
+// rules carry the price decided on 2026-11-28, and a type missing here is a type the site bills nothing for.
+func TestSeedOperatorRuleTypes(t *testing.T) {
+	src, err := os.ReadFile("seed-operator.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?s)\nRULE_TYPES = \{(.*?)\}`).FindSubmatch(src)
+	if m == nil {
+		t.Fatal("RULE_TYPES not found in seed-operator.py")
+	}
+	types := map[string]bool{}
+	for _, q := range regexp.MustCompile(`"([a-z_]+)"`).FindAllSubmatch(m[1], -1) {
+		types[string(q[1])] = true
+	}
+	for _, want := range []string{"sandbox", "sandbox_snapshot", "function"} {
+		if !types[want] {
+			t.Errorf("RULE_TYPES %v has no %q", types, want)
+		}
+	}
+}

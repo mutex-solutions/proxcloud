@@ -44,6 +44,8 @@ const (
 	CodeSandboxAccessFailed = "sandbox_access_failed"
 
 	resourcesFinalizer = "resources-finalizer.argocd.argoproj.io"
+	// refreshAnnotation asks ArgoCD's controller for a comparison of the Application now ("normal": no new render).
+	refreshAnnotation = "argocd.argoproj.io/refresh"
 )
 
 // sandboxAppName is the Application of the sandbox chart on the platform cluster (shared).
@@ -73,22 +75,16 @@ func (x *acq) platformVnet(ctx context.Context) (zone, vnet string, err error) {
 	return "", "", nil
 }
 
-// sandboxAccess runs at the start of stage 7.
-func (x *acq) sandboxAccess(ctx context.Context, seed *kamajik8s.Client) error {
-	sp, built := x.in.Spec, x.in.Status.Sandbox
-	want := sp.sandboxMode()
+// sandboxRefusal is why a run does not go on with what the settings say of sandboxes (nil: it does). It only reads.
+// Stage validate asks it before anything is written, and stage 7 again (sandboxAccess): a provider set live while the
+// run was on its way is still refused there.
+func (x *acq) sandboxRefusal(ctx context.Context) error {
+	built, want := x.in.Status.Sandbox, x.in.Spec.sandboxMode()
 	switch {
 	case want == "" && built == nil:
 		return nil
 	case want == "":
-		if err := x.sandboxOffAllowed(ctx); err != nil {
-			return err
-		}
-		// Before the cluster goes: no function may stay recorded as running on it.
-		if err := x.endFunctions(ctx); err != nil {
-			return err
-		}
-		return x.sandboxAppsGone(ctx, seed, built.Placement)
+		return x.sandboxOffAllowed(ctx)
 	case built != nil && built.Placement != want:
 		return permanent(CodeSandboxRefused, "A run built sandboxes with placement %s and the settings say %s. Nothing was changed. Set spec.sandbox.placement off and apply, then set %s.", built.Placement, want, want)
 	case x.full.Feature(FeatureSandbox) == nil:
@@ -96,6 +92,7 @@ func (x *acq) sandboxAccess(ctx context.Context, seed *kamajik8s.Client) error {
 	}
 	// A record written past the save (which refuses both): functions under a chart without them, or a portal URL that
 	// is none. Before anything is built, as for the chart itself.
+	sp := x.in.Spec
 	if why := functionsChartProblem(sp, x.full); why != "" {
 		return permanent(CodeSandboxRefused, "%s. Nothing was changed.", why)
 	}
@@ -104,14 +101,35 @@ func (x *acq) sandboxAccess(ctx context.Context, seed *kamajik8s.Client) error {
 			return permanent(CodeSandboxRefused, "spec.sandbox.functions.portalURL %q is not the portal's URL as sandbox-proxy reaches it (with placement separate: an IPv4 address). Nothing was changed.", shownURL(fn.PortalURL))
 		}
 	}
+	return nil
+}
+
+// sandboxAccess runs at the start of stage 7.
+func (x *acq) sandboxAccess(ctx context.Context, seed *kamajik8s.Client) error {
+	sp, built := x.in.Spec, x.in.Status.Sandbox
+	want := sp.sandboxMode()
+	if err := x.sandboxRefusal(ctx); err != nil || want == "" && built == nil {
+		return err
+	}
+	if want == "" {
+		// Before the cluster goes: no function may stay recorded as running on it.
+		if err := x.endFunctions(ctx); err != nil {
+			return err
+		}
+		return x.sandboxAppsGone(ctx, seed, built.Placement)
+	}
 	if err := x.functionsOff(ctx); err != nil {
 		return err
 	}
 	if err := x.check(ctx); err != nil {
 		return err
 	}
-	if err := x.portal.CreatePool(ctx, pve.SandboxPool, "ProxCloud sandbox machines (not tenant)"); err != nil {
-		return classify(CodeSandboxAccessFailed, err)
+	// Created only when the list does not name it: the stage passes here at every look, and Proxmox answers the create
+	// of a pool that exists with a 500 in the node's log. A list that fails proves nothing: the create is sent.
+	if pools, err := x.portal.ListPools(ctx); err != nil || !slices.ContainsFunc(pools, func(p pve.PoolInfo) bool { return p.PoolID == pve.SandboxPool }) {
+		if err := x.portal.CreatePool(ctx, pve.SandboxPool, "ProxCloud sandbox machines (not tenant)"); err != nil {
+			return classify(CodeSandboxAccessFailed, err)
+		}
 	}
 	// The record first: a Remove or an off after a run that failed further on knows what to take away.
 	sb := sp.Sandbox
@@ -131,16 +149,20 @@ func (x *acq) sandboxAccess(ctx context.Context, seed *kamajik8s.Client) error {
 			return err
 		}
 	}
-	// The provider's sandbox network and pool before any sandbox machine exists: the next provider sync writes the
-	// isolation rules of the range. The fence pass itself starts once stage register has stored the identity it
-	// reads the Nodes with (the sandbox chart makes it); until then the sync writes no VM firewall and every machine
-	// keeps its unsecured taint, so no sandbox runs on one. On a later apply the identity is stored already, and a
-	// new machine is fenced by the next sync after its clone.
+	// The provider's sandbox network and pool before any sandbox machine exists, and with them the isolation rules of
+	// the range, written here and read back (sandboxIsolation): no machine is made behind rules that are not there,
+	// and the installation's own Check does not fail until some provider sync. The fence pass itself starts once
+	// stage register has stored the identity it reads the Nodes with (the sandbox chart makes it); until then the
+	// sync writes no VM firewall and every machine keeps its unsecured taint, so no sandbox runs on one. On a later
+	// apply the identity is stored already, and a new machine is fenced by the next sync after its clone.
 	if err := x.sandboxSite(ctx, ""); err != nil {
 		return err
 	}
+	if err := x.sandboxIsolation(ctx); err != nil {
+		return err
+	}
 	if want == SandboxShared {
-		// Written at every apply, so a row deleted by hand comes back.
+		// Looked at at every apply and written when it is missing, so a row deleted by hand comes back.
 		return asAccess(x.portal.SetSandboxPoolAccess(ctx, false))
 	}
 	if x.sec.Sandbox != nil {
@@ -151,8 +173,9 @@ func (x *acq) sandboxAccess(ctx context.Context, seed *kamajik8s.Client) error {
 	if scope.Zone, scope.Vnet, err = x.platformVnet(ctx); err != nil {
 		return classify(CodeSandboxAccessFailed, err)
 	}
-	// A token an earlier attempt made and could not store has a secret nobody holds: it goes first.
-	if err := x.portal.RevokeClusterTokens(ctx, SandboxClusterName); err != nil {
+	// A token an earlier attempt made and could not store has a secret nobody holds: it goes first, when there is one
+	// (a delete of a token that does not exist is a 500 in the node's log).
+	if err := x.portal.RevokeStaleClusterTokens(ctx, SandboxClusterName); err != nil {
 		return classify(CodeSandboxAccessFailed, err)
 	}
 	t, err := x.portal.MintClusterTokens(ctx, SandboxClusterName, scope)
@@ -183,10 +206,30 @@ func asAccess(err error) error {
 // platform's Applications have none and a plain delete would leave every object) or the sandbox cluster's (separate:
 // Cluster API deletes its machines before the Application goes). Needs the platform cluster's Kamaji and Cluster API
 // alive for separate, which is why it comes before anything else of the stage.
+//
+// The access on Proxmox is taken away after this wait and not during it. Machines gone is not enough to take the
+// separate cluster's token: CAPMOX is understood to open the Proxmox API with it at every look at the ProxmoxCluster
+// and the ProxmoxMachines, their deletion included (read from its source, not tried on a lab), so a token revoked
+// before their finalizers are off could leave them, the namespace and the Application in deletion for good. And the record that drives the rest of the off (the namespace,
+// the provider's settings, the pool) is what removeSandboxAccess deletes last. So the wait itself is shortened
+// instead: ArgoCD is asked to look again (refreshAnnotation).
 func (x *acq) sandboxAppsGone(ctx context.Context, seed *kamajik8s.Client, placement string) error {
 	name, ns := x.sandboxAppName(), sandboxNamespace
 	if placement == SandboxSeparate {
 		name, ns = SandboxClusterName, SandboxClusterName
+	}
+	if placement == SandboxShared {
+		// The projects' namespaces first, while the sandbox chart still runs (sandboxProjectNamespacesGone). A platform
+		// cluster that is not there holds none.
+		wl, err := x.workload(ctx, seed)
+		if err != nil {
+			return err
+		}
+		if wl != nil {
+			if err := x.sandboxProjectNamespacesGone(ctx, wl); err != nil {
+				return err
+			}
+		}
 	}
 	app, err := seed.GetApplication(ctx, argoNamespace, name)
 	if err != nil && !kamajik8s.NotFound(err) {
@@ -204,6 +247,17 @@ func (x *acq) sandboxAppsGone(ctx context.Context, seed *kamajik8s.Client, place
 			if err := seed.DeleteApplication(ctx, argoNamespace, name); err != nil && !kamajik8s.NotFound(err) {
 				return classify(CodeSeedAPIUnreachable, err)
 			}
+		} else if str(app, "metadata", "annotations", refreshAnnotation) == "" {
+			// ArgoCD is asked to look at the Application again, once per look of its own (it takes the annotation off
+			// when it has): on the lab the Application of pc-sandbox stayed 4 min 40 s after the last object it deployed
+			// was gone, until ArgoCD's next look by itself, and the token, its rows and the pool lived that long.
+			if err := x.check(ctx); err != nil {
+				return err
+			}
+			patch := map[string]any{"metadata": map[string]any{"annotations": map[string]any{refreshAnnotation: "normal"}}}
+			if _, err := seed.MergePatchCR(ctx, argoGroup, argoVersion, "applications", argoNamespace, name, patch); err != nil && !kamajik8s.NotFound(err) {
+				return classify(CodeSeedAPIUnreachable, err)
+			}
 		}
 		return waiting(CodeMachineDeleteStuck, "Sandboxes are switched off: ArgoCD is deleting what Application %s deployed, and the run goes on when it is gone.", name)
 	}
@@ -214,6 +268,9 @@ func (x *acq) sandboxAppsGone(ctx context.Context, seed *kamajik8s.Client, place
 	// The namespace holds what the run wrote beside the chart: the proxy's certificate, the cluster's Proxmox token.
 	if err := wl.DeleteNamespace(ctx, ns); err != nil && !kamajik8s.NotFound(err) {
 		return classify(CodeWorkloadUnreachable, err)
+	}
+	if placement == SandboxShared {
+		return x.sandboxCRDsGone(ctx, wl)
 	}
 	return nil
 }
@@ -252,12 +309,25 @@ func (x *acq) removeSandboxAccess(ctx context.Context) error {
 	if err := x.check(ctx); err != nil {
 		return err
 	}
+	// No sandbox machine is left, so nothing of a tenant's runs any more: the sandbox provider loses its identity and
+	// is marked as having no placement (SandboxProviderOff). Not earlier: until here its cluster may still run a
+	// sandbox, and a project's teardown must keep failing on a cluster it cannot ask.
+	if x.r.SandboxOff != nil {
+		if err := x.r.SandboxOff(ctx, x.in.ID, time.Now().UTC()); err != nil {
+			return classify(CodeSandboxAccessFailed, err)
+		}
+	}
 	// The provider stops naming the pool and the range first, so no sync fences on while the rest goes; then the
-	// firewall generations of the pool, which no pass would sweep any more.
+	// isolation rules follow the provider (the range's DROPs and ACCEPTs go, read back before anything else is
+	// recorded: left to "the next provider sync" they failed the Check and stopped the next run); then the firewall
+	// generations of the pool, which no pass would sweep any more.
 	if x.r.SandboxSite != nil {
 		if err := sandboxSiteErr(x.r.SandboxSite(ctx, x.in, &SandboxSite{Range: built.NodeRange})); err != nil {
 			return err
 		}
+	}
+	if err := x.sandboxIsolation(ctx); err != nil {
+		return err
 	}
 	if err := (&pve.Service{C: x.portal}).RemoveSandboxFirewall(ctx, pve.SandboxPool); err != nil {
 		return classify(CodeSandboxAccessFailed, err)
@@ -286,10 +356,12 @@ func (x *acq) removeSandboxAccess(ctx context.Context) error {
 
 // sandboxCertificate writes, with placement shared, the Secret sandbox-proxy reads its wildcard certificate from,
 // before the wave of the sandbox chart: the chart mounts it, and its Deployment never becomes available without
-// (separate: sandboxCluster writes it inside pc-sandbox). The run makes a self-signed one (and a new one for another
-// domain or 30 days before it ends); its key is sealed, the certificate is in the status for clients to trust. An
-// operator's certificate (tls.mode secret) has no route that stores it yet: the save refuses it (SandboxProblems),
-// and a record that names it all the same stops in applySandboxTLS.
+// (separate: sandboxCluster writes it inside pc-sandbox). The run makes a self-signed one, and a new one when it does
+// not keep the stored one (certificateProblem: another domain, 30 days before it ends, or the shape 0.12.0-rc.1 and
+// rc.2 made, which strict clients refuse); its key is sealed, the certificate is in the status for clients to trust.
+// Nothing but a run renews it: a platform that is never applied keeps its certificate until it ends. An operator's
+// certificate (tls.mode secret) has no route that stores it yet: the save refuses it (SandboxProblems), and a record
+// that names it all the same stops in applySandboxTLS.
 func (x *acq) sandboxCertificate(ctx context.Context, wl *kamajik8s.Client) error {
 	if x.in.Spec.sandboxMode() != SandboxShared {
 		return nil
@@ -305,7 +377,10 @@ func (x *acq) applySandboxTLS(ctx context.Context, wl *kamajik8s.Client) error {
 		return permanent(CodeSandboxRefused, "spec.sandbox.tls.mode is secret and no certificate of the operator's is stored: this release has no route that stores one. Set tls.mode selfsigned, then apply again.")
 	}
 	cert, key := x.sec.SandboxTLSCert, x.sec.SandboxTLSKey
-	if !certificateFor(cert, sb.Domain, time.Now().AddDate(0, 0, 30)) || key == "" {
+	if why := sandboxCertificateProblem(cert, sb.Domain); why != "" || key == "" {
+		if cert != "" {
+			x.r.Log.Info("platform run: the sandbox certificate is replaced, clients must fetch the new one", "run", x.runID, "reason", why)
+		}
 		var err error
 		if cert, key, err = selfSignedWildcard(sb.Domain, time.Now().UTC()); err != nil {
 			return permanent(CodeSandboxRefused, "The certificate of sandbox-proxy could not be made: %s", clip(err.Error()))
@@ -337,8 +412,32 @@ func classifyNil(code string, err error) error {
 	return classify(code, err)
 }
 
+// sandboxCertYears is how long a certificate of selfSignedWildcard lives. sandboxCertRenewDays before its end a run
+// makes a new one, and the plan says so from that day on.
+const (
+	sandboxCertYears     = 5
+	sandboxCertRenewDays = 30
+)
+
 // selfSignedWildcard is a certificate for domain and *.domain that is its own issuer (ECDSA P-256, five years): the
-// one file a client of a lab adds to its trust store.
+// one file a client adds to its trust store, and the one sandbox-proxy serves.
+//
+// It is a server certificate and not a certificate authority (CA false, digitalSignature, serverAuth). 0.12.0-rc.1
+// and rc.2 marked it as an authority (CA true, keyCertSign): a TLS library that follows the rules to the letter
+// (rustls: the E2B Python SDK from 2.36.0 on) refuses an authority's certificate from a server
+// ("CaUsedAsEndEntity"), while OpenSSL and Go take it. Both take this shape, pinned by the same file.
+//
+// One certificate and not an authority with a certificate signed by it, because of how it reaches its users: one PEM
+// in status.sandbox.certificate, downloaded from the Ready card and handed to tenants, who add it to their trust
+// store. An authority would let a later certificate come without a new file, but nothing renews between applies and
+// the next one is five years away.
+//
+// What the key of this file can sign for a client that trusts the file depends on the client's library. OpenSSL, Go
+// and Node refuse a certificate for another name signed with it ("invalid CA certificate"), where they took one
+// signed with the key of rc.2's. rustls does not read the authority mark of a certificate it is told to trust: for
+// the SDK's transport the file vouches for whatever its key signs, as rc.2's did for every client. The key is in the
+// Secret sandbox-proxy reads. An authority whose key stays sealed in the record, with a certificate of its own for
+// the proxy, would close that for rustls too; this function does not make one.
 func selfSignedWildcard(domain string, now time.Time) (certPEM, keyPEM string, err error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -350,9 +449,9 @@ func selfSignedWildcard(domain string, now time.Time) (certPEM, keyPEM string, e
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber: serial, Subject: pkix.Name{CommonName: "*." + domain}, DNSNames: []string{"*." + domain, domain},
-		NotBefore: now.Add(-time.Hour), NotAfter: now.AddDate(5, 0, 0),
-		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		BasicConstraintsValid: true, IsCA: true,
+		NotBefore: now.Add(-time.Hour), NotAfter: now.AddDate(sandboxCertYears, 0, 0),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true, IsCA: false,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
@@ -365,14 +464,31 @@ func selfSignedWildcard(domain string, now time.Time) (certPEM, keyPEM string, e
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})), nil
 }
 
-// certificateFor reports a PEM certificate that names *.domain and is still valid at until.
-func certificateFor(certPEM, domain string, until time.Time) bool {
+// certificateProblem says why a run does not keep certPEM as the certificate of *.domain, in words a plan row can
+// carry ("" = it keeps it): it is marked as a certificate authority (the shape of 0.12.0-rc.1 and rc.2, see
+// selfSignedWildcard), it names another domain, or it is no longer valid at until.
+func certificateProblem(certPEM, domain string, until time.Time) string {
 	block, _ := pem.Decode([]byte(certPEM))
 	if block == nil {
-		return false
+		return "it cannot be read"
 	}
 	c, err := x509.ParseCertificate(block.Bytes)
-	return err == nil && slices.Contains(c.DNSNames, "*."+domain) && c.NotAfter.After(until)
+	switch {
+	case err != nil:
+		return "it cannot be read"
+	case c.IsCA:
+		return "it is marked as a certificate authority, which a client with a strict TLS library (the E2B Python SDK from 2.36.0 on) refuses from a server"
+	case !slices.Contains(c.DNSNames, "*."+domain):
+		return "it does not name *." + domain
+	case !c.NotAfter.After(until):
+		return "it ends on " + c.NotAfter.UTC().Format(time.DateOnly)
+	}
+	return ""
+}
+
+// sandboxCertificateProblem is certificateProblem as a run and a plan ask it now.
+func sandboxCertificateProblem(certPEM, domain string) string {
+	return certificateProblem(certPEM, domain, time.Now().AddDate(0, 0, sandboxCertRenewDays))
 }
 
 // sandboxCluster builds, with placement separate, the cluster pc-sandbox once the platform cluster's waves are done:
@@ -439,11 +555,39 @@ func (x *acq) sandboxCluster(ctx context.Context, seed, wl *kamajik8s.Client) er
 		}
 	}
 	if running != total || len(machines) != total {
+		// The machines are cloned, booted and joined on this stage's time, and what the stage had left when it came
+		// here is a wave's 20 minutes (waveStall) less the last wave: 8.5 minutes went to two machines on the lab
+		// (drill E4-C), and a slower store, a larger image or more machines take longer. They get the time stage
+		// cluster gives the platform's own machines and the shared group's, once for a run, from the first look that
+		// finds one missing.
+		if x.receipt().SandboxMachinesAt == nil {
+			now := time.Now().UTC()
+			d := now.Add(sandboxMachinesStall)
+			if err := x.save(ctx, func(run *Run, _ *Installation, _ *Secrets) {
+				s := &run.Stages[x.si]
+				if s.Receipt == nil {
+					s.Receipt = &StageReceipt{}
+				}
+				s.Receipt.SandboxMachinesAt, s.LastProgressAt, s.Deadline = &now, &now, &d
+			}); err != nil {
+				return err
+			}
+		}
 		return waiting(CodeControlPlaneTimeout, "The sandbox cluster %s: %d of %d machines are Running (%d exist).", SandboxClusterName, running, total, len(machines))
 	}
 	if st := x.in.Status.Sandbox; st != nil && st.BuiltAt == nil {
+		// What is waited for next starts only now: Cilium on the new nodes, then the next try of the sandbox chart,
+		// which was refused while Cilium's CRDs were missing. The add-on controller tries a failed release again with
+		// growing gaps, and at the latest when its cache resyncs, every 10 minutes by its default, which the platform
+		// does not change (CAAPH v0.6.4, main.go --sync-period; read, not measured). So that wait gets a wave's time,
+		// counted from here and not from the machines' own deadline, once for a build: BuiltAt is set here and kept
+		// until sandboxes are switched off.
 		now := time.Now().UTC()
-		if err := x.save(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.Sandbox.BuiltAt = &now }); err != nil {
+		d := now.Add(waveStall)
+		if err := x.save(ctx, func(run *Run, in *Installation, _ *Secrets) {
+			in.Status.Sandbox.BuiltAt = &now
+			run.Stages[x.si].LastProgressAt, run.Stages[x.si].Deadline = &now, &d
+		}); err != nil {
 			return err
 		}
 	}
@@ -452,6 +596,13 @@ func (x *acq) sandboxCluster(ctx context.Context, seed, wl *kamajik8s.Client) er
 	_, _, err = x.sandboxKubeconfigs(ctx, wl)
 	return sandboxStarting(err)
 }
+
+// sandboxMachinesStall is how long stage workload-platform waits for the machines of the separate sandbox cluster to
+// be Running, from its first look that finds one missing: the deadline of stage cluster, which builds the platform's
+// own machines and the shared group's (stageDefs; TestSeparateSandboxWaitStartsAgainWhenItsMachinesRun holds the two
+// equal). With the last wave before it and the sandbox chart after it, each waveStall at most, a first build of
+// separate may keep the stage for 100 minutes before it fails; on the lab the machines took 8.5.
+const sandboxMachinesStall = 60 * time.Minute
 
 // sandboxStarting makes a failed call to the API of pc-sandbox a wait: its control plane was made minutes ago, and
 // an API that does not answer yet is no reason to spend the stage's retries. The stage's deadline still ends it.

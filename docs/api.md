@@ -408,6 +408,41 @@ appliances have let go of it. A refusal such as `Quota exceeded for floatingIps:
 names the same five. `network.networks` is the networks figure. When the allocations cannot be read the answer
 carries no `network` and a line in `warnings`.
 
+On a sandbox service the answer also carries `functions: {limits: {functions, vcpus, ramMb}, usage: {functions,
+vcpus, ramMb}}`: the project's function quota in force there and what its functions hold of it. The usage is
+reserved, not measured: `cpuMillis` and `memoryMi` times `maxInstances` of every function, running or not
+([managed-functions.md](managed-functions.md#quota)). Absent where the service offers no functions and holds none
+of the project.
+
+Functions: `/api/v1/project/{id}/functions` (list, create), `/functions/{fn}` (get, `PATCH`, `DELETE`),
+`/functions/{fn}/deployments`, `/functions/{fn}/rollback` (`{deploymentId, registryAuth?}`),
+`/functions/{fn}/action` (`{action: suspend|resume}`) and `/functions/{fn}/logs?tail=`; reads need
+`project:cloud_resource:read`, everything else `project:cloud_resource:manage`. **No sandbox provider can have
+functions switched on in this release** (the gate below cannot hold), so a read answers an empty list and every
+other route but `DELETE` answers `403 functions are not offered here` (`503 functions are not configured` in a
+portal without a function service; `503` for whatever starts usage while the job scheduler is off). The bodies, the statuses, what is refused as not offered (`gpu`, `source`, `exposure: public`,
+`publicRateLimit`, `domains`: `400`), the write-only `secrets` and `registryAuth` (`503` and nothing stored without
+the portal's encryption key), the quota (`429`) and the off states are in
+[managed-functions.md](managed-functions.md). The operator sets a project's function quota with
+`PUT /api/v1/admin/project/{id}/function-quota` (`{functions, vcpus, ramMb}`, each a non-negative integer and
+optional; an empty body removes it; `ADMIN_PROJECT_UPDATE`). It is a document of its own:
+`PUT /api/v1/admin/project/{id}/quota` refuses the keys `functions`, `functionVcpus`, `functionRamMb` and
+`functionQuota` (`400`), because a key there that is not a sandbox key turns the project's quota into a Proxmox
+quota in which every absent key is unlimited. A save of a sandbox provider with
+`config.sandbox.functions.enabled: true` is accepted only through the functions gate, whatever its status: the
+job scheduler on, a sealing key, a `sandbox-proxy` of the provider that reported to this portal in the last 90
+seconds (asked at the save that switches the block on), billing not the external provider; otherwise `409`
+naming the row. `POST /api/v1/admin/service/{id}/sandbox/release-check` lists the rows (`function-scheduler`,
+`function-sealing-key`, `function-proxy`, `function-billing`, and the warning `function-price`) after the
+provider's release gates, where the provider holds a function wake token or has the block on
+([managed-functions.md](managed-functions.md#switching-functions-on)).
+
+`sandbox-proxy` calls two routes with the provider's function wake token (`secret.functionWakeToken`, a bearer;
+no user credential): `POST /api/v1/internal/functions/{functionID}/wake` (`200 {functionID, instances}`, `401`,
+`404`, `403`, `409`, `429`, `503`) and `POST /api/v1/internal/functions/activity` (`{ids, every, replica,
+partial, load}`, `204`). They are not for tenants or operators
+([managed-functions.md](managed-functions.md#the-two-routes-sandbox-proxy-calls)).
+
 Cloud service selection: the project cloud routes (`/project/{id}/cloud`, its
 actions and deletes, `quota-usage`, `gpu-capacity`, `public-networks`, the S3
 key routes) run against the service named by the `x-service-id` header (with
@@ -910,7 +945,7 @@ are several, `errors.details.problems`.
   changes nothing. No answer quotes the line.
 - `POST /installations/{id}/preflight`: read-only, not audited; `{ok, checks}`
   with rows `flags`, `scheduler` (a `warn` that says what tenants miss and the command that turns the job scheduler
-  on; absent while it runs), `spec`, `network`, `bridge`, `isolation`, `tenant-network`, `tenant-path`, `csi-vmid`, `sandbox` (present while `spec.sandbox` asks for sandboxes: whether the portal token can make pool `proxcloud-sbx` and open it for the sandbox machines, and whether the pool is free; a warning when the ACL row of a built shared group is gone), `credentials`, `machines`, `nodes`, `certificates`, `capacity`,
+  on; `ok` while it runs), `spec`, `network`, `bridge`, `isolation`, `tenant-network`, `tenant-path`, `csi-vmid`, `sandbox` (present while `spec.sandbox` asks for sandboxes: whether the portal token can make pool `proxcloud-sbx` and open it for the sandbox machines, and whether the pool is free; a warning when the ACL row of a built shared group is gone), `credentials`, `machines`, `nodes`, `certificates`, `capacity`,
   `privileges:capi`, `privileges:csi`, `privileges:kubemint`, `mint-scope`, `pool-fence`,
   `token-scope`, `iso-store-visibility`, `boot-iso-grant`, `boot-iso`, `placement`, `boot-store`,
   `pve-api-rule`, `seed-backup`, `argocd-access` and `images`. `argocd-access` is present while the spec has
@@ -972,6 +1007,8 @@ are several, `errors.details.problems`.
   `warn` with one line per VM that is stopped (start it in Proxmox, `qm start <vmid>`) or that has no
   `onboot` (the next apply sets it, or `qm set <vmid> --onboot 1`) or that the token could not read (the
   other VMs are still listed), or when the pools could not be read.
+  `isolation` is a warning, never a failure, when the rules in place differ from the provider's settings only in
+  what names the installation's own sandbox range: a run writes those itself where it adds or removes the range.
   `isolation` fails, naming the CIDRs missing from `blockedCidrs` (a save of
   the installation adds them), when
   the seed, the API VIP or the node range is outside the blocked and management
@@ -1040,6 +1077,10 @@ are several, `errors.details.problems`.
   `{name: "sandbox-pool", class: "site"}` and `{name: "sandbox-access", class: "site"}` while `spec.sandbox` differs
   from what a run built (adding lists the machines per node, the pool and the ACL row or token; `to: "off"` lists what
   is deleted; another placement than the built one is `class: "refused"` with `blocking`),
+  `{cluster, name: "sandbox-certificate", from, to, stage: "workload-platform", impact}` (no `class`) while the
+  certificate a run made for sandbox-proxy (`status.sandbox.certificate`) is one the next apply replaces: marked as
+  a certificate authority (made by 0.12.0-rc.1 or rc.2), for another domain than `spec.sandbox.domain`, or within 30
+  days of its end; `impact` gives the reason and says that clients must fetch the new certificate,
   `{cluster, name: "sandbox-functions", from, to, class: "chart", stage: "workload-platform", impact}` while the
   settings ask for functions or a run built them (`to: "on (<portalURL>)"` lists what is rendered, the wake token and,
   with `separate`, the address the fence opens; on an installation with functions the row is always there, because
@@ -1191,11 +1232,15 @@ are several, `errors.details.problems`.
   Stage 9 fails with `argocd_address_unavailable` when the spec names an ArgoCD address and MetalLB did not give it
   to the platform cluster's `argocd-server` Service before the wave's deadline; the message names the Service that
   holds it when one does.
-  Stage 7 fails with `sandbox_refused` when the settings ask for another placement than the one a run built, the
-  run's BOM has no sandbox chart, the settings ask for functions under a sandbox chart without them, functions are
-  switched off while the sandbox provider holds a function, or a run must end the functions' running intervals and
-  this build has no way to, and with `sandbox_access_failed` when Proxmox refuses the pool, the ACL row or the
-  token of the sandbox machines; nothing of the cluster was changed in either case.
+  A run fails with `sandbox_refused` when the settings ask for another placement than the one a run built, the
+  run's BOM has no sandbox chart, the settings ask for functions under a sandbox chart without them, or the settings
+  switch sandboxes off while their provider is live. It is refused at stage 1, before anything is written, and the
+  installation keeps the phase it had (`ready` stays `ready`); a provider set live while the run was on its way is
+  refused at stage 7, and the installation reads `failed` like after any other failed run. Stage 7 also fails with
+  `sandbox_refused` when functions are switched off while the sandbox provider holds a function, or a run must end
+  the functions' running intervals and this build has no way to, and with `sandbox_access_failed` when Proxmox
+  refuses the pool, the ACL row or the token of the sandbox machines; nothing of the cluster was changed in either
+  case.
   An upgrade run has `fromBom`; its codes `unexpected_rollout`, `capacity_short` and `rollout_stalled` (stage 7) and
   `tenants_unhealthy` (stage 9, and stage 7 between two units of a replacement of machines) are in
   [managed-services.md](managed-services.md#upgrade-between-boms).

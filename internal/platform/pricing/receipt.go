@@ -52,3 +52,15 @@ func (r *Repo) WithChargeReceipt(ctx context.Context, profile, unit string, cuto
 		return err
 	})
 }
+
+// cycleCharged reports whether a pass inside the cycle committed for the profile: a month pass from
+// the cycle's first day, a minute or hour pass after its start (the one at the start closed the month
+// before, the one at the end closes this one). Those are the passes that open the cycle's bill, so
+// without one the cycle never had a bill. Only the durable charge writes receipts; for any other
+// caller this is false. Runs in the caller's transaction, after PrepareCharges.
+func (r *Repo) cycleCharged(ctx context.Context, profile string, cycleStart, cycleEnd time.Time) (bool, error) {
+	return r.db.C("billingChargeReceipt").Exists(ctx, pgdoc.M{"billingProfileId": profile, "$or": []pgdoc.M{
+		{"timeUnit": TimeUnitMonth, "cycleAt": pgdoc.M{"$gte": cycleStart, "$lt": cycleEnd}},
+		{"timeUnit": pgdoc.M{"$in": []string{TimeUnitMinute, TimeUnitHour}}, "cycleAt": pgdoc.M{"$gt": cycleStart, "$lt": cycleEnd}},
+	}})
+}

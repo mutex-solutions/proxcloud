@@ -22,6 +22,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/templateupdates"
 )
 
@@ -1192,6 +1193,10 @@ func (x *acq) cluster(ctx context.Context) error {
 		note += machineNote + appNote
 		return waiting(CodeControlPlaneTimeout, "%d of %d machines are Running (%d exist); control plane initialized: %t.%s", running, total, len(machines), initialized, clip(note))
 	}
+	// After an off of the shared group: what neither ArgoCD nor Cluster API takes away, before the access goes.
+	if err := x.sandboxGroupGone(ctx, seed); err != nil {
+		return err
+	}
 	if err := x.sandboxSettled(ctx); err != nil {
 		return err
 	}
@@ -2067,6 +2072,10 @@ func AdoptProvider(rows []map[string]any, body map[string]any) (map[string]any, 
 			at = next
 		}
 		at[path[len(path)-1]] = v
+	}
+	// Sandboxes are built again: the row has a placement, and the caller stores its kubeconfig (SandboxProviderOff).
+	if sb, ok := dig(found, "config", "sandbox").(map[string]any); ok {
+		delete(sb, externalservice.SandboxOffSinceKey)
 	}
 	offered, _ := dig(body, "config", "cluster", "versions").(map[string]any)
 	for version, line := range offered {

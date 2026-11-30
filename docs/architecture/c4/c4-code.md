@@ -133,8 +133,8 @@ separate; fixture tests never power off a real node or call external mail.
 | `durablejobs.EnqueueTx` | Same `pgdoc.WithTx` business transaction, fixed kinds, bounded immutable payload and unique kind/key; rollback has no accepted work. |
 | `ClaimKinds`, `Renew`, `Retry`, `Complete` | DB-clock due/expiry, SKIP LOCKED; UUID owner + increasing epoch + unexpired CAS; post-row-lock fresh time check. Unsupported provider-mode jobs remain untouched. |
 | `Worker.Run` | Bounded concurrency/poll, SQL-only handler deadline and cancellation; final expiry rolls back all effects, retry jitter/attempt bounds/dead letters. |
-| `Cycle`, `WithChargeReceipt`, `ChargeBillingResources` | Frozen original cadence/cutoff, one existing profile money lock and joined whole-profile transaction across all services. Retained receipt prevents business-commit-before-ACK duplicate money/units; issued cycles never reopen. |
-| `Engine.At`, `advanceWatermark`, `getTimeUnitsDiff` | Per-call original clock (no shared engine mutation), no accrual past cutoff/deletion or watermark rewind. Current cache/pricing are not historical snapshots. |
+| `Cycle`, `WithChargeReceipt`, `ChargeBillingResources` | Frozen original cadence/cutoff, one existing profile money lock and joined whole-profile transaction across all services. Retained receipt prevents business-commit-before-ACK duplicate money/units; issued cycles never reopen. The closing pass never opens a bill: a gone bill of a cycle a pass inside it charged (it has a receipt) requires reconciliation, a cycle nothing charged has nothing to close and the pass succeeds. |
+| `Engine.At`, `advanceWatermark`, `getTimeUnitsDiff` | Per-call original clock (no shared engine mutation), no accrual past cutoff/deletion or watermark rewind. Current cache/pricing are not historical snapshots. A resource that reports the start of its running interval (`ChargeFrom`) is counted from the later of the watermark and that start, so idle time between two intervals is not accrued. |
 | `BillSendService.SetChargeBacklog` | Under primary profile money lock defer on original-cycle pending/running/dead jobs; a post-issuance late publish requires reconciliation instead of invoice mutation. |
 | Admin durable status/replay | Existing primary RBAC first; history only may use read pool, always marked lag-tolerant. Replay validates fixed original payload and atomically writes operator audit; no arbitrary code/payload editing. |
 
@@ -469,10 +469,18 @@ sequenceDiagram
    `buildStorage`, `portal`; `ExternalService.PVESandboxEndpoints`), one address and port per rule: such an endpoint
    may sit on a management network (the lab's build bucket does), and the DROP would otherwise undo the VM
    firewall's opening. An endpoint inside `cidrPool` or an operator `blockedCidrs` range is never opened. The isolation
-   gate reads these as part of the exact rule set.
+   gate reads these as part of the exact rule set. Below the endpoints and still above the two DROPs, only for a
+   provider whose `config.sandbox` names `controlPlane` and `peers` (a sandbox group of a managed platform's cluster,
+   whose API address and node range are blocked networks): one `FORWARD ACCEPT` from `<sandboxCidrs>` per flow of
+   `pve.clusterFlows` (TCP 6443 to the API address; TCP 6443, UDP 8472, TCP 4240 and ICMP to the peers), the same
+   list the workers' VM firewall is rendered from (`pve.SandboxClusterAllow`, through
+   `ExternalService.PVESandboxEndpoints`). `FORWARD` only: the destinations are guests, and no port of a node opens.
+   A flow into `cidrPool` is never opened.
 
 **Layer 1, the sandbox workers' VM firewall** (`internal/cloud/pve/sandboxfw.go`, `syncjob/sandboxfw.go`, provider
-`config.sandbox`). The rules above see routed traffic only. Every VM of the sandbox pool also gets `firewall=1` on each
+`config.sandbox`). The rules above see routed traffic, and on a node with `net.bridge.bridge-nf-call-iptables` at 1
+(the legacy firewall sets it; a node moved to nftables keeps it until its next boot) also the frames bridged between
+two guests of one bridge. Every VM of the sandbox pool also gets `firewall=1` on each
 NIC, VM options `policy_in`/`policy_out` `DROP` with `ipfilter` and `macfilter`, and as its only rule a reference to a
 cluster security group `sbx<pool hash><content hash>` whose rules all ACCEPT: its control plane's API and konnectivity
 ports, DNS to the configured resolvers, VXLAN, Cilium health, MetalLB memberlist and the kubelet between workers (IP set
@@ -482,7 +490,8 @@ registry's address and port alone (SB6a), with `config.sandbox.buildStorage` TCP
 address and port alone (SB6b), with `config.sandbox.portal` TCP out to the portal API for wakes (SB7), and the
 internet (IP set `<group>-o`: everything minus the private
 ranges, the management networks, every node address, the sandbox's SNAT address, `blockedCidrs`, `cidrPool`, the
-sandbox subnet and the control plane). With every
+sandbox subnet and the control plane) over TCP on every port but 25 (`1:24,26:65535`: no direct SMTP from a worker),
+UDP and ICMP, as three rules and no other IP protocol. With every
 rule an ACCEPT under DROP policies, no order or partial write opens anything; a changed set is a new generation that
 workers move to before the old one is deleted. `ipfilter-net0` is the worker range until its Node joins, then pinned
 to the Node's address once (read only while the worker is tainted, never followed after) plus the MetalLB range. The
@@ -715,12 +724,13 @@ flowchart TB
 | `Service.chargeBillingResource` | `billingjob.go:128` | Per provider: resolve resources, select plans and rules, rate |
 | `Service.billingResources` | `billingjob.go:252` | Every active project of the profile bound to the provider |
 | `GetBillingResources`, `stampResourceValues` | `internal/cloud/billingresource/billingresource.go:26`, `:55` | Cache rows to billing resources via the type registry; stamps region, service id, createdAt |
-| Registry | `cmd/api/main.go:511` | Server (with its snapshots and protection), volume, floating IP, image, K8s cluster, DB cluster, bucket, share, sandbox, sandbox snapshot. A load balancer bills as the VM, disk and address it is made of |
+| Registry | `cmd/api/main.go` (`billingRegistry`) | Server (with its snapshots and protection), volume, floating IP, image, K8s cluster, DB cluster, bucket, share, sandbox, sandbox snapshot, function. A load balancer bills as the VM, disk and address it is made of |
+| `FunctionProvider.GetBillingInformation` | `internal/cloud/billingresource/function.go` | `function` unit charged by its running intervals: `chargeFrom` = the interval's start, `variableRate`, the ended intervals as `earlierInterval` resources, not eligible until a start is seen serving, nothing for an interval that ended before the cycle; a stale sandbox provider's function time is written off in `Service.billingResources` |
 | `ServerProvider.GetBillingInformation` | `internal/cloud/billingresource/server.go:34` | `instance` unit (flavor, GPU) plus `instance_traffic` unit; not billed in DELETED, ERROR, UNKNOWN, BUILD |
 | `SelectPricePlansForService`, `ApplicableRules` | `internal/platform/pricing/planselect.go:46`, `:60` | Profile plans plus public plans for the provider, filtered by time unit |
-| `ChargeBillingResources` | `internal/platform/pricing/charge.go:26` | Under the profile lock: current bill, created on demand, rate each resource, adjustments, save |
+| `ChargeBillingResources` | `internal/platform/pricing/charge.go:39` | Under the profile lock: current bill, created on demand (never by the pass closing the month), rate each resource, adjustments, save |
 | `Engine.ApplyPricePlanRules` | `internal/platform/pricing/engine.go:30` | Filters, tiers, modifiers per rule |
-| `SaveChargingToBill`, `getTimeUnitsDiff` | `internal/platform/pricing/bill_build.go:28`, `:155` | Bill item upsert; units elapsed since the last rating |
+| `SaveChargingToBill`, `getTimeUnitsDiff` | `internal/platform/pricing/bill_build.go:35`, `:213` | Bill item upsert; units elapsed since the last rating, or since the start of the resource's running interval when it reports one |
 | `Service.billAdjuster` | `billingjob.go:165` | Savings-contract discounts and price-adjustment rules after rating |
 
 ```mermaid
@@ -804,7 +814,9 @@ as 300 s; stock defaults do not guarantee the longer wait. [Compatibility limits
 | `Job.SandboxReleaseGates` | `internal/cloud/syncjob/sandboxgate.go` | NodeRestriction, isolation and fence, read through the Proxmox provider of the workers (`config.sandbox.proxmoxServiceId`) |
 | `probeNodeRestriction` | `sandboxgate.go` | Two dry-run Node creates impersonating a node: plain must pass, with a `node-restriction.kubernetes.io/` label must be refused by NodeRestriction |
 | `Service.CheckSandboxIsolation` | `internal/cloud/pve/network.go` | Datacenter firewall on and this portal's isolation DROPs exactly those `ReconcileIsolation` writes for `sandboxCidrs` |
-| `Service.CheckSandboxFence` | `internal/cloud/pve/sandboxfw.go` | Read-only: the current generation's sets and group exist unchanged, every untainted Node is a pool VM whose firewall reads back in place and whose filter is pinned to its address |
+| `Service.WriteProviderIsolation` | `internal/cloud/pve/network.go` | The provider-wide isolation set for a config, with no project and none of the provider-level sync's refusals, read back from the cluster firewall (`ErrIsolationNotInPlace`); nothing written when the set is in place; rules of other owners untouched |
+| `acq.sandboxIsolation` | `internal/platformlife/sandbox_provider.go` | A platform run's own write of that set, under the SDN apply lock, right after it added the sandbox range to the provider (stage `cluster`) or took it away (off, Remove) |
+| `Service.CheckSandboxFence` | `internal/cloud/pve/sandboxfw.go` | Read-only: the current generation's sets and group exist unchanged, every untainted Node is a pool VM whose firewall reads back in place and whose filter is pinned to its address; and `sandboxReach`: no enabled `FORWARD` rule of the cluster firewall, first match first, drops a flow of `clusterFlows` before an ACCEPT covers it (computed from the rule list by `forwardVerdict`, no probe) |
 | `Handler.DeleteProjectSandboxes` | `cloud_sandbox.go` | D9: called by `billingCloudSuspender` on suspend; deletes every live sandbox and ends its row |
 | `Handler.teardownSandboxes` | `cloud_sandbox.go` | Project deletion: delete, end and archive every sandbox row, then `DeleteProjectNamespace` |
 

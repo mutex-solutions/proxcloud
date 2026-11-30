@@ -177,6 +177,10 @@ assert "outside" in f.sandbox_net_problem(dict(sbx, gateway="10.111.0.1"), "10.1
 assert "nodes" in f.sandbox_net_problem(dict(sbx, nodes="10.110.0.1-10.110.0.9"), "10.100.0.0/16")  # holds the gateway
 assert "metallb" in f.sandbox_net_problem(dict(sbx, metallb="10.111.0.200-10.111.0.209"), "10.100.0.0/16")
 assert "metallb" in f.sandbox_net_problem(dict(sbx, metallb=""), "10.100.0.0/16")
+# The node range holds every machine of both groups (the system group is always built): ten addresses, ten machines.
+assert f.sandbox_net_problem(sbx, "10.100.0.0/16", None, 10) == ""
+short = f.sandbox_net_problem(sbx, "10.100.0.0/16", None, 11)
+assert "holds 10 addresses and the cluster has 11 machines" in short and "sandbox.system_nodes.count" in short, short
 # Nor any other network the isolation rules or the guardrail rely on: a services network equal to the sandbox subnet
 # would cut tenants off their control planes, a blocked or public one would cut it off the nodes.
 avoid = {"services.network": "10.110.0.1/24", "network.blocked_cidrs": [], "network.public.cidr": ""}
