@@ -425,7 +425,7 @@ portal without a function service; `503` for whatever starts usage while the job
 the portal's encryption key), the quota (`429`) and the off states are in
 [managed-functions.md](managed-functions.md). The operator sets a project's function quota with
 `PUT /api/v1/admin/project/{id}/function-quota` (`{functions, vcpus, ramMb}`, each a non-negative integer and
-optional; an empty body removes it; `ADMIN_PROJECT_UPDATE`). It is a document of its own:
+optional, at most 10000, 100000 and 1073741824 (`400` above); an empty body removes it; `ADMIN_PROJECT_UPDATE`). It is a document of its own:
 `PUT /api/v1/admin/project/{id}/quota` refuses the keys `functions`, `functionVcpus`, `functionRamMb` and
 `functionQuota` (`400`), because a key there that is not a sandbox key turns the project's quota into a Proxmox
 quota in which every absent key is unlimited. A save of a sandbox provider with

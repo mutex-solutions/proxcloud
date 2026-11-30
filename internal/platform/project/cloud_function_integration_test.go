@@ -842,6 +842,186 @@ func TestFunctionKeepsWhatRan(t *testing.T) {
 	}
 }
 
+// A suspended function deploys nothing. A rollout at zero instances finishes at once, so a deployment or rollback of a
+// suspended function would become the serving one without ever running (an image that never pulls, no digest
+// recorded). Both answer 409 until the function is resumed; a change of the scale settings alone is taken. A suspend
+// and a rollout claim never cross, in either order.
+func TestFunctionSuspendedDeploysNothing(t *testing.T) {
+	e := newFnEnv(t)
+	base := "/project/p/functions/"
+	id := e.ready(`{"name":"api","image":"nginx:1"}`)
+	if code, _ := e.raw("owner-p", "PATCH", base+id, `{"env":{"A":"1"}}`); code != 200 || !e.settle(id, false) {
+		t.Fatalf("second deployment: %d", code)
+	}
+	first, good := e.deployments(id)[1].ID, e.fn(id).CurrentDeploymentID
+	if code, body := e.raw("owner-p", "POST", base+id+"/action", `{"action":"suspend"}`); code != 200 {
+		t.Fatalf("suspend: %d %s", code, body)
+	}
+	applies := e.cluster.calls["ApplyCR"]
+	for _, c := range [][3]string{
+		{"PATCH", base + id, `{"image":"bad:1"}`},
+		{"POST", base + id + "/rollback", `{"deploymentId":"` + first + `"}`},
+	} {
+		if code, body := e.raw("owner-p", c[0], c[1], c[2]); code != 409 || !strings.Contains(body, "resume it first") {
+			t.Errorf("%s %s while suspended: %d %s, want 409", c[0], c[1], code, body)
+		}
+	}
+	fn := e.fn(id)
+	if fn.DeployingID != "" || fn.CurrentDeploymentID != good || fn.Image != "nginx:1" || len(e.deployments(id)) != 2 ||
+		e.cluster.calls["ApplyCR"] != applies || depImage(e.cluster.get("fn-p", id)) != "nginx:1" {
+		t.Fatalf("a refused deployment changed the function: %+v, %d deployments", fn, len(e.deployments(id)))
+	}
+	if code, data := e.call("owner-p", "PATCH", base+id, `{"idleSeconds":120}`); code != 200 || data["idleSeconds"] != float64(120) || data["suspended"] != true {
+		t.Fatalf("a change of the scale settings while suspended: %d %v", code, data)
+	}
+	// A rollout built on a copy read before the suspend is not claimed.
+	stale := e.fn(id)
+	stale.Suspended = false
+	snap := stale.Snapshot
+	snap.Image = "nginx:3"
+	if err := e.h.startDeployment(e.ctx, e.fs(), &stale, snap, 0, nil, nil, nil); !errors.Is(err, errFunctionSuspended) {
+		t.Fatalf("a rollout claimed over a suspend: %v, want errFunctionSuspended", err)
+	}
+	if fn := e.fn(id); fn.DeployingID != "" || len(e.deployments(id)) != 2 || e.cluster.calls["ApplyCR"] != applies {
+		t.Fatalf("a refused claim changed the function: %+v", fn)
+	}
+
+	// Resumed, a deployment rolls out on one warm instance and serves.
+	if code, body := e.raw("owner-p", "POST", base+id+"/action", `{"action":"resume"}`); code != 200 {
+		t.Fatalf("resume: %d %s", code, body)
+	}
+	if code, data := e.call("owner-p", "PATCH", base+id, `{"image":"nginx:2"}`); code != 200 || data["status"] != fnDeploying || e.cluster.replicas("fn-p", id) != 1 {
+		t.Fatalf("a deployment after resume: %d %v, %d instances", code, data, e.cluster.replicas("fn-p", id))
+	}
+	if !e.settle(id, false) || e.fn(id).Image != "nginx:2" || e.deployments(id)[0].ImageDigest == "" {
+		t.Fatalf("after resume: %+v", e.fn(id))
+	}
+
+	// A suspend that read the function before a rollout claimed it does not land on that rollout.
+	build, calls := e.h.functionFor, 0
+	e.h.functionFor = func(es *externalservice.ExternalService) (*function.Service, error) {
+		// The first call resolves the caller's location, the second follows functionOf's read of the function.
+		if calls++; calls == 2 {
+			if _, err := e.h.fns.SetByID(e.ctx, id, pgdoc.M{"deployingId": "claimed"}, nil); err != nil {
+				t.Error(err)
+			}
+		}
+		return build(es)
+	}
+	code, body := e.raw("owner-p", "POST", base+id+"/action", `{"action":"suspend"}`)
+	e.h.functionFor = build
+	if calls != 2 {
+		t.Fatalf("the claim was not taken between the read and the suspend (%d builds)", calls)
+	}
+	if fn := e.fn(id); code != 409 || !strings.Contains(body, "already in progress") || fn.Suspended {
+		t.Fatalf("a suspend over a claimed rollout: %d %s, suspended %v", code, body, fn.Suspended)
+	}
+}
+
+// A rollback is held to the provider's per-function limits of today, as an update is: after the operator lowers
+// maxCpuMillis, neither an update nor a rollback deploys the old size. A rollback to a size within them still runs.
+func TestFunctionRollbackHeldToTodaysLimits(t *testing.T) {
+	e := newFnEnv(t)
+	e.set(map[string]any{"maxCpuMillis": 2000})
+	path := "/project/p/functions/"
+	id := e.ready(`{"name":"api","image":"nginx:1","cpuMillis":1000}`)
+	if code, _ := e.raw("owner-p", "PATCH", path+id, `{"cpuMillis":250}`); code != 200 || !e.settle(id, false) {
+		t.Fatalf("shrink: %d", code)
+	}
+	big := e.deployments(id)[1].ID
+	if code, _ := e.raw("owner-p", "PATCH", path+id, `{"cpuMillis":500}`); code != 200 || !e.settle(id, false) {
+		t.Fatalf("grow: %d", code)
+	}
+	small := e.deployments(id)[1].ID
+	e.set(map[string]any{"maxCpuMillis": 500})
+	if code, body := e.raw("owner-p", "PATCH", path+id, `{"cpuMillis":1000}`); code != 400 || !strings.Contains(body, "cpuMillis must be one of 250, 500") {
+		t.Errorf("an update to 1000m under maxCpuMillis 500: %d %s, want 400", code, body)
+	}
+	code, body := e.raw("owner-p", "POST", path+id+"/rollback", `{"deploymentId":"`+big+`"}`)
+	if code != 400 || !strings.Contains(body, "above this location's limits now: cpuMillis must be one of 250, 500") {
+		t.Errorf("a rollback to a 1000m deployment under maxCpuMillis 500: %d %s, want 400", code, body)
+	}
+	if fn := e.fn(id); fn.DeployingID != "" || fn.CPUMillis != 500 || len(e.deployments(id)) != 3 {
+		t.Fatalf("a refused rollback changed the function: %+v", fn)
+	}
+	if code, body := e.raw("owner-p", "POST", path+id+"/rollback", `{"deploymentId":"`+small+`"}`); code != 200 || !e.settle(id, false) || e.fn(id).CPUMillis != 250 {
+		t.Fatalf("a rollback within today's limits: %d %s", code, body)
+	}
+}
+
+// A member whose organization role holds project:cloud_resource:read and nothing else: every read answers, with env
+// values blanked and no secret value; every change is 403 and changes nothing. (The tests' "reader" has no role at
+// all, so it is refused even the reads: it cannot tell the two permissions apart.)
+func TestFunctionReadOnlyMember(t *testing.T) {
+	e := newFnEnv(t)
+	if err := e.db.C("roleDefinition").Ensure(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.C("roleDefinition").InsertOne(e.ctx, pgdoc.M{"_id": "r1", "organizationId": "org", "name": "VIEWER", "permissions": []string{"project:cloud_resource:read"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.C("organization_members").InsertOne(e.ctx, pgdoc.M{"_id": "m1", "organizationId": "org", "sub": "viewer", "roles": []string{"VIEWER"}}); err != nil {
+		t.Fatal(err)
+	}
+	e.project(pgdoc.M{"memberships": []any{map[string]any{"sub": "owner-p", "role": RoleOwner}, map[string]any{"sub": "viewer", "role": RoleMember}}})
+	id := e.ready(`{"name":"api","image":"nginx:1","env":{"PLAIN":"envvalue-123"},"secrets":{"TOKEN":"secretvalue-456"}}`)
+	if code, _ := e.raw("owner-p", "PATCH", "/project/p/functions/"+id, `{"env":{"PLAIN":"envvalue-789"}}`); code != 200 || !e.settle(id, false) {
+		t.Fatalf("second deployment: %d", code)
+	}
+	first := e.deployments(id)[1].ID
+	base := "/project/p/functions"
+	for _, path := range []string{base, base + "/" + id, base + "/" + id + "/deployments", base + "/" + id + "/logs"} {
+		code, body := e.raw("viewer", "GET", path, "")
+		if code != 200 {
+			t.Errorf("viewer GET %s: %d %s, want 200", path, code, body)
+		}
+		if strings.Contains(body, "envvalue-") || strings.Contains(body, "secretvalue-") {
+			t.Errorf("viewer GET %s shows a value: %s", path, body)
+		}
+	}
+	if _, body := e.raw("owner-p", "GET", base+"/"+id, ""); !strings.Contains(body, "envvalue-789") {
+		t.Errorf("owner GET does not show env: %s", body)
+	}
+	for _, c := range [][3]string{
+		{"POST", base, `{"name":"more","image":"nginx:1"}`},
+		{"PATCH", base + "/" + id, `{"idleSeconds":120}`},
+		{"PATCH", base + "/" + id, `{"env":{"B":"2"}}`},
+		{"POST", base + "/" + id + "/rollback", `{"deploymentId":"` + first + `"}`},
+		{"POST", base + "/" + id + "/action", `{"action":"suspend"}`},
+		{"DELETE", base + "/" + id, ""},
+	} {
+		if code, body := e.raw("viewer", c[0], c[1], c[2]); code != 403 {
+			t.Errorf("viewer %s %s: %d %s, want 403", c[0], c[1], code, body)
+		}
+	}
+	if fn := e.fn(id); len(e.records()) != 1 || len(e.deployments(id)) != 2 || fn.Suspended || fn.IdleSeconds != 300 {
+		t.Fatalf("a refused request changed something: %d records, %d deployments, %+v", len(e.records()), len(e.deployments(id)), fn)
+	}
+}
+
+// Another project's owner names p's function on every route of its own project: 404 each, and nothing changes.
+func TestFunctionForeignProjectEveryRoute(t *testing.T) {
+	e := newFnEnv(t)
+	id := e.ready(`{"name":"api","image":"nginx:1"}`)
+	if code, _ := e.raw("owner-p", "PATCH", "/project/p/functions/"+id, `{"env":{"A":"1"}}`); code != 200 || !e.settle(id, false) {
+		t.Fatalf("second deployment: %d", code)
+	}
+	first := e.deployments(id)[1].ID
+	base := "/project/foreign/functions/" + id
+	for _, c := range [][3]string{
+		{"GET", base, ""}, {"PATCH", base, `{"idleSeconds":120}`}, {"PATCH", base, `{"image":"nginx:2"}`}, {"DELETE", base, ""},
+		{"GET", base + "/deployments", ""}, {"POST", base + "/rollback", `{"deploymentId":"` + first + `"}`},
+		{"POST", base + "/action", `{"action":"suspend"}`}, {"GET", base + "/logs", ""},
+	} {
+		if code, body := e.raw("owner-foreign", c[0], c[1], c[2]); code != 404 {
+			t.Errorf("foreign %s %s: %d %s, want 404", c[0], c[1], code, body)
+		}
+	}
+	if fn := e.fn(id); fn.Suspended || fn.IdleSeconds != 300 || fn.Image != "nginx:1" || len(e.deployments(id)) != 2 || e.cluster.replicas("fn-p", id) < 1 {
+		t.Fatalf("a foreign request changed the function: %+v", fn)
+	}
+}
+
 // lockedBuffer collects log output from any goroutine.
 type lockedBuffer struct {
 	mu sync.Mutex
@@ -1849,8 +2029,8 @@ func TestFunctionQuota(t *testing.T) {
 	_, used = usage()
 	want("two functions", used, 2, 0.5, 1024)
 
-	// A quota lowered under what the project holds: a suspended function is not resumed into it, a function can
-	// still be made smaller or deleted, and with room again the resume works.
+	// A quota lowered under what the project holds: a suspended function is not resumed into it (nor deployed), a
+	// function can still be made smaller or deleted, and with room again the resume works.
 	if code, _ := e.raw("owner-p", "POST", base+"/"+b+"/action", `{"action":"suspend"}`); code != 200 {
 		t.Fatalf("suspend: %d", code)
 	}
@@ -1866,16 +2046,28 @@ func TestFunctionQuota(t *testing.T) {
 	if hard := e.cluster.quota("fn-p"); hard["requests.memory"] != "1024Mi" || hard["requests.cpu"] != "1" {
 		t.Fatalf("the namespace's quota under a project quota lowered below what is held: %v", hard)
 	}
-	if code, body := e.raw("owner-p", "PATCH", base+"/"+b, `{"memoryMi":256}`); code != 200 || !e.settle(b, false) {
-		t.Fatalf("making a function smaller under a lowered quota: %d %s", code, body)
+	// Suspended, it is not made smaller either: a rollout at zero instances would serve without having run.
+	if code, body := e.raw("owner-p", "PATCH", base+"/"+b, `{"memoryMi":256}`); code != 409 || !strings.Contains(body, "resume it first") || e.fn(b).MemoryMi != 768 {
+		t.Fatalf("making a suspended function smaller: %d %s", code, body)
 	}
 	// The operator raises the quota while the function is suspended: the resume is what tells the namespace.
-	e.project(pgdoc.M{"functionQuota": map[string]any{"vcpus": 1, "ramMb": 640}})
+	e.project(pgdoc.M{"functionQuota": map[string]any{"vcpus": 1, "ramMb": 1088}})
 	if code, body := e.raw("owner-p", "POST", base+"/"+b+"/action", `{"action":"resume"}`); code != 200 || e.fn(b).Suspended {
 		t.Fatalf("a resume within the quota: %d %s", code, body)
 	}
-	if hard := e.cluster.quota("fn-p"); hard["requests.memory"] != "640Mi" {
+	if hard := e.cluster.quota("fn-p"); hard["requests.memory"] != "1088Mi" {
 		t.Fatalf("the namespace's quota after the project's changed: %v", hard)
+	}
+	// Under a quota lowered again, a function is still made smaller, and the namespace follows the quota down.
+	e.project(pgdoc.M{"functionQuota": map[string]any{"vcpus": 1, "ramMb": 512}})
+	if code, body := e.raw("owner-p", "PATCH", base+"/"+b, `{"memoryMi":256}`); code != 200 || !e.settle(b, false) {
+		t.Fatalf("making a function smaller under a lowered quota: %d %s", code, body)
+	}
+	if code, body := e.raw("owner-p", "PATCH", base+"/"+a, `{"idleSeconds":90}`); code != 200 {
+		t.Fatalf("a setting under a lowered quota: %d %s", code, body)
+	}
+	if hard := e.cluster.quota("fn-p"); hard["requests.memory"] != "512Mi" {
+		t.Fatalf("the namespace's quota once the functions fit the lowered quota: %v", hard)
 	}
 
 	// Concurrent creates at the limit: room for two more functions of the project's six, eight ask at once. The quota
@@ -2008,11 +2200,12 @@ func TestFunctionUsageGates(t *testing.T) {
 	if code, _ := e.raw("owner-p", "POST", base+"/"+id+"/action", `{"action":"suspend"}`); code != 200 {
 		t.Fatal("suspend")
 	}
+	// The resume first: with the gates open, a suspended function is not deployed (TestFunctionSuspendedDeploysNothing).
 	adding := [][3]string{
 		{"POST", base, `{"name":"more","image":"nginx:1"}`},
+		{"POST", base + "/" + id + "/action", `{"action":"resume"}`},
 		{"PATCH", base + "/" + id, `{"env":{"B":"2"}}`},
 		{"POST", base + "/" + id + "/rollback", `{"deploymentId":"` + first + `"}`},
-		{"POST", base + "/" + id + "/action", `{"action":"resume"}`},
 		{"PATCH", base + "/" + id, `{"maxInstances":2}`},
 		{"PATCH", base + "/" + id, `{"minInstances":1}`},
 	}
