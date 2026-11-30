@@ -509,6 +509,7 @@ spec:
         proxcloud.io/function-wake-token-version: "1"
     spec:
       serviceAccountName: sandbox-proxy
+      terminationGracePeriodSeconds: 135
       nodeSelector: {"node-restriction.kubernetes.io/proxcloud-system":"true"}
       tolerations: [{"effect":"NoSchedule","key":"proxcloud.io/sandbox-system","operator":"Exists"}]
       topologySpreadConstraints:
@@ -519,6 +520,7 @@ spec:
           image: ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:dev-fd0afa9@sha256:e80c082ee158a7d98528ce45927a86c2bffe80bbce082f9ef0aa04db7f3cd0d0
           env:
             - {name: SANDBOX_TLS_DIR, value: /etc/sandbox-proxy/tls}
+            - {name: DRAIN_TIMEOUT, value: "120s"}
             - {name: SSL_CERT_FILE, value: /etc/sandbox-proxy/portal-ca/ca.crt}
           envFrom:
             - configMapRef: {name: sandbox-proxy-config}
@@ -528,6 +530,7 @@ spec:
             - {name: health, containerPort: 8081}
           readinessProbe: {httpGet: {path: /readyz, port: health}, periodSeconds: 5}
           livenessProbe: {httpGet: {path: /healthz, port: health}, periodSeconds: 10}
+          lifecycle: {preStop: {sleep: {seconds: 5}}}
           resources:
             requests: {cpu: 100m, memory: 64Mi}
             limits: {memory: 256Mi}

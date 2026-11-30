@@ -386,6 +386,8 @@ Known limits of what is built, to be measured on a lab before functions are offe
 - Instances the cluster cannot place **beside a ready one** are billed for one to two minutes, until the deploy
   sync takes them off the count.
 - A scale-down ends requests that run longer than the pod's grace period.
+- A `sandbox-proxy` replica that stops ends the requests it still holds about 125 s after its pod's delete (5 s of
+  `preStop`, then `DRAIN_TIMEOUT` 120 s; [managed-sandbox.md §4.1](managed-sandbox.md#41-sandbox-proxy)).
 - A proxy replica that is killed loses up to one report period of activity.
 - After a gap, a replica whose first report takes longer than one reaper period to arrive can lose a serving
   function to the idle rule: it is woken again by the next request.
