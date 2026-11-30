@@ -233,8 +233,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pause, or it is created anew.
 - **The native sandbox create refuses a `network` block it does not fully understand** (#568, plan v0.14.0, FW7). A field
   it does not know (a misspelt `allowInternet`, an SDK-only field) was ignored and the sandbox started with the open
-  internet; it now answers 400. A create without `network`, or with `allowOut`, `denyOut` and `dnsServers` as before,
-  is unchanged.
+  internet; it now answers 400. So do two shapes the native create took before and did not enforce as written: a
+  `denyOut` entry beside a deny of everything (`0.0.0.0/0`, or `allowInternet: false`), which was stored and never
+  in force, and a domain in `allowOut` beside a `denyOut` list on the open internet, which did not lift the deny.
+  A create without `network`, or with any other `allowOut`, `denyOut` and `dnsServers` as before, is unchanged. The
+  E2B-compatible API is unchanged.
 
 - **Compose TLS mode `internal` serves a certificate of the site's own CA, which stays the same** (spike S5,
   finding S0-a; `deploy/compose`). Until now the mode served Traefik's own default certificate: self-signed, with
