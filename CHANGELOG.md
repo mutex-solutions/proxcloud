@@ -140,7 +140,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Not in this change: the meter and its price rule, the chart's function objects, the platform run that mints
     the token, the operator's forms. Nothing has run on a cluster: the cluster in the tests is in memory, the
     records are on real PostgreSQL.
-- **Serverless functions, the chart objects (off by default, pinned by nothing)** (#510,
+- **Serverless functions, the chart objects (off by default)** (#510,
   `deploy/charts/proxcloud-sandbox`). Chart `proxcloud-sandbox` 0.2.0 (published by its tag; 0.2.1 under Fixed) gains
   the value `functions {enabled, wakeURL, portalCA, wakeTokenVersion}`. When this chart was added the platform BOM
   still pinned the published 0.1.0 and nothing set the value; the BOM pins 0.2.1 now (the first entry of this list).

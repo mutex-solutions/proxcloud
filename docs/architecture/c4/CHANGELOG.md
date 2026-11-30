@@ -19,8 +19,9 @@ creates none of them and replaces `sandbox-proxy`'s replicas once.
 drains.
 
 **Diagrams updated:** `c2-containers.md`: the label of the chart `proxcloud-sandbox` ("0.2.1, pinned by the BOM"),
-and the row of the portal's sandbox identity in a function namespace, from Planned to Implemented (not run on a
-lab). No element or relation is added.
+the chart's row in the container table (which version the BOM pins), the row of `sandbox-proxy` to the function
+routes (a platform run mints the token once the settings tick functions), and the row of the portal's sandbox
+identity in a function namespace, from Planned to Implemented (not run on a lab). No element or relation is added.
 
 ## 2026-11-30: functions in the operator console (web/admin, no new element)
 
