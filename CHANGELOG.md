@@ -227,6 +227,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   above this location's limits now" with the limit. Test: `TestFunctionRollbackHeldToTodaysLimits`
   (`-tags=integration`), which fails without the check. `docs/managed-functions.md` (rollback).
 
+- **Functions: the function quota had no upper bound (finding F4 of the review of #513).** The operator's
+  `PUT /api/v1/admin/project/{id}/function-quota` took any non-negative integer a JSON number holds exactly; above
+  about 9.2e15 vCPUs the check `vcpus * 1000` overflowed, the limit turned negative and every create answered `429`,
+  and the figure went into the namespace's ResourceQuota. Each key is now capped at the write: at most 10000
+  functions, 100000 vCPUs and 1073741824 MiB (`sandbox.MaxFunctionQuota`), `400` above. A provider's
+  `config.sandbox.functions.projectQuota` above the same caps makes the functions block not valid, so functions are
+  off there as for any other bad value of the block. Operator input only; no stored quota is changed. Tests:
+  `TestNormalizeFunctionQuota` and `TestFunctionsConfig` (unit), each failing without its check. `docs/api.md`,
+  `docs/managed-functions.md` (Quota).
+
 - **Functions: the deploy sync's namespace sweep could delete the namespace of a create in progress (finding 4 of
   the review of #518).** The sweep asked "does the project have a function record?" and then deleted the namespace;
   a create that made the namespace before the question and wrote its record after it lost its Deployment with the

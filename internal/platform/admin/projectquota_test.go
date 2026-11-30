@@ -80,6 +80,11 @@ func TestNormalizeFunctionQuota(t *testing.T) {
 		"a Proxmox key":          {pgdoc.M{"servers": float64(1)}, false},
 		"a sandbox key":          {pgdoc.M{"sandboxVcpus": float64(1)}, false},
 		"the withdrawn spelling": {pgdoc.M{"functionVcpus": float64(1)}, false},
+		"at the caps":            {pgdoc.M{"functions": float64(10000), "vcpus": float64(100000), "ramMb": float64(1 << 30)}, true},
+		"functions above":        {pgdoc.M{"functions": float64(10001)}, false},
+		"vcpus above":            {pgdoc.M{"vcpus": float64(100001)}, false},
+		"ramMb above":            {pgdoc.M{"ramMb": float64(1<<30 + 1)}, false},
+		"vcpus that overflow":    {pgdoc.M{"vcpus": float64(1 << 53)}, false},
 	} {
 		got, err := normalizeFunctionQuota(c.body)
 		if (err == nil) != c.ok || (c.ok && len(got) != len(c.body)) {

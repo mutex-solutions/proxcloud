@@ -142,7 +142,9 @@ menu entry and the routes hide together.
 A project's function quota is three numbers: `functions`, `vcpus`, `ramMb`. Each is the project's own
 (`functionQuota`, set by the operator), else the provider's `config.sandbox.functions.projectQuota`, else the
 built-in 20 functions, 8 vCPUs and 16384 MiB. Never unlimited: an absent key falls back. The number of
-functions is also held to the provider's `maxFunctions`.
+functions is also held to the provider's `maxFunctions`. Each number is at most 10000 functions, 100000 vCPUs and
+1073741824 MiB: the operator's route answers `400` above that, and a provider `projectQuota` above it makes the
+functions block not valid (functions are off there, as for any other bad value of the block).
 
 - **What a function holds is reserved, not measured:** `cpuMillis` and `memoryMi` times its `maxInstances`,
   whether it runs or sleeps, and the larger of its two sizes while a deployment rolls out. So a request the

@@ -4,7 +4,7 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
-## 2026-11-30: a suspended function is not deployed, a rollback is held to today's limits (functions, no new element)
+## 2026-11-30: a suspended function is not deployed, a rollback and the function quota are bounded (functions, no new element)
 
 **What changed:** no component, container, route or relation.
 
@@ -15,14 +15,18 @@ and rules: [README.md](README.md#maintenance-rule).
   no rollout is claimed (`deployingId` absent in the write's filter).
 - `Handler.functionRollback`: the deployment's size is checked against the provider's limits of today with
   `function.CheckSize` (`internal/cloud/function/function.go`, split out of `Spec.Validate`).
+- `sandbox.MaxFunctionQuota` (`internal/cloud/sandbox/config.go`) caps each number of a function quota:
+  `normalizeFunctionQuota` (`internal/platform/admin/projectquota.go`) refuses a project's above it (`400`), and
+  `FunctionsConfig.Validate` a provider's `projectQuota` above it.
 - Tests: `TestFunctionSuspendedDeploysNothing`, `TestFunctionRollbackHeldToTodaysLimits` (integration),
-  `TestFunctionHTTPError`.
-- `docs/managed-functions.md` (the route table, rollback).
+  `TestFunctionHTTPError`, `TestNormalizeFunctionQuota`, `TestFunctionsConfig`.
+- `docs/managed-functions.md` (the route table, rollback, Quota), `docs/api.md` (function quota).
 
-**Why:** findings F1 and F3 of the review of #513. A rollout at zero instances finishes at once, so a deployment or
+**Why:** findings F1, F3 and F4 of the review of #513. A rollout at zero instances finishes at once, so a deployment or
 rollback of a suspended function became the serving one without running. The guard sits in the claim that every
 rollout takes, and the suspend's write takes the same record condition from the other side, so the two never cross.
-A rollback skipped the per-function size check an update makes.
+A rollback skipped the per-function size check an update makes. A quota of more than about 9.2e15 vCPUs overflowed
+the quota check.
 
 **Diagrams updated:** none (no element of C1 to C3 moves).
 
