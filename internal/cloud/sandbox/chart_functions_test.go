@@ -28,8 +28,11 @@ const proxyImage010 = "image: ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:v0
 
 var proxyImageLine = regexp.MustCompile(`image: ghcr\.io/mutex-solutions/proxcloud-sandbox-proxy:\S+`)
 
-// With functions off the chart renders what 0.1.0 rendered, but for the proxy image: a platform whose BOM moves the
-// sandbox chart to this version rolls sandbox-proxy and nothing else. In particular node-setup's DaemonSet is the
+// proxyDrainLines are the three lines of the proxy's drain (chart 0.2.1), all in its Deployment.
+var proxyDrainLines = regexp.MustCompile(`(?m)^ *(terminationGracePeriodSeconds: 135|- \{name: DRAIN_TIMEOUT, value: "120s"\}|lifecycle: \{preStop: \{sleep: \{seconds: 5\}\}\})\n`)
+
+// With functions off the chart renders what 0.1.0 rendered, but for the proxy image and the proxy's drain (0.2.1): a
+// platform whose BOM moves the sandbox chart to this version rolls sandbox-proxy and nothing else. In particular node-setup's DaemonSet is the
 // same bytes, so no sandbox node restarts containerd, which would end every sandbox on it. A change that moves this
 // render moves every platform with sandboxes: the goldens show what, and this hash is then replaced on purpose.
 func TestSandboxChartWithoutFunctionsIsChart010(t *testing.T) {
@@ -38,9 +41,12 @@ func TestSandboxChartWithoutFunctionsIsChart010(t *testing.T) {
 		if n := len(proxyImageLine.FindAllString(out, -1)); n != 1 {
 			t.Fatalf("%s: %d proxy image lines, want one", mode, n)
 		}
-		as010 := proxyImageLine.ReplaceAllString(elideVendored(out), proxyImage010)
+		if n := len(proxyDrainLines.FindAllString(out, -1)); n != 3 {
+			t.Fatalf("%s: %d of the proxy's three drain lines", mode, n)
+		}
+		as010 := proxyImageLine.ReplaceAllString(proxyDrainLines.ReplaceAllString(elideVendored(out), ""), proxyImage010)
 		if got := fmt.Sprintf("%x", sha256.Sum256([]byte(as010))); got != want {
-			t.Errorf("%s: with functions off the chart no longer renders what 0.1.0 rendered but for the proxy image (sha256 %s, want %s); `git diff proxcloud-sandbox-v0.1.0 -- internal/cloud/sandbox/testdata/chart-%s.golden.yaml` shows what moved", mode, got, want, mode)
+			t.Errorf("%s: with functions off the chart no longer renders what 0.1.0 rendered but for the proxy image and drain (sha256 %s, want %s); `git diff proxcloud-sandbox-v0.1.0 -- internal/cloud/sandbox/testdata/chart-%s.golden.yaml` shows what moved", mode, got, want, mode)
 		}
 		// Off is off whatever else the block holds: the settings of a platform that switched functions off again.
 		leftover := renderSandboxChart(t, mode, "--set", "functions.enabled=false", "--set", "functions.wakeURL=https://api.example.org/api/v1/internal/functions",

@@ -236,6 +236,44 @@ func TestSandboxChartEqualsTheInstallerFiles(t *testing.T) {
 // places gVisor pods on the sandbox group with exactly one toleration (never proxcloud.io/unsecured), and the
 // CiliumNodeConfig chains the guard on the sandbox nodes with write-cni-conf-when-ready present and empty. In separate
 // mode the installer's shape: node-side on every node, no scheduling, the cluster-wide identities.
+// A sandbox-proxy pod that stops lets its open requests finish (spike S1-a of v0.13.0: without this every rollout cut
+// every open stream 20 s after the SIGTERM and refused new connections for up to a second). preStop keeps it accepting
+// while the endpoints and MetalLB move off it (the refusals came up to 0.89 s after a SIGTERM); DRAIN_TIMEOUT is the
+// proxy's own wait for what it holds, long enough for the spike's 120 s streams; the grace period covers both and the
+// last activity report, or the kubelet's SIGKILL would cut the streams first. The installer's manifest drains the same.
+func TestSandboxProxyDrains(t *testing.T) {
+	drainOf := func(where string, docs []map[string]any) [3]time.Duration {
+		t.Helper()
+		pod := find(t, docs, "Deployment", "sandbox-proxy")["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+		grace, _ := pod["terminationGracePeriodSeconds"].(int)
+		c := pod["containers"].([]any)[0].(map[string]any)
+		var preStop int
+		if l, ok := c["lifecycle"].(map[string]any); ok {
+			preStop, _ = l["preStop"].(map[string]any)["sleep"].(map[string]any)["seconds"].(int)
+		}
+		var drain time.Duration
+		for _, e := range c["env"].([]any) {
+			if e := e.(map[string]any); e["name"] == "DRAIN_TIMEOUT" {
+				drain, _ = time.ParseDuration(e["value"].(string))
+			}
+		}
+		got := [3]time.Duration{time.Duration(preStop) * time.Second, drain, time.Duration(grace) * time.Second}
+		if got[0] < 5*time.Second || got[1] < 120*time.Second || got[2] < got[0]+got[1]+10*time.Second {
+			t.Errorf("%s: preStop %v, DRAIN_TIMEOUT %v, grace %v; want preStop >= 5s, a drain >= 120s and a grace >= preStop + drain + 10s", where, got[0], got[1], got[2])
+		}
+		return got
+	}
+	chart := drainOf("chart shared", yamlDocs(t, renderSandboxChart(t, "shared")))
+	for _, mode := range []string{"separate", "shared-functions", "separate-functions"} {
+		if got := drainOf("chart "+mode, yamlDocs(t, renderSandboxChart(t, mode))); got != chart {
+			t.Errorf("chart %s drains %v, shared %v", mode, got, chart)
+		}
+	}
+	if got := drainOf("installer", readSCL(t, "sandbox-proxy.yaml")); got != chart {
+		t.Errorf("deploy/sandbox-cluster/sandbox-proxy.yaml drains %v, the chart %v", got, chart)
+	}
+}
+
 func TestSandboxChartPlacement(t *testing.T) {
 	podSpec := func(d map[string]any) map[string]any {
 		return d["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)

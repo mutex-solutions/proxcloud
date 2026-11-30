@@ -11,4 +11,5 @@ type: application
 # The installer path applies deploy/sandbox-cluster/ instead; internal/cloud/sandbox/chart_test.go keeps the node-setup
 # script, the guardrail and the RuntimeClass handler equal to those files. Published by tag proxcloud-sandbox-v<version>.
 # 0.2.0: the function objects, behind functions.enabled (off: the render of 0.1.0 but for the proxy image).
-version: 0.2.0
+# 0.2.1: sandbox-proxy drains when it stops (preStop, DRAIN_TIMEOUT, grace period; templates/proxy.yaml).
+version: 0.2.1
