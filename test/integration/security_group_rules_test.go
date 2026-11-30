@@ -62,6 +62,8 @@ func (f *sgPVE) service(t *testing.T) *pve.Service {
 	mux.HandleFunc("GET /api2/json/cluster/firewall/groups", func(w http.ResponseWriter, _ *http.Request) {
 		write(w, []any{map[string]any{"group": "gaaa", "comment": "st:p1:web"}})
 	})
+	// The project has no server: an outbound rule's answer counts the group's servers.
+	mux.HandleFunc("GET /api2/json/cluster/resources", func(w http.ResponseWriter, _ *http.Request) { write(w, []any{}) })
 	mux.HandleFunc("GET /api2/json/cluster/firewall/groups/gaaa", func(w http.ResponseWriter, _ *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -251,8 +253,8 @@ func TestSecurityGroupAddRuleRefusesWhatItCannotStore(t *testing.T) {
 	}
 }
 
-// D6: the remote CIDR of an egress rule is its destination (it was written as the source), the answer says the rule
-// restricts nothing, and the list tells the two directions apart.
+// D6: the remote CIDR of an egress rule is its destination (it was written as the source), the answer says on how
+// many of the group's servers the rule is enforced (none here), and the list tells the two directions apart.
 func TestSecurityGroupRuleDirection(t *testing.T) {
 	g := newSGRig(t)
 	code, body := g.act("ADD_RULE", `{"direction":"ingress","protocol":"TCP","portRangeMin":8000,"portRangeMax":8100,"remoteIpPrefix":"203.0.113.0/24","description":"app"}`)
@@ -260,8 +262,8 @@ func TestSecurityGroupRuleDirection(t *testing.T) {
 		t.Fatalf("ingress: %d %s", code, body)
 	}
 	code, body = g.act("ADD_RULE", `{"direction":"egress","protocol":"tcp","portRangeMin":443,"remoteIpPrefix":"1.1.1.1/32"}`)
-	if code != http.StatusOK || !strings.Contains(body, "restricts nothing") {
-		t.Fatalf("egress: %d %s, want a warning that it restricts nothing", code, body)
+	if code != http.StatusOK || !strings.Contains(body, "Enforced on 0 of 0 servers that use this group") {
+		t.Fatalf("egress: %d %s, want a warning that says where it is enforced", code, body)
 	}
 	in, out := g.fake.added[0], g.fake.added[1]
 	if in.Get("type") != "in" || in.Get("action") != "ACCEPT" || in.Get("proto") != "tcp" || in.Get("dport") != "8000:8100" ||

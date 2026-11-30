@@ -609,13 +609,14 @@ func nicBridge(val string) string {
 
 // vmFirewallOptions is what every platform VM runs with: anti-spoof (ipfilter +
 // macfilter); ingress closed except what a security group opens (default-deny
-// ingress); egress open (open egress) — so
-// group "out" rules restrict nothing; DHCP allowed so the SDN dnsmasq lease
-// survives the DROP policy. dhcp=1 alone is not enough: proxmox-firewall checks the
-// ipfilter set first, so SecureVM adds 0.0.0.0 to it for DISCOVER (lab-verified).
+// ingress); DHCP allowed so the SDN dnsmasq lease survives the DROP policy. dhcp=1
+// alone is not enough: proxmox-firewall checks the ipfilter set first, so SecureVM
+// adds 0.0.0.0 to it for DISCOVER (lab-verified). The outbound policy is not here:
+// it is the server's egressPolicy, written by CreateServer and SET_EGRESS_POLICY
+// alone (egress.go), and a partial PUT keeps it on every later call (rule A11).
 var vmFirewallOptions = map[string]string{
 	"enable": "1", "ipfilter": "1", "macfilter": "1", "dhcp": "1",
-	"policy_in": "DROP", "policy_out": "ACCEPT",
+	"policy_in": "DROP",
 }
 
 // SecureVM switches the VM firewall on with anti-spoofing. Every NIC on an SDN

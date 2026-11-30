@@ -337,6 +337,24 @@ by sync and the charge loop.
   Project teardown removes VM references, then all rules, then the groups,
   then the sets. The provider sync runs `ReconcileMemberSets` per project and
   writes nothing from an incomplete read.
+- **Outbound filter** (`egress.go`; the record and the action in
+  `project/cloud_egress_pve.go`) — `SecureVM` no longer sends `policy_out`, so
+  a NIC change keeps what the server has; only `CreateServer` (always, from the
+  request: a clone carries its source's firewall file) and `SET_EGRESS_POLICY`
+  write it. `DenyEgress`: the platform's DNS rules (`proxcloud:egress`, UDP and
+  TCP 53 to `EgressResolvers`: the vnet's gateway on a DHCP zone, else the VM's
+  cloud-init `nameserver`, else the node's DNS), `firewall=1` on every NIC, then
+  `enable 1, policy_out DROP`. `AllowEgress`: `policy_out ACCEPT`, then the
+  rules go. What was asked lives in the collection `server_egress_policies`
+  (one document per `deny` server, keyed by provider and vmid, with the VM's
+  uuid), never on the cache row; the row's `egressPolicy` / `egressEnforced` are
+  stamped from it when the row is answered. The provider sync runs
+  `project.ReconcileServerEgress` per project: each recorded server is read
+  (`ReadEgress`) and written back when it does not read as filtered, under the
+  same advisory lock as the action; an unread VM is left alone, a vmid that
+  holds another VM (uuid) or sits in another pool drops the record. Refused on a
+  worker node and a load balancer's VM (`EgressTarget`), and `deny` while
+  `firewallEnforced` is not ok.
 - **Scheduler** (`scheduler.go`, `PickNode`) — capacity-ranked node choice with
   CPU overcommit, storage-profile node restriction, free space on the profile's
   storage (minus headroom) and free GPU slots. Memory taken on a node is the

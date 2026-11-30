@@ -109,6 +109,8 @@ func vmFirewallFake(t *testing.T, existing string) (*Service, *[]string) {
 	return &Service{C: c, PoolPrefix: "tp-"}, &calls
 }
 
+// TestSecureVM: the anti-spoof sets and the options every NIC change writes. Rule A11: the body never names
+// policy_out, so a NIC attach or detach (both end in SecureVM) keeps a filtered server's DROP.
 func TestSecureVM(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -119,17 +121,17 @@ func TestSecureVM(t *testing.T) {
 			"create comment=proxcloud+anti-spoof&name=ipfilter-net0",
 			"add cidr=10.100.0.0%2F24",
 			"add cidr=10.100.9.0%2F24",
-			"options dhcp=1&enable=1&ipfilter=1&macfilter=1&policy_in=DROP&policy_out=ACCEPT",
+			"options dhcp=1&enable=1&ipfilter=1&macfilter=1&policy_in=DROP",
 		}},
 		{"set already right: options only", `{"data":[{"cidr":"10.100.9.0/24"},{"cidr":"10.100.0.0/24"}]}`, []string{
-			"options dhcp=1&enable=1&ipfilter=1&macfilter=1&policy_in=DROP&policy_out=ACCEPT",
+			"options dhcp=1&enable=1&ipfilter=1&macfilter=1&policy_in=DROP",
 		}},
 		{"stale set is rebuilt", `{"data":[{"cidr":"10.100.0.0/24"},{"cidr":"10.200.0.5/32"}]}`, []string{
 			"drop force=1",
 			"create comment=proxcloud+anti-spoof&name=ipfilter-net0",
 			"add cidr=10.100.0.0%2F24",
 			"add cidr=10.100.9.0%2F24",
-			"options dhcp=1&enable=1&ipfilter=1&macfilter=1&policy_in=DROP&policy_out=ACCEPT",
+			"options dhcp=1&enable=1&ipfilter=1&macfilter=1&policy_in=DROP",
 		}},
 	}
 	for _, tt := range tests {

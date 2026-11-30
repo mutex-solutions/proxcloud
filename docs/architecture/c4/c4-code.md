@@ -636,7 +636,9 @@ Invariants:
 |---|---|---|
 | `Service.CreateServer` | `internal/cloud/pve/write.go:68` | Clone, configure, resize, firewall, start |
 | `nicFirewallParams`, `extraNICKeys` | `internal/cloud/pve/firewallsvc.go:193`, `:211` | `firewall=1` on every NIC; drop every cloned NIC beyond `net0` and its `ipconfigN` |
-| `vmFirewallOptions` | `firewallsvc.go:243` | `enable=1 ipfilter=1 macfilter=1 dhcp=1 policy_in=DROP policy_out=ACCEPT` |
+| `vmFirewallOptions` | `firewallsvc.go` | `enable=1 ipfilter=1 macfilter=1 dhcp=1 policy_in=DROP`; no `policy_out`, so a NIC change keeps the server's outbound policy |
+| `DenyEgress`, `AllowEgress`, `EgressResolvers`, `ReadEgress`, `EgressTarget` | `internal/cloud/pve/egress.go` | The outbound filter: `proxcloud:egress` rules (UDP and TCP 53 to the server's resolver) then `policy_out=DROP`; back: `ACCEPT` then the rules go. Only these and `CreateServer` write `policy_out` |
+| `pveSetEgressPolicy`, `ReconcileServerEgress`, `stampServerEgress` | `internal/platform/project/cloud_egress_pve.go` | `SET_EGRESS_POLICY`, the record (`server_egress_policies`), the sync's per-server check and repair, the row's `egressPolicy` / `egressEnforced` |
 | `Service.SecureVM` | `firewallsvc.go:257` | `ipfilter-netN` = the vnet's subnets for each NIC on a tenant vnet, then the VM firewall options |
 | `Service.SetIPFilter` | `firewallsvc.go:295` | Makes an ipfilter set hold exactly the given CIDRs; a changed set is dropped and rebuilt (fail closed) |
 | `defaultGroupRules`, `EnsureDefaultSecurityGroup` | `firewallsvc.go:351`, `:361` | Project `default` group: ingress from `cidrPool` only (other tenants are already dropped by the isolation rules) |

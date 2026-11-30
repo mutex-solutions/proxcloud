@@ -547,6 +547,10 @@ func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *ex
 	if err := ps.ReconcileMemberSets(ctx, p.ID, groupProvider.NamesMembers()); err != nil {
 		j.log.Warn("syncjob: security group members, no set was changed from an incomplete read; retrying on the next sync", "project", p.ID, "serviceId", es.ID, "err", err)
 	}
+	// Servers asked to filter their outbound traffic: each one that does not read so is written back (rule A9).
+	if err := project.ReconcileServerEgress(ctx, j.cloud.DB(), j.audit, ps, es.ID, p.ID, now); err != nil {
+		j.log.Warn("syncjob: outbound filters of servers, retrying on the next sync", "project", p.ID, "serviceId", es.ID, "err", err)
+	}
 	if err := ps.ShowGraphicalDisplay(ctx, p.ID); err != nil {
 		j.log.Warn("syncjob: graphical display, retrying on the next sync", "project", p.ID, "serviceId", es.ID, "err", err)
 	}

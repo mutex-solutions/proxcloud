@@ -127,6 +127,27 @@ type pveAppliance struct {
 // pveBuildServer creates a server and its row. An appliance only reaches it with a data map the
 // platform wrote; a tenant's request never sets ap.
 func (h *Handler) pveBuildServer(ctx context.Context, u *user.User, proj *Project, es *externalservice.ExternalService, data map[string]any, ap *pveAppliance) (*cloud.CloudResource, error) {
+	// The outbound policy: a tenant's server only (an appliance's rules are its listeners'). deny is refused where the
+	// site's firewall applies nothing (rule A14), before anything is read or made.
+	egress := egressAllow
+	var recordEgress func(context.Context, int, string) error
+	egressVMID := 0
+	if ap == nil {
+		var herr *httpx.HTTPError
+		if egress, herr = egressPolicyOf(data, false); herr != nil {
+			return nil, herr
+		}
+		if egress == egressDeny && egressRefused(es) {
+			return nil, errEgressNotEnforcing()
+		}
+		if egress == egressDeny {
+			record := h.egressCreateStep(es, proj, u)
+			recordEgress = func(ctx context.Context, vmid int, uuid string) error {
+				egressVMID = vmid
+				return record(ctx, vmid, uuid)
+			}
+		}
+	}
 	if h.pveFlavors == nil {
 		return nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "flavor catalog not configured")
 	}
@@ -393,6 +414,8 @@ func (h *Handler) pveBuildServer(ctx context.Context, u *user.User, proj *Projec
 		Password:       strAny(data["adminPass"]),
 		RootDiskGiB:    rootGiB,
 		SecurityGroups: groups,
+		EgressDeny:     egress == egressDeny,
+		RecordEgress:   recordEgress,
 	})
 	if cerr != nil {
 		var left *pve.VMLeftError
@@ -407,6 +430,9 @@ func (h *Handler) pveBuildServer(ctx context.Context, u *user.User, proj *Projec
 			}
 			if seededVMID != 0 {
 				h.pveReleaseSeed(ctx, ps, es.ID, strconv.Itoa(seededVMID))
+			}
+			if egressVMID != 0 {
+				h.forgetEgress(ctx, es.ID, strconv.Itoa(egressVMID))
 			}
 		}
 		var he *httpx.HTTPError
@@ -699,6 +725,7 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 				return err
 			}
 			h.pveReleaseSeed(ctx, ps, es.ID, cr.ExternalID)
+			h.forgetEgress(ctx, es.ID, cr.ExternalID)
 			return nil
 		}
 		if h.seeds != nil {
@@ -1000,6 +1027,10 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 		}
 		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
 		httpx.OK(w, map[string]any{"result": *cr})
+		return true
+
+	case "SET_EGRESS_POLICY":
+		h.pveSetEgressPolicy(ctx, w, u, proj, es, ps, cr, data)
 		return true
 
 	case "RENAME":
@@ -2033,7 +2064,7 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
 		result := map[string]any{}
 		if rule.Type == "out" {
-			result["warning"] = sgEgressWarning
+			result["warning"] = h.sgEgressNote(ctx, ps, es, proj, cr.ExternalID)
 		}
 		httpx.OK(w, map[string]any{"result": result})
 		return true
@@ -2069,7 +2100,7 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
 		result := map[string]any{}
 		if rule.Type == "out" {
-			result["warning"] = sgEgressWarning
+			result["warning"] = h.sgEgressNote(ctx, ps, es, proj, cr.ExternalID)
 		}
 		httpx.OK(w, map[string]any{"result": result})
 		return true
@@ -2096,10 +2127,6 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 	}
 	return false
 }
-
-// sgEgressWarning rides the answer of an egress ADD_RULE: every server runs with policy_out=ACCEPT
-// (pve.vmFirewallOptions), so the rule is stored and filters nothing.
-const sgEgressWarning = "Outbound traffic is always allowed: an egress rule is stored but restricts nothing"
 
 // sgRuleFields are the ADD_RULE keys a Proxmox security group rule can honour.
 var sgRuleFields = []string{"direction", "protocol", "portRangeMin", "portRangeMax", "icmpType", "icmpCode", "remoteIpPrefix", "remoteGroupId", "description"}

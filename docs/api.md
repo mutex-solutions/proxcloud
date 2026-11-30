@@ -195,9 +195,12 @@ that changes it. A group made in Proxmox itself, or before v0.14.0, has an empty
   `log`, `priority` and the rest: the provider cannot honour them, and dropping
   one would store a wider rule than asked), and so is a value that fails the
   checks above. What only Proxmox refuses comes back as a `400` with its text.
-  An egress rule is stored with the CIDR as its destination and **restricts
-  nothing**, because every server's outbound policy is ACCEPT: the answer then
-  carries `result.warning` saying so.
+  An egress rule is stored with the CIDR as its destination. It restricts a
+  server's traffic only on a server whose outbound policy is `deny`
+  (`SET_EGRESS_POLICY` below); on every other server outbound traffic is open.
+  The answer of an egress `ADD_RULE` or `UPDATE_RULE` carries `result.warning`,
+  which says on how many of the group's servers the rule is enforced ("Enforced
+  on 1 of 3 servers that use this group. ...").
 
   **Protocols.** The ten above are the ones written into a group on the lab
   (Proxmox VE 9.2) and read back as rules of the node firewall. Proxmox's own
@@ -309,6 +312,43 @@ while a VM of the project cannot be read. Proxmox would delete it all the same,
 and the node of a server left naming it stops applying firewall changes. The
 check and the delete hold the lock that `ADD_SECURITY_GROUP` and a server's
 create take, so an attach and a delete at the same moment never both succeed.
+
+**Outbound filter of a server (`egressPolicy`).** A server is `allow` (outbound
+traffic open, what every server is unless set otherwise) or `deny`: only what
+the outbound rules of its security groups name leaves it, plus DNS.
+
+- The server action `SET_EGRESS_POLICY`, data `egressPolicy`: `allow` or `deny`
+  (anything else is a `400`). A server create takes the same key (absent =
+  `allow`). The answer is the server's row.
+- `deny` writes, in this order: a record of what was asked (who, when, the VM's
+  uuid), the platform's DNS rules on the VM (comment `proxcloud:egress`), then
+  the VM firewall's `policy_out DROP`, with the firewall on and every NIC
+  filtered. A step that fails answers an error and keeps the record, and the next
+  sync finishes the tighter state. `allow` writes `policy_out ACCEPT` first (a
+  failure changes nothing), then removes the record and the platform's rules.
+- DNS: the platform opens UDP and TCP 53 to the resolver the server was given,
+  and nothing else: the vnet's gateway on a network with DHCP, the server's own
+  cloud-init `nameserver` or else the node's DNS on a network without DHCP.
+  Port 53 to any other address stays closed. **DNS answers every name**, so data
+  can still leave a filtered server inside DNS lookups: the switch is not proof
+  against that. IPv4 only: no IPv6 leaves a server the platform makes.
+- `409`: `deny` while the site's firewall is not enforcing
+  (`firewallEnforced.ok: false` on the service); either value on a worker node
+  of a Kubernetes cluster or on a load balancer's server. Opening a server is
+  never refused.
+- Server rows carry `server.egressPolicy` (`allow` or `deny`, what was asked)
+  and, on a `deny` server, `server.egressEnforced`: `false` when the last check
+  found the server not filtered. The provider sync checks every `deny` server on
+  each pass (firewall on, `policy_out DROP`, every NIC filtered, the DNS rule
+  against the resolver it has now), and one that does not read so (a restore of
+  a backup taken before the flip, a hand edit in Proxmox) is written back in the
+  same pass and shows `egressEnforced: false` until the next pass reads it
+  filtered. A snapshot rollback does not change the filter (a snapshot holds the
+  VM's config, not its firewall file). A server set to `allow` is never read or
+  written by the check.
+- A flip is an audit row `SERVER_EGRESS_POLICY` (verb `deny` or `allow`); the
+  sync's repair is `SERVER_EGRESS_NOT_ENFORCED`, a rewritten DNS rule
+  `SERVER_EGRESS_DNS_RULE_REWRITTEN`.
 
 Load balancer readiness: `POST /api/v1/project/{id}/cloud/action` with
 `{"action":"LIST_LOAD_BALANCER_WARNINGS"}` on a Proxmox service answers

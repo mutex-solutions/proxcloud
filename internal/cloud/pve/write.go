@@ -57,6 +57,11 @@ type CreateServerReq struct {
 	AssignIP func(ctx context.Context, vmid int) (ip string, prefix int, gateway string, err error)
 	// Seed writes the server's NoCloud seed before its first boot (nil = PVE's own drive).
 	Seed func(ctx context.Context, node string, vmid int) error
+	// EgressDeny creates the server with its outbound traffic filtered (egressPolicy deny, egress.go): RecordEgress
+	// stores what was asked first, then the platform's DNS rules, then policy_out DROP, all before the first boot.
+	// false = policy_out ACCEPT, written explicitly whatever the clone inherited.
+	EgressDeny   bool
+	RecordEgress func(ctx context.Context, vmid int, uuid string) error
 	// SpreadGroup rides the VM's tags: the scheduler keeps a group's members apart.
 	SpreadGroup string
 	// LoadBalancerID marks the VM as a load balancer's appliance ("" for a tenant's server).
@@ -228,6 +233,17 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 	}
 	if err == nil && fixedIP != "" {
 		err = s.SetIPFilter(ctx, node, vmid, "net0", []string{fixedIP + "/32"})
+	}
+	if err == nil && !req.EgressDeny {
+		err = s.writeOpenEgress(ctx, node, vmid)
+	}
+	if err == nil && req.EgressDeny {
+		if req.RecordEgress != nil {
+			err = req.RecordEgress(ctx, vmid, vmConfigUUID(cloned))
+		}
+		if err == nil {
+			_, err = s.DenyEgress(ctx, node, vmid)
+		}
 	}
 	if err != nil {
 		return nil, s.undoCreate(ctx, node, vmid, fmt.Errorf("pve create: firewall: %w", err))

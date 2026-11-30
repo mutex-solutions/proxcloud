@@ -213,6 +213,7 @@ func (h *Handler) cloudResourceList(w http.ResponseWriter, r *http.Request) {
 			h.fail(w, err)
 			return
 		}
+		h.stampServerEgress(r.Context(), proj.ID, stampRows(out))
 		httpx.CursorList(w, out, pg.Limit, next, prev)
 		return
 	}
@@ -228,6 +229,7 @@ func (h *Handler) cloudResourceList(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, cr)
 	}
+	h.stampServerEgress(r.Context(), proj.ID, stampRows(out))
 	httpx.List(w, out)
 }
 
@@ -313,6 +315,7 @@ func (h *Handler) cloudGet(w http.ResponseWriter, r *http.Request) {
 	// Attach the monthly price (the FE server-detail Pricing tab reads model.vps.pricePlan). Set
 	// AFTER the refresh/persist so the computed preview isn't written to the cache.
 	h.attachPricePlan(r.Context(), proj, cr)
+	h.stampServerEgress(r.Context(), proj.ID, []*cloud.CloudResource{cr})
 	httpx.OK(w, *cr)
 }
 
