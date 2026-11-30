@@ -889,8 +889,9 @@ are several, `errors.details.problems`.
   refused while the certificate the portal serves at `portalURL` does not verify for the URL's host with the system's
   roots and `portalCA` (the save opens one TLS connection there; the Check's row `functions-portal` says the same);
   a portal that does not answer the API is not refused for it. A PUT whose `spec.sandbox` names no
-  `functions` keeps the stored block. Once a run built functions (`status.sandbox.functions {portalURL,
-  tokenVersion}`; the token itself is in no answer), `enabled: false` with sandboxes that stay is refused while the
+  `functions` keeps the stored block. Once a run built functions (`status.sandbox.functions {portalURL, portalCA,
+  tokenVersion}`, `portalCA` as its sha256; the token itself is in no answer), `enabled: false` with sandboxes
+  that stay is refused while the
   sandbox provider's own functions block (`config.sandbox.functions.enabled`) is on: `409 functions_block_on`; and
   while the sandbox provider holds a function record, or while this build has no read of those records:
   `409 functions_exist`; problems `["spec.sandbox.functions.enabled"]` for both. A provider that already holds a `config.sandbox` of another owner (the installer's
@@ -1086,7 +1087,8 @@ are several, `errors.details.problems`.
   a certificate authority (made by 0.12.0-rc.1 or rc.2), for another domain than `spec.sandbox.domain`, or within 30
   days of its end; `impact` gives the reason and says that clients must fetch the new certificate,
   `{cluster, name: "sandbox-functions", from, to, class: "chart", stage: "workload-platform", impact}` while the
-  settings switch functions on or off or name another `portalURL` (`to: "on (<portalURL>)"` lists what is rendered,
+  settings switch functions on or off or name another `portalURL` or `portalCA` (`to: "on (portalCA <first 12 hex of
+  its sha256>)"` for the CA alone; both replace sandbox-proxy's replicas; `to: "on (<portalURL>)"` lists what is rendered,
   the wake token and, with `separate`, the address the fence opens; functions that stay as they are have no row, since
   an apply keeps the wake token and does not replace sandbox-proxy's replicas; `to: "off"` says what is deleted and
   that it is refused while a function exists; the `sandbox` row to `off` then also says that every running interval
@@ -1193,7 +1195,8 @@ are several, `errors.details.problems`.
   keeps: the run writes it, sandbox-proxy's replicas are replaced one at a time to read it, and the provider takes it
   in stage `register`. A Retry of that run keeps the token it minted. Only an apply of an installation whose
   functions a run built and whose settings keep them takes it (`409 no_function_wake_token` otherwise, also on a
-  remove); it is recorded on the run (`rotateFunctionWakeToken`) and as a change line in the audit entry.
+  remove and on `part: "seed"`, which ends before the token is made); it is recorded on the run
+  (`rotateFunctionWakeToken`) and as a change line in the audit entry.
   `part: "seed"` makes the apply the first of the two actions of an upgrade that replaces machines (the plan's
   `parts`): its run has the stages `validate` to `seed-platform` only, ends succeeded with `status.targetBom` still
   set, and has `part: "seed"`. Any other value, and `seed` on an apply that is no such upgrade, is `400 bad_part`.

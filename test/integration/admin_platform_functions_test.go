@@ -131,6 +131,10 @@ func TestPlatformFunctionsAtTheSave(t *testing.T) {
 	if _, err := store.StartRun(ctx, jobs, id, platformlife.RunRemove, "admin-sub", "", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, true); !errors.Is(err, platformlife.ErrNoFunctionWake) {
 		t.Fatalf("a rotation on a remove: %v", err)
 	}
+	// Nor on the seed part of an upgrade: it ends before the token is made, and would record a rotation that never happens.
+	if _, err := store.StartRun(ctx, jobs, id, platformlife.RunApply, "admin-sub", "", "", platformlife.PartSeed, platformlife.SeedBackup{}, platformlife.RollRead{}, true); !errors.Is(err, platformlife.ErrNoFunctionWake) {
+		t.Fatalf("a rotation on part seed: %v", err)
+	}
 	run, err = store.StartRun(ctx, jobs, id, platformlife.RunApply, "admin-sub", "", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, true)
 	if err != nil || !run.RotateFunctionWake {
 		t.Fatalf("a rotation of built functions: %+v %v", run, err)

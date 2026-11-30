@@ -1613,7 +1613,8 @@ replica's wakes and reports are refused: a request it holds for a sleeping funct
 503 for that time. A run that fails after it wrote the new Secret and before the proxy was replaced
 leaves one more case: a replica that restarts for another reason reads the new token, which the
 provider does not hold yet; Retry ends it. The plan has the row `sandbox-functions` only when
-functions are switched on or off or `portalURL` changes.
+functions are switched on or off or `portalURL` or `portalCA` changes; the last two also replace
+the proxy's replicas one at a time.
 
 **What an escape reads.** Code that escapes gVisor on a sandbox machine reads, through the
 kubelet's credential, the Secrets of the pods bound to that machine: the environment secrets and

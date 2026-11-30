@@ -38,7 +38,7 @@ var (
 	ErrRunNotFound = errors.New("no run with that id")
 	ErrRunFinished = errors.New("this run has finished")
 	// ErrNoFunctionWake: rotateFunctionWakeToken on a run that has no wake token of functions to replace.
-	ErrNoFunctionWake = errors.New("rotateFunctionWakeToken: only an apply of an installation whose functions a run built (status.sandbox.functions), and whose settings keep them, replaces the wake token of functions")
+	ErrNoFunctionWake = errors.New("rotateFunctionWakeToken: only an apply of an installation whose functions a run built (status.sandbox.functions), and whose settings keep them, replaces the wake token of functions; not the seed part of an upgrade (part seed), which ends before the token is made")
 	ErrBOMNotHere     = errors.New(CodeBOMUnsupported + ": the installed BOM, or the target of its unfinished upgrade, is not one this release embeds, so it can neither apply nor upgrade the platform; run the ProxCloud release that installed the platform, or delete every tenant cluster and database, then remove managed services and install again")
 	errInvalidInput   = errors.New("platform run: invalid job payload")
 )
@@ -83,7 +83,7 @@ func stageIDs(kind, part string) []string {
 // free of blocking reasons, and with the longer phrase.
 //
 // rotateWake is rotateFunctionWakeToken: the apply mints a new wake token of functions in place of the one every apply
-// keeps (functionWake). ErrNoFunctionWake on a remove, or for an installation without functions a run built.
+// keeps (functionWake). ErrNoFunctionWake on a remove, on part seed, or for an installation without functions a run built.
 func (s *Store) StartRun(ctx context.Context, jobs *durablejobs.Store, installationID, kind, actor, confirm, targetBOM, part string, backup SeedBackup, roll RollRead, rotateWake bool) (*Run, error) {
 	if kind != RunApply && kind != RunRemove {
 		return nil, ErrBadKind
@@ -91,7 +91,9 @@ func (s *Store) StartRun(ctx context.Context, jobs *durablejobs.Store, installat
 	if part != "" && (part != PartSeed || kind != RunApply) {
 		return nil, ErrBadPart
 	}
-	if rotateWake && kind != RunApply {
+	// The seed part ends before stage workload-platform, where the token is minted: it would record a rotation that
+	// never happens.
+	if rotateWake && (kind != RunApply || part == PartSeed) {
 		return nil, ErrNoFunctionWake
 	}
 	cur, err := Current()

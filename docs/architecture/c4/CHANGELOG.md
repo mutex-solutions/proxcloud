@@ -9,7 +9,8 @@ and rules: [README.md](README.md#maintenance-rule).
 **What changed:** no new container or component. Components "Platform installations" and "Platform runs" gain
 `internal/platformlife/sandbox_functions.go` (new):
 
-- `spec.sandbox.functions {enabled, portalURL, portalCA}` and `status.sandbox.functions {portalURL, tokenVersion}`
+- `spec.sandbox.functions {enabled, portalURL, portalCA}` and `status.sandbox.functions {portalURL, portalCA,
+  tokenVersion}` (`portalCA` as its sha256)
   on the installation; `functionWake {token, version}` in `platformSecret`, the token sealed.
 - Platform run to the cluster that runs the sandbox chart: one more Secret, `sandbox-system/sandbox-proxy-wake`
   (the functions' wake token), written before the chart's values carry `functions`, and deleted when functions are
@@ -28,7 +29,7 @@ and rules: [README.md](README.md#maintenance-rule).
 - Check and save to the portal's own API address: one TLS connection to `portalURL` (Check row
   `functions-portal`), which verifies the certificate as sandbox-proxy would.
 - `plan.go`: the row of a feature component's chart move is made per installation (`featureRows`), and the plan of
-  the settings gains the row `sandbox-functions` (on, off, another portal URL).
+  the settings gains the row `sandbox-functions` (on, off, another portal URL, another portalCA).
 - Run start: `rotateFunctionWakeToken` on `POST …/runs` (`Run.RotateFunctionWake`); without it an apply keeps the
   token, so the proxy is not replaced.
 

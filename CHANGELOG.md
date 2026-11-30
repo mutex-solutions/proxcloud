@@ -179,9 +179,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **An apply that changes nothing else does not replace sandbox-proxy.** The token's version is in the proxy's
     pod template, and it changes only when an apply is started with `rotateFunctionWakeToken: true` (a new
     `POST …/runs` field, recorded on the run and in the audit entry; `409 no_function_wake_token` where no run
-    built functions). Each replacement of a proxy replica cuts the streams open through it (finding S1-a of the
-    spike), so a token renewed by every apply would have cut every tenant's terminals at every apply. The plan
-    has the row `sandbox-functions` only for on, off and another `portalURL`.
+    built functions, and on the seed part of an upgrade). Each replacement of a proxy replica cuts the streams open
+    through it (finding S1-a of the spike), so a token renewed by every apply would have cut every tenant's
+    terminals at every apply. The plan has the row `sandbox-functions` only for on, off, another `portalURL` and
+    another `portalCA` (the run records its sha256): the last two also replace the proxy's replicas.
   - **The chart's values.** `functions {enabled, wakeURL, portalCA, wakeTokenVersion}` in both placements, and only
     once the token's Secret is on the cluster: sandbox-proxy reads the token when it starts.
   - **The portal's address.** `portalURL` is `https` only; left empty, the save stores the API's own base URL. With

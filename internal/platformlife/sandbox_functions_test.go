@@ -526,6 +526,27 @@ func TestApplyBuildsTheFunctionSide(t *testing.T) {
 	if tok, ver := built(); tok != token2 || ver != version2 {
 		t.Fatal("the apply after a rotation replaced the token again")
 	}
+	// Another portalCA: the token stays, the run records the new one (what the plan compares), and the proxy's pod
+	// template changes through the chart's checksum annotation; the CA taken back out returns to the template before.
+	caPEM, _, err := selfSignedWildcard("portal.example.org", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash2 := proxyTemplateHash(t, values())
+	for _, step := range []struct{ id, ca string }{{"pr-ca", caPEM}, {"pr-ca-out", ""}} {
+		p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.Spec.Sandbox.Functions.PortalCA = step.ca })
+		p.newApply(step.id)
+		if end := p.until(30); end != "complete" {
+			t.Fatalf("apply %s: %s", step.id, end)
+		}
+		_, in, sec := p.state.snapshot()
+		if f := in.Status.Sandbox.Functions; f == nil || f.PortalCA != portalCASum(step.ca) || f.TokenVersion != version2 || sec.FunctionWake.Token != token2 {
+			t.Fatalf("apply %s: status %+v", step.id, f)
+		}
+		if changed := proxyTemplateHash(t, values()) != hash2; changed != (step.ca != "") {
+			t.Fatalf("apply %s: the proxy's pod template changed %v", step.id, changed)
+		}
+	}
 
 	// Off while the sandbox provider's functions block is on: refused in stage cluster before the records are asked,
 	// since a project may create a function until the objects are gone (review of #512, owner item 3).
@@ -836,6 +857,17 @@ func TestFunctionsPlanRows(t *testing.T) {
 	in.Status.Sandbox.Functions = &FunctionsStatus{PortalURL: "https://192.168.33.10:8443", TokenVersion: "pr-1"}
 	if c, ok := rows()["sandbox-functions"]; ok {
 		t.Errorf("built, nothing changed: %+v", c)
+	}
+	// Another portalCA: the chart's checksum annotation replaces the proxy's replicas, so the plan says so; the same
+	// one again has no row.
+	in.Spec.Sandbox.Functions.PortalCA = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+	if c = rows()["sandbox-functions"]; c.From != "on (portalCA none)" || !strings.HasPrefix(c.To, "on (portalCA ") || c.To == c.From ||
+		!strings.Contains(c.Impact, "by the new spec.sandbox.functions.portalCA from then on, with the same wake token") || !strings.Contains(c.Impact, "is cut once") {
+		t.Errorf("another portalCA: %+v", c)
+	}
+	in.Status.Sandbox.Functions.PortalCA = portalCASum(in.Spec.Sandbox.Functions.PortalCA)
+	if c, ok := rows()["sandbox-functions"]; ok {
+		t.Errorf("built with this portalCA, nothing changed: %+v", c)
 	}
 	// Another URL: the proxy calls there with the same token.
 	in.Spec.Sandbox.Functions.PortalURL = "https://192.168.33.11"

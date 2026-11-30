@@ -28,6 +28,7 @@ package platformlife
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
@@ -89,6 +90,10 @@ type SandboxFunctions struct {
 // cluster, and cleared by the apply that took functions away.
 type FunctionsStatus struct {
 	PortalURL string `json:"portalURL"`
+	// PortalCA is the sha256 of the portalCA the chart was rendered with ("" = none). Another portalCA changes
+	// sandbox-proxy's pod template (the chart's checksum annotation), so the plan must show it as it shows another
+	// portalURL.
+	PortalCA string `json:"portalCA,omitempty"`
 	// TokenVersion names the wake token whose Secret the run wrote into the cluster (not the token, and not derived
 	// from it): the chart's functions.wakeTokenVersion, an annotation of sandbox-proxy's pods, so a new token replaces
 	// them.
@@ -478,7 +483,7 @@ func (x *acq) functionWake(ctx context.Context, target *kamajik8s.Client) error 
 	if err := target.ApplyCore(ctx, "secrets", s); err != nil {
 		return classify(CodeWorkloadUnreachable, err)
 	}
-	built := FunctionsStatus{PortalURL: fn.PortalURL, TokenVersion: wake.Version}
+	built := FunctionsStatus{PortalURL: fn.PortalURL, PortalCA: portalCASum(fn.PortalCA), TokenVersion: wake.Version}
 	if st.Functions != nil && *st.Functions == built {
 		return nil
 	}
@@ -490,7 +495,8 @@ func (x *acq) functionWake(ctx context.Context, target *kamajik8s.Client) error 
 }
 
 // functionsChanges are the plan rows of spec.sandbox.functions on an installed platform whose sandboxes stay or are
-// being added, against what a run built: on, off, and another portal URL. Functions that stay as they are have no
+// being added, against what a run built: on, off, another portal URL and another portalCA (each of the last two
+// replaces sandbox-proxy's replicas through the chart's checksum annotation). Functions that stay as they are have no
 // row: the apply keeps the token, renders the chart as before and does not replace sandbox-proxy.
 func (in *Installation) functionsChanges() []PlanChange {
 	fn, sb, built := in.Spec.functions(), in.Spec.Sandbox, (*FunctionsStatus)(nil)
@@ -516,11 +522,16 @@ func (in *Installation) functionsChanges() []PlanChange {
 		}
 	}
 	if built != nil {
-		if built.PortalURL == fn.PortalURL {
+		switch ca := portalCASum(fn.PortalCA); {
+		case built.PortalURL != fn.PortalURL:
+			row.From, row.To = "on ("+built.PortalURL+")", "on ("+fn.PortalURL+")"
+			row.Impact = "sandbox-proxy calls the portal at " + fn.PortalURL + functionRoutes + " from then on, with the same wake token." + where + " " + roll
+		case built.PortalCA != ca:
+			row.From, row.To = "on (portalCA "+shortSum(built.PortalCA)+")", "on (portalCA "+shortSum(ca)+")"
+			row.Impact = "sandbox-proxy trusts the portal by the new spec.sandbox.functions.portalCA from then on, with the same wake token. " + roll
+		default:
 			return nil
 		}
-		row.From, row.To = "on ("+built.PortalURL+")", "on ("+fn.PortalURL+")"
-		row.Impact = "sandbox-proxy calls the portal at " + fn.PortalURL + functionRoutes + " from then on, with the same wake token." + where + " " + roll
 		return []PlanChange{row}
 	}
 	row.To = "on (" + fn.PortalURL + ")"
@@ -538,6 +549,23 @@ func (in *Installation) functionsChanges() []PlanChange {
 			"portal has deployed them again from its records."
 	}
 	return []PlanChange{row}
+}
+
+// portalCASum is the sha256 a run records of portalCA, "" for none.
+func portalCASum(ca string) string {
+	if ca == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(ca))
+	return hex.EncodeToString(sum[:])
+}
+
+// shortSum names a recorded portalCA in a plan row.
+func shortSum(sum string) string {
+	if sum == "" {
+		return "none"
+	}
+	return sum[:12]
 }
 
 // functionsStop is the sentence a row that deletes the sandboxes' cluster adds when a run built functions on it.
