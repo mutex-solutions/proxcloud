@@ -130,6 +130,18 @@ when the count cannot be read. A project that already holds more keeps everythin
 group's `name` (at most 64 characters) and a rule's `description` (at most 255) are one line without control
 characters, or the answer is `400`.
 
+Every write to that configuration goes to Proxmox one at a time per provider. When Proxmox answers that its own lock
+of the file timed out (`500 cfs-lock 'firewall-cluster' error: got lock request timeout`), nothing was written and
+the write is sent again, up to three times; after that a group create, `ADD_RULE`, `UPDATE_RULE`, `DELETE_RULE` and a
+group delete answer `409` with `The firewall is busy with other changes. Try again in a moment`. After a rule add,
+edit or delete the cache row of that group alone is read again.
+
+`GET /api/v1/admin/service/{id}/firewall-size` (`admin:service:read`, a Proxmox provider; `400` for another kind,
+`502` when Proxmox cannot be read) answers `{"lines": n, "warnAbove": 5000}`: the rules and IP set entries of the
+cluster's firewall file, the cluster's own rules, every group's and every set's, whoever made them, read live with
+one request per group and per set. The provider's Quota tab shows it, with a warning above `warnAbove`: the size at
+which a change took 10 s to be enforced on the lab's three nodes (to be measured again on a real cluster).
+
 - `LIST_RULES`: the rules, from the cache row. Each has `id`, `direction`
   (`ingress` or `egress`), `protocol`, `port_range` (`22` or `8000:8100`),
   `remote_ip_prefix` (the source of an ingress rule, the destination of an egress

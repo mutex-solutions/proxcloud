@@ -78,6 +78,46 @@ func (s *Service) SecurityGroupUsage(ctx context.Context, projectID, addTo strin
 	return groups, rules, nil
 }
 
+// FirewallFileWarnLines is the size of the datacenter's firewall file above which the operator is warned. Every node
+// renders the whole file on every firewall cycle, and every write and read of it costs in proportion: at about 5,000
+// rules and set entries a change took 10 s to be enforced on all three nodes of the lab (spike V8, two points; to be
+// measured again on .105).
+const FirewallFileWarnLines = 5000
+
+// FirewallFileLines counts the rules and set entries of the datacenter's firewall file (cluster.fw): its own rule
+// list, every group's rules and every IP set's entries, whoever made them, since the cost is the file's. It reads
+// one list per group and per set.
+func (s *Service) FirewallFileLines(ctx context.Context) (int, error) {
+	rules, err := s.C.ListClusterFirewallRules(ctx)
+	if err != nil {
+		return 0, err
+	}
+	n := len(rules)
+	groups, err := s.C.ListFirewallGroups(ctx)
+	if err != nil {
+		return 0, err
+	}
+	for _, g := range groups {
+		rs, err := s.C.ListFirewallRules(ctx, g.Group)
+		if err != nil {
+			return 0, err
+		}
+		n += len(rs)
+	}
+	sets, err := s.C.ListClusterIPSets(ctx)
+	if err != nil {
+		return 0, err
+	}
+	for _, set := range sets {
+		entries, err := s.C.ListClusterIPSetEntries(ctx, set.Name)
+		if err != nil {
+			return 0, err
+		}
+		n += len(entries)
+	}
+	return n, nil
+}
+
 // ownedGroup verifies a group's ownership comment; nil = absent.
 func (s *Service) ownedGroup(ctx context.Context, projectID, groupID string) (*FirewallGroup, error) {
 	groups, err := s.C.ListFirewallGroups(ctx)
@@ -751,6 +791,10 @@ type SecurityGroupSyncProvider struct {
 	svc       *Service
 	region    string
 	projectID string
+	// Group, when set, limits List to that one group: after a rule write only the group written to is read again.
+	// Every rule list read parses the whole firewall file, so a write that re-read every group of its project cost
+	// one read per group (spike V8).
+	Group string
 }
 
 func (s *Service) SecurityGroupSyncProvider(region, projectID string) *SecurityGroupSyncProvider {
@@ -770,7 +814,7 @@ func (p *SecurityGroupSyncProvider) List(ctx context.Context) ([]cloud.CloudReso
 	var out []cloud.CloudResource
 	for _, g := range groups {
 		pid, name, ok := aliasProject(g.Comment)
-		if !ok || pid != p.projectID {
+		if !ok || pid != p.projectID || (p.Group != "" && g.Group != p.Group) {
 			continue
 		}
 		// A rule list that cannot be read ends the pass: stored as "no rules", the row would show a group that
