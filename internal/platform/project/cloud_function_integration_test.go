@@ -911,6 +911,37 @@ func TestFunctionSuspendedDeploysNothing(t *testing.T) {
 	}
 }
 
+// A rollback is held to the provider's per-function limits of today, as an update is: after the operator lowers
+// maxCpuMillis, neither an update nor a rollback deploys the old size. A rollback to a size within them still runs.
+func TestFunctionRollbackHeldToTodaysLimits(t *testing.T) {
+	e := newFnEnv(t)
+	e.set(map[string]any{"maxCpuMillis": 2000})
+	path := "/project/p/functions/"
+	id := e.ready(`{"name":"api","image":"nginx:1","cpuMillis":1000}`)
+	if code, _ := e.raw("owner-p", "PATCH", path+id, `{"cpuMillis":250}`); code != 200 || !e.settle(id, false) {
+		t.Fatalf("shrink: %d", code)
+	}
+	big := e.deployments(id)[1].ID
+	if code, _ := e.raw("owner-p", "PATCH", path+id, `{"cpuMillis":500}`); code != 200 || !e.settle(id, false) {
+		t.Fatalf("grow: %d", code)
+	}
+	small := e.deployments(id)[1].ID
+	e.set(map[string]any{"maxCpuMillis": 500})
+	if code, body := e.raw("owner-p", "PATCH", path+id, `{"cpuMillis":1000}`); code != 400 || !strings.Contains(body, "cpuMillis must be one of 250, 500") {
+		t.Errorf("an update to 1000m under maxCpuMillis 500: %d %s, want 400", code, body)
+	}
+	code, body := e.raw("owner-p", "POST", path+id+"/rollback", `{"deploymentId":"`+big+`"}`)
+	if code != 400 || !strings.Contains(body, "above this location's limits now: cpuMillis must be one of 250, 500") {
+		t.Errorf("a rollback to a 1000m deployment under maxCpuMillis 500: %d %s, want 400", code, body)
+	}
+	if fn := e.fn(id); fn.DeployingID != "" || fn.CPUMillis != 500 || len(e.deployments(id)) != 3 {
+		t.Fatalf("a refused rollback changed the function: %+v", fn)
+	}
+	if code, body := e.raw("owner-p", "POST", path+id+"/rollback", `{"deploymentId":"`+small+`"}`); code != 200 || !e.settle(id, false) || e.fn(id).CPUMillis != 250 {
+		t.Fatalf("a rollback within today's limits: %d %s", code, body)
+	}
+}
+
 // A member whose organization role holds project:cloud_resource:read and nothing else: every read answers, with env
 // values blanked and no secret value; every change is 403 and changes nothing. (The tests' "reader" has no role at
 // all, so it is refused even the reads: it cannot tell the two permissions apart.)

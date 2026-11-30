@@ -74,7 +74,8 @@ function's address keeps it awake, and with more instances allowed drives it to 
 **A rollback runs the bits that ran.** A deployment records the digest its instances ran when it became active
 (`imageDigest`). A rollback to a deployment that named a tag deploys `<repository>@<that digest>`, whatever the
 tag points at since. Its secrets and registry credentials are the ones the function has now: they are not
-versioned. A LATER instance of the CURRENT deployment under a tag may still pull a tag that moved: name a digest
+versioned. Like an update, it is held to the provider's per-function limits of today: one to a deployment whose
+`cpuMillis` or `memoryMi` is above them answers `400`. A LATER instance of the CURRENT deployment under a tag may still pull a tag that moved: name a digest
 where that matters.
 
 **A failed start is explained in one of nine fixed sentences** (`reason`, `lastError`, a deployment's

@@ -1226,6 +1226,11 @@ func (h *Handler) functionRollback(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, httpx.BadRequest("only a superseded deployment can be rolled back to"))
 		return
 	}
+	// A rollback is a rollout: held to the limits of today, as an update is.
+	if err := function.CheckSize(c.fs.Config(), dep.CPUMillis, dep.MemoryMi); err != nil {
+		h.fail(w, httpx.BadRequest("that deployment's size is above this location's limits now: "+err.Error()))
+		return
+	}
 	if err := h.functionUsageGate(ctx, c); err != nil {
 		h.functionFail(w, err)
 		return

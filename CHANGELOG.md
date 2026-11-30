@@ -219,6 +219,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     deployed a suspended function on the way and now resume it first. `docs/managed-functions.md` (the route table,
     Quota).
 
+- **Functions: a rollback was not held to the provider's per-function limits of today (finding F3 of the review of
+  #513).** After an operator lowered `maxCpuMillis` or `maxMemoryMi`, an update to the old size was refused but a
+  rollback to a deployment of that size rolled it out. The project quota still held, so it was a bypass of the
+  per-instance cap only. A rollback now checks the deployment's `cpuMillis` and `memoryMi` against the limits of
+  today (`function.CheckSize`, the size check `Spec.Validate` also uses) and answers `400` "that deployment's size is
+  above this location's limits now" with the limit. Test: `TestFunctionRollbackHeldToTodaysLimits`
+  (`-tags=integration`), which fails without the check. `docs/managed-functions.md` (rollback).
+
 - **Functions: the deploy sync's namespace sweep could delete the namespace of a create in progress (finding 4 of
   the review of #518).** The sweep asked "does the project have a function record?" and then deleted the namespace;
   a create that made the namespace before the question and wrote its record after it lost its Deployment with the

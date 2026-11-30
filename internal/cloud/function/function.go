@@ -279,6 +279,23 @@ func cpuSizes(limit int) []int {
 
 func given(raw json.RawMessage) bool { return len(raw) > 0 && string(raw) != "null" }
 
+// CheckSize checks an instance size against the provider's per-function limits: what Validate checks of it, and what
+// a rollback to an earlier snapshot is held to.
+func CheckSize(fc sandbox.FunctionsConfig, cpuMillis, memoryMi int) error {
+	fc = fc.WithDefaults()
+	if sizes := cpuSizes(fc.MaxCPUMillis); !slices.Contains(sizes, cpuMillis) {
+		list := make([]string, len(sizes))
+		for i, c := range sizes {
+			list[i] = fmt.Sprint(c)
+		}
+		return fmt.Errorf("cpuMillis must be one of %s", strings.Join(list, ", "))
+	}
+	if memoryMi < 256 || memoryMi > fc.MaxMemoryMi {
+		return fmt.Errorf("memoryMi must be between 256 and %d", fc.MaxMemoryMi)
+	}
+	return nil
+}
+
 // Validate checks the spec against the provider's functions config and fills defaults in place
 // (port 8080, the smallest size, the platform idle time, one instance at most and a concurrency of
 // 50, a private exposure, the registry the credentials are for).
@@ -318,15 +335,8 @@ func (s *Spec) Validate(fc sandbox.FunctionsConfig) error {
 	if s.MemoryMi == 0 {
 		s.MemoryMi = 256
 	}
-	if sizes := cpuSizes(fc.MaxCPUMillis); !slices.Contains(sizes, s.CPUMillis) {
-		list := make([]string, len(sizes))
-		for i, c := range sizes {
-			list[i] = fmt.Sprint(c)
-		}
-		return fmt.Errorf("cpuMillis must be one of %s", strings.Join(list, ", "))
-	}
-	if s.MemoryMi < 256 || s.MemoryMi > fc.MaxMemoryMi {
-		return fmt.Errorf("memoryMi must be between 256 and %d", fc.MaxMemoryMi)
+	if err := CheckSize(fc, s.CPUMillis, s.MemoryMi); err != nil {
+		return err
 	}
 	if err := sandboxenv.Validate(s.Env); err != nil {
 		return err
