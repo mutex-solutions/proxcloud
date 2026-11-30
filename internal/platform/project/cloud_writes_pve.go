@@ -1819,7 +1819,7 @@ func (h *Handler) pveCreateSecurityGroup(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if err != nil {
-		h.fail(w, upstreamErr(computeBackend, err))
+		h.fail(w, pveVolumeErr(err)) // a busy firewall is "try again" (pve.ErrFirewallBusy), not a broken backend
 		return
 	}
 	now := time.Now().UTC()
@@ -2012,7 +2012,7 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 			h.fail(w, sgRuleErr(err))
 			return true
 		}
-		h.pveSyncSecurityGroups(ctx, es, proj)
+		h.pveSyncSecurityGroups(ctx, es, proj, cr.ExternalID)
 		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
 		result := map[string]any{}
 		if rule.Type == "out" {
@@ -2043,11 +2043,11 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 			return true
 		}
 		if err != nil {
-			h.pveSyncSecurityGroups(ctx, es, proj) // the rule may have been added: the client's refresh shows what is there
+			h.pveSyncSecurityGroups(ctx, es, proj, cr.ExternalID) // the rule may have been added: the client's refresh shows what is there
 			h.fail(w, sgRuleErr(err))
 			return true
 		}
-		h.pveSyncSecurityGroups(ctx, es, proj)
+		h.pveSyncSecurityGroups(ctx, es, proj, cr.ExternalID)
 		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
 		result := map[string]any{}
 		if rule.Type == "out" {
@@ -2066,12 +2066,12 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 		if err := ps.SGDeleteRule(ctx, proj.ID, cr.ExternalID, ruleID); err != nil {
 			var changed *pve.ConflictError
 			if errors.As(err, &changed) {
-				h.pveSyncSecurityGroups(ctx, es, proj) // so the client's refresh lists the rules as they are
+				h.pveSyncSecurityGroups(ctx, es, proj, cr.ExternalID) // so the client's refresh lists the rules as they are
 			}
 			h.fail(w, pveVolumeErr(err))
 			return true
 		}
-		h.pveSyncSecurityGroups(ctx, es, proj)
+		h.pveSyncSecurityGroups(ctx, es, proj, cr.ExternalID)
 		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
 		httpx.OK(w, map[string]any{"result": map[string]any{}})
 		return true
@@ -2192,13 +2192,16 @@ func sgPort(data map[string]any, key string) (int, *httpx.HTTPError) {
 	return n, nil
 }
 
-// pveSyncSecurityGroups reconciles the project's SG rows inline (best-effort).
-func (h *Handler) pveSyncSecurityGroups(ctx context.Context, es *externalservice.ExternalService, proj *Project) {
+// pveSyncSecurityGroups reconciles the project's SG rows inline (best-effort): every group, or with group set only
+// that one (after a rule write).
+func (h *Handler) pveSyncSecurityGroups(ctx context.Context, es *externalservice.ExternalService, proj *Project, group string) {
 	ps, err := h.pveFor(es)
 	if err != nil {
 		return
 	}
-	if rows, err := ps.SecurityGroupSyncProvider(h.pveRegion(proj, es), proj.ID).List(ctx); err == nil {
+	sync := ps.SecurityGroupSyncProvider(h.pveRegion(proj, es), proj.ID)
+	sync.Group = group
+	if rows, err := sync.List(ctx); err == nil {
 		h.pveUpsertRows(ctx, es, rows)
 	}
 }

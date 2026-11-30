@@ -239,9 +239,74 @@ func PresentedFingerprint(err error) string {
 	return strings.ToUpper(strings.ReplaceAll(fmt.Sprintf("% x", sum[:]), " ", ":"))
 }
 
+// clusterFirewallLocks holds one writer slot per endpoint list: a write to the datacenter's firewall file waits for
+// the one before it. Proxmox takes one cluster-wide lock for every change of cluster.fw (rules, groups, IP sets,
+// aliases, options); writers that meet there wait up to 10 s and then get a 500 (spike V8: four writers at once, 14
+// of 1,170 writes). This covers every writer by construction: tenant rules, the isolation rules, sandbox and worker
+// groups, member sets, all of them reach Proxmox through do.
+// ponytail: one slot per API process. Two replicas are two writers again; the retry below turns what that costs into
+// a wait, and a lock in the database is the upgrade if replicas ever meet there often.
+var clusterFirewallLocks sync.Map
+
+// clusterFirewallTries and clusterFirewallPause bound the retry of a write Proxmox refused for its lock: the write did
+// not run, so it is sent again, and only after the last try is the caller told to try again.
+var (
+	clusterFirewallTries = 3
+	clusterFirewallPause = time.Second
+)
+
+// ErrFirewallBusy is a write to the datacenter's firewall file that Proxmox kept refusing for its lock: nothing was
+// written, and the caller may try again.
+var ErrFirewallBusy = &ConflictError{Msg: "The firewall is busy with other changes. Try again in a moment"}
+
+func isClusterFirewallWrite(method, path string) bool {
+	return method != http.MethodGet && strings.HasPrefix(path, "/cluster/firewall/")
+}
+
+// isFirewallLockTimeout: Proxmox could not take cluster.fw's lock in time ("cfs-lock 'firewall-cluster' error: got
+// lock request timeout"), so the write was not done. Proxmox adds the "cfs-lock '<id>' error:" prefix only when the
+// lock itself failed; the same words under another lock id come from inside a write that may have run, so only
+// cluster.fw's own lock counts.
+func isFirewallLockTimeout(err error) bool {
+	var ae *APIError
+	return errors.As(err, &ae) && ae.Status == http.StatusInternalServerError &&
+		strings.Contains(ae.Message, "cfs-lock 'firewall-cluster' error: got lock request timeout")
+}
+
 // do performs one API call. form is sent urlencoded for POST/PUT and as the query
 // string for GET/DELETE. out (if non-nil) receives the unmarshalled "data" field.
+// A write to the datacenter's firewall file waits for the provider's writer slot and is sent again while Proxmox
+// answers that its own lock timed out.
 func (c *Client) do(ctx context.Context, method, path string, form url.Values, out any) error {
+	if !isClusterFirewallWrite(method, path) {
+		return c.send(ctx, method, path, form, out)
+	}
+	v, _ := clusterFirewallLocks.LoadOrStore(strings.Join(c.bases, "|"), make(chan struct{}, 1))
+	slot := v.(chan struct{})
+	select {
+	case slot <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-slot }()
+	for try := 1; ; try++ {
+		err := c.send(ctx, method, path, form, out)
+		if !isFirewallLockTimeout(err) {
+			return err
+		}
+		if try >= clusterFirewallTries {
+			return ErrFirewallBusy
+		}
+		select {
+		case <-time.After(clusterFirewallPause):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// send performs one API call, failing over to another endpoint where that is safe.
+func (c *Client) send(ctx context.Context, method, path string, form url.Values, out any) error {
 	start := c.goodIndex()
 	var err error
 	for i := range c.bases {
