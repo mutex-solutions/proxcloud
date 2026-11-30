@@ -911,6 +911,79 @@ func TestFunctionSuspendedDeploysNothing(t *testing.T) {
 	}
 }
 
+// A member whose organization role holds project:cloud_resource:read and nothing else: every read answers, with env
+// values blanked and no secret value; every change is 403 and changes nothing. (The tests' "reader" has no role at
+// all, so it is refused even the reads: it cannot tell the two permissions apart.)
+func TestFunctionReadOnlyMember(t *testing.T) {
+	e := newFnEnv(t)
+	if err := e.db.C("roleDefinition").Ensure(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.C("roleDefinition").InsertOne(e.ctx, pgdoc.M{"_id": "r1", "organizationId": "org", "name": "VIEWER", "permissions": []string{"project:cloud_resource:read"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.C("organization_members").InsertOne(e.ctx, pgdoc.M{"_id": "m1", "organizationId": "org", "sub": "viewer", "roles": []string{"VIEWER"}}); err != nil {
+		t.Fatal(err)
+	}
+	e.project(pgdoc.M{"memberships": []any{map[string]any{"sub": "owner-p", "role": RoleOwner}, map[string]any{"sub": "viewer", "role": RoleMember}}})
+	id := e.ready(`{"name":"api","image":"nginx:1","env":{"PLAIN":"envvalue-123"},"secrets":{"TOKEN":"secretvalue-456"}}`)
+	if code, _ := e.raw("owner-p", "PATCH", "/project/p/functions/"+id, `{"env":{"PLAIN":"envvalue-789"}}`); code != 200 || !e.settle(id, false) {
+		t.Fatalf("second deployment: %d", code)
+	}
+	first := e.deployments(id)[1].ID
+	base := "/project/p/functions"
+	for _, path := range []string{base, base + "/" + id, base + "/" + id + "/deployments", base + "/" + id + "/logs"} {
+		code, body := e.raw("viewer", "GET", path, "")
+		if code != 200 {
+			t.Errorf("viewer GET %s: %d %s, want 200", path, code, body)
+		}
+		if strings.Contains(body, "envvalue-") || strings.Contains(body, "secretvalue-") {
+			t.Errorf("viewer GET %s shows a value: %s", path, body)
+		}
+	}
+	if _, body := e.raw("owner-p", "GET", base+"/"+id, ""); !strings.Contains(body, "envvalue-789") {
+		t.Errorf("owner GET does not show env: %s", body)
+	}
+	for _, c := range [][3]string{
+		{"POST", base, `{"name":"more","image":"nginx:1"}`},
+		{"PATCH", base + "/" + id, `{"idleSeconds":120}`},
+		{"PATCH", base + "/" + id, `{"env":{"B":"2"}}`},
+		{"POST", base + "/" + id + "/rollback", `{"deploymentId":"` + first + `"}`},
+		{"POST", base + "/" + id + "/action", `{"action":"suspend"}`},
+		{"DELETE", base + "/" + id, ""},
+	} {
+		if code, body := e.raw("viewer", c[0], c[1], c[2]); code != 403 {
+			t.Errorf("viewer %s %s: %d %s, want 403", c[0], c[1], code, body)
+		}
+	}
+	if fn := e.fn(id); len(e.records()) != 1 || len(e.deployments(id)) != 2 || fn.Suspended || fn.IdleSeconds != 300 {
+		t.Fatalf("a refused request changed something: %d records, %d deployments, %+v", len(e.records()), len(e.deployments(id)), fn)
+	}
+}
+
+// Another project's owner names p's function on every route of its own project: 404 each, and nothing changes.
+func TestFunctionForeignProjectEveryRoute(t *testing.T) {
+	e := newFnEnv(t)
+	id := e.ready(`{"name":"api","image":"nginx:1"}`)
+	if code, _ := e.raw("owner-p", "PATCH", "/project/p/functions/"+id, `{"env":{"A":"1"}}`); code != 200 || !e.settle(id, false) {
+		t.Fatalf("second deployment: %d", code)
+	}
+	first := e.deployments(id)[1].ID
+	base := "/project/foreign/functions/" + id
+	for _, c := range [][3]string{
+		{"GET", base, ""}, {"PATCH", base, `{"idleSeconds":120}`}, {"PATCH", base, `{"image":"nginx:2"}`}, {"DELETE", base, ""},
+		{"GET", base + "/deployments", ""}, {"POST", base + "/rollback", `{"deploymentId":"` + first + `"}`},
+		{"POST", base + "/action", `{"action":"suspend"}`}, {"GET", base + "/logs", ""},
+	} {
+		if code, body := e.raw("owner-foreign", c[0], c[1], c[2]); code != 404 {
+			t.Errorf("foreign %s %s: %d %s, want 404", c[0], c[1], code, body)
+		}
+	}
+	if fn := e.fn(id); fn.Suspended || fn.IdleSeconds != 300 || fn.Image != "nginx:1" || len(e.deployments(id)) != 2 || e.cluster.replicas("fn-p", id) < 1 {
+		t.Fatalf("a foreign request changed the function: %+v", fn)
+	}
+}
+
 // lockedBuffer collects log output from any goroutine.
 type lockedBuffer struct {
 	mu sync.Mutex
