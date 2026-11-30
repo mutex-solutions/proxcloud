@@ -1537,7 +1537,11 @@ pins 0.1.0 or none: the save refuses `spec.sandbox.functions` with `enabled: tru
 chart 0.1.0, which has no functions"), the Check's `spec` row says the same, and a run that finds
 the block in a record all the same stops in stage `cluster` with `sandbox_refused` before it writes
 anything. What follows is what a run builds once a release pins that chart; it has run against
-fakes only.
+fakes only. This release offers functions with placement `shared` only: `enabled: true` with
+`separate` is refused at the save, by the Check's `spec` row and by a run, because `separate` was
+never built on a lab within its memory limit, so the upgrade of the sandbox chart inside
+`pc-sandbox` and a rebuild that deploys the functions again are not verified. What this section
+says of `separate` is what a run builds once a release offers it.
 
 Functions are serverless functions from container images: one Deployment per function, under
 gVisor, on the machines sandboxes run on (`shared`: the node group `sandbox` of the platform
@@ -1552,6 +1556,17 @@ cluster, address, certificate or DNS name.
 | `enabled` | Build the function side. `false`, or no block, builds none of it. |
 | `portalURL` | The portal's API as `sandbox-proxy` reaches it, `https://host[:port]`. Empty: the save fills in the API's own base URL (`PROXCLOUD_SELF_API_BASE_URL`) and stores it. Plain `http` is refused: the proxy sends a bearer token there. With `separate` the host is an IPv4 address outside `nodeRange`, the cluster's `metallbRange` and the proxy address. |
 | `portalCA` | PEM certificates the proxy trusts the portal by, for a portal whose certificate no public authority signed. Public data. With `separate` the portal's certificate must name the address in `portalURL`. |
+
+**The portal's certificate.** The proxy verifies the certificate the portal serves at `portalURL`
+for the URL's host, with its image's roots and `portalCA`. The save and the Check's row
+`functions-portal` (also stage 1 of every apply) open one TLS connection there from the API and
+refuse `enabled: true` while that certificate does not verify; a portal that does not answer the
+API is a warning only, since the proxy reaches it from the sandbox system machines. A compose
+portal in TLS mode `internal` never passes: Traefik serves its default certificate, which names
+none of the portal's hosts and is made anew at every API restart, so no `portalCA` verifies it.
+Give the portal a certificate that names the host (TLS mode `acme-http` or `acme-dns-cloudflare`,
+[deploy/compose/README.md](../deploy/compose/README.md)) and set `portalCA` to the certificate that
+signed it when no public authority did.
 
 A PUT whose `spec.sandbox` names no `functions` keeps the stored block, so a console from before
 functions does not switch them off; `enabled: false` is the explicit off.
@@ -1585,16 +1600,20 @@ functions does not switch them off; `enabled: false` is the explicit off.
 The provider's own `functions` block (limits, idle time, `enabled`) is the operator's, on the
 provider's page. A run never writes it, and tenants get functions only once it is enabled there.
 
-**Every apply replaces the token.** A run mints a token of its own, once, whatever else it
-changes; this is also how a leaked token is replaced. The proxy's replicas are replaced one at a
-time to read it: a connection open through the replaced replica, to a sandbox or to a function, is
-cut once. The provider takes the new token in stage `register`, after the chart's wave, so a run
-that fails before the proxy is replaced leaves functions as they were. Between a replica's start
-with the new token and stage `register` that replica's wakes and reports are refused: a request it
-holds for a sleeping function is answered 503 for that time. The plan of an installation with
-functions therefore always holds the row `sandbox-functions`. A run that fails after it wrote the
-new Secret and before the proxy was replaced leaves one more case: a replica that restarts for
-another reason reads the new token, which the provider does not hold yet; Retry ends it.
+**The token is minted once.** The first apply that builds functions mints it; every later apply
+keeps it and, when nothing else of the sandboxes changes, renders the sandbox chart as before, so
+`sandbox-proxy` is not replaced. That matters because a replacement cuts every stream open through
+the replaced replica (a terminal, a long command, a WebSocket) once its pod stops. To replace the
+token (a leak, or your own schedule) start an apply with `rotateFunctionWakeToken: true`
+([api.md](api.md)): the run mints a new token, and the proxy's replicas are replaced one at a time
+to read it. A Retry of that run keeps the token it minted. The provider takes the new token in
+stage `register`, after the chart's wave, so a run that fails before the proxy is replaced leaves
+functions as they were. Between a replica's start with the new token and stage `register` that
+replica's wakes and reports are refused: a request it holds for a sleeping function is answered
+503 for that time. A run that fails after it wrote the new Secret and before the proxy was replaced
+leaves one more case: a replica that restarts for another reason reads the new token, which the
+provider does not hold yet; Retry ends it. The plan has the row `sandbox-functions` only when
+functions are switched on or off or `portalURL` changes.
 
 **What an escape reads.** Code that escapes gVisor on a sandbox machine reads, through the
 kubelet's credential, the Secrets of the pods bound to that machine: the environment secrets and
@@ -1609,12 +1628,15 @@ starts them again.
 
 **Switching off.**
 
-- *Functions off, sandboxes stay* (`enabled: false`): refused while the sandbox provider holds a
-  function record, at the save (`409 functions_exist`) and again by the run (`sandbox_refused`,
-  nothing changed), because the role and the policies the functions' Deployments need go with the
-  chart's function objects. A project deletes its own functions; they stay deletable with the
-  provider's functions block off. Then the run renders the chart without the objects, and the
-  token goes from the provider, the cluster, the sealed secrets and the status.
+- *Functions off, sandboxes stay* (`enabled: false`): refused while the sandbox provider's own
+  functions block is on (`409 functions_block_on`): a project could create a function while the run
+  takes the function objects away, and it would be left with nothing to run, stop or delete it.
+  Switch the block off on the provider's page first. Refused as well while the sandbox provider
+  holds a function record, at the save (`409 functions_exist`); the run refuses both again
+  (`sandbox_refused`, nothing changed), because the role and the policies the functions'
+  Deployments need go with the chart's function objects. A project deletes its own functions; they
+  stay deletable with the provider's functions block off. Then the run renders the chart without
+  the objects, and the token goes from the provider, the cluster, the sealed secrets and the status.
 - *Sandboxes off* (`placement: off`), which is also how `pc-sandbox` is rebuilt for another
   Kubernetes version: allowed with the sandbox provider DISABLED, as before. The function records
   stay. Before the cluster's Application is deleted the run ends every running interval of every
@@ -1623,8 +1645,8 @@ starts them again.
 - *Remove*: the same ending of intervals, right after the providers are disabled and before
   anything of a cluster is deleted, also when the platform cluster no longer answers.
 
-A build that has no read of the function records refuses each of the three for a platform on which
-a run built functions, and says so.
+A run reads and ends the function records through the portal's own functions API; a run that had
+no read of them would refuse each of the three for a platform on which a run built functions.
 
 **The upgrade that brings the chart.** The move from sandbox chart 0.1.0 to 0.2.0 is a `chart` row
 of the upgrade plan for an installation whose sandboxes a run built: with `shared` the Application
@@ -1657,6 +1679,7 @@ line (`PC-ENROLL:…`) into the page and press **Store the secrets**
 | `tenant-path` | Never, and absent when the provider names no zone. It reads the layout and **warns** when a node that translates tenant traffic (a `simple` default zone: the node of the tenant's VM; an EVPN default zone: its exit nodes) also hosts a platform machine and does not route the platform network itself, or when Proxmox could not be read: a tenant's TCP connection to the platform network is then dropped on that node, tenant Kubernetes workers never join and tenants cannot reach managed databases. It opens no connection: `ok` is not proof, and a leg added on a node by hand is not seen. It is `ok` for a platform network of mode `routed`. **Test the tenant path** below the rows opens the path on an installed platform. For a VLAN default zone that test is refused (`409 vlan_zone`), so the row names what to do instead: `curl -k -m 5 https://<a tenant cluster's API address>:6443/healthz` from a tenant's server | Nothing for the install. Before tenants create clusters or databases: one of the two layouts of [The path from tenants to the platform](#the-path-from-tenants-to-the-platform) |
 | `csi-vmid` | Never. It **warns** when a guest of the cluster has VM id 9999, the id proxmox-csi names its volumes after, or when that could not be read | Nothing for the install. Never destroy VM 9999 with "Destroy unreferenced disks owned by guest" ([VM id 9999 and the CSI volumes](#vm-id-9999-and-the-csi-volumes)) |
 | `sandbox` | Present while the settings ask for sandboxes. The portal token lacks, on `/pool/proxcloud-sbx`, `Pool.Allocate` or a privilege of `ProxCloudCAPI` (it holds them through its platform role on `/pool`), or with `separate` the mint role on the platform's boot or ISO store, `/nodes` or the platform network's zone or vnet; the provider's `poolPrefix` is the start of the pool's name; or the pool holds a VM without this installation's tag. The datacenter firewall is off (Proxmox then enforces no VM firewall, so no sandbox machine is ever opened to sandboxes); a LoadBalancer Service of the platform cluster other than `sandbox-system/sandbox-proxy` holds `proxyAddress`. A warning when the ACL row of a built `shared` group is gone. A sandbox pool or sandbox network of another owner on the provider fails the `network` row, and the `capacity` row warns for small `kamaji` machines while a `separate` cluster is not built (its control plane takes about 0.6 GiB there) | Run the managed-services script again as root on a node (it names no sandbox pool: it restores the rows of the portal token that these rights come from); move the foreign VM to another pool; an apply writes a lost row again; switch the datacenter firewall on (Datacenter, Firewall, Options), after reading what else it puts in force; choose a free address |
+| `functions-portal` | Present while `spec.sandbox.functions` is enabled. The certificate the portal serves at `portalURL` does not verify for the URL's host with the system's roots and `portalCA`, as `sandbox-proxy` would verify it: a compose portal in TLS mode `internal` always fails here. A **warning** when the API got no certificate from there | Give the portal a certificate that names the host (compose TLS mode `acme-http` or `acme-dns-cloudflare`), and set `portalCA` to the certificate that signed it when no public authority did ([The portal's certificate](#functions-on-the-sandbox-machines)) |
 | `capacity` | Before the first install, when a node has less memory than the settings place on it; absent while the CAPI token is not stored. It reads the nodes and their VMs with the CAPI token and counts as CAPMOX counts before each clone: the node's memory less the configured memory of every VM that is not a template and every container on it, running or not (this installation's own machines are part of the plan and are not counted twice). Against that it puts the seed, the control plane machines plus one, and each group's machines on the node: the one more is what a rolling update of the control plane makes before it removes an old machine. A node that holds those and not one more machine of each group on it as well **warns** and does not stop the install. On an installed platform a finding about what a run already placed **warns**, and so does a node whose memory could not be read; the row **fails** there only when the settings ask for more control plane machines than a run built and their node has no room for them (the message names both counts). A VM the CAPI token cannot see is not counted, so `ok` is the scheduler's answer, not a promise that the node has the memory free | Smaller or fewer machines, one control plane machine in place of three, other nodes, or free memory on the node (a stopped VM counts with its configured memory). Then save and check again |
 | `credentials` | A token secret is not stored | Run the root command of step 2 on a node and paste the `PC-ENROLL` line it prints |
 | `machines` | Never, and absent while the installation has no VM. It reads the installation's VMs with the CAPI token and **warns** with one line per VM that is stopped or that does not start when its node boots (`onboot` off) or that the token could not read (the others are still listed, and an apply still sets `onboot` on them), or when the pools could not be read | A stopped VM: start it in Proxmox, or `qm start <vmid>` as root on its node ([After a Proxmox node reboots](#after-a-proxmox-node-reboots)). `onboot` off: **Apply this release** sets it at the end of stage 7, or `qm set <vmid> --onboot 1` |

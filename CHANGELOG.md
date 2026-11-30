@@ -159,30 +159,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   0.1.0, which has no functions"), and a run that meets the block in a record stops with `sandbox_refused` before it
   writes anything. An installation without the tick plans, renders and runs as before: the render files of both
   placements are unchanged, and a run asks nothing about functions.
-  - **The wake token.** 32 random bytes, a new one at every apply. Sealed with the installation's secrets, written
-    as Secret `sandbox-system/sandbox-proxy-wake` (key `PROXCLOUD_FUNCTION_WAKE_TOKEN`) on the cluster that runs
-    the sandbox chart, and stored as `secret.functionWakeToken` of the sandbox provider in stage `register`. It is
-    in no Application, chart value, run message or route answer. The sandbox wake token (`secret.proxyWakeToken`)
-    is never written, so autoResume stays refused on a platform's sandbox provider.
+  - **Placement `shared` only.** `enabled: true` with `placement: separate` is refused at the save, by the Check's
+    `spec` row and by a run: `separate` was never built on the lab within its memory limit, so the upgrade of the
+    sandbox chart inside `pc-sandbox` and a rebuild that deploys the functions again are not verified. What a run
+    builds for `separate` stays in the code for the release that offers it.
+  - **The portal's certificate must verify.** `enabled: true` is refused at the save, and by the new Check row
+    `functions-portal` (so also by stage 1 of every apply), while the certificate the portal serves at `portalURL`
+    does not verify for the URL's host with the system's roots and `portalCA`, as sandbox-proxy verifies it. The
+    API opens one TLS connection there; no answer is a warning. A compose portal in TLS mode `internal` always
+    fails it: Traefik's default certificate names no portal host and changes at every API restart (finding S0-a
+    of the functions spike). The answer names the way out: TLS mode `acme-http` or `acme-dns-cloudflare`, with
+    `portalCA` when no public authority signed the certificate.
+  - **The wake token.** 32 random bytes, minted by the first apply that builds functions and kept by every later
+    one. Sealed with the installation's secrets, written as Secret `sandbox-system/sandbox-proxy-wake` (key
+    `PROXCLOUD_FUNCTION_WAKE_TOKEN`) on the cluster that runs the sandbox chart, and stored as
+    `secret.functionWakeToken` of the sandbox provider in stage `register`; the API then drops the tokens it keeps
+    for the proxy routes. It is in no Application, chart value, run message or route answer. The sandbox wake
+    token (`secret.proxyWakeToken`) is never written, so autoResume stays refused on a platform's sandbox provider.
+  - **An apply that changes nothing else does not replace sandbox-proxy.** The token's version is in the proxy's
+    pod template, and it changes only when an apply is started with `rotateFunctionWakeToken: true` (a new
+    `POST …/runs` field, recorded on the run and in the audit entry; `409 no_function_wake_token` where no run
+    built functions). Each replacement of a proxy replica cuts the streams open through it (finding S1-a of the
+    spike), so a token renewed by every apply would have cut every tenant's terminals at every apply. The plan
+    has the row `sandbox-functions` only for on, off and another `portalURL`.
   - **The chart's values.** `functions {enabled, wakeURL, portalCA, wakeTokenVersion}` in both placements, and only
     once the token's Secret is on the cluster: sandbox-proxy reads the token when it starts.
-    `wakeTokenVersion` is the id of the run that minted the token, so a new token replaces the proxy's replicas,
-    one at a time; a connection open through the replaced replica is cut once. The plan of an installation with
-    functions always holds the row `sandbox-functions` for that reason.
   - **The portal's address.** `portalURL` is `https` only; left empty, the save stores the API's own base URL. With
     `placement: separate` it names an IPv4 address, which the run adds to `config.sandbox.portal` of the Proxmox
     provider: the one address and port the fence of the sandbox machines and the isolation rules open. With
     `shared` nothing is opened.
-  - **Off.** `enabled: false` with sandboxes that stay is refused while the sandbox provider holds a function
-    record (`409 functions_exist` at the save, `sandbox_refused` in the run). Before a run deletes a cluster that
-    ran functions (`placement: off`, which is also how `pc-sandbox` is rebuilt, and Remove) it ends every running
-    interval of the functions in the portal's records, so none is billed while its cluster is gone; the records
-    stay. A build without a read of the function records refuses all three, and this one has none: the calls a run
-    makes for it (`FunctionsExist`, `EndFunctions`) get their implementation with the functions API.
+  - **Off.** `enabled: false` with sandboxes that stay is refused while the sandbox provider's own functions block
+    is on (`409 functions_block_on` at the save, `sandbox_refused` in the run): a function created while the run
+    takes the function objects away would be stranded. It is refused as well while the provider holds a function
+    record (`409 functions_exist`, `sandbox_refused`). Before a run deletes a cluster that ran functions
+    (`placement: off`, which is also how `pc-sandbox` is rebuilt, and Remove) it ends every running interval of the
+    functions in the portal's records, so none is billed while its cluster is gone; the records stay. The run reads
+    and ends the records through the portal's functions API (`FunctionsExist`, `EndFunctions`).
   - **The upgrade plan knows where the sandbox chart runs.** The move of the sandbox chart to a new version is no
     row for an installation without sandboxes, the Application's sync with `shared`, and the add-on's upgrade
     inside `pc-sandbox` with `separate`. Until now every installation got the Application row.
-  Run against fakes, as renders, and for the provider write against PostgreSQL. Nothing of it has run on a site.
+  Run against fakes, as renders, with the sandbox chart rendered by Helm for the proxy's pod template, and for the
+  provider writes, the saves and the run start against PostgreSQL. Nothing of it has run on a site.
 
 ### Changed
 

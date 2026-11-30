@@ -4,7 +4,7 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
-## 2026-11-27: PR #512, a platform run builds the function side of its sandboxes (off: no BOM pins the chart)
+## 2026-11-30: PR #512, a platform run builds the function side of its sandboxes (off: no BOM pins the chart)
 
 **What changed:** no new container or component. Components "Platform installations" and "Platform runs" gain
 `internal/platformlife/sandbox_functions.go` (new):
@@ -20,14 +20,25 @@ and rules: [README.md](README.md#maintenance-rule).
   fence and the isolation rules.
 - Platform run to the functions API, two calls behind `Runner.FunctionsExist` and `Runner.EndFunctions` (whether the
   sandbox provider holds a function record; end every running interval in the records before a cluster is
-  deleted). Nothing implements them in this build: a run that needs one refuses.
+  deleted), wired to the project handler's `FunctionsExist` and `EndFunctions` in `cmd/api` (`wireFunctionRecords`).
+  The admin handler gets the same read for the save of functions off, and `ForgetFunctionTokens` after a run
+  stored a token.
+- Platform run and save to the sandbox provider row: a read of `config.sandbox.functions.enabled`; functions off
+  is refused while it is on.
+- Check and save to the portal's own API address: one TLS connection to `portalURL` (Check row
+  `functions-portal`), which verifies the certificate as sandbox-proxy would.
 - `plan.go`: the row of a feature component's chart move is made per installation (`featureRows`), and the plan of
-  the settings gains the row `sandbox-functions`.
+  the settings gains the row `sandbox-functions` (on, off, another portal URL).
+- Run start: `rotateFunctionWakeToken` on `POST …/runs` (`Run.RotateFunctionWake`); without it an apply keeps the
+  token, so the proxy is not replaced.
 
 **Why:** functions run on the sandbox machines behind sandbox-proxy, which must reach the portal with a token of its
 own to wake a function and to report activity. On the managed platform nothing wrote a wake URL, a token or a path
 through the fence. The token is a second one because the sandbox wake token staying empty is what keeps autoResume
-refused there.
+refused there. The functions spike (2026-11-29) added three: every replacement of a proxy replica cut every open
+stream (S1-a), so the token is minted once and replaced only on request; a compose portal in TLS mode `internal`
+cannot be verified by the proxy (S0-a), so the save and the Check refuse functions there; and placement `separate`
+could not be built on the lab, so v0.13.0 offers functions with `shared` only.
 
 **Diagrams updated:** none (no element of C1 to C3 is added; the relations above are between existing elements).
 `c3-components.md`: the file lists of the two components.

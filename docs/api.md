@@ -884,12 +884,16 @@ are several, `errors.details.problems`.
   sandbox chart older than 0.2.0 (`400 invalid_installation`, "pins sandbox chart 0.1.0, which has no functions"):
   under every BOM this build embeds. `portalURL` is the portal's API as sandbox-proxy reaches it, `https` only; left
   empty, the save stores the API's own base URL (`PROXCLOUD_SELF_API_BASE_URL`), and with neither the block is
-  refused. With `placement: separate` its host is an IPv4 address outside `nodeRange`, the cluster's `metallbRange`
-  and `proxyAddress`. `portalCA` is PEM certificates only, at most 64 KiB. A PUT whose `spec.sandbox` names no
+  refused. `enabled: true` with `placement: separate` is refused (`400 invalid_installation`): this release offers
+  functions with placement `shared` only. `portalCA` is PEM certificates only, at most 64 KiB. `enabled: true` is also
+  refused while the certificate the portal serves at `portalURL` does not verify for the URL's host with the system's
+  roots and `portalCA` (the save opens one TLS connection there; the Check's row `functions-portal` says the same);
+  a portal that does not answer the API is not refused for it. A PUT whose `spec.sandbox` names no
   `functions` keeps the stored block. Once a run built functions (`status.sandbox.functions {portalURL,
   tokenVersion}`; the token itself is in no answer), `enabled: false` with sandboxes that stay is refused while the
-  sandbox provider holds a function record, or while this build has no read of those records:
-  `409 functions_exist`, problems `["spec.sandbox.functions.enabled"]`. A provider that already holds a `config.sandbox` of another owner (the installer's
+  sandbox provider's own functions block (`config.sandbox.functions.enabled`) is on: `409 functions_block_on`; and
+  while the sandbox provider holds a function record, or while this build has no read of those records:
+  `409 functions_exist`; problems `["spec.sandbox.functions.enabled"]` for both. A provider that already holds a `config.sandbox` of another owner (the installer's
   sandbox cluster, or another installation) or another `sandboxCidrs` entry refuses the save (`400
   invalid_installation`). A run registers the sandbox provider in stage `register`, DISABLED, records its id in
   `status.providers.sandbox` and the attach choice applied to it in `status.sandboxAttach`; it writes on the
@@ -945,7 +949,7 @@ are several, `errors.details.problems`.
   changes nothing. No answer quotes the line.
 - `POST /installations/{id}/preflight`: read-only, not audited; `{ok, checks}`
   with rows `flags`, `scheduler` (a `warn` that says what tenants miss and the command that turns the job scheduler
-  on; `ok` while it runs), `spec`, `network`, `bridge`, `isolation`, `tenant-network`, `tenant-path`, `csi-vmid`, `sandbox` (present while `spec.sandbox` asks for sandboxes: whether the portal token can make pool `proxcloud-sbx` and open it for the sandbox machines, and whether the pool is free; a warning when the ACL row of a built shared group is gone), `credentials`, `machines`, `nodes`, `certificates`, `capacity`,
+  on; `ok` while it runs), `spec`, `network`, `bridge`, `isolation`, `tenant-network`, `tenant-path`, `csi-vmid`, `sandbox` (present while `spec.sandbox` asks for sandboxes: whether the portal token can make pool `proxcloud-sbx` and open it for the sandbox machines, and whether the pool is free; a warning when the ACL row of a built shared group is gone), `functions-portal` (present while `spec.sandbox.functions` is enabled: `fail` while the certificate the portal serves at `portalURL` does not verify for the URL's host with the system's roots and `portalCA`, as sandbox-proxy would verify it, as on a compose portal in TLS mode `internal`; `warn` when the API got no certificate from there; the route opens that one TLS connection), `credentials`, `machines`, `nodes`, `certificates`, `capacity`,
   `privileges:capi`, `privileges:csi`, `privileges:kubemint`, `mint-scope`, `pool-fence`,
   `token-scope`, `iso-store-visibility`, `boot-iso-grant`, `boot-iso`, `placement`, `boot-store`,
   `pve-api-rule`, `seed-backup`, `argocd-access` and `images`. `argocd-access` is present while the spec has
@@ -1082,11 +1086,11 @@ are several, `errors.details.problems`.
   a certificate authority (made by 0.12.0-rc.1 or rc.2), for another domain than `spec.sandbox.domain`, or within 30
   days of its end; `impact` gives the reason and says that clients must fetch the new certificate,
   `{cluster, name: "sandbox-functions", from, to, class: "chart", stage: "workload-platform", impact}` while the
-  settings ask for functions or a run built them (`to: "on (<portalURL>)"` lists what is rendered, the wake token and,
-  with `separate`, the address the fence opens; on an installation with functions the row is always there, because
-  every apply replaces the token and with it the replicas of sandbox-proxy; `to: "off"` says what is deleted and that
-  it is refused while a function exists; the `sandbox` row to `off` then also says that every running interval of
-  the functions is ended first), and
+  settings switch functions on or off or name another `portalURL` (`to: "on (<portalURL>)"` lists what is rendered,
+  the wake token and, with `separate`, the address the fence opens; functions that stay as they are have no row, since
+  an apply keeps the wake token and does not replace sandbox-proxy's replicas; `to: "off"` says what is deleted and
+  that it is refused while a function exists; the `sandbox` row to `off` then also says that every running interval
+  of the functions is ended first), and
   `{name: "pve-api-rule", to, class: "site", stage: "seed-vm", impact}` while the cluster firewall of
   Proxmox does not hold the rule `proxcloud:pve-api:<installation>` as the settings name it (a platform
   installed by 0.8.x, or a rule deleted or changed by hand): the run writes that one rule in stage 3.
@@ -1165,7 +1169,7 @@ are several, `errors.details.problems`.
   whether its API does not answer or refuses the stored credential, with the
   seed's address, VMID and node. The stored phase stays `ready`: a seed that
   went down shows only here.
-- `POST /installations/{id}/runs` `{kind: apply|remove, confirm, targetBom, seedBackupTaken, part}`: `202 {runId}`. A run
+- `POST /installations/{id}/runs` `{kind: apply|remove, confirm, targetBom, seedBackupTaken, part, rotateFunctionWakeToken}`: `202 {runId}`. A run
   and its durable job (`platform.run/v1`, key `platform-run-<runId>`) are
   written in one transaction; `409 run_active` while another run of the
   installation is not finished, `409 bom_unsupported` when the installed BOM is
@@ -1185,6 +1189,11 @@ are several, `errors.details.problems`.
   most stores): the run starts without
   the read, and records it (`seedBackupTaken` on the run, and a change line in the audit entry of the request). It
   is ignored on every other run; a Retry of a started upgrade needs neither.
+  `rotateFunctionWakeToken: true` makes an apply mint a new wake token of functions in place of the one every apply
+  keeps: the run writes it, sandbox-proxy's replicas are replaced one at a time to read it, and the provider takes it
+  in stage `register`. A Retry of that run keeps the token it minted. Only an apply of an installation whose
+  functions a run built and whose settings keep them takes it (`409 no_function_wake_token` otherwise, also on a
+  remove); it is recorded on the run (`rotateFunctionWakeToken`) and as a change line in the audit entry.
   `part: "seed"` makes the apply the first of the two actions of an upgrade that replaces machines (the plan's
   `parts`): its run has the stages `validate` to `seed-platform` only, ends succeeded with `status.targetBom` still
   set, and has `part: "seed"`. Any other value, and `seed` on an apply that is no such upgrade, is `400 bad_part`.

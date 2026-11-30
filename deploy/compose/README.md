@@ -68,7 +68,7 @@ Or name each one: `--app-host`, `--admin-host`, `--api-host`, `--auth-host`. Cre
 |---|---|---|---|
 | `acme-http` | Let's Encrypt, HTTP-01 | Public records to the host's public address | Port 80 reachable from the internet. Port 443 for your users |
 | `acme-dns-cloudflare` | Let's Encrypt, DNS-01 | Records in a Cloudflare zone, **DNS only** (not proxied). They may point to a private address: nothing has to reach the host from the internet | A Cloudflare API token with `Zone / DNS / Edit` on that zone. Outbound access from the host to Let's Encrypt, the Cloudflare API and the DNS resolvers `1.1.1.1` and `1.0.0.1` (port 53) |
-| `internal` | Traefik's self-signed certificate | Any records your users resolve (a LAN DNS server, or `hosts` files) | Every browser must accept the certificate once per hostname. For evaluation on a LAN |
+| `internal` | Traefik's self-signed certificate | Any records your users resolve (a LAN DNS server, or `hosts` files) | Every browser must accept the certificate once per hostname. For evaluation on a LAN. Functions on the managed platform are refused: `sandbox-proxy` cannot verify this certificate, which names no portal host and changes at every API restart |
 
 With `internal`, tenant servers cannot fetch their seed (hostname, password, SSH keys) from the API over
 HTTPS either, because they do not trust the certificate: choose **On an ISO** under Server seeds in Platform
