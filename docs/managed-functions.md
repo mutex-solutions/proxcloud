@@ -66,7 +66,7 @@ reads, `project:cloud_resource:manage` for everything else. No new permission.
 | `DELETE /functions/{fn}` | Stop it and remove it (`202`) |
 | `GET /functions/{fn}/deployments` | Its deployments, newest first. Ten are kept, and the one that serves |
 | `POST /functions/{fn}/rollback` | `{deploymentId, registryAuth?}`: roll back to a deployment that once served |
-| `POST /functions/{fn}/action` | `{action: "suspend" \| "resume"}` |
+| `POST /functions/{fn}/action` | `{action: "suspend" \| "resume"}`. While it is suspended, a `PATCH` that makes a new deployment and a rollback answer `409` "the function is suspended: resume it first" (at zero instances a rollout would finish without running and serve); the scale settings may still change |
 | `GET /functions/{fn}/logs?tail=` | The newest log lines of its instances (200 by default, 5000 at most) |
 
 A function's `status` is derived: `DEPLOYING` (a rollout is in progress), `READY` (an instance is ready),
@@ -80,7 +80,8 @@ function's address keeps it awake, and with more instances allowed drives it to 
 **A rollback runs the bits that ran.** A deployment records the digest its instances ran when it became active
 (`imageDigest`). A rollback to a deployment that named a tag deploys `<repository>@<that digest>`, whatever the
 tag points at since. Its secrets and registry credentials are the ones the function has now: they are not
-versioned. A LATER instance of the CURRENT deployment under a tag may still pull a tag that moved: name a digest
+versioned. Like an update, it is held to the provider's per-function limits of today: one to a deployment whose
+`cpuMillis` or `memoryMi` is above them answers `400`. A LATER instance of the CURRENT deployment under a tag may still pull a tag that moved: name a digest
 where that matters.
 
 **A failed start is explained in one of nine fixed sentences** (`reason`, `lastError`, a deployment's
@@ -147,14 +148,18 @@ menu entry and the routes hide together.
 A project's function quota is three numbers: `functions`, `vcpus`, `ramMb`. Each is the project's own
 (`functionQuota`, set by the operator), else the provider's `config.sandbox.functions.projectQuota`, else the
 built-in 20 functions, 8 vCPUs and 16384 MiB. Never unlimited: an absent key falls back. The number of
-functions is also held to the provider's `maxFunctions`.
+functions is also held to the provider's `maxFunctions`. Each number is at most 10000 functions, 100000 vCPUs and
+1073741824 MiB: the operator's route answers `400` above that, and a provider `projectQuota` above it makes the
+functions block not valid (functions are off there, as for any other bad value of the block).
 
 - **What a function holds is reserved, not measured:** `cpuMillis` and `memoryMi` times its `maxInstances`,
   whether it runs or sleeps, and the larger of its two sizes while a deployment rolls out. So a request the
   portal lets wake a function is never refused by the namespace's own quota.
 - Checked at a create, at an update or rollback that raises what the function holds, and at a resume (`429`).
   A change that does not raise it is never refused, so a project over a quota that was lowered can still make
-  its functions smaller or delete them. Of several creates at the limit only as many as fit succeed.
+  its functions smaller or delete them. A suspended function is made smaller only after its resume, and the resume
+  is held to the quota: one that does not fit until it is smaller waits for the operator to raise the quota, or is
+  deleted. Of several creates at the limit only as many as fit succeed.
 - The namespace's ResourceQuota `proxcloud-function` is written from the same three numbers before anything
   may start an instance (a create, a deployment, a change of the scale settings, a resume). It is the backstop:
   at the limit a rollout's one extra instance does not fit, the new deployment fails with "the instance could
