@@ -217,7 +217,8 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 
 	// Firewall before the first boot: a VM never runs unfiltered. Failure destroys
 	// it rather than start it open. A clone inherits the source's firewall config, so a
-	// server made from a project image starts from its groups: only the chosen ones stay.
+	// server made from a project image starts from its groups: only the chosen ones stay. A chosen group deleted
+	// while the clone ran refuses the create (attachNewServer).
 	err = s.clearVMRules(ctx, node, vmid)
 	if err == nil {
 		err = s.fwLocked(ctx, func(ctx context.Context) error { return s.attachNewServer(ctx, req, node, vmid, fixedIP) })

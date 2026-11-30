@@ -255,14 +255,14 @@ func TestGroupDeleteOrderAndRefusals(t *testing.T) {
 
 	// web is named by a rule of db and referenced by server 101: neither delete goes through.
 	g.writes = nil
-	wantConflict(t, g.s.DeleteSecurityGroup(ctx, "p1", "gweb"), "Security group is in use by server app")
+	wantConflict(t, g.s.DeleteSecurityGroup(ctx, "p1", "gweb"), "This security group is in use by server app. Detach it first")
 	g.vms[101].rules = nil
 	wantConflict(t, g.s.DeleteSecurityGroup(ctx, "p1", "gweb"), "Rule "+ruleID+" of security group db allows the members of this group")
 	if len(g.writes) != 0 {
 		t.Fatalf("a refused delete wrote %v", g.writes)
 	}
 	// db is referenced by server 102.
-	wantConflict(t, g.s.DeleteSecurityGroup(ctx, "p1", "gdb"), "Security group is in use by server db")
+	wantConflict(t, g.s.DeleteSecurityGroup(ctx, "p1", "gdb"), "This security group is in use by server db. Detach it first")
 	// A server that cannot be read may reference it: refused.
 	g.vms[102].node = "pve9"
 	wantConflict(t, g.s.DeleteSecurityGroup(ctx, "p1", "gdb"), "cannot be checked")

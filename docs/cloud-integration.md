@@ -677,10 +677,26 @@ groups (a project's `default`, a cluster's `k8s-<id>`) are made through
 one of them is counted with that group's rules. The rule limit therefore bounds
 the tenant's own groups and each platform-made group by itself, not their sum:
 a project can hold the limit in its own groups and, beside it, up to the limit
-in its `default` group and in each cluster's group. Both numbers are the first
-guess: the firewall file is one file for the whole cluster, and how many groups
-and rules it carries before a write slows down has not been measured on a
-cluster.
+in its `default` group and in each cluster's group. The numbers were kept after
+the size test on the lab (three nested Proxmox VE 9.2 nodes): every node renders
+the whole firewall file on every cycle, so its size decides how fast a change is
+enforced; at about 2,700 rules and set entries a change reached every node
+within 8.2 s, and the measured growth reaches 10 s at about 5,000.
+
+The firewall file is also what every write of it waits on: Proxmox takes one
+lock of the whole cluster for any change to a group, a rule, an IP set or an
+alias of `cluster.fw`, and a writer that waits more than 10 s gets
+`500 cfs-lock 'firewall-cluster' error: got lock request timeout`. The client
+(`pve.Client.do`, `internal/cloud/pve/client.go`) therefore holds one writer
+slot per provider for every write under `/cluster/firewall/`, whichever part of
+the product sends it, and sends a write again (three tries, a second apart) when
+Proxmox answers with that timeout, since nothing was written; after the last try
+the caller gets `pve.ErrFirewallBusy`, a `409` "try again" for a tenant. The
+slot is per API process. Reads are not held. The site's total is on the
+provider's Quota tab (`GET /api/v1/admin/service/{id}/firewall-size`,
+`pve.Service.FirewallFileLines`), with a warning above
+`pve.FirewallFileWarnLines` (5,000, the lab's figure; to be measured on a real
+cluster).
 
 It is idempotent. There is no per-project identity on the cluster: customers
 never get Proxmox credentials, and access is enforced by platform RBAC.
@@ -817,7 +833,9 @@ How it runs (`internal/providerattach`):
 
 Teardown (`project/teardown.go`) destroys the pool's VMs and the pool, the
 project's vnets and EVPN zone, its security groups, releases public IPs and
-archives the cache rows.
+archives the cache rows. The security groups go in the order that never leaves
+a VM naming a missing group: every reference a VM of the pool still holds to
+one of them, then their rules, then the groups.
 
 ---
 

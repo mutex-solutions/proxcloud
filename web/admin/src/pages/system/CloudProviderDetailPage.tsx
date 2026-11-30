@@ -1256,6 +1256,43 @@ function QuotaTab({ id, provider }: TabProps) {
   )
 }
 
+// GET /admin/service/{id}/firewall-size (pveadmin.go proxmoxFirewallSize): the rules and set entries of the site's
+// shared firewall file, read live. Every node renders the whole file on every firewall cycle, so its size, not one
+// project's, decides how fast a change is enforced.
+function FirewallFileCard({ id }: { id: string }) {
+  const q = useAdminGet<{ lines: number; warnAbove: number }>(`/admin/service/${id}/firewall-size`)
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-eyebrow">Firewall file</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-2 text-sm">
+        {q.isLoading ? (
+          <Skeleton className="h-5 w-72" />
+        ) : q.error || !q.data ? (
+          <p className="text-muted-foreground">The firewall file could not be read: {errMsg(q.error)}</p>
+        ) : (
+          <>
+            <p>
+              The shared firewall file of this site holds{" "}
+              <span className="font-medium tabular-nums">{q.data.lines.toLocaleString("en-US")}</span> rules and set
+              entries: every project's, the platform's and any made in Proxmox.
+            </p>
+            {q.data.lines > q.data.warnAbove ? (
+              <p role="alert" className="rounded-md border border-amber-500/50 bg-amber-500/5 p-2">
+                Above {q.data.warnAbove.toLocaleString("en-US")} a firewall change is expected to take more than 10
+                seconds to reach every node (the growth measured on a test cluster), and every write takes longer.
+                Lower the security group limits of the projects that hold the most, or move projects to another
+                provider.
+              </p>
+            ) : null}
+          </>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
 // ── 6b. GPU (PVE resource-mapping capacity + unpriced-flavor guard) ─────────────────────
 type GpuRegionCapacity = { region: string; gpus: Array<{ name: string; total: number; inUse: number }> }
 // ── Storage (detected capabilities + per-storage class override) ─────────────
@@ -1856,8 +1893,9 @@ export default function CloudProviderDetailPage() {
         <TabsContent value="configuration" className="mt-4">
           <ConfigurationTab id={id} provider={p} />
         </TabsContent>
-        <TabsContent value="quota" className="mt-4">
+        <TabsContent value="quota" className="mt-4 space-y-4">
           <QuotaTab id={id} provider={p} />
+          <FirewallFileCard id={id} />
         </TabsContent>
         <TabsContent value="gpu" className="mt-4">
           <GpuTab id={id} />

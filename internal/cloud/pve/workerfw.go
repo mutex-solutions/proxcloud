@@ -200,6 +200,8 @@ func (s *Service) EnsureWorkerGroup(ctx context.Context, f WorkerFirewall) (stri
 // DeleteWorkerGroup removes a cluster's group once its workers are gone (the cluster's release). No group: nothing.
 // A group a server or image of the project still references is left: with the cluster gone it is an ordinary group,
 // which the tenant can detach and delete. (Attaching one is refused, so this is a group older than that refusal.)
+// A worker still naming it, or a VM of the project that cannot be read, keeps it too, with an error: deleting it
+// would stop the firewall of that VM's node.
 //
 // A rule of another group that allows the members of this one ("from the workers of the cluster") goes with it: the
 // cluster is gone, the rule would name an empty set from now on, and nobody is there to answer a refusal (this runs
@@ -210,8 +212,13 @@ func (s *Service) DeleteWorkerGroup(ctx context.Context, projectID, clusterID st
 		if err != nil || id == "" {
 			return err
 		}
-		if user, err := s.groupUser(ctx, projectID, id, clusterID); err != nil || user != "" {
+		if users, err := s.groupUsers(ctx, projectID, id, clusterID); err != nil || len(users) > 0 {
 			return err
+		}
+		if users, err := s.groupUsers(ctx, projectID, id, ""); err != nil {
+			return err
+		} else if len(users) > 0 {
+			return errGroupInUse(users)
 		}
 		// Its set is there exactly while a rule names it.
 		if _, named, err := s.memberSetOf(ctx, projectID, id); err != nil {
@@ -435,10 +442,10 @@ func (s *Service) unsecureClusterWorkers(ctx context.Context, projectID, cluster
 			return conflictf("Worker VM %d is on node %s, which is down, so its firewall cannot be changed. Nothing was changed: try again when the node is back", vm.VMID, vm.Node)
 		}
 	}
-	if user, err := s.groupUser(ctx, projectID, group, clusterID); err != nil {
+	if users, err := s.groupUsers(ctx, projectID, group, clusterID); err != nil {
 		return err
-	} else if user != "" {
-		return conflictf("The cluster's security group is also used by server %s. Nothing was changed: detach it from that server first", user)
+	} else if len(users) > 0 {
+		return conflictf("The cluster's security group is also used by server %s. Nothing was changed: detach it from that server first", strings.Join(users, ", "))
 	}
 	if err := s.refuseNamedGroup(ctx, projectID, group); err != nil {
 		return err
@@ -447,21 +454,11 @@ func (s *Service) unsecureClusterWorkers(ctx context.Context, projectID, cluster
 		if err := s.C.SetVMFirewallOptions(ctx, vm.Node, vm.VMID, map[string]string{"enable": "0"}); err != nil {
 			return fmt.Errorf("pve worker firewall: VM %d (%s): %w", vm.VMID, vm.Name, err)
 		}
-		for { // one reference at a time: each delete changes the digest
-			rules, err := s.C.ListVMFirewallRules(ctx, vm.Node, vm.VMID)
-			if err != nil {
-				return fmt.Errorf("pve worker firewall: VM %d (%s): %w", vm.VMID, vm.Name, err)
-			}
-			i := slices.IndexFunc(rules, func(r FirewallRule) bool { return r.Type == "group" && r.Action == group })
-			if i < 0 {
-				break
-			}
-			if err := s.C.DeleteVMFirewallRule(ctx, vm.Node, vm.VMID, rules[i].Pos, rules[i].Digest); err != nil {
-				return fmt.Errorf("pve worker firewall: VM %d (%s): %w", vm.VMID, vm.Name, err)
-			}
+		if err := s.dropGroupRefs(ctx, vm.Node, vm.VMID, func(g string) bool { return g == group }); err != nil {
+			return fmt.Errorf("pve worker firewall: VM %d (%s): %w", vm.VMID, vm.Name, err)
 		}
 	}
-	return s.deleteSecurityGroup(ctx, projectID, group, clusterID)
+	return s.deleteSecurityGroup(ctx, projectID, group)
 }
 
 // ReconcileWorkerFirewalls is the provider sync's pass: every cluster that has a group gets its running workers

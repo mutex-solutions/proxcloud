@@ -49,9 +49,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to one of those groups is counted with that group's rules. `UPDATE_RULE` is allowed at the limit and refused
   above it. Both admin quota forms and the MCP tools `set_project_quota` and `set_provider_default_quota` take the
   keys. A group's name (64 characters) and a rule's description (255) must be one line without control characters
-  (`400`): both end as a comment in that file. The two numbers are a first guess: how many groups and rules the
-  file carries before a write slows down has not been measured on a cluster yet. Tested against a fake Proxmox
-  and PostgreSQL; nothing of it has run on a site.
+  (`400`): both end as a comment in that file; Proxmox bounds neither a comment's length nor a group's display
+  name, which lives in the comment. The numbers stay at 10 and 100 after the firewall size test on the lab (nested
+  Proxmox VE 9.2, three nodes): a change was enforced on every node within 8.2 s at about 2,700 rules and set
+  entries in the file, and the measured growth reaches 10 s at about 5,000, so there is no room to raise them.
+  Tested against a fake Proxmox and PostgreSQL; nothing of it has run on a site.
+
+- **Proxmox: one writer at a time for the cluster's firewall file, and its size on the provider page.** Every
+  change to a group, a group's rules, the cluster's own rules, an IP set or an alias takes one lock of the whole
+  cluster in Proxmox; on the lab four writers at once made 64 of 1,170 writes take over 2 s and 14 fail with
+  `500 cfs-lock 'firewall-cluster' error: got lock request timeout`. The API now sends those writes one after the
+  other per provider, whichever part of the product makes them (a tenant's rules, the isolation rules, sandbox and
+  Kubernetes worker groups), and a write Proxmox refuses for that lock is sent again (three tries, a second
+  apart); only then is the tenant told `409` "The firewall is busy with other changes. Try again in a moment". A
+  group create met by it answered `502` before. The slot is per API process: two API replicas are two writers,
+  and the retry covers what that costs. The provider's **Quota** tab in the admin console shows how many rules
+  and set entries the file holds (every project's, the platform's and any made in Proxmox; read live on
+  `GET /api/v1/admin/service/{id}/firewall-size`) and a warning above 5,000, the size at which the lab's measured
+  growth reaches 10 s to enforce a change (measured up to about 2,700): to be measured again on a real cluster.
+  After a rule add, edit or delete the API reads back only the group written to, not every group of the project:
+  each rule list read costs in proportion to the file's size.
 
 - **Security groups: a rule for one ICMP type, three more protocols, and a description on a group.** Nothing to do
   at the upgrade and nothing changes for a rule or a group that exists.
@@ -407,6 +424,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Tested against a fake Proxmox and PostgreSQL; nothing of it has run on a site. That Proxmox refuses a delete
   whose digest is stale is from its source (`assert_if_modified`); for a server's own rule list it is not
   lab-verified.
+
+- **Security groups: no server is ever left naming a group that is gone.** Proxmox deletes a group that a VM still
+  references and answers 200, and from then on the node that VM runs on applies no firewall change at all, for
+  any VM, without an error anyone sees (the firewall spike of this release, line V9: the deleted group's ports
+  stayed open on that node and later rule changes there were not applied). The delete now makes sure of it itself.
+  - *A delete reads who uses the group, and deletes, holding one lock that every attach takes as well.* The read
+    was in the request handler, apart from the delete; an attach landing between the two left the server naming a
+    deleted group. Now `pve.Service.DeleteSecurityGroup` reads every VM of the project (servers, images, the
+    clones of an image build) and deletes under the provider's group lock; `ADD_SECURITY_GROUP`, a server's create
+    and the worker firewall pass reference a group under the same lock and only while it is there. A concurrent
+    attach and delete: one wins, never both.
+  - *The refusal names every server that uses the group* (`409`, "This security group is in use by servers web,
+    db. Detach it first"); before it named one. A VM of the project that cannot be read (its node is down) refuses
+    the delete as before, and now also the release of a Kubernetes cluster's group and "Remove the worker
+    firewall", which went ahead without it.
+  - *A server created with a group that was deleted while its clone ran* is refused and destroyed, where it named
+    the missing group.
+  - *Project teardown takes every server's and image's reference to the project's groups off first*, then the
+    groups' rules, then the groups. A VM that cannot be read stops the teardown before it writes, to be run again.
+  - The lock is the provider's firewall lock in the database (`pve-firewall-<service id>`, the one the rule writes
+    and the sync take as well), so API replicas share it; a service built without the database (tools, tests)
+    holds it in the API process. Tested against a fake Proxmox (loops of 200 and 150 concurrent rounds) and
+    PostgreSQL.
 
 - **Security groups: a rule list that could not be read no longer empties the group's row.** The sync stored a group
   whose rule read failed with no rules, so the console showed a group that allows nothing while Proxmox went on

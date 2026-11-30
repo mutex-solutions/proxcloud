@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -69,11 +70,26 @@ func ruleRemote(r FirewallRule) string {
 
 type fwLockHeld struct{}
 
+// groupLocks is the provider's firewall lock for a Service built without FirewallLock (no database: the e2e tools,
+// the unit tests): one slot per endpoint list in this process, so the rule above holds there too.
+var groupLocks sync.Map
+
 // fwLocked runs fn as the provider's one security group writer. Nested calls share the lock. A lock that stays busy
 // is "try again", never the tenant's fault.
 func (s *Service) fwLocked(ctx context.Context, fn func(ctx context.Context) error) error {
-	if s.FirewallLock == nil || ctx.Value(fwLockHeld{}) != nil {
+	if ctx.Value(fwLockHeld{}) != nil {
 		return fn(ctx)
+	}
+	if s.FirewallLock == nil {
+		v, _ := groupLocks.LoadOrStore(strings.Join(s.C.bases, "|"), make(chan struct{}, 1))
+		slot := v.(chan struct{})
+		select {
+		case slot <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		defer func() { <-slot }()
+		return fn(context.WithValue(ctx, fwLockHeld{}, true))
 	}
 	release, acquired, err := s.FirewallLock(ctx, "pve-firewall-"+s.ServiceID, firewallLockLease, firewallLockWait)
 	if err != nil {

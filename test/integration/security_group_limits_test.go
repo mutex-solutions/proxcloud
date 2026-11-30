@@ -15,14 +15,15 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/providers"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // fwPVE fakes the cluster firewall's groups the way PVE keeps them: each with its comment and its rule list, a new
-// rule at position 0. It counts the writes, can fail the group list or one group's rule list, and can answer the
-// group list late.
+// rule at position 0. It counts the writes and each group's rule list reads, can fail the group list or one group's
+// rule list, can answer the group list late, and can refuse writes for Proxmox's own lock.
 type fwPVE struct {
 	mu           sync.Mutex
 	order        []string            // group ids, as created
@@ -32,7 +33,30 @@ type fwPVE struct {
 	ruleAdds     int
 	failGroups   bool
 	failRulesOf  string
-	listDelay    time.Duration // the group list answers this late: a count that takes its time
+	listDelay    time.Duration  // the group list answers this late: a count that takes its time
+	reads        map[string]int // group id -> rule list reads
+	lockTimeouts int            // the next this many group creates and rule adds answer Proxmox's lock timeout
+}
+
+// lockTimedOut answers, while lockTimeouts lasts, what Proxmox answers when cluster.fw's lock could not be had: a 500
+// whose reason phrase says so. Nothing is written. Called with f.mu held.
+func (f *fwPVE) lockTimedOut(w http.ResponseWriter) bool {
+	if f.lockTimeouts == 0 {
+		return false
+	}
+	f.lockTimeouts--
+	conn, buf, _ := w.(http.Hijacker).Hijack()
+	_, _ = buf.WriteString("HTTP/1.1 500 cfs-lock 'firewall-cluster' error: got lock request timeout\r\n" +
+		"Content-Length: 13\r\nConnection: close\r\n\r\n{\"data\":null}")
+	_ = buf.Flush()
+	_ = conn.Close()
+	return true
+}
+
+func (f *fwPVE) ruleReads(id string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.reads[id]
 }
 
 // seed puts a group with n rules in place, as if it had been there before the test.
@@ -92,6 +116,12 @@ func (f *fwPVE) service(t *testing.T) *pve.Service {
 	})
 	mux.HandleFunc("POST /api2/json/cluster/firewall/groups", func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
+		f.mu.Lock()
+		timedOut := f.lockTimedOut(w)
+		f.mu.Unlock()
+		if timedOut {
+			return
+		}
 		f.seed(r.PostForm.Get("group"), r.PostForm.Get("comment"), 0)
 		f.mu.Lock()
 		f.groupCreates++
@@ -102,6 +132,10 @@ func (f *fwPVE) service(t *testing.T) *pve.Service {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		id := r.PathValue("group")
+		if f.reads == nil {
+			f.reads = map[string]int{}
+		}
+		f.reads[id]++
 		if f.failRulesOf == id {
 			http.Error(w, "boom", http.StatusInternalServerError)
 			return
@@ -116,6 +150,9 @@ func (f *fwPVE) service(t *testing.T) *pve.Service {
 		_ = r.ParseForm()
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if f.lockTimedOut(w) {
+			return
+		}
 		id := r.PathValue("group")
 		f.rules[id] = append([]string{r.PostForm.Get("comment")}, f.rules[id]...)
 		f.ruleAdds++
@@ -436,9 +473,14 @@ func TestSecurityGroupTextCannotBreakTheSharedFile(t *testing.T) {
 func TestSecurityGroupSyncKeepsRulesOnAFailedRead(t *testing.T) {
 	l := newLimitRig(t)
 	ctx := context.Background()
+	repo := cloud.NewRepo(l.db)
+	sync := func() error { // the sync job's pass over the project's groups
+		_, err := providers.Reconcile(ctx, l.ps.SecurityGroupSyncProvider("r1", "p1"), repo, "pve", time.Now())
+		return err
+	}
 	cached := func() int {
 		t.Helper()
-		row, err := cloud.NewRepo(l.db).FindByServiceIDAndExternalID(ctx, "pve", "gdef")
+		row, err := repo.FindByServiceIDAndExternalID(ctx, "pve", "gdef")
 		if err != nil || row == nil {
 			t.Fatalf("the default group's row: %v %v", row, err)
 		}
@@ -446,18 +488,82 @@ func TestSecurityGroupSyncKeepsRulesOnAFailedRead(t *testing.T) {
 		rules, _ := sg["security_group_rules"].([]any)
 		return len(rules)
 	}
-	// Each rule add ends with the handler's sync of the project's groups.
-	if code, body := l.act("ADD_RULE", `{"protocol":"tcp","portRangeMin":22}`); code != http.StatusOK || cached() != 4 {
-		t.Fatalf("add: %d %s; the default group's row lists %d rules, want its 4", code, body, cached())
+	if err := sync(); err != nil || cached() != 4 {
+		t.Fatalf("sync: %v; the default group's row lists %d rules, want its 4", err, cached())
 	}
 	l.fw.failRulesOf = "gdef"
 	if rows, err := l.ps.SecurityGroupSyncProvider("r1", "p1").List(ctx); err == nil {
 		t.Fatalf("the list answered %d rows with a rule list unread, want an error", len(rows))
 	}
+	if err := sync(); err == nil {
+		t.Fatal("a sync pass with a rule list unread answered no error")
+	}
+	if n := cached(); n != 4 {
+		t.Fatalf("the default group's row lists %d rules after a sync that could not read them, want the 4 it had", n)
+	}
 	if code, body := l.act("ADD_RULE", `{"protocol":"tcp","portRangeMin":23}`); code != http.StatusOK {
 		t.Fatalf("add with the default group's rules unread (they are not part of the count): %d %s", code, body)
 	}
 	if n := cached(); n != 4 {
-		t.Fatalf("the default group's row lists %d rules after a sync that could not read them, want the 4 it had", n)
+		t.Fatalf("the default group's row lists %d rules after a rule add elsewhere, want the 4 it had", n)
+	}
+}
+
+// Spike V8, decision 5: after a rule write only the group written to is read again. Each rule list read parses the
+// whole firewall file; the handler read every group of the project after each add, edit and delete. The platform's
+// groups are not part of the limit's count either, so nothing reads them now; the written group's row shows the
+// change.
+func TestSecurityGroupRuleWriteRereadsOnlyItsGroup(t *testing.T) {
+	l := newLimitRig(t)
+	if code, body := l.act("ADD_RULE", `{"protocol":"tcp","portRangeMin":22,"description":"ssh"}`); code != http.StatusOK {
+		t.Fatalf("add: %d %s", code, body)
+	}
+	rules := l.list()
+	if len(rules) != 1 {
+		t.Fatalf("the group's row lists %d rules after the add, want 1", len(rules))
+	}
+	if code, body := l.act("UPDATE_RULE", `{"ruleId":"`+rules[0].ID+`","protocol":"tcp","portRangeMin":2222}`); code != http.StatusOK {
+		t.Fatalf("edit: %d %s", code, body)
+	}
+	rules = l.list()
+	if len(rules) != 1 {
+		t.Fatalf("the group's row lists %d rules after the edit, want 1", len(rules))
+	}
+	if code, body := l.act("DELETE_RULE", `{"ruleId":"`+rules[0].ID+`"}`); code != http.StatusOK {
+		t.Fatalf("delete: %d %s", code, body)
+	}
+	if n := len(l.list()); n != 0 {
+		t.Fatalf("the group's row lists %d rules after the delete, want 0", n)
+	}
+	for _, g := range []string{"gdef", "gk8s", "gzzz"} {
+		if n := l.fw.ruleReads(g); n != 0 {
+			t.Errorf("group %s: its rule list was read %d times by writes into gaaa, want 0", g, n)
+		}
+	}
+}
+
+// Spike V8: Proxmox answers a write that could not take cluster.fw's lock in time with a 500. The write did not run:
+// it is sent again, and a lock that stays taken is "try again" (409 with its sentence), never the tenant's error and
+// never a broken backend.
+func TestSecurityGroupWriteMeetsAFirewallLockTimeout(t *testing.T) {
+	l := newLimitRig(t)
+	l.fw.mu.Lock()
+	l.fw.lockTimeouts = 1
+	l.fw.mu.Unlock()
+	if code, body := l.act("ADD_RULE", `{"protocol":"tcp","portRangeMin":22}`); code != http.StatusOK {
+		t.Fatalf("a rule add after one lock timeout: %d %s, want it sent again and made", code, body)
+	}
+	if _, adds := l.fw.writes(); adds != 1 {
+		t.Fatalf("%d rule adds made, want 1", adds)
+	}
+	l.fw.mu.Lock()
+	l.fw.lockTimeouts = 100
+	l.fw.mu.Unlock()
+	code, body := l.act("ADD_RULE", `{"protocol":"tcp","portRangeMin":23}`)
+	wantRefusal(t, "a rule add while the lock stays taken", code, body, http.StatusConflict, "The firewall is busy with other changes. Try again in a moment")
+	code, body = l.createGroup("busy")
+	wantRefusal(t, "a group create while the lock stays taken", code, body, http.StatusConflict, "The firewall is busy with other changes. Try again in a moment")
+	if creates, adds := l.fw.writes(); creates != 0 || adds != 1 {
+		t.Fatalf("%d group creates and %d rule adds made, want 0 and 1", creates, adds)
 	}
 }
