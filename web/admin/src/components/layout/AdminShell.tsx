@@ -153,18 +153,18 @@ export function AdminShell() {
   return (
     <SidebarProvider style={{ "--sidebar-width": "16rem" } as React.CSSProperties}>
       <Sidebar collapsible="icon">
-        <SidebarHeader>
+        <SidebarHeader className="gap-0 p-0">
           {/* Wordmark + admin chip; collapses to the dot mark on the icon rail. */}
-          <div className="flex h-9 items-center gap-2 px-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
+          <div className="flex h-[var(--navbar-height)] shrink-0 items-center gap-2.5 border-b border-sidebar-border px-4 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
             <NavLink to="/dashboard" className="flex items-center gap-2">
-              <span className="font-display text-lg font-semibold tracking-tight text-sidebar-foreground group-data-[collapsible=icon]:hidden">
+              <span className="font-display text-[1.0625rem] font-semibold tracking-tight text-sidebar-foreground group-data-[collapsible=icon]:hidden">
                 ProxCloud<span className="text-primary">.</span>
               </span>
-              <span className="hidden size-5 items-center justify-center rounded-sm bg-primary font-display text-sm font-bold text-primary-foreground group-data-[collapsible=icon]:flex">
+              <span className="hidden size-6 items-center justify-center bg-primary font-display text-sm font-bold text-primary-foreground group-data-[collapsible=icon]:flex">
                 S
               </span>
             </NavLink>
-            <span className="text-eyebrow rounded border border-sidebar-border px-1.5 py-0.5 group-data-[collapsible=icon]:hidden">
+            <span className="border border-sidebar-border px-1.5 py-px font-mono text-[0.625rem] leading-4 font-medium tracking-[0.08em] text-sidebar-foreground uppercase group-data-[collapsible=icon]:hidden">
               admin
             </span>
           </div>
@@ -173,7 +173,7 @@ export function AdminShell() {
         <SidebarContent>
           {visibleGroups.map((g) => (
             <SidebarGroup key={g.label}>
-              <SidebarGroupLabel className="text-eyebrow">{g.label}</SidebarGroupLabel>
+              <SidebarGroupLabel>{g.label}</SidebarGroupLabel>
               <SidebarGroupContent>
                 <SidebarMenu>
                   {g.items.map((it) => (
@@ -202,15 +202,15 @@ export function AdminShell() {
           <SidebarTrigger />
 
           {/* Page jump: full trigger ≥md, icon-only below. */}
-          <Button
-            variant="outline"
-            size="sm"
-            className="hidden w-56 justify-between text-muted-foreground md:flex"
+          <button
+            type="button"
+            className="hidden h-8 w-60 cursor-pointer items-center gap-2 border border-input bg-card pr-1.5 pl-2.5 font-mono text-[0.8125rem] text-muted-foreground outline-none transition-colors hover:border-border-strong hover:text-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring md:flex"
             onClick={() => setSearchOpen(true)}
           >
-            <span className="inline-flex items-center gap-2"><SearchIcon className="size-4" /> Go to page…</span>
-            <Kbd>⌘K</Kbd>
-          </Button>
+            <SearchIcon className="size-4 shrink-0" aria-hidden="true" />
+            <span className="truncate">Go to page…</span>
+            <Kbd className="ml-auto">⌘K</Kbd>
+          </button>
           <Button
             variant="ghost"
             size="icon"
@@ -231,11 +231,11 @@ export function AdminShell() {
             <ThemeMenu />
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="outline" size="sm" className="gap-2">
-                  <span className={cn("flex size-5 items-center justify-center rounded-full bg-secondary text-[11px] font-semibold")}>
+                <Button variant="outline" size="sm" className="gap-2 px-1.5 font-sans text-sm font-normal tracking-normal normal-case has-[>svg]:px-1.5">
+                  <span className={cn("flex size-5 items-center justify-center bg-foreground font-mono text-[11px] font-semibold text-background")}>
                     {initial}
                   </span>
-                  <span className="hidden max-w-44 truncate lg:inline">{me?.role ?? email ?? "Admin"}</span>
+                  <span className="hidden max-w-44 truncate pr-1 lg:inline">{me?.role ?? email ?? "Admin"}</span>
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">

@@ -393,16 +393,13 @@
 
 /* ── design-system utilities (@utility → variant support: hover:, md:, …) ────────── */
 
-/* Frosted-glass panel — floating chrome, command palette, HUD overlays. */
+/* Floating chrome (command palette, HUD overlays). Terminal has no glass:
+   a solid raised surface, a hard edge and the offset shadow. The name is
+   kept so existing callers keep working. */
 @utility glass-surface {
-  background: var(--card-glass);
-  -webkit-backdrop-filter: blur(40px) saturate(180%);
-  backdrop-filter: blur(40px) saturate(180%);
-  border: 1px solid var(--card-glass-border);
-  box-shadow:
-    0 24px 48px -16px var(--card-glass-shadow),
-    0 4px 12px -4px var(--card-glass-shadow-near),
-    inset 0 1px 0 var(--card-glass-highlight);
+  background: var(--popover);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-modal);
 }
 
 /* Mono uppercase section label / eyebrow — panel headers, sidebar group
@@ -464,19 +461,22 @@
   animation: cursor-blink 1s step-end infinite;
 }
 
-/* The rule under page titles: a short solid orange bar on a hard line. */
+/* The rule under page titles: one hard full-width line that starts with a
+   48px orange segment, three pixels tall so it reads as a marker. */
 @utility horizon {
-  height: 1px;
-  background: linear-gradient(90deg, var(--primary) 0 48px, var(--border-strong) 48px 100%);
+  height: 3px;
+  background:
+    linear-gradient(var(--primary), var(--primary)) left bottom / 48px 3px no-repeat,
+    linear-gradient(var(--border-strong), var(--border-strong)) left bottom / 100% 1px no-repeat;
 }
 
 @utility font-display {
   font-family: var(--font-display);
 }
 
-/* Status dots — resource tables, health indicators. Flat, no glow. */
+/* Status marks — resource tables, health indicators. A flat square, no glow. */
 @utility status-dot {
-  @apply inline-block size-2 rounded-full;
+  @apply inline-block size-2 rounded-none;
 }
 @utility status-dot-ok {
   background: var(--ok);
@@ -492,11 +492,6 @@
 }
 
 /* ── Unlayered overrides (must beat the utilities layer) ─────────────────── */
-.dark .glass-surface {
-  -webkit-backdrop-filter: blur(40px) saturate(140%);
-  backdrop-filter: blur(40px) saturate(140%);
-}
-
 @media (prefers-reduced-motion: reduce) {
   .animate-shimmer,
   .animate-cursor-blink {

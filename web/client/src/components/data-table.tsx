@@ -58,6 +58,23 @@ const DESKTOP_TABLE_QUERY = "(min-width: 1280px)"
 
 type LabeledHeader = ((...args: any[]) => React.ReactNode) & { displayName?: string }
 
+// Column presentation hints: `meta: { align: "right" }` right-aligns the header
+// and its cells; `numeric` does the same and sets tabular figures (counts,
+// sizes, money). The header helpers below stay the way to make a column sortable.
+declare module "@tanstack/react-table" {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  interface ColumnMeta<TData, TValue> {
+    align?: "left" | "right"
+    numeric?: boolean
+  }
+}
+
+function alignClass<TData>(column: Column<TData, unknown>): string | undefined {
+  const meta = column.columnDef.meta
+  if (!meta) return undefined
+  return cn((meta.numeric || meta.align === "right") && "text-right", meta.numeric && "tabular-nums")
+}
+
 function useDesktopTableLayout(): boolean {
   const getMatch = () =>
     typeof window === "undefined" || typeof window.matchMedia !== "function"
@@ -238,7 +255,7 @@ export function DataTable<TData>({
   const renderMobileCards = () => {
     if (isLoading) {
       return Array.from({ length: skeletonRows }).map((_, i) => (
-        <div key={`card-skeleton-${i}`} className="rounded-xl border bg-card p-4">
+        <div key={`card-skeleton-${i}`} className="border border-border-strong bg-card p-4">
           <Skeleton className="h-5 w-2/5" />
           <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Skeleton className="h-10 w-full" />
@@ -250,7 +267,7 @@ export function DataTable<TData>({
 
     if (error) {
       return (
-        <div role="alert" className="rounded-xl border border-destructive/30 bg-card px-4 py-10 text-center text-destructive">
+        <div role="alert" className="border border-destructive bg-card px-4 py-10 text-center text-sm text-destructive-text">
           {error.message || "Something went wrong loading this list."}
         </div>
       )
@@ -258,7 +275,7 @@ export function DataTable<TData>({
 
     if (modelRows.length === 0) {
       return (
-        <div className="rounded-xl border bg-card px-4 py-10 text-center text-sm text-muted-foreground">
+        <div className="border border-dashed border-border-strong/50 px-4 py-10 text-center text-sm text-muted-foreground">
           {emptyMessage}
         </div>
       )
@@ -277,8 +294,8 @@ export function DataTable<TData>({
           key={row.id}
           data-slot="data-table-card"
           className={cn(
-            "rounded-xl border bg-card p-4 shadow-xs transition-colors",
-            onRowClick && "cursor-pointer hover:bg-muted/30",
+            "border border-border-strong bg-card p-4 transition-colors",
+            onRowClick && "cursor-pointer hover:bg-accent",
           )}
           onClick={onRowClick ? () => onRowClick(row.original) : undefined}
         >
@@ -287,7 +304,7 @@ export function DataTable<TData>({
               <div className="text-eyebrow">
                 {primaryCell ? columnLabel(primaryCell.column) : "Item"}
               </div>
-              <div className="mt-1 min-w-0 break-words text-base [overflow-wrap:anywhere]">
+              <div className="mt-1 min-w-0 break-words text-[0.9375rem] [overflow-wrap:anywhere]">
                 {primaryCell
                   ? flexRender(primaryCell.column.columnDef.cell, primaryCell.getContext())
                   : null}
@@ -315,7 +332,7 @@ export function DataTable<TData>({
           </div>
 
           {detailCells.length > 0 ? (
-            <dl className="mt-4 grid grid-cols-1 gap-x-4 gap-y-3 border-t pt-4 sm:grid-cols-2">
+            <dl className="mt-3 grid grid-cols-1 gap-x-4 gap-y-3 border-t border-border pt-3 sm:grid-cols-2">
               {detailCells.map((cell) => (
                 <div key={cell.id} className="min-w-0">
                   <dt className="text-eyebrow">{columnLabel(cell.column)}</dt>
@@ -345,7 +362,7 @@ export function DataTable<TData>({
                   if (paginationEnabled) table.setPageIndex(0)
                 }}
                 placeholder={searchPlaceholder}
-                className="pl-8"
+                className="h-8 bg-card pl-8"
                 aria-label={searchPlaceholder}
               />
             </div>
@@ -400,7 +417,7 @@ export function DataTable<TData>({
           long IDs inside the available panel width; the primitive's scroll
           wrapper remains only as a last-resort safety net. */}
       {isDesktopTable ? (
-        <div data-slot="data-table-desktop" className="overflow-hidden rounded-xl border bg-card">
+        <div data-slot="data-table-desktop" className="overflow-hidden border border-border-strong bg-card">
         <Table className="table-fixed">
           <TableHeader>
             {table.getHeaderGroups().map((hg) => (
@@ -410,7 +427,8 @@ export function DataTable<TData>({
                     key={header.id}
                     aria-sort={ariaSort(header.column)}
                     className={cn(
-                      "px-3 text-xs whitespace-normal",
+                      "whitespace-normal",
+                      alignClass(header.column),
                       header.column.id === "actions" && "w-12 px-1",
                     )}
                   >
@@ -432,7 +450,7 @@ export function DataTable<TData>({
               Array.from({ length: skeletonRows }).map((_, i) => (
                 <TableRow key={`skeleton-${i}`} className="hover:bg-transparent">
                   {Array.from({ length: renderedColumnCount }).map((_, j) => (
-                    <TableCell key={j} className="px-3 whitespace-normal">
+                    <TableCell key={j} className="whitespace-normal">
                       <Skeleton className="h-4 w-full max-w-32" />
                     </TableCell>
                   ))}
@@ -440,7 +458,7 @@ export function DataTable<TData>({
               ))
             ) : error ? (
               <TableRow className="hover:bg-transparent">
-                <TableCell colSpan={renderedColumnCount} className="py-10 text-center whitespace-normal text-destructive">
+                <TableCell colSpan={renderedColumnCount} className="py-10 text-center whitespace-normal text-destructive-text">
                   <span role="alert">
                     {error.message || "Something went wrong loading this list."}
                   </span>
@@ -467,7 +485,8 @@ export function DataTable<TData>({
                     <TableCell
                       key={cell.id}
                       className={cn(
-                        "min-w-0 px-3 whitespace-normal break-words [overflow-wrap:anywhere]",
+                        "min-w-0 whitespace-normal break-words [overflow-wrap:anywhere]",
+                        alignClass(cell.column),
                         cell.column.id === "actions" && "w-12 px-1",
                       )}
                     >
@@ -507,7 +526,11 @@ export function DataTable<TData>({
       {showPagination && (
         <div
           data-slot="data-table-pagination"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card/60 px-3 py-2 text-sm text-muted-foreground"
+          className={cn(
+            "flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border border-border-strong bg-card px-3 py-1.5 font-mono text-xs text-muted-foreground",
+            // On desktop the bar is the table panel's footer, not a second box.
+            isDesktopTable && "-mt-[calc(0.75rem+1px)] border-t-border",
+          )}
         >
           <span className="tabular-nums" aria-live="polite">
             Showing <span className="font-medium text-foreground">{rangeStart}–{rangeEnd}</span> of{" "}
@@ -516,7 +539,7 @@ export function DataTable<TData>({
           <div className="flex flex-wrap items-center gap-2">
             <span className="hidden sm:inline">Rows per page</span>
             <Select value={String(pageState.pageSize)} onValueChange={(value) => table.setPageSize(Number(value))}>
-              <SelectTrigger size="sm" className="w-20" aria-label="Rows per page">
+              <SelectTrigger size="sm" className="h-7! w-[4.5rem] bg-card font-mono text-xs" aria-label="Rows per page">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent align="end">
@@ -577,22 +600,25 @@ export function DataTable<TData>({
   )
 }
 
-/** Sortable column header: ghost button with a direction indicator. Use as
- * `header: sortableHeader("Name")` in a column def. */
+/** Sortable column header. It is the same label as a plain header (the cell's
+ * mono caps are inherited, not restyled) plus a small direction mark; only the
+ * sorted column darkens. Use as `header: sortableHeader("Name")` in a column def. */
 export function sortableHeader<TData>(label: string) {
   function SortableHeader({ column }: { column: Column<TData, unknown> }) {
     const dir = column.getIsSorted()
     const Icon = dir === "asc" ? ArrowUp : dir === "desc" ? ArrowDown : ArrowUpDown
     return (
-      <Button
-        variant="ghost"
-        size="sm"
-        className="-ml-2 h-auto min-h-8 max-w-full gap-1.5 bg-transparent px-2 text-left whitespace-normal font-medium hover:bg-accent dark:bg-transparent data-[state=open]:bg-accent"
+      <button
+        type="button"
+        className={cn(
+          "-mx-1 inline-flex max-w-full cursor-pointer items-center gap-1 px-1 py-0.5 text-left uppercase outline-none transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring",
+          dir && "text-foreground",
+        )}
         onClick={() => column.toggleSorting(column.getIsSorted() === "asc")}
       >
         {label}
-        <Icon className={cn("size-3.5", dir ? "text-foreground" : "text-muted-foreground/70")} />
-      </Button>
+        <Icon aria-hidden="true" className={cn("size-3 shrink-0", !dir && "opacity-60")} />
+      </button>
     )
   }
   SortableHeader.displayName = label

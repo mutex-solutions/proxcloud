@@ -326,6 +326,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   zone name. Sizes are GiB and MiB everywhere, which is what the API counts in: volumes, flavors, images, shares and
   buckets said "GB" for the same binary numbers that the quota called "GiB".
 
+- **The consoles' frame and list components follow the Terminal look through** (web/client, web/admin). The sidebar
+  sits flush to the left edge behind one hard line, in place of a floating panel. A page opens with one compact
+  header: title, description, actions at the right, and one full-width rule that starts in orange. Sortable and plain
+  table headers look the same (a sortable one adds a small arrow), rows are 42 px, and a table and its pager are one
+  panel. Menus, selects and the command palette are solid with a hard edge and an offset shadow. Status
+  marks are squares, and the account button shows the email as typed, not in capitals.
+
 - **Compose TLS mode `internal` serves a certificate of the site's own CA, which stays the same** (spike S5,
   finding S0-a; `deploy/compose`). Until now the mode served Traefik's own default certificate: self-signed, with
   none of the portal's hostnames (only `<hash>.traefik.default`), and a new one after each of 3 API restarts on the

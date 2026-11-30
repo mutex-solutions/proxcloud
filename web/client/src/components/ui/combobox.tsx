@@ -60,7 +60,7 @@ export function Combobox({
         <PopoverPrimitive.Content
           align="start"
           sideOffset={4}
-          className="z-50 w-[--radix-popover-trigger-width] overflow-hidden rounded-md border bg-popover text-popover-foreground shadow-md"
+          className="z-50 w-[--radix-popover-trigger-width] overflow-hidden border border-border-strong bg-popover text-popover-foreground shadow-popover"
         >
           <div className="flex items-center gap-2 border-b px-3">
             <SearchIcon className="size-4 shrink-0 text-muted-foreground" />
