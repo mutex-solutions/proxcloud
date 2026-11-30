@@ -15,7 +15,8 @@ and rules: [README.md](README.md#maintenance-rule).
   container's `preStop` sleep of 5 s, `DRAIN_TIMEOUT=120s`, `terminationGracePeriodSeconds: 135`.
 - Tests: `TestStopServingWaitsForStreamsAndWebSockets`, `TestStopServingEndsAtTheDeadline`, `TestDrainFor`,
   `TestSandboxProxyDrains`; the goldens and `TestSandboxChartWithoutFunctionsIsChart010` allow the three lines.
-- `docs/managed-sandbox.md` §4.1, `docs/managed-functions.md` (known limits); C2's chart label says 0.2.1.
+- `docs/managed-sandbox.md` §4.1, `docs/managed-functions.md` (known limits); C2's chart label says 0.2.1, and its
+  chart row (which still said 0.1.0 was not published) lists 0.1.0 and 0.2.0 as published and 0.2.1 as not yet.
 
 **Why:** spike S1-a of v0.13.0. Every rollout of the proxy cut every open sandbox stream 20 s after the SIGTERM and
 refused new connections for up to a second, because the listener closed while the pod was still an endpoint and the
