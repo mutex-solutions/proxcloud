@@ -1002,6 +1002,29 @@ func (e *ExternalService) PVEGPUAliases() map[string][]string {
 // plus the "gpu" {model|"*": n} map). Absent key = unlimited.
 var PVEQuotaKeys = []string{"servers", "vcpus", "ramMb", "diskGb", "networks", "floatingIps"}
 
+// SecurityGroupQuotaKeys limit what a project may write into the firewall file every tenant's rules are read from: its
+// own security groups, and the rules in them. They share the quota document with PVEQuotaKeys but are resolved key by
+// key (SecurityGroupLimit) and are never unlimited.
+var SecurityGroupQuotaKeys = []string{"securityGroups", "securityGroupRules"}
+
+// securityGroupLimitDefaults are the limits of a project and provider that set none. The release's spike on the
+// firewall file's size decides whether these numbers stay.
+var securityGroupLimitDefaults = map[string]int{"securityGroups": 10, "securityGroupRules": 100}
+
+// SecurityGroupLimit resolves one of SecurityGroupQuotaKeys: the project's own value, else the provider default's
+// (config.provisioning.quota), else the built-in one. An absent, negative or non-numeric value falls through: unlike
+// the other Proxmox keys there is no unlimited.
+func (e *ExternalService) SecurityGroupLimit(projectQuota map[string]any, key string) int {
+	prov, _ := e.Config["provisioning"].(map[string]any)
+	def, _ := prov["quota"].(map[string]any)
+	for _, q := range []map[string]any{projectQuota, def} {
+		if n, ok := intFrom(q[key]); ok && n >= 0 {
+			return n
+		}
+	}
+	return securityGroupLimitDefaults[key]
+}
+
 // pveQuotaAliases maps the legacy alias keys (instances/cores/ram/gigabytes/floatingips) the
 // generic provider quota editor (and the set_provider_default_quota MCP tool) still write onto
 // the Proxmox keys. ram is MB in both.

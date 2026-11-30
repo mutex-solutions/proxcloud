@@ -116,6 +116,18 @@ Security group rules on a Proxmox provider: actions on
 allow list for inbound traffic. Nothing here is lab-verified on PVE 9.2 in this
 form; the tests run against a fake Proxmox.
 
+A project is limited in what it writes into the cluster's firewall configuration, which every project's rules are
+read from: 10 security groups and 100 rules in them, unless the project's quota or the provider's default quota says
+otherwise (`securityGroups`, `securityGroupRules`; each key by itself: the project's, else the provider default's,
+else the built-in number; never unlimited). The count is read from Proxmox under a lock per project, held until the
+write is done. The project's `default` group and a Kubernetes cluster's group are the platform's and are not counted,
+nor are the rules the platform wrote into them; for a rule added to one of them, that group's rules count with the
+project's own. Creating a group or adding a rule beyond the limit answers `409`
+(`Quota exceeded for securityGroupRules: 100 in use, 1 requested, limit 100`) and nothing reaches Proxmox; `503`
+when the count cannot be read. A project that already holds more keeps everything and is refused the next add. A
+group's `name` (at most 64 characters) and a rule's `description` (at most 255) are one line without control
+characters, or the answer is `400`.
+
 - `LIST_RULES`: the rules, from the cache row. Each has `id`, `direction`
   (`ingress` or `egress`), `protocol`, `port_range` (`22` or `8000:8100`),
   `remote_ip_prefix` (the source of an ingress rule, the destination of an egress
@@ -157,7 +169,9 @@ form; the tests run against a fake Proxmox.
   action other than ACCEPT, a source port, a port list, a macro, an ICMP type,
   a remote on the near side) is not edited: the answer is a `409` that says to
   delete it and add a new one, because the edit would drop those settings. Not
-  verified on a lab.
+  verified on a lab. An edit takes the project's lock and is allowed at the rule
+  limit (the group holds one rule more for a moment); above the limit it answers
+  `409`, as an add does.
 
 Load balancer readiness: `POST /api/v1/project/{id}/cloud/action` with
 `{"action":"LIST_LOAD_BALANCER_WARNINGS"}` on a Proxmox service answers

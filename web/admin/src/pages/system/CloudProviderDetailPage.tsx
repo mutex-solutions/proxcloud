@@ -70,8 +70,19 @@ const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 // The console types the PVE console endpoint serves (VNC ticket + serial terminal).
 // Proxmox providers: the keys the PVE create paths enforce (externalservice.PVEQuotaKeys), seeded onto
-// each new project; "gpu" edits quota.gpu["*"] (any model).
-const PVE_QUOTA_KEYS = ["servers", "vcpus", "ramMb", "diskGb", "networks", "floatingIps", "gpu"]
+// each new project; "gpu" edits quota.gpu["*"] (any model). The two security group limits
+// (externalservice.SecurityGroupQuotaKeys) are never unlimited: blank means 10 groups and 100 rules.
+const PVE_QUOTA_KEYS = [
+  "servers",
+  "vcpus",
+  "ramMb",
+  "diskGb",
+  "networks",
+  "floatingIps",
+  "gpu",
+  "securityGroups",
+  "securityGroupRules",
+]
 
 // useEsSave — the shared PUT/DELETE mutation for every provider tab. On success it invalidates the
 // provider doc (so all tabs re-read the merged config) plus any per-tab live query for this provider.
@@ -1219,7 +1230,8 @@ function QuotaTab({ id, provider }: TabProps) {
       <CardContent className="space-y-4">
         <p className="text-sm text-muted-foreground">
           Copied onto each new project and enforced for projects without their own quota. Blank = unlimited;
-          ramMb in MiB, diskGb in GiB, gpu = devices of any model.
+          ramMb in MiB, diskGb in GiB, gpu = devices of any model. securityGroups and securityGroupRules limit the
+          groups a tenant makes and the rules in them: blank there means 10 and 100, never unlimited.
         </p>
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
           {keys.map((k) => (

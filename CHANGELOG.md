@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
+- **Security groups: a project is now limited to 10 groups and 100 rules, on every site, from the upgrade on.**
+  Nothing is deleted or rewritten: a project that holds more keeps every group and rule, and is refused only the
+  next group or rule (`409`), and an edit of a rule while it is above 100. Not counted: the project's `default`
+  group, the group of each Kubernetes cluster, and the rules the platform wrote into them. Before the upgrade, list
+  the projects near the numbers (the Proxmox node's `/etc/pve/firewall/cluster.fw` holds one `[group <id>]` section
+  per group, with the project in its comment). To give a project or a whole provider other numbers, set
+  `securityGroups` and `securityGroupRules` on the project's **Quota** tab or the provider's **Quota** tab in the
+  admin console; the two keys never mean "unlimited", and setting only them on a project leaves its other limits on
+  the provider's default.
+
 - **Compose sites in TLS mode `internal`: the certificate changes once, then stays; the host needs `openssl`.**
   The first `install` or `upgrade` with this script makes the site's CA (`deploy/compose/portal-ca.crt` and
   `portal-ca.key`, mode 600) and Traefik serves a certificate issued from it in place of its own. Browsers that
@@ -26,6 +36,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   0.12.0's upgrade notes say.
 
 ### Added
+
+- **Security groups: limits on a project's groups and rules.** Every project's security groups and their rules are
+  kept in the one firewall file of the Proxmox cluster, and until now nothing bounded what one project wrote into
+  it. A tenant's group create and `ADD_RULE` now count the project's own groups, and the rules in them, in Proxmox
+  itself and under a lock per project that is held until the write is done, and answer `409` beyond the limit with
+  nothing written, or `503` when the count cannot be read. The limits are two keys of the quota documents,
+  `securityGroups` and `securityGroupRules`, resolved each by itself: the project's quota, else the provider's
+  default quota, else 10 and 100; there is no unlimited, and the two keys do not turn a project's quota into a
+  Proxmox quota (its other limits stay on the provider's default). What the platform makes is not counted and is
+  never refused: a project's `default` group, a Kubernetes cluster's group, and their rules; a rule a tenant adds
+  to one of those groups is counted with that group's rules. `UPDATE_RULE` is allowed at the limit and refused
+  above it. Both admin quota forms and the MCP tools `set_project_quota` and `set_provider_default_quota` take the
+  keys. A group's name (64 characters) and a rule's description (255) must be one line without control characters
+  (`400`): both end as a comment in that file. The two numbers are a first guess: how many groups and rules the
+  file carries before a write slows down has not been measured on a cluster yet. Tested against a fake Proxmox
+  and PostgreSQL; nothing of it has run on a site.
 
 - **The billing engine can charge a resource by its running intervals**, for a resource that stops and starts
   while its row lives. Its one user is the function meter (below); a resource that sets none of the new fields is
@@ -288,6 +314,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   run on a lab by this change.
 
 ### Fixed
+
+- **Security groups: a rule list that could not be read no longer empties the group's row.** The sync stored a group
+  whose rule read failed with no rules, so the console showed a group that allows nothing while Proxmox went on
+  enforcing its rules. The pass now ends with the error and the row keeps what it had.
 
 - **Functions: only a platform run stores a function wake token (finding 7 of the review of #518).** The provider
   API took `secret.functionWakeToken` like any other secret, so an operator could write one by hand onto a sandbox

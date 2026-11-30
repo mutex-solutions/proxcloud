@@ -136,6 +136,16 @@ type sgRig struct {
 
 func newSGRig(t *testing.T) *sgRig {
 	t.Helper()
+	fake := &sgPVE{}
+	g, _ := newSGRigOn(t, fake.service(t))
+	g.fake = fake
+	return g
+}
+
+// newSGRigOn is newSGRig over any Proxmox: project p1 of organization o1 on provider "pve", and the cache row of
+// group gaaa.
+func newSGRigOn(t *testing.T, ps *pve.Service) (*sgRig, *pgdoc.DB) {
+	t.Helper()
 	db := freshPG(t)
 	repo := project.NewRepo(db)
 	orgRepo := org.NewRepo(db)
@@ -146,8 +156,6 @@ func newSGRig(t *testing.T) *sgRig {
 	h := project.NewHandler(project.NewService(repo, orgRepo, billingRepo, users, nil), project.NewPolicy(org.NewPolicy(orgRepo)),
 		org.NewService(orgRepo, billingRepo, nil), users, audit.NewService(audit.NewRepo(db), slog.Default()), billingRepo,
 		cloudRepo, esSvc, nil, nil, "r1")
-	fake := &sgPVE{}
-	ps := fake.service(t)
 	h.SetProxmox(func(*externalservice.ExternalService) (*pve.Service, error) { return ps, nil })
 	router := chi.NewRouter()
 	h.Routes(router)
@@ -168,7 +176,7 @@ func newSGRig(t *testing.T) *sgRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &sgRig{t: t, fake: fake, router: router, rowID: row.ID}
+	return &sgRig{t: t, router: router, rowID: row.ID}, db
 }
 
 // act posts one action on the group and returns the status and the body.

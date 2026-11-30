@@ -46,6 +46,38 @@ func (s *Service) CreateSecurityGroup(ctx context.Context, projectID, name strin
 	return id, nil
 }
 
+// SecurityGroupUsage counts, from Proxmox as it is now, what a project's limits are held against: the groups the
+// tenant made, and (with countRules) the rules in them plus those of the group addTo, the one a rule is about to be
+// added to. What the platform makes is not the tenant's to be refused for: one group named "default" and every k8s-
+// group are not counted, and neither are their rules, except those of addTo (a rule added there is the tenant's
+// write). A read that fails is an error, never a lower count.
+func (s *Service) SecurityGroupUsage(ctx context.Context, projectID, addTo string, countRules bool) (groups, rules int, err error) {
+	all, err := s.C.ListFirewallGroups(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	defaultSeen := false
+	for _, g := range all {
+		pid, name, ok := aliasProject(g.Comment)
+		if !ok || pid != projectID {
+			continue
+		}
+		platformMade := IsWorkerGroupName(name) || (name == DefaultSecurityGroupName && !defaultSeen)
+		defaultSeen = defaultSeen || name == DefaultSecurityGroupName
+		if !platformMade {
+			groups++
+		}
+		if countRules && (!platformMade || g.Group == addTo) {
+			rs, err := s.C.ListFirewallRules(ctx, g.Group)
+			if err != nil {
+				return 0, 0, err
+			}
+			rules += len(rs)
+		}
+	}
+	return groups, rules, nil
+}
+
 // ownedGroup verifies a group's ownership comment; nil = absent.
 func (s *Service) ownedGroup(ctx context.Context, projectID, groupID string) (*FirewallGroup, error) {
 	groups, err := s.C.ListFirewallGroups(ctx)
@@ -741,24 +773,28 @@ func (p *SecurityGroupSyncProvider) List(ctx context.Context) ([]cloud.CloudReso
 		if !ok || pid != p.projectID {
 			continue
 		}
+		// A rule list that cannot be read ends the pass: stored as "no rules", the row would show a group that
+		// allows nothing while Proxmox still enforces its rules.
+		rs, err := p.svc.C.ListFirewallRules(ctx, g.Group)
+		if err != nil {
+			return nil, err
+		}
 		rules := []any{}
-		if rs, err := p.svc.C.ListFirewallRules(ctx, g.Group); err == nil {
-			for _, r := range rs {
-				// The remote of an inbound rule is where traffic comes from, of an outbound rule where it goes.
-				remote := r.Source
-				if r.Type == "out" {
-					remote = r.Dest
-				}
-				rules = append(rules, map[string]any{
-					"id":               SecurityGroupRuleID(g.Group, r),
-					"direction":        map[string]string{"in": "ingress", "out": "egress"}[r.Type],
-					"protocol":         r.Proto,
-					"port_range":       r.DPort,
-					"remote_ip_prefix": remote,
-					"description":      r.Comment,
-					"pos":              r.Pos,
-				})
+		for _, r := range rs {
+			// The remote of an inbound rule is where traffic comes from, of an outbound rule where it goes.
+			remote := r.Source
+			if r.Type == "out" {
+				remote = r.Dest
 			}
+			rules = append(rules, map[string]any{
+				"id":               SecurityGroupRuleID(g.Group, r),
+				"direction":        map[string]string{"in": "ingress", "out": "egress"}[r.Type],
+				"protocol":         r.Proto,
+				"port_range":       r.DPort,
+				"remote_ip_prefix": remote,
+				"description":      r.Comment,
+				"pos":              r.Pos,
+			})
 		}
 		out = append(out, cloud.CloudResource{
 			ExternalID: g.Group,

@@ -1795,6 +1795,10 @@ func (h *Handler) pveCreateSecurityGroup(w http.ResponseWriter, r *http.Request,
 		h.fail(w, httpx.BadRequest("name must not contain ':' or ';'"))
 		return
 	}
+	if herr := sgText("name", name, sgNameMax); herr != nil {
+		h.fail(w, herr)
+		return
+	}
 	// A group of that name switches a cluster's worker firewall on (pve/workerfw.go): only the platform makes one.
 	if pve.IsWorkerGroupName(name) {
 		h.fail(w, httpx.BadRequest("Names starting with \"k8s-\" are reserved for the security groups of Kubernetes clusters"))
@@ -1805,7 +1809,15 @@ func (h *Handler) pveCreateSecurityGroup(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	ctx := r.Context()
-	id, err := ps.CreateSecurityGroup(ctx, proj.ID, name)
+	var id string
+	refused, err := h.securityGroupLimited(ctx, proj, es, ps, "securityGroups", "", 1, func() (err error) {
+		id, err = ps.CreateSecurityGroup(ctx, proj.ID, name)
+		return err
+	})
+	if refused != nil {
+		h.fail(w, refused)
+		return
+	}
 	if err != nil {
 		h.fail(w, upstreamErr(computeBackend, err))
 		return
@@ -1989,7 +2001,14 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 			h.fail(w, herr)
 			return true
 		}
-		if err := ps.SGAddRule(ctx, proj.ID, cr.ExternalID, rule); err != nil {
+		refused, err := h.securityGroupLimited(ctx, proj, es, ps, "securityGroupRules", cr.ExternalID, 1, func() error {
+			return ps.SGAddRule(ctx, proj.ID, cr.ExternalID, rule)
+		})
+		if refused != nil {
+			h.fail(w, refused)
+			return true
+		}
+		if err != nil {
 			h.fail(w, sgRuleErr(err))
 			return true
 		}
@@ -2016,7 +2035,14 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 			h.fail(w, herr)
 			return true
 		}
-		if err := ps.SGReplaceRule(ctx, proj.ID, cr.ExternalID, ruleID, rule); err != nil {
+		refused, err := h.securityGroupLimited(ctx, proj, es, ps, "securityGroupRules", cr.ExternalID, 0, func() error {
+			return ps.SGReplaceRule(ctx, proj.ID, cr.ExternalID, ruleID, rule)
+		})
+		if refused != nil {
+			h.fail(w, refused)
+			return true
+		}
+		if err != nil {
 			h.pveSyncSecurityGroups(ctx, es, proj) // the rule may have been added: the client's refresh shows what is there
 			h.fail(w, sgRuleErr(err))
 			return true
@@ -2088,6 +2114,9 @@ func sgRuleFromPayload(data map[string]any) (pve.FirewallRule, *httpx.HTTPError)
 			}
 			text[k] = strings.TrimSpace(s)
 		}
+	}
+	if herr := sgText("description", text["description"], sgDescriptionMax); herr != nil {
+		return rule, herr
 	}
 	rule = pve.FirewallRule{Type: "in", Action: "ACCEPT", Proto: strings.ToLower(text["protocol"]), Comment: text["description"]}
 	switch text["direction"] {

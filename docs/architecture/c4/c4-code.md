@@ -679,7 +679,12 @@ Invariants:
 
 Keys: `servers`, `vcpus`, `ramMb`, `diskGb`, `networks`, `floatingIps`, plus the
 `gpu` map. Sandbox keys (`sandboxes`, `sandboxVcpus`, `sandboxRamMb`, `sandboxGpus`) live on the same
-document but follow C4.5: an absent one falls back to the sandbox provider's default, never to unlimited. A key absent from a non-empty quota is unlimited; with no project quota
+document but follow C4.5: an absent one falls back to the sandbox provider's default, never to unlimited. The security
+group limits (`securityGroups`, `securityGroupRules`) live there too and are resolved key by key
+(`ExternalService.SecurityGroupLimit`: project, provider default, then 10 and 100; never unlimited); they do not make a
+document a Proxmox quota (`hasPVEQuota`). Their gate is `Handler.securityGroupLimited`: a live count
+(`pve.Service.SecurityGroupUsage`) under an advisory lock per project, held until the Proxmox write returns, in the
+tenant's group create, `ADD_RULE` and `UPDATE_RULE` only. A key absent from a non-empty quota is unlimited; with no project quota
 and no provider default, everything is unlimited. `floatingIps` usage is counted
 from the `pvePublicIp` table, not the cache.
 
