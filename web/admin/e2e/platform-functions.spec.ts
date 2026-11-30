@@ -133,10 +133,12 @@ test("install settings: which BOM offers functions, what is sent, and what the f
       readBack: [undefined, { enabled: false }, { enabled: true, portalURL: "https://p.example", portalCA: pem }].map((functions) =>
         m.specToForm("lab", { sandbox: { placement: "shared", ...(functions ? { functions } : {}) } }).sandbox.functions),
       offIsNotChecked: m.validate(form({ enabled: false, portalURL: "nonsense" })).some((p: { field: string }) => p.field.startsWith("sbxFn")),
-      urls: ["https://cloud.example.org", "https://cloud.example.org/", "https://10.90.0.2:8443", "", "cloud.example.org", "http://cloud.example.org", "https://cloud.example.org/api", "https://cloud.example.org?x=1", "https://user:pw@cloud.example.org"]
+      urls: ["https://cloud.example.org", "https://cloud.example.org/", "https://10.90.0.2:8443", "", "https://cloud.example.org/api", "cloud.example.org", "http://cloud.example.org", "https://cloud.example.org?x=1", "https://cloud.example.org/?", "https://cloud.example.org#x", "https://user:pw@cloud.example.org"]
         .map((portalURL) => [portalURL, refused({ portalURL })]),
       cas: ["", pem, `${pem}\n${pem}`, "MIIB", "-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----"].map((portalCA) => refused({ portalURL: "https://cloud.example.org", portalCA })),
-      shared: m.functionsGiveUp("shared"), separate: m.functionsGiveUp("separate"), pem,
+      separate: m.validate({ ...form({ enabled: true }), sandbox: { ...form({ enabled: true }).sandbox, placement: "separate" } }).filter((p: { field: string }) => p.field === "sbxFunctions").map((p: { message: string }) => p.message),
+      separateOff: m.validate({ ...form({}), sandbox: { ...form({}).sandbox, placement: "separate" } }).some((p: { field: string }) => p.field === "sbxFunctions"),
+      shared: m.FUNCTIONS_GIVE_UP, pem,
     }
   }, MODEL)
   // The first chart with the function objects is 0.2.0: every BOM on main pins an older one.
@@ -152,22 +154,24 @@ test("install settings: which BOM offers functions, what is sent, and what the f
     { enabled: true, portalURL: "https://p.example", portalCA: got.pem, stored: true },
   ])
   expect(got.offIsNotChecked).toBe(false)
+  // platformlife.parsePortal: empty is filled in by the save (PROXCLOUD_SELF_API_BASE_URL), a path is taken, and a
+  // login, a query or a fragment is not.
   expect(got.urls).toEqual([
-    ["https://cloud.example.org", []], ["https://cloud.example.org/", []], ["https://10.90.0.2:8443", []],
-    ["", ["sbxFnUrl"]], ["cloud.example.org", ["sbxFnUrl"]], ["http://cloud.example.org", ["sbxFnUrl"]], ["https://cloud.example.org/api", ["sbxFnUrl"]],
-    ["https://cloud.example.org?x=1", ["sbxFnUrl"]], ["https://user:pw@cloud.example.org", ["sbxFnUrl"]],
+    ["https://cloud.example.org", []], ["https://cloud.example.org/", []], ["https://10.90.0.2:8443", []], ["", []], ["https://cloud.example.org/api", []],
+    ["cloud.example.org", ["sbxFnUrl"]], ["http://cloud.example.org", ["sbxFnUrl"]], ["https://cloud.example.org?x=1", ["sbxFnUrl"]],
+    ["https://cloud.example.org/?", ["sbxFnUrl"]], ["https://cloud.example.org#x", ["sbxFnUrl"]], ["https://user:pw@cloud.example.org", ["sbxFnUrl"]],
   ])
   expect(got.cas).toEqual([[], [], [], ["sbxFnCa"], ["sbxFnCa"]])
-  // The three losses the text must name, in each placement's own words.
-  for (const lines of [got.shared, got.separate]) {
-    expect(lines.join(" ")).toContain("is not encrypted")
-    expect(lines.join(" ")).toContain("Callers cost the tenant money")
-    expect(lines.join(" ")).toContain("the registry passwords of every function that runs there")
-  }
+  // Functions in shared placement only (owner item A): a tick with separate is refused in the API's terms.
+  expect(got.separate).toHaveLength(1)
+  expect(got.separate[0]).toContain("this release offers functions with placement shared only")
+  expect(got.separateOff, "no tick, no refusal").toBe(false)
+  // The three losses the text must name.
+  expect(got.shared.join(" ")).toContain("is not encrypted")
+  expect(got.shared.join(" ")).toContain("Callers cost the tenant money")
+  expect(got.shared.join(" ")).toContain("the registry passwords of every function that runs there")
   expect(got.shared[0]).toContain("On a shared node group")
   expect(got.shared[1]).toContain("the platform cluster's etcd")
-  expect(got.separate[0]).toContain("A separate cluster keeps an escape away from the platform cluster, but not from other tenants' functions")
-  expect(got.separate[1]).toContain("the Kamaji datastore on the platform cluster")
 })
 
 // ── The install settings ──────────────────────────────────────────────────────
@@ -179,7 +183,7 @@ test("a BOM that pins sandbox chart 0.1.0 offers nothing of functions, on any pa
     await expect(page.getByRole("note", { name: "What a shared node group gives up" })).toBeVisible()
     await expect(adds(page)).toHaveCount(0)
     await expect(tick(page)).toHaveCount(0)
-    await expect(page.getByLabel("Portal URL", { exact: true })).toHaveCount(0)
+    await expect(page.getByLabel("Portal URL (optional)", { exact: true })).toHaveCount(0)
   }
   // The sandbox provider such a platform built: no Functions group, no function gate, and a save without the key.
   await page.goto("/system/cloud-providers/svc-sandbox-01?mock-platform=sandboxready")
@@ -220,23 +224,24 @@ test("shared: what functions add is on the page in full before the tick, and the
   }), "every line of the text precedes the tick").toBe(true)
   // The text on what a shared group gives up for sandboxes stays, with its own tick.
   await expect(page.getByRole("note", { name: "What a shared node group gives up" }).getByRole("listitem")).toHaveCount(7)
-  await expect(page.getByLabel("Portal URL", { exact: true }), "no field of functions before the tick").toHaveCount(0)
+  await expect(page.getByLabel("Portal URL (optional)", { exact: true }), "no field of functions before the tick").toHaveCount(0)
   await expectAccessible(page)
 
   await tick(page).check()
-  await fill(page, "Portal URL", "http://cloud.example.org/api")
+  await fill(page, "Portal URL (optional)", "http://cloud.example.org/api?x=1")
   await fill(page, "Portal CA (PEM, optional)", "not a certificate")
   await page.getByRole("checkbox", { name: /^I have read this, and sandboxes/ }).check()
   await save(page)
   await expect(page.getByText("Portal URL: the https:// address sandbox-proxy reaches this ProxCloud at").first()).toBeVisible()
+  await expect(page.getByText("empty takes this API's own address").first()).toBeVisible()
   await expect(page.getByText("Portal CA: one or more PEM certificates").first()).toBeVisible()
-  await expect(page.getByLabel("Portal URL", { exact: true })).toHaveAttribute("aria-invalid", "true")
+  await expect(page.getByLabel("Portal URL (optional)", { exact: true })).toHaveAttribute("aria-invalid", "true")
   await expect(page.getByLabel("Portal CA (PEM, optional)", { exact: true })).toHaveAttribute("aria-invalid", "true")
   expect(await calls(page, "POST", "/admin/platform/installations")).toHaveLength(0)
   await expectAccessible(page)
 
   const pem = "-----BEGIN CERTIFICATE-----\nMIIBmockPortalCA\n-----END CERTIFICATE-----"
-  await fill(page, "Portal URL", "https://cloud.example.org")
+  await fill(page, "Portal URL (optional)", "https://cloud.example.org")
   await fill(page, "Portal CA (PEM, optional)", pem)
   await save(page)
   await expect(page.getByText("Settings saved")).toBeVisible()
@@ -248,37 +253,62 @@ test("shared: what functions add is on the page in full before the tick, and the
   })
   // What is stored reads back ticked, with its fields.
   await expect(tick(page)).toBeChecked()
-  await expect(page.getByLabel("Portal URL", { exact: true })).toHaveValue("https://cloud.example.org")
+  await expect(page.getByLabel("Portal URL (optional)", { exact: true })).toHaveValue("https://cloud.example.org")
 })
 
-test("separate: the text is the separate cluster's, and a tick made under one placement does not carry to the other", async ({ page }) => {
+test("separate: no tick, the refusal in its place, and a tick made under shared does not carry to separate", async ({ page }) => {
   await open(page, "functions")
   await recordCalls(page)
-  await fillSettings(page, "separate")
-  const note = adds(page)
-  await expect(note).toContainText("A separate cluster keeps an escape away from the platform cluster, but not from other tenants' functions")
-  await expect(note).toContainText("the sandbox cluster's etcd, which is the Kamaji datastore on the platform cluster")
-  await expect(note).not.toContainText("On a shared node group")
+  await fillSettings(page, "shared")
   await tick(page).check()
-  await fill(page, "Portal URL", "https://cloud.example.org")
-  await expect(page.getByText("The sandbox machines' firewall is opened to this address.")).toBeVisible()
+  await expect(page.getByLabel("Portal URL (optional)", { exact: true })).toBeVisible()
 
-  // Shared has another text: the tick is asked for again under it, and nothing of functions is sent until then.
+  // Separate: the page says why functions are not offered there, and has no tick and no field of functions.
+  await page.getByRole("radio", { name: /^Separate sandbox cluster\./ }).check()
+  await page.getByRole("checkbox", { name: "Group sandbox-system: node pve1" }).check()
+  await fill(page, "Proxy address", "10.90.0.90")
+  const note = adds(page)
+  await expect(note).toContainText("this release offers functions with placement shared only")
+  await expect(note.getByRole("listitem")).toHaveCount(0)
+  await expect(tick(page)).toHaveCount(0)
+  await expect(page.getByLabel("Portal URL (optional)", { exact: true })).toHaveCount(0)
+  await expectAccessible(page)
+
+  // Back to shared: the tick made there was cleared by the move, and nothing of functions is sent.
   await page.getByRole("radio", { name: /^Shared node group\./ }).check()
-  await expect(note).toContainText("On a shared node group")
   await expect(tick(page)).not.toBeChecked()
   await page.getByRole("radio", { name: /^Separate sandbox cluster\./ }).check()
-  await expect(tick(page)).not.toBeChecked()
   await save(page)
   await expect(page.getByText("Settings saved")).toBeVisible()
   const [created] = await calls(page, "POST", "/admin/platform/installations")
   expect("functions" in created.body.spec.sandbox, "an unticked box on a new installation sends no functions key").toBe(false)
 })
 
+test("the save fills in this API's address for an empty portal URL, and the mock API refuses separate with the tick", async ({ page }) => {
+  await open(page, "functions")
+  await recordCalls(page)
+  await fillSettings(page, "shared")
+  await tick(page).check()
+  await page.getByRole("checkbox", { name: /^I have read this, and sandboxes/ }).check()
+  await save(page)
+  await expect(page.getByText("Settings saved")).toBeVisible()
+  // The form sent the field empty (the form rules above), and what the API stored reads back.
+  await expect(page.getByLabel("Portal URL (optional)", { exact: true }), "what the API stored reads back").toHaveValue("https://cloud.example.org")
+  // The API's own refusal, for a body the form would not send.
+  const refused = await page.evaluate(async () => {
+    const { apiFetch } = await import(/* @vite-ignore */ "/src/lib/api.ts" as string)
+    const list = await apiFetch("/admin/platform/installations") as Array<{ id: string; name: string; rev: number; spec: Record<string, any> }>
+    const in_ = list[0]
+    const spec = { ...in_.spec, sandbox: { ...in_.spec.sandbox, placement: "separate", functions: { enabled: true } } }
+    try { await apiFetch(`/admin/platform/installations/${in_.id}`, { method: "PUT", body: { name: in_.name, rev: in_.rev, spec } }); return "" } catch (e) { return String((e as Error).message ?? e) + JSON.stringify((e as { details?: unknown }).details ?? "") }
+  })
+  expect(refused).toContain("this release offers functions with placement shared only")
+})
+
 test("a preset that sets the placement clears the Functions tick", async ({ page }) => {
   await open(page, "functions")
   await fill(page, "Seed node", "pve1")
-  await page.getByRole("radio", { name: /^Separate sandbox cluster\./ }).check()
+  await page.getByRole("radio", { name: /^Shared node group\./ }).check()
   await tick(page).check()
   await page.getByRole("radio", { name: /^Homelab/ }).check()
   await expect(page.getByRole("radio", { name: /^Shared node group\./ })).toBeChecked()
@@ -286,28 +316,41 @@ test("a preset that sets the placement clears the Functions tick", async ({ page
   await expect(tick(page)).not.toBeChecked()
 })
 
-test("built: the tick stays through Off and back, and taking it away or switching sandboxes off is refused while a function exists", async ({ page }) => {
+test("built: the tick stays through Off and back, taking it away is refused while a function exists, and sandboxes off is accepted", async ({ page }) => {
   await open(page, "functionsready")
   await recordCalls(page)
   await expect(tick(page)).toBeChecked()
-  await expect(page.getByLabel("Portal URL", { exact: true })).toHaveValue("https://cloud.example.org")
+  await expect(page.getByLabel("Portal URL (optional)", { exact: true })).toHaveValue("https://cloud.example.org")
+  await expect(page.locator("#sbxFunctions-hint")).toContainText("Sandboxes can be switched off with the tick set")
   const refused = page.getByRole("alert").filter({ hasText: "The settings were not saved" })
 
   // Off, then back: the text is the same one, and a cleared tick would be saved as "functions off".
   await page.getByRole("radio", { name: /^Off\./ }).check()
   await expect(adds(page)).toHaveCount(0)
-  await save(page)
-  await expect(refused).toContainText("Functions are on for this installation: take the Functions tick away and apply first")
   await page.getByRole("radio", { name: /^Shared node group\./ }).check()
   await page.getByRole("checkbox", { name: /^I have read this, and sandboxes/ }).check()
   await expect(tick(page)).toBeChecked()
 
   await tick(page).uncheck()
   await save(page)
-  await expect(refused).toContainText("1 function of this installation's sandbox provider exists")
+  await expect(refused).toContainText("The sandbox provider still holds functions")
   const puts = await calls(page, "PUT", /\/admin\/platform\/installations\/pi-/)
   expect(puts.at(-1)!.body.spec.sandbox.functions, "off is sent in words, not by leaving the block out").toEqual({ enabled: false })
   expect(puts.at(-1)!.body.spec.sandbox.placement).toBe("shared")
+
+  // Sandboxes off with the tick set (P-D4): accepted while the provider is disabled; the run ends the functions.
+  await tick(page).check()
+  await page.getByRole("radio", { name: /^Off\./ }).check()
+  await save(page)
+  await expect(page.getByText("Settings saved")).toBeVisible()
+  expect((await calls(page, "PUT", /\/admin\/platform\/installations\/pi-/)).at(-1)!.body.spec.sandbox).toEqual({ placement: "off" })
+})
+
+test("built with the provider's functions block on: taking the tick away is refused as functions_block_on", async ({ page }) => {
+  await open(page, "functionson")
+  await tick(page).uncheck()
+  await save(page)
+  await expect(page.getByRole("alert").filter({ hasText: "The settings were not saved" })).toContainText("The functions block of the sandbox provider is on")
 })
 
 test("ready: the function gates are apart from the release gates, and the reduced isolation mark names functions", async ({ page }) => {
@@ -332,6 +375,19 @@ test("ready: the function gates are apart from the release gates, and the reduce
   await expect(item.getByRole("status", { name: "Functions" })).toContainText("Functions: every gate holds. Switch them on on the provider's page, in the Functions group.")
   expect(await calls(page, "PUT", /\/admin\/service\//), "the page never switches functions on").toHaveLength(0)
   await expectAccessible(page)
+})
+
+test("saved and not applied: the mark and the provider's group follow what a run built, not the saved tick", async ({ page }) => {
+  await open(page, "functionssaved")
+  await expect(tick(page)).toBeChecked()
+  const item = page.getByRole("listitem", { name: "Sandbox provider" })
+  await expect(item).toContainText("Reduced isolation: sandboxes run on a shared node group of the platform cluster.")
+  await expect(item).not.toContainText("sandboxes and functions")
+  await page.goto("/system/cloud-providers/svc-sandbox-01?mock-platform=functionssaved")
+  await expect(page.getByLabel("Sandbox domain", { exact: true })).toHaveValue("sbx.example.org")
+  // The group would follow the installation's read, which the mock answers at once: give it that moment.
+  await page.waitForTimeout(1000)
+  await expect(page.getByRole("group", { name: "Functions" })).toHaveCount(0)
 })
 
 // ── The sandbox provider ──────────────────────────────────────────────────────

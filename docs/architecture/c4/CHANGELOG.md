@@ -4,6 +4,22 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-11-30: functions in the operator console (web/admin, no new element)
+
+**What changed:** no container, component or relation. The operator console (`web/admin`) gains the Functions box
+under Sandboxes in the managed-services settings (shared placement only), a Functions group on the sandbox provider's
+page, the function gates apart from the release gates, and a project's function quota. It calls routes the API
+already has: `PUT /admin/platform/installations/{id}` (`spec.sandbox.functions`), `PUT /admin/service/{id}`
+(`config.sandbox.functions`), `POST /admin/service/{id}/sandbox/release-check`, `GET
+/admin/platform/installations/{id}` (read by the provider page for `status.sandbox.functions`) and `PUT
+/admin/project/{id}/function-quota`.
+
+**Why:** PR B5 (#511) of the v0.13.0 plan: the operator needs these three places to run functions. Its texts follow
+the API on `main` (#512, #518): sandboxes off with function records allowed, the portal URL rule, the refusal codes
+`functions_block_on` and `functions_exist`, the gate row names, and functions refused with placement `separate`.
+
+**Diagrams updated:** none (no element or relation changes).
+
 ## 2026-11-30: an off of shared deletes the projects' function namespaces (platform runs, no new element)
 
 **What changed:** no new container, component or relation. Component "Platform runs":

@@ -345,7 +345,8 @@ function SandboxProviderItem({ id, label, row, installation, canManage }: { id: 
   const fnGates = (gates.data ?? []).filter((g) => isFunctionGate(g.name))
   const failed = liveGates.filter((g) => !g.ok)
   const fnFailed = fnGates.filter((g) => !g.ok && !isFunctionWarning(g.name))
-  const functions = installation.spec.sandbox?.functions?.enabled === true
+  // What a run built (status.sandbox.functions), not the saved tick: the mark speaks of functions once they exist.
+  const functions = !!sb?.functions
   const gateRows = (rows: SandboxGate[], label: string) => (
     <ul aria-label={label} className="grid gap-1">
       {rows.map((g) => (

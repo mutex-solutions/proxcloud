@@ -15,8 +15,9 @@
 // nosandboxes (nothing saved, and this release's BOM has no sandbox chart, as every release before 0.12.0: the settings offer none) |
 // sandboxready (ready, with a shared sandbox group a run built and its sandbox provider, disabled: the first check of its release gates finds the VM firewall gate open, the second finds every gate holding) |
 // functions (nothing saved, and this release's BOM pins sandbox chart 0.2.0, the first with the function objects: the settings offer the Functions tick under Sandboxes; under every other preset the pin is 0.1.0 and nothing of functions is offered or accepted) |
-// functionsready (sandboxready on that BOM, with Functions ticked and built and one function in a project: the provider's page shows the Functions group, switched off; the first check finds no sandbox-proxy report, the second finds every function gate holding and warns that no price rule exists; taking the tick away, or sandboxes off, is refused) |
-// functionson (the same, with functions switched on on the provider and project prj-0001 attached to it: its Quota tab shows the function quota) |
+// functionsready (sandboxready on that BOM, with Functions ticked and built and one function in a project: the provider's page shows the Functions group, switched off; the first check finds no sandbox-proxy report, the second finds every function gate holding and warns that no price rule exists; taking the tick away is refused while the function exists (functions_exist), and sandboxes off with the tick set is accepted, the provider being disabled) |
+// functionssaved (sandboxready on that BOM with the Functions tick saved and not applied yet: no run built functions, so status.sandbox has no functions) |
+// functionson (the same as functionsready, with functions switched on on the provider and project prj-0001 attached to it: its Quota tab shows the function quota; taking the tick away is refused as functions_block_on) |
 // onechart (nothing saved, and this release's cluster chart builds one control plane machine) | degraded (one component out of sync) | simplezone (the check warns: no tenant cluster on a simple zone) | silent (the seed does not answer) | unread (the live read fails) | removing
 // (none: enabled, nothing saved).
 import { ApiError } from "@/lib/api"
@@ -127,12 +128,14 @@ if (preset === "onechart") bom.components = [...previous.components]
 // of before the offer.
 const sandboxesOffered = preset !== "nosandboxes"
 // Functions need sandbox chart 0.2.0 (platformlife.SandboxProblems): only the function presets pin it.
-const functionsOffered = ["functions", "functionsready", "functionson"].includes(preset)
+const functionsOffered = ["functions", "functionssaved", "functionsready", "functionson"].includes(preset)
 const functionsBuilt = preset === "functionsready" || preset === "functionson"
 if (sandboxesOffered) {
   bom.components.splice(bom.components.length - 1, 0, { name: "sandbox", cluster: "workload", wave: 3, group: "", feature: "sandbox", chart: { version: functionsOffered ? "0.2.0" : "0.1.0", digest: "sha256:8899aabbccddeeff0011223344556677889900aabb1122cc33dd44ee55ff6677" } } as any)
 }
 const SANDBOX_PROVIDER = "svc-sandbox-01"
+// The mock API's PROXCLOUD_SELF_API_BASE_URL: what the save fills in for functions that name no portal URL.
+const SELF_API_URL = "https://cloud.example.org"
 const SANDBOX_SPEC = { placement: "shared", nodes: ["pve1"], count: 1, cores: 2, memoryMiB: 4096, diskGiB: 40, nodeRange: "10.90.0.64/28", proxyAddress: "10.90.0.140", domain: "sbx.example.org", tls: { mode: "selfsigned" } }
 if (preset === "onenode") db.proxmoxAuthResult.nodes = [{ node: "pve1", status: "online", maxmem: 32 * 2 ** 30, mem: 8 * 2 ** 30 }]
 
@@ -339,6 +342,8 @@ function checks(in_: Doc): Doc[] {
     row("boot-store", true, `The boot store ${in_.spec.storage.boot} exists and takes disk images.${both ? " It holds no disk of a VM that is not the platform's." : " Whether it also holds other VMs' disks is read once the token csi@pve!csi is stored."}`, ""),
     row("pve-api-rule", true, in_.status.bom ? "The cluster firewall lets the seed and the node range reach the Proxmox API." : "Install writes the cluster firewall rule that lets the seed and the node range reach the Proxmox API, before the seed is made. Nothing to do by hand.", ""),
     row("images", true, "Neither BOM image is on the blocklist.", ""),
+    // FunctionsPortalCheck: present while the settings ask for functions.
+    ...(in_.spec.sandbox?.functions?.enabled ? [row("functions-portal", true, `sandbox-proxy can verify the portal's certificate at ${in_.spec.sandbox.functions.portalURL} with the system's roots and spec.sandbox.functions.portalCA.`, "")] : []),
   ]
 }
 
@@ -361,7 +366,11 @@ function refuse(name: string, spec: Doc, serviceId: string, installedBy?: Doc) {
   const asks = spec?.sandbox && spec.sandbox.placement !== "off"
   if (asks && sandboxesOffered && installedBy?.sha256 === previous.sha256) problems.push(`spec.sandbox: the platform's BOM (release ${previous.release}) has no sandbox chart. Upgrade the platform to release ${bom.release} first, then save spec.sandbox; until then leave it out, or set placement off`)
   if (spec?.sandbox?.functions?.enabled && !functionsOffered) problems.push(`spec.sandbox.functions: the platform's BOM pins sandbox chart 0.1.0, which has no functions`)
-  if (spec?.sandbox?.functions?.enabled && !/^https:\/\/[^/?#@]+\/?$/.test(spec.sandbox.functions.portalURL ?? "")) problems.push("spec.sandbox.functions.portalURL: an https:// address with no path, query or credentials")
+  // defaultPortalURL, then platformlife.parsePortal and separateFunctionsRefused.
+  const fns = spec?.sandbox?.functions
+  if (fns?.enabled && !fns.portalURL) fns.portalURL = SELF_API_URL
+  if (fns?.enabled && !/^https:\/\/[^/?#@]+(\/[^?#@]*)?$/.test(fns.portalURL)) problems.push(`spec.sandbox.functions.portalURL "${fns.portalURL}" is not an https URL with a host: it is the portal's API as sandbox-proxy reaches it, https://host[:port] (the save fills in PROXCLOUD_SELF_API_BASE_URL when that is set)`)
+  if (fns?.enabled && spec.sandbox.placement === "separate") problems.push("spec.sandbox.functions: this release offers functions with placement shared only. Placement separate was never built on a lab under its memory limit, so the upgrade of the sandbox chart inside pc-sandbox and a rebuild that deploys the functions again are not verified. Set placement shared for functions, or leave spec.sandbox.functions out")
   if (asks && !sandboxesOffered) problems.push(`spec.sandbox: the platform's BOM (release ${bom.release}) has no sandbox chart, so this release builds no sandboxes on the platform: leave spec.sandbox out, or set placement off`)
   if (String(spec?.network?.prefix ?? "").startsWith("10.100.")) problems.push(`the platform network ${spec.network.prefix} overlaps cidrPool 10.100.0.0/16`)
   if (problems.length) throw fail(400, "invalid_installation", "The installation is not valid", { problems })
@@ -393,14 +402,16 @@ if (preset && !["disabled", "onenode", "onechart", "sandboxes", "nosandboxes", "
     if (preset === "replace") in_.status.targetBom = { release: "0.6.5", sha256: "5".repeat(64) }
     if (preset === "removing") newRun(in_, "remove", Date.now() - 0.5 * STAGE_MS)
   }
-  if (preset === "sandboxready" || functionsBuilt) {
+  if (preset === "sandboxready" || preset === "functionssaved" || functionsBuilt) {
     mockPlatform.applies = 1
     in_.spec.sandbox = structuredClone(SANDBOX_SPEC)
-    if (functionsBuilt) in_.spec.sandbox.functions = { enabled: true, portalURL: "https://cloud.example.org" }
-    tick(newRun(in_, "apply", Date.now() - 3_600_000))
+    if (functionsBuilt || preset === "functionssaved") in_.spec.sandbox.functions = { enabled: true, portalURL: SELF_API_URL }
+    const run = tick(newRun(in_, "apply", Date.now() - 3_600_000))
     // What the run built and registered: the group, the self-signed certificate, the provider, disabled.
     in_.status.sandbox = { placement: "shared", nodeRange: SANDBOX_SPEC.nodeRange, proxyAddress: SANDBOX_SPEC.proxyAddress, count: 1, nodes: ["pve1"], builtAt: now(),
-      certificate: "-----BEGIN CERTIFICATE-----\nMIIBmockSandboxProxyCertificate\n-----END CERTIFICATE-----\n" }
+      certificate: "-----BEGIN CERTIFICATE-----\nMIIBmockSandboxProxyCertificate\n-----END CERTIFICATE-----\n",
+      // What the run built for functions (platformlife.FunctionsStatus): the token's version is the id of the run that minted it.
+      ...(functionsBuilt ? { functions: { portalURL: SELF_API_URL, tokenVersion: run.id } } : {}) }
     in_.status.providers.sandbox = SANDBOX_PROVIDER
     db.services.push({ id: SANDBOX_PROVIDER, name: "lab Sandboxes", type: "CLOUD", status: "DISABLED",
       config: { provider: "sandbox", region: "az1", platformInstallationId: in_.id, attachToNewProjects: false, sandbox: { mode: "shared", domain: SANDBOX_SPEC.domain, envd: true,
@@ -513,15 +524,18 @@ on("PUT /admin/platform/installations/:id", ({ params, opts }) => {
     if (fixed.length) throw fail(409, "fixed_fields", `These fields cannot change once the platform was installed (serviceId never): ${fixed.join(", ")}`, { problems: fixed })
     // KeepSandbox: a spec without the block keeps the stored one. Off is refused while the sandbox provider is live.
     if (!sb && in_.spec.sandbox) b.spec.sandbox = in_.spec.sandbox
-    // The same for functions inside the block. With a function on record (the function presets hold one) the tick
-    // does not come off, and sandboxes do not go off while it is set.
+    // The same for functions inside the block. Taking functions a run built away from sandboxes that stay is refused
+    // while the provider's functions block is on (functions_block_on) or a function exists (functions_exist; the
+    // function presets hold one): admin functionsOffRefused. Sandboxes off with the tick set follow the provider rule
+    // below: the run ends every running function first and keeps the records.
     const fn = in_.spec.sandbox?.functions
     if (sb && sb.placement !== "off" && !sb.functions && fn) sb.functions = fn
-    if (functionsBuilt && fn?.enabled && sb && sb.placement !== "off" && sb.functions?.enabled === false) {
-      throw fail(409, "functions_exist", "1 function of this installation's sandbox provider exists: spec.sandbox.functions.enabled stays true until every function is deleted. Switch functions off on the provider to stop them; their owners or a project deletion remove them.", { problems: ["spec.sandbox.functions.enabled"] })
-    }
-    if (functionsBuilt && fn?.enabled && sb?.placement === "off") {
-      throw fail(409, "functions_enabled", "Functions are on for this installation: take the Functions tick away and apply first, then set spec.sandbox.placement off.", { problems: ["spec.sandbox.placement"] })
+    const providerDoc = db.services.find((s) => s.id === in_.status.providers?.sandbox) as Doc | undefined
+    if (built?.functions && sb && sb.placement !== "off" && !sb.functions?.enabled) {
+      if (providerDoc?.config?.sandbox?.functions?.enabled) {
+        throw fail(409, "functions_block_on", "The functions block of the sandbox provider is on, so projects can still create functions: one created while the run takes the function objects away would be left with nothing on the cluster to run, stop or delete it. Switch the block off on the sandbox provider's page first (no function is created from then on, and running ones stop within 15 seconds), have every function deleted, then set spec.sandbox.functions.enabled false.", { problems: ["spec.sandbox.functions.enabled"] })
+      }
+      throw fail(409, "functions_exist", "The sandbox provider still holds functions: switching functions off takes the role and the policies their Deployments need off the cluster. Have every function deleted first (a project deletes its own; they stay deletable with the provider's functions block off), then set spec.sandbox.functions.enabled false.", { problems: ["spec.sandbox.functions.enabled"] })
     }
     const provider = db.services.find((s) => s.id === in_.status.providers?.sandbox)
     if (built && sb?.placement === "off" && provider && provider.status !== "DISABLED") {

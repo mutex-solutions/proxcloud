@@ -18,7 +18,7 @@ import { useAdminList } from "@/lib/hooks"
 import { cn } from "@/lib/utils"
 import { CheckRows, CopyBlock, ErrorNote, LINK, StepCard, errMsg, fetchText, useClusterInfo } from "@/pages/setup/common"
 import {
-  CAPI_TOKEN, CSI_TOKEN, ENROLL_PREFIX, GROUPS, PLATFORM_KEY, GROUP_USE, PRESETS, SHARED_GIVES_UP, TOKEN_SECRET, applyPreset, attachDefault, bomBuildsThree, bomOffersFunctions, bomOffersSandboxes, checkAction, enrollProblem, emptyForm, errCode, errProblems, formToSpec, functionsGiveUp, gib, isConflict, plannedMemory, sandboxRoom, specToForm, validate,
+  CAPI_TOKEN, CSI_TOKEN, ENROLL_PREFIX, GROUPS, PLATFORM_KEY, GROUP_USE, PRESETS, SHARED_GIVES_UP, TOKEN_SECRET, applyPreset, attachDefault, bomBuildsThree, bomOffersFunctions, bomOffersSandboxes, checkAction, enrollProblem, emptyForm, errCode, errProblems, formToSpec, FUNCTIONS_GIVE_UP, SEPARATE_FUNCTIONS_REFUSED, gib, isConflict, plannedMemory, sandboxRoom, specToForm, validate,
   type BOM, type Check, type Form, type Installation, type MachineForm, type Plan, type Preset, type Problem, type SandboxForm, type SiteNode, type TenantProbe, type Upgrade, type UpgradePart,
 } from "./model"
 import { AttachChoice } from "./Tenants"
@@ -154,6 +154,7 @@ function SandboxSettings({ value, onChange, nodes, problems, canManage, built, s
   const fn = value.functions
   const setFn = (next: Partial<SandboxForm["functions"]>) => set({ functions: { ...fn, ...next } })
   const caProblem = problems.find((p) => p.field === "sbxFnCa")
+  const separateProblem = problems.find((p) => p.field === "sbxFunctions")
   return (
     <>
       <H3>Sandboxes</H3>
@@ -207,7 +208,17 @@ function SandboxSettings({ value, onChange, nodes, problems, canManage, built, s
           </AlertDescription>
         </Alert>
       ) : null}
-      {on && functionsOffered ? (
+      {on && functionsOffered && value.placement === "separate" ? (
+        // This release offers functions with placement shared only (platformlife.separateFunctionsRefused): no tick here.
+        <Alert role="note" aria-label="What functions add">
+          <AlertTitle>Functions (optional)</AlertTitle>
+          <AlertDescription>
+            <p>{SEPARATE_FUNCTIONS_REFUSED}</p>
+            {separateProblem ? <p className="mt-1 text-destructive">{separateProblem.message}</p> : null}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+      {on && functionsOffered && value.placement === "shared" ? (
         <>
           {/* The text comes first and the tick after it, in the page and in the reading order: nothing of functions is saved unread. */}
           <Alert role="note" aria-label="What functions add">
@@ -216,27 +227,29 @@ function SandboxSettings({ value, onChange, nodes, problems, canManage, built, s
               <p>
                 Serverless functions on the sandbox machines: a tenant deploys a container image and calls it at https://&lt;name&gt;-&lt;6 hex&gt;.{value.domain.trim() || "<domain>"}.
                 Traffic starts it, it stops when idle, and it is billed per minute while an instance runs. The install builds the function side; tenants see nothing
-                until you switch Functions on on the sandbox provider&apos;s page. What it adds{value.placement === "shared" ? " to what a shared node group gives up" : ""}:
+                until you switch Functions on on the sandbox provider&apos;s page. What it adds to what a shared node group gives up:
               </p>
-              <ul className="list-disc pl-5">{functionsGiveUp(value.placement).map((line) => <li key={line}>{line}</li>)}</ul>
+              <ul className="list-disc pl-5">{FUNCTIONS_GIVE_UP.map((line) => <li key={line}>{line}</li>)}</ul>
               <span className="mt-3 flex items-start gap-2">
                 <Checkbox id="sbxFunctions" className="mt-0.5" checked={fn.enabled} disabled={!canManage} aria-describedby="sbxFunctions-hint" onCheckedChange={(v) => setFn({ enabled: v === true })} />
                 <Label htmlFor="sbxFunctions" className="font-normal">Functions: I have read this, and tenants of this site may run functions on the sandbox machines.</Label>
               </span>
               <p id="sbxFunctions-hint" className="mt-1 text-xs text-muted-foreground">
-                Taking the tick away again is refused while a function exists, and sandboxes cannot be switched off while it is set.
+                Taking the tick away again is refused while the sandbox provider&apos;s functions block is on or a function exists. Sandboxes can be switched off with
+                the tick set (the provider disabled, as always): the run ends every running function first and keeps the records, and sandboxes built again with
+                functions run them again.
               </p>
             </AlertDescription>
           </Alert>
           {fn.enabled ? (
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field id="sbxFnUrl" label="Portal URL" value={fn.portalURL} onChange={(e) => setFn({ portalURL: e.target.value })} disabled={!canManage} problems={problems} placeholder="https://cloud.example.org"
-                hint={`Where sandbox-proxy reaches this ProxCloud over HTTPS, to start a stopped function and to report traffic.${value.placement === "separate" ? " The sandbox machines' firewall is opened to this address." : ""} A portal on a private address is closed to function pods; one on a public address they reach as the internet does, and its two internal routes answer only to the proxy's token.`} />
+              <Field id="sbxFnUrl" label="Portal URL (optional)" value={fn.portalURL} onChange={(e) => setFn({ portalURL: e.target.value })} disabled={!canManage} problems={problems} placeholder="this API's own address"
+                hint="Where sandbox-proxy reaches this ProxCloud's API over HTTPS, to start a stopped function and to report traffic. Empty: the save fills in this API's own address (PROXCLOUD_SELF_API_BASE_URL). The save and the Check refuse a portal whose certificate the proxy cannot verify (a compose portal in TLS mode internal: give its portal-ca.crt as the CA). A portal on a private address is closed to function pods; one on a public address they reach as the internet does, and its two internal routes answer only to the proxy's token." />
               <div className="grid content-start gap-1.5">
                 <Label htmlFor="sbxFnCa">Portal CA (PEM, optional)</Label>
                 <Textarea id="sbxFnCa" className="min-h-16 font-mono text-xs" value={fn.portalCA} onChange={(e) => setFn({ portalCA: e.target.value })} disabled={!canManage} autoComplete="off"
                   placeholder="-----BEGIN CERTIFICATE-----" aria-invalid={caProblem ? true : undefined} aria-describedby={caProblem ? "sbxFnCa-hint sbxFnCa-error" : "sbxFnCa-hint"} />
-                <p id="sbxFnCa-hint" className="text-xs text-muted-foreground">The certificate sandbox-proxy trusts for the portal URL. Empty: the portal&apos;s certificate is publicly trusted.</p>
+                <p id="sbxFnCa-hint" className="text-xs text-muted-foreground">The certificate that signed the portal&apos;s, for the proxy to trust. Empty: the portal&apos;s certificate is publicly trusted.</p>
                 {caProblem ? <p id="sbxFnCa-error" className="text-xs text-destructive">{caProblem.message}</p> : null}
               </div>
             </div>

@@ -2,7 +2,7 @@
 
 Serverless functions run on the machines that run sandboxes. A tenant deploys a container image and calls it at `https://<name>-<6 hex>.<sandbox domain>`: traffic starts it, load scales it out to as many instances as you allow, and it stops after it has been idle. A function is billed per minute while at least one instance runs. This release serves functions from images, on the sandbox proxy's address only: no build from a repository, no public endpoint, no hostname of the tenant's own and no GPU.
 
-Functions exist only on a sandbox provider that a [managed services](/docs/platform-admin/managed-services) installation built, and only once the platform's BOM pins sandbox chart 0.2.0 or newer. Under an older BOM the console shows nothing of this page: no **Functions** box in the settings, no **Functions** group on the provider, no function quota on a project, and the API refuses the settings that name them.
+Functions exist only on a sandbox provider that a [managed services](/docs/platform-admin/managed-services) installation built with a **shared node group**, and only once the platform's BOM pins sandbox chart 0.2.0 or newer. This release does not offer functions with a separate sandbox cluster: that placement was never built on a lab within its memory limit, so the settings show the reason in place of the box and the API refuses the tick there. Under an older BOM the console shows nothing of this page: no **Functions** box in the settings, no **Functions** group on the provider, no function quota on a project, and the API refuses the settings that name them.
 
 Not verified on a lab yet.
 
@@ -10,16 +10,16 @@ Not verified on a lab yet.
 
 Three steps. Each is refused until the one before it is done.
 
-1. **Managed services → Settings → Sandboxes.** Choose where sandboxes run if you have not. Read **What functions add**, tick **Functions**, fill in the **Portal URL**, save, then **Install** or **Apply this release**. The run builds the function side: the sandbox proxy's function mode, the identities and policies of the `fn-<project>` namespaces, and the token the proxy shows the portal. Tenants see nothing yet.
+1. **Managed services → Settings → Sandboxes.** Choose a shared node group if you have not. Read **What functions add**, tick **Functions**, give the **Portal URL** if the proxy reaches this ProxCloud at another address than its own, save, then **Install** or **Apply this release**. The run builds the function side: the sandbox proxy's function mode, the identities and policies of the `fn-<project>` namespaces, and the token the proxy shows the portal. Tenants see nothing yet.
 2. **Check the release gates**, on the Ready card or on the provider's page. The answer has a second list, **Function gates**.
 3. **Cloud providers → the sandbox provider → Functions → Offer serverless functions on this cluster**, and save. From then on tenants with this provider see **Functions**.
 
 ## What functions add to what sandboxes give up
 
-The settings print this in full before the box, for the placement you chose. In short:
+The settings print this in full before the box. In short:
 
-- **Other tenants' secrets on the same machine.** A kubelet reads the Secrets of the pods on its machine. Code that escapes gVisor on a sandbox machine therefore holds the environment secrets and the registry passwords of every function that runs there. Sandboxes put no tenant Secret on those machines; functions do. With a **shared node group** that machine is a machine of the platform cluster, so this comes on top of everything the shared text already lists. A **separate sandbox cluster** keeps the escape away from the platform cluster, but not from other tenants' functions on the same machine.
-- **The cluster's copy is not encrypted.** Each function's environment secrets and registry login are a plain Kubernetes Secret in etcd, and this release sets up no encryption for it. With a separate cluster that etcd is the Kamaji datastore on the platform cluster. The portal's own copy is sealed.
+- **Other tenants' secrets on the same machine.** A kubelet reads the Secrets of the pods on its machine. Code that escapes gVisor on a sandbox machine therefore holds the environment secrets and the registry passwords of every function that runs there. Sandboxes put no tenant Secret on those machines; functions do. On a shared node group that machine is a machine of the platform cluster, so this comes on top of everything the shared text already lists.
+- **The cluster's copy is not encrypted.** Each function's environment secrets and registry login are a plain Kubernetes Secret in the platform cluster's etcd, and this release sets up no encryption for it. The portal's own copy is sealed.
 - **Callers cost the tenant money.** A function's address has no caller authentication. Anyone who reaches the proxy address keeps a function awake and, when it scales on load, at its highest instance count, and the tenant is billed for every minute. A new function starts with at most 1 instance; the provider allows up to 5 unless you change it. A tenant who needs callers checked does so in the function, for example on a header.
 - **Images are pulled by the machines.** containerd on a sandbox machine contacts the registry host a tenant names, outside the network rules that hold the pods. The host must be a DNS name.
 - **One domain for every tenant.** Every function answers under the sandbox domain: serve nothing under it that sets a session cookie for the whole domain.
@@ -28,13 +28,19 @@ The settings print this in full before the box, for the placement you chose. In 
 
 | Field | What it is |
 |---|---|
-| **Functions** | The box under the text. Off is where every installation starts. It is cleared when you change the placement of an installation that is not built yet, because each placement has its own text. |
-| **Portal URL** | Where the sandbox proxy reaches this ProxCloud over HTTPS, to start a stopped function and to report traffic: `https://` and a host, with a port if needed, no path. With a separate cluster the sandbox machines' firewall is opened to this address. |
-| **Portal CA** | The certificate the proxy trusts for that URL, as PEM. Empty when the portal's certificate is publicly trusted. |
+| **Functions** | The box under the text, with a shared node group only. Off is where every installation starts. It is cleared when you change the placement of an installation that is not built yet, or when a preset sets the placement. |
+| **Portal URL (optional)** | Where the sandbox proxy reaches this ProxCloud's API over HTTPS, to start a stopped function and to report traffic: `https://`, a host, a port and a path if needed, no query and no login. Empty: the save fills in this API's own address (`PROXCLOUD_SELF_API_BASE_URL`) and stores it. |
+| **Portal CA** | The certificate that signed the portal's, as PEM, for the proxy to trust. Empty when the portal's certificate is publicly trusted. |
 
-A function pod cannot reach a portal on a private address. A portal on a public address it reaches as the internet does; the two routes the proxy calls answer only to the proxy's token. That token can start any function of the provider and report traffic for it, so a holder can keep functions running at their tenants' cost. It cannot read or change a function. An apply with the box ticked makes a new one and rolls the proxy.
+**The portal's certificate must verify.** The save and the Check row **functions-portal** (also the first stage of every apply) open one TLS connection to the portal URL and refuse the tick while the certificate it serves does not verify for that host with the system's roots and the Portal CA, as the proxy would verify it. On a compose portal: TLS mode `acme-http` or `acme-dns-cloudflare`, or mode `internal` with its site CA `portal-ca.crt` (next to its `.env`) as the Portal CA, once an install or upgrade with the current script issued the portal's certificate from that CA. A portal that does not answer the API is a warning only.
 
-Taking the tick away is refused while a function exists, and sandboxes cannot be switched off while it is set: switch functions off on the provider first (below), let their owners delete them or delete the projects, then take the tick away and apply.
+A function pod cannot reach a portal on a private address. A portal on a public address it reaches as the internet does; the two routes the proxy calls answer only to the proxy's token. That token can start any function of the provider and report traffic for it, so a holder can keep functions running at their tenants' cost. It cannot read or change a function.
+
+**The token is made once.** The first apply that builds functions makes it, and later applies keep it, so they do not replace the sandbox proxy: a replacement cuts every stream open through it (a terminal, a long command). To replace the token (a leak, or your own schedule), start an apply with `rotateFunctionWakeToken: true` through the API (`POST /api/v1/admin/platform/installations/{id}/runs`); the proxy's replicas are then replaced one at a time, and a request held for a sleeping function may be answered `503` until the run's last stage stores the new token. The console has no button for it in this release.
+
+**Taking the tick away** is refused while the provider's functions block is on (`functions_block_on`) or a function exists (`functions_exist`): switch functions off on the provider first (below), let their owners delete them or delete the projects, then take the tick away and apply.
+
+**Switching sandboxes off** with the tick set is allowed, with the provider **DISABLED** as for any sandboxes off. Before the cluster is deleted the run ends every running function in the records, so none is billed while its cluster is gone, and deletes the function namespaces. The functions stay on record: sandboxes built again with functions run them again.
 
 ## The function gates
 

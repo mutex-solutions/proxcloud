@@ -373,15 +373,16 @@ export function SandboxProviderForm({ form, setForm, mode = "create" }: {
   })
   const proxmox = (providers.data?.data ?? []).filter((p) => p.config?.provider === "proxmox")
   const set = (k: keyof SandboxFormState) => (v: string) => setForm({ ...form, [k]: v })
-  // The Functions group is on the page only where functions can exist: the installation that built this provider has
-  // them ticked in its settings, or a functions block is already stored. Elsewhere the form is the one without them.
+  // The Functions group is on the page only where functions can exist: a run of the installation that built this
+  // provider built the function side (status.sandbox.functions), or a functions block is already stored. Elsewhere the
+  // form is the one without them.
   const installation = useQuery({
     queryKey: ["platform", "installation", form.installationId],
-    queryFn: () => apiFetch<{ spec?: { sandbox?: { placement?: string; functions?: { enabled?: boolean } } } }>(`/admin/platform/installations/${form.installationId}`),
+    queryFn: () => apiFetch<{ status?: { sandbox?: { placement?: string; functions?: { tokenVersion?: string } } } }>(`/admin/platform/installations/${form.installationId}`),
     enabled: !!form.installationId,
     retry: false,
   })
-  const functionsOffered = form.storedSandbox.functions !== undefined || installation.data?.spec?.sandbox?.functions?.enabled === true
+  const functionsOffered = form.storedSandbox.functions !== undefined || !!installation.data?.status?.sandbox?.functions
   const fnError = functionsFormError(form)
   const floor = (id: string, label: string, k: "fnMinInstances" | "fnMaxMinInstances", zero: string, one: string, hint: string) => (
     <div className="grid gap-2">
@@ -574,7 +575,7 @@ export function SandboxProviderForm({ form, setForm, mode = "create" }: {
               A function is a container image a tenant deploys and calls at https://&lt;name&gt;-&lt;6 hex&gt;.{form.domain.trim() || "<sandbox domain>"}: traffic starts it, load scales it,
               and it stops when idle. Switching on is refused unless the function gates under Release gates hold. Switching off stops every function of this
               provider within 15 seconds and nothing more is billed; the functions, their deployments and their addresses are kept, and tenants can still read and delete them.
-              {installation.data?.spec?.sandbox?.placement === "shared" ? " Reduced isolation: this provider runs on a shared node group, where an escape reads the secrets of other tenants' functions." : ""}
+              {installation.data?.status?.sandbox?.placement === "shared" ? " Reduced isolation: this provider runs on a shared node group, where an escape reads the secrets of other tenants' functions." : ""}
             </p>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">

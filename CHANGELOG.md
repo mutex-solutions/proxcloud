@@ -209,6 +209,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Run against fakes, as renders, with the sandbox chart rendered by Helm for the proxy's pod template, and for the
   provider writes, the saves and the run start against PostgreSQL. Nothing of it has run on a site.
 
+- **Functions in the operator console (nothing of them is shown yet)** (#511). The third console part of functions
+  on the managed platform (v0.13.0), in `web/admin` only. Every piece is on a page only where functions can exist;
+  under every BOM of this release (sandbox chart 0.1.0) the console looks and saves as before.
+  - **Managed services, Settings, Sandboxes: the box "Functions"**, with a shared node group only, and the portal URL
+    the sandbox proxy calls and its CA. Offered only when the platform's BOM pins sandbox chart 0.2.0 or newer, or
+    when the stored settings already name functions. Above the box, in full, is what functions add to what a shared
+    node group gives up: an escape reads the secrets of other tenants' functions, the cluster's copy of function
+    secrets is a Secret in an etcd this release does not encrypt, and anyone who reaches a function's address keeps
+    it running at its tenant's cost. With a separate cluster the page prints the API's refusal (this release offers
+    functions in shared placement only) in place of the box, and the form refuses a tick there. The portal URL may
+    be empty (the API fills in its own address) and may carry a path, as the API takes it; a login, a query or a
+    fragment is refused. The box is cleared when the placement of an installation that is not built changes. No tick
+    and nothing stored sends no `functions` key; a stored block is switched off as `{enabled: false}`. The texts say
+    what the API does: the tick is not taken away while the provider's functions block is on (`functions_block_on`)
+    or a function exists (`functions_exist`), and sandboxes may be switched off with it set (provider disabled; the
+    run ends every running function and keeps the records).
+  - **The sandbox provider's page: a group "Functions"**: the switch, the two instance floors (`minInstances`,
+    `maxMinInstances`), the idle bounds, the per-instance caps, the highest instance count, functions per project
+    and the default function quota of a project. Shown only when a run built the function side
+    (`status.sandbox.functions` of the installation that built the provider) or the provider already stores a
+    `functions` block. The form refuses, in the API's own terms, a block the API would store and then not serve. A
+    provider without functions is saved without the key.
+  - **Function gates.** The rows of the release check whose names start with `function` (`function-scheduler`,
+    `function-sealing-key`, `function-proxy`, `function-billing`, and `function-price`, a warning) are listed apart
+    from the release gates, on the provider's page and on the Ready card, under the sentence that they decide the
+    Functions switch and never whether the provider goes live; the count of gates that do not hold leaves them out.
+    On a shared node group whose functions a run built (`status.sandbox.functions`) the Ready card's reduced
+    isolation mark names functions.
+  - **A project's Quota tab: "Function quota"** (functions, vCPUs, RAM), saved as the project's own `functionQuota`
+    through `PUT /admin/project/{id}/function-quota` and never as a key of the resource quota. Shown when a sandbox
+    provider of the project offers functions or the project already holds one.
+  - Operator docs: the page "Functions on the sandbox provider" (shared placement only, the portal certificate
+    rule, the wake token made once and replaced only by an apply with `rotateFunctionWakeToken`, which the console
+    does not offer yet), and the settings and resource type pages.
+  Shown on the mock API only (`web/admin/e2e/platform-functions.spec.ts`), whose answers follow the API on `main`
+  (#512, #518, #513): its gate rows, refusal codes and texts, portal URL rule and `status.sandbox.functions`.
+
 ### Changed
 
 - **Compose TLS mode `internal` serves a certificate of the site's own CA, which stays the same** (spike S5,
@@ -288,6 +325,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   run on a lab by this change.
 
 ### Fixed
+
+- **Two documentation sentences that had become false** (#511). `docs/managed-functions.md` said the policy that
+  opens the internet for function pods was not in the sandbox chart; it is there since chart 0.2.0
+  (`function-tenant-egress-internet`, under the guardrail's denies). `deploy/charts/README.md` named Kubernetes chart
+  `0.1.19` and sandbox chart `0.2.0` as the source versions (they are `0.1.20` and `0.2.1`) and both sandbox charts as
+  unpublished; a release policy test now holds that sentence to the `Chart.yaml` versions.
 
 - **Sandboxes: an off of placement `shared` now deletes the projects' function namespaces too (fix P2 of the
   v0.13.0 plan).** The off deleted the provider's `sb-<project>` namespaces and left every `fn-<project>`: with
@@ -914,34 +957,6 @@ Where an entry below says the BOM on `main` is `0.12.0-dev`, that was the state 
     `FUNCTION`. A provider gains `secret.functionWakeToken` as a field of its own, apart from `proxyWakeToken`,
     which stays empty.
   Tested against a fake cluster only: no function has run on a cluster from this code.
-- **Functions in the operator console (nothing of them is shown yet).** The third console part of functions on the
-  managed platform (v0.13.0), in `web/admin` only. Every piece is on a page only where functions can exist; under
-  every BOM of this release (sandbox chart 0.1.0) the console looks and saves as before.
-  - **Managed services, Settings, Sandboxes: the box "Functions"**, with the portal URL the sandbox proxy calls and
-    its CA. Offered only when the platform's BOM pins sandbox chart 0.2.0 or newer, or when the stored settings
-    already name functions. Above the box, in full and for the placement chosen, is what functions add to what
-    sandboxes give up: on a shared node group an escape reads the secrets of other tenants' functions (on a
-    separate cluster it stays away from the platform cluster, not from those secrets), the cluster's copy of
-    function secrets is a Secret in an etcd this release does not encrypt, and anyone who reaches a function's
-    address keeps it running at its tenant's cost. The box is cleared when the placement of an installation that is
-    not built changes, since each placement has its own text. No tick and nothing stored sends no `functions` key;
-    a stored block is switched off as `{enabled: false}`.
-  - **The sandbox provider's page: a group "Functions"**: the switch, the two instance floors (`minInstances`,
-    `maxMinInstances`), the idle bounds, the per-instance caps, the highest instance count, functions per project
-    and the default function quota of a project. Shown only when the installation that built the provider has the
-    box ticked or the provider already stores a `functions` block. The form refuses, in the API's own terms, a
-    block the API would store and then not serve. A provider without functions is saved without the key.
-  - **Function gates.** The rows of the release check whose names start with `function` are listed apart from the
-    release gates, on the provider's page and on the Ready card, under the sentence that they decide the Functions
-    switch and never whether the provider goes live; the count of gates that do not hold leaves them out. The price
-    row is a warning. On a shared node group the Ready card's reduced isolation mark names functions.
-  - **A project's Quota tab: "Function quota"** (functions, vCPUs, RAM), saved as the project's own `functionQuota`
-    and never as a key of the resource quota. Shown when a sandbox provider of the project offers functions or the
-    project already holds one.
-  - Operator docs: the page "Functions on the sandbox provider", and the settings and resource type pages.
-  Shown on the mock API only (`web/admin/e2e/platform-functions.spec.ts`): the rows of the release check, the
-  settings block `spec.sandbox.functions` and the route `PUT /admin/project/{id}/function-quota` are the mock's,
-  written from the plan's names, until the API parts are merged.
 - **Sandboxes on the managed platform are offered** (#483, `deploy/platform/platform-bom.yaml`,
   [managed-services.md](docs/managed-services.md#sandboxes-on-the-platform)). The platform BOM names the sandbox
   chart, `proxcloud-sandbox` 0.1.0 at its published digest, as the component `sandbox` (`feature: sandbox`), and
