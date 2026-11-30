@@ -68,6 +68,9 @@ type fnCluster struct {
 	// starting are the ones whose pod is not there yet: not ready, and no pod to tell why.
 	unplaced, refused, crashing, starting map[string]bool
 	room                                  map[string]int
+	// pulling are the ones whose pod is on a machine with its container not created yet (the kubelet pulls the
+	// image), by when the pod was made: not ready, and no failure to tell.
+	pulling map[string]time.Time
 	// nsCreated is when a namespace was made, as the cluster tells it (absent = it tells none).
 	nsCreated map[string]time.Time
 	// hold makes EnsureNamespace wait until so many callers are in it at once (or 3 s pass), then lets them all go:
@@ -175,7 +178,7 @@ func (c *fnCluster) settle(dep map[string]any) {
 		st["conditions"] = []any{map[string]any{"type": "ReplicaFailure", "status": "True", "reason": "FailedCreate", "message": kubeletSaid + ": exceeded quota in fn-other"}}
 	} else if replicas > 0 && c.pullError(dep) != "" {
 		st["conditions"] = []any{map[string]any{"type": "Progressing", "status": "False", "reason": "ProgressDeadlineExceeded"}}
-	} else if replicas == 0 || !(c.unplaced[name] || c.crashing[name] || c.starting[name]) {
+	} else if _, pulling := c.pulling[name]; replicas == 0 || !(c.unplaced[name] || c.crashing[name] || c.starting[name] || pulling) {
 		ready := replicas
 		if room, limited := c.room[name]; limited {
 			ready = min(ready, room)
@@ -405,15 +408,19 @@ func (c *fnCluster) ListPods(_ context.Context, ns, sel string) ([]map[string]an
 	if msg := c.pullError(dep); msg != "" {
 		ready, status = "False", map[string]any{"name": "main", "state": map[string]any{"waiting": map[string]any{"reason": "ImagePullBackOff", "message": msg}}}
 	}
-	node := "worker-1"
+	node, md := "worker-1", map[string]any{"name": "pod-1"}
 	if c.crashing[name] {
 		ready, status = "False", map[string]any{"name": "main", "state": map[string]any{"waiting": map[string]any{"reason": "CrashLoopBackOff", "message": kubeletSaid + ": back-off restarting"}}}
+	}
+	if at, pulling := c.pulling[name]; pulling {
+		ready, status = "False", map[string]any{"name": "main", "state": map[string]any{"waiting": map[string]any{"reason": "ContainerCreating"}}}
+		md["creationTimestamp"] = at.UTC().Format(time.RFC3339)
 	}
 	if room, limited := c.room[name]; c.unplaced[name] || (limited && intAny(dep["spec"].(map[string]any)["replicas"]) > room) {
 		ready, node = "False", "" // the one that waits (the ready ones tell nothing)
 	}
 	return []map[string]any{{
-		"metadata": map[string]any{"name": "pod-1"}, "spec": map[string]any{"nodeName": node},
+		"metadata": md, "spec": map[string]any{"nodeName": node},
 		"status": map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": ready}}, "containerStatuses": []any{status}},
 	}}, nil
 }
