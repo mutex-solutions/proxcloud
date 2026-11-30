@@ -359,6 +359,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whose digest is stale is from its source (`assert_if_modified`); for a server's own rule list it is not
   lab-verified.
 
+- **Security groups: no server is ever left naming a group that is gone.** Proxmox deletes a group that a VM still
+  references and answers 200, and from then on the node that VM runs on applies no firewall change at all, for
+  any VM, without an error anyone sees (the firewall spike of this release, line V9: the deleted group's ports
+  stayed open on that node and later rule changes there were not applied). The delete now makes sure of it itself.
+  - *A delete reads who uses the group, and deletes, holding one lock that every attach takes as well.* The read
+    was in the request handler, apart from the delete; an attach landing between the two left the server naming a
+    deleted group. Now `pve.Service.DeleteSecurityGroup` reads every VM of the project (servers, images, the
+    clones of an image build) and deletes under the provider's group lock; `ADD_SECURITY_GROUP`, a server's create
+    and the worker firewall pass reference a group under the same lock and only while it is there. A concurrent
+    attach and delete: one wins, never both.
+  - *The refusal names every server that uses the group* (`409`, "This security group is in use by servers web,
+    db. Detach it first"); before it named one. A VM of the project that cannot be read (its node is down) refuses
+    the delete as before, and now also the release of a Kubernetes cluster's group and "Remove the worker
+    firewall", which went ahead without it.
+  - *A server created with a group that was deleted while its clone ran* is refused and destroyed, where it named
+    the missing group.
+  - *Project teardown takes every server's and image's reference to the project's groups off first*, then the
+    groups' rules, then the groups. A VM that cannot be read stops the teardown before it writes, to be run again.
+  - The lock is held in the API process (one per provider); a site that ran two API replicas side by side would
+    not share it. Tested against a fake Proxmox (loops of 200 and 150 concurrent rounds) and PostgreSQL.
+
 - **Security groups: a rule list that could not be read no longer empties the group's row.** The sync stored a group
   whose rule read failed with no rules, so the console showed a group that allows nothing while Proxmox went on
   enforcing its rules. The pass now ends with the error and the row keeps what it had.

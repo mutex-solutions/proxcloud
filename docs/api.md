@@ -219,6 +219,14 @@ the answer is `409` (`The security groups of this server have changed. Refresh
 the list and try again`) and nothing is removed; before, the delete went to
 whatever rule had moved to that position.
 
+Deleting a group (`DELETE /project/{id}/cloud/{resourceId}` on its row) is
+refused with `409` while any VM of the project references it, naming every one
+(`This security group is in use by servers web, db. Detach it first`), and
+while a VM of the project cannot be read. Proxmox would delete it all the same,
+and the node of a server left naming it stops applying firewall changes. The
+check and the delete hold the lock that `ADD_SECURITY_GROUP` and a server's
+create take, so an attach and a delete at the same moment never both succeed.
+
 Load balancer readiness: `POST /api/v1/project/{id}/cloud/action` with
 `{"action":"LIST_LOAD_BALANCER_WARNINGS"}` on a Proxmox service answers
 `result`: a list of sentences, one for each thing the site lacks for a load

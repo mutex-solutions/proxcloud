@@ -804,7 +804,9 @@ How it runs (`internal/providerattach`):
 
 Teardown (`project/teardown.go`) destroys the pool's VMs and the pool, the
 project's vnets and EVPN zone, its security groups, releases public IPs and
-archives the cache rows.
+archives the cache rows. The security groups go in the order that never leaves
+a VM naming a missing group: every reference a VM of the pool still holds to
+one of them, then their rules, then the groups.
 
 ---
 

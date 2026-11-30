@@ -775,13 +775,7 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 		} else if held {
 			return httpx.NewError(http.StatusConflict, http.StatusConflict, "This security group belongs to a Kubernetes cluster and is deleted with it")
 		}
-		inUse, err := ps.SecurityGroupInUse(ctx, proj.ID, cr.ExternalID)
-		if err != nil {
-			return err
-		}
-		if inUse != "" {
-			return httpx.NewError(http.StatusConflict, http.StatusConflict, "Security group is in use by server "+inUse)
-		}
+		// The service refuses (409, naming every server) while a VM references the group, under the lock attach takes.
 		return ps.DeleteSecurityGroup(ctx, proj.ID, cr.ExternalID)
 	case cloud.TypeVolume:
 		if herr := csiVolumeGuard(cr); herr != nil {
