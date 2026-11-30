@@ -50,7 +50,11 @@ This is the request path as it is built in `sandbox-proxy` (its function mode, o
   memory; one that writes more is evicted.
 - **What an instance may reach on the network** is set by the cluster's policies for function namespaces. A
   function namespace carries the tenant label of a sandbox namespace, so the sandbox chart's pod policy and egress
-  guardrail select it; the policy that opens the internet for function pods is not in the chart yet.
+  guardrail select it. Since sandbox chart 0.2.0 the chart also opens the internet for function pods
+  (CiliumClusterwideNetworkPolicy `function-tenant-egress-internet`, `templates/runtime.yaml`): `0.0.0.0/0` on
+  every port and protocol, under the guardrail's denies, which win (TCP 25, the private, CGNAT and link-local
+  ranges, `guardrail.extraDeny`). A CIDR rule matches no endpoint of the cluster, so other pods, the nodes and the
+  API server stay closed.
 
 ## The API
 
