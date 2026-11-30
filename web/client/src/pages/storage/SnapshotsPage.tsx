@@ -18,7 +18,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select"
 import { apiFetch } from "@/lib/api"
-import { timeAgo } from "@/lib/format"
+import { fmtGiB, timeAgo } from "@/lib/format"
 import { useCloudCursorList, useCloudList, useCloudScope, useProjectId } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
 
@@ -96,7 +96,7 @@ export default function SnapshotsPage() {
         accessorFn: (r) => (snap(r).size as number) ?? null,
         header: sortableHeader("Size"),
         cell: ({ getValue }) => (
-          <span className="text-sm tabular-nums">{getValue() != null ? `${getValue()} GB` : "—"}</span>
+          <span className="text-sm tabular-nums">{getValue() != null ? fmtGiB(getValue()) : "—"}</span>
         ),
       },
       {

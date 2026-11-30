@@ -31,7 +31,7 @@ import {
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
-import { timeAgo } from "@/lib/format"
+import { fmtMiB, timeAgo } from "@/lib/format"
 import {
   useCloudList, useCloudScope, useLocations, useProject, useProjectGpuCapacity, useProjectId, useProjectQuota, useProjectServices,
 } from "@/lib/hooks"
@@ -76,7 +76,7 @@ type Flavor = {
 type FlavorOption = {
   id: string
   name: string
-  spec?: string // "4 vCPU · 8 GB RAM"
+  spec?: string // "4 vCPU · 8 GiB RAM"
   blocked?: boolean // exceeds project quota or region GPU capacity — must not be picked
 }
 // A pickable cluster network: one of the project's own networks.
@@ -455,7 +455,7 @@ function useKubernetesData(pid: string) {
             gpuCapacityViolations(gpuCapacity.data, f).length > 0
           const spec = [
             f.data?.vcpus != null ? `${f.data.vcpus} vCPU` : "",
-            f.data?.ram ? `${Math.round(f.data.ram / 1024)} GB RAM` : "",
+            f.data?.ram ? `${fmtMiB(f.data.ram)} RAM` : "",
           ]
             .filter(Boolean)
             .join(" · ")

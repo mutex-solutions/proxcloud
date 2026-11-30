@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { Pencil, Plus, Trash2 } from "lucide-react"
+import { CopyButton } from "@/components/detail-list"
 import { PageHeader } from "@/components/layout/PageHeader"
 import {
   Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator,
@@ -202,7 +203,11 @@ export default function SecurityGroupDetailPage() {
       />
 
       <div className="mb-4 flex items-center gap-3">
-        <span className="font-mono text-xs text-muted-foreground">{group.externalId}</span>
+        <span className="text-sm text-muted-foreground">Group ID</span>
+        <span className="flex items-center gap-1.5 font-mono text-[0.8125rem]">
+          {group.externalId}
+          {group.externalId ? <CopyButton value={group.externalId} label="group ID" /> : null}
+        </span>
       </div>
 
       <div className="mb-3 text-eyebrow">Rules</div>

@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { ApiError, apiFetch } from "@/lib/api"
-import { timeAgo } from "@/lib/format"
+import { fmtBytes, timeAgo } from "@/lib/format"
 import type { ProjectSandboxTemplate, SandboxTemplateCapabilities } from "@/lib/types"
 import { SandboxTemplateImport } from "./SandboxTemplateImport"
 import { SandboxTemplateAliases } from "./SandboxTemplateAliases"
@@ -21,12 +21,7 @@ import { SandboxTemplateBuildDialog } from "./SandboxTemplateBuildDialog"
 import { SandboxTemplateBuildsDialog } from "./SandboxTemplateBuildsDialog"
 import { activeBuild, sandboxTemplatePath, templateAccessDenied } from "./sandbox-template-utils"
 
-function fmtSize(bytes?: number) {
-  if (!bytes) return "—"
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`
-  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`
-  return `${(bytes / 1024 ** 3).toFixed(2)} GB`
-}
+const fmtSize = (bytes?: number) => (bytes ? fmtBytes(bytes) : "—")
 async function copy(value: string) {
   try { await navigator.clipboard.writeText(value); toast.success("Template name copied") }
   catch { toast.error("Couldn't copy template name — select and copy it manually") }

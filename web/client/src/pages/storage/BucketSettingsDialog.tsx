@@ -38,7 +38,7 @@ function quotaFieldValid(v: string): boolean {
 }
 
 // Max objects is an int64 server-side — a decimal like "1.5" would fail the JSON decode, so unlike the
-// GB field (rounded to bytes) it must be a whole number.
+// GiB field (rounded to bytes) it must be a whole number.
 function quotaObjectsValid(v: string): boolean {
   if (v.trim() === "") return true
   const n = Number(v)
@@ -196,7 +196,7 @@ export function BucketSettingsDialog({ pid, resourceId, bucketName, open, onOpen
                 <Label className="text-eyebrow">Quota</Label>
                 <div className="flex flex-wrap items-end gap-2">
                   <div className="grid gap-1">
-                    <Label className="text-xs text-muted-foreground">Max size (GB)</Label>
+                    <Label className="text-xs text-muted-foreground">Max size (GiB)</Label>
                     <Input
                       className="w-32"
                       placeholder={s.quota.enabled && s.quota.maxSizeBytes > 0 ? bytesToGb(s.quota.maxSizeBytes) : "unlimited"}

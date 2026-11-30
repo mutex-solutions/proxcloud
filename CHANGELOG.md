@@ -312,6 +312,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three figures that stood on the Funds page. A bill still opens as its own page, with a way back to History. The
   page links to the organization's spend by project.
 
+- **Customer console: the server pages in the Terminal layout, and no internals in copy** (web/client). A server's
+  page opens with Console, Start, Stop and Reboot, underlined tabs, and a details list whose values sit next to their
+  labels (a new `components/detail-list.tsx`, also on the network page and the Protection tab). The id that stood
+  unlabelled next to the status is now "VM ID" in that list, with a copy button, as are the addresses, private and
+  public apart. Create server is one form in numbered sections with a summary that stays in view: the selection,
+  whether it fits the quota, and the request body. The summary, each flavor card and the server's own page show a
+  monthly price where the price preview (`POST /pricing/{projectId}/service/{id}/types`, `pricePlan` on a server
+  read) rates the selection, and nothing where it does not; the hourly figure is the monthly one over 720 hours and
+  is marked approximate. The servers list shows one address a line with the public one tagged, and the flavor on two
+  lines. Organization members no longer show the "Subject" column: the user ID is copied from the row's menu. Roles
+  read Owner, Admin, Member instead of `OWNER`. A network's page says "Project router" instead of the operator's
+  zone name. Sizes are GiB and MiB everywhere, which is what the API counts in: volumes, flavors, images, shares and
+  buckets said "GB" for the same binary numbers that the quota called "GiB".
+
 - **Compose TLS mode `internal` serves a certificate of the site's own CA, which stays the same** (spike S5,
   finding S0-a; `deploy/compose`). Until now the mode served Traefik's own default certificate: self-signed, with
   none of the portal's hostnames (only `<hash>.traefik.default`), and a new one after each of 3 API restarts on the

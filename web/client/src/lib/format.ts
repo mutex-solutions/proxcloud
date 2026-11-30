@@ -13,15 +13,56 @@ export function fmtMoney(v: number | string | undefined, currency = "USD"): stri
   }).format(v0)
 }
 
-// Bytes in the largest 1024-step unit that keeps a whole digit: 512 B, 3.4 KB, 1.2 GB.
-export function fmtBytes(n: number): string {
-  const units = ["B", "KB", "MB", "GB", "TB"]
+// A small rate (an hour of a server): cents alone would round $0.0306 to $0.03, so up to four decimals.
+export function fmtRate(v: number | undefined, currency = "USD"): string {
+  if (v === undefined || v === null || Number.isNaN(v)) return "—"
+  return new Intl.NumberFormat("en-US", {
+    style: "currency", currency, minimumFractionDigits: 2, maximumFractionDigits: 4,
+  }).format(v)
+}
+
+// Sizes are binary all the way through the API: a flavor's `ram` is MiB, a volume's `size` and every
+// `…GiB` field are GiB, and a byte count is divided by 1024. So every size the console prints carries a
+// binary unit (KiB, MiB, GiB, TiB), through these three formatters: "GB" next to "GiB" for the same
+// disk reads as two different numbers.
+
+// Bytes in the largest 1024-step unit that keeps a whole digit: 512 B, 3.4 KiB, 1.2 GiB.
+export function fmtBytes(n: number | undefined | null): string {
+  if (n === undefined || n === null || !Number.isFinite(n)) return "—"
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"]
   let i = 0
   while (n >= 1024 && i < units.length - 1) {
     n /= 1024
     i++
   }
   return `${i === 0 ? n : n.toFixed(1).replace(/\.0$/, "")} ${units[i]}`
+}
+
+// A size the API gives in GiB (a volume, a root disk, a quota): 20 → "20 GiB".
+export function fmtGiB(gib: number | string | undefined | null): string {
+  if (gib === undefined || gib === null || gib === "") return "—"
+  const n = typeof gib === "string" ? Number(gib) : gib
+  if (!Number.isFinite(n)) return "—"
+  return `${Number(n.toFixed(2))} GiB`
+}
+
+// Memory the API gives in MiB (a flavor's ram): 4096 → "4 GiB", 512 → "512 MiB".
+export function fmtMiB(mib: number | undefined | null): string {
+  if (mib === undefined || mib === null || !Number.isFinite(mib)) return "—"
+  return mib >= 1024 ? fmtGiB(mib / 1024) : `${mib} MiB`
+}
+
+// A role as people read it. The API stores role names in capitals (OWNER, SUPER_ADMIN): fine as a
+// value, not as copy. A custom role that was not typed in capitals is shown as it was typed.
+const ROLE_LABELS: Record<string, string> = {
+  OWNER: "Owner", ADMIN: "Admin", MEMBER: "Member", SUPER_ADMIN: "Super admin",
+}
+export function roleLabel(role: string | undefined | null): string {
+  if (!role) return "—"
+  if (ROLE_LABELS[role]) return ROLE_LABELS[role]
+  if (!/^[A-Z][A-Z0-9_]*$/.test(role)) return role
+  const words = role.toLowerCase().replace(/_/g, " ")
+  return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
 // Month-end forecast label: always an estimate (current cost + what the resources running now still

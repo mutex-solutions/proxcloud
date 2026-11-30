@@ -17,6 +17,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { ApiError, apiFetch } from "@/lib/api"
+import { roleLabel } from "@/lib/format"
 import { useProjectId } from "@/lib/hooks"
 import { useOrg } from "./MembersPage"
 import type { OrgRole } from "./RolesPage"
@@ -320,7 +321,7 @@ function ProviderForm({ orgId, cfg }: { orgId: string; cfg: SsoConfig }) {
             <Select value={defaultRole} onValueChange={setDefaultRole}>
               <SelectTrigger id="sso-role"><SelectValue /></SelectTrigger>
               <SelectContent>
-                {roleNames.map((r) => <SelectItem key={r} value={r}>{r}</SelectItem>)}
+                {roleNames.map((r) => <SelectItem key={r} value={r}>{roleLabel(r)}</SelectItem>)}
               </SelectContent>
             </Select>
           </div>
@@ -342,7 +343,7 @@ function ProviderForm({ orgId, cfg }: { orgId: string; cfg: SsoConfig }) {
               <Select value={role} onValueChange={(v) => setGroupRows(groupRows.map((row, j) => (j === i ? [row[0], v] : row)))}>
                 <SelectTrigger className="w-48" aria-label="Role for this group"><SelectValue placeholder="Role" /></SelectTrigger>
                 <SelectContent>
-                  {roleNames.map((r) => <SelectItem key={r} value={r}>{r}</SelectItem>)}
+                  {roleNames.map((r) => <SelectItem key={r} value={r}>{roleLabel(r)}</SelectItem>)}
                 </SelectContent>
               </Select>
               <Button

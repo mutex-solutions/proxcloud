@@ -3,13 +3,14 @@ import { Link, useParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { Plus, Trash2 } from "lucide-react"
+import { DetailItem, DetailList } from "@/components/detail-list"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { StatusBadge } from "@/components/status-badge"
 import {
   Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card, CardContent } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
@@ -77,6 +78,7 @@ export default function NetworkDetailPage() {
 
   const net = (network.data?.network ?? {}) as Record<string, unknown>
   const subnets = (net.subnets as string[] | undefined) ?? []
+  const netId = (net.id as string) ?? network.externalId ?? ""
 
   return (
     <>
@@ -87,36 +89,42 @@ export default function NetworkDetailPage() {
         breadcrumb={<NetworkBreadcrumb pid={pid} name={networkName(network)} />}
       />
 
-      <div className="mb-4 flex items-center gap-3">
+      <div className="mb-5 flex items-center gap-3">
         <StatusBadge status={networkStatus(network)} />
-        <span className="font-mono text-xs text-muted-foreground">{network.externalId}</span>
       </div>
 
       <Tabs defaultValue="overview">
-        <TabsList>
-          <TabsTrigger value="overview">Overview</TabsTrigger>
-          <TabsTrigger value="servers">Servers</TabsTrigger>
-          {features.has("subnets") && <TabsTrigger value="subnets">Subnets</TabsTrigger>}
-        </TabsList>
+        <div className="-mx-1 overflow-x-auto border-b border-border px-1 pb-1">
+          <TabsList variant="line" className="w-max">
+            <TabsTrigger value="overview">Overview</TabsTrigger>
+            <TabsTrigger value="servers">Servers</TabsTrigger>
+            {features.has("subnets") && <TabsTrigger value="subnets">Subnets</TabsTrigger>}
+          </TabsList>
+        </div>
 
         <TabsContent value="overview" className="mt-4">
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Details</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <dl className="grid gap-x-8 gap-y-3 text-sm sm:grid-cols-2">
-                <Row k="ID" v={<span className="font-mono text-xs">{(net.id as string) ?? network.externalId ?? "—"}</span>} />
-                <Row k="Status" v={<StatusBadge status={networkStatus(network)} />} />
-                <Row k="Subnet" v={<span className="font-mono text-xs">{subnets.join(", ") || "—"}</span>} />
-                <Row k="Gateway" v={<span className="font-mono text-xs">{(net.gateway as string) || "—"}</span>} />
-                <Row k="Outbound internet (SNAT)" v={net.snat ? "Yes" : "No"} />
-                <Row k="Router" v={<span className="text-xs">zone {(net.zone as string) || "—"}</span>} />
-              </dl>
-              <p className="mt-3 text-xs text-muted-foreground">
-                The zone routes between all of this project's networks and subnets. Other projects cannot reach them.
+          <Card className="max-w-3xl gap-0 overflow-hidden py-0">
+            <h2 className="text-eyebrow flex min-h-11 items-center border-b border-border-strong px-5 py-2">Details</h2>
+            <div className="p-5">
+              <DetailList>
+                <DetailItem label="Status"><StatusBadge status={networkStatus(network)} /></DetailItem>
+                {netId ? <DetailItem label="Network ID" mono copy={netId}>{netId}</DetailItem> : null}
+                <DetailItem label={subnets.length > 1 ? "Subnets" : "Subnet"} mono={subnets.length > 0}>
+                  {subnets.length ? (
+                    <span className="grid gap-0.5">{subnets.map((sn) => <span key={sn}>{sn}</span>)}</span>
+                  ) : "—"}
+                </DetailItem>
+                <DetailItem label="Gateway" mono={!!net.gateway} copy={(net.gateway as string) || undefined}>
+                  {(net.gateway as string) || "—"}
+                </DetailItem>
+                <DetailItem label="Outbound internet">{net.snat ? "Yes, through the gateway (SNAT)" : "No"}</DetailItem>
+                {/* The router is the project's own; the name its operator gave the zone behind it is not the customer's to read. */}
+                <DetailItem label="Routing">Project router</DetailItem>
+              </DetailList>
+              <p className="mt-4 text-xs text-muted-foreground">
+                The project router routes between all of this project's networks and subnets. Other projects cannot reach them.
               </p>
-            </CardContent>
+            </div>
           </Card>
         </TabsContent>
 
@@ -295,14 +303,5 @@ function SubnetsTab({ pid, network }: { pid: string; network: CloudResource }) {
         </DialogContent>
       </Dialog>
     </>
-  )
-}
-
-function Row({ k, v }: { k: string; v: React.ReactNode }) {
-  return (
-    <div className="flex items-center justify-between gap-4 border-b pb-2 last:border-0 sm:border-0 sm:pb-0">
-      <dt className="text-muted-foreground">{k}</dt>
-      <dd className="text-right">{v}</dd>
-    </div>
   )
 }

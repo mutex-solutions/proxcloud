@@ -56,9 +56,41 @@ on("POST /project/:pid/resource", ({ query }) => {
   return { data: items }
 })
 
-on("GET /project/:pid/cloud/:resourceId", ({ params }) => ({
-  data: db.cloud.find((r) => r.id === params.resourceId),
+// --- Price preview -------------------------------------------------------------
+// The API rates a billing resource against the project's price plans and answers by the month
+// (internal/platform/project/clientpricing.go). This rate card exists in mock mode only.
+type BillingResource = { resourceId?: string; resourceType?: string; values?: Record<string, any> }
+function mockPrice(r: BillingResource) {
+  const v = r.values ?? {}
+  const month =
+    r.resourceType === "instance"
+      ? Number(v.vcpus ?? 0) * 6 + (Number(v.ram_mb ?? 0) / 1024) * 2.5 + Number(v.gpu_count ?? 0) * 320
+      : r.resourceType === "volume"
+        ? Number(v.size ?? 0) * (v.type === "high-iops" ? 0.16 : 0.08)
+        : 0
+  return { resourceId: r.resourceId, currency: "USD", billingCycles: [{ type: "month", value: month.toFixed(2) }] }
+}
+on("POST /pricing/:pid/service/:serviceId/types", ({ opts }) => ({
+  data: ((opts.body as { billingResources?: BillingResource[] })?.billingResources ?? []).map(mockPrice),
 }))
+
+on("GET /project/:pid/cloud/:resourceId", ({ params }) => {
+  const r = db.cloud.find((x) => x.id === params.resourceId)
+  // A server read carries its monthly price, as the API attaches it.
+  const flavor = r?.type === "SERVER" ? r.data?.server?.flavor : undefined
+  if (!r || !flavor) return { data: r }
+  const gpu = /:(\d+)/.exec(String(flavor.extra_specs?.["pci_passthrough:alias"] ?? ""))
+  return {
+    data: {
+      ...r,
+      pricePlan: mockPrice({
+        resourceId: r.externalId,
+        resourceType: "instance",
+        values: { vcpus: flavor.vcpus, ram_mb: flavor.ram, gpu_count: gpu ? Number(gpu[1]) : 0 },
+      }),
+    },
+  }
+})
 
 // --- Create / delete --------------------------------------------------------
 

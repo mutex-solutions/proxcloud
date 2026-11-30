@@ -2,6 +2,7 @@ import { useState } from "react"
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { Copy, ExternalLink, KeyRound, Pencil, Plus, ScrollText, Terminal, Trash2 } from "lucide-react"
+import { CopyButton } from "@/components/detail-list"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { EmptyState } from "@/components/empty-state"
 import { StatusBadge } from "@/components/status-badge"
@@ -240,8 +241,11 @@ export default function AccountPage() {
                   <dd className="font-medium">{details?.email ?? "—"}</dd>
                 </div>
                 <div>
-                  <dt className="text-muted-foreground">Subject</dt>
-                  <dd className="font-mono text-xs">{details?.sub}</dd>
+                  <dt className="text-muted-foreground">User ID</dt>
+                  <dd className="flex items-center gap-1.5 font-mono text-xs">
+                    <span className="min-w-0 break-all">{details?.sub}</span>
+                    {details?.sub ? <CopyButton value={details.sub} label="user ID" /> : null}
+                  </dd>
                 </div>
                 <div>
                   <dt className="text-muted-foreground">Member since</dt>
