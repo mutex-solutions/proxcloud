@@ -636,7 +636,10 @@ write returns; a read that fails answers `503`. Only the tenant's handlers
 (the group create, `ADD_RULE`, `UPDATE_RULE`) go through it. The platform's own
 groups (a project's `default`, a cluster's `k8s-<id>`) are made through
 `pve.Service` and are neither counted nor ever refused; a rule a tenant adds to
-one of them is counted with that group's rules. Both numbers are the first
+one of them is counted with that group's rules. The rule limit therefore bounds
+the tenant's own groups and each platform-made group by itself, not their sum:
+a project can hold the limit in its own groups and, beside it, up to the limit
+in its `default` group and in each cluster's group. Both numbers are the first
 guess: the firewall file is one file for the whole cluster, and how many groups
 and rules it carries before a write slows down has not been measured on a
 cluster.

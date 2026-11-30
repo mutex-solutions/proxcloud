@@ -122,7 +122,9 @@ otherwise (`securityGroups`, `securityGroupRules`; each key by itself: the proje
 else the built-in number; never unlimited). The count is read from Proxmox under a lock per project, held until the
 write is done. The project's `default` group and a Kubernetes cluster's group are the platform's and are not counted,
 nor are the rules the platform wrote into them; for a rule added to one of them, that group's rules count with the
-project's own. Creating a group or adding a rule beyond the limit answers `409`
+project's own. So the rule limit bounds the project's own groups, and each platform-made group by itself: with
+`default` alone a project can hold up to twice the limit (100 in its own groups and `default` filled to 100), and
+up to the limit more for each cluster's group. Creating a group or adding a rule beyond the limit answers `409`
 (`Quota exceeded for securityGroupRules: 100 in use, 1 requested, limit 100`) and nothing reaches Proxmox; `503`
 when the count cannot be read. A project that already holds more keeps everything and is refused the next add. A
 group's `name` (at most 64 characters) and a rule's `description` (at most 255) are one line without control
