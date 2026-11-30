@@ -629,6 +629,92 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     1.26.0, 3 reports in 2 tests on Go 1.27.4 (the race detector sees what the timing of the run shows it). With
     it, three runs in a row (`-count=3`) were clean.
 
+## [0.13.0-rc.1] - 2026-11-30
+
+The first release candidate of 0.13.0, published as a prerelease and never as `latest`. It is not the release:
+`v0.12.0` stays the current stable release, and the chart, the installer's ProxCloud pin and the Compose default
+still name it. It holds what is under Unreleased above, which is what `main` held at `54710ffb`, where its notes were
+closed: serverless functions from container images on the managed platform, offered with placement `shared` only and
+off until an operator switches them on (#495, #510, #511, #512, #518, #556 and #571, with the fixes of their reviews
+and of the spike: #551, #552, #553, #554, #555, #557, #558, #560, #561, #563 and #564), the stable site CA of the
+Compose TLS mode `internal` (#559), the billing fix at a month boundary (#530), the installer's sandbox system group
+(#533), two dependency decisions (#532, #534), a test fix (#562) and the kept BOM of 0.12.0 (#550). A pull request
+merged after that commit and before the tag has its entry under Unreleased above and is not in the notes. The entries
+above are not repeated here. Nothing of functions has run on a lab through the product: a spike ran pieces of it by
+hand on the `v0.12.0` portal, and the candidate exists for the drill. Not for a production site.
+
+### Changed
+
+- **The platform BOM's release is `0.13.0-rc.1`** (`deploy/platform/platform-bom.yaml`, sha256
+  `8967c5a66f340c3ac17f0c99fb9f26133f2f33d3e723d599a757a6ee8470aa65` on the release branch), with the pins `main`
+  had: those of `0.12.0` but the component `sandbox`, chart `proxcloud-sandbox` 0.2.1
+  (`sha256:2e37030950d392aa6b0858d839b5da335ec628dc87fb6582082357a8b5c7f358`, from 0.1.0, `upgradeFrom: ["0.1.0"]`,
+  #571), published by the tag `proxcloud-sandbox-v0.2.1` on `84da1635`. No chart of the product differs from its
+  newest tag (`git diff proxmox-kamaji-cluster-v0.1.20 -- deploy/charts/proxmox-kamaji-cluster`,
+  `git diff database-cluster-v0.5.2 -- deploy/charts/database-cluster`,
+  `git diff proxcloud-platform-v0.1.3 -- deploy/charts/proxcloud-platform` and
+  `git diff proxcloud-sandbox-v0.2.1 -- deploy/charts/proxcloud-sandbox` print nothing), so no chart tag is needed.
+  It is a release BOM, and the release gate passes on it and on the twenty-seven previous BOMs. The two goldens that
+  carry the release label (`render-secrets`, `render-seed-argocd`) follow; nothing else of the product changes.
+- **The plan from each previous BOM** (`PlanFor`, one control plane machine and one machine per group, read by a
+  throwaway test on the release branch; phrase `upgrade <name> to 0.13.0-rc.1`, allowed, no part, no seed row, no
+  machines row, no seed backup, no functions row). From 0.12.0 and from 0.12.0-rc.3: the release (record only) alone
+  for an installation without sandboxes and for one that asked for sandboxes and has not built them (its apply keeps
+  its own rows `sandbox`, `sandbox-pool` and `sandbox-access`); the release and `workload/sandbox` 0.1.0 to 0.2.1
+  (class chart, stage `workload-platform`) where a run built them: wave 4, the Application `pc-platform-sandbox`, with
+  `shared`; no wave, the add-on of `pc-sandbox` upgraded in place, with `separate`. From 0.12.0-rc.2 and 0.12.0-rc.1
+  the same with `tenantCharts.kubernetes` 0.1.19 to 0.1.20 (record only) as well. From 0.11.1 and its five
+  candidates four changes: the release and `tenantCharts.kubernetes` (record only), `seed/pc-platform` 0.1.16 to
+  0.1.19 (class chart, stage `cluster`, wave 3) and `workload/sandbox` to 0.2.1 (class added, stage
+  `workload-platform`, wave 4). From 0.11.0, 0.11.0-rc.1, 0.11.0-rc.2, 0.10.2 and 0.10.2-rc.1 the same four (the
+  tenant chart from 0.1.17 or 0.1.16). From 0.10.1, 0.10.1-rc.1 and 0.10.1-rc.2 six: those and `cert-manager` v1.20.2
+  to v1.21.3 on the seed and on the platform cluster. From the nine BOMs on Kubernetes 1.35.10 a refusal by the pair
+  gate (22 changes from 0.10.0 and 0.10.0-rc.1, 23 from the four of 0.9, 26 from the three of 0.8).
+- **What the move does on a platform with sandboxes** is under Unreleased above (Upgrade notes, and the first entry
+  of Added): `sandbox-proxy` is replaced once, one replica at a time, and a stream open through a replica of 0.1.0
+  is cut once; node-setup does not restart, no machine is replaced, running sandboxes stay, and nothing of functions
+  is built.
+- **A candidate moves nothing a final moves.** The app chart, the installer's ProxCloud pin and `DEFAULT_VERSION`
+  stay on `v0.12.0`.
+
+### Verified on a lab
+
+Nothing of this candidate, and no function ran. Before it, a spike of 2026-11-29 tried pieces of the function side by
+hand on the lab's `v0.12.0` portal (one lab of three Proxmox nodes; `shared` built through the product; the sandbox
+Application patched by hand to chart 0.2.0 with its proxy build `fd0afa97`, which does not drain; read-only audit
+after it): the chart move from 0.1.0 with functions off replaced `sandbox-proxy` one replica at a time with never
+fewer than two ready, kept node-setup, every machine, VM id and QEMU process and the running sandbox, and cut 4 of 4
+open streams; switching the chart's functions on added exactly the objects the goldens hold and left the chart's
+node-setup and agent-sandbox documents unchanged; across 10 rollouts every stream open through a replaced replica was
+cut 20 s after its SIGTERM (40 of 40), the finding chart 0.2.1 answers; 10 requests held 55 s through the real proxy
+arrived whole; the portal's certificate in TLS mode `internal` could not be verified with any portal CA (the finding
+#559 answers); the off of `shared` afterwards left the lab as before but for what the off itself changes. It is a
+spike with hand-made pieces, not a test of this code: the function gate never opened, no wake token was written by a
+run, and the items that needed a write identity on the platform cluster did not run.
+
+### Not verified
+
+- Everything of functions through the product: the tick and its apply (the token minted, the Secret, the chart's
+  values), the gate opening on a real proxy's report, a function created, deployed from an image, woken, scaled to
+  zero, rolled back, given secrets, its logs, quota refusals, the policies of `fn-*` namespaces, the egress rules, a
+  cold start, an image pull longer than a minute (#558), the off within 15 s, a function on a sent bill, the drain of
+  chart 0.2.1's own replicas, a portal restart under traffic.
+- The upgrade from `v0.12.0` to this candidate (portal and BOM), with a running sandbox.
+- The stable site CA of TLS mode `internal` (#559) on a lab portal; the installer's system group (#533) on a cluster;
+  the month-boundary fix (#530) on a site.
+- The candidate's images and its tag's workflows: they do not exist before the tag.
+
+### Known issues
+
+- Functions are offered with placement `shared` only; the Functions tick with `separate` is refused.
+- A stream still open 120 s after a `sandbox-proxy` replica's SIGTERM is cut at every proxy rollout; the move from
+  chart 0.1.0 cuts every open stream once.
+- The function endpoints are internal and have no caller authentication and no rate limit of their own: whoever
+  reaches the sandbox proxy address on 443 and knows a host can call that function and keep it running at its
+  project's cost. Do not forward 443 from the internet to the proxy address of a platform that offers functions.
+- The open findings of the reviews that an operator or a tenant can meet, and the known issues of 0.12.0 that are
+  still true, are listed in `docs/releases/v0.13.0-rc.1.md`.
+
 ## [0.12.0] - 2026-11-29
 
 The release after `v0.11.1`. It offers sandboxes on the managed-services platform: an operator who runs managed
