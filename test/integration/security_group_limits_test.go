@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
@@ -20,7 +21,8 @@ import (
 )
 
 // fwPVE fakes the cluster firewall's groups the way PVE keeps them: each with its comment and its rule list, a new
-// rule at position 0. It counts the writes, and can fail the group list or one group's rule list.
+// rule at position 0. It counts the writes, can fail the group list or one group's rule list, and can answer the
+// group list late.
 type fwPVE struct {
 	mu           sync.Mutex
 	order        []string            // group ids, as created
@@ -30,6 +32,7 @@ type fwPVE struct {
 	ruleAdds     int
 	failGroups   bool
 	failRulesOf  string
+	listDelay    time.Duration // the group list answers this late: a count that takes its time
 }
 
 // seed puts a group with n rules in place, as if it had been there before the test.
@@ -71,6 +74,10 @@ func (f *fwPVE) service(t *testing.T) *pve.Service {
 	write := func(w http.ResponseWriter, v any) { _ = json.NewEncoder(w).Encode(map[string]any{"data": v}) }
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api2/json/cluster/firewall/groups", func(w http.ResponseWriter, _ *http.Request) {
+		f.mu.Lock()
+		delay := f.listDelay
+		f.mu.Unlock()
+		time.Sleep(delay) // outside the mutex: the fake answers lists at once, as Proxmox does
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		if f.failGroups {
@@ -210,10 +217,15 @@ func TestSecurityGroupLimitRefusesTheEleventhGroup(t *testing.T) {
 	}
 }
 
-// Rule A7, the lock: fifty creates at once at nine groups leave ten. Counted without the lock, each sees nine.
+// Rule A7, the lock: fifty creates at once at nine groups leave ten. Counted without the lock, each sees nine. The
+// fake answers the group list 20 ms late, so the counts of creates that are not held apart overlap in every run: with
+// a list answered at once, the test passed without the lock in 1 run of 10.
 func TestSecurityGroupLimitHoldsUnderParallelCreates(t *testing.T) {
 	l := newLimitRig(t)
 	l.tenantGroups(9)
+	l.fw.mu.Lock()
+	l.fw.listDelay = 20 * time.Millisecond
+	l.fw.mu.Unlock()
 	var wg sync.WaitGroup
 	codes := make([]int, 50)
 	for i := range codes {
