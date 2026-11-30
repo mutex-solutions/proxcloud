@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 )
@@ -78,6 +79,46 @@ func (s *Service) SecurityGroupUsage(ctx context.Context, projectID, addTo strin
 	return groups, rules, nil
 }
 
+// FirewallFileWarnLines is the size of the datacenter's firewall file above which the operator is warned. Every node
+// renders the whole file on every firewall cycle, and every write and read of it costs in proportion: by the growth
+// measured on the lab's three nodes a change takes 10 s to be enforced at about 5,000 rules and set entries (spike V8:
+// measured up to about 2,700, two points; to be measured again on .105).
+const FirewallFileWarnLines = 5000
+
+// FirewallFileLines counts the rules and set entries of the datacenter's firewall file (cluster.fw): its own rule
+// list, every group's rules and every IP set's entries, whoever made them, since the cost is the file's. It reads
+// one list per group and per set.
+func (s *Service) FirewallFileLines(ctx context.Context) (int, error) {
+	rules, err := s.C.ListClusterFirewallRules(ctx)
+	if err != nil {
+		return 0, err
+	}
+	n := len(rules)
+	groups, err := s.C.ListFirewallGroups(ctx)
+	if err != nil {
+		return 0, err
+	}
+	for _, g := range groups {
+		rs, err := s.C.ListFirewallRules(ctx, g.Group)
+		if err != nil {
+			return 0, err
+		}
+		n += len(rs)
+	}
+	sets, err := s.C.ListClusterIPSets(ctx)
+	if err != nil {
+		return 0, err
+	}
+	for _, set := range sets {
+		entries, err := s.C.ListClusterIPSetEntries(ctx, set.Name)
+		if err != nil {
+			return 0, err
+		}
+		n += len(entries)
+	}
+	return n, nil
+}
+
 // ownedGroup verifies a group's ownership comment; nil = absent.
 func (s *Service) ownedGroup(ctx context.Context, projectID, groupID string) (*FirewallGroup, error) {
 	groups, err := s.C.ListFirewallGroups(ctx)
@@ -95,18 +136,69 @@ func (s *Service) ownedGroup(ctx context.Context, projectID, groupID string) (*F
 	return nil, nil
 }
 
-// DeleteSecurityGroup removes an owned group (idempotent on absent).
-// PVE refuses to delete a NON-EMPTY group ("Security group 'x' is not empty"),
-// so the rules go first — top-down, since deleting a rule renumbers the ones
-// below it.
+// groupLocks holds one lock per provider (endpoint list) that every group reference and every group delete takes:
+// a path that makes a VM reference a group checks that the group is there and writes the reference holding it, and
+// a delete reads who references the group and deletes it holding it. So no VM ever names a group that is gone.
+// Proxmox deletes a referenced group without a word, and from then on the node of a VM that names it applies no
+// firewall change at all, for any VM (spike V9).
+// ponytail: one lock per API process, as clusterFirewallLocks; a lock in the database is the upgrade if API
+// replicas ever run side by side.
+var groupLocks sync.Map
+
+// lockGroups waits for the provider's group lock and returns its release.
+func (s *Service) lockGroups(ctx context.Context) (func(), error) {
+	v, _ := groupLocks.LoadOrStore(strings.Join(s.C.bases, "|"), make(chan struct{}, 1))
+	slot := v.(chan struct{})
+	select {
+	case slot <- struct{}{}:
+		return func() { <-slot }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// errGroupInUse is the refusal of a delete while VMs reference the group; it names them all.
+func errGroupInUse(users []string) error {
+	what := "server "
+	if len(users) > 1 {
+		what = "servers "
+	}
+	return conflictf("This security group is in use by %s%s. Detach it first", what, strings.Join(users, ", "))
+}
+
+// DeleteSecurityGroup removes an owned group (idempotent on absent). It is refused while a VM of the project
+// references the group (naming every one) or while one cannot be read; the read and the delete hold the group lock.
 func (s *Service) DeleteSecurityGroup(ctx context.Context, projectID, groupID string) error {
-	g, err := s.ownedGroup(ctx, projectID, groupID)
+	unlock, err := s.lockGroups(ctx)
 	if err != nil {
 		return err
 	}
-	if g == nil {
-		return nil
+	defer unlock()
+	return s.deleteGroupLocked(ctx, projectID, groupID)
+}
+
+// deleteGroupLocked is DeleteSecurityGroup for a caller that holds the group lock.
+func (s *Service) deleteGroupLocked(ctx context.Context, projectID, groupID string) error {
+	g, err := s.ownedGroup(ctx, projectID, groupID)
+	if err != nil || g == nil {
+		return err
 	}
+	users, err := s.groupUsers(ctx, projectID, groupID, "")
+	if err != nil {
+		return err
+	}
+	if len(users) > 0 {
+		return errGroupInUse(users)
+	}
+	if err := s.deleteGroupRules(ctx, groupID); err != nil {
+		return err
+	}
+	return s.C.DeleteFirewallGroup(ctx, groupID)
+}
+
+// deleteGroupRules empties a group. PVE refuses to delete a NON-EMPTY group ("Security group 'x' is not empty"), so
+// the rules go first — top-down, since deleting a rule renumbers the ones below it.
+func (s *Service) deleteGroupRules(ctx context.Context, groupID string) error {
 	rules, err := s.C.ListFirewallRules(ctx, groupID)
 	if err != nil {
 		return err
@@ -116,21 +208,92 @@ func (s *Service) DeleteSecurityGroup(ctx context.Context, projectID, groupID st
 			return err
 		}
 	}
-	return s.C.DeleteFirewallGroup(ctx, groupID)
+	return nil
 }
 
-// DeleteProjectSecurityGroups removes every group the project owns (teardown,
-// once its VMs are gone).
+// DeleteProjectSecurityGroups removes every group the project owns (teardown, once its VMs are gone) in the order
+// that never leaves a VM naming a missing group (rule A4): every reference a VM of the project still holds to one of
+// them, then the groups' rules, then the groups. A VM of the project that cannot be read refuses it before anything
+// is written; the whole of it holds the group lock.
 func (s *Service) DeleteProjectSecurityGroups(ctx context.Context, projectID string) error {
+	unlock, err := s.lockGroups(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	groups, err := s.C.ListFirewallGroups(ctx)
 	if err != nil {
 		return err
 	}
+	var ids []string
 	for _, g := range groups {
 		if pid, _, ok := aliasProject(g.Comment); ok && pid == projectID {
-			if err := s.DeleteSecurityGroup(ctx, projectID, g.Group); err != nil {
-				return err
-			}
+			ids = append(ids, g.Group)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	vms, err := s.poolFirewallVMs(ctx, projectID)
+	if err != nil {
+		return err
+	}
+	for _, vm := range vms {
+		if err := s.dropGroupRefs(ctx, vm.Node, vm.VMID, func(g string) bool { return slices.Contains(ids, g) }); err != nil {
+			return fmt.Errorf("pve: VM %d (%s): %w", vm.VMID, vm.Name, err)
+		}
+	}
+	for _, id := range ids {
+		if err := s.deleteGroupRules(ctx, id); err != nil {
+			return err
+		}
+	}
+	for _, id := range ids {
+		if err := s.C.DeleteFirewallGroup(ctx, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dropGroupRefs deletes every rule of a VM's firewall that references a group match selects, one at a time: each
+// delete changes the digest the next one carries.
+func (s *Service) dropGroupRefs(ctx context.Context, node string, vmid int, match func(group string) bool) error {
+	for {
+		rules, err := s.C.ListVMFirewallRules(ctx, node, vmid)
+		if err != nil {
+			return err
+		}
+		i := slices.IndexFunc(rules, func(r FirewallRule) bool { return r.Type == "group" && match(r.Action) })
+		if i < 0 {
+			return nil
+		}
+		if err := s.C.DeleteVMFirewallRule(ctx, node, vmid, rules[i].Pos, rules[i].Digest); err != nil {
+			return err
+		}
+	}
+}
+
+// addGroupRefs makes a VM reference each group, holding the group lock and only once every one of them is there: a
+// group deleted since the caller resolved it is a SecurityGroupNotFoundError and nothing is written.
+func (s *Service) addGroupRefs(ctx context.Context, node string, vmid int, groups ...string) error {
+	unlock, err := s.lockGroups(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	have, err := s.C.ListFirewallGroups(ctx)
+	if err != nil {
+		return err
+	}
+	for _, g := range groups {
+		if !slices.ContainsFunc(have, func(x FirewallGroup) bool { return x.Group == g }) {
+			return &SecurityGroupNotFoundError{Ref: g}
+		}
+	}
+	for _, g := range groups {
+		if err := s.C.AddVMGroupRule(ctx, node, vmid, g); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -281,8 +444,14 @@ func (s *Service) SGReplaceRule(ctx context.Context, projectID, groupID, ruleID 
 }
 
 // AttachSecurityGroup references an owned group from a pool VM's firewall and
-// switches the VM firewall + its NICs' firewall flag on.
+// switches the VM firewall + its NICs' firewall flag on. It holds the group lock,
+// so a delete of the group comes wholly before it (and it finds no group) or after.
 func (s *Service) AttachSecurityGroup(ctx context.Context, projectID, serverExtID, groupID string) error {
+	unlock, err := s.lockGroups(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	g, err := s.ownedGroup(ctx, projectID, groupID)
 	if err != nil {
 		return err
@@ -731,38 +900,50 @@ func (s *Service) VMSecurityGroups(ctx context.Context, projectID, serverExtID s
 	return out, nil
 }
 
-// SecurityGroupInUse names a pool VM whose firewall references the group ("" = none). PVE
-// deletes a referenced group without complaint and leaves a dangling rule on the VM.
-func (s *Service) SecurityGroupInUse(ctx context.Context, projectID, groupID string) (string, error) {
-	return s.groupUser(ctx, projectID, groupID, "")
+// poolFirewallVMs lists every VM of the project's pool whose firewall may reference a group: servers, images, and
+// the clones and holders a server list leaves out (a clone carries its source's rules). One that cannot be read
+// refuses, since it may be one of them.
+func (s *Service) poolFirewallVMs(ctx context.Context, projectID string) ([]ClusterResource, error) {
+	rows, err := s.C.ClusterResources(ctx, "vm")
+	if err != nil {
+		return nil, err
+	}
+	pool := s.PoolFor(projectID)
+	var out []ClusterResource
+	for _, r := range rows {
+		if r.Type != "qemu" || r.Pool != pool {
+			continue
+		}
+		if rowUnread(r) {
+			return nil, errUnreadVMs()
+		}
+		out = append(out, r)
+	}
+	return out, nil
 }
 
-// groupUser is SecurityGroupInUse. With exceptCluster it is the platform asking before it deletes that cluster's
-// group: the cluster's workers do not count, and a VM that cannot be read does not hold the delete back (attaching
-// such a group to a server is refused, so only a group older than that refusal can be on one).
-func (s *Service) groupUser(ctx context.Context, projectID, groupID, exceptCluster string) (string, error) {
-	vms, templates, unread, err := s.poolVMs(ctx, projectID)
+// groupUsers names every VM of the project's pool whose firewall references the group. PVE deletes a referenced
+// group without complaint, and the node of a VM left naming it stops applying firewall changes (spike V9). With
+// exceptCluster the cluster's own workers do not count: the platform asking before it takes the group off them.
+func (s *Service) groupUsers(ctx context.Context, projectID, groupID, exceptCluster string) ([]string, error) {
+	vms, err := s.poolFirewallVMs(ctx, projectID)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	if len(unread) > 0 && exceptCluster == "" {
-		return "", errUnreadVMs()
-	}
-	for _, vm := range append(vms, templates...) {
+	var users []string
+	for _, vm := range vms {
 		if exceptCluster != "" && HasTag(vm.Tags, WorkerTagPrefix+exceptCluster) {
 			continue
 		}
 		var rules []FirewallRule
 		if err := s.C.get(ctx, vmFirewallPath(vm.Node, vm.VMID)+"/rules", nil, &rules); err != nil {
-			return "", err
+			return nil, err
 		}
-		for _, r := range rules {
-			if r.Type == "group" && r.Action == groupID {
-				return vm.Name, nil
-			}
+		if slices.ContainsFunc(rules, func(r FirewallRule) bool { return r.Type == "group" && r.Action == groupID }) {
+			users = append(users, vm.Name)
 		}
 	}
-	return "", nil
+	return users, nil
 }
 
 // clearVMRules removes every rule of a VM's firewall (bottom-up: positions stay valid).
@@ -849,6 +1030,10 @@ type SecurityGroupSyncProvider struct {
 	svc       *Service
 	region    string
 	projectID string
+	// Group, when set, limits List to that one group: after a rule write only the group written to is read again.
+	// Every rule list read parses the whole firewall file, so a write that re-read every group of its project cost
+	// one read per group (spike V8).
+	Group string
 }
 
 func (s *Service) SecurityGroupSyncProvider(region, projectID string) *SecurityGroupSyncProvider {
@@ -868,7 +1053,7 @@ func (p *SecurityGroupSyncProvider) List(ctx context.Context) ([]cloud.CloudReso
 	var out []cloud.CloudResource
 	for _, g := range groups {
 		pid, name, ok := aliasProject(g.Comment)
-		if !ok || pid != p.projectID {
+		if !ok || pid != p.projectID || (p.Group != "" && g.Group != p.Group) {
 			continue
 		}
 		// A rule list that cannot be read ends the pass: stored as "no rules", the row would show a group that

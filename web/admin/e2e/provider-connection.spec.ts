@@ -59,3 +59,22 @@ test("a stored Kubernetes provider without an AppProject saves proxcloud-k8s", a
   const [put] = await calls(page, "PUT", "/admin/service/svc-k8s-01")
   expect(put.body.config.argocd.project).toBe("proxcloud-k8s")
 })
+
+// Spike V8: the size of the site's shared firewall file, not one project's limits, decides how fast a firewall change
+// is enforced. The Quota tab shows it, and warns above the line the API sends.
+test("the Quota tab shows the firewall file's size", async ({ page }) => {
+  await page.goto("/system/cloud-providers/svc-proxmox-01")
+  await expect(page.getByLabel("API URL", { exact: true })).toBeVisible()
+  await page.getByRole("tab", { name: "Quota" }).click()
+  await expect(page.getByText(/The shared firewall file of this site holds/)).toContainText("1,240 rules and set entries")
+  await expect(page.getByRole("alert").filter({ hasText: "firewall change" })).toHaveCount(0)
+})
+
+test("the Quota tab warns when the firewall file is above the line", async ({ page }) => {
+  await page.goto("/system/cloud-providers/svc-proxmox-01")
+  await expect(page.getByLabel("API URL", { exact: true })).toBeVisible()
+  await recordCalls(page, { "GET /admin/service/svc-proxmox-01/firewall-size": { lines: 6200, warnAbove: 5000 } })
+  await page.getByRole("tab", { name: "Quota" }).click()
+  await expect(page.getByText(/The shared firewall file of this site holds/)).toContainText("6,200 rules and set entries")
+  await expect(page.getByRole("alert").filter({ hasText: "Above 5,000 a firewall change" })).toBeVisible()
+})

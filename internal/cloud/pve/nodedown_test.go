@@ -35,6 +35,9 @@ func nodeDownCluster(t *testing.T) *Service {
 		"GET /api2/json/nodes/pve1/qemu/101/status/current": func(w http.ResponseWriter, _ *http.Request) {
 			fmt.Fprint(w, `{"data":{"status":"running","qmpstatus":"running"}}`)
 		},
+		"GET /api2/json/cluster/firewall/groups": func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(w, `{"data":[{"group":"g1","comment":"st:p1:web"}]}`)
+		},
 	}
 	srv, c := fakePVE(t, routes)
 	base := srv.Config.Handler
@@ -110,8 +113,9 @@ func TestDownNodeRefusals(t *testing.T) {
 	if _, err := s.VnetInUse(ctx, "p1", "v1"); !errors.As(err, &ce) {
 		t.Fatalf("VnetInUse: err = %v, want a refusal: a VM that cannot be read may use it", err)
 	}
-	if _, err := s.SecurityGroupInUse(ctx, "p1", "g1"); !errors.As(err, &ce) {
-		t.Fatalf("SecurityGroupInUse: err = %v, want a refusal", err)
+	// A group delete reads every VM of the project; one it cannot read may name the group.
+	if err := s.DeleteSecurityGroup(ctx, "p1", "g1"); !errors.As(err, &ce) {
+		t.Fatalf("DeleteSecurityGroup: err = %v, want a refusal", err)
 	}
 }
 

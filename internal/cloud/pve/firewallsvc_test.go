@@ -250,35 +250,6 @@ func TestServerSecurityGroups(t *testing.T) {
 	}
 }
 
-// TestDeleteProjectSecurityGroups: teardown empties and drops only the
-// project's own groups.
-func TestDeleteProjectSecurityGroups(t *testing.T) {
-	var calls []string
-	_, c := fakePVE(t, map[string]func(http.ResponseWriter, *http.Request){
-		"GET /api2/json/cluster/firewall/groups": func(w http.ResponseWriter, r *http.Request) {
-			fmt.Fprint(w, `{"data":[{"group":"gaaa","comment":"st:p1:default"},{"group":"gbbb","comment":"st:p2:default"},{"group":"ops","comment":"admin"}]}`)
-		},
-		"GET /api2/json/cluster/firewall/groups/gaaa": func(w http.ResponseWriter, r *http.Request) {
-			fmt.Fprint(w, `{"data":[{"pos":0,"type":"in","action":"ACCEPT"}]}`)
-		},
-		"DELETE /api2/json/cluster/firewall/groups/gaaa/0": func(w http.ResponseWriter, r *http.Request) {
-			calls = append(calls, "del rule gaaa 0")
-			fmt.Fprint(w, `{"data":null}`)
-		},
-		"DELETE /api2/json/cluster/firewall/groups/gaaa": func(w http.ResponseWriter, r *http.Request) {
-			calls = append(calls, "del group gaaa")
-			fmt.Fprint(w, `{"data":null}`)
-		},
-	})
-	srv := &Service{C: c, ServiceID: "svc", PoolPrefix: "pc-"}
-	if err := srv.DeleteProjectSecurityGroups(context.Background(), "p1"); err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"del rule gaaa 0", "del group gaaa"}; !reflect.DeepEqual(calls, want) {
-		t.Fatalf("calls = %v, want %v", calls, want)
-	}
-}
-
 // Rule A10: no tenant group on a load balancer's VM, and the refusal is the service's own. The handler refuses the
 // row before it gets here; this test calls the service as any other caller would.
 func TestAttachSecurityGroupRefusesAnAppliance(t *testing.T) {

@@ -130,6 +130,19 @@ when the count cannot be read. A project that already holds more keeps everythin
 group's `name` (at most 64 characters) and a rule's `description` (at most 255) are one line without control
 characters, or the answer is `400`.
 
+Every write to that configuration goes to Proxmox one at a time per provider. When Proxmox answers that its own lock
+of the file timed out (`500 cfs-lock 'firewall-cluster' error: got lock request timeout`), nothing was written and
+the write is sent again, up to three times; after that a group create, `ADD_RULE`, `UPDATE_RULE`, `DELETE_RULE` and a
+group delete answer `409` with `The firewall is busy with other changes. Try again in a moment`. After a rule add,
+edit or delete the cache row of that group alone is read again.
+
+`GET /api/v1/admin/service/{id}/firewall-size` (`admin:service:read`, a Proxmox provider; `400` for another kind,
+`502` when Proxmox cannot be read) answers `{"lines": n, "warnAbove": 5000}`: the rules and IP set entries of the
+cluster's firewall file, the cluster's own rules, every group's and every set's, whoever made them, read live with
+one request per group and per set. The provider's Quota tab shows it, with a warning above `warnAbove`: the size at
+which the growth measured on the lab's three nodes reaches 10 s to enforce a change (measured up to about 2,700; to
+be measured again on a real cluster).
+
 A group is created with `POST /api/v1/project/{id}/cloud`, type `SECURITY_GROUP`, data `name` and, optionally,
 `description` (one line of at most 255 characters without control characters, or `400`). The description is kept on
 the portal's row (`data.securityGroup.description`) and is not sent to Proxmox, whose one comment per group holds
@@ -254,6 +267,14 @@ from. When the server's rules changed in between (another group was attached)
 the answer is `409` (`The security groups of this server have changed. Refresh
 the list and try again`) and nothing is removed; before, the delete went to
 whatever rule had moved to that position.
+
+Deleting a group (`DELETE /project/{id}/cloud/{resourceId}` on its row) is
+refused with `409` while any VM of the project references it, naming every one
+(`This security group is in use by servers web, db. Detach it first`), and
+while a VM of the project cannot be read. Proxmox would delete it all the same,
+and the node of a server left naming it stops applying firewall changes. The
+check and the delete hold the lock that `ADD_SECURITY_GROUP` and a server's
+create take, so an attach and a delete at the same moment never both succeed.
 
 Load balancer readiness: `POST /api/v1/project/{id}/cloud/action` with
 `{"action":"LIST_LOAD_BALANCER_WARNINGS"}` on a Proxmox service answers

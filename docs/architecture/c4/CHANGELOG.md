@@ -4,6 +4,29 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-12-01: no VM ever names a security group that does not exist (no new element)
+
+**What changed:** no component, container, route or relation. Inside "Project API to Proxmox VE"
+(`internal/cloud/pve`):
+
+- A lock per provider, held in the API process (`groupLocks`, `Service.lockGroups`, `firewallsvc.go`), taken by
+  every path that makes a VM reference a group (`AttachSecurityGroup`; `CreateServer` and the worker firewall pass
+  through `addGroupRefs`, which checks the group is there first) and by every group delete (`DeleteSecurityGroup`,
+  `DeleteProjectSecurityGroups`, `DeleteWorkerGroup`, `UnsecureClusterWorkers`).
+- `DeleteSecurityGroup` reads the users itself (`groupUsers` over `poolFirewallVMs`: every VM of the pool, image
+  builds and holders included; an unread one refuses) and refuses with a `ConflictError` naming all of them. The
+  handler's own read (`SecurityGroupInUse`) is gone.
+- `DeleteProjectSecurityGroups` follows rule A4: every VM's `GROUP` rule naming a project group, then the groups'
+  rules, then the groups.
+- Tests: unit `groupdelete_test.go` (the refusal, two concurrent loops, the teardown order, a create, a release);
+  integration `TestSecurityGroupDeleteNamesEveryServerThatUsesIt`.
+
+**Why:** the firewall spike of v0.14.0 (V9) found that Proxmox deletes a referenced group with a 200 and the node of
+a VM that still names it stops applying firewall changes. The check before a delete was in the handler, apart from
+the delete, and attach took no lock, so the two could interleave.
+
+**Diagrams updated:** none (behaviour inside existing components).
+
 ## 2026-11-30: a security group rule can name an ICMP type, more protocols, and a group has a description (no new element)
 
 **What changed:** no component, container, route or relation. Inside "Project API to Proxmox VE":
@@ -35,7 +58,6 @@ tables are as narrow as the lab run: a tenant's rule lands in the one firewall f
 form whose rendering nobody has seen is refused, not tried.
 
 **Diagrams updated:** none; no element of C1 to C3 moves.
-
 ## 2026-11-30: security groups refuse what cannot be enforced and list rules as they are (no new element)
 
 **What changed:** no component, container, route or relation. Four behaviours inside "Project API to Proxmox VE":
@@ -62,6 +84,29 @@ form whose rendering nobody has seen is refused, not tried.
 switch per server. Each of the four was a place where the product's answer and Proxmox's state could differ: a
 group on a VM whose rules the platform rewrites, a delete that hit the wrong rule, a DROP shown as an opening, a
 stored rule for an address family no network has.
+## 2026-11-30: one writer at a time for the cluster's firewall file, and its size for the operator (no new element)
+
+**What changed:** no component or container. The relation "API to Proxmox VE" gains a rule for the cluster's firewall
+file, and the admin API gains one read.
+
+- `pve.Client.do` (`internal/cloud/pve/client.go`): every write under `/cluster/firewall/` (groups, their rules, the
+  cluster's rules, IP sets, aliases, options) waits for the provider's one writer slot (`clusterFirewallLocks`, per
+  endpoint list, per API process), whoever sends it: the tenant handlers, the isolation and sandbox writers, the
+  worker firewall, and later the member sets. A `500` whose reason is Proxmox's own lock timeout is sent again (three
+  tries, a second apart); then `pve.ErrFirewallBusy`, a `ConflictError` ("try again", `409` for a tenant). The
+  security group create maps it like the other group writes (it answered `502`).
+- `pve.Service.FirewallFileLines` and `GET /api/v1/admin/service/{id}/firewall-size` (`admin:service:read`): the rules
+  and set entries of the whole file, read live; the admin provider page's Quota tab shows it with a warning above
+  `pve.FirewallFileWarnLines` (5,000).
+- `SecurityGroupSyncProvider.Group`: after a rule add, edit or delete the handler reads back that group alone.
+- Tests: unit `TestClusterFirewallWritesGoOneAtATime`, `TestClusterFirewallLockTimeoutIsTriedAgain`,
+  `TestFirewallFileLinesCountsTheWholeFile`; integration `TestSecurityGroupWriteMeetsAFirewallLockTimeout`,
+  `TestSecurityGroupRuleWriteRereadsOnlyItsGroup`, `TestAdminFirewallFileSize`; admin mock e2e (two Quota tab tests
+  in `provider-connection.spec.ts`).
+
+**Why:** the firewall spike of v0.14.0 (V8) measured that every write and every node's cycle costs in proportion to
+the file's size, and that four writers at once make Proxmox time out its lock. The per-project lock of the limits
+does not keep two projects apart. The limits stay at 10 and 100.
 
 **Diagrams updated:** none; no element of C1 to C3 moves.
 
@@ -95,7 +140,7 @@ before the write.
 **Why:** every project's groups and rules are kept in the one firewall file of the Proxmox cluster, and nothing
 bounded what one project wrote into it. This is the first change of the firewall work of v0.14.0, ahead of rules that
 name a group, which add more to that file. The limits are on by default because a limit that is off protects nobody.
-The numbers are a first guess until the size test on a cluster is done.
+The size test on the lab kept the numbers (entry above).
 
 **Diagrams updated:** none; no element of C1 to C3 moves.
 
