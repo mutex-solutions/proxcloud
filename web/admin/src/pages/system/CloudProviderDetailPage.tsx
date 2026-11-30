@@ -1280,9 +1280,10 @@ function FirewallFileCard({ id }: { id: string }) {
             </p>
             {q.data.lines > q.data.warnAbove ? (
               <p role="alert" className="rounded-md border border-amber-500/50 bg-amber-500/5 p-2">
-                Above {q.data.warnAbove.toLocaleString("en-US")} a firewall change took more than 10 seconds to reach
-                every node where this was measured, and every write takes longer. Lower the security group limits of
-                the projects that hold the most, or move projects to another provider.
+                Above {q.data.warnAbove.toLocaleString("en-US")} a firewall change is expected to take more than 10
+                seconds to reach every node (the growth measured on a test cluster), and every write takes longer.
+                Lower the security group limits of the projects that hold the most, or move projects to another
+                provider.
               </p>
             ) : null}
           </>

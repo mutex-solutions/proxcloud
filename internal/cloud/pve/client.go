@@ -264,10 +264,13 @@ func isClusterFirewallWrite(method, path string) bool {
 }
 
 // isFirewallLockTimeout: Proxmox could not take cluster.fw's lock in time ("cfs-lock 'firewall-cluster' error: got
-// lock request timeout"), so the write was not done.
+// lock request timeout"), so the write was not done. Proxmox adds the "cfs-lock '<id>' error:" prefix only when the
+// lock itself failed; the same words under another lock id come from inside a write that may have run, so only
+// cluster.fw's own lock counts.
 func isFirewallLockTimeout(err error) bool {
 	var ae *APIError
-	return errors.As(err, &ae) && ae.Status == http.StatusInternalServerError && strings.Contains(ae.Message, "got lock request timeout")
+	return errors.As(err, &ae) && ae.Status == http.StatusInternalServerError &&
+		strings.Contains(ae.Message, "cfs-lock 'firewall-cluster' error: got lock request timeout")
 }
 
 // do performs one API call. form is sent urlencoded for POST/PUT and as the query

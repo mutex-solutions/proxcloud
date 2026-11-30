@@ -140,7 +140,8 @@ edit or delete the cache row of that group alone is read again.
 `502` when Proxmox cannot be read) answers `{"lines": n, "warnAbove": 5000}`: the rules and IP set entries of the
 cluster's firewall file, the cluster's own rules, every group's and every set's, whoever made them, read live with
 one request per group and per set. The provider's Quota tab shows it, with a warning above `warnAbove`: the size at
-which a change took 10 s to be enforced on the lab's three nodes (to be measured again on a real cluster).
+which the growth measured on the lab's three nodes reaches 10 s to enforce a change (measured up to about 2,700; to
+be measured again on a real cluster).
 
 - `LIST_RULES`: the rules, from the cache row. Each has `id`, `direction`
   (`ingress` or `egress`), `protocol`, `port_range` (`22` or `8000:8100`),

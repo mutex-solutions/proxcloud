@@ -11,10 +11,15 @@ import (
 	"time"
 )
 
-// lockTimeout answers as Proxmox does when cluster.fw's lock could not be had: a 500 whose reason phrase says so.
+// lockID is the lock lockTimeout names; Proxmox's lock of cluster.fw is "firewall-cluster".
+var lockID atomic.Value
+
+func init() { lockID.Store("firewall-cluster") }
+
+// lockTimeout answers as Proxmox does when a cfs lock could not be had: a 500 whose reason phrase says so.
 func lockTimeout(w http.ResponseWriter) {
 	conn, buf, _ := w.(http.Hijacker).Hijack()
-	_, _ = buf.WriteString("HTTP/1.1 500 cfs-lock 'firewall-cluster' error: got lock request timeout\r\n" +
+	_, _ = buf.WriteString("HTTP/1.1 500 cfs-lock '" + lockID.Load().(string) + "' error: got lock request timeout\r\n" +
 		"Content-Length: 13\r\nConnection: close\r\n\r\n{\"data\":null}")
 	_ = buf.Flush()
 	_ = conn.Close()
@@ -120,6 +125,14 @@ func TestClusterFirewallLockTimeoutIsTriedAgain(t *testing.T) {
 		t.Fatalf("another 500: %v after %d calls, want it as it is after 1", err, calls.Load())
 	}
 	other.Store(false)
+	// The same words under another lock id come from inside a write that may have run: not sent again.
+	lockID.Store("file-user_cfg")
+	calls.Store(0)
+	timeouts.Store(100)
+	if err := add(); err == nil || errors.Is(err, ErrFirewallBusy) || calls.Load() != 1 {
+		t.Fatalf("another lock's timeout: %v after %d calls, want it as it is after 1", err, calls.Load())
+	}
+	lockID.Store("firewall-cluster")
 	calls.Store(0)
 	timeouts.Store(100)
 	if _, err := c.ListFirewallGroups(ctx); err == nil || calls.Load() != 1 {

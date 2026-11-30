@@ -79,9 +79,9 @@ func (s *Service) SecurityGroupUsage(ctx context.Context, projectID, addTo strin
 }
 
 // FirewallFileWarnLines is the size of the datacenter's firewall file above which the operator is warned. Every node
-// renders the whole file on every firewall cycle, and every write and read of it costs in proportion: at about 5,000
-// rules and set entries a change took 10 s to be enforced on all three nodes of the lab (spike V8, two points; to be
-// measured again on .105).
+// renders the whole file on every firewall cycle, and every write and read of it costs in proportion: by the growth
+// measured on the lab's three nodes a change takes 10 s to be enforced at about 5,000 rules and set entries (spike V8:
+// measured up to about 2,700, two points; to be measured again on .105).
 const FirewallFileWarnLines = 5000
 
 // FirewallFileLines counts the rules and set entries of the datacenter's firewall file (cluster.fw): its own rule

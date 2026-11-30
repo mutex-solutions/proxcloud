@@ -65,10 +65,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   group create met by it answered `502` before. The slot is per API process: two API replicas are two writers,
   and the retry covers what that costs. The provider's **Quota** tab in the admin console shows how many rules
   and set entries the file holds (every project's, the platform's and any made in Proxmox; read live on
-  `GET /api/v1/admin/service/{id}/firewall-size`) and a warning above 5,000, the size at which the lab took 10 s
-  to enforce a change: to be measured again on a real cluster. After a rule add, edit or delete the API reads back
-  only the group written to, not every group of the project: each rule list read costs in proportion to the
-  file's size.
+  `GET /api/v1/admin/service/{id}/firewall-size`) and a warning above 5,000, the size at which the lab's measured
+  growth reaches 10 s to enforce a change (measured up to about 2,700): to be measured again on a real cluster.
+  After a rule add, edit or delete the API reads back only the group written to, not every group of the project:
+  each rule list read costs in proportion to the file's size.
 
 - **The billing engine can charge a resource by its running intervals**, for a resource that stops and starts
   while its row lives. Its one user is the function meter (below); a resource that sets none of the new fields is
