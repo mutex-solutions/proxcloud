@@ -179,9 +179,24 @@ dashboard APIs. They answer 404 with E2B's error body.
    with the sandbox (`mcp-gateway boot`), ordinary fresh CREATE initializes the same offered gateway tools; managed resume is currently held.
 8. **Volumes** (`volumeMounts`, `/volumes`): 400 / 404. A sandbox has ephemeral storage only, by design: the sandbox cluster has no CSI
    token and no NAS dataset, so an escape from gVisor finds no storage credential.
-9. **Network `egressProxy`, `rules`, `maskRequestHost`, `httpsPorts`**: 400. The egress policy is Cilium (CIDR and
-   domain allow and deny lists); there is no egress proxy or request rewriting, and the proxy forwards plain HTTP to
-   the pod.
+9. **Network `egressProxy`, `rules`, `maskRequestHost`, `httpsPorts`**: 400. The egress policy is Cilium: allow and
+   deny lists by address (IPv4 addresses and CIDRs), and an allow list by domain. There is no egress proxy or request
+   rewriting, and the proxy forwards plain HTTP to the pod. What a domain in `allowOut` does and does not do:
+   - **It allows addresses, not the name.** The sandbox may reach the addresses the name resolved to, on every port.
+     Another site served from the same address (a shared CDN or load balancer) is reachable too.
+   - **`*.example.com` is one label deep.** It opens `a.example.com`; it opens neither `example.com` nor
+     `a.b.example.com`. List the apex beside the wildcard when both are wanted.
+   - **Only a lookup through the cluster DNS opens a name.** A connection to an address the sandbox did not look up
+     stays blocked, also when a listed name would resolve to it; so does a name resolved another way (DNS over HTTPS,
+     a resolver of the sandbox's own).
+   - **IPv4 only.** An IPv6 address or CIDR is refused with 400. The sandbox cluster runs single-stack IPv4 (a
+     release gate, [managed-sandbox.md](managed-sandbox.md)), so a listed name's IPv6 address leads nowhere.
+   - **`dnsServers`** (default `8.8.8.8`) are opened on port 53, UDP and TCP, and on no other port. They count only
+     with a domain in `allowOut`.
+   - **A deny list takes addresses only**; a domain in `denyOut` is refused with 400.
+   - **DNS answers for every name, so an allow list is not proof against data leaving through DNS.** A sandbox in
+     allow-list mode can still look up any name, and a lookup can carry data to whoever serves that name's zone.
+   - At most 64 `allowOut` plus `denyOut` entries.
 10. **`allowPublicTraffic` after create**: 400. The traffic token is written into the pod at create.
 11. **Private ranges**: RFC1918, CGNAT and link-local destinations are unreachable whatever `allowOut` says, including
     domains that resolve to them (the guardrail protects the platform's and other tenants' networks).
@@ -243,7 +258,8 @@ token is missing or wrong.
 ## Compatibility suite
 
 `test/e2b-compat/compat.py` runs the stock SDKs end to end against a location (commands, streaming, exit codes, files,
-preview URL, metadata, connect, egress rules, the metadata address, a second project's key, the code interpreter):
+preview URL, metadata, connect, egress rules, outbound allow lists by address, by domain and by wildcard, the metadata
+address, a second project's key, the code interpreter):
 `E2B_API_URL`, `E2B_API_KEY`, optionally `E2B_OTHER_API_KEY` (a key of another project) and `SSL_CERT_FILE` for a
 private CA (on a managed platform: the run's certificate from the Ready card, which the SDK takes from e2b 2.36.0 on
 only in the shape this release makes). `test/e2b-compat/pause.py` records the older lifecycle acceptance drill; its historical restore-success
@@ -252,6 +268,15 @@ Current admission tests must expect the fixed 403 and unchanged retained state, 
 capture/export and ordinary CREATE separately. Do not use the debug auto-pause trigger or retries to bypass the hold;
 see [saved-runtime admission](saved-runtime-admission.md) and
 [historical SB7 notes](managed-sandbox.md#8-pause-resume-snapshots-and-fork-sb7).
+
+The allow-list checks start three more sandboxes in allow-list mode, one after another. A target counts as blocked
+only when the suite's open sandbox reaches it at that moment, so a dead target fails the run instead of passing it.
+They need from the location: outbound 443 to `1.1.1.1`, `1.0.0.1`, `8.8.8.8` and `example.com`; a resolver that
+answers the names of `sslip.io` (a name there carries its address, which gives the wildcard check three names on three
+known addresses); and the cluster's own name `kubernetes.default.svc.cluster.local` for the check that a listed name
+on a private address stays blocked. The names are constants at the top of `compat.py`. The checks themselves are
+tested without a network by `test_egress_checks.py`, against a small model of the policy with one rule taken out at a
+time: `python3 -m unittest discover -s test/e2b-compat -p 'test_*.py'`.
 
 ## Immutable digest import and session console
 

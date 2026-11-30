@@ -1,0 +1,117 @@
+"""No-network check of compat.py's outbound allow-list checks: each one fails when its rule is taken out.
+
+    python3 -m unittest discover -s test/e2b-compat -p 'test_*.py'
+
+The fake sandbox below is a small model of the egress policy. `bug` takes one rule out of it.
+"""
+import contextlib
+import importlib.util
+import io
+import ipaddress
+from pathlib import Path
+import sys
+import types
+import unittest
+
+sys.modules.setdefault("e2b", types.SimpleNamespace(Sandbox=object, SandboxQuery=object))
+spec = importlib.util.spec_from_file_location("compat", Path(__file__).with_name("compat.py"))
+compat = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(compat)
+
+NAMES = {
+    compat.NAME: "93.184.215.14",
+    compat.OTHER_NAME: compat.LISTED,
+    compat.ZONE: "78.46.204.247",
+    compat.PRIVATE_NAME: "10.96.0.1",
+    "1-1-1-1." + compat.ZONE: "1.1.1.1",
+    "a.1-0-0-1." + compat.ZONE: "1.0.0.1",
+}
+
+
+class FakeSandbox:
+    def __init__(self, allow_out=None, bug="", dead=()):
+        self.allow, self.bug, self.dead, self.learned = allow_out, bug, dead, set()
+        self.files = types.SimpleNamespace(write=lambda path, data: None)
+        self.commands = types.SimpleNamespace(run=self.run)
+
+    def kill(self):
+        pass
+
+    def listed(self, host):
+        for rule in self.allow:
+            if rule == host or self.bug == "every lookup opens":
+                return True
+            if rule.startswith("*."):
+                zone = rule[1:]
+                if host == zone[1:] and self.bug == "wildcard matches the apex":
+                    return True
+                if host.endswith(zone) and ("." not in host[: -len(zone)] or self.bug == "wildcard matches any depth"):
+                    return True
+        return False
+
+    def reaches(self, addr, port):
+        if addr in self.dead:
+            return False
+        if ipaddress.ip_address(addr).is_private and self.bug != "no guardrail":
+            return False
+        if self.allow is None or self.bug == "policy missing":
+            return True
+        if addr in self.allow or addr in self.learned:
+            return True
+        domains = any(not rule[0].isdigit() for rule in self.allow)
+        return addr == compat.RESOLVER and domains and (port == 53 or self.bug == "resolver on every port")
+
+    def run(self, cmd):
+        host, port = cmd.split()[2], int(cmd.split()[3])
+        addr = host if host[0].isdigit() and host[-1].isdigit() else NAMES.get(host)
+        if addr is None:
+            return types.SimpleNamespace(stdout="noname\n")
+        if self.allow is not None and addr != host and self.listed(host):
+            self.learned.add(addr)
+        return types.SimpleNamespace(stdout=("open " if self.reaches(addr, port) else "blocked ") + addr + "\n")
+
+
+def run(bug="", dead=()):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        try:
+            compat.egress_allow_lists(lambda allow_out: FakeSandbox(allow_out, bug, dead), FakeSandbox(dead=dead))
+        except SystemExit:
+            pass
+    return [line for line in out.getvalue().splitlines() if line.startswith("FAIL")]
+
+
+class EgressChecks(unittest.TestCase):
+    def test_passes_with_every_rule_in_place(self):
+        self.assertEqual(run(), [])
+
+    def test_each_rule_taken_out_fails_its_check(self):
+        for bug, failed in {
+            "policy missing": "allow list by address blocks an unlisted address",
+            "every lookup opens": "allow list by domain blocks a name that is not listed",
+            "resolver on every port": "a domain rule opens its resolver on port 53 only",
+            "no guardrail": "a listed name that resolves to a private address stays blocked",
+            "wildcard matches the apex": "wildcard does not open the apex",
+            "wildcard matches any depth": "wildcard does not open a name two labels deep",
+        }.items():
+            with self.subTest(bug):
+                fails = run(bug)
+                self.assertEqual(len(fails), 1, fails)
+                self.assertIn(failed, fails[0])
+
+    def test_a_dead_target_fails_the_control_instead_of_passing(self):
+        fails = run(dead=(compat.UNLISTED,))
+        self.assertEqual(len(fails), 1, fails)
+        self.assertIn("control: the open sandbox reaches " + compat.UNLISTED, fails[0])
+
+    def test_a_blocked_name_counts_only_when_its_address_is_private(self):
+        # A listed name on a public address where nothing listens is blocked too, and proves nothing.
+        NAMES[compat.PRIVATE_NAME] = "93.184.215.99"
+        self.addCleanup(NAMES.__setitem__, compat.PRIVATE_NAME, "10.96.0.1")
+        fails = run(dead=("93.184.215.99",))
+        self.assertEqual(len(fails), 1, fails)
+        self.assertIn(compat.PRIVATE_NAME + " resolves to a private address", fails[0])
+
+
+if __name__ == "__main__":
+    unittest.main()
