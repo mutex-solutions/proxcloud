@@ -307,7 +307,14 @@ by sync and the charge loop.
   `local_ip_prefix`) and adds none of those keys to a rule made with
   `ADD_RULE`. Of the platform's own rules one gets a key: the rule for
   LoadBalancer Services in a Kubernetes cluster's group is listed with
-  `local_ip_prefix`, the cluster's MetalLB addresses.
+  `local_ip_prefix`, the cluster's MetalLB addresses. A group rule may carry
+  an ICMP type (`icmp.go`: the six names the lab rendered, mapped from the
+  numbers the API takes): `Client.AddFirewallRule` sends `icmp-type`, and
+  `ruleForm`, the body of cluster and VM rules, never does, so those bodies are
+  what they were. `SecurityGroupRuleID` fingerprints the type when a rule has
+  one, and `madeOutsideAPI` counts only a type outside the table. A group's
+  description is on the cache row alone (`CarrySecurityGroupDescription`, in
+  the provider's `MergeCached` and in the handler's inline sync).
 - **Scheduler** (`scheduler.go`, `PickNode`) — capacity-ranked node choice with
   CPU overcommit, storage-profile node restriction, free space on the profile's
   storage (minus headroom) and free GPU slots. Memory taken on a node is the
