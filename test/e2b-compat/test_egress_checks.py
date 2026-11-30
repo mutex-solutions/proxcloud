@@ -39,9 +39,9 @@ class FakeSandbox:
 
     def listed(self, host):
         for rule in self.allow:
-            if rule == host or self.bug == "every lookup opens":
+            if self.bug == "every lookup opens" or (rule == host and self.bug != "a listed name opens nothing"):
                 return True
-            if rule.startswith("*."):
+            if rule.startswith("*.") and self.bug != "wildcard matches nothing":
                 zone = rule[1:]
                 if host == zone[1:] and self.bug == "wildcard matches the apex":
                     return True
@@ -56,9 +56,11 @@ class FakeSandbox:
             return False
         if self.allow is None or self.bug == "policy missing":
             return True
-        if addr in self.allow or addr in self.learned:
+        if (addr in self.allow and self.bug != "a listed address opens nothing") or addr in self.learned:
             return True
         domains = any(not rule[0].isdigit() for rule in self.allow)
+        if domains and self.bug == "a domain rule opens every address":
+            return True
         return addr == compat.RESOLVER and domains and (port == 53 or self.bug == "resolver on every port")
 
     def run(self, cmd):
@@ -88,6 +90,11 @@ class EgressChecks(unittest.TestCase):
     def test_each_rule_taken_out_fails_its_check(self):
         for bug, failed in {
             "policy missing": "allow list by address blocks an unlisted address",
+            # A sandbox that reaches nothing passes every "blocked" line: the "opens" lines are what catches it.
+            "a listed address opens nothing": "allow list by address opens the listed address",
+            "a listed name opens nothing": "allow list by domain opens the listed name",
+            "wildcard matches nothing": "wildcard opens a name one label deep",
+            "a domain rule opens every address": "allow list by domain blocks an address nobody looked up",
             "every lookup opens": "allow list by domain blocks a name that is not listed",
             "resolver on every port": "a domain rule opens its resolver on port 53 only",
             "no guardrail": "a listed name that resolves to a private address stays blocked",
