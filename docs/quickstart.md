@@ -527,7 +527,7 @@ pointing at the host (`app.`, `admin.`, `api.` and `id.` under your domain, or a
    |---|---|---|
    | `acme-http` | Let's Encrypt, HTTP-01 | Public DNS records and port 80 reachable from the internet |
    | `acme-dns-cloudflare` | Let's Encrypt, DNS-01 | The zone on Cloudflare and an API token; the host may be private |
-   | `internal` | Traefik's self-signed certificate | Nothing; browsers warn. For a LAN evaluation |
+   | `internal` | A certificate from the site's own CA (`deploy/compose/portal-ca.crt`, made once) | Clients trust `portal-ca.crt`; until then browsers warn. For a LAN |
 
 2. **Success** is the script printing the four URLs. It generated every secret into `deploy/compose/.env`
    (mode 600) and wrote the first operator's temporary password to `deploy/compose/operator-password`; Keycloak

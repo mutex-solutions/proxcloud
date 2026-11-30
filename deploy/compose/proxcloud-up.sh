@@ -16,6 +16,8 @@ cd "$DIR"
 ENV_FILE=.env
 TLS_MODES="internal acme-http acme-dns-cloudflare"
 SECRET_KEYS="PG_PASSWORD KEYCLOAK_DB_PASSWORD KC_ADMIN_PASSWORD SSO_CLIENT_SECRET ENCRYPTION_KEY"
+# TLS mode internal: the site CA (a secret like .env, never mounted) and Traefik's key and certificate (internal_tls).
+CA_CRT=portal-ca.crt CA_KEY=portal-ca.key PORTAL_PEM=traefik-tls/portal.pem
 
 usage() {
   cat <<'EOF'
@@ -166,6 +168,75 @@ check_cluster_gateway_release() { # VERSION
   ! is_dev_version "$1" || return 0
   [ "$(printf '%s\n' v0.11.0 "${1%%-*}" | sort -V | head -n 1)" = v0.11.0 ] \
     || die "--cluster-gateway needs ProxCloud v0.11.0 or later: the API of $1 cannot make its gateway certificate. Use a later release, or install --no-cluster-gateway"
+}
+
+# ---- TLS mode internal ----
+need_openssl() {
+  local version
+  command -v openssl >/dev/null || die "TLS mode internal needs openssl on this host: it makes the site CA and the portal's certificate"
+  # 1.1.1 is the first that prints one extension (x509 -ext), which tells whether the certificate names the hostnames.
+  version="$(openssl version 2>/dev/null || true)"
+  if ! [[ "$version" =~ ^OpenSSL\ ([0-9][0-9a-z.]*) ]] \
+    || [ "$(printf '%s\n' 1.1.1 "${BASH_REMATCH[1]}" | sort -V | head -n 1)" != 1.1.1 ]; then
+    die "TLS mode internal needs OpenSSL 1.1.1 or later on this host (found: ${version:-no version})"
+  fi
+}
+
+ossl() { # openssl, quiet unless it fails. Keys go to files only, never to its output.
+  local out
+  out="$(openssl "$@" 2>&1)" || die "openssl $1 failed: $out"
+}
+
+ossl_conf() { # SAN: the extensions of the CA and of the portal's certificate
+  printf '%s\n' '[req]' 'distinguished_name = dn' '[dn]' \
+    '[ca]' 'basicConstraints = critical, CA:TRUE, pathlen:0' 'keyUsage = critical, keyCertSign, cRLSign' \
+    'subjectKeyIdentifier = hash' \
+    '[portal]' 'basicConstraints = critical, CA:FALSE' 'keyUsage = critical, digitalSignature' \
+    'extendedKeyUsage = serverAuth' 'subjectKeyIdentifier = hash' 'authorityKeyIdentifier = keyid' \
+    "subjectAltName = $1"
+}
+
+# Traefik's own certificate changes at every restart and names none of the hostnames: nothing can trust it. So the site
+# gets its own CA, made once and kept next to .env (mode 600, never printed, never mounted), and Traefik gets only a
+# certificate for the four hostnames issued from it. Clients (browsers, and the sandbox proxy as its portal CA) trust
+# portal-ca.crt, which stays the same across install, upgrade and restarts. The certificate (825 days, the longest
+# Apple's clients accept) is issued again only when it is missing, does not verify against the CA, names other
+# hostnames or ends within 90 days; PORTAL_CERT_SHA256 in .env then changes, and Compose recreates Traefik with it.
+internal_tls() {
+  local sans="DNS:$APP_HOST, DNS:$ADMIN_HOST, DNS:$API_HOST, DNS:$AUTH_HOST" dir=${PORTAL_PEM%/*}
+  if [ "$DRY_RUN" = 1 ]; then
+    echo "+ openssl: keep or issue $PORTAL_PEM from the site CA $CA_CRT (made once)"
+    return 0
+  fi
+  need_openssl
+  if [ ! -e "$CA_CRT" ] && [ ! -e "$CA_KEY" ]; then
+    ossl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -sha256 -days 3650 \
+      -subj "/CN=ProxCloud portal CA $PROJECT $(gen_hex 4)" -config <(ossl_conf none) -extensions ca \
+      -keyout "$CA_KEY.new" -out "$CA_CRT.new"
+    mv "$CA_KEY.new" "$CA_KEY"
+    mv "$CA_CRT.new" "$CA_CRT"
+    echo "Made the site CA $DIR/$CA_CRT: clients trust this file. Back up $CA_KEY with .env."
+  fi
+  if [ ! -s "$CA_CRT" ] || [ ! -s "$CA_KEY" ]; then
+    die "$CA_CRT and $CA_KEY go together and one is missing or empty: restore both from a backup (backups/portal-ca-<time>.*), or move both away to make a new CA that every client must trust again"
+  fi
+  openssl x509 -in "$CA_CRT" -noout -checkend $((365 * 86400)) >/dev/null \
+    || warn "the site CA $CA_CRT ends within a year ($(openssl x509 -in "$CA_CRT" -noout -enddate)). To replace it, move $CA_CRT and $CA_KEY away and run install again; every client must then trust the new $CA_CRT"
+  if [ ! -s "$PORTAL_PEM" ] || ! openssl verify -CAfile "$CA_CRT" "$PORTAL_PEM" >/dev/null 2>&1 \
+    || ! openssl x509 -in "$PORTAL_PEM" -noout -checkend $((90 * 86400)) >/dev/null \
+    || [ "$(openssl x509 -in "$PORTAL_PEM" -noout -ext subjectAltName 2>/dev/null | sed -n 2p | tr -d ' ')" != "${sans// /}" ]; then
+    mkdir -p "$dir"
+    ossl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "/CN=$API_HOST" \
+      -config <(ossl_conf "$sans") -keyout "$dir/portal.key.new" -out "$dir/portal.csr.new"
+    ossl x509 -req -in "$dir/portal.csr.new" -CA "$CA_CRT" -CAkey "$CA_KEY" -set_serial "0x$(gen_hex 16)" -days 825 \
+      -sha256 -extfile <(ossl_conf "$sans") -extensions portal -out "$dir/portal.crt.new"
+    # One file, key and certificate, replaced at once: Traefik never reads a key of another certificate.
+    cat "$dir/portal.key.new" "$dir/portal.crt.new" > "$PORTAL_PEM.new"
+    rm -f "$dir/portal.key.new" "$dir/portal.csr.new" "$dir/portal.crt.new"
+    mv "$PORTAL_PEM.new" "$PORTAL_PEM"
+    echo "Issued the portal's certificate for the four hostnames from $CA_CRT (valid 825 days)."
+  fi
+  env_set PORTAL_CERT_SHA256 "$(openssl x509 -in "$PORTAL_PEM" -noout -fingerprint -sha256 | sed 's/.*=//; s/://g')"
 }
 
 # ---- docker ----
@@ -504,6 +575,7 @@ cmd_install() {
 
   if [ "$DRY_RUN" = 0 ]; then
     guard_project
+    [ "$TLS_MODE" != internal ] || need_openssl
     case "$TLS_MODE" in
       acme-*)
         if command -v getent >/dev/null; then
@@ -579,6 +651,7 @@ EOF
     done
   fi
 
+  [ "$TLS_MODE" != internal ] || internal_tls
   bring_up
   [ -n "$recorded_operator" ] || create_operator "$operator_email"
 
@@ -615,8 +688,9 @@ Next steps:
   3. Back up $DIR/.env off this host, and schedule: ./proxcloud-up.sh backup
 EOF
   if [ "$TLS_MODE" = internal ]; then
-    echo "  TLS mode internal: the certificate is self-signed. A browser must accept it for each of the four hostnames."
-    echo "  Tenant servers cannot fetch seeds over HTTPS with a self-signed certificate: choose \"On an ISO\" in Platform setup -> Network."
+    echo "  TLS mode internal: the certificate comes from this site's own CA, $DIR/$CA_CRT. Trust that file once in each"
+    echo "  browser (it covers the four hostnames), and give it as the portal CA to what calls the portal over HTTPS."
+    echo "  Tenant servers do not trust it, so they cannot fetch seeds over HTTPS: choose \"On an ISO\" in Platform setup -> Network."
   fi
 }
 
@@ -637,7 +711,13 @@ cmd_backup() {
   fi
   mv "$out.partial" "$out"
   cp -p "$ENV_FILE" "backups/env-$stamp"
-  echo "Backup written: $DIR/$out and $DIR/backups/env-$stamp (secrets: keep both together, off this host)."
+  if [ -f "$CA_KEY" ]; then # TLS mode internal: the CA the clients trust
+    cp -p "$CA_KEY" "backups/portal-ca-$stamp.key"
+    cp -p "$CA_CRT" "backups/portal-ca-$stamp.crt"
+    echo "Backup written: $DIR/$out, $DIR/backups/env-$stamp and the site CA $DIR/backups/portal-ca-$stamp.* (secrets: keep them together, off this host)."
+  else
+    echo "Backup written: $DIR/$out and $DIR/backups/env-$stamp (secrets: keep both together, off this host)."
+  fi
 }
 
 cmd_upgrade() {
@@ -648,6 +728,8 @@ cmd_upgrade() {
   load_env
   [ "$(env_get JOBS_SCHEDULER_ENABLED)" != true ] || check_scheduler_release "$version"
   [ "$(env_get PLATFORM_ENABLED)" != true ] || check_managed_release "$version"
+  # Before the backup, which then holds a CA made now (the first upgrade of an internal site to this script).
+  [ "$TLS_MODE" != internal ] || internal_tls
   echo "Upgrading $(env_get PROXCLOUD_VERSION) -> $version (read the release notes first)."
   cmd_backup
   # Pull before .env changes, so a release that cannot be pulled leaves the running install as it is.

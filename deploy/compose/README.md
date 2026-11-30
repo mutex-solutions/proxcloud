@@ -45,7 +45,8 @@ you pass `--version`.
 ## Requirements
 
 - A Linux host (x86-64) used for nothing else, with Docker Engine 20.10 or later and the Docker
-  Compose plugin v2 or later. `curl` is used for a last check when present.
+  Compose plugin v2 or later. `curl` is used for a last check when present. TLS mode `internal`
+  also needs `openssl` (1.1.1 or later) on the host.
 - Ports 80 and 443 free (or others, with `--http-port` and `--https-port`).
 - Four DNS names for this host, see below.
 - The host must reach `ghcr.io`, `quay.io` and Docker Hub to pull the images.
@@ -68,11 +69,25 @@ Or name each one: `--app-host`, `--admin-host`, `--api-host`, `--auth-host`. Cre
 |---|---|---|---|
 | `acme-http` | Let's Encrypt, HTTP-01 | Public records to the host's public address | Port 80 reachable from the internet. Port 443 for your users |
 | `acme-dns-cloudflare` | Let's Encrypt, DNS-01 | Records in a Cloudflare zone, **DNS only** (not proxied). They may point to a private address: nothing has to reach the host from the internet | A Cloudflare API token with `Zone / DNS / Edit` on that zone. Outbound access from the host to Let's Encrypt, the Cloudflare API and the DNS resolvers `1.1.1.1` and `1.0.0.1` (port 53) |
-| `internal` | Traefik's self-signed certificate | Any records your users resolve (a LAN DNS server, or `hosts` files) | Every browser must accept the certificate once per hostname. For evaluation on a LAN |
+| `internal` | A certificate for the four hostnames from this site's own CA, `portal-ca.crt` | Any records your users resolve (a LAN DNS server, or `hosts` files) | Every client trusts `portal-ca.crt` once: browsers, and the sandbox proxy as its portal CA. For a LAN |
 
-With `internal`, tenant servers cannot fetch their seed (hostname, password, SSH keys) from the API over
-HTTPS either, because they do not trust the certificate: choose **On an ISO** under Server seeds in Platform
-setup, step 3 Network.
+With `internal` the script makes a CA for this site at the first install (`portal-ca.crt` and its key
+`portal-ca.key`, ten years, kept next to `.env`) and issues Traefik's certificate from it
+(`traefik-tls/portal.pem`, 825 days). The CA's key never reaches a container. `install` and `upgrade`
+keep both: the certificate is issued again only when it is missing, names other hostnames, does not verify
+against the CA or ends within 90 days, and then Traefik is recreated with it. So what a client trusts,
+`portal-ca.crt`, stays the same across installs, upgrades and restarts: import it once into each browser's
+or system's trust store (it covers the four hostnames), and give it as the portal CA to whatever calls the
+portal over HTTPS, such as the sandbox proxy when functions are on. Only an `install` or `upgrade` in the
+certificate's last 90 days renews it: run one at least every 90 days (`install` with no flags keeps every
+setting), or check `openssl x509 -in traefik-tls/portal.pem -noout -enddate`; once that date has passed,
+browsers and the sandbox proxy refuse the portal. Before this script did so, `internal` served Traefik's own
+certificate, which names none of the hostnames and changes at every Traefik restart: at the first `install`
+or `upgrade` with it the certificate changes once more, and browsers that accepted the old one ask again.
+
+Tenant servers do not trust `portal-ca.crt`, so with `internal` they cannot fetch their seed (hostname,
+password, SSH keys) from the API over HTTPS: choose **On an ISO** under Server seeds in Platform setup,
+step 3 Network.
 
 Let's Encrypt renews by itself. Its rate limits are low: while you experiment, add
 `ACME_CA_SERVER=https://acme-staging-v02.api.letsencrypt.org/directory` to `.env` (untrusted test
@@ -120,6 +135,8 @@ What the install leaves next to the script (all mode 600, none in git):
 | `.env` | Settings and the generated secrets: database passwords, Keycloak admin password, SSO client secret, **encryption key** |
 | `operator-password` | Temporary password of the first operator. Keycloak asks for a new one at the first login: delete the file then |
 | `cf-token` | The Cloudflare API token (`acme-dns-cloudflare` only) |
+| `portal-ca.crt`, `portal-ca.key` | The site CA and its key (`internal` only). Clients trust the certificate; whoever has the key can make certificates they trust |
+| `traefik-tls/` | Traefik's key and certificate, issued from the site CA (`internal` only) |
 | `backups/` | Written by `backup` |
 | `.env.dry-run` | Only after `--dry-run`: the preview, with the same secrets. Delete it when read |
 
@@ -307,6 +324,7 @@ In `docker compose` commands the Traefik service is named after the TLS mode:
 
 `./proxcloud-up.sh backup` writes `backups/proxcloud-<UTC time>.sql.gz` (a `pg_dumpall` of both
 databases: the portal and Keycloak with its users) and `backups/env-<UTC time>` (a copy of `.env`).
+In TLS mode `internal` it also copies the site CA, `backups/portal-ca-<UTC time>.crt` and `.key`.
 Both hold secrets, and **together they open every secret the portal stores**: the dump holds provider
 credentials and your tenants' TLS private keys (the certificates of their load balancers, and those their
 Kubernetes clusters' Services end TLS with, read from the clusters' Secrets) encrypted,
@@ -315,7 +333,7 @@ read every tenant's private key. Keep the directory readable by root alone, encr
 the host, and store the two files apart if your tooling allows it. Every `upgrade` writes a backup
 here too. Run it from cron and copy the files off the host. Not in the backup:
 
-- the Let's Encrypt certificates: they are issued again;
+- the Let's Encrypt certificates, and Traefik's certificate of `internal`: they are issued again;
 - `cf-token`: keep the Cloudflare token elsewhere, and pass it again when you restore on a new host.
 
 Nothing deletes old backups, and every `upgrade` adds one. Prune them yourself, for example
@@ -323,7 +341,9 @@ Nothing deletes old backups, and every `upgrade` adds one. Prune them yourself, 
 
 ### Restore
 
-Into an **empty** database, on this host or a new one (same checkout, the saved `.env` in place):
+Into an **empty** database, on this host or a new one (same checkout, the saved `.env` in place, and in
+TLS mode `internal` the saved `portal-ca.crt` and `portal-ca.key`: without them `install` makes a new CA,
+which every client must trust again):
 
 ```sh
 ./proxcloud-up.sh uninstall                         # only if the stack is running here
@@ -383,8 +403,8 @@ restore, not just a new image.
 
 `./proxcloud-up.sh uninstall --purge` also deletes the volumes, after you type the project name.
 The first operator goes with them: `operator-password` is deleted, and the next `install` asks for
-the operator email and creates it again. `.env` (the secrets) and `backups/` are never deleted by
-the script.
+the operator email and creates it again. `.env` (the secrets), the site CA (`portal-ca.*`) and
+`backups/` are never deleted by the script.
 
 ## Security notes
 
@@ -409,8 +429,11 @@ the script.
 - **Traefik reads the Docker socket** to find this project's containers. The mount is read-only,
   but that protects the socket file, not the Docker API behind it: a compromised Traefik controls
   Docker, and so the host. Run nothing else on this host.
-- **`.env`, `.env.dry-run`, `cf-token`, `operator-password` and `backups/` are secrets.** They are
-  created with mode 600; keep the directory private to the account that runs the script.
+- **`.env`, `.env.dry-run`, `cf-token`, `operator-password`, `portal-ca.key`, `traefik-tls/` and `backups/`
+  are secrets.** They are created with mode 600; keep the directory private to the account that runs the script.
+- **`portal-ca.crt` is a CA** (TLS mode `internal`): a machine that trusts it accepts any certificate made
+  with `portal-ca.key`, for any name. Trust it only on machines that use this portal, and keep the key like
+  `.env`.
 - There are no default credentials: every secret is generated on this host at the first install.
 - PostgreSQL and the API's management port are not published; only Traefik listens on the host.
 - VM template updates, the job scheduler and managed services are off unless you install with
@@ -439,6 +462,7 @@ Written by the script; change them by re-running `install` with flags.
 | `PLATFORM_ENABLED` | `true` or `false`: managed services (`--managed-services`, `--no-managed-services`) |
 | `CLUSTER_GATEWAY_ADDRESS` | The address of the gateway listener (`--cluster-gateway`); absent when it is off |
 | `COMPOSE_FILE` | `compose.yaml`, plus `compose.cluster-gateway.yaml` with the gateway listener |
+| `PORTAL_CERT_SHA256` | TLS mode `internal`: the fingerprint of Traefik's certificate. Derived; a new value recreates Traefik |
 | `PG_PASSWORD`, `KEYCLOAK_DB_PASSWORD`, `KC_ADMIN_PASSWORD`, `SSO_CLIENT_SECRET`, `ENCRYPTION_KEY` | Generated secrets. The two database passwords only take effect when the database is first created |
 
 ## Troubleshooting

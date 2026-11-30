@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
+- **Compose sites in TLS mode `internal`: the certificate changes once, then stays; the host needs `openssl`.**
+  The first `install` or `upgrade` with this script makes the site's CA (`deploy/compose/portal-ca.crt` and
+  `portal-ca.key`, mode 600) and Traefik serves a certificate issued from it in place of its own. Browsers that
+  accepted the old certificate ask again: trust `portal-ca.crt` once instead. Back the two files up with `.env`
+  (`backup` copies them). The ACME modes change in nothing.
+
 - **Functions: nothing to do at this upgrade, and the rollback rule that 0.12.0 fixed for them changes** (#518).
   This change creates a fourth empty collection (`function_proxies`, beside the three of 0.12.0) and runs two
   scheduler jobs that find nothing to do (`functionReaper`, `functionDeploySync`); a portal rolled back to 0.12.x
@@ -152,6 +158,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     only gained lines. Not run on a lab or a site.
 
 ### Changed
+
+- **Compose TLS mode `internal` serves a certificate of the site's own CA, which stays the same** (spike S5,
+  finding S0-a; `deploy/compose`). Until now the mode served Traefik's own default certificate: self-signed, with
+  none of the portal's hostnames (only `<hash>.traefik.default`), and a new one after each of 3 API restarts on the
+  lab (spike S0) and at each Traefik restart here (2 of 2). Nothing could trust it: no portal CA lets the sandbox
+  proxy verify the portal, and a browser had to accept each certificate again.
+  - *The change.* `proxcloud-up.sh` makes a CA for the site once (EC P-256, ten years, `portal-ca.crt` and
+    `portal-ca.key` next to `.env`, mode 600, never printed, never mounted) and issues Traefik's certificate from it
+    for the four hostnames (825 days, the longest Apple's clients accept; key and certificate in one file,
+    `traefik-tls/portal.pem`). `install` and `upgrade` issue it again only when it is missing, names other
+    hostnames, does not verify against the CA or ends within 90 days. Its fingerprint goes to `.env`
+    (`PORTAL_CERT_SHA256`), a label of `traefik-internal`, so a new certificate recreates Traefik and an unchanged
+    one leaves it running. Traefik reads it as its default certificate through a file provider
+    (`traefik-internal.yaml`). `backup` copies the CA. A half CA is never replaced silently: the script stops and
+    says how to restore or replace it. It warns a year before the CA ends. The mode needs `openssl` (1.1.1 or
+    later) on the host, checked before anything is written. The ACME modes are unchanged (their services, volumes
+    and commands; the tests check the rendered model).
+  - *What a client does.* Trust `portal-ca.crt`: browsers once for the four hostnames, and the sandbox proxy as its
+    portal CA (the operator gives it where #512 asks for the portal CA). Tenant servers still do not trust it:
+    server seeds stay "On an ISO".
+  - *Tests.* `deploy/tests/test_compose_production.py`: a real run against the fake docker makes the CA and the
+    certificate (both mode 600, `openssl verify` against the CA, the four hostnames as SANs, CA:FALSE and CA:TRUE, at
+    most 825 days, the fingerprint in `.env`, no private key printed or in a docker call); `install`, `upgrade` and
+    `backup` leave them byte-equal; a new hostname reissues from the same CA; a certificate within 90 days of its end
+    (same hostnames, same CA) is reissued; a missing CA key stops the run before anything starts; without `openssl`,
+    or with one before 1.1.1, the mode is refused before `.env` is written while `acme-http` installs; the dry run and the Compose model of each mode (`internal` mounts
+    only `traefik-internal.yaml` and `traefik-tls/`, read-only; the ACME modes exactly as before). By hand, on a
+    workstation (not CI, no lab, no site): Traefik v3.7.18 started from a scratch install's files served the
+    certificate for all four names and without SNI; `openssl s_client -verify_return_error` and a Go client trusting
+    only `portal-ca.crt` (`SSL_CERT_FILE`, as the proxy) verified it, and the system roots alone did not; three
+    restarts, a re-run of `install` and an `upgrade` served the same fingerprint from the same container, and so did
+    three restarts of a routed container beside it; a new hostname recreated Traefik with the new certificate; main's
+    `compose.yaml` served a new `TRAEFIK DEFAULT CERT` at each of two restarts, and the upgrade to this one replaced
+    it. The script's TLS path also ran under OpenSSL 1.1.1f (Ubuntu 20.04), as under 3.5.
 
 - **`@airwallex/components-sdk` stays on 1.36.0 in `web/client`, on purpose** (#459; `web/client/package.json`,
   `.github/dependabot.yml`; the built console is unchanged). Decided on 2026-11-29, the owner having left it to
