@@ -69,6 +69,20 @@
           {
             "cidr": "8.8.8.8/32"
           }
+        ],
+        "toPorts": [
+          {
+            "ports": [
+              {
+                "port": "53",
+                "protocol": "UDP"
+              },
+              {
+                "port": "53",
+                "protocol": "TCP"
+              }
+            ]
+          }
         ]
       }
     ],

@@ -418,8 +418,7 @@ func (s *Service) SetNetwork(ctx context.Context, projectID, id string, n *Netwo
 	}
 	var ann any // nil removes the annotation (merge patch)
 	if n != nil {
-		b, _ := json.Marshal(n)
-		ann = string(b)
+		ann = n.stored()
 	}
 	_, err := s.api.MergePatchCR(ctx, CRGroup, CRVersion, CRPlural, NamespaceFor(projectID), id,
 		map[string]any{"metadata": map[string]any{"annotations": map[string]any{AnnotationNetwork: ann}}})
@@ -836,6 +835,10 @@ func sandboxData(obj map[string]any) map[string]any {
 	}
 	if md := metadataOf(obj); len(md) > 0 {
 		d["metadata"] = md
+	}
+	// The outbound rules are not a secret: the console shows them. Absent = none were set (open internet).
+	if n := AccessOf(obj).Network; n != nil {
+		d["network"] = n.View()
 	}
 	d["publicTraffic"] = digStr(obj, "spec", "podTemplate", "metadata", "annotations", AnnotationTrafficToken) == ""
 	if len(envNames) > 0 {
