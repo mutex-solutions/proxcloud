@@ -182,8 +182,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     certificate (both mode 600, `openssl verify` against the CA, the four hostnames as SANs, CA:FALSE and CA:TRUE, at
     most 825 days, the fingerprint in `.env`, no private key printed or in a docker call); `install`, `upgrade` and
     `backup` leave them byte-equal; a new hostname reissues from the same CA; a certificate within 90 days of its end
-    is reissued; a missing CA key stops the run before anything starts; without `openssl` the mode is refused before
-    `.env` is written while `acme-http` installs; the dry run and the Compose model of each mode (`internal` mounts
+    (same hostnames, same CA) is reissued; a missing CA key stops the run before anything starts; without `openssl`,
+    or with one before 1.1.1, the mode is refused before `.env` is written while `acme-http` installs; the dry run and the Compose model of each mode (`internal` mounts
     only `traefik-internal.yaml` and `traefik-tls/`, read-only; the ACME modes exactly as before). By hand, on a
     workstation (not CI, no lab, no site): Traefik v3.7.18 started from a scratch install's files served the
     certificate for all four names and without SNI; `openssl s_client -verify_return_error` and a Go client trusting

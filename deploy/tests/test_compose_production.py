@@ -1023,13 +1023,18 @@ class ScriptRealRunTests(unittest.TestCase):
         self.assertNotEqual(read_env(install.dir, ".env")["PORTAL_CERT_SHA256"], values["PORTAL_CERT_SHA256"])
         self.assertEqual(read_env(install.dir, ".env")["PORTAL_CERT_SHA256"], fingerprint())
 
-        # A certificate that ends within 90 days is issued again by the next install or upgrade.
+        # A certificate that ends within 90 days is issued again by the next install or upgrade. It names the same
+        # hostnames and verifies against the CA, so its end alone is what makes it issued again.
         work = Path(tempfile.mkdtemp(dir=install.dir.parent))
+        sans = self.openssl("x509", "-in", str(pem), "-noout", "-ext", "subjectAltName").splitlines()[1].strip()
+        (work / "ext").write_text("subjectAltName = %s\n" % sans)
         self.openssl("req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-subj", "/CN=x",
                      "-keyout", str(work / "k"), "-out", str(work / "csr"))
         self.openssl("x509", "-req", "-in", str(work / "csr"), "-CA", str(ca), "-CAkey", str(key), "-days", "30",
-                     "-out", str(work / "c"))
+                     "-extfile", str(work / "ext"), "-out", str(work / "c"))
         pem.write_text((work / "k").read_text() + (work / "c").read_text())
+        self.assertEqual(self.openssl("x509", "-in", str(pem), "-noout", "-ext", "subjectAltName").splitlines()[1].strip(), sans)
+        self.assertEqual(self.openssl("verify", "-CAfile", str(ca), str(pem)).strip(), "%s: OK" % pem)
         short = fingerprint()
         renewed = install.real("upgrade", "v9.9.10")
         self.assertEqual(renewed.returncode, 0, renewed.stderr)
@@ -1067,6 +1072,17 @@ class ScriptRealRunTests(unittest.TestCase):
         self.assertEqual(acme.returncode, 0, acme.stderr)
         self.assertEqual(list(install.dir.glob("portal-ca.*")) + list(install.dir.glob("traefik-tls")), [])
         self.assertNotIn("PORTAL_CERT_SHA256", read_env(install.dir, ".env"))
+
+        # An OpenSSL before 1.1.1 cannot print the certificate's hostnames (x509 -ext): refused before anything is
+        # written as well.
+        old = Install(self)
+        (old.bin / "openssl").write_text('#!/bin/sh\n[ "$1" != version ] || echo "OpenSSL 1.0.2k-fips  26 Jan 2017"\n')
+        (old.bin / "openssl").chmod(0o755)
+        refused = old.real(*self.ARGS)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("needs OpenSSL 1.1.1 or later on this host (found: OpenSSL 1.0.2k-fips", refused.stderr)
+        self.assertFalse((old.dir / ".env").exists())
+        self.assertFalse(any(" up -d" in call for call in old.calls()))
 
     def test_an_unreachable_front_door_is_a_warning_and_the_operator_is_still_created(self):
         install = Install(self)

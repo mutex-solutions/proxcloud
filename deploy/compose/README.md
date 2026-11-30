@@ -78,8 +78,10 @@ keep both: the certificate is issued again only when it is missing, names other 
 against the CA or ends within 90 days, and then Traefik is recreated with it. So what a client trusts,
 `portal-ca.crt`, stays the same across installs, upgrades and restarts: import it once into each browser's
 or system's trust store (it covers the four hostnames), and give it as the portal CA to whatever calls the
-portal over HTTPS, such as the sandbox proxy when functions are on. Run `install` or `upgrade` at least once
-every two years, or the certificate ends. Before this script did so, `internal` served Traefik's own
+portal over HTTPS, such as the sandbox proxy when functions are on. Only an `install` or `upgrade` in the
+certificate's last 90 days renews it: run one at least every 90 days (`install` with no flags keeps every
+setting), or check `openssl x509 -in traefik-tls/portal.pem -noout -enddate`; once that date has passed,
+browsers and the sandbox proxy refuse the portal. Before this script did so, `internal` served Traefik's own
 certificate, which names none of the hostnames and changes at every Traefik restart: at the first `install`
 or `upgrade` with it the certificate changes once more, and browsers that accepted the old one ask again.
 

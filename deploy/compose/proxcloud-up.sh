@@ -172,7 +172,14 @@ check_cluster_gateway_release() { # VERSION
 
 # ---- TLS mode internal ----
 need_openssl() {
+  local version
   command -v openssl >/dev/null || die "TLS mode internal needs openssl on this host: it makes the site CA and the portal's certificate"
+  # 1.1.1 is the first that prints one extension (x509 -ext), which tells whether the certificate names the hostnames.
+  version="$(openssl version 2>/dev/null || true)"
+  if ! [[ "$version" =~ ^OpenSSL\ ([0-9][0-9a-z.]*) ]] \
+    || [ "$(printf '%s\n' 1.1.1 "${BASH_REMATCH[1]}" | sort -V | head -n 1)" != 1.1.1 ]; then
+    die "TLS mode internal needs OpenSSL 1.1.1 or later on this host (found: ${version:-no version})"
+  fi
 }
 
 ossl() { # openssl, quiet unless it fails. Keys go to files only, never to its output.
