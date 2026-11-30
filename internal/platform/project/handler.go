@@ -96,6 +96,8 @@ type Handler struct {
 	// publicIPs allocates Proxmox public-NIC addresses (SetPublicIPs; nil = public
 	// NICs cannot attach).
 	publicIPs *PublicIPRepo
+	// pveReservations holds what building Proxmox servers take of their project's quota (SetPVEReservations).
+	pveReservations *PVEReservationRepo
 	// seeds holds Proxmox server seeds (SetSeeds; nil = user-data is refused).
 	seeds *SeedRepo
 	// csiGW gives new Kubernetes clusters block volumes through the CSI gateway (SetCSIGateway; nil = none, except

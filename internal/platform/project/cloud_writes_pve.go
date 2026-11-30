@@ -162,25 +162,23 @@ func (h *Handler) pveBuildServer(ctx context.Context, u *user.User, proj *Projec
 	if rootGiB > 0 && rootGiB < tpl.MinDiskGb {
 		return nil, httpx.BadRequest(fmt.Sprintf("Root disk must be at least %d GB for this image", tpl.MinDiskGb))
 	}
-	// GPU quota gate (platform-side; PVE has no quota concept at all).
-	if fl.GPUCount > 0 {
-		if err := h.enforcePVEGPUQuota(ctx, proj, es, fl, nil); err != nil {
-			return nil, err
-		}
-	}
-	// Resource quota gate (vcpus/ram/servers/disk — platform-side). The disk is
-	// the root size the VM really gets: a user-picked rootVolume overrides the flavor,
-	// and a clone never gets smaller than its image.
+	// Quota gate (platform-side; PVE has no quota concept at all): GPUs and vcpus/ram/servers/disk, checked and
+	// held in one step per project, so creates sent together cannot all pass on the same usage
+	// (cloud_quota_reserve_pve.go). The disk is the root size the VM really gets: a user-picked rootVolume overrides
+	// the flavor, and a clone never gets smaller than its image.
 	diskGb := fl.DiskGb
 	if rootGiB > 0 {
 		diskGb = rootGiB
 	}
 	diskGb = max(diskGb, tpl.MinDiskGb)
-	if err := h.enforcePVEQuota(ctx, proj, es, pveQuotaDemand{
+	reservation, releaseQuota, qerr := h.reservePVEServer(ctx, proj, es, pveQuotaDemand{
 		VCPUs: fl.VCPUs, RAMMb: fl.RAMMb, Servers: 1, DiskGb: diskGb,
-	}); err != nil {
-		return nil, err
+	}, fl.GPUModel, fl.GPUCount)
+	if qerr != nil {
+		return nil, qerr
 	}
+	// Held until this returns: by then the server's rows are written, or it does not exist.
+	defer releaseQuota()
 	// GPU: build the alias's device inventory (every mapping carrying it) and its
 	// free slots per node — both feed the scheduler and, after placement, the exact
 	// mappings this VM reserves. An unmapped GPU flavor fails honestly.
@@ -276,9 +274,14 @@ func (h *Handler) pveBuildServer(ctx context.Context, u *user.User, proj *Projec
 	// entries on one mapping resolve to the same card and the VM refuses to start).
 	var gpuMappings []string
 	if gpuInv != nil {
-		picked, perr := gpuInv.PickGPUSlots(target, fl.GPUCount)
-		if perr != nil {
+		picked, perr := h.reservePVEGPUSlots(ctx, es, reservation, gpuInv, target, fl.GPUCount)
+		var taken *gpuSlotsTaken
+		if errors.As(perr, &taken) || (perr != nil && reservation == "") {
 			return nil, httpx.NewError(http.StatusConflict, http.StatusConflict, perr.Error())
+		}
+		if perr != nil {
+			slog.Error("pve create: reserve gpu slots", "project", proj.ID, "serviceId", es.ID, "err", perr)
+			return nil, errQuotaUsageUnavailable()
 		}
 		gpuMappings = picked
 	}
@@ -1159,33 +1162,7 @@ func pveResizeDemand(cr *cloud.CloudResource, fl *pveflavor.Flavor) pveQuotaDema
 // directly). replaced (resize) frees its own devices first. No limit for the model =
 // unlimited; a usage read error fails closed.
 func (h *Handler) enforcePVEGPUQuota(ctx context.Context, proj *Project, es *externalservice.ExternalService, fl *pveflavor.Flavor, replaced *cloud.CloudResource) *httpx.HTTPError {
-	model := cloud.NormalizeGPUAlias(fl.GPUModel)
-	limit, limited := gpuLimitFor(pveQuotaLimits(proj, es), model)
-	if !limited {
-		return nil
-	}
-	usage, err := h.cloud.GPUUsageByProject(ctx, proj.ID)
-	if err != nil {
-		return errQuotaUsageUnavailable()
-	}
-	used := usage[model]
-	if replaced != nil {
-		if srv, ok := replaced.Data["server"].(map[string]any); ok {
-			if flv, ok := srv["flavor"].(map[string]any); ok {
-				if m, n := cloud.GPUFromFlavor(flv["extra_specs"]); n > 0 && cloud.NormalizeGPUAlias(m) == model {
-					used -= n
-					if used < 0 {
-						used = 0
-					}
-				}
-			}
-		}
-	}
-	if used+fl.GPUCount > limit {
-		return httpx.NewError(http.StatusConflict, http.StatusConflict,
-			fmt.Sprintf("GPU quota exceeded for %s: %d in use, %d requested, limit %d", model, used, fl.GPUCount, limit))
-	}
-	return nil
+	return h.checkPVEGPUQuota(ctx, proj, es, fl.GPUModel, fl.GPUCount, replaced)
 }
 
 // --- bulk (catalog) actions ---
@@ -1608,6 +1585,10 @@ func vmNameErr(name string) *httpx.HTTPError {
 	}
 	if !pve.ValidVMName(name) {
 		return httpx.BadRequest("The name must be a DNS name: letters, digits and hyphens, with dots between parts. Each part starts and ends with a letter or digit")
+	}
+	// The name a server has while it is built: a server that kept one would be taken for a create that never finished.
+	if pve.IsBuildName(name) {
+		return httpx.BadRequest("This name is reserved. Choose another one")
 	}
 	return nil
 }

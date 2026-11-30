@@ -866,7 +866,7 @@ sequenceDiagram
 
   SPA->>H: POST /project/{id}/cloud type SERVER
   H->>H: flavor, template, project network required
-  H->>H: GPU quota, then enforcePVEQuota (503 if usage unreadable)
+  H->>R: reservePVEServer: project quota lock, GPU quota and enforcePVEQuota over rows + reservations, insert reservation (503 if usage unreadable)
   H->>PVE: storage detection (storage + cluster resources), template config
   H->>H: profile refuses boot disks (capacity class or bootDisk false): 409
   H->>H: profile nodes = nodes where its storage is active (409 when none)
@@ -875,21 +875,28 @@ sequenceDiagram
   H->>H: PickNode (capacity, allowed nodes, free GPUs, profile storage free >= disk + headroom)
   H->>PS: ServerSecurityGroups (ensure default group)
   H->>PS: CreateServer
-  PS->>PVE: NextID, full clone (target node, profile storage) into project pool, wait
+  PS->>PVE: NextID, full clone (target node, profile storage) into project pool under a build name (pc-build-unix-nonce), wait (lost polls retried)
+  alt clone failed or its wait was lost
+    PS->>PVE: stop the task, wait for it, destroy the VM only if it has this build name
+    PS-->>H: error (VMLeftError while the task is not known to have stopped)
+  end
   PS->>PVE: read config
   PS->>PVE: set config: cores, memory, tags, net0 on vnet with firewall=1, drop extra NICs
-  PS->>PVE: resize boot disk
+  PS->>PVE: grow boot disk when it is smaller than asked
   PS->>PVE: add security group rules
   PS->>PVE: SecureVM: ipfilter-net0, firewall options
-  alt firewall step failed
+  alt grow or firewall step failed
     PS->>PVE: destroy VM
     PS-->>H: error (502)
   end
-  PS->>PVE: start VM
+  PS->>PVE: set config: name (the build is whole)
+  PS->>PVE: start VM (a failed start keeps the server, createWarning on the row)
   PS-->>H: cache row
   H->>R: insert row, audit
+  H->>R: delete the reservation
   H-->>SPA: 200 resource
-  SJ->>PVE: every 15 min, pool VMs
+  SJ->>PVE: every 15 min, per project: RemoveStaleBuilds (build-named VMs older than 25 min are destroyed, their address freed)
+  SJ->>PVE: pool VMs (a build-named VM, or one without the proxcloud tag and without a row, is no server)
   SJ->>R: Reconcile rows
   BJ->>R: every minute, GetBillingResources
   BJ->>BJ: instance and traffic units, rate, bill item

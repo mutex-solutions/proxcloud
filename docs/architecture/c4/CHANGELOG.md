@@ -4,6 +4,24 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-12-01: a server create that does not finish leaves no server (no new element)
+
+**What changed:** no container, component or relation. The create-server flow changes inside `pve.Service`, the
+project handlers and the services sync: the clone is made under a build name (`pc-build-<unix>-<nonce>`) and gets
+its own name in the last config write before the start; while it has the build name the sync writes no row for it,
+`ResolveVM` refuses it, and `RemoveStaleBuilds` (services sync, per project) destroys it after 25 minutes and frees
+its address. The quota gate of a create becomes a reservation under a per-project advisory lock (a new collection,
+`pveQuotaReservation`, in the same PostgreSQL). A pool VM without the `proxcloud` tag gets a row only if it already
+has one. `WaitTask` retries a status poll that failed in passing, and a clone whose wait fails is rolled back.
+
+**Why:** the provisioning audit's findings C1, C2, H1 and M2: a create runs inside one API request, and one that a
+pod restart interrupted left a half-built VM that the sync adopted as a billable, startable server; parallel
+creates all passed the same quota. This is containment; a durable create job is a later change.
+
+**Diagrams updated:** `c4-code.md`, sequence (a) create server: the reservation, the build name, the clone's
+rollback, the grow that fails the create, the naming step, the reservation's release and the sync's sweep. No element
+or relation is added.
+
 ## 2026-12-01: every stop of a function's start that never served is void (no new element)
 
 **What changed:** no container, component or relation. Inside the functions component (C3, portal side) the rule

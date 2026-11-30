@@ -283,8 +283,12 @@ func (p *ServerSyncProvider) ObserveVerified(ctx context.Context, refs []cloud.C
 		}
 		byVM[id] = cr
 	}
+	skipped := map[int]bool{} // what List left out of the servers has no row to match
+	for _, vm := range p.skipped {
+		skipped[vm.VMID] = true
+	}
 	for _, r := range v.page {
-		if r.Type != "qemu" || r.Pool != v.pool.PoolID || r.Template == 1 || isHolder(r.Tags) || strings.HasPrefix(r.Name, imageBuildPrefix) {
+		if r.Type != "qemu" || r.Pool != v.pool.PoolID || r.Template == 1 || isHolder(r.Tags) || strings.HasPrefix(r.Name, imageBuildPrefix) || skipped[r.VMID] {
 			continue
 		}
 		cr, ok := byVM[r.VMID]

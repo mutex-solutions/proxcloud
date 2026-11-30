@@ -382,9 +382,22 @@ func run() error {
 		}
 		s.HolderOperations = holderOps
 		s.SeedArtifacts = pve.NewSeedArtifactRepo(pg)
+		// A pool VM without the portal's tag gets a row only if it has one already (pve/building.go).
+		s.KnownServers = func(ctx context.Context, projectID string) (map[string]bool, error) {
+			rows, err := cloudRepo.FindByServiceProjectAndType(ctx, es.ID, projectID, cloud.TypeServer)
+			if err != nil {
+				return nil, err
+			}
+			known := make(map[string]bool, len(rows))
+			for i := range rows {
+				known[rows[i].ExternalID] = true
+			}
+			return known, nil
+		}
 		return s, nil
 	}
 	projectH.SetProxmox(pveWithHolderLock)
+	warnInsecureProxmoxTLS(esSvc, log)
 	// Proxmox flavor catalog (pgdoc `flavor`) — the admin-curated flavors PVE servers
 	// are created from (Proxmox itself has no flavor concept).
 	pveFlavorRepo := pveflavor.New(pg)
@@ -394,6 +407,8 @@ func run() error {
 	// Public-NIC IP allocations (pgdoc `pvePublicIp`).
 	publicIPRepo := project.NewPublicIPRepo(pg)
 	projectH.SetPublicIPs(publicIPRepo)
+	// What a server that is still being built holds of its project's quota (pgdoc `pveQuotaReservation`).
+	projectH.SetPVEReservations(project.NewPVEReservationRepo(pg))
 	// Kamaji Managed Kubernetes — enables kamaji provisioning + the KUBERNETES_CLUSTER write
 	// surface (Application CRs on the provider's management cluster). The sync job's orphan sweep
 	// uses the same factory: it releases a deleted cluster's PVE tokens and addresses.
@@ -2100,5 +2115,25 @@ func billingRegistry(metricsRepo *metrics.Repo) map[string]billingresource.Provi
 		cloud.TypeSandbox:           billingresource.NewSandboxProvider(),
 		cloud.TypeSandboxSnapshot:   billingresource.NewSandboxSnapshotProvider(),
 		cloud.TypeFunction:          billingresource.NewFunctionProvider(),
+	}
+}
+
+// warnInsecureProxmoxTLS says at every start which Proxmox providers are reached without any certificate check
+// (config.insecureTls): the API token, every VM's cloud-init password and every console ticket then go to whoever
+// answers on that address. A CA certificate or a fingerprint pin closes it (docs/cloud-integration.md).
+func warnInsecureProxmoxTLS(services *externalservice.Service, log *slog.Logger) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	list, err := services.ListByType(ctx, externalservice.TypeCloud)
+	if err != nil {
+		log.Warn("startup: could not check the Proxmox providers' TLS settings", "err", err)
+		return
+	}
+	for i := range list {
+		es := &list[i]
+		if es.IsProxmox() && !es.IsDisabled() && es.PVEConfig().InsecureTLS {
+			log.Warn("SECURITY: Proxmox provider is reached WITHOUT TLS certificate verification (insecureTls): its API token and its servers' passwords are exposed to anyone who can intercept the connection. Set the cluster's CA certificate or a fingerprint pin on the provider and turn insecureTls off",
+				"serviceId", es.ID, "name", es.Name, "apiUrl", es.PVEConfig().APIURL)
+		}
 	}
 }

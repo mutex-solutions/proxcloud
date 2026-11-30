@@ -950,18 +950,20 @@ sequenceDiagram
 
     SPA->>H: POST /project/{id}/cloud<br/>{type: SERVER, data}
     H->>H: authz, flavor, template, project network
-    H->>H: GPU quota, checkPVEQuota
+    H->>H: quota reservation (GPU, checkPVEQuota)<br/>under the project's quota lock
     H->>PVE: storage detection, template config
     H->>H: pvePlacement (boot-disk cap, active nodes,<br/>template locality; 409 on refusal)
     H->>PVE: nodes and cluster resources
     H->>H: pve.PickNode (capacity, GPUs,<br/>storage free >= disk + headroom)
     H->>PS: CreateServer
-    PS->>PVE: full clone (target node, profile storage)<br/>into the project pool
+    PS->>PVE: full clone (target node, profile storage)<br/>into the project pool, under a build name
     PS->>PVE: cores, memory, net0 on the vnet, disk resize
     PS->>PVE: SecureVM (firewall before first boot)
+    PS->>PVE: name := the server's name (the build is whole)
     PS->>PVE: start VM
     PS-->>H: cache row
     H->>CACHE: insert (createdAt on insert only)
+    H->>H: release the quota reservation
     H-->>SPA: 200 {result: resource}
 
     Note over CACHE: every 15 min, servicesSync reconciles<br/>the cache against the pool (repairs drift)
@@ -972,6 +974,61 @@ resource immediately. If the firewall step fails the VM is destroyed and the
 create fails. The full step list, including security groups and the failure
 branch, is in
 [C4 sequence (a)](architecture/c4/c4-code.md#sequence-a-create-server).
+
+### A create that does not finish
+
+The whole create runs inside one API request. What keeps a create that stops half way (the pod is restarted or
+killed, Proxmox stops answering) from leaving a server behind (`internal/cloud/pve/building.go`):
+
+- **The build name.** The clone is made as `pc-build-<unix>-<nonce>` and gets the name the tenant chose in the
+  create's last config write, after the firewall and the seed and before the start. The clone call itself sets the
+  name, so there is no moment in which the clone is in the pool without it, and `/cluster/resources` shows it. (The
+  clone call takes no tags and a clone copies its source's, so a tag could not say it for the minutes the copy takes.)
+  A tenant cannot give a server such a name: create and rename answer 400.
+- **While a VM has a build name it is nobody's server.** The sync writes no `SERVER` and no `VOLUME` row for it
+  (`skipVM`), so it is not billed and not listed, and `ResolveVM`, which every tenant operation on a VM goes through
+  (power, console, attach, a load balancer member), refuses it as a server that does not exist (`ErrBuilding`). The
+  delete guards of networks and security groups still see it: they read the pool, not the rows.
+- **The sweep.** `RemoveStaleBuilds`, at the start of each project's services sync, destroys a VM of the pool that
+  has a build name, no lock, and is older than `BuildingGrace()`: the create's 15 minutes, the 5 of its rollback, and
+  5 more for the clocks of two pods (25 minutes). It then frees the address the VM held (an allocation without a row
+  is not released by the orphan pass); its seed goes with the seed sweep. It writes a WARN line and the audit event
+  `CLOUD_RESOURCE_BUILD_REMOVED`. It acts on the VM's own name, not on an absence, so it runs whether or not the
+  project's inventory could be proved. A VM whose node is down, that is locked, or whose config no longer has the
+  name (the create finished meanwhile) is left for the next sync.
+- **A clone whose task is lost.** `WaitTask` asks again, with a backoff, after a poll that failed in passing (no
+  connection, 408, 429, 502, 503, 504, pveproxy's 595 to 599), for 2 minutes at most since the last answer; an answer
+  of the API itself (another 4xx, a plain 500) ends the wait as before. When the wait for the clone still fails, the
+  task is stopped and waited for, and the VM is destroyed only if it carries this create's own build name (a clone
+  refused because another create took the vmid names that create's VM). While the task is not known to have stopped
+  the VM is left, and the sweep takes it.
+- **A VM without the `proxcloud` tag.** The portal tags every VM it makes. A VM of a project pool that has no such
+  tag gets a row only if it already has one: every server that had a row before this rule keeps it, whatever its
+  tags, and a VM someone puts into a pool by hand is no longer adopted and billed by itself. The services sync logs
+  a WARN for each (`no proxcloud tag and no row`); add the tag `proxcloud` to the VM to adopt it.
+- **A grow or a start that fails.** A root disk that cannot be grown to the size that was asked for fails the
+  create and the VM is destroyed (before, the server came up with the template's disk and was reported as created).
+  A disk that is already as large, as with a project image larger than the flavor's disk, is not touched. A server
+  that does not start is still created: it stays, stopped, its row says `SHUTOFF`, and the answer carries
+  `data.createWarning`.
+
+What this does **not** do: resume a create. A create interrupted by a restart is gone, its VM is removed within
+about 25 to 40 minutes (the grace, then the next 15-minute sync), and the tenant has to ask again (an
+`Idempotency-Key` makes the retry safe, see [api.md](api.md)). The API pod's shutdown waits for creates that are
+running (see [configuration.md](configuration.md), `PROXCLOUD_SERVER_SHUTDOWN_GRACE`), so a rollout normally
+interrupts none. Tests only: none of this has run on a lab.
+
+### The quota while a server is built
+
+The quota counts cached rows, and a server's row exists only when its build is done. A server create therefore takes
+the project's quota lock (`pg_advisory_xact_lock`, key `pve-quota:<service>:<project>`), checks the quota against the
+rows **and** the reservations of the creates still building, and writes its own reservation
+(`pveQuotaReservation`) before the lock is released (`reservePVEServer`). The reservation is deleted when the create
+returns, after the server's rows are written or the create failed; one whose create died with its pod runs out after
+25 minutes. A GPU create also records the PCI mappings it picked, under a lock per provider, and no other create
+picks them meanwhile (`reservePVEGPUSlots`): the free devices are read off the VMs' configs, and a server that is
+still being cloned has none in its config yet. Every other check of the same quota (a volume, a resize, a restore, a
+cluster's node group) counts the reservations too, but is itself still a check followed by an act.
 
 ---
 

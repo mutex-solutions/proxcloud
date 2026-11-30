@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"slices"
 	"strconv"
@@ -95,6 +96,8 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 	}
 
 	// vmid: NextID is racy by design — retry a fresh id on "already exists".
+	// The clone is made under a build name and gets req.Name in the last write before the start (building.go).
+	buildName := newBuildName(nowUTC())
 	var vmid int
 	var upid UPID
 	for attempt := 0; ; attempt++ {
@@ -104,7 +107,7 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 		}
 		vmid = id
 		upid, err = s.C.CloneVM(ctx, req.TemplateNode, req.TemplateVMID, CloneOpts{
-			NewID: vmid, Name: req.Name, Pool: pool,
+			NewID: vmid, Name: buildName, Pool: pool,
 			Target: req.TargetNode, Storage: req.Storage, Full: true,
 		})
 		if err == nil {
@@ -113,13 +116,16 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 		// vmid collision or the template's serialized clone lock — both retryable.
 		msg := strings.ToLower(err.Error())
 		if attempt < 3 && (strings.Contains(msg, "already exist") || strings.Contains(msg, "can't lock")) {
-			time.Sleep(time.Duration(attempt+1) * 500 * time.Millisecond)
+			if !sleepCtx(ctx, time.Duration(attempt+1)*500*time.Millisecond) {
+				return nil, fmt.Errorf("pve create: clone: %w", ctx.Err())
+			}
 			continue
 		}
 		return nil, fmt.Errorf("pve create: clone: %w", err)
 	}
 	if err := s.C.WaitTask(ctx, upid); err != nil {
-		return nil, fmt.Errorf("pve create: clone: %w", err)
+		// The task was accepted: whatever the wait says, a clone may exist or still be written.
+		return nil, s.undoClone(ctx, vmid, upid, buildName, fmt.Errorf("pve create: clone: %w", err))
 	}
 	node := req.TargetNode
 	if node == "" {
@@ -183,18 +189,16 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 		return nil, s.undoCreate(ctx, node, vmid, fmt.Errorf("pve create: configure: %w", err))
 	}
 
-	// Root disk grow (PVE cannot shrink; template smaller than flavor is the norm).
+	// Root disk grow (PVE cannot shrink; template smaller than flavor is the norm). A disk that is already as large
+	// (a project image larger than the flavor's disk) is left. A grow that fails fails the create: the server would
+	// come up with the template's few GiB and be reported, and billed, as the size that was asked for.
 	rootGiB := req.RootDiskGiB
 	if rootGiB == 0 {
 		rootGiB = req.Spec.DiskGb
 	}
 	if rootGiB > 0 {
-		if slot := s.bootDiskSlot(ctx, node, vmid); slot != "" {
-			if up, rerr := s.C.ResizeDisk(ctx, node, vmid, slot, fmt.Sprintf("%dG", rootGiB)); rerr == nil {
-				_ = s.C.WaitTask(ctx, up)
-			}
-			// resize failure is non-fatal: the VM boots with the template disk; the
-			// sync reports the honest size and the user can retry via volume extend.
+		if err := s.growRootDisk(ctx, node, vmid, rootGiB); err != nil {
+			return nil, s.undoCreate(ctx, node, vmid, fmt.Errorf("pve create: grow root disk to %d GiB: %w", rootGiB, err))
 		}
 	}
 
@@ -223,8 +227,22 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 		}
 	}
 
-	if up, serr := s.C.StartVM(ctx, node, vmid); serr == nil {
-		_ = s.C.WaitTask(ctx, up)
+	// The build is whole: it gets its name. From here the VM is a server, whatever happens to this request; before,
+	// it is RemoveStaleBuilds's.
+	up, err := s.C.SetVMConfig(ctx, node, vmid, map[string]string{"name": req.Name})
+	if err == nil {
+		err = s.C.WaitTask(ctx, up)
+	}
+	if err != nil {
+		return nil, s.undoCreate(ctx, node, vmid, fmt.Errorf("pve create: finish: %w", err))
+	}
+
+	// A server that does not start is still the server that was asked for: it stays, stopped, and the answer says so.
+	var startErr error
+	if up, serr := s.C.StartVM(ctx, node, vmid); serr != nil {
+		startErr = serr
+	} else {
+		startErr = s.C.WaitTask(ctx, up)
 	}
 
 	cr, err := s.readBackServer(ctx, node, vmid, req)
@@ -232,7 +250,40 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 		// A VM with no row that keeps running would hold addresses the caller is about to give back.
 		return nil, s.undoCreate(ctx, node, vmid, err)
 	}
+	if startErr != nil {
+		slog.Warn("pve create: the server was created but did not start", "project", req.ProjectID, "vmid", vmid, "node", node, "err", startErr)
+		cr.Data[DataCreateWarning] = "The server was created but could not be started. Start it from its page; if it does not start, contact support."
+	}
 	return cr, nil
+}
+
+// DataCreateWarning is the key, on the row a create answers with, of what the create could not do on a server it
+// still made (it did not start). The next sync writes the row without it.
+const DataCreateWarning = "createWarning"
+
+// growRootDisk grows the boot disk to gib, and does nothing for a disk that is already that large or a VM without
+// one of the boot slots.
+func (s *Service) growRootDisk(ctx context.Context, node string, vmid, gib int) error {
+	cfg, err := s.C.GetVMConfig(ctx, node, vmid)
+	if err != nil {
+		return err
+	}
+	for _, slot := range []string{"scsi0", "virtio0", "sata0", "ide0"} {
+		if cfg.Str(slot) == "" {
+			continue
+		}
+		for _, d := range ParseDisks(cfg) {
+			if d.Slot == slot && d.SizeGiB >= gib {
+				return nil
+			}
+		}
+		up, err := s.C.ResizeDisk(ctx, node, vmid, slot, fmt.Sprintf("%dG", gib))
+		if err != nil {
+			return err
+		}
+		return s.C.WaitTask(ctx, up)
+	}
+	return nil
 }
 
 // VMLeftError: a create failed and the VM it made is not known to be gone. Its addresses stay held, since the VM may
@@ -283,20 +334,6 @@ func (s *Service) destroyBestEffort(ctx context.Context, node string, vmid int) 
 	if up, err := s.C.DeleteVM(ctx, node, vmid); err == nil {
 		_ = s.C.WaitTask(ctx, up)
 	}
-}
-
-// bootDiskSlot finds the VM's boot disk config key (scsi0/virtio0 by convention).
-func (s *Service) bootDiskSlot(ctx context.Context, node string, vmid int) string {
-	cfg, err := s.C.GetVMConfig(ctx, node, vmid)
-	if err != nil {
-		return ""
-	}
-	for _, slot := range []string{"scsi0", "virtio0", "sata0", "ide0"} {
-		if cfg.Str(slot) != "" {
-			return slot
-		}
-	}
-	return ""
 }
 
 // readBackServer builds the cache row from node-scoped live state.
@@ -361,6 +398,9 @@ func (s *Service) ResolveVM(ctx context.Context, projectID, externalID string) (
 			// cluster/resources lags a just-finished task by seconds: pool and node come
 			// from it, power state and config from the node itself (when it answers).
 			r := &rows[i]
+			if IsBuildName(r.Name) {
+				return nil, fmt.Errorf("%w (vm %d)", ErrBuilding, vmid)
+			}
 			if r.NodeDown {
 				return r, nil
 			}
@@ -373,6 +413,10 @@ func (s *Service) ResolveVM(ctx context.Context, projectID, externalID string) (
 			r.Tags, r.MaxCPU, r.MaxMem, r.MaxDisk = st.Tags, st.CPUs, st.MaxMem, st.MaxDisk
 			if st.QMPStatus == "paused" { // a suspended billing profile or disabled project
 				r.Status = "paused"
+			}
+			// A VM whose create has not finished is nobody's server yet (building.go).
+			if IsBuildName(r.Name) {
+				return nil, fmt.Errorf("%w (vm %d)", ErrBuilding, vmid)
 			}
 			return r, nil
 		}
@@ -1023,15 +1067,56 @@ func (s *Service) cloneRetry(ctx context.Context, node string, vmid int, o Clone
 		up, err := s.C.CloneVM(ctx, node, vmid, o)
 		if err == nil {
 			if err := s.C.WaitTask(ctx, up); err != nil {
+				s.dropLostClone(ctx, id, up, o.Name)
 				return 0, err
 			}
 			return id, nil
 		}
 		msg := strings.ToLower(err.Error())
 		if attempt < 3 && (strings.Contains(msg, "already exist") || strings.Contains(msg, "can't lock")) {
-			time.Sleep(time.Duration(attempt+1) * 500 * time.Millisecond)
+			if !sleepCtx(ctx, time.Duration(attempt+1)*500*time.Millisecond) {
+				return 0, ctx.Err()
+			}
 			continue
 		}
 		return 0, err
 	}
+}
+
+// dropLostClone removes the clone of a task whose wait failed, once the task is known to have stopped and only if
+// the VM under the number carries the name this clone was given (another create may hold the number). Otherwise it
+// stays: it is named as a build, so no sync takes it for a server.
+func (s *Service) dropLostClone(ctx context.Context, vmid int, up UPID, name string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), opTimeout)
+	defer cancel()
+	if !s.C.TaskStopped(ctx, up, 3*time.Second) {
+		_ = s.C.StopTask(ctx, up)
+		if !s.C.TaskStopped(ctx, up, lostTaskWait) {
+			slog.Error("pve: a clone whose task was lost track of is left behind", "vmid", vmid, "name", name, "task", string(up))
+			return
+		}
+	}
+	rows, err := s.C.ClusterResources(ctx, "vm")
+	if err != nil {
+		return
+	}
+	for _, r := range rows {
+		if r.Type == "qemu" && r.VMID == vmid && name != "" && r.Name == name && r.Template != 1 {
+			s.destroyBestEffort(ctx, r.Node, vmid)
+		}
+	}
+}
+
+// bootDiskSlot finds the VM's boot disk config key (scsi0/virtio0 by convention).
+func (s *Service) bootDiskSlot(ctx context.Context, node string, vmid int) string {
+	cfg, err := s.C.GetVMConfig(ctx, node, vmid)
+	if err != nil {
+		return ""
+	}
+	for _, slot := range []string{"scsi0", "virtio0", "sata0", "ide0"} {
+		if cfg.Str(slot) != "" {
+			return slot
+		}
+	}
+	return ""
 }

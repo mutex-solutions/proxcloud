@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
@@ -456,6 +457,9 @@ func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *ex
 	}
 	count := 0
 	now := j.now()
+	// Before the lists: what a create that never finished left is destroyed on the word of its own mark, not of an
+	// absence, so it needs no proved inventory, and the lists below no longer see it.
+	j.removeStaleBuilds(ctx, ps, p, es)
 	serverProvider := ps.ServerSyncProvider(region, p.ID, es.PVEGPUAliasOf)
 	provs := []providers.Provider{
 		serverProvider,
@@ -487,6 +491,14 @@ func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *ex
 		}
 		count += st.Created + st.Updated
 	}
+	for _, vm := range serverProvider.Skipped() {
+		if vm.Reason == pve.SkipUnmanaged {
+			j.log.Warn("syncjob: a VM in the project pool has no proxcloud tag and no row: not a server, not billed; tag it to adopt it or move it out of the pool",
+				"project", p.ID, "serviceId", es.ID, "vmid", vm.VMID, "name", vm.Name, "node", vm.Node)
+		} else {
+			j.log.Info("syncjob: a server is still being built, no row yet", "project", p.ID, "serviceId", es.ID, "vmid", vm.VMID, "name", vm.Name, "node", vm.Node)
+		}
+	}
 	if inventoryFailed(ctx, "", p.ID) {
 		return count // do not rewrite isolation or run cleanup from an untrusted read
 	}
@@ -506,6 +518,36 @@ func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *ex
 		j.log.Warn("syncjob: remove blank VMs, retrying on the next sync", "project", p.ID, "serviceId", es.ID, "err", err)
 	}
 	return count
+}
+
+// removeStaleBuilds destroys the VMs a create left unfinished in the project's pool (pve.RemoveStaleBuilds) and frees
+// the address each held: such a VM never had a row, and an allocation without one is not released by the orphan
+// pass. Its seed has no row either and goes with the seed sweep.
+func (j *Job) removeStaleBuilds(ctx context.Context, ps *pve.Service, p *project.Project, es *externalservice.ExternalService) {
+	removed, err := ps.RemoveStaleBuilds(ctx, p.ID)
+	if err != nil {
+		j.log.Warn("syncjob: remove unfinished servers, retrying on the next sync", "project", p.ID, "serviceId", es.ID, "err", err)
+	}
+	for _, vmid := range removed {
+		id := strconv.Itoa(vmid)
+		if j.ipInventory != nil {
+			if err := j.ipInventory.ReleaseServer(ctx, es.ID, id); err != nil {
+				j.log.Error("syncjob: free the addresses of a removed unfinished server", "project", p.ID, "serviceId", es.ID, "vmid", vmid, "err", err)
+			}
+		}
+		if j.audit != nil {
+			now := j.now()
+			ev := audit.SystemEvent()
+			ev.Action = "CLOUD_RESOURCE_BUILD_REMOVED"
+			ev.ProjectID = p.ID
+			ev.ResourceType = cloud.TypeServer
+			ev.ResourceID = id
+			ev.Outcome = audit.OutcomeSuccess
+			ev.ResourceMetadata = map[string]any{"serviceId": es.ID, "reason": "the create never finished"}
+			ev.Timestamp = &now
+			j.audit.LogAsync(ev)
+		}
+	}
 }
 
 // reconcileProviderIsolation writes the isolation DROPs of a provider that carries a managed-services installation,

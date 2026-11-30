@@ -34,6 +34,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     On the operator realm `accessTokenLifespan` is now set to 300 s explicitly (Keycloak's `master` default is
     60 s). The operator client `proxcloud-admin` keeps the password grant, because `deploy/seed/seed-operator.py`
     signs in with it.
+- **Proxmox: a VM someone puts into a project pool by hand is no longer adopted by itself.** The portal tags every
+  VM it makes with `proxcloud`. From this release the sync writes a row for a pool VM without that tag only if the
+  VM already has one, so every server that has a row at the upgrade keeps it, whatever its tags, and nothing changes
+  for existing customers. A VM added to a pool afterwards without the tag gets no row and is not billed; the services
+  sync logs a WARN for it at every run (`no proxcloud tag and no row`). To adopt such a VM, add the tag `proxcloud`
+  to it on Proxmox. The name pattern `pc-build-<digits>-<12 hex>` is reserved for servers that are being built: a VM
+  of a project pool with such a name is destroyed by the sync 25 minutes after the time in its name.
+
+- **Proxmox: a new collection, `pveQuotaReservation`.** It is created on first use and holds one small document per
+  server create that is running. A portal rolled back to an earlier release ignores it.
 
 - **A managed platform with sandboxes: its upgrade to this release's BOM replaces `sandbox-proxy` once, and streams
   open through it are cut once.** The BOM moves the sandbox chart `proxcloud-sandbox` from 0.1.0 to 0.2.1; the plan
@@ -324,6 +334,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Proxmox: a server create whose root disk cannot be grown now fails, and one whose VM does not start says so.**
+  Before, both were swallowed: the create answered 200 with a server that had the template's disk, or was stopped. A
+  failed grow now fails the create and destroys the VM; a disk that is already as large as asked (a project image
+  larger than the flavor's disk) is left alone as before. A server that does not start is still created and its row
+  reads `SHUTOFF`; the answer carries `data.createWarning`. The response shape is otherwise unchanged.
+
+- **Proxmox: a status poll of a task that fails in passing no longer ends the wait.** `WaitTask` asks again with a
+  backoff after a lost connection, a 408, 429, 502, 503, 504 or one of pveproxy's 595 to 599, for 2 minutes at most
+  since the last answer. Every operation that waits for a Proxmox task gets this (create, resize, volume moves,
+  backups); an answer of the API itself (another 4xx, a plain 500) ends the wait as before.
+
 - **Both consoles take the "Terminal" look** (web/client, web/admin). Square corners, hard 1 px lines and offset
   shadows; IBM Plex Sans for text and IBM Plex Mono, in capitals, for labels, table headers, tabs, buttons and
   badges. Primary buttons are near-black on orange (5.9:1), so the accessibility suites no longer exempt them. Light
@@ -449,6 +470,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on a lab by this change.
 
 ### Fixed
+
+- **Proxmox: a server create interrupted half way no longer leaves a billable, startable half-built server.** The
+  create runs inside one API request; a pod restart or an OOM kill in the middle left a clone with the template's
+  NIC and no firewall, or an address without a row, and the sync adopted any named VM of the project pool as a
+  server. The clone is now made under a build name (`pc-build-<unix>-<nonce>`) and gets its own name in the last
+  config write before the start. While it has the build name the sync writes no SERVER or VOLUME row for it, every
+  tenant operation refuses it as a server that does not exist, and the services sync destroys it 25 minutes after
+  its create began and frees its address (WARN line, audit event `CLOUD_RESOURCE_BUILD_REMOVED`). This is
+  containment, not a resumable create: the tenant asks again
+  ([cloud-integration.md](docs/cloud-integration.md#a-create-that-does-not-finish)). Tests only: not run on a lab.
+
+- **Proxmox: a clone whose wait failed was left with no rollback.** One failed status poll during a clone of
+  minutes ended the create and left the clone, still being written, in the pool. The poll is retried (see Changed);
+  when the wait still fails the clone task is stopped and waited for, and the VM is destroyed only if it carries
+  this create's own build name. A clone that cannot be confirmed stopped is left for the sweep above. A rebuild's
+  donor clone gets the same treatment under its own name.
+
+- **Proxmox: parallel server creates could all pass the same quota.** The check read the cached rows, and a row is
+  written only when the build is done, so creates sent together all saw the same usage. A create now checks and
+  reserves under a per-project lock, and the reservation counts as usage until the create ends
+  ([cloud-integration.md](docs/cloud-integration.md#the-quota-while-a-server-is-built)); the GPU count is held the
+  same way, and two creates no longer pick the same PCI mapping. The other quota checks (volume, resize, restore,
+  node groups) count the reservations but are not serialized themselves.
+
+- **A delete whose client hung up could leave the row of a resource that is gone, still billed.** The backend
+  delete ran detached but the archive of the row used the request's context. The whole delete now runs on its own
+  20-minute clock (every provider's leg of `DELETE /project/{id}/cloud/{resourceId}`).
+
+- **Proxmox: a provider reached without TLS verification is named at every start.** `insecureTls: true` skips every
+  certificate check; the API logs a WARN per such provider at startup.
 
 - **Functions: a start that never served bills nothing, whatever stops it (the rc.1 drill's must-fix F4-a).** In
   v0.13.0-rc.1 only the deploy sync's own stop (and a failed first deployment) ended such a start as void; every
