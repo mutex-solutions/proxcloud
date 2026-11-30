@@ -136,11 +136,24 @@ characters, or the answer is `400`.
   rule), `description` and `pos`. The `id` is
   `<group>-<position>-<fingerprint of the rule's content>`: it names that rule at
   that position and stops matching when the rule moves or changes.
+  A rule of this API is an enabled allow rule and has those keys alone. A rule an
+  operator made in Proxmox can be something else, and is listed with what makes
+  it so, each key present only when it applies: `action` (`DROP` or `REJECT`;
+  absent means allow), `enabled` (`false` for a rule switched off in Proxmox,
+  which filters nothing; absent means in force), `macro` (a Proxmox macro such as
+  `SSH`, which stands for the protocol and ports), `source_port`,
+  `local_ip_prefix` (the address on the server's own side that the rule is
+  limited to), and a `direction` that is Proxmox's own word when it is neither
+  inbound nor outbound (`forward`). Such a rule can be deleted here and cannot be
+  edited (`UPDATE_RULE` below). A client that shows rules must show `action` and
+  `enabled`: without them a DROP reads as an opening. The client console does
+  not show them yet.
 - `ADD_RULE`, data `direction` (`ingress`, the default, or `egress`), `protocol`
   (`tcp`, `udp`, `sctp`, `icmp`, `gre`, `esp`, `ah`; absent or empty for any),
   `portRangeMin` and `portRangeMax` (whole numbers from 1 to 65535, destination
-  ports; they need `tcp`, `udp` or `sctp`), `remoteIpPrefix` (a CIDR without host
-  bits, or one address; absent for anywhere), `description`. Every rule is an
+  ports; they need `tcp`, `udp` or `sctp`), `remoteIpPrefix` (an IPv4 CIDR without
+  host bits, or one IPv4 address; absent for anywhere; an IPv6 value is a `400`
+  that says so, because networks are IPv4 only), `description`. Every rule is an
   allow rule. Any other key is a `400` that names it (`remoteGroupId`, `action`,
   `log`, `priority` and the rest: the provider cannot honour them, and dropping
   one would store a wider rule than asked), and so is a value that fails the
@@ -169,11 +182,24 @@ characters, or the answer is `400`.
   is refreshed, so the list shows both. An edit that changes nothing writes
   nothing. A rule made in Proxmox that holds what `ADD_RULE` cannot express (an
   action other than ACCEPT, a source port, a port list, a macro, an ICMP type,
-  a remote on the near side) is not edited: the answer is a `409` that says to
+  a remote on the near side, or the rule switched off) is not edited: the answer is a `409` that says to
   delete it and add a new one, because the edit would drop those settings. Not
   verified on a lab. An edit takes the project's lock and is allowed at the rule
   limit (the group holds one rule more for a moment); above the limit it answers
   `409`, as an add does.
+
+A group is put on a server and taken off it with the server actions
+`ADD_SECURITY_GROUP` and `REMOVE_SECURITY_GROUP` (the resource is the `SERVER`;
+data `securityGroup`: the group's id, cache id or name). Both answer `409` on a
+worker node of a Kubernetes cluster (its one group is the cluster's) and on a
+load balancer's server (its rules are the listeners'); the second refusal is
+also made inside `pve.Service.AttachSecurityGroup`, for every caller.
+`REMOVE_SECURITY_GROUP` deletes the server's rule that references the group, by
+position, and sends Proxmox the digest of the rule list that position was read
+from. When the server's rules changed in between (another group was attached)
+the answer is `409` (`The security groups of this server have changed. Refresh
+the list and try again`) and nothing is removed; before, the delete went to
+whatever rule had moved to that position.
 
 Load balancer readiness: `POST /api/v1/project/{id}/cloud/action` with
 `{"action":"LIST_LOAD_BALANCER_WARNINGS"}` on a Proxmox service answers

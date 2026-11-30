@@ -315,6 +315,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Security groups: four places where the firewall said or did something other than what was there.** No site
+  setting, nothing to do at the upgrade; a group that holds only rules made here is listed exactly as before.
+  - *A security group cannot be put on a load balancer's server by any caller.* The refusal was in the request
+    handler alone; `pve.Service.AttachSecurityGroup` now makes it itself (`409`), as it does for a worker node. A
+    balancer's server keeps its rules whole, and a group on it would be dropped by the next push.
+  - *Taking a group off a server sends Proxmox the digest of the rule list.* The server's rule is deleted by its
+    position. A group attached by someone else between the read and the delete lands at position 0 and shifts the
+    rest, and the delete then removed that other group's reference. Proxmox now refuses such a delete and
+    `REMOVE_SECURITY_GROUP` answers `409` ("The security groups of this server have changed") with nothing removed.
+  - *A rule made in Proxmox is listed as what it is.* `LIST_RULES` showed every rule as an allow rule: a DROP or
+    REJECT read as an opening, a rule switched off as one in force, a macro as "any protocol". Such a rule now
+    carries `action`, `enabled: false`, `macro`, `source_port` or `local_ip_prefix`, each only when it applies
+    (`docs/api.md`). `UPDATE_RULE` also refuses to edit a rule that is switched off in Proxmox (`409`): the edit
+    would have put it in force. The client console does not show the new keys yet; that comes with the console
+    change of this release.
+  - *An IPv6 remote is refused.* `ADD_RULE` and `UPDATE_RULE` took `remoteIpPrefix: "2001:db8::/32"` and stored
+    it. Networks are IPv4 only, and what such a rule does on them was never verified. The answer is now a `400`
+    that says so. A rule stored before stays and is listed; delete it.
+
+  Tested against a fake Proxmox and PostgreSQL; nothing of it has run on a site. That Proxmox refuses a delete
+  whose digest is stale is from its source (`assert_if_modified`); for a server's own rule list it is not
+  lab-verified.
+
 - **Security groups: a rule list that could not be read no longer empties the group's row.** The sync stored a group
   whose rule read failed with no rules, so the console showed a group that allows nothing while Proxmox went on
   enforcing its rules. The pass now ends with the error and the row keeps what it had.

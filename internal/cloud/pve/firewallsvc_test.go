@@ -277,3 +277,84 @@ func TestDeleteProjectSecurityGroups(t *testing.T) {
 		t.Fatalf("calls = %v, want %v", calls, want)
 	}
 }
+
+// Rule A10: no tenant group on a load balancer's VM, and the refusal is the service's own. The handler refuses the
+// row before it gets here; this test calls the service as any other caller would.
+func TestAttachSecurityGroupRefusesAnAppliance(t *testing.T) {
+	ctx := context.Background()
+	fake, s := newSandboxFake(t)
+	lb := fake.addVM(301, "lb-web-a", "pc-p1", "virtio=BC:24:11:00:00:01,bridge=vtenant")
+	lb.tags = "proxcloud;" + LBTag("lb1")
+	web := fake.addVM(302, "web", "pc-p1", "virtio=BC:24:11:00:00:02,bridge=vtenant")
+	id, err := s.CreateSecurityGroup(ctx, "p1", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake.writes = nil
+	var ce *ConflictError
+	if err := s.AttachSecurityGroup(ctx, "p1", "301", id); !errors.As(err, &ce) || !strings.Contains(ce.Msg, "belongs to a load balancer") {
+		t.Fatalf("attach to a load balancer's VM: %v, want the refusal", err)
+	}
+	if len(fake.writes) != 0 || len(lb.rules) != 0 || len(lb.opts) != 0 {
+		t.Fatalf("a refused attach writes nothing: %v, rules %+v, options %v", fake.writes, lb.rules, lb.opts)
+	}
+	// The control: the same group on an ordinary server of the project.
+	if err := s.AttachSecurityGroup(ctx, "p1", "302", id); err != nil || len(web.rules) != 1 || web.rules[0].Action != id {
+		t.Fatalf("attach to a server: %v, rules %+v", err, web.rules)
+	}
+}
+
+// A rule the API made is listed by the seven keys it always had, so the cache row of such a group does not change.
+// What a rule made in Proxmox says beyond them is listed too.
+func TestListedGroupRule(t *testing.T) {
+	keys := func(r FirewallRule) []string {
+		var out []string
+		for k := range listedGroupRule("g", r) {
+			out = append(out, k)
+		}
+		slices.Sort(out)
+		return out
+	}
+	plain := []string{"description", "direction", "id", "port_range", "pos", "protocol", "remote_ip_prefix"}
+	for _, r := range []FirewallRule{
+		{Type: "in", Action: "ACCEPT", Proto: "tcp", DPort: "22", Source: "10.0.0.0/24", Enable: 1, Comment: "ssh"},
+		{Type: "out", Action: "ACCEPT", Dest: "203.0.113.0/24", Enable: 1},
+	} {
+		if got := keys(r); !slices.Equal(got, plain) {
+			t.Errorf("a rule of the API is listed with %v, want %v", got, plain)
+		}
+	}
+	for name, tt := range map[string]struct {
+		rule FirewallRule
+		want map[string]any
+	}{
+		"drop":        {FirewallRule{Type: "in", Action: "DROP", Enable: 1}, map[string]any{"action": "DROP"}},
+		"reject":      {FirewallRule{Type: "in", Action: "REJECT", Enable: 1}, map[string]any{"action": "REJECT"}},
+		"disabled":    {FirewallRule{Type: "in", Action: "ACCEPT"}, map[string]any{"enabled": false}},
+		"macro":       {FirewallRule{Type: "in", Action: "ACCEPT", Macro: "SSH", Enable: 1}, map[string]any{"macro": "SSH"}},
+		"source port": {FirewallRule{Type: "in", Action: "ACCEPT", Proto: "tcp", SPort: "1024:65535", Enable: 1}, map[string]any{"source_port": "1024:65535"}},
+		"dest on in": {FirewallRule{Type: "in", Action: "ACCEPT", Source: "10.0.0.0/24", Dest: "10.0.1.5", Enable: 1},
+			map[string]any{"remote_ip_prefix": "10.0.0.0/24", "local_ip_prefix": "10.0.1.5"}},
+		"source on out": {FirewallRule{Type: "out", Action: "ACCEPT", Source: "10.0.1.5", Dest: "203.0.113.0/24", Enable: 1},
+			map[string]any{"remote_ip_prefix": "203.0.113.0/24", "local_ip_prefix": "10.0.1.5"}},
+		"forward": {FirewallRule{Type: "forward", Action: "ACCEPT", Enable: 1}, map[string]any{"direction": "forward"}},
+	} {
+		got := listedGroupRule("g", tt.rule)
+		for k, v := range tt.want {
+			if got[k] != v {
+				t.Errorf("%s: %s is listed as %v, want %v", name, k, got[k], v)
+			}
+		}
+		// Nothing else is said of it: the keys are the plain ones and those of this case.
+		wantKeys := slices.Clone(plain)
+		for k := range tt.want {
+			if !slices.Contains(wantKeys, k) {
+				wantKeys = append(wantKeys, k)
+			}
+		}
+		slices.Sort(wantKeys)
+		if gotKeys := keys(tt.rule); !slices.Equal(gotKeys, wantKeys) {
+			t.Errorf("%s: listed with %v, want %v", name, gotKeys, wantKeys)
+		}
+	}
+}

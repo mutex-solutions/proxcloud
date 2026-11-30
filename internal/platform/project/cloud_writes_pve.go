@@ -2151,12 +2151,19 @@ func sgRuleFromPayload(data map[string]any) (pve.FirewallRule, *httpx.HTTPError)
 		rule.DPort = fmt.Sprintf("%d:%d", lo, hi)
 	}
 	if cidr := text["remoteIpPrefix"]; cidr != "" {
+		addr := netip.Addr{}
 		if p, err := netip.ParsePrefix(cidr); err == nil {
 			if p.Masked() != p {
 				return rule, httpx.BadRequest("remoteIpPrefix " + cidr + " has host bits set: use " + p.Masked().String())
 			}
-		} else if a, err := netip.ParseAddr(cidr); err != nil || a.Zone() != "" {
+			addr = p.Addr()
+		} else if addr, err = netip.ParseAddr(cidr); err != nil || addr.Zone() != "" {
 			return rule, httpx.BadRequest("remoteIpPrefix must be a CIDR such as 203.0.113.0/24 or a single address")
+		}
+		// Networks here are IPv4 only, and what an IPv6 rule does on them is not verified: refused by name, not
+		// stored and shown as if it filtered.
+		if !addr.Is4() {
+			return rule, httpx.BadRequest("remoteIpPrefix " + cidr + " is an IPv6 address. Networks are IPv4 only, so a rule takes an IPv4 CIDR or address")
 		}
 		// The remote of an inbound rule is its source, of an outbound rule its destination.
 		if rule.Type == "out" {

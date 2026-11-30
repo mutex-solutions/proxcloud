@@ -200,12 +200,13 @@ func sameGroupRule(a, b FirewallRule) bool {
 // apiDPort is a destination port as the API writes one: none, "n" or "n:m".
 var apiDPort = regexp.MustCompile(`^(\d+(:\d+)?)?$`)
 
-// madeOutsideAPI: the rule says something a rule of the API cannot (the API writes ACCEPT rules with a protocol,
-// one port or range, and a remote on the far side). An operator made it in Proxmox, and an edit through the API
-// would drop that part: a DROP becomes an ACCEPT, "80,443" becomes every port.
+// madeOutsideAPI: the rule says something a rule of the API cannot (the API writes enabled ACCEPT rules with a
+// protocol, one port or range, and a remote on the far side). An operator made it in Proxmox, and an edit through
+// the API would drop that part: a DROP becomes an ACCEPT, "80,443" becomes every port, a rule switched off is in
+// force again.
 func madeOutsideAPI(r FirewallRule) bool {
 	wrongSide := (r.Type == "in" && r.Dest != "") || (r.Type == "out" && r.Source != "")
-	return (r.Type != "in" && r.Type != "out") || r.Action != "ACCEPT" || r.SPort != "" || r.Macro != "" ||
+	return (r.Type != "in" && r.Type != "out") || r.Action != "ACCEPT" || r.Enable == 0 || r.SPort != "" || r.Macro != "" ||
 		r.ICMPType != "" || wrongSide || !apiDPort.MatchString(r.DPort)
 }
 
@@ -289,6 +290,11 @@ func (s *Service) AttachSecurityGroup(ctx context.Context, projectID, serverExtI
 	// A worker's firewall is the platform's: another group would open it, or stay behind on a VM CAPMOX replaces.
 	if IsWorkerVM(vm.Tags) {
 		return errWorkerGroups()
+	}
+	// So is a load balancer's VM: its rules are the listeners' (SetLBRules), and the next push would drop the group.
+	// The handler refuses the row first; this holds for every other caller.
+	if err := refuseAppliance(vm); err != nil {
+		return err
 	}
 	if err := s.C.AddVMGroupRule(ctx, vm.Node, vm.VMID, groupID); err != nil {
 		return err
@@ -636,7 +642,15 @@ func (s *Service) ServerSecurityGroups(ctx context.Context, projectID string, re
 	return out, nil
 }
 
-// DetachSecurityGroup removes the VM firewall rule referencing the group.
+// errServerGroupsChanged is the refusal of a detach whose server got another firewall rule meanwhile.
+func errServerGroupsChanged() error {
+	return &ConflictError{Msg: "The security groups of this server have changed. Refresh the list and try again"}
+}
+
+// DetachSecurityGroup removes the VM firewall rule referencing the group. A rule is deleted by its position, and a
+// position names a rule only for the list it was read from (a group attached meanwhile lands at 0 and shifts the
+// rest), so each delete carries that list's digest: Proxmox refuses it when the list changed, and the answer is a
+// ConflictError with nothing removed in place of another group's reference.
 func (s *Service) DetachSecurityGroup(ctx context.Context, projectID, serverExtID, groupID string) error {
 	vm, err := s.ResolveVM(ctx, projectID, serverExtID)
 	if err != nil {
@@ -658,20 +672,28 @@ func (s *Service) DetachSecurityGroup(ctx context.Context, projectID, serverExtI
 			return errWorkerGroups()
 		}
 	}
-	base := qemuPath(vm.Node, vm.VMID) + "/firewall"
-	var rules []FirewallRule
-	if err := s.C.get(ctx, base+"/rules", nil, &rules); err != nil {
-		return err
-	}
-	// Delete top-down so positions stay valid.
-	for i := len(rules) - 1; i >= 0; i-- {
-		if rules[i].Type == "group" && rules[i].Action == groupID {
-			if err := s.C.delete(ctx, base+"/rules/"+strconv.Itoa(rules[i].Pos), nil, nil); err != nil {
-				return err
-			}
+	base := vmFirewallPath(vm.Node, vm.VMID) + "/rules"
+	// One reference is the rule, and each pass removes one or returns. A delete changes the digest, so the list is
+	// read again before the next. The bound is for a Proxmox that answers a delete and keeps the rule.
+	const passes = 8
+	for range passes {
+		var rules []FirewallRule
+		if err := s.C.get(ctx, base, nil, &rules); err != nil {
+			return err
+		}
+		i := slices.IndexFunc(rules, func(r FirewallRule) bool { return r.Type == "group" && r.Action == groupID })
+		if i < 0 {
+			return nil
+		}
+		err := s.C.delete(ctx, base+"/"+itoa0(rules[i].Pos), formVals{"digest": rules[i].Digest}.values(), nil)
+		if err != nil && strings.Contains(err.Error(), "detected modified configuration") {
+			return errServerGroupsChanged()
+		}
+		if err != nil {
+			return err
 		}
 	}
-	return nil
+	return fmt.Errorf("pve: vm %d still references group %s after %d deletes", vm.VMID, groupID, passes)
 }
 
 // VMSecurityGroups lists the group ids a pool VM's firewall references.
@@ -745,6 +767,43 @@ func (s *Service) clearVMRules(ctx context.Context, node string, vmid int) error
 	return nil
 }
 
+// listedGroupRule is a group's rule as LIST_RULES shows it. A rule of the API is an enabled ACCEPT with a protocol,
+// a destination port and a remote, and is listed by those. A rule made in Proxmox can be something else, and is
+// listed with what makes it so: listed as a plain allow rule, a DROP would read as an opening and a disabled rule
+// as one in force. The extra keys appear only on such a rule, so the row of a group the API made does not change.
+func listedGroupRule(group string, r FirewallRule) map[string]any {
+	// The remote of an inbound rule is where traffic comes from, of an outbound rule where it goes.
+	remote, local := r.Source, r.Dest
+	if r.Type == "out" {
+		remote, local = r.Dest, r.Source
+	}
+	direction, ok := map[string]string{"in": "ingress", "out": "egress"}[r.Type]
+	if !ok {
+		direction = r.Type
+	}
+	row := map[string]any{
+		"id":               SecurityGroupRuleID(group, r),
+		"direction":        direction,
+		"protocol":         r.Proto,
+		"port_range":       r.DPort,
+		"remote_ip_prefix": remote,
+		"description":      r.Comment,
+		"pos":              r.Pos,
+	}
+	if r.Action != "ACCEPT" {
+		row["action"] = r.Action
+	}
+	if r.Enable == 0 {
+		row["enabled"] = false
+	}
+	for k, v := range map[string]string{"macro": r.Macro, "source_port": r.SPort, "local_ip_prefix": local} {
+		if v != "" {
+			row[k] = v
+		}
+	}
+	return row
+}
+
 // --- SECURITY_GROUP sync provider ---
 
 type SecurityGroupSyncProvider struct {
@@ -781,20 +840,7 @@ func (p *SecurityGroupSyncProvider) List(ctx context.Context) ([]cloud.CloudReso
 		}
 		rules := []any{}
 		for _, r := range rs {
-			// The remote of an inbound rule is where traffic comes from, of an outbound rule where it goes.
-			remote := r.Source
-			if r.Type == "out" {
-				remote = r.Dest
-			}
-			rules = append(rules, map[string]any{
-				"id":               SecurityGroupRuleID(g.Group, r),
-				"direction":        map[string]string{"in": "ingress", "out": "egress"}[r.Type],
-				"protocol":         r.Proto,
-				"port_range":       r.DPort,
-				"remote_ip_prefix": remote,
-				"description":      r.Comment,
-				"pos":              r.Pos,
-			})
+			rules = append(rules, listedGroupRule(g.Group, r))
 		}
 		out = append(out, cloud.CloudResource{
 			ExternalID: g.Group,
