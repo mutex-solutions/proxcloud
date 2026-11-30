@@ -98,7 +98,9 @@ func (p *platform) newApply(id string) {
 // The sandbox chart has functions from 0.2.0 on. This build's BOM pins 0.2.1, by the digest its tag published, and may
 // move a platform there from 0.1.0 and from nothing else: a new installation and one this BOM installed are taken the
 // block. Every BOM of an earlier release pins 0.1.0 or no sandbox chart: under each of them the save refuses the block,
-// and under 0.12.0 it names the upgrade to this release. Without the tick the block changes nothing of what a BOM takes.
+// and under 0.12.0 it names the upgrade to this release. The kept BOM of the candidate 0.13.0-rc.1 pins 0.2.1, as this
+// build's does, and is taken the block, the one kept BOM that is. Without the tick the block changes nothing of what a
+// BOM takes.
 func TestFunctionsNeedTheChartThisBuildPins(t *testing.T) {
 	for v, want := range map[string]bool{"0.1.0": false, "0.1.99": false, "0.2.0": true, "0.2.1": true, "0.10.0": true, "1.0.0": true, "": false, "0.2": false, "v": false, "0.2.0-rc.1": false} {
 		if SandboxChartHasFunctions(v) != want {
@@ -121,10 +123,11 @@ func TestFunctionsNeedTheChartThisBuildPins(t *testing.T) {
 			t.Errorf("this build's BOM (%+v) refuses spec.sandbox.functions: %v", ref, probs)
 		}
 	}
+	takes := map[string]bool{"0.13.0-rc.1": true}
 	for release, sha := range previousSHA256 {
 		in.Status.BOM = &BOMRef{Release: release, SHA256: sha}
-		if probs := in.SandboxProblems(); len(probs) == 0 {
-			t.Errorf("the BOM of %s takes spec.sandbox.functions", release)
+		if probs := in.SandboxProblems(); (len(probs) == 0) != takes[release] {
+			t.Errorf("the BOM of %s takes spec.sandbox.functions = %v, want %v: %v", release, len(probs) == 0, takes[release], probs)
 		}
 	}
 	old := refOf(bom0120(t))

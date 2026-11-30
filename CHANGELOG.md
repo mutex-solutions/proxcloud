@@ -373,6 +373,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them rolling. It pins tenant cluster chart 0.1.20, as `0.12.0-rc.3` does, so `TestSandboxIsOffered` holds that a
   platform on it is taken `spec.sandbox` in both placements. No move to that BOM and no apply on such a platform was
   run on a lab by this change.
+- **The platform BOM on `main` is `0.13.0-dev` again, and the build carries the BOM of `0.13.0-rc.1`**
+  (`deploy/platform/platform-bom.yaml`, `deploy/platform/previous/0.13.0-rc.1.yaml`, sha256
+  `8967c5a66f340c3ac17f0c99fb9f26133f2f33d3e723d599a757a6ee8470aa65`, the file of the tag byte for byte). The
+  candidate's commit left the BOM at `0.13.0-rc.1`, and the release gate refuses only `-dev`. A platform moved to
+  that BOM (the candidate's drill) is not refused (`bom_unsupported`) under a later build while the file is carried.
+  Its pins are those of `main`, sandbox chart 0.2.1 among them, so the plan from it has one change, the release,
+  record only, whether or not a run built sandboxes: no `workload/sandbox` row, no seed part, no machine replaced.
+  `TestPreviousBOMsMoveCertManager` states that answer, and `TestUpgradeRollsNoMachine` compares nineteen of the
+  twenty-eight previous BOMs with the BOM on `main`, none of them rolling. It pins tenant cluster chart 0.1.20 and
+  sandbox chart 0.2.1, so `TestSandboxIsOffered` holds that a platform on it is taken `spec.sandbox` in both
+  placements, and `TestFunctionsNeedTheChartThisBuildPins` that it is the one kept BOM under which
+  `spec.sandbox.functions` is taken (placement `shared`). No move to that BOM and no apply on such a platform was run
+  on a lab by this change.
 
 ### Fixed
 
