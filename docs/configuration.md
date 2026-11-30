@@ -37,6 +37,39 @@ Legend: **env** = environment variable, **file** = `application.yml` key, **helm
 | Management port | — | `management.server.port` | fixed `8081` | `8081` | Health probes; also the unauthenticated debug triggers when `PROXCLOUD_JOBS_DEBUG_TRIGGERS` is on. |
 | Log level | — | `logging.level.root` | through `api.applicationYml` | `INFO` | Root log level. |
 | CORS origins | `PROXCLOUD_CORS_ALLOWED_ORIGINS` | — | `api.corsAllowedOrigins` | the origins of the UI and admin self URLs | Extra browser origins allowed to call the API (comma list), on top of the two consoles. |
+| Request body cap | `PROXCLOUD_SERVER_MAX_BODY_BYTES` | — (env only) | through `api.extraEnv` | `1048576` (1 MiB) | The most a request body may hold on every route that has no cap of its own; `0` = no cap. A larger body is answered `413`. The routes with their own bound are listed below. |
+| Write rate | `PROXCLOUD_SERVER_WRITE_RATE_PER_MINUTE`, `PROXCLOUD_SERVER_WRITE_BURST` | — (env only) | through `api.extraEnv` | `600`, `300` | One principal's mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`) on one API pod: a bucket of `BURST` requests that refills at `RATE` a minute. Past it the answer is `429` with `Retry-After`. `RATE=0` = no limit. |
+| Shutdown delay | `PROXCLOUD_SERVER_SHUTDOWN_DELAY` | — (env only) | `api.shutdown.delaySeconds` | `5s` | How long a stopping pod stays up, already not ready, before it stops taking connections. |
+| Shutdown grace | `PROXCLOUD_SERVER_SHUTDOWN_GRACE` | — (env only) | `api.shutdown.graceSeconds` | `16m` | How long a stopping pod lets the requests that run finish. A server create runs inside one request for up to 15 minutes. |
+
+**Request limits.** The body cap is applied before authentication (a signed Admin API request's body is read to
+check its signature). A body that announces more than the cap gets `413`; one that announces no length is cut off
+at the cap and its handler answers `400`. Routes with their own bound, and why: a bucket object upload
+(`POST /api/v1/project/{id}/cloud/{resourceId}/upload-bucket-file`) is streamed to the object store and bounded by
+the bucket's quota; a template build context (`PUT /e2b/templates/{id}/files/{hash}/upload`) has the handler's
+2 GiB cap and the project's context budget; a bank transfer's proof
+(`POST /api/v1/payment/{id}/bank-transfers/{id}/submit`) has the handler's 3 MiB cap; the operator surfaces
+(`/api/v1/admin/**`, `/admin-api/v1/**`) take 16 MiB, or the configured cap when that is larger. A route added
+later that reads more than the cap has to be added to `bodyLimits` in `internal/server/limits.go`.
+
+The write rate is per principal (the authenticated user, personal access token owner or admin key), per API pod
+and in memory: with N pods a principal gets up to N times the rate. Requests the gate identifies nobody on (a
+payment callback, an invite link) are not limited here, and neither is the sandbox API (`/e2b`), which has its
+own quotas. It stops one runaway script from taking the API and the
+Proxmox cluster behind it away from everyone else; it is not a meter. The defaults are far above what a console
+session or the SDKs send.
+
+There is deliberately no read or write timeout on the API listener: both are per connection and would cut event
+streams, console sessions, object transfers and server creates. A slow client is held to the 10 s header timeout,
+the 120 s idle timeout and the body cap.
+
+**Shutdown.** On `SIGTERM` the pod answers its readiness probe `DOWN` and waits the delay while it still serves,
+so every proxy drops it first. Then it stops taking connections and lets running requests finish for up to the
+grace; at the same time the scheduler stops firing, gives its running jobs 30 s, and cancels them. The chart sets
+`terminationGracePeriodSeconds` to delay + grace + 30 and the Compose file sets `stop_grace_period: 17m`; an
+orchestrator that kills the process earlier cuts creates half way (their VM is then removed by the sync, see
+[cloud-integration.md](cloud-integration.md#a-create-that-does-not-finish)). A second signal ends the wait.
+
 
 ### PostgreSQL (required)
 
@@ -44,6 +77,8 @@ Legend: **env** = environment variable, **file** = `application.yml` key, **helm
 |---------|-----|------|------|---------|---------|
 | Primary DSN | `PROXCLOUD_DB_URL` | `db.url` | derived from `cnpg.*`, `postgresql.*` or `externalPostgresql.*`; Secret `db-url` | — (required) | **Writable primary**, also used for durable jobs, leases, retries and all finance. CNPG always uses `-rw`. Supply credentials through a Secret, not a committed DSN example. |
 | Optional reader | `PROXCLOUD_DB_READ_URL` | `db.read-url` | optional `db-read-url` in `api.existingSecret`, `externalPostgresql.readExistingSecret` / `readSecretKey`, or explicit `cnpg.statusReadReplica` | empty → primary | **History/metrics only**; never worker/finance input or writes. A configured failed reader makes those reads fail 503, not silently fall back. |
+| Pool size | `PROXCLOUD_DB_MAX_CONNS` | — (env only) | through `api.extraEnv` | `20` | The most connections the primary pool opens, per API pod. Unset: a `pool_max_conns` in the DSN, else 20. Before this setting the pool had pgx's default, the larger of 4 and the CPU count. Every pod also holds a small second pool for session locks. Keep pods × (this + 4) under the server's `max_connections`. |
+| Idle time, lifetime | `PROXCLOUD_DB_MAX_CONN_IDLE_TIME`, `PROXCLOUD_DB_MAX_CONN_LIFETIME` | — (env only) | through `api.extraEnv` | `5m`, `1h` | A connection nobody used for the idle time is closed; one older than the lifetime is closed after its current use, so the pool follows a failover instead of keeping connections for the life of the process. Go durations. |
 
 PostgreSQL is the sole primary datastore: every document kind is a
 `(id text primary key, doc jsonb not null)` table (see
@@ -162,6 +197,7 @@ pause, and there is no `QUEUE_ENABLED` setting.
 | Worker concurrency | `PROXCLOUD_JOBS_WORKER_CONCURRENCY` | — (env only) | `2` | `1..16` bounded workers per API pod (`api.jobs.workerConcurrency`). Always active, using the writable primary. |
 | Poll interval | `PROXCLOUD_JOBS_POLL_INTERVAL` | — (env only) | `1s` | Go duration, `100ms..1m` (`api.jobs.pollInterval`). |
 | Lease duration | `PROXCLOUD_JOBS_LEASE_DURATION` | — (env only) | `1m` | Go duration, `10s..10m` (`api.jobs.leaseDuration`); engine uses database-time owner+epoch CAS fencing. |
+| Sync project timeout | `PROXCLOUD_JOBS_SYNC_PROJECT_TIMEOUT` | — (env only) | `5m` | The most one project's pass may take in the 15-minute services sync, so a project whose provider hangs cannot use up the run for the projects after it. Go duration; `0` = no bound. |
 | Legacy Rabbit fanout | `PROXCLOUD_JOBS_RABBIT_FANOUT` | `proxcloud.jobs.rabbit-fanout` | `false` | **true refuses startup**, including a true YAML setting. Stop producers, drain/reconcile and record old queue evidence before clearing. |
 
 Storage placement is configured per Proxmox provider too, not through env. The

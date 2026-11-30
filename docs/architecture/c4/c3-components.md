@@ -49,6 +49,7 @@ flowchart LR
 |---|---|---|---|
 | Authenticator | `pkg/auth/auth.go` (`Enforce`, `verifyJWT`, `claimTrue`), `sigv4.go`, `sigv4sign.go`, `clientkey.go` | Validates OIDC JWTs per realm (bound to `azp`), AWS SigV4 for the admin API, and `pk.sk` personal access keys. Reads `email_verified` (fail closed: absent means false). | Implemented |
 | Request context | `pkg/httpx/context.go` | Per-request principal: `Sub`, `Email`, `EmailVerified`, `Issuer`, `Azp`, `SigV4KeyID`. | Implemented |
+| Request limits | `internal/server/limits.go` (`bodyLimit`, `writeRateLimit`), `internal/platform/project/cloud_idempotency.go` | In the API router's chain: a body cap per route before `Enforce` (413), a token bucket per authenticated principal for mutating requests after it (429, per pod, in memory). `Idempotency-Key` on a cloud create: one create per key and project, a replay answers the resource (collection `cloudIdempotency`). | Implemented (tests only) |
 | OIDC discovery | `internal/oidc/oidc.go` | Discovers the configured realms (customer, admin, admin API). | Implemented |
 | Config | `internal/config/config.go` | koanf config: auth realms, ports `8080`/`8081`, `PROXCLOUD_*` env overrides. | Implemented |
 | Account | `internal/platform/account/account.go`, `account_apikeys.go`, `dto.go` | `POST /user` creates or refreshes the user from the token claims; personal access keys. | Implemented |

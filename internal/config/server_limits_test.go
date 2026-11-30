@@ -1,0 +1,69 @@
+package config
+
+import (
+	"testing"
+	"time"
+)
+
+// The limits and the shutdown budget have defaults that are on, and every one of them can be set or switched off.
+func TestServerLimitsAndPoolSettings(t *testing.T) {
+	base := func(t *testing.T) {
+		t.Setenv("PROXCLOUD_CONFIG_FILE", t.TempDir()+"/absent")
+		t.Setenv("PROXCLOUD_DB_URL", "postgres://primary/db")
+		t.Setenv("PROXCLOUD_JOBS_RABBIT_FANOUT", "")
+	}
+	t.Run("defaults", func(t *testing.T) {
+		base(t)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Server.MaxBodyBytes != 1<<20 || c.Server.WriteRatePerMinute != 600 || c.Server.WriteBurst != 300 {
+			t.Fatalf("limits = %+v", c.Server)
+		}
+		// The grace has to cover a server create (15 minutes) with room to answer.
+		if c.Server.ShutdownDelay != 5*time.Second || c.Server.ShutdownGrace != 16*time.Minute {
+			t.Fatalf("shutdown = %s, %s", c.Server.ShutdownDelay, c.Server.ShutdownGrace)
+		}
+		if c.DB.MaxConns != 0 || c.DB.MaxConnIdleTime != 5*time.Minute || c.DB.MaxConnLifetime != time.Hour || c.Jobs.SyncProjectTimeout != 5*time.Minute {
+			t.Fatalf("pool = %+v, sync project timeout = %s", c.DB, c.Jobs.SyncProjectTimeout)
+		}
+	})
+	t.Run("set", func(t *testing.T) {
+		base(t)
+		for k, v := range map[string]string{
+			"PROXCLOUD_SERVER_MAX_BODY_BYTES": "0", "PROXCLOUD_SERVER_WRITE_RATE_PER_MINUTE": "0", "PROXCLOUD_SERVER_WRITE_BURST": "7",
+			"PROXCLOUD_SERVER_SHUTDOWN_DELAY": "0s", "PROXCLOUD_SERVER_SHUTDOWN_GRACE": "90s",
+			"PROXCLOUD_DB_MAX_CONNS": "50", "PROXCLOUD_DB_MAX_CONN_IDLE_TIME": "1m", "PROXCLOUD_DB_MAX_CONN_LIFETIME": "30m",
+			"PROXCLOUD_JOBS_SYNC_PROJECT_TIMEOUT": "0",
+		} {
+			t.Setenv(k, v)
+		}
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Server.MaxBodyBytes != 0 || c.Server.WriteRatePerMinute != 0 || c.Server.WriteBurst != 7 || c.Server.ShutdownDelay != 0 || c.Server.ShutdownGrace != 90*time.Second {
+			t.Fatalf("server = %+v", c.Server)
+		}
+		if c.DB.MaxConns != 50 || c.DB.MaxConnIdleTime != time.Minute || c.DB.MaxConnLifetime != 30*time.Minute || c.Jobs.SyncProjectTimeout != 0 {
+			t.Fatalf("pool = %+v, sync project timeout = %s", c.DB, c.Jobs.SyncProjectTimeout)
+		}
+	})
+	for k, v := range map[string]string{
+		"PROXCLOUD_SERVER_MAX_BODY_BYTES": "-1", "PROXCLOUD_SERVER_WRITE_RATE_PER_MINUTE": "many", "PROXCLOUD_DB_MAX_CONNS": "-5",
+		"PROXCLOUD_SERVER_SHUTDOWN_GRACE": "3h", "PROXCLOUD_SERVER_SHUTDOWN_DELAY": "-1s", "PROXCLOUD_DB_MAX_CONN_LIFETIME": "soon",
+	} {
+		t.Run("refused "+k+"="+v, func(t *testing.T) {
+			base(t)
+			t.Setenv(k, v)
+			c, err := Load()
+			if err == nil {
+				err = c.Validate()
+			}
+			if err == nil {
+				t.Fatal("a setting that cannot be meant was accepted")
+			}
+		})
+	}
+}

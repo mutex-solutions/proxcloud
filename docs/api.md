@@ -40,6 +40,28 @@ envelope (`pkg/httpx/response.go`):
 - A few endpoints return a bare object/list with no envelope (e.g.
   `account/details`, some affiliate reads) via `Raw`.
 
+### Creating a resource once: `Idempotency-Key`
+
+`POST /api/v1/project/{id}/cloud` (every resource type) takes an optional request header `Idempotency-Key`: 1 to
+255 printable ASCII characters without spaces, chosen by the client, one per thing it wants created (a UUID). A
+create is not safe to repeat blindly: a client whose connection dropped while a server was being built does not
+know whether the server exists. With the header:
+
+| The key was… | Answer |
+|---|---|
+| never seen in this project | the create runs |
+| used by a request that still runs | `409`, `Retry-After: 10`; nothing is created |
+| used by a create that succeeded, same body | the status of the first answer and the resource it created **as it is now**, with the response header `Idempotency-Replayed: true`; nothing is created |
+| used with a different body | `422` |
+| used by a create that failed | the create runs again (a failure frees the key) |
+| used by a create whose resource was deleted since | `409` |
+
+A key is kept per project for 24 hours after a successful create, and for 30 minutes when its request never
+finished (the API pod was restarted): until then a retry is answered `409`. What is stored is a hash of the key, a
+hash of the body, the status and the resource's id, never the body or the answer. A replay therefore answers the
+resource's row: a secret that a create shows once (a generated private key) is not shown again. Without the header
+a create behaves as before. A create body is at most 1 MiB (`413`).
+
 ### Pagination
 
 Two paging shapes coexist under the `paging` field:
@@ -1416,6 +1438,9 @@ in the admin console.
 | `403` | Authenticated but not authorized — e.g. wrong realm at the Admin API gate, or an MCP principal whose realm has no toolset. |
 | `404` | Resource not found. |
 | `409` | Conflict — e.g. creating a resource that already exists, or a project `/init` cannot bring up. |
+| `413` | The request body is larger than the route accepts (1 MiB unless the route has its own bound, see [configuration.md](configuration.md#server)). |
+| `422` | An `Idempotency-Key` was sent again with a different request body. |
+| `429` | Too many mutating requests from this principal; `Retry-After` says when to try again ([configuration.md](configuration.md#server)). |
 | `501` | The endpoint exists but the capability is **not enabled / not configured in this deployment** — the code path drives a subsystem (cloud orchestration, an external provider) that this deployment has not wired up. It is a deliberate "not implemented here" response, not a runtime error. |
 
 The customer API error envelope is `{"errors": {"code", "message"}}`; an error a

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -117,7 +118,7 @@ func run() error {
 	stopPlatformRuns := func() {}
 
 	// PostgreSQL: the primary datastore.
-	pg, err := pgdoc.Connect(ctx, cfg.DB.URL)
+	pg, err := pgdoc.ConnectWith(ctx, cfg.DB.URL, pgdoc.PoolOptions{MaxConns: cfg.DB.MaxConns, MaxConnIdleTime: cfg.DB.MaxConnIdleTime, MaxConnLifetime: cfg.DB.MaxConnLifetime})
 	if err != nil {
 		return fmt.Errorf("postgres: %w", err)
 	}
@@ -409,6 +410,8 @@ func run() error {
 	projectH.SetPublicIPs(publicIPRepo)
 	// What a server that is still being built holds of its project's quota (pgdoc `pveQuotaReservation`).
 	projectH.SetPVEReservations(project.NewPVEReservationRepo(pg))
+	// Creates that carried an Idempotency-Key (pgdoc `cloudIdempotency`).
+	projectH.SetIdempotency(pg.C("cloudIdempotency"))
 	// Kamaji Managed Kubernetes — enables kamaji provisioning + the KUBERNETES_CLUSTER write
 	// surface (Application CRs on the provider's management cluster). The sync job's orphan sweep
 	// uses the same factory: it releases a deleted cluster's PVE tokens and addresses.
@@ -690,6 +693,7 @@ func run() error {
 	syncJob := syncjob.New(projectRepo, esSvc, cloudRepo, log).
 		WithPublicIPs(publicIPRepo.ForProject, publicIPRepo.ReleaseNIC).
 		WithPublicIPInventory(publicIPRepo).
+		WithProjectTimeout(cfg.Jobs.SyncProjectTimeout).
 		WithKamajiFactory(kamajiFactory).
 		WithAudit(auditSvc).
 		WithPVEIncidents(incidentRepo).
@@ -1313,7 +1317,7 @@ func run() error {
 	if cfg.Jobs.SchedulerEnabled {
 		log.Warn("scheduled jobs ENABLED (charge cron + cloud metrics) — bills will be charged on a timer")
 		sched.Start()
-		defer sched.Stop()
+		defer sched.Stop() // an error return; a signal goes through sched.Shutdown below
 	} else {
 		log.Info("scheduled jobs are wired but NOT started (set PROXCLOUD_JOBS_SCHEDULER_ENABLED=true to enable)")
 	}
@@ -1542,14 +1546,22 @@ func run() error {
 	})
 
 	appSrv := &http.Server{
-		Addr:              fmt.Sprintf(":%d", cfg.Server.Port),
-		Handler:           server.AppRouter(log, corsOrigins, authn, acct, orgH, roleH, orgAuditH, billingH, billingCfgH, projectH, pcfgH, featureH, promotionH, affiliateH, catalogH, orderH, inviteH, adminH, adminAPIH, sseH, jobH, mcpH, ssoH),
+		Addr: fmt.Sprintf(":%d", cfg.Server.Port),
+		Handler: server.AppRouter(log, corsOrigins, authn, acct, orgH, roleH, orgAuditH, billingH, billingCfgH, projectH, pcfgH, featureH, promotionH, affiliateH, catalogH, orderH, inviteH, adminH, adminAPIH, sseH, jobH, mcpH, ssoH,
+			server.Limits{MaxBodyBytes: cfg.Server.MaxBodyBytes, WriteRatePerMinute: cfg.Server.WriteRatePerMinute, WriteBurst: cfg.Server.WriteBurst}),
 		ReadHeaderTimeout: 10 * time.Second,
+		// No ReadTimeout and no WriteTimeout: they are per connection, not per request, and would cut every event
+		// stream, console session, object transfer and server create that outlives them. A slow client is held to
+		// the header timeout, the idle timeout and the body cap instead.
+		IdleTimeout:    120 * time.Second,
+		MaxHeaderBytes: 64 << 10,
 	}
 	mgmtSrv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.Management.Port),
 		Handler:           server.MgmtRouter(h, jobsDebug, billingCB),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
 	}
 
 	errCh := make(chan error, 3)
@@ -1585,17 +1597,73 @@ func run() error {
 	case sig := <-stop:
 		log.Info("shutting down", "signal", sig.String())
 	}
+	// Shutdown, in the order that loses nothing (docs/architecture.md, "Shutdown"):
+	//  1. readiness goes DOWN, and the pod waits for the endpoint removal to reach every proxy, still serving;
+	//  2. the platform runner hands its job back;
+	//  3. within ONE budget, side by side: the HTTP servers stop taking connections and let the requests that run
+	//     finish (a server create takes up to 15 minutes; one that is cut leaves a VM for the sweep), and the
+	//     scheduler stops firing, lets its runs finish for a while, then cancels them;
+	//  4. the deferred stops (job worker, runners) and the database close follow as run returns.
+	// A second signal ends the wait at once.
+	h.Drain()
+	log.Info("shutdown: not ready; waiting for the endpoints to update", "delay", cfg.Server.ShutdownDelay.String())
+	select {
+	case <-time.After(cfg.Server.ShutdownDelay):
+	case sig := <-stop:
+		log.Warn("shutdown: second signal, not waiting", "signal", sig.String())
+	}
 	stopPlatformRuns()
 
-	sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	sctx, cancel := context.WithTimeout(context.Background(), max(cfg.Server.ShutdownGrace, time.Second))
 	defer cancel()
-	_ = appSrv.Shutdown(sctx)
-	_ = mgmtSrv.Shutdown(sctx)
-	if csiSrv != nil {
-		_ = csiSrv.Shutdown(sctx)
+	go func() {
+		select {
+		case sig := <-stop:
+			log.Warn("shutdown: second signal, ending the drain", "signal", sig.String())
+			cancel()
+		case <-sctx.Done():
+		}
+	}()
+	var drain sync.WaitGroup
+	shut := func(name string, srv *http.Server) {
+		drain.Add(1)
+		go func() {
+			defer drain.Done()
+			if err := srv.Shutdown(sctx); err != nil {
+				// Requests still ran when the budget ended: close them rather than hang the exit.
+				log.Warn("shutdown: requests were still running when the grace ended; closing them", "server", name, "err", err)
+				_ = srv.Close()
+			}
+		}()
 	}
+	shut("app", appSrv)
+	if csiSrv != nil {
+		shut("csi-gateway", csiSrv)
+	}
+	if cfg.Jobs.SchedulerEnabled {
+		drain.Add(1)
+		go func() {
+			defer drain.Done()
+			// Scheduled jobs are sweeps that pick up where they left off: they get a short time to finish, not the
+			// whole grace, then their contexts are cancelled.
+			jctx, jcancel := context.WithTimeout(sctx, min(cfg.Server.ShutdownGrace, schedulerDrain))
+			defer jcancel()
+			if !sched.Shutdown(jctx) {
+				log.Warn("shutdown: a scheduled job did not return after it was cancelled")
+			}
+		}()
+	}
+	drain.Wait()
+	// Last: the probes answer until the work is drained, so the kubelet sees a live pod throughout.
+	mctx, mcancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer mcancel()
+	_ = mgmtSrv.Shutdown(mctx)
+	log.Info("shutdown: drained")
 	return nil
 }
+
+// schedulerDrain is how long running scheduled jobs get to finish at shutdown before they are cancelled.
+const schedulerDrain = 30 * time.Second
 
 // registerJobs wires the charge cron (minutely/hourly/monthly) + the usage metrics job
 // with the verified cron specs + lock names/durations. The charge crons
@@ -1693,7 +1761,7 @@ func registerJobs(sched *scheduler.Scheduler, billingProvider string, chargeDisp
 				log.Info("bills collected via card", "paid", n)
 			}
 		}},
-		{Name: "servicesSync", Spec: scheduler.ServicesSyncSpec, AtMostFor: 10 * time.Minute, AtLeastFor: 30 * time.Second, Fn: func(ctx context.Context) {
+		{Name: "servicesSync", Spec: scheduler.ServicesSyncSpec, AtMostFor: 14 * time.Minute, AtLeastFor: 30 * time.Second, Fn: func(ctx context.Context) {
 			if n, err := sync.Run(ctx); err != nil {
 				log.Error("services sync job", "err", err)
 			} else if n > 0 {

@@ -34,6 +34,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     On the operator realm `accessTokenLifespan` is now set to 300 s explicitly (Keycloak's `master` default is
     60 s). The operator client `proxcloud-admin` keeps the password grant, because `deploy/seed/seed-operator.py`
     signs in with it.
+- **API: new limits, on by default. Check them against how you use the API before you upgrade.**
+  - *Request bodies are capped at 1 MiB* (`PROXCLOUD_SERVER_MAX_BODY_BYTES`; `0` = off). The routes that take more
+    keep their own bound: bucket object uploads, template build contexts, bank transfer proofs, and the operator
+    surfaces (`/api/v1/admin/**`, `/admin-api/v1/**`: 16 MiB). A larger body is answered `413`. A create
+    (`POST /project/{id}/cloud`) over 1 MiB, which was passed on before, is refused.
+  - *Mutating requests are rate limited per principal*: 600 a minute with a burst of 300, per API pod
+    (`PROXCLOUD_SERVER_WRITE_RATE_PER_MINUTE`, `PROXCLOUD_SERVER_WRITE_BURST`; rate `0` = off). Past it the answer
+    is `429` with `Retry-After`. The sandbox API (`/e2b`) is not limited. An automation that sends more than 10 writes a second for longer than half a
+    minute under one credential has to slow down, or the limit be raised.
+  - *The primary pool opens up to 20 connections per API pod* (`PROXCLOUD_DB_MAX_CONNS`), where it opened the
+    larger of 4 and the CPU count. With many pods, check PostgreSQL's `max_connections`: pods × 24.
+- **API pods take up to 16 minutes to stop.** A stopping pod now waits for the requests that run, a server create
+  among them (up to 15 minutes), instead of exiting after 15 seconds. The chart sets
+  `terminationGracePeriodSeconds: 995` (`api.shutdown.delaySeconds` + `api.shutdown.graceSeconds` + 30) and the
+  Compose file `stop_grace_period: 17m`. A rollout takes as long as the longest request in flight on each pod;
+  with nothing in flight it takes the 5 seconds of the readiness delay. Lower `api.shutdown.graceSeconds`
+  (`PROXCLOUD_SERVER_SHUTDOWN_GRACE`) to trade that for creates that are cut (their VM is removed by the sync). A
+  deployment that sets its own grace period must raise it to match.
+- **A scheduled job that runs longer than its lock is now cancelled at that point.** Each run gets a deadline of
+  its lock's `atMostFor` less 10 seconds, and logs `scheduled job hit its time limit and was cancelled` when it is
+  cut. Before, it ran on while a second pod could start the same job. On a site where a job regularly needs longer
+  (many projects), that line appears at every run: the services sync now has 14 minutes (was 10), bounds each
+  project at 5 minutes (`PROXCLOUD_JOBS_SYNC_PROJECT_TIMEOUT`) and rotates where it starts, so no project is left
+  out every time; the per-minute Proxmox state sampler keeps its 2 minutes and does not rotate.
+- **A new collection, `cloudIdempotency`**, created on first use. A portal rolled back ignores it.
+
 - **Proxmox: a VM someone puts into a project pool by hand is no longer adopted by itself.** The portal tags every
   VM it makes with `proxcloud`. From this release the sync writes a row for a pool VM without that tag only if the
   VM already has one, so every server that has a row at the upgrade keeps it, whatever its tags, and nothing changes
@@ -75,6 +101,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   0.12.0's upgrade notes say.
 
 ### Added
+
+- **`Idempotency-Key` on `POST /api/v1/project/{id}/cloud`.** An optional header that makes a create safe to
+  retry: the same key and body answer with the resource the first request created instead of creating a second one,
+  a request beside one that still runs gets `409`, the key with another body `422`, and a failed create frees its
+  key. Kept 24 hours per project; only hashes, the status and the resource id are stored
+  ([api.md](docs/api.md#creating-a-resource-once-idempotency-key)). The consoles do not send it yet.
 
 - **Functions are offered on the managed platform: the BOM pins sandbox chart 0.2.1, and they are off until an
   operator ticks them** ([managed-services.md](docs/managed-services.md#functions-on-the-sandbox-machines),
@@ -334,6 +366,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **API shutdown order.** Readiness goes `DOWN` first and the pod keeps serving for 5 seconds; then the listeners
+  drain and the scheduler stops, within one budget of 16 minutes; the management listener, whose probes the
+  kubelet reads, closes last. Running scheduled jobs get 30 seconds and are then cancelled
+  ([architecture.md](docs/architecture.md#shutdown)).
+
+- **The scheduler's locks use the database's clock.** `ShedLock.Now` is the pod's clock corrected by the
+  difference to PostgreSQL's, measured once a minute; the scheduler, `Wait`, `Hold` and the SDN lock use it. Two
+  pods whose clocks differ no longer disagree on when a lock ends.
+
+- **The API listeners have an idle timeout (120 s) and a header size cap (64 KiB).** No read or write timeout:
+  both would cut event streams, console sessions, transfers and creates.
+
 - **Proxmox: a server create whose root disk cannot be grown now fails, and one whose VM does not start says so.**
   Before, both were swallowed: the create answered 200 with a server that had the template's disk, or was stopped. A
   failed grow now fails the create and destroys the VM; a disk that is already as large as asked (a project image
@@ -470,6 +514,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on a lab by this change.
 
 ### Fixed
+
+- **An object download no longer holds the whole object in memory.** `GET /api/v1/download/{token}`, reached with
+  a token alone, read the object into memory before answering; a few large downloads at once could take the API
+  pod down. The object is now copied to the client as it is read from the store, with its `Content-Length`.
+
+- **Request bodies had no upper bound.** About 130 handlers decoded JSON from a body of any size, and the Admin
+  API read a signed request's whole body before checking its signature. See the upgrade notes for the cap.
+
+- **Scheduled jobs had no deadline and did not stop with the process.** A job ran on `context.Background()`: one
+  that hung held nothing back when its lock ran out, and a pod told to stop exited under it. See the upgrade notes.
+
+- **The PostgreSQL pool was left at the driver's default size** (4 on a small pod), which every request, job and
+  lock waiter shared. It is now 20 by default and configurable, with an idle time and a lifetime
+  ([configuration.md](docs/configuration.md#postgresql-required)).
 
 - **Proxmox: a server create interrupted half way no longer leaves a billable, startable half-built server.** The
   create runs inside one API request; a pod restart or an OOM kill in the middle left a clone with the template's

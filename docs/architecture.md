@@ -158,7 +158,7 @@ A single middleware chain wraps every request, in order:
 
 ```mermaid
 flowchart LR
-    REQ[request] --> RID[RequestID] --> REC[Recoverer] --> CORS[CORS + preflight] --> ENF[auth.Enforce] --> MUX{route}
+    REQ[request] --> RID[RequestID] --> REC[Recoverer] --> CORS[CORS + preflight] --> BODY[body cap] --> ENF[auth.Enforce] --> RATE[write rate limit] --> MUX{route}
     MUX --> API["/api/v1/*"]
     MUX --> ADM["/admin-api/v1/*"]
     MUX --> MCP["/mcp"]
@@ -171,6 +171,12 @@ flowchart LR
   **before** auth runs, so preflight never 401s. Allowed origins are derived from
   the configured UI/admin base URLs plus an optional `PROXCLOUD_CORS_ALLOWED_ORIGINS`
   list.
+- **Body cap** (`internal/server/limits.go`) — a request body over its route's cap is answered `413` before
+  anything reads it; it sits before auth because a signed request's body is read to verify it. 1 MiB by default,
+  with the routes that take more listed in `bodyLimits` (uploads, the operator surfaces).
+- **Write rate limit** — after auth, a token bucket per principal for `POST`/`PUT`/`PATCH`/`DELETE`, per pod and in
+  memory; `429` with `Retry-After`. Reads and unidentified callers are not limited
+  ([configuration.md](configuration.md#server)).
 - **auth.Enforce** — the gate. Public paths pass through (a valid token is still
   parsed if present, since some public DTOs vary by auth); every other request
   needs a valid credential or gets a `401` with an empty body and
@@ -195,6 +201,23 @@ checks: a token in the URL (download, VM seed, console), the MCP handler's own
 gate, a sandbox provider's `proxyWakeToken` (the wake call), or a project's `e2b_`
 sandbox API key. `/api/v1/admin/job/` is not public: the gate requires an admin
 credential there.
+
+### Shutdown
+
+On `SIGTERM` (`cmd/api/main.go`, the end of `run`), in the order that loses nothing:
+
+1. Readiness answers `DOWN` (`health.Handler.Drain`; liveness stays `UP`), and the pod waits
+   `PROXCLOUD_SERVER_SHUTDOWN_DELAY` (5 s) while it still serves, so the endpoint removal reaches every proxy
+   before a connection is refused.
+2. The platform runner hands its job back.
+3. Within one budget, `PROXCLOUD_SERVER_SHUTDOWN_GRACE` (16 minutes), side by side: the API and CSI gateway
+   listeners stop taking connections and let running requests finish (a server create runs inside one request for
+   up to 15 minutes); the scheduler stops firing, gives its running jobs 30 seconds, then cancels their contexts
+   and waits for them to return. Requests still running when the budget ends are closed.
+4. The management listener closes last, so the probes answer throughout; the deferred stops (the durable job
+   worker, the runners) and the database close follow.
+
+A second signal ends the wait at once. Before this order the process gave everything 15 seconds while still ready.
 
 ### Management router (`:8081`)
 
