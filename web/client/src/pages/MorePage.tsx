@@ -91,7 +91,15 @@ export default function MorePage() {
     <div className="flex h-[calc(100vh-var(--navbar-height)-3rem)] min-h-[420px] flex-col">
       <PageHeader title={title} eyebrow="More" />
       <div className="min-h-0 flex-1 overflow-hidden rounded-xl border bg-card shadow-card">
-        <iframe title={title} src={url} className="size-full border-0" />
+        {/* Operator-configured page from another site: scripts, forms and popups work, but it cannot
+            navigate the console's own tab, and it is not told which console page embedded it. */}
+        <iframe
+          title={title}
+          src={url}
+          className="size-full border-0"
+          sandbox="allow-scripts allow-forms allow-same-origin allow-popups"
+          referrerPolicy="no-referrer"
+        />
       </div>
     </div>
   )

@@ -43,6 +43,15 @@ spec:
               value: {{ $realm.issuer | quote }}
             - name: PROXCLOUD_OAUTH2_CLIENT_ID
               value: {{ $realm.clientId | quote }}
+            {{- if $v.allowInsecureAuth }}
+            # A console on plain HTTP: sign in without PKCE instead of refusing to sign in.
+            - name: PROXCLOUD_ALLOW_INSECURE_AUTH
+              value: "true"
+            {{- end }}
+            {{- with $v.cspConnectSrc }}
+            - name: PROXCLOUD_CSP_CONNECT_SRC
+              value: {{ join " " . | quote }}
+            {{- end }}
           livenessProbe:
             httpGet:
               path: /

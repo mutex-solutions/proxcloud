@@ -9,21 +9,8 @@
     <meta name="theme-color" content="#F1F0EA" />
     <title>ProxCloud Console</title>
     <script src="/config.js"></script>
-    <script>
-      // Pre-paint theme init: proxcloud.theme = "light" | "dark" | absent(system).
-      // Must run synchronously before the app bundle so there is no flash.
-      (function () {
-        try {
-          var t = localStorage.getItem("proxcloud.theme");
-          var dark =
-            t === "dark" ||
-            (t !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-          document.documentElement.classList.toggle("dark", dark);
-          var meta = document.querySelector('meta[name="theme-color"]:not([media])');
-          if (meta) meta.setAttribute("content", dark ? "#0D0D0C" : "#F1F0EA");
-        } catch (e) {}
-      })();
-    </script>
+    <!-- Pre-paint theme init. Render-blocking on purpose (no defer/async), and a file so the CSP needs no 'unsafe-inline'. -->
+    <script src="/theme-init.js"></script>
   </head>
   <body>
     <div id="root"></div>

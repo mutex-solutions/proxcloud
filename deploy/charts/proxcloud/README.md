@@ -148,8 +148,11 @@ keycloakx:
 ```
 
 Add `tls` blocks for HTTPS. On plain HTTP to a host other than `localhost`, set
-`keycloakConfigCli.sslRequired: none` and `keycloakConfigCli.requirePkce: false`:
-a browser has no WebCrypto outside a secure context, so PKCE cannot work there.
+`keycloakConfigCli.sslRequired: none`, `keycloakConfigCli.requirePkce: false`,
+`ui.allowInsecureAuth: true` and `admin.allowInsecureAuth: true`:
+a browser has no WebCrypto outside a secure context, so PKCE cannot work there, and
+without the last two the consoles refuse to sign in over plain HTTP
+([configuration](../../../docs/configuration.md#consoles-browser-runtime)).
 
 ## Production install
 

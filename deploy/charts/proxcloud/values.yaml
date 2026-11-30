@@ -214,6 +214,14 @@ ui:
   # Browser-facing API URL baked into the SPA runtime config. Empty derives
   # <api.selfUrls.api>/api/v1 (or a relative /api/v1 when that is unset too).
   apiUrl: ""
+  # Only for a console served on plain HTTP outside localhost: no secure context, so the browser
+  # cannot do PKCE and the console refuses to sign in. true signs in without PKCE instead
+  # (set keycloakConfigCli.requirePkce: false with it). Keep false behind TLS.
+  allowInsecureAuth: false
+  # More origins for connect-src of the console's Content-Security-Policy, which already names
+  # its own origin, the API (and its WebSocket form) and the issuer: e.g. an external identity
+  # provider whose token endpoint is on another host than its issuer.
+  cspConnectSrc: []
   service:
     type: ClusterIP
     port: 80
@@ -237,6 +245,9 @@ admin:
   replicas: 1
   port: 80
   apiUrl: ""
+  # As ui.allowInsecureAuth and ui.cspConnectSrc, for the operator console.
+  allowInsecureAuth: false
+  cspConnectSrc: []
   service:
     type: ClusterIP
     port: 80

@@ -12,6 +12,9 @@ FROM nginx:1.30.7-alpine
 # CVE-2026-9947; libxml2: CVE-2026-86144); a fresh base pull alone may still
 # carry the earlier Alpine package revision.
 RUN apk upgrade --no-cache libxslt libxml2
+# The entrypoint writes a different Content-Security-Policy and Permissions-Policy for each console.
+ARG APP
+ENV PROXCLOUD_APP=${APP}
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist /usr/share/nginx/html
 COPY docker-entrypoint.sh /docker-entrypoint-proxcloud.sh

@@ -265,6 +265,62 @@ which the chart injects into the pod as the `PROXCLOUD_MAIL_*` env vars above
 (see `deploy/charts/proxcloud/templates/api/deployment.yaml`). Nothing about mail
 renders into `application.yml`.
 
+### Consoles (browser runtime)
+
+The two console images (`proxcloud-web`, `proxcloud-admin`) are static bundles behind nginx. Their
+entrypoint (`web/docker-entrypoint.sh`) writes `/config.js` (`window.__PROXCLOUD__`) and the
+response headers from the container's environment at start. Nothing here is a secret: the browser
+reads all of it.
+
+| Concern | env | helm (`ui.*` / `admin.*`) | Default | Meaning |
+|---------|-----|------|---------|---------|
+| API URL | `PROXCLOUD_API_URL` (or `PROXCLOUD_API_HOST` + `PROXCLOUD_API_PREFIX`) | `apiUrl` | `<api.selfUrls.api>/api/v1` | Where the console calls the API. |
+| Issuer | `PROXCLOUD_OAUTH2_ISSUER` | `auth.main.issuer` / `auth.admin.issuer` | — | The realm the console signs in against. |
+| Client | `PROXCLOUD_OAUTH2_CLIENT_ID` | `auth.main.clientId` / `auth.admin.clientId` | `proxcloud-ui` / `proxcloud-admin` | Its public client. |
+| Scope | `PROXCLOUD_OAUTH2_SCOPE` | — | `openid profile email` | Requested scopes. |
+| Sign-in on plain HTTP | `PROXCLOUD_ALLOW_INSECURE_AUTH` | `allowInsecureAuth` | `false` | See below. |
+| More API origins | `PROXCLOUD_CSP_CONNECT_SRC` | `cspConnectSrc` (list) | — | Space-separated origins added to `connect-src` of the policy below. |
+
+**Sign-in needs HTTPS.** The consoles sign in with the authorization code flow and PKCE. A browser
+only has WebCrypto in a secure context: `https://`, or `http://localhost`. Opened over plain HTTP
+on any other address, a console shows "This console must be served over HTTPS" and does not start
+a sign-in. `PROXCLOUD_ALLOW_INSECURE_AUTH=true` is the explicit exception for a lab on plain HTTP:
+the console then signs in **without PKCE**, so the realm's clients must not require it
+(`keycloakConfigCli.requirePkce: false`, `sslRequired: none`). The installer sets all three for
+`ingress.tls: none`, and the development `docker-compose.yml` sets the flag so that
+`PROXCLOUD_HOST=<lan address>` keeps working. It has no effect on `https://` or `localhost`.
+
+**The session lives in the tab.** Tokens are kept in `sessionStorage`: closing the tab ends the
+console's session, and a new tab signs in again through the identity provider's own session (a
+redirect, no password). When the API answers `401` the console renews the session once with its
+refresh token and repeats the request; when the renewal is refused, the login page shows.
+
+**Response headers.** Every response carries `X-Content-Type-Options: nosniff`,
+`Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: DENY`, a
+`Permissions-Policy` (no camera, microphone or geolocation; `payment` for the customer console
+only) and a `Content-Security-Policy`:
+
+- scripts: the image's own files only (no inline script, no `eval`), plus Stripe.js and the
+  Airwallex SDK on the customer console;
+- `connect-src`: the console's origin, the API origin and its `ws`/`wss` form (the server
+  console), the issuer origin, the payment providers, and `PROXCLOUD_CSP_CONNECT_SRC`. Set that one
+  when an external identity provider serves its token or userinfo endpoint from another host than
+  its issuer, or when the API's public URL (`api.selfUrls.api`) is not on the host of `apiUrl`;
+- frames: the customer console may embed any `https:` page, because custom menu items are pages
+  an operator chooses (the frame is sandboxed); the operator console embeds nothing external.
+  Neither console can be framed by any site (`frame-ancestors 'none'`);
+- images: the console's origin and any `https:` site (avatars, a configured logo); styles allow
+  inline `style` attributes, which the charts need.
+
+With `PROXCLOUD_ALLOW_INSECURE_AUTH=true`, `http:` pages and images are allowed as well.
+`index.html` is served `Cache-Control: no-cache` and the content-hashed files under `/assets/`
+as immutable, so a deploy reaches open browsers at their next navigation.
+
+**HSTS is not set by the consoles.** Their nginx speaks plain HTTP behind whatever terminates TLS,
+and that is where `Strict-Transport-Security` belongs: for example
+`nginx.ingress.kubernetes.io/hsts` on ingress-nginx, or a `headers` middleware with `stsSeconds`
+on Traefik, through `ui.ingress.annotations` / `admin.ingress.annotations`.
+
 ### Feature set
 
 The available feature set is a fixed list in code (`internal/platform/feature`:

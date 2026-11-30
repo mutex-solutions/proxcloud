@@ -183,7 +183,7 @@ installer/.venv/bin/python installer/tests/test_identity_migration.py   # stage 
 
 ### Access over plain HTTP
 
-`ingress.tls: none` is for a lab or a management network you trust. A browser has no WebCrypto outside a secure context, so the consoles log in without PKCE and the installer stops requiring it on the Keycloak clients; credentials cross the network in the clear. Use `acme` or a TLS Secret on anything else.
+`ingress.tls: none` is for a lab or a management network you trust. A browser has no WebCrypto outside a secure context, so the consoles would refuse to sign in: the installer sets `allowInsecureAuth` on both consoles, which makes them log in without PKCE, and stops requiring PKCE on the Keycloak clients; credentials cross the network in the clear. Use `acme` or a TLS Secret on anything else.
 
 ### Placement of the management cluster
 

@@ -9,6 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
+- **Consoles: sign-in needs HTTPS, sessions end with the tab, and the customer client loses the password grant.**
+  Four things an operator can notice after this upgrade
+  ([configuration.md](docs/configuration.md#consoles-browser-runtime)):
+  - **A console opened over plain HTTP on anything but `localhost` shows "This console must be served over HTTPS"**
+    and does not sign in. Before, it silently signed in without PKCE there. A site that is on plain HTTP on purpose
+    sets `PROXCLOUD_ALLOW_INSECURE_AUTH=true` on both console containers (chart: `ui.allowInsecureAuth` and
+    `admin.allowInsecureAuth`). The installer sets it for `ingress.tls: none`, and the development
+    `docker-compose.yml` sets it, so both keep working; a hand-written plain-HTTP deployment must add it.
+  - **Everyone signs in once more, and a new tab signs in by itself.** The session moved from `localStorage` to
+    `sessionStorage`: the upgrade drops the stored session, closing the tab ends it, and a second tab goes through
+    the identity provider's session (a redirect, no password).
+  - **The consoles send a Content-Security-Policy.** It allows the console's own files, the API and issuer origins
+    of its runtime configuration, and on the customer console Stripe, Airwallex and `https:` frames for custom menu
+    items. An external identity provider whose token endpoint is on another host than its issuer, or an API whose
+    public URL is not on the host of the console's API URL, needs that origin in `PROXCLOUD_CSP_CONNECT_SRC`
+    (chart: `ui.cspConnectSrc` / `admin.cspConnectSrc`), or sign-in and the server console fail with a blocked
+    request in the browser console. A custom menu item that points at the console's own pages no longer loads:
+    the consoles cannot be framed, by themselves included.
+  - **Realms the chart or the Compose install derives: no password grant on `proxcloud-ui`, refresh tokens rotate,
+    access tokens last five minutes.** Applied at the next `helm upgrade` / `proxcloud-up.sh upgrade`. A script that
+    took a customer token with `grant_type=password` and `client_id=proxcloud-ui` gets `unauthorized_client`: use a
+    personal API token instead. A client that keeps using one refresh token is refused at its second use.
+    On the operator realm `accessTokenLifespan` is now set to 300 s explicitly (Keycloak's `master` default is
+    60 s). The operator client `proxcloud-admin` keeps the password grant, because `deploy/seed/seed-operator.py`
+    signs in with it.
+
 - **A managed platform with sandboxes: its upgrade to this release's BOM replaces `sandbox-proxy` once, and streams
   open through it are cut once.** The BOM moves the sandbox chart `proxcloud-sandbox` from 0.1.0 to 0.2.1; the plan
   shows the row `workload/sandbox` (class `chart`) where a run built sandboxes, and the release row alone where none
@@ -433,6 +459,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   billed 75 of them: the reaper stopped the wakes at second 20 to 29 with no room, and every one with an image
   pulling); starts that served, 120, each billed exactly, with and without the sync; a suspend and a delete 3 s after
   the wake, with and without room.
+- **Consoles: browser security hardening** (both consoles; [configuration.md](docs/configuration.md#consoles-browser-runtime)).
+  - **Response headers.** The console images answered with `Cache-Control` only. They now send
+    `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `X-Frame-Options: DENY`, a `Permissions-Policy` and an
+    enforcing `Content-Security-Policy` on every response, error pages included, and no nginx version. The policy
+    is written at container start from the runtime origins, with `script-src 'self'` and no `'unsafe-inline'` for
+    scripts: the inline theme script of `index.html` became the file `/theme-init.js`. `index.html` is served
+    `Cache-Control: no-cache`; hashed assets stay immutable. HSTS belongs to whatever terminates TLS and is
+    documented, not sent.
+  - **Tokens are kept in `sessionStorage`, not `localStorage`**, and a session left in `localStorage` by an earlier
+    release is removed at load.
+  - **An expired or revoked session no longer leaves a console in which every request fails.** On a `401` the
+    console renews the session once with its refresh token (one renewal for all the requests that fail together)
+    and repeats the request; when the renewal is refused, or the identity provider refuses the automatic renewal,
+    the session is dropped and the login page shows.
+  - **PKCE is no longer switched off silently on an insecure origin** (upgrade notes above).
+  - **A render error or a stale tab after a deploy no longer ends in a white page.** An error boundary shows
+    "Something went wrong" with a Reload button, and reloads by itself, at most once a minute, when a chunk of the
+    previous build is gone.
+  - **`/config.js` is written with its values escaped**: a quote, a backslash or `<` in an environment variable can
+    no longer break out of the string.
+  - **Mock mode cannot be compiled into a production build**: it needs the Vite dev server as well as `VITE_MOCK=1`.
+  - The S3 keys and credentials queries are dropped from the query cache as soon as no page shows them; the custom
+    menu frame is sandboxed and sends no referrer; `shadcn` (a build-time CLI and stylesheet) moved to
+    `devDependencies`.
+- **Keycloak realms of the chart and the Compose install: the customer console's client no longer allows the
+  password grant, refresh tokens rotate (`revokeRefreshToken`, `refreshTokenMaxReuse: 0`) and access tokens last
+  300 s** (upgrade notes above).
 
 - **Two documentation sentences that had become false** (#511). `docs/managed-functions.md` said the policy that
   opens the internet for function pods was not in the sandbox chart; it is there since chart 0.2.0

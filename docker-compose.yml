@@ -142,6 +142,10 @@ services:
       PROXCLOUD_API_URL: http://${PROXCLOUD_HOST:-localhost}:8080/api/v1
       PROXCLOUD_OAUTH2_ISSUER: ${PROXCLOUD_OAUTH2_ISSUER:-http://${PROXCLOUD_HOST:-localhost}:8090/realms/proxcloud}
       PROXCLOUD_OAUTH2_CLIENT_ID: ${PROXCLOUD_OAUTH2_CLIENT_ID:-proxcloud-ui}
+      # Dev only: with PROXCLOUD_HOST set to a LAN address the console is on plain http outside
+      # localhost, which is no secure context (no WebCrypto, so no PKCE). true signs in without
+      # PKCE there; without it the console refuses to sign in. It changes nothing on localhost.
+      PROXCLOUD_ALLOW_INSECURE_AUTH: ${PROXCLOUD_ALLOW_INSECURE_AUTH:-true}
     ports:
       - "8082:80"
 
@@ -159,6 +163,7 @@ services:
       PROXCLOUD_API_URL: http://${PROXCLOUD_HOST:-localhost}:8080/api/v1
       PROXCLOUD_OAUTH2_ISSUER: ${PROXCLOUD_ADMIN_OAUTH2_ISSUER:-http://${PROXCLOUD_HOST:-localhost}:8090/realms/proxcloud}
       PROXCLOUD_OAUTH2_CLIENT_ID: ${PROXCLOUD_ADMIN_OAUTH2_CLIENT_ID:-proxcloud-admin}
+      PROXCLOUD_ALLOW_INSECURE_AUTH: ${PROXCLOUD_ALLOW_INSECURE_AUTH:-true}
     ports:
       - "8083:80"
 
