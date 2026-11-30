@@ -131,10 +131,11 @@ func (f *sgPVE) service(t *testing.T) *pve.Service {
 
 // sgRig is the project handler over a fresh database and the fake group, with the group's cache row in place.
 type sgRig struct {
-	t      *testing.T
-	fake   *sgPVE
-	router http.Handler
-	rowID  string
+	t       *testing.T
+	fake    *sgPVE
+	router  http.Handler
+	handler *project.Handler
+	rowID   string
 }
 
 func newSGRig(t *testing.T) *sgRig {
@@ -179,7 +180,7 @@ func newSGRigOn(t *testing.T, ps *pve.Service) (*sgRig, *pgdoc.DB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &sgRig{t: t, router: router, rowID: row.ID}, db
+	return &sgRig{t: t, router: router, handler: h, rowID: row.ID}, db
 }
 
 // act posts one action on the group and returns the status and the body.
@@ -221,7 +222,9 @@ func (g *sgRig) list() []sgListedRule {
 func TestSecurityGroupAddRuleRefusesWhatItCannotStore(t *testing.T) {
 	g := newSGRig(t)
 	for _, tt := range []struct{ name, data, want string }{
-		{"remote group", `{"direction":"ingress","protocol":"tcp","portRangeMin":22,"remoteGroupId":"ge93pznd"}`, "Unsupported rule field: remoteGroupId"},
+		{"remote group and CIDR", `{"protocol":"tcp","portRangeMin":22,"remoteGroupId":"ge93pznd","remoteIpPrefix":"10.0.0.0/24"}`, "A rule takes remoteIpPrefix or remoteGroupId, not both"},
+		{"remote group that is a set's name", `{"protocol":"tcp","portRangeMin":22,"remoteGroupId":"+dc/management"}`, "remoteGroupId must be the id of a security group of this project"},
+		{"remote group not text", `{"protocol":"tcp","portRangeMin":22,"remoteGroupId":7}`, "remoteGroupId must be a string"},
 		{"deny, log, priority", `{"protocol":"tcp","portRangeMin":23,"action":"DROP","log":"info","priority":1}`, "Unsupported rule field: action, log, priority"},
 		{"direction", `{"direction":"sideways"}`, "direction must be ingress or egress"},
 		{"protocol", `{"protocol":"bogus"}`, "protocol must be one of"},

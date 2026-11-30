@@ -110,8 +110,8 @@ func TestDownNodeRefusals(t *testing.T) {
 	if _, err := s.VnetInUse(ctx, "p1", "v1"); !errors.As(err, &ce) {
 		t.Fatalf("VnetInUse: err = %v, want a refusal: a VM that cannot be read may use it", err)
 	}
-	if _, err := s.SecurityGroupInUse(ctx, "p1", "g1"); !errors.As(err, &ce) {
-		t.Fatalf("SecurityGroupInUse: err = %v, want a refusal", err)
+	if _, err := s.groupUser(ctx, "p1", "g1", ""); !errors.As(err, &ce) {
+		t.Fatalf("groupUser: err = %v, want a refusal", err)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -35,7 +36,27 @@ const (
 )
 
 // kamajiReservation names a cluster's addresses in the allocation store.
-func kamajiReservation(clusterID string) string { return "k8s:" + clusterID }
+func kamajiReservation(clusterID string) string { return kamajiReservationPrefix + clusterID }
+
+const kamajiReservationPrefix = "k8s:"
+
+// kamajiWorkerAddresses picks the worker addresses out of a cluster's reservation: Reserve hands the addresses out
+// highest first and the cluster's create gives the first kamajiWorkerAddrs to the workers, the rest to its load
+// balancers. So the workers' are the highest kamajiWorkerAddrs of what the cluster holds.
+func kamajiWorkerAddresses(held []string) []string {
+	addrs := make([]netip.Addr, 0, len(held))
+	for _, ip := range held {
+		if a, err := netip.ParseAddr(ip); err == nil {
+			addrs = append(addrs, a)
+		}
+	}
+	slices.SortFunc(addrs, func(a, b netip.Addr) int { return b.Compare(a) })
+	out := make([]string, 0, kamajiWorkerAddrs)
+	for _, a := range addrs[:min(len(addrs), kamajiWorkerAddrs)] {
+		out = append(out, a.String())
+	}
+	return out
+}
 
 // kamajiCompute resolves the proxmox provider hosting a project's workers.
 func (h *Handler) kamajiCompute(ctx context.Context, p *Project, d kamaji.ClusterDefaults) (*externalservice.ExternalService, error) {
