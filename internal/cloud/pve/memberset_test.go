@@ -378,6 +378,9 @@ func TestProjectTeardownLeavesNoGroupAndNoSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.sets["gforeign-m"], g.setNote["gforeign-m"] = []IPSet{{CIDR: "10.9.0.1"}}, "st:p2:members:web"
+	// An image made from server app keeps its reference to web: an image names a group as a server does.
+	image := g.addVM(130, "app-image", "pc-p1")
+	image.template, image.rules = true, []FirewallRule{{Type: "group", Action: "gweb", Enable: 1}}
 	g.writes = nil
 	if err := g.s.DeleteProjectSecurityGroups(ctx, "p1"); err != nil {
 		t.Fatal(err)
@@ -698,5 +701,52 @@ func TestEveryGroupWriterTakesTheFirewallLock(t *testing.T) {
 		if !slices.Equal(g.locks, []string{"pve-firewall-svc"}) {
 			t.Errorf("%s took the locks %v, want the provider's firewall lock once", w.name, g.locks)
 		}
+	}
+}
+
+// Removing a cluster's worker firewall is refused before anything is written while a rule of another group allows
+// the cluster's workers: the delete of the group at its end would be refused, and the workers would have been left
+// without their firewall until the next sync put it back.
+func TestWorkerFirewallStaysWhileARuleNamesItsGroup(t *testing.T) {
+	ctx := context.Background()
+	g := newMemberRig(t)
+	worker := g.addVM(110, "c1-default-x", "pc-p1", "virtio=BC:24:11:00:00:10,bridge=v1")
+	worker.tags, worker.rules, worker.opts["enable"] = "proxcloud;"+WorkerTagPrefix+"c1", []FirewallRule{{Type: "group", Action: "gk8s", Enable: 1}}, 1
+	r := fromWeb()
+	r.Source = RemoteGroupRef("gk8s")
+	if err := g.s.SGAddRule(ctx, "p1", "gdb", r); err != nil {
+		t.Fatal(err)
+	}
+	g.writes = nil
+	wantConflict(t, g.s.UnsecureClusterWorkers(ctx, "p1", "c1"), "Delete that rule first")
+	if len(g.writes) != 0 {
+		t.Fatalf("a refused removal wrote %v", g.writes)
+	}
+}
+
+// A join and a leave that fail half way: an attach whose reference cannot be written lets no address in (the set
+// would admit a server that is not in the group), and a detach whose reference cannot be removed puts the address
+// back (the server is still in the group).
+func TestHalfDoneJoinAndLeave(t *testing.T) {
+	ctx := context.Background()
+	g := newMemberRig(t)
+	if err := g.s.SGAddRule(ctx, "p1", "gdb", fromWeb()); err != nil {
+		t.Fatal(err)
+	}
+	g.fail = func(m, p string) bool { return m == "POST" && p == "/nodes/pve1/qemu/102/firewall/rules" }
+	if err := g.s.AttachSecurityGroup(ctx, "p1", "102", "gweb"); err == nil {
+		t.Fatal("the attach went through without its reference")
+	}
+	if got := g.members("gweb"); !slices.Equal(got, []string{"10.0.0.11"}) {
+		t.Errorf("after an attach without its reference: members of web %v, want server app alone", got)
+	}
+	g.fail = func(m, p string) bool {
+		return m == "DELETE" && strings.HasPrefix(p, "/nodes/pve1/qemu/101/firewall/rules/")
+	}
+	if err := g.s.DetachSecurityGroup(ctx, "p1", "101", "gweb"); err == nil {
+		t.Fatal("the detach went through with its reference left")
+	}
+	if got := g.members("gweb"); !slices.Equal(got, []string{"10.0.0.11"}) {
+		t.Errorf("after a detach that left the reference: members of web %v, want server app back", got)
 	}
 }

@@ -230,6 +230,7 @@ type fakeVM struct {
 	tags       string // semicolon-separated, as PVE lists them
 	status     string // "" = running
 	node       string // "" = pve1; any other node is down
+	template   bool   // a project image (memberset_test.go)
 	cfg        VMConfig
 	opts       map[string]any
 	rules      []FirewallRule
@@ -341,7 +342,11 @@ func (f *sandboxFake) serve(w http.ResponseWriter, r *http.Request) {
 			if node == "" {
 				node = "pve1"
 			}
-			out = append(out, map[string]any{"type": "qemu", "vmid": id, "node": node, "name": vm.name, "pool": vm.pool, "status": status, "tags": vm.tags})
+			row := map[string]any{"type": "qemu", "vmid": id, "node": node, "name": vm.name, "pool": vm.pool, "status": status, "tags": vm.tags}
+			if vm.template {
+				row["template"] = 1
+			}
+			out = append(out, row)
 		}
 		reply(w, out)
 	case p == "/nodes":
