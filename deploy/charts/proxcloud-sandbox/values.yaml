@@ -93,8 +93,9 @@ functions:
 # main d26edd2e, the first whose sandbox-netguard reads a node's CiliumNodeConfig (shared mode needs it: an older one
 # never lets node-setup become Ready there); proxy: cmd/sandbox-proxy, the CI build of main fd0afa97, the first build
 # after the function mode (FUNCTION_DOMAIN; without it the binary serves sandboxes as before) and the function names
-# it shares with the portal were both on main. busybox as deploy/sandbox-cluster/registry.yaml, pause as the
-# installer's versions.yml.
+# it shares with the portal were both on main. That build ignores DRAIN_TIMEOUT (0.2.1) and drains 20 s: before the tag
+# proxcloud-sandbox-v0.2.1 the pin moves to the first main build that reads it. busybox as
+# deploy/sandbox-cluster/registry.yaml, pause as the installer's versions.yml.
 images:
   runtime: ghcr.io/mutex-solutions/proxcloud-sandbox-runtime:dev-d26edd2@sha256:cd4173bec686383ac25147f0851f7c1633b1ee8a2e68a3e061eea23f5d6873fb
   proxy: ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:dev-fd0afa9@sha256:e80c082ee158a7d98528ce45927a86c2bffe80bbce082f9ef0aa04db7f3cd0d0

@@ -10,7 +10,15 @@ domain: one address, one certificate), find a function by one cluster-wide list 
 function routes (functions.wakeURL) with PROXCLOUD_FUNCTION_WAKE_TOKEN, a second key of Secret sandbox-proxy-wake and a
 token of its own. The proxy reads its environment, the token and its roots once, when it starts, so the pod template
 carries what must replace the pods: a digest of the function settings and the token's version (never the token).
+
+A pod that stops (a rollout, an eviction, a drain) drains: for $preStop seconds after the delete it still accepts while
+the endpoints and MetalLB move off it, then on SIGTERM it closes its listener and lets the requests it holds, streams
+and WebSockets included, finish for up to $drain seconds (DRAIN_TIMEOUT). The grace period covers both and the last
+report; a request still open after the drain is cut. Without this every rollout cut every open stream 20 s after the
+SIGTERM and refused new connections for up to a second (spike S1-a of v0.13.0).
 */ -}}
+{{- $preStop := 5 }}
+{{- $drain := 120 }}
 {{- $ns := .Release.Namespace }}
 {{- $sys := (include "sbx.placement" . | fromJson).system }}
 {{- $fn := .Values.functions }}
@@ -78,6 +86,7 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: sandbox-proxy
+      terminationGracePeriodSeconds: {{ add $preStop $drain 10 }}
       nodeSelector: {{ toJson (required "system.nodeSelector must not be empty: the proxy must never land on a sandbox node" $sys.nodeSelector) }}
       {{- with $sys.tolerations }}
       tolerations: {{ toJson . }}
@@ -90,6 +99,7 @@ spec:
           image: {{ .Values.images.proxy }}
           env:
             - {name: SANDBOX_TLS_DIR, value: /etc/sandbox-proxy/tls}
+            - {name: DRAIN_TIMEOUT, value: {{ printf "%ds" $drain | quote }}}
             {{- if $ca }}
             - {name: SSL_CERT_FILE, value: /etc/sandbox-proxy/portal-ca/ca.crt}
             {{- end }}
@@ -101,6 +111,7 @@ spec:
             - {name: health, containerPort: 8081}
           readinessProbe: {httpGet: {path: /readyz, port: health}, periodSeconds: 5}
           livenessProbe: {httpGet: {path: /healthz, port: health}, periodSeconds: 10}
+          lifecycle: {preStop: {sleep: {seconds: {{ $preStop }}}}}
           resources:
             requests: {cpu: 100m, memory: 64Mi}
             limits: {memory: 256Mi}

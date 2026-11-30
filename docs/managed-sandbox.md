@@ -895,6 +895,14 @@ and nothing else). Image:
 `deploy/sandbox-proxy.Dockerfile`, published by CI as `proxcloud-sandbox-proxy` next to the other images; the sandbox
 nodes pull it from the registry over the internet, never from the mgmt registry they cannot reach.
 
+A proxy pod that stops (a rollout, an eviction, a node drain) drains, in this manifest and in chart
+`proxcloud-sandbox` from 0.2.1: for 5 s after the delete it still accepts (`preStop`) while the endpoints and MetalLB
+move off it; on SIGTERM it closes its listener and lets the requests it holds finish, streams and WebSockets included,
+for up to `DRAIN_TIMEOUT` (120 s; 20 s when unset); the grace period is 135 s. **A request still open at the end is
+cut**: a rollout of the proxy (a new image, a new function wake token) ends a stream through a replaced replica that is
+still running about 125 s after that pod's delete. Before, every open stream was cut 20 s after the SIGTERM and new
+connections were refused for up to a second (spike S1-a of v0.13.0: 40 of 40 streams in 10 rollouts).
+
 ### 4.2 The entry appliance
 
 The load balancer appliance of P8-1 with one TCP listener (`pve.SandboxEntryConfig` renders it with `RenderHAProxy`):

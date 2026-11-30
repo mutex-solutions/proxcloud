@@ -158,22 +158,58 @@ func serve(ctx context.Context, log *slog.Logger) error {
 		proxy.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: get}
 	}
 	drain := func() {}
+	var inflight atomic.Int64
 	if ctx.Err() == nil {
 		// Built only now: in function mode it starts the activity reports, which tell the portal this replica serves.
 		var functions bool
-		proxy.Handler, drain, functions = handler(os.Getenv, k, log)
+		var h http.Handler
+		h, drain, functions = handler(os.Getenv, k, log)
+		proxy.Handler = counted(h, &inflight)
 		go listen(proxy)
 		ready.Store(true)
 		log.Info("sandbox-proxy started", "domain", domain, "addr", proxy.Addr, "tls", proxy.TLSConfig != nil,
 			"wake", os.Getenv("PROXCLOUD_WAKE_URL") != "" && os.Getenv("PROXCLOUD_WAKE_TOKEN") != "", "functions", functions)
 	}
 	<-ctx.Done()
-	sctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	wait := drainFor(os.Getenv)
+	log.Info("sandbox-proxy stopping: open requests may finish", "drain", wait.String())
+	sctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
-	_ = proxy.Shutdown(sctx)
+	stopServing(sctx, proxy, &inflight)
 	drain()
 	_ = health.Shutdown(sctx)
 	return nil
+}
+
+// drainFor is how long a stopping proxy lets its open requests finish: DRAIN_TIMEOUT (a Go duration), else 20 s. The
+// chart sets it below the pod's grace period, which must also cover the preStop wait before the SIGTERM; a request
+// still open at the end is cut.
+func drainFor(env func(string) string) time.Duration {
+	if d, err := time.ParseDuration(env("DRAIN_TIMEOUT")); err == nil && d > 0 {
+		return d
+	}
+	return 20 * time.Second
+}
+
+// counted keeps n at the number of requests h is serving, an upgraded one (a WebSocket) for as long as it is open.
+func counted(h http.Handler, n *atomic.Int64) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		defer n.Add(-1)
+		h.ServeHTTP(w, r)
+	})
+}
+
+// stopServing closes s's listener and waits until no request is open or ctx ends. Shutdown alone waits for neither
+// a hijacked connection nor the handler that copies it, so every WebSocket would end at once.
+func stopServing(ctx context.Context, s *http.Server, inflight *atomic.Int64) {
+	_ = s.Shutdown(ctx)
+	for inflight.Load() > 0 && ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 // certSync runs on the services cluster: CERT_SOURCE (namespace/name, read with the pod's service account),

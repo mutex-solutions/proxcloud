@@ -85,9 +85,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     the token, the operator's forms. Nothing has run on a cluster: the cluster in the tests is in memory, the
     records are on real PostgreSQL.
 - **Serverless functions, the chart objects (off by default, pinned by nothing)** (#510,
-  `deploy/charts/proxcloud-sandbox`). Chart `proxcloud-sandbox` is 0.2.0 in the source and gains the value
-  `functions {enabled, wakeURL, portalCA, wakeTokenVersion}`. The platform BOM still pins the published 0.1.0, no tag
-  `proxcloud-sandbox-v0.2.0` exists, and nothing sets the value: no platform renders any of it.
+  `deploy/charts/proxcloud-sandbox`). Chart `proxcloud-sandbox` 0.2.0 (published by its tag; 0.2.1 under Fixed) gains
+  the value `functions {enabled, wakeURL, portalCA, wakeTokenVersion}`. The platform BOM still pins the published
+  0.1.0, and nothing sets the value: no platform renders any of it.
   - **With `functions.enabled: false` (the default) the chart renders what 0.1.0 rendered but for the proxy image.**
     That image is the build of `main` `fd0afa97`
     (`sha256:e80c082ee158a7d98528ce45927a86c2bffe80bbce082f9ef0aa04db7f3cd0d0`), the first after the proxy's function
@@ -196,6 +196,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   run on a lab by this change.
 
 ### Fixed
+
+- **sandbox-proxy drains when it stops: a rollout no longer cuts every open sandbox stream after 20 s** (spike S1-a
+  of v0.13.0; chart `proxcloud-sandbox` 0.2.1 and `deploy/sandbox-cluster/sandbox-proxy.yaml`;
+  [managed-sandbox.md §4.1](docs/managed-sandbox.md#41-sandbox-proxy)). On the lab, 10 rollouts of the proxy cut 40
+  of 40 streams open through a replaced replica, each 20.04 to 20.13 s after that pod's SIGTERM, and refused 14 new
+  connections 0.11 to 0.89 s after a SIGTERM; 32 control streams without a rollout arrived whole. The proxy gave
+  `Shutdown` a fixed 20 s and exited, and its listener closed while the pod was still an endpoint (no `preStop`, the
+  default 30 s grace).
+  - *The change.* The pod keeps accepting for 5 s after its delete (`lifecycle.preStop.sleep`), while the endpoints
+    and MetalLB move off it. On SIGTERM the proxy closes its listener and waits for the requests it holds for
+    `DRAIN_TIMEOUT` (new; a Go duration, 20 s when unset, so an older manifest behaves as before), now counting
+    upgraded connections too: `Shutdown` alone waited for neither a WebSocket nor the handler that copies it, so
+    every WebSocket ended at the SIGTERM. Both manifests set 120 s (the spike's streams were 120 s) and
+    `terminationGracePeriodSeconds: 135` (preStop, drain and 10 s for the last activity report).
+  - *What is still cut.* A request still open 120 s after the SIGTERM, about 125 s after the pod's delete. Every
+    rollout of the proxy (a new image, a new function wake token) and every eviction or node drain of its node does
+    that to the replicas it replaces.
+  - *Not yet in effect anywhere.* `images.proxy` of the chart is still the build of `fd0afa97`, which ignores
+    `DRAIN_TIMEOUT`: with it the pod has the `preStop` and the grace period but drains 20 s, and a WebSocket ends at
+    the SIGTERM. The pin moves to the first `main` build of this change in a follow-up before the tag
+    `proxcloud-sandbox-v0.2.1`; the platform BOM still pins 0.1.0 until C1. With functions off, 0.2.1 renders what
+    0.1.0 rendered but for the proxy image and these three lines of the proxy's Deployment, so the move rolls
+    sandbox-proxy and nothing else. An installer site takes it with its release's proxy image.
+  - *Tests.* `TestStopServingWaitsForStreamsAndWebSockets` and `TestStopServingEndsAtTheDeadline`
+    (`cmd/sandbox-proxy`, a real listener with a stream and a hijacked connection), `TestDrainFor`;
+    `TestSandboxProxyDrains` renders the four chart examples and reads the installer manifest;
+    `TestSandboxChartWithoutFunctionsIsChart010` and the goldens allow exactly the three new lines. Not run on a
+    cluster: drill D1 measures it again (no refused connection, and cuts only for streams past the drain).
 
 - **Functions: the deploy sync's namespace sweep could delete the namespace of a create in progress (finding 4 of
   the review of #518).** The sweep asked "does the project have a function record?" and then deleted the namespace;

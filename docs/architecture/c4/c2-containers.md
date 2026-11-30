@@ -246,7 +246,7 @@ flowchart LR
   platchart["Chart proxcloud-platform<br/>clusterctl hook, provider RBAC, AppProjects,<br/>MetalLB pool"]:::impl
   dbchart["Chart database-cluster<br/>DBaaS engines"]:::impl
   k8schart["Chart proxmox-kamaji-cluster<br/>tenant and sandbox clusters;<br/>kubeadm mode: platform cluster (unused yet)"]:::impl
-  sbxchart["Chart proxcloud-sandbox<br/>gVisor runtime, guardrail, identities,<br/>sandbox-proxy; function objects<br/>behind functions.enabled (0.2.0, not pinned)"]:::impl
+  sbxchart["Chart proxcloud-sandbox<br/>gVisor runtime, guardrail, identities,<br/>sandbox-proxy; function objects<br/>behind functions.enabled (0.2.1, not pinned)"]:::impl
   inst["Installer (Ansible)<br/>make install, day-2 targets"]:::impl
   compose["One-host Compose install<br/>deploy/compose, proxcloud-up.sh"]:::impl
   host["Single Docker host<br/>portal only"]:::impl
