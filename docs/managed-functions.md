@@ -14,6 +14,12 @@ on a cluster: every statement about the cluster was tested against an in-memory 
 (`internal/platform/project/cloud_function_*_integration_test.go`), every statement about records against a
 real PostgreSQL. Scaling on load has never run on a cluster anywhere.
 
+**On the managed platform** functions are offered with placement `shared` only in this release, and only for a
+portal whose certificate `sandbox-proxy` can verify: the platform's save and its Check (row `functions-portal`)
+refuse them while the portal's certificate at `portalURL` does not verify with the system's roots and
+`portalCA` (a compose portal in TLS mode `internal` passes with its site CA `portal-ca.crt` as `portalCA`;
+[managed-services.md](managed-services.md#functions-on-the-sandbox-machines)).
+
 ## What a function is
 
 - One `apps/v1` Deployment `fn-<16 hex>` in the namespace `fn-<project>` of the sandbox provider's cluster.
@@ -293,7 +299,7 @@ such a function "running" for as long as its callers retry.
   nobody sees is billed for 30 minutes at its last count at most. Its sandboxes do not depend on it.
 - **A platform run that deletes the cluster** ends the intervals first: `EndFunctions` ends every running
   interval of a provider in the records without any cluster call, and `FunctionsExist` tells whether a provider
-  holds a function record. Both are in the portal for the platform run to call; nothing calls them yet.
+  holds a function record. A platform run calls them (the function side of a platform's sandboxes, #512).
 
 ### Machine rotation
 
