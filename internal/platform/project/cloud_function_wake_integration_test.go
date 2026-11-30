@@ -927,6 +927,86 @@ func TestFunctionStartsThatNeverServe(t *testing.T) {
 	}
 }
 
+// A wake onto a machine without the image waits for its pull (#518 review finding 1: the deploy sync ended such a
+// start on its second run, 60 to 120 s after the wake, while a pull can take 127 s, and the next request started it
+// over). An instance still pulling is left until functionRolloutBound after it was made, as long as a rollout gives
+// one instance: a pull that finishes within it serves; one that does not is ended at the first run past the bound,
+// as void. A failure the cluster tells within the bound ends the start at that run, as before. The deploy sync runs
+// on a clock of the test's.
+func TestFunctionStartStillPullingIsNotEndedEarly(t *testing.T) {
+	e := newFnEnv(t)
+	bound := functionRolloutBound
+	id := e.ready(`{"name":"pull","image":"nginx:1"}`)
+	served := 1 // the rollout's interval
+	wake := func(why string) time.Time {
+		t.Helper()
+		e.asleep(id)
+		if got := len(e.fn(id).Ended); got != served {
+			t.Fatalf("%s: %d ended intervals, want %d", why, got, served)
+		}
+		made := time.Now().UTC().Truncate(time.Second)
+		e.cluster.pulling, e.cluster.crashing = map[string]time.Time{id: made}, nil
+		if got := e.proxy(fnWakeToken, id+"/wake", ""); got != 200 {
+			t.Fatalf("%s: wake: %d", why, got)
+		}
+		return made
+	}
+	// run is one run of the deploy sync at d after the pod was made; it reports whether the start is still on.
+	run := func(made time.Time, d time.Duration) bool {
+		t.Helper()
+		e.h.reconcileFunctions(e.ctx, made.Add(d))
+		fn := e.fn(id)
+		return fn.Instances == 1 && e.cluster.replicas("fn-p", id) == 1
+	}
+	void := func(why string) {
+		t.Helper()
+		if fn := e.fn(id); fn.Instances != 0 || fn.RunningSince != nil || fn.ReadyAt != nil || fn.UnreadyAt != nil || len(fn.Ended) != served || e.cluster.replicas("fn-p", id) != 0 {
+			t.Fatalf("%s: not ended as void: %+v", why, e.fn(id))
+		}
+	}
+
+	// A pull that finishes within the bound: the start is never ended, and serves.
+	made := wake("a pull within the bound")
+	if !run(made, 10*time.Second) || e.fn(id).UnreadyAt == nil {
+		t.Fatalf("the first run of the sync: %+v", e.fn(id))
+	}
+	for _, d := range []time.Duration{70 * time.Second, bound - 5*time.Second} {
+		if !run(made, d) || e.fn(id).ReadyAt != nil {
+			t.Fatalf("ended %v after the pod was made, while its image still pulls: %+v", d, e.fn(id))
+		}
+	}
+	e.cluster.pulling = nil
+	_ = e.cluster.SetScale(e.ctx, "", "", "", "fn-p", id, 1) // the controller sees it
+	if !run(made, bound+5*time.Second) {
+		t.Fatalf("a start whose pull finished was ended: %+v", e.fn(id))
+	}
+	if fn := e.fn(id); fn.ReadyAt == nil || fn.UnreadyAt != nil {
+		t.Fatalf("a start whose pull finished is not stamped ready: %+v", fn)
+	}
+	served++
+
+	// A pull that outlasts the bound: left up to it, ended at the first run past it, as void.
+	made = wake("a pull past the bound")
+	run(made, 10*time.Second)
+	if !run(made, 70*time.Second) || !run(made, bound-5*time.Second) {
+		t.Fatalf("ended within the bound while its image still pulls: %+v", e.fn(id))
+	}
+	if run(made, bound+5*time.Second) {
+		t.Fatalf("still on past the bound: %+v", e.fn(id))
+	}
+	void("a pull past the bound")
+
+	// A failure the cluster tells within the bound: ended at that run, as before.
+	made = wake("a failure within the bound")
+	run(made, 10*time.Second)
+	e.cluster.pulling, e.cluster.crashing = nil, map[string]bool{id: true}
+	_ = e.cluster.SetScale(e.ctx, "", "", "", "fn-p", id, 1)
+	if run(made, 70*time.Second) {
+		t.Fatalf("a start that crashes within the bound is still on: %+v", e.fn(id))
+	}
+	void("a failure within the bound")
+}
+
 // A cluster that does not answer, or is gone, does not keep a function on record as running: a stop is recorded
 // whatever the cluster says and repeated by the deploy sync, a platform run ends the intervals without any cluster
 // call, and the provider's meter heartbeat moves only when the cluster was seen.

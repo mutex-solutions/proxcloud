@@ -264,12 +264,23 @@ such a function "running" for as long as its callers retry.
   and by the deploy sync when it sees a ready instance. A start removes it.
 - The deploy sync notes a running interval without a ready instance on one run (`unreadyAt`) and **ends it on
   the next**, a minute later: within two minutes of the start.
+- **Except while its instance still pulls its image**: the cluster tells of an instance on a machine with no
+  container yet and no failure (`pulling the image and starting the container`). It is left until 130 seconds
+  (`functionRolloutBound`, what a rollout gives one instance) after the instance was made, and ended at the first
+  run past that if it still does not serve: within about three minutes. A deployment fails when its instance is
+  not ready within 120 seconds, so an image that deployed was pulled within the bound on its machine, and a wake
+  onto a machine without the image is not cut mid-pull and started over (the #518 review's finding 1: before, it was ended 60 to 120 seconds after the wake, while a pull
+  of the lab's `base` took 127 seconds). A failure the cluster tells meanwhile (a pull refused, a crash, nothing on
+  the port) ends it at that run, as above. The bound is measured from the pod's creation, so time an instance
+  waited for a machine counts against it. A start that then serves is billed from its start, its pull included,
+  as every start that serves.
 - An interval that never had a ready instance is ended as **void**: it joins no ended interval, and the record
   and the row keep no bound of it. Nothing of it is ever billed. So is the start of a first deployment that
   fails.
 - An interval that had a ready instance and lost it is ended like any other, and billed to that moment.
 - The next request starts the function again; while nothing becomes ready that start is ended the same way. A
-  function with a floor of one is started again by the reaper: one attempt every two minutes, none billed.
+  function with a floor of one is started again by the reaper: one attempt every two minutes (about every three
+  while its image keeps pulling past the bound), none billed.
 
 ### A cluster that is gone or does not answer
 

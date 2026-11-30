@@ -303,6 +303,10 @@ type Status struct {
 	// internal addresses and other tenants' quota, so it is for the operator's log alone and never part of an answer
 	// (it is not marshalled). Empty when the cluster said nothing.
 	Detail string `json:"-"`
+	// StartingSince is when the newest instance that is still starting (ReasonStarting: on a machine, no container
+	// created yet, in practice its image being pulled) was made, as the cluster tells it (the pod's
+	// creationTimestamp). Zero when no instance is starting or the cluster tells no time.
+	StartingSince time.Time `json:"-"`
 }
 
 // What Status.Reason can be. Fixed words, never a Kubernetes message: those can carry registry
@@ -368,11 +372,11 @@ func statusOf(dep map[string]any) Status {
 }
 
 // podReason explains why a function's instance is not ready ("" when no pod tells), in the fixed words of Reasons,
-// and returns beside it what the cluster said (Status.Detail).
+// and returns beside it what the cluster said (Status.Detail) and Status.StartingSince.
 //
 // private says the function pulls with its own registry credentials: a failed pull is then most
 // likely about them.
-func podReason(pods []map[string]any, private bool) (reason, detail string) {
+func podReason(pods []map[string]any, private bool) (reason, detail string, starting time.Time) {
 	for _, p := range pods {
 		if dig(p, "metadata", "deletionTimestamp") != nil || podReady(p) {
 			continue
@@ -389,21 +393,24 @@ func podReason(pods []map[string]any, private bool) (reason, detail string) {
 			switch digStr(cs, "state", "waiting", "reason") {
 			case "ErrImagePull", "ImagePullBackOff", "InvalidImageName", "ErrImageNeverPull":
 				if private {
-					return ReasonPullPrivate, waiting
+					return ReasonPullPrivate, waiting, time.Time{}
 				}
-				return ReasonPull, waiting
+				return ReasonPull, waiting, time.Time{}
 			case "CrashLoopBackOff", "RunContainerError", "CreateContainerError", "CreateContainerConfigError":
-				return ReasonCrash, waiting
+				return ReasonCrash, waiting, time.Time{}
 			}
 			if dig(cs, "state", "terminated") != nil {
-				return ReasonCrash, digStr(cs, "state", "terminated", "message")
+				return ReasonCrash, digStr(cs, "state", "terminated", "message"), time.Time{}
 			}
 			if dig(cs, "state", "running") != nil {
 				reason = ReasonNotListening
 			}
 		}
+		if at, err := time.Parse(time.RFC3339, digStr(p, "metadata", "creationTimestamp")); err == nil && reason == ReasonStarting && at.After(starting) {
+			starting = at
+		}
 	}
-	return reason, detail
+	return reason, detail, starting
 }
 
 // podCondition is the message of one condition of a pod.
@@ -445,8 +452,8 @@ func (s *Service) Status(ctx context.Context, projectID, id string) (Status, err
 			return Status{}, err
 		}
 		private := digStr(dep, "spec", "template", "metadata", "annotations", AnnotationRegistryAuth) != ""
-		if r, detail := podReason(pods, private); r != "" {
-			st.Reason, st.Detail = r, detail
+		if r, detail, since := podReason(pods, private); r != "" {
+			st.Reason, st.Detail, st.StartingSince = r, detail, since
 		}
 	}
 	return st, nil

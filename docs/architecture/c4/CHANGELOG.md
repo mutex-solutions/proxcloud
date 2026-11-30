@@ -4,6 +4,29 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-11-30: a start still pulling its image is left to finish (functions, no new element)
+
+**What changed:** no component, container, route or relation.
+
+- `Handler.settleReadiness` (`internal/platform/project/cloud_function_deploy.go`): before it ends a running
+  interval that has had no ready instance on two runs, it asks the cluster for the function's status (one more
+  `get deployments` and `list pods`, rights the portal identity already uses, only for a function about to be
+  ended). While the status reason is `pulling the image and starting the container`, the interval is left until
+  `functionRolloutBound` (130 s) after the newest such pod was made.
+- `function.Status` (`internal/cloud/function/service.go`) gains `StartingSince` (not marshalled), read from the
+  pods' `creationTimestamp` by `podReason`.
+- Tests: `TestFunctionStartStillPullingIsNotEndedEarly` (integration, a clock of the test's),
+  `TestStatusSaysSinceWhenAnInstanceIsStarting`.
+- `docs/managed-functions.md` ("A start that never serves"), `web/client/src/docs/content/guides/functions.md`.
+
+**Why:** finding 1 of the review of #518 (plan v0.13.0, P8, written as a defensive fix: the spike's PULL item did
+not run). A wake onto a machine without the image was ended 60 to 120 s after it began, while a pull can take
+127 s, and the next request started it over. The bound is the one a rollout gives an instance, since an image that
+deployed was pulled within it.
+
+**Diagrams updated:** `c3-components.md`, the "Functions, portal side" row (`functionDeploySync`'s sentence); no
+element of C1 to C3 moves.
+
 ## 2026-11-30: the function namespace sweep and a create are serialized (functions, no new element)
 
 **What changed:** no component, container, route or relation.

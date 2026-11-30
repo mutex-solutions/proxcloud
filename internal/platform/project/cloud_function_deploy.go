@@ -498,8 +498,9 @@ func (h *Handler) SyncFunctionDeployments(ctx context.Context) {
 //   - a function namespace whose project is gone, or holds no function record any more, is deleted
 //     (sweepNamespaces);
 //   - a running interval that has a ready instance is stamped readyAt, which is what lets billing charge it; one
-//     that is recorded at one instance or more and has none on two runs in a row is ended (settleReadiness): it
-//     serves nothing, and its callers' retries would keep it "active", and billed, without end;
+//     that is recorded at one instance or more and has none on two runs in a row is ended (settleReadiness), unless
+//     its instance is still pulling its image within the bound of a rollout: it serves nothing, and its callers'
+//     retries would keep it "active", and billed, without end;
 //   - a function scaled on its load to more instances than the cluster can place is brought down to the ones that
 //     are ready (trimUnplaced): the others are billed and serve nothing.
 //
@@ -620,9 +621,14 @@ func (h *Handler) reconcileFunctions(ctx context.Context, now time.Time) {
 //     exiting: none of that is its owner's cost), and as any other interval when it had one. Either way within two
 //     minutes of the start, whatever its callers retry: a held request counts as activity, so the idle rule alone
 //     would never stop it.
+//   - Still pulling its image (the cluster says ReasonStarting: an instance on a machine, no container yet, no
+//     failure): it is on its way, and is left until functionRolloutBound after that instance was made, as long as
+//     a rollout gives one instance: an image that deployed was pulled within it on its machine. A wake onto a
+//     machine without the image is not cut mid-pull and started over. Past the bound, or once the cluster tells of
+//     a failure, it is ended as above: at the latest one run (a minute) after the bound.
 //
 // A function with a floor of one is started again by the reaper, and ended again here while nothing becomes ready:
-// one attempt every two minutes, none of them billed.
+// one attempt every two minutes (about every three while an image keeps pulling past the bound), none of them billed.
 func (h *Handler) settleReadiness(ctx context.Context, fs *function.Service, fn *functionDoc, ready int, now time.Time) bool {
 	if fn.Instances == 0 || fn.RunningSince == nil {
 		return false
@@ -646,6 +652,9 @@ func (h *Handler) settleReadiness(ctx context.Context, fs *function.Service, fn 
 				slog.Warn("function sync: note an interval without a ready instance", "function", fn.ID, "err", err)
 			}
 		}
+		return false
+	}
+	if st, err := fs.Status(ctx, fn.ProjectID, fn.ID); err == nil && st.Reason == function.ReasonStarting && now.Sub(st.StartingSince) < functionRolloutBound {
 		return false
 	}
 	var cur functionDoc // decided on a fresh read, like every scale change here
