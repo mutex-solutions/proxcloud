@@ -53,8 +53,9 @@ type passReads struct {
 // each before and after: six reads of every VM a pass (about 80 GETs a minute for three VMs on a site). Every proof
 // still reads the census itself (VM page, pool, nodes, cluster status, ACL tree, free VMIDs), so a VM that appears,
 // goes, moves, locks, changes name, tags, size or power, or that the token stops seeing, during the pass still fails
-// it; an edit of a config alone during the pass is read by the next pass. The 15-minute sync runs without it, and the
-// public IP release proof reads everything fresh (freshReads).
+// it. An edit of a config alone, or a role edited without an ACL change (a permission answer), during the pass is read
+// by the next pass: the node observation's second authority check then compares the ACL tree only. The 15-minute sync
+// runs without it, and the public IP release proof reads everything fresh (freshReads).
 func WithPassReads(ctx context.Context) context.Context {
 	return context.WithValue(ctx, passReadsKey{}, &passReads{raws: map[string]json.RawMessage{}})
 }
