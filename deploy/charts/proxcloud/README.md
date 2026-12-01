@@ -191,6 +191,7 @@ complete production set: `installer/playbooks/templates/app-proxcloud.yml.j2`.
 | `api.jobs.debugTriggers` | `false` | On-demand `POST :8081/debug/*` triggers, with no authentication: any pod that can reach the API pod can run them. Development and lab only. `schedulerEnabled` does not expose them; in production run a job on demand with the authenticated `/api/v1/admin/job/*` endpoints ([jobs-scheduling.md](../../../docs/jobs-scheduling.md#manual-triggers)). |
 | `api.jobs.workerConcurrency` | `2` | Bounded workers per API pod, `1..16`; always run even with scheduler/debug off. |
 | `api.jobs.pollInterval`, `api.jobs.leaseDuration` | `1s`, `1m` | Go durations, `100ms..1m` / `10s..10m`. |
+| `api.shutdown.delaySeconds`, `api.shutdown.graceSeconds` | `5`, `960` | A stopping API pod answers not ready for `delaySeconds`, then lets running requests finish for up to `graceSeconds` (a server create takes up to 15 minutes). `terminationGracePeriodSeconds` is their sum plus 30. A rollout takes as long as the longest request in flight. |
 | `api.jobs.rabbitFanout` | `false` | Deprecated; **true is a migration error**, not a legacy consumer opt-in. |
 | `jobsMigration.*` | unset | Existing upgrades require retain/cutover + stopped old producers/consumers, drain/reconciliation and snapshot evidence ([runbook](../../../docs/postgres-jobs-migration.md)). |
 | `api.billing.{provider,url,token,timeout,callbackToken}` | `native` | `external` hands rating to a separate billing service ([`docs/configuration.md`](../../../docs/configuration.md)). |

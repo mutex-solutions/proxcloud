@@ -15,7 +15,7 @@ arithmetic is exact decimal.
 |---|---|---|
 | `pricing` | `internal/platform/pricing` | The rating core: price-plan/rule domain + the pure rating math, bill assembly, tax, FX, credits, settlement, and the suspension **decision** predicates. Golden-tested, mostly pure. |
 | `billing` | `internal/platform/billing` | The billing-profile aggregate, the PostgreSQL repos, and the stateful services: balance/due, bill send, pay-by-credit, savings contracts + reminders, suspension **orchestration**, gateways, cards, activation. |
-| `billingjob` | `internal/platform/billingjob` | The charge cron driver — loads active profiles + resources and drives `pricing` to accrue costs onto the current bill. |
+| `billingjob` | `internal/platform/billingjob` | The charge cron driver — loads active profiles + resources and drives `pricing` to accrue costs onto the current bill; also the charge of a project that stops, is deleted or moves (`stopped.go`). |
 | `chargefanout` | `internal/platform/chargefanout` | Native billing adapter to primary PostgreSQL durable jobs; frozen original profile/cadence/cutoff, no broker. The historical package name does not imply RabbitMQ support. |
 | `durablejobs` | `internal/durablejobs` | Bounded competing workers, DB-clock acquisition fencing, retry/dead-letter state and the financial receipt/ACK transaction. |
 | `payment` | `internal/platform/payment` | Money-in flows: add funds, deposit/collect by card, register card, the Stripe and Airwallex gateways, and the stuck-transaction scanner. |
@@ -36,7 +36,8 @@ gets charged. It is attached to an **organization** (`organizationId`) and owns
 the projects whose usage it pays for. Key fields:
 
 - **`status`** — `NEW` → `ACTIVE` → `SUSPENDED` → back to `ACTIVE`, plus `SKIP`
-  (a profile whose invoices are never sent). Only `ACTIVE` profiles are charged.
+  (a profile whose invoices are never sent). Only `ACTIVE` profiles are rated; a `SUSPENDED` one is
+  still passed over by the charge so its time is written off (see *What is rated, and what is not*).
 - **`currency`** — the profile's invoice currency (defaults to the platform base
   currency at create time).
 - **`company` / `taxPayer` / `country` / `vatCode`** — drive tax-rate selection.
@@ -92,6 +93,18 @@ from `billingConfiguration.settings.timeUnitLimits`, else defaults):
 | `hour` | 720 | 30 days × 24 |
 | `month` | 1 | one charge per cycle |
 
+The limit is one setting with two readers, and they agree: the charge stops counting a resource's
+units at it (`billingjob.Service.billingContext`), and the price display multiplies the per-unit
+price by it to show a monthly price (`project.timeUnitSizeInMonth`). A unit left unset, or set to
+0 or less, keeps the default. With the defaults a resource that runs a whole month is billed 720
+hours, in a 31-day month too (the last 24 hours are free) and in February as far as the month
+goes (672 hours), and the price shown for a month is 720 × the hourly price: 8.64 for a 1 vCPU / 1 GB
+server at the seed's 0.012 an hour. A site that wants every hour of a 31-day month billed sets
+`hour: 744` (and `minute: 44640`), and its displayed monthly price becomes 744 × the hourly price.
+The 730 hours in [pricing-rate-card.md](pricing-rate-card.md) are the convention of the vendors it
+compares with (8760 hours a year ÷ 12; 8.76 for that server) and configure nothing here: a site that wants the
+displayed month to be that one sets `hour: 730`, and is then billed at most 730 hours a month.
+
 A `month`-cadenced rule on a non-display resource created mid-month is **prorated
 by the hour**: `pricePerHour = tier.value ÷ (daysInMonth × 24)` (a DECIMAL128
 division), then `× hoursElapsedSinceCreation` (`Engine.getTierValue`).
@@ -114,7 +127,7 @@ attribute schema (`BillingResourceType`):
 
 | Resource type | Provider | Metered attributes (selected) | Not billed when |
 |---|---|---|---|
-| `instance` | `ServerProvider` (`server.go`) | `instance_type`, `ram_mb`, `ram_gb`, `vcpus`, `root_disk_gb`, `gpu_count`, `gpu_model`, `is_bareMetal`, `availability_zone`, `image`, `status` | server status `DELETED`/`ERROR`/`UNKNOWN`/`BUILD` (the Proxmox status is mapped by `pve.MapVMStatus`; a clone/create lock maps to `BUILD`) |
+| `instance` | `ServerProvider` (`server.go`) | `instance_type`, `ram_mb`, `ram_gb`, `vcpus`, `root_disk_gb`, `gpu_count`, `gpu_model`, `is_bareMetal`, `availability_zone`, `image`, `status` | server status `DELETED`/`ERROR`/`UNKNOWN`/`BUILD` (the Proxmox status is mapped by `pve.MapVMStatus`; a clone/create lock maps to `BUILD`). `BUILD` is billed back once the server is up; the time in the other three is written off (`skipInterval`). A stopped server is billed |
 | `instance_traffic` | `ServerProvider` | `incoming/outgoing × private/public × _traffic_mb`, `total_*_traffic_mb` (usage attrs, month to date, from `config.metrics.source`: `pve`, the Proxmox default, reads public-NIC counters every minute, and for an appliance of a load balancer pair one counter of its `net1` per balancer, however many VIPs it carries, so the pair's traffic is counted once; `prometheus` reads a compatible source hourly; `none` meters nothing; see `docs/jobs-scheduling.md`). A rule pricing them must be `OVERWRITE_TOTAL` on an hour or minute cadence (the admin API refuses anything else) | server ineligible |
 | `volume` | `VolumeProvider` (`volume.go`) | `size`, `bootable`, `type`, `status`, `availability_zone` | status `error`/`deleting`/`creating`/`error_deleting` (a legacy set: Proxmox volumes report only `in-use`/`available`) |
 | `floating_ip` | `FloatingIPProvider` (`floatingip.go`) | `existence` (typically a flat per-IP charge), `status`, `floating_network_id`. Rows derive from the public-IP allocations (`pvePublicIp`), one per allocation, billed from the moment of allocation. A load balancer pair's address (VIP) is an allocation of owner `lb:<id>` (`server_id` on the row), billed the same way; the VM inventory's orphan sweep never releases it, it goes with the balancer | — |
@@ -165,7 +178,7 @@ Rounding is deliberate and centralized in `pricing/mathctx.go`:
 | Helper | Semantics | Used for |
 |---|---|---|
 | `divDecimal128` | 34 significant digits, HALF_EVEN (banker's) | month-proration per-hour division; percentage modifier `÷100` |
-| `percentFraction` / `divMathCtx2` | 2 significant digits, HALF_UP | tax percentage `÷100`; savings-discount fractions |
+| `percentFraction` | 2 significant digits, HALF_UP | tax percentage `÷100` only: a tax level is a whole percent, which two digits hold exactly. A savings discount rate is not (12.5%), and divides with `divDecimal128` |
 | `scaleHalfUp` | scale 2, HALF_UP | final amounts, applied-credit sub-docs, unpaid total. At the send every item is rounded by itself, with one addition: what the `sandbox` items that round to 0.00 accrued is summed per project and added as one item, rounded once (`ScaleUpItems`), so many short sandboxes are not invoiced nothing. A `function` item is not summed: it stays its own line |
 | `scaleTotal` | scale 4, HALF_UP | balance / due totals |
 | `round16` | scale 16, HALF_UP | the running bill-item accrual |
@@ -184,10 +197,13 @@ scale 2 at bill-send time (`ScaleUpItems`).
 per cadence (minutely / hourly / monthly). Flow:
 
 1. Gate on billing being enabled (a `billingConfiguration` doc exists).
-2. Load all **`ACTIVE`** profiles + every external service + the billing context.
+2. Load all **`ACTIVE`** and **`SUSPENDED`** profiles + every external service + the billing
+   context (the configured time-unit limits).
 3. For each profile, `chargeBillingResource`:
-   - Gather the profile's **enabled** projects (direct + via its orgs) that have
-     services, scoped to each external service.
+   - Gather the profile's projects (direct + via its orgs) that have services, scoped to each
+     external service. Those of an `ACTIVE` profile that are **`ENABLED`** are rated. The others are
+     held on a minute or hour pass: nothing accrues and their watermarks move (see *What is rated,
+     and what is not*). A month pass leaves them out.
    - Turn each project's cloud resources into `BillingResource`s via the
      type → `Provider` registry (`billingresource.GetBillingResources`).
    - Select applicable price plans for the service, flat-map to their rules for
@@ -281,6 +297,73 @@ Each cadence tick **accumulates** onto a per-resource `BillItem`:
 
 The result is a bill whose items track a running, capped, cadence-accurate cost.
 
+Known limit of the cap gate: the cap is this pass's cadence (limit × this pass's rules) and it is
+compared with the item's net across all cadences. An item priced by rules of two cadences at once
+(an hour rule and a month rule on the same resource type) can therefore skip the month rule once
+its hourly accrual has reached the month rule's amount, or freeze its hours early. No rule of the
+seed does this: every resource type there is priced on one cadence. Price a resource type on one
+cadence.
+
+### What is rated, and what is not
+
+A resource is rated while its project is `ENABLED` **and** the profile that pays for it is `ACTIVE`,
+and at no other time. In particular none of these is billed, then or later:
+
+- the time a project is `DISABLED`, scheduled for deletion or being deleted;
+- the time its profile is `SUSPENDED`;
+- the time a server is in `ERROR` or `UNKNOWN` (its `instance` line: compute and the flavor's root
+  disk. Its volumes, snapshots, protection replica and public IPs are separate lines and go on being
+  billed: they hold storage and addresses whatever the VM does. A **stopped** server is billed in
+  full, like a running one: it holds its node's resources). `BUILD` is the one state billed back,
+  from the server's creation, once it is up;
+- the time a provider's metering was stale (see *Metering staleness*).
+
+A watermark moves only when a pass moves it, so "not billed later" needs a pass to move it while
+nothing accrues. That is what the charge does (`billingjob/stopped.go`):
+
+- **Every minute and hour pass covers the projects that are not rated, and the `SUSPENDED`
+  profiles.** Their resources are fed as not eligible with the interval skipped: nothing accrues and
+  the watermark follows the pass. When the project comes back the next pass counts from the unit it
+  came back in, not from the unit it stopped in. A suspended profile therefore still gets a bill
+  opened each month while it holds resources; it carries the watermarks, stays at zero, and is
+  deleted at the send.
+- **What a project ran up to the moment it stopped is billed.** Leaving `ENABLED` stamps
+  `project.billingStoppedAt` (the status writes: a disable, a suspension, a scheduled deletion, an
+  operator's status change). The passes that follow feed each resource once more ending at that
+  moment rounded up to the unit, so the unit the project stopped in is billed, as a started unit
+  always is, and the watermark rests on that unit's end. Feeding it again counts nothing.
+- **A project is charged once more before it is deleted** (`ChargeStoppedProject`, called by the
+  deletion job before the cascade). After the cascade the project's doc is gone and no pass lists it,
+  so a project created and deleted between two hourly passes was never charged at all. This is the
+  pass that would have closed the unit the project stopped in, run for that one project under the
+  profile lock, and it is safe to repeat. A failure keeps the project for the next sweep; a cycle
+  whose bill is already issued (`ErrChargeReconciliation`) is logged with
+  `alert=project_final_charge_unbilled` and the deletion goes on.
+- **A project moving to another profile is settled on both** (`MoveProject`, around the write of
+  `POST /project/{id}/billing/{bp}`, of the organization change and of the operator's
+  `PUT /admin/project/{id}`), in one transaction with the write and under both profiles' locks: the
+  profile it leaves is charged up to the move, and the profile it joins gets the project's items with
+  their watermarks at the end of the unit the move fell in. Without that the joined profile opened
+  each item at the start of the month and billed the month to date a second time. The unit of the
+  move is billed once, to the profile that had the project when the unit started.
+
+The same holds across a month boundary: a new month's bill is opened by the held passes too, so a
+profile suspended on the 31st and resumed on the 2nd starts the new month's items at the resume.
+
+Limits, all on the side of billing less:
+
+- A `month` rule is paid up front, once per profile per month, at the first month pass that rates
+  the resource. A project disabled over the 1st is charged it in full when it comes back, and a
+  project moved between profiles is charged it by both. The seed has no month rule.
+- A pass is a queued job that resolves the state it finds when it runs (`docs/durable-jobs.md`). A
+  pass delayed past a resume sees the project up and bills its unit as running.
+- With the scheduler off no pass moves anything: the first pass after it is switched on bills back
+  to the last watermark, for rated and held resources alike.
+- A project that left `ENABLED` on a build older than `billingStoppedAt` has no stop recorded: the
+  unit it stopped in is not billed, and the time after is written off as above.
+- Under `PROXCLOUD_BILLING_PROVIDER=external` none of this runs here: the requests carry the
+  `ENABLED` projects of the `ACTIVE` profiles, as before, and what a gap costs is that service's rule.
+
 ### Resources charged by their running intervals
 
 A server exists from its creation to its deletion and is charged for all of it. A resource that
@@ -369,7 +452,7 @@ the minutes times the size shown does not always give the amount. A count that c
 passes is billed from the pass that sees it; a minute an ended interval shares with the next one is
 charged once, at the first one's count and size. A deleted function's row is archived with
 `stoppedAt` and charged to that end on the next pass, once; a project that has left `ENABLED` is
-not charged at all. At the seed's rule (vcpus 0.00142, ram_gb 0.00018 per minute) one instance of
+charged up to that moment and not after (*What is rated, and what is not*). At the seed's rule (vcpus 0.00142, ram_gb 0.00018 per minute) one instance of
 250m and 256 MiB is 0.0004 a minute: a function item is not summed with others (`ScaleUpItems`
 sums sandbox items only), so it is invoiced 0.00 at 12 minutes in a month or less and 0.01 from 13.
 Without a `function` rule nothing is charged and no watermark moves (an item is opened at zero): a
@@ -454,11 +537,21 @@ After rating every resource, `billingjob.billAdjuster` applies (in place):
 - **Savings-contract discounts** (`Engine.ApplySavingsContractDiscounts`) — for
   each `ACTIVE` contract whose target item usage ≥ its `monthlyCommittedAmount`, a
   negative `SAVINGS_CONTRACT` adjustment (a contract paid upfront → `-min(committed, usage)`,
-  at any usage; else a discount-rate fraction, MATH_CONTEXT `÷100`).
+  at any usage; else `-min(usage, committed) × discountRate ÷ 100`, an exact DECIMAL128 division:
+  12.5% is 12.5%). **There is no shortfall charge**: a month whose target usage stays below the
+  commitment gets no adjustment and is billed at list price, with neither the discount nor a charge
+  for the part of the commitment not used.
 - **Price-adjustment rules** (`Engine.ApplyPriceAdjustmentRules`) — the enabled
   rules of the service's plans add a tiered `PRICE_ADJUSTMENT_RULE` adjustment.
 
 Adjustments are stored on `bill.Adjustments` and move the taxed gross too.
+
+**A bill's net never goes below zero** (`pricing.ClampAdjustments`, after the adjustments on every
+pass and again at the send, after the items are rounded). Each adjustment is computed against the
+usage by itself, so a flat subtract larger than the month's usage, or two discounts on the same
+items, can add up to more than the items: the excess is taken off the negative adjustments, the
+last one first. `SettleBillAmount` refuses a negative amount (`ErrNegativeSettle`): settling one
+used to add the difference to the customer's account credit.
 
 ---
 
@@ -483,7 +576,7 @@ stateDiagram-v2
     [*] --> OPEN: charge cron creates<br/>current-month bill (locked)
     OPEN --> OPEN: each cadence tick<br/>accrues item costs
     OPEN --> PAID: monthly send —<br/>fully covered by credits
-    OPEN --> SENT: monthly send —<br/>remainder due (+dueAt = sent + 3d)
+    OPEN --> SENT: monthly send —<br/>remainder due (+dueAt = sent + 7d)
     OPEN --> [*]: send-time delete<br/>(zero-cost bill)
     SENT --> PAID: pay-by-credit /<br/>card collect settles it
     PAID --> [*]
@@ -517,16 +610,26 @@ A rollover the charge job misses altogether loses the same interval.
 ### Finalizing bills (send)
 
 `billing.BillSendService.SendAllBills` (the daily `monthlyBill` cron,
-`0 30 0 * * *`, after the passes closing the month) finalizes each profile's **previous-month**
-`OPEN` bill (`sendBill.go`), all of it under the profile lock:
+`0 30 0 * * *`, after the passes closing the month) finalizes **every `OPEN` bill of a profile whose
+cycle has ended**, oldest first (`sendBill.go`), each under the profile lock. Normally that is last
+month's bill. A bill that was not sent in the month after its cycle (its charge work was still
+queued or dead at every send of that month, the job was off, a send failed) is sent by the next
+run that finds it free; it used to stay `OPEN` for good. The running month's bill is never sent.
+Per bill:
 
-1. **Delete-if-zero** — a bill with zero total and no positive item is deleted.
-2. Skip `SKIP` profiles.
-3. `ScaleUpItems` — re-round every item net from scale 16 to scale 2.
-4. Settle the gross against the profile's credit balance
-   (`pricing.SettleBillAmount`, promos first then account credits).
-5. Flip **`OPEN → PAID`** if nothing is left unpaid, else **`OPEN → SENT`** with
-   `dueAt = sentAt + 3 days` and a "bill generated" email.
+1. Held back, and tried again by the next run, while durable charge work for its cycle is pending,
+   running or dead (`docs/durable-jobs.md`). Nothing else holds a bill.
+2. **Delete-if-zero** — a bill with zero total and no positive item is deleted.
+3. Skip `SKIP` profiles.
+4. `ScaleUpItems` — re-round every item net from scale 16 to scale 2 — then `ClampAdjustments`.
+5. Settle the gross against the profile's credit balance
+   (`pricing.SettleBillAmount`, promos first then account credits). **A promotional credit pays
+   for a cycle it was valid in at any point**: its expiry is judged at the start of the bill's
+   cycle, not at the send, so a credit that expired during the month, or between the month's end
+   and a late send, still pays for that month. One that expired before the cycle began does not.
+   It is not prorated: the whole remaining amount counts.
+6. Flip **`OPEN → PAID`** if nothing is left unpaid, else **`OPEN → SENT`** with
+   `dueAt = sentAt + 7 days` and a "bill generated" email.
 
 This is the linchpin: without send, `OPEN` bills never become `SENT`, so nothing
 downstream (collect, dunning) has anything to act on.
@@ -595,6 +698,9 @@ A completed **card** payment is applied via `ApplyPaidCollectOnBill`, which appe
 an `AppliedCollectedCredit` using the transaction's **own frozen** exchange rate
 and flips the bill `PAID` when nothing is left unpaid.
 
+An operator's recorded payment (`RecordManualPayment`) above what the bill owes pays the bill and
+the rest becomes spendable account credit (`metadata.overpaymentCredited` on the transaction).
+
 Client pay-by-credit is `billing.PayService.PayBillWithCredits`: the bill must be
 `SENT`, the credit balance must cover the **full** unpaid amount (no partial), then
 it settles, persists the consumed credits, flips `PAID`, and re-reviews suspension.
@@ -633,8 +739,8 @@ Payment gateways are `thirdPartyIntegration` docs (`billing/gateway.go`);
    amount.
 3. Persist a **`PENDING`** `AccountCreditTransaction`.
 4. For **Stripe**: get-or-create the customer, create a `PaymentIntent`
-   (`amount = gross × 100` cents, `setup_future_usage = off_session`), and return
-   its **client secret** for the frontend to confirm.
+   (`setup_future_usage = off_session`), and return its **client secret** for the frontend to
+   confirm. The amount goes to a gateway in the currency's own units (see *Amounts and currencies*).
 5. For **BankTransfer**: mint a `PENDING` transfer with a reference number — no
    external call.
 
@@ -667,7 +773,11 @@ sequenceDiagram
 (`succeeded`→SUCCESS, `failed`→FAILED, `canceled`→CANCELLED, else PENDING). On
 **SUCCESS**, `settleSuccess` branches:
 
-- `orderId` present → mark the order `PAID`;
+- `orderId` present → mark the order `PAID` (`order.Repo.BindPaid`), **if the order takes the
+  payment**: it is the paying profile's, the gross covers what it owes, and nothing paid it before.
+  Otherwise the money becomes spendable credit like any deposit, the transaction is stamped
+  `metadata.orderNotBound` and an `ERROR` line with `alert=payment_order_not_bound` is logged: a
+  payment is never taken for nothing. A card charge with an `orderId` does the same;
 - `savingsContractId` present (stashed in metadata) → **activate** the savings
   contract;
 - otherwise → create a **spendable `AccountCredit`** from the transaction amount
@@ -685,11 +795,31 @@ partly spent is refused with the amount spent, and so is the deposit of a saving
 that still runs: cancel the contract first.
 
 **Credit concurrency.** Every read-check-write of a profile's credit (pay a bill from
-credit, bill issue, refund) runs in one transaction under `Repo.WithProfileLock`, a
-per-profile advisory lock.
+credit, bill issue, refund, an operator's edit or delete of an account credit) runs in one
+transaction under `Repo.WithProfileLock`, a per-profile advisory lock.
 
 **Bank transfers** leave `PENDING` once: approve, reject and the customer's cancel race on
 a conditional update, and the loser gets a 409 naming the state.
+
+### Amounts and currencies
+
+Above the gateways an amount is a decimal in major units (10.50 USD, 1000 JPY, 5.120 KWD). Each
+gateway converts on its own wire, from one table (`payment/currency.go`): ISO 4217's minor-unit
+exponent with what Stripe documents differently (<https://docs.stripe.com/currencies>).
+
+| Currencies | Decimals of a charge | Stripe's integer | Airwallex's decimal |
+|---|---|---|---|
+| most (USD, EUR, SGD, HUF, TWD, …) | 2 | amount × 100 | 2 decimals |
+| zero-decimal: BIF, CLP, DJF, GNF, JPY, KMF, KRW, MGA, PYG, RWF, UYI, VND, VUV, XAF, XOF, XPF | 0 | the amount | whole units |
+| ISK, UGX (zero-decimal, kept as two decimals by Stripe) | 0 | amount × 100, ending in `00` | whole units |
+| three-decimal: BHD, IQD, JOD, KWD, LYD, OMR, TND | 2 (the last digit must be 0) | amount × 1000, ending in `0` | 2 decimals |
+
+Every amount used to go to Stripe times 100, whatever the currency: a profile in JPY, VND or KRW
+was charged a hundred times its bill, one in KWD or BHD a tenth of it. The gross a deposit or a
+charge stores is rounded to what the currency can carry before it is stored
+(`ChargeableAmount`, HALF_UP), so the transaction shows the amount the gateway was asked for. An
+amount that is nothing in its currency (0.4 JPY) is refused before the gateway. The card
+verification hold is 1.00, or 100 units in a zero-decimal currency.
 
 ### Deposit / collect by card
 
@@ -704,8 +834,10 @@ a conditional update, and the loser gets a 409 naming the state.
   `PAID`). No card → a "customer has no card" email.
 
 `runCollect` persists a `PENDING` `CollectTransaction`, charges the card, then
-`processCollect` retrieves the PI and settles on SUCCESS. Cents are computed
-HALF_DOWN (`centsHalfDown`).
+`processCollect` retrieves the PI and settles on SUCCESS. An amount with more decimals than its
+currency carries goes to the gateway rounded HALF_DOWN (`gatewayAmount`); the stored gross is
+already at that precision. A deposit by card rounds its net to two decimals like `AddFunds`, so the
+credit it mints holds no fraction of a cent the card was not charged for.
 
 ### Register card
 
@@ -909,7 +1041,9 @@ redeems a code into a **promotional credit**:
 
 ### Sign-up & provisioning promotional credits
 
-On activation (`billing/activationservice.go`):
+On activation (`billing/activationservice.go`). The `NEW → ACTIVE` write is conditional, so of
+two activations that both read the profile `NEW` (a deposit callback and an operator) one mints
+and the other stops:
 
 - **Sign-up bonus** (`signUpBonus`) — an affiliate-referred profile
   (`affiliateId` set) gets a one-time 10-credit, 60-day promotional credit,
@@ -1032,7 +1166,7 @@ flowchart TD
     ADJ --> BILL[(OPEN bill)]
     BILL --> SEND[Monthly send — scale up,<br/>tax, settle vs credits]
     SEND -->|fully covered| PAID[(PAID)]
-    SEND -->|remainder| SENT[(SENT + dueAt = +3d)]
+    SEND -->|remainder| SENT[(SENT + dueAt = +7d)]
     subgraph Collection
         SENT --> COLLECT[monthlyCollect —<br/>charge current card]
         SENT --> PAYCRED[Client pay from<br/>account/promo credits]
@@ -1116,7 +1250,7 @@ separate HTTP dispatch and owns its billing-only jobs.
 | `minutelyCharge` | `30 * * * * *` | accrue `minute`-cadence rules |
 | `hourlyCharge` | `0 0 * * * *` | accrue `hour`-cadence rules |
 | `monthlyCharge` | `0 0 * * * *` | accrue `month`-cadence rules |
-| `monthlyBill` | `0 30 0 * * *` | finalize last-month OPEN bills → SENT/PAID, after the passes closing the month |
+| `monthlyBill` | `0 30 0 * * *` | finalize every OPEN bill whose cycle has ended → SENT/PAID, after the passes closing the month |
 | `monthlyCollect` | `0 0 7 1,5,9,13,16 * *` | collect SENT bills via card |
 | `autoSuspensionJob` | `0 */30 * * * *` | dunning + auto-suspend |
 | `paymentGatewayTransactionScanning` | `0 */20 * * * *` | re-drive stuck PENDING transactions |
@@ -1153,8 +1287,9 @@ runs each tick.
   enable or switch native/external dispatch.
 - **`billingConfiguration.baseCurrency`** — the product/base currency all bills
   accrue in.
-- **`billingConfiguration.settings.timeUnitLimits`** — per-time-unit charge caps
-  (else the 30-day-month defaults).
+- **`billingConfiguration.settings.timeUnitLimits`** — the units of each cadence in a month: the
+  charge's cap and the price display's multiplier (else the 30-day-month defaults; see *Time units
+  and their divisors*).
 - **`billingConfiguration.suspensionConfiguration`** — the global dunning policy.
 - **`billingConfiguration.provisioningSettings.promotionals`** — provisioning
   promotional credits minted on activation.

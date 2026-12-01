@@ -25,7 +25,7 @@ func (g *fakeGW) GetOrCreateCustomer(context.Context, payment.CustomerInput) (st
 	return "cus_fake", nil
 }
 func (g *fakeGW) CreatePaymentIntent(_ context.Context, in payment.PaymentIntentInput) (payment.PaymentIntentResult, error) {
-	g.lastAmountCents = in.AmountCents
+	g.lastAmountCents = in.Amount.Shift(2).IntPart()
 	return payment.PaymentIntentResult{ID: "pi_fake", ClientSecret: "cs_fake", Status: "requires_payment_method"}, nil
 }
 func (g *fakeGW) RetrievePaymentIntent(context.Context, string) (payment.PaymentIntentResult, error) {
@@ -44,7 +44,7 @@ func (g *fakeGW) ReleaseSetupIntent(_ context.Context, id string) error {
 }
 func (g *fakeGW) Ping(context.Context) error { return nil }
 func (g *fakeGW) CollectPaymentIntent(_ context.Context, in payment.CollectInput) (payment.PaymentIntentResult, error) {
-	g.lastAmountCents = in.AmountCents
+	g.lastAmountCents = in.Amount.Shift(2).IntPart()
 	return payment.PaymentIntentResult{ID: "pi_collect", Status: "succeeded"}, nil
 }
 func (g *fakeGW) Refund(context.Context, string) (payment.RefundResult, error) {
@@ -233,9 +233,9 @@ func TestProcessAddFundsBranches(t *testing.T) {
 
 	svc := payment.NewAddFundsService(repo, pricingRepo, func(*billing.Gateway) payment.Gateway { return &fakeGW{} })
 	orderFlips := map[string]string{}
-	svc.SetOrderStatusUpdater(func(_ context.Context, orderID, _ string, _ decimal.Decimal, status string) error {
-		orderFlips[orderID] = status
-		return nil
+	svc.SetOrderStatusUpdater(func(_ context.Context, orderID, _, _ string, _ decimal.Decimal) (bool, error) {
+		orderFlips[orderID] = "PAID"
+		return true, nil
 	})
 
 	// (1) order-tied deposit → order PAID, NO account credit.

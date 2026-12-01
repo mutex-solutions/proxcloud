@@ -2,6 +2,7 @@ package billing
 
 import (
 	"context"
+	"sort"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -10,7 +11,7 @@ import (
 )
 
 // sendbill.go handles sendBill + the monthlyBill cron (sendBills): finalize
-// each profile's PREVIOUS-month OPEN bill — delete-if-zero, skip SKIP profiles, else scale up, settle
+// every OPEN bill of a profile whose cycle has ended — delete-if-zero, skip SKIP profiles, else scale up, settle
 // against the credit balance, and flip OPEN→PAID (fully covered) or OPEN→SENT (+dueAt 7 days). This is
 // the linchpin the charge cron's OPEN bills depend on: without it they never become SENT, so
 // monthlyCollect (collects SENT) and dunning (DueBills = SENT) have nothing to act on.
@@ -51,8 +52,8 @@ func (s *BillSendService) SetNotifier(n Notifier) { s.notifier = n }
 // SetBillLink wires the console deep-link resolver for {{billUrl}}. Nil → empty link.
 func (s *BillSendService) SetBillLink(fn BillLinkFunc) { s.billLink = fn }
 
-// SendAllBills finalizes every profile's last-month OPEN bill. Best-effort per profile (a single
-// failure does not abort the run). Returns the number of bills finalized (SENT or PAID).
+// SendAllBills finalizes every profile's OPEN bills whose cycle has ended. Best-effort per profile (a
+// single failure does not abort the run). Returns the number of bills finalized (SENT or PAID).
 func (s *BillSendService) SendAllBills(ctx context.Context, now time.Time) (int, error) {
 	profiles, err := s.repo.AllBillingProfiles(ctx)
 	if err != nil {
@@ -60,22 +61,42 @@ func (s *BillSendService) SendAllBills(ctx context.Context, now time.Time) (int,
 	}
 	done := 0
 	for i := range profiles {
-		ok, _ := s.SendBillForProfile(ctx, &profiles[i], now)
-		if ok {
-			done++
-		}
+		n, _ := s.sendEndedBills(ctx, &profiles[i], now)
+		done += n
 	}
 	return done, nil
 }
 
-// SendBillForProfile sends the profile's bill: finalize the profile's previous-month
-// OPEN bill. Returns whether a bill was finalized.
+// SendBillForProfile sends the profile's bills: finalize every OPEN bill of the profile whose cycle
+// has ended, oldest first. Returns whether a bill was finalized.
 func (s *BillSendService) SendBillForProfile(ctx context.Context, profile *BillingProfile, now time.Time) (bool, error) {
-	bill, err := s.lastMonthOpenBill(ctx, profile.ID, now)
-	if err != nil || bill == nil {
-		return false, err
+	n, err := s.sendEndedBills(ctx, profile, now)
+	return n > 0, err
+}
+
+// sendEndedBills finalizes each OPEN bill of the profile whose cycle has ended, oldest first, and
+// returns how many it finalized. Only the previous month's bill used to be looked at, so a bill not
+// sent in the month after its cycle (charge work still queued or dead on every send of that month,
+// the job off, a failed send) stayed OPEN for good: never invoiced, never collected. Each bill
+// stands by itself: one that is still held back (sendBill) does not hold the others, and an error
+// on one is returned after the rest were tried.
+func (s *BillSendService) sendEndedBills(ctx context.Context, profile *BillingProfile, now time.Time) (int, error) {
+	bills, err := s.endedOpenBills(ctx, profile.ID, now)
+	if err != nil {
+		return 0, err
 	}
-	return s.sendBill(ctx, profile, bill.ID, now)
+	done := 0
+	var firstErr error
+	for i := range bills {
+		ok, err := s.sendBill(ctx, profile, bills[i].ID, now)
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+		if ok {
+			done++
+		}
+	}
+	return done, firstErr
 }
 
 // sendBill finalizes one bill under the profile lock: delete it if empty, skip SKIP profiles, scale up,
@@ -125,9 +146,12 @@ func (s *BillSendService) sendBill(ctx context.Context, profile *BillingProfile,
 		sent = true
 		bill.InvoiceCurrency = profile.Currency
 		pricing.ScaleUpItems(bill)
+		// Rounding the items can leave the discounts a fraction above them; the charge clamps the same
+		// way on every pass. A bill is never issued below zero: that would be credit minted at send.
+		pricing.ClampAdjustments(bill)
 
 		grossTotal := pricing.GetUnpaidAmountBillProductCurrency(bill)
-		if grossTotal.IsZero() {
+		if !grossTotal.IsPositive() {
 			bill.Status = pricing.BillStatusPaid
 			bill.SentAt = &now
 			if err := s.stampInvoiceNumber(ctx, bill, now); err != nil {
@@ -139,7 +163,14 @@ func (s *BillSendService) sendBill(ctx context.Context, profile *BillingProfile,
 		// Settle the gross against the profile's credit balance (settleBillAmount); persist the
 		// consumed credits, then decide PAID vs SENT on the remaining unpaid amount.
 		settled = true
-		promoCredits, err := s.repo.PromotionalCreditCandidates(ctx, profile.ID, now)
+		// A promotional credit pays for a cycle it was valid in at any point: one that expired
+		// between the start of the cycle and the send was dropped, though the usage it was granted
+		// for was made while it stood. So the expiry is judged at the start of the bill's cycle.
+		validAt := now
+		if bill.BillingCycle != nil && bill.BillingCycle.StartDate != nil && bill.BillingCycle.StartDate.Before(now) {
+			validAt = *bill.BillingCycle.StartDate
+		}
+		promoCredits, err := s.repo.PromotionalCreditCandidates(ctx, profile.ID, validAt)
 		if err != nil {
 			return err
 		}
@@ -243,30 +274,32 @@ func (s *BillSendService) stampInvoiceNumber(ctx context.Context, bill *pricing.
 	return nil
 }
 
-// lastMonthOpenBill returns the last-month OPEN bill: the OPEN bill whose billing cycle started
-// in the previous calendar month (nil if none).
-func (s *BillSendService) lastMonthOpenBill(ctx context.Context, bpID string, now time.Time) (*pricing.Bill, error) {
+// endedOpenBills returns the profile's OPEN bills whose billing cycle has ended, oldest cycle first.
+// The running month's bill is never one of them: issuing it would let the next charge open another
+// that bills the month again. A cycle ends at its endDate, or a calendar month after its start when
+// the bill carries none; a bill with no cycle at all cannot be placed and is left alone.
+func (s *BillSendService) endedOpenBills(ctx context.Context, bpID string, now time.Time) ([]pricing.Bill, error) {
 	bills, err := s.repo.BillsByBillingProfile(ctx, bpID)
 	if err != nil {
 		return nil, err
 	}
-	// From the 1st: AddDate on the 31st normalises "the 31st of last month" back into this month, which
-	// would issue the running bill and let the next charge open another that re-bills the month.
-	y, m, _ := now.UTC().Date()
-	ly, lm, _ := time.Date(y, m, 1, 0, 0, 0, 0, time.UTC).AddDate(0, -1, 0).Date()
+	out := make([]pricing.Bill, 0, 1)
 	for i := range bills {
 		b := &bills[i]
-		if b.Status != pricing.BillStatusOpen {
+		if b.Status != pricing.BillStatusOpen || b.BillingCycle == nil || b.BillingCycle.StartDate == nil {
 			continue
 		}
-		cs := now
-		if b.BillingCycle != nil && b.BillingCycle.StartDate != nil {
-			cs = b.BillingCycle.StartDate.UTC()
+		end := b.BillingCycle.StartDate.UTC().AddDate(0, 1, 0)
+		if b.BillingCycle.EndDate != nil {
+			end = b.BillingCycle.EndDate.UTC()
 		}
-		y, m, _ := cs.Date()
-		if y == ly && m == lm {
-			return b, nil
+		if end.After(now) {
+			continue
 		}
+		out = append(out, *b)
 	}
-	return nil, nil
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].BillingCycle.StartDate.Before(*out[j].BillingCycle.StartDate)
+	})
+	return out, nil
 }

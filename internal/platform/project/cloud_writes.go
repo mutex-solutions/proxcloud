@@ -14,6 +14,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -443,6 +444,9 @@ func (h *Handler) cloudCreateFailed(u *user.User, p *Project, rec *createRecorde
 	h.audit.LogAsync(ev)
 }
 
+// maxCreateBody caps the body of a create. The largest field of any create is a server's user data (64 KiB).
+const maxCreateBody = 1 << 20
+
 func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.principal(w, r)
 	if !ok {
@@ -452,11 +456,28 @@ func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// From here on a create that does not succeed leaves a FAILURE audit event (cloudCreateFailed). The first MiB of
-	// the body is kept for its type and name; a longer body still reaches the legs below whole.
-	head, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(head), r.Body))
+	// From here on a create that does not succeed leaves a FAILURE audit event (cloudCreateFailed). The body is read
+	// whole, for its type and name and for the Idempotency-Key's hash: a create is JSON of a few kilobytes, and
+	// one over maxCreateBody is refused here instead of being passed on in part.
+	head, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxCreateBody))
+	if err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			httpx.Err(w, http.StatusRequestEntityTooLarge, http.StatusRequestEntityTooLarge, "The request body is too large")
+		} else {
+			h.fail(w, httpx.BadRequest("invalid request body"))
+		}
+		return
+	}
+	r.Body = io.NopCloser(bytes.NewReader(head))
+	finish, handled := h.idempotentCreate(w, r, proj, head)
+	if handled {
+		return
+	}
 	rec := &createRecorder{WrapResponseWriter: middleware.NewWrapResponseWriter(w, r.ProtoMajor)}
+	var answer bytes.Buffer
+	rec.Tee(&answer)
+	defer func() { finish(rec.Status(), answer.Bytes()) }()
 	defer func() { h.cloudCreateFailed(u, proj, rec, head) }()
 	w = rec
 	if err := refuseNewUsage(proj); err != nil {
@@ -1156,21 +1177,33 @@ func (h *Handler) cloudObjectDownload(w http.ResponseWriter, r *http.Request) {
 	switch tok.Type {
 	case cloud.DownloadTypeObject:
 		objectName := tok.Metadata["objectName"]
-		data, ct, err := cc.DownloadObject(r.Context(), tok.ExternalID, objectName)
+		obj, err := cc.OpenObject(r.Context(), tok.ExternalID, objectName)
 		if err != nil {
 			h.fail(w, err)
 			return
 		}
-		fn := objectName
-		if i := strings.LastIndex(fn, "/"); i >= 0 {
-			fn = fn[i+1:]
-		}
-		w.Header().Set("Content-Type", ct)
-		w.Header().Set("Content-Disposition", "attachment; filename="+fn)
-		_, _ = w.Write(data)
+		defer obj.Body.Close()
+		streamObject(w, obj, objectName)
 	default:
 		h.fail(w, httpx.NewError(http.StatusNotImplemented, http.StatusNotImplemented, "download type not supported"))
 	}
+}
+
+// streamObject copies an object to the client as it is read from the store, never whole into memory: the route is
+// reached with a token alone, and an object is as large as its bucket's quota allows.
+func streamObject(w http.ResponseWriter, obj *client.ObjectStream, objectName string) {
+	fn := objectName
+	if i := strings.LastIndex(fn, "/"); i >= 0 {
+		fn = fn[i+1:]
+	}
+	w.Header().Set("Content-Type", obj.ContentType)
+	w.Header().Set("Content-Disposition", "attachment; filename="+fn)
+	if obj.Size >= 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(obj.Size, 10))
+	}
+	// An error from here on is a client that went away or a store that stopped: the status is sent, and the short
+	// body against the Content-Length tells the client.
+	_, _ = io.Copy(w, obj.Body)
 }
 
 // consoleWebsocketURL builds the PUBLIC endpoint the browser's noVNC client connects to.

@@ -34,6 +34,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     On the operator realm `accessTokenLifespan` is now set to 300 s explicitly (Keycloak's `master` default is
     60 s). The operator client `proxcloud-admin` keeps the password grant, because `deploy/seed/seed-operator.py`
     signs in with it.
+- **API: new limits, on by default. Check them against how you use the API before you upgrade.**
+  - *Request bodies are capped at 1 MiB* (`PROXCLOUD_SERVER_MAX_BODY_BYTES`; `0` = off). The routes that take more
+    keep their own bound: bucket object uploads, template build contexts, bank transfer proofs, and the operator
+    surfaces (`/api/v1/admin/**`, `/admin-api/v1/**`: 16 MiB). A larger body is answered `413`. A create
+    (`POST /project/{id}/cloud`) over 1 MiB, which was passed on before, is refused.
+  - *Mutating requests are rate limited per principal*: 600 a minute with a burst of 300, per API pod
+    (`PROXCLOUD_SERVER_WRITE_RATE_PER_MINUTE`, `PROXCLOUD_SERVER_WRITE_BURST`; rate `0` = off). Past it the answer
+    is `429` with `Retry-After`. The sandbox API (`/e2b`) is not limited. An automation that sends more than 10 writes a second for longer than half a
+    minute under one credential has to slow down, or the limit be raised.
+  - *The primary pool opens up to 20 connections per API pod* (`PROXCLOUD_DB_MAX_CONNS`), where it opened the
+    larger of 4 and the CPU count. With many pods, check PostgreSQL's `max_connections`: pods × 24.
+- **API pods take up to 16 minutes to stop.** A stopping pod now waits for the requests that run, a server create
+  among them (up to 15 minutes), instead of exiting after 15 seconds. The chart sets
+  `terminationGracePeriodSeconds: 995` (`api.shutdown.delaySeconds` + `api.shutdown.graceSeconds` + 30) and the
+  Compose file `stop_grace_period: 17m`. A rollout takes as long as the longest request in flight on each pod;
+  with nothing in flight it takes the 5 seconds of the readiness delay. Lower `api.shutdown.graceSeconds`
+  (`PROXCLOUD_SERVER_SHUTDOWN_GRACE`) to trade that for creates that are cut (their VM is removed by the sync). A
+  deployment that sets its own grace period must raise it to match.
+- **A scheduled job that runs longer than its lock is now cancelled at that point.** Each run gets a deadline of
+  its lock's `atMostFor` less 10 seconds, and logs `scheduled job hit its time limit and was cancelled` when it is
+  cut. Before, it ran on while a second pod could start the same job. On a site where a job regularly needs longer
+  (many projects), that line appears at every run: the services sync now has 14 minutes (was 10), bounds each
+  project at 5 minutes (`PROXCLOUD_JOBS_SYNC_PROJECT_TIMEOUT`) and rotates where it starts, so no project is left
+  out every time; the per-minute Proxmox state sampler keeps its 2 minutes and does not rotate.
+- **A new collection, `cloudIdempotency`**, created on first use. A portal rolled back ignores it.
+
 - **Proxmox: a VM someone puts into a project pool by hand is no longer adopted by itself.** The portal tags every
   VM it makes with `proxcloud`. From this release the sync writes a row for a pool VM without that tag only if the
   VM already has one, so every server that has a row at the upgrade keeps it, whatever its tags, and nothing changes
@@ -44,6 +70,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Proxmox: a new collection, `pveQuotaReservation`.** It is created on first use and holds one small document per
   server create that is running. A portal rolled back to an earlier release ignores it.
+- **Billing: invoices change for some customers, and there are things to look at before the 1st.** What changes
+  on a site that upgrades (native billing; details in [docs/billing.md](docs/billing.md)):
+  - *Profiles in a zero-decimal or three-decimal currency (JPY, KRW, VND, XOF, ISK, …; KWD, BHD, JOD, OMR, TND).*
+    Stripe was asked for a hundred times the amount (zero-decimal), or a tenth of it (three-decimal), on every
+    deposit, card charge and card verification. From this release the amount is right. **Look for past charges
+    in those currencies and refund or re-bill them by hand**: nothing does it for you. List them with
+    `SELECT id, doc->>'billingProfileId', doc->>'currency', doc->>'grossAmount', doc->>'status' FROM
+    "collectTransaction" WHERE upper(doc->>'currency') IN ('BIF','CLP','DJF','GNF','ISK','JPY','KMF','KRW','MGA',
+    'PYG','RWF','UGX','VND','VUV','XAF','XOF','XPF','BHD','JOD','KWD','OMR','TND') AND doc->>'status' = 'SUCCESS';`
+    and the same on `"accountCreditTransaction"`. A site whose profiles are all in two-decimal currencies has
+    nothing to do. Airwallex was sent the right amount for whole-unit prices already.
+  - *Old `OPEN` bills are sent.* The first run of the daily send after the upgrade issues every `OPEN` bill whose
+    month has ended, not only last month's: a customer can receive an invoice for a month long past. See them
+    first with `SELECT id, doc->>'billingProfileId', doc#>>'{billingCycle,startDate}' FROM bill WHERE
+    doc->>'status' = 'OPEN' AND (doc#>>'{billingCycle,endDate}')::timestamptz < date_trunc('month', now()) -
+    interval '1 month';` and delete the ones you do not want invoiced (`DELETE /api/v1/admin/bill/{id}`) before
+    the upgrade.
+  - *Suspended profiles, disabled projects, servers in `ERROR`/`UNKNOWN`: no bill for the gap.* The time they
+    were down is no longer billed when they come back. A profile that is `SUSPENDED` at the upgrade is passed
+    over from the first pass after it, so what it is not billed for starts then; a gap that began earlier is
+    billed back once more up to the upgrade if the profile resumes within the same month. A suspended profile
+    now gets an empty bill each month while it holds resources; the send deletes it.
+  - *Deleted and moved projects are charged their last interval.* A project deleted, disabled or moved to
+    another profile is charged up to that moment (one started hour at most on hourly rules). A project moved
+    between two active profiles is no longer billed the month to date by the second one.
+  - *Savings contracts with a fractional discount rate* (12.5%, 7.25%) are discounted at that rate. They were
+    discounted at the rate rounded to two significant digits (13%, 7.3%), so their next bill is slightly higher
+    or lower. Whole rates up to 99% do not change.
+  - *`billingConfiguration.settings.timeUnitLimits` now caps the charge too.* Check it in **System → Billing
+    configuration** before upgrading: the charge ignored it and used 720 hours / 43200 minutes a month. A site
+    that set `hour` to 744 is billed up to 744 hours from now on; a site that set a small value by mistake is
+    billed that many hours a month and no more. Unset, or 0, keeps the defaults.
+  - *A promotional credit that expired during a month still pays that month's bill*, and a bill whose discounts
+    exceed its usage is issued at 0, not below it (the difference used to be added to the account credit).
 
 - **A managed platform with sandboxes: its upgrade to this release's BOM replaces `sandbox-proxy` once, and streams
   open through it are cut once.** The BOM moves the sandbox chart `proxcloud-sandbox` from 0.1.0 to 0.2.1; the plan
@@ -75,6 +135,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   0.12.0's upgrade notes say.
 
 ### Added
+
+- **`Idempotency-Key` on `POST /api/v1/project/{id}/cloud`.** An optional header that makes a create safe to
+  retry: the same key and body answer with the resource the first request created instead of creating a second one,
+  a request beside one that still runs gets `409`, the key with another body `422`, and a failed create frees its
+  key. Kept 24 hours per project; only hashes, the status and the resource id are stored
+  ([api.md](docs/api.md#creating-a-resource-once-idempotency-key)). The consoles do not send it yet.
 
 - **Functions are offered on the managed platform: the BOM pins sandbox chart 0.2.1, and they are off until an
   operator ticks them** ([managed-services.md](docs/managed-services.md#functions-on-the-sandbox-machines),
@@ -334,6 +400,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **API shutdown order.** Readiness goes `DOWN` first and the pod keeps serving for 5 seconds; then the listeners
+  drain and the scheduler stops, within one budget of 16 minutes; the management listener, whose probes the
+  kubelet reads, closes last. Running scheduled jobs get 30 seconds and are then cancelled
+  ([architecture.md](docs/architecture.md#shutdown)).
+
+- **The scheduler's locks use the database's clock.** `ShedLock.Now` is the pod's clock corrected by the
+  difference to PostgreSQL's, measured once a minute; the scheduler, `Wait`, `Hold` and the SDN lock use it. Two
+  pods whose clocks differ no longer disagree on when a lock ends.
+
+- **The API listeners have an idle timeout (120 s) and a header size cap (64 KiB).** No read or write timeout:
+  both would cut event streams, console sessions, transfers and creates.
+
 - **Proxmox: a server create whose root disk cannot be grown now fails, and one whose VM does not start says so.**
   Before, both were swallowed: the create answered 200 with a server that had the template's disk, or was stopped. A
   failed grow now fails the create and destroys the VM; a disk that is already as large as asked (a project image
@@ -471,6 +549,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An object download no longer holds the whole object in memory.** `GET /api/v1/download/{token}`, reached with
+  a token alone, read the object into memory before answering; a few large downloads at once could take the API
+  pod down. The object is now copied to the client as it is read from the store, with its `Content-Length`.
+
+- **Request bodies had no upper bound.** About 130 handlers decoded JSON from a body of any size, and the Admin
+  API read a signed request's whole body before checking its signature. See the upgrade notes for the cap.
+
+- **Scheduled jobs had no deadline and did not stop with the process.** A job ran on `context.Background()`: one
+  that hung held nothing back when its lock ran out, and a pod told to stop exited under it. See the upgrade notes.
+
+- **The PostgreSQL pool was left at the driver's default size** (4 on a small pod), which every request, job and
+  lock waiter shared. It is now 20 by default and configurable, with an idle time and a lifetime
+  ([configuration.md](docs/configuration.md#postgresql-required)).
+
 - **Proxmox: a server create interrupted half way no longer leaves a billable, startable half-built server.** The
   create runs inside one API request; a pod restart or an OOM kill in the middle left a clone with the template's
   NIC and no firewall, or an address without a row, and the sync adopted any named VM of the project pool as a
@@ -560,6 +652,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Keycloak realms of the chart and the Compose install: the customer console's client no longer allows the
   password grant, refresh tokens rotate (`revokeRefreshToken`, `refreshTokenMaxReuse: 0`) and access tokens last
   300 s** (upgrade notes above).
+
+- **Billing: a project deleted before its next charge pass was never charged, and a project leaving `ENABLED`
+  lost its last interval.** The charge listed `ENABLED` projects only, and a deleted project's archived rows were
+  fed only while the project was listed. A project created and deleted within an hour cost nothing. The
+  deletion job now charges the project up to the moment it stopped before the cascade
+  (`billingjob.Service.ChargeStoppedProject`, safe to repeat), and the passes bill a stopped project up to
+  `billingStoppedAt`, which every status write that leaves `ENABLED` stamps.
+- **Billing: moving a project between two active profiles billed the month to date again on the second one.**
+  Its items were opened there at the start of the month. The move (`POST /project/{id}/billing/{bp}`, the
+  organization change, `PUT /admin/project/{id}`) now runs through `billingjob.Service.MoveProject`: in one
+  transaction with the write and under both profiles' locks, the profile left is charged up to the move and the
+  profile joined starts the project's items there.
+- **Billing: the time a profile was suspended, a project disabled or a server in `ERROR`/`UNKNOWN` was billed
+  in one go when it came back.** Nothing moved the watermarks meanwhile. Minute and hour passes now cover
+  `SUSPENDED` profiles and projects that are not `ENABLED`, charging nothing and moving the watermarks, across
+  month boundaries too; `ERROR` and `UNKNOWN` are written off the same way (`BUILD` is still billed back).
+  [docs/billing.md](docs/billing.md#what-is-rated-and-what-is-not) states the policy.
+- **Payments: Stripe was sent every amount times 100, whatever the currency.** A charge in JPY, KRW or VND was a
+  hundred times the bill; one in KWD or BHD a tenth of it. Amounts now travel in major units and each gateway
+  converts from one table of minor-unit exponents (`payment/currency.go`: ISO 4217 with Stripe's zero-decimal,
+  three-decimal and ISK/UGX cases). The gross stored on a transaction is rounded to what its currency carries.
+- **Payments: a deposit or card charge for an order that did not take it kept the money and credited nothing.**
+  The binder answered nothing either way. `order.Repo.BindPaid` says whether the order took the payment (the
+  paying profile's, covered, not paid before; idempotent for the paying transaction), and money no order took
+  becomes account credit, with `metadata.orderNotBound` on the transaction and an
+  `alert=payment_order_not_bound` log line.
+- **Billing: a bill not sent in the month after its cycle was never sent.** The send looked at the previous
+  month only. It now sends every `OPEN` bill whose cycle has ended, oldest first; pending or dead charge work
+  for the cycle is still the only thing that holds a bill back.
+- **Billing: a savings discount rate was rounded to two significant digits** (12.5% discounted 13%). The
+  division is exact now. The branch that would have charged a shortfall below the commitment could never run
+  and is removed; the policy it hid is documented and tested: below the commitment there is no discount and no
+  shortfall charge.
+- **Billing: the charge ignored `settings.timeUnitLimits`**, which the price display reads: a site showing a
+  744-hour month was billed 720 hours. Both read the setting now.
+- **Billing: a bill with more discount than usage minted account credit at the send.** Its negative total was
+  settled, which added the difference to the balance. Adjustments are clamped so a bill's net is never below
+  zero (on every pass and at the send), and `SettleBillAmount` refuses a negative amount.
+- **Billing: a promotional credit that expired between the start of a cycle and the send was dropped.** A
+  credit pays for a cycle it was valid in at any point.
+- **Billing, smaller ones.** An operator's recorded payment above what a bill owes leaves the excess as account
+  credit, not nowhere. A deposit by card rounds its net to two decimals, like a deposit. An operator's edit or
+  delete of an account credit takes the profile's credit lock and writes on a fresh read. Two activations of one
+  profile at once mint its sign-up and provisioning credits once. `docs/billing.md` said a bill is due 3 days
+  after it is sent; it is 7, as the code has it.
 
 - **Two documentation sentences that had become false** (#511). `docs/managed-functions.md` said the policy that
   opens the internet for function pods was not in the sandbox chart; it is there since chart 0.2.0

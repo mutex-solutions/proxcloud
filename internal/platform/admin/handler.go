@@ -206,6 +206,9 @@ type ProjectCloudOps struct {
 	// HoldForMove answers whether a move of an ENABLED project onto this own profile and organization has to disable it, and refuses
 	// one that would leave what it holds unbilled. nil → no hold.
 	HoldForMove func(ctx context.Context, projectID, ownProfileID, organizationID string) (bool, error)
+	// BillingMove wraps the write of a project update that may change who pays for it (project.BillingMover).
+	// nil → the write alone.
+	BillingMove func(ctx context.Context, projectID string, write func(ctx context.Context) error) error
 }
 
 // SetProjectCloudOps wires the live project-cloud legs (cmd/api only).

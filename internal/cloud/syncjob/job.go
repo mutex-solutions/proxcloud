@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"slices"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
@@ -75,6 +76,9 @@ type Job struct {
 	csiVolumes    func(region, projectID string, es *externalservice.ExternalService) providers.Provider
 	now           func() time.Time
 	log           *slog.Logger
+	// projectTimeout bounds one project's pass in Run (0 = none); runs counts Run calls, for the rotating start.
+	projectTimeout time.Duration
+	runs           atomic.Int64
 }
 
 func New(projects *project.Repo, services *externalservice.Service, cloudRepo *cloud.Repo, log *slog.Logger) *Job {
@@ -109,6 +113,9 @@ func (j *Job) WithDbaasFactory(f DbaasFactory) *Job           { j.dbaasFor = f; 
 func (j *Job) WithProxmoxFactory(f ProxmoxFactory) *Job       { j.pveFor = f; return j }
 func (j *Job) WithSandboxFactory(f SandboxFactory) *Job       { j.sandboxFor = f; return j }
 func (j *Job) WithNow(now func() time.Time) *Job              { j.now = now; return j }
+
+// WithProjectTimeout bounds one project's pass in the services sync (0 = no bound).
+func (j *Job) WithProjectTimeout(d time.Duration) *Job { j.projectTimeout = d; return j }
 
 // WithSDNLock enables the isolation reconcile: it edits the rules a network change also edits, so
 // it takes the same lock (nil = no reconcile).
@@ -234,8 +241,29 @@ func (j *Job) Run(ctx context.Context) (int, error) {
 	}
 	esCache := map[string]*externalservice.ExternalService{}
 	total := 0
-	for i := range projects {
-		total += j.syncProject(ctx, &projects[i], esCache)
+	// A run has a time limit (the scheduler's), so it may not get to every project. The walk starts one project
+	// further at every run: the projects a short run leaves out are the first of the next, never always the same.
+	start := 0
+	if n := len(projects); n > 0 {
+		start = int(j.runs.Add(1)-1) % n
+	}
+	for k := range projects {
+		if ctx.Err() != nil {
+			j.log.Warn("syncjob: the run ended before every project was synced; the rest come first at the next run",
+				"synced", k, "projects", len(projects), "err", ctx.Err())
+			return total, ctx.Err()
+		}
+		p := &projects[(start+k)%len(projects)]
+		// One project whose provider hangs must not use up the run for the projects after it.
+		pctx, cancel := ctx, context.CancelFunc(func() {})
+		if j.projectTimeout > 0 {
+			pctx, cancel = context.WithTimeout(ctx, j.projectTimeout)
+		}
+		total += j.syncProject(pctx, p, esCache)
+		if pctx.Err() != nil && ctx.Err() == nil {
+			j.log.Warn("syncjob: a project's sync hit its time limit; what it did not get to waits for the next run", "project", p.ID, "limit", j.projectTimeout)
+		}
+		cancel()
 	}
 	j.sweepKamajiOrphans(ctx)
 	j.sweepDbaasOrphans(ctx)
@@ -568,7 +596,7 @@ func (j *Job) reconcileProviderIsolation(ctx context.Context, ps *pve.Service, e
 	} else if !has {
 		return
 	}
-	start := j.now()
+	start := j.sdnLock.Now(ctx)
 	ok, err := j.sdnLock.Lock(ctx, project.SDNApplyLockName, project.SDNApplyMaxFor, start)
 	if err != nil {
 		j.log.Warn("syncjob: provider isolation: sdn lock, retried on the next sync", "serviceId", es.ID, "err", err)
@@ -578,7 +606,9 @@ func (j *Job) reconcileProviderIsolation(ctx context.Context, ps *pve.Service, e
 		j.log.Info("syncjob: provider isolation: the sdn lock is busy, skipped until the next sync", "serviceId", es.ID)
 		return
 	}
-	defer func() { _ = j.sdnLock.Unlock(ctx, project.SDNApplyLockName, 0, start, j.now()) }()
+	defer func() {
+		_ = j.sdnLock.Unlock(context.WithoutCancel(ctx), project.SDNApplyLockName, 0, start, j.sdnLock.Now(ctx))
+	}()
 	if err := ps.ReconcileProviderIsolation(ctx, netCfg.CIDRPool, netCfg.BlockedCIDRs, netCfg.SandboxCIDRs, es.PVESandboxEndpoints()...); err != nil {
 		j.log.Log(ctx, providerIsolationLevel(err), "syncjob: reconcile provider isolation", "serviceId", es.ID, "err", err)
 	}
@@ -603,12 +633,14 @@ func (j *Job) reconcileIsolation(ctx context.Context, ps *pve.Service, p *projec
 	if j.sdnLock == nil || netCfg.CIDRPool == "" {
 		return
 	}
-	start := j.now()
+	start := j.sdnLock.Now(ctx)
 	ok, err := j.sdnLock.Lock(ctx, project.SDNApplyLockName, project.SDNApplyMaxFor, start)
 	if err != nil || !ok {
 		return
 	}
-	defer func() { _ = j.sdnLock.Unlock(ctx, project.SDNApplyLockName, 0, start, j.now()) }()
+	defer func() {
+		_ = j.sdnLock.Unlock(context.WithoutCancel(ctx), project.SDNApplyLockName, 0, start, j.sdnLock.Now(ctx))
+	}()
 	rows, err := j.cloud.FindByServiceProjectAndType(ctx, es.ID, p.ID, cloud.TypeNetwork)
 	if err != nil {
 		j.log.Error("syncjob: read verified isolation inventory", "project", p.ID, "serviceId", es.ID, "err", err)

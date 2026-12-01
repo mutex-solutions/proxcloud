@@ -487,7 +487,19 @@ func (h *Handler) projectUpdate(w http.ResponseWriter, r *http.Request) {
 			unset[k] = nil
 		}
 	}
-	if _, err := h.repo.SetAndUnsetFields(r.Context(), projectCollection, id, set, unset); httpx.WriteError(w, err) {
+	write := func(ctx context.Context) error {
+		_, err := h.repo.SetAndUnsetFields(ctx, projectCollection, id, set, unset)
+		return err
+	}
+	// A move to another paying profile goes through the charge job, which bills the old profile up to the
+	// move and starts the project's items on the new one there (project.BillingMover).
+	var err error
+	if h.projectCloud != nil && h.projectCloud.BillingMove != nil {
+		err = h.projectCloud.BillingMove(r.Context(), id, write)
+	} else {
+		err = write(r.Context())
+	}
+	if httpx.WriteError(w, err) {
 		return
 	}
 	// UPDATE PROJECT: field-level diff (the middleware diffs before vs after).
@@ -652,6 +664,10 @@ func (h *Handler) projectUpdateStatus(w http.ResponseWriter, r *http.Request) {
 
 // setProjectStatus writes a status change decided on a read of status expect. False = the answer went out.
 func (h *Handler) setProjectStatus(w http.ResponseWriter, r *http.Request, id, expect string, set pgdoc.M) bool {
+	// Leaving ENABLED is where rating stops (project.Project.BillingStoppedAt): the charge job bills up to it.
+	if next, _ := set["status"].(string); expect == project.StatusEnabled && next != "" && next != project.StatusEnabled {
+		set["billingStoppedAt"] = time.Now().UTC()
+	}
 	ok, err := h.repo.SetFieldsIfStatus(r.Context(), projectCollection, id, expect, set)
 	if err != nil {
 		slog.Error("admin project status write", "project", id, "err", err)

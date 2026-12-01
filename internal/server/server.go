@@ -113,14 +113,22 @@ func corsMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 }
 
 // AppRouter is the public API on :8080.
-func AppRouter(log *slog.Logger, corsOrigins []string, authn *auth.Authenticator, acct *account.Handler, orgH *org.Handler, roleH *org.RoleHandler, orgAuditH *org.AuditHandler, billingH *org.BillingHandler, billingCfgH *billing.ConfigHandler, projectH *project.Handler, pcfgH *platformconfig.Handler, featureH *feature.Handler, promotionH *promotion.Handler, affiliateH *affiliate.Handler, catalogH *catalog.Handler, orderH *order.Handler, inviteH *projectinvite.Handler, adminH *admin.Handler, adminAPIH *adminapi.Handler, sseH *sse.Handler, jobH *job.Handler, mcpH *mcp.Handler, ssoH *sso.Handler) http.Handler {
+func AppRouter(log *slog.Logger, corsOrigins []string, authn *auth.Authenticator, acct *account.Handler, orgH *org.Handler, roleH *org.RoleHandler, orgAuditH *org.AuditHandler, billingH *org.BillingHandler, billingCfgH *billing.ConfigHandler, projectH *project.Handler, pcfgH *platformconfig.Handler, featureH *feature.Handler, promotionH *promotion.Handler, affiliateH *affiliate.Handler, catalogH *catalog.Handler, orderH *order.Handler, inviteH *projectinvite.Handler, adminH *admin.Handler, adminAPIH *adminapi.Handler, sseH *sse.Handler, jobH *job.Handler, mcpH *mcp.Handler, ssoH *sso.Handler, limits ...Limits) http.Handler {
+	var lim Limits
+	if len(limits) > 0 {
+		lim = limits[0]
+	}
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
 	r.Use(exposeRequestID)
 	r.Use(requestLogger(log)) // access log: method/path/status/latency per request (JSON, one line each)
 	r.Use(middleware.Recoverer)
 	r.Use(corsMiddleware(corsOrigins)) // CORS + preflight, BEFORE auth (preflight must not 401)
+	r.Use(bodyLimit(lim.MaxBodyBytes)) // body cap, BEFORE auth (a signed request's body is read to verify it)
 	r.Use(authn.Enforce)               // 401 for unauthenticated protected paths
+	if lim.WriteRatePerMinute > 0 {
+		r.Use(writeRateLimit(newWriteLimiter(lim.WriteRatePerMinute, lim.WriteBurst))) // after auth: per principal
+	}
 
 	// 404/405 carry the response envelope (for public unmatched paths).
 	r.NotFound(httpx.NotFoundHandler())

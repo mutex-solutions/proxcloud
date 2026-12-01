@@ -18,6 +18,22 @@ of the cluster are unchanged (one pod list after a request's first refusal, none
 **Diagrams updated:** `c3-components.md`, the sandbox proxy row (the refused-dial hold). No element or relation is
 added. The change reaches a site with the chart `proxcloud-sandbox` that pins the proxy build carrying it (0.2.2).
 
+## 2026-12-01: request limits, idempotent creates and an ordered shutdown in the API (one component row)
+
+**What changed:** no container and no relation. The API router's chain gains a body cap before authentication and
+a per-principal rate limit for mutating requests after it (`internal/server/limits.go`); a cloud create takes an
+`Idempotency-Key` (a new collection, `cloudIdempotency`, in the same PostgreSQL). The process stops in order:
+readiness down, a delay, then one budget in which the listeners drain and the scheduler stops, the management
+listener last. A scheduled job's run has a deadline (its lock's ceiling less a margin) and ends with the process;
+the locks' clock is the database's. The primary pool has explicit bounds. An object download is streamed.
+
+**Why:** the provisioning audit's findings H2, H3, M3, M4, M5, M6 and L4: creates were not safe to retry, bodies
+and write rates had no bound, a stopping pod cut creates after 15 seconds while still ready, and a scheduled job
+ran without a deadline under a lock that could run out.
+
+**Diagrams updated:** `c3-components.md`, C3a: the row "Request limits" in the component table. No diagram element
+or relation is added: the limits are steps of the existing path from the request to `Enforce` and the handlers.
+
 ## 2026-12-01: a server create that does not finish leaves no server (no new element)
 
 **What changed:** no container, component or relation. The create-server flow changes inside `pve.Service`, the

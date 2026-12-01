@@ -77,6 +77,17 @@ api:
   # Region assumed when a provider names none (PROXCLOUD_DEFAULT_REGION). Empty: the binary's "default".
   defaultRegion: ""
 
+  # What happens when an API pod is told to stop (a rollout, a node drain). It first answers "not ready" for
+  # delaySeconds while it still serves, so every proxy drops it; then it takes no new connection and lets the
+  # requests that run finish for up to graceSeconds. A server create runs inside one request for up to 15 minutes:
+  # a pod killed before it ends leaves a half-built VM (the sync removes it about 25 minutes later, and the tenant
+  # has to ask again). The pod's terminationGracePeriodSeconds is delaySeconds + graceSeconds + 30.
+  # A rollout therefore takes as long as the longest request in flight, 16 minutes at most by default; lower
+  # graceSeconds to trade that for interrupted creates.
+  shutdown:
+    delaySeconds: 5
+    graceSeconds: 960
+
   # New-work gates are OFF by default: no timed billing or debug routes.
   # Durable workers ALWAYS run, including when both gates are false, to finish queued work.
   jobs:

@@ -27,7 +27,7 @@ type decliningGW struct {
 
 func (g *decliningGW) CollectPaymentIntent(_ context.Context, in payment.CollectInput) (payment.PaymentIntentResult, error) {
 	g.declines++
-	g.lastAmountCents = in.AmountCents
+	g.lastAmountCents = in.Amount.Shift(2).IntPart()
 	return payment.PaymentIntentResult{ID: "pi_declined", Status: "failed", ErrorMessage: "Your card has insufficient funds.", ErrorCode: "insufficient_funds"}, nil
 }
 
@@ -597,8 +597,8 @@ func TestAddFundsSettleClaim(t *testing.T) {
 		t.Fatalf("credits = %d, want exactly 1", n)
 	}
 	// a settle error releases the claim back to PENDING (the order leg fails).
-	svc.SetOrderStatusUpdater(func(context.Context, string, string, decimal.Decimal, string) error {
-		return errors.New("order store down")
+	svc.SetOrderStatusUpdater(func(context.Context, string, string, string, decimal.Decimal) (bool, error) {
+		return false, errors.New("order store down")
 	})
 	bad := mustInsertID(t, db, "accountCreditTransaction", pgdoc.M{"status": "PENDING", "billingProfileId": profile.ID, "paymentGatewayId": "gw-awx",
 		"externalId": "pi_fake", "currency": "USD", "amount": ten, "grossAmount": ten, "orderId": pgdoc.NewID(), "metadata": pgdoc.M{}})
