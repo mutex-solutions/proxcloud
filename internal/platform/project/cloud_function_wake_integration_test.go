@@ -1646,6 +1646,14 @@ func TestFunctionFloorLoweredDatesTheIdleStop(t *testing.T) {
 	if fn := e.fn(id); !fn.FloorLoweredAt.Equal(stamp) {
 		t.Fatalf("a raised floor stamped a lowering: %v", fn.FloorLoweredAt)
 	}
+	// A save that keeps the floor (any other field of the block): a stamp would date a stop that is due already
+	// later than its idle time, and bill the minutes in between.
+	if err := e.h.LowerFunctionFloors(e.ctx, "svc", floor, floor); err != nil {
+		t.Fatal(err)
+	}
+	if fn := e.fn(id); !fn.FloorLoweredAt.Equal(stamp) {
+		t.Fatalf("a save that kept the floor stamped a lowering: %v", fn.FloorLoweredAt)
+	}
 	from = time.Now().UTC()
 	e.provider(externalservice.StatusPublic, fnBlock())
 	if err := e.h.LowerFunctionFloors(e.ctx, "svc", floor, e.fs().Config()); err != nil {
