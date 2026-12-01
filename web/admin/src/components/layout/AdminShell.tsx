@@ -20,6 +20,7 @@ import {
   SidebarProvider, SidebarTrigger,
 } from "@/components/ui/sidebar"
 import { hasPermission } from "@/lib/permissions"
+import { adminRoleLabel } from "@/lib/roles"
 import { cn } from "@/lib/utils"
 import SearchModal from "@/components/search-modal"
 import { SETUP_READ_PERMS } from "@/pages/setup/common"
@@ -235,13 +236,13 @@ export function AdminShell() {
                   <span className={cn("flex size-5 items-center justify-center bg-foreground font-mono text-[11px] font-semibold text-background")}>
                     {initial}
                   </span>
-                  <span className="hidden max-w-44 truncate pr-1 lg:inline">{me?.role ?? email ?? "Admin"}</span>
+                  <span className="hidden max-w-44 truncate pr-1 lg:inline">{email ?? adminRoleLabel(me?.role) ?? "Admin"}</span>
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
                 <DropdownMenuLabel className="font-mono text-xs">{email}</DropdownMenuLabel>
                 {me?.role && (
-                  <DropdownMenuLabel className="pt-0 text-eyebrow">{me.role}</DropdownMenuLabel>
+                  <DropdownMenuLabel className="pt-0 text-eyebrow">{adminRoleLabel(me.role)}</DropdownMenuLabel>
                 )}
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onClick={() => void auth.signoutRedirect()}>
