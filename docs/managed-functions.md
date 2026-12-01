@@ -296,6 +296,17 @@ such a function "running" for as long as its callers retry.
 - An interval that never had a ready instance is ended as **void**: it joins no ended interval, and the record
   and the row keep no bound of it. Nothing of it is ever billed. So is the start of a first deployment that
   fails.
+- **This holds whatever stops the interval**, not only the deploy sync: the reaper's idle rule (a single caller
+  held and given up idles out before the sync's second look when its wake came just after the sync's run, the
+  rc.1 drill's F4-a), a suspend, a delete, a project's deletion, a stop because functions are off where it runs
+  or its project cannot be billed. Every stop goes through `scale`, and `writeInstances` ends an interval whose
+  record has no `readyAt` as void. A stop that comes before anyone has stamped `readyAt` first asks the cluster
+  (`stampIfServing`, before the instances are taken down): a ready instance stamps `readyAt` there and then, so a
+  start that served is billed exactly as if the sync had seen it; none, or a cluster that cannot say, proves
+  nothing and the interval is void. The stop of a first deployment that failed asks nothing: it is void whatever
+  ran. A delete asks the same before it removes the Deployment, a project's deletion
+  before it removes the namespace. `EndFunctions` (a platform run that deletes the cluster) makes no cluster call:
+  an interval nobody has stamped yet, at most the minute or two before the sync looks, ends there as void.
 - An interval that had a ready instance and lost it is ended like any other, and billed to that moment.
 - The next request starts the function again; while nothing becomes ready that start is ended the same way. A
   function with a floor of one is started again by the reaper: one attempt every two minutes (about every three
@@ -375,8 +386,9 @@ request (method and path), never its body.
   (`RUNNING`, `IDLE`, `SUSPENDED`, `DELETED`), `runningSince`, `readyAt`, `stoppedAt`, `endedIntervals
   [{from, to, instances, cpuMillis, memoryMi}]` (kept ten minutes).
 - **`readyAt` is what the meter waits for.** A running interval without it is one nobody has seen serve: it
-  is charged from `runningSince` once `readyAt` is stamped, or once it ends some other way than as void. A void
-  interval leaves no `runningSince` and no `stoppedAt` on the row, and no entry in `endedIntervals`.
+  is charged from `runningSince` once `readyAt` is stamped. One that ends without it, by any path, is void (the
+  stop stamps it first when the cluster shows a ready instance then): it leaves no `runningSince` and no
+  `stoppedAt` on the row, and no entry in `endedIntervals`.
 - **The record and its row change in one transaction**, at every boundary of a running interval, at every
   change of the size that is billed, and when `readyAt` is stamped. One function (`scale`) writes the instance
   count, under the record's lock: of two writers of the same start or stop exactly one makes a boundary.

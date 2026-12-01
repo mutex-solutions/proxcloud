@@ -4,6 +4,22 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-12-01: every stop of a function's start that never served is void (no new element)
+
+**What changed:** no container, component or relation. Inside the functions component (C3, portal side) the rule
+that a running interval without `readyAt` ends as void moved from two callers (the deploy sync, a failed first
+deployment) to the one writer of the instance count (`writeInstances`), so it holds for the reaper's idle stop, a
+suspend, a delete and a project's deletion too. The stop paths call the cluster's read of a Deployment one more time
+(`stampIfServing`, before the instances are taken down) when nobody has stamped the interval yet: the existing
+relation of the portal's sandbox identity to the function namespace, a read.
+
+**Why:** the v0.13.0-rc.1 drill's must-fix F4-a: a start that could not be placed, woken by a single caller just after
+the sync's run at second 20, idled out and was stopped by the reaper before the sync's second look, and that stop was
+billed (two minutes each, 6 of 12 runs). Rule K20 of the functions plan: a start that never served bills nothing.
+
+**Diagrams updated:** `c3-components.md`, the functions row (the void rule and `stampIfServing`). No element or
+relation is added.
+
 ## 2026-11-30: the platform BOM pins the sandbox chart with the function objects (no new element)
 
 **What changed:** no container, component or relation. The platform bill of materials

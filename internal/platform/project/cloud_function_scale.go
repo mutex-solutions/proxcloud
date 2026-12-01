@@ -34,7 +34,13 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
-// fnStop says how a running interval ends, for the callers that know more of it than "now, and billed".
+// fnStop says how a running interval ends, for the callers that know more of it than "now".
+//
+// Whether the interval is billed is not the caller's to say: one that ends with readyAt unset in the record as it is
+// then never served and is void (writeInstances), whichever path stops it. scale asks the cluster first
+// (stampIfServing), so a start that serves and is stopped before the deploy sync has looked is billed all the same;
+// not for the stop of a first deployment that failed (finishDeployment, the only stop under a rollout's claim),
+// which is void whatever ran.
 type fnStop struct {
 	// at is when the interval ended, when that is earlier than now: a function that idled out while the reaper was
 	// not running ended when its idle time ran out, not when the reaper came back. Zero = now. It is held between
@@ -43,10 +49,31 @@ type fnStop struct {
 	// idle marks a stop the idle rule decided. It yields to activity: when the record carries a later lastActiveAt
 	// than the copy the rule was decided on (a wake or a report came between), nothing is stopped.
 	idle bool
-	// void ends an interval that never had a ready instance (ReadyAt unset in the record as it is then) as if it had
-	// never begun: it joins no ended interval and the row keeps no bound of it, so nothing of it is ever billed. An
-	// interval that did have one is ended as any other, whatever the caller says.
-	void bool
+}
+
+// fnNow is the time the function jobs and the instance count's writer decide on (Handler.fnClock).
+func (h *Handler) fnNow() time.Time {
+	if h.fnClock != nil {
+		return h.fnClock().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// stampIfServing stamps readyAt on fn's running interval when nothing has yet (the rollout poller, the deploy sync)
+// and the cluster shows a ready instance of it now: the proof a stop needs to bill a start that served before anyone
+// looked. Asked before the instances are taken down. A cluster that cannot say, or shows none ready, proves nothing:
+// the stop then ends the interval as void.
+func (h *Handler) stampIfServing(ctx context.Context, fs *function.Service, fn *functionDoc) {
+	if fs == nil || fn.Instances == 0 || fn.RunningSince == nil || fn.ReadyAt != nil {
+		return
+	}
+	if st, err := fs.Status(ctx, fn.ProjectID, fn.ID); err != nil || st.Ready == 0 {
+		return
+	}
+	now := h.fnNow()
+	if err := h.markInterval(ctx, fn, pgdoc.M{"readyAt": now}, []string{"unreadyAt"}, now); err != nil {
+		slog.Warn("function: stamp a ready interval before its stop", "function", fn.ID, "err", err)
+	}
 }
 
 // scaleFunction sets the function's instance count on the cluster and in its records. Going up the records are
@@ -75,6 +102,10 @@ func (h *Handler) scale(ctx context.Context, fs *function.Service, fn *functionD
 			return err
 		}
 		return fs.SetScale(ctx, fn.ProjectID, fn.ID, fn.Instances) // the count on record: it may run more
+	}
+	if instances == 0 && fn.DeployingID == "" {
+		// A stop during a rollout is the rollout's own: a first deployment that fails is void, whatever ran.
+		h.stampIfServing(ctx, fs, fn)
 	}
 	cerr := fs.SetScale(ctx, fn.ProjectID, fn.ID, instances)
 	if errors.Is(cerr, function.ErrNotFound) {
@@ -163,7 +194,7 @@ func (h *Handler) recordInstances(ctx context.Context, fn *functionDoc, instance
 var fnIntervalMarks = []string{"readyAt", "unreadyAt"}
 
 func (h *Handler) writeInstances(ctx context.Context, fn *functionDoc, instances int, stop fnStop) error {
-	now := time.Now().UTC()
+	now := h.fnNow()
 	var cur functionDoc
 	found, err := h.fns.GetForUpdate(ctx, fn.ID, &cur)
 	if err != nil {
@@ -188,13 +219,13 @@ func (h *Handler) writeInstances(ctx context.Context, fn *functionDoc, instances
 		if set = (pgdoc.M{"instances": instances, "lastInstances": instances}); up {
 			set["lastActiveAt"] = now
 		}
-	case cur.Instances > 0 && stop.void && cur.ReadyAt == nil: // a stop of a start that never served: no interval
-		set = pgdoc.M{"instances": 0, "endedIntervals": h.keptIntervals(&cur, now)}
-		unset = append([]string{"runningSince", "stoppedAt"}, fnIntervalMarks...)
 	case cur.Instances > 0 && stop.idle && cur.LastActiveAt != nil && (fn.LastActiveAt == nil || cur.LastActiveAt.After(*fn.LastActiveAt)):
 		*fn = cur // it had activity since the idle rule looked: not idle, no boundary
 		return nil
-	case cur.Instances > 0: // a stop: the interval ends
+	case cur.Instances > 0 && cur.ReadyAt == nil: // a stop of a start nobody saw serve: void, no interval (K20)
+		set = pgdoc.M{"instances": 0, "endedIntervals": h.keptIntervals(&cur, now)}
+		unset = append([]string{"runningSince", "stoppedAt"}, fnIntervalMarks...)
+	case cur.Instances > 0: // a stop of a start that served: the interval ends, billed
 		at := now
 		if !stop.at.IsZero() && stop.at.Before(now) {
 			at = stop.at.UTC()
@@ -321,16 +352,17 @@ func deletedFunctionRow(d map[string]any, now time.Time) map[string]any {
 // at once. The archived row is what billing rates until the cycle ends, so the last running interval is billed to
 // its end and nothing after it; no row lingers among the live ones.
 //
-// void archives it without any interval: the row of a function that never came to be.
-func (h *Handler) endFunctionRow(ctx context.Context, fn *functionDoc, now time.Time, void bool) error {
+// A running interval nobody saw serve (readyAt unset in fn, the record as the delete read it) is void, as at any
+// other stop (writeInstances): the row keeps no bound of it, only the intervals that ended before it. So is the row
+// of a function that never came to be (a create that could not be started).
+func (h *Handler) endFunctionRow(ctx context.Context, fn *functionDoc, now time.Time) error {
 	row, err := h.cloud.FindByServiceIDAndExternalID(ctx, fn.ServiceID, fn.ID)
 	if err != nil || row == nil {
 		return err
 	}
-	if row.Data, row.UpdatedAt = deletedFunctionRow(row.Data, now), &now; void {
-		for _, k := range []string{"runningSince", "stoppedAt", "endedIntervals"} {
-			delete(row.Data, k)
-		}
+	if row.Data, row.UpdatedAt = deletedFunctionRow(row.Data, now), &now; fn.Instances > 0 && fn.ReadyAt == nil {
+		delete(row.Data, "runningSince")
+		delete(row.Data, "stoppedAt")
 	}
 	return h.cloud.DeleteAndArchive(ctx, row, now)
 }
@@ -517,7 +549,7 @@ func (h *Handler) functionActivity(w http.ResponseWriter, r *http.Request) {
 	}
 	// The functions first, and the replica with the same time (as PostgreSQL keeps it): a report is never on record
 	// as later than the stamp of a function it named.
-	now := time.Now().UTC().Truncate(time.Microsecond)
+	now := h.fnNow().Truncate(time.Microsecond)
 	var err error
 	if len(ids) > 0 {
 		_, err = h.fns.SetFields(ctx, pgdoc.M{"_id": pgdoc.M{"$in": ids}, "serviceId": pgdoc.M{"$in": svcIDs}}, pgdoc.M{"lastActiveAt": now}, nil)
@@ -780,7 +812,7 @@ func (h *Handler) ReapFunctions(ctx context.Context) {
 		// first run that finds a function then counts as one after a gap, and stops nothing for being idle.
 		return
 	}
-	heard := h.reaperRanLately(ctx, time.Now().UTC())
+	heard := h.reaperRanLately(ctx, h.fnNow())
 	type location struct {
 		fs      *function.Service // nil = unavailable this run
 		offered bool
@@ -811,7 +843,7 @@ func (h *Handler) ReapFunctions(ctx context.Context) {
 			if !loc.offered || ((f.Instances > 0 || floor > 0) && !h.projectBillable(ctx, f.ProjectID, billable)) {
 				return 0, fnStop{}
 			}
-			now := time.Now()
+			now := h.fnNow()
 			n := functionTarget(f, fc, floor, now)
 			if out := functionIdleOut(f, fc); !f.Suspended && f.Instances > floor && n == floor && now.After(out) {
 				return n, fnStop{idle: true, at: out}
@@ -865,7 +897,9 @@ func (h *Handler) FunctionsExist(ctx context.Context, providerID string) (bool, 
 // run that is about to delete the cluster they ran on (sandboxes off, a rebuild of the sandbox cluster, Remove), or
 // finds it gone. No cluster call is made. The records stay, at zero instances: nothing of them is billed from here
 // on, and a cluster that comes back gets its Deployments again from them (the deploy sync scales it to the record).
-// The provider must no longer offer functions, or the reaper raises the ones with a floor again.
+// The provider must no longer offer functions, or the reaper raises the ones with a floor again. With no cluster call
+// there is no proof of serving: an interval nobody has stamped ready yet (at most the minute or two before the deploy
+// sync looks) ends as void.
 func (h *Handler) EndFunctions(ctx context.Context, providerID string) error {
 	if h.fns == nil {
 		return nil
@@ -917,6 +951,13 @@ func (h *Handler) DeleteProjectFunctions(ctx context.Context, projectID string) 
 			continue
 		}
 		if err == nil {
+			// What runs there is stopped with the namespace: a start that serves is stamped first, as at any stop.
+			var running []functionDoc
+			if ferr := h.fns.Find(ctx, pgdoc.M{"projectId": projectID, "serviceId": id, "instances": pgdoc.M{"$gt": 0}}, &running); ferr == nil {
+				for i := range running {
+					h.stampIfServing(ctx, fs, &running[i])
+				}
+			}
 			err = fs.DeleteNamespace(ctx, projectID)
 		}
 		// A location the project has no function on may be anything (not a sandbox provider, unreachable): at worst
@@ -925,7 +966,7 @@ func (h *Handler) DeleteProjectFunctions(ctx context.Context, projectID string) 
 			return fmt.Errorf("functions on service %s: %w", id, err)
 		}
 	}
-	if err := h.dropFunctionRecords(ctx, pgdoc.M{"projectId": projectID}, time.Now().UTC(), false); err != nil {
+	if err := h.dropFunctionRecords(ctx, pgdoc.M{"projectId": projectID}, h.fnNow()); err != nil {
 		return err
 	}
 	// A row whose record was lost some other way is no function any more: ended like the others.

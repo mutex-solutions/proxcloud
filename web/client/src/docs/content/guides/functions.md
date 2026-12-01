@@ -112,7 +112,7 @@ A function is billed per minute for the CPU and memory of each instance, while a
 - The start of an instance that went on to serve is billed from the moment it was started.
 - While a deployment replaces the instances, the larger of the two sizes is billed.
 - Nothing is billed while the function is **Idle** or **Suspended**.
-- A start that never becomes ready (the image cannot be pulled, the platform has no room, the program crashes at start) is stopped within about two minutes, or about three while its image is still being pulled, and bills nothing.
+- A start that never becomes ready (the image cannot be pulled, the platform has no room, the program crashes at start) is stopped within about two minutes, or about three while its image is still being pulled, and bills nothing. That holds also when it is stopped sooner: for being idle, suspended or deleted.
 
 A function is one line on the monthly bill. The minutes on it are the minutes in which at least one instance ran, and the amount is added up minute by minute at the number of instances that ran then. Multiplying the minutes by the size shown does therefore not always give the amount.
 

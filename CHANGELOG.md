@@ -417,6 +417,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Functions: a start that never served bills nothing, whatever stops it (the rc.1 drill's must-fix F4-a).** In
+  v0.13.0-rc.1 only the deploy sync's own stop (and a failed first deployment) ended such a start as void; every
+  other stop was billed. On the lab a function that could not be placed, woken by one caller just after the sync's
+  run at second 20, idled out and was stopped by the reaper five seconds before the sync's second look: 6 of 12
+  such starts were billed two minutes each. Now the one writer of the instance count ends any interval without
+  `readyAt` as void, so the same holds for the reaper's idle stop, a suspend, a delete, a project's deletion and a
+  start whose image was still pulling. A stop that comes before the sync has looked first asks the cluster whether
+  an instance is ready and, when one is, stamps `readyAt`: a start that served is billed from its start exactly as
+  before. A wake the cluster did not take (it refused the scale) is void too. `EndFunctions`, for a platform run
+  that deletes the cluster, makes no cluster call: there an interval nobody has stamped yet (at most the minute or
+  two before the sync looks) ends as void. A first deployment that fails stays void whatever ran. Test
+  `TestFunctionNeverServedBillsNothingAtAnySecond` runs the jobs on a clock of the test's with a wake at every second
+  of the minute: no room (one caller held 45 or 50 s) and an image still pulling, 180 starts, none billed (rc.1
+  billed 75 of them: the reaper stopped the wakes at second 20 to 29 with no room, and every one with an image
+  pulling); starts that served, 120, each billed exactly, with and without the sync; a suspend and a delete 3 s after
+  the wake, with and without room.
+
 - **Two documentation sentences that had become false** (#511). `docs/managed-functions.md` said the policy that
   opens the internet for function pods was not in the sandbox chart; it is there since chart 0.2.0
   (`function-tenant-egress-internet`, under the guardrail's denies). `deploy/charts/README.md` named Kubernetes chart

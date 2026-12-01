@@ -356,8 +356,10 @@ portal writes with every boundary of a running interval (`internal/platform/proj
   first, as an `earlierInterval` resource at the count and size it ran with. The row's own interval,
   once stopped, is the last of them and is returned once;
 - `notEligibleForBilling` without `skipInterval` while it runs and `readyAt` is unset: a start
-  nobody has seen serving is held, then billed from `runningSince` once it is stamped. A start the
-  portal ends as void leaves no `runningSince`, and nothing of it is billed;
+  nobody has seen serving is held, then billed from `runningSince` once it is stamped. A start that
+  ends without `readyAt`, whatever stops it (the deploy sync, the reaper, a suspend, a delete), is
+  void: the portal leaves no `runningSince` on the row, and nothing of it is billed. A stop asks the
+  cluster first and stamps `readyAt` when an instance is ready, so a start that served is billed;
 - nothing for an interval that ended before the bill's cycle began: a function that did not run in
   a month (idle, suspended) has no item on that month's bill.
 

@@ -132,6 +132,9 @@ type Handler struct {
 	fnScheduler       bool
 	fnBillingExternal bool
 	fnTokens          fnTokens
+	// fnClock is the clock the reaper, the deploy sync, the proxy's activity route, the instance count's writer and
+	// the deletes decide on (fnNow): nil = the wall clock. Tests set it to run the jobs on a timeline of their own.
+	fnClock func() time.Time
 	// lbCerts holds the projects' TLS certificates, each sealed with lbCertKeys (SetLBCertificates; nil = no
 	// certificate is taken, and no tls or https listener is served).
 	lbCerts    *pgdoc.Store

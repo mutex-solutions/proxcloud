@@ -8,6 +8,7 @@ package project
 // (fnEnv).
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,10 +22,12 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/billingresource"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/pkg/billingapi"
 )
 
 // otherProvider adds a second sandbox provider with functions on and a token of its own, and one function of
@@ -198,8 +201,13 @@ func TestFunctionWakeRoute(t *testing.T) {
 			t.Errorf("wake while the cluster answers %v: %d %s, want %d", fail, code, body, want)
 		}
 		e.cluster.fail = nil
-		// The record went up before the cluster was asked: an instance never runs unrecorded. Back to sleep.
+		// The record went up before the cluster was asked: an instance never runs unrecorded. None ran, so its stop
+		// is void (K20). Back to sleep.
+		ended := len(e.fn(id).Ended)
 		e.asleep(id)
+		if fn := e.fn(id); fn.RunningSince != nil || fn.StoppedAt != nil || len(fn.Ended) != ended {
+			t.Fatalf("a wake the cluster did not take is billed: %+v", fn)
+		}
 	}
 
 	// 200: one instance, one new interval. Again: the same instance, the same interval.
@@ -209,7 +217,7 @@ func TestFunctionWakeRoute(t *testing.T) {
 		t.Fatalf("wake: %d %s", code, body)
 	}
 	woken := e.fn(id)
-	if woken.Instances != 1 || e.cluster.replicas("fn-p", id) != 1 || woken.StoppedAt != nil || woken.RunningSince == nil || !woken.RunningSince.After(*before.StoppedAt) ||
+	if woken.Instances != 1 || e.cluster.replicas("fn-p", id) != 1 || woken.StoppedAt != nil || woken.RunningSince == nil || (before.StoppedAt != nil && !woken.RunningSince.After(*before.StoppedAt)) ||
 		woken.ReadyAt != nil || len(woken.Ended) != len(before.Ended) {
 		t.Fatalf("after the wake: %+v", woken)
 	}
@@ -1007,6 +1015,224 @@ func TestFunctionStartStillPullingIsNotEndedEarly(t *testing.T) {
 	void("a failure within the bound")
 }
 
+// A start that never served bills nothing, whatever the second of the minute its wake came at, an image pull in
+// progress included; a start that served is billed exactly, whichever job or action stops it (K20). The rc.1 drill's
+// F4-a: wakes at second 20 to 27, just after the deploy sync, were stopped by the reaper's idle rule before the sync's
+// second look, and every stop that was not the sync's was billed (two minutes each).
+//
+// The jobs run on a clock of the test's (Handler.fnClock), as the scheduler runs them: the deploy sync at second 20 of
+// every minute, the reaper every 15 s. A caller that is never served is held by the proxy for 45 or 50 s, reported
+// active every 5 s meanwhile (as on the lab), and then given up; one that is served is reported once, 5 s after the
+// wake. What is billed is what the meter makes of the row.
+func TestFunctionNeverServedBillsNothingAtAnySecond(t *testing.T) {
+	e := newFnEnv(t)
+	functionRolloutBound = 130 * time.Second // as in production: newFnEnv parks it at an hour, and restores it
+	id := e.ready(`{"name":"k20","image":"nginx:1","idleSeconds":60}`)
+	e.asleep(id)
+	clock := time.Now().UTC().Truncate(time.Minute).Add(time.Hour)
+	e.h.fnClock = func() time.Time { return clock }
+	// next is the minute a new timeline begins at: past functionEndedKeep from the one before.
+	next := func() time.Time { return clock.Truncate(time.Minute).Add(15 * time.Minute) }
+	// meter is what the meter makes of the row data on a bill whose cycle began at since, the minute the timeline
+	// began: the intervals of the timelines before it are not on that bill.
+	meter := func(data map[string]any, since time.Time) []*billingapi.BillingResource {
+		t.Helper()
+		rs, err := billingresource.NewFunctionProvider().GetBillingInformation(e.ctx, billingapi.BillingContext{CycleStart: since},
+			&cloud.CloudResource{ID: "row-" + id, ProjectID: "p", Type: cloud.TypeFunction, ExternalID: id, Data: data})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rs
+	}
+	void := func(why string, data map[string]any, since time.Time) {
+		t.Helper()
+		if data["runningSince"] != nil || data["stoppedAt"] != nil || data["readyAt"] != nil {
+			t.Fatalf("%s: the row keeps a bound of a start that never served: %v", why, data)
+		}
+		if rs := meter(data, since); len(rs) != 0 {
+			t.Fatalf("%s: a start that never served is billed: %+v", why, *rs[0])
+		}
+	}
+	// served checks that the start at wake is billed from it to end (the minute rounding of its run).
+	served := func(why string, data map[string]any, wake, end time.Time) {
+		t.Helper()
+		rs := meter(data, wake.Truncate(time.Minute))
+		if data["readyAt"] == nil || len(rs) != 1 || !rs[0].ChargeFrom.Equal(wake) || rs[0].DeletedAt == nil || !rs[0].DeletedAt.Equal(end) || rs[0].Values["instances"] != float64(1) {
+			t.Fatalf("%s: a start that served, billed %d resources, want one from %v to %v: %+v", why, len(rs), wake, end, data)
+		}
+	}
+	wake := func(why string) {
+		t.Helper()
+		if code := e.proxy(fnWakeToken, id+"/wake", ""); code != 200 {
+			t.Fatalf("%s: wake: %d", why, code)
+		}
+		if fn := e.fn(id); fn.Instances != 1 || !fn.RunningSince.Equal(clock) {
+			t.Fatalf("%s: after the wake: %+v", why, fn)
+		}
+	}
+	const (
+		bySync = iota // the order of steps at the same second: the sync, the reaper, then the caller
+		byReaper
+		byCaller
+	)
+	type step struct {
+		at, kind int // at: seconds from the minute
+		do       string
+	}
+	// timeline runs five minutes from base with a wake at second w and the caller's steps (seconds after the wake:
+	// "activity", "suspend"), and returns what brought the function to zero.
+	timeline := func(base time.Time, w int, syncs bool, after map[int]string) string {
+		t.Helper()
+		why := fmt.Sprintf("wake at second %d", w)
+		plan := []step{{w, byCaller, "wake"}}
+		for d, do := range after {
+			plan = append(plan, step{w + d, byCaller, do})
+		}
+		for s := 0; s < 300; s += 15 {
+			plan = append(plan, step{s, byReaper, "reaper"})
+		}
+		for s := 20; syncs && s < 300; s += 60 {
+			plan = append(plan, step{s, bySync, "sync"})
+		}
+		slices.SortStableFunc(plan, func(a, b step) int { return cmp.Or(a.at-b.at, a.kind-b.kind) })
+		// The reaper's run before the timeline: the first one in it is not one after a gap.
+		if err := e.h.fnProxies().Upsert(e.ctx, fnReaperID, pgdoc.M{"at": base.Add(-15 * time.Second)}); err != nil {
+			t.Fatal(err)
+		}
+		woke := false
+		for _, s := range plan {
+			clock = base.Add(time.Duration(s.at) * time.Second)
+			switch s.do {
+			case "wake":
+				wake(why)
+				woke = true
+			case "activity":
+				if code := e.proxy(fnWakeToken, "activity", `{"ids":["`+id+`"],"every":5,"replica":"r1","partial":true}`); code != 204 {
+					t.Fatalf("%s: activity: %d", why, code)
+				}
+			case "suspend":
+				if code, _ := e.call("owner-p", "POST", "/project/p/functions/"+id+"/action", `{"action":"suspend"}`); code != 200 {
+					t.Fatalf("%s: suspend: %d", why, code)
+				}
+			case "reaper":
+				e.h.ReapFunctions(e.ctx)
+			case "sync":
+				e.h.SyncFunctionDeployments(e.ctx)
+			}
+			if woke && e.fn(id).Instances == 0 {
+				if e.cluster.replicas("fn-p", id) != 0 {
+					t.Fatalf("%s: stopped on record, the cluster runs %d", why, e.cluster.replicas("fn-p", id))
+				}
+				return s.do
+			}
+		}
+		t.Fatalf("%s: still running after five minutes: %+v", why, e.fn(id))
+		return ""
+	}
+
+	// Starts that never serve: no room for the instance, or its image still pulling when the caller gives up.
+	held := func(hold int) map[int]string {
+		m := map[int]string{}
+		for d := 5; d <= hold; d += 5 {
+			m[d] = "activity"
+		}
+		return m
+	}
+	for _, c := range []struct {
+		name string
+		hold int
+		pull bool
+	}{{"no room, held 45 s", 45, false}, {"no room, held 50 s", 50, false}, {"an image pulling, held 50 s", 50, true}} {
+		reaped := []int{}
+		for w := range 60 {
+			base := next()
+			if c.pull {
+				e.cluster.pulling = map[string]time.Time{id: base.Add(time.Duration(w) * time.Second)}
+			} else {
+				e.cluster.unplaced = map[string]bool{id: true}
+			}
+			if timeline(base, w, true, held(c.hold)) == "reaper" {
+				reaped = append(reaped, w)
+			}
+			e.cluster.unplaced, e.cluster.pulling = nil, nil
+			why := fmt.Sprintf("%s, wake at second %d", c.name, w)
+			if fn := e.fn(id); fn.RunningSince != nil || fn.ReadyAt != nil || fn.UnreadyAt != nil || len(fn.Ended) != 0 {
+				t.Fatalf("%s: the record keeps something of a start that never served: %+v", why, fn)
+			}
+			void(why, e.row(id).Data, base)
+		}
+		t.Logf("%s: 60 of 60 void; the reaper stopped %d of them (wakes at seconds %v), the deploy sync the others", c.name, len(reaped), reaped)
+		// The drill's case is in the loop: wakes just after the sync, stopped by the reaper before its second look.
+		if c.hold == 45 && !slices.Equal(slices.DeleteFunc(slices.Clone(reaped), func(w int) bool { return w < 20 || w > 27 }), []int{20, 21, 22, 23, 24, 25, 26, 27}) {
+			t.Fatalf("%s: the reaper did not stop the wakes at second 20 to 27: %v", c.name, reaped)
+		}
+	}
+
+	// Starts that serve: billed from the wake to the end of the idle time (65 s: two minutes), whether the deploy sync
+	// stamped them before the reaper's stop or no sync ran (the stop then finds the ready instance itself).
+	for _, syncs := range []bool{true, false} {
+		for w := range 60 {
+			base := next()
+			why := fmt.Sprintf("served, deploy sync %v, wake at second %d", syncs, w)
+			if by := timeline(base, w, syncs, map[int]string{5: "activity"}); by != "reaper" {
+				t.Fatalf("%s: stopped by the %s", why, by)
+			}
+			at := base.Add(time.Duration(w) * time.Second)
+			served(why, e.row(id).Data, at, at.Truncate(time.Minute).Add(2*time.Minute))
+		}
+	}
+
+	// A suspend of a start nobody has stamped yet, 3 s after the wake: void without room, one minute with it.
+	for _, room := range []bool{false, true} {
+		for w := range 60 {
+			base := next()
+			why := fmt.Sprintf("suspend, room %v, wake at second %d", room, w)
+			e.cluster.unplaced = map[string]bool{id: !room}
+			if by := timeline(base, w, true, map[int]string{3: "suspend"}); by != "suspend" {
+				t.Fatalf("%s: stopped by the %s", why, by)
+			}
+			e.cluster.unplaced = nil
+			if at := base.Add(time.Duration(w) * time.Second); room {
+				served(why, e.row(id).Data, at, at.Truncate(time.Minute).Add(time.Minute))
+			} else {
+				void(why, e.row(id).Data, base)
+			}
+			if code, _ := e.call("owner-p", "POST", "/project/p/functions/"+id+"/action", `{"action":"resume"}`); code != 200 {
+				t.Fatalf("%s: resume: %d", why, code)
+			}
+		}
+	}
+
+	// A delete of a start nobody has stamped yet, 3 s after the wake: the archived row bills nothing without room,
+	// one minute with it (on a function of its own: the delete takes the first one).
+	for _, room := range []bool{false, true} {
+		why := fmt.Sprintf("delete, room %v", room)
+		if room {
+			clock = time.Now().UTC()
+			id = e.ready(`{"name":"k20b","image":"nginx:1","idleSeconds":60}`)
+			e.asleep(id)
+		}
+		clock = next().Add(22 * time.Second)
+		e.cluster.unplaced = map[string]bool{id: !room}
+		wake(why)
+		at := clock
+		clock = clock.Add(3 * time.Second)
+		if code, _ := e.call("owner-p", "DELETE", "/project/p/functions/"+id, ""); code != 202 {
+			t.Fatalf("%s: %d", why, code)
+		}
+		e.cluster.unplaced = nil
+		archived := e.archived(id)
+		if len(archived) != 1 {
+			t.Fatalf("%s: %d archived rows", why, len(archived))
+		}
+		if room {
+			served(why, archived[0].Data, at, at.Truncate(time.Minute).Add(time.Minute))
+		} else {
+			void(why, archived[0].Data, at.Truncate(time.Minute))
+		}
+	}
+}
+
 // A cluster that does not answer, or is gone, does not keep a function on record as running: a stop is recorded
 // whatever the cluster says and repeated by the deploy sync, a platform run ends the intervals without any cluster
 // call, and the provider's meter heartbeat moves only when the cluster was seen.
@@ -1103,9 +1329,11 @@ func TestFunctionClusterGone(t *testing.T) {
 	if after != calls {
 		t.Fatalf("EndFunctions called the cluster: %s, was %s", after, calls)
 	}
-	for _, f := range []string{id, second} {
-		if fn := e.intervalsHold(f, "after EndFunctions"); fn.Instances != 0 || fn.StoppedAt == nil || intAny(e.row(f).Data["instances"]) != 0 {
-			t.Fatalf("EndFunctions left %s running: %+v", fn.Name, fn)
+	// second's interval was stamped ready by its rollout: ended, billed. id's wake was not seen ready by anyone, and
+	// with no cluster call nothing proves it served: void (K20).
+	for f, served := range map[string]bool{id: false, second: true} {
+		if fn := e.intervalsHold(f, "after EndFunctions"); fn.Instances != 0 || (fn.StoppedAt != nil) != served || (fn.RunningSince != nil) != served || intAny(e.row(f).Data["instances"]) != 0 {
+			t.Fatalf("EndFunctions left %s running, or ended it wrongly (served %v): %+v", fn.Name, served, fn)
 		}
 	}
 	if n := len(e.records()); n != 2 {

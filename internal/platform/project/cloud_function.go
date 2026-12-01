@@ -893,7 +893,7 @@ func (h *Handler) functionCreate(w http.ResponseWriter, r *http.Request) {
 			// The function stays, FAILED: its Secret may still hold the values, and only a function that has a
 			// record is ever cleaned up again (its delete, or a deploy).
 			slog.Error("function: delete after failed create, the function is kept", "function", fn.ID, "err", derr)
-		} else if derr := h.dropFunctionRecords(cleanup, pgdoc.M{"_id": fn.ID}, now, true); derr != nil {
+		} else if derr := h.dropFunctionRecords(cleanup, pgdoc.M{"_id": fn.ID}, now); derr != nil {
 			slog.Error("function: drop the records of a failed create", "function", fn.ID, "err", derr)
 		}
 		h.functionFail(w, err)
@@ -1089,10 +1089,10 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 // dropFunctionRecords deletes the functions that match filter with their deployment records, and ends their cloud
-// rows: archived with stoppedAt set, so the last running interval is billed and nothing after it. One transaction:
-// no row outlives its record, and no record its row. void is for a function that never came to be (a create that
-// could not be started): its row is archived with no running interval at all, so nothing of it is ever billed.
-func (h *Handler) dropFunctionRecords(ctx context.Context, filter pgdoc.M, now time.Time, void bool) error {
+// rows: archived with stoppedAt set, so the last running interval is billed and nothing after it, or with no running
+// interval at all when nobody saw it serve (endFunctionRow). One transaction: no row outlives its record, and no
+// record its row.
+func (h *Handler) dropFunctionRecords(ctx context.Context, filter pgdoc.M, now time.Time) error {
 	return h.fns.DB().WithTx(ctx, func(tc context.Context) error {
 		var fns []functionDoc
 		if err := h.fns.Find(tc, filter, &fns); err != nil {
@@ -1106,7 +1106,7 @@ func (h *Handler) dropFunctionRecords(ctx context.Context, filter pgdoc.M, now t
 			if _, err := h.fns.DeleteByID(tc, fn.ID); err != nil {
 				return err
 			}
-			if err := h.endFunctionRow(tc, fn, now, void); err != nil {
+			if err := h.endFunctionRow(tc, fn, now); err != nil {
 				return err
 			}
 		}
@@ -1128,6 +1128,7 @@ func (h *Handler) functionDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	if c.fs != nil {
+		h.stampIfServing(ctx, c.fs, fn) // as at any stop: a start that serves is billed, one that never did is void
 		if err := c.fs.Delete(ctx, c.proj.ID, fn.ID); err != nil {
 			h.functionFail(w, err)
 			return
@@ -1136,7 +1137,7 @@ func (h *Handler) functionDelete(w http.ResponseWriter, r *http.Request) {
 	row, _ := h.cloud.FindByServiceIDAndExternalID(ctx, fn.ServiceID, fn.ID) // for the audit event: gone after the drop
 	// The record goes with its row: every writer of the row first writes the record, so none can bring the row back
 	// afterwards.
-	if err := h.dropFunctionRecords(ctx, pgdoc.M{"_id": fn.ID}, time.Now().UTC(), false); err != nil {
+	if err := h.dropFunctionRecords(ctx, pgdoc.M{"_id": fn.ID}, h.fnNow()); err != nil {
 		h.fail(w, err)
 		return
 	}
