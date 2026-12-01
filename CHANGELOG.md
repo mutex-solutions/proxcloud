@@ -586,6 +586,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An outage of a distribution's mirror no longer fails the two tests of the load balancer's own install**
+  (#605, `test/integration/images`, `test/integration/lb_guest_test.go`, `test/integration/lb_appliance_test.go`,
+  the `go-test` job; no product code). `TestLBApplianceServesWhatIsRecorded` installed `openssh-server` with `apt-get`
+  while it ran, its output thrown away: on 2026-12-01, during an outage of Ubuntu's archive, its Ubuntu 26.04
+  subtest failed with nothing but `Unit ssh.service not found` (CI run 46674480287). That test and
+  `TestLBSingleApplianceInstalls` now run on the target `install` of the two Dockerfiles: systemd, procps and sshd
+  installed, as on a cloud image, and the packages of the product's install lines (HAProxy, socat, keepalived,
+  iproute2, nftables) downloaded into apt's cache and not installed, with the package lists of the build. The
+  tests install nothing of their own. The product's `apt-get` still installs those packages while the test runs,
+  from the mirror's current lists when the mirror answers and from the cache when it does not. CI builds the two
+  images once per run, like the other two, and names them with `LB_TEST_INSTALL_IMAGE_DEBIAN` and
+  `LB_TEST_INSTALL_IMAGE_UBUNTU`; the pair test now fails when its image already has what the pair's install line
+  installs, as the single appliance's test did. The single appliance's test asked that the mirror probe say
+  nothing right after an install, which an outage made false once the install no longer needed the mirror: it now
+  asks that every error of the probe be a fetch from the mirror. Where an install still needs the mirror (a local
+  run without the variables, on the plain image), its failure says `package mirror`
+  ([docs/ci-release.md](docs/ci-release.md#the-guest-images-of-the-load-balancer-tests)).
+  Checked with no route out of the guest (an internal Docker network): both tests pass on Debian 13 and Ubuntu
+  26.04. The same run of `main` fails all four subtests at boot, and with systemd already in the image it fails as
+  CI did (`Unit ssh.service not found`). With `docker-clean` back in the image the pair test fails and says
+  `package mirror`; an image that has HAProxy installed fails both tests; a probe that cannot use its lists
+  directory fails the single appliance's test with the mirror answering.
+
 - **An object download no longer holds the whole object in memory.** `GET /api/v1/download/{token}`, reached with
   a token alone, read the object into memory before answering; a few large downloads at once could take the API
   pod down. The object is now copied to the client as it is read from the store, with its `Content-Length`.
@@ -1057,6 +1080,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - *Test.* The repository's filesystem scan (Trivy 0.76.2, the command of `security-scan.yml`) and
     `check_scan_report.py` on `main` report the three blocking findings and exit 1; on this change they report none
     and exit 0.
+- **OpenSSL refreshed in both console images (CVE-2026-124709, high).** `nginx:1.30.7-alpine` ships `libssl3` and
+  `libcrypto3` 3.5.9-r0 (fixed in Alpine's 3.5.9-r2), so `scan-web-client` and `scan-web-admin` blocked every pull
+  request that touches the consoles, and the next full scan of `main` would too. The final stage of `web/Dockerfile`
+  now upgrades `libssl3` and `libcrypto3` on the existing `apk upgrade` line (with `libxslt` and `libxml2`); the build
+  takes Alpine 3.24's current 3.5.10-r0. The base tag stays: the newest one, `nginx:1.30.8-alpine`, still ships
+  3.5.9-r1.
+  - *Test.* Both console images built locally from `main`: the repository's image scan (Trivy 0.76.2, the command
+    of `security-scan.yml`) and `check_scan_report.py` report two blocking findings each (`libssl3`, `libcrypto3`)
+    and exit 1. Built from this change they report none and exit 0, and `web/test-public-file-modes.sh` passes on
+    both images (the real entrypoint, nginx serving the config and the assets over HTTP).
 
 ## [0.13.0-rc.1] - 2026-11-30
 

@@ -113,8 +113,14 @@ docker buildx build --load -t proxcloud-lb-test:debian-trixie \
   -f test/integration/images/debian-trixie.Dockerfile test/integration/images
 docker buildx build --load -t proxcloud-lb-test:ubuntu-26.04 \
   -f test/integration/images/ubuntu-26.04.Dockerfile test/integration/images
+docker buildx build --load --target install -t proxcloud-lb-test:debian-trixie-install \
+  -f test/integration/images/debian-trixie.Dockerfile test/integration/images
+docker buildx build --load --target install -t proxcloud-lb-test:ubuntu-26.04-install \
+  -f test/integration/images/ubuntu-26.04.Dockerfile test/integration/images
 export LB_TEST_IMAGE_DEBIAN=proxcloud-lb-test:debian-trixie
 export LB_TEST_IMAGE_UBUNTU=proxcloud-lb-test:ubuntu-26.04
+export LB_TEST_INSTALL_IMAGE_DEBIAN=proxcloud-lb-test:debian-trixie-install
+export LB_TEST_INSTALL_IMAGE_UBUNTU=proxcloud-lb-test:ubuntu-26.04-install
 make test-integration
 ```
 
@@ -130,10 +136,13 @@ make test-integration
 - A test that needs a package the images lack fails and says so: add the package to
   both Dockerfiles (and to the test's own `lbInstall`/`lbInit` call, which is what a
   run without the images installs).
-- `TestLBApplianceServesWhatIsRecorded` and `TestLBSingleApplianceInstalls` never use
-  these images: the product's own install on a plain distribution image is what they
-  show (the pair's install line and the UDP service's; the single appliance's), so
-  they always need the mirror.
+- `TestLBApplianceServesWhatIsRecorded` and `TestLBSingleApplianceInstalls` show the
+  product's own install (the pair's install line and the UDP service's; the single
+  appliance's), so they run on the target `install`: systemd, procps and sshd
+  installed, and the packages of the install lines downloaded into apt's cache and not
+  installed. The product's `apt-get` installs them from the mirror when it answers and
+  from that cache when it does not. Without `LB_TEST_INSTALL_IMAGE_*` they run on the
+  plain image and need the mirror.
 - The UDP tests need the kernel's IPVS (`sudo modprobe ip_vs`); without it they skip,
   unless `LB_UDP_REQUIRE_IPVS` is set, as CI sets it.
 

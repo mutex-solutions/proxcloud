@@ -91,16 +91,18 @@ jobs:
           fi
       # The guests of the real-guest load balancer tests (test/integration/lb_guest_test.go): the two distribution
       # images with the tests' packages in them, built once per run and named to the tests below, so that no test
-      # installs from a distribution mirror while it runs. Two tests stay on the plain image, because the product's
-      # own install is what they show: TestLBApplianceServesWhatIsRecorded and TestLBSingleApplianceInstalls.
+      # installs from a distribution mirror while it runs. The two tests of the product's own install,
+      # TestLBApplianceServesWhatIsRecorded and TestLBSingleApplianceInstalls, take the target "install" of the same
+      # files: systemd, procps and sshd installed, the packages of the product's install lines downloaded and not
+      # installed, so that the product's apt-get installs them from the image when the mirror does not answer.
       # Nothing is pushed: the images are loaded into this runner's Docker and the layers are kept in the Actions
       # cache. REFRESH is the ISO week and part of the package layer's cache key, so the first run of a week
       # installs the distribution's current packages again and a later run takes the layer from the cache.
       # Only a push to main writes the cache: every run reads that one entry, which keeps it in use, and a pull
       # request adds nothing of its own to the repository's 10 GB, of which GitHub evicts the least recently used
       # first. A run that finds no layer (the cache evicted, the first days of a week before main moved, a pull
-      # request that changes the Dockerfiles) installs from the mirror, about 70 seconds for both images. The
-      # package step tries three times; its failure says "mirror", and then no test has run.
+      # request that changes the Dockerfiles) installs from the mirror, about 70 seconds for the two appliance
+      # images. The package step tries three times; its failure says "mirror", and then no test has run.
       - uses: docker/setup-buildx-action@v4
       - name: Week of the appliance test images
         id: lb-images
@@ -137,13 +139,47 @@ jobs:
           provenance: false
           cache-from: type=gha,scope=lb-test-ubuntu-26.04
           cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max,scope=lb-test-ubuntu-26.04' || '' }}
+      - name: Install test image (Debian 13)
+        id: lb-install-image-debian
+        uses: docker/build-push-action@v7
+        env:
+          DOCKER_BUILD_SUMMARY: "false"
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          context: test/integration/images
+          file: test/integration/images/debian-trixie.Dockerfile
+          target: install
+          build-args: REFRESH=${{ steps.lb-images.outputs.week }}
+          tags: proxcloud-lb-test:debian-trixie-install
+          load: true
+          push: false
+          provenance: false
+          cache-from: type=gha,scope=lb-test-install-debian-trixie
+          cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max,scope=lb-test-install-debian-trixie' || '' }}
+      - name: Install test image (Ubuntu 26.04)
+        id: lb-install-image-ubuntu
+        uses: docker/build-push-action@v7
+        env:
+          DOCKER_BUILD_SUMMARY: "false"
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          context: test/integration/images
+          file: test/integration/images/ubuntu-26.04.Dockerfile
+          target: install
+          build-args: REFRESH=${{ steps.lb-images.outputs.week }}
+          tags: proxcloud-lb-test:ubuntu-26.04-install
+          load: true
+          push: false
+          provenance: false
+          cache-from: type=gha,scope=lb-test-install-ubuntu-26.04
+          cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max,scope=lb-test-install-ubuntu-26.04' || '' }}
       - name: Appliance test images not built
-        if: ${{ failure() && (steps.lb-image-debian.outcome == 'failure' || steps.lb-image-ubuntu.outcome == 'failure') }}
+        if: ${{ failure() && (steps.lb-image-debian.outcome == 'failure' || steps.lb-image-ubuntu.outcome == 'failure' || steps.lb-install-image-debian.outcome == 'failure' || steps.lb-install-image-ubuntu.outcome == 'failure') }}
         run: echo "::error title=Appliance test images not built::The guest images of the load balancer tests did not build, and no integration test has run. A build log that says 'mirror' means the distribution's package mirror did not answer in three tries, which is the mirror and not a test. Run the job again."
       # The versions the tests run against, in every run (a build from the cache prints nothing).
       - name: What the appliance test images hold
         run: |
-          for image in proxcloud-lb-test:debian-trixie proxcloud-lb-test:ubuntu-26.04; do
+          for image in proxcloud-lb-test:debian-trixie proxcloud-lb-test:ubuntu-26.04 proxcloud-lb-test:debian-trixie-install proxcloud-lb-test:ubuntu-26.04-install; do
             echo "== $image"
             docker run --rm "$image" cat /etc/proxcloud-lb-test-image
           done
@@ -153,6 +189,8 @@ jobs:
         env:
           LB_TEST_IMAGE_DEBIAN: proxcloud-lb-test:debian-trixie
           LB_TEST_IMAGE_UBUNTU: proxcloud-lb-test:ubuntu-26.04
+          LB_TEST_INSTALL_IMAGE_DEBIAN: proxcloud-lb-test:debian-trixie-install
+          LB_TEST_INSTALL_IMAGE_UBUNTU: proxcloud-lb-test:ubuntu-26.04-install
         run: |
           go test -tags=integration -timeout 60m ./test/integration/... ./cmd/api/...
           go test -tags=integration ./internal/platform/project -run '^(TestBuildArchiveSurvivesCleanupAndRestart|TestPVESubnetRefreshFollowsTheLiveZone|TestPricePreviewReadsOnlyTheProjectsOwnServer|TestPVEServerRefreshKeepsTheRowIdentity|TestLBPairApplyOrderAndStatus|TestLBCertificatesReachThePair|TestLBClusterStateConverges|TestLBControllerEnable|TestLBTenantAddressRows|TestPVEQuotaReservationHoldsParallelCreates|TestCreateIdempotencyKey)$'

@@ -142,38 +142,52 @@ database, so a new CVE in a sandbox template showed up on the next pull request 
 ### The guest images of the load balancer tests
 
 The real-guest load balancer tests of `test/integration` run in privileged systemd
-containers of `debian:trixie` and `ubuntu:26.04`. `go-test` builds one image per
+containers of `debian:trixie` and `ubuntu:26.04`. `go-test` builds two images per
 distribution before the integration step (`test/integration/images`, `docker buildx`
-through `docker/build-push-action`, loaded into the runner's Docker, pushed nowhere)
-and names them to the tests with `LB_TEST_IMAGE_DEBIAN` and `LB_TEST_IMAGE_UBUNTU`, so
-that no test installs from a distribution mirror while it runs.
+through `docker/build-push-action`, loaded into the runner's Docker, pushed nowhere),
+so that no test installs from a distribution mirror while it runs:
+
+- the default target, with every package the tests need, named to the tests with
+  `LB_TEST_IMAGE_DEBIAN` and `LB_TEST_IMAGE_UBUNTU`;
+- the target `install`, the guest of the two tests of the product's own install
+  (below), named with `LB_TEST_INSTALL_IMAGE_DEBIAN` and `LB_TEST_INSTALL_IMAGE_UBUNTU`.
 
 - **Current packages, from a cache.** The base is pinned by digest (Dependabot moves
   it). The package layer installs what the mirror serves, with no version pinned, and
   its cache key holds the build argument `REFRESH`, which the job sets to the ISO week:
   the first run of a week installs again, a later run takes the layer from the
-  Actions cache (scopes `lb-test-debian-trixie` and `lb-test-ubuntu-26.04`). The step
+  Actions cache (scopes `lb-test-debian-trixie`, `lb-test-ubuntu-26.04`,
+  `lb-test-install-debian-trixie` and `lb-test-install-ubuntu-26.04`). The step
   "What the appliance test images hold" prints the versions in every run.
 - **The cache is not a promise.** GitHub keeps 10 GB of cache per repository and
   evicts the least recently used entries first. Only a push to `main` writes these
-  two entries, and every run of every pull request reads them, which keeps them in
-  use. A run that finds no layer installs from the mirror (about 70 seconds for both
-  images, 12 from the cache): after an eviction, in the first days of a week until
+  four entries, and every run of every pull request reads them, which keeps them in
+  use. A run that finds no layer installs from the mirror (about 70 seconds for the
+  two appliance images, 12 from the cache): after an eviction, in the first days of a week until
   `main` moves, and in a pull request that changes the Dockerfiles. On 2026-11-26, a
   day of many pull requests with the repository at 10.8 GB, an entry that only its
   own pull request read was gone within the hour. So the mirror can still fail this
-  job, at the build step and under its own name; it can no longer fail a test, apart
-  from the two below.
+  job, at the build step and under its own name; it can no longer fail a test.
 - **A mirror failure reads as one.** The package step tries three times and then fails
   with a line that starts with `mirror`; the job adds the annotation "Appliance test
   images not built" and runs no integration test. That is the mirror: run the job
   again. A failed test after that step is a test.
-- **Two tests still need the mirror, on purpose.** `TestLBApplianceServesWhatIsRecorded`
-  (the pair's install line and the UDP service's) and `TestLBSingleApplianceInstalls`
-  (the single appliance's) run on the plain distribution image whatever the variables
-  say, because the product's own install is what they show; they read no variable and
-  have no skip. When an install does not end, the failure says `mirror` if the mirror
-  does not answer the guest.
+- **The product's own install runs in the test, from the image when the mirror does
+  not answer.** `TestLBApplianceServesWhatIsRecorded` (the pair's install line and the
+  UDP service's) and `TestLBSingleApplianceInstalls` (the single appliance's) show the
+  product installing HAProxy, keepalived and nftables, so their guest (target
+  `install`) has none of those installed: it has what a cloud image has (systemd,
+  procps, sshd) and the `.deb` files of the install lines in apt's cache, with the
+  package lists of the build. The product's `apt-get update` takes the mirror's current
+  lists when the mirror answers; when it does not, the lists stay and `apt-get install`
+  takes the files from the cache. Both tests fail when the image already has what the
+  product installs, and the probe that names the mirror in a failure must report
+  nothing but fetches from the mirror. Neither installs anything of its own: on 2026-12-01 an `apt-get` of
+  the test's own, its output thrown away, met an outage of Ubuntu's archive and the
+  test failed with `Unit ssh.service not found`. Where an install does not end all the
+  same, the failure says `package mirror` if the mirror does not answer the guest.
+  Without the variables (a local run) both tests run on the plain image and need the
+  mirror.
 - **A package a test needs and the images lack fails that test**, with the files to add
   it to. Without that, the test would install it from the mirror in every run, unseen.
 
