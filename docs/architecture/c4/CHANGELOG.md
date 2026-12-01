@@ -4,6 +4,19 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-12-01: chart `proxcloud-sandbox` 0.2.2 pins the proxy build that holds a restarting instance's requests (no new element)
+
+**What changed:** no component, container, route or relation. `images.proxy` of chart `proxcloud-sandbox`
+(`values.yaml`, the four goldens) moves from the build of `main` `6948c22a` to the build of `main` `72b8c7a8`
+(`dev-72b8c7a`, by digest), and the chart's version from 0.2.1 to 0.2.2. Nothing else of the chart changes. 0.2.2
+is not published, and the platform BOM still pins 0.2.1.
+
+**Why:** the entry below ("sandbox-proxy holds a request while a function's only instance restarts") reaches a site
+only through the image the chart pins. 0.2.1 is published, so the new pin takes a new chart version.
+
+**Diagrams updated:** `c2-containers.md`, the sandbox chart row (0.2.2 not published yet). The C2 chart label still
+names 0.2.1, the version the BOM pins.
+
 ## 2026-12-01: sandbox-proxy holds a request while a function's only instance restarts (no new element)
 
 **What changed:** no container, component or relation. Inside `sandbox-proxy`'s function mode (C3, the sandbox

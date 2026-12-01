@@ -662,6 +662,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `TestFnRefusingInstanceIs502AfterTheWait` (one and two refusing instances: `502` after the wait, a held place
   between dials, two pod lists); `TestRefusedInstanceWaitIsBounded` (`503` at once at either bound). The fix is in
   the `sandbox-proxy` image: it reaches a site when the chart `proxcloud-sandbox` pins a build with it (0.2.2).
+- **Chart `proxcloud-sandbox` 0.2.2 pins the `sandbox-proxy` build that holds a request while a function's only
+  instance restarts.** `images.proxy` moves from the build of `main` `6948c22a` (0.2.1) to the build of `main`
+  `72b8c7a8`, the change above (`dev-72b8c7a`,
+  `sha256:b4aef8a69b88394cb863746ddd0d92098694e347b6ae14831bacb97793549488`, published by the `docker` run of that
+  commit, whose provenance names it). The image's binary is byte for byte what Go 1.27.4 builds from `72b8c7a8` with
+  the Dockerfile's flags, and differs from the build of `c866b2c8`, `main` just before the change. Between the two
+  pinned builds the proxy's own packages changed in `internal/sandboxproxy/fn.go` only (#589); the binary also takes
+  the function quota cap of #560 and the pool settings of #585 in two portal packages it imports, and `go.mod`,
+  `go.sum` and the Dockerfile are unchanged. The chart differs from the published 0.2.1 in that pin and its version
+  only, so a platform moved from 0.2.1 rolls sandbox-proxy and nothing else, with the drain of 0.2.1. Not published
+  and not pinned by the platform BOM yet: the tag `proxcloud-sandbox-v0.2.2` and the BOM pin follow. Tests: the four
+  chart goldens (`internal/cloud/sandbox`), `test_managed_chart_versions_stay_independent` and
+  `test_charts_readme_names_the_source_versions`.
 - **Consoles: browser security hardening** (both consoles; [configuration.md](docs/configuration.md#consoles-browser-runtime)).
   - **Response headers.** The console images answered with `Cache-Control` only. They now send
     `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `X-Frame-Options: DENY`, a `Permissions-Policy` and an
