@@ -593,6 +593,17 @@ func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, *cr)
 }
 
+// cloudDeleteTimeout bounds one delete end to end once it no longer follows its request: the longest backend delete
+// (a server with a replica and its disks) and the archive of the row.
+const cloudDeleteTimeout = 20 * time.Minute
+
+// detachedDelete is the request on a context that keeps its values, no longer ends with the client's connection and
+// ends by itself after cloudDeleteTimeout.
+func detachedDelete(r *http.Request) (*http.Request, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), cloudDeleteTimeout)
+	return r.WithContext(ctx), cancel
+}
+
 func (h *Handler) cloudDelete(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.principal(w, r)
 	if !ok {
@@ -623,6 +634,12 @@ func (h *Handler) cloudDelete(w http.ResponseWriter, r *http.Request) {
 		cr, owned = h.ownedKeypair(r.Context(), resourceID, u)
 	}
 	if owned {
+		// A delete is not the client's to abandon half way: the backend destroys the resource whatever happens to
+		// the connection, and a row that is not archived after it goes on being billed for a VM that is gone. So
+		// the whole delete, the archive of the row included, runs on its own clock.
+		var cancel context.CancelFunc
+		r, cancel = detachedDelete(r)
+		defer cancel()
 		// Delete against the resource's OWN service (see cloudAction) — a header-resolved id could name
 		// the other object-store backend, and WriteService.Delete keys on {serviceId, externalId}.
 		if cr.ServiceID != "" {
