@@ -1027,6 +1027,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - *Test.* The repository's filesystem scan (Trivy 0.76.2, the command of `security-scan.yml`) and
     `check_scan_report.py` on `main` report the three blocking findings and exit 1; on this change they report none
     and exit 0.
+- **OpenSSL refreshed in both console images (CVE-2026-124709, high).** `nginx:1.30.7-alpine` ships `libssl3` and
+  `libcrypto3` 3.5.9-r0 (fixed in Alpine's 3.5.9-r2), so `scan-web-client` and `scan-web-admin` blocked every pull
+  request that touches the consoles, and the next full scan of `main` would too. The final stage of `web/Dockerfile`
+  now upgrades `libssl3` and `libcrypto3` on the existing `apk upgrade` line (with `libxslt` and `libxml2`); the build
+  takes Alpine 3.24's current 3.5.10-r0. The base tag stays: the newest one, `nginx:1.30.8-alpine`, still ships
+  3.5.9-r1.
+  - *Test.* Both console images built locally from `main`: the repository's image scan (Trivy 0.76.2, the command
+    of `security-scan.yml`) and `check_scan_report.py` report two blocking findings each (`libssl3`, `libcrypto3`)
+    and exit 1. Built from this change they report none and exit 0, and `web/test-public-file-modes.sh` passes on
+    both images (the real entrypoint, nginx serving the config and the assets over HTTP).
 
 ## [0.13.0-rc.1] - 2026-11-30
 
