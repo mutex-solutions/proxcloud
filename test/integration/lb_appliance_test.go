@@ -191,19 +191,18 @@ command -v ss >/dev/null && systemctl cat haproxy.service keepalived.service >/d
 // again by whatever asks for it (R4-o1).
 //
 // This is the test of the product's own install, and with TestLBSingleApplianceInstalls one of the two real-guest
-// tests that run on the distribution's plain image whatever LB_TEST_IMAGE_* names (lb_guest_test.go): the pair's
-// install line at its start, the UDP service's at its end. It needs the distribution's mirror, and nothing lets it
-// skip.
+// tests whose guest has none of the product's packages (lbInstallGuest, lb_guest_test.go): the pair's install line at
+// its start, the UDP service's at its end. The test installs nothing itself, and nothing lets it skip.
 func TestLBApplianceServesWhatIsRecorded(t *testing.T) {
 	for _, image := range []string{"debian:trixie", "ubuntu:26.04"} {
 		t.Run(image, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 16*time.Minute)
 			defer cancel()
-			// The plain image, with systemd as PID 1 and nothing else: the product installs the rest.
+			// The image as a cloud image has it, with systemd as PID 1 and sshd: the product installs the rest.
 			c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 				ContainerRequest: testcontainers.ContainerRequest{
-					Image:      image,
-					Cmd:        lbInit("systemd-sysv", "procps"),
+					Image:      lbInstallGuest(image),
+					Cmd:        lbInit("systemd-sysv", "procps", "openssh-server"),
 					Privileged: true,
 					Tmpfs:      map[string]string{"/run": "", "/run/lock": ""},
 				},
@@ -215,6 +214,9 @@ func TestLBApplianceServesWhatIsRecorded(t *testing.T) {
 			t.Cleanup(func() { _ = c.Terminate(context.Background()) })
 			g := &guestAgent{t: t, c: c, runs: map[int]*guestRun{}}
 			g.booted(ctx)
+			if got := g.run(ctx, `dpkg-query -W -f='${Package} ${Status}\n' haproxy socat keepalived iproute2 2>/dev/null | grep ' installed$' || true`); got != "" {
+				t.Fatalf("the image has what the pair's install line installs, and the line would show less:\n%s", got)
+			}
 			srv := httptest.NewServer(g)
 			defer srv.Close()
 			ps, err := pve.NewService(pve.Config{APIURL: srv.URL, TokenID: "t", Secret: "s"}, "svc", "pc-")
@@ -258,10 +260,12 @@ func TestLBApplianceServesWhatIsRecorded(t *testing.T) {
 				}
 			}
 
-			// The image runs sshd, as a cloud image does: here it is installed and listens before the product's first
-			// command (on Ubuntu through its socket).
+			// The image runs sshd, as a cloud image does: it is in the image (lbInit installs it on the plain one) and
+			// listens before the product's first command (on Ubuntu through its socket). The test installs nothing
+			// here: on 2026-12-01 an apt-get at this point, its output thrown away, met an outage of Ubuntu's archive
+			// and the test failed with "Unit ssh.service not found".
 			// (No ss yet: iproute2 comes with the product's install. g.run fails the test when sshd is not up.)
-			g.run(ctx, "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server >/dev/null 2>&1; systemctl start ssh.socket 2>/dev/null || systemctl start ssh.service; systemctl is-active ssh.service ssh.socket | grep -qx active")
+			g.run(ctx, "systemctl start ssh.socket 2>/dev/null || systemctl start ssh.service; systemctl is-active ssh.service ssh.socket | grep -qx active")
 
 			// 1. The first push, through the product's own install line. Asked as fast as the agent answers, so the
 			// push lands as early as the ready check lets it. Every refusal while the binaries already exist is one
@@ -719,7 +723,7 @@ sed -i '/^Package: haproxy$/,/^$/ s/^Status: install ok installed$/Status: insta
 				}
 			}
 
-			// 10. The install line of the first UDP listener, on the plain image: nftables, which the image lacks
+			// 10. The install line of the first UDP listener: nftables, which the image lacks
 			// (every other UDP test runs on the baked image, where it is in). The appliance serves when the line
 			// runs, so it names nftables alone and upgrades nothing: HAProxy and keepalived keep their processes,
 			// and sshd stays off. What the push does once the package is in is TestLBApplianceUDP's subject and
@@ -729,7 +733,7 @@ sed -i '/^Package: haproxy$/,/^$/ s/^Status: install ok installed$/Status: insta
 			}
 			had, pidsBefore := g.run(ctx, "dpkg-query -W -f='${Status}' nftables 2>/dev/null || true"), pids()
 			if had == "install ok installed" {
-				t.Fatal("the plain image has nftables: the UDP service's install line would not run here, and this step would show nothing")
+				t.Fatal("the image has nftables: the UDP service's install line would not run here, and this step would show nothing")
 			}
 			lvs := pve.RenderLVS(pve.LBSpec{
 				Listeners: []pve.LBListener{{Port: 5000, Protocol: "udp", Pool: "udp"}},
@@ -758,11 +762,11 @@ sed -i '/^Package: haproxy$/,/^$/ s/^Status: install ok installed$/Status: insta
 }
 
 // The install line of a single appliance (PushHAProxy: haproxy, socat and iproute2, no keepalived), which a load
-// balancer of one appliance and the sandbox entry run. Like the test above it runs on the distribution's plain image
-// whatever LB_TEST_IMAGE_* names, needs the distribution's mirror, reads no variable and has no skip: every other
-// test of PushHAProxy runs where the packages are in already (TestLBApplianceTLS showed this line before the images
-// were baked). Shown: the first push is held while the product installs, and the next one after dpkg is done is
-// served, on an appliance that has the line's packages and no keepalived. The two guests run side by side.
+// balancer of one appliance and the sandbox entry run. Like the test above its guest has none of the product's
+// packages (lbInstallGuest), and it has no skip: every other test of PushHAProxy runs where the packages are in
+// already (TestLBApplianceTLS showed this line before the images were baked). Shown: the first push is held while the
+// product installs, and the next one after dpkg is done is served, on an appliance that has the line's packages and
+// no keepalived. The two guests run side by side.
 func TestLBSingleApplianceInstalls(t *testing.T) {
 	for _, image := range []string{"debian:trixie", "ubuntu:26.04"} {
 		t.Run(image, func(t *testing.T) {
@@ -771,7 +775,7 @@ func TestLBSingleApplianceInstalls(t *testing.T) {
 			defer cancel()
 			c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 				ContainerRequest: testcontainers.ContainerRequest{
-					Image:      image,
+					Image:      lbInstallGuest(image),
 					Cmd:        lbInit("systemd-sysv", "procps"),
 					Privileged: true,
 					Tmpfs:      map[string]string{"/run": "", "/run/lock": ""},
@@ -814,7 +818,7 @@ func TestLBSingleApplianceInstalls(t *testing.T) {
 				}
 			}
 			if installs == 0 {
-				t.Fatal("the first push was taken at once: the plain image has the single appliance's packages, and the install line did not run")
+				t.Fatal("the first push was taken at once: the image has the single appliance's packages, and the install line did not run")
 			}
 			const want = "haproxy=install ok installed socat=install ok installed iproute2=install ok installed keepalived="
 			if got := g.run(ctx, `for p in haproxy socat iproute2 keepalived; do printf '%s=%s ' $p "$(dpkg-query -W -f='${Status}' $p 2>/dev/null)"; done`); got != want {
@@ -826,10 +830,17 @@ func TestLBSingleApplianceInstalls(t *testing.T) {
 			if ok, why, err := ps.HAProxyServing(ctx, "n1", 100, lbSum(config)); err != nil || !ok {
 				t.Fatalf("after the first push: serving %v %q %v", ok, why, err)
 			}
-			// The words a failed install is told apart by: where the install has just ended they must not come, or
-			// every failure of an install would be called the mirror's.
+			// The words a failed install is told apart by. Where the mirror answers they must not come right after an
+			// install; where it does not (the install came from the image), every error under them must be a fetch from
+			// the mirror. A probe that fails for a reason of its own (a lists directory it cannot use) would call every
+			// failure of an install the mirror's.
 			if says := g.mirror(ctx); says != "" {
-				t.Fatalf("the mirror has just answered this guest's install, and the probe of a failure says:%s", says)
+				for _, line := range strings.Split(says, "\n") {
+					if strings.HasPrefix(line, "E: ") && !strings.HasPrefix(line, "E: Failed to fetch ") && !strings.HasPrefix(line, "E: Some index files failed to download") {
+						t.Fatalf("the probe of a failed install fails for a reason that is not the mirror's:%s", says)
+					}
+				}
+				t.Logf("the mirror did not answer this guest, and its install came from the image:%s", says)
 			}
 			t.Logf("%s; the install was started %d time(s)", g.run(ctx, "haproxy -v | head -1"), installs)
 		})
