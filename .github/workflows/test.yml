@@ -157,6 +157,7 @@ jobs:
           go test -tags=integration -timeout 60m ./test/integration/... ./cmd/api/...
           go test -tags=integration ./internal/platform/project -run '^(TestBuildArchiveSurvivesCleanupAndRestart|TestPVESubnetRefreshFollowsTheLiveZone|TestPricePreviewReadsOnlyTheProjectsOwnServer|TestPVEServerRefreshKeepsTheRowIdentity|TestLBPairApplyOrderAndStatus|TestLBCertificatesReachThePair|TestLBClusterStateConverges|TestLBControllerEnable|TestLBTenantAddressRows|TestPVEQuotaReservationHoldsParallelCreates|TestCreateIdempotencyKey)$'
           go test -race -tags=integration ./internal/platform/project -run '^TestFunction'
+          go test -tags=integration ./internal/platform/admin -run '^TestProviderSaveHandsOverTheFunctionFloors$'
 
   # tsc and vite build stay green on a bundle that renders a white page, so open the real build.
   spa-smoke:
