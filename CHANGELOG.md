@@ -1013,6 +1013,102 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     1.26.0, 3 reports in 2 tests on Go 1.27.4 (the race detector sees what the timing of the run shows it). With
     it, three runs in a row (`-count=3`) were clean.
 
+## [0.13.0-rc.2] - 2026-12-01
+
+The second release candidate of 0.13.0, published as a prerelease and never as `latest`. It is not the release:
+`v0.12.0` stays the current stable release, and the chart, the installer's ProxCloud pin and the Compose default
+still name it. It exists because of the drill of `v0.13.0-rc.1` (one lab of three Proxmox nodes, 2026-11-30 and
+2026-12-01, through the product), which found that candidate not fit to become 0.13.0: a start of a function that
+never served was billed (6 of 12 such starts, 2 minutes each). It holds what is under Unreleased above, which is
+what `main` held at `72b8c7a8`, where its notes were closed: everything the first candidate held, the fix of that
+defect (#581), the `sandbox-proxy` hold for a function's only instance (#589, in the proxy's code only: chart 0.2.1,
+which the BOM pins, still runs the proxy build of `6948c22a`), authorization fixes (#586), billing and payment fixes
+(#588), the API's bounds, rate limit and shutdown (#585), contained and serialized server creates (#583), the
+consoles' browser hardening and realms (#580), the consoles' Terminal look and pages (#575, #576, #579, #582, #587,
+#590), a test fix (#584) and the kept BOM of the first candidate (#574). Two fixes the drill recommended are not in
+it: the release gates off the wake path and the stop dated at a floor's lowering (#600, open). A pull request merged
+after that commit and before the tag has its entry under Unreleased above and is not in the notes. The entries
+above are not repeated here. None of the changes since the first candidate has run on a lab: the candidate exists
+for that drill. Not for a production site.
+
+### Changed
+
+- **The platform BOM's release is `0.13.0-rc.2`** (`deploy/platform/platform-bom.yaml`, sha256
+  `d616e6036ae00c7405791c076e45b77fc7ffaa97dd547b3482c65c18745e5f8c` on the release branch), with the pins of `0.13.0-rc.1`: those of `0.12.0`
+  but the component `sandbox`, chart `proxcloud-sandbox` 0.2.1
+  (`sha256:2e37030950d392aa6b0858d839b5da335ec628dc87fb6582082357a8b5c7f358`, `upgradeFrom: ["0.1.0"]`), published by
+  the tag `proxcloud-sandbox-v0.2.1` on `84da1635`. The two BOMs differ in the release line alone. No chart of the
+  product differs from its newest tag (`git diff proxmox-kamaji-cluster-v0.1.20 -- deploy/charts/proxmox-kamaji-cluster`,
+  `git diff database-cluster-v0.5.2 -- deploy/charts/database-cluster`,
+  `git diff proxcloud-platform-v0.1.3 -- deploy/charts/proxcloud-platform` and
+  `git diff proxcloud-sandbox-v0.2.1 -- deploy/charts/proxcloud-sandbox` print nothing), so no chart tag is needed.
+  It is a release BOM, and the release gate passes on it and on the twenty-eight previous BOMs. The two goldens that
+  carry the release label (`render-secrets`, `render-seed-argocd`) follow; nothing else of the product changes.
+- **The plan from each previous BOM** (`PlanFor`, one control plane machine and one machine per group, four cases
+  each: no sandboxes, sandboxes asked for and not built, `shared` built, `separate` built; read by a throwaway test
+  on the release branch; phrase `upgrade <name> to 0.13.0-rc.2`, no part, no seed row, no machines row, no seed
+  backup, no functions row). From 0.13.0-rc.1: the release (record only) alone in all four cases; nothing is synced
+  and `sandbox-proxy` is not replaced. From every other previous BOM the rows are those of 0.13.0-rc.1 under that
+  candidate below: from 0.12.0 and 0.12.0-rc.3 the release alone, and the release and `workload/sandbox` 0.1.0 to
+  0.2.1 where a run built sandboxes; from 0.12.0-rc.2 and 0.12.0-rc.1 also `tenantCharts.kubernetes` 0.1.19 to
+  0.1.20; four changes from 0.11.1, 0.11.0, 0.10.2 and their candidates, six from 0.10.1 and its two candidates, and
+  a refusal by the pair gate from the nine BOMs on Kubernetes 1.35.10 (22, 23 and 26 changes).
+- **A candidate moves nothing a final moves.** The app chart, the installer's ProxCloud pin and `DEFAULT_VERSION`
+  stay on `v0.12.0`.
+
+### Verified on a lab
+
+On the first candidate, `v0.13.0-rc.1`, not on this one: the drill of 2026-11-30 and 2026-12-01 on one lab of three
+Proxmox nodes, through the product, with a read-only audit that recomputed every figure from the raw logs. The
+portal upgrade from `v0.12.0` (30.2 s, backup first, database not recreated, the API unreachable for 7.5 s); the
+site CA of TLS mode `internal` (one certificate for the four hostnames, byte-equal across three API restarts and one
+install); the BOM move from 0.12.0 with `shared` built and a sandbox running (two rows, 44 s, no machine, node,
+DaemonSet or QEMU process changed, the sandbox and its bill went on, 8 of 8 open streams cut once and 2 new
+connections refused within 0.6 s); the drain of chart 0.2.1 over 10 replica replacements (60 s streams 20 of 20
+whole, 200 s streams cut 125 s after their replica's delete, 0 of 1,648 new connections refused); functions switched
+on through the product (the tick refused without the portal CA, the gate opened on the real proxies' reports, the
+block refused with the scheduler off); a function served through its host; the idle stop at the idle time; cold
+start p50 6.9 s and p95 7.6 s (20 wakes; the plan's 5 s line not met); 60 of 60 requests across 30 wakes against
+the reaper with no minute billed twice; 20 rollbacks with 0 of 3,007 requests failed; suspend and resume; a secret
+in the environment and in no answer, log or table; gVisor pods with no token and no volume; 58 private targets
+closed from a function, the internet open but TCP 25; quota refusals; the portal down up to 76 s with 5,038 of 5,038
+requests answered; the provider's block off with every function at zero within 14.5 s; the hold caps; 10 functions'
+items equal to the meter's rule to the exact decimal and November's sent bill right to the cent (30 items); deletes,
+the untick and the off. Not met there: a start that never served was billed (6 of 12, fixed by #581, not yet run
+again); a function's only instance killed gave `502` for about 1.3 s (#589, not in the platform's proxy yet); the
+egress cap on function pods (13.0 to 13.5 Mbit/s with a 10M annotation).
+
+### Not verified
+
+- Everything since the first candidate: the fix #581 (the drill's K20 check again), the proxy's hold #589 (no
+  platform runs it), and #574 to #590 on a lab or a site: authorization (#586), billing and payments (#588), the API's
+  bounds, rate limit and shutdown (#585), server creates (#583), the consoles' hardening, realms and pages (#575,
+  #576, #579, #580, #582, #587, #590).
+- The upgrade from `v0.13.0-rc.1` to this candidate, and from `v0.12.0` with this build's portal.
+- What the first drill could not show: an apply without `rotateFunctionWakeToken` while functions are on (every
+  apply there rotated, unticked or switched off); the cluster's RBAC and admission objects of function pods and the
+  wake Secret's content; a private image (K11); a pull cut at the 120 s bound and a wake onto a machine without the
+  image; a proxy replica killed; scaling past one instance and concurrency per instance; placement `separate`; the
+  90-day certificate renewal; a portal rollback; the installer path (#533); a real invoice with a payment provider;
+  a public portal address.
+- The candidate's images and its tag's workflows: they do not exist before the tag.
+
+### Known issues
+
+- A function's egress is not rate-capped: the bandwidth annotation is not enforced on function pods (13.0 to 13.5
+  Mbit/s with a 10M annotation on the lab, 3 of 3).
+- A cold start from zero takes about 7 s on the lab (p50 6.9 s, p95 7.6 s), 1.85 s of it the release gates that a
+  wake re-checks after a minute idle (#600, open).
+- When a function's only instance crashes, requests in the next second or so can get `502` (93 requests after 20
+  kills, within 1.31 s): #589 fixes it in the proxy's code, and it reaches a platform with a chart that pins that
+  build.
+- When a function's floor is lowered, its record dates the stop back to its last activity plus its idle time
+  (#600, open). It never bills more.
+- The rc.1 known issue "the provider row keeps `secret.functionWakeToken` after an off" is withdrawn: on the drill
+  both offs removed it.
+- The other open findings an operator or a tenant can meet, and the known issues of 0.12.0 that are still true, are
+  listed in `docs/releases/v0.13.0-rc.2.md`.
+
 ## [0.13.0-rc.1] - 2026-11-30
 
 The first release candidate of 0.13.0, published as a prerelease and never as `latest`. It is not the release:
