@@ -4,6 +4,22 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-12-01: a function's wake does not wait for the release gates; a floor's lowering dates the idle stop (no new element)
+
+**What changed:** no container, component or relation. Inside the portal's function rows: the wake route's usage
+gate answers from an expired release-gate verdict that held and checks the gates again in a goroutine of the same
+API process (`wakeReleaseGate`, one check per provider, bounded at 30 s); every other caller still waits for a fresh
+verdict. The function record gains `floorLoweredAt`, written by the tenant's `PATCH` that lowers `minInstances` and
+by the operator's save of a sandbox provider that lowers its floor (the admin handler calls the project handler's
+`LowerFunctionFloors` after the save is stored, wired in `cmd/api`); the reaper never dates an idle stop before it.
+
+**Why:** the v0.13.0-rc.1 drill's F2-a (every wake after an idle minute ran the gates on the request: 1.85 s of a
+6.9 s cold start) and F2-b (a function its floor held was recorded as stopped at its last activity plus its idle
+time once the floor was lowered, 40 minutes before the instance stopped).
+
+**Diagrams updated:** `c3-components.md`, the "Functions, portal side" row (the wake's gate, the reaper's date);
+`c4-code.md`, C4.5's usage-gate table (`wakeReleaseGate`). No element or relation is added.
+
 ## 2026-12-01: sandbox-proxy holds a request while a function's only instance restarts (no new element)
 
 **What changed:** no container, component or relation. Inside `sandbox-proxy`'s function mode (C3, the sandbox

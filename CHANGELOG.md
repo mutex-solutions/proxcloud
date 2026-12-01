@@ -662,6 +662,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `TestFnRefusingInstanceIs502AfterTheWait` (one and two refusing instances: `502` after the wait, a held place
   between dials, two pod lists); `TestRefusedInstanceWaitIsBounded` (`503` at once at either bound). The fix is in
   the `sandbox-proxy` image: it reaches a site when the chart `proxcloud-sandbox` pins a build with it (0.2.2).
+- **Functions: a wake no longer waits for the release gates after an idle minute (the rc.1 drill's F2-a).** The
+  portal keeps a provider's release-gate verdict for a minute; v0.13.0-rc.1 checked the gates again on the wake
+  itself whenever the verdict was older, which is every cold start after an idle minute: on the lab 1.85 s of the
+  6.9 s cold start (p50). A wake now goes through on an expired verdict that held and the gates are checked again
+  beside it, one check per provider at a time and for at most 30 s; the next wakes get the new verdict. A wake
+  still waits for a check of its own when there was no verdict yet, when the last one was a refusal, and when the
+  check beside a wake has not answered within the 30 s. Why a stale verdict may let a wake through: the gates vouch
+  for the sandbox cluster's isolation, a warm function keeps serving there whatever they say now, and a wake starts
+  one instance of a deployment that passed them; what it adds to the minute a verdict was reused already is the
+  time of one check after the first stale wake. The scheduler, the project's billing and a provider that is disabled
+  or no longer offers functions still stop a wake at once, and a create, a deployment, a rollback, a resume and
+  every sandbox use still wait for a fresh verdict
+  ([managed-functions.md](docs/managed-functions.md#scale-to-zero-and-wake)). Tests: `TestWakeReleaseGateDoesNotWait`
+  (20 wakes, each after an idle period of 61 s, with the gate check never answered while they run: each answered in
+  at most 0.2 ms, 21 checks in all, one per period, beside the wakes but the first; a refusal, a stale refusal, a
+  check past its bound and two checks that answer out of order); `TestFunctionWakeDoesNotWaitForTheGates` (10 cold
+  starts through the wake route with the check unanswered: each `200` with one instance started, p50 8 ms; then a
+  refusal answered `503` at once and a stale refusal waits for its check).
+- **Functions: the idle stop that follows a lowered floor is dated at the lowering (the rc.1 drill's F2-b).** A
+  function its floor kept running was stopped by the reaper once the floor was lowered, and its interval was
+  recorded as ended at its last activity plus its idle time: on the lab 40 minutes before the instance stopped. The
+  minutes already charged stayed charged, but a charge pass missed during such a hold would have left them unbilled.
+  The lowering is now on the function's record (`floorLoweredAt`), stamped by the tenant's update that lowers
+  `minInstances` and by the operator's save of the sandbox provider that lowers its `minInstances` or
+  `maxMinInstances` (for each running function whose floor it lowers), and the idle stop is never dated before it.
+  Test `TestFunctionFloorLoweredDatesTheIdleStop` (a function held by its floor, idle an hour, ends at the
+  tenant's lowering and at the operator's, in the record, its ended interval and its row; a later interval and a
+  raised floor are not moved) and `TestProviderSaveHandsOverTheFunctionFloors` (the provider save hands the block as
+  it was and as it is to the project handler after it is stored, and nothing for a refused save or another
+  provider kind).
 - **Consoles: browser security hardening** (both consoles; [configuration.md](docs/configuration.md#consoles-browser-runtime)).
   - **Response headers.** The console images answered with `Cache-Control` only. They now send
     `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `X-Frame-Options: DENY`, a `Permissions-Policy` and an
