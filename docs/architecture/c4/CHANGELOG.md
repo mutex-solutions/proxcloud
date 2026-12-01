@@ -4,6 +4,20 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-12-01: sandbox-proxy holds a request while a function's only instance restarts (no new element)
+
+**What changed:** no container, component or relation. Inside `sandbox-proxy`'s function mode (C3, the sandbox
+proxy row) a request whose dial to an instance is refused still goes to another listed instance at once, once;
+otherwise it now waits as a request for a start does, in a place within the held bounds (100 per function, 1000 per
+replica) and the 50 s wait, and dials the instance again every 100 ms, instead of answering `502`. The proxy's reads
+of the cluster are unchanged (one pod list after a request's first refusal, none per later dial).
+
+**Why:** the v0.13.0-rc.1 drill's F3-a: after a single-instance function's process died, every request of the next
+1.3 s got `502`, because the one retry dialed the same address the cluster still listed as ready.
+
+**Diagrams updated:** `c3-components.md`, the sandbox proxy row (the refused-dial hold). No element or relation is
+added. The change reaches a site with the chart `proxcloud-sandbox` that pins the proxy build carrying it (0.2.2).
+
 ## 2026-12-01: every stop of a function's start that never served is void (no new element)
 
 **What changed:** no container, component or relation. Inside the functions component (C3, portal side) the rule

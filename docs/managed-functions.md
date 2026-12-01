@@ -196,6 +196,16 @@ have one writer.
   zero for a function that never had a deployment become ready.
 - **Wake.** A request for a function without a ready instance is held by the proxy, which asks the portal to
   start one and waits up to 50 seconds for it. The portal sets the count to one and answers at once.
+- **An instance that refuses.** A request whose dial to an instance is refused was not sent, so it goes on:
+  to another listed instance at once (a rollout or a scale-down stopped the cached one), once; otherwise it is
+  held as for a wake, in a place within the same bounds (100 per function and 1000 per replica, then `503` with
+  `Retry-After` at once) and within the same 50 seconds, and the instance is dialed again every 100 ms. That is
+  the case of a function whose only instance's process exited: the kubelet restarts the container in its pod,
+  and for about a second the cluster still lists the pod as ready (v0.13.0-rc.1 answered every request of that
+  second `502`, the drill's F3-a). Past the 50 seconds the answer is `502` "The function instance is not
+  reachable". A request that had a connection is never sent again: its instance may have acted on it. Only the
+  first refusal of a request reads the pod list again; a held request re-reads it when the cached one expires
+  (2 seconds), so the dials of held requests cost the cluster no read each.
 - **Load.** With `maxInstances` above 1 a function runs `ceil(requests in flight / concurrency)` instances, the
   requests in flight being the sum over the replicas heard from within two of their report periods. Up at once,
   down one instance per 60 seconds and only while no report asked for every instance. One API replica decides

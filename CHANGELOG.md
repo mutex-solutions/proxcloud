@@ -466,6 +466,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   billed 75 of them: the reaper stopped the wakes at second 20 to 29 with no room, and every one with an image
   pulling); starts that served, 120, each billed exactly, with and without the sync; a suspend and a delete 3 s after
   the wake, with and without room.
+- **Functions: a request that arrives while a function's only instance restarts waits for it instead of getting
+  `502` (the rc.1 drill's F3-a).** When the instance's process exits, the kubelet restarts the container in its pod,
+  and for about a second the cluster still lists the pod as ready. `sandbox-proxy` dropped a refused address only
+  when another one was listed, so its one retry dialed the same dead address and answered `502`: on the lab 93
+  requests that started after 20 kills got `502` within 1.31 s of the kill. Now a request whose dial is refused
+  (so nothing was sent) still goes to another listed instance at once, once; otherwise it is held as for a wake,
+  in a place within the same bounds (100 per function, 1000 per replica, then `503` with `Retry-After` at once)
+  and within the same 50 s, and the instance is dialed again every 100 ms. After the 50 s the answer is still
+  `502` "The function instance is not reachable", a request that had a connection is still never sent again, and
+  only a request's first refusal reads the pod list again (the held ones re-read it as the 2 s cache expires).
+  Tests: `TestFnHoldsForTheOnlyInstanceWhileItRestarts` stops and restarts the only instance on the same address
+  10 times beside 20 requests spread over each second it is down: 200 of 200 answered `200` with their bodies,
+  each within 600 ms of the instance's return, at most one pod list per request (main: 200 of 200 `502`);
+  `TestFnRefusingInstanceIs502AfterTheWait` (one and two refusing instances: `502` after the wait, a held place
+  between dials, two pod lists); `TestRefusedInstanceWaitIsBounded` (`503` at once at either bound). The fix is in
+  the `sandbox-proxy` image: it reaches a site when the chart `proxcloud-sandbox` pins a build with it (0.2.2).
 - **Consoles: browser security hardening** (both consoles; [configuration.md](docs/configuration.md#consoles-browser-runtime)).
   - **Response headers.** The console images answered with `Cache-Control` only. They now send
     `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `X-Frame-Options: DENY`, a `Permissions-Policy` and an
