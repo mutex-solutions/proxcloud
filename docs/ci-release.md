@@ -996,14 +996,15 @@ release line alone differs. No chart of the product differs from its newest tag 
 `proxcloud-sandbox-v0.2.1` prints nothing on its commit), so no chart tag is owed. The drill of the first candidate
 (2026-11-30 and 2026-12-01, through the product on one lab) found one defect that keeps it from becoming the release:
 a start of a function that never served was billed (6 of 12 such starts, 2 minutes each). #581 fixes it. Since that
-candidate `main` took fifteen pull requests up to `72b8c7a8`, where the notes were closed: that fix, the
-`sandbox-proxy` hold for a function's only instance (#589, in the proxy's code; chart 0.2.1 still pins the proxy
-build of `6948c22a`, so a platform does not run it until a chart pins a build with it), the consoles' look and pages
-(#575, #576, #579, #582, #587, #590), the consoles' browser hardening and realms (#580), server creates (#583), the
-API's bounds and shutdown (#585), authorization (#586), billing and payments (#588), a test fix (#584) and the kept
-BOM of `0.13.0-rc.1` (#574). The app chart, the installer's ProxCloud pin and `DEFAULT_VERSION` stay on `v0.12.0`.
-The pull request after its tag adds `deploy/platform/previous/0.13.0-rc.2.yaml` and sets the BOM on `main` back to
-`0.13.0-dev`. None of the fixes since the first candidate has run on a lab: the candidate exists for that drill.
+candidate `main` took sixteen pull requests up to `1fcd60f4`, where the notes were closed: that fix, `cross-spawn`
+7.1.2 for CVE-2026-137199 (#603), the `sandbox-proxy` hold for a function's only instance (#589, in the proxy's code;
+chart 0.2.1 still pins the proxy build of `6948c22a`, so a platform does not run it until a chart pins a build with
+it), the consoles' look and pages (#575, #576, #579, #582, #587, #590), the consoles' browser hardening and realms
+(#580), server creates (#583), the API's bounds and shutdown (#585), authorization (#586), billing and payments
+(#588), a test fix (#584) and the kept BOM of `0.13.0-rc.1` (#574). The app chart, the installer's ProxCloud pin and
+`DEFAULT_VERSION` stay on `v0.12.0`. The pull request after its tag adds `deploy/platform/previous/0.13.0-rc.2.yaml`
+and sets the BOM on `main` back to `0.13.0-dev`. None of the fixes since the first candidate has run on a lab: the
+candidate exists for that drill.
 
 Not verified on a lab: anything on the published images of `v0.9.0` or `v0.9.1`, the move
 of a platform from a candidate's BOM to that of `0.9.0`, and any move to that of `0.9.1`.

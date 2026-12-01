@@ -1031,20 +1031,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.13.0-rc.2] - 2026-12-01
 
 The second release candidate of 0.13.0, published as a prerelease and never as `latest`. It is not the release:
-`v0.12.0` stays the current stable release, and the chart, the installer's ProxCloud pin and the Compose default
-still name it. It exists because of the drill of `v0.13.0-rc.1` (one lab of three Proxmox nodes, 2026-11-30 and
-2026-12-01, through the product), which found that candidate not fit to become 0.13.0: a start of a function that
-never served was billed (6 of 12 such starts, 2 minutes each). It holds what is under Unreleased above, which is
-what `main` held at `72b8c7a8`, where its notes were closed: everything the first candidate held, the fix of that
-defect (#581), the `sandbox-proxy` hold for a function's only instance (#589, in the proxy's code only: chart 0.2.1,
-which the BOM pins, still runs the proxy build of `6948c22a`), authorization fixes (#586), billing and payment fixes
-(#588), the API's bounds, rate limit and shutdown (#585), contained and serialized server creates (#583), the
-consoles' browser hardening and realms (#580), the consoles' Terminal look and pages (#575, #576, #579, #582, #587,
-#590), a test fix (#584) and the kept BOM of the first candidate (#574). Two fixes the drill recommended are not in
-it: the release gates off the wake path and the stop dated at a floor's lowering (#600, open). A pull request merged
-after that commit and before the tag has its entry under Unreleased above and is not in the notes. The entries
-above are not repeated here. None of the changes since the first candidate has run on a lab: the candidate exists
-for that drill. Not for a production site.
+`v0.12.0` stays the current stable release, and the chart, the installer's ProxCloud pin and the Compose default still
+name it. It exists because of the drill of `v0.13.0-rc.1` (one lab of three Proxmox nodes, 2026-11-30 and 2026-12-01,
+through the product), which found that candidate not fit to become 0.13.0: a start of a function that never served was
+billed (6 of 12 such starts, 2 minutes each). It holds what is under Unreleased above, which is what `main` held at
+`1fcd60f4`, where its notes were closed: everything the first candidate held, the fix of that defect (#581),
+`cross-spawn` 7.1.2 for a critical advisory (CVE-2026-137199, #603), the `sandbox-proxy` hold for a function's only
+instance (#589, in the proxy's code only: chart 0.2.1, which the BOM pins, still runs the proxy build of `6948c22a`),
+authorization fixes (#586), billing and payment fixes (#588), the API's bounds, rate limit and shutdown (#585),
+contained and serialized server creates (#583), the consoles' browser hardening and realms (#580), the consoles'
+Terminal look and pages (#575, #576, #579, #582, #587, #590), a test fix (#584) and the kept BOM of the first
+candidate (#574). Not in it: two fixes the drill recommended, the release gates off the wake path and the stop dated
+at a floor's lowering (#600, open), and the sandbox chart 0.2.2 that would pin the proxy build with #589 (#601, open).
+A pull request merged after that commit and before the tag has its entry under Unreleased above and is not in the
+notes. The entries above are not repeated here. None of the changes since the first candidate has run on a lab: the
+candidate exists for that drill. Not for a production site.
+
+### Fixed
+
+Since `v0.13.0-rc.1`, on `main` at `1fcd60f4`:
+
+- **A start of a function that never served bills nothing, whatever stops it** (#581, the drill's must-fix F4-a).
+- **`cross-spawn` 7.1.2 in both consoles and the `mcp-gateway` template** (#603, CVE-2026-137199, critical).
+- **`sandbox-proxy` holds a request while a function's only instance restarts** (#589, the drill's F3-a), in the
+  proxy's code only: chart 0.2.1, which this BOM pins, runs the proxy build of `6948c22a`, so no platform of this
+  candidate has it. It stays a known issue below.
 
 ### Changed
 
@@ -1095,10 +1106,10 @@ egress cap on function pods (13.0 to 13.5 Mbit/s with a 10M annotation).
 
 ### Not verified
 
-- Everything since the first candidate: the fix #581 (the drill's K20 check again), the proxy's hold #589 (no
-  platform runs it), and #574 to #590 on a lab or a site: authorization (#586), billing and payments (#588), the API's
-  bounds, rate limit and shutdown (#585), server creates (#583), the consoles' hardening, realms and pages (#575,
-  #576, #579, #580, #582, #587, #590).
+- Everything since the first candidate: the fix #581 (the drill's K20 check again), the proxy's hold #589 (no platform
+  runs it), the `cross-spawn` bump #603, and #574 to #590 on a lab or a site: authorization (#586), billing and
+  payments (#588), the API's bounds, rate limit and shutdown (#585), server creates (#583), the consoles' hardening,
+  realms and pages (#575, #576, #579, #580, #582, #587, #590).
 - The upgrade from `v0.13.0-rc.1` to this candidate, and from `v0.12.0` with this build's portal.
 - What the first drill could not show: an apply without `rotateFunctionWakeToken` while functions are on (every
   apply there rotated, unticked or switched off); the cluster's RBAC and admission objects of function pods and the
@@ -1116,7 +1127,7 @@ egress cap on function pods (13.0 to 13.5 Mbit/s with a 10M annotation).
   wake re-checks after a minute idle (#600, open).
 - When a function's only instance crashes, requests in the next second or so can get `502` (93 requests after 20
   kills, within 1.31 s): #589 fixes it in the proxy's code, and it reaches a platform with a chart that pins that
-  build.
+  build (chart 0.2.2, #601, open).
 - When a function's floor is lowered, its record dates the stop back to its last activity plus its idle time
   (#600, open). It never bills more.
 - The rc.1 known issue "the provider row keeps `secret.functionWakeToken` after an off" is withdrawn: on the drill
