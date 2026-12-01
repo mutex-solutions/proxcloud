@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/google/uuid"
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
@@ -39,10 +40,57 @@ func vmInventoryError(typ, id, reason string, cause error) error {
 	return &cloud.InventoryUntrustedError{Type: typ, ExternalID: id, Reason: reason, Err: cause}
 }
 
+type passReadsKey struct{}
+
+// passReads holds the answers one pass has read once (see WithPassReads).
+type passReads struct {
+	mu   sync.Mutex
+	raws map[string]json.RawMessage
+}
+
+// WithPassReads lets one pass of the per-minute state sampler read each VM's config and pending list, and each
+// /access/permissions path, once. Its SERVER and IMAGE inventories and its incident observation prove the same VMs,
+// each before and after: six reads of every VM a pass (about 80 GETs a minute for three VMs on a site). Every proof
+// still reads the census itself (VM page, pool, nodes, cluster status, ACL tree, free VMIDs), so a VM that appears,
+// goes, moves, locks, changes name, tags, size or power, or that the token stops seeing, during the pass still fails
+// it; an edit of a config alone during the pass is read by the next pass. The 15-minute sync runs without it, and the
+// public IP release proof reads everything fresh (freshReads).
+func WithPassReads(ctx context.Context) context.Context {
+	return context.WithValue(ctx, passReadsKey{}, &passReads{raws: map[string]json.RawMessage{}})
+}
+
+// freshReads drops the pass's answers: a proof that frees something reads everything again.
+func freshReads(ctx context.Context) context.Context {
+	return context.WithValue(ctx, passReadsKey{}, (*passReads)(nil))
+}
+
+// passGet is c.get into a raw message, answered from the pass's reads for a VM's config or pending list and for a
+// permission path. Only answers are kept, never errors: a failed read is read again.
+func (c *Client) passGet(ctx context.Context, path string, q url.Values) (json.RawMessage, error) {
+	var raw json.RawMessage
+	pr, _ := ctx.Value(passReadsKey{}).(*passReads)
+	vm := strings.Contains(path, "/qemu/") && (strings.HasSuffix(path, "/config") || strings.HasSuffix(path, "/pending"))
+	if pr == nil || !vm && path != "/access/permissions" {
+		err := c.get(ctx, path, q, &raw)
+		return raw, err
+	}
+	key := fmt.Sprintf("%p %s?%s", c, path, q.Encode())
+	pr.mu.Lock()
+	defer pr.mu.Unlock()
+	if kept, ok := pr.raws[key]; ok {
+		return kept, nil
+	}
+	if err := c.get(ctx, path, q, &raw); err != nil {
+		return nil, err
+	}
+	pr.raws[key] = raw
+	return raw, nil
+}
+
 // inventoryRead rejects a missing/null data envelope as well as wrong JSON types.
 func (c *Client) inventoryRead(ctx context.Context, path string, q url.Values, out any) error {
-	var raw json.RawMessage
-	if err := c.get(ctx, path, q, &raw); err != nil {
+	raw, err := c.passGet(ctx, path, q)
+	if err != nil {
 		return err
 	}
 	if len(raw) == 0 || string(raw) == "null" {
