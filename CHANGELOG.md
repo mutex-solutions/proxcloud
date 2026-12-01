@@ -1013,6 +1013,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     1.26.0, 3 reports in 2 tests on Go 1.27.4 (the race detector sees what the timing of the run shows it). With
     it, three runs in a row (`-count=3`) were clean.
 
+### Security
+
+- **`cross-spawn` 7.1.2 in both consoles and the `mcp-gateway` template (CVE-2026-137199, critical).** The three
+  lockfiles (`web/admin`, `web/client`, `deploy/templates/mcp-gateway`) held 7.0.6, so the full scan of `main`
+  failed in `scan-filesystem`, `template-images` (`mcp-gateway`) and `security-gate` (#437). Every package that
+  pulls it asks for `^7.0.x` (`execa` and `@modelcontextprotocol/sdk` under `shadcn` in the consoles,
+  `@modelcontextprotocol/sdk` and `foreground-child` under the MCP servers), so `npm update cross-spawn` takes the
+  newest 7.x and no `overrides` entry is needed. 7.1.2 rather than 7.1.0: 7.1.1 fixes a second Windows command
+  injection that 7.1.0 left open, and 7.1.2 a regression of 7.1.0 in batch files found in `PATH`. Only the
+  `cross-spawn` entries of the lockfiles change (version, URL, integrity); its own dependencies are the same in
+  7.1.2.
+  - *Test.* The repository's filesystem scan (Trivy 0.76.2, the command of `security-scan.yml`) and
+    `check_scan_report.py` on `main` report the three blocking findings and exit 1; on this change they report none
+    and exit 0.
+
 ## [0.13.0-rc.1] - 2026-11-30
 
 The first release candidate of 0.13.0, published as a prerelease and never as `latest`. It is not the release:
