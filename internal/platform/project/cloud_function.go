@@ -148,6 +148,9 @@ type functionDoc struct {
 	// deploy sync's first sighting of the running interval without a ready instance: the next run ends it.
 	ReadyAt   *time.Time `json:"readyAt,omitempty"`
 	UnreadyAt *time.Time `json:"unreadyAt,omitempty"`
+	// FloorLoweredAt is when the function's floor was last lowered (its minInstances, or the location's floor): until
+	// then the floor held it running, idle or not, so an idle stop is not dated before it (ReapFunctions).
+	FloorLoweredAt *time.Time `json:"floorLoweredAt,omitempty"`
 	// ScaledAt is the last change of the count by the load (rescaleFunction), BusyAt the last time the load asked
 	// for every instance the function has, LoadAt the last time its load was looked at, and UnplacedAt the last
 	// sighting of instances the cluster has not placed (trimUnplaced). All four belong to scaling on load.
@@ -442,6 +445,9 @@ type fnCaller struct {
 	// manage: the caller may change functions, so may see env values. Others get the names only (env is where
 	// customers put what should have been a secret).
 	manage bool
+	// wake: the caller is the proxy's wake, which a request is held on: it does not wait for a stale release-gate
+	// verdict that held (wakeReleaseGate).
+	wake bool
 }
 
 func (c *fnCaller) env(env map[string]string) map[string]string {
@@ -594,7 +600,7 @@ var errFunctionsUnavailable = httpx.NewError(http.StatusServiceUnavailable, http
 
 // functionUsageGate is what everything that adds usage passes (create, a deployment, a rollback, a resume, a wake):
 // the job scheduler runs (SetFunctionScheduler), the project can be billed (sandboxBillingGate) and the location's
-// release gates hold, as for a sandbox.
+// release gates hold, as for a sandbox (a wake does not wait for a stale verdict that held: wakeReleaseGate).
 func (h *Handler) functionUsageGate(ctx context.Context, c *fnCaller) error {
 	// Without the job scheduler nothing stops an idle function and nothing charges a running one: no usage starts.
 	if !h.fnScheduler {
@@ -604,7 +610,11 @@ func (h *Handler) functionUsageGate(ctx context.Context, c *fnCaller) error {
 	if err := h.sandboxBillingGate(ctx, c.proj); err != nil {
 		return err
 	}
-	if err := h.sandboxReleaseGate(ctx, c.es); err != nil {
+	gate := h.sandboxReleaseGate
+	if c.wake {
+		gate = h.wakeReleaseGate
+	}
+	if err := gate(ctx, c.es); err != nil {
 		slog.Error("function: release gates do not hold, usage refused", "service", c.es.ID, "project", c.proj.ID, "err", err)
 		return errFunctionsUnavailable
 	}
@@ -1036,7 +1046,11 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 		if !scale {
 			return nil
 		}
-		_, err := h.fns.SetByID(tc, fn.ID, pgdoc.M{"minInstances": spec.MinInstances, "idleSeconds": spec.IdleSeconds, "maxInstances": spec.MaxInstances, "concurrency": spec.Concurrency, "updatedAt": now}, nil)
+		set := pgdoc.M{"minInstances": spec.MinInstances, "idleSeconds": spec.IdleSeconds, "maxInstances": spec.MaxInstances, "concurrency": spec.Concurrency, "updatedAt": now}
+		if functionFloor(fn, fc) > function.EffectiveFloor(fc, spec.MinInstances) { // the floor held it until now
+			set["floorLoweredAt"] = h.fnNow()
+		}
+		_, err := h.fns.SetByID(tc, fn.ID, set, nil)
 		return err
 	}
 	verb := "UPDATE"

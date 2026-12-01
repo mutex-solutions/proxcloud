@@ -586,6 +586,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An outage of a distribution's mirror no longer fails the two tests of the load balancer's own install**
+  (#605, `test/integration/images`, `test/integration/lb_guest_test.go`, `test/integration/lb_appliance_test.go`,
+  the `go-test` job; no product code). `TestLBApplianceServesWhatIsRecorded` installed `openssh-server` with `apt-get`
+  while it ran, its output thrown away: on 2026-12-01, during an outage of Ubuntu's archive, its Ubuntu 26.04
+  subtest failed with nothing but `Unit ssh.service not found` (CI run 46674480287). That test and
+  `TestLBSingleApplianceInstalls` now run on the target `install` of the two Dockerfiles: systemd, procps and sshd
+  installed, as on a cloud image, and the packages of the product's install lines (HAProxy, socat, keepalived,
+  iproute2, nftables) downloaded into apt's cache and not installed, with the package lists of the build. The
+  tests install nothing of their own. The product's `apt-get` still installs those packages while the test runs,
+  from the mirror's current lists when the mirror answers and from the cache when it does not. CI builds the two
+  images once per run, like the other two, and names them with `LB_TEST_INSTALL_IMAGE_DEBIAN` and
+  `LB_TEST_INSTALL_IMAGE_UBUNTU`; the pair test now fails when its image already has what the pair's install line
+  installs, as the single appliance's test did. The single appliance's test asked that the mirror probe say
+  nothing right after an install, which an outage made false once the install no longer needed the mirror: it now
+  asks that every error of the probe be a fetch from the mirror. Where an install still needs the mirror (a local
+  run without the variables, on the plain image), its failure says `package mirror`
+  ([docs/ci-release.md](docs/ci-release.md#the-guest-images-of-the-load-balancer-tests)).
+  Checked with no route out of the guest (an internal Docker network): both tests pass on Debian 13 and Ubuntu
+  26.04. The same run of `main` fails all four subtests at boot, and with systemd already in the image it fails as
+  CI did (`Unit ssh.service not found`). With `docker-clean` back in the image the pair test fails and says
+  `package mirror`; an image that has HAProxy installed fails both tests; a probe that cannot use its lists
+  directory fails the single appliance's test with the mirror answering.
+
 - **An object download no longer holds the whole object in memory.** `GET /api/v1/download/{token}`, reached with
   a token alone, read the object into memory before answering; a few large downloads at once could take the API
   pod down. The object is now copied to the client as it is read from the store, with its `Content-Length`.
@@ -675,6 +698,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and not pinned by the platform BOM yet: the tag `proxcloud-sandbox-v0.2.2` and the BOM pin follow. Tests: the four
   chart goldens (`internal/cloud/sandbox`), `test_managed_chart_versions_stay_independent` and
   `test_charts_readme_names_the_source_versions`.
+- **Functions: a wake no longer waits for the release gates after an idle minute (the rc.1 drill's F2-a).** The
+  portal keeps a provider's release-gate verdict for a minute; v0.13.0-rc.1 checked the gates again on the wake
+  itself whenever the verdict was older, which is every cold start after an idle minute: on the lab 1.85 s of the
+  6.9 s cold start (p50). A wake now goes through on an expired verdict that held and the gates are checked again
+  beside it, one check per provider at a time and for at most 30 s; the next wakes get the new verdict. A wake
+  still waits for a check of its own when there was no verdict yet, when the last one was a refusal, and when the
+  check beside a wake has not answered within the 30 s. Why a stale verdict may let a wake through: the gates vouch
+  for the sandbox cluster's isolation, a warm function keeps serving there whatever they say now, and a wake starts
+  one instance of a deployment that passed them; what it adds to the minute a verdict was reused already is the
+  time of one check after the first stale wake. The scheduler, the project's billing and a provider that is disabled
+  or no longer offers functions still stop a wake at once, and a create, a deployment, a rollback, a resume and
+  every sandbox use still wait for a fresh verdict
+  ([managed-functions.md](docs/managed-functions.md#scale-to-zero-and-wake)). Tests: `TestWakeReleaseGateDoesNotWait`
+  (20 wakes, each after an idle period of 61 s, with the gate check never answered while they run: each answered in
+  at most 0.2 ms, 21 checks in all, one per period, beside the wakes but the first; a refusal, a stale refusal, a
+  check past its bound and two checks that answer out of order); `TestFunctionWakeDoesNotWaitForTheGates` (10 cold
+  starts through the wake route with the check unanswered: each `200` with one instance started, p50 8 ms; then a
+  refusal answered `503` at once and a stale refusal waits for its check).
+- **Functions: the idle stop that follows a lowered floor is dated at the lowering (the rc.1 drill's F2-b).** A
+  function its floor kept running was stopped by the reaper once the floor was lowered, and its interval was
+  recorded as ended at its last activity plus its idle time: on the lab 40 minutes before the instance stopped. The
+  minutes already charged stayed charged, but a charge pass missed during such a hold would have left them unbilled.
+  The lowering is now on the function's record (`floorLoweredAt`), stamped by the tenant's update that lowers
+  `minInstances` and by the operator's save of the sandbox provider that lowers its `minInstances` or
+  `maxMinInstances` (for each running function whose floor it lowers), and the idle stop is never dated before it.
+  Test `TestFunctionFloorLoweredDatesTheIdleStop` (a function held by its floor, idle an hour, ends at the
+  tenant's lowering and at the operator's, in the record, its ended interval and its row; a later interval and a
+  raised floor are not moved) and `TestProviderSaveHandsOverTheFunctionFloors` (the provider save hands the block as
+  it was and as it is to the project handler after it is stored, and nothing for a refused save or another
+  provider kind).
 - **Consoles: browser security hardening** (both consoles; [configuration.md](docs/configuration.md#consoles-browser-runtime)).
   - **Response headers.** The console images answered with `Cache-Control` only. They now send
     `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `X-Frame-Options: DENY`, a `Permissions-Policy` and an
@@ -1040,6 +1093,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - *Test.* The repository's filesystem scan (Trivy 0.76.2, the command of `security-scan.yml`) and
     `check_scan_report.py` on `main` report the three blocking findings and exit 1; on this change they report none
     and exit 0.
+- **OpenSSL refreshed in both console images (CVE-2026-124709, high).** `nginx:1.30.7-alpine` ships `libssl3` and
+  `libcrypto3` 3.5.9-r0 (fixed in Alpine's 3.5.9-r2), so `scan-web-client` and `scan-web-admin` blocked every pull
+  request that touches the consoles, and the next full scan of `main` would too. The final stage of `web/Dockerfile`
+  now upgrades `libssl3` and `libcrypto3` on the existing `apk upgrade` line (with `libxslt` and `libxml2`); the build
+  takes Alpine 3.24's current 3.5.10-r0. The base tag stays: the newest one, `nginx:1.30.8-alpine`, still ships
+  3.5.9-r1.
+  - *Test.* Both console images built locally from `main`: the repository's image scan (Trivy 0.76.2, the command
+    of `security-scan.yml`) and `check_scan_report.py` report two blocking findings each (`libssl3`, `libcrypto3`)
+    and exit 1. Built from this change they report none and exit 0, and `web/test-public-file-modes.sh` passes on
+    both images (the real entrypoint, nginx serving the config and the assets over HTTP).
 
 ## [0.13.0-rc.1] - 2026-11-30
 

@@ -105,7 +105,10 @@ type Handler struct {
 	sandboxGates func(ctx context.Context, es *externalservice.ExternalService) []sandbox.Gate
 	// functionGate is what the gate of a sandbox provider's functions block reads beside the scheduler
 	// (SetFunctionGate; unset = functions cannot be switched on).
-	functionGate         FunctionGate
+	functionGate FunctionGate
+	// lowerFunctionFloors stamps the moment a save lowers the floor of a provider's running functions
+	// (SetFunctionFloors; nil = not stamped: their idle stops are then dated by their last activity alone).
+	lowerFunctionFloors  func(ctx context.Context, providerID string, was, next sandbox.FunctionsConfig) error
 	seedArtifacts        *pve.SeedArtifactRepo // secret-free operator cleanup status
 	pveIncidents         chi.Router            // operator-only DB observation reads; nil until explicitly wired
 	mailOutbox           mailOutboxReader

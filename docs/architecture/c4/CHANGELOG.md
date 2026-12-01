@@ -4,7 +4,7 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
-## 2026-12-01: chart `proxcloud-sandbox` 0.2.2 pins the proxy build that holds a restarting instance's requests (no new element)
+## 2026-12-02: chart `proxcloud-sandbox` 0.2.2 pins the proxy build that holds a restarting instance's requests (no new element)
 
 **What changed:** no component, container, route or relation. `images.proxy` of chart `proxcloud-sandbox`
 (`values.yaml`, the four goldens) moves from the build of `main` `6948c22a` to the build of `main` `72b8c7a8`
@@ -16,6 +16,48 @@ only through the image the chart pins. 0.2.1 is published, so the new pin takes 
 
 **Diagrams updated:** `c2-containers.md`, the sandbox chart row (0.2.2 not published yet). The C2 chart label still
 names 0.2.1, the version the BOM pins.
+
+## 2026-12-02: the tests of the load balancer's own install need no mirror (#605, test harness, no new element)
+
+**What changed:** no container, component, relation or behaviour of the product.
+
+- `test/integration/images/{debian-trixie,ubuntu-26.04}.Dockerfile`: a second target, `install`, from the same
+  pinned base: systemd, procps and sshd installed; HAProxy, socat, keepalived, iproute2 and nftables downloaded into
+  apt's cache and not installed, with the package lists kept and `docker-clean` removed (it empties the cache at
+  every `apt-get update`). The default target is unchanged.
+- `test/integration/lb_guest_test.go`: `lbInstallGuest` takes the image from `LB_TEST_INSTALL_IMAGE_DEBIAN` /
+  `LB_TEST_INSTALL_IMAGE_UBUNTU`, the plain image when unset; the failures of an install that needs the mirror say
+  `package mirror`.
+- `test/integration/lb_appliance_test.go`: `TestLBApplianceServesWhatIsRecorded` and
+  `TestLBSingleApplianceInstalls` run on that image. The pair test no longer runs `apt-get install openssh-server`
+  itself (sshd is in the image; `lbInit` installs it on the plain one) and fails when the image already has what
+  the pair's install line installs. The single appliance's test no longer asks the mirror probe to say nothing
+  after an install, only that every error it reports be a fetch from the mirror.
+- `.github/workflows/test.yml` (`go-test`): builds the two `install` images (scopes `lb-test-install-*`, written by
+  `main` only) and names them to the integration step. `docs/ci-release.md`, `CONTRIBUTING.md`.
+
+**Why:** CI run 46674480287 (v0.13.0-rc.2 preparation): during an outage of Ubuntu's archive the pair test's own
+`apt-get`, its output thrown away, installed nothing, and the test failed with `Unit ssh.service not found`, a
+mirror outage read as a test failure. The product's install lines stay the subject of the two tests and still run
+`apt-get` in the guest; when the mirror does not answer, apt takes the packages from the image.
+
+**Diagrams updated:** none. C2's CI row names `test.yml` and no image of it.
+
+## 2026-12-01: a function's wake does not wait for the release gates; a floor's lowering dates the idle stop (no new element)
+
+**What changed:** no container, component or relation. Inside the portal's function rows: the wake route's usage
+gate answers from an expired release-gate verdict that held and checks the gates again in a goroutine of the same
+API process (`wakeReleaseGate`, one check per provider, bounded at 30 s); every other caller still waits for a fresh
+verdict. The function record gains `floorLoweredAt`, written by the tenant's `PATCH` that lowers `minInstances` and
+by the operator's save of a sandbox provider that lowers its floor (the admin handler calls the project handler's
+`LowerFunctionFloors` after the save is stored, wired in `cmd/api`); the reaper never dates an idle stop before it.
+
+**Why:** the v0.13.0-rc.1 drill's F2-a (every wake after an idle minute ran the gates on the request: 1.85 s of a
+6.9 s cold start) and F2-b (a function its floor held was recorded as stopped at its last activity plus its idle
+time once the floor was lowered, 40 minutes before the instance stopped).
+
+**Diagrams updated:** `c3-components.md`, the "Functions, portal side" row (the wake's gate, the reaper's date);
+`c4-code.md`, C4.5's usage-gate table (`wakeReleaseGate`). No element or relation is added.
 
 ## 2026-12-01: sandbox-proxy holds a request while a function's only instance restarts (no new element)
 

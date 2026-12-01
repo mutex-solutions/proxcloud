@@ -19,10 +19,9 @@ var lbBakedImage = map[string]string{"debian:trixie": "LB_TEST_IMAGE_DEBIAN", "u
 
 // lbImage answers the image a test runs its guest of distro in: the baked one where its variable names one.
 //
-// Two tests never ask, because the product's own install on an image that has nothing is what they show:
-// TestLBApplianceServesWhatIsRecorded (the pair's install line and, at its end, the UDP service's) and
-// TestLBSingleApplianceInstalls (the single appliance's line). They run on the plain image whatever is set, read no
-// variable and have no skip, so a run cannot leave an install line out.
+// Two tests never ask, because the product's own install on an image that has none of its packages is what they
+// show: TestLBApplianceServesWhatIsRecorded (the pair's install line and, at its end, the UDP service's) and
+// TestLBSingleApplianceInstalls (the single appliance's line). Their guest is lbInstallGuest's.
 func lbImage(distro string) string {
 	if image := os.Getenv(lbBakedImage[distro]); image != "" {
 		return image
@@ -30,16 +29,33 @@ func lbImage(distro string) string {
 	return distro
 }
 
+// lbInstallImage names the variable that holds the guest image of those two tests (target "install" of
+// test/integration/images): the distribution's image with systemd, procps and sshd installed, as a cloud image has
+// them, and the packages of the product's install lines downloaded and not installed. The product's apt-get installs
+// them while the test runs, from the mirror when it answers and from the image when it does not, and the test installs
+// nothing of its own: an outage of the mirror fails neither test. CI sets both (test.yml). Unset, the plain image, on
+// which lbInit installs what the test needs and the product's install needs the mirror. Each test fails when the
+// image already has what the product installs, so no image can leave an install line out.
+var lbInstallImage = map[string]string{"debian:trixie": "LB_TEST_INSTALL_IMAGE_DEBIAN", "ubuntu:26.04": "LB_TEST_INSTALL_IMAGE_UBUNTU"}
+
+// lbInstallGuest answers the image of a guest of distro in which the product's own install runs.
+func lbInstallGuest(distro string) string {
+	if image := os.Getenv(lbInstallImage[distro]); image != "" {
+		return image
+	}
+	return distro
+}
+
 // lbInstall is the shell that makes sure the guest has packages. Nothing runs when dpkg has them all, which is the
 // baked image. On the plain image the missing ones come from the distribution's mirror, in three tries, and a
-// failure says "mirror" under apt's own lines. A baked image that lacks one fails and names the files to add it to:
-// it would otherwise install from the mirror again, in every run, unseen.
+// failure says "package mirror" under apt's own lines. A baked image that lacks one fails and names the files to add
+// it to: it would otherwise install from the mirror again, in every run, unseen.
 func lbInstall(packages ...string) string {
 	return `m=; for p in ` + strings.Join(packages, " ") + `; do [ "$(dpkg-query -W -f='${Status}' $p 2>/dev/null)" = 'install ok installed' ] || m="$m $p"; done
 if [ -n "$m" ]; then
   [ ! -e /etc/proxcloud-lb-test-image ] || { echo "the baked image lacks$m: add it to both files of test/integration/images and build them again" >&2; exit 1; }
   n=1; until apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $m >/dev/null; do
-    [ $n -lt 3 ] || { echo "mirror: apt-get did not install$m in 3 tries: where the lines above are fetch errors, the distribution's mirror did not answer" >&2; exit 100; }
+    [ $n -lt 3 ] || { echo "mirror: apt-get did not install$m in 3 tries: where the lines above are fetch errors, the distribution's package mirror did not answer" >&2; exit 100; }
     n=$((n+1)); sleep 5
   done
 fi`
@@ -60,7 +76,7 @@ func (g *guestAgent) mirror(ctx context.Context) string {
 	if code == 0 {
 		return ""
 	}
-	return "\nmirror: apt-get update fails in the guest: the distribution's mirror did not answer the product's install, which is not the test's doing\n" + out
+	return "\nmirror: apt-get update fails in the guest: the distribution's package mirror did not answer the product's install, which is not the test's doing\n" + out
 }
 
 // booted waits until systemd is up in the guest. A guest whose command ended never comes up: its output says why,
