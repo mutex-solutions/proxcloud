@@ -136,7 +136,7 @@ function SandboxSettings({ value, onChange, nodes, problems, canManage, built, s
     const g = value[key]
     const setGroup = (next: Partial<typeof g>) => set({ [key]: { ...g, ...next } })
     return (
-      <div className="grid gap-3 rounded-lg border p-3" role="group" aria-label={`Group ${group}`}>
+      <div className="grid gap-3 border p-3" role="group" aria-label={`Group ${group}`}>
         <p className="text-sm">
           <span className="font-mono font-medium">{group}</span>{" "}
           <span className="text-muted-foreground">{key === "machines" ? "runs the sandboxes, and nothing else" : "runs sandbox-proxy and the sandbox controller, never on a machine that runs a sandbox"}</span>
@@ -343,7 +343,7 @@ export function SettingsStep({ installation, serviceId, canManage, locked, confl
         <legend className="mb-1.5 text-sm font-semibold">Start from</legend>
         <div className="grid gap-2 sm:grid-cols-3">
           {PRESETS.map((p) => (
-            <label key={p.id} className={cn("flex items-start gap-2 rounded-lg border p-3 text-sm", preset === p.id && "border-foreground")}>
+            <label key={p.id} className={cn("flex items-start gap-2 border p-3 text-sm", preset === p.id && "border-foreground")}>
               <input type="radio" name="pf-preset" className="mt-1" checked={preset === p.id} disabled={fixed} onChange={() => pick(p.id)} />
               <span><span className="font-medium">{p.title}</span><span className="block text-muted-foreground">{p.text}</span></span>
             </label>
@@ -392,7 +392,7 @@ export function SettingsStep({ installation, serviceId, canManage, locked, confl
         const gf = form.groups[g]
         const setGroup = (next: Partial<typeof gf>) => setForm({ ...form, groups: { ...form.groups, [g]: { ...gf, ...next } } })
         return (
-          <div key={g} className="grid gap-3 rounded-lg border p-3" role="group" aria-label={`Group ${g}`}>
+          <div key={g} className="grid gap-3 border p-3" role="group" aria-label={`Group ${g}`}>
             <p className="text-sm"><span className="font-mono font-medium">{g}</span> <span className="text-muted-foreground">runs {GROUP_USE[g]}</span></p>
             <NodePicker id={`${g}-nodes`} group={g} nodes={nodes} value={gf.nodes} onChange={(v) => setGroup({ nodes: v })} problems={problems} disabled={!canManage} />
             <div className="grid gap-3 sm:grid-cols-[8rem_1fr]">
@@ -475,7 +475,7 @@ export function SettingsStep({ installation, serviceId, canManage, locked, confl
         <Sizes id="cp" what="Control plane" value={form.cp} onChange={(m) => setForm({ ...form, cp: m })} problems={problems} disabled={!canManage} />
         <div className="grid content-start gap-1.5 sm:col-span-2">
           <Label htmlFor="cpReplicas">Control plane machines</Label>
-          <select id="cpReplicas" className="h-9 w-40 rounded-md border bg-background px-2 text-sm" value={form.cpReplicas} disabled={!canManage} aria-describedby="cpReplicas-hint"
+          <select id="cpReplicas" className="h-9 w-40 border bg-background px-2 text-sm" value={form.cpReplicas} disabled={!canManage} aria-describedby="cpReplicas-hint"
             onChange={(e) => setForm({ ...form, cpReplicas: e.target.value })}>
             <option value="1" disabled={wasThree}>1</option>
             <option value="3" disabled={!three && form.cpReplicas !== "3"}>3, on this one node</option>
@@ -677,7 +677,7 @@ function TenantPathTest({ installation, canManage }: { installation: Installatio
   const p = probe.data
   const running = p?.state === "running"
   return (
-    <section aria-label="Test of the tenant path" className="grid gap-2 rounded-lg border p-3 text-sm">
+    <section aria-label="Test of the tenant path" className="grid gap-2 border p-3 text-sm">
       <h3 className="font-semibold">Test the tenant path</h3>
       <p className="text-muted-foreground">
         The checks above read the configuration. This test opens a connection: it makes a small network in the tenant zone and a small VM on the
@@ -688,7 +688,7 @@ function TenantPathTest({ installation, canManage }: { installation: Installatio
       <div className="flex flex-wrap items-end gap-3">
         <div className="grid gap-1.5">
           <Label htmlFor="probe-node">Node to test from</Label>
-          <select id="probe-node" className="h-9 rounded-md border bg-background px-2 font-mono text-sm" value={node} onChange={(e) => setNode(e.target.value)} disabled={!canManage || running || start.isPending}>
+          <select id="probe-node" className="h-9 border bg-background px-2 font-mono text-sm" value={node} onChange={(e) => setNode(e.target.value)} disabled={!canManage || running || start.isPending}>
             {nodes.map((n) => <option key={n} value={n}>{n}</option>)}
           </select>
         </div>
@@ -815,7 +815,7 @@ function UpgradePlan({ installation, upgrade, replaces, canManage, dirty, pendin
     const reasons = p.blocking.filter((b) => !b.startsWith(SEED_BACKUP))
     const label = seed ? "Seed and node image" : "Platform cluster"
     return (
-      <li key={p.id} className="grid gap-1.5 rounded-md border p-2" data-part={p.id}>
+      <li key={p.id} className="grid gap-1.5 border p-2" data-part={p.id}>
         <p>
           <span className="font-semibold">{n}. {label}{p.done ? " (done)" : ""}.</span>{" "}
           {seed
@@ -837,7 +837,7 @@ function UpgradePlan({ installation, upgrade, replaces, canManage, dirty, pendin
     )
   }
   return (
-    <section aria-labelledby={id} className="grid gap-2 rounded-md border p-3 text-sm">
+    <section aria-labelledby={id} className="grid gap-2 border p-3 text-sm">
       <h3 id={id} className="font-semibold">
         {twoPart ? `Kubernetes upgrade to release ${to.release}` : upgrade.inProgress ? `The upgrade to release ${to.release} has not finished` : offered ? `Upgrade to release ${to.release}${replaces ? " instead" : ""}` : replaces ? `Release ${to.release} cannot take the place of the unfinished upgrade` : `The platform stays on release ${from.release}`}
       </h3>

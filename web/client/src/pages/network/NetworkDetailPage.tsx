@@ -69,7 +69,7 @@ export default function NetworkDetailPage() {
     return (
       <>
         <PageHeader title="Network" eyebrow="Network" breadcrumb={<NetworkBreadcrumb pid={pid} />} />
-        <div className="rounded-xl border bg-card p-6 text-sm text-muted-foreground">
+        <div className="border bg-card p-6 text-sm text-muted-foreground">
           {(error as Error | null)?.message ?? "Network not found."}
         </div>
       </>
@@ -159,7 +159,7 @@ function NetworkServers({ pid, resourceId }: { pid: string; resourceId: string }
   if (isLoading) return <Skeleton className="h-40" />
   if (error) {
     return (
-      <div className="rounded-xl border bg-card p-6 text-sm text-muted-foreground">{(error as Error).message}</div>
+      <div className="border bg-card p-6 text-sm text-muted-foreground">{(error as Error).message}</div>
     )
   }
   const servers = data?.result ?? []
@@ -220,7 +220,7 @@ function SubnetsTab({ pid, network }: { pid: string; network: CloudResource }) {
           <Plus className="size-4" /> Add subnet
         </Button>
       </div>
-      <div className="overflow-hidden rounded-xl border bg-card">
+      <div className="overflow-hidden border bg-card">
         <Table>
           <TableHeader>
             <TableRow className="hover:bg-transparent">

@@ -464,7 +464,7 @@ export default function VolumesPage() {
                   <AlertDescription>An administrator must enable a volume type for this region.</AlertDescription>
                 </Alert>
               ) : soleVolumeType ? (
-                <div className="flex h-9 items-center gap-2 rounded-md border bg-muted/30 px-3 text-sm">
+                <div className="flex h-9 items-center gap-2 border bg-muted/30 px-3 text-sm">
                   <HardDrive className="size-4 text-muted-foreground" />
                   <span>{typeLabel(soleVolumeType)}</span>
                 </div>
@@ -697,7 +697,7 @@ export default function VolumesPage() {
                   <AlertDescription>An administrator must enable a volume type for this region.</AlertDescription>
                 </Alert>
               ) : soleVolumeType ? (
-                <div className="flex h-9 items-center gap-2 rounded-md border bg-muted/30 px-3 text-sm">
+                <div className="flex h-9 items-center gap-2 border bg-muted/30 px-3 text-sm">
                   <HardDrive className="size-4 text-muted-foreground" />
                   <span>{typeLabel(soleVolumeType)}</span>
                 </div>

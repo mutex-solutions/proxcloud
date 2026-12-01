@@ -53,7 +53,7 @@ export default function MorePage() {
           <Skeleton className="h-3 w-16" />
           <Skeleton className="h-8 w-56" />
         </div>
-        <Skeleton className="h-[420px] w-full rounded-xl" />
+        <Skeleton className="h-[420px] w-full" />
       </div>
     )
   }
@@ -90,7 +90,7 @@ export default function MorePage() {
   return (
     <div className="flex h-[calc(100vh-var(--navbar-height)-3rem)] min-h-[420px] flex-col">
       <PageHeader title={title} eyebrow="More" />
-      <div className="min-h-0 flex-1 overflow-hidden rounded-xl border bg-card shadow-card">
+      <div className="min-h-0 flex-1 overflow-hidden border bg-card shadow-card">
         {/* Operator-configured page from another site: scripts, forms and popups work, but it cannot
             navigate the console's own tab, and it is not told which console page embedded it. */}
         <iframe

@@ -214,15 +214,15 @@ export default function SecurityGroupDetailPage() {
       {rules.isLoading ? (
         <Skeleton className="h-40" />
       ) : rules.isError ? (
-        <div className="rounded-xl border bg-card p-6 text-sm text-muted-foreground">
+        <div className="border bg-card p-6 text-sm text-muted-foreground">
           {(rules.error as Error).message}
         </div>
       ) : !rules.data?.result?.length ? (
-        <div className="rounded-xl border border-dashed p-8 text-center text-sm text-muted-foreground">
+        <div className="border border-dashed p-8 text-center text-sm text-muted-foreground">
           No rules in this group yet — add one to allow traffic.
         </div>
       ) : (
-        <div className="overflow-hidden rounded-xl border bg-card">
+        <div className="overflow-hidden border bg-card">
           <Table>
             <TableHeader>
               <TableRow className="hover:bg-transparent">

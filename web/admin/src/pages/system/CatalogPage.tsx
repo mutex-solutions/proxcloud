@@ -94,7 +94,7 @@ const OS_IMAGES_PATH = "/admin/service/os-images"
 const META_PATH = "/admin/instance-metadata-options"
 
 function ErrorPanel({ error }: { error: unknown }) {
-  return <div className="rounded-lg border bg-muted/40 p-4 text-sm text-muted-foreground">{(error as Error).message}</div>
+  return <div className="border bg-muted/40 p-4 text-sm text-muted-foreground">{(error as Error).message}</div>
 }
 
 function dedupe(xs: string[]): string[] {
@@ -289,7 +289,7 @@ function FlavorCategoriesTab() {
               ) : flavorChoices.length === 0 ? (
                 <p className="text-sm text-muted-foreground">No live flavors available from the cloud provider.</p>
               ) : (
-                <div className="max-h-52 space-y-1 overflow-y-auto rounded-md border p-2">
+                <div className="max-h-52 space-y-1 overflow-y-auto border p-2">
                   {flavorChoices.map((name) => (
                     <label key={name} className="flex items-center gap-2 text-sm">
                       <Checkbox
@@ -420,7 +420,7 @@ function ImageCategoriesTab() {
     setExpanded(next)
   }
 
-  if (isLoading) return <Skeleton className="h-64 rounded-xl" />
+  if (isLoading) return <Skeleton className="h-64" />
   if (error) return <ErrorPanel error={error} />
 
   return (
@@ -440,7 +440,7 @@ function ImageCategoriesTab() {
       ) : (
         /* Expand/collapse rows — DataTable can't express these, so the bare
            Table stays, on the same card surface DataTable uses. */
-        <div className="overflow-hidden rounded-xl border bg-card">
+        <div className="overflow-hidden border bg-card">
           <Table>
             <TableHeader>
               <TableRow className="hover:bg-transparent">
@@ -657,7 +657,7 @@ function ImageGroupsTab() {
     onError: (e) => toast.error((e as Error).message),
   })
 
-  if (catsQ.isLoading || (cats.length > 0 && groupsQ.isLoading)) return <Skeleton className="h-64 rounded-xl" />
+  if (catsQ.isLoading || (cats.length > 0 && groupsQ.isLoading)) return <Skeleton className="h-64" />
   if (catsQ.error) return <ErrorPanel error={catsQ.error} />
   if (groupsQ.error) return <ErrorPanel error={groupsQ.error} />
 
@@ -683,7 +683,7 @@ function ImageGroupsTab() {
               {groups.length === 0 ? (
                 <p className="text-sm text-muted-foreground">No groups in this category.</p>
               ) : (
-                <div className="overflow-hidden rounded-xl border bg-card">
+                <div className="overflow-hidden border bg-card">
                   <Table>
                     <TableHeader>
                       <TableRow className="hover:bg-transparent">

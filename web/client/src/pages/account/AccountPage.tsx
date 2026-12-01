@@ -196,7 +196,7 @@ export default function AccountPage() {
           <Skeleton className="h-32" />
         </div>
       ) : error ? (
-        <div className="rounded-md border bg-muted/40 p-4 text-sm text-muted-foreground">
+        <div className="border bg-muted/40 p-4 text-sm text-muted-foreground">
           {(error as Error).message}
         </div>
       ) : (
@@ -377,7 +377,7 @@ export default function AccountPage() {
             {audit.isLoading ? (
               <Skeleton className="h-40" />
             ) : audit.error ? (
-              <div className="rounded-md border bg-muted/40 p-4 text-sm text-muted-foreground">
+              <div className="border bg-muted/40 p-4 text-sm text-muted-foreground">
                 {(audit.error as Error).message}
               </div>
             ) : !events.length ? (
@@ -600,7 +600,7 @@ export default function AccountPage() {
               <span className="font-mono text-xs">Authorization: Bearer &lt;token&gt;</span>.
             </DialogDescription>
           </DialogHeader>
-          <pre className="max-h-32 overflow-auto rounded-lg border bg-muted/50 p-3 font-mono text-xs break-all whitespace-pre-wrap">
+          <pre className="max-h-32 overflow-auto border bg-muted/50 p-3 font-mono text-xs break-all whitespace-pre-wrap">
             {newToken?.token}
           </pre>
           <p className="flex items-center gap-2 text-xs text-muted-foreground">

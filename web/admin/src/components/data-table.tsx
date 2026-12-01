@@ -352,7 +352,7 @@ export function DataTable<TData>({
               </div>
             </div>
             {actionCell || onRowClick ? (
-              <div className="flex shrink-0 items-center gap-1" onClick={(event) => event.stopPropagation()}>
+              <div className="flex min-w-0 flex-wrap items-center justify-end gap-1" onClick={(event) => event.stopPropagation()}>
                 {actionCell
                   ? flexRender(actionCell.column.columnDef.cell, actionCell.getContext())
                   : null}

@@ -371,7 +371,7 @@ function CreateDialog({ open, onOpenChange, pid, scope, onCreated }: {
               </SelectContent>
             </Select>
           </div>
-          <div className="flex items-start justify-between gap-4 rounded-md border p-3">
+          <div className="flex items-start justify-between gap-4 border p-3">
             <div className="grid gap-1">
               <Label htmlFor="lb-ha">High availability</Label>
               <p className="text-xs text-muted-foreground" data-testid="lb-ha-cost">
@@ -583,7 +583,7 @@ export function LoadBalancerDetailPage() {
           <CardContent className="grid gap-6">
             {!pools.length && <p className="text-sm text-muted-foreground">A pool is the set of servers a listener forwards to.</p>}
             {pools.map((p, i) => (
-              <div key={i} className="grid gap-3 rounded-md border p-3">
+              <div key={i} className="grid gap-3 border p-3">
                 <div className="flex flex-wrap items-end gap-2">
                   <div className="grid gap-1">
                     <Label htmlFor={`pool-${i}`}>Name</Label>
@@ -772,7 +772,7 @@ export function LoadBalancerDetailPage() {
                     {(l.certificates ?? []).map((id, k) => {
                       const c = certs.data?.find((x) => x.id === id)
                       return (
-                        <span key={id} className="inline-flex items-center gap-2 rounded-md border px-2 py-1 text-sm">
+                        <span key={id} className="inline-flex items-center gap-2 border px-2 py-1 text-sm">
                           <span className="font-medium">{c?.name ?? "A certificate that was deleted"}</span>
                           {c && <span className="text-xs text-muted-foreground">{c.dnsNames.join(", ")}</span>}
                           {k === 0 && <span className="text-xs text-muted-foreground">default</span>}

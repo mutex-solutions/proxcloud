@@ -242,7 +242,7 @@ export default function ImagesPage() {
               <Label htmlFor="imp-format">Format</Label>
               <select
                 id="imp-format"
-                className="h-9 rounded-md border bg-transparent px-3 text-sm"
+                className="h-9 border bg-transparent px-3 text-sm"
                 value={imp.format}
                 onChange={(e) => setImp({ ...imp, format: e.target.value })}
               >

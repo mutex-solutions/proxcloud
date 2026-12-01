@@ -113,7 +113,7 @@ export default function ServerConsolePage() {
         {/* Mount-gated so only the visible console holds a socket open. */}
         <TabsContent value="vnc" className="mt-3">
           {ready && tab === "vnc" && serialDisplay ? (
-            <p className="mb-3 rounded-lg border p-3 text-sm text-muted-foreground" data-testid="serial-display-hint">
+            <p className="mb-3 border p-3 text-sm text-muted-foreground" data-testid="serial-display-hint">
               This server shows its display on the serial port, so this console only says that. Use the Serial tab.
             </p>
           ) : null}
@@ -280,7 +280,7 @@ function VncConsole({ pid, resourceId, cloud }: { pid: string; resourceId: strin
         height — i.e. zero — so noVNC scaled the framebuffer to nothing and the console rendered
         black. (Fullscreen gave the element a real size, which is why it appeared to fix itself.)
       */}
-      <div className="relative h-[60vh] overflow-hidden rounded-xl border bg-black">
+      <div className="relative h-[60vh] overflow-hidden border bg-black">
         <div ref={screenRef} className="absolute inset-0" />
         {state === "connecting" ? (
           <div className="absolute inset-0 grid place-items-center bg-black/80 p-6">
@@ -508,7 +508,7 @@ function SerialConsole({ pid, resourceId, cloud }: { pid: string; resourceId: st
         </div>
       </div>
 
-      <div className="relative min-h-[55vh] overflow-hidden rounded-xl border bg-black p-2">
+      <div className="relative min-h-[55vh] overflow-hidden border bg-black p-2">
         <div ref={hostRef} className="size-full min-h-[52vh]" />
         {state === "error" || state === "disconnected" ? (
           <div className="absolute inset-0 grid place-items-center bg-black/80 p-6 text-center">
@@ -544,8 +544,8 @@ function StatusDot({ state }: { state: ConsoleState }) {
         aria-hidden
         className={cn(
           "size-2 rounded-full",
-          state === "connected" && "bg-emerald-500",
-          state === "connecting" && "bg-amber-500",
+          state === "connected" && "bg-success",
+          state === "connecting" && "bg-warning",
           (state === "error" || state === "disconnected") && "bg-destructive",
         )}
       />

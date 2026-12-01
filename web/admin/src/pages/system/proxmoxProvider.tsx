@@ -231,7 +231,7 @@ export function ProxmoxProviderForm({
           Pin a self-signed cluster cert (<code>pvenode cert info</code> prints it). Empty = system CA.
         </p>
       </div>
-      <div className="flex items-center justify-between rounded-lg border p-3">
+      <div className="flex items-center justify-between border p-3">
         <div>
           <Label htmlFor="pve-insecure" className="text-sm font-medium">Skip TLS verification</Label>
           <div className="text-xs text-muted-foreground">Last resort — prefer the fingerprint pin.</div>

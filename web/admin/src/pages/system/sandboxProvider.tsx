@@ -564,7 +564,7 @@ export function SandboxProviderForm({ form, setForm, mode = "create" }: {
         </p>
       </div>
       {functionsOffered ? (
-        <fieldset className="grid gap-4 rounded-lg border p-4">
+        <fieldset className="grid gap-4 border p-4">
           <legend className="px-1 text-sm font-medium">Functions</legend>
           <div className="grid gap-2">
             <div className="flex items-center gap-3">
@@ -626,7 +626,7 @@ function GateRows({ gates, label }: { gates: Gate[]; label: string }) {
   return (
     <ul className="grid gap-2" aria-label={label}>
       {gates.map((g) => (
-        <li key={g.name} className="flex items-start gap-2 rounded-md border p-3 text-sm">
+        <li key={g.name} className="flex items-start gap-2 border p-3 text-sm">
           {g.ok ? <CheckCircle2 className="mt-0.5 size-4 text-success-text" aria-label="holds" />
             : isFunctionWarning(g.name) ? <AlertTriangle className="mt-0.5 size-4 text-warning-text" aria-label="warning" />
               : <XCircle className="mt-0.5 size-4 text-destructive" aria-label="does not hold" />}

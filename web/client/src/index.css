@@ -494,7 +494,9 @@
 /* ── Unlayered overrides (must beat the utilities layer) ─────────────────── */
 @media (prefers-reduced-motion: reduce) {
   .animate-shimmer,
-  .animate-cursor-blink {
+  .animate-cursor-blink,
+  [data-slot$="-content"],
+  [data-slot$="-overlay"] {
     animation: none !important;
   }
   ::view-transition-group(*),

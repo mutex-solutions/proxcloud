@@ -39,7 +39,7 @@ export function SandboxTemplateAliases({ pid, template, onClose, onCloseAutoFocu
         <div className="grid gap-4">
           <div className="grid gap-2"><Label htmlFor="alias-primary">Primary name (immutable)</Label><Input id="alias-primary" value={template.name} readOnly /><p className="text-xs text-muted-foreground">The primary name cannot be renamed or removed here.</p></div>
           <ul className="grid gap-2" aria-label="Template aliases">
-            {aliases.map((alias) => <li key={alias} className="flex items-center justify-between gap-2 rounded-md border p-2"><Badge variant="secondary" className="break-all">{alias}</Badge><Button variant="ghost" size="sm" disabled={update.isPending || !!confirm} aria-label={`Remove alias ${alias}`} onClick={() => { update.reset(); setConfirm({ alias, remove: true }) }}><Trash2 aria-hidden="true" /> Remove</Button></li>)}
+            {aliases.map((alias) => <li key={alias} className="flex items-center justify-between gap-2 border p-2"><Badge variant="secondary" className="break-all">{alias}</Badge><Button variant="ghost" size="sm" disabled={update.isPending || !!confirm} aria-label={`Remove alias ${alias}`} onClick={() => { update.reset(); setConfirm({ alias, remove: true }) }}><Trash2 aria-hidden="true" /> Remove</Button></li>)}
           </ul>
           {!aliases.length && <p className="text-sm text-muted-foreground">No additional aliases.</p>}
           <form className="grid gap-2" onSubmit={(e) => { e.preventDefault(); if (valid && !update.isPending) { update.reset(); setConfirm({ alias: name.trim(), remove: false }) } }}>
@@ -47,7 +47,7 @@ export function SandboxTemplateAliases({ pid, template, onClose, onCloseAutoFocu
             <div className="flex flex-wrap gap-2"><Input className="min-w-0 flex-1 basis-40" id="alias-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={63} disabled={update.isPending || !!confirm} placeholder="my-environment-stable" aria-describedby="alias-help" /><Button type="submit" variant="outline" disabled={!valid || update.isPending || !!confirm}><Plus aria-hidden="true" /> Add alias</Button></div>
             <p id="alias-help" className="text-xs text-muted-foreground">1–63 lowercase letters, digits, dots, underscores or hyphens, starting with a letter or digit. Up to 19 additional aliases. Names must be unique within this project and not built-in names.</p>
           </form>
-          {confirm && <div className="grid gap-3 rounded-md border p-3" role="group" aria-label="Confirm alias change">
+          {confirm && <div className="grid gap-3 border p-3" role="group" aria-label="Confirm alias change">
             <p className="text-sm">{confirm.remove ? `Remove alias "${confirm.alias}"? New sandboxes will no longer resolve this name.` : `Add alias "${confirm.alias}" to ${template.name}?`}</p>
             <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" className={confirm.remove ? "text-destructive-text" : undefined} disabled={update.isPending} onClick={() => update.mutate(confirm)}>{update.isPending ? "Saving…" : confirm.remove ? "Confirm remove" : "Confirm add"}</Button><Button size="sm" variant="outline" disabled={update.isPending} onClick={() => { setConfirm(null); update.reset() }}>Cancel change</Button></div>
           </div>}

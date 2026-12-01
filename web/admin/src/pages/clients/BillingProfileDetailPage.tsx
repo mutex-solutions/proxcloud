@@ -71,7 +71,7 @@ async function downloadResponse(resp: Response, fallback: string) {
 
 function ErrorPanel({ error }: { error: unknown }) {
   return (
-    <div className="rounded-lg border bg-muted/40 p-4 text-sm text-muted-foreground">
+    <div className="border bg-muted/40 p-4 text-sm text-muted-foreground">
       {(error as Error)?.message ?? "Something went wrong."}
     </div>
   )
@@ -398,7 +398,7 @@ function DashboardTab({ bpId, currency }: { bpId: string; currency?: string }) {
       <section className="min-w-0">
         <h3 className="text-eyebrow mb-2">Top cost generators</h3>
         {top.length === 0 ? (
-          <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
+          <p className="border border-dashed p-4 text-sm text-muted-foreground">
             No billed resources this month.
           </p>
         ) : (
@@ -684,7 +684,7 @@ function BillingContactsCard({ bpId, contacts }: { bpId: string; contacts: Billi
           Every invoice and payment e-mail goes to the profile e-mail plus these addresses.
         </p>
         {contacts.length ? (
-          <ul className="mb-4 divide-y rounded-md border text-sm">
+          <ul className="mb-4 divide-y border text-sm">
             {contacts.map((c, i) => (
               <li key={`${c.email}-${i}`} className="flex items-center justify-between gap-3 px-3 py-1.5">
                 <span className="truncate">
@@ -950,7 +950,7 @@ function SuspendTab({
         ) : isError ? (
           <ErrorPanel error={error} />
         ) : !rows.length ? (
-          <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
+          <p className="border border-dashed p-4 text-sm text-muted-foreground">
             No suspension processes — this profile has never entered dunning.
           </p>
         ) : (
@@ -1753,7 +1753,7 @@ function TransactionsTab({ bpId }: { bpId: string }) {
         ) : credits.isError ? (
           <ErrorPanel error={credits.error} />
         ) : !credits.data?.data?.length ? (
-          <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">No deposit transactions.</p>
+          <p className="border border-dashed p-4 text-sm text-muted-foreground">No deposit transactions.</p>
         ) : (
           <Card className="overflow-hidden py-0">
             <Table>
@@ -1815,7 +1815,7 @@ function TransactionsTab({ bpId }: { bpId: string }) {
         ) : collects.isError ? (
           <ErrorPanel error={collects.error} />
         ) : !collects.data?.data?.length ? (
-          <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">No collect transactions.</p>
+          <p className="border border-dashed p-4 text-sm text-muted-foreground">No collect transactions.</p>
         ) : (
           <Card className="overflow-hidden py-0">
             <Table>

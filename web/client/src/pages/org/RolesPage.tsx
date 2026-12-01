@@ -319,7 +319,7 @@ export default function RolesPage() {
               {!permissions?.length ? (
                 <p className="text-sm text-muted-foreground">Loading permission catalog…</p>
               ) : (
-                <div className="max-h-64 space-y-3 overflow-y-auto rounded-md border p-3">
+                <div className="max-h-64 space-y-3 overflow-y-auto border p-3">
                   {permGroups.map(([group, perms]) => (
                     <div key={group}>
                       <p className="text-eyebrow mb-1.5">{group}</p>

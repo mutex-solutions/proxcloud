@@ -56,7 +56,7 @@ export function SandboxTemplateBuildDialog({ pid, template, capabilities, onClos
           <fieldset className="grid gap-4" disabled={build.isPending || !template.ready}>
             <div className="grid gap-2"><Label htmlFor="build-base">Base template</Label><Input id="build-base" value={template.name} readOnly /></div>
             <div className="grid gap-2"><Label htmlFor="build-name">New template name</Label><Input id="build-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={63} required /><p className="text-xs text-muted-foreground">1–63 lowercase letters, digits, dots, underscores or hyphens, starting with a letter or digit. Must differ from the base name and aliases.</p></div>
-            <fieldset className="grid gap-3 rounded-md border p-3">
+            <fieldset className="grid gap-3 border p-3">
               <legend className="px-1 text-sm font-medium">Runtime size</legend>
               <div className="grid grid-cols-2 gap-3">
                 <div className="grid gap-2"><Label htmlFor="build-runtime-cpu">Runtime vCPU</Label><Input id="build-runtime-cpu" type="number" min={1} max={capabilities.runtime.maxCpu} step={1} value={cpu} onChange={(e) => setCpu(e.target.value)} required /></div>
@@ -64,7 +64,7 @@ export function SandboxTemplateBuildDialog({ pid, template, capabilities, onClos
               </div>
               <p className="text-xs text-muted-foreground">Sizes future sandboxes only. Up to {capabilities.runtime.maxCpu} vCPU / {capabilities.runtime.maxMemoryGiB} GiB.</p>
             </fieldset>
-            <fieldset className="grid gap-3 rounded-md border p-3">
+            <fieldset className="grid gap-3 border p-3">
               <legend className="px-1 text-sm font-medium">Builder resources</legend>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div className="grid gap-2"><Label htmlFor="build-cpu">Builder vCPU</Label><Input id="build-cpu" type="number" min={1} max={capabilities.build.maxCpu} step={1} value={buildCpu} onChange={(e) => setBuildCpu(e.target.value)} required /></div>
@@ -73,7 +73,7 @@ export function SandboxTemplateBuildDialog({ pid, template, capabilities, onClos
               </div>
               <p className="text-xs text-muted-foreground">Independent of runtime size. Location limits: {capabilities.build.maxCpu} vCPU / {capabilities.build.maxMemoryGiB} GiB memory / {capabilities.build.maxDiskGiB} GiB disk; {capabilities.build.maxConcurrent} concurrent workers. Admission and availability are checked by the server.</p>
             </fieldset>
-            <fieldset className="grid gap-3 rounded-md border p-3">
+            <fieldset className="grid gap-3 border p-3">
               <legend className="px-1 text-sm font-medium">RUN steps</legend>
               {steps.map((command, index) => <div key={index} className="grid gap-2">
                 <Label htmlFor={`build-run-${index}`}>RUN command {index + 1}</Label>
@@ -82,7 +82,7 @@ export function SandboxTemplateBuildDialog({ pid, template, capabilities, onClos
               <Button type="button" variant="outline" className="justify-self-start" disabled={steps.length >= 64} onClick={() => setSteps([...steps, ""])}><Plus aria-hidden="true" /> Add RUN step</Button>
               <p className="text-xs text-muted-foreground">Commands execute in order during the build, not at sandbox startup. Do not put passwords, tokens or registry credentials in commands; command text and output can be retained in build history.</p>
             </fieldset>
-            <details className="rounded-md border p-3"><summary className="cursor-pointer text-sm font-medium">Startup settings (optional)</summary><div className="mt-3 grid gap-3">
+            <details className="border p-3"><summary className="cursor-pointer text-sm font-medium">Startup settings (optional)</summary><div className="mt-3 grid gap-3">
               <div className="grid gap-2"><Label htmlFor="build-start">Start command</Label><Input id="build-start" value={start} onChange={(e) => setStart(e.target.value)} maxLength={32768} /></div>
               <div className="grid gap-2"><Label htmlFor="build-ready">Ready command</Label><Input id="build-ready" value={ready} onChange={(e) => setReady(e.target.value)} maxLength={32768} /></div>
               <p className="text-xs text-muted-foreground">Blank values inherit the base template's startup settings.</p>
@@ -90,7 +90,7 @@ export function SandboxTemplateBuildDialog({ pid, template, capabilities, onClos
           </fieldset>
           {!template.ready && <p className="text-sm text-muted-foreground" role="status">The base template has no ready artifact.</p>}
           {build.error && <p className="text-sm text-destructive-text" role="alert">{build.error.message}</p>}
-          <DialogFooter><Button type="button" variant="outline" onClick={onClose}>Cancel</Button><Button type="submit" className="text-black" disabled={!valid || build.isPending}>{build.isPending ? "Building…" : "Start build"}</Button></DialogFooter>
+          <DialogFooter><Button type="button" variant="outline" onClick={onClose}>Cancel</Button><Button type="submit" disabled={!valid || build.isPending}>{build.isPending ? "Building…" : "Start build"}</Button></DialogFooter>
         </form>
       </DialogContent>
     </Dialog>

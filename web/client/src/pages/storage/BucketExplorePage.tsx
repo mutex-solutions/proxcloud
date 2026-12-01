@@ -275,7 +275,7 @@ export default function BucketExplorePage() {
       </Breadcrumb>
 
       {objects.isError ? (
-        <div className="rounded-xl border bg-card py-10 text-center text-sm text-destructive">
+        <div className="border bg-card py-10 text-center text-sm text-destructive">
           {(objects.error as Error).message}
         </div>
       ) : !objects.isLoading && !objects.data?.length ? (
@@ -290,7 +290,7 @@ export default function BucketExplorePage() {
           }
         />
       ) : (
-        <div className="overflow-hidden rounded-xl border bg-card">
+        <div className="overflow-hidden border bg-card">
           <Table>
             <TableHeader>
               <TableRow className="hover:bg-transparent">

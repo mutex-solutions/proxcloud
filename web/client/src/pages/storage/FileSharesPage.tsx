@@ -25,7 +25,7 @@ const share = (r: CloudResource) => (r.data?.share as Record<string, any>) ?? {}
 
 function CopyLine({ text }: { text: string }) {
   return (
-    <div className="flex items-center gap-2 rounded-md bg-muted p-2 font-mono text-xs break-all">
+    <div className="flex items-center gap-2 bg-muted p-2 font-mono text-xs break-all">
       <span className="flex-1">{text}</span>
       <Button
         variant="ghost"
@@ -247,7 +247,7 @@ export default function FileSharesPage() {
             <div className="grid gap-3">
               <CopyLine text={String(share(details).mount ?? "")} />
               {password ? (
-                <div className="grid gap-1 rounded-md border border-amber-500/40 bg-amber-500/5 p-3">
+                <div className="grid gap-1 border border-warning/40 bg-warning/5 p-3">
                   <Label>Password for {String(share(details).username ?? "")}</Label>
                   <CopyLine text={password} />
                   <p className="text-xs text-muted-foreground">

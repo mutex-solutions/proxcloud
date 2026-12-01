@@ -143,7 +143,7 @@ function ProjectTemplates({ pid }: { pid: string }) {
       },
     },
   ], [caps, deleting, resetDelete, rememberOpener, setAction, setToDelete, pid])
-  const importButton = <Button className="text-black" onFocus={rememberOpener} onClick={(event) => { actionOpenerId.current = null; opener.current = event.currentTarget; setImportOpen(true) }} disabled={!canImport}><Import aria-hidden="true" /> Import image digest</Button>
+  const importButton = <Button onFocus={rememberOpener} onClick={(event) => { actionOpenerId.current = null; opener.current = event.currentTarget; setImportOpen(true) }} disabled={!canImport}><Import aria-hidden="true" /> Import image digest</Button>
 
   if (permissionDenied) return <p className="text-sm text-destructive-text" role="alert">Project cloud resource management permission required. Template details and controls are no longer available. Reload after your access has been restored.</p>
 

@@ -67,7 +67,7 @@ function CopyRow({ label, value }: { label: string; value: string }) {
     <div>
       <Label className="text-xs text-muted-foreground">{label}</Label>
       <div className="mt-1 flex items-center gap-2">
-        <code className="min-w-0 flex-1 truncate rounded-md border bg-muted/50 px-2 py-1.5 font-mono text-xs">{value}</code>
+        <code className="min-w-0 flex-1 truncate border bg-muted/50 px-2 py-1.5 font-mono text-xs">{value}</code>
         <Button
           variant="outline"
           size="icon"
@@ -129,7 +129,7 @@ function DomainsCard({ orgId, domains }: { orgId: string; domains: DomainClaim[]
         </p>
       </div>
       {domains.map((d) => (
-        <div key={d.domain} className="flex flex-col gap-3 rounded-md border p-3">
+        <div key={d.domain} className="flex flex-col gap-3 border p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <span className="font-mono text-sm">{d.domain}</span>

@@ -400,6 +400,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Consoles: Terminal consistency pass over the pages.** Page-level leftovers of the old look are gone in both
+  consoles: soft corner radii, card shadows, blur and gradient on the sign-in and docs pages, and hard-coded amber,
+  emerald and black colours now use the status tokens. Dialogs and overlays no longer animate under reduced motion.
+  Pages that overflowed a 390 px screen (Validations, Platform, cloud provider detail) now stay inside it.
 - **API shutdown order.** Readiness goes `DOWN` first and the pod keeps serving for 5 seconds; then the listeners
   drain and the scheduler stops, within one budget of 16 minutes; the management listener, whose probes the
   kubelet reads, closes last. Running scheduled jobs get 30 seconds and are then cancelled

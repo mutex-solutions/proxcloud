@@ -164,7 +164,7 @@ function PlanCard({ plan, currency, onPurchase }: { plan: SavingsPlan; currency:
                   </span>
                 ) : null}
               </div>
-              <div className="overflow-hidden rounded-lg border">
+              <div className="overflow-hidden border">
                 <table className="w-full text-sm">
                   <thead>
                     <tr className="border-b bg-muted/40 text-xs text-muted-foreground">
@@ -566,5 +566,5 @@ function ContractsSection({ bp, currency }: { bp: string; currency: string }) {
 
 
 function ErrorPanel({ message }: { message: string }) {
-  return <div className="rounded-md border bg-muted/40 p-4 text-sm text-muted-foreground">{message}</div>
+  return <div className="border bg-muted/40 p-4 text-sm text-muted-foreground">{message}</div>
 }

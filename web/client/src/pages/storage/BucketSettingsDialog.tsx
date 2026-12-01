@@ -114,7 +114,7 @@ export function BucketSettingsDialog({ pid, resourceId, bucketName, open, onOpen
         {isLoading ? (
           <Skeleton className="h-72" />
         ) : isError ? (
-          <p className="rounded-md bg-muted p-4 text-sm text-muted-foreground">{(error as Error).message}</p>
+          <p className="bg-muted p-4 text-sm text-muted-foreground">{(error as Error).message}</p>
         ) : !s ? null : (
           // A live website stays closable where the provider no longer offers websites; the key returns to
           // General when closing it removes the tab.

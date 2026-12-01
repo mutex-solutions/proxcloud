@@ -179,7 +179,7 @@ function Field({ label, value, mono }: { label: string; value?: React.ReactNode;
 
 function ErrorPanel({ error }: { error: unknown }) {
   return (
-    <div className="rounded-lg border bg-muted/40 p-6 text-sm text-muted-foreground">
+    <div className="border bg-muted/40 p-6 text-sm text-muted-foreground">
       {error instanceof Error ? error.message : "Something went wrong"}
     </div>
   )
@@ -873,12 +873,12 @@ export default function ProjectDetailPage() {
                   <p className="text-sm text-muted-foreground">{(counts.error as Error).message}</p>
                 ) : (
                   <div className="flex flex-wrap gap-3">
-                    <div className="rounded-md border px-3 py-1.5 text-sm">
+                    <div className="border px-3 py-1.5 text-sm">
                       <span className="text-xs text-muted-foreground">TOTAL </span>
                       <span className="font-medium tabular-nums">{counts.data?.TOTAL ?? 0}</span>
                     </div>
                     {countEntries.map(([type, n]) => (
-                      <div key={type} className="rounded-md border px-3 py-1.5 text-sm">
+                      <div key={type} className="border px-3 py-1.5 text-sm">
                         <span className="font-mono text-xs text-muted-foreground">{type} </span>
                         <span className="font-medium tabular-nums">{n}</span>
                       </div>
@@ -1116,7 +1116,7 @@ export default function ProjectDetailPage() {
                 </Button>
               </CardHeader>
               <CardContent className="space-y-4">
-                <div className="flex items-start justify-between gap-4 rounded-lg border p-3">
+                <div className="flex items-start justify-between gap-4 border p-3">
                   <div>
                     <p className="text-sm font-medium">Show GPU capacity to this project</p>
                     <p className="mt-0.5 text-xs text-muted-foreground">
@@ -1140,7 +1140,7 @@ export default function ProjectDetailPage() {
                 </p>
 
                 <div className="grid gap-3 sm:grid-cols-3">
-                  <div className="rounded-xl border bg-muted/20 p-4">
+                  <div className="border bg-muted/20 p-4">
                     <div className="flex items-center gap-2 text-sm text-muted-foreground">
                       <CircuitBoard className="size-4" aria-hidden="true" /> GPU devices in use
                     </div>
@@ -1150,7 +1150,7 @@ export default function ProjectDetailPage() {
                       </span>
                     </p>
                   </div>
-                  <div className="rounded-xl border bg-muted/20 p-4">
+                  <div className="border bg-muted/20 p-4">
                     <p className="text-sm text-muted-foreground">Models in use</p>
                     <p className="mt-2 font-mono text-2xl font-semibold tabular-nums">
                       {gpuUsage.isLoading
@@ -1160,18 +1160,18 @@ export default function ProjectDetailPage() {
                           : "—"}
                     </p>
                   </div>
-                  <div className="rounded-xl border bg-muted/20 p-4">
+                  <div className="border bg-muted/20 p-4">
                     <p className="text-sm text-muted-foreground">Configured limits</p>
                     <p className="mt-2 font-mono text-2xl font-semibold tabular-nums">{quotaRows.length}</p>
                   </div>
                 </div>
 
                 {gpuUsage.error ? (
-                  <p className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive" role="alert">
+                  <p className="border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive" role="alert">
                     Could not load GPU usage: {gpuUsage.error instanceof Error ? gpuUsage.error.message : "Unknown error"}
                   </p>
                 ) : !gpuUsage.isLoading && gpuUsage.data && !gpuUsageAvailable ? (
-                  <p className="rounded-lg border bg-muted/40 p-3 text-sm text-muted-foreground" role="status">
+                  <p className="border bg-muted/40 p-3 text-sm text-muted-foreground" role="status">
                     GPU usage is currently unavailable. Try syncing the project; configured limits remain in place.
                   </p>
                 ) : null}
@@ -1181,7 +1181,7 @@ export default function ProjectDetailPage() {
                   {gpuUsage.isLoading ? (
                     <Skeleton className="h-24 w-full" />
                   ) : gpuStatusRows.length === 0 ? (
-                    <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
+                    <p className="border border-dashed p-4 text-sm text-muted-foreground">
                       No GPU usage or limits for this project yet.
                     </p>
                   ) : (
@@ -1196,7 +1196,7 @@ export default function ProjectDetailPage() {
                           <div
                             key={row.model}
                             data-testid={`gpu-status-${row.model}`}
-                            className="min-w-0 rounded-xl border p-4"
+                            className="min-w-0 border p-4"
                           >
                             <p className="break-words font-mono text-xs font-medium">
                               {row.model === "*" ? "Other GPU models (*)" : row.model}

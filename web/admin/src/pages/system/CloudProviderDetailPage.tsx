@@ -91,7 +91,7 @@ function useEsSave(id: string, onDone?: () => void) {
 }
 
 function Note({ children }: { children: React.ReactNode }) {
-  return <div className="rounded-lg border bg-muted/40 p-4 text-sm text-muted-foreground">{children}</div>
+  return <div className="border bg-muted/40 p-4 text-sm text-muted-foreground">{children}</div>
 }
 function Row({ label, value }: { label: string; value?: string }) {
   return (
@@ -287,9 +287,9 @@ function ProxmoxConfigCard({ id, provider }: TabProps) {
       <CardHeader>
         <CardTitle className="text-eyebrow">Proxmox resources</CardTitle>
       </CardHeader>
-      <CardContent className="grid gap-6">
+      <CardContent className="grid grid-cols-1 gap-6">
         {blocks.map((b) => (
-          <div key={b.key} className="grid gap-2">
+          <div key={b.key} className="grid grid-cols-1 gap-2">
             <Label htmlFor={`pve-config-${b.key}`} className="font-medium">{b.label} <span className="font-mono text-xs text-muted-foreground">config.{b.key}</span></Label>
             <Textarea
               id={`pve-config-${b.key}`}
@@ -300,7 +300,7 @@ function ProxmoxConfigCard({ id, provider }: TabProps) {
             {b.key === "storageProfiles" ? <CapacityProfileNotes cfg={cfg} /> : null}
             <div className="flex items-center justify-between">
               <p className="truncate pr-4 font-mono text-[10px] text-muted-foreground" title={b.hint}>{b.hint}</p>
-              <Button size="sm" variant="outline" onClick={() => submit(b.key)} disabled={save.isPending}>Save {b.label.toLowerCase()}</Button>
+              <Button size="sm" variant="outline" className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left" onClick={() => submit(b.key)} disabled={save.isPending}>Save {b.label.toLowerCase()}</Button>
             </div>
           </div>
         ))}
@@ -569,7 +569,7 @@ function ClusterLoadBalancerDialog({ serviceId, cluster, pin, onClose, onChanged
               </p>
             )}
             {!!v?.controllerProtocol && !!v.protocol && v.controllerProtocol < v.protocol && (
-              <p className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3" data-testid="lb-controller-old">
+              <p className="border border-warning/40 bg-warning/10 p-3" data-testid="lb-controller-old">
                 This controller is the image of an earlier release. A Service with a UDP port is refused (<code>UDPNotSupported</code>),
                 and its <code>proxcloud.io/lb-*</code> annotations other than <code>lb-proxy-protocol</code> are not read: no TLS
                 from a Secret, no kept address. Bump the cluster to the provider's chart{pin ? <> (<span className="font-mono">{pin}</span>)</> : ""} on
@@ -687,7 +687,7 @@ function WorkerFirewallDialog({ serviceId, cluster, onClose }: { serviceId: stri
               )}
             </p>
             {!fw.enforced && (
-              <p role="alert" className="rounded-lg border border-amber-500/50 bg-amber-500/5 p-3 text-sm">
+              <p role="alert" className="border border-warning/50 bg-warning/5 p-3 text-sm">
                 The datacenter firewall of this Proxmox cluster is off: no VM firewall is enforced.
               </p>
             )}
@@ -823,12 +823,12 @@ function ClusterMachinesDialog({ serviceId, cluster, onClose }: { serviceId: str
         ) : (
           <div className="grid gap-4">
             {provider.length > 0 && (
-              <div className="rounded-lg border border-amber-500/50 bg-amber-500/5 p-3 text-sm">
+              <div className="border border-warning/50 bg-warning/5 p-3 text-sm">
                 <div className="mb-1 font-medium">Proxmox access of this cluster</div>
                 <OpenConditions conditions={provider} />
               </div>
             )}
-            <div className="rounded-lg border p-3 text-sm">
+            <div className="border p-3 text-sm">
               <div className="mb-1 font-medium">Automatic repair</div>
               {checks.length === 0 ? (
                 <p className="text-muted-foreground">
@@ -880,7 +880,7 @@ function ClusterMachinesDialog({ serviceId, cluster, onClose }: { serviceId: str
                       </TableCell>
                       <TableCell className="text-sm">
                         {m.code ? <span className="font-mono text-xs">{m.code}</span> : "ready"}
-                        {m.attention ? <Badge variant="outline" className="ml-2 border-amber-500/50 text-warning-text">Needs attention</Badge> : null}
+                        {m.attention ? <Badge variant="outline" className="ml-2 border-warning/50 text-warning-text">Needs attention</Badge> : null}
                       </TableCell>
                       <TableCell className="max-w-sm">
                         {m.failureMessage ? <div className="break-words text-xs text-destructive">{m.failureMessage}</div> : null}
@@ -891,7 +891,7 @@ function ClusterMachinesDialog({ serviceId, cluster, onClose }: { serviceId: str
                             {m.joinError.readError ? <div className="text-muted-foreground">{m.joinError.readError}</div> : null}
                             {(m.joinError.errors ?? []).map((e, i) => <div key={i} className="break-words text-destructive">{e}</div>)}
                             {m.joinError.logTail ? (
-                              <pre aria-label={`End of the cloud-init log of ${m.name}`} tabIndex={0} className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded bg-muted p-2 font-mono">{m.joinError.logTail}</pre>
+                              <pre aria-label={`End of the cloud-init log of ${m.name}`} tabIndex={0} className="max-h-48 overflow-auto whitespace-pre-wrap break-words bg-muted p-2 font-mono">{m.joinError.logTail}</pre>
                             ) : null}
                           </div>
                         ) : null}
@@ -909,7 +909,7 @@ function ClusterMachinesDialog({ serviceId, cluster, onClose }: { serviceId: str
               </TableBody>
             </Table>
             {replaceOf ? (
-              <div role="alertdialog" aria-label="Replace this machine" className="rounded-lg border border-amber-500/50 bg-amber-500/5 p-3 text-sm">
+              <div role="alertdialog" aria-label="Replace this machine" className="border border-warning/50 bg-warning/5 p-3 text-sm">
                 <p>
                   Replace <span className="font-mono text-xs">{replaceOf.name}</span>? Cluster API deletes this machine and its VM and
                   creates a new one on the same Proxmox node, which joins again. The node group's count and the project's quota do not change.
@@ -1407,9 +1407,9 @@ function GpuTab({ id }: { id: string }) {
                           <TableCell className="text-right tabular-nums">{g.total - g.inUse}</TableCell>
                           <TableCell className="text-right tabular-nums">{g.total}</TableCell>
                           <TableCell>
-                            <div className="h-2 w-full rounded bg-muted">
+                            <div className="h-2 w-full bg-muted">
                               <div
-                                className="h-2 rounded bg-primary"
+                                className="h-2 bg-primary"
                                 style={{ width: `${g.total ? Math.round((g.inUse / g.total) * 100) : 0}%` }}
                               />
                             </div>
@@ -1681,7 +1681,7 @@ function MetricsTab({ id, provider }: TabProps) {
                 <Switch id="mx-insecure" checked={insecureTls} onCheckedChange={setInsecureTls} />
                 <Label htmlFor="mx-insecure">Skip TLS verification (insecure)</Label>
               </div>
-              <div className="grid gap-2">
+              <div className="grid grid-cols-1 gap-2">
                 <Label htmlFor="mx-ca">Custom CA bundle (PEM, optional)</Label>
                 <Textarea
                   id="mx-ca"
@@ -1810,14 +1810,14 @@ export default function CloudProviderDetailPage() {
         actions={<StatusBadge status={p.status} />}
       />
       {p.provisionError ? (
-        <p role="alert" className="mb-4 rounded-md border border-destructive/40 p-3 text-sm text-destructive">
+        <p role="alert" className="mb-4 border border-destructive/40 p-3 text-sm text-destructive">
           Project <span className="font-mono">{p.provisionError.projectId}</span> could not be provisioned on this
           provider: {p.provisionError.message}. It tries again when it is next opened, and this clears when one
           succeeds.
         </p>
       ) : null}
       {p.configNotes?.length ? (
-        <ul aria-label="Notes on this provider's settings" className="mb-4 space-y-1 rounded-lg border border-amber-500/50 bg-amber-500/5 p-3 text-sm">
+        <ul aria-label="Notes on this provider's settings" className="mb-4 space-y-1 border border-warning/50 bg-warning/5 p-3 text-sm">
           {p.configNotes.map((n) => <li key={n} className="break-words">{n}</li>)}
         </ul>
       ) : null}

@@ -390,7 +390,7 @@ export default function BillingConfigurationPage() {
           eyebrow="System"
           description="Business details, activation flow and billing behavior."
         />
-        <div className="rounded-lg border bg-muted/40 p-4 text-sm text-muted-foreground">{(cfgQ.error as Error).message}</div>
+        <div className="border bg-muted/40 p-4 text-sm text-muted-foreground">{(cfgQ.error as Error).message}</div>
       </>
     )
   }
@@ -529,7 +529,7 @@ export default function BillingConfigurationPage() {
                   </Field>
                 </div>
 
-                <div className="flex items-center gap-2 rounded-lg border p-4">
+                <div className="flex items-center gap-2 border p-4">
                   <Switch id="bc-gst" checked={form.gstRegistered} onCheckedChange={(v) => set({ gstRegistered: v })} />
                   <Label htmlFor="bc-gst" className="text-sm font-normal">
                     GST registered (issued bills render as a tax invoice with GST lines)
@@ -541,7 +541,7 @@ export default function BillingConfigurationPage() {
                   <Field label="Mail gateway" id="bc-mail-gw">{gatewaySelect("bc-mail-gw", form.mailGatewayId, (v) => set({ mailGatewayId: v }))}</Field>
                 </div>
 
-                <div className="flex items-center gap-2 rounded-lg border p-4">
+                <div className="flex items-center gap-2 border p-4">
                   <Switch id="bc-default" checked={form.defaultConfiguration} onCheckedChange={(v) => set({ defaultConfiguration: v })} />
                   <Label htmlFor="bc-default" className="text-sm font-normal">Default configuration</Label>
                 </div>
@@ -552,7 +552,7 @@ export default function BillingConfigurationPage() {
           <TabsContent value="activation" className="mt-4">
             <Card>
               <CardContent className="space-y-6 pt-6">
-                <div className="flex items-center gap-2 rounded-lg border p-4">
+                <div className="flex items-center gap-2 border p-4">
                   <Switch id="bc-autoact" checked={form.autoActivationEnabled} onCheckedChange={(v) => set({ autoActivationEnabled: v })} />
                   <Label htmlFor="bc-autoact" className="text-sm font-normal">Auto-activation enabled</Label>
                 </div>
@@ -640,12 +640,12 @@ export default function BillingConfigurationPage() {
           <TabsContent value="settings" className="mt-4">
             <Card>
               <CardContent className="space-y-6 pt-6">
-                <div className="flex items-center gap-2 rounded-lg border p-4">
+                <div className="flex items-center gap-2 border p-4">
                   <Switch id="bc-promo" checked={form.promotionCodesEnabled} onCheckedChange={(v) => set({ promotionCodesEnabled: v })} />
                   <Label htmlFor="bc-promo" className="text-sm font-normal">Promotion codes enabled</Label>
                 </div>
 
-                <div className="space-y-4 rounded-lg border p-4">
+                <div className="space-y-4 border p-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-2">
                       <Switch id="bc-susp" checked={form.suspEnabled} onCheckedChange={(v) => set({ suspEnabled: v })} />
@@ -732,7 +732,7 @@ export default function BillingConfigurationPage() {
                   </div>
                 </div>
 
-                <div className="space-y-3 rounded-lg border p-4">
+                <div className="space-y-3 border p-4">
                   <div className="text-eyebrow">Time unit limits</div>
                   <p className="text-xs text-muted-foreground">Units per month used when rating (defaults: minute 43200, hour 720, month 1).</p>
                   <div className="flex flex-wrap gap-3">
@@ -748,7 +748,7 @@ export default function BillingConfigurationPage() {
                   </div>
                 </div>
 
-                <div className="space-y-3 rounded-lg border p-4">
+                <div className="space-y-3 border p-4">
                   <div className="flex items-center gap-2">
                     <Switch id="bc-expiry" checked={form.sendExpiryNotification} onCheckedChange={(v) => set({ sendExpiryNotification: v })} />
                     <Label htmlFor="bc-expiry" className="text-sm">Savings contract expiry notifications</Label>

@@ -168,7 +168,7 @@ export default function BillDetailPage() {
     return (
       <>
         <PageHeader title="Bill" breadcrumb={crumbs} />
-        <div className="rounded-md border bg-muted/40 p-4 text-sm text-muted-foreground">
+        <div className="border bg-muted/40 p-4 text-sm text-muted-foreground">
           {(error as Error | null)?.message ?? "Bill not found."}
         </div>
       </>

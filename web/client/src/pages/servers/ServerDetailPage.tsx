@@ -870,7 +870,7 @@ function NetworkTab({
       {ports.isLoading ? (
         <Skeleton className="h-40" />
       ) : !ports.data?.length ? (
-        <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+        <p className="border border-dashed p-6 text-center text-sm text-muted-foreground">
           No ports attached to this server.
         </p>
       ) : (
@@ -988,7 +988,7 @@ function SecurityTab({
       {attached.isLoading ? (
         <Skeleton className="h-40" />
       ) : !attached.data?.length ? (
-        <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+        <p className="border border-dashed p-6 text-center text-sm text-muted-foreground">
           No security groups attached to this server.
         </p>
       ) : (
@@ -1089,7 +1089,7 @@ function VolumesTab({ pid, ext, scope }: { pid: string; ext: string; scope?: Clo
       {volumes.isLoading ? (
         <Skeleton className="h-40" />
       ) : !attachedVols.length ? (
-        <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+        <p className="border border-dashed p-6 text-center text-sm text-muted-foreground">
           No volumes attached to this server.
         </p>
       ) : (
@@ -1147,7 +1147,7 @@ function EventsTab({ pid, resourceId, scope }: { pid: string; resourceId: string
   if (events.isLoading) return <Skeleton className="h-40" />
   if (!events.data?.length) {
     return (
-      <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+      <p className="border border-dashed p-6 text-center text-sm text-muted-foreground">
         No events recorded for this server.
       </p>
     )
@@ -1349,7 +1349,7 @@ function BackupsTab({ pid, resourceId, scope }: { pid: string; resourceId: strin
       {backups.isLoading ? (
         <Skeleton className="h-40" />
       ) : !rows.length ? (
-        <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+        <p className="border border-dashed p-6 text-center text-sm text-muted-foreground">
           No backups of this server yet.
         </p>
       ) : (
@@ -1476,7 +1476,7 @@ function DiskSnapshotsTab({ pid, resourceId, scope }: { pid: string; resourceId:
       {snaps.isLoading ? (
         <Skeleton className="h-40" />
       ) : !rows.length ? (
-        <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+        <p className="border border-dashed p-6 text-center text-sm text-muted-foreground">
           No snapshots of this server yet.
         </p>
       ) : (
@@ -1610,7 +1610,7 @@ function SnapshotsTab({
       {snaps.isLoading ? (
         <Skeleton className="h-40" />
       ) : !rows.length ? (
-        <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+        <p className="border border-dashed p-6 text-center text-sm text-muted-foreground">
           No images made from this server yet.
         </p>
       ) : (
@@ -1686,7 +1686,7 @@ function ConsoleLog({ pid, resourceId }: { pid: string; resourceId: string }) {
         {logs.data?.result ? (
           // Terminal look via tokens: inverted foreground/background reads as a
           // dark console in light mode and a deep panel in dark mode.
-          <pre className="mt-4 max-h-96 overflow-auto rounded-lg bg-foreground/95 p-4 font-mono text-xs leading-relaxed text-background">
+          <pre className="mt-4 max-h-96 overflow-auto bg-foreground/95 p-4 font-mono text-xs leading-relaxed text-background">
             {String(logs.data.result)}
           </pre>
         ) : null}

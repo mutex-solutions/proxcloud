@@ -20,7 +20,7 @@ export function SandboxTemplateBuildsDialog({ pid, template, onClose, onCloseAut
         </DialogHeader>
         {template.ready && template.status !== "ready" && <p className="text-sm text-muted-foreground">An older successful build is still usable. The latest build is {template.status}.</p>}
         <ul className="grid gap-3">
-          {template.builds.map((build) => <li key={build.buildID} className="grid min-w-0 gap-2 rounded-md border p-3">
+          {template.builds.map((build) => <li key={build.buildID} className="grid min-w-0 gap-2 border p-3">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <StatusBadge status={build.status} />
               {build.mode === "import" && <Badge variant="outline">Imported</Badge>}

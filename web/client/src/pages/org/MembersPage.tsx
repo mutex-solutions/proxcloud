@@ -474,16 +474,16 @@ export default function MembersPage() {
           </p>
         </div>
         {pending.data && !pending.data.mailConfigured ? (
-          <p className="mb-3 rounded-md border bg-muted/50 px-3 py-2 text-sm" data-testid="no-mail-notice">
+          <p className="mb-3 border bg-muted/50 px-3 py-2 text-sm" data-testid="no-mail-notice">
             {NO_MAIL}
           </p>
         ) : null}
         {pending.isLoading ? null : pending.error ? (
           <p className="text-sm text-muted-foreground">{(pending.error as Error).message}</p>
         ) : !pending.data?.invites?.length ? (
-          <p className="rounded-xl border border-dashed p-6 text-center text-sm text-muted-foreground">No pending invitations.</p>
+          <p className="border border-dashed p-6 text-center text-sm text-muted-foreground">No pending invitations.</p>
         ) : (
-          <div className="overflow-hidden rounded-xl border bg-card">
+          <div className="overflow-hidden border bg-card">
             <Table>
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
@@ -529,7 +529,7 @@ export default function MembersPage() {
                 The invitation for <span className="font-medium">{created.email}</span> is made, but no email was sent.{" "}
                 {NO_MAIL}
               </p>
-              <div className="flex items-center gap-2 rounded-md bg-muted p-2 font-mono text-xs break-all">
+              <div className="flex items-center gap-2 bg-muted p-2 font-mono text-xs break-all">
                 <span className="flex-1">{created.inviteUrl}</span>
               </div>
             </div>

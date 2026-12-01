@@ -30,7 +30,7 @@ async function copy(label: string, value: string) {
 function Snippet({ label, text }: { label: string; text: string }) {
   return (
     <div className="relative">
-      <pre className="overflow-auto rounded-md bg-muted p-3 pr-12 font-mono text-xs">{text}</pre>
+      <pre className="overflow-auto bg-muted p-3 pr-12 font-mono text-xs">{text}</pre>
       <Button variant="ghost" size="icon-sm" className="absolute top-1.5 right-1.5" onClick={() => void copy(label, text)} aria-label={`Copy ${label}`}>
         <Copy className="size-4" aria-hidden="true" />
       </Button>
@@ -106,7 +106,7 @@ export function ApiKeysTab({ pid, e2b }: { pid: string; e2b: boolean }) {
         <DataTable columns={columns} data={keys.data ?? []} isLoading={keys.isLoading} error={keys.error as Error | null} />
       )}
 
-      <details className="rounded-md border p-4" open>
+      <details className="border p-4" open>
         <summary className="cursor-pointer text-sm font-medium">Use with the E2B SDK</summary>
         <div className="mt-3 grid gap-3">
           {!e2b && (

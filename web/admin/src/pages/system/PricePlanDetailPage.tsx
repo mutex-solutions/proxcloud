@@ -127,7 +127,7 @@ function UsageDialog({ ruleId, ruleName, onClose }: { ruleId: string; ruleName?:
         {isLoading ? (
           <Skeleton className="h-16" />
         ) : error ? (
-          <div className="rounded-lg border bg-muted/40 p-3 text-sm text-muted-foreground">{(error as Error).message}</div>
+          <div className="border bg-muted/40 p-3 text-sm text-muted-foreground">{(error as Error).message}</div>
         ) : (
           <div className="grid grid-cols-2 gap-4">
             <div>
@@ -164,7 +164,7 @@ function AdjUsageDialog({ ruleId, ruleName, onClose }: { ruleId: string; ruleNam
         {isLoading ? (
           <Skeleton className="h-16" />
         ) : error ? (
-          <div className="rounded-lg border bg-muted/40 p-3 text-sm text-muted-foreground">{(error as Error).message}</div>
+          <div className="border bg-muted/40 p-3 text-sm text-muted-foreground">{(error as Error).message}</div>
         ) : (
           <div className="grid grid-cols-2 gap-4">
             <div>
@@ -754,7 +754,7 @@ export default function PricePlanDetailPage() {
       {planLoading ? (
         <Skeleton className="mb-6 h-10" />
       ) : planError ? (
-        <div className="mb-6 rounded-lg border bg-muted/40 p-4 text-sm text-muted-foreground">
+        <div className="mb-6 border bg-muted/40 p-4 text-sm text-muted-foreground">
           {(planError as Error).message}
         </div>
       ) : plan ? (

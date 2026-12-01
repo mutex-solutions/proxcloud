@@ -471,10 +471,10 @@ function ExecDialog({
               {result.truncated && <Badge variant="outline">output truncated</Badge>}
             </div>
             {result.stdout && (
-              <pre className="max-h-64 overflow-auto rounded-md bg-muted p-3 font-mono text-xs whitespace-pre-wrap">{result.stdout}</pre>
+              <pre className="max-h-64 overflow-auto bg-muted p-3 font-mono text-xs whitespace-pre-wrap">{result.stdout}</pre>
             )}
             {result.stderr && (
-              <pre className="max-h-40 overflow-auto rounded-md bg-muted p-3 font-mono text-xs whitespace-pre-wrap text-destructive">{result.stderr}</pre>
+              <pre className="max-h-40 overflow-auto bg-muted p-3 font-mono text-xs whitespace-pre-wrap text-destructive">{result.stderr}</pre>
             )}
           </div>
         )}
@@ -514,7 +514,7 @@ function LogsDialog({
           <DialogTitle>Logs</DialogTitle>
           <DialogDescription>The newest 500 lines of {sandbox ? sbName(sandbox) : ""}.</DialogDescription>
         </DialogHeader>
-        <pre className="max-h-96 overflow-auto rounded-md bg-muted p-3 font-mono text-xs whitespace-pre-wrap" aria-live="polite">
+        <pre className="max-h-96 overflow-auto bg-muted p-3 font-mono text-xs whitespace-pre-wrap" aria-live="polite">
           {logs.isLoading ? "Loading…" : logs.error ? (logs.error as Error).message : logs.data?.result.logs || "(no output yet)"}
         </pre>
         <DialogFooter>

@@ -174,7 +174,7 @@ function EditCodeDialog({ code: pc, onClose, onSaved }: { code: PromotionCode; o
             ) : !orgs.length ? (
               <p className="text-sm text-muted-foreground">No organizations.</p>
             ) : (
-              <div className="flex max-h-40 flex-col gap-1.5 overflow-y-auto rounded-md border p-2">
+              <div className="flex max-h-40 flex-col gap-1.5 overflow-y-auto border p-2">
                 {orgs.map((o) => (
                   <label key={o.id} className="flex items-center gap-2 text-sm">
                     <Checkbox
