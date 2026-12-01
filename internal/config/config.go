@@ -99,6 +99,9 @@ type Config struct {
 		Main     OAuth2Realm
 		Admin    OAuth2Realm
 		AdminAPI OAuth2Realm
+		// AllowSharedRealm (PROXCLOUD_AUTH_ALLOW_SHARED_REALM) lets the operator realms be the
+		// customer realm. Development only: see Validate.
+		AllowSharedRealm bool
 	}
 	// SSO is per-organization single sign-on. An empty ClientSecret leaves the feature off: it needs
 	// a Keycloak service account in the customer realm to create identity providers.
@@ -280,6 +283,7 @@ func Load() (*Config, error) {
 	c.Auth.Main = realmEnv(k, "auth.main.oauth2", "AUTH_MAIN_OAUTH2")
 	c.Auth.Admin = realmEnv(k, "auth.admin.oauth2", "AUTH_ADMIN_OAUTH2")
 	c.Auth.AdminAPI = realmEnv(k, "auth.admin-api.oauth2", "AUTH_ADMIN_API_OAUTH2")
+	c.Auth.AllowSharedRealm = boolEnv("PROXCLOUD_AUTH_ALLOW_SHARED_REALM") || k.Bool("auth.allow-shared-realm")
 
 	c.DefaultRegion = firstNonEmpty(envOr("PROXCLOUD_DEFAULT_REGION", k.String("proxcloud.default-region")), "default")
 
@@ -371,6 +375,16 @@ func Load() (*Config, error) {
 // Validate fails fast on missing required config — follows the fail-closed
 // bootstrap principle (a half-configured service must not serve traffic).
 func (c *Config) Validate() error {
+	// An operator is whoever holds a token of the operator realm (auth.admin, auth.admin-api); the
+	// client id in the token narrows that only as far as the realm restricts who may use the client,
+	// and a customer realm with open sign-up restricts nobody. So with the customer realm as an
+	// operator realm, every customer who signs up is a SUPER_ADMIN one login away. Refuse to start
+	// like that unless the development switch says it is meant.
+	if c.SharedRealm() && !c.Auth.AllowSharedRealm {
+		return fmt.Errorf("the customer realm (AUTH_MAIN_OAUTH2_ISSUER_URI) is also an operator realm (AUTH_ADMIN_OAUTH2_ISSUER_URI / " +
+			"AUTH_ADMIN_API_OAUTH2_ISSUER_URI): every customer account could then act as an operator. Give operators a realm of their own. " +
+			"On a development machine only, PROXCLOUD_AUTH_ALLOW_SHARED_REALM=true starts anyway; see docs/auth.md")
+	}
 	var missing []string
 	if c.DB.URL == "" {
 		missing = append(missing, "PROXCLOUD_DB_URL")
@@ -454,6 +468,15 @@ func envInt(key string) int {
 	var n int
 	_, _ = fmt.Sscanf(v, "%d", &n)
 	return n
+}
+
+// SharedRealm reports whether the customer realm is also an operator realm (admin or admin API).
+func (c *Config) SharedRealm() bool {
+	main := strings.TrimRight(c.Auth.Main.IssuerURI, "/")
+	if main == "" {
+		return false
+	}
+	return main == strings.TrimRight(c.Auth.Admin.IssuerURI, "/") || main == strings.TrimRight(c.Auth.AdminAPI.IssuerURI, "/")
 }
 
 func boolEnv(key string) bool {

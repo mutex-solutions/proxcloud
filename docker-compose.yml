@@ -119,6 +119,10 @@ services:
       AUTH_ADMIN_API_OAUTH2_ISSUER_URI: ${PROXCLOUD_ADMIN_API_OAUTH2_ISSUER:-${PROXCLOUD_ADMIN_OAUTH2_ISSUER:-http://${PROXCLOUD_HOST:-localhost}:8090/realms/proxcloud}}
       AUTH_ADMIN_API_OAUTH2_DISCOVERY_URI: ${PROXCLOUD_ADMIN_API_OAUTH2_DISCOVERY:-http://keycloak:8080/realms/proxcloud}
       AUTH_ADMIN_API_OAUTH2_CLIENT_ID: ${PROXCLOUD_ADMIN_API_OAUTH2_CLIENT_ID:-proxcloud-admin-api}
+      # This dev stack signs customers and operators in to ONE realm (the defaults above), which
+      # makes every account of it an operator. The API refuses to start like that unless this is
+      # true. Development only: set it to false as soon as operators have a realm of their own.
+      PROXCLOUD_AUTH_ALLOW_SHARED_REALM: ${PROXCLOUD_AUTH_ALLOW_SHARED_REALM:-true}
       PROXCLOUD_DEFAULT_REGION: ${PROXCLOUD_DEFAULT_REGION:-}
       # Per-organization SSO. ALLOW_INTERNAL lets a dev IdP live on http and a private address.
       PROXCLOUD_SSO_KC_CLIENT_SECRET: ${PROXCLOUD_SSO_KC_CLIENT_SECRET:-dev-sso-idp-admin-secret}

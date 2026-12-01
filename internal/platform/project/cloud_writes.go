@@ -150,9 +150,8 @@ func (h *Handler) cloudResourceList(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	proj, err := h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "id"))
-	if err != nil {
-		h.fail(w, err)
+	proj, ok := h.project(w, r, u, rbac.ProjectCloudResourceRead)
+	if !ok {
 		return
 	}
 	typ := r.URL.Query().Get("type")
@@ -280,9 +279,8 @@ func (h *Handler) cloudGet(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	proj, err := h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "id"))
-	if err != nil {
-		h.fail(w, err)
+	proj, ok := h.project(w, r, u, rbac.ProjectCloudResourceRead)
+	if !ok {
 		return
 	}
 	resourceID := chi.URLParam(r, "resourceId")
@@ -792,9 +790,8 @@ func (h *Handler) cloudBulkAction(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	proj, err := h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "id"))
-	if err != nil {
-		h.fail(w, err)
+	proj, ok := h.project(w, r, u, rbac.ProjectCloudResourceRead)
+	if !ok {
 		return
 	}
 	var req struct {

@@ -106,6 +106,10 @@ func run() error {
 	}
 
 	log := newLogger(cfg.LogLevel)
+	if cfg.SharedRealm() {
+		log.Warn("operators sign in to the customer realm (PROXCLOUD_AUTH_ALLOW_SHARED_REALM): development only, " +
+			"every account of that realm can reach the operator console")
+	}
 	log.Info("starting proxcloud-api (go)",
 		"appPort", cfg.Server.Port, "mgmtPort", cfg.Management.Port,
 		"durableJobs", "postgres-primary")
@@ -445,13 +449,7 @@ func run() error {
 	// The promo-redeem authz gate resolves the bp's org WITH a membership check on the caller
 	// (a non-member must not mint a credit on another org's profile); the resolver returns the
 	// membership-404 from GetOrganizationForBillingProfile.
-	promotionH := promotion.NewHandler(billingRepo, func(ctx context.Context, bpID, sub string) (string, string, error) {
-		o, err := orgSvc.GetOrganizationForBillingProfile(ctx, bpID, sub)
-		if err != nil {
-			return "", "", err
-		}
-		return o.ID, o.BillingProfileID, nil
-	})
+	promotionH := promotion.NewHandler(billingRepo, org.PromotionRedeemTarget(orgSvc, orgPolicy))
 	affiliateH := affiliate.NewHandler(affiliate.NewRepo(pg), projectSvc, orgSvc, billingRepo, users)
 	catalogH := catalog.NewHandler(catalog.NewRepo(pg))
 	orderH := order.NewHandler(orderRepo, users, billingH.CanReadBillingProfile)
@@ -478,11 +476,10 @@ func run() error {
 	ssePool := sse.NewPool()
 	sseH := sse.NewHandler(ssePool)
 	// Gate stream subscription on real project membership: a user may only subscribe to a project's
-	// stream if they are a member of that project (memberships.sub == user). FindForMember is the
-	// direct member-scoped lookup (org members are propagated as project memberships on create).
+	// stream if they are a member of that project (memberships.sub == user) who still belongs to
+	// the project's organization (org members are propagated as project memberships on create).
 	sseH.SetMembership(func(userID, projectID string) bool {
-		p, err := projectRepo.FindForMember(context.Background(), projectID, userID)
-		return err == nil && p != nil
+		return projectSvc.IsProjectMember(context.Background(), projectID, userID)
 	})
 
 	// bearer tokens fail closed (401) and unauthenticated protected paths 401.

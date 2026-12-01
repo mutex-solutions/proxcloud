@@ -148,6 +148,12 @@ The installer points `auth.main` at the Keycloak realm `proxcloud` and `auth.adm
 `auth.admin-api` at `proxcloud-admin` (`keycloak.main_realm` / `admin_realm`); the dev
 compose stack uses one realm, `proxcloud`, for all three.
 
+The API refuses to start when the customer issuer is also the operator or Admin API
+issuer: every customer account could then act as an operator
+([auth.md](auth.md#realms-and-clients)). `PROXCLOUD_AUTH_ALLOW_SHARED_REALM=true`
+(file: `auth.allow-shared-realm`; no helm value) starts it anyway, for a development
+machine only. The root `docker-compose.yml` sets it; nothing else does.
+
 ### Per-organization SSO
 
 | Concern | env | helm | Default | Meaning |

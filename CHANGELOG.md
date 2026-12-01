@@ -105,6 +105,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - *A promotional credit that expired during a month still pays that month's bill*, and a bill whose discounts
     exceed its usage is issued at 0, not below it (the difference used to be added to the account credit).
 
+- **Authorization fixes that change what people can do; read before upgrading a site with customers.**
+  - *Former members lose the projects.* A project membership now counts only while its holder is a member of the
+    project's organization. Someone removed from an organization before this release, who still appears in its
+    projects' member lists, can no longer open those projects, and neither can a person an operator put on a
+    project (`POST /admin/projects/manage`) without making them a member of its organization. Add them to the
+    organization to give the access back. The leftover rows are deleted when the person is removed again
+    (`DELETE /organizations/{id}/member/{sub}` works for a non-member) or added again.
+  - *A demotion takes project `OWNER` away.* Changing a member to a role with fewer permissions turns their project
+    `OWNER` memberships in that organization into `MEMBER`, including ones granted by hand. Grant project `OWNER`
+    again where it is still wanted.
+  - *Admins can no longer make owners.* Only an `OWNER` grants `OWNER`, changes an owner's role or removes an owner,
+    and the last owner can be neither removed nor demoted (`400`; `403` for the caller's role). Granting a role, or
+    creating or editing a custom role, with permissions the caller's own role does not hold answers `403`. An
+    `ADMIN` therefore cannot create a role with `organization:delete` or `organization:audit`.
+    `PUT /organizations/{id}/member/{sub}/role` for someone who is not a member answers `404` (it answered `200`
+    and changed nothing).
+  - *Moving a project* (`PUT /project/{id}/organization`) needs `project:update` and `project:delete` in the source
+    organization and `project:create` in the target; a project `OWNER` who is a plain member of the source gets
+    `403`. Members who are not in the target organization are dropped from the project by the move.
+  - *SSO enforcement no longer reaches every member.* It applies to people with an address in one of the
+    organization's verified domains and to accounts its provider created. A member with an outside address who
+    never signed in through the provider now keeps password sign-in and API tokens, where they were locked out (in
+    every organization) before. An organization that relied on the old behaviour gives those members addresses in a
+    verified domain or has them sign in through the provider once.
+  - *Custom roles without `project:cloud_resource:read`* get `403` on the project's cloud read routes, which
+    membership alone used to open. The built-in roles and project owners are unaffected. Redeeming a promotion code
+    needs `billing_profile:update` (`OWNER`, `ADMIN`); a `MEMBER` gets `403`.
+  - *One realm for customers and operators stops the API at boot*, with an error naming the issuer variables. The
+    installer, the charts and the production Compose install use separate realms and are unaffected. The root
+    `docker-compose.yml` (development) sets `PROXCLOUD_AUTH_ALLOW_SHARED_REALM=true`; a site that copied its
+    one-realm layout must give operators their own realm, or set the variable knowing that every customer account
+    is then an operator.
+
 - **A managed platform with sandboxes: its upgrade to this release's BOM replaces `sandbox-proxy` once, and streams
   open through it are cut once.** The BOM moves the sandbox chart `proxcloud-sandbox` from 0.1.0 to 0.2.1; the plan
   shows the row `workload/sandbox` (class `chart`) where a run built sandboxes, and the release row alone where none
@@ -636,6 +669,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Keycloak realms of the chart and the Compose install: the customer console's client no longer allows the
   password grant, refresh tokens rotate (`revokeRefreshToken`, `refreshTokenMaxReuse: 0`) and access tokens last
   300 s** (upgrade notes above).
+- **Security: a removed or demoted organization member kept full control of the organization's projects.** Removing
+  a member deleted the organization membership only; their project memberships stayed, a project `OWNER` was
+  authorized with no look at the organization, and a project `OWNER` could not be removed. Removal now deletes the
+  project memberships in the same transaction, a demotion resets project `OWNER` to `MEMBER`, every project access
+  and permission check requires a current membership of the project's organization, and a project `OWNER` who left
+  the organization can be removed from the project.
+- **Security: an organization could lock a stranger out of every organization and delete their API tokens.** Adding
+  a member needs only their email, and SSO enforcement applied to every member. Enforcement, and the token deletion
+  that goes with it, now applies only to accounts the organization's provider created and to addresses in its
+  verified domains. Adding a member still needs no consent; an invitation flow is a follow-up.
+- **Security: an organization `ADMIN` could make themselves `OWNER` and remove the real owner.** The `OWNER` role is
+  now granted, changed and removed by an `OWNER` only, the last owner stays, and nobody grants, edits or removes a
+  role holding more than their own (which also closes the same escalation through a custom role).
+- **Security: a project `OWNER` could move the organization's project to another organization** with
+  `project:update` and a membership of the target. The move is now authorized at the organization level on both
+  sides and brings the memberships in line with the target organization.
+- **Security: the older cloud read routes of a project checked membership only**, so a custom role without
+  `project:cloud_resource:read` could list and read the project's resources, quota, costs and members. They now
+  require the permission, as the newer routes do.
+- **Security: any member could redeem a promotion code on the organization's billing profile.** It now needs
+  `billing_profile:update`.
+- **Security: with one issuer for the customer and operator realms, every customer was a `SUPER_ADMIN`.** The API
+  refuses to start in that configuration unless `PROXCLOUD_AUTH_ALLOW_SHARED_REALM=true` (development).
+- **Security: the price preview read a server of another project.** `POST /pricing/{projectId}/service/{id}` derived
+  the rated values from any `resourceId`; it now uses the server only when it belongs to the project.
 
 - **Billing: a project deleted before its next charge pass was never charged, and a project leaving `ENABLED`
   lost its last interval.** The charge listed `ENABLED` projects only, and a deleted project's archived rows were
