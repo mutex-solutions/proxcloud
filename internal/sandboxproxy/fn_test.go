@@ -256,13 +256,18 @@ func fnRollout(t *testing.T, old, next http.Handler) (s *httptest.Server, replac
 		return []string{fmt.Sprintf("127.0.0.1:%d", oldPort)}, nil
 	}
 	var lookups atomic.Int32
-	s, _ = fnServer(t, fnLookup(oldPort, &lookups), pods, NewWaker("http://127.0.0.1:1", "tok"))
+	// The function's places among the held are all taken: a request that waited for an instance
+	// would be answered 503 at once, so an answer from an instance shows that it did not wait.
+	held := &fnHeld{per: map[string]int{fnA: heldPerFunction}, all: heldPerFunction}
+	s = httptest.NewServer(functionHandler(fnDom, fnLookup(oldPort, &lookups), pods, NewWaker("http://127.0.0.1:1", "tok"), NewActivity(), held, quiet))
+	t.Cleanup(s.Close)
 	return s, func() { oldSrv.Close(); replaced.Store(true) }, lists
 }
 
 // An instance that stops while its address is still cached (a rollout stops the old pod as soon
 // as the new one is ready) must not cost the client a 502: nothing was sent to it, so the request
-// goes to the instance the cluster lists now, body and all.
+// goes to the instance the cluster lists now, body and all, at once: it does not wait as a request
+// whose only instance refuses does (fnRollout leaves it no place to wait in).
 func TestFnRetriesOnAnotherInstanceWhenTheCachedOneIsGone(t *testing.T) {
 	for _, method := range []string{"GET", "POST"} {
 		t.Run(method, func(t *testing.T) {
