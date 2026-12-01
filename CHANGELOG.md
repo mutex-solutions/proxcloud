@@ -587,8 +587,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **An outage of a distribution's mirror no longer fails the two tests of the load balancer's own install**
-  (`test/integration/images`, `test/integration/lb_guest_test.go`, `test/integration/lb_appliance_test.go`, the
-  `go-test` job; no product code). `TestLBApplianceServesWhatIsRecorded` installed `openssh-server` with `apt-get`
+  (#605, `test/integration/images`, `test/integration/lb_guest_test.go`, `test/integration/lb_appliance_test.go`,
+  the `go-test` job; no product code). `TestLBApplianceServesWhatIsRecorded` installed `openssh-server` with `apt-get`
   while it ran, its output thrown away: on 2026-12-01, during an outage of Ubuntu's archive, its Ubuntu 26.04
   subtest failed with nothing but `Unit ssh.service not found` (CI run 46674480287). That test and
   `TestLBSingleApplianceInstalls` now run on the target `install` of the two Dockerfiles: systemd, procps and sshd

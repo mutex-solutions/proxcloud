@@ -4,7 +4,7 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
-## 2026-12-02: the tests of the load balancer's own install need no mirror (test harness, no new element)
+## 2026-12-02: the tests of the load balancer's own install need no mirror (#605, test harness, no new element)
 
 **What changed:** no container, component, relation or behaviour of the product.
 
