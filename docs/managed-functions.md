@@ -392,8 +392,9 @@ request (method and path), never its body.
 - **The record and its row change in one transaction**, at every boundary of a running interval, at every
   change of the size that is billed, and when `readyAt` is stamped. One function (`scale`) writes the instance
   count, under the record's lock: of two writers of the same start or stop exactly one makes a boundary.
-- **A delete archives the row at once**, marked `DELETED` with `stoppedAt` set when the function was running.
-  No row lingers among the live ones. A create that could not be started leaves an archived row with no running
+- **A delete archives the row at once**, marked `DELETED` with `stoppedAt` set when the function was running a
+  start that served; a running start nobody saw serve leaves no `runningSince` and no `stoppedAt` there (void, as
+  at any stop). No row lingers among the live ones. A create that could not be started leaves an archived row with no running
   interval at all. A project's deletion does the same for every function, after deleting
   the project's function namespace on each sandbox provider that has a placement (one with no placement holds no
   namespace and is not asked); where a namespace cannot be deleted nothing is
