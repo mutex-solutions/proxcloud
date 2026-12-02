@@ -116,11 +116,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Authorization fixes that change what people can do; read before upgrading a site with customers.**
   - *Former members lose the projects.* A project membership now counts only while its holder is a member of the
-    project's organization. Someone removed from an organization before this release, who still appears in its
-    projects' member lists, can no longer open those projects, and neither can a person an operator put on a
-    project (`POST /admin/projects/manage`) without making them a member of its organization. Add them to the
-    organization to give the access back. The leftover rows are deleted when the person is removed again
-    (`DELETE /organizations/{id}/member/{sub}` works for a non-member) or added again.
+    project's organization. There is no migration: the rows stay and open nothing. Someone removed from an
+    organization before this release, who still appears in its projects' member lists, can no longer open those
+    projects, and neither can a person an operator put on a project without making them a member of its
+    organization: through `POST /admin/projects/manage` (which refuses that from this release) or through the
+    `userIds` of the operator's project create (which still accepts them). To list these people, run this read-only
+    query on the portal database before upgrading; each row is one project a person loses:
+
+    ```sql
+    SELECT p.doc->>'name' AS project, p.doc->>'organizationId' AS organization_id,
+           m->>'sub' AS sub, u.doc->>'email' AS email, m->>'role' AS project_role
+    FROM project p
+    CROSS JOIN LATERAL jsonb_array_elements(p.doc->'memberships') m
+    LEFT JOIN users u ON u.doc->>'sub' = m->>'sub'
+    WHERE coalesce(p.doc->>'organizationId', '') <> ''
+      AND NOT EXISTS (SELECT 1 FROM organization_members om
+                      WHERE om.doc->>'organizationId' = p.doc->>'organizationId'
+                        AND om.doc->>'sub' = m->>'sub');
+    ```
+
+    Adding the person to the organization gives the access back, and what comes back depends on where they are
+    added. The operator console (**Client area → Organizations**, the organization, **Add member**) keeps the rows as
+    they are, role included: a former project `OWNER` is `OWNER` again. The customer console (**Members → Add
+    member**, `POST /organizations/{id}/member`) first deletes the person's rows in that organization's projects,
+    then adds them as `MEMBER` to the projects in `projectIds`, or to every project of the organization when
+    `projectIds` is left out, as the console does; grant project `OWNER` again where it is still wanted. A row that
+    should not come back is deleted by removing the person (`DELETE /organizations/{id}/member/{sub}` works for a
+    non-member).
   - *A demotion takes project `OWNER` away.* Changing a member to a role with fewer permissions turns their project
     `OWNER` memberships in that organization into `MEMBER`, including ones granted by hand. Grant project `OWNER`
     again where it is still wanted.
