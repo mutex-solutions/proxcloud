@@ -1119,7 +1119,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **An owner-approved, expiring exception for npm's own bundled `tar` 7.5.22 in the sandbox templates and the
   controlled base (CVE-2026-140252 and the 17 `tar` advisories of 2026-12-02).** These are fixed only in `tar` 8.0.0
-  (CVE-2026-140240 in 8.0.2), and no npm or Node.js release bundles `tar` 8 yet: npm 10.9.11, 11.21.2, 11.21.3 and
+  (CVE-2026-140240 in 8.0.2; CVE-2026-140242 also in 7.5.24, which npm does not bundle either), and no npm or
+  Node.js release bundles `tar` 8 yet: npm 10.9.11, 11.21.2, 11.21.3 and
   12.2.3 and Node.js 22 to 27 all bundle 7.5.22. npm is needed at run time in these images, so it cannot be removed,
   and `template-images`, `scan-controlled-base-prototype` and `security-gate` failed on `main`. The owner approved
   the exception on 2026-12-02. It is a second entry in `OWNER_VEX` (`.github/scripts/check_scan_report.py`) and

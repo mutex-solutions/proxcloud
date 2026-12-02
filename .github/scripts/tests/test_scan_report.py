@@ -454,6 +454,23 @@ class NpmTarVexTests(unittest.TestCase):
                 data["Results"][1][key] = value
                 self.assertBlocked(data)
 
+    def test_clears_only_the_tar_findings_in_a_mixed_report(self):
+        # Next to a cleared tar finding, an unlisted tar advisory, another package in npm's own folder
+        # and an OS package finding in the same image all still block.
+        data = tar_report(NPM_TAR, ("CVE-2026-140252", "CVE-2026-140243"))
+        node = data["Results"][1]["Vulnerabilities"]
+        node.append(dict(node[0], VulnerabilityID="CVE-2026-137199", PkgID="cross-spawn@7.0.6", PkgName="cross-spawn",
+                         PkgPath="usr/local/lib/node_modules/npm/node_modules/cross-spawn/package.json",
+                         PkgIdentifier={"PURL": "pkg:npm/cross-spawn@7.0.6"}, InstalledVersion="7.0.6",
+                         FixedVersion="7.1.2", Severity="CRITICAL"))
+        data["Results"][0]["Vulnerabilities"] = [dict(finding(), VulnerabilityID="CVE-2026-124709", PkgName="libssl3")]
+        for target in TAR_TARGETS:
+            with self.subTest(target=target):
+                gate = self.gate(data, target)
+                self.assertEqual([f["id"] for f in gate.vex], ["CVE-2026-140252"])
+                self.assertEqual(sorted(f["id"] for f in gate.blocking),
+                                 ["CVE-2026-124709", "CVE-2026-137199", "CVE-2026-140243"])
+
     def test_ignored_on_and_after_expiry(self):
         for now in (EXPIRY, EXPIRY + timedelta(hours=12), datetime(2027, 1, 1, tzinfo=timezone.utc),
                     datetime(2026, 12, 31, 7, 0, tzinfo=timezone(timedelta(hours=7)))):

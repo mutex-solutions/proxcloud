@@ -60,8 +60,9 @@ NpmTarVex = namedtuple("NpmTarVex", "vulnerabilities package installed purl pkg_
 # tracked in https://github.com/mutex-solutions/proxcloud/issues/611 ("Bump npm when it
 # bundles tar >= 8.0.2 and remove the tar VEX"). tar 7.5.22 is npm's own bundled copy;
 # CVE-2026-140252 and the 17 tar advisories of 2026-12-02 are fixed only in tar 8.0.0
-# (CVE-2026-140240: 8.0.2), and no npm or Node.js release bundles tar 8 (npm 10.9.11,
-# 11.21.2/11.21.3, 12.2.3 and Node 22-27 all bundle 7.5.22). npm is needed at run time
+# (CVE-2026-140240: 8.0.2; CVE-2026-140242 also in 7.5.24, which npm does not bundle
+# either), and no npm or Node.js release bundles tar 8 (npm 10.9.11, 11.21.2/11.21.3,
+# 12.2.3 and Node 22-27 all bundle 7.5.22). npm is needed at run time
 # in these images. Remove this entry when npm bundles tar >= 8.0.2, and no later than
 # `expires`. It is matched only when (see _npm_tar_vex_applies):
 #   - the caller names one of `targets` (--target) and the report is an identified
