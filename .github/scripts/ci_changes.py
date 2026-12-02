@@ -49,7 +49,10 @@ RULES = (
     # read by the filesystem scan) is unknown and runs everything.
     # Markdown under web/*/src/docs/content is bundled into the consoles: it is web code, not this row.
     ("docs", r"(docs/.*|[^/]+)\.md$|LICENSE$", ()),
-    ("docs", r"docs/(proxmox-permissions|vm-artifact-publishing|billing)\.md$|CHANGELOG\.md$", ("go_test",)),
+    # CHANGELOG.md is read by a Go test too (TestEveryReleaseHasItsPreviousBOM), but only a release pull request
+    # edits it (change log fragments, assemble_changelog.py check), and a release sets the BOM's release line,
+    # which runs go-test: the file alone selects only the script tests that read it.
+    ("docs", r"docs/(proxmox-permissions|vm-artifact-publishing|billing)\.md$", ("go_test",)),
     ("docs", r"docs/releases/|CHANGELOG\.md$", ("installer",)),
     # Go. The installer job runs too: its script tests read Go sources (images/tests, release policy).
     ("go", r"(cmd|internal|pkg)/|go\.(mod|sum)$", TESTS + GO_IMAGES),
@@ -125,19 +128,25 @@ def classify(paths, full_reason=""):
     return out
 
 
+def pr_paths(env, git=None):
+    """The files the pull request of this event changes. Raises ValueError, OSError or CalledProcessError
+    when that cannot be computed (assemble_changelog.py check reads the same list)."""
+    git = git or (lambda *args: subprocess.run(("git",) + args, check=True, capture_output=True, text=True).stdout)
+    base, head = env.get("BASE_SHA", ""), env.get("HEAD_SHA", "")
+    if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (base, head)):
+        raise ValueError("base or head commit missing")
+    # What the pull request changes: from where it left its base branch (whatever that branch is) to
+    # its head. --no-renames lists both names of a moved file, so both areas run.
+    fork = git("merge-base", base, head).strip()
+    return git("diff", "--name-only", "--no-renames", fork, head).splitlines()
+
+
 def detect(env, git=None):
     """Classify the pull request of this event; any doubt about the diff runs everything."""
     if env.get("EVENT_NAME") != "pull_request":
         return classify((), f"event {env.get('EVENT_NAME') or 'unknown'} is not a pull request")
-    git = git or (lambda *args: subprocess.run(("git",) + args, check=True, capture_output=True, text=True).stdout)
-    base, head = env.get("BASE_SHA", ""), env.get("HEAD_SHA", "")
     try:
-        if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (base, head)):
-            raise ValueError("base or head commit missing")
-        # What the pull request changes: from where it left its base branch (whatever that branch is) to
-        # its head. --no-renames lists both names of a moved file, so both areas run.
-        fork = git("merge-base", base, head).strip()
-        return classify(git("diff", "--name-only", "--no-renames", fork, head).splitlines())
+        return classify(pr_paths(env, git))
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         return classify((), f"the diff could not be computed ({type(error).__name__})")
 
