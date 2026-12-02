@@ -1175,7 +1175,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **The operator realm `master` keeps one-minute access tokens** (refs #580,
+- **The operator realm `master` keeps one-minute access tokens** (#622, refs #580,
   `deploy/charts/proxcloud/templates/keycloak/config-cli.yaml`). #580 set `accessTokenLifespan` to 300 s on every
   realm the chart or the Compose install derives, to cap a stolen access token at five minutes. On `master`, whose
   Keycloak default is 60 s, that made the operator's tokens live five times longer, the tokens of the Keycloak admin

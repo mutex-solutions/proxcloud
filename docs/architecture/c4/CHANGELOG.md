@@ -4,7 +4,7 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
-## 2026-12-03: the operator realm `master` keeps one-minute access tokens (refs #580, no new element)
+## 2026-12-03: the operator realm `master` keeps one-minute access tokens (#622, refs #580, no new element)
 
 **What changed:** no container, component or relation. The keycloak-config-cli import the chart derives
 (`deploy/charts/proxcloud/templates/keycloak/config-cli.yaml`) sets `accessTokenLifespan` to 60 s on the realm
