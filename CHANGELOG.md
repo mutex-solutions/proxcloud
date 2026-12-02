@@ -110,7 +110,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - *`billingConfiguration.settings.timeUnitLimits` now caps the charge too.* Check it in **System → Billing
     configuration** before upgrading: the charge ignored it and used 720 hours / 43200 minutes a month. A site
     that set `hour` to 744 is billed up to 744 hours from now on; a site that set a small value by mistake is
-    billed that many hours a month and no more. Unset, or 0, keeps the defaults.
+    billed that many hours a month and no more. Unset, or 0, keeps the defaults. Saving the configuration now
+    refuses (`400`) a value the charge cannot use: another key than `minute`, `hour` or `month`, a fraction, a
+    `month` other than 1, more than 744 hours or 44640 minutes. The upgrade does not rewrite a stored value of that
+    kind: correct it on that page.
   - *A promotional credit that expired during a month still pays that month's bill*, and a bill whose discounts
     exceed its usage is issued at 0, not below it (the difference used to be added to the account credit).
 
@@ -647,6 +650,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Billing: the billing configuration stored any `settings.timeUnitLimits`, which the charge reads since #588**
+  (`internal/platform/admin/billingconfigmut.go`). The operator's create and update saved the settings unchecked. The
+  charge reads the limits as whole numbers, so `hour: 730.5` made every charge pass and the forecast fail
+  (`cannot unmarshal number 730.5 ... of type int`), and the limit is the cap of its cadence, so `month: 2` charged a
+  month rule twice. `POST` and `PUT /api/v1/admin/billing/configuration` now answer `400` unless the keys are
+  `minute`, `hour` or `month` and the values whole numbers with `month` 1, `hour` at most 744 and `minute` at most
+  44640. Absent, `null` or 0 keeps the default, as before.
 - **A rebuild holds the project's lease, so a delete of the same server waits for it** (#616, refs #595,
   `internal/cloud/pve/write.go`). `RebuildServer` took no lock, while a resize and a server delete take the project's
   holder lease. A delete of the server could therefore run while the rebuild cloned the image's donor VM, which takes
