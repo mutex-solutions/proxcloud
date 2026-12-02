@@ -4,7 +4,7 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
-## 2026-12-02: tests for the password mask, the billing strip and unrated prices of the customer console (tests only, no new element)
+## 2026-12-02: tests for the password mask, the billing strip and unrated prices of the customer console (#619, tests only, no new element)
 
 **What changed:** no container, component, relation or behaviour of the product. `web/client/e2e/server-create-preview.spec.ts`
 (new) and `web/client/e2e/billing.spec.ts` test three guards of `web/client`: the masked password in Create server's

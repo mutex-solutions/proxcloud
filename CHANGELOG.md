@@ -632,7 +632,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Three guards of the customer console's pages have tests** (`web/client/e2e`; no product code). Each could be
+- **Three guards of the customer console's pages have tests** (#619, `web/client/e2e`; no product code). Each could be
   removed with every suite still passing. `server-create-preview.spec.ts`: Create server's request preview and its
   Copy button show the password as `••••••••` and never the one typed; a flavor that the price preview rates at
   zero shows no price, not `$0.00 /mo`. `billing.spec.ts`: the summary strip of a prepaid profile shows the balance,
