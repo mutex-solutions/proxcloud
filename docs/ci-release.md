@@ -1018,7 +1018,10 @@ consoles and of the `mcp-gateway` template (#603; the template image the candida
 in the console images for CVE-2026-124709 (#604), the consoles' look and pages (#575, #576, #579, #582, #587, #590),
 the consoles' browser hardening and realms (#580), server creates (#583), the API's bounds and shutdown (#585),
 authorization (#586), billing and payments (#588), two test fixes (#584, #605) and the kept BOM of `0.13.0-rc.1`
-(#574). The app chart, the installer's ProxCloud pin and `DEFAULT_VERSION` stay on `v0.12.0`. The pull request after
+(#574). Twelve of them (#575, #576, #579, #580, #582, #583, #584, #585, #586, #587, #588, #590) were opened and merged
+by a second maintainer with no review before the merge; the candidate was cut before their review after the merge
+ended and before any lab drill of it, by the project owner's choice. The app chart, the installer's ProxCloud pin and
+`DEFAULT_VERSION` stay on `v0.12.0`. The pull request after
 its tag adds `deploy/platform/previous/0.13.0-rc.2.yaml`
 and sets the BOM on `main` back to `0.13.0-dev`. None of the fixes since the first candidate has run on a lab: the
 candidate exists for that drill.

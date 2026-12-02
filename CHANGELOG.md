@@ -1133,7 +1133,42 @@ bounds, rate limit and shutdown (#585), contained and serialized server creates 
 and realms (#580), the consoles' Terminal look and pages (#575, #576, #579, #582, #587, #590), two test fixes (#584,
 #605) and the kept BOM of the first candidate (#574). A pull request merged after that commit and before the tag has
 its entry under Unreleased above and is not in the notes. The entries above are not repeated here. None of the changes
-since the first candidate has run on a lab: the candidate exists for that drill. Not for a production site.
+since the first candidate has run on a lab: the candidate exists for that drill. Twelve of those pull requests (#575,
+#576, #579, #580, #582, #583, #584, #585, #586, #587, #588, #590) were opened and merged by a second maintainer on
+2026-11-30 and 2026-12-01 with no review before the merge; their review after the merge is under way, and this
+candidate was cut before it ended and before any lab drill of rc.2, by the project owner's choice. Not for a production
+site.
+
+### Pull requests since rc.1
+
+Each pull request in `v0.13.0-rc.1..v0.13.0-rc.2`, the release pull request aside. "No review" marks the twelve merged
+with no review before the merge.
+
+- #574: keeps the BOM of `0.13.0-rc.1` and sets `main` to `0.13.0-dev`.
+- #575 (no review): the new "Terminal" look in both consoles.
+- #576 (no review): billing as one page with tabs in the customer console.
+- #579 (no review): server pages in the Terminal layout, and no internal names in the customer console's copy.
+- #580 (no review): the consoles hardened in the browser and the realms behind them. At the upgrade everyone signs in
+  again, sign-in needs HTTPS, `proxcloud-ui` loses the password grant, refresh tokens rotate and access tokens last
+  300 s on every derived realm (Upgrade notes above).
+- #581: a start of a function that never served bills nothing.
+- #582 (no review): Terminal shell, page header and tables in both consoles.
+- #583 (no review): an interrupted server create is contained and removed, and the quota is held while one builds.
+- #584 (no review): a sandbox test keeps the held snapshot's charged hours in one month.
+- #585 (no review): the API's request bounds, write rate limit and shutdown in order, and an `Idempotency-Key` that
+  makes a server create safe to retry.
+- #586 (no review): project access tied to organization membership, the `OWNER` role guarded, SSO enforcement scoped
+  to the organization's verified domains and the accounts its provider created.
+- #587 (no review): the operator console shows the operator's email and a human role label.
+- #588 (no review): billing charges what ran and nothing else, and the payment gateways are sent the right amount.
+- #589: `sandbox-proxy` holds a request while a function's only instance restarts.
+- #590 (no review): a Terminal consistency pass over the consoles' pages.
+- #600: a wake no longer waits for the release gates, and the stop after a lowered floor is dated at the lowering.
+- #601: sandbox chart 0.2.2 pins the proxy build of #589.
+- #603: `cross-spawn` 7.1.2 (CVE-2026-137199) in the lockfiles of both consoles and of the `mcp-gateway` template.
+- #604: OpenSSL 3.5.10 (CVE-2026-124709) in both console images.
+- #605: the load balancer's install tests need no distribution mirror.
+- #606: the BOM pins sandbox chart 0.2.2.
 
 ### Fixed
 
@@ -1203,6 +1238,8 @@ with a 10M annotation).
 
 ### Not verified
 
+- This candidate was cut before the review of the twelve pull requests merged with no review (#575, #576, #579, #580,
+  #582, #583, #584, #585, #586, #587, #588, #590) ended, and before any lab drill of rc.2.
 - Everything since the first candidate: the fix #581 (the drill's K20 check again), the drill's recommended fixes
   (#589 through chart 0.2.2, #600: no kill and no cold start was measured on this candidate), the `cross-spawn` bump
   #603, the consoles' OpenSSL #604, and #574 to #590 on a lab or a site: authorization (#586), billing and payments
