@@ -833,7 +833,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `devDependencies`.
 - **Keycloak realms of the chart and the Compose install: the customer console's client no longer allows the
   password grant, refresh tokens rotate (`revokeRefreshToken`, `refreshTokenMaxReuse: 0`) and access tokens last
-  300 s** (upgrade notes above).
+  300 s, 60 s on `master`** (upgrade notes above).
 - **Security: a removed or demoted organization member kept full control of the organization's projects.** Removing
   a member deleted the organization membership only; their project memberships stayed, a project `OWNER` was
   authorized with no look at the organization, and a project `OWNER` could not be removed. Removal now deletes the
@@ -1182,8 +1182,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   console and `admin-cli` included. The import now sets 60 s on `master` and 300 s on the other realms, where 300 s
   is the Keycloak default already. It sets 60 s rather than leaving the field out, because keycloak-config-cli keeps
   a value its import does not name, so a site on 0.13.0-rc.2 would keep 300 s.
-  `deploy/compose/keycloak-config/master.json` is regenerated. *Test.* `deploy/tests/test_compose_production.py` asserts 60 s on `master` and 300 s on `clients`;
-  it fails on the file of 0.13.0-rc.2.
+  `deploy/compose/keycloak-config/master.json` is regenerated. *Test.* `deploy/tests/test_compose_production.py`
+  asserts 60 s on `master` and 300 s on `clients`; it fails on the file of 0.13.0-rc.2.
 - **An owner-approved, expiring exception for npm's own bundled `tar` 7.5.22 in the sandbox templates and the
   controlled base (CVE-2026-140252 and the 17 `tar` advisories of 2026-12-02).** These are fixed only in `tar` 8.0.0
   (CVE-2026-140240 in 8.0.2; CVE-2026-140242 also in 7.5.24, which npm does not bundle either), and no npm or
