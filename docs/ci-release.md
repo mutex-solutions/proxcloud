@@ -89,6 +89,8 @@ Rules behind the table:
   tests of the `installer` job read Go sources, Dockerfiles, workflows, `CHANGELOG.md` and
   `docs/releases/`. A test that starts reading another document must add it to `RULES`:
   `test_ci_changes.py` finds such a read in the Go tests and fails until the row exists.
+- **`go-test` in the table stands for the three Go jobs** `go-test`, `go-guest` (three shards) and
+  `go-platform`: one output of `changes` (`go_test`) selects all three ([The Go test jobs](#the-go-test-jobs)).
 - **`rebrand-gate` always runs**: it reads every file, documentation included, in about 10 seconds.
   `bom-verify` of `docker.yml` always runs too (off a tag: its unit tests, 5 seconds).
 - **`template-images`** builds and scans the eleven sandbox templates in about 15 minutes. On a
@@ -116,7 +118,7 @@ left waiting. It hands its whole `needs` context to `ci_changes.py gate`:
 A documentation-only pull request therefore gets a green `security-gate` whose summary says that
 nothing was scanned, and the comment `security-summary` writes shows `Coverage: 0/32 targets ·
 32 not scanned in this run`. `test.yml` has no aggregate job and no required check; when its
-`changes` job fails, its three gated jobs run.
+`changes` job fails, its five gated jobs run.
 
 ### What still scans everything
 
@@ -140,11 +142,55 @@ database, so a new CVE in a sandbox template showed up on the next pull request 
   them; and `security-scan.yml` scans images built from the source at that commit, not the
   digests published in `deploy/templates/images.yaml`.
 
+### The Go test jobs
+
+The Go tests of `test.yml` run in three jobs side by side, so that a round waits for the longest
+of them and not for their sum (until 2026-12 one job, `go-test`, ran them one after the other in
+about 41 minutes, 30 of them the nine real-guest load balancer tests):
+
+| Job | What it runs |
+|---|---|
+| `go-test` | `gofmt`, the unit tests (`go test ./...`), the Compose install test, the prepull policy module, and the integration tests of `test/integration` that start no guest, with `cmd/api` |
+| `go-guest (udp-stop-start)`, `go-guest (udp)`, `go-guest (other)` | the nine real-guest load balancer tests (build tags `integration && guest`), each shard on its own runner, with the four guest images (below) |
+| `go-platform` | the integration tests of `internal/platform/project` (one PostgreSQL per test, the function tests under `-race`) and the one of `internal/platform/admin` |
+
+- **Every guest test runs in exactly one shard, by construction.** The shards are `-run` / `-skip`
+  pairs over the names that start with `TestLB`: a name with `UDPStopStart`; a name with `UDP`
+  and without `UDPStopStart`; a name without `UDP`. A new guest test lands in one of them
+  whatever its name. `.github/scripts/tests/test_go_test_split.py` (job `installer`) fails when a
+  file with the `guest` tag holds a test whose name does not start with `TestLB` (no shard would
+  run it), when a guest test matches no shard or two, and when the list `expect` of a shard is
+  not exactly the guest tests it runs. The plain `TestLBCertificateRoutes` also matches the
+  pattern of `other` and runs there as well as in `go-test`.
+- **A shard cannot turn green with nothing tested.** Each shard passes its `expect` list to the
+  report script, which fails unless every test on it passed: a pattern that matches nothing, or a
+  test that skips, fails the shard. In `go-guest` a runner whose kernel has no IPVS fails the job
+  at `sudo modprobe ip_vs`, and `LB_UDP_REQUIRE_IPVS=1` is set for every shard, so the UDP tests
+  fail instead of skipping. The guest tests run with `-count=1`, never from the test cache.
+- **Failures early, times at the end.** Every `go test` of `test.yml` runs with `-json` through
+  `.github/scripts/go_test_report.py`: it prints a failed test with its output when the test
+  ends (not when its package ends, which for `test/integration` was half an hour later), the
+  package lines as before, the 20 slowest tests, and in two collapsed groups the tests that
+  passed and the tests that skipped with their reason. A command in which no test passed fails.
+- **A time budget.** Every job of `test.yml` has `timeout-minutes` of 20 or less, and the Go
+  commands with the long tests stop at `-timeout 17m`, which prints the test still running. A
+  job that no longer fits gets another job or shard. A loop of a race test is never shortened to
+  fit: `TestLBApplianceUDPStopStart` loops 120 stops and starts of the UDP service in each of two
+  guests (about 10 minutes), and those cycles are the evidence for the fix of the stop/start race
+  (#477); a pull request that lowers such a count must carry the detection arithmetic, as #477's
+  tables did.
+- **Superseded runs are cancelled on pull requests only.** `test.yml` and `docker.yml` have a
+  `concurrency` group per pull request with `cancel-in-progress`; a run of `main`, of a tag or of
+  a manual dispatch has a group of its own and is never cancelled or queued behind another.
+- Locally: `make test-integration` runs all of `test/integration`, guest tests included
+  (`-tags=integration,guest`); `go test -tags=integration ./test/integration/...` leaves the
+  guest tests out.
+
 ### The guest images of the load balancer tests
 
 The real-guest load balancer tests of `test/integration` run in privileged systemd
-containers of `debian:trixie` and `ubuntu:26.04`. `go-test` builds two images per
-distribution before the integration step (`test/integration/images`, `docker buildx`
+containers of `debian:trixie` and `ubuntu:26.04`. Each shard of `go-guest` builds two images per
+distribution before its tests (`test/integration/images`, `docker buildx`
 through `docker/build-push-action`, loaded into the runner's Docker, pushed nowhere),
 so that no test installs from a distribution mirror while it runs:
 
@@ -162,8 +208,8 @@ so that no test installs from a distribution mirror while it runs:
   "What the appliance test images hold" prints the versions in every run.
 - **The cache is not a promise.** GitHub keeps 10 GB of cache per repository and
   evicts the least recently used entries first. Only a push to `main` writes these
-  four entries, and every run of every pull request reads them, which keeps them in
-  use. A run that finds no layer installs from the mirror (about 70 seconds for the
+  four entries (from the shard `other` of `go-guest`), and every run of every pull request
+  reads them, which keeps them in use. A run that finds no layer installs from the mirror (about 70 seconds for the
   two appliance images, 12 from the cache): after an eviction, in the first days of a week until
   `main` moves, and in a pull request that changes the Dockerfiles. On 2026-11-26, a
   day of many pull requests with the repository at 10.8 GB, an entry that only its
@@ -171,7 +217,7 @@ so that no test installs from a distribution mirror while it runs:
   job, at the build step and under its own name; it can no longer fail a test.
 - **A mirror failure reads as one.** The package step tries three times and then fails
   with a line that starts with `mirror`; the job adds the annotation "Appliance test
-  images not built" and runs no integration test. That is the mirror: run the job
+  images not built" and runs no guest test. That is the mirror: run the job
   again. A failed test after that step is a test.
 - **The product's own install runs in the test, from the image when the mirror does
   not answer.** `TestLBApplianceServesWhatIsRecorded` (the pair's install line and the

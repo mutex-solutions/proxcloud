@@ -48,6 +48,12 @@ on:
         required: false
         default: ""
 
+# A new push to a pull request cancels the older run of that pull request (it pushes nothing). A run of main, of a
+# tag or of a manual dispatch is never cancelled and never waits: its group is the run itself.
+concurrency:
+  group: docker-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # Gate: on a push to main, only rebuild when image-relevant sources changed — a
   # docs / README / CHANGELOG / chart-only push skips the build (output `build`, ignored for

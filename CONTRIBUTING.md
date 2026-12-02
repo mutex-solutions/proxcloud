@@ -72,7 +72,7 @@ Backend (via the `Makefile`):
 make build             # go build ./...
 make vet               # go vet ./...
 make test              # go test ./...
-make test-integration  # go test -tags=integration ./test/integration/... (needs Docker)
+make test-integration  # go test -tags=integration,guest ./test/integration/... (needs Docker)
 make binary            # static binary -> bin/proxcloud-api
 make image             # docker build -f deploy/Dockerfile
 ```
@@ -96,8 +96,12 @@ npm run build   # tsc type-check + production build
 
 Integration tests live in `test/integration` behind the `integration` build tag,
 so `go test ./...` skips them by default. Run them explicitly with `make
-test-integration` (or `go test -tags=integration ./test/integration/...`). They
-require Docker to be running; each run gets a fresh, disposable PostgreSQL.
+test-integration` (or `go test -tags=integration,guest ./test/integration/...`). They
+require Docker to be running; each run gets a fresh, disposable PostgreSQL. The
+real-guest load balancer tests also carry the build tag `guest`: without it
+(`-tags=integration`) they are left out. Their names start with `TestLB`, which CI
+checks, because the CI job `go-guest` splits them into shards by name
+([docs/ci-release.md](docs/ci-release.md#the-go-test-jobs)).
 
 #### The guest images of the load balancer tests
 

@@ -166,7 +166,7 @@ Every stage and option: [`docs/install.md`](docs/install.md). Chart values:
 | `images` | OS template pipeline (Packer) |
 | `web/client` | Customer console (React SPA) |
 | `web/admin` | Operator console (React SPA) |
-| `test/integration` | Integration tests (build tag `integration`) |
+| `test/integration` | Integration tests (build tag `integration`; the real-guest load balancer tests also `guest`) |
 
 </details>
 
