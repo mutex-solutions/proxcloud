@@ -610,8 +610,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and decodes JSON blobs with fewer allocations; the others follow it); the module minimum stays `go 1.26.0`.
   Customer console (`web/client`): `react-router-dom` 7.18.7, `@stripe/stripe-js` 10.4.0, `@tailwindcss/vite`
   4.3.5, `shadcn` 4.23.1 and `@types/react` 19.3.3. Operator console (`web/admin`): `react-router-dom` 7.18.7,
-  `@axe-core/playwright` 4.14.1, `shadcn` 4.23.1, `@types/react` 19.3.3 and `@types/node` 26.6.11. No licence
-  changed and no runtime minimum moved. What changes with them:
+  `@axe-core/playwright` 4.14.1, `shadcn` 4.23.1, `@types/react` 19.3.3 and `@types/node` 26.6.11. No package's
+  licence changed; the packages new to a lockfile carry licences the lockfiles already hold (Apache-2.0,
+  BlueOak-1.0.0), and no runtime minimum moved. What changes with them:
   - **The customer console's CSS is built by the same compiler as the operator console's.** With
     `@tailwindcss/vite` 4.3.5 the copy of `tailwindcss` 4.3.3 nested under it goes, and `web/client` compiles with
     `tailwindcss` 4.3.5 and `lightningcss` 1.33.0, as `web/admin` already does. The built CSS is 47 bytes smaller:
@@ -623,8 +624,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     navigation is not allowed". Neither console navigates the router to another origin (external links are
     plain `<a href>`; the operator console's docs page hands only `/docs` links to the router).
   - **`shadcn` 4.23.1 is the CLI only**: the `shadcn/tailwind.css` both consoles import is identical to the one
-    of the previous versions. In `web/client` the CLI no longer pulls in the MCP SDK, `express`, `hono` and their
-    dependencies (77 fewer packages in the lockfile), and `npm audit` goes from 6 moderate findings in
+    of the previous versions. In `web/client` the CLI moves from `@modelcontextprotocol/sdk` 1.x to the MCP SDK 2
+    packages `@modelcontextprotocol/server` and `@modelcontextprotocol/core`, as in `web/admin` already, and no
+    longer pulls in `express`, `hono` and their dependencies (77 fewer packages in the lockfile); `minimatch` 11
+    brings `@isaacs/nonrecursive-glob-match` to both consoles. `npm audit` goes from 6 moderate findings in
     `web/client` and 4 in `web/admin` to none; all of them were in the CLI's dependencies, none in the built
     console.
   - **`@axe-core/playwright` 4.14.1 brings `axe-core` 4.14.1** to the operator console's accessibility test
