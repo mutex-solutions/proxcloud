@@ -171,7 +171,7 @@ class ReleaseContractTests(unittest.TestCase):
     def test_image_and_app_chart_publication_validate_before_effects(self):
         build = read_yaml(".github/workflows/docker.yml")["jobs"]["build"]["steps"]
         compute = next(step for step in build if step.get("id") == "meta")
-        push = next(step for step in build if step.get("name") == "Build and push")
+        push = next(step for step in build if step.get("name") == "Build")
         self.assertLess(build.index(compute), build.index(push))
         self.assertIn('if [ "$GITHUB_REF_TYPE" = "tag" ]; then', compute["run"])
         self.assertIn('python3 .github/scripts/release_policy.py >> "$GITHUB_OUTPUT"', compute["run"])
@@ -188,6 +188,42 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertEqual(package["env"]["RELEASE_VERSION"], "${{ steps.policy.outputs.version }}")
         self.assertIn('--app-version "$RELEASE_TAG"', package["run"])
         self.assertNotIn("${{", package["run"])
+
+    def test_images_are_fresh_and_scanned_before_the_push(self):
+        # A cached `RUN apk upgrade` layer shipped fixed OpenSSL CVEs in v0.13.0-rc.1 that security-scan.yml, built
+        # without the cache, never saw: the final stage is never cached, and what is pushed passed the same gate.
+        ci_changes = load_module("ci_changes", ".github/scripts/ci_changes.py")
+        build = read_yaml(".github/workflows/docker.yml")["jobs"]["build"]
+        steps, names = build["steps"], [step.get("name") for step in build["steps"]]
+        image = steps[names.index("Build")]["with"]
+        self.assertEqual((image["pull"], image["no-cache-filters"], image["load"]), (True, "runtime", True))
+        self.assertNotIn("push", image)
+        published = {dockerfile for dockerfile, _, _, name in ci_changes.IMAGES.values() if name}
+        self.assertEqual(len(published), 4)  # web/Dockerfile builds both consoles
+        for dockerfile in published:
+            froms = re.findall(r"^FROM (.+)$", (ROOT / dockerfile).read_text(encoding="utf-8"), re.MULTILINE)
+            self.assertTrue(froms[-1].endswith(" AS runtime"), dockerfile)
+        # The Trivy release and the commands of security-scan.yml, the scanned image ID, then login and push.
+        scan_workflow = read_yaml(".github/workflows/security-scan.yml")
+        trivy = lambda env: {k: v for k, v in env.items() if k.startswith("TRIVY_")}
+        self.assertEqual(len(trivy(build["env"])), 4)
+        self.assertEqual(trivy(build["env"]), trivy(scan_workflow["env"]))
+        reference = {step.get("name"): step.get("run") for step in scan_workflow["jobs"]["scan"]["steps"]}
+        for name in ("Download and verify official Trivy release before extracting binary",
+                     "Download fresh vulnerability database"):
+            self.assertEqual(steps[names.index(name)]["run"], reference[name])
+        scan = "Scan actual local image including unfixed vulnerabilities"
+        self.assertEqual(steps[names.index(scan)]["run"].replace('"$LOCAL_IMAGE"', '"security-scan:${SOURCE_SHA}"'),
+                         reference[scan])
+        gate = "Fail closed on malformed reports, stale DB, EOL, or fixable HIGH/CRITICAL"
+        self.assertIn('--expected-image-id "$(<result/image-id.txt)" result/scan.json', steps[names.index(gate)]["run"])
+        self.assertNotIn("if", steps[names.index(gate)])
+        login, push = names.index("Log in to ghcr.io"), names.index("Push the scanned image")
+        self.assertLess(names.index("Build"), names.index(scan))
+        self.assertLess(names.index(scan), names.index(gate))
+        self.assertLess(names.index(gate), login)
+        self.assertLess(login, push)
+        self.assertEqual(steps[push]["run"], 'docker push "$LOCAL_IMAGE"')
 
     def test_images_and_release_wait_for_the_bom_gate(self):
         jobs = read_yaml(".github/workflows/docker.yml")["jobs"]

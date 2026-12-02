@@ -10,6 +10,11 @@ name: docker
 #                     tag `dev-<short-sha>`, or `dev-<image_tag>` if a suffix is given.
 #                     Use it to deploy a PR branch to the test environment.
 #
+# Every image is built, loaded and scanned with the Trivy release and gate of security-scan.yml
+# (check_scan_report.py) before it is pushed: a blocking finding fails that image's leg before its push, and
+# then no GitHub Release is created. The final stage of each Dockerfile (`runtime`) is never taken from the
+# build cache, so its OS packages are those of the day of the build.
+#
 # On a `v*` tag, once every image is built the `release` job creates the
 # matching GitHub Release (the chart is published in parallel by helm.yml). Its
 # notes are the CHANGELOG.md section for that version (if present) followed by
@@ -115,6 +120,16 @@ jobs:
     permissions:
       contents: read
       packages: write
+    env:
+      IMAGE_REF: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
+      # The Trivy release of security-scan.yml (test_release_policy.py keeps the pins and the scan equal).
+      TRIVY_VERSION: '0.76.2'
+      TRIVY_SHA256: bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
+      TRIVY_NO_PROGRESS: 'true'
+      TRIVY_DISABLE_VEX_NOTICE: 'true'
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
@@ -128,14 +143,6 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
-
-      - name: Log in to ghcr.io
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Compute tag
         id: meta
@@ -160,14 +167,26 @@ jobs:
             echo "tag=dev-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build and push
+      # Built and loaded here, scanned with the gate of security-scan.yml, and only then pushed: the image pushed is
+      # the one that passed the scan (the gate checks the scanned image ID).
+      - name: Build
         uses: docker/build-push-action@v7
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
-          push: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
-          tags: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}:${{ steps.meta.outputs.tag }}
+          tags: ${{ env.IMAGE_REF }}:${{ steps.meta.outputs.tag }}
           build-args: ${{ matrix.build-args }}
+          load: true
+          provenance: false
+          # Fresh OS packages in every build, the tag's included. The final stage of each Dockerfile is named
+          # `runtime` and is never taken from the cache: its `apk upgrade` and its base image (pulled again) are
+          # those of the day of the build. The cache had kept the `RUN apk upgrade` layer of proxcloud-api and the
+          # whole proxcloud-sandbox-runtime image across builds, v0.13.0-rc.1 included: an OpenSSL with two fixed
+          # HIGH CVEs (CVE-2026-124709, CVE-2026-107494) that security-scan.yml, which builds with --pull and no
+          # cache, never saw. Only proxcloud-sandbox-runtime (mode=max below) still takes its build stages from the
+          # cache; the four mode=min images cached nothing but their final stage, so they now build every stage.
+          pull: true
+          no-cache-filters: runtime
           # The BuildKit layer cache, in the repository's Actions cache (10 GB, least recently used evicted
           # first). Three rules, measured in #516 (docs/ci-release.md, "The build cache of the product images"):
           # - One scope per image. The legs of this matrix shared the default scope, and a scope holds the
@@ -181,10 +200,81 @@ jobs:
           #   and a build of a pinned commit, 46 seconds) no source of ours changes. The four others write
           #   mode=min (the layers of the final image): what mode=max adds for them is the Go module and npm
           #   downloads (137 to 201 MB each), which take as long to fetch from the cache as to download
-          #   again, and the compile, which every source change rebuilds. A build whose sources did not
-          #   change is taken from the cache whole in both modes.
+          #   again, and the compile, which every source change rebuilds.
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: ${{ github.ref == 'refs/heads/main' && format('type=gha,mode={0},scope={1}', matrix.image == 'proxcloud-sandbox-runtime' && 'max' || 'min', matrix.image) || '' }}
+
+      - name: Record the built image
+        env:
+          IMAGE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p result tools
+          printf 'TRIVY_CACHE_DIR=%s/docker-trivy\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'LOCAL_IMAGE=%s:%s\n' "$IMAGE_REF" "$IMAGE_TAG" >> "$GITHUB_ENV"
+          printf '%s\n' "$GITHUB_SHA" > result/source-sha.txt
+          docker image inspect "$IMAGE_REF:$IMAGE_TAG" --format '{{.Id}}' > result/image-id.txt
+
+      - name: Download and verify official Trivy release before extracting binary
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --retry 3 \
+            --proto '=https' --proto-redir '=https' \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" \
+            --output tools/trivy.tar.gz
+          test "$(stat -c %s tools/trivy.tar.gz)" = 52714130
+          printf '%s  %s\n' "$TRIVY_SHA256" tools/trivy.tar.gz | sha256sum --check --strict
+          tar xzf tools/trivy.tar.gz -C tools trivy
+          tools/trivy --version > result/trivy-version.txt
+
+      - name: Download fresh vulnerability database
+        run: |
+          set -euo pipefail
+          tools/trivy image --config '' --ignorefile '' --disable-telemetry \
+            --skip-version-check --download-db-only
+          cp "$TRIVY_CACHE_DIR/db/metadata.json" result/db-metadata.json
+          python3 .github/scripts/check_scan_report.py --db-metadata result/db-metadata.json
+
+      - name: Scan actual local image including unfixed vulnerabilities
+        run: |
+          set -euo pipefail
+          tools/trivy image --config '' --ignorefile '' --disable-telemetry \
+            --skip-version-check --ignore-unfixed=false --exit-on-eol 1 \
+            --image-src docker --platform linux/amd64 \
+            --scanners vuln --skip-db-update --severity HIGH,CRITICAL \
+            --exit-code 0 --format json --output result/scan.json \
+            "$LOCAL_IMAGE"
+
+      # The owner policy of security-scan.yml, unchanged: a blocking finding fails the leg before the push, and the
+      # release job, which needs every leg, creates no GitHub Release.
+      - name: Fail closed on malformed reports, stale DB, EOL, or fixable HIGH/CRITICAL
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/check_scan_report.py \
+            --db-metadata result/db-metadata.json \
+            --expected-image-id "$(<result/image-id.txt)" result/scan.json
+
+      - name: Preserve reports even when scan or gate fails
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docker-scan-${{ matrix.image }}-${{ github.sha }}
+          path: result/
+          if-no-files-found: error
+          retention-days: 3
+
+      # The registry login comes after the gate: the build and the scan never see a registry credential.
+      - name: Log in to ghcr.io
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push the scanned image
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        run: docker push "$LOCAL_IMAGE"
 
   # ---- tag v*: create the GitHub Release once every image is built -----------
   # Runs only for a tag push and only after every `build` matrix leg succeeds,

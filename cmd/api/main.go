@@ -675,11 +675,16 @@ func run() error {
 	// A project moving to another paying profile is settled on both by the charge job, in the move's own
 	// transaction (billingjob.Service.MoveProject). Native only: under the external provider the bills
 	// are that service's, and the move stays the plain write it was.
+	// The same for an organization re-pointed at another profile: its projects with no profile of their own move with it.
 	var billingMove project.BillingMover
+	var orgMove project.OrganizationMover
 	if cfg.Billing.Provider != billingprovider.External {
 		billingMove = chargeJob.MoveProject
+		orgMove = chargeJob.MoveOrganization
 	}
 	projectH.SetBillingMover(billingMove)
+	projectH.SetOrganizationMover(orgMove)
+	adminAPIH.SetOrganizationMove(projectH.MoveOrganizationBilling)
 	// Month-end cost forecast on the cost-info reads: the charge job's own resolution and rating,
 	// read-only (billing/forecast.go), cached 60 s per profile with one resolution in flight and a
 	// 3 s bound, so a cost-info request is not a charge pass. Resolution is local under both
@@ -811,8 +816,9 @@ func run() error {
 	// Live per-project cloud legs for the admin project + cloud-resource mutations:
 	// PVE suspend/resume, scoped sync, project bootstrap.
 	adminH.SetProjectCloudOps(&admin.ProjectCloudOps{
-		HoldForMove: projectH.HoldForOperatorMove,
-		BillingMove: billingMove,
+		HoldForMove:      projectH.HoldForOperatorMove,
+		BillingMove:      billingMove,
+		MoveOrganization: projectH.MoveOrganizationBilling,
 		PauseServers: func(ctx context.Context, projectID string, pause bool) error {
 			p, err := projectRepo.FindByID(ctx, projectID)
 			if err != nil {

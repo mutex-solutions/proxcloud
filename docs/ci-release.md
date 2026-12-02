@@ -18,7 +18,7 @@ artifacts and later controlled PVE template canaries remain separate steps. Read
 |---|---|---|
 | `test.yml` | PRs targeting `main` (only the jobs the changed files can affect: [What runs when](#what-runs-when)); pushes to `main` | Hosted Go unit/integration tests, both SPA build/smoke tests, installer syntax/tests, credential-free Packer validation and offline image-pipeline tests, naming gates. Not triggered by release tags. |
 | `security-scan.yml` | PRs targeting `main` (only the scans the changed files can affect: [What runs when](#what-runs-when)); pushes to `main`; daily schedule; manual dispatch | Exact-head Trivy 0.76.2 scans of lockfiles, six local product images, eleven non-GPU template outputs, thirteen raw upstream bases (report-only) and a nondefault controlled-base prototype; required `security-gate` job and a PR summary comment. Nothing is pushed. Not triggered by release tags. |
-| `docker.yml` | PRs to `main`, `main` pushes, `v*` tags, manual dispatch | Job `bom-verify` runs first; on a tag it is the [platform BOM release gate](#platform-bom-verification-and-release-gate) and the builds wait for it. PRs build, without pushing, those of the five images whose sources they change ([What runs when](#what-runs-when)). Image-relevant `main` pushes publish `dev-<7-char-sha>`; docs/chart-only changes can skip. Tags publish exact image tags; manual dispatch pushes `dev-<sha>` or `dev-<suffix>`. Hosted runner. |
+| `docker.yml` | PRs to `main`, `main` pushes, `v*` tags, manual dispatch | Job `bom-verify` runs first; on a tag it is the [platform BOM release gate](#platform-bom-verification-and-release-gate) and the builds wait for it. PRs build, without pushing, those of the five images whose sources they change ([What runs when](#what-runs-when)). Image-relevant `main` pushes publish `dev-<7-char-sha>`; docs/chart-only changes can skip. Tags publish exact image tags; manual dispatch pushes `dev-<sha>` or `dev-<suffix>`. Every image is scanned with the gate of `security-scan.yml` before it is pushed ([the build cache](#the-build-cache-of-the-product-images)). Hosted runner. |
 | `helm.yml` | Chart-path PRs to `main`; app or managed-chart tags | PR lint/render only. App `v*` publishes `proxcloud`; `database-cluster-v*`, `proxmox-kamaji-cluster-v*`, `proxcloud-platform-v*` and `proxcloud-sandbox-v*` publish their independent charts. Hosted runner; no publication on ordinary merge. |
 | `charts-mirror.yml` | PRs to `main` that touch the mirror manifest, the BOM, the script or its tests; `charts-mirror-v*` tags | PR runs the script's tests and a dry run with a read-only token: every third-party chart of the BOM is fetched, verified against its pin and packaged, nothing is pushed. A tag on a commit of `main` pushes each chart version that [the chart mirror](#chart-mirror) definitely does not serve yet to `ghcr.io/mutex-solutions/charts-mirror`, does not push over a served version, and records the digests. That is a rule of the script, not of the registry; see [limits of the gate](#limits-of-the-gate). Hosted runner. |
 | `bom-verify.yml` | PRs to `main` that touch `deploy/platform/**` or the script; weekly schedule; manual dispatch | Compares every pin of the platform BOM, and of each [previous BOM](#previous-boms), with its registry by anonymous pull. Read-only token, no secret, nothing is pushed. Hosted runner. |
@@ -132,7 +132,8 @@ database, so a new CVE in a sandbox template showed up on the next pull request 
   while it is open (job `full-scan-issue`, the only job with `issues: write`; it runs no
   repository file). A person closes the issue. **It blocks nothing**: no pull request and no
   `v*` tag waits for a green full scan. `docker.yml` does not read the scan result on a tag,
-  and `security-scan.yml` has never run on tags.
+  and `security-scan.yml` has never run on tags; `docker.yml` scans each image it is about to
+  push itself, with the same Trivy release and gate (below).
 - a full scan of `main` is not cancelled by the next merge: the next one waits for it. Pull
   request runs still cancel their older run.
 - `sandbox-templates.yml` rebuilds and republishes the templates weekly, but it does not scan
@@ -197,7 +198,7 @@ Building them locally: [CONTRIBUTING.md](../CONTRIBUTING.md#the-guest-images-of-
 
 `docker.yml` keeps BuildKit layers of the five images in the repository's Actions cache
 (`type=gha`). GitHub keeps 10 GB per repository and evicts the least recently used
-entries first. Three rules, measured in #516:
+entries first. Five rules; the first three were measured in #516:
 
 - **Only a run on `main` writes; every run reads.** An entry belongs to the ref that
   wrote it: a pull request reads its own entries and those of `main`, a tag reads its
@@ -220,11 +221,34 @@ entries first. Three rules, measured in #516:
   every source change). The downloads take as long to fetch from the cache (10 to 13
   seconds) as to run again (4 to 12 seconds).
 
-What to expect: a build whose sources did not change since `main` last built the image
-is taken from the cache whole (3 to 9 seconds a leg, in both modes); a build whose
-sources changed compiles again (16 to 79 seconds a leg), as it did before. A pull
-request that changes a Dockerfile, `go.mod` or a lockfile finds less, and one opened
-after an eviction finds nothing: the cache makes a build faster, never different.
+- **The final stage is never taken from the cache.** The last stage of each Dockerfile
+  is named `runtime`, and the build passes `no-cache-filters: runtime` and `pull: true`:
+  its base image is resolved again and its `apk upgrade` runs again in every build, tags
+  included. Until this rule the cache kept the `RUN apk upgrade` layer of
+  `proxcloud-api` and the whole `proxcloud-sandbox-runtime` image across builds:
+  `v0.13.0-rc.1` and the `dev-` images of `main` after it shipped `libssl3`/`libcrypto3`
+  3.5.9-r1 (CVE-2026-124709 and CVE-2026-107494, high, both fixed), while
+  `security-scan.yml`, which builds with `--pull` and no cache, scanned fresh packages
+  and passed. Only `proxcloud-sandbox-runtime` (`mode=max`) still takes its build stages
+  (envd, the Go compile) from the cache; the four `mode=min` images cached nothing but
+  their final stage, so they now run every stage in every build.
+- **Scanned before it is pushed.** Each leg loads its image (`load: true`, no
+  provenance attestation, so the registry gets a single-platform manifest), scans it
+  with the Trivy release and the commands of `security-scan.yml`, and runs
+  `check_scan_report.py` with the scanned image ID. A blocking finding fails the leg
+  before the registry login and the push, and the `release` job, which needs every leg,
+  creates no GitHub Release. The other legs of a tag still push their images: the
+  matrix does not wait for every scan before the first push. The reports are kept for
+  three days (artifact `docker-scan-<image>-<sha>`).
+
+What to expect: `proxcloud-sandbox-runtime` takes its build stages from the cache and
+runs only its final stage again; the four other images compile in every build, which a
+build whose sources changed did before too (16 to 79 seconds a leg). The scan adds about
+10 seconds a leg (Trivy and database downloads, the scan). Measured on the pull request
+that made this change: 45 to 108 seconds a leg in all, against 19 to 91 seconds on the
+last run of `main` before it. A pull request that changes a Dockerfile, `go.mod` or a
+lockfile finds less in the cache, and one opened after an eviction finds nothing: the
+cache makes a build faster, never different.
 `security-scan.yml`, `helm.yml` and the template and VM image workflows keep no build
 cache. The two guest images of the load balancer tests (above) follow the same rule.
 
@@ -2478,8 +2502,9 @@ replaces the whole body, the generated list included), not by a workflow.
 The workflows currently **do not** provide a single atomic release gate:
 
 - Docker publication, `test.yml` and `security-scan.yml` are independent. Tag
-  pushes run neither tests nor scans; the only check they run before the image
-  builds is the platform BOM gate above. Choose an exact commit whose tests and
+  pushes run no tests and not `security-scan.yml`; the checks they run are the
+  platform BOM gate above, before the image builds, and the image scan of
+  `docker.yml`, before each push. Choose an exact commit whose tests and
   security gate completed successfully.
 - GitHub Release creation waits for all five image builds, but not for the
   separate Helm publication workflow (which runs the platform BOM gate itself). Verify both before telling users to install.

@@ -270,39 +270,114 @@ func (s *Service) MoveProject(ctx context.Context, projectID string, write func(
 		if err != nil || toID == fromID {
 			return err
 		}
-		ids := make([]string, 0, 2)
-		for _, id := range []string{fromID, toID} {
-			if id != "" {
-				ids = append(ids, id)
-			}
-		}
-		sort.Strings(ids)
-		for _, id := range ids {
-			if err := s.d.DB.LockXact(ctx, pricing.ProfileLockKey(id)); err != nil {
-				return err
-			}
-		}
-		side := func(profileID string, p *project.Project, start bool) error {
-			if profileID == "" {
-				return nil
-			}
-			profile, err := s.d.Billing.FindByID(ctx, profileID)
-			if err != nil || !passed(profile) {
-				return err
-			}
-			err = s.chargeProjectAt(ctx, profile, p, at, start)
-			if errors.Is(err, pricing.ErrChargeReconciliation) {
-				slog.Error("project move: a billing cycle needs reconciliation, this side of the move was not settled",
-					"alert", "project_move_unsettled", "projectId", projectID, "billingProfileId", profileID, "joining", start, "at", at)
-				return nil
-			}
+		return s.settleMove(ctx, at, fromID, toID, []project.Project{*before})
+	})
+}
+
+// MoveOrganization is MoveProject for a change of the profile an organization pays with. write re-points the organization,
+// and every project of it with no profile of its own moves with it: each is settled as MoveProject settles one, in the same
+// transaction, under the same two locks. Without it the profile joined opened each item at the start of the month (or the
+// resource's creation) and billed the month to date a second time, and the profile left never billed the hour in progress.
+func (s *Service) MoveOrganization(ctx context.Context, orgID string, write func(ctx context.Context) error) error {
+	enabled, err := s.billingEnabled(ctx)
+	if err != nil {
+		return err
+	}
+	if !enabled || s.d.DB == nil {
+		return write(ctx)
+	}
+	before, err := s.d.Orgs.FindByID(ctx, orgID)
+	if err != nil {
+		return err
+	}
+	if before == nil {
+		return write(ctx)
+	}
+	if err := s.Prepare(ctx); err != nil {
+		return err
+	}
+	at := s.d.Now().UTC()
+	return s.d.DB.WithTx(ctx, func(ctx context.Context) error {
+		// Read before the write, as MoveProject reads its project: a project the hold disables in the write was being rated
+		// on the profile left until the move, and is charged there.
+		all, err := s.d.Projects.ListByOrganizationID(ctx, orgID)
+		if err != nil {
 			return err
 		}
-		if before.IsEnabled() {
-			if err := side(fromID, before, false); err != nil {
+		if err := write(ctx); err != nil {
+			return err
+		}
+		after, err := s.d.Orgs.FindByID(ctx, orgID)
+		if err != nil || after == nil || after.BillingProfileID == before.BillingProfileID {
+			return err
+		}
+		moved := all[:0]
+		for _, p := range all {
+			if p.BillingProfileID == "" {
+				moved = append(moved, p)
+			}
+		}
+		return s.settleMove(ctx, at, before.BillingProfileID, after.BillingProfileID, moved)
+	})
+}
+
+// settleMove settles projects that changed paying profile at `at`, inside the transaction of the write that moved them: it
+// takes both profiles' locks (in sorted order), charges each project that was being rated on the profile it left up to the
+// move, and starts each on the profile it joined at the move. A profile no charge passes over (NEW, SKIP, none) has nothing
+// to settle.
+func (s *Service) settleMove(ctx context.Context, at time.Time, fromID, toID string, moved []project.Project) error {
+	ids := make([]string, 0, 2)
+	for _, id := range []string{fromID, toID} {
+		if id != "" {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		if err := s.d.DB.LockXact(ctx, pricing.ProfileLockKey(id)); err != nil {
+			return err
+		}
+	}
+	load := func(id string) (*billing.BillingProfile, error) {
+		if id == "" {
+			return nil, nil
+		}
+		profile, err := s.d.Billing.FindByID(ctx, id)
+		if err != nil || !passed(profile) {
+			return nil, err
+		}
+		return profile, nil
+	}
+	from, err := load(fromID)
+	if err != nil {
+		return err
+	}
+	to, err := load(toID)
+	if err != nil {
+		return err
+	}
+	side := func(profile *billing.BillingProfile, p *project.Project, start bool) error {
+		if profile == nil {
+			return nil
+		}
+		err := s.chargeProjectAt(ctx, profile, p, at, start)
+		if errors.Is(err, pricing.ErrChargeReconciliation) {
+			slog.Error("project move: a billing cycle needs reconciliation, this side of the move was not settled",
+				"alert", "project_move_unsettled", "projectId", p.ID, "billingProfileId", profile.ID, "joining", start, "at", at)
+			return nil
+		}
+		return err
+	}
+	for i := range moved {
+		p := &moved[i]
+		if p.IsEnabled() {
+			if err := side(from, p, false); err != nil {
 				return err
 			}
 		}
-		return side(toID, after, true)
-	})
+		if err := side(to, p, true); err != nil {
+			return err
+		}
+	}
+	return nil
 }
