@@ -102,8 +102,8 @@ jobs:
   # three shards on three runners. The -run / -skip patterns partition the names that start with TestLB by
   # construction (a name with UDPStopStart; a name with UDP; every other one), so a new guest test always lands in
   # exactly one shard; the plain TestLBCertificateRoutes runs in `other` too, and in go-test. `expect` is the shard's
-  # list: the shard fails unless every test on it passed, so a pattern that matches nothing, or a UDP test that
-  # skips, cannot turn it green. .github/scripts/tests/test_go_test_split.py (job installer) fails when a guest file
+  # list: the shard fails unless every test on it passed with no subtest skipped, so a pattern that matches nothing,
+  # or a UDP test that skips (inside its per-distribution subtests), cannot turn it green. .github/scripts/tests/test_go_test_split.py (job installer) fails when a guest file
   # holds a test whose name does not start with TestLB, when a guest test matches no shard or two, and when a list
   # is not exactly the guest tests its shard runs. TestLBApplianceUDPStopStart loops 120 stops and starts of the UDP
   # service in each of two guests (about 10 minutes): that count is the evidence of the fix of #477 and is not

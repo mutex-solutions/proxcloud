@@ -21,8 +21,8 @@ and rules: [README.md](README.md#maintenance-rule).
 - `test/integration/lb_{appliance,guest,keepalived,lone,tls,udp,udp_before_listener,udp_changes,udp_stop_start}_test.go`:
   build constraint `integration && guest`; `lb_guest_test.go` holds the guests' helpers and no test.
 - `.github/scripts/go_test_report.py` (new): reads `go test -json`, prints a failed test with its output when it
-  ends, the package lines, the 20 slowest tests and the passed and skipped tests; exits 1 on a failure, when no test
-  passed, or when a test of `--expect` did not pass.
+  ends, the package lines, the 20 slowest tests by wall time and the passed tests and skipped tests and subtests;
+  exits 1 on a failure, when no test passed, or when a test of `--expect` did not pass or a subtest of it skipped.
 - `.github/scripts/tests/test_go_test_split.py` (new, job `installer`): guest files hold only `TestLB` tests and sit
   in `test/integration`; every guest test matches exactly one shard and is on that shard's list; `go-guest` requires
   IPVS; every `go test` goes through the report script under `pipefail`; budgets; cancel only on pull requests; the

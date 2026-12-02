@@ -483,19 +483,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `guest` on the files of the nine real-guest load balancer tests; no product code, no test removed or shortened).
   `go-test` ran every Go test one after the other in about 41 minutes, 30 of them the nine load balancer tests that
   boot systemd guests, and every pull request round waited for it. Now three jobs run side by side
-  ([docs/ci-release.md](docs/ci-release.md#the-go-test-jobs)): `go-test` (units, the integration tests that start
-  no guest, `cmd/api`), `go-guest` (the guest tests, build tags `integration && guest`, in three shards whose
-  `-run` / `-skip` patterns cover every `TestLB` name exactly once: `UDPStopStart`, the other `UDP` tests, the rest)
-  and `go-platform` (`internal/platform/project` and `admin`). A shard cannot turn green with nothing tested: it
-  fails unless every test on its list passed, a runner without IPVS fails `go-guest` instead of skipping the UDP
-  tests (`LB_UDP_REQUIRE_IPVS=1` always), and a script test fails when a guest file holds a test whose name does not
-  start with `TestLB` or a guest test is in no shard or two. Every `go test` of `test.yml` runs with `-json` through
-  a script that prints a failure when the test ends (a 0.15 s failure was reported after 35 minutes) and the 20
-  slowest tests at the end; every job of `test.yml` fails after 20 minutes, and a job that no longer fits gets
-  another shard: `TestLBApplianceUDPStopStart` keeps its 120 stop/start cycles. `test.yml` and `docker.yml` cancel
-  the older run of a pull request when a new commit is pushed; runs of `main`, tags and manual runs are never
-  cancelled. `make test-integration` still runs every test of `test/integration`; `-tags=integration` alone now
-  leaves the guest tests out.
+  ([docs/ci-release.md](docs/ci-release.md#the-go-test-jobs)): `go-test` (units, the integration tests that start no
+  guest, `cmd/api`), `go-guest` (the guest tests, build tags `integration && guest`, in three shards whose `-run` /
+  `-skip` patterns cover every `TestLB` name exactly once: `UDPStopStart`, the other `UDP` tests, the rest) and
+  `go-platform` (`internal/platform/project` and `admin`). A shard cannot turn green with nothing tested: it fails
+  unless every test on its list passed with no subtest skipped, a runner without IPVS fails `go-guest` instead of
+  skipping the UDP tests (`LB_UDP_REQUIRE_IPVS=1` always), and a script test fails when a guest file holds a test
+  whose name does not start with `TestLB` or a guest test is in no shard or two. Every `go test` of `test.yml` runs
+  with `-json` through a script that prints a failure when the test ends (a 0.15 s failure was reported after 35
+  minutes) and the 20 slowest tests at the end; every job of `test.yml` fails after 20 minutes, and a job that no
+  longer fits gets another shard: `TestLBApplianceUDPStopStart` keeps its 120 stop/start cycles. `test.yml` and
+  `docker.yml` cancel the older run of a pull request when a new commit is pushed; runs of `main`, tags and manual
+  runs are never cancelled. `make test-integration` still runs every test of `test/integration`; `-tags=integration`
+  alone now leaves the guest tests out.
 
 - **Consoles: Terminal consistency pass over the pages.** Page-level leftovers of the old look are gone in both
   consoles: soft corner radii, card shadows, blur and gradient on the sign-in and docs pages, and hard-coded amber,

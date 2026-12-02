@@ -113,8 +113,10 @@ def run_report(lines, *args):
     return code, out.getvalue()
 
 
-def event(action, test="", elapsed=None, output=None, package="example.com/p"):
+def event(action, test="", elapsed=None, output=None, package="example.com/p", time=None):
     fields = {"Action": action, "Package": package}
+    if time:
+        fields["Time"] = time
     if test:
         fields["Test"] = test
     if elapsed is not None:
@@ -152,10 +154,33 @@ class ReportTests(unittest.TestCase):
                  event("pass", elapsed=3.0)]
         code, out = run_report(lines, "--expect", "TestLBApplianceUDP TestLBApplianceUDPChanges")
         self.assertEqual(code, 1)
-        self.assertIn("TestLBApplianceUDP is in this job's expected list and did not pass", out)
+        self.assertIn("TestLBApplianceUDP is in this job's expected list and it did not pass", out)
         self.assertIn("lb_udp_test.go:190: no IPVS", out)  # the reason of a skip is in the summary
         code, _ = run_report(lines[3:], "--expect", "TestLBApplianceUDPChanges")
         self.assertEqual(code, 0)
+
+    def test_a_skipped_subtest_fails_an_expected_test(self):
+        # The UDP tests skip inside their per-distribution subtests: the top-level test still says PASS.
+        lines = [event("run", "TestLBApplianceUDP"), event("run", "TestLBApplianceUDP/debian:trixie"),
+                 event("output", "TestLBApplianceUDP/debian:trixie", output="    lb_udp_test.go:196: no IPVS\n"),
+                 event("skip", "TestLBApplianceUDP/debian:trixie", 0.5),
+                 event("pass", "TestLBApplianceUDP", 0.6), event("pass", elapsed=1.0)]
+        code, out = run_report(lines, "--expect", "TestLBApplianceUDP")
+        self.assertEqual(code, 1)
+        self.assertIn("TestLBApplianceUDP is in this job's expected list and a subtest of it skipped", out)
+        self.assertIn("TestLBApplianceUDP/debian:trixie\n    lb_udp_test.go:196: no IPVS", out)
+        self.assertEqual(run_report(lines)[0], 0)  # without --expect a skipped subtest is reported, not failed
+
+    def test_a_test_takes_its_wall_time(self):
+        # The parent of parallel subtests reports an Elapsed of about 0; its subtests ran for ten minutes.
+        code, out = run_report([
+            event("run", "TestLBApplianceUDPStopStart", time="2026-12-02T18:16:00.123456789Z"),
+            event("pass", "TestLBApplianceUDPStopStart", 0.0, time="2026-12-02T18:26:00.123456789Z"),
+            event("run", "TestQuick", time="2026-12-02T18:26:00Z"), event("pass", "TestQuick", 1.0, time="2026-12-02T18:26:01Z"),
+            event("pass", elapsed=601.0),
+        ])
+        self.assertEqual(code, 0)
+        self.assertIn("600.0s  pass  example.com/p TestLBApplianceUDPStopStart", out)
 
     def test_a_package_that_dies_prints_its_running_tests(self):
         code, out = run_report([

@@ -163,15 +163,18 @@ about 41 minutes, 30 of them the nine real-guest load balancer tests):
   not exactly the guest tests it runs. The plain `TestLBCertificateRoutes` also matches the
   pattern of `other` and runs there as well as in `go-test`.
 - **A shard cannot turn green with nothing tested.** Each shard passes its `expect` list to the
-  report script, which fails unless every test on it passed: a pattern that matches nothing, or a
-  test that skips, fails the shard. In `go-guest` a runner whose kernel has no IPVS fails the job
+  report script, which fails unless every test on it passed with no subtest skipped: a pattern
+  that matches nothing, a test that skips, or a test whose subtests skip (the UDP tests skip
+  inside their per-distribution subtests, and their top-level test still says PASS) fails the
+  shard. In `go-guest` a runner whose kernel has no IPVS fails the job
   at `sudo modprobe ip_vs`, and `LB_UDP_REQUIRE_IPVS=1` is set for every shard, so the UDP tests
   fail instead of skipping. The guest tests run with `-count=1`, never from the test cache.
 - **Failures early, times at the end.** Every `go test` of `test.yml` runs with `-json` through
   `.github/scripts/go_test_report.py`: it prints a failed test with its output when the test
   ends (not when its package ends, which for `test/integration` was half an hour later), the
-  package lines as before, the 20 slowest tests, and in two collapsed groups the tests that
-  passed and the tests that skipped with their reason. A command in which no test passed fails.
+  package lines as before, the 20 slowest tests (by wall time, so a test with parallel subtests
+  shows its real length), and in two collapsed groups the tests that passed and the tests and
+  subtests that skipped, with their reason. A command in which no test passed fails.
 - **A time budget.** Every job of `test.yml` has `timeout-minutes` of 20 or less, and the Go
   commands with the long tests stop at `-timeout 17m`, which prints the test still running. A
   job that no longer fits gets another job or shard. A loop of a race test is never shortened to
