@@ -228,7 +228,9 @@ class ClassifyTests(unittest.TestCase):
         tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files"], check=True, capture_output=True, text=True).stdout.splitlines()
         unknown = {p for p in tracked if not any(pattern.match(p) for _, pattern, _ in ci.RULES)}
         self.assertEqual(unknown, {".codegraph/.gitignore", ".dockerignore", ".env.example", ".gitattributes",
-                                   ".githooks/pre-commit", ".gitignore", "Makefile", "docker-compose.yml"},
+                                   ".githooks/pre-commit", ".gitignore", "Makefile", "docker-compose.yml",
+                                   # The README's tour clip and its still: rarely changed, so a full run is fine.
+                                   "docs/assets/proxcloud-tour.gif", "docs/assets/proxcloud-tour.png"},
                          "a tracked path is in no row of RULES in ci_changes.py (or a listed one is gone). A pull request "
                          "that changes such a path runs every job. Give it a row in RULES, or add it to this list.")
 
