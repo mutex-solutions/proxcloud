@@ -103,9 +103,10 @@ jobs:
   # construction (a name with UDPStopStart; a name with UDP; every other one), so a new guest test always lands in
   # exactly one shard; the plain TestLBCertificateRoutes runs in `other` too, and in go-test. `expect` is the shard's
   # list: the shard fails unless every test on it passed with no subtest skipped, so a pattern that matches nothing,
-  # or a UDP test that skips (inside its per-distribution subtests), cannot turn it green. .github/scripts/tests/test_go_test_split.py (job installer) fails when a guest file
-  # holds a test whose name does not start with TestLB, when a guest test matches no shard or two, and when a list
-  # is not exactly the guest tests its shard runs. TestLBApplianceUDPStopStart loops 120 stops and starts of the UDP
+  # or a UDP test that skips (inside its per-distribution subtests), cannot turn it green.
+  # .github/scripts/tests/test_go_test_split.py (job installer) fails when a guest file holds a test, fuzz test or
+  # example whose name does not start with TestLB, when a guest test matches no shard or two, and when a list is not
+  # exactly the guest tests its shard runs. TestLBApplianceUDPStopStart loops 120 stops and starts of the UDP
   # service in each of two guests (about 10 minutes): that count is the evidence of the fix of #477 and is not
   # lowered to fit the budget; a shard that cannot finish in 20 minutes is split.
   go-guest:
@@ -157,9 +158,10 @@ jobs:
       # installs the distribution's current packages again and a later run takes the layer from the cache.
       # Only a push to main writes the cache, and of its three shards only `other`: every run reads that one entry,
       # which keeps it in use, and a pull request adds nothing of its own to the repository's 10 GB, of which GitHub
-      # evicts the least recently used first. A run that finds no layer (the cache evicted, the first days of a week before main moved, a pull
-      # request that changes the Dockerfiles) installs from the mirror, about 70 seconds for the two appliance
-      # images. The package step tries three times; its failure says "mirror", and then no test has run.
+      # evicts the least recently used first. A run that finds no layer (the cache evicted, the first days of a week
+      # before main moved, a pull request that changes the Dockerfiles) installs from the mirror, about 70 seconds for
+      # the two appliance images. The package step tries three times; its failure says "mirror", and then no test has
+      # run.
       - uses: docker/setup-buildx-action@v4
       - name: Week of the appliance test images
         id: lb-images

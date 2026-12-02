@@ -35,7 +35,8 @@ def guest_files():
 
 
 def tests_in(path):
-    return re.findall(r"(?m)^func (Test\w*)\(", path.read_text(encoding="utf-8"))
+    # Fuzz tests and examples too: go test runs them by the same -run pattern, so one not named TestLB runs nowhere.
+    return re.findall(r"(?m)^func ((?:Test|Fuzz|Example)\w*)\(", path.read_text(encoding="utf-8"))
 
 
 def shards_of(name):
