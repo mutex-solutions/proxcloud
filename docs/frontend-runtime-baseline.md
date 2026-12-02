@@ -9,6 +9,11 @@ selects exact Node `24.22.2`; its prior floating `24` choice did not identify a 
 This removes an end-of-support Node 20 builder and the older NGINX 1.27 series from
 these source defaults without changing runtime configuration or frontend packages.
 
+The final stage also runs `apk upgrade` on the Alpine packages a published NGINX
+tag can lag on: `libxslt`, `libxml2`, `libssl3` and `libcrypto3`. Add a package
+there when the image scan finds a fixed Alpine revision the base tag does not ship
+yet, and move to a newer NGINX tag only when one carries that revision.
+
 These are compatibility candidates within supported lines, not a claim that all
 runtime OS packages/dependencies or every sandbox template are latest or safe.
 The separate MCP and template runtimes are not changed. The existing Vite 8.1.6

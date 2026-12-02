@@ -794,7 +794,8 @@ sync fences them (section 2), and the gates read through its PVE token and its s
 `DISABLED` at any time; create or update leaving it live answers 409 with each failing gate, and
 `POST /admin/service/{id}/sandbox/release-check` (the provider page's "Check release gates") shows all three. Every
 create, `EXEC` and `SET_TIMEOUT` checks them again (one verdict per provider kept for a minute; no checker or any
-failure refuses). Fail closed is platform-wide: one PVE node that does not report its networks, a firewall
+failure refuses). A function's wake is the one caller that does not wait for an expired verdict that held: it goes
+through on it while the gates are checked beside it ([managed-functions.md](managed-functions.md#scale-to-zero-and-wake)). Fail closed is platform-wide: one PVE node that does not report its networks, a firewall
 generation roll or a Node address change fails a gate, and every create and exec on that provider is refused until
 the next check passes (up to a minute after it holds again).
 

@@ -468,7 +468,7 @@ func (h *Handler) functionWake(w http.ResponseWriter, r *http.Request) {
 	}
 	// The floor never exceeds one instance, so max(1, floor) is one. A function that runs more (the cluster lost
 	// them, or the proxy's view is a moment old) keeps them.
-	if err = h.functionUsageGate(ctx, &fnCaller{proj: proj, es: es, fs: fs}); err == nil {
+	if err = h.functionUsageGate(ctx, &fnCaller{proj: proj, es: es, fs: fs, wake: true}); err == nil {
 		err = h.scaleFunction(ctx, fs, &fn, max(1, fn.Instances))
 	}
 	if err != nil {
@@ -793,6 +793,8 @@ func (h *Handler) projectBillable(ctx context.Context, projectID string, cache m
 //
 // A function that idled out is ended at the moment its idle time ran out, not at the moment the reaper got to it: a
 // reaper that was away (the scheduler off, the portal down) does not make its owner pay for the time nobody looked.
+// One that its floor held is ended no earlier than the moment the floor was lowered (floorLoweredAt): it ran until
+// then because it had to, not because nobody looked.
 // And the first run after such a gap stops nothing for being idle (reaperRanLately): the reports that keep serving
 // functions awake were away as long.
 //
@@ -846,6 +848,9 @@ func (h *Handler) ReapFunctions(ctx context.Context) {
 			now := h.fnNow()
 			n := functionTarget(f, fc, floor, now)
 			if out := functionIdleOut(f, fc); !f.Suspended && f.Instances > floor && n == floor && now.After(out) {
+				if l := f.FloorLoweredAt; l != nil && l.After(out) { // its floor held it until then, idle or not
+					out = *l
+				}
 				return n, fnStop{idle: true, at: out}
 			}
 			return n, fnStop{}
@@ -915,6 +920,29 @@ func (h *Handler) EndFunctions(ctx context.Context, providerID string) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// LowerFunctionFloors stamps floorLoweredAt on the running functions of a provider whose floor a save of its functions
+// block lowers (was to next): the operator's side of what functionUpdate stamps for a tenant's minInstances.
+func (h *Handler) LowerFunctionFloors(ctx context.Context, providerID string, was, next sandbox.FunctionsConfig) error {
+	if h.fns == nil {
+		return nil
+	}
+	var fns []functionDoc
+	if err := h.fns.Find(ctx, pgdoc.M{"serviceId": providerID, "instances": pgdoc.M{"$gt": 0}}, &fns); err != nil {
+		return err
+	}
+	var ids []string
+	for i := range fns {
+		if functionFloor(&fns[i], was) > functionFloor(&fns[i], next) {
+			ids = append(ids, fns[i].ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	_, err := h.fns.SetFields(ctx, pgdoc.M{"_id": pgdoc.M{"$in": ids}}, pgdoc.M{"floorLoweredAt": h.fnNow()}, nil)
+	return err
 }
 
 // functionFloor is the instance count a function is kept at when idle: its effective floor under the location's

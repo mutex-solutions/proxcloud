@@ -139,14 +139,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     is then an operator.
 
 - **A managed platform with sandboxes: its upgrade to this release's BOM replaces `sandbox-proxy` once, and streams
-  open through it are cut once.** The BOM moves the sandbox chart `proxcloud-sandbox` from 0.1.0 to 0.2.1; the plan
+  open through it are cut once.** The BOM moves the sandbox chart `proxcloud-sandbox` from 0.1.0 to 0.2.2; the plan
   shows the row `workload/sandbox` (class `chart`) where a run built sandboxes, and the release row alone where none
   did. The new chart changes the proxy's Deployment and nothing else: no machine is replaced, node-setup does not
   restart, and running sandboxes stay. The two replicas are replaced one at a time with both kept serving, but the
   replicas being stopped are those of 0.1.0, which do not drain: a stream open through one (a terminal, a long
   command) is cut about 20 seconds after it is stopped, a WebSocket as early as the stop itself, and a new
   connection can be refused for under a second. Make the upgrade when that is acceptable. From then on a replaced replica lets the requests it holds
-  finish for up to 120 s. Functions stay off after the upgrade: nothing of them is built until you tick
+  finish for up to 120 s. A platform that the candidate 0.13.0-rc.1 moved to chart 0.2.1 has the same row, from
+  0.2.1: only the proxy's image changes, and the replicas it stops are those of 0.2.1, which drain. Functions stay
+  off after the upgrade: nothing of them is built until you tick
   **Functions** in the install settings
   ([managed-services.md](docs/managed-services.md#the-upgrade-that-brings-the-chart)).
 
@@ -175,13 +177,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   key. Kept 24 hours per project; only hashes, the status and the resource id are stored
   ([api.md](docs/api.md#creating-a-resource-once-idempotency-key)). The consoles do not send it yet.
 
-- **Functions are offered on the managed platform: the BOM pins sandbox chart 0.2.1, and they are off until an
+- **Functions are offered on the managed platform: the BOM pins sandbox chart 0.2.2, and they are off until an
   operator ticks them** ([managed-services.md](docs/managed-services.md#functions-on-the-sandbox-machines),
   [managed-functions.md](docs/managed-functions.md)). The switch of the function work of this release: every part
   below was merged behind this pin, and none of it could run on a site before it.
-  - **The BOM.** Component `sandbox` goes from `proxcloud-sandbox` 0.1.0 to 0.2.1, by the digest its tag published
-    (`sha256:2e37030950d392aa6b0858d839b5da335ec628dc87fb6582082357a8b5c7f358`), with `upgradeFrom: ["0.1.0"]`.
-    0.2.0 has the function objects; 0.2.1 is the first whose `sandbox-proxy` drains when it stops (below, Fixed).
+  - **The BOM.** Component `sandbox` goes from `proxcloud-sandbox` 0.1.0 to 0.2.2, by the digest its tag published
+    (`sha256:7888b58afa87a6f3996e49df75cded1655b6b28c97d90b33d802ec897d4e993a`), with `upgradeFrom: ["0.1.0", "0.2.1"]`
+    (0.2.1 is the pin of 0.13.0-rc.1). 0.2.0 has the function objects; 0.2.1 is the first whose `sandbox-proxy`
+    drains when it stops, 0.2.2 the first that holds a request while a function's only instance restarts (below,
+    Fixed).
     No other pin moves: Kubernetes, k3s, the node image and the cluster charts are those of 0.12.0.
   - **Who is taken the tick.** A new installation, and a platform an upgrade has moved to this BOM, with
     placement `shared`. A platform still on the BOM of 0.12.0 is refused it at the save, with the upgrade to make
@@ -189,17 +193,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `shared` only). Tenants get functions only after a third step, the sandbox provider's functions block, through
     its gate.
   - **The upgrade from 0.12.0, by installation.** No sandboxes: the release row, record only, and no row for the
-    chart. `shared`, built: the release row and `workload/sandbox` 0.1.0 to 0.2.1 (class `chart`, stage
+    chart. `shared`, built: the release row and `workload/sandbox` 0.1.0 to 0.2.2 (class `chart`, stage
     `workload-platform`, wave 4), the Application `pc-platform-sandbox` moving to the new version. `separate`,
     built: the release row and the same chart row, as the add-on's version in the Application of `pc-sandbox`,
     upgraded in place inside that cluster. No plan has a machines row or a roll row. The three plans are files:
-    `internal/platformlife/testdata/upgrade/0.12.0-to-0.13.0-sandbox-{none,shared,separate}/plan.golden.json`.
+    `internal/platformlife/testdata/upgrade/0.12.0-to-0.13.0-sandbox-{none,shared,separate}/plan.golden.json`. From
+    the BOM of 0.13.0-rc.1 the same rows, the chart row from 0.2.1: `0.13.0-rc.1-to-0.13.0-sandbox-*`.
   - **What the move changes on the cluster.** Both charts as published, rendered with the values a run writes
     (which are the same under both BOMs): only the Deployment `sandbox-proxy` differs, in its image and its drain.
     node-setup's DaemonSet is the same bytes, the chart renders no Cluster API object, and the platform's cluster
     chart renders the same machines with the sandbox group under both BOMs. With `separate`, the values of
     `pc-sandbox` differ in the add-on's version alone, and its cluster chart then only in the add-on's
-    HelmChartProxy. The first replacement stops replicas that do not drain yet (Upgrade notes).
+    HelmChartProxy. The first replacement stops replicas that do not drain yet (Upgrade notes). From 0.2.1 the
+    Deployment `sandbox-proxy` differs in its image alone, with functions and without, and the replicas it stops
+    drain (`TestSandboxChartMoveFromTheCandidateChangesOnlyTheProxyImage`).
   - **Functions stay off.** The upgrade run builds nothing of them: no wake token, no Secret, no `functions` block
     in the chart's values, no record, and it asks the portal nothing about functions. The tick is an apply of its
     own with the one plan row `sandbox-functions`.
@@ -278,7 +285,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Serverless functions, the chart objects (off by default)** (#510,
   `deploy/charts/proxcloud-sandbox`). Chart `proxcloud-sandbox` 0.2.0 (published by its tag; 0.2.1 under Fixed) gains
   the value `functions {enabled, wakeURL, portalCA, wakeTokenVersion}`. When this chart was added the platform BOM
-  still pinned the published 0.1.0 and nothing set the value; the BOM pins 0.2.1 now (the first entry of this list).
+  still pinned the published 0.1.0 and nothing set the value; the BOM pins 0.2.2 now (the first entry of this list).
   - **With `functions.enabled: false` (the default) the chart renders what 0.1.0 rendered but for the proxy image.**
     That image is the build of `main` `fd0afa97`
     (`sha256:e80c082ee158a7d98528ce45927a86c2bffe80bbce082f9ef0aa04db7f3cd0d0`), the first after the proxy's function
@@ -575,9 +582,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `8967c5a66f340c3ac17f0c99fb9f26133f2f33d3e723d599a757a6ee8470aa65`, the file of the tag byte for byte). The
   candidate's commit left the BOM at `0.13.0-rc.1`, and the release gate refuses only `-dev`. A platform moved to
   that BOM (the candidate's drill) is not refused (`bom_unsupported`) under a later build while the file is carried.
-  Its pins are those of `main`, sandbox chart 0.2.1 among them, so the plan from it has one change, the release,
-  record only, whether or not a run built sandboxes: no `workload/sandbox` row, no seed part, no machine replaced.
-  `TestPreviousBOMsMoveCertManager` states that answer, and `TestUpgradeRollsNoMachine` compares nineteen of the
+  Its pins were those of `main`, sandbox chart 0.2.1 among them; `main` now pins 0.2.2, so the plan from it has the
+  release, record only, and where a run built sandboxes the row `workload/sandbox` 0.2.1 to 0.2.2 (class `chart`): no
+  seed part, no machine replaced. `TestPreviousBOMsMoveCertManager` and `TestSandboxChartMovePlansByPlacement` state
+  that answer, and `TestUpgradeRollsNoMachine` compares nineteen of the
   twenty-eight previous BOMs with the BOM on `main`, none of them rolling. It pins tenant cluster chart 0.1.20 and
   sandbox chart 0.2.1, so `TestSandboxIsOffered` holds that a platform on it is taken `spec.sandbox` in both
   placements, and `TestFunctionsNeedTheChartThisBuildPins` that it is the one kept BOM under which
@@ -585,6 +593,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on a lab by this change.
 
 ### Fixed
+
+- **An outage of a distribution's mirror no longer fails the two tests of the load balancer's own install**
+  (#605, `test/integration/images`, `test/integration/lb_guest_test.go`, `test/integration/lb_appliance_test.go`,
+  the `go-test` job; no product code). `TestLBApplianceServesWhatIsRecorded` installed `openssh-server` with `apt-get`
+  while it ran, its output thrown away: on 2026-12-01, during an outage of Ubuntu's archive, its Ubuntu 26.04
+  subtest failed with nothing but `Unit ssh.service not found` (CI run 46674480287). That test and
+  `TestLBSingleApplianceInstalls` now run on the target `install` of the two Dockerfiles: systemd, procps and sshd
+  installed, as on a cloud image, and the packages of the product's install lines (HAProxy, socat, keepalived,
+  iproute2, nftables) downloaded into apt's cache and not installed, with the package lists of the build. The
+  tests install nothing of their own. The product's `apt-get` still installs those packages while the test runs,
+  from the mirror's current lists when the mirror answers and from the cache when it does not. CI builds the two
+  images once per run, like the other two, and names them with `LB_TEST_INSTALL_IMAGE_DEBIAN` and
+  `LB_TEST_INSTALL_IMAGE_UBUNTU`; the pair test now fails when its image already has what the pair's install line
+  installs, as the single appliance's test did. The single appliance's test asked that the mirror probe say
+  nothing right after an install, which an outage made false once the install no longer needed the mirror: it now
+  asks that every error of the probe be a fetch from the mirror. Where an install still needs the mirror (a local
+  run without the variables, on the plain image), its failure says `package mirror`
+  ([docs/ci-release.md](docs/ci-release.md#the-guest-images-of-the-load-balancer-tests)).
+  Checked with no route out of the guest (an internal Docker network): both tests pass on Debian 13 and Ubuntu
+  26.04. The same run of `main` fails all four subtests at boot, and with systemd already in the image it fails as
+  CI did (`Unit ssh.service not found`). With `docker-clean` back in the image the pair test fails and says
+  `package mirror`; an image that has HAProxy installed fails both tests; a probe that cannot use its lists
+  directory fails the single appliance's test with the mirror answering.
 
 - **An object download no longer holds the whole object in memory.** `GET /api/v1/download/{token}`, reached with
   a token alone, read the object into memory before answering; a few large downloads at once could take the API
@@ -662,6 +693,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `TestFnRefusingInstanceIs502AfterTheWait` (one and two refusing instances: `502` after the wait, a held place
   between dials, two pod lists); `TestRefusedInstanceWaitIsBounded` (`503` at once at either bound). The fix is in
   the `sandbox-proxy` image: it reaches a site when the chart `proxcloud-sandbox` pins a build with it (0.2.2).
+- **Chart `proxcloud-sandbox` 0.2.2 pins the `sandbox-proxy` build that holds a request while a function's only
+  instance restarts.** `images.proxy` moves from the build of `main` `6948c22a` (0.2.1) to the build of `main`
+  `72b8c7a8`, the change above (`dev-72b8c7a`,
+  `sha256:b4aef8a69b88394cb863746ddd0d92098694e347b6ae14831bacb97793549488`, published by the `docker` run of that
+  commit, whose provenance names it). The image's binary is byte for byte what Go 1.27.4 builds from `72b8c7a8` with
+  the Dockerfile's flags, and differs from the build of `c866b2c8`, `main` just before the change. Between the two
+  pinned builds the proxy's own packages changed in `internal/sandboxproxy/fn.go` only (#589); the binary also takes
+  the function quota cap of #560 and the pool settings of #585 in two portal packages it imports, and `go.mod`,
+  `go.sum` and the Dockerfile are unchanged. The chart differs from the published 0.2.1 in that pin and its version
+  only, so a platform moved from 0.2.1 rolls sandbox-proxy and nothing else, with the drain of 0.2.1. Published by
+  the tag `proxcloud-sandbox-v0.2.2`
+  (`sha256:7888b58afa87a6f3996e49df75cded1655b6b28c97d90b33d802ec897d4e993a`) and pinned by the platform BOM with
+  `upgradeFrom: ["0.1.0", "0.2.1"]` (the first entry under Added). Tests: the four
+  chart goldens (`internal/cloud/sandbox`), `test_managed_chart_versions_stay_independent` and
+  `test_charts_readme_names_the_source_versions`.
+- **Functions: a wake no longer waits for the release gates after an idle minute (the rc.1 drill's F2-a).** The
+  portal keeps a provider's release-gate verdict for a minute; v0.13.0-rc.1 checked the gates again on the wake
+  itself whenever the verdict was older, which is every cold start after an idle minute: on the lab 1.85 s of the
+  6.9 s cold start (p50). A wake now goes through on an expired verdict that held and the gates are checked again
+  beside it, one check per provider at a time and for at most 30 s; the next wakes get the new verdict. A wake
+  still waits for a check of its own when there was no verdict yet, when the last one was a refusal, and when the
+  check beside a wake has not answered within the 30 s. Why a stale verdict may let a wake through: the gates vouch
+  for the sandbox cluster's isolation, a warm function keeps serving there whatever they say now, and a wake starts
+  one instance of a deployment that passed them; what it adds to the minute a verdict was reused already is the
+  time of one check after the first stale wake. The scheduler, the project's billing and a provider that is disabled
+  or no longer offers functions still stop a wake at once, and a create, a deployment, a rollback, a resume and
+  every sandbox use still wait for a fresh verdict
+  ([managed-functions.md](docs/managed-functions.md#scale-to-zero-and-wake)). Tests: `TestWakeReleaseGateDoesNotWait`
+  (20 wakes, each after an idle period of 61 s, with the gate check never answered while they run: each answered in
+  at most 0.2 ms, 21 checks in all, one per period, beside the wakes but the first; a refusal, a stale refusal, a
+  check past its bound and two checks that answer out of order); `TestFunctionWakeDoesNotWaitForTheGates` (10 cold
+  starts through the wake route with the check unanswered: each `200` with one instance started, p50 8 ms; then a
+  refusal answered `503` at once and a stale refusal waits for its check).
+- **Functions: the idle stop that follows a lowered floor is dated at the lowering (the rc.1 drill's F2-b).** A
+  function its floor kept running was stopped by the reaper once the floor was lowered, and its interval was
+  recorded as ended at its last activity plus its idle time: on the lab 40 minutes before the instance stopped. The
+  minutes already charged stayed charged, but a charge pass missed during such a hold would have left them unbilled.
+  The lowering is now on the function's record (`floorLoweredAt`), stamped by the tenant's update that lowers
+  `minInstances` and by the operator's save of the sandbox provider that lowers its `minInstances` or
+  `maxMinInstances` (for each running function whose floor it lowers), and the idle stop is never dated before it.
+  Test `TestFunctionFloorLoweredDatesTheIdleStop` (a function held by its floor, idle an hour, ends at the
+  tenant's lowering and at the operator's, in the record, its ended interval and its row; a later interval and a
+  raised floor are not moved) and `TestProviderSaveHandsOverTheFunctionFloors` (the provider save hands the block as
+  it was and as it is to the project handler after it is stored, and nothing for a refused save or another
+  provider kind).
 - **Consoles: browser security hardening** (both consoles; [configuration.md](docs/configuration.md#consoles-browser-runtime)).
   - **Response headers.** The console images answered with `Cache-Control` only. They now send
     `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `X-Frame-Options: DENY`, a `Permissions-Policy` and an
@@ -869,7 +945,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     build of `fd0afa97` that 0.2.0 pins ignores it: with that image the pod would have the `preStop` and the grace
     period but drain 20 s, and a WebSocket would end at the SIGTERM. Between the two builds the proxy's own code
     changed in the drain only; the image also takes `golang.org/x/net` 0.63.0 (#517).
-  - *In effect from the move to this release's BOM*, which pins 0.2.1 (the first entry under Added). With
+  - *In effect from the move to this release's BOM*, which pins 0.2.2, with this drain (the first entry under
+    Added). With
     functions off, 0.2.1 renders what 0.1.0 rendered but for the proxy image and these three lines of the proxy's
     Deployment, so the move rolls sandbox-proxy and nothing else. The replicas that move stops are those of 0.1.0,
     which stop as before; the drain is for every rollout after it. An installer site takes it with its release's
@@ -1027,6 +1104,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - *Test.* The repository's filesystem scan (Trivy 0.76.2, the command of `security-scan.yml`) and
     `check_scan_report.py` on `main` report the three blocking findings and exit 1; on this change they report none
     and exit 0.
+- **OpenSSL refreshed in both console images (CVE-2026-124709, high).** `nginx:1.30.7-alpine` ships `libssl3` and
+  `libcrypto3` 3.5.9-r0 (fixed in Alpine's 3.5.9-r2), so `scan-web-client` and `scan-web-admin` blocked every pull
+  request that touches the consoles, and the next full scan of `main` would too. The final stage of `web/Dockerfile`
+  now upgrades `libssl3` and `libcrypto3` on the existing `apk upgrade` line (with `libxslt` and `libxml2`); the build
+  takes Alpine 3.24's current 3.5.10-r0. The base tag stays: the newest one, `nginx:1.30.8-alpine`, still ships
+  3.5.9-r1.
+  - *Test.* Both console images built locally from `main`: the repository's image scan (Trivy 0.76.2, the command
+    of `security-scan.yml`) and `check_scan_report.py` report two blocking findings each (`libssl3`, `libcrypto3`)
+    and exit 1. Built from this change they report none and exit 0, and `web/test-public-file-modes.sh` passes on
+    both images (the real entrypoint, nginx serving the config and the assets over HTTP).
 
 ## [0.13.0-rc.2] - 2026-12-01
 

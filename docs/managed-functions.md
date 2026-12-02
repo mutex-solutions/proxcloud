@@ -6,9 +6,9 @@ does not do yet.
 
 **State of this page: functions can be switched on from 0.13.0, on a managed platform with a shared sandbox
 group, and they are off until an operator switches them on. Not verified on a lab.** Three steps, each the
-operator's: the platform is on the BOM of 0.13.0, which pins the sandbox chart with the function objects (0.2.1;
-an upgrade from 0.12.0 moves the chart and builds nothing of functions); the install settings tick **Functions**
-(`spec.sandbox.functions.enabled`), and the apply builds the function side
+operator's: the platform is on the BOM of 0.13.0, which pins the sandbox chart with the function objects (0.2.2;
+an upgrade from 0.12.0 or 0.13.0-rc.1 moves the chart and builds nothing of functions); the install settings tick
+**Functions** (`spec.sandbox.functions.enabled`), and the apply builds the function side
 ([managed-services.md](managed-services.md#functions-on-the-sandbox-machines)); the sandbox provider's functions
 block is switched on through [its gate](#switching-functions-on), one row of which asks for a `sandbox-proxy` that
 reports to this portal with the provider's function wake token. Until the third step the routes below answer `403`
@@ -195,7 +195,19 @@ have one writer.
   floor: `minInstances`, at most the provider's `maxMinInstances`, at least the provider's `minInstances`, and
   zero for a function that never had a deployment become ready.
 - **Wake.** A request for a function without a ready instance is held by the proxy, which asks the portal to
-  start one and waits up to 50 seconds for it. The portal sets the count to one and answers at once.
+  start one and waits up to 50 seconds for it. The portal sets the count to one and answers at once. It does not
+  wait for the provider's release gates either when its last verdict on them held: that verdict is reused for a
+  minute, and once it is older the wake still goes through on it while the gates are checked again beside it, one
+  check per provider at a time and for at most 30 seconds; the next wakes get the new verdict (v0.13.0-rc.1 checked
+  them on the wake itself after every idle minute, 1.85 s of the drill's 6.9 s cold start, the drill's F2-a). A
+  wake waits for a check of its own when there was no verdict yet (a portal that just started), when the last one
+  was a refusal, and when the check beside a wake has not answered within the 30 seconds. Why this may let a wake
+  through on a stale verdict: the gates vouch for the sandbox cluster's isolation, a warm function keeps serving
+  there whatever they say now (only a start asks them), and a wake starts one instance of a deployment that passed
+  them; what it adds to the minute a verdict is reused anyway is the time of one check after the first stale wake.
+  The scheduler, the project's billing and a provider that is disabled or no longer offers functions are not
+  cached and stop a wake at once. A create, a deployment, a rollback, a resume and every sandbox use still wait for
+  a fresh verdict.
 - **An instance that refuses.** A request whose dial to an instance is refused was not sent, so it goes on:
   to another listed instance at once (a rollout or a scale-down stopped the cached one), once; otherwise it is
   held as for a wake, in a place within the same bounds (100 per function and 1000 per replica, then `503` with
@@ -257,6 +269,12 @@ offers functions and of a project that cannot be billed, and raises a function b
 - An idle function is ended **at the moment its idle time ran out** (`lastActiveAt` plus the idle time, never
   before the interval's start), not at the moment the reaper got to it. A reaper that was away, because the
   scheduler was off or the portal down, does not make the owner pay for the time nobody looked.
+- A function its floor held is ended **no earlier than the moment the floor was lowered** (`floorLoweredAt` on its
+  record): it ran until then because of the floor, idle or not. The tenant's update that lowers `minInstances`
+  stamps the moment, and so does the operator's save of the provider that lowers its `minInstances` or
+  `maxMinInstances`, on each running function whose floor it lowers. v0.13.0-rc.1 dated that stop back to the last
+  activity plus the idle time (on the lab 40 minutes before the instance stopped, the drill's F2-b): the minutes
+  already charged stayed charged, but a charge pass missed during the hold would have left them unbilled.
 - The first run after a gap of 45 seconds or more stops nothing for being idle: the reports that keep serving
   functions awake were away as long. They arrive every 5 seconds, so the next run decides on fresh stamps.
   A run that finds no function keeps no record of itself (a site without functions is read, never written), so
@@ -424,7 +442,7 @@ request (method and path), never its body.
 ## What is not built yet
 
 What a platform needs for functions is in this release: the cluster's side (the role
-`proxcloud-function-namespace`, the policies and the proxy's function mode, in sandbox chart 0.2.1 behind
+`proxcloud-function-namespace`, the policies and the proxy's function mode, in sandbox chart 0.2.2 behind
 `functions.enabled`, which the BOM pins from 0.13.0), the platform run that sets them up, mints the function wake
 token and ends the functions before it deletes a cluster, and the operator's forms. Not offered:
 

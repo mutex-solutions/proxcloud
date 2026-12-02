@@ -1535,8 +1535,9 @@ cluster's Services only); the scheduler split into sandbox jobs and charging.
 #### Functions on the sandbox machines
 
 **Offered from 0.13.0 with placement `shared`, and off until the settings tick them. Not verified on
-a lab.** Functions need sandbox chart 0.2.0 or newer, and the BOM of 0.13.0 pins 0.2.1 (0.2.0 has
-the function objects; 0.2.1 is the first whose `sandbox-proxy` drains when it stops): a new
+a lab.** Functions need sandbox chart 0.2.0 or newer, and the BOM of 0.13.0 pins 0.2.2 (0.2.0 has
+the function objects; 0.2.1 is the first whose `sandbox-proxy` drains when it stops; 0.2.2 the first
+that holds a request while a function's only instance restarts): a new
 installation, and a platform an upgrade has moved to that BOM, are taken `spec.sandbox.functions`.
 On a platform still on an older BOM the save refuses the block with `enabled: true` ("pins sandbox
 chart 0.1.0, which has no functions", and names the upgrade to make first), the Check's `spec` row
@@ -1663,19 +1664,22 @@ no read of them would refuse each of the three for a platform on which a run bui
 ##### The upgrade that brings the chart
 
 The BOM of 0.13.0 differs from the BOM of 0.12.0 in the release line and in the sandbox chart,
-0.1.0 to 0.2.1 (`upgradeFrom: ["0.1.0"]`). What the upgrade plan shows depends on the installation:
+0.1.0 to 0.2.2 (`upgradeFrom: ["0.1.0", "0.2.1"]`). What the upgrade plan shows depends on the installation:
 
 | Installation on the BOM of 0.12.0 | Rows of the move |
 |---|---|
 | No sandboxes | `release`, record only. Nothing of the chart runs there, so it has no row |
-| `shared`, built | `release`, record only; `workload/sandbox` 0.1.0 to 0.2.1, class `chart`, stage `workload-platform`, wave 4: the Application `pc-platform-sandbox` moves to the new version |
-| `separate`, built | `release`, record only; `workload/sandbox` 0.1.0 to 0.2.1, class `chart`, stage `workload-platform`: the run writes the new version into `addonCharts.sandbox.version` of the Application `pc-sandbox`, and the add-on controller upgrades the release inside `pc-sandbox` in place |
+| `shared`, built | `release`, record only; `workload/sandbox` 0.1.0 to 0.2.2, class `chart`, stage `workload-platform`, wave 4: the Application `pc-platform-sandbox` moves to the new version |
+| `separate`, built | `release`, record only; `workload/sandbox` 0.1.0 to 0.2.2, class `chart`, stage `workload-platform`: the run writes the new version into `addonCharts.sandbox.version` of the Application `pc-sandbox`, and the add-on controller upgrades the release inside `pc-sandbox` in place |
 
 No plan has a machines row or a roll row, so the move is not refused for a `separate` cluster. An
 installation whose settings ask for sandboxes that no run has built has no chart row either: the
-apply installs the chart at the new version.
+apply installs the chart at the new version. A platform on the BOM of the candidate 0.13.0-rc.1
+(chart 0.2.1) has the same rows, with `workload/sandbox` from 0.2.1: only the image of
+`sandbox-proxy` differs, with functions and without, and the replicas the move stops are those of
+0.2.1, which drain.
 
-- **What the new chart changes.** With no functions asked, chart 0.2.1 renders what 0.1.0 rendered
+- **What the new chart changes.** With no functions asked, chart 0.2.2 renders what 0.1.0 rendered
   but for the Deployment `sandbox-proxy`: its image, and its drain (a `preStop` sleep of 5 s,
   `DRAIN_TIMEOUT=120s`, a grace period of 135 s). The values a run writes for the chart are the
   same under both BOMs. Its two replicas are replaced once, one at a time, with both kept serving.

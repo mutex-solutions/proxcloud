@@ -111,6 +111,7 @@ A function is billed per minute for the CPU and memory of each instance, while a
 
 - Every running period is rounded up to whole minutes, and is at least one minute.
 - The idle wait before the function stops is billed: the instance is still running.
+- With **Keep one instance running**, the instance is billed until you turn it off. When the function has been idle longer than its idle wait by then, it stops within seconds, and billing ends at the moment you turned it off.
 - The start of an instance that went on to serve is billed from the moment it was started.
 - While a deployment replaces the instances, the larger of the two sizes is billed.
 - Nothing is billed while the function is **Idle** or **Suspended**.
