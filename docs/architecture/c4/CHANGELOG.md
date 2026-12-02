@@ -4,7 +4,7 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
-## 2026-12-03: the billing configuration's writes validate `settings.timeUnitLimits` (refs #588, no new element)
+## 2026-12-03: the billing configuration's writes validate `settings.timeUnitLimits` (#630, refs #588, no new element)
 
 **What changed:** no container, component or relation. `admin.billingConfigCreate` and `billingConfigUpdate`
 (`internal/platform/admin/billingconfigmut.go`, the operator's `POST` and `PUT /api/v1/admin/billing/configuration`)

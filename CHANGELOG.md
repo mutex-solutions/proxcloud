@@ -651,7 +651,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Billing: the billing configuration stored any `settings.timeUnitLimits`, which the charge reads since #588**
-  (`internal/platform/admin/billingconfigmut.go`). The operator's create and update saved the settings unchecked. The
+  (#630, `internal/platform/admin/billingconfigmut.go`). The operator's create and update saved the settings unchecked. The
   charge reads the limits as whole numbers, so `hour: 730.5` made every charge pass and the forecast fail
   (`cannot unmarshal number 730.5 ... of type int`), and the limit is the cap of its cadence, so `month: 2` charged a
   month rule twice. `POST` and `PUT /api/v1/admin/billing/configuration` now answer `400` unless the keys are
