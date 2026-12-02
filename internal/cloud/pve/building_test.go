@@ -234,6 +234,16 @@ func TestCreateServerGrowAndStart(t *testing.T) {
 			t.Fatalf("a disk of exactly the flavor's size was resized: %v", err)
 		}
 	})
+	// A size whose bytes overflow int64 must not wrap below the disk and skip the grow.
+	t.Run("too large to count in bytes", func(t *testing.T) {
+		b := &buildCluster{disk: "local-zfs:vm-500-disk-0,size=10G"}
+		req := buildReq
+		req.Spec.DiskGb = 1<<33 + 4
+		_, err := b.service(t, fakeRoutes{"PUT " + vm + "/resize": refuse}).CreateServer(context.Background(), req)
+		if err == nil || !strings.Contains(err.Error(), "grow root disk") || b.deleted != 1 {
+			t.Fatalf("err = %v, deleted %d: want the create failed and the VM destroyed", err, b.deleted)
+		}
+	})
 	t.Run("start refused", func(t *testing.T) {
 		b := &buildCluster{disk: "local-zfs:vm-500-disk-0,size=20G"}
 		cr, err := b.service(t, fakeRoutes{"POST " + vm + "/status/start": refuse}).CreateServer(context.Background(), buildReq)

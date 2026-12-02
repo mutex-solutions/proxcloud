@@ -263,8 +263,12 @@ const DataCreateWarning = "createWarning"
 
 // growRootDisk grows the boot disk to gib, and does nothing for a disk that is already that large or a VM without
 // one of the boot slots. The sizes are compared in bytes, as ResizeServer does: ParseDisks rounds up, so a 3584M disk
-// would count as the 4 GiB it is not.
+// would count as the 4 GiB it is not. A size too large to count in bytes fails, as Proxmox refused it before.
 func (s *Service) growRootDisk(ctx context.Context, node string, vmid, gib int) error {
+	target, err := volumeTargetBytes(gib)
+	if err != nil {
+		return err
+	}
 	cfg, err := s.C.GetVMConfig(ctx, node, vmid)
 	if err != nil {
 		return err
@@ -273,7 +277,7 @@ func (s *Service) growRootDisk(ctx context.Context, node string, vmid, gib int) 
 		if cfg.Str(slot) == "" {
 			continue
 		}
-		if cur, ok := diskSizeBytes(cfg.Str(slot)); ok && cur >= int64(gib)<<30 {
+		if cur, ok := diskSizeBytes(cfg.Str(slot)); ok && cur >= target {
 			return nil
 		}
 		up, err := s.C.ResizeDisk(ctx, node, vmid, slot, fmt.Sprintf("%dG", gib))
