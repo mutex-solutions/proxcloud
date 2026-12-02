@@ -478,7 +478,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **CI: the Go tests run in parallel jobs, and a superseded pull request run is cancelled** (#620,
+- **CI: the Go tests run in parallel jobs, and a superseded pull request run is cancelled** (#623,
   `.github/workflows/test.yml`, `.github/workflows/docker.yml`, `.github/scripts/go_test_report.py`, the build tag
   `guest` on the files of the nine real-guest load balancer tests; no product code, no test removed or shortened).
   `go-test` ran every Go test one after the other in about 41 minutes, 30 of them the nine load balancer tests that

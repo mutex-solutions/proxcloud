@@ -4,7 +4,7 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
-## 2026-12-03: the Go tests of CI run in parallel jobs (#620, CI only, no new element)
+## 2026-12-03: the Go tests of CI run in parallel jobs (#623, CI only, no new element)
 
 **What changed:** no container, component, relation or behaviour of the product.
 
