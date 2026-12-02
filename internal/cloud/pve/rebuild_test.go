@@ -166,7 +166,18 @@ var rebuildReq = RebuildReq{ProjectID: "p1", ServerID: "101", TemplateVMID: 9000
 
 // A delete of the server, then a create that PVE gives the freed vmid, land while the donor is cloned (minutes for a
 // large image). The new VM may be another project's: the rebuild must not stop it, write its config or move a disk in.
+// Either mark alone tells the VMs apart: a VM made before the created stamp has only its uuid.
 func TestRebuildLeavesAVMThatTookTheVMIDAlone(t *testing.T) {
+	for name, other := range map[string]string{
+		"both":       `"smbios1":"uuid=22222222-2222-4222-8222-222222222222","tags":"fl-b;img-other;pc-c-200;proxcloud"`,
+		"uuid only":  `"smbios1":"uuid=22222222-2222-4222-8222-222222222222","tags":"fl-b;img-other;pc-c-100;proxcloud"`,
+		"stamp only": `"smbios1":"uuid=11111111-1111-4111-8111-111111111111","tags":"fl-b;img-other;pc-c-200;proxcloud"`,
+	} {
+		t.Run(name, func(t *testing.T) { rebuildAfterTheVMIDChangedHands(t, other) })
+	}
+}
+
+func rebuildAfterTheVMIDChangedHands(t *testing.T, other string) {
 	var writes []url.Values
 	var stopped []string
 	routes := rebuildRoutes(t, "running", `{"name":"current"}`, false, &writes, &stopped)
@@ -179,7 +190,7 @@ func TestRebuildLeavesAVMThatTookTheVMIDAlone(t *testing.T) {
 	cfg := routes["GET /api2/json/nodes/pve1/qemu/101/config"]
 	routes["GET /api2/json/nodes/pve1/qemu/101/config"] = func(w http.ResponseWriter, r *http.Request) {
 		if replaced.Load() {
-			fmt.Fprint(w, `{"data":{"scsi0":"local-zfs:vm-101-disk-0,size=32G","smbios1":"uuid=22222222-2222-4222-8222-222222222222","tags":"fl-b;img-other;pc-c-200;proxcloud"}}`)
+			fmt.Fprint(w, `{"data":{"scsi0":"local-zfs:vm-101-disk-0,size=32G",`+other+`}}`)
 			return
 		}
 		cfg(w, r)
