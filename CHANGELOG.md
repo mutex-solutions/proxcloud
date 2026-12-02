@@ -72,15 +72,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server create that is running. A portal rolled back to an earlier release ignores it.
 - **Billing: invoices change for some customers, and there are things to look at before the 1st.** What changes
   on a site that upgrades (native billing; details in [docs/billing.md](docs/billing.md)):
-  - *Profiles in a zero-decimal or three-decimal currency (JPY, KRW, VND, XOF, ISK, …; KWD, BHD, JOD, OMR, TND).*
+  - *Profiles in a zero-decimal or three-decimal currency (JPY, KRW, VND, XOF, …; KWD, BHD, JOD, OMR, TND).*
     Stripe was asked for a hundred times the amount (zero-decimal), or a tenth of it (three-decimal), on every
     deposit, card charge and card verification. From this release the amount is right. **Look for past charges
     in those currencies and refund or re-bill them by hand**: nothing does it for you. List them with
     `SELECT id, doc->>'billingProfileId', doc->>'currency', doc->>'grossAmount', doc->>'status' FROM
-    "collectTransaction" WHERE upper(doc->>'currency') IN ('BIF','CLP','DJF','GNF','ISK','JPY','KMF','KRW','MGA',
-    'PYG','RWF','UGX','VND','VUV','XAF','XOF','XPF','BHD','JOD','KWD','OMR','TND') AND doc->>'status' = 'SUCCESS';`
-    and the same on `"accountCreditTransaction"`. A site whose profiles are all in two-decimal currencies has
-    nothing to do. Airwallex was sent the right amount for whole-unit prices already.
+    "collectTransaction" WHERE upper(doc->>'currency') IN ('BIF','CLP','DJF','GNF','JPY','KMF','KRW','MGA','PYG',
+    'RWF','VND','VUV','XAF','XOF','XPF','BHD','JOD','KWD','OMR','TND') AND doc->>'status' = 'SUCCESS';`
+    and the same on `"accountCreditTransaction"`. ISK and UGX are zero-decimal too but were charged right, and the
+    query leaves them out on purpose: Stripe takes them as a two-decimal integer, which is what the old amount × 100
+    was. Do not refund those. A site whose profiles are all in two-decimal currencies has nothing to do. Airwallex
+    was sent the right amount for whole-unit prices already.
   - *Old `OPEN` bills are sent.* The first run of the daily send after the upgrade issues every `OPEN` bill whose
     month has ended, not only last month's: a customer can receive an invoice for a month long past. See them
     first with `SELECT id, doc->>'billingProfileId', doc#>>'{billingCycle,startDate}' FROM bill WHERE
@@ -88,10 +90,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     interval '1 month';` and delete the ones you do not want invoiced (`DELETE /api/v1/admin/bill/{id}`) before
     the upgrade.
   - *Suspended profiles, disabled projects, servers in `ERROR`/`UNKNOWN`: no bill for the gap.* The time they
-    were down is no longer billed when they come back. A profile that is `SUSPENDED` at the upgrade is passed
-    over from the first pass after it, so what it is not billed for starts then; a gap that began earlier is
-    billed back once more up to the upgrade if the profile resumes within the same month. A suspended profile
-    now gets an empty bill each month while it holds resources; the send deletes it.
+    were down is no longer billed when they come back, and that includes a gap that began before the upgrade.
+    The first pass of the new build that finds a profile still `SUSPENDED`, or a project not `ENABLED`, writes off
+    everything since the old build last charged it: the old build recorded no stop, so the unit the gap began in
+    is written off too. A profile suspended at 10:20 on the old build, upgraded at 13:30 and resumed at 14:30 is
+    billed again from 14:00; 10:00 to 14:00 is not billed. One that resumes before that first pass (for hourly
+    rules, the next pass at the top of the hour) is billed the whole gap, as the old build would have. A
+    suspended profile now gets an empty bill each month while it holds resources; the send deletes it.
   - *Deleted and moved projects are charged their last interval.* A project deleted, disabled or moved to
     another profile is charged up to that moment (one started hour at most on hourly rules). A project moved
     between two active profiles is no longer billed the month to date by the second one.
