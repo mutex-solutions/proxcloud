@@ -4,7 +4,7 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
-## 2026-12-02: a server rebuild holds the project's lease (refs #595, no new element)
+## 2026-12-02: a server rebuild holds the project's lease (#616, refs #595, no new element)
 
 **What changed:** no container, component or relation. `pve.Service.RebuildServer` (`internal/cloud/pve/write.go`)
 takes the project's holder lease (`beginHolders`) at its start, as `ResizeServer` does, and releases it after the

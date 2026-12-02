@@ -632,7 +632,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **A rebuild holds the project's lease, so a delete of the same server waits for it** (refs #595,
+- **A rebuild holds the project's lease, so a delete of the same server waits for it** (#616, refs #595,
   `internal/cloud/pve/write.go`). `RebuildServer` took no lock, while a resize and a server delete take the project's
   holder lease. A delete of the server could therefore run while the rebuild cloned the image's donor VM, which takes
   minutes, and longer with a large image. If PVE then gave the freed vmid to a new VM on the same node, the rebuild's
