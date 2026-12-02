@@ -1,6 +1,6 @@
 ### Changed
 
-- **Change log entries are fragments, joined at the release** (#620, `.github/scripts/assemble_changelog.py`,
+- **Change log entries are fragments, joined at the release** (#625, `.github/scripts/assemble_changelog.py`,
   `.github/scripts/ci_changes.py`, `.github/workflows/test.yml`, `docs/ci-release.md`; no product code). A pull
   request no longer edits `CHANGELOG.md` or `docs/architecture/c4/CHANGELOG.md`: it adds its entries as
   `docs/changelog.d/<slug>.md` (sections `### Upgrade notes`, `### Added`, `### Changed`, `### Fixed`, `### Security`)

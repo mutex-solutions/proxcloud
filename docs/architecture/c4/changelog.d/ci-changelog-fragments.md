@@ -1,4 +1,4 @@
-## 2026-12-03: change log entries are fragments, joined at the release (#620, process, no new element)
+## 2026-12-03: change log entries are fragments, joined at the release (#625, process, no new element)
 
 **What changed:** no container, component, relation or behaviour of the product. An entry of this change log is now a
 file of its own, `docs/architecture/c4/changelog.d/<slug>.md`, in the format of
