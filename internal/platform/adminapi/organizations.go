@@ -3,7 +3,10 @@ package adminapi
 // organizations.go serves /admin-api/v1/organizations.
 
 import (
+	"context"
+	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -11,6 +14,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 type apiOrgMember struct {
@@ -173,7 +177,20 @@ func (h *Handler) orgUpdate(w http.ResponseWriter, r *http.Request) {
 	if req.BillingProfileID != nil {
 		o.BillingProfileID = *req.BillingProfileID
 	}
-	if err := h.orgs.Save(r.Context(), o); err != nil {
+	write := func(ctx context.Context) error { return h.orgs.Save(ctx, o) }
+	// A new billing_profile_id moves every project that pays through the organization: settled on both profiles, with the hold
+	// a project move has (project.Handler.MoveOrganizationBilling).
+	if req.BillingProfileID != nil && h.moveOrganization != nil {
+		err = h.moveOrganization(r.Context(), o.ID, *req.BillingProfileID, write)
+	} else {
+		err = write(r.Context())
+	}
+	if he := (*httpx.HTTPError)(nil); errors.As(err, &he) {
+		// The move's refusals (409 while a project holds something billable, 503 while a provider cannot say) keep their status.
+		writeErr(w, he.Status, strings.ToUpper(strings.ReplaceAll(http.StatusText(he.Status), " ", "_")), he.Msg)
+		return
+	}
+	if err != nil {
 		badRequest(w, err.Error())
 		return
 	}

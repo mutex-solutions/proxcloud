@@ -212,6 +212,9 @@ type ProjectCloudOps struct {
 	// BillingMove wraps the write of a project update that may change who pays for it (project.BillingMover).
 	// nil → the write alone.
 	BillingMove func(ctx context.Context, projectID string, write func(ctx context.Context) error) error
+	// MoveOrganization wraps the write of an organization update that changes the profile it pays with
+	// (project.Handler.MoveOrganizationBilling): its projects with no profile of their own move with it. nil → the write alone.
+	MoveOrganization func(ctx context.Context, orgID, profileID string, write func(ctx context.Context) error) error
 }
 
 // SetProjectCloudOps wires the live project-cloud legs (cmd/api only).

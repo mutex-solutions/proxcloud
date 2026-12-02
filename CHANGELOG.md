@@ -95,6 +95,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - *Deleted and moved projects are charged their last interval.* A project deleted, disabled or moved to
     another profile is charged up to that moment (one started hour at most on hourly rules). A project moved
     between two active profiles is no longer billed the month to date by the second one.
+    The same holds for the projects of an organization an operator re-points at another profile, and that
+    update is now refused (`409`) onto a `NEW` or `SUSPENDED` profile, or none, while one of those projects holds
+    anything billable.
   - *Savings contracts with a fractional discount rate* (12.5%, 7.25%) are discounted at that rate. They were
     discounted at the rate rounded to two significant digits (13%, 7.3%), so their next bill is slightly higher
     or lower. Whole rates up to 99% do not change.
@@ -809,6 +812,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   organization change, `PUT /admin/project/{id}`) now runs through `billingjob.Service.MoveProject`: in one
   transaction with the write and under both profiles' locks, the profile left is charged up to the move and the
   profile joined starts the project's items there.
+- **Billing: re-pointing an organization at another billing profile billed its projects' month to date again on
+  the new profile** (`internal/platform/billingjob/stopped.go`, `internal/platform/project/billing_move.go`,
+  `internal/platform/admin/organization.go`, `internal/platform/adminapi/organizations.go`). The operator's
+  `PUT /api/v1/admin/organizations/{id}` and the Admin API's `PUT /admin-api/v1/organizations/{id}` wrote
+  `billingProfileId` alone. That moves every project of the organization with no profile of its own, and the move
+  did not go through the charge job: the profile joined opened each item at the start of the month (or the
+  resource's creation) and billed it all again, and the profile left never billed the hour in progress. Both now
+  run through `billingjob.Service.MoveOrganization`, which settles each of those projects as a project move is
+  settled, in the organization's write transaction. The hold of a project move applies too: onto a profile that is
+  `NEW` or `SUSPENDED`, or onto none, a project holding anything billable refuses the change with `409` (the
+  message names the project), and an `ENABLED` project holding nothing is disabled.
 - **Billing: the time a profile was suspended, a project disabled or a server in `ERROR`/`UNKNOWN` was billed
   in one go when it came back.** Nothing moved the watermarks meanwhile. Minute and hour passes now cover
   `SUSPENDED` profiles and projects that are not `ENABLED`, charging nothing and moving the watermarks, across

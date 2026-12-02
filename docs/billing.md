@@ -346,6 +346,14 @@ nothing accrues. That is what the charge does (`billingjob/stopped.go`):
   their watermarks at the end of the unit the move fell in. Without that the joined profile opened
   each item at the start of the month and billed the month to date a second time. The unit of the
   move is billed once, to the profile that had the project when the unit started.
+- **An organization re-pointed at another profile moves its projects with it** (`MoveOrganization`,
+  around the write of the operator's `PUT /admin/organizations/{id}` and the Admin API's
+  `PUT /admin-api/v1/organizations/{id}`). Every project of the organization with no profile of its
+  own is settled as a project move is, all in the one transaction of the write. Before the write the
+  hold of a project move applies to each `ENABLED` or `DISABLED` one (`MoveOrganizationBilling`): onto
+  a profile that is `NEW` or `SUSPENDED`, or onto none, a project holding anything billable refuses the
+  change with `409` (the message names the project), and an `ENABLED` project holding nothing is
+  disabled in the same transaction.
 
 The same holds across a month boundary: a new month's bill is opened by the held passes too, so a
 profile suspended on the 31st and resumed on the 2nd starts the new month's items at the resume.
