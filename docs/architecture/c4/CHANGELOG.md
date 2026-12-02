@@ -4,7 +4,7 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
-## 2026-12-02: an organization re-pointed at another billing profile settles its projects (no new element)
+## 2026-12-02: an organization re-pointed at another billing profile settles its projects (#609, no new element)
 
 **What changed:** no container, component or relation. Inside `billingjob` the settlement of a project move
 (`MoveProject`) became `settleMove`, and `MoveOrganization` runs it for every project of an organization with no

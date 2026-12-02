@@ -813,7 +813,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transaction with the write and under both profiles' locks, the profile left is charged up to the move and the
   profile joined starts the project's items there.
 - **Billing: re-pointing an organization at another billing profile billed its projects' month to date again on
-  the new profile** (`internal/platform/billingjob/stopped.go`, `internal/platform/project/billing_move.go`,
+  the new profile** (#609, `internal/platform/billingjob/stopped.go`, `internal/platform/project/billing_move.go`,
   `internal/platform/admin/organization.go`, `internal/platform/adminapi/organizations.go`). The operator's
   `PUT /api/v1/admin/organizations/{id}` and the Admin API's `PUT /admin-api/v1/organizations/{id}` wrote
   `billingProfileId` alone. That moves every project of the organization with no profile of its own, and the move
