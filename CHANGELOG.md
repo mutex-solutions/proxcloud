@@ -1217,18 +1217,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     again in every build, a tag's included. Only `proxcloud-sandbox-runtime` (`mode=max`) still takes its build
     stages from the cache; the four other images cached nothing but their final stage, so they now compile in every
     build (on this change's run: 45 to 108 seconds a leg with the scan, against 19 to 91 on `main`'s last run). The
-    full `apk upgrade` of the api and runtime images already takes `libssl3` and `libcrypto3`; naming them on that
-    line would have narrowed it to those two.
+    api, runtime and console images all run a full `apk upgrade` (the consoles since the BusyBox fix above), so a
+    fresh final stage takes every fixed Alpine package of the day.
   - *Scan before the push.* Each leg now loads its image, scans it with the Trivy release (0.76.2, the same pinned
     tarball) and the commands of `security-scan.yml`, and runs `check_scan_report.py` on the scanned image ID. A
     blocking finding fails the leg before the registry login and the push, and the `release` job creates no GitHub
     Release. The image pushed is the one scanned (`docker push` of the loaded image); it no longer carries BuildKit's
     provenance attestation. A new test keeps the stage name, the build flags, the Trivy pins and the scan commands
     equal to `security-scan.yml`, and the step order build, scan, gate, login, push.
-  - *Test.* With the database of 2026-12-02: the gate on the published `proxcloud-api:dev-f8a9f15` and
-    `proxcloud-sandbox-runtime:dev-f8a9f15` reports 4 blocking findings each (`libssl3`, `libcrypto3`) and exits 1.
-    The five images built the way the new `docker.yml` builds them report 0 blocking and exit 0; the api and runtime
-    images hold `libssl3`/`libcrypto3` 3.5.10-r0. Built again on a warm cache, the build stages are `CACHED` and every
+  - *Test.* With the database of 2026-12-02 07:01 UTC: the gate on the published `proxcloud-api` and
+    `proxcloud-sandbox-runtime` images of `dev-f8a9f15` and `dev-8f16e8c` reports 7 blocking findings each
+    (`libssl3`, `libcrypto3` 3.5.9-r1; `busybox`, `busybox-binsh`, `ssl_client` 1.37.0-r31, CVE-2026-140044) and
+    exits 1. The five images built the way the new `docker.yml` builds them report 0 blocking and exit 0; the api,
+    runtime and console images hold `libssl3`/`libcrypto3` 3.5.10-r0 and BusyBox 1.37.0-r32. The gate passes no
+    `--target`, so the expiring npm `tar` exception of `security-scan.yml` never applies to a published image. Built again on a warm cache, the build stages are `CACHED` and every
     step of the `runtime` stage runs; without the filter (the old build) the `apk upgrade` step is `CACHED`.
 
 ## [0.13.0-rc.1] - 2026-11-30
