@@ -62,12 +62,14 @@ on("POST /project/:pid/resource", ({ query }) => {
 type BillingResource = { resourceId?: string; resourceType?: string; values?: Record<string, any> }
 function mockPrice(r: BillingResource) {
   const v = r.values ?? {}
+  // __mockPrices: an e2e spec's stand-in for a plan that rates a resource (by its resourceId) at another monthly value.
   const month =
-    r.resourceType === "instance"
+    (globalThis as { __mockPrices?: Record<string, number> }).__mockPrices?.[r.resourceId ?? ""] ??
+    (r.resourceType === "instance"
       ? Number(v.vcpus ?? 0) * 6 + (Number(v.ram_mb ?? 0) / 1024) * 2.5 + Number(v.gpu_count ?? 0) * 320
       : r.resourceType === "volume"
         ? Number(v.size ?? 0) * (v.type === "high-iops" ? 0.16 : 0.08)
-        : 0
+        : 0)
   return { resourceId: r.resourceId, currency: "USD", billingCycles: [{ type: "month", value: month.toFixed(2) }] }
 }
 on("POST /pricing/:pid/service/:serviceId/types", ({ opts }) => ({

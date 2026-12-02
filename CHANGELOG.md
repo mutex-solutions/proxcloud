@@ -632,6 +632,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Three guards of the customer console's pages have tests** (`web/client/e2e`; no product code). Each could be
+  removed with every suite still passing. `server-create-preview.spec.ts`: Create server's request preview and its
+  Copy button show the password as `••••••••` and never the one typed; a flavor that the price preview rates at
+  zero shows no price, not `$0.00 /mo`. `billing.spec.ts`: the summary strip of a prepaid profile shows the balance,
+  the month so far, the month-end estimate and the days of credit left at today's rate (`floor(balance / rate)`,
+  on a fixed day), and a postpaid profile shows `—` and "Bills are charged to your card" in place of the days. The
+  mock API takes three hooks for them: `__mockBillingSummary`, `__mockCostInfo` and `__mockPrices`. Each spec fails
+  with its guard taken out (the preview built with the typed password, the postpaid line of `creditLeft` removed,
+  `monthlyPrice` taking zero as a price).
+
 - **A rebuild holds the project's lease, so a delete of the same server waits for it** (#616, refs #595,
   `internal/cloud/pve/write.go`). `RebuildServer` took no lock, while a resize and a server delete take the project's
   holder lease. A delete of the server could therefore run while the rebuild cloned the image's donor VM, which takes
