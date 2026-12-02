@@ -656,7 +656,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`cannot unmarshal number 730.5 ... of type int`), and the limit is the cap of its cadence, so `month: 2` charged a
   month rule twice. `POST` and `PUT /api/v1/admin/billing/configuration` now answer `400` unless the keys are
   `minute`, `hour` or `month` and the values whole numbers with `month` 1, `hour` at most 744 and `minute` at most
-  44640. Absent, `null` or 0 keeps the default, as before.
+  44640. Absent, `null` or 0 keeps the default, as before. The client's monthly price display now reads 0 (and `null`)
+  as the default too, as the charge does: it multiplied by 0 and showed a monthly price of 0.
 - **A rebuild holds the project's lease, so a delete of the same server waits for it** (#616, refs #595,
   `internal/cloud/pve/write.go`). `RebuildServer` took no lock, while a resize and a server delete take the project's
   holder lease. A delete of the server could therefore run while the rebuild cloned the image's donor VM, which takes
