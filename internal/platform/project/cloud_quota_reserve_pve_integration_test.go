@@ -21,7 +21,8 @@ import (
 
 // Fifty server creates sent together against a quota of three servers: each one's row exists only minutes later, so
 // the rows alone let all fifty pass. With the reservation exactly three pass, whatever the order, and the three that
-// are released make room again.
+// are released make room again. Before all that, a first create that could not make the tables does not leave them
+// missing for the creates after it.
 func TestPVEQuotaReservationHoldsParallelCreates(t *testing.T) {
 	ctx := context.Background()
 	pgc, err := tcpostgres.Run(ctx, "postgres:17-alpine", tcpostgres.WithDatabase("q"), tcpostgres.WithUsername("u"), tcpostgres.WithPassword("p"), tcpostgres.BasicWaitStrategies())
@@ -42,6 +43,20 @@ func TestPVEQuotaReservationHoldsParallelCreates(t *testing.T) {
 	other := &Project{ID: "p2", Quota: map[string]any{"servers": 1}}
 	es := &externalservice.ExternalService{ID: "svc1"}
 	demand := pveQuotaDemand{VCPUs: 2, RAMMb: 1024, Servers: 1, DiskGb: 10}
+
+	// The database is empty: the first create of a pod makes the tables, outside its transaction. One that could not
+	// (here its context had already ended; a short database outage does the same) answers 503, and the next one, with
+	// the database there, must make them and reserve: before, the first attempt was the only one.
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, _, herr := h.reservePVEServer(gone, proj, es, demand, "", 0); herr == nil || herr.Status != http.StatusServiceUnavailable {
+		t.Fatalf("a create without a database answered %v, want 503", herr)
+	}
+	if _, release, herr := h.reservePVEServer(ctx, proj, es, demand, "", 0); herr != nil {
+		t.Fatalf("the create after a failed first one answered %d: %s", herr.Status, herr.Msg)
+	} else {
+		release()
+	}
 
 	run := func(n int) (passed int64, releases []func()) {
 		var mu sync.Mutex

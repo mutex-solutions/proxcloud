@@ -4,6 +4,18 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-12-03: a server create makes the quota reservation table until it exists (refs #583, no new element)
+
+**What changed:** no container, component or relation. `Handler.reservePVEServer`
+(`internal/platform/project/cloud_quota_reserve_pve.go`) creates the `pveQuotaReservation` table (and reads the
+project's rows, which creates theirs) before its transaction until that has worked once in the process; it was a
+`sync.Once`, so a first attempt that failed was never repeated.
+
+**Why:** one failed first attempt (a short database outage) left the table missing, so the reservation inside the
+transaction failed and every server create on that API pod answered 503 until the pod restarted.
+
+**Diagrams updated:** none (the create-server sequence in `c4-code.md` is unchanged).
+
 ## 2026-12-02: a server rebuild holds the project's lease (#616, refs #595, no new element)
 
 **What changed:** no container, component or relation. `pve.Service.RebuildServer` (`internal/cloud/pve/write.go`)
