@@ -4,6 +4,29 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-12-02: an organization re-pointed at another billing profile settles its projects (#609, no new element)
+
+**What changed:** no container, component or relation. Inside `billingjob` the settlement of a project move
+(`MoveProject`) became `settleMove`, and `MoveOrganization` runs it for every project of an organization with no
+profile of its own, in the transaction of the organization's write. `project.Handler.MoveOrganizationBilling` applies
+the hold of a project move to each of them first (onto a `NEW` or `SUSPENDED` profile, or none: `409` while one holds
+anything billable, an `ENABLED` one holding nothing is disabled in the write). The operator's
+`PUT /api/v1/admin/organizations/{id}` (`admin/organization.go`) and the Admin API's
+`PUT /admin-api/v1/organizations/{id}` (`adminapi/organizations.go`) write `billingProfileId` through it, and so does
+the Admin API's `POST /admin-api/v1/billing_profiles` (`adminapi/billingprofiles.go`) when it re-points an organization
+that exists at the profile it makes (a refusal removes that profile again); `cmd/api/main.go` wires it, with the charge
+job's move under native billing only, as for a project. `MoveOrganization` lists the projects before the write, as
+`MoveProject` reads its project, so a project the hold disables is still charged up to the move on the profile left.
+
+**Why:** both handlers re-pointed `organization.billingProfileId` with a plain write. That moves every org-paid project
+without going through the charge job: the profile joined opened each item at the start of the month (or the
+resource's creation) and billed the month to date a second time, and the profile left never billed the hour in
+progress. Reproduced with the integration fixture: profile A billed hours 8 and 9, the organization moved to B at
+10:20, and after the 11:00 pass A had billed 2 hours and B 3 (hours 8 and 9 again).
+
+**Diagrams updated:** `c4-code.md`, the billing job table: a row for `MoveProject`, `MoveOrganization` and
+`settleMove`.
+
 ## 2026-12-02: the customer console sends an Idempotency-Key with a server create (#607, closes #594, no new element)
 
 **What changed:** no container, component or relation. In the key flow "create server" the call of `web/client`

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Fail-closed Trivy JSON/DB gate; stdlib only, exactly one owner-approved VEX.
+"""Fail-closed Trivy JSON/DB gate; stdlib only, two owner-approved, dated VEX entries.
 
 Owner-approved PR209 policy for final shipped targets (lockfiles, product images,
 controlled-base prototype, template outputs), classifying HIGH/CRITICAL only:
   blocking  non-empty FixedVersion; or no fix once UNFIXED_REVIEW_BY is reached.
   tracked   no FixedVersion: printed and counted, not blocking until
             UNFIXED_REVIEW_BY (UTC date); on/after it they block again.
-  vex       the single OWNER_VEX below, only while unexpired and every evidence
+  vex       an OWNER_VEX entry below, only while unexpired and every evidence
             condition matches; always printed, never silently dropped.
 No other ignore, allowlist, suppression or severity change exists.
 
@@ -28,11 +28,11 @@ import sys
 # Owner decision 2026-11-12 (pr209-merge-policy): unfixed HIGH/CRITICAL are
 # time-bounded tracking only. From this UTC date on they block to force re-review.
 # Owner decision 2026-11-15, after the review in docs/security-unfixed-review.md:
-# moved from 2026-12-12 to 2027-03-12. OWNER_VEX.expires below did not move.
+# moved from 2026-12-12 to 2027-03-12. PIP_SBOM_VEX.expires below did not move.
 UNFIXED_REVIEW_BY = date(2027, 3, 12)
 
 OwnerVex = namedtuple("OwnerVex", "vulnerability package installed carrier carrier_version expires summary")
-# The ONLY VEX, approved by the owner for PR209 (2026-11-12). Evidence
+# VEX 1 of 2, approved by the owner for PR209 (2026-11-12). Evidence
 # (pip263-vex-evidence.json): official wheel pip-26.3-py3-none-any.whl
 # SHA256 f3b60b20ffaadd4415ed7957212a38ac63fa4c5fa375bd0f4a797777940fad13 ships
 # pip/_vendor/bom.cdx.json SHA256
@@ -49,11 +49,53 @@ OwnerVex = namedtuple("OwnerVex", "vulnerability package installed carrier carri
 #   - no FilePath-bearing (physically installed) setuptools 70.3.0 exists.
 # Layer identity is deliberately not used: Trivy may attribute SBOM components
 # to other layers. On/after `expires` (UTC date) it no longer applies.
-OWNER_VEX = OwnerVex(
+PIP_SBOM_VEX = OwnerVex(
     vulnerability="CVE-2025-47273", package="setuptools", installed="70.3.0",
     carrier="pip", carrier_version="26.3", expires=date(2026, 12, 31),
     summary="setuptools 70.3.0 listed only in pip 26.3 vendored SBOM "
             "(pip/_vendor/bom.cdx.json); vulnerable setuptools/package_index.py not shipped")
+
+NpmTarVex = namedtuple("NpmTarVex", "vulnerabilities package installed purl pkg_paths targets expires summary")
+# VEX 2 of 2, approved by the owner on 2026-12-02 (asked and answered), dated and
+# tracked in https://github.com/mutex-solutions/proxcloud/issues/611 ("Bump npm when it
+# bundles tar >= 8.0.2 and remove the tar VEX"). tar 7.5.22 is npm's own bundled copy;
+# CVE-2026-140252 and the 17 tar advisories of 2026-12-02 are fixed only in tar 8.0.0
+# (CVE-2026-140240: 8.0.2; CVE-2026-140242 also in 7.5.24, which npm does not bundle
+# either), and no npm or Node.js release bundles tar 8 (npm 10.9.11, 11.21.2/11.21.3,
+# 12.2.3 and Node 22-27 all bundle 7.5.22). npm is needed at run time
+# in these images. Remove this entry when npm bundles tar >= 8.0.2, and no later than
+# `expires`. It is matched only when (see _npm_tar_vex_applies):
+#   - the caller names one of `targets` (--target) and the report is an identified
+#     image (--expected-image-id); the portal images, the lockfiles and the raw bases
+#     are never in `targets`;
+#   - the Result is Class lang-pkgs, Type node-pkg;
+#   - VulnerabilityID is one of `vulnerabilities`, PkgName/InstalledVersion are exactly
+#     tar/7.5.22 and PkgIdentifier.PURL is exactly pkg:npm/tar@7.5.22;
+#   - PkgPath is exactly npm's own tar (usr/local/lib/... from Node's own npm or the
+#     npm@11.21.2 global install, usr/lib/... from NodeSource). A tar anywhere else,
+#     including one nested deeper under npm, is not covered.
+# On/after `expires` (UTC date) it no longer applies.
+NPM_TAR_VEX = NpmTarVex(
+    vulnerabilities=(
+        "CVE-2026-140234", "CVE-2026-140235", "CVE-2026-140236", "CVE-2026-140237",
+        "CVE-2026-140238", "CVE-2026-140239", "CVE-2026-140240", "CVE-2026-140241",
+        "CVE-2026-140242", "CVE-2026-140244", "CVE-2026-140245", "CVE-2026-140246",
+        "CVE-2026-140247", "CVE-2026-140248", "CVE-2026-140249", "CVE-2026-140250",
+        "CVE-2026-140251", "CVE-2026-140252"),
+    package="tar", installed="7.5.22", purl="pkg:npm/tar@7.5.22",
+    pkg_paths=("usr/local/lib/node_modules/npm/node_modules/tar/package.json",
+               "usr/lib/node_modules/npm/node_modules/tar/package.json"),
+    targets=("controlled-base-prototype", "template/base", "template/mcp-gateway",
+             "template/code-interpreter", "template/node", "template/codex", "template/opencode",
+             "template/claude", "template/amp", "template/gemini"),
+    expires=date(2026, 12, 31),
+    summary="tar 7.5.22 only as npm's own bundled copy (node_modules/npm/node_modules/tar) in the "
+            "template and controlled base images; no npm release bundles tar >= 8.0.2 yet (#611); "
+            "approved by the owner on 2026-12-02")
+
+OWNER_VEX = (PIP_SBOM_VEX, NPM_TAR_VEX)
+# One label for the scan summaries; both entries expire the same day today.
+VEX_EXPIRES = ", ".join(sorted({vex.expires.isoformat() for vex in OWNER_VEX}))
 
 GateResult = namedtuple("GateResult", "blocking tracked vex eol")
 
@@ -146,23 +188,23 @@ def _vex_report_preconditions(results):
             if "FilePath" not in package and package.get("AnalyzedBy") == "sbom":
                 continue
             name = _normalized(package.get("Name"))
-            if name == OWNER_VEX.carrier:
-                if package.get("Version") != OWNER_VEX.carrier_version:
+            if name == PIP_SBOM_VEX.carrier:
+                if package.get("Version") != PIP_SBOM_VEX.carrier_version:
                     return False
                 path = package.get("FilePath")
                 if isinstance(path, str) and path.strip():
                     installed_pips += 1
-            elif name == OWNER_VEX.package and package.get("Version") == OWNER_VEX.installed:
+            elif name == PIP_SBOM_VEX.package and package.get("Version") == PIP_SBOM_VEX.installed:
                 return False
     return installed_pips > 0
 
 
 def _vex_applies(vulnerability, result, report_ok, today):
-    if not report_ok or today >= OWNER_VEX.expires:
+    if not report_ok or today >= PIP_SBOM_VEX.expires:
         return False
     if (vulnerability.get("VulnerabilityID"), vulnerability.get("PkgName"),
             vulnerability.get("InstalledVersion")) != (
-            OWNER_VEX.vulnerability, OWNER_VEX.package, OWNER_VEX.installed):
+            PIP_SBOM_VEX.vulnerability, PIP_SBOM_VEX.package, PIP_SBOM_VEX.installed):
         return False
     if "PkgPath" in vulnerability:
         return False
@@ -177,12 +219,28 @@ def _vex_applies(vulnerability, result, report_ok, today):
         return False
     package = matches[0]
     return (package.get("AnalyzedBy") == "sbom" and "FilePath" not in package
-            and package.get("Name") == OWNER_VEX.package
-            and package.get("Version") == OWNER_VEX.installed)
+            and package.get("Name") == PIP_SBOM_VEX.package
+            and package.get("Version") == PIP_SBOM_VEX.installed)
 
 
-def validate_report(report, expected_image_id=None, now=None):
-    """Validate evidence before deciding severity; return a classified GateResult."""
+def _npm_tar_vex_applies(vulnerability, result, target, today):
+    # Tuples, not sets: membership never hashes untrusted report values.
+    vex, identifier = NPM_TAR_VEX, vulnerability.get("PkgIdentifier")
+    return (today < vex.expires and target in vex.targets
+            and (result.get("Class"), result.get("Type")) == ("lang-pkgs", "node-pkg")
+            and vulnerability.get("VulnerabilityID") in vex.vulnerabilities
+            and vulnerability.get("PkgName") == vex.package
+            and vulnerability.get("InstalledVersion") == vex.installed
+            and isinstance(identifier, dict) and identifier.get("PURL") == vex.purl
+            and vulnerability.get("PkgPath") in vex.pkg_paths)
+
+
+def validate_report(report, expected_image_id=None, now=None, target=None):
+    """Validate evidence before deciding severity; return a classified GateResult.
+
+    `target` (e.g. "template/base") scopes NPM_TAR_VEX; it counts only for an
+    identified image report.
+    """
     today = utc_today(now)
     report = _object(report, "report")
     if type(report.get("SchemaVersion")) is not int or report["SchemaVersion"] != 2:
@@ -219,6 +277,8 @@ def validate_report(report, expected_image_id=None, now=None):
         if not os_results or not any(r.get("Type") == metadata["OS"]["Family"] for r in os_results):
             raise InvalidReport("missing OS-package result for the identified image OS")
     report_ok = _vex_report_preconditions(results)
+    # The loop below reuses `target` for each Result's Target; keep the scan target apart.
+    vex_target = target if expected_image_id is not None else None
     review_due = today >= UNFIXED_REVIEW_BY
     classified = {"blocking": [], "tracked": [], "vex": []}
     severities = {"UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"}
@@ -243,9 +303,11 @@ def validate_report(report, expected_image_id=None, now=None):
                 raise InvalidReport("FixedVersion must be a string when present")
             if severity not in {"HIGH", "CRITICAL"}:
                 continue
-            if _vex_applies(vulnerability, result, report_ok, today):
+            vex = (PIP_SBOM_VEX if _vex_applies(vulnerability, result, report_ok, today) else
+                   NPM_TAR_VEX if _npm_tar_vex_applies(vulnerability, result, vex_target, today) else None)
+            if vex:
                 kind = "vex"
-                reason = f"owner-approved VEX (expires {OWNER_VEX.expires.isoformat()}): {OWNER_VEX.summary}"
+                reason = f"owner-approved VEX (expires {vex.expires.isoformat()}): {vex.summary}"
             elif fixed:
                 kind, reason = "blocking", "fixed version available"
             elif review_due:
@@ -268,6 +330,7 @@ def main(argv=None, now=None):
     parser.add_argument("report", nargs="?", help="Trivy JSON report; omit for DB-only check")
     parser.add_argument("--db-metadata", required=True)
     parser.add_argument("--expected-image-id")
+    parser.add_argument("--target", help="scan target name, e.g. template/base; scopes NPM_TAR_VEX")
     args = parser.parse_args(argv)
     try:
         now = _now(now)
@@ -277,7 +340,7 @@ def main(argv=None, now=None):
                 raise InvalidReport("--expected-image-id requires a report")
             print("Database publication and download timestamps are fresh.")
             return 0
-        gate = validate_report(load_json(args.report), args.expected_image_id, now)
+        gate = validate_report(load_json(args.report), args.expected_image_id, now, args.target)
         for finding in (*gate.blocking, *gate.vex, *gate.tracked):
             # JSON escaping keeps arbitrary package/target strings from becoming
             # workflow commands or injecting additional log lines.
@@ -285,7 +348,7 @@ def main(argv=None, now=None):
             print(json.dumps(dict(line, fixed=line["fixed"] or "NO FIX AVAILABLE"), sort_keys=True))
         print(f"Blocking HIGH/CRITICAL: {len(gate.blocking)}; "
               f"tracked without fix (non-blocking until {UNFIXED_REVIEW_BY.isoformat()}): {len(gate.tracked)}; "
-              f"owner-approved VEX {OWNER_VEX.vulnerability} (expires {OWNER_VEX.expires.isoformat()}): {len(gate.vex)}; "
+              f"owner-approved VEX (expires {VEX_EXPIRES}): {len(gate.vex)}; "
               f"image OS EOL: {gate.eol}")
         return 1 if gate.blocking or gate.eol else 0
     except Exception as exc:  # noqa: BLE001 - any crash is invalid evidence (exit 2), never "findings" (1)

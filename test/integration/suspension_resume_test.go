@@ -153,7 +153,7 @@ func TestOperatorPathsKeepTheBillingRules(t *testing.T) {
 	const iss, cid = "test-iss", "test-cid"
 	f := newSuspendedFixture(t)
 	h := admin.NewHandler(admin.NewRepo(f.db), nil, nil, nil, nil, billing.NewRepo(f.db), nil, nil, nil, nil, "", iss, cid)
-	h.SetProjectCloudOps(&admin.ProjectCloudOps{HoldForMove: f.h.HoldForOperatorMove})
+	h.SetProjectCloudOps(&admin.ProjectCloudOps{HoldForMove: f.h.HoldForOperatorMove, MoveOrganization: f.h.MoveOrganizationBilling})
 	r := chi.NewRouter()
 	h.Routes(r)
 	do := func(method, path, body string) (int, string) {
@@ -236,6 +236,45 @@ func TestOperatorPathsKeepTheBillingRules(t *testing.T) {
 		f.seed(t, pgdoc.M{"status": project.StatusDisabled, "billingProfileId": "bp-sus"})
 		if code, body := do(http.MethodPut, "/admin/project/p1", `{"name":"p","organizationId":"o1","billingProfileId":"bp-active"}`); code != 200 {
 			t.Fatalf("%d %s", code, body)
+		}
+	})
+	// Re-pointing an organization moves the projects that pay through it: the same hold.
+	orgProfile := func(t *testing.T) string {
+		t.Helper()
+		var o struct {
+			BillingProfileID string `json:"billingProfileId"`
+		}
+		if found, err := f.db.C("organization").Get(ctx, "o1", &o); err != nil || !found {
+			t.Fatalf("organization: %v %v", found, err)
+		}
+		return o.BillingProfileID
+	}
+	t.Run("organization re-pointed onto a NEW profile while a project it pays for holds something is refused", func(t *testing.T) {
+		f.seed(t, pgdoc.M{"status": project.StatusEnabled})
+		mustInsert(t, f.db, "cloudResource", pgdoc.M{"_id": "r1", "projectId": "p1", "serviceId": "dns", "externalId": "r1", "type": cloud.TypeBucket})
+		code, body := do(http.MethodPut, "/admin/organizations/o1", `{"billingProfileId":"bp-new-o1"}`)
+		if code != http.StatusConflict || !strings.Contains(body, "Project p:") {
+			t.Fatalf("%d %s", code, body)
+		}
+		if p := f.stored(t); p.Status != project.StatusEnabled || orgProfile(t) != "bp-cur" {
+			t.Fatalf("changed: %+v, organization on %s", p, orgProfile(t))
+		}
+	})
+	t.Run("organization re-pointed onto a NEW profile, nothing held: the project is disabled", func(t *testing.T) {
+		f.seed(t, pgdoc.M{"status": project.StatusEnabled})
+		mustInsert(t, f.db, "project", pgdoc.M{"_id": "p2", "name": "own", "organizationId": "o1", "billingProfileId": "bp-active", "status": project.StatusEnabled})
+		if code, body := do(http.MethodPut, "/admin/organizations/o1", `{"billingProfileId":"bp-new-o1"}`); code != 200 {
+			t.Fatalf("%d %s", code, body)
+		}
+		if p := f.stored(t); p.Status != project.StatusDisabled || p.BillingStoppedAt == nil || orgProfile(t) != "bp-new-o1" {
+			t.Fatalf("%+v, organization on %s", p, orgProfile(t))
+		}
+		own, err := f.repo.FindByID(ctx, "p2")
+		if err != nil || own == nil || own.Status != project.StatusEnabled {
+			t.Fatalf("a project on its own profile was touched: %+v %v", own, err)
+		}
+		if _, err := f.db.C("organization").SetByID(ctx, "o1", pgdoc.M{"billingProfileId": "bp-cur"}, nil); err != nil {
+			t.Fatal(err)
 		}
 	})
 }

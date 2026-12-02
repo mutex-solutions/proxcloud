@@ -72,15 +72,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server create that is running. A portal rolled back to an earlier release ignores it.
 - **Billing: invoices change for some customers, and there are things to look at before the 1st.** What changes
   on a site that upgrades (native billing; details in [docs/billing.md](docs/billing.md)):
-  - *Profiles in a zero-decimal or three-decimal currency (JPY, KRW, VND, XOF, ISK, …; KWD, BHD, JOD, OMR, TND).*
+  - *Profiles in a zero-decimal or three-decimal currency (JPY, KRW, VND, XOF, …; KWD, BHD, JOD, OMR, TND).*
     Stripe was asked for a hundred times the amount (zero-decimal), or a tenth of it (three-decimal), on every
     deposit, card charge and card verification. From this release the amount is right. **Look for past charges
     in those currencies and refund or re-bill them by hand**: nothing does it for you. List them with
     `SELECT id, doc->>'billingProfileId', doc->>'currency', doc->>'grossAmount', doc->>'status' FROM
-    "collectTransaction" WHERE upper(doc->>'currency') IN ('BIF','CLP','DJF','GNF','ISK','JPY','KMF','KRW','MGA',
-    'PYG','RWF','UGX','VND','VUV','XAF','XOF','XPF','BHD','JOD','KWD','OMR','TND') AND doc->>'status' = 'SUCCESS';`
-    and the same on `"accountCreditTransaction"`. A site whose profiles are all in two-decimal currencies has
-    nothing to do. Airwallex was sent the right amount for whole-unit prices already.
+    "collectTransaction" WHERE upper(doc->>'currency') IN ('BIF','CLP','DJF','GNF','JPY','KMF','KRW','MGA','PYG',
+    'RWF','VND','VUV','XAF','XOF','XPF','BHD','JOD','KWD','OMR','TND') AND doc->>'status' = 'SUCCESS';`
+    and the same on `"accountCreditTransaction"`. ISK and UGX are zero-decimal too but were charged right, and the
+    query leaves them out on purpose: Stripe takes them as a two-decimal integer, which is what the old amount × 100
+    was. Do not refund those. A site whose profiles are all in two-decimal currencies has nothing to do. Airwallex
+    was sent the right amount for whole-unit prices already.
   - *Old `OPEN` bills are sent.* The first run of the daily send after the upgrade issues every `OPEN` bill whose
     month has ended, not only last month's: a customer can receive an invoice for a month long past. See them
     first with `SELECT id, doc->>'billingProfileId', doc#>>'{billingCycle,startDate}' FROM bill WHERE
@@ -88,13 +90,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     interval '1 month';` and delete the ones you do not want invoiced (`DELETE /api/v1/admin/bill/{id}`) before
     the upgrade.
   - *Suspended profiles, disabled projects, servers in `ERROR`/`UNKNOWN`: no bill for the gap.* The time they
-    were down is no longer billed when they come back. A profile that is `SUSPENDED` at the upgrade is passed
-    over from the first pass after it, so what it is not billed for starts then; a gap that began earlier is
-    billed back once more up to the upgrade if the profile resumes within the same month. A suspended profile
-    now gets an empty bill each month while it holds resources; the send deletes it.
+    were down is no longer billed when they come back, and that includes a gap that began before the upgrade.
+    The first pass of the new build that finds a profile still `SUSPENDED`, or a project not `ENABLED`, writes off
+    everything since the old build last charged it: the old build recorded no stop, so the unit the gap began in
+    is written off too. A profile suspended at 10:20 on the old build, upgraded at 13:30 and resumed at 14:30 is
+    billed again from 14:00; 10:00 to 14:00 is not billed. One that resumes before that first pass (for hourly
+    rules, the next pass at the top of the hour) is billed the whole gap, as the old build would have. A
+    suspended profile now gets an empty bill each month while it holds resources; the send deletes it.
   - *Deleted and moved projects are charged their last interval.* A project deleted, disabled or moved to
     another profile is charged up to that moment (one started hour at most on hourly rules). A project moved
     between two active profiles is no longer billed the month to date by the second one.
+    The same holds for the projects of an organization an operator re-points at another profile, and that
+    update is now refused (`409`) onto a `NEW` or `SUSPENDED` profile, or none, while one of those projects holds
+    anything billable. So is the Admin API's `POST /admin-api/v1/billing_profiles` with the `organization_id` of
+    such an organization, since the new profile starts `NEW`.
   - *Savings contracts with a fractional discount rate* (12.5%, 7.25%) are discounted at that rate. They were
     discounted at the rate rounded to two significant digits (13%, 7.3%), so their next bill is slightly higher
     or lower. Whole rates up to 99% do not change.
@@ -107,11 +116,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Authorization fixes that change what people can do; read before upgrading a site with customers.**
   - *Former members lose the projects.* A project membership now counts only while its holder is a member of the
-    project's organization. Someone removed from an organization before this release, who still appears in its
-    projects' member lists, can no longer open those projects, and neither can a person an operator put on a
-    project (`POST /admin/projects/manage`) without making them a member of its organization. Add them to the
-    organization to give the access back. The leftover rows are deleted when the person is removed again
-    (`DELETE /organizations/{id}/member/{sub}` works for a non-member) or added again.
+    project's organization. There is no migration: the rows stay and open nothing. Someone removed from an
+    organization before this release, who still appears in its projects' member lists, can no longer open those
+    projects, and neither can a person an operator put on a project without making them a member of its
+    organization: through `POST /admin/projects/manage` (which refuses that from this release) or through the
+    `userIds` of the operator's project create (which still accepts them). To list these people, run this read-only
+    query on the portal database before upgrading; each row is one project a person loses:
+
+    ```sql
+    SELECT p.doc->>'name' AS project, p.doc->>'organizationId' AS organization_id,
+           m->>'sub' AS sub, u.doc->>'email' AS email, m->>'role' AS project_role
+    FROM project p
+    CROSS JOIN LATERAL jsonb_array_elements(p.doc->'memberships') m
+    LEFT JOIN users u ON u.doc->>'sub' = m->>'sub'
+    WHERE coalesce(p.doc->>'organizationId', '') <> ''
+      AND NOT EXISTS (SELECT 1 FROM organization_members om
+                      WHERE om.doc->>'organizationId' = p.doc->>'organizationId'
+                        AND om.doc->>'sub' = m->>'sub');
+    ```
+
+    Adding the person to the organization gives the access back, and what comes back depends on where they are
+    added. The operator console (**Client area → Organizations**, the organization, **Add member**) keeps the rows as
+    they are, role included: a former project `OWNER` is `OWNER` again. The customer console (**Members → Add
+    member**, `POST /organizations/{id}/member`) first deletes the person's rows in that organization's projects,
+    then adds them as `MEMBER` to the projects in `projectIds`, or to every project of the organization when
+    `projectIds` is left out, as the console does; grant project `OWNER` again where it is still wanted. A row that
+    should not come back is deleted by removing the person (`DELETE /organizations/{id}/member/{sub}` works for a
+    non-member).
   - *A demotion takes project `OWNER` away.* Changing a member to a role with fewer permissions turns their project
     `OWNER` memberships in that organization into `MEMBER`, including ones granted by hand. Grant project `OWNER`
     again where it is still wanted.
@@ -809,6 +840,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   organization change, `PUT /admin/project/{id}`) now runs through `billingjob.Service.MoveProject`: in one
   transaction with the write and under both profiles' locks, the profile left is charged up to the move and the
   profile joined starts the project's items there.
+- **Billing: re-pointing an organization at another billing profile billed its projects' month to date again on
+  the new profile** (#609, `internal/platform/billingjob/stopped.go`, `internal/platform/project/billing_move.go`,
+  `internal/platform/admin/organization.go`, `internal/platform/adminapi/organizations.go`). The operator's
+  `PUT /api/v1/admin/organizations/{id}` and the Admin API's `PUT /admin-api/v1/organizations/{id}` wrote
+  `billingProfileId` alone. That moves every project of the organization with no profile of its own, and the move
+  did not go through the charge job: the profile joined opened each item at the start of the month (or the
+  resource's creation) and billed it all again, and the profile left never billed the hour in progress. Both now
+  run through `billingjob.Service.MoveOrganization`, which settles each of those projects as a project move is
+  settled, in the organization's write transaction. The hold of a project move applies too: onto a profile that is
+  `NEW` or `SUSPENDED`, or onto none, a project holding anything billable refuses the change with `409` (the
+  message names the project), and an `ENABLED` project holding nothing is disabled. Such a project is still
+  charged up to the move on the profile left. The Admin API's `POST /admin-api/v1/billing_profiles` with an
+  `organization_id` re-points that organization at the `NEW` profile it makes, and now goes through the same move:
+  on a refusal the new profile is removed again.
 - **Billing: the time a profile was suspended, a project disabled or a server in `ERROR`/`UNKNOWN` was billed
   in one go when it came back.** Nothing moved the watermarks meanwhile. Minute and hour passes now cover
   `SUSPENDED` profiles and projects that are not `ENABLED`, charging nothing and moving the watermarks, across
@@ -1099,6 +1144,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **An owner-approved, expiring exception for npm's own bundled `tar` 7.5.22 in the sandbox templates and the
+  controlled base (CVE-2026-140252 and the 17 `tar` advisories of 2026-12-02).** These are fixed only in `tar` 8.0.0
+  (CVE-2026-140240 in 8.0.2; CVE-2026-140242 also in 7.5.24, which npm does not bundle either), and no npm or
+  Node.js release bundles `tar` 8 yet: npm 10.9.11, 11.21.2, 11.21.3 and
+  12.2.3 and Node.js 22 to 27 all bundle 7.5.22. npm is needed at run time in these images, so it cannot be removed,
+  and `template-images`, `scan-controlled-base-prototype` and `security-gate` failed on `main`. The owner approved
+  the exception on 2026-12-02. It is a second entry in `OWNER_VEX` (`.github/scripts/check_scan_report.py`) and
+  covers only:
+  - the 18 advisory IDs, listed one by one (CVE-2026-140234 to CVE-2026-140242 and CVE-2026-140244 to
+    CVE-2026-140252; CVE-2026-140243 is not a `tar` advisory);
+  - package `tar` at exactly 7.5.22 (`pkg:npm/tar@7.5.22`), in a `node-pkg` result, at exactly npm's own folder:
+    `usr/local/lib/node_modules/npm/node_modules/tar` or, for the NodeSource npm of `code-interpreter`,
+    `usr/lib/node_modules/npm/node_modules/tar`;
+  - the targets `controlled-base-prototype` and `template/` `base`, `mcp-gateway`, `code-interpreter`, `node`,
+    `codex`, `opencode`, `claude`, `amp` and `gemini`. The gate learns the target from a new `--target` argument,
+    which `scan_template_images.py` and the `scan` job of `security-scan.yml` pass, and only for an identified
+    image. The portal images (`api`, `web-client`, `web-admin`, `sandbox-proxy`, `sandbox-runtime`,
+    `sandbox-import`), the lockfiles, the raw upstream bases and `template/browser` / `template/desktop` are never
+    covered, nor is any other package or a `tar` anywhere else (a `tar` nested deeper under npm included).
+  - *Expiry.* 2026-12-31 (from that UTC day the findings block again), or earlier: as soon as an npm release bundles
+    `tar` 8.0.2 or later, npm is bumped in the images and the entry is removed (#611). Every match is still printed
+    by the gate and listed in the security comment, never hidden.
+  - *Test.* `.github/scripts/tests`: the entry clears exactly those findings in the ten targets and both paths; the
+    same advisory in a portal image, `template/browser`, a raw base, a filesystem report, another path (another
+    package's `tar`, a `tar` nested under npm), another package, version, PURL or result type still blocks; on and
+    after 2026-12-31 it blocks; without `--target` the gate blocks as before. Replayed on the real reports of run
+    46809683574 (`e23912e5`): the nine npm-carrying templates and the controlled base go from one blocking finding
+    to none (the `tar` line is listed as VEX), and block again without `--target` or on 2026-12-31.
 - **`cross-spawn` 7.1.2 in both consoles and the `mcp-gateway` template (CVE-2026-137199, critical).** The three
   lockfiles (`web/admin`, `web/client`, `deploy/templates/mcp-gateway`) held 7.0.6, so the full scan of `main`
   failed in `scan-filesystem`, `template-images` (`mcp-gateway`) and `security-gate` (#437). Every package that
@@ -1121,6 +1194,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     of `security-scan.yml`) and `check_scan_report.py` report two blocking findings each (`libssl3`, `libcrypto3`)
     and exit 1. Built from this change they report none and exit 0, and `web/test-public-file-modes.sh` passes on
     both images (the real entrypoint, nginx serving the config and the assets over HTTP).
+- **BusyBox refreshed in both console images (CVE-2026-140044, high).** `nginx:1.30.7-alpine` ships `busybox`,
+  `busybox-binsh` and `ssl_client` 1.37.0-r31 (fixed in Alpine's 1.37.0-r32), so `scan-web-client`,
+  `scan-web-admin` and the required `security-gate` blocked every pull request that builds the consoles. The final
+  stage of `web/Dockerfile` now runs a full `apk upgrade --no-cache`, as the api and sandbox-runtime images do,
+  instead of naming packages one by one, so it takes every fixed Alpine package the base tag lags on. The nginx base
+  tag stays.
+  - *Test.* Both console images built locally from `main`: the repository's image scan (Trivy 0.76.2, the command
+    of `security-scan.yml`, database of 2026-12-02) and `check_scan_report.py` report three blocking findings each
+    (`busybox`, `busybox-binsh`, `ssl_client`) and exit 1. Built from this change they report none and exit 0, and
+    `web/test-public-file-modes.sh` passes on both images.
 - **Published images: fresh OS packages and a scan before every push (CVE-2026-124709, CVE-2026-107494, high).**
   `docker.yml` built the five images with the Actions layer cache, tags included, and its cache kept the
   `RUN apk upgrade` layer of `proxcloud-api` (layer `4a82612c9cc0`, the same in `v0.13.0-rc.1`, `dev-3dda61f` and

@@ -732,6 +732,7 @@ flowchart TB
 | `Engine.ApplyPricePlanRules` | `internal/platform/pricing/engine.go:30` | Filters, tiers, modifiers per rule |
 | `SaveChargingToBill`, `getTimeUnitsDiff` | `internal/platform/pricing/bill_build.go:35`, `:213` | Bill item upsert; units elapsed since the last rating, or since the start of the resource's running interval when it reports one |
 | `Service.billAdjuster` | `billingjob.go:165` | Savings-contract discounts and price-adjustment rules after rating |
+| `Service.MoveProject`, `MoveOrganization`, `settleMove` | `internal/platform/billingjob/stopped.go:238`, `:281`, `:328` | A change of who pays, in the write's transaction under both profile locks: the profile left charged up to the change, the profile joined started at it. `MoveOrganization` moves every project of the organization with no profile of its own; the operator surfaces reach it through `project.Handler.MoveOrganizationBilling` (the hold onto a profile that cannot pay) |
 
 ```mermaid
 flowchart LR
