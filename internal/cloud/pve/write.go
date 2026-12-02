@@ -909,9 +909,22 @@ type RebuildReq struct {
 // the storage the old disk is on. A boot disk with snapshots cannot be moved away from: 409.
 // It answers the volid of the old boot disk once that disk is destroyed, also next to an error of a later step, and ""
 // while the old disk still exists: the caller's proof that the volume's row can go.
+//
+// It holds the project's lease, as a resize does: a delete of the server waits for it. Without it a delete could run
+// during the donor clone (minutes), PVE could give the freed vmid to a new VM, and the steps after the clone would
+// stop that VM and destroy its boot disk. The VM's identity is read again after the clone all the same.
 func (s *Service) RebuildServer(ctx context.Context, req RebuildReq) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, createTimeout)
 	defer cancel()
+	if s.HolderOperations != nil {
+		var release func()
+		var err error
+		ctx, release, err = s.beginHolders(ctx, req.ProjectID)
+		if err != nil {
+			return "", err
+		}
+		defer release()
+	}
 	vm, err := s.ResolveVM(ctx, req.ProjectID, req.ServerID)
 	if err != nil {
 		return "", err
@@ -958,6 +971,14 @@ func (s *Service) RebuildServer(ctx context.Context, req RebuildReq) (string, er
 	tmpSlot := s.bootDiskSlot(ctx, node, tmpID)
 	if tmpSlot == "" {
 		return "", conflictf("Image %s has no boot disk", req.ImageSlug)
+	}
+	// Still the VM read at the start: PVE hands a freed vmid out again, and the steps below stop it and replace its disk.
+	now, err := s.C.GetVMConfig(ctx, node, vm.VMID)
+	if err != nil {
+		return "", fmt.Errorf("pve rebuild: read the server again: %w", err)
+	}
+	if vmConfigUUID(now) != vmConfigUUID(cfg) || TagValue(now.Str("tags"), tagCreatedPref) != TagValue(cfg.Str("tags"), tagCreatedPref) {
+		return "", conflictf("Server %s changed while its new disk was copied, so nothing was changed on it", vm.Name)
 	}
 
 	if vm.PoweredOn() {

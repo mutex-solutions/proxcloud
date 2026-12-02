@@ -4,6 +4,20 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-12-02: a server rebuild holds the project's lease (refs #595, no new element)
+
+**What changed:** no container, component or relation. `pve.Service.RebuildServer` (`internal/cloud/pve/write.go`)
+takes the project's holder lease (`beginHolders`) at its start, as `ResizeServer` does, and releases it after the
+donor VM is destroyed. After the donor clone it reads the server's config again and answers `409` (donor destroyed,
+nothing changed on the server) when the SMBIOS UUID or the `pc-c-` created stamp differs from the config read at
+the start.
+
+**Why:** a server delete (`RetireServer`, under the same lease) could run during the donor clone, which takes
+minutes. PVE could then give the freed vmid to a new VM, possibly another project's, and the rebuild's stop, detach,
+disk move and unused-disk delete acted on that VM: its boot disk destroyed, the VM left stopped.
+
+**Diagrams updated:** `c4-code.md`, the volume safety table: a row for `RebuildServer`.
+
 ## 2026-12-02: an organization re-pointed at another billing profile settles its projects (#609, no new element)
 
 **What changed:** no container, component or relation. Inside `billingjob` the settlement of a project move

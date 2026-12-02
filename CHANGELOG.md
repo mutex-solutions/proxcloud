@@ -632,6 +632,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A rebuild holds the project's lease, so a delete of the same server waits for it** (refs #595,
+  `internal/cloud/pve/write.go`). `RebuildServer` took no lock, while a resize and a server delete take the project's
+  holder lease. A delete of the server could therefore run while the rebuild cloned the image's donor VM, which takes
+  minutes, and longer with a large image. If PVE then gave the freed vmid to a new VM on the same node, the rebuild's
+  next steps acted on that VM: they stopped it, detached its boot disk, moved the image's disk in and destroyed the
+  unused disk with the old volid (on the same storage the new VM's disk is also `vm-<id>-disk-0`). That VM could
+  belong to another project. The rebuild now takes the lease at its start, as a resize does: a delete, or a volume
+  change in the project, started during a rebuild waits for it, and after a minute is answered `409` as for any busy
+  project. A rebuild also waits for another volume operation of the project in the same way. After the donor clone
+  the rebuild reads the server's config again, and when its smbios uuid or its created stamp (`pc-c-`) differs from
+  the one read at the start it stops with `409` before any change to the server; only the donor is destroyed.
+  Checked against a fake Proxmox API: a delete and a new VM on the same vmid during the clone (no stop, config write
+  or disk move on that vmid, the donor destroyed), and a delete started during the clone (it runs once the rebuild
+  is done). Both tests fail on the previous `main`. Not verified on a lab.
+
 - **An outage of a distribution's mirror no longer fails the two tests of the load balancer's own install**
   (#605, `test/integration/images`, `test/integration/lb_guest_test.go`, `test/integration/lb_appliance_test.go`,
   the `go-test` job; no product code). `TestLBApplianceServesWhatIsRecorded` installed `openssh-server` with `apt-get`
