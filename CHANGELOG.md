@@ -647,7 +647,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **The operator console writes memberships under the organization's rules** (refs #586,
+- **The operator console writes memberships under the organization's rules** (#620, refs #586,
   `internal/platform/admin/organization.go`, `internal/platform/admin/projectmut.go`). Three operator paths wrote
   memberships directly, outside the rules #586 gave the customer console:
   - *Role change* (`PUT /admin/organizations/{id}/member/{sub}/role`) had no last-owner check, although the 0.13.0 upgrade
