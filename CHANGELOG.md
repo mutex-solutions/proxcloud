@@ -604,6 +604,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replaces whole. With them, every screenshot of both consoles equals `main` within the difference between two runs
   of `main`. 3.7.1 also lets `sr-only` remove an earlier padding, so the hidden header of the mobile sidebar sheet
   loses its `p-4`; nothing changes on screen. Both consoles move together, from 3.7.0.
+- **Fifteen dependency updates (early December)**, the open Dependabot pull requests #535 to #549 taken together.
+  Go modules: `github.com/aws/smithy-go` 1.28.10, `github.com/aws/aws-sdk-go-v2` 1.48.1 and its `credentials`
+  1.21.4, `service/s3` 1.116.1 and `service/ecr` 1.69.1 (patch releases: smithy-go validates event stream lengths
+  and decodes JSON blobs with fewer allocations; the others follow it); the module minimum stays `go 1.26.0`.
+  Customer console (`web/client`): `react-router-dom` 7.18.7, `@stripe/stripe-js` 10.4.0, `@tailwindcss/vite`
+  4.3.5, `shadcn` 4.23.1 and `@types/react` 19.3.3. Operator console (`web/admin`): `react-router-dom` 7.18.7,
+  `@axe-core/playwright` 4.14.1, `shadcn` 4.23.1, `@types/react` 19.3.3 and `@types/node` 26.6.11. No licence
+  changed and no runtime minimum moved. What changes with them:
+  - **The customer console's CSS is built by the same compiler as the operator console's.** With
+    `@tailwindcss/vite` 4.3.5 the copy of `tailwindcss` 4.3.3 nested under it goes, and `web/client` compiles with
+    `tailwindcss` 4.3.5 and `lightningcss` 1.33.0, as `web/admin` already does. The built CSS is 47 bytes smaller:
+    `group-*` and `peer-*` variants are written `:is(:where(.group)… .class)` instead of
+    `.class:is(:where(.group)… *)` (same specificity), `var(--x,)` becomes `var(--x, )`, and the `@supports` guard
+    of the property fallbacks tests `margin-trim:block`. Screenshots: see the pull request.
+  - **`react-router` 7.18.6 checks navigation targets**: a link, `navigate()` or redirect whose target resolves
+    to another origin without being written as an explicit URL (`https://…`, `//…`) now throws "External
+    navigation is not allowed". Neither console navigates the router to another origin (external links are
+    plain `<a href>`; the operator console's docs page hands only `/docs` links to the router).
+  - **`shadcn` 4.23.1 is the CLI only**: the `shadcn/tailwind.css` both consoles import is identical to the one
+    of the previous versions. In `web/client` the CLI no longer pulls in the MCP SDK, `express`, `hono` and their
+    dependencies (77 fewer packages in the lockfile), and `npm audit` goes from 6 moderate findings in
+    `web/client` and 4 in `web/admin` to none; all of them were in the CLI's dependencies, none in the built
+    console.
+  - **`@axe-core/playwright` 4.14.1 brings `axe-core` 4.14.1** to the operator console's accessibility test
+    (development only); `web/client` already had it. It declares Node >= 22.12.0; CI and the image build use
+    24.22.2.
 - **The platform BOM on `main` is `0.13.0-dev`, and the build carries the BOM of `0.12.0`**
   (`deploy/platform/platform-bom.yaml`, `deploy/platform/previous/0.12.0.yaml`, sha256
   `ef656edb1f3a719b8b7e3654b88d08320464f8e08c3b2ddd2c40141dcdefec21`, the file of the tag byte for byte). The
