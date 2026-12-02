@@ -647,7 +647,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Proxmox: the address of an unfinished server the sync destroyed is freed right after the destroy** (refs #583,
+- **Proxmox: the address of an unfinished server the sync destroyed is freed right after the destroy** (#635, refs #583,
   `internal/cloud/pve/building.go`, `internal/cloud/syncjob/job.go`). The services sync freed the addresses of the
   build-named VMs it destroyed only after its whole sweep, on the project's sync context, by service and vmid. When
   that context ended after a destroy (the 5-minute bound of a project's sync, the run limit, or the 30 s a shutdown
