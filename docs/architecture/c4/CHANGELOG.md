@@ -12,7 +12,9 @@ sent with, reused while the form is unchanged and replaced when the form changes
 from `crypto.randomUUID`, or from `crypto.getRandomValues` where the console has no secure context (plain HTTP with
 `PROXCLOUD_ALLOW_INSECURE_AUTH=true`). A `409` with `Retry-After` (the key's first request still runs) takes the
 console to Servers instead of an error; a replay is a success. `ApiError` (`lib/api.ts`) keeps the answer's headers
-so the page can read `Retry-After`.
+so the page can read `Retry-After`, and the API's CORS middleware (`internal/server/server.go`) names `Retry-After`
+and `Idempotency-Replayed` in `Access-Control-Expose-Headers`: the console runs on another host than the API, and
+without it the browser hides `Retry-After` from the page.
 
 **Why:** a server create runs inside its request (about 40 s on the lab, up to 15 minutes). A proxy or browser
 timeout showed an error while the build went on, and pressing Create again built and billed a second server. The API
