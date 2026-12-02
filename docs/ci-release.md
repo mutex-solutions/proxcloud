@@ -1034,12 +1034,16 @@ differs. No chart of the product differs from its newest tag (`git diff` against
 `database-cluster-v0.5.2`, `proxcloud-platform-v0.1.3` and `proxcloud-sandbox-v0.2.2` prints nothing on its commit),
 so no chart tag is owed. The drill of the first candidate (2026-11-30 and 2026-12-01, through the product on one lab)
 found one defect that keeps it from becoming the release: a start of a function that never served was billed (6 of 12
-such starts, 2 minutes each). #581 fixes it. Since that candidate `main` took twenty-three pull requests up to
-`f8a9f156`, where the notes were closed: that fix, the three fixes the drill recommended (the `sandbox-proxy` hold for
+such starts, 2 minutes each). #581 fixes it. Since that candidate `main` took thirty pull requests up to
+`ef4ad36a`, where the notes were closed: that fix, the three fixes the drill recommended (the `sandbox-proxy` hold for
 a function's only instance, #589, which chart 0.2.2 pins, #601, and the BOM pins, #606; the release gates off the wake
 path and the stop dated at a floor's lowering, #600), `cross-spawn` 7.1.2 for CVE-2026-137199 in the lockfiles of the
 consoles and of the `mcp-gateway` template (#603; the template image the candidate pins was built before it), OpenSSL
-in the console images for CVE-2026-124709 (#604), the consoles' look and pages (#575, #576, #579, #582, #587, #590),
+in the console images for CVE-2026-124709 (#604), BusyBox in the console images for CVE-2026-140044 (#614), release
+images built with fresh OS packages and scanned before their push (#610), an owner-approved scan exception for npm's
+own `tar` in the sandbox templates that expires on 2026-12-31 (#612), an organization's billing profile change settled
+as a project move (#609), a server rebuild under the project's lease (#616), two corrections of the upgrade notes
+(#613, #615), the consoles' look and pages (#575, #576, #579, #582, #587, #590),
 the consoles' browser hardening and realms (#580), server creates (#583), the API's bounds and shutdown (#585),
 authorization (#586), billing and payments (#588), the customer console's `Idempotency-Key` on server creates
 (#607), three test fixes (#584, #605, #608) and the kept BOM of `0.13.0-rc.1` (#574). Twelve of them (#575, #576, #579, #580, #582, #583, #584, #585, #586, #587, #588, #590) were opened and merged
