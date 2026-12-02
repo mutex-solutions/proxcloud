@@ -93,6 +93,12 @@ func TestOperatorMembershipWritesKeepTheOrganizationRules(t *testing.T) {
 		if got := role(t, "mia"); got != rbac.RoleAdmin {
 			t.Fatalf("mia is %q, want ADMIN", got)
 		}
+		// The operator still makes owners, so the owner steps down once there is a second one.
+		want(t, http.MethodPut, "/admin/organizations/o1/member/mia/role", `{"role":"OWNER"}`, http.StatusOK)
+		want(t, http.MethodPut, "/admin/organizations/o1/member/owner/role", `{"role":"ADMIN"}`, http.StatusOK)
+		if got := role(t, "owner"); got != rbac.RoleAdmin {
+			t.Fatalf("owner is %q, want ADMIN", got)
+		}
 	})
 
 	t.Run("a former member added again does not get the old project rows back", func(t *testing.T) {
