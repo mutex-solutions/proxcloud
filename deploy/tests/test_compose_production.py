@@ -194,10 +194,10 @@ class GeneratedFromChartTests(unittest.TestCase):
         self.assertEqual(by_id["proxcloud-idp-admin"]["secret"], "$(env:PROXCLOUD_SSO_KC_CLIENT_SECRET)")
         # Both token endpoints are public.
         self.assertTrue(clients["bruteForceProtected"] and master["bruteForceProtected"])
-        # The customer console signs in through the redirect only. The operator client keeps the
-        # password grant: deploy/seed/seed-operator.py signs in with it.
-        self.assertIs(by_id["proxcloud-ui"]["directAccessGrantsEnabled"], False)
-        self.assertIs(by_id["proxcloud-admin"]["directAccessGrantsEnabled"], True)
+        # No client takes the password grant: both consoles sign in through the redirect, and the
+        # machine Admin API client has no flow at all. Scripts use an Admin API key (#593).
+        for client in ("proxcloud-ui", "proxcloud-admin", "proxcloud-admin-api"):
+            self.assertIs(by_id[client]["directAccessGrantsEnabled"], False, client)
         # A refresh token is good for one use, an access token for five minutes.
         for realm in (clients, master):
             self.assertEqual(

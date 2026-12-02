@@ -8,7 +8,7 @@
         "post.logout.redirect.uris": "$(env:PROXCLOUD_SELF_ADMIN_BASE_URL)/*"
       },
       "clientId": "proxcloud-admin",
-      "directAccessGrantsEnabled": true,
+      "directAccessGrantsEnabled": false,
       "enabled": true,
       "publicClient": true,
       "redirectUris": [
@@ -21,7 +21,7 @@
     },
     {
       "clientId": "proxcloud-admin-api",
-      "directAccessGrantsEnabled": true,
+      "directAccessGrantsEnabled": false,
       "enabled": true,
       "publicClient": true,
       "standardFlowEnabled": false
