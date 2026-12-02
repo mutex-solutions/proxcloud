@@ -246,6 +246,45 @@ func getTimeUnitsDiff(bc BillingContext, rc RatingContext, item *BillItem, res *
 	return max(0, min64(units, limit-used))
 }
 
+// ChargedUpTo reports whether a minute or hour charge at `cutoff` would count no unit for any of the
+// resources on this bill: each has its item, with that cadence's watermark at or past the end of
+// what it ran (the cutoff, or its deletion when earlier), so getTimeUnitsDiff is 0 for it. A resource
+// created after the cutoff is not rated (ChargeBillingResources), nor an earlier interval on an hour
+// charge (SaveChargingToBill). Anything else, an item missing included, is something left to charge.
+func ChargedUpTo(bill *Bill, resources []*BillingResource, timeUnit string, cutoff time.Time) bool {
+	for _, res := range resources {
+		if (res.CreatedAt != nil && res.CreatedAt.After(cutoff)) || (res.EarlierInterval && timeUnit != TimeUnitMinute) {
+			continue
+		}
+		end := cutoff
+		if res.DeletedAt != nil && res.DeletedAt.Before(end) {
+			end = *res.DeletedAt
+		}
+		if last := watermark(bill, res, timeUnit); last == nil || last.Before(end) {
+			return false
+		}
+	}
+	return true
+}
+
+// watermark is the minute or hour watermark of the resource's item on the bill, nil without one.
+func watermark(bill *Bill, res *BillingResource, timeUnit string) *time.Time {
+	for i := range bill.Items {
+		it := &bill.Items[i]
+		if it.ResourceID != res.ResourceID || it.ResourceType != res.ResourceType || it.TimeUnits == nil {
+			continue
+		}
+		switch timeUnit {
+		case TimeUnitMinute:
+			return it.TimeUnits.MinuteLastRateTime
+		case TimeUnitHour:
+			return it.TimeUnits.HourLastRateTime
+		}
+		return nil
+	}
+	return nil
+}
+
 func calculateBillItemAppliedAmounts(item *BillItem) decimal.Decimal {
 	total := decimal.Zero
 	for i := range item.AppliedPricePlanRules {

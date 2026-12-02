@@ -338,7 +338,13 @@ nothing accrues. That is what the charge does (`billingjob/stopped.go`):
   pass that would have closed the unit the project stopped in, run for that one project under the
   profile lock, and it is safe to repeat. A failure keeps the project for the next sweep; a cycle
   whose bill is already issued (`ErrChargeReconciliation`) is logged with
-  `alert=project_final_charge_unbilled` and the deletion goes on.
+  `alert=project_final_charge_unbilled` and the deletion goes on. That is only when the issued bill
+  did not count what the project ran: when every item's watermark is at or past the end of the unit
+  it stopped in (or of its deletion, for a row deleted earlier), nothing is left to charge and the
+  final charge returns without an alert. A project stopped at 23:50 on the 31st whose cascade keeps
+  failing past the send at 00:30 is the case: the passes that held it billed the hour to 00:00
+  before the bill was sent. The same check spares the profile a project leaves
+  (`alert=project_move_unsettled`).
 - **A project moving to another profile is settled on both** (`MoveProject`, around the write of
   `POST /project/{id}/billing/{bp}`, of the organization change and of the operator's
   `PUT /admin/project/{id}`), in one transaction with the write and under both profiles' locks: the
