@@ -493,7 +493,7 @@ could not be tagged until the next release commit dropped `-dev`: the commit of 
 prints `all pins match`, on the BOM and on the twenty-seven previous BOMs). The pull request after that
 tag set the BOM on `main` to `0.13.0-dev` again and added `deploy/platform/previous/0.13.0-rc.1.yaml`,
 so `main` could not be tagged until the next release commit dropped `-dev`: the commit of the candidate
-`v0.13.0-rc.2` sets the release to `0.13.0-rc.2` (checked on 2026-12-01 on that commit: `--release`
+`v0.13.0-rc.2` sets the release to `0.13.0-rc.2` (checked on 2026-12-02 on that commit: `--release`
 prints `all pins match`, on the BOM and on the twenty-eight previous BOMs). The gate does not
 compare the BOM's release with the tag
 (below): a commit whose BOM has no `-dev` passes this part for any tag.
@@ -1004,19 +1004,22 @@ candidate. When it was cut nothing of functions had run on a lab through the pro
 by hand on the lab's `v0.12.0` portal, and the candidate exists for the drill.
 
 `v0.13.0-rc.2` is the second candidate of `v0.13.0`, cut from `main` as the first was: its commit takes the BOM from
-`0.13.0-dev` to `0.13.0-rc.2`, with the pins of `0.13.0-rc.1` (sandbox chart `proxcloud-sandbox` 0.2.1), so the
-release line alone differs. No chart of the product differs from its newest tag (`git diff` against
-`proxmox-kamaji-cluster-v0.1.20`, `database-cluster-v0.5.2`, `proxcloud-platform-v0.1.3` and
-`proxcloud-sandbox-v0.2.1` prints nothing on its commit), so no chart tag is owed. The drill of the first candidate
-(2026-11-30 and 2026-12-01, through the product on one lab) found one defect that keeps it from becoming the release:
-a start of a function that never served was billed (6 of 12 such starts, 2 minutes each). #581 fixes it. Since that
-candidate `main` took sixteen pull requests up to `1fcd60f4`, where the notes were closed: that fix, `cross-spawn`
-7.1.2 for CVE-2026-137199 (#603), the `sandbox-proxy` hold for a function's only instance (#589, in the proxy's code;
-chart 0.2.1 still pins the proxy build of `6948c22a`, so a platform does not run it until a chart pins a build with
-it), the consoles' look and pages (#575, #576, #579, #582, #587, #590), the consoles' browser hardening and realms
-(#580), server creates (#583), the API's bounds and shutdown (#585), authorization (#586), billing and payments
-(#588), a test fix (#584) and the kept BOM of `0.13.0-rc.1` (#574). The app chart, the installer's ProxCloud pin and
-`DEFAULT_VERSION` stay on `v0.12.0`. The pull request after its tag adds `deploy/platform/previous/0.13.0-rc.2.yaml`
+`0.13.0-dev` to `0.13.0-rc.2`, with the pins of `main`: those of `0.13.0-rc.1` but the sandbox chart
+`proxcloud-sandbox`, 0.2.2 where the first candidate has 0.2.1 (#606), so against `main` the release line alone
+differs. No chart of the product differs from its newest tag (`git diff` against `proxmox-kamaji-cluster-v0.1.20`,
+`database-cluster-v0.5.2`, `proxcloud-platform-v0.1.3` and `proxcloud-sandbox-v0.2.2` prints nothing on its commit),
+so no chart tag is owed. The drill of the first candidate (2026-11-30 and 2026-12-01, through the product on one lab)
+found one defect that keeps it from becoming the release: a start of a function that never served was billed (6 of 12
+such starts, 2 minutes each). #581 fixes it. Since that candidate `main` took twenty-one pull requests up to
+`3dda61fe`, where the notes were closed: that fix, the three fixes the drill recommended (the `sandbox-proxy` hold for
+a function's only instance, #589, which chart 0.2.2 pins, #601, and the BOM pins, #606; the release gates off the wake
+path and the stop dated at a floor's lowering, #600), `cross-spawn` 7.1.2 for CVE-2026-137199 in the lockfiles of the
+consoles and of the `mcp-gateway` template (#603; the template image the candidate pins was built before it), OpenSSL
+in the console images for CVE-2026-124709 (#604), the consoles' look and pages (#575, #576, #579, #582, #587, #590),
+the consoles' browser hardening and realms (#580), server creates (#583), the API's bounds and shutdown (#585),
+authorization (#586), billing and payments (#588), two test fixes (#584, #605) and the kept BOM of `0.13.0-rc.1`
+(#574). The app chart, the installer's ProxCloud pin and `DEFAULT_VERSION` stay on `v0.12.0`. The pull request after
+its tag adds `deploy/platform/previous/0.13.0-rc.2.yaml`
 and sets the BOM on `main` back to `0.13.0-dev`. None of the fixes since the first candidate has run on a lab: the
 candidate exists for that drill.
 

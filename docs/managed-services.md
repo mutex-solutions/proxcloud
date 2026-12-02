@@ -3072,15 +3072,18 @@ phrase is `upgrade <name> to 0.13.0-rc.1`. The candidate exists for the drill of
 the release, record only, with or without sandboxes built, and a platform on it is taken
 `spec.sandbox` in both placements and `spec.sandbox.functions` with placement `shared`.
 
-The BOM of the candidate `v0.13.0-rc.2` (`0.13.0-rc.2`) has the pins of 0.13.0-rc.1 and the release
-alone different. From 0.13.0-rc.1 the plan has one row, the release, record only, with or without
-sandboxes built; phrase `upgrade <name> to 0.13.0-rc.2`. From every other previous BOM it is the plan
-described for 0.13.0-rc.1 above. One move to these pins ran on a lab, under the first candidate's
-name: from 0.12.0 to 0.13.0-rc.1 with `shared` built and a sandbox running (2026-11-30), two rows in
-44 s, no machine replaced, and every stream open through the proxy cut once. That drill found one
-defect that keeps the first candidate from becoming the release (a start of a function that never
-served was billed), fixed since, and the second candidate exists for the drill of the fix
-([ci-release.md](ci-release.md#release-candidates)). No move to 0.13.0-rc.2 has run on a lab.
+The BOM of the candidate `v0.13.0-rc.2` (`0.13.0-rc.2`) has the pins of 0.13.0-rc.1 but the sandbox
+chart, 0.2.2 where the first candidate has 0.2.1 ([The upgrade that brings the chart](#the-upgrade-that-brings-the-chart)).
+From 0.13.0-rc.1 the plan has one row, the release, record only, where no run built sandboxes, and
+two where one did: the release and `sandbox` 0.2.1 to 0.2.2 (chart, stage `workload-platform`), which
+changes the image of `sandbox-proxy` alone and stops replicas that drain. Phrase
+`upgrade <name> to 0.13.0-rc.2`. From every other previous BOM it is the plan described for
+0.13.0-rc.1 above with the sandbox chart to 0.2.2. One move to a BOM of this release ran on a lab, under the first candidate's
+name: from 0.12.0 to 0.13.0-rc.1 (chart 0.2.1) with `shared` built and a sandbox running
+(2026-11-30), two rows in 44 s, no machine replaced, and every stream open through the proxy cut once.
+That drill found one defect that keeps the first candidate from becoming the release (a start of a
+function that never served was billed), fixed since, and the second candidate exists for the drill of
+the fix ([ci-release.md](ci-release.md#release-candidates)). No move to 0.13.0-rc.2 has run on a lab.
 
 "Moves" means that the Application's target is the new chart version and ArgoCD has compared the
 cluster with it. ArgoCD starts a sync only for an Application that is out of sync, and a hook is
