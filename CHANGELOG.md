@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Upgrade notes
 
 - **Operator realm: no password grant on `proxcloud-admin` and `proxcloud-admin-api`, and `seed-operator.py` takes an
-  Admin API key** (#593). Applied to the realms the chart or the Compose install derives at the next
+  Admin API key** (#628, refs #593). Applied to the realms the chart or the Compose install derives at the next
   `helm upgrade` / `proxcloud-up.sh upgrade`. A script that took an operator token with `grant_type=password` gets
   `unauthorized_client`: sign its calls with an Admin API key (SigV4) instead, made under System → API keys or with
   `proxcloud-api admin-key create` in the API pod. `deploy/seed/seed-operator.py` now reads that key from
@@ -1182,7 +1182,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **The operator realm takes no password grant** (#593). `proxcloud-admin` and `proxcloud-admin-api` had
+- **The operator realm takes no password grant** (#628, refs #593). `proxcloud-admin` and `proxcloud-admin-api` had
   `directAccessGrantsEnabled` on, so the operator's name and password were enough for a token that the operator
   console's routes, or the Admin API, accept, without the browser flow and so without what only that flow asks for
   (WebAuthn, an identity provider's sign-in). Both now have it off: `proxcloud-admin` signs in through the redirect

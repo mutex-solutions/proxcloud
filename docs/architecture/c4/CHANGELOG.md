@@ -4,7 +4,7 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
-## 2026-12-03: the operator realm takes no password grant, the seed signs with an Admin API key (refs #593)
+## 2026-12-03: the operator realm takes no password grant, the seed signs with an Admin API key (#628, refs #593)
 
 **What changed:** a trust boundary, no container or component. The realms `keycloakConfigCli` derives (chart
 `templates/keycloak/config-cli.yaml`) and the Compose realm generated from it (`deploy/compose/keycloak-config/master.json`)
