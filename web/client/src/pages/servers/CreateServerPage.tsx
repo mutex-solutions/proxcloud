@@ -3,7 +3,7 @@
 // rates it, whether it fits the quota, and the request the Create button sends.
 // Body: name / imageId (project template) / flavorId / networkInterfaces:[{uuid, fixedIp?}] /
 // keyName / adminPass / userData / securityGroupNames / rootVolume:{sizeGiB,type} / dataVolumes:[{sizeGiB,type}].
-import { useId, useMemo, useState } from "react"
+import { useId, useMemo, useRef, useState } from "react"
 import { isValidServerName, SERVER_NAME_RULE } from "@/lib/server-name"
 import { Link, useNavigate } from "react-router-dom"
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -23,7 +23,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import { StatusBadge } from "@/components/status-badge"
 import { Textarea } from "@/components/ui/textarea"
-import { apiFetch, type CloudScope } from "@/lib/api"
+import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
 import {
   useCloudList, useFlavorCategories, useImageGroups, useLocations, useProject, useProjectGpuCapacity, useProjectId,
   useProjectQuota, usePublicNetworks, useUIMenu,
@@ -38,6 +38,13 @@ import { cn } from "@/lib/utils"
 import { isPrivateNetwork } from "../network/NetworksPage"
 
 type Section<T> = { label: string; items: T[] }
+
+// crypto.randomUUID needs a secure context, which a console served over plain HTTP
+// (PROXCLOUD_ALLOW_INSECURE_AUTH=true) does not have; getRandomValues works in both.
+function newIdempotencyKey(): string {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID()
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("")
+}
 
 // buildFlavorSections groups live flavors by the admin's flavor categories (category order), showing
 // only categorized flavors. If no category matches any live flavor (none configured / all drifted),
@@ -462,6 +469,16 @@ export default function CreateServerPage() {
   const coresLeft = quotaLeft(projectQuota.data?.compute?.cores)
   const ramLeft = quotaLeft(projectQuota.data?.compute?.ramMb)
 
+  // One Idempotency-Key per submission, kept with the body it was sent with: Create pressed again after a timeout
+  // sends the same body with the same key, and the API answers with the server the first try builds instead of
+  // building a second one. A changed form or a success starts a new key.
+  const submission = useRef<{ key: string; body: string } | null>(null)
+  const toServers = () => {
+    void qc.invalidateQueries({ queryKey: ["cloud", pid, "SERVER"] })
+    void qc.invalidateQueries({ queryKey: ["cloud", pid, "VOLUME"] })
+    void qc.invalidateQueries({ queryKey: ["project-quota", pid] })
+    navigate(`/p/${pid}/servers`)
+  }
   const create = useMutation({
     mutationFn: async () => {
       // Refresh immediately before submit as well as checking on flavor change.
@@ -476,16 +493,31 @@ export default function CreateServerPage() {
       if (latestViolations.length > 0) {
         throw new Error(latestViolations.map((violation) => violation.message).join(" "))
       }
-      return apiFetch<CloudResource>(`/project/${pid}/cloud`, { method: "POST", cloud: scope, body: requestBody(password) })
+      const body = requestBody(password)
+      const json = JSON.stringify(body)
+      if (submission.current?.body !== json) submission.current = { key: newIdempotencyKey(), body: json }
+      return apiFetch<CloudResource>(`/project/${pid}/cloud`, {
+        method: "POST",
+        cloud: scope,
+        body,
+        headers: { "Idempotency-Key": submission.current.key },
+      })
     },
+    // A replay (the first try finished) answers like a create: the server it built.
     onSuccess: () => {
+      submission.current = null
       toast.success(`Server "${name.trim()}" is being created`)
-      void qc.invalidateQueries({ queryKey: ["cloud", pid, "SERVER"] })
-      void qc.invalidateQueries({ queryKey: ["cloud", pid, "VOLUME"] })
-      void qc.invalidateQueries({ queryKey: ["project-quota", pid] })
-      navigate(`/p/${pid}/servers`)
+      toServers()
     },
-    onError: (e: Error) => toast.error(e.message),
+    onError: (e: Error) => {
+      // 409 with Retry-After: the first try of this submission is still building the server.
+      if (e instanceof ApiError && e.status === 409 && e.headers?.has("Retry-After")) {
+        toast.info(`Server "${name.trim()}" is still being created`)
+        toServers()
+        return
+      }
+      toast.error(e.message)
+    },
   })
 
   const ready =

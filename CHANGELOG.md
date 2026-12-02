@@ -175,7 +175,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   retry: the same key and body answer with the resource the first request created instead of creating a second one,
   a request beside one that still runs gets `409`, the key with another body `422`, and a failed create frees its
   key. Kept 24 hours per project; only hashes, the status and the resource id are stored
-  ([api.md](docs/api.md#creating-a-resource-once-idempotency-key)). The consoles do not send it yet.
+  ([api.md](docs/api.md#creating-a-resource-once-idempotency-key)). The customer console sends it when it creates a
+  server (#594): one key per submission, kept while the form is unchanged, so pressing Create again after a proxy or
+  browser timeout gets the server the first try is building instead of a second one, and a `409` for a key that is
+  still running takes the console to Servers ("still being created") instead of an error. A console served over
+  plain HTTP has no `crypto.randomUUID` and draws the key from `crypto.getRandomValues`. The API names `Retry-After`
+  and `Idempotency-Replayed` in `Access-Control-Expose-Headers`: the consoles run on another host than the API, and a
+  browser hides other answer headers from them. The other creates of the consoles (volumes, Kubernetes, load
+  balancers) do not send it yet.
 
 - **Functions are offered on the managed platform: the BOM pins sandbox chart 0.2.2, and they are off until an
   operator ticks them** ([managed-services.md](docs/managed-services.md#functions-on-the-sandbox-machines),

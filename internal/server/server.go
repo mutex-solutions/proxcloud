@@ -102,6 +102,9 @@ func corsMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 					h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, X-Requested-With")
 				}
 				h.Set("Access-Control-Max-Age", "3600")
+				// A browser hides every answer header outside the CORS safelist from a script on another
+				// origin. The consoles read Retry-After (a 409 for an Idempotency-Key that still runs).
+				h.Set("Access-Control-Expose-Headers", "Retry-After, Idempotency-Replayed")
 			}
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)
