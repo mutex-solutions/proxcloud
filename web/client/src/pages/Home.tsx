@@ -147,6 +147,19 @@ function PendingInvites({ invites, orgInvites }: { invites: Invite[]; orgInvites
     },
     onError: (e: Error) => toast.error(e.message),
   })
+  // Nobody has to join to get past this page: an unwanted invitation, or one that can no longer be
+  // accepted, is declined here.
+  const decline = useMutation({
+    mutationFn: ({ token, kind }: { token: string; kind: "project" | "organization" }) =>
+      apiFetch(`/${kind}-invites/decline/${token}`, { method: "POST" }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["my-invites"] })
+      void qc.invalidateQueries({ queryKey: ["my-org-invites"] })
+      toast.success("Invitation declined")
+    },
+    onError: (e: Error) => toast.error(e.message),
+  })
+  const busy = accept.isPending || decline.isPending
   const rows = [
     ...invites.map((i) => ({ token: i.token, kind: "project" as const, name: i.projectName ?? "Project", expiresAt: i.expiresAt })),
     ...orgInvites.map((i) => ({
@@ -176,9 +189,14 @@ function PendingInvites({ invites, orgInvites }: { invites: Invite[]; orgInvites
                   ) : null}
                 </div>
               </div>
-              <Button size="sm" disabled={accept.isPending} onClick={() => accept.mutate(inv)}>
-                {accept.isPending ? "Accepting…" : "Accept"}
-              </Button>
+              <div className="flex shrink-0 gap-2">
+                <Button size="sm" variant="outline" disabled={busy} onClick={() => decline.mutate(inv)}>
+                  Decline
+                </Button>
+                <Button size="sm" disabled={busy} onClick={() => accept.mutate(inv)}>
+                  {accept.isPending ? "Accepting…" : "Accept"}
+                </Button>
+              </div>
             </div>
           ))}
         </CardContent>

@@ -60,6 +60,14 @@ test("#592: inviting to the organization makes an invitation the person accepts,
   await expect(page.getByText("Invite accepted — welcome to the organization")).toBeVisible()
 })
 
+test("#592: the start page lets the invited person decline, not only accept", async ({ page }) => {
+  await page.goto("/?no-projects&invited")
+  await expect(page.getByText("Pending invitations")).toBeVisible()
+  const row = page.locator("div.border", { hasText: "Partner Labs" }).last() // the row, not the card around it
+  await row.getByRole("button", { name: "Decline" }).click()
+  await expect(page.getByText("Invitation declined")).toBeVisible()
+})
+
 test("UX 1: the create form says a key-only server cannot be reached where there is no public network", async ({ page }) => {
   await page.goto(`${BARE}/servers/new`)
   const note = page.getByTestId("no-public-network")
