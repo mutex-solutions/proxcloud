@@ -1534,8 +1534,9 @@ cluster's Services only); the scheduler split into sandbox jobs and charging.
 
 #### Functions on the sandbox machines
 
-**Offered from 0.13.0 with placement `shared`, and off until the settings tick them. Not verified on
-a lab.** Functions need sandbox chart 0.2.0 or newer, and the BOM of 0.13.0 pins 0.2.2 (0.2.0 has
+**Offered from 0.13.0 with placement `shared`, and off until the settings tick them. Run on a lab
+through the product with `shared` on v0.13.0-rc.1 and v0.13.0-rc.2; `separate` was not
+([release notes of v0.13.0](releases/v0.13.0.md)).** Functions need sandbox chart 0.2.0 or newer, and the BOM of 0.13.0 pins 0.2.2 (0.2.0 has
 the function objects; 0.2.1 is the first whose `sandbox-proxy` drains when it stops; 0.2.2 the first
 that holds a request while a function's only instance restarts): a new
 installation, and a platform an upgrade has moved to that BOM, are taken `spec.sandbox.functions`.
@@ -1689,7 +1690,10 @@ apply installs the chart at the new version. A platform on the BOM of the candid
   0.1.0, which do not drain: a stream open through one (a terminal, a long command) is cut about
   20 seconds after that replica is stopped, a WebSocket as early as the stop itself, and a new
   connection can be refused for under a second. On a lab the move from 0.1.0 to 0.2.0, done by hand, cut 4 of 4 open
-  streams; the move to 0.2.1 through an upgrade run is not measured. From then on a replaced
+  streams, and the move from 0.12.0 to 0.13.0-rc.1 (chart 0.2.1) through an upgrade run cut 8 of 8, 20 s after
+  their old replica stopped. The move from 0.13.0-rc.1 to 0.13.0-rc.2 (chart 0.2.1 to 0.2.2) replaced the proxy once,
+  one replica at a time, with its drain: streams of 60 s 8 of 8 whole, streams of 200 s cut 125 s after their
+  replica's delete. From then on a replaced
   replica lets the requests it holds finish for up to 120 s
   ([managed-sandbox.md §4.1](managed-sandbox.md#41-sandbox-proxy)).
 - **Functions stay off.** The move builds nothing of functions: no wake token, no Secret
@@ -3083,10 +3087,23 @@ name: from 0.12.0 to 0.13.0-rc.1 (chart 0.2.1) with `shared` built and a sandbox
 (2026-11-30), two rows in 44 s, no machine replaced, and every stream open through the proxy cut once.
 That drill found one defect that keeps the first candidate from becoming the release (a start of a
 function that never served was billed), fixed since, and the second candidate exists for the drill of
-the fix ([ci-release.md](ci-release.md#release-candidates)). No move to 0.13.0-rc.2 has run on a lab.
-`main` keeps it as a previous BOM too: from 0.13.0-rc.2 the plan to the BOM on `main` has one row,
-the release, record only, with or without sandboxes built, and a platform on it is taken
-`spec.sandbox` in both placements and `spec.sandbox.functions` with placement `shared`.
+the fix ([ci-release.md](ci-release.md#release-candidates)). The move from 0.13.0-rc.1 to 0.13.0-rc.2 ran on
+the same lab (2026-12-02) with `shared` built and a sandbox running: two rows in 43.5 s, no retry, only
+`sandbox-proxy` rolled, no machine, node or DaemonSet changed, and every QEMU process kept its pid.
+Later builds keep it as a previous BOM: a platform on it is taken `spec.sandbox` in both placements
+and `spec.sandbox.functions` with placement `shared`.
+
+The BOM of the release `v0.13.0` (`0.13.0`) has the pins of 0.13.0-rc.2, and the two files differ in
+the release line alone. From 0.13.0-rc.2 the plan has one row, the release, record only, with or
+without sandboxes built. From 0.13.0-rc.1 it has the release and, where a run built sandboxes,
+`sandbox` 0.2.1 to 0.2.2; from 0.12.0 and 0.12.0-rc.3 the release and, where a run built sandboxes,
+`sandbox` 0.1.0 to 0.2.2; from 0.12.0-rc.2 and 0.12.0-rc.1 also the tenant chart to 0.1.20, record
+only; from 0.11.1 and its five candidates four rows (the release and the tenant chart, record only,
+`pc-platform` 0.1.16 to 0.1.19, chart, and `sandbox`, added, at 0.2.2); from 0.11.0, its two
+candidates, 0.10.2 and 0.10.2-rc.1 the same four, from 0.10.1 and its two candidates six, and from
+every BOM on Kubernetes 1.35.10 a refusal, as above (`PlanFor` on the release commit, 2026-12-03). No
+plan has a machines row or a functions row. The phrase is `upgrade <name> to 0.13.0`. No move to
+0.13.0 itself has run on a lab: the candidates' runs, with its pins, did (above).
 
 "Moves" means that the Application's target is the new chart version and ArgoCD has compared the
 cluster with it. ArgoCD starts a sync only for an Application that is out of sync, and a hook is
@@ -3953,7 +3970,7 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
 
 ## Not implemented yet
 
-- **No release before v0.8.0.** The BOM of v0.8.0 is `0.8.0`, that of v0.8.1 is `0.8.1`, that of v0.8.2 is `0.8.2`, that of v0.9.0 is `0.9.0`, that of v0.9.1 is `0.9.1`, that of v0.10.0 is `0.10.0`, that of v0.10.1 is `0.10.1`, that of v0.10.2 is `0.10.2`, that of v0.11.0 is `0.11.0`, that of v0.11.1 is `0.11.1`, that of v0.12.0 is `0.12.0` (`main` carries a `-dev` one between releases, now `0.13.0-dev`; the candidates `v0.9.0-rc.1` and `v0.9.0-rc.2` carry `0.9.0-rc.1` and `0.9.0-rc.2`, release BOMs for a lab, and the candidates `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1` and `v0.13.0-rc.2` carry `0.10.0-rc.1`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.2-rc.1`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.13.0-rc.1` and `0.13.0-rc.2`; v0.9.0 keeps both as previous BOMs, v0.9.1 keeps those and that of v0.9.0, v0.10.0 keeps that of v0.9.1 and that of the candidate `v0.10.0-rc.1` too, v0.10.1 keeps that of v0.10.0 and those of the candidates `v0.10.1-rc.1` and `v0.10.1-rc.2` as well, v0.10.2 keeps that of v0.10.1 and that of the candidate `v0.10.2-rc.1` too, v0.11.0 keeps that of v0.10.2 and those of the candidates `v0.11.0-rc.1` and `v0.11.0-rc.2` as well, v0.11.1 keeps that of v0.11.0 and those of the candidates `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4` and `v0.11.1-rc.5` too, v0.12.0 keeps that of v0.11.1 and those of the candidates `v0.12.0-rc.1`, `v0.12.0-rc.2` and `v0.12.0-rc.3` as well, and `main` keeps that of v0.12.0 and those of the candidates `v0.13.0-rc.1` and `v0.13.0-rc.2` as well). `--managed-services` needs v0.8.0 or later: no
+- **No release before v0.8.0.** The BOM of v0.8.0 is `0.8.0`, that of v0.8.1 is `0.8.1`, that of v0.8.2 is `0.8.2`, that of v0.9.0 is `0.9.0`, that of v0.9.1 is `0.9.1`, that of v0.10.0 is `0.10.0`, that of v0.10.1 is `0.10.1`, that of v0.10.2 is `0.10.2`, that of v0.11.0 is `0.11.0`, that of v0.11.1 is `0.11.1`, that of v0.12.0 is `0.12.0`, that of v0.13.0 is `0.13.0` (`main` carries a `-dev` one between releases; the candidates `v0.9.0-rc.1` and `v0.9.0-rc.2` carry `0.9.0-rc.1` and `0.9.0-rc.2`, release BOMs for a lab, and the candidates `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1` and `v0.13.0-rc.2` carry `0.10.0-rc.1`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.2-rc.1`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.13.0-rc.1` and `0.13.0-rc.2`; v0.9.0 keeps both as previous BOMs, v0.9.1 keeps those and that of v0.9.0, v0.10.0 keeps that of v0.9.1 and that of the candidate `v0.10.0-rc.1` too, v0.10.1 keeps that of v0.10.0 and those of the candidates `v0.10.1-rc.1` and `v0.10.1-rc.2` as well, v0.10.2 keeps that of v0.10.1 and that of the candidate `v0.10.2-rc.1` too, v0.11.0 keeps that of v0.10.2 and those of the candidates `v0.11.0-rc.1` and `v0.11.0-rc.2` as well, v0.11.1 keeps that of v0.11.0 and those of the candidates `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4` and `v0.11.1-rc.5` too, v0.12.0 keeps that of v0.11.1 and those of the candidates `v0.12.0-rc.1`, `v0.12.0-rc.2` and `v0.12.0-rc.3` as well, and `main` keeps that of v0.12.0 and those of the candidates `v0.13.0-rc.1` and `v0.13.0-rc.2` as well). `--managed-services` needs v0.8.0 or later: no
   earlier released image reads `PROXCLOUD_PLATFORM_ENABLED`, and the images of v0.8.0 exist once
   its tag's workflows have succeeded. For a test ahead of a release,
   `proxcloud-up.sh` takes a build of main as its version (`--version dev-<sha>`, `upgrade dev-<sha>`;
@@ -4089,21 +4106,18 @@ run's certificate; `pc-sandbox` built on the kamaji group and the memory its con
 there; `off` taking all of it away, and Remove in the order it promises; a roll with a `shared`
 group as its last unit; the mint on a platform network that is an SDN vnet.
 
-**Functions on the sandbox machines (`spec.sandbox.functions`)** have run on no site. The BOM of
-0.13.0 pins the chart that takes their values (0.2.1), and they are off until the settings tick
-them. Run against fakes and compared as renders: the token's path (sealed, Secret, provider), the
-values of both placements, the fence input, the plan rows and the upgrade run that moves the chart,
-and the two published charts rendered with a run's values. On a lab, by hand and with chart 0.2.0
-(not through an upgrade run, and not with 0.2.1): the Application moved from 0.1.0 with only
-`sandbox-proxy` replaced, node-setup not restarted and the machines unchanged, and the function
-objects rendered as the chart's files hold them; the proxy's function mode never ran there. A lab
-must still show: the upgrade run from the BOM of 0.12.0 moving the chart, and what the first
-replacement of the proxy cuts; `sandbox-proxy` reaching the portal from the system group (`shared`)
-and from a fenced machine with the one address open (`separate`), and which certificate it meets
-there; the add-on controller upgrading the release inside `pc-sandbox` in place for a changed value
-and for a new chart version, with the node setup of the sandbox machines not restarting; the proxy's
-replicas replaced one at a time when the token changes, and for how long a wake is refused; that the
-function records' intervals are ended before `off` and Remove delete a cluster.
+**Functions on the sandbox machines (`spec.sandbox.functions`)** ran on one lab with `shared`, through
+the product, on v0.13.0-rc.1 and v0.13.0-rc.2 ([release notes of v0.13.0](releases/v0.13.0.md)): the
+upgrade run from the BOM of 0.12.0 moving the chart (every stream open through the proxy cut once)
+and from 0.13.0-rc.1 (the proxy replaced once, one replica at a time, with its drain), `sandbox-proxy`
+reaching the portal from the system group, the tick and the provider's gate, the replicas replaced
+when the token changes, and `off` with every running interval ended. The BOM of 0.13.0 pins the chart
+that takes their values (0.2.2), and they are off until the settings tick them. Run against fakes and
+compared as renders only: the values of `separate` and its fence input. A lab must still show:
+`sandbox-proxy` reaching the portal from a fenced machine with the one address open (`separate`), and
+which certificate it meets there; the add-on controller upgrading the release inside `pc-sandbox` in
+place for a changed value and for a new chart version, with the node setup of the sandbox machines not
+restarting; that the function records' intervals are ended before Remove deletes a cluster.
 
 **The sandbox provider and the fence on the platform network** were run against fakes only: a fake
 Proxmox for the VM firewall (it stores rules and does not filter a packet), fake clusters for the

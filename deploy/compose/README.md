@@ -239,7 +239,7 @@ feature off. The last lines of `install` (also with `--dry-run`) say what is on.
 
   No release before v0.8.0 reads `PROXCLOUD_PLATFORM_ENABLED`. A platform was built from this stack
   on the published images of v0.8.0 once, on a lab (2026-11-18), and on those of the candidate
-  v0.9.0-rc.2 once (the same lab, 2026-11-19); not on those of v0.8.1, v0.8.2, v0.9.0, v0.9.1, v0.10.0, v0.10.1, v0.10.2, v0.11.0, v0.11.1 or v0.12.0 (the other
+  v0.9.0-rc.2 once (the same lab, 2026-11-19); not on those of v0.8.1, v0.8.2, v0.9.0, v0.9.1, v0.10.0, v0.10.1, v0.10.2, v0.11.0, v0.11.1, v0.12.0 or v0.13.0 (the other
   lab runs used `dev-<sha>` builds of main, [managed-services.md](../../docs/managed-services.md#not-verified-on-a-lab-yet)).
 
   **Testing ahead of a release.** `--version dev-<sha>` and `upgrade dev-<sha>` take a build of main
@@ -376,6 +376,12 @@ vX.Y.Z`), then:
 
 It takes a backup, pulls the three images at that tag, restarts what changed and waits for the API.
 A tag that cannot be pulled leaves the running install untouched.
+
+**Upgrade or restart when no server is being created.** The API stops in order: 5 s after it is told
+to stop it reports not ready, and it then waits for the requests that run, a server create among them
+(up to 15 minutes, `stop_grace_period: 17m` in `compose.yaml`). The portal answers `502` to every new
+request from those 5 s until that create ends. Measured once on a lab: 141 s of `502` during a create
+of 165 s.
 
 To go back to the previous release, restore the backup the upgrade took, with its own `.env`:
 
