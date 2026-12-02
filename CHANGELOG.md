@@ -830,6 +830,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The S3 keys and credentials queries are dropped from the query cache as soon as no page shows them; the custom
     menu frame is sandboxed and sends no referrer; `shadcn` (a build-time CLI and stylesheet) moved to
     `devDependencies`.
+  - *Tests.* CI checks what the entrypoint writes (`EntrypointTests` in `web/tests/test_runtime_baseline.py`, in
+    the installer job). It runs `web/docker-entrypoint.sh` for both consoles with nginx replaced by a no-op and a
+    quote, a backslash, `<` and a newline in the API URL, the issuer and the client id: `config.js` must read back
+    as the same strings (control characters dropped) with no `<` in it, and `security-headers.conf` must hold
+    `nosniff`, `X-Frame-Options: DENY` and a policy whose `script-src` has no `'unsafe-inline'` or `'unsafe-eval'`,
+    with the API origin in `connect-src` and nothing of a hostile issuer anywhere. Before, removing the policy's
+    `add_header` line or the escaping in `js_string` left every CI check green. With either removed the test fails.
 - **Keycloak realms of the chart and the Compose install: the customer console's client no longer allows the
   password grant, refresh tokens rotate (`revokeRefreshToken`, `refreshTokenMaxReuse: 0`) and access tokens last
   300 s** (upgrade notes above).
