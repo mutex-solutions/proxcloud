@@ -193,6 +193,7 @@ func TestValidateTimeUnitLimits(t *testing.T) {
 		`{"timeUnitLimits":{"hour":-1}}`:                         false,
 		`{"timeUnitLimits":{"hour":"744"}}`:                      false,
 		`{"timeUnitLimits":{"day":31}}`:                          false,
+		`{"timeUnitLimits":{"day":0}}`:                           false,
 		`{"timeUnitLimits":[744]}`:                               false,
 	} {
 		var settings pgdoc.M
