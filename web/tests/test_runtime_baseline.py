@@ -43,10 +43,13 @@ class EntrypointTests(unittest.TestCase):
     """web/docker-entrypoint.sh: config.js keeps every value inside its string, and the headers hold (#580)."""
 
     # A quote, a backslash, "<" and a newline in values a deployment sets. The issuer's host is not a host
-    # at all: no part of it may reach the policy, which is written into an nginx string.
-    API_URL = 'https://api.example.test/api-v1?q="x\\y</script><script>alert(1)//\nz'
+    # at all: no part of it may reach the policy, which is written into an nginx string. The API URL's second
+    # line is a URL of its own, so origin() must drop the newline before it matches.
+    API_URL = 'https://api.example.test/api-v1?q="x\\y</script><script>alert(1)//\nhttps://z.example.test'
     ISSUER = 'https://auth.example.test" always; add_header X-Evil "1\n</script>'
     CLIENT_ID = 'proxcloud-ui\\"<!--'
+    # One good extra source, one that would end the nginx string, and one with no scheme.
+    CONNECT_SRC = 'wss://events.example.test https://evil.example.test";add_header *'
 
     def run_entrypoint(self, app):
         tmp = tempfile.TemporaryDirectory()
@@ -63,7 +66,7 @@ class EntrypointTests(unittest.TestCase):
         (tmp / "bin/nginx").chmod(0o755)
         env = {"PATH": f"{tmp}/bin:{os.environ.get('PATH', os.defpath)}", "PROXCLOUD_APP": app,
                "PROXCLOUD_API_URL": self.API_URL, "PROXCLOUD_OAUTH2_ISSUER": self.ISSUER,
-               "PROXCLOUD_OAUTH2_CLIENT_ID": self.CLIENT_ID}
+               "PROXCLOUD_OAUTH2_CLIENT_ID": self.CLIENT_ID, "PROXCLOUD_CSP_CONNECT_SRC": self.CONNECT_SRC}
         subprocess.run(["sh", str(tmp / "entrypoint.sh")], env=env, check=True, capture_output=True)
         return ((tmp / "usr/share/nginx/html/config.js").read_text(encoding="utf-8"),
                 (tmp / "etc/nginx/proxcloud/security-headers.conf").read_text(encoding="utf-8"))
@@ -106,8 +109,12 @@ class EntrypointTests(unittest.TestCase):
                 self.assertIn("'self'", policy["script-src"])
                 self.assertNotIn("'unsafe-inline'", policy["script-src"])
                 self.assertNotIn("'unsafe-eval'", policy["script-src"])
-                # The API origin does reach the policy, and nothing of the hostile issuer does.
+                # The API origin and the good extra source reach the policy; nothing of the hostile issuer or
+                # of the refused extra sources does.
                 self.assertIn("https://api.example.test", policy["connect-src"])
+                self.assertIn("wss://events.example.test", policy["connect-src"])
+                self.assertNotIn("*", policy["connect-src"])
+                self.assertNotIn("evil.example.test", conf)
                 self.assertNotIn("auth.example.test", conf)
                 self.assertNotIn("X-Evil", conf)
 

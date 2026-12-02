@@ -835,8 +835,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     quote, a backslash, `<` and a newline in the API URL, the issuer and the client id: `config.js` must read back
     as the same strings (control characters dropped) with no `<` in it, and `security-headers.conf` must hold
     `nosniff`, `X-Frame-Options: DENY` and a policy whose `script-src` has no `'unsafe-inline'` or `'unsafe-eval'`,
-    with the API origin in `connect-src` and nothing of a hostile issuer anywhere. Before, removing the policy's
-    `add_header` line or the escaping in `js_string` left every CI check green. With either removed the test fails.
+    with the API origin and a valid `PROXCLOUD_CSP_CONNECT_SRC` source in `connect-src`, and nothing of a hostile
+    issuer or of a refused extra source anywhere. Before, removing the policy's `add_header` line or the escaping in
+    `js_string` left every CI check green. With either removed the test fails.
 - **Keycloak realms of the chart and the Compose install: the customer console's client no longer allows the
   password grant, refresh tokens rotate (`revokeRefreshToken`, `refreshTokenMaxReuse: 0`) and access tokens last
   300 s** (upgrade notes above).
