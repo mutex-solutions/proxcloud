@@ -632,6 +632,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The consoles' screenshot and accessibility suites open every page of the router, each once**
+  (`web/client/e2e/routes.ts`, `web/admin/e2e/routes.ts`). The route manifests that drive both suites had drifted
+  from `src/App.tsx`. Eight client entries (`server-groups`, `shares`, `routers`, `ports`, `floating-ips`,
+  `dns/res-dns-zone-001`, `stacks`, `secrets`) are not routes: the catch-all sent them to the dashboard, so the
+  dashboard was checked nine times and those names stood for nothing. The client manifest missed sandboxes,
+  databases and a database, a load balancer, file shares, a server's console and `/join/:token`; the operator
+  manifest missed `/onboarding`, template updates, Proxmox flavors and single sign-on. The dead entries are gone,
+  the missing routes have entries with mock fixture ids, and an entry the router redirects on purpose (`/`, a
+  project, `/billing`, `/onboarding`) names its target and is left out of the matrices. The client mock answers
+  `GET /organizations/{id}/sso`, so the organization's single sign-on page renders instead of
+  `["org-sso","org-acme"] data is undefined`. A new spec in each console, `e2e/route-manifest.spec.ts`, fails when
+  a `<Route path>` of `src/App.tsx` has no entry, when an entry ends on another path than the one it names, and when
+  a page shows `data is undefined`. On the previous `main` it fails 11 client tests and 2 operator tests.
+- **Customer console: the organization's single sign-on page no longer scrolls sideways on a phone**
+  (`web/client/src/pages/org/SsoPage.tsx`). The redirect URI and metadata URL rows took the width of the URL; they
+  now truncate it, as they do on a desktop. Found by the screenshot suite once the page rendered in it.
+
 - **A rebuild holds the project's lease, so a delete of the same server waits for it** (#616, refs #595,
   `internal/cloud/pve/write.go`). `RebuildServer` took no lock, while a resize and a server delete take the project's
   holder lease. A delete of the server could therefore run while the rebuild cloned the image's donor VM, which takes
