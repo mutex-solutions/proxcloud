@@ -1283,6 +1283,11 @@ with a 10M annotation).
 - The clusterctl image the BOM pins (`proxcloud-clusterctl:v1.14.4-1`, the pin of 0.12.0 and 0.13.0-rc.1 too) holds
   `libssl3` and `libcrypto3` 3.5.9-r0 (CVE-2026-124709, high; fixed in 3.5.9-r2), read in the image on 2026-12-02.
   #604 fixed the console images only.
+- npm's own `tar` 7.5.22 (CVE-2026-140252, high; fixed in `tar` 8.0.0, which no release of npm or Node.js ships yet)
+  is in the template images the candidate pins: `base` and `node` (npm 11.21.2, read in the images on 2026-12-02) and
+  the six templates built on `base`, `mcp-gateway` among them. The scan of `main` finds it in `code-interpreter` and
+  in the controlled base prototype (not published) too. The images and the chart the tag publishes hold no npm. The
+  fix of the template images follows.
 - The rc.1 known issue "the provider row keeps `secret.functionWakeToken` after an off" is withdrawn: on the drill
   both offs removed it. The rc.1 known issues of the `502` after a single instance's crash and of the stop dated back
   after a lowered floor are fixed (above).
