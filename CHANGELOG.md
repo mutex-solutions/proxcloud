@@ -1131,9 +1131,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - *Fresh packages.* The final stage of each image's Dockerfile is named `runtime` (`deploy/Dockerfile`,
     `deploy/sandbox-runtime.Dockerfile`, `deploy/sandbox-proxy.Dockerfile`, `web/Dockerfile`), and `docker.yml`
     builds with `no-cache-filters: runtime` and `pull: true`: the base image is resolved again and `apk upgrade` runs
-    again in every build, a tag's included. The build stages (Go modules and compile, `npm ci`, envd) still come
-    from the cache. The full `apk upgrade` of the api and runtime images already takes `libssl3` and `libcrypto3`;
-    naming them on that line would have narrowed it to those two.
+    again in every build, a tag's included. Only `proxcloud-sandbox-runtime` (`mode=max`) still takes its build
+    stages from the cache; the four other images cached nothing but their final stage, so they now compile in every
+    build (on this change's run: 45 to 108 seconds a leg with the scan, against 19 to 91 on `main`'s last run). The
+    full `apk upgrade` of the api and runtime images already takes `libssl3` and `libcrypto3`; naming them on that
+    line would have narrowed it to those two.
   - *Scan before the push.* Each leg now loads its image, scans it with the Trivy release (0.76.2, the same pinned
     tarball) and the commands of `security-scan.yml`, and runs `check_scan_report.py` on the scanned image ID. A
     blocking finding fails the leg before the registry login and the push, and the `release` job creates no GitHub

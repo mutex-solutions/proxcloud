@@ -183,7 +183,8 @@ jobs:
           # those of the day of the build. The cache had kept the `RUN apk upgrade` layer of proxcloud-api and the
           # whole proxcloud-sandbox-runtime image across builds, v0.13.0-rc.1 included: an OpenSSL with two fixed
           # HIGH CVEs (CVE-2026-124709, CVE-2026-107494) that security-scan.yml, which builds with --pull and no
-          # cache, never saw. The build stages (Go modules and compile, npm, envd) still come from the cache.
+          # cache, never saw. Only proxcloud-sandbox-runtime (mode=max below) still takes its build stages from the
+          # cache; the four mode=min images cached nothing but their final stage, so they now build every stage.
           pull: true
           no-cache-filters: runtime
           # The BuildKit layer cache, in the repository's Actions cache (10 GB, least recently used evicted

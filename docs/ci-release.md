@@ -229,8 +229,9 @@ entries first. Five rules; the first three were measured in #516:
   `v0.13.0-rc.1` and the `dev-` images of `main` after it shipped `libssl3`/`libcrypto3`
   3.5.9-r1 (CVE-2026-124709 and CVE-2026-107494, high, both fixed), while
   `security-scan.yml`, which builds with `--pull` and no cache, scanned fresh packages
-  and passed. The build stages (Go modules and compile, `npm ci`, envd) still come from
-  the cache.
+  and passed. Only `proxcloud-sandbox-runtime` (`mode=max`) still takes its build stages
+  (envd, the Go compile) from the cache; the four `mode=min` images cached nothing but
+  their final stage, so they now run every stage in every build.
 - **Scanned before it is pushed.** Each leg loads its image (`load: true`, no
   provenance attestation, so the registry gets a single-platform manifest), scans it
   with the Trivy release and the commands of `security-scan.yml`, and runs
@@ -240,12 +241,14 @@ entries first. Five rules; the first three were measured in #516:
   matrix does not wait for every scan before the first push. The reports are kept for
   three days (artifact `docker-scan-<image>-<sha>`).
 
-What to expect: a build whose sources did not change since `main` last built the image
-takes its build stages from the cache and runs only the final stage again; a build whose
-sources changed compiles again (16 to 79 seconds a leg), as it did before. The scan adds
-the Trivy and database downloads and the scan itself to each leg. A pull request that
-changes a Dockerfile, `go.mod` or a lockfile finds less, and one opened after an eviction
-finds nothing: the cache makes a build faster, never different.
+What to expect: `proxcloud-sandbox-runtime` takes its build stages from the cache and
+runs only its final stage again; the four other images compile in every build, which a
+build whose sources changed did before too (16 to 79 seconds a leg). The scan adds about
+10 seconds a leg (Trivy and database downloads, the scan). Measured on the pull request
+that made this change: 45 to 108 seconds a leg in all, against 19 to 91 seconds on the
+last run of `main` before it. A pull request that changes a Dockerfile, `go.mod` or a
+lockfile finds less in the cache, and one opened after an eviction finds nothing: the
+cache makes a build faster, never different.
 `security-scan.yml`, `helm.yml` and the template and VM image workflows keep no build
 cache. The two guest images of the load balancer tests (above) follow the same rule.
 
