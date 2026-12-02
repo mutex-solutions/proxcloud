@@ -6,6 +6,8 @@ name: docker
 #   push a git tag -> that tag name (e.g. v1.2.3) — always builds
 #   pull request   -> build only, no push — only the images whose sources the pull request
 #                     changes (.github/scripts/ci_changes.py; docs/ci-release.md, "What runs when")
+#   merge queue    -> the same for the group's changes: build only, no push (the login and push steps run on
+#                     `push` and `workflow_dispatch` only), no cache write (main only), no Release (tags only)
 #   manual run     -> build + push from any branch (Actions ▸ docker ▸ Run workflow):
 #                     tag `dev-<short-sha>`, or `dev-<image_tag>` if a suffix is given.
 #                     Use it to deploy a PR branch to the test environment.
@@ -24,7 +26,10 @@ name: docker
 # On a `v*` tag the `bom-verify` job first runs .github/scripts/bom_verify.py --release: no image is built or
 # pushed, and no GitHub Release is created, when the platform BOM is still `-dev`, holds a `pending` digest or a
 # `0.0.0+` version, or pins a digest the registry no longer serves. The previous BOMs the images embed
-# (deploy/platform/previous/) are compared the same way.
+# (deploy/platform/previous/) are compared the same way. The same job refuses the tag while the newest nightly run
+# of test.yml is red and no triage verdict names it (release_policy.py nightly).
+#
+# The required check is docker-gate: every job of this file, judged by ci_changes.py gate.
 #
 # Auth is the built-in GITHUB_TOKEN (packages: write / contents: write) — no
 # external secrets.
@@ -37,6 +42,8 @@ on:
   pull_request:
     branches:
       - main
+  merge_group:
+    types: [checks_requested]
   # Manual: build + PUSH an on-demand image from any branch (e.g. a PR branch) so it can be
   # deployed to the test environment. Tag defaults to `dev-<short-sha>` like a push to main;
   # set `image_tag` to give the build a memorable name (e.g. `test-metrics`) — it is prefixed
@@ -56,17 +63,23 @@ concurrency:
 
 jobs:
   # Gate: on a push to main, only rebuild when image-relevant sources changed — a
-  # docs / README / CHANGELOG / chart-only push skips the build (output `build`, ignored for
-  # tags, PRs and manual runs). Fail-safe: builds when the diff can't be computed.
-  # Output `images` is the build matrix: every image, except on a pull request, where it holds
-  # the images whose sources the pull request changes (all of them when in doubt).
+  # docs / README / CHANGELOG / chart-only push skips the build (step `filter`, ignored for
+  # tags, PRs, the merge queue and manual runs). Fail-safe: builds when the diff can't be computed.
+  # Output `images` is the build matrix: every image, except on a pull request or in the merge queue,
+  # where it holds the images whose sources the changes reach (all of them when in doubt).
   changes:
     runs-on: ubuntu-latest
     permissions:
       contents: read
     outputs:
-      build: ${{ steps.filter.outputs.build }}
       images: ${{ steps.classify.outputs.images }}
+      # One output per job of docker-gate's `needs` (ci_changes.py gate): whether that job had to run. `build` is
+      # the condition of the build job: tags, pull requests, merge queue and manual runs build the images of their
+      # matrix; a push to main only when the filter saw image-relevant changes.
+      bom_verify: 'true'
+      build: ${{ (github.ref_type == 'tag' || github.event_name != 'push' || steps.filter.outputs.build == 'true') && steps.classify.outputs.images != '[]' }}
+      release: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+      reason: ${{ steps.classify.outputs.reason }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -74,8 +87,8 @@ jobs:
       - id: classify
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         shell: bash
         run: python3 .github/scripts/ci_changes.py detect | tee -a "$GITHUB_OUTPUT"
       - id: filter
@@ -98,8 +111,12 @@ jobs:
   bom-verify:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # The reads are for the nightly gate below (runs, issue and pull request comments); nothing is written.
     permissions:
       contents: read
+      actions: read
+      issues: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -116,12 +133,18 @@ jobs:
             echo "== $bom"
             python3 .github/scripts/bom_verify.py --release --bom "$bom"
           done
+      - name: Release gate - the newest nightly run is green or has a triage verdict
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/release_policy.py nightly
 
   build:
     needs: [changes, bom-verify]
     # Tags (release) and manual runs always build every image; a push to main builds only when the
-    # gate saw image-relevant changes; a pull request builds the images it can affect (none: skipped).
-    if: (github.ref_type == 'tag' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.build == 'true') && needs.changes.outputs.images != '[]'
+    # gate saw image-relevant changes; a pull request or a merge queue run builds the images it can affect (none:
+    # skipped). The condition is the output `build` of `changes`, which docker-gate judges this job by.
+    if: needs.changes.outputs.build == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -286,8 +309,8 @@ jobs:
   # Runs only for a tag push and only after every `build` matrix leg succeeds,
   # so a release never appears before its images exist.
   release:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: build
+    if: needs.changes.outputs.release == 'true'
+    needs: [changes, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write   # create the release
@@ -364,3 +387,23 @@ jobs:
             --generate-notes \
             --verify-tag \
             "${release_flags[@]}"
+
+  # The required check. `needs` is every other job of this file (test_ci_gates.py fails when a job is missing): a
+  # failed or cancelled job blocks; a skipped job passes only as "not applicable", when `changes` succeeded and did
+  # not ask for it (ci_changes.py gate): `build` when this event has no image to build, `release` off a tag.
+  docker-gate:
+    name: docker-gate
+    if: always()
+    needs: [changes, bom-verify, build, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Require every job that had to run, and say what was not applicable
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 .github/scripts/ci_changes.py gate

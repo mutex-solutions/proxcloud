@@ -81,13 +81,26 @@ class GuestShardTests(unittest.TestCase):
         steps = {step.get("name"): step for step in job["steps"]}
         self.assertEqual(steps["Kernel IPVS for the UDP load balancer tests"]["run"], "sudo modprobe ip_vs")
         run = steps["Real-guest load balancer tests (${{ matrix.shard }})"]["run"]
-        for part in ("-count=1", "-tags=integration,guest", '-run "$RUN" -skip "$SKIP"',
+        for part in ('-count="$COUNT"', '-timeout "$GO_TIMEOUT"', "-tags=integration,guest", '-run "$RUN" -skip "$SKIP"',
                      '| python3 .github/scripts/go_test_report.py --expect "$EXPECT"'):
             self.assertIn(part, run)
 
+    def test_the_nightly_loops_every_guest_test_20_times_inside_6_hours(self):
+        # A pull request, the merge queue and main run each guest test once, from no test cache; the nightly run
+        # (schedule) 20 times in the same three shards, and its own limits stay under GitHub's 6 hours for a job.
+        self.assertEqual(WORKFLOW[True]["schedule"], [{"cron": "41 19 * * *"}])
+        job = WORKFLOW["jobs"]["go-guest"]
+        self.assertEqual(job["env"]["COUNT"], "${{ github.event_name == 'schedule' && 20 || 1 }}")
+        self.assertEqual(job["env"]["GO_TIMEOUT"], "${{ github.event_name == 'schedule' && '320m' || '17m' }}")
+        self.assertEqual(job["timeout-minutes"], "${{ github.event_name == 'schedule' && 330 || 20 }}")  # < 360
+        self.assertIn("needs.changes.outputs.go_guest == 'true'", job["if"])
+
     def test_every_go_test_reports_and_every_job_has_a_budget(self):
         for name, job in WORKFLOW["jobs"].items():
-            self.assertLessEqual(job.get("timeout-minutes", 999), 20, f"job {name}: timeout-minutes")
+            budget = job.get("timeout-minutes", 999)
+            if name == "go-guest":  # 20 by day; the nightly limit is checked by the nightly test above
+                budget = int(re.fullmatch(r"\$\{\{ github\.event_name == 'schedule' && 330 \|\| (\d+) \}\}", budget).group(1))
+            self.assertLessEqual(budget, 20, f"job {name}: timeout-minutes")
             for step in job.get("steps", []):
                 for line in step.get("run", "").splitlines():
                     if re.search(r"\bgo test\b", line):

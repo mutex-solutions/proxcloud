@@ -191,7 +191,11 @@ in `web/`.
    See [CI/release operations](docs/ci-release.md) and
    [chart publishing](deploy/charts/README.md). Do not create a tag as part of a
    routine documentation or code PR.
-5. Address review feedback; a maintainer merges once CI is green.
+5. Address review feedback. A reviewer, never the author, arms the merge after the review
+   (`gh pr merge <number> --auto --squash --match-head-commit <reviewed sha>`); GitHub's merge
+   queue merges it once the required checks (`security-gate`, `test-gate`, `docker-gate`) are
+   green on the tree that lands. A new commit takes the arm off. Until the queue is switched on,
+   a maintainer merges once CI is green. See [the merge flow](docs/ci-release.md#the-merge-flow).
 
 ## Reporting bugs & requesting features
 

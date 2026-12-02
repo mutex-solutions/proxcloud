@@ -4,6 +4,42 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-12-03: required test and image gates, the merge queue, guest tests by path and a nightly loop (#PRNUM, CI only, no new element)
+
+**What changed:** no container, component, relation or behaviour of the product.
+
+- `.github/workflows/test.yml`: triggers `merge_group` and a nightly `schedule`; `changes` has one output per job of
+  the gate (`go_guest` and `go_platform` new, `rebrand_gate` the literal `'true'`, `reason`); `go-guest` runs on
+  `go_guest`, with `-count` 20 and limits of 320 and 330 minutes on the schedule (1, 17 and 20 otherwise); new job
+  `test-gate` (`if: always()`, needs every other job, `ci_changes.py gate`); new job `nightly-issue` (schedule only,
+  `issues: write`, no checkout) opens or comments on one issue when a night is red.
+- `.github/workflows/docker.yml`: trigger `merge_group`; `changes` outputs `bom_verify`, `build` (the condition of the
+  build job, now read by it), `release` (a tag push, now read by the release job) and `reason`; new job
+  `docker-gate`; the job `bom-verify` runs `release_policy.py nightly` on a tag, with read access to runs and
+  comments.
+- `.github/workflows/security-scan.yml`: trigger `merge_group`; `changes` takes the group's base and head.
+- `.github/workflows/helm.yml`: the app chart publication runs `release_policy.py nightly` before the login.
+- `.github/workflows/bom-verify.yml`: `--release` when the BOM's `release` is not `-dev` (a release pull request).
+- `.github/workflows/disarm.yml` (new): `pull_request_target` on `synchronize`, token `pull-requests: write`, no
+  checkout; disables auto-merge, dequeues and comments when the pull request is armed.
+- `.github/scripts/ci_changes.py`: output `go_guest` (row `lb`, `docs/releases/`, `go.mod`/`go.sum`, every full run);
+  `detect` classifies a `merge_group` by its diff and sets `go_test` and `go_guest`.
+- `.github/scripts/release_policy.py`: command `nightly` (the newest completed scheduled run of `test.yml` on `main`,
+  green on its first attempt, or named by a `triage-verdict:` line of an owner, member or collaborator).
+- Tests: `test_ci_gates.py` (new: gate `needs` and outputs, merge queue triggers and what a queue run cannot reach,
+  disarm, the `--release` switch), `test_ci_changes.py`, `test_go_test_split.py`, `test_release_policy.py`.
+- `docs/ci-release.md` ("The merge flow", "The nightly run", the required checks), `docs/release-readiness.md`,
+  `CONTRIBUTING.md`.
+
+**Why:** the agents waited for CI before every merge and for `main`'s run after it, and auto-merge (on for the
+repository) merged with `test` red because only `security-gate` was required. Required gates make GitHub enforce
+"every job green" for everyone; the queue tests the tree that lands, so no step merges `main` in or waits for `main`
+after a merge. The guest tests on every pull request were a free loop that caught a 1-in-20 race; the nightly loop
+of a named size, with a tag that waits for it, replaces it. The disarm workflow exists because GitHub keeps
+auto-merge armed after a push by anyone with write access.
+
+**Diagrams updated:** none (no element changed).
+
 ## 2026-12-03: the Go tests of CI run in parallel jobs (#623, CI only, no new element)
 
 **What changed:** no container, component, relation or behaviour of the product.
