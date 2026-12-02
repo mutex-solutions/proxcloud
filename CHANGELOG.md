@@ -9,8 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Proxmox: one failed first server create no longer makes every later create on that API pod answer 503** (refs
-  #583, `internal/platform/project/cloud_quota_reserve_pve.go`). Since #583 a create holds its project's quota in
+- **Proxmox: one failed first server create no longer makes every later create on that API pod answer 503** (#637,
+  refs #583, `internal/platform/project/cloud_quota_reserve_pve.go`). Since #583 a create holds its project's quota in
   the table `pveQuotaReservation`, which the first create of each pod made, once per process. When that failed (a
   short database outage, or a first create whose client had left), it was never tried again: the table stayed
   missing, the reservation inside the transaction failed, and every server create on the pod answered 503 until the

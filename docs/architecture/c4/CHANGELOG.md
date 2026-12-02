@@ -4,7 +4,7 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
-## 2026-12-03: a server create makes the quota reservation table until it exists (refs #583, no new element)
+## 2026-12-03: a server create makes the quota reservation table until it exists (#637, refs #583, no new element)
 
 **What changed:** no container, component or relation. `Handler.reservePVEServer`
 (`internal/platform/project/cloud_quota_reserve_pve.go`) creates the `pveQuotaReservation` table (and reads the
