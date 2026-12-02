@@ -479,7 +479,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **CI: required gates for the tests and the image builds, the merge queue, the guest tests by path, a nightly loop**
-  (#PRNUM, `.github/workflows/{test,docker,security-scan,bom-verify,helm,disarm}.yml`, `.github/scripts/ci_changes.py`,
+  (#629, `.github/workflows/{test,docker,security-scan,bom-verify,helm,disarm}.yml`, `.github/scripts/ci_changes.py`,
   `.github/scripts/release_policy.py`, `.github/scripts/tests/test_ci_gates.py`; no product code). Only
   `security-gate` was required, so a pull request could merge with `test` still running or red. `test.yml` and
   `docker.yml` now end in one gate job each, `test-gate` and `docker-gate`, that always runs, needs every other job
