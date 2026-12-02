@@ -1432,8 +1432,9 @@ with a 10M annotation).
   and the rebuild on `main` failed on an outage of Ubuntu's archive. A new image reaches a site when a later pull
   request pins it.
 - The clusterctl image the BOM pins (`proxcloud-clusterctl:v1.14.4-1`, the pin of 0.12.0 and 0.13.0-rc.1 too) holds
-  `libssl3` and `libcrypto3` 3.5.9-r0 (CVE-2026-124709, high; fixed in 3.5.9-r2), read in the image on 2026-12-02.
-  #604 fixed the console images only.
+  `libssl3` and `libcrypto3` 3.5.9-r0 (CVE-2026-124709 and CVE-2026-107494, high; fixed in 3.5.9-r2 and 3.5.10-r0)
+  and BusyBox 1.37.0-r31 (CVE-2026-140044, high; fixed in 1.37.0-r32), scanned at its pinned digest on 2026-12-02.
+  #604, #614 and #610 fixed the five images a `v*` tag publishes only.
 - npm's own `tar` 7.5.22 (CVE-2026-140252 and the 17 `tar` advisories of 2026-12-02, high; fixed in `tar` 8.0.0, one
   in 8.0.2, which no release of npm or Node.js bundles yet) is in the template images the candidate pins: `base` and
   `node` (npm 11.21.2, read in the images on 2026-12-02) and the six templates built on `base`, `mcp-gateway` among
