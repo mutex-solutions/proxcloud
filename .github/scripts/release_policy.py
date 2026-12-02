@@ -42,7 +42,8 @@ def nightly_verdict(run, comments):
     """None when a tag may go on after the nightly run `run` (a run of the REST API, None when none completed),
     else why not. A green run counts only on its first attempt: a rerun that turned it green is not a verdict."""
     if run is None:
-        return "no scheduled run of test.yml on main has completed yet: wait for the night or run it by hand"
+        return ("no scheduled run of test.yml on main has completed yet: wait for the first nightly run (19:41 UTC); "
+                "only a scheduled run counts, and test.yml has no manual trigger")
     if run.get("conclusion") == "success" and run.get("run_attempt") == 1:
         return None
     for comment in comments:
