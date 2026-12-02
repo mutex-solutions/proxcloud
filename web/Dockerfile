@@ -8,11 +8,12 @@ COPY ${APP}/ ./
 RUN npm run build
 
 FROM nginx:1.30.7-alpine
-# Refresh the distro-patched XSLT, XML and OpenSSL libraries (libxslt:
-# CVE-2026-87636/CVE-2026-9947; libxml2: CVE-2026-86144; libssl3/libcrypto3:
-# CVE-2026-124709); a fresh base pull alone may still carry the earlier Alpine
-# package revision (nginx:1.30.7-alpine ships OpenSSL 3.5.9-r0, 1.30.8 3.5.9-r1).
-RUN apk upgrade --no-cache libxslt libxml2 libssl3 libcrypto3
+# Take every distro-patched Alpine package, as the api and sandbox-runtime images
+# do: the nginx base tag lags Alpine's fixes (libxslt CVE-2026-87636/CVE-2026-9947,
+# libxml2 CVE-2026-86144, libssl3/libcrypto3 CVE-2026-124709, busybox,
+# busybox-binsh and ssl_client CVE-2026-140044), and naming packages one by one
+# missed the next one.
+RUN apk upgrade --no-cache
 # The entrypoint writes a different Content-Security-Policy and Permissions-Policy for each console.
 ARG APP
 ENV PROXCLOUD_APP=${APP}

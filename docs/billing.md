@@ -368,8 +368,11 @@ Limits, all on the side of billing less:
   project moved between profiles is charged it by both. The seed has no month rule.
 - A pass is a queued job that resolves the state it finds when it runs (`docs/durable-jobs.md`). A
   pass delayed past a resume sees the project up and bills its unit as running.
-- With the scheduler off no pass moves anything: the first pass after it is switched on bills back
-  to the last watermark, for rated and held resources alike.
+- With the scheduler off no pass moves anything. The first pass after it is switched on bills a
+  rated resource back to its last watermark. A held one is billed only up to the end of the unit
+  its project stopped in (`billingStoppedAt`), and the time it was held is written off. The pass
+  goes by the state it finds: a project that stopped and came back while the scheduler was off is
+  rated by then, and billed for the whole time.
 - A project that left `ENABLED` on a build older than `billingStoppedAt` has no stop recorded: the
   unit it stopped in is not billed, and the time after is written off as above.
 - Under `PROXCLOUD_BILLING_PROVIDER=external` none of this runs here: the requests carry the
