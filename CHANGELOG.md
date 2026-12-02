@@ -648,6 +648,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Customer console: the organization's single sign-on page no longer scrolls sideways on a phone**
   (#617, `web/client/src/pages/org/SsoPage.tsx`). The redirect URI and metadata URL rows took the width of the URL;
   they now truncate it, as they do on a desktop. Found by the screenshot suite once the page rendered in it.
+- **Customer console: the message over a server console that failed to connect is readable in the light theme**
+  (#617, `web/client/src/pages/servers/ServerConsolePage.tsx`). The VNC and serial overlays are black in both themes,
+  and their message used the theme's muted text color, which fails the WCAG AA contrast ratio there in the light
+  theme. It is now a fixed light color. Found by the accessibility suite once the console page had an entry.
 
 - **A rebuild holds the project's lease, so a delete of the same server waits for it** (#616, refs #595,
   `internal/cloud/pve/write.go`). `RebuildServer` took no lock, while a resize and a server delete take the project's
