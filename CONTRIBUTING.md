@@ -182,8 +182,9 @@ in `web/`.
    `### Security`, entries as they will read in `CHANGELOG.md`), and for an
    architecture change the C4 entry as `docs/architecture/c4/changelog.d/<slug>.md`.
    Do not edit `CHANGELOG.md` or the C4 change log: the release joins the fragments.
-   CI fails a pull request that changes the product without a fragment; tests and
-   documentation alone need none. `python3 .github/scripts/assemble_changelog.py check`
+   CI fails a pull request that changes the product without a fragment; tests,
+   documentation and CI (`.github/`) alone need none.
+   `python3 .github/scripts/assemble_changelog.py check`
    lints the fragments locally. Format and rules:
    [change log fragments](docs/ci-release.md#change-log-fragments).
 5. Open a pull request against `main` and fill in the

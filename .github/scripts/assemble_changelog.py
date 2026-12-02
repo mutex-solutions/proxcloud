@@ -28,8 +28,8 @@ SECTIONS = ("Upgrade notes", "Added", "Changed", "Fixed", "Security")
 NAME = re.compile(r"[a-z0-9][a-z0-9-]*\.md")
 HEADING = re.compile(r"#{1,6} ")
 C4_TITLE = re.compile(r"## (\d{4}-\d{2}-\d{2}): \S")
-# Paths whose change alone needs no entry: tests, their data and the end-to-end suites.
-TESTS = re.compile(r"(.*/)?(tests?|testdata|e2e[^/]*)/|.*_test\.go$|.*\.(test|spec)\.[cm]?[jt]sx?$")
+# Paths whose change alone needs no entry: tests, their data, the end-to-end suites and CI (.github/).
+NO_ENTRY = re.compile(r"\.github/|(.*/)?(tests?|testdata|e2e[^/]*)/|.*_test\.go$|.*\.(test|spec)\.[cm]?[jt]sx?$")
 
 
 def trim(lines):
@@ -116,7 +116,7 @@ def pr_problems(paths, author, root):
         return []  # a release pull request writes both change logs and deletes the fragments
     problems = [f"{p}: only a release pull request edits it; write this change's entry as a fragment "
                 f"({FRAGMENTS}/<slug>.md, {C4_FRAGMENTS}/<slug>.md)" for p in sorted(paths & {CHANGELOG, C4_LOG})]
-    product = sorted(p for p in paths if not TESTS.match(p) and ci.classify([p])["docs_only"] != "true")
+    product = sorted(p for p in paths if not NO_ENTRY.match(p) and ci.classify([p])["docs_only"] != "true")
     fragment = any(p.startswith(FRAGMENTS + "/") and (root / p).is_file() for p in paths)
     if product and not fragment and author != "dependabot[bot]":
         problems.append(f"{product[0]} changes the product and no {FRAGMENTS}/<slug>.md is added or changed: "

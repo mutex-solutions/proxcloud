@@ -184,7 +184,9 @@ class PullRequest(unittest.TestCase):
 
     def test_a_product_change_needs_its_fragment(self):
         self.assertIn("no docs/changelog.d/<slug>.md", self.problems(["internal/x.go"])[0])
-        self.assertIn("no docs/changelog.d/<slug>.md", self.problems([".github/workflows/test.yml"])[0])
+        # CI alone needs none, CI with the product does.
+        self.assertIn("internal/x.go changes the product",
+                      self.problems([".github/workflows/test.yml", "internal/x.go"])[0])
         self.assertEqual(self.problems(["internal/x.go", "docs/changelog.d/x.md"],
                                        notes={"x.md": "### Fixed\n\n- x\n"}), [])
         # A deleted fragment is not this change's fragment.
@@ -192,7 +194,8 @@ class PullRequest(unittest.TestCase):
 
     def test_no_fragment_needed(self):
         for paths in (["docs/install.md", "README.md"], ["internal/x_test.go", "test/integration/a.go",
-                      ".github/scripts/tests/test_x.py", "web/client/e2e/a.spec.ts", "docs/guide.md"]):
+                      ".github/scripts/tests/test_x.py", "web/client/e2e/a.spec.ts", "docs/guide.md"],
+                      [".github/workflows/test.yml", ".github/scripts/ci_changes.py", ".github/dependabot.yml"]):
             with self.subTest(paths=paths):
                 self.assertEqual(self.problems(paths), [])
         self.assertEqual(self.problems(["go.mod", "go.sum"], author="dependabot[bot]"), [])

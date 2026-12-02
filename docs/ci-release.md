@@ -2503,10 +2503,13 @@ change log conflict (78 rounds of CI in 13 days had nothing else to merge).
 | `docs/architecture/c4/changelog.d/<slug>.md` | The entry of this change for the C4 change log | One entry in the format of [the C4 README](architecture/c4/README.md#changelog-entry-format): it starts with `## YYYY-MM-DD: <title>`, and holds no second `#` or `##` heading (`###` inside it is fine) |
 
 The slug is lower-case letters, digits and `-`, for example the branch name with `/`
-replaced by `-`: `fix-invoice-rounding.md`. One file per pull request in each folder;
-a pull request that changes the architecture writes both. An entry not released yet is
-corrected in its fragment, by any later pull request. A released section is corrected
-in the next release pull request.
+replaced by `-`: `fix-invoice-rounding.md`. One file per pull request in
+`docs/changelog.d/`, and one file per entry in the C4 folder: a pull request with
+several C4 entries names them in the order they read, top first, for example
+`<slug>-a.md` and `<slug>-b.md` (within one merge and one date the join keeps the order
+of the file names). A pull request that changes the architecture writes both kinds. An
+entry not released yet is corrected in its fragment, by any later pull request. A
+released section is corrected in the next release pull request.
 
 ### The check
 
@@ -2520,10 +2523,11 @@ runs `.github/scripts/assemble_changelog.py check` and the script's tests. It fa
   request (one that adds or changes a file under `docs/releases/`);
 - a pull request changes the product and adds or changes no file under
   `docs/changelog.d/`. The product is every path that is not documentation (the `docs`
-  rows of [What runs when](#what-runs-when)) and not a test (`*_test.go`, `test/`,
-  `tests/`, `testdata/`, `e2e*/`, `*.test.ts`, `*.spec.ts`). A release pull request needs
-  no fragment, and neither does a pull request opened by Dependabot: the pull request
-  that batches the bumps writes the entry.
+  rows of [What runs when](#what-runs-when)), not a test (`*_test.go`, `test/`, `tests/`,
+  `testdata/`, `e2e*/`, `*.test.ts`, `*.spec.ts`) and not CI (`.github/`); a change to
+  CI alone may still add one. A release pull request needs no fragment, and neither
+  does a pull request opened by Dependabot: the pull request that batches the bumps
+  writes the entry.
 
 The C4 fragment is not required by the check: the [maintenance
 rule](architecture/c4/README.md#maintenance-rule) says when a change needs one, and
@@ -2562,9 +2566,10 @@ the joined file in the `installer` job.
 A candidate keeps the fragments: its release pull request adds the short
 `## [X.Y.Z-rc.N]` section ([Release candidates](#release-candidates)) and writes it,
 and `docs/releases/vX.Y.Z-rc.N.md`, from the fragments. To read them as the final will
-show them, run the join on a scratch copy: `git worktree add /tmp/cl origin/main`,
-then `python3 /tmp/cl/.github/scripts/assemble_changelog.py join 9.9.9 2099-01-01` and
-read `/tmp/cl/CHANGELOG.md`; remove the worktree after.
+show them, run the join on a scratch copy in a folder of its own:
+`d=$(mktemp -d) && git worktree add --detach "$d/cl" origin/main`, then
+`python3 "$d/cl/.github/scripts/assemble_changelog.py" join 9.9.9 2099-01-01` and read
+`"$d/cl/CHANGELOG.md"`; remove the worktree after (`git worktree remove --force "$d/cl"`).
 
 ### A pull request opened before the fragments
 
@@ -2576,9 +2581,11 @@ Convert it while merging `main`:
 
 ```sh
 git fetch origin
-# 1. What this branch added to the two change logs, and its CHANGELOG.md, before the merge.
-git diff origin/main...HEAD -- CHANGELOG.md docs/architecture/c4/CHANGELOG.md > /tmp/entries.diff
-git show HEAD:CHANGELOG.md > /tmp/CHANGELOG.branch.md
+# 1. What this branch added to the two change logs, and its CHANGELOG.md, before the merge,
+#    in a folder of this run (two branches converted at once do not share it).
+t=$(mktemp -d)
+git diff origin/main...HEAD -- CHANGELOG.md docs/architecture/c4/CHANGELOG.md > "$t/entries.diff"
+git show HEAD:CHANGELOG.md > "$t/CHANGELOG.branch.md"
 # 2. Merge without committing, so a clean and a conflicted merge end the same way;
 #    resolve conflicts in other files as usual.
 git merge --no-commit origin/main
@@ -2586,12 +2593,13 @@ git merge --no-commit origin/main
 git checkout origin/main -- CHANGELOG.md docs/architecture/c4/CHANGELOG.md
 ```
 
-4. Move the `+` lines of `/tmp/entries.diff` into fragments: those of `CHANGELOG.md`
+4. Move the `+` lines of `$t/entries.diff` into fragments: those of `CHANGELOG.md`
    into `docs/changelog.d/<slug>.md` under the `###` section they were added to (the
-   nearest `###` line above them in `/tmp/CHANGELOG.branch.md`), those of the C4
-   change log, one whole `## YYYY-MM-DD: ...` entry, into
-   `docs/architecture/c4/changelog.d/<slug>.md`. Drop the leading `+`, keep everything
-   else.
+   nearest `###` line above them in `$t/CHANGELOG.branch.md`), those of the C4
+   change log into `docs/architecture/c4/changelog.d/<slug>.md`, one whole
+   `## YYYY-MM-DD: ...` entry per file: a branch that added several names them in their
+   order in the log, top first (`<slug>-a.md`, `<slug>-b.md`, ...). Drop the leading `+`,
+   keep everything else.
 5. A `-` line is an edit of an entry that is already on `main`. If that entry is still
    unreleased, it is in a fragment now or in `[Unreleased]`: make the same edit in the
    fragment, or leave it to the next release pull request and say so in the pull request.
