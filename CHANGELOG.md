@@ -656,7 +656,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     create for that organization answered `400 Organization has no owner`. The change now goes through
     `org.Repo.ChangeMemberRole`: taking `OWNER` from the only owner answers `400` ("An organization must keep at least
     one owner"), and a change to a role with fewer permissions resets the member's project `OWNER` rows as on the
-    customer console. That now includes `OWNER` to `ADMIN`, which the operator path did not reset.
+    customer console. That now includes `OWNER` to `ADMIN`, which the operator path did not reset. An organization
+    already left with no owner gets one back on the same page: set a member's role to `OWNER`, which the operator
+    path still allows.
   - *Add member* (`POST /admin/organizations/{id}/member`) left the person's rows from an earlier membership in the
     organization's projects, so a former project `OWNER` was `OWNER` again. It now goes through `org.Repo.AddMember`,
     which deletes those rows in the same transaction. The person starts with no project; add them to projects from
