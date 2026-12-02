@@ -94,8 +94,28 @@ on("GET /project/:pid/cloud/:resourceId", ({ params }) => {
 
 // --- Create / delete --------------------------------------------------------
 
+// Idempotency-Key as the API keeps it (docs/api.md): the same key and body answer the resource the first create
+// made, the key with another body 422. For e2e specs, __mockCreates lists what each create carried, and
+// __mockCreateAnswers holds statuses the next creates answer instead of running (a proxy's 504, a 409 while the
+// key's first request still runs).
+const createdByKey = new Map<string, { body: string; resource: unknown }>()
+
 on("POST /project/:pid/cloud", ({ params, opts }) => {
   const body = opts.body as { type: string; data?: Record<string, any> }
+  const idempotencyKey = opts.headers?.["Idempotency-Key"]
+  const hooks = globalThis as { __mockCreates?: { key?: string; name?: string }[]; __mockCreateAnswers?: number[] }
+  ;(hooks.__mockCreates ??= []).push({ key: idempotencyKey, name: body.data?.name })
+  const answer = hooks.__mockCreateAnswers?.shift()
+  if (answer === 409) {
+    throw new ApiError(409, 409, "A request with this Idempotency-Key is still in progress", undefined, new Headers({ "Retry-After": "10" }))
+  }
+  if (answer) throw new ApiError(answer, answer, "Gateway Timeout")
+  const keyed = idempotencyKey ? `${params.pid} ${idempotencyKey}` : ""
+  const seen = createdByKey.get(keyed)
+  if (seen) {
+    if (seen.body !== JSON.stringify(body)) throw new ApiError(422, 422, "This Idempotency-Key was used with a different request")
+    return { data: seen.resource }
+  }
   const id = db.nextId("res-new")
   const name = body.data?.name ?? body.data?.bucketName ?? id
   const kindKey: Record<string, string> = {
@@ -132,6 +152,7 @@ on("POST /project/:pid/cloud", ({ params, opts }) => {
     }
   }
   db.cloud.push(resource)
+  if (keyed) createdByKey.set(keyed, { body: JSON.stringify(body), resource })
   return { data: resource }
 })
 

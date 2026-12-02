@@ -865,7 +865,12 @@ sequenceDiagram
   participant SJ as syncjob
   participant BJ as billingjob
 
-  SPA->>H: POST /project/{id}/cloud type SERVER
+  SPA->>H: POST /project/{id}/cloud type SERVER, Idempotency-Key (one per submission, kept while the form is unchanged)
+  alt the key's first request still runs
+    H-->>SPA: 409, Retry-After (the console goes to Servers and says the server is still being created)
+  else the key's create succeeded, same body
+    H-->>SPA: the first answer's status and the server as it is now, Idempotency-Replayed: true
+  end
   H->>H: flavor, template, project network required
   H->>R: reservePVEServer: project quota lock, GPU quota and enforcePVEQuota over rows + reservations, insert reservation (503 if usage unreadable)
   H->>PVE: storage detection (storage + cluster resources), template config

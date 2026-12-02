@@ -62,6 +62,10 @@ hash of the body, the status and the resource's id, never the body or the answer
 resource's row: a secret that a create shows once (a generated private key) is not shown again. Without the header
 a create behaves as before. A create body is at most 1 MiB (`413`).
 
+The customer console sends a key with every server create: one per submission, reused while the form is unchanged
+and replaced when the form changes or a create succeeds. On a `409` with `Retry-After` it goes to Servers and says the
+server is still being created.
+
 ### Pagination
 
 Two paging shapes coexist under the `paging` field:
