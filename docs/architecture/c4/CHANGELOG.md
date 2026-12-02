@@ -4,6 +4,23 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-12-03: each time unit of a bill item is capped on its own rules (Closes #596, no new element)
+
+**What changed:** no container, component or relation. In `internal/platform/pricing/bill_build.go`,
+`updateBillItems` and `ProjectedAccrual` measure a pass's cap against this time unit's share of the item
+(`ownApplied`, `capAt`): once another time unit has charged the item, the applied amounts of the rules in the
+pass's results, capped at the pass's cap; the rest of the net stays the other time units' share. The item's net
+is that rest plus this time unit's capped amount. `billing.ProjectMonthEnd` no longer passes a running net:
+`ProjectedAccrual` lost its `net` parameter.
+
+**Why:** the cap is one time unit's (limit × this pass's rules), and it was compared with the net of every time
+unit on the item, then the whole net was clamped to it. A type priced by an hour rule of 0.064 and a month rule
+of 10 stopped its hours at 564 and billed 46.08 instead of 56.08; with a month rule of 100 the hours never
+charged. The forecast had the same gate. An item only one time unit has charged keeps the old cap, so the seed's
+plans (one time unit per type) bill as before.
+
+**Diagrams updated:** `c4-code.md`, the billing row of `SaveChargingToBill` (`ownApplied`, new line numbers).
+
 ## 2026-12-02: a server rebuild holds the project's lease (#616, refs #595, no new element)
 
 **What changed:** no container, component or relation. `pve.Service.RebuildServer` (`internal/cloud/pve/write.go`)

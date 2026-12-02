@@ -276,9 +276,10 @@ Each cadence tick **accumulates** onto a per-resource `BillItem`:
 
 - Find-or-create the item (keyed by `resourceId` + `resourceType`).
 - Skip if the resource is `NotEligibleForBilling` (its watermark stays, so a `BUILD`
-  VM is back-billed when it comes up; `SkipInterval` advances it instead, see below), or if the item is already at
-  its cap (net ≥ `getTotalCap` = Σ `timeUnitLimit × ruleSum`) — the cap freezes a
-  runaway line.
+  VM is back-billed when it comes up; `SkipInterval` advances it instead, see below), or if this
+  time unit's share of the item is already at its cap (share ≥ `getTotalCap` = Σ `timeUnitLimit ×
+  ruleSum` over this pass's rules) — the cap freezes a runaway line. See *Each time unit has its own
+  cap* below for what the share is.
 - Advance the cadence counter by `getTimeUnitsDiff`: `month` is always `+1`;
   `minute`/`hour` add the units **started** since the last rate time (or `+1` on the
   first charge), clamped to `[0, remaining headroom to the cap]`. A started hour is a
@@ -293,16 +294,25 @@ Each cadence tick **accumulates** onto a per-resource `BillItem`:
 - Update per-rule/per-attribute applied amounts: `round16(perUnit) × diff` (a new
   amount), accumulated for `ADD_TO_TOTAL`. `OVERWRITE_TOTAL` stores the amount as is, on
   the first charge too: it is a month-to-date total, not a per-unit price.
-- Re-derive `item.NetAmount = round16(min(Σ applied, cap))`.
+- Re-derive `item.NetAmount = round16(the other time units' share + min(Σ this time unit's
+  applied, cap))`.
 
 The result is a bill whose items track a running, capped, cadence-accurate cost.
 
-Known limit of the cap gate: the cap is this pass's cadence (limit × this pass's rules) and it is
-compared with the item's net across all cadences. An item priced by rules of two cadences at once
-(an hour rule and a month rule on the same resource type) can therefore skip the month rule once
-its hourly accrual has reached the month rule's amount, or freeze its hours early. No rule of the
-seed does this: every resource type there is priced on one cadence. Price a resource type on one
-cadence.
+**Each time unit has its own cap** (`ownApplied`, #596). A pass rates the rules of its own time unit
+only, so once another time unit has charged an item (its `minute`, `hour` or `month` counter is above
+0), this pass's share of the item is what the rules of this pass's results hold, capped at this
+pass's cap; the rest of the net is the other time units' share, as their own passes capped it. A
+resource type priced on two time units therefore bills both in full: an hour rule of 0.064 and a
+month rule of 10 over a whole 30-day month bill 10 + 720 × 0.064 = 56.08. Before, the cap of one time
+unit was compared with the net of all of them: the hours stopped at 564 (46.08 billed), and with a
+month rule of 100 the hour rule never charged. An item no other time unit has charged is all this
+time unit's, as before, so a rule that no longer rates it (a plan change, a resize) stays under this
+cap and a month rule replaced mid-month is not paid twice; a resource type priced on one time unit
+(every one of the seed) bills as before. The share is re-derived at today's cap: a time unit that was
+clamped and whose cap then rose above its applied total in the same month (its rate down, then up)
+moves the difference into the other time units' share. The forecast (`ProjectedAccrual`) projects
+each time unit against its own share in the same way.
 
 ### What is rated, and what is not
 
@@ -486,7 +496,7 @@ billable resources exactly as a pass does (an `ACTIVE` profile, its `ENABLED` pr
 registry with its eligibility rules, the price-plan rules `ChargeRules` selects) and rates each one
 with the same `Engine`, read-only. `pricing.ProjectedAccrual` then follows the bill-item accrual
 from each item's watermark to the month end: the per-unit `round16` amount × the units left, stopping
-at the time-unit limit and the item cap.
+at the time-unit limit and the item's cap for that time unit.
 
 - **The month is the billing cycle**: UTC calendar months, the same for every profile (there is no
   per-profile time zone). The units left are `ceil((month end − watermark) / unit)`: right after the

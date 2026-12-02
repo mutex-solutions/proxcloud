@@ -297,3 +297,55 @@ func TestScaleUpItems(t *testing.T) {
 		t.Errorf("[1] = %s, want 0.01", bill.Items[1].NetAmount)
 	}
 }
+
+// A resource type priced on two time units: each time unit is capped against its own rules (#596).
+// The charge job runs the month and the hour pass every hour; over a whole 30-day month an hour rule
+// of 0.064 and a month rule of 10 bill 10 + 720 × 0.064 = 56.08, in either order. A month rule above
+// a month of hours (100) does not stop the hours either.
+func TestTwoTimeUnitsEachCappedOnTheirOwnRules(t *testing.T) {
+	start := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	hour := []PricePlanRuleResult{result("r-hour", "", amt("existence", "0.064"))}
+	for _, tc := range []struct {
+		month, want string
+		monthFirst  bool
+	}{
+		{"10", "56.08", true}, {"10", "56.08", false}, {"100", "146.08", true}, {"100", "146.08", false},
+	} {
+		month := []PricePlanRuleResult{result("r-month", "", amt("existence", tc.month))}
+		bill := &Bill{InvoiceCurrency: "USD", BillingCycle: &BillBillingCycle{StartDate: &start}}
+		res := &BillingResource{ResourceID: "lb", ResourceType: "compute", CreatedAt: &start, Values: map[string]any{}}
+		units := []string{TimeUnitMonth, TimeUnitHour}
+		if !tc.monthFirst {
+			units = []string{TimeUnitHour, TimeUnitMonth}
+		}
+		for h := 1; h <= 720; h++ {
+			at := start.Add(time.Duration(h) * time.Hour)
+			for _, unit := range units {
+				results := hour
+				if unit == TimeUnitMonth {
+					results = month
+				}
+				SaveChargingToBill(RatingContext{TimeUnit: unit, CycleTimestamp: at}, BillingContext{}, bill, res, results, at)
+			}
+		}
+		it := onlyItem(t, bill)
+		if !it.NetAmount.Equal(mustDec(tc.want)) || *it.TimeUnits.Hour != 720 || *it.TimeUnits.Month != 1 {
+			t.Errorf("month rule %s, month pass first %v: net %s, %d hours, %d months; want %s, 720, 1",
+				tc.month, tc.monthFirst, it.NetAmount, *it.TimeUnits.Hour, *it.TimeUnits.Month, tc.want)
+		}
+	}
+
+	// A month amount of more than 16 decimals (a prorated one) is stored rounded and capped unrounded, so its
+	// month pass charges it once more, as on main. The hour passes keep the month at its cap: one month.
+	month := []PricePlanRuleResult{result("r-month", "", amt("existence", "0.42043010752688172043"))}
+	bill := &Bill{InvoiceCurrency: "USD", BillingCycle: &BillBillingCycle{StartDate: &start}}
+	res := &BillingResource{ResourceID: "lb", ResourceType: "compute", CreatedAt: &start, Values: map[string]any{}}
+	for h := 1; h <= 720; h++ {
+		at := start.Add(time.Duration(h) * time.Hour)
+		SaveChargingToBill(RatingContext{TimeUnit: TimeUnitMonth, CycleTimestamp: at}, BillingContext{}, bill, res, month, at)
+		SaveChargingToBill(RatingContext{TimeUnit: TimeUnitHour, CycleTimestamp: at}, BillingContext{}, bill, res, hour, at)
+	}
+	if it := onlyItem(t, bill); !it.NetAmount.Equal(mustDec("46.5004301075268817")) {
+		t.Errorf("a prorated month rule: net %s, want 46.08 + one month (0.4204301075268817)", it.NetAmount)
+	}
+}

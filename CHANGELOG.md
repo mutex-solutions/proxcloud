@@ -113,6 +113,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     billed that many hours a month and no more. Unset, or 0, keeps the defaults.
   - *A promotional credit that expired during a month still pays that month's bill*, and a bill whose discounts
     exceed its usage is issued at 0, not below it (the difference used to be added to the account credit).
+  - *A resource type priced on two time units is billed for both* (#596). Only a site whose operator wrote rules of
+    two time units for one type (an `hour` and a `month` rule, say) is concerned; the seed has none. Such a type
+    was under-billed, and from this release each time unit is billed in full. On the month's `OPEN` bill the first
+    passes after the upgrade catch up: the hours or minutes the old cap held back are charged from where they
+    stopped, and a `month` rule that never charged is charged once. A line the old cap had clamped can end the
+    month short by up to one pass's amount. Bills of past months do not change. List the types concerned with
+    `SELECT doc->>'resourceType', array_agg(DISTINCT doc->>'timeUnit'), array_agg(DISTINCT doc->>'pricePlanId')
+    FROM "pricePlanRule" GROUP BY 1 HAVING count(DISTINCT doc->>'timeUnit') > 1;`.
 
 - **Authorization fixes that change what people can do; read before upgrading a site with customers.**
   - *Former members lose the projects.* A project membership now counts only while its holder is a member of the
@@ -646,6 +654,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a lab by this change.
 
 ### Fixed
+
+- **A resource type priced on two time units is capped per time unit** (Closes #596,
+  `internal/platform/pricing/bill_build.go`, `internal/platform/billing/forecast.go`). A charge pass rates the rules
+  of its own time unit, and its cap is one month of those rules (limit × this pass's rules). The gate compared that
+  cap with the item's net across every time unit, and the net was then clamped to it. With an hour rule of 0.064
+  and a month rule of 10 on one type, the hours stopped at 564 and a 30-day month billed 46.08 instead of 56.08;
+  with a month rule of 100 the hour rule never charged. Once another time unit has charged an item, a pass now
+  measures its cap against its own share: the applied amounts of the rules in its results, capped at its cap. The
+  rest of the net is the other time units' share as their passes capped it, and the item's net is that rest plus
+  this pass's capped amount. An item only one time unit has charged keeps the old cap, so a type priced on one time
+  unit (every type of the seed) bills as before, and a rule replaced mid-month (a plan change, a resize) does not
+  charge a month rule twice. The month-end forecast (`ProjectedAccrual`) has the same gate and is fixed with it.
+  A new test charges an hour rule and a month rule over a whole 30-day month and expects 56.08 (and 146.08 with a
+  month rule of 100), in both pass orders; on the previous `main` it gets 46.08 and 100. `TestBillingEquality`
+  prices every type on all three time units, so its golden moves for the items charged by more than one: the
+  pre-cycle volume bills its minute, hour and month rules (5195.88, was 3218.4), the traffic line's minutes are no
+  longer frozen at 119, November's servers keep their first minutes and hour next to the month, and `vm-nomark`
+  pays its prorated month once (October 1.5174…, was 1.9378…, which held it twice). The 57 states of items charged by
+  one time unit are unchanged. Not verified on a lab.
 
 - **A rebuild holds the project's lease, so a delete of the same server waits for it** (#616, refs #595,
   `internal/cloud/pve/write.go`). `RebuildServer` took no lock, while a resize and a server delete take the project's
