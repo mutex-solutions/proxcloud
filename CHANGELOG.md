@@ -1139,6 +1139,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     of `security-scan.yml`) and `check_scan_report.py` report two blocking findings each (`libssl3`, `libcrypto3`)
     and exit 1. Built from this change they report none and exit 0, and `web/test-public-file-modes.sh` passes on
     both images (the real entrypoint, nginx serving the config and the assets over HTTP).
+- **BusyBox refreshed in both console images (CVE-2026-140044, high).** `nginx:1.30.7-alpine` ships `busybox`,
+  `busybox-binsh` and `ssl_client` 1.37.0-r31 (fixed in Alpine's 1.37.0-r32), so `scan-web-client`,
+  `scan-web-admin` and the required `security-gate` blocked every pull request that builds the consoles. The final
+  stage of `web/Dockerfile` now runs a full `apk upgrade --no-cache`, as the api and sandbox-runtime images do,
+  instead of naming packages one by one, so it takes every fixed Alpine package the base tag lags on. The nginx base
+  tag stays.
+  - *Test.* Both console images built locally from `main`: the repository's image scan (Trivy 0.76.2, the command
+    of `security-scan.yml`, database of 2026-12-02) and `check_scan_report.py` report three blocking findings each
+    (`busybox`, `busybox-binsh`, `ssl_client`) and exit 1. Built from this change they report none and exit 0, and
+    `web/test-public-file-modes.sh` passes on both images.
 
 ## [0.13.0-rc.1] - 2026-11-30
 
