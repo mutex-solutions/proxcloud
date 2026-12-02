@@ -55,8 +55,13 @@ as is, is scanned only as a report-only base: none of its findings blocks, with 
 without a fixed version, before or after that date (on 2026-11-15 it had 2 HIGH
 zlib findings with a fixed version and 47 without). The date moved from 2026-12-12
 after the [review of 2026-11-15](docs/security-unfixed-review.md), which records
-what was and was not checked. The single owner-approved VEX (CVE-2025-47273) still
-expires on 2026-12-31.
+what was and was not checked. The gate has two owner-approved VEX entries, both
+expiring on 2026-12-31: CVE-2025-47273 (setuptools listed only in pip's vendored
+SBOM), and, approved on 2026-12-02, eighteen `tar` advisories for `tar` 7.5.22
+only as npm's own bundled copy in the npm-carrying sandbox templates and the
+controlled base prototype, until an npm release bundles `tar` 8.0.2 or later
+([#611](https://github.com/mutex-solutions/proxcloud/issues/611)). The portal
+images are not covered.
 
 See [release readiness](docs/release-readiness.md) for validation limits.
 

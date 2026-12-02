@@ -1117,6 +1117,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **An owner-approved, expiring exception for npm's own bundled `tar` 7.5.22 in the sandbox templates and the
+  controlled base (CVE-2026-140252 and the 17 `tar` advisories of 2026-12-02).** These are fixed only in `tar` 8.0.0
+  (CVE-2026-140240 in 8.0.2), and no npm or Node.js release bundles `tar` 8 yet: npm 10.9.11, 11.21.2, 11.21.3 and
+  12.2.3 and Node.js 22 to 27 all bundle 7.5.22. npm is needed at run time in these images, so it cannot be removed,
+  and `template-images`, `scan-controlled-base-prototype` and `security-gate` failed on `main`. The owner approved
+  the exception on 2026-12-02. It is a second entry in `OWNER_VEX` (`.github/scripts/check_scan_report.py`) and
+  covers only:
+  - the 18 advisory IDs, listed one by one (CVE-2026-140234 to CVE-2026-140242 and CVE-2026-140244 to
+    CVE-2026-140252; CVE-2026-140243 is not a `tar` advisory);
+  - package `tar` at exactly 7.5.22 (`pkg:npm/tar@7.5.22`), in a `node-pkg` result, at exactly npm's own folder:
+    `usr/local/lib/node_modules/npm/node_modules/tar` or, for the NodeSource npm of `code-interpreter`,
+    `usr/lib/node_modules/npm/node_modules/tar`;
+  - the targets `controlled-base-prototype` and `template/` `base`, `mcp-gateway`, `code-interpreter`, `node`,
+    `codex`, `opencode`, `claude`, `amp` and `gemini`. The gate learns the target from a new `--target` argument,
+    which `scan_template_images.py` and the `scan` job of `security-scan.yml` pass, and only for an identified
+    image. The portal images (`api`, `web-client`, `web-admin`, `sandbox-proxy`, `sandbox-runtime`,
+    `sandbox-import`), the lockfiles, the raw upstream bases and `template/browser` / `template/desktop` are never
+    covered, nor is any other package or a `tar` anywhere else (a `tar` nested deeper under npm included).
+  - *Expiry.* 2026-12-31 (from that UTC day the findings block again), or earlier: as soon as an npm release bundles
+    `tar` 8.0.2 or later, npm is bumped in the images and the entry is removed (#611). Every match is still printed
+    by the gate and listed in the security comment, never hidden.
+  - *Test.* `.github/scripts/tests`: the entry clears exactly those findings in the ten targets and both paths; the
+    same advisory in a portal image, `template/browser`, a raw base, a filesystem report, another path (another
+    package's `tar`, a `tar` nested under npm), another package, version, PURL or result type still blocks; on and
+    after 2026-12-31 it blocks; without `--target` the gate blocks as before. Replayed on the real reports of run
+    46809683574 (`e23912e5`): the nine npm-carrying templates and the controlled base go from one blocking finding
+    to none (the `tar` line is listed as VEX), and block again without `--target` or on 2026-12-31.
 - **`cross-spawn` 7.1.2 in both consoles and the `mcp-gateway` template (CVE-2026-137199, critical).** The three
   lockfiles (`web/admin`, `web/client`, `deploy/templates/mcp-gateway`) held 7.0.6, so the full scan of `main`
   failed in `scan-filesystem`, `template-images` (`mcp-gateway`) and `security-gate` (#437). Every package that
