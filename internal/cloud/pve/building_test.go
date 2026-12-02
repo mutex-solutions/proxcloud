@@ -340,6 +340,11 @@ func TestResolveVMRefusesABuild(t *testing.T) {
 // The sweep destroys what a create left unfinished once no create can still be at work on it, and nothing else.
 func TestRemoveStaleBuilds(t *testing.T) {
 	old := newBuildName(time.Now().Add(-buildingGrace - time.Minute))
+	sweep := func(s *Service, projectID string) ([]int, error) {
+		var removed []int
+		err := s.RemoveStaleBuilds(context.Background(), projectID, func(vmid int, _ time.Time) { removed = append(removed, vmid) })
+		return removed, err
+	}
 	for _, c := range []struct {
 		name    string
 		vmName  string
@@ -354,7 +359,7 @@ func TestRemoveStaleBuilds(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			b := &buildCluster{name: c.vmName, lock: c.lock}
-			removed, err := b.service(t, nil).RemoveStaleBuilds(context.Background(), "p1")
+			removed, err := sweep(b.service(t, nil), "p1")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -366,21 +371,41 @@ func TestRemoveStaleBuilds(t *testing.T) {
 	t.Run("renamed while the sweep looked: the create finished", func(t *testing.T) {
 		b := &buildCluster{name: old}
 		s := b.service(t, fakeRoutes{"GET /api2/json/nodes/pve1/qemu/500/config": say(`{"data":{"name":"web-1"}}`)})
-		if removed, _ := s.RemoveStaleBuilds(context.Background(), "p1"); len(removed) != 0 || b.deleted != 0 {
+		if removed, _ := sweep(s, "p1"); len(removed) != 0 || b.deleted != 0 {
 			t.Fatalf("removed = %v, destroys = %d", removed, b.deleted)
 		}
 	})
 	t.Run("another project's pool", func(t *testing.T) {
 		b := &buildCluster{name: old}
-		if removed, _ := b.service(t, nil).RemoveStaleBuilds(context.Background(), "p2"); len(removed) != 0 || b.deleted != 0 {
+		if removed, _ := sweep(b.service(t, nil), "p2"); len(removed) != 0 || b.deleted != 0 {
 			t.Fatalf("removed = %v, destroys = %d", removed, b.deleted)
 		}
 	})
 	t.Run("a destroy that is not confirmed is reported and tried again", func(t *testing.T) {
 		b := &buildCluster{name: old}
-		removed, err := b.service(t, fakeRoutes{"DELETE /api2/json/nodes/pve1/qemu/500": refuse}).RemoveStaleBuilds(context.Background(), "p1")
+		removed, err := sweep(b.service(t, fakeRoutes{"DELETE /api2/json/nodes/pve1/qemu/500": refuse}), "p1")
 		if err == nil || len(removed) != 0 {
 			t.Fatalf("removed = %v, err = %v", removed, err)
+		}
+	})
+	t.Run("the caller hears of each destroy at once, with a time from before it", func(t *testing.T) {
+		b := &buildCluster{name: old}
+		var destroyedAt time.Time
+		routes := b.routes()
+		destroy := routes["DELETE /api2/json/nodes/pve1/qemu/500"]
+		s := b.service(t, fakeRoutes{"DELETE /api2/json/nodes/pve1/qemu/500": func(w http.ResponseWriter, r *http.Request) {
+			destroyedAt = time.Now()
+			destroy(w, r)
+		}})
+		calls := 0
+		err := s.RemoveStaleBuilds(context.Background(), "p1", func(vmid int, began time.Time) {
+			calls++
+			if vmid != 500 || b.deleted != 1 || !began.Before(destroyedAt) {
+				t.Errorf("vmid %d after %d destroys, began %v, destroy at %v", vmid, b.deleted, began, destroyedAt)
+			}
+		})
+		if err != nil || calls != 1 {
+			t.Fatalf("calls = %d, err = %v", calls, err)
 		}
 	})
 }

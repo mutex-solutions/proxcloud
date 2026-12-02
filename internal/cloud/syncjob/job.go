@@ -548,18 +548,23 @@ func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *ex
 	return count
 }
 
+// sweptReleaseTimeout bounds freeing a destroyed build's addresses, which runs past the end of the sync's context.
+const sweptReleaseTimeout = 30 * time.Second
+
 // removeStaleBuilds destroys the VMs a create left unfinished in the project's pool (pve.RemoveStaleBuilds) and frees
-// the address each held: such a VM never had a row, and an allocation without one is not released by the orphan
-// pass. Its seed has no row either and goes with the seed sweep.
+// the address each held right after its destroy: such a VM never had a row, so nothing else frees its allocation (the
+// orphan pass flags it every minute and skips the project's floating IPs). The release does not end with the sync's
+// context (the project bound, the run limit, a shutdown), since the VM is already gone, and takes only this project's
+// allocations of that vmid made before the destroy: the vmid may be a new create's by then. Its seed has no row
+// either and goes with the seed sweep.
 func (j *Job) removeStaleBuilds(ctx context.Context, ps *pve.Service, p *project.Project, es *externalservice.ExternalService) {
-	removed, err := ps.RemoveStaleBuilds(ctx, p.ID)
-	if err != nil {
-		j.log.Warn("syncjob: remove unfinished servers, retrying on the next sync", "project", p.ID, "serviceId", es.ID, "err", err)
-	}
-	for _, vmid := range removed {
+	err := ps.RemoveStaleBuilds(ctx, p.ID, func(vmid int, destroyBegan time.Time) {
 		id := strconv.Itoa(vmid)
 		if j.ipInventory != nil {
-			if err := j.ipInventory.ReleaseServer(ctx, es.ID, id); err != nil {
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sweptReleaseTimeout)
+			err := j.ipInventory.ReleaseServerBefore(rctx, es.ID, p.ID, id, destroyBegan)
+			cancel()
+			if err != nil {
 				j.log.Error("syncjob: free the addresses of a removed unfinished server", "project", p.ID, "serviceId", es.ID, "vmid", vmid, "err", err)
 			}
 		}
@@ -575,6 +580,9 @@ func (j *Job) removeStaleBuilds(ctx context.Context, ps *pve.Service, p *project
 			ev.Timestamp = &now
 			j.audit.LogAsync(ev)
 		}
+	})
+	if err != nil {
+		j.log.Warn("syncjob: remove unfinished servers, retrying on the next sync", "project", p.ID, "serviceId", es.ID, "err", err)
 	}
 }
 

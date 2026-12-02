@@ -995,8 +995,12 @@ killed, Proxmox stops answering) from leaving a server behind (`internal/cloud/p
   delete guards of networks and security groups still see it: they read the pool, not the rows.
 - **The sweep.** `RemoveStaleBuilds`, at the start of each project's services sync, destroys a VM of the pool that
   has a build name, no lock, and is older than `BuildingGrace()`: the create's 15 minutes, the 5 of its rollback, and
-  5 more for the clocks of two pods (25 minutes). It then frees the address the VM held (an allocation without a row
-  is not released by the orphan pass); its seed goes with the seed sweep. It writes a WARN line and the audit event
+  5 more for the clocks of two pods (25 minutes). Right after each destroy, before the sweep goes on, it frees the
+  addresses the VM held (an allocation without a row is not released by the orphan pass, which flags it every minute
+  and skips the project's floating IP rows). That release runs on its own 30-second context, so a sync context that
+  ends after the destroy (the project's 5-minute bound, the run limit, a shutdown) does not leave the address held,
+  and it takes only the project's allocations of that vmid made before the destroy began: from then on the vmid may
+  be a new create's. Its seed goes with the seed sweep. It writes a WARN line and the audit event
   `CLOUD_RESOURCE_BUILD_REMOVED`. It acts on the VM's own name, not on an absence, so it runs whether or not the
   project's inventory could be proved. A VM whose node is down, that is locked, or whose config no longer has the
   name (the create finished meanwhile) is left for the next sync.

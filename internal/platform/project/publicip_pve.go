@@ -150,6 +150,13 @@ func (r *PublicIPRepo) ReleaseServer(ctx context.Context, serviceID, serverID st
 	return r.release(ctx, pgdoc.M{"serviceId": serviceID, "serverId": serverID})
 }
 
+// ReleaseServerBefore frees the project's addresses of the server allocated before t. The sweep of unfinished
+// servers frees with it what a destroyed VM held: from the destroy on, its vmid may be a new create's, whose
+// addresses are younger.
+func (r *PublicIPRepo) ReleaseServerBefore(ctx context.Context, serviceID, projectID, serverID string, t time.Time) error {
+	return r.release(ctx, pgdoc.M{"serviceId": serviceID, "projectId": projectID, "serverId": serverID, "createdAt": pgdoc.M{"$lt": t}})
+}
+
 // purgeClusterRows drops the cluster addresses left on a vnet being deleted. The caller holds the share-access guard:
 // going through release here would wait on that same lock.
 func (r *PublicIPRepo) purgeClusterRows(ctx context.Context, serviceID, networkID string) error {
