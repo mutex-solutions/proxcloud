@@ -1012,7 +1012,8 @@ killed, Proxmox stops answering) from leaving a server behind (`internal/cloud/p
   a WARN for each (`no proxcloud tag and no row`); add the tag `proxcloud` to the VM to adopt it.
 - **A grow or a start that fails.** A root disk that cannot be grown to the size that was asked for fails the
   create and the VM is destroyed (before, the server came up with the template's disk and was reported as created).
-  A disk that is already as large, as with a project image larger than the flavor's disk, is not touched. A server
+  A disk that is already as large, as with a project image larger than the flavor's disk, is not touched; the sizes
+  are compared in bytes, so a `3584M` disk is grown to a 4 GiB request. A server
   that does not start is still created: it stays, stopped, its row says `SHUTOFF`, and the answer carries
   `data.createWarning`.
 

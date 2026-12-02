@@ -208,6 +208,32 @@ func TestCreateServerGrowAndStart(t *testing.T) {
 			t.Fatalf("a disk larger than the flavor's was resized: %v", err)
 		}
 	})
+	// The template's disk counts as 4 GiB when rounded up, and is 3.5 GiB: it is grown to the 4 GiB asked for.
+	t.Run("a part of a GiB short", func(t *testing.T) {
+		b := &buildCluster{disk: "local-zfs:vm-500-disk-0,size=3584M"}
+		var resized []url.Values
+		grow := func(w http.ResponseWriter, r *http.Request) {
+			_ = r.ParseForm()
+			b.mu.Lock()
+			resized = append(resized, r.PostForm)
+			b.mu.Unlock()
+			fmt.Fprint(w, `{"data":"UPID:pve1:0:0:0:qmop:500:u:"}`)
+		}
+		req := buildReq
+		req.Spec.DiskGb = 4
+		if _, err := b.service(t, fakeRoutes{"PUT " + vm + "/resize": grow}).CreateServer(context.Background(), req); err != nil {
+			t.Fatal(err)
+		}
+		if len(resized) != 1 || resized[0].Get("disk") != "scsi0" || resized[0].Get("size") != "4G" {
+			t.Fatalf("resizes = %v, want scsi0 grown to 4G", resized)
+		}
+	})
+	t.Run("as large to the byte", func(t *testing.T) {
+		b := &buildCluster{disk: "local-zfs:vm-500-disk-0,size=20480M"}
+		if _, err := b.service(t, fakeRoutes{"PUT " + vm + "/resize": refuse}).CreateServer(context.Background(), buildReq); err != nil {
+			t.Fatalf("a disk of exactly the flavor's size was resized: %v", err)
+		}
+	})
 	t.Run("start refused", func(t *testing.T) {
 		b := &buildCluster{disk: "local-zfs:vm-500-disk-0,size=20G"}
 		cr, err := b.service(t, fakeRoutes{"POST " + vm + "/status/start": refuse}).CreateServer(context.Background(), buildReq)

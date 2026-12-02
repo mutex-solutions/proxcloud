@@ -262,7 +262,8 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 const DataCreateWarning = "createWarning"
 
 // growRootDisk grows the boot disk to gib, and does nothing for a disk that is already that large or a VM without
-// one of the boot slots.
+// one of the boot slots. The sizes are compared in bytes, as ResizeServer does: ParseDisks rounds up, so a 3584M disk
+// would count as the 4 GiB it is not.
 func (s *Service) growRootDisk(ctx context.Context, node string, vmid, gib int) error {
 	cfg, err := s.C.GetVMConfig(ctx, node, vmid)
 	if err != nil {
@@ -272,10 +273,8 @@ func (s *Service) growRootDisk(ctx context.Context, node string, vmid, gib int) 
 		if cfg.Str(slot) == "" {
 			continue
 		}
-		for _, d := range ParseDisks(cfg) {
-			if d.Slot == slot && d.SizeGiB >= gib {
-				return nil
-			}
+		if cur, ok := diskSizeBytes(cfg.Str(slot)); ok && cur >= int64(gib)<<30 {
+			return nil
 		}
 		up, err := s.C.ResizeDisk(ctx, node, vmid, slot, fmt.Sprintf("%dG", gib))
 		if err != nil {
