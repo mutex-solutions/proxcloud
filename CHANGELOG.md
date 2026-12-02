@@ -97,7 +97,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     between two active profiles is no longer billed the month to date by the second one.
     The same holds for the projects of an organization an operator re-points at another profile, and that
     update is now refused (`409`) onto a `NEW` or `SUSPENDED` profile, or none, while one of those projects holds
-    anything billable.
+    anything billable. So is the Admin API's `POST /admin-api/v1/billing_profiles` with the `organization_id` of
+    such an organization, since the new profile starts `NEW`.
   - *Savings contracts with a fractional discount rate* (12.5%, 7.25%) are discounted at that rate. They were
     discounted at the rate rounded to two significant digits (13%, 7.3%), so their next bill is slightly higher
     or lower. Whole rates up to 99% do not change.
@@ -822,7 +823,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   run through `billingjob.Service.MoveOrganization`, which settles each of those projects as a project move is
   settled, in the organization's write transaction. The hold of a project move applies too: onto a profile that is
   `NEW` or `SUSPENDED`, or onto none, a project holding anything billable refuses the change with `409` (the
-  message names the project), and an `ENABLED` project holding nothing is disabled.
+  message names the project), and an `ENABLED` project holding nothing is disabled. Such a project is still
+  charged up to the move on the profile left. The Admin API's `POST /admin-api/v1/billing_profiles` with an
+  `organization_id` re-points that organization at the `NEW` profile it makes, and now goes through the same move:
+  on a refusal the new profile is removed again.
 - **Billing: the time a profile was suspended, a project disabled or a server in `ERROR`/`UNKNOWN` was billed
   in one go when it came back.** Nothing moved the watermarks meanwhile. Minute and hour passes now cover
   `SUSPENDED` profiles and projects that are not `ENABLED`, charging nothing and moving the watermarks, across

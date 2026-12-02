@@ -353,7 +353,10 @@ nothing accrues. That is what the charge does (`billingjob/stopped.go`):
   hold of a project move applies to each `ENABLED` or `DISABLED` one (`MoveOrganizationBilling`): onto
   a profile that is `NEW` or `SUSPENDED`, or onto none, a project holding anything billable refuses the
   change with `409` (the message names the project), and an `ENABLED` project holding nothing is
-  disabled in the same transaction.
+  disabled in the same transaction. A project the hold disables is still charged up to the move on the
+  profile left: it was being rated there until then. The Admin API's `POST /admin-api/v1/billing_profiles`
+  with an `organization_id` re-points that organization at the `NEW` profile it makes, through the same
+  move; a refusal removes the new profile again.
 
 The same holds across a month boundary: a new month's bill is opened by the held passes too, so a
 profile suspended on the 31st and resumed on the 2nd starts the new month's items at the resume.

@@ -298,15 +298,17 @@ func (s *Service) MoveOrganization(ctx context.Context, orgID string, write func
 	}
 	at := s.d.Now().UTC()
 	return s.d.DB.WithTx(ctx, func(ctx context.Context) error {
+		// Read before the write, as MoveProject reads its project: a project the hold disables in the write was being rated
+		// on the profile left until the move, and is charged there.
+		all, err := s.d.Projects.ListByOrganizationID(ctx, orgID)
+		if err != nil {
+			return err
+		}
 		if err := write(ctx); err != nil {
 			return err
 		}
 		after, err := s.d.Orgs.FindByID(ctx, orgID)
 		if err != nil || after == nil || after.BillingProfileID == before.BillingProfileID {
-			return err
-		}
-		all, err := s.d.Projects.ListByOrganizationID(ctx, orgID)
-		if err != nil {
 			return err
 		}
 		moved := all[:0]

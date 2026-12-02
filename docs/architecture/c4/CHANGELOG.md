@@ -12,8 +12,11 @@ profile of its own, in the transaction of the organization's write. `project.Han
 the hold of a project move to each of them first (onto a `NEW` or `SUSPENDED` profile, or none: `409` while one holds
 anything billable, an `ENABLED` one holding nothing is disabled in the write). The operator's
 `PUT /api/v1/admin/organizations/{id}` (`admin/organization.go`) and the Admin API's
-`PUT /admin-api/v1/organizations/{id}` (`adminapi/organizations.go`) write `billingProfileId` through it;
-`cmd/api/main.go` wires it, with the charge job's move under native billing only, as for a project.
+`PUT /admin-api/v1/organizations/{id}` (`adminapi/organizations.go`) write `billingProfileId` through it, and so does
+the Admin API's `POST /admin-api/v1/billing_profiles` (`adminapi/billingprofiles.go`) when it re-points an organization
+that exists at the profile it makes (a refusal removes that profile again); `cmd/api/main.go` wires it, with the charge
+job's move under native billing only, as for a project. `MoveOrganization` lists the projects before the write, as
+`MoveProject` reads its project, so a project the hold disables is still charged up to the move on the profile left.
 
 **Why:** both handlers re-pointed `organization.billingProfileId` with a plain write. That moves every org-paid project
 without going through the charge job: the profile joined opened each item at the start of the month (or the
