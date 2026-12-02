@@ -1549,12 +1549,16 @@ What a release must do when it changes a pin, before its tag:
    `PlanFor` in a test.
 
 The pairs of the BOM on `main` today (the twenty-seven below and 0.13.0-rc.1 to it). `main` has the pins of the
-candidate `v0.13.0-rc.1`, so the pair from 0.13.0-rc.1 differs in the release line alone: `Classify` gives one
-change, the release, record only, with no `workload/sandbox` row, no `/tenantCharts.kubernetes` row, no seed part
-and no machine replaced, whether or not a run built sandboxes. The twenty-seven older pairs are the ones the
-candidate had, below. `TestUpgradeRollsNoMachine` compares nineteen of the twenty-eight and passes, none of them at
-step 0 of a roll, and `TestPreviousBOMsMoveAsTheirPinsDiffer` and `TestPreviousBOMsMoveCertManager` hold each pair
-to its answer (2026-12-01). A development BOM carries nothing, as before the candidates (below), and on `main` the
+candidate `v0.13.0-rc.1` but the sandbox chart: 0.2.2 where the candidate has 0.2.1, with
+`upgradeFrom: ["0.1.0", "0.2.1"]`. So the pair from 0.13.0-rc.1 gives the release, record only, and, where a run built sandboxes, the row
+`workload/sandbox` 0.2.1 to 0.2.2 (class chart, stage `workload-platform`), with no `/tenantCharts.kubernetes` row,
+no seed part and no machine replaced (`TestSandboxChartMovePlansByPlacement`, plan files
+`internal/platformlife/testdata/upgrade/0.13.0-rc.1-to-0.13.0-sandbox-*`); the move changes the image of
+`sandbox-proxy` and nothing else (`TestSandboxChartMoveFromTheCandidateChangesOnlyTheProxyImage`). The twenty-seven
+older pairs are the ones the candidate had, below, with the sandbox chart's row to 0.2.2 where it was to 0.2.1.
+`TestUpgradeRollsNoMachine` compares nineteen of the twenty-eight and passes, none of them at step 0 of a roll, and
+`TestPreviousBOMsMoveAsTheirPinsDiffer` and `TestPreviousBOMsMoveCertManager` hold each pair to its answer
+(2026-12-02). A development BOM carries nothing, as before the candidates (below), and on `main` the
 release gate refuses `-dev` alone.
 
 The pairs of the BOM of the candidate `v0.13.0-rc.1` (the twenty-seven previous BOMs to it). It has the pins of

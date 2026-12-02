@@ -6,9 +6,9 @@ does not do yet.
 
 **State of this page: functions can be switched on from 0.13.0, on a managed platform with a shared sandbox
 group, and they are off until an operator switches them on. Not verified on a lab.** Three steps, each the
-operator's: the platform is on the BOM of 0.13.0, which pins the sandbox chart with the function objects (0.2.1;
-an upgrade from 0.12.0 moves the chart and builds nothing of functions); the install settings tick **Functions**
-(`spec.sandbox.functions.enabled`), and the apply builds the function side
+operator's: the platform is on the BOM of 0.13.0, which pins the sandbox chart with the function objects (0.2.2;
+an upgrade from 0.12.0 or 0.13.0-rc.1 moves the chart and builds nothing of functions); the install settings tick
+**Functions** (`spec.sandbox.functions.enabled`), and the apply builds the function side
 ([managed-services.md](managed-services.md#functions-on-the-sandbox-machines)); the sandbox provider's functions
 block is switched on through [its gate](#switching-functions-on), one row of which asks for a `sandbox-proxy` that
 reports to this portal with the provider's function wake token. Until the third step the routes below answer `403`
@@ -442,7 +442,7 @@ request (method and path), never its body.
 ## What is not built yet
 
 What a platform needs for functions is in this release: the cluster's side (the role
-`proxcloud-function-namespace`, the policies and the proxy's function mode, in sandbox chart 0.2.1 behind
+`proxcloud-function-namespace`, the policies and the proxy's function mode, in sandbox chart 0.2.2 behind
 `functions.enabled`, which the BOM pins from 0.13.0), the platform run that sets them up, mints the function wake
 token and ends the functions before it deletes a cluster, and the operator's forms. Not offered:
 

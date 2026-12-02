@@ -58,6 +58,7 @@ tenantCharts:                      # what the providers pin for new tenant clust
 # sandbox cluster's tainted system machine (pc-platform stays at 0.1.19: shared needs nothing of 0.1.20).
 # Functions (spec.sandbox.functions, off unless the settings tick them, placement shared only) need the sandbox chart
 # at 0.2.0 or newer, the first with the function objects; 0.2.1 is the first whose sandbox-proxy drains when it stops;
+# 0.2.2 is the first whose sandbox-proxy holds a request while a function's only instance restarts;
 # values: Helm values the component always gets.
 components:
   - name: argocd
@@ -165,6 +166,6 @@ components:
     cluster: workload
     wave: 4
     namespace: sandbox-system
-    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-sandbox, version: 0.2.1, digest: "sha256:2e37030950d392aa6b0858d839b5da335ec628dc87fb6582082357a8b5c7f358"}
-    upgradeFrom: ["0.1.0"]
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-sandbox, version: 0.2.2, digest: "sha256:7888b58afa87a6f3996e49df75cded1655b6b28c97d90b33d802ec897d4e993a"}
+    upgradeFrom: ["0.1.0", "0.2.1"]
     feature: sandbox

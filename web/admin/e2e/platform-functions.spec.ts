@@ -141,7 +141,7 @@ test("install settings: which BOM offers functions, what is sent, and what the f
       shared: m.FUNCTIONS_GIVE_UP, pem,
     }
   }, MODEL)
-  // The first chart with the function objects is 0.2.0; the BOM pins 0.2.1 from 0.13.0.
+  // The first chart with the function objects is 0.2.0; the BOM pins 0.2.2 from 0.13.0.
   expect(got.offers).toEqual([["", false], ["0.1.0", false], ["0.1.9", false], ["0.2.0", true], ["v0.2.0", true], ["0.2.0-rc.1", true], ["0.10.0", true], ["1.0.0", true], ["main", false]])
   expect(got.three, "the cluster chart's own rule is unchanged").toBe(true)
   expect(got.untouched, "no tick and nothing stored: the block is the one of a release without functions").toBe(false)

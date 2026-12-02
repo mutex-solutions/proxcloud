@@ -4,6 +4,20 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-12-02: the platform BOM pins sandbox chart 0.2.2 (no new element)
+
+**What changed:** no component, container, route or relation. The component `sandbox` of the platform BOM
+(`deploy/platform/platform-bom.yaml`) moves from chart `proxcloud-sandbox` 0.2.1 to 0.2.2, by the digest its tag
+`proxcloud-sandbox-v0.2.2` published (`sha256:7888b58a...4993a`), with `upgradeFrom: ["0.1.0", "0.2.1"]`. A
+platform of 0.12.0 moves 0.1.0 to 0.2.2 as before; a platform of the candidate 0.13.0-rc.1 moves 0.2.1 to 0.2.2,
+which changes the image of sandbox-proxy and nothing else, so its replicas (which drain) are replaced once.
+
+**Why:** the entry below reaches a platform only through the BOM. Without 0.2.1 in `upgradeFrom` the upgrade of a
+site that installed 0.13.0-rc.1 would be refused at the sandbox row.
+
+**Diagrams updated:** `c2-containers.md`: the sandbox chart's label (0.2.2, pinned by the BOM) and row (0.2.1 pinned
+by 0.13.0-rc.1, 0.2.2 published and pinned from 0.13.0).
+
 ## 2026-12-02: chart `proxcloud-sandbox` 0.2.2 pins the proxy build that holds a restarting instance's requests (no new element)
 
 **What changed:** no component, container, route or relation. `images.proxy` of chart `proxcloud-sandbox`

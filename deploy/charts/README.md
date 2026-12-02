@@ -93,8 +93,8 @@ Five charts live here:
   with `scheduling`, a CiliumNodeConfig, the portal's two identities and the admission policies that narrow them in
   shared mode. Bare defaults do not render (`proxy.address`, `proxy.domain`); `examples/values-{shared,separate}.yaml`
   do. `internal/cloud/sandbox/chart_test.go` pins both renders and keeps what it shares with `deploy/sandbox-cluster`
-  equal; `test/policy` runs its policies through the API server's CEL. The platform BOM pinned 0.1.0 up to 0.12.0 and
-  pins 0.2.1 from 0.13.0.
+  equal; `test/policy` runs its policies through the API server's CEL. The platform BOM pinned 0.1.0 up to 0.12.0,
+  0.2.1 in 0.13.0-rc.1, and pins 0.2.2 from 0.13.0.
 
   0.2.0 adds what serverless functions need on that cluster, behind `functions.enabled` (default `false`):
   ClusterRole `proxcloud-function-namespace` (Deployments, their scale, Secrets write-only, pod lists, logs, the
@@ -114,14 +114,16 @@ Five charts live here:
   `terminationGracePeriodSeconds: 135` on the proxy's Deployment
   ([managed-sandbox.md §4.1](../../docs/managed-sandbox.md#41-sandbox-proxy)). Its proxy image is the build of `main`
   `6948c22a`, by digest, the first that reads `DRAIN_TIMEOUT` (the one 0.2.0 pins drains 20 s whatever the value).
-  Published (`proxcloud-sandbox-v0.2.1`) and pinned by the platform BOM from 0.13.0, with `upgradeFrom: ["0.1.0"]`:
-  the move replaces sandbox-proxy and nothing else (`TestSandboxChartMoveReplacesOnlyTheProxy`), and the replicas of
-  0.1.0 it stops do not drain yet.
+  Published (`proxcloud-sandbox-v0.2.1`) and pinned by the platform BOM of 0.13.0-rc.1, with
+  `upgradeFrom: ["0.1.0"]`.
 
   0.2.2 changes the proxy image and nothing else: the build of `main` `72b8c7a8`, by digest, the first that holds a
   request while a function's only instance restarts instead of answering `502` (#589;
-  [managed-functions.md](../../docs/managed-functions.md)). It keeps the drain of 0.2.1. Not published and not pinned
-  by the platform BOM yet.
+  [managed-functions.md](../../docs/managed-functions.md)). It keeps the drain of 0.2.1. Published
+  (`proxcloud-sandbox-v0.2.2`) and pinned by the platform BOM from 0.13.0, with `upgradeFrom: ["0.1.0", "0.2.1"]`:
+  from 0.1.0 the move replaces sandbox-proxy and nothing else (`TestSandboxChartMoveReplacesOnlyTheProxy`), and the
+  replicas of 0.1.0 it stops do not drain yet; from 0.2.1 (a platform of 0.13.0-rc.1) it changes the proxy's image
+  alone (`TestSandboxChartMoveFromTheCandidateChangesOnlyTheProxyImage`), and the replicas it stops drain.
 
   0.1.18 of `proxmox-kamaji-cluster` reads three optional keys of a node group: `pool` (its Proxmox pool instead of
   `proxmox.pool`), `addresses` (its own ranges: an `InClusterIPPool` `<release>-<group>` with the network's prefix and
@@ -165,8 +167,8 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
 the matching tag. The current source versions are database `0.5.2`, Kubernetes `0.1.20`, platform
-`0.1.3` and sandbox `0.2.2` (not published yet; `0.2.1` and `0.2.0` are, and the BOM pins `0.2.1`). The first three are
-published and pinned by the platform BOM (database `0.5.2`: no disruption budget for a PostgreSQL of one instance;
+`0.1.3` and sandbox `0.2.2`. All four are published and pinned by the platform BOM (sandbox: see above;
+database `0.5.2`: no disruption budget for a PostgreSQL of one instance;
 Kubernetes `0.1.20` for new tenant clusters and `pc-sandbox`: where Cilium's operator and MetalLB's controller may
 run, on top of the load balancer controller's watch of `0.1.19`, and `0.1.19` for the platform cluster, on top of
 the node deletion timeout of `0.1.16`, the version and the delete-first rollout per node of a node group of

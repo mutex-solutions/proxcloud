@@ -139,14 +139,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     is then an operator.
 
 - **A managed platform with sandboxes: its upgrade to this release's BOM replaces `sandbox-proxy` once, and streams
-  open through it are cut once.** The BOM moves the sandbox chart `proxcloud-sandbox` from 0.1.0 to 0.2.1; the plan
+  open through it are cut once.** The BOM moves the sandbox chart `proxcloud-sandbox` from 0.1.0 to 0.2.2; the plan
   shows the row `workload/sandbox` (class `chart`) where a run built sandboxes, and the release row alone where none
   did. The new chart changes the proxy's Deployment and nothing else: no machine is replaced, node-setup does not
   restart, and running sandboxes stay. The two replicas are replaced one at a time with both kept serving, but the
   replicas being stopped are those of 0.1.0, which do not drain: a stream open through one (a terminal, a long
   command) is cut about 20 seconds after it is stopped, a WebSocket as early as the stop itself, and a new
   connection can be refused for under a second. Make the upgrade when that is acceptable. From then on a replaced replica lets the requests it holds
-  finish for up to 120 s. Functions stay off after the upgrade: nothing of them is built until you tick
+  finish for up to 120 s. A platform that the candidate 0.13.0-rc.1 moved to chart 0.2.1 has the same row, from
+  0.2.1: only the proxy's image changes, and the replicas it stops are those of 0.2.1, which drain. Functions stay
+  off after the upgrade: nothing of them is built until you tick
   **Functions** in the install settings
   ([managed-services.md](docs/managed-services.md#the-upgrade-that-brings-the-chart)).
 
@@ -175,13 +177,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   key. Kept 24 hours per project; only hashes, the status and the resource id are stored
   ([api.md](docs/api.md#creating-a-resource-once-idempotency-key)). The consoles do not send it yet.
 
-- **Functions are offered on the managed platform: the BOM pins sandbox chart 0.2.1, and they are off until an
+- **Functions are offered on the managed platform: the BOM pins sandbox chart 0.2.2, and they are off until an
   operator ticks them** ([managed-services.md](docs/managed-services.md#functions-on-the-sandbox-machines),
   [managed-functions.md](docs/managed-functions.md)). The switch of the function work of this release: every part
   below was merged behind this pin, and none of it could run on a site before it.
-  - **The BOM.** Component `sandbox` goes from `proxcloud-sandbox` 0.1.0 to 0.2.1, by the digest its tag published
-    (`sha256:2e37030950d392aa6b0858d839b5da335ec628dc87fb6582082357a8b5c7f358`), with `upgradeFrom: ["0.1.0"]`.
-    0.2.0 has the function objects; 0.2.1 is the first whose `sandbox-proxy` drains when it stops (below, Fixed).
+  - **The BOM.** Component `sandbox` goes from `proxcloud-sandbox` 0.1.0 to 0.2.2, by the digest its tag published
+    (`sha256:7888b58afa87a6f3996e49df75cded1655b6b28c97d90b33d802ec897d4e993a`), with `upgradeFrom: ["0.1.0", "0.2.1"]`
+    (0.2.1 is the pin of 0.13.0-rc.1). 0.2.0 has the function objects; 0.2.1 is the first whose `sandbox-proxy`
+    drains when it stops, 0.2.2 the first that holds a request while a function's only instance restarts (below,
+    Fixed).
     No other pin moves: Kubernetes, k3s, the node image and the cluster charts are those of 0.12.0.
   - **Who is taken the tick.** A new installation, and a platform an upgrade has moved to this BOM, with
     placement `shared`. A platform still on the BOM of 0.12.0 is refused it at the save, with the upgrade to make
@@ -189,17 +193,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `shared` only). Tenants get functions only after a third step, the sandbox provider's functions block, through
     its gate.
   - **The upgrade from 0.12.0, by installation.** No sandboxes: the release row, record only, and no row for the
-    chart. `shared`, built: the release row and `workload/sandbox` 0.1.0 to 0.2.1 (class `chart`, stage
+    chart. `shared`, built: the release row and `workload/sandbox` 0.1.0 to 0.2.2 (class `chart`, stage
     `workload-platform`, wave 4), the Application `pc-platform-sandbox` moving to the new version. `separate`,
     built: the release row and the same chart row, as the add-on's version in the Application of `pc-sandbox`,
     upgraded in place inside that cluster. No plan has a machines row or a roll row. The three plans are files:
-    `internal/platformlife/testdata/upgrade/0.12.0-to-0.13.0-sandbox-{none,shared,separate}/plan.golden.json`.
+    `internal/platformlife/testdata/upgrade/0.12.0-to-0.13.0-sandbox-{none,shared,separate}/plan.golden.json`. From
+    the BOM of 0.13.0-rc.1 the same rows, the chart row from 0.2.1: `0.13.0-rc.1-to-0.13.0-sandbox-*`.
   - **What the move changes on the cluster.** Both charts as published, rendered with the values a run writes
     (which are the same under both BOMs): only the Deployment `sandbox-proxy` differs, in its image and its drain.
     node-setup's DaemonSet is the same bytes, the chart renders no Cluster API object, and the platform's cluster
     chart renders the same machines with the sandbox group under both BOMs. With `separate`, the values of
     `pc-sandbox` differ in the add-on's version alone, and its cluster chart then only in the add-on's
-    HelmChartProxy. The first replacement stops replicas that do not drain yet (Upgrade notes).
+    HelmChartProxy. The first replacement stops replicas that do not drain yet (Upgrade notes). From 0.2.1 the
+    Deployment `sandbox-proxy` differs in its image alone, with functions and without, and the replicas it stops
+    drain (`TestSandboxChartMoveFromTheCandidateChangesOnlyTheProxyImage`).
   - **Functions stay off.** The upgrade run builds nothing of them: no wake token, no Secret, no `functions` block
     in the chart's values, no record, and it asks the portal nothing about functions. The tick is an apply of its
     own with the one plan row `sandbox-functions`.
@@ -278,7 +285,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Serverless functions, the chart objects (off by default)** (#510,
   `deploy/charts/proxcloud-sandbox`). Chart `proxcloud-sandbox` 0.2.0 (published by its tag; 0.2.1 under Fixed) gains
   the value `functions {enabled, wakeURL, portalCA, wakeTokenVersion}`. When this chart was added the platform BOM
-  still pinned the published 0.1.0 and nothing set the value; the BOM pins 0.2.1 now (the first entry of this list).
+  still pinned the published 0.1.0 and nothing set the value; the BOM pins 0.2.2 now (the first entry of this list).
   - **With `functions.enabled: false` (the default) the chart renders what 0.1.0 rendered but for the proxy image.**
     That image is the build of `main` `fd0afa97`
     (`sha256:e80c082ee158a7d98528ce45927a86c2bffe80bbce082f9ef0aa04db7f3cd0d0`), the first after the proxy's function
@@ -575,9 +582,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `8967c5a66f340c3ac17f0c99fb9f26133f2f33d3e723d599a757a6ee8470aa65`, the file of the tag byte for byte). The
   candidate's commit left the BOM at `0.13.0-rc.1`, and the release gate refuses only `-dev`. A platform moved to
   that BOM (the candidate's drill) is not refused (`bom_unsupported`) under a later build while the file is carried.
-  Its pins are those of `main`, sandbox chart 0.2.1 among them, so the plan from it has one change, the release,
-  record only, whether or not a run built sandboxes: no `workload/sandbox` row, no seed part, no machine replaced.
-  `TestPreviousBOMsMoveCertManager` states that answer, and `TestUpgradeRollsNoMachine` compares nineteen of the
+  Its pins were those of `main`, sandbox chart 0.2.1 among them; `main` now pins 0.2.2, so the plan from it has the
+  release, record only, and where a run built sandboxes the row `workload/sandbox` 0.2.1 to 0.2.2 (class `chart`): no
+  seed part, no machine replaced. `TestPreviousBOMsMoveCertManager` and `TestSandboxChartMovePlansByPlacement` state
+  that answer, and `TestUpgradeRollsNoMachine` compares nineteen of the
   twenty-eight previous BOMs with the BOM on `main`, none of them rolling. It pins tenant cluster chart 0.1.20 and
   sandbox chart 0.2.1, so `TestSandboxIsOffered` holds that a platform on it is taken `spec.sandbox` in both
   placements, and `TestFunctionsNeedTheChartThisBuildPins` that it is the one kept BOM under which
@@ -694,8 +702,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pinned builds the proxy's own packages changed in `internal/sandboxproxy/fn.go` only (#589); the binary also takes
   the function quota cap of #560 and the pool settings of #585 in two portal packages it imports, and `go.mod`,
   `go.sum` and the Dockerfile are unchanged. The chart differs from the published 0.2.1 in that pin and its version
-  only, so a platform moved from 0.2.1 rolls sandbox-proxy and nothing else, with the drain of 0.2.1. Not published
-  and not pinned by the platform BOM yet: the tag `proxcloud-sandbox-v0.2.2` and the BOM pin follow. Tests: the four
+  only, so a platform moved from 0.2.1 rolls sandbox-proxy and nothing else, with the drain of 0.2.1. Published by
+  the tag `proxcloud-sandbox-v0.2.2`
+  (`sha256:7888b58afa87a6f3996e49df75cded1655b6b28c97d90b33d802ec897d4e993a`) and pinned by the platform BOM with
+  `upgradeFrom: ["0.1.0", "0.2.1"]` (the first entry under Added). Tests: the four
   chart goldens (`internal/cloud/sandbox`), `test_managed_chart_versions_stay_independent` and
   `test_charts_readme_names_the_source_versions`.
 - **Functions: a wake no longer waits for the release gates after an idle minute (the rc.1 drill's F2-a).** The
@@ -935,7 +945,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     build of `fd0afa97` that 0.2.0 pins ignores it: with that image the pod would have the `preStop` and the grace
     period but drain 20 s, and a WebSocket would end at the SIGTERM. Between the two builds the proxy's own code
     changed in the drain only; the image also takes `golang.org/x/net` 0.63.0 (#517).
-  - *In effect from the move to this release's BOM*, which pins 0.2.1 (the first entry under Added). With
+  - *In effect from the move to this release's BOM*, which pins 0.2.2, with this drain (the first entry under
+    Added). With
     functions off, 0.2.1 renders what 0.1.0 rendered but for the proxy image and these three lines of the proxy's
     Deployment, so the move rolls sandbox-proxy and nothing else. The replicas that move stops are those of 0.1.0,
     which stop as before; the drain is for every rollout after it. An installer site takes it with its release's
