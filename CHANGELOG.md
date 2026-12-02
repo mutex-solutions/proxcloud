@@ -640,7 +640,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on a fixed day), and a postpaid profile shows `—` and "Bills are charged to your card" in place of the days. The
   mock API takes three hooks for them: `__mockBillingSummary`, `__mockCostInfo` and `__mockPrices`. Each spec fails
   with its guard taken out (the preview built with the typed password, the postpaid line of `creditLeft` removed,
-  `monthlyPrice` taking zero as a price).
+  the forecast rate of `dailyBurn` removed, `monthlyPrice` taking zero as a price).
 
 - **A rebuild holds the project's lease, so a delete of the same server waits for it** (#616, refs #595,
   `internal/cloud/pve/write.go`). `RebuildServer` took no lock, while a resize and a server delete take the project's
