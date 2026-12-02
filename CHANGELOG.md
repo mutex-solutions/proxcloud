@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The platform BOM on `main` is `0.14.0-dev`, and the build carries the BOM of `0.13.0`**
+  (`deploy/platform/platform-bom.yaml`, `deploy/platform/previous/0.13.0.yaml`, sha256
+  `f91f03580b9d6b881f13c90b468eb5026ac4c7badaa3f402dca2a8b5d6e69d88`, the file of the tag byte for byte). The
+  `v0.13.0` release commit left the BOM at `0.13.0`, and the release gate refuses only `-dev`. For an upgrade: a
+  platform installed by `v0.13.0` or moved to its BOM is not refused (`bom_unsupported`) under a later build while
+  the file is carried, and its pins are those of `main`, sandbox chart 0.2.2 among them, so the plan from it has one
+  change, the release, record only, whether or not a run built sandboxes: no `workload/sandbox` row, no seed part, no
+  machine replaced. `TestPreviousBOMsMoveCertManager` states that answer, and `TestUpgradeRollsNoMachine` compares
+  twenty-one of the thirty previous BOMs with the BOM on `main`, none of them rolling. It pins tenant cluster chart
+  0.1.20 and sandbox chart 0.2.2, so `TestSandboxIsOffered` holds that a platform on it is taken `spec.sandbox` in
+  both placements, and `TestFunctionsNeedTheChartThisBuildPins` that it, `0.13.0-rc.2` and `0.13.0-rc.1` are the
+  three kept BOMs under which `spec.sandbox.functions` is taken (placement `shared`). No move to that BOM and no apply
+  on such a platform was run on a lab by this change.
+
 ## [0.13.0] - 2026-12-03
 
 The release after `v0.12.0`. It offers serverless functions on the managed-services platform: a tenant runs a
