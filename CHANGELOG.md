@@ -648,7 +648,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **A deleted project's final charge alerts only when something is left to charge**
-  (`internal/platform/billingjob/stopped.go`, `internal/platform/pricing/bill_build.go`). `ChargeStoppedProject`
+  (#633, `internal/platform/billingjob/stopped.go`, `internal/platform/pricing/bill_build.go`). `ChargeStoppedProject`
   charges the cycle the project's `billingStoppedAt` falls in. A project stopped in the last half hour of a month
   whose deletion cascade kept failing past the send at 00:30 found that cycle's bill already sent: every retry of the
   deletion sweep (once a minute) got `ErrChargeReconciliation`, and `project/deletion.go` logged

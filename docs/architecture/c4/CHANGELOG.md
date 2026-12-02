@@ -4,7 +4,7 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
-## 2026-12-03: a deleted project's final charge alerts only when something is left to charge (no new element)
+## 2026-12-03: a deleted project's final charge alerts only when something is left to charge (#633, no new element)
 
 **What changed:** no container, component or relation. `billingjob.Service.chargeProjectAt`
 (`internal/platform/billingjob/stopped.go`), on the side that charges (`ChargeStoppedProject`, the profile a project
