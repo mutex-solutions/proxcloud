@@ -15,10 +15,16 @@ function pageByCursor<T extends { id?: string }>(items: T[], query: URLSearchPar
 }
 
 on("GET /organizations/:orgId/members", () => ({ data: db.orgMembers }))
+// An invitation, not a membership: the same answer for any address. This mock site sends no mail.
 on("POST /organizations/:orgId/member", ({ opts }) => {
   const body = opts.body as { email?: string; role?: string }
-  db.orgMembers.push({ sub: db.nextId("user"), firstName: "Invited", lastName: "User", email: body.email ?? "", role: body.role ?? "MEMBER" })
-  return { data: {} }
+  const id = db.nextId("orginv")
+  return {
+    data: {
+      id, email: body.email ?? "", role: body.role ?? "MEMBER", expiresAt: new Date(Date.now() + 7 * 86400_000).toISOString(),
+      mailConfigured: false, inviteUrl: `${window.location.origin}/join-organization?invite-token=tok-${id}`,
+    },
+  }
 })
 on("PUT /organizations/:orgId/member/:sub/role", ({ params, opts }) => {
   const m = db.orgMembers.find((x) => x.sub === params.sub)

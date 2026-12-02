@@ -459,6 +459,7 @@ func run() error {
 	}
 	inviteRepo.SetInviteCanceler(mailOutbox) // keyless and producer-independent
 	inviteH := projectinvite.NewHandler(inviteRepo, users, projectSvc, orgRepo, auditSvc, mailSvc, cfg.Self.UIBaseURL)
+	orgH.SetInviteMail(mailSvc, cfg.Self.UIBaseURL)
 	if cfg.Mail.ProjectInviteOutboxEnabled {
 		if blobErr != nil {
 			return fmt.Errorf("project invite payload key unavailable")

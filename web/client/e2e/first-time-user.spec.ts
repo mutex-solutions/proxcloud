@@ -44,6 +44,22 @@ test("D11: on a site without mail the invitation link is shown to copy, and the 
   await expect(row.getByRole("button", { name: "Copy link" })).toBeVisible()
 })
 
+test("#592: inviting to the organization makes an invitation the person accepts, not a member", async ({ page }) => {
+  await page.goto(`${SITE}/org/members`)
+  await page.getByRole("button", { name: "Invite to organization" }).click()
+  await page.getByRole("textbox", { name: "Email" }).fill("someone@example.com")
+  await page.getByRole("button", { name: "Send invite" }).click()
+  await expect(page.getByTestId("org-invite-link")).toContainText("/join-organization?invite-token=")
+  await page.getByRole("dialog").getByRole("button", { name: "Done" }).click()
+  await expect(page.getByRole("cell", { name: "someone@example.com", exact: true })).toHaveCount(0)
+
+  await page.goto("/join-organization?invite-token=tok-org")
+  await expect(page.getByText("Join organization")).toBeVisible()
+  await expect(page.getByText("Partner Labs")).toBeVisible()
+  await page.getByRole("button", { name: "Accept invite" }).click()
+  await expect(page.getByText("Invite accepted — welcome to the organization")).toBeVisible()
+})
+
 test("UX 1: the create form says a key-only server cannot be reached where there is no public network", async ({ page }) => {
   await page.goto(`${BARE}/servers/new`)
   const note = page.getByTestId("no-public-network")
