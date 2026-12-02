@@ -626,9 +626,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that answer, and `TestUpgradeRollsNoMachine` compares nineteen of the
   twenty-eight previous BOMs with the BOM on `main`, none of them rolling. It pins tenant cluster chart 0.1.20 and
   sandbox chart 0.2.1, so `TestSandboxIsOffered` holds that a platform on it is taken `spec.sandbox` in both
-  placements, and `TestFunctionsNeedTheChartThisBuildPins` that it is the one kept BOM under which
+  placements, and `TestFunctionsNeedTheChartThisBuildPins` that it is a kept BOM under which
   `spec.sandbox.functions` is taken (placement `shared`). No move to that BOM and no apply on such a platform was run
   on a lab by this change.
+- **The platform BOM on `main` is `0.13.0-dev` again, and the build carries the BOM of `0.13.0-rc.2`**
+  (`deploy/platform/platform-bom.yaml`, `deploy/platform/previous/0.13.0-rc.2.yaml`, sha256
+  `4a79937bdb709bd4927ead6045c8574ee3f42de3f62123446a78200debf4d913`, the file of the tag byte for byte). The
+  candidate's commit left the BOM at `0.13.0-rc.2`, and the release gate refuses only `-dev`. A platform moved to
+  that BOM is not refused (`bom_unsupported`) under a later build while the file is carried. Its pins are those of
+  `main`, sandbox chart 0.2.2 among them, so the plan from it has one change, the release, record only, whether or
+  not a run built sandboxes: no `workload/sandbox` row, no seed part, no machine replaced.
+  `TestPreviousBOMsMoveCertManager` states that answer, and `TestUpgradeRollsNoMachine` compares twenty of the
+  twenty-nine previous BOMs with the BOM on `main`, none of them rolling. It pins tenant cluster chart 0.1.20 and
+  sandbox chart 0.2.2, so `TestSandboxIsOffered` holds that a platform on it is taken `spec.sandbox` in both
+  placements, and `TestFunctionsNeedTheChartThisBuildPins` that it and `0.13.0-rc.1` are the two kept BOMs under
+  which `spec.sandbox.functions` is taken (placement `shared`). The tag `v0.13.0-rc.2` went out before the review
+  after the merge of the twelve pull requests of the second maintainer ended and before any lab drill of rc.2, by
+  the owner's choice; keeping its BOM changes neither. No move to that BOM and no apply on such a platform was run on
+  a lab by this change.
 
 ### Fixed
 
