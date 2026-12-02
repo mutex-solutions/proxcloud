@@ -11,7 +11,8 @@ a browser client signs in through the redirect only. It stays on for the operato
 console's client, which deploy/seed/seed-operator.py signs in with, and for the
 machine Admin API client.
 Every derived realm also rotates refresh tokens (a used one is revoked, and using it
-again ends the session) and issues access tokens for five minutes.
+again ends the session) and issues access tokens for five minutes, or for one minute
+on master, Keycloak's own default there.
 */ -}}
 {{- if .Values.keycloakConfigCli.enabled }}
 {{- $cli := .Values.keycloakConfigCli }}
@@ -92,11 +93,13 @@ again ends the session) and issues access tokens for five minutes.
 {{- $_ := set $def "clients" (append (index $def "clients") $client) }}
 {{- $_ := set $realms $name $def }}
 {{- end }}
-{{- /* Token lifetimes, on every derived realm: a stolen refresh token is good for one use, a stolen access token for five minutes. */}}
+{{- /* Token lifetimes, on every derived realm: a stolen refresh token is good for one use, a stolen access token for
+     five minutes, and on `master` for one minute: Keycloak's own default there. Set, not left out, so the import also
+     takes back the 300 s that 0.13.0-rc.2 wrote on `master` (keycloak-config-cli leaves a field it is not given). */}}
 {{- range $name, $def := $realms }}
 {{- $_ := set $def "revokeRefreshToken" true }}
 {{- $_ := set $def "refreshTokenMaxReuse" 0 }}
-{{- $_ := set $def "accessTokenLifespan" 300 }}
+{{- $_ := set $def "accessTokenLifespan" (ternary 60 300 (eq $name "master")) }}
 {{- end }}
 apiVersion: v1
 kind: ConfigMap

@@ -336,6 +336,9 @@ the console then signs in **without PKCE**, so the realm's clients must not requ
 console's session, and a new tab signs in again through the identity provider's own session (a
 redirect, no password). When the API answers `401` the console renews the session once with its
 refresh token and repeats the request; when the renewal is refused, the login page shows.
+On the realms the chart or the Compose install derives (`keycloakConfigCli`), a refresh token is
+good for one use and an access token for five minutes; on `master` for one minute, Keycloak's own
+default there, which covers the tokens of the Keycloak admin console and `admin-cli` too.
 
 **Response headers.** Every response carries `X-Content-Type-Options: nosniff`,
 `Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: DENY`, a

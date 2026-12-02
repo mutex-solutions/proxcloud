@@ -1,5 +1,5 @@
 {
-  "accessTokenLifespan": 300,
+  "accessTokenLifespan": 60,
   "bruteForceProtected": true,
   "clients": [
     {

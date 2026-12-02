@@ -28,12 +28,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     request in the browser console. A custom menu item that points at the console's own pages no longer loads:
     the consoles cannot be framed, by themselves included.
   - **Realms the chart or the Compose install derives: no password grant on `proxcloud-ui`, refresh tokens rotate,
-    access tokens last five minutes.** Applied at the next `helm upgrade` / `proxcloud-up.sh upgrade`. A script that
-    took a customer token with `grant_type=password` and `client_id=proxcloud-ui` gets `unauthorized_client`: use a
-    personal API token instead. A client that keeps using one refresh token is refused at its second use.
-    On the operator realm `accessTokenLifespan` is now set to 300 s explicitly (Keycloak's `master` default is
-    60 s). The operator client `proxcloud-admin` keeps the password grant, because `deploy/seed/seed-operator.py`
-    signs in with it.
+    access tokens last five minutes, one minute on `master`.** Applied at the next `helm upgrade` /
+    `proxcloud-up.sh upgrade`. A script that took a customer token with `grant_type=password` and
+    `client_id=proxcloud-ui` gets `unauthorized_client`: use a personal API token instead. A client that keeps using
+    one refresh token is refused at its second use. On `master` (the operator realm of a Compose site, and of a chart
+    install whose `auth.admin.issuer` is `.../realms/master`) `accessTokenLifespan` is set to 60 s, Keycloak's own
+    default there; 0.13.0-rc.2 set 300 s, and the upgrade sets 60 s again. The operator client `proxcloud-admin` keeps
+    the password grant, because `deploy/seed/seed-operator.py` signs in with it.
 - **API: new limits, on by default. Check them against how you use the API before you upgrade.**
   - *Request bodies are capped at 1 MiB* (`PROXCLOUD_SERVER_MAX_BODY_BYTES`; `0` = off). The routes that take more
     keep their own bound: bucket object uploads, template build contexts, bank transfer proofs, and the operator
@@ -1174,6 +1175,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **The operator realm `master` keeps one-minute access tokens** (refs #580,
+  `deploy/charts/proxcloud/templates/keycloak/config-cli.yaml`). #580 set `accessTokenLifespan` to 300 s on every
+  realm the chart or the Compose install derives, to cap a stolen access token at five minutes. On `master`, whose
+  Keycloak default is 60 s, that made the operator's tokens live five times longer, the tokens of the Keycloak admin
+  console and `admin-cli` included. The import now sets 60 s on `master` and 300 s on the other realms, where 300 s
+  is the Keycloak default already. It sets 60 s rather than leaving the field out, because keycloak-config-cli keeps
+  a value its import does not name, so a site on 0.13.0-rc.2 would keep 300 s.
+  `deploy/compose/keycloak-config/master.json` is regenerated. *Test.* `deploy/tests/test_compose_production.py` asserts 60 s on `master` and 300 s on `clients`;
+  it fails on the file of 0.13.0-rc.2.
 - **An owner-approved, expiring exception for npm's own bundled `tar` 7.5.22 in the sandbox templates and the
   controlled base (CVE-2026-140252 and the 17 `tar` advisories of 2026-12-02).** These are fixed only in `tar` 8.0.0
   (CVE-2026-140240 in 8.0.2; CVE-2026-140242 also in 7.5.24, which npm does not bundle either), and no npm or
