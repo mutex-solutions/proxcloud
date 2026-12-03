@@ -237,7 +237,7 @@ export default function MenuPage() {
         {isLoading ? (
           <Skeleton className="h-64" />
         ) : error ? (
-          <div className="rounded-lg border bg-muted/40 p-4 text-sm text-muted-foreground">{(error as Error).message}</div>
+          <div className="border bg-muted/40 p-4 text-sm text-muted-foreground">{(error as Error).message}</div>
         ) : !items.length ? (
           <EmptyState
             icon={SquareMenu}
@@ -340,7 +340,7 @@ export default function MenuPage() {
                 <div className="flex flex-wrap gap-2">
                   {Object.entries(placeholders).flatMap(([group, fields]) =>
                     (fields ?? []).map((f) => (
-                      <code key={`${group}.${f}`} className="rounded bg-muted px-2 py-1 font-mono text-xs">
+                      <code key={`${group}.${f}`} className="bg-muted px-2 py-1 font-mono text-xs">
                         {group}.{f}
                       </code>
                     )),

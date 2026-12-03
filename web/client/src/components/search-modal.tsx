@@ -148,7 +148,7 @@ export default function SearchModal({
       title="Search this project"
       description="Search resources in this project"
       showCloseButton={false}
-      className="glass-surface top-[20%] translate-y-0 sm:max-w-xl"
+      className="top-[20%] translate-y-0 gap-0 p-0 sm:max-w-xl"
       // Matching is done here (debounced, token-AND over all data values), not by cmdk.
       commandProps={{ shouldFilter: false, className: "bg-transparent" }}
     >
@@ -202,7 +202,7 @@ export default function SearchModal({
           </>
         )}
       </CommandList>
-      <div className="flex items-center gap-4 border-t px-3 py-2 text-xs text-muted-foreground">
+      <div className="flex items-center gap-4 border-t border-border-strong px-3 py-2 font-mono text-[0.6875rem] text-muted-foreground">
         <KbdGroup>
           <Kbd>↑</Kbd>
           <Kbd>↓</Kbd>

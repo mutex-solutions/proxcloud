@@ -3,24 +3,24 @@ package project
 import (
 	"net/http"
 
-	"github.com/go-chi/chi/v5"
-
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // resolveForMember loads the member-scoped project (404 otherwise) + the caller, for the
-// cloud read endpoints (resolves project + user + membership).
+// cloud read endpoints (resolves project + user + membership), and requires
+// project:cloud_resource:read like every other cloud read: membership alone would show the
+// project's resources to a custom role that was never given them.
 func (h *Handler) resolveForMember(w http.ResponseWriter, r *http.Request) (*user.User, *Project, bool) {
 	u, err := h.users.Require(r.Context(), httpx.RC(r.Context()).Sub)
 	if err != nil {
 		h.fail(w, err)
 		return nil, nil, false
 	}
-	p, err := h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "id"))
-	if err != nil {
-		h.fail(w, err)
+	p, ok := h.project(w, r, u, rbac.ProjectCloudResourceRead)
+	if !ok {
 		return nil, nil, false
 	}
 	return u, p, true

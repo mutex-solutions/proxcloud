@@ -34,6 +34,23 @@ type Service struct {
 	// MemberAddrs says which private address the platform assigned to which server of a project (memberset.go). Nil =
 	// not known: a rule whose remote is a group is refused.
 	MemberAddrs func(ctx context.Context, projectID string) (MemberAddrs, error)
+	// KnownServers answers the vmids (as strings) the portal holds a SERVER row for in a project. With it, a pool VM
+	// without TagManaged gets a row only if it already has one (skipVM); nil = every VM without a build mark gets one.
+	KnownServers func(ctx context.Context, projectID string) (map[string]bool, error)
+}
+
+func (s *Service) knownServers(ctx context.Context, projectID string) (map[string]bool, error) {
+	if s.KnownServers == nil {
+		return nil, nil
+	}
+	known, err := s.KnownServers(ctx, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("pve: read the project's server rows: %w", err)
+	}
+	if known == nil {
+		known = map[string]bool{}
+	}
+	return known, nil
 }
 
 // NewService builds the Service for one provider doc.

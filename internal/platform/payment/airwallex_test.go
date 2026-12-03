@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/shopspring/decimal"
 )
 
 // fakeAirwallex is an httptest stand-in for the Airwallex Payment Acceptance API: enough of
@@ -196,8 +198,13 @@ func TestAirwallexStatusMapping(t *testing.T) {
 	if mapStatus("requires_capture") != "PENDING" || mapStatus("succeeded") != "SUCCESS" {
 		t.Fatal("normalized statuses must flow through mapStatus")
 	}
-	if amountOf(1234).String() != "12.34" || amountOf(100).String() != "1" {
-		t.Fatalf("amountOf: %s / %s", amountOf(1234), amountOf(100))
+	for _, c := range []struct{ amount, currency, want string }{{"12.34", "USD", "12.34"}, {"1", "usd", "1"}, {"1000", "JPY", "1000"}, {"1000.4", "JPY", "1000"}, {"5.126", "KWD", "5.13"}} {
+		if got, err := wireAmount(decimal.RequireFromString(c.amount), c.currency); err != nil || got.String() != c.want {
+			t.Fatalf("wireAmount(%s %s) = %s, %v; want %s", c.amount, c.currency, got, err, c.want)
+		}
+	}
+	if _, err := wireAmount(decimal.Zero, "USD"); err == nil {
+		t.Fatal("a zero amount must be refused")
 	}
 }
 
@@ -219,7 +226,7 @@ func TestAirwallexGatewayFlows(t *testing.T) {
 	}
 
 	// add-funds intent: amount in major units, client secret returned, pending.
-	pi, err := g.CreatePaymentIntent(ctx, PaymentIntentInput{CustomerID: cust, AmountCents: 1234, Currency: "usd", Description: "Add funds"})
+	pi, err := g.CreatePaymentIntent(ctx, PaymentIntentInput{CustomerID: cust, Amount: decimal.RequireFromString("12.34"), Currency: "usd", Description: "Add funds"})
 	if err != nil || pi.ID == "" || pi.ClientSecret == "" || pi.Status != "pending" {
 		t.Fatalf("create PI: %+v %v", pi, err)
 	}
@@ -235,7 +242,7 @@ func TestAirwallexGatewayFlows(t *testing.T) {
 	}
 
 	// card verification: 1.00 hold → browser authorizes + consent → retrieve yields the card → release cancels.
-	si, err := g.CreateSetupIntent(ctx, SetupIntentInput{CustomerID: cust, Description: "Card verification", AmountCents: 100, Currency: "USD"})
+	si, err := g.CreateSetupIntent(ctx, SetupIntentInput{CustomerID: cust, Description: "Card verification", Amount: decimal.NewFromInt(1), Currency: "USD"})
 	if err != nil || si.ClientSecret == "" {
 		t.Fatalf("setup intent: %+v %v", si, err)
 	}
@@ -258,7 +265,7 @@ func TestAirwallexGatewayFlows(t *testing.T) {
 	}
 
 	// collect on the consent: a new intent for the consent's customer, confirmed merchant-initiated.
-	col, err := g.CollectPaymentIntent(ctx, CollectInput{CardTokenID: cst, AmountCents: 2000, Currency: "USD"})
+	col, err := g.CollectPaymentIntent(ctx, CollectInput{CardTokenID: cst, Amount: decimal.NewFromInt(20), Currency: "USD"})
 	if err != nil || col.Status != "succeeded" || col.ID == "" {
 		t.Fatalf("collect: %+v %v", col, err)
 	}
@@ -268,30 +275,30 @@ func TestAirwallexGatewayFlows(t *testing.T) {
 
 	// a declined confirm is a FAILED result with the gateway's message, not an error.
 	f.declineNext = true
-	dec, err := g.CollectPaymentIntent(ctx, CollectInput{CardTokenID: cst, AmountCents: 500, Currency: "USD"})
+	dec, err := g.CollectPaymentIntent(ctx, CollectInput{CardTokenID: cst, Amount: decimal.NewFromInt(5), Currency: "USD"})
 	if err != nil || dec.Status != "failed" || dec.ErrorMessage != "The card was declined" || dec.ErrorCode != "card_declined" || dec.ID == "" {
 		t.Fatalf("declined collect: %+v %v", dec, err)
 	}
 	// an unknown consent is a transport-level error (nothing was charged, nothing to mark failed).
-	if _, err := g.CollectPaymentIntent(ctx, CollectInput{CardTokenID: "cst_missing", AmountCents: 500, Currency: "USD"}); err == nil {
+	if _, err := g.CollectPaymentIntent(ctx, CollectInput{CardTokenID: "cst_missing", Amount: decimal.NewFromInt(5), Currency: "USD"}); err == nil {
 		t.Fatal("unknown consent must error")
 	}
 
 	// a confirm that completes with REQUIRES_CUSTOMER_ACTION (issuer wants 3-D Secure) is a failed
 	// merchant-initiated charge, not a pending one.
 	f.confirmAs = "REQUIRES_CUSTOMER_ACTION"
-	act, err := g.CollectPaymentIntent(ctx, CollectInput{CardTokenID: cst, AmountCents: 700, Currency: "USD", Reference: "txn-3ds"})
+	act, err := g.CollectPaymentIntent(ctx, CollectInput{CardTokenID: cst, Amount: decimal.NewFromInt(7), Currency: "USD", Reference: "txn-3ds"})
 	if err != nil || act.Status != "failed" || !strings.Contains(act.ErrorMessage, "did not accept") {
 		t.Fatalf("3ds collect: %+v %v", act, err)
 	}
 	// a rate limit on the confirm is an error on a known intent (the caller keeps it PENDING).
 	f.rateLimit = true
-	rl, err := g.CollectPaymentIntent(ctx, CollectInput{CardTokenID: cst, AmountCents: 700, Currency: "USD", Reference: "txn-429"})
+	rl, err := g.CollectPaymentIntent(ctx, CollectInput{CardTokenID: cst, Amount: decimal.NewFromInt(7), Currency: "USD", Reference: "txn-429"})
 	if err == nil || rl.ID == "" || rl.Status != "pending" {
 		t.Fatalf("rate-limited collect: %+v %v", rl, err)
 	}
 	// the create is idempotent on the collect transaction id: a retry reuses the same intent.
-	again, _ := g.CollectPaymentIntent(ctx, CollectInput{CardTokenID: cst, AmountCents: 700, Currency: "USD", Reference: "txn-429"})
+	again, _ := g.CollectPaymentIntent(ctx, CollectInput{CardTokenID: cst, Amount: decimal.NewFromInt(7), Currency: "USD", Reference: "txn-429"})
 	if again.ID != rl.ID {
 		t.Fatalf("retried collect created a new intent: %s vs %s", again.ID, rl.ID)
 	}

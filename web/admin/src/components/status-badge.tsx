@@ -15,8 +15,8 @@ export function StatusBadge({ status, className }: { status?: string; className?
   const kind = statusKind(status)
   const label = (status ?? "unknown").toLowerCase().replace(/_/g, " ")
   return (
-    <span className={cn("inline-flex items-center gap-1.5 text-sm", className)}>
-      <span className={cn("status-dot", DOT_CLASS[kind] ?? DOT_CLASS.muted)} />
+    <span className={cn("inline-flex items-center gap-2 text-sm", className)}>
+      <span aria-hidden="true" className={cn("status-dot shrink-0", DOT_CLASS[kind] ?? DOT_CLASS.muted)} />
       {/* Sentence case (design-system convention) — neutral label carries the state;
           the dot is the redundant color signal. */}
       <span className="first-letter:uppercase">{label}</span>

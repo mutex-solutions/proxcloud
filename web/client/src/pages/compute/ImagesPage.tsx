@@ -23,11 +23,10 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { apiFetch } from "@/lib/api"
-import { timeAgo } from "@/lib/format"
+import { fmtBytes, timeAgo } from "@/lib/format"
 import { useCloudCursorList, useCloudFeatures, useCloudScope, useProjectId } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
 
-const gb = (bytes?: number) => (bytes ? (bytes / 1073741824).toFixed(2) : "0.00")
 
 function imageName(r: CloudResource): string {
   return (r.data?.image?.name as string) ?? r.name ?? r.id
@@ -54,7 +53,7 @@ const publicColumns: ColumnDef<Record<string, any>, any>[] = [
     header: sortableHeader("Size"),
     cell: ({ getValue }) => (
       <span className="text-sm tabular-nums text-muted-foreground">
-        {getValue() ? `${gb(getValue())} GB` : "—"}
+        {getValue() ? fmtBytes(getValue()) : "—"}
       </span>
     ),
   },
@@ -145,7 +144,7 @@ export default function ImagesPage() {
         header: sortableHeader("Size"),
         cell: ({ getValue }) => (
           <span className="text-sm tabular-nums text-muted-foreground">
-            {getValue() ? `${gb(getValue())} GB` : "—"}
+            {getValue() ? fmtBytes(getValue()) : "—"}
           </span>
         ),
       },
@@ -243,7 +242,7 @@ export default function ImagesPage() {
               <Label htmlFor="imp-format">Format</Label>
               <select
                 id="imp-format"
-                className="h-9 rounded-md border bg-transparent px-3 text-sm"
+                className="h-9 border bg-transparent px-3 text-sm"
                 value={imp.format}
                 onChange={(e) => setImp({ ...imp, format: e.target.value })}
               >

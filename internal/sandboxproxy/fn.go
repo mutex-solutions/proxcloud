@@ -8,10 +8,11 @@ package sandboxproxy
 // Every other host takes the sandbox path as before (WithFunctions).
 //
 // A function with no instance is woken through the Waker (POST {URL}/{id}/wake, which only sets
-// the scale) and the request is held until a pod is ready. The proxy also tells the portal which
-// functions have traffic (Activity), which is what keeps them from the idle reaper, and how much
-// (their load), which is what the portal scales a function to more instances on. It only ever
-// reads the cluster.
+// the scale) and the request is held until a pod is ready. So is a request whose only instance
+// refuses the connection (its process restarts), until the instance answers. The proxy also tells
+// the portal which functions have traffic (Activity), which is what keeps them from the idle
+// reaper, and how much (their load), which is what the portal scales a function to more instances
+// on. It only ever reads the cluster.
 //
 // A function with several instances gets each request on one of its ready instances picked at
 // random: every instance an equal share, with no limit of its own on requests in flight (the
@@ -373,6 +374,17 @@ func functionHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, 
 		}))
 		r.Body = body
 		holding := false
+		// hold takes a place for a request that waits for an instance: false (answered) at the bounds.
+		hold := func() bool {
+			if !holding {
+				if !held.enter(f.ID) {
+					fail(w, http.StatusServiceUnavailable, "2", "Too many requests are waiting for the function")
+					return false
+				}
+				holding = true
+			}
+			return true
+		}
 		release := func() {
 			if holding {
 				held.leave(f.ID)
@@ -382,7 +394,9 @@ func functionHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, 
 		defer release()
 		deadline := time.Now().Add(waker.Wait)
 		woke := false
-		for failed := ""; ; { // twice at most: see the ErrorHandler
+		// failed: the instance that refused the last dial; waited: the request has waited since.
+		failed, waited := "", false
+		for refused := 0; ; {
 			var addrs []string
 			for {
 				addrs, err = ready.get(ctx, f.ID, func(ctx context.Context) ([]string, error) { return pods(ctx, f) })
@@ -395,12 +409,8 @@ func functionHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, 
 					return
 				}
 				// From here the request waits for an instance: within the bounds only.
-				if !holding {
-					if !held.enter(f.ID) {
-						fail(w, http.StatusServiceUnavailable, "2", "Too many requests are waiting for the function")
-						return
-					}
-					holding = true
+				if !hold() {
+					return
 				}
 				switch {
 				case errors.Is(err, ErrNotFound) && !woke: // no instance: ask for one, once
@@ -438,10 +448,35 @@ func functionHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, 
 					return
 				}
 			}
-			release()
-			if failed != "" && len(addrs) > 1 { // not the one that just refused, should the cluster still list it
-				addrs = slices.DeleteFunc(slices.Clone(addrs), func(a string) bool { return a == failed })
+			if failed != "" {
+				// Not the one that just refused, should the cluster still list it.
+				others := slices.DeleteFunc(slices.Clone(addrs), func(a string) bool { return a == failed })
+				// Another instance is tried at once, once. Otherwise the request waits for one as for
+				// a start, held and within the same deadline: when the only instance refuses, its
+				// process has stopped and is restarting, and the cluster lists it as ready for about
+				// a second more (the rc.1 drill's F3-a: every request then was answered 502). It is
+				// dialed again every fnPoll; the dial is what finds it back.
+				if !waited && (len(others) == 0 || refused > 1) {
+					if !time.Now().Before(deadline) {
+						fail(w, http.StatusBadGateway, "", "The function instance is not reachable")
+						return
+					}
+					if !hold() {
+						return
+					}
+					select {
+					case <-time.After(fnPoll):
+					case <-ctx.Done():
+						return
+					}
+					waited = true
+					continue // the list again: the cluster may name another instance by now
+				}
+				if len(others) > 0 {
+					addrs = others
+				}
 			}
+			release()
 
 			target := &url.URL{Scheme: "http", Host: addrs[rand.IntN(len(addrs))]} // an equal share each
 			again := false
@@ -456,13 +491,18 @@ func functionHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, 
 				ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
 					var oe *net.OpError
 					if errors.As(err, &oe) && oe.Op == "dial" {
-						ready.forget(f.ID) // the pod is gone: look again
+						// The pod is gone: look again. Once per request: one that waits re-reads the
+						// list as it expires, so the dials of the waiting requests cost no LIST each.
+						if failed == "" {
+							ready.forget(f.ID)
+						}
 						// A request that never had a connection was not sent and can go to another
-						// instance: a rollout or a scale-down stops a pod while its address is still
-						// cached here. Once. A dial error alone does not say so: the transport dials
-						// again by itself for a request it may replay (a GET, say) after it was
-						// written to a kept-alive connection that then failed.
-						if again = failed == "" && !sent.Load() && !body.read.Load() && ctx.Err() == nil; again {
+						// instance, or to the same one once it is back: a rollout or a scale-down stops
+						// a pod while its address is still cached here, a crash while the cluster still
+						// lists it. A dial error alone does not say so: the transport dials again by
+						// itself for a request it may replay (a GET, say) after it was written to a
+						// kept-alive connection that then failed.
+						if again = !sent.Load() && !body.read.Load() && ctx.Err() == nil; again {
 							return
 						}
 						fail(w, http.StatusBadGateway, "", "The function instance is not reachable")
@@ -475,7 +515,8 @@ func functionHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, 
 			if !again {
 				return
 			}
-			failed = target.Host
+			failed, waited = target.Host, false
+			refused++
 			body.closed.Store(false)
 		}
 	})

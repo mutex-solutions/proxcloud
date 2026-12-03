@@ -26,7 +26,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { apiFetch } from "@/lib/api"
-import { fmtDateTime } from "@/lib/format"
+import { fmtBytes, fmtDateTime } from "@/lib/format"
 import { useCloudResource, useCloudScope, useProjectId } from "@/lib/hooks"
 
 type BucketObject = {
@@ -36,14 +36,6 @@ type BucketObject = {
   mimeType?: string
   directory?: boolean
   lastModified?: string
-}
-
-function fmtBytes(n?: number): string {
-  if (n == null || Number.isNaN(n)) return "—"
-  if (n < 1024) return `${n} B`
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
-  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`
-  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`
 }
 
 // File-type icon from the mime type (fall back to the extension for the
@@ -283,7 +275,7 @@ export default function BucketExplorePage() {
       </Breadcrumb>
 
       {objects.isError ? (
-        <div className="rounded-xl border bg-card py-10 text-center text-sm text-destructive">
+        <div className="border bg-card py-10 text-center text-sm text-destructive">
           {(objects.error as Error).message}
         </div>
       ) : !objects.isLoading && !objects.data?.length ? (
@@ -298,7 +290,7 @@ export default function BucketExplorePage() {
           }
         />
       ) : (
-        <div className="overflow-hidden rounded-xl border bg-card">
+        <div className="overflow-hidden border bg-card">
           <Table>
             <TableHeader>
               <TableRow className="hover:bg-transparent">

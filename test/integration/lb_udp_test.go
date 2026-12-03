@@ -1,4 +1,4 @@
-//go:build integration
+//go:build integration && guest
 
 package integration
 
@@ -82,8 +82,8 @@ func lbSum(s string) string {
 // member sees the appliance's tenant address, nothing goes to the tenant gateway, a dead member leaves the table,
 // and nothing sent from the public side to a tenant address is forwarded.
 //
-// Where the runner's kernel has no IPVS the test is skipped, the workflow's step writes a warning on the run, and the
-// lab drill is the gate. Where that step loaded the module (LB_UDP_REQUIRE_IPVS) the test does not skip.
+// Where the kernel has no IPVS the test is skipped (a local run). CI never skips it: the job go-guest fails when the
+// runner cannot load ip_vs, and it sets LB_UDP_REQUIRE_IPVS, with which the test fails instead of skipping.
 func TestLBApplianceUDP(t *testing.T) {
 	for _, image := range []string{"debian:trixie", "ubuntu:26.04"} {
 		t.Run(image, func(t *testing.T) {
@@ -188,9 +188,8 @@ func TestLBApplianceUDP(t *testing.T) {
 			// asked for (ipvsadm comes with keepalived on both images). Without IPVS on the host there is nothing to
 			// test here.
 			if code, _, _ := g.sh(ctx, "ipvs", "sh", "-c", "ipvsadm -Ln >/dev/null 2>&1; test -e /proc/sys/net/ipv4/vs/conntrack"); code != 0 {
-				// go test shows nothing a passing package prints, so the skip is made visible by the workflow: its step
-				// loads ip_vs and sets LB_UDP_REQUIRE_IPVS, and then there is no skipping; where the module cannot be
-				// loaded that step writes the warning on the run.
+				// CI loads ip_vs (go-guest fails without it) and sets LB_UDP_REQUIRE_IPVS: there, no skipping. A shard
+				// also fails when a test on its expected list skips (.github/scripts/go_test_report.py --expect).
 				if os.Getenv("LB_UDP_REQUIRE_IPVS") != "" {
 					t.Fatalf("ip_vs is loaded on this runner (LB_UDP_REQUIRE_IPVS) and the guest has no IPVS\n%s", diag())
 				}

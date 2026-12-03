@@ -300,7 +300,7 @@ export default function UsersPage() {
                   {projects.isLoading ? "Loading projects…" : "No projects available."}
                 </p>
               ) : (
-                <div className="max-h-36 space-y-1.5 overflow-y-auto rounded-md border p-2">
+                <div className="max-h-36 space-y-1.5 overflow-y-auto border p-2">
                   {(projects.data?.data ?? []).map((p) =>
                     p.id ? (
                       <label key={p.id} className="flex cursor-pointer items-center gap-2 text-sm">

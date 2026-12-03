@@ -47,7 +47,7 @@ type CollectService struct {
 	notifier    billing.Notifier
 	reviewer    billing.ProfileReviewer
 	billLink    billing.BillLinkFunc
-	orderStatus func(ctx context.Context, orderID, billingProfileID string, gross decimal.Decimal, status string) error
+	orderStatus OrderBinder
 }
 
 func NewCollectService(b *billing.Repo, p *pricing.Repo, gatewayFor GatewayFactory) *CollectService {
@@ -59,8 +59,9 @@ func NewCollectService(b *billing.Repo, p *pricing.Repo, gatewayFor GatewayFacto
 func (s *CollectService) SetReviewer(r billing.ProfileReviewer) { s.reviewer = r }
 
 // SetOrderStatusUpdater wires the order flip (mark the order PAID when a collect
-// paid an order). The updater binds the flip to the paying profile + gross amount. Nil → no-op.
-func (s *CollectService) SetOrderStatusUpdater(f func(ctx context.Context, orderID, billingProfileID string, gross decimal.Decimal, status string) error) {
+// paid an order). The binder ties the flip to the paying profile, the gross amount and the
+// transaction, and says whether the order took the payment. Nil → no order takes one.
+func (s *CollectService) SetOrderStatusUpdater(f OrderBinder) {
 	s.orderStatus = f
 }
 
@@ -266,7 +267,7 @@ func (s *CollectService) collectBill(ctx context.Context, profile *billing.Billi
 		all, _ := s.pricing.AllTaxRates(ctx)
 		rates = pricing.SelectTaxRates(all, profile.Country, profile.Company, now)
 	}
-	gross := pricing.CalculateGrossAmount(amount, rates)
+	gross := ChargeableAmount(pricing.CalculateGrossAmount(amount, rates), profile.Currency)
 	txn := &pricing.CollectTransaction{
 		BillID:           bill.ID,
 		Currency:         profile.Currency,
@@ -321,7 +322,7 @@ func (s *CollectService) runCollect(ctx context.Context, txn *pricing.CollectTra
 	}
 	pi, err := g.CollectPaymentIntent(ctx, CollectInput{
 		CardTokenID: cardTokenID,
-		AmountCents: centsHalfDown(txn.GrossAmount),
+		Amount:      grossOrZero(txn.GrossAmount),
 		Currency:    txn.Currency,
 		Reference:   txn.ID,
 	})
@@ -434,10 +435,28 @@ func (s *CollectService) processCollect(ctx context.Context, txn *pricing.Collec
 			}
 		case txn.OrderID != "":
 			// a collect that paid an order flips it PAID — bound to the paying profile + gross amount.
-			if s.orderStatus != nil {
-				if err := s.orderStatus(ctx, txn.OrderID, txn.BillingProfileID, grossOrZero(txn.GrossAmount), "PAID"); err != nil {
+			// An order that did not take the payment (not this profile's, a smaller amount than it
+			// owes, paid already, gone) leaves money the customer paid for nothing: it becomes
+			// spendable credit, like a deposit.
+			bound, err := bindOrder(ctx, s.orderStatus, txn.OrderID, txn.BillingProfileID, txn.ID, grossOrZero(txn.GrossAmount))
+			if err != nil {
+				return nil, err
+			}
+			if !bound {
+				ac, err := newAccountCredit(ctx, s.billing, txn.BillingProfileID, txn.Currency, *txn.Amount)
+				if err != nil {
 					return nil, err
 				}
+				if err := s.billing.CreateAccountCreditForTxn(ctx, txn.ID, ac); err != nil {
+					return nil, err
+				}
+				if txn.Metadata == nil {
+					txn.Metadata = map[string]any{}
+				}
+				txn.Metadata["orderNotBound"] = true
+				txn.Metadata["orderNotBoundAccountCreditId"] = ac.ID
+				txn.ErrorMessage = orderNotBoundNote
+				logOrderNotBound("collect", txn.ID, txn.OrderID, txn.BillingProfileID, ac.ID)
 			}
 		default:
 			ac, err := newAccountCredit(ctx, s.billing, txn.BillingProfileID, txn.Currency, *txn.Amount)
@@ -641,26 +660,14 @@ func (s *CollectService) fxTax(ctx context.Context, profile *billing.BillingProf
 	if err != nil {
 		return
 	}
-	amount = rate.Mul(requested)
+	// Rounded like AddFunds: the credit minted from this amount must not carry a fraction of a cent
+	// the card was never charged for (rate × requested has the rate's decimals).
+	amount = rate.Mul(requested).Round(2)
 	var rates []pricing.TaxRate
 	if s.pricing != nil {
 		all, _ := s.pricing.AllTaxRates(ctx)
 		rates = pricing.SelectTaxRates(all, profile.Country, profile.Company, now)
 	}
-	gross = pricing.CalculateGrossAmount(amount, rates)
+	gross = ChargeableAmount(pricing.CalculateGrossAmount(amount, rates), profile.Currency)
 	return
-}
-
-// centsHalfDown converts a money amount to integer cents using ROUND_HALF_DOWN
-// (grossAmount × 100, scale 0). For a non-negative
-// amount HALF_DOWN(v) = ceil(v − 0.5) (ties round toward zero); collect/deposit amounts are ≥ 0.
-func centsHalfDown(amount *decimal.Decimal) int64 {
-	if amount == nil {
-		return 0
-	}
-	cents := amount.Mul(decimal.NewFromInt(100))
-	if cents.IsNegative() {
-		return cents.IntPart()
-	}
-	return cents.Sub(decimal.NewFromFloat(0.5)).Ceil().IntPart()
 }

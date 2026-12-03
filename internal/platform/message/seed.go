@@ -153,6 +153,13 @@ func SystemTemplates() []MessageTemplate {
 <p>Please note that this link will expire in {{expiryHours}} hours. If you have any questions or need assistance, feel free to reach out to us.</p>
 <p>Best regards,</p>
 <p>{{businessName}}</p>`),
+		t("send_invite_to_organization", "ORGANIZATION", "Invitation to Join {{organizationName}}",
+			`<p>Hello,</p>
+<p>You have been invited to join the organization {{organizationName}}. To accept the invitation, sign in with this address ({{email}}) and open the link below:</p>
+<p><a href="{{organizationInviteUrl}}">Accept Invitation</a></p>
+<p>This invitation expires in {{expiryDays}} days. If you did not expect it, ignore this email: nothing changes until you accept.</p>
+<p>Best regards,</p>
+<p>{{businessName}}</p>`),
 		t("billing_profile_validation_approved", "BILLING", "Your Billing Profile Validation Has Been Approved",
 			`<p>Dear {{fullName}},</p>
 <p>Your billing profile validation has been approved.</p>

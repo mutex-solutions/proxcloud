@@ -9,8 +9,10 @@
                          either succeeded or was skipped because `changes` said its inputs did not change
 
 A pull request runs a job only when a changed file is among the job's inputs. Everything runs when the
-event is not a pull request (push to main, tag, schedule, manual run), when the diff cannot be computed or
-is empty, when a file under .github/ changed, and when a changed file is in no row of RULES below.
+event is not a pull request or a merge queue run (push to main, tag, schedule, manual run), when the diff cannot
+be computed or is empty, when a file under .github/ changed, and when a changed file is in no row of RULES below.
+A merge queue run (merge_group) is classified by the diff of its group, but runs every Go test, the real-guest
+load balancer tests included. On a pull request go_guest (those tests) is selected whenever go_test is.
 Standard library only.
 """
 import json
@@ -31,7 +33,7 @@ IMAGES = {
     "controlled-base-prototype": ("deploy/templates/base/Dockerfile.controlled", "deploy/templates", "", None),
 }
 SPA = ("client", "admin")
-JOBS = ("go_test", "installer", "template_images", "base_images")
+JOBS = ("go_test", "go_guest", "installer", "template_images", "base_images")
 EVERYTHING = frozenset(JOBS) | {"filesystem"} | frozenset(IMAGES) | {"spa:" + app for app in SPA}
 
 GO_IMAGES = ("api", "sandbox-proxy", "sandbox-runtime")
@@ -49,8 +51,13 @@ RULES = (
     # read by the filesystem scan) is unknown and runs everything.
     # Markdown under web/*/src/docs/content is bundled into the consoles: it is web code, not this row.
     ("docs", r"(docs/.*|[^/]+)\.md$|LICENSE$", ()),
-    ("docs", r"docs/(proxmox-permissions|vm-artifact-publishing|billing)\.md$|CHANGELOG\.md$", ("go_test",)),
+    # CHANGELOG.md is read by a Go test too (TestEveryReleaseHasItsPreviousBOM), but only a release pull request
+    # edits it (change log fragments, assemble_changelog.py check), and a release sets the BOM's release line,
+    # which runs go-test: the file alone selects only the script tests that read it.
+    ("docs", r"docs/(proxmox-permissions|vm-artifact-publishing|billing)\.md$", ("go_test",)),
     ("docs", r"docs/releases/|CHANGELOG\.md$", ("installer",)),
+    # A release pull request (it adds docs/releases/vX.Y.Z.md) always runs the real-guest load balancer tests.
+    ("docs", r"docs/releases/", ("go_guest",)),
     # Go. The installer job runs too: its script tests read Go sources (images/tests, release policy).
     ("go", r"(cmd|internal|pkg)/|go\.(mod|sum)$", TESTS + GO_IMAGES),
     ("go", r"cmd/sandbox-import/|internal/sandboximport/|go\.(mod|sum)$", ("sandbox-import",)),
@@ -83,6 +90,13 @@ RULES = (
 )
 RULES = tuple((area, re.compile(pattern), frozenset(runs)) for area, pattern, runs in RULES)
 
+# What the real-guest load balancer tests (job go-guest) drive: the appliance code of internal/cloud/pve and the guest
+# agent calls it runs through, the tests' own files and guest images, the Go modules they compile with. UNUSED on a
+# pull request for now: there go-guest runs whenever go-test does (classify). Running go-guest on a pull request only
+# for these paths comes back only under the owner's condition, the merge queue on, which then runs every guest test on
+# the tree that lands (docs/ci-release.md, "What runs when"). test_ci_changes.py keeps the list matching those files.
+LB_GUEST_PATHS = re.compile(r"internal/cloud/pve/(lb|agent\.go$)|test/integration/(lb_|images/)|go\.(mod|sum)$")
+
 
 def classify(paths, full_reason=""):
     """Outputs (all strings) for the changed paths. full_reason set: everything runs, for that reason."""
@@ -101,6 +115,8 @@ def classify(paths, full_reason=""):
         if "ci" in areas:
             reason = f"{path} is part of the CI definition"
             break
+    if "go_test" in runs:
+        runs.add("go_guest")  # on a pull request the guest tests run whenever the other Go tests do
     full = bool(reason)
     if full:
         runs = set(EVERYTHING)
@@ -125,21 +141,33 @@ def classify(paths, full_reason=""):
     return out
 
 
-def detect(env, git=None):
-    """Classify the pull request of this event; any doubt about the diff runs everything."""
-    if env.get("EVENT_NAME") != "pull_request":
-        return classify((), f"event {env.get('EVENT_NAME') or 'unknown'} is not a pull request")
+def pr_paths(env, git=None):
+    """The files the pull request of this event changes. Raises ValueError, OSError or CalledProcessError
+    when that cannot be computed (assemble_changelog.py check reads the same list)."""
     git = git or (lambda *args: subprocess.run(("git",) + args, check=True, capture_output=True, text=True).stdout)
     base, head = env.get("BASE_SHA", ""), env.get("HEAD_SHA", "")
+    if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (base, head)):
+        raise ValueError("base or head commit missing")
+    # What the pull request changes: from where it left its base branch (whatever that branch is) to
+    # its head. --no-renames lists both names of a moved file, so both areas run.
+    fork = git("merge-base", base, head).strip()
+    return git("diff", "--name-only", "--no-renames", fork, head).splitlines()
+
+
+def detect(env, git=None):
+    """Classify the pull request or merge group of this event; any doubt about the diff runs everything."""
+    event = env.get("EVENT_NAME")
+    if event not in ("pull_request", "merge_group"):
+        return classify((), f"event {event or 'unknown'} is not a pull request")
     try:
-        if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (base, head)):
-            raise ValueError("base or head commit missing")
-        # What the pull request changes: from where it left its base branch (whatever that branch is) to
-        # its head. --no-renames lists both names of a moved file, so both areas run.
-        fork = git("merge-base", base, head).strip()
-        return classify(git("diff", "--name-only", "--no-renames", fork, head).splitlines())
+        out = classify(pr_paths(env, git))
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
-        return classify((), f"the diff could not be computed ({type(error).__name__})")
+        out = classify((), f"the diff could not be computed ({type(error).__name__})")
+    if event == "merge_group":
+        # The queue tests the tree that lands on main: every Go test, whatever the diff selects. Scans and image
+        # builds follow the diff, as on the pull request.
+        out.update(go_test="true", go_guest="true", reason=out["reason"] + "; the merge queue runs every Go test")
+    return out
 
 
 def asked_for(value):

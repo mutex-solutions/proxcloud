@@ -99,3 +99,63 @@ func TestSampleCarryOnlySameProvedUUID(t *testing.T) {
 		t.Fatal("old VM state crossed identity boundary")
 	}
 }
+
+// One pass of the sampler (WithPassReads) proves its VMs several times and reads each config, pending list and
+// permission path once; the public IP release proof in that pass still reads every config before and after.
+func TestPassReadsOnceButIPReleaseReadsFresh(t *testing.T) {
+	gets := map[string]int{}
+	count := func(next func(http.ResponseWriter, *http.Request)) func(http.ResponseWriter, *http.Request) {
+		return func(w http.ResponseWriter, r *http.Request) { gets[r.URL.Path+"?"+r.URL.RawQuery]++; next(w, r) }
+	}
+	configs := map[int]VMConfig{}
+	s, page := fakeVMInventoryService(t, []ClusterResource{{Type: "qemu", VMID: 102, Node: "n1", Pool: "pc-p1", Name: "b"}}, configs, fakeRoutes{
+		"GET /api2/json/access/permissions": count(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{r.URL.Query().Get("path"): map[string]int{"Sys.Audit": 1, "VM.Audit": 1}}})
+		}),
+		"GET /api2/json/nodes/n1/qemu/102/config": count(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": configs[102]})
+		}),
+		"GET /api2/json/nodes/n1/qemu/102/pending": count(say(`{"data":[]}`)),
+		"GET /api2/json/access/acl":                say(`{"data":[]}`),
+		"GET /api2/json/cluster/status":            say(`{"data":[{"type":"cluster","quorate":1},{"type":"node","name":"n1","online":1}]}`),
+		"GET /api2/json/cluster/nextid":            say(`{"data":"101"}`),
+	})
+	ctx := WithPassReads(context.Background())
+	for range 3 { // the SERVER and IMAGE inventories and the observation of one pass
+		inv, err := s.readVMInventory(ctx, "p1", cloud.TypeServer, page, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := inv.verify(ctx, cloud.TypeServer, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for k, n := range gets {
+		if n != 1 {
+			t.Errorf("GET %s %d times in one pass, want once", k, n)
+		}
+	}
+	if len(gets) != 4 {
+		t.Fatalf("reads %v", gets)
+	}
+	vmGets := func() (n int) {
+		for k, v := range gets {
+			if strings.Contains(k, "/qemu/102/") {
+				n += v
+			}
+		}
+		return n
+	}
+	// The release of VM 101's address, gone: in the pass and outside it, the same reads of the guest that stays.
+	old := &cloud.CloudResource{ProjectID: "p1", Type: cloud.TypeServer, ExternalID: "101", Data: map[string]any{vmUUIDKey: "00000000-0000-4000-8000-000000000101"}}
+	release := func(ctx context.Context) int {
+		clear(gets)
+		if err := s.ProveVMAndAddressUnused(ctx, "p1", old, "198.51.100.3"); err != nil {
+			t.Fatal(err)
+		}
+		return vmGets()
+	}
+	if inPass, outside := release(ctx), release(context.Background()); inPass != outside || inPass < 8 {
+		t.Fatalf("IP release proof read VM 102 %d times in a pass, %d outside one", inPass, outside)
+	}
+}

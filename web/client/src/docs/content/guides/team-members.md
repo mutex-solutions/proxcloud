@@ -18,9 +18,15 @@ The link alone does not let anyone into the project. Accepting needs an account 
 
 If the person is already part of your organization, skip the email round-trip: use **Add member** to attach an existing organization member straight to the current project. Pick the member, assign a role, and click **Add to project**.
 
+## Inviting someone to the organization
+
+To give someone a place in the organization itself, with an organization role and every project, use **Invite to organization** on the Members page: type their email address, pick a role, and click **Send invite**. They become a member only when they accept, signed in with that address, which their account must have verified. The invitation is valid for 7 days, and on a site without mail the dialog shows its link to copy, as above. The answer is the same whether or not someone already has an account with the address, and the person is not in the member list until they accept.
+
+Giving a role other than member needs the right to manage roles, and nobody can give a role with more rights than their own. If the person who sent an invitation loses that right before it is accepted, accepting it fails: ask for a new invitation.
+
 ## Accepting an invitation
 
-The invitation email, or the link you copied, is a deep link into the portal (`/join-project?invite-token=…`). When the recipient opens it:
+The invitation email, or the link you copied, is a deep link into the portal (`/join-project?invite-token=…`, or `/join-organization?invite-token=…` for an organization invitation). When the recipient opens it:
 
 1. They sign in — or register first if they don't yet have an account. Registration uses the exact email the invite went to.
 2. The portal presents the invitation with the project's name and two buttons: **Accept invite** or **Decline**.

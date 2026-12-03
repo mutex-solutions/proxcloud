@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -28,8 +29,28 @@ type DB struct {
 	lockPool *pgxpool.Pool
 }
 
-// Connect dials PostgreSQL using the configured DSN.
+// PoolOptions bounds the primary pool. A zero field keeps the default below.
+type PoolOptions struct {
+	// MaxConns is the most connections the pool opens. 0 = what the DSN says (pool_max_conns), else DefaultMaxConns.
+	MaxConns int
+	// MaxConnIdleTime closes a connection nobody used for this long; MaxConnLifetime closes one this old, so the
+	// pool follows a failover or a changed address instead of holding connections for the life of the process.
+	MaxConnIdleTime time.Duration
+	MaxConnLifetime time.Duration
+}
+
+// DefaultMaxConns is the primary pool's size when neither the options nor the DSN say one. pgx's own default is the
+// larger of 4 and the CPU count: on a pod limited to two CPUs that is 4 connections for every request, every job and
+// every transaction that waits on a lock.
+const DefaultMaxConns = 20
+
+// Connect dials PostgreSQL using the configured DSN, with the default pool bounds.
 func Connect(ctx context.Context, dsn string) (*DB, error) {
+	return ConnectWith(ctx, dsn, PoolOptions{})
+}
+
+// ConnectWith is Connect with the pool's bounds set.
+func ConnectWith(ctx context.Context, dsn string, opts PoolOptions) (*DB, error) {
 	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
@@ -37,6 +58,7 @@ func Connect(ctx context.Context, dsn string) (*DB, error) {
 	if err != nil {
 		return nil, errors.New("pgdoc: primary database configuration invalid")
 	}
+	applyPoolOptions(cfg, dsn, opts)
 	// Validate EVERY newly opened connection: a multihost DSN or failover must
 	// not route later repo/auth/worker reads through a physical/read-only replica.
 	cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error { return RequirePrimary(ctx, conn) }
@@ -57,6 +79,23 @@ func Connect(ctx context.Context, dsn string) (*DB, error) {
 		return nil, err
 	}
 	return &DB{Pool: pool}, nil
+}
+
+// applyPoolOptions sets the pool's bounds on a parsed config. A pool_max_conns in the DSN wins over the default,
+// and an explicit option wins over both.
+func applyPoolOptions(cfg *pgxpool.Config, dsn string, opts PoolOptions) {
+	switch {
+	case opts.MaxConns > 0:
+		cfg.MaxConns = int32(min(opts.MaxConns, 10000))
+	case !strings.Contains(dsn, "pool_max_conns"):
+		cfg.MaxConns = DefaultMaxConns
+	}
+	if opts.MaxConnIdleTime > 0 {
+		cfg.MaxConnIdleTime = opts.MaxConnIdleTime
+	}
+	if opts.MaxConnLifetime > 0 {
+		cfg.MaxConnLifetime = opts.MaxConnLifetime
+	}
 }
 
 // ensureTimeFn installs pgdoc_ts(text) → timestamptz, an IMMUTABLE cast used by

@@ -88,11 +88,16 @@ export default function App() {
           <Route path="functions" element={lazyPage(() => import("@/pages/platform/FunctionsPage"))} />
 
           {/* Billing */}
-          <Route path="billing/savings" element={lazyPage(() => import("@/pages/billing/SavingsPage"))} />
-          <Route path="billing/credits" element={lazyPage(() => import("@/pages/billing/CreditsPage"))} />
-          <Route path="billing/funds" element={lazyPage(() => import("@/pages/billing/FundsPage"))} />
-          <Route path="billing/cards" element={lazyPage(() => import("@/pages/billing/CardsPage"))} />
-          <Route path="billing/history" element={lazyPage(() => import("@/pages/billing/HistoryPage"))} />
+          {/* One page: the layout holds the title, summary strip and tabs; each tab is a child route. */}
+          <Route path="billing" element={lazyPage(() => import("@/pages/billing/BillingLayout"))}>
+            <Route index element={<Navigate to="funds" replace />} />
+            <Route path="funds" element={lazyPage(() => import("@/pages/billing/FundsPage"))} />
+            <Route path="cards" element={lazyPage(() => import("@/pages/billing/CardsPage"))} />
+            <Route path="history" element={lazyPage(() => import("@/pages/billing/HistoryPage"))} />
+            <Route path="savings" element={lazyPage(() => import("@/pages/billing/SavingsPage"))} />
+            <Route path="credits" element={lazyPage(() => import("@/pages/billing/CreditsPage"))} />
+          </Route>
+          {/* A bill is a sub-page of History, outside the tabs. */}
           <Route path="billing/history/bills/:billId" element={lazyPage(() => import("@/pages/billing/BillDetailPage"))} />
 
           {/* Custom menu ("More") */}
@@ -108,9 +113,17 @@ export default function App() {
           <Route path="org/settings" element={lazyPage(() => import("@/pages/org/OrgSettingsPage"))} />
           <Route path="account" element={lazyPage(() => import("@/pages/account/AccountPage"))} />
         </Route>
-        {/* Invite accept/decline (email deep-link: /join-project?invite-token=…) */}
+        {/* Invite accept/decline (email deep-links: /join-project and /join-organization ?invite-token=…) */}
         <Route
           path="/join-project"
+          element={
+            <Protected>
+              {lazyPage(() => import("@/pages/JoinProjectPage"))}
+            </Protected>
+          }
+        />
+        <Route
+          path="/join-organization"
           element={
             <Protected>
               {lazyPage(() => import("@/pages/JoinProjectPage"))}

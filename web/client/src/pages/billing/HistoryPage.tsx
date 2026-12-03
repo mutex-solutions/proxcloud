@@ -3,7 +3,6 @@ import { useNavigate } from "react-router-dom"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { Download, FileText, Receipt } from "lucide-react"
-import { PageHeader } from "@/components/layout/PageHeader"
 import { DataTable, sortableHeader, sortableRightHeader } from "@/components/data-table"
 import { EmptyState } from "@/components/empty-state"
 import { LoadMore } from "@/components/load-more"
@@ -17,6 +16,7 @@ import { useBillingSummary, useCursorList, useProjectId } from "@/lib/hooks"
 import type { Bill, Transaction } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { useBankTransfers } from "./BankTransferPanel"
+import { BillingSection } from "./BillingLayout"
 
 // Fetch an authed endpoint as a blob and trigger a browser download.
 export async function downloadPdf(path: string, filename: string) {
@@ -38,12 +38,7 @@ export default function HistoryPage() {
   const bp = summary?.id
 
   return (
-    <>
-      <PageHeader
-        title="Billing history"
-        eyebrow="Billing"
-        description="Bills and payment transactions on this billing profile."
-      />
+    <BillingSection title="History">
       {isLoading || !bp ? (
         <Skeleton className="h-64" />
       ) : (
@@ -64,7 +59,7 @@ export default function HistoryPage() {
           </TabsContent>
         </Tabs>
       )}
-    </>
+    </BillingSection>
   )
 }
 

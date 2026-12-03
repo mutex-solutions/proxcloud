@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/shopspring/decimal"
 	stripe "github.com/stripe/stripe-go/v82"
 	scl "github.com/stripe/stripe-go/v82/client"
 )
@@ -24,11 +25,12 @@ type CustomerInput struct {
 	Line1            string
 }
 
-// PaymentIntentInput carries the add-funds PaymentIntent.create params (amount already in
-// cents). OffSession sets setup_future_usage=off_session (store the card for later).
+// PaymentIntentInput carries the add-funds PaymentIntent.create params. Amount is in MAJOR units
+// of Currency (10.50 USD, 1000 JPY): each gateway converts to its own wire form (currency.go).
+// OffSession sets setup_future_usage=off_session (store the card for later).
 type PaymentIntentInput struct {
 	CustomerID  string
-	AmountCents int64
+	Amount      decimal.Decimal
 	Currency    string
 	Description string
 	OffSession  bool
@@ -49,7 +51,7 @@ type PaymentIntentResult struct {
 // customer is resolved from the PaymentMethod itself, so only the card token is needed.
 type CollectInput struct {
 	CardTokenID string
-	AmountCents int64
+	Amount      decimal.Decimal // major units of Currency
 	Currency    string
 	// Reference is the collect transaction id: the gateway idempotency key (Stripe
 	// Idempotency-Key / Airwallex request_id), so a retried request never charges twice.
@@ -66,14 +68,14 @@ type RefundResult struct {
 }
 
 // SetupIntentInput / Result carry the register-card verification: a small authorization hold
-// (AmountCents in Currency — 1.00 by default) on the new card that also saves it for future
+// (Amount in major units of Currency, CardVerificationAmount) on the new card that also saves it for future
 // off-session (merchant-initiated) charges. The hold is released (ReleaseSetupIntent) as soon as
 // the card is stored, so the customer only ever sees a pending 1.00 that disappears — the same
 // verification the big clouds run when a card is added.
 type SetupIntentInput struct {
 	CustomerID  string
 	Description string
-	AmountCents int64
+	Amount      decimal.Decimal
 	Currency    string
 }
 
@@ -122,6 +124,15 @@ type StripeGateway struct{ sc *scl.API }
 func NewStripeGateway(secretKey string) *StripeGateway {
 	api := &scl.API{}
 	api.Init(secretKey, nil)
+	return &StripeGateway{sc: api}
+}
+
+// newStripeGatewayAt is NewStripeGateway against another API host (a test server).
+func newStripeGatewayAt(secretKey, url string) *StripeGateway {
+	api := &scl.API{}
+	api.Init(secretKey, &stripe.Backends{API: stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{
+		URL: stripe.String(url), MaxNetworkRetries: stripe.Int64(0),
+	})})
 	return &StripeGateway{sc: api}
 }
 
@@ -177,9 +188,13 @@ func (g *StripeGateway) GetOrCreateCustomer(_ context.Context, in CustomerInput)
 
 // CreatePaymentIntent creates the add-funds PaymentIntent (automatic payment methods on).
 func (g *StripeGateway) CreatePaymentIntent(_ context.Context, in PaymentIntentInput) (PaymentIntentResult, error) {
+	units, err := StripeAmount(in.Amount, in.Currency)
+	if err != nil {
+		return PaymentIntentResult{}, err
+	}
 	params := &stripe.PaymentIntentParams{
 		Customer:                stripe.String(in.CustomerID),
-		Amount:                  stripe.Int64(in.AmountCents),
+		Amount:                  stripe.Int64(units),
 		Currency:                stripe.String(in.Currency),
 		Description:             stripe.String(in.Description),
 		AutomaticPaymentMethods: &stripe.PaymentIntentAutomaticPaymentMethodsParams{Enabled: stripe.Bool(true)},
@@ -217,6 +232,10 @@ func (g *StripeGateway) RetrievePaymentIntent(_ context.Context, id string) (Pay
 // a retried create never produces a second charge. The Stripe customer is resolved from the
 // PaymentMethod itself, so only the card token is needed.
 func (g *StripeGateway) CollectPaymentIntent(_ context.Context, in CollectInput) (PaymentIntentResult, error) {
+	units, err := StripeAmount(in.Amount, in.Currency)
+	if err != nil {
+		return PaymentIntentResult{}, err
+	}
 	pm, err := g.sc.PaymentMethods.Get(in.CardTokenID, nil)
 	if err != nil {
 		return PaymentIntentResult{}, err
@@ -224,7 +243,7 @@ func (g *StripeGateway) CollectPaymentIntent(_ context.Context, in CollectInput)
 	params := &stripe.PaymentIntentParams{
 		Description:   stripe.String("Collect funds"),
 		PaymentMethod: stripe.String(in.CardTokenID),
-		Amount:        stripe.Int64(in.AmountCents),
+		Amount:        stripe.Int64(units),
 		Currency:      stripe.String(in.Currency),
 		// off-session merchant-initiated charge of a saved card: disable redirect-based methods so
 		// the confirm does not require a return_url.
@@ -319,9 +338,13 @@ func stripeRefundResult(rf *stripe.Refund) RefundResult {
 // hold amount with setup_future_usage=off_session, so confirming it with the card both authorizes
 // the hold and attaches the card to the customer for later merchant-initiated charges.
 func (g *StripeGateway) CreateSetupIntent(_ context.Context, in SetupIntentInput) (SetupIntentResult, error) {
+	units, err := StripeAmount(in.Amount, in.Currency)
+	if err != nil {
+		return SetupIntentResult{}, err
+	}
 	pi, err := g.sc.PaymentIntents.New(&stripe.PaymentIntentParams{
 		Customer:           stripe.String(in.CustomerID),
-		Amount:             stripe.Int64(in.AmountCents),
+		Amount:             stripe.Int64(units),
 		Currency:           stripe.String(in.Currency),
 		Description:        stripe.String(in.Description),
 		CaptureMethod:      stripe.String(string(stripe.PaymentIntentCaptureMethodManual)),

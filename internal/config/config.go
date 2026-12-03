@@ -40,12 +40,28 @@ type OAuth2Realm struct {
 type Config struct {
 	Server struct {
 		Port int
+		// MaxBodyBytes caps a request body on every route that does not set its own cap (uploads do). 0 = no cap.
+		MaxBodyBytes int64
+		// WriteRatePerMinute and WriteBurst bound the mutating requests (POST, PUT, PATCH, DELETE) of one principal
+		// on one replica: a token bucket of WriteBurst that refills at WriteRatePerMinute. 0 = no limit.
+		WriteRatePerMinute int
+		WriteBurst         int
+		// ShutdownDelay is how long the pod stays up, already not ready, before it stops taking connections: the
+		// time the endpoint removal needs to reach every proxy.
+		ShutdownDelay time.Duration
+		// ShutdownGrace bounds the whole drain that follows: requests that are running (a server create takes up
+		// to 15 minutes), running scheduled jobs and the job worker.
+		ShutdownGrace time.Duration
 	}
 	Management struct {
 		Port int
 	}
 	DB struct {
 		URL string // PostgreSQL DSN (writable PRIMARY; all correctness paths)
+		// Pool bounds of the primary pool. MaxConns 0 keeps a max_conns of the DSN, else the default below.
+		MaxConns        int
+		MaxConnIdleTime time.Duration
+		MaxConnLifetime time.Duration
 		// ReadURL is optional, read-only, lag-tolerant job HISTORY/metrics only.
 		// Empty means primary fallback; it is never passed to repos or workers.
 		ReadURL string
@@ -83,6 +99,9 @@ type Config struct {
 		Main     OAuth2Realm
 		Admin    OAuth2Realm
 		AdminAPI OAuth2Realm
+		// AllowSharedRealm (PROXCLOUD_AUTH_ALLOW_SHARED_REALM) lets the operator realms be the
+		// customer realm. Development only: see Validate.
+		AllowSharedRealm bool
 	}
 	// SSO is per-organization single sign-on. An empty ClientSecret leaves the feature off: it needs
 	// a Keycloak service account in the customer realm to create identity providers.
@@ -110,6 +129,9 @@ type Config struct {
 		WorkerConcurrency int
 		PollInterval      time.Duration
 		LeaseDuration     time.Duration
+		// SyncProjectTimeout bounds one project's pass in the services sync, so one project whose provider hangs
+		// cannot use up the run's time for all the projects after it.
+		SyncProjectTimeout time.Duration
 		// TemplateUpdatesVM turns on the VM template update executor (docs/template-updates.md):
 		// admins may enqueue imports of published GHCR VM artifacts as new Proxmox templates and
 		// a fenced runner executes them. OFF by default until lab-verified.
@@ -261,6 +283,7 @@ func Load() (*Config, error) {
 	c.Auth.Main = realmEnv(k, "auth.main.oauth2", "AUTH_MAIN_OAUTH2")
 	c.Auth.Admin = realmEnv(k, "auth.admin.oauth2", "AUTH_ADMIN_OAUTH2")
 	c.Auth.AdminAPI = realmEnv(k, "auth.admin-api.oauth2", "AUTH_ADMIN_API_OAUTH2")
+	c.Auth.AllowSharedRealm = boolEnv("PROXCLOUD_AUTH_ALLOW_SHARED_REALM") || k.Bool("auth.allow-shared-realm")
 
 	c.DefaultRegion = firstNonEmpty(envOr("PROXCLOUD_DEFAULT_REGION", k.String("proxcloud.default-region")), "default")
 
@@ -282,7 +305,35 @@ func Load() (*Config, error) {
 	}
 	c.Jobs.PollInterval = time.Second
 	c.Jobs.LeaseDuration = time.Minute
-	for key, target := range map[string]*time.Duration{"PROXCLOUD_JOBS_POLL_INTERVAL": &c.Jobs.PollInterval, "PROXCLOUD_JOBS_LEASE_DURATION": &c.Jobs.LeaseDuration} {
+	c.Jobs.SyncProjectTimeout = 5 * time.Minute
+	// The HTTP server's limits and its shutdown, and the primary pool's bounds (docs/configuration.md).
+	c.Server.MaxBodyBytes, c.Server.WriteRatePerMinute, c.Server.WriteBurst = 1<<20, 600, 300
+	c.Server.ShutdownDelay, c.Server.ShutdownGrace = 5*time.Second, 16*time.Minute
+	c.DB.MaxConns, c.DB.MaxConnIdleTime, c.DB.MaxConnLifetime = 0, 5*time.Minute, time.Hour
+	for key, target := range map[string]*int64{"PROXCLOUD_SERVER_MAX_BODY_BYTES": &c.Server.MaxBodyBytes} {
+		if raw := os.Getenv(key); raw != "" {
+			value, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || value < 0 {
+				return nil, fmt.Errorf("invalid %s: a non-negative integer is required", key)
+			}
+			*target = value
+		}
+	}
+	for key, target := range map[string]*int{"PROXCLOUD_SERVER_WRITE_RATE_PER_MINUTE": &c.Server.WriteRatePerMinute, "PROXCLOUD_SERVER_WRITE_BURST": &c.Server.WriteBurst, "PROXCLOUD_DB_MAX_CONNS": &c.DB.MaxConns} {
+		if raw := os.Getenv(key); raw != "" {
+			value, err := strconv.Atoi(raw)
+			if err != nil || value < 0 {
+				return nil, fmt.Errorf("invalid %s: a non-negative integer is required", key)
+			}
+			*target = value
+		}
+	}
+	for key, target := range map[string]*time.Duration{
+		"PROXCLOUD_JOBS_POLL_INTERVAL": &c.Jobs.PollInterval, "PROXCLOUD_JOBS_LEASE_DURATION": &c.Jobs.LeaseDuration,
+		"PROXCLOUD_JOBS_SYNC_PROJECT_TIMEOUT": &c.Jobs.SyncProjectTimeout,
+		"PROXCLOUD_SERVER_SHUTDOWN_DELAY":     &c.Server.ShutdownDelay, "PROXCLOUD_SERVER_SHUTDOWN_GRACE": &c.Server.ShutdownGrace,
+		"PROXCLOUD_DB_MAX_CONN_IDLE_TIME": &c.DB.MaxConnIdleTime, "PROXCLOUD_DB_MAX_CONN_LIFETIME": &c.DB.MaxConnLifetime,
+	} {
 		if raw := os.Getenv(key); raw != "" {
 			value, err := time.ParseDuration(raw)
 			if err != nil {
@@ -324,6 +375,16 @@ func Load() (*Config, error) {
 // Validate fails fast on missing required config — follows the fail-closed
 // bootstrap principle (a half-configured service must not serve traffic).
 func (c *Config) Validate() error {
+	// An operator is whoever holds a token of the operator realm (auth.admin, auth.admin-api); the
+	// client id in the token narrows that only as far as the realm restricts who may use the client,
+	// and a customer realm with open sign-up restricts nobody. So with the customer realm as an
+	// operator realm, every customer who signs up is a SUPER_ADMIN one login away. Refuse to start
+	// like that unless the development switch says it is meant.
+	if c.SharedRealm() && !c.Auth.AllowSharedRealm {
+		return fmt.Errorf("the customer realm (AUTH_MAIN_OAUTH2_ISSUER_URI) is also an operator realm (AUTH_ADMIN_OAUTH2_ISSUER_URI / " +
+			"AUTH_ADMIN_API_OAUTH2_ISSUER_URI): every customer account could then act as an operator. Give operators a realm of their own. " +
+			"On a development machine only, PROXCLOUD_AUTH_ALLOW_SHARED_REALM=true starts anyway; see docs/auth.md")
+	}
 	var missing []string
 	if c.DB.URL == "" {
 		missing = append(missing, "PROXCLOUD_DB_URL")
@@ -333,6 +394,12 @@ func (c *Config) Validate() error {
 	}
 	if c.Jobs.WorkerConcurrency < 1 || c.Jobs.WorkerConcurrency > 16 || c.Jobs.PollInterval < 100*time.Millisecond || c.Jobs.PollInterval > time.Minute || c.Jobs.LeaseDuration < 10*time.Second || c.Jobs.LeaseDuration > 10*time.Minute {
 		return fmt.Errorf("invalid durable job settings: concurrency must be 1..16, poll 100ms..1m, lease 10s..10m")
+	}
+	if c.Server.ShutdownDelay < 0 || c.Server.ShutdownDelay > 5*time.Minute || c.Server.ShutdownGrace < 0 || c.Server.ShutdownGrace > 2*time.Hour {
+		return fmt.Errorf("invalid shutdown settings: PROXCLOUD_SERVER_SHUTDOWN_DELAY must be 0..5m and PROXCLOUD_SERVER_SHUTDOWN_GRACE 0..2h")
+	}
+	if c.Jobs.SyncProjectTimeout < 0 || c.DB.MaxConnIdleTime < 0 || c.DB.MaxConnLifetime < 0 {
+		return fmt.Errorf("invalid duration: PROXCLOUD_JOBS_SYNC_PROJECT_TIMEOUT, PROXCLOUD_DB_MAX_CONN_IDLE_TIME and PROXCLOUD_DB_MAX_CONN_LIFETIME must not be negative")
 	}
 	if c.Mail.ReminderOutboxEnabled && len(c.Encryption.DefaultKey) < 32 {
 		return fmt.Errorf("durable reminders require a >=32-byte PROXCLOUD_ENCRYPTION_DEFAULT_KEY; enqueue only, dispatch remains disabled")
@@ -401,6 +468,15 @@ func envInt(key string) int {
 	var n int
 	_, _ = fmt.Sscanf(v, "%d", &n)
 	return n
+}
+
+// SharedRealm reports whether the customer realm is also an operator realm (admin or admin API).
+func (c *Config) SharedRealm() bool {
+	main := strings.TrimRight(c.Auth.Main.IssuerURI, "/")
+	if main == "" {
+		return false
+	}
+	return main == strings.TrimRight(c.Auth.Admin.IssuerURI, "/") || main == strings.TrimRight(c.Auth.AdminAPI.IssuerURI, "/")
 }
 
 func boolEnv(key string) bool {

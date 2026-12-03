@@ -28,7 +28,9 @@ func sandboxAndFunctions(t *testing.T, fnPort int, lookups *atomic.Int32) (both,
 		return Pod{IP: "127.0.0.1"}, nil
 	}
 	sandboxOnly = Handler(dom, sb, quiet)
-	fn := FunctionHandler(dom, fnLookup(fnPort, lookups), fnLocal, NewWaker("http://127.0.0.1:1", "tok"), NewActivity(), quiet)
+	wk := NewWaker("http://127.0.0.1:1", "tok")
+	wk.Wait = 200 * time.Millisecond // an instance that refuses is waited for that long, then 502
+	fn := FunctionHandler(dom, fnLookup(fnPort, lookups), fnLocal, wk, NewActivity(), quiet)
 	return WithFunctions(dom, fn, sandboxOnly), sandboxOnly
 }
 
@@ -135,7 +137,7 @@ func TestNonFunctionHostsTakeTheSandboxPathUnchanged(t *testing.T) {
 		t.Fatalf("a function host with the mode off: %q", got)
 	}
 	if got := answer(both, strings.ToUpper(fnHostA)+"."+dom+":443", nil); !strings.HasPrefix(got, "502 ") || lookups.Load() != 1 {
-		t.Fatalf("a function host with the mode on went to %q (%d lookups), want its instance (port 1: 502)", got, lookups.Load())
+		t.Fatalf("a function host with the mode on went to %q (%d lookups), want its instance (port 1: 502 after the wait)", got, lookups.Load())
 	}
 }
 
@@ -270,6 +272,34 @@ func TestHeldRequestsAreBounded(t *testing.T) {
 	defer held.mu.Unlock()
 	if held.all != 0 || len(held.per) != 0 {
 		t.Fatalf("after the held requests ended: %d held, %d functions counted", held.all, len(held.per))
+	}
+}
+
+// A request whose only instance refuses waits for it in a place like a request for a start: with the
+// function or the replica at its bound it is answered 503 with Retry-After at once, not held for the
+// Waker's Wait, and takes no place.
+func TestRefusedInstanceWaitIsBounded(t *testing.T) {
+	wk := NewWaker("http://127.0.0.1:1", "tok")
+	wk.Wait = 5 * time.Second
+	for _, full := range []struct {
+		name     string
+		per, all int // the places taken already, of fnA and in all
+	}{{"function", heldPerFunction, heldPerFunction}, {"replica", 0, heldPerReplica}} {
+		t.Run(full.name, func(t *testing.T) {
+			held := &fnHeld{per: map[string]int{fnA: full.per}, all: full.all}
+			var lookups atomic.Int32
+			h := functionHandler(fnDom, fnLookup(closedPort, &lookups), fnLocal, wk, NewActivity(), held, quiet)
+			start := time.Now()
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest("GET", "http://"+fnHostA+"."+fnDom+"/", nil))
+			if took := time.Since(start); w.Code != 503 || w.Header().Get("Retry-After") != "2" ||
+				!strings.Contains(w.Body.String(), "Too many requests are waiting") || took > time.Second {
+				t.Fatalf("%d retry=%q %s after %s", w.Code, w.Header().Get("Retry-After"), w.Body.String(), took)
+			}
+			if held.all != full.all || held.per[fnA] != full.per {
+				t.Fatalf("the refused request was counted: %d held, %d for the function", held.all, held.per[fnA])
+			}
+		})
 	}
 }
 
