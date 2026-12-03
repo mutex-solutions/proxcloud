@@ -60,9 +60,12 @@ func New(d Deps) *Service {
 }
 
 // Charge is the cron entry point (one of minutely/hourly/monthly). It gates on
-// isBillingEnabled, loads the ACTIVE profiles + every external service + the billing
+// isBillingEnabled, loads the ACTIVE and SUSPENDED profiles + every external service + the billing
 // context, then charges each profile. Errors per profile are logged-and-skipped (the
 // per-profile consumer isolates failures) so one bad profile can't stall the rest.
+//
+// A SUSPENDED profile is passed over too, and rated nothing: the pass moves its items' watermarks
+// (chargedProject), so the time it was suspended is not billed when it resumes.
 func (s *Service) Charge(ctx context.Context, timeUnit string, now time.Time) error {
 	enabled, err := s.billingEnabled(ctx)
 	if err != nil {
@@ -71,7 +74,7 @@ func (s *Service) Charge(ctx context.Context, timeUnit string, now time.Time) er
 	if !enabled {
 		return nil
 	}
-	profiles, err := s.d.Billing.FindByStatus(ctx, billing.StatusActive)
+	profiles, err := s.passedProfiles(ctx)
 	if err != nil {
 		return err
 	}
@@ -79,7 +82,10 @@ func (s *Service) Charge(ctx context.Context, timeUnit string, now time.Time) er
 	if err != nil {
 		return err
 	}
-	bc := s.billingContext(ctx)
+	bc, err := s.billingContext(ctx)
+	if err != nil {
+		return err
+	}
 	cycleStart, cycleEnd, cycleTimestamp := chargeCycle(now, timeUnit)
 	var firstErr error
 	for i := range profiles {
@@ -90,14 +96,15 @@ func (s *Service) Charge(ctx context.Context, timeUnit string, now time.Time) er
 	return firstErr
 }
 
-// ActiveProfileIDs returns the ids of every ACTIVE profile — the work-list the RabbitMQ
-// fan-out producer publishes (one message per id), gated on isBillingEnabled like Charge.
+// ActiveProfileIDs returns the ids of every profile a charge passes over, ACTIVE and SUSPENDED: the
+// work-list the durable producer enqueues (one job per id), gated on isBillingEnabled like Charge.
+// The name is the producer's interface; a SUSPENDED profile is in it so its watermarks keep moving.
 func (s *Service) ActiveProfileIDs(ctx context.Context) ([]string, error) {
 	enabled, err := s.billingEnabled(ctx)
 	if err != nil || !enabled {
 		return nil, err
 	}
-	profiles, err := s.d.Billing.FindByStatus(ctx, billing.StatusActive)
+	profiles, err := s.passedProfiles(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -108,9 +115,28 @@ func (s *Service) ActiveProfileIDs(ctx context.Context) ([]string, error) {
 	return ids, nil
 }
 
+// passedProfiles are the profiles a charge passes over: ACTIVE ones are rated, SUSPENDED ones only
+// have their watermarks moved. NEW and SKIP profiles are not charged at all.
+func (s *Service) passedProfiles(ctx context.Context) ([]billing.BillingProfile, error) {
+	profiles, err := s.d.Billing.FindByStatus(ctx, billing.StatusActive)
+	if err != nil {
+		return nil, err
+	}
+	suspended, err := s.d.Billing.FindByStatus(ctx, billing.StatusSuspended)
+	if err != nil {
+		return nil, err
+	}
+	return append(profiles, suspended...), nil
+}
+
+// passed reports a profile a charge passes over (passedProfiles).
+func passed(p *billing.BillingProfile) bool {
+	return p != nil && (p.Status == billing.StatusActive || p.Status == billing.StatusSuspended)
+}
+
 // ChargeProfileByID charges ONE profile — the fan-out consumer's unit of work, identical to
-// the in-process Charge loop body (the per-profile consumer). A non-ACTIVE
-// or vanished profile is a no-op (it may have changed since the message was published).
+// the in-process Charge loop body (the per-profile consumer). A vanished profile, or one that is
+// neither ACTIVE nor SUSPENDED, is a no-op (it may have changed since the job was published).
 func (s *Service) ChargeProfileByID(ctx context.Context, profileID, timeUnit string, now time.Time) error {
 	cycle, err := NewCycle(profileID, timeUnit, now)
 	if err != nil {
@@ -160,14 +186,17 @@ func (s *Service) chargeProfile(ctx context.Context, profileID, timeUnit string,
 	if err != nil {
 		return err
 	}
-	if profile == nil || profile.Status != billing.StatusActive {
+	if !passed(profile) {
 		return nil
 	}
 	externalServices, err := s.d.ExternalServices.List(ctx)
 	if err != nil {
 		return err
 	}
-	bc := s.billingContext(ctx)
+	bc, err := s.billingContext(ctx)
+	if err != nil {
+		return err
+	}
 	cycleStart, cycleEnd, cycleTimestamp := chargeCycle(now, timeUnit)
 	return s.chargeBillingResource(ctx, profile, bc, externalServices, timeUnit, cycleTimestamp, cycleStart, cycleEnd)
 }
@@ -183,7 +212,13 @@ func (s *Service) chargeBillingResource(
 	timeUnit string,
 	cycleTimestamp, cycleStart, cycleEnd time.Time,
 ) error {
-	projects, err := s.activeProjectsWithServices(ctx, profile.ID)
+	active := profile.Status == billing.StatusActive
+	// A month rule is paid up front by a profile that is being rated; a suspended one has nothing to pay
+	// and no watermark of that cadence to move.
+	if !active && timeUnit == pricing.TimeUnitMonth {
+		return nil
+	}
+	projects, err := s.chargedProjects(ctx, profile)
 	if err != nil {
 		return err
 	}
@@ -191,9 +226,14 @@ func (s *Service) chargeBillingResource(
 	for i := range externalServices {
 		es := &externalServices[i]
 		rc := pricing.RatingContext{TimeUnit: timeUnit, CycleTimestamp: cycleTimestamp}
-		resources, err := s.billingResources(ctx, bc, projects, es, timeUnit, cycleStart, cycleTimestamp)
+		resources, _, err := s.billingResources(ctx, bc, projects, es, timeUnit, cycleStart, cycleTimestamp)
 		if err != nil {
 			return err
+		}
+		// An ACTIVE profile gets its bill opened even with nothing on it, as before. A suspended one
+		// with nothing to move needs none.
+		if !active && len(resources) == 0 {
+			continue
 		}
 		plans, rules, err := s.d.Pricing.ChargeRules(ctx, planIDs, includePublic, es.ID, timeUnit)
 		if err != nil {
@@ -281,8 +321,24 @@ func savingsAdjOf(contracts []billing.SavingsContract, cycleStart, cycleEnd time
 }
 
 // activeProjectsWithServices returns the profile's active projects with services: the profile's projects
-// (direct + via its orgs) filtered to ENABLED ones that have at least one service.
-func (s *Service) activeProjectsWithServices(ctx context.Context, billingProfileID string) ([]project.Project, error) {
+// (direct + via its orgs) filtered to ENABLED ones that have at least one service. It is the rated
+// set and nothing else: the forecast and the external provider's resolution use it.
+func (s *Service) activeProjectsWithServices(ctx context.Context, billingProfileID string) ([]chargedProject, error) {
+	all, err := s.profileProjects(ctx, billingProfileID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]chargedProject, 0, len(all))
+	for i := range all {
+		if all[i].IsEnabled() && all[i].HasServices() {
+			out = append(out, chargedProject{Project: all[i], rated: true})
+		}
+	}
+	return out, nil
+}
+
+// profileProjects are the projects the profile pays for, whatever their status (direct + via its orgs).
+func (s *Service) profileProjects(ctx context.Context, billingProfileID string) ([]project.Project, error) {
 	orgs, err := s.d.Orgs.FindAllByBillingProfileID(ctx, billingProfileID)
 	if err != nil {
 		return nil, err
@@ -291,17 +347,7 @@ func (s *Service) activeProjectsWithServices(ctx context.Context, billingProfile
 	for i := range orgs {
 		orgIDs = append(orgIDs, orgs[i].ID)
 	}
-	all, err := s.d.Projects.AllByBillingProfile(ctx, billingProfileID, orgIDs)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]project.Project, 0, len(all))
-	for i := range all {
-		if all[i].IsEnabled() && all[i].HasServices() {
-			out = append(out, all[i])
-		}
-	}
-	return out, nil
+	return s.d.Projects.AllByBillingProfile(ctx, billingProfileID, orgIDs)
 }
 
 // billingResources builds the billing resources (project-scoped): for each project attached to the
@@ -309,41 +355,64 @@ func (s *Service) activeProjectsWithServices(ctx context.Context, billingProfile
 // BillingResources, plus the rows archived this cycle (their final interval). A month rule is paid
 // up front when first rated, so an archived row owes it nothing.
 //
+// A project that is not rated (chargedProject) is fed too on a minute or hour pass, as held resources:
+// what it ran up to the moment it stopped is billed, and the time since is written off.
+//
 // While the provider's state is stale nothing it reports is billed and the elapsed time is written
 // off: the resources behind that time could not be observed (plan decision 12). For a sandbox
-// provider that is its function rows only.
-func (s *Service) billingResources(ctx context.Context, bc pricing.BillingContext, projects []project.Project, es *externalservice.ExternalService, timeUnit string, cycleStart, cycleTimestamp time.Time) ([]*billingapi.BillingResource, error) {
-	out := []*billingapi.BillingResource{}
+// provider that is its function rows only. stale reports that such a write-off was made.
+func (s *Service) billingResources(ctx context.Context, bc pricing.BillingContext, projects []chargedProject, es *externalservice.ExternalService, timeUnit string, cycleStart, cycleTimestamp time.Time) (out []*billingapi.BillingResource, stale bool, err error) {
+	out = []*billingapi.BillingResource{}
 	pbc := pricing.ToAPIBillingContext(bc)
 	pbc.CycleStart = cycleStart
 	serviceID := es.ID
 	for i := range projects {
 		p := &projects[i]
-		if !p.HasService(serviceID) {
+		if !p.HasService(serviceID) || (!p.rated && timeUnit == pricing.TimeUnitMonth) {
 			continue
 		}
-		brs, err := billingresource.GetBillingResources(ctx, s.d.Cloud, s.d.Registry, p.ID, serviceID, pbc)
+		brs, err := s.projectResources(ctx, pbc, p.ID, serviceID, timeUnit, cycleStart)
 		if err != nil {
-			return nil, err
+			return nil, false, err
+		}
+		if !p.rated {
+			brs = held(brs, p.BillingStoppedAt, timeUnit, cycleStart)
 		}
 		out = append(out, brs...)
-		if timeUnit == pricing.TimeUnitMonth {
-			continue
-		}
-		archived, err := billingresource.GetArchivedBillingResources(ctx, s.d.Cloud, s.d.Registry, p.ID, serviceID, cycleStart, pbc)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, archived...)
 	}
+	stale, err = s.writeOffStale(ctx, es, out, cycleTimestamp)
+	return out, stale, err
+}
+
+// projectResources are one project's billing resources on one service: its live rows, and on a minute
+// or hour pass the rows archived this cycle (their final interval). A month rule is paid up front
+// when first rated, so an archived row owes it nothing.
+func (s *Service) projectResources(ctx context.Context, pbc billingapi.BillingContext, projectID, serviceID, timeUnit string, cycleStart time.Time) ([]*billingapi.BillingResource, error) {
+	brs, err := billingresource.GetBillingResources(ctx, s.d.Cloud, s.d.Registry, projectID, serviceID, pbc)
+	if err != nil || timeUnit == pricing.TimeUnitMonth {
+		return brs, err
+	}
+	archived, err := billingresource.GetArchivedBillingResources(ctx, s.d.Cloud, s.d.Registry, projectID, serviceID, cycleStart, pbc)
+	if err != nil {
+		return nil, err
+	}
+	return append(brs, archived...), nil
+}
+
+// writeOffStale marks what a provider with stale state reports as not billed, the time written off,
+// and reports whether it marked anything. `at` is the moment the staleness is judged at.
+func (s *Service) writeOffStale(ctx context.Context, es *externalservice.ExternalService, out []*billingapi.BillingResource, at time.Time) (bool, error) {
+	serviceID := es.ID
+	stale := false
 	if es.IsProxmox() && !es.IsDisabled() {
 		state, err := s.d.Cloud.MeterState(ctx, serviceID)
 		if err != nil {
-			return nil, err
+			return false, err
 		}
-		if state.Stale(cycleTimestamp) {
+		if state.Stale(at) {
 			for _, b := range out {
 				b.NotEligibleForBilling, b.SkipInterval = true, true
+				stale = true
 			}
 		}
 	}
@@ -355,17 +424,18 @@ func (s *Service) billingResources(ctx context.Context, bc pricing.BillingContex
 	if es.IsSandbox() {
 		state, err := s.d.Cloud.MeterState(ctx, serviceID)
 		if err != nil {
-			return nil, err
+			return false, err
 		}
-		if state.Stale(cycleTimestamp) {
+		if state.Stale(at) {
 			for _, b := range out {
 				if b.ResourceType == "function" {
 					b.NotEligibleForBilling, b.SkipInterval = true, true
+					stale = true
 				}
 			}
 		}
 	}
-	return out, nil
+	return stale, nil
 }
 
 // billingEnabled reports whether billing is enabled. Open-source build (no
@@ -378,10 +448,27 @@ func (s *Service) billingEnabled(ctx context.Context) (bool, error) {
 	return found, nil
 }
 
-// billingContext builds the per-charge BillingContext. The configurable timeUnitLimits live
-// on billingConfiguration.settings (not yet modeled); nil → pricing's defaults (30-day month).
-func (s *Service) billingContext(_ context.Context) pricing.BillingContext {
-	return pricing.BillingContext{}
+// billingContext builds the per-charge BillingContext from billingConfiguration.settings.timeUnitLimits,
+// the setting the price display reads (project.timeUnitSizeInMonth): a unit the operator did not set,
+// or set to nothing, keeps pricing's default (minute 43200, hour 720, month 1). The charge used to
+// ignore the setting, so a site showing a 744-hour month still stopped billing at 720 hours.
+// A failed read fails the pass: rating with the defaults in its place would cap at the wrong month.
+func (s *Service) billingContext(ctx context.Context) (pricing.BillingContext, error) {
+	configured, err := s.d.Billing.TimeUnitLimits(ctx)
+	if err != nil {
+		return pricing.BillingContext{}, err
+	}
+	var limits map[string]int
+	for unit, n := range configured {
+		if n <= 0 {
+			continue
+		}
+		if limits == nil {
+			limits = map[string]int{}
+		}
+		limits[unit] = n
+	}
+	return pricing.BillingContext{TimeUnitLimits: limits}, nil
 }
 
 func pricePlanConfig(p *billing.BillingProfile) (ids []string, includePublic bool) {

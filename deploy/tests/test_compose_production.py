@@ -192,8 +192,17 @@ class GeneratedFromChartTests(unittest.TestCase):
         self.assertEqual(by_id["proxcloud-ui"]["redirectUris"], ["$(env:PROXCLOUD_SELF_UI_BASE_URL)/*"])
         self.assertEqual(by_id["proxcloud-admin"]["redirectUris"], ["$(env:PROXCLOUD_SELF_ADMIN_BASE_URL)/*"])
         self.assertEqual(by_id["proxcloud-idp-admin"]["secret"], "$(env:PROXCLOUD_SSO_KC_CLIENT_SECRET)")
-        # Both token endpoints are public and allow the password grant.
+        # Both token endpoints are public.
         self.assertTrue(clients["bruteForceProtected"] and master["bruteForceProtected"])
+        # The customer console signs in through the redirect only. The operator client keeps the
+        # password grant: deploy/seed/seed-operator.py signs in with it.
+        self.assertIs(by_id["proxcloud-ui"]["directAccessGrantsEnabled"], False)
+        self.assertIs(by_id["proxcloud-admin"]["directAccessGrantsEnabled"], True)
+        # A refresh token is good for one use, an access token for five minutes.
+        for realm in (clients, master):
+            self.assertEqual(
+                (realm["revokeRefreshToken"], realm["refreshTokenMaxReuse"], realm["accessTokenLifespan"]),
+                (True, 0, 300))
         # Every variable the import substitutes is one compose.yaml hands to keycloak-config-cli.
         used = set(re.findall(r"\$\(env:([A-Z_]+)\)", json.dumps([clients, master])))
         compose = (COMPOSE / "compose.yaml").read_text()

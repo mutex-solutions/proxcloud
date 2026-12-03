@@ -1,0 +1,72 @@
+name: disarm
+
+# A pull request whose merge is armed (auto-merge, or a place in the merge queue) merges by itself once the required
+# checks are green. GitHub keeps auto-merge on after a push by anyone with write access, so a commit pushed after the
+# review would merge unreviewed. On every new head of a pull request this workflow takes the arm off (auto-merge
+# disabled, and out of the merge queue) and says so in one comment; the reviewer arms it again only after reviewing
+# the new commits (docs/ci-release.md, "The merge flow"). A pull request that is not armed is left alone.
+#
+# The trigger is pull_request, not pull_request_target: GitHub restricts pull_request_target on public repositories
+# by default, and the run never started. Who that covers:
+# - A pull request from a branch of this repository gets the write token below. Its pushers are the users with write
+#   access (maintainers, agents), the pushes GitHub does not disarm by itself.
+# - A pull request from a fork gets a read-only token, so this run cannot disarm it. GitHub itself disables auto-merge
+#   when a user without write access pushes. A maintainer's push to a fork's branch is not covered: this run then
+#   fails (red) when it finds the pull request armed, so arm a fork's pull request only after its last push.
+# - A run that Dependabot starts gets the write token too: its read-only default is raised by the permissions key
+#   below, as for the security comment of security-scan.yml. Dependabot pull requests are still never armed: their
+#   updates land through a batch pull request (docs/ci-release.md, "The merge flow").
+# A pull_request run uses this file as the pull request has it, so a pull request that changes it is reviewed for
+# that. It checks nothing out and runs no file of the pull request: its only inputs are the pull request's number and
+# head commit, passed through the environment, never spliced into the script.
+on:
+  pull_request:
+    types: [synchronize]
+
+permissions:
+  pull-requests: write
+
+concurrency:
+  group: disarm-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  disarm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Take the arm off and say so
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          state="$(gh api graphql -F owner="${GH_REPO%%/*}" -F name="${GH_REPO#*/}" -F number="$NUMBER" -f query='
+            query($owner: String!, $name: String!, $number: Int!) {
+              repository(owner: $owner, name: $name) {
+                pullRequest(number: $number) { id autoMergeRequest { enabledAt } isInMergeQueue }
+              }
+            }' --jq '.data.repository.pullRequest | [.id, (.autoMergeRequest != null), .isInMergeQueue] | @tsv')"
+          read -r id armed queued <<< "$state"
+          if [ "$armed" != true ] && [ "$queued" != true ]; then
+            echo "pull request #$NUMBER is not armed: nothing to do"
+            exit 0
+          fi
+          done="" failed=0
+          if [ "$armed" = true ]; then
+            gh pr merge "$NUMBER" --disable-auto
+            done="auto-merge is disabled"
+          fi
+          if [ "$queued" = true ]; then
+            if gh api graphql -F id="$id" -f query='mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { clientMutationId } }' >/dev/null; then
+              done="${done:+$done, and }the pull request is out of the merge queue"
+            else
+              done="${done:+$done, but }the pull request could NOT be taken out of the merge queue: remove it by hand"
+              failed=1
+            fi
+          fi
+          gh pr comment "$NUMBER" --body "A new commit (${HEAD_SHA}) arrived on this pull request while its merge was armed: ${done}. A commit pushed after the review merges only once a reviewer has reviewed it and armed the merge again (docs/ci-release.md, \"The merge flow\")."
+          exit "$failed"

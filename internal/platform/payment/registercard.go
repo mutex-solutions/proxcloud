@@ -21,9 +21,6 @@ import (
 // client secret; ProcessRegisterCard (the card-confirm callback) retrieves the intent and, on
 // success, stores the verified card as a CreditCard and voids the hold.
 
-// CardVerificationAmountCents is the verification hold: 1.00 in the profile's currency.
-const CardVerificationAmountCents int64 = 100
-
 // RegisterCardRequest is the register-card request.
 type RegisterCardRequest struct {
 	PaymentGatewayID string `json:"paymentGatewayId"`
@@ -85,7 +82,7 @@ func (s *RegisterCardService) RegisterCard(ctx context.Context, profile *billing
 		return nil, err
 	}
 	si, err := g.CreateSetupIntent(ctx, SetupIntentInput{
-		CustomerID: cust, Description: "Card verification", AmountCents: CardVerificationAmountCents, Currency: profile.Currency,
+		CustomerID: cust, Description: "Card verification", Amount: CardVerificationAmount(profile.Currency), Currency: profile.Currency,
 	})
 	if err != nil {
 		return nil, err
@@ -99,7 +96,7 @@ func (s *RegisterCardService) RegisterCard(ctx context.Context, profile *billing
 		"client_secret":      si.ClientSecret,
 		"customerId":         cust,
 		"currency":           profile.Currency,
-		"verificationAmount": decimal.New(CardVerificationAmountCents, -2).StringFixed(2),
+		"verificationAmount": CardVerificationAmount(profile.Currency).StringFixed(ChargeExponent(profile.Currency)),
 	}}, nil
 }
 

@@ -422,7 +422,7 @@ func (h *Handler) finishDeployment(ctx context.Context, fs *function.Service, de
 				l.Error("function: restore the previous deployment", "err", err)
 				return // the claim stays: settled again from the record
 			}
-		} else if err := h.stopFunction(ctx, fs, &fn, fnStop{void: true}); err != nil && fn.Instances > 0 {
+		} else if err := h.scaleFunction(ctx, fs, &fn, 0); err != nil && fn.Instances > 0 {
 			// A start that never had a ready instance is nobody's cost: its interval is void. The stop is on record
 			// even when the cluster did not take it (the deploy sync repeats that call); only a record that could
 			// not be written keeps the claim.
@@ -451,7 +451,7 @@ func (h *Handler) SyncFunctionDeployments(ctx context.Context) {
 	if h.fns == nil || h.functionFor == nil {
 		return
 	}
-	now := time.Now().UTC()
+	now := h.fnNow()
 	var stuck []functionDoc
 	if err := h.fns.Find(ctx, pgdoc.M{"deployingId": pgdoc.M{"$exists": true}, "updatedAt": pgdoc.M{"$lt": now.Add(-functionStuckAfter)}}, &stuck); err != nil {
 		slog.Warn("function sync: list stuck rollouts", "err", err)
@@ -669,7 +669,7 @@ func (h *Handler) settleReadiness(ctx context.Context, fs *function.Service, fn 
 		return false
 	}
 	slog.Warn("function sync: ending an interval that has no ready instance", "function", fn.ID, "project", fn.ProjectID, "everReady", cur.ReadyAt != nil)
-	if err := h.stopFunction(ctx, fs, &cur, fnStop{void: true}); err != nil {
+	if err := h.scaleFunction(ctx, fs, &cur, 0); err != nil {
 		slog.Warn("function sync: end an interval that has no ready instance", "function", fn.ID, "err", err)
 	}
 	return cur.Instances == 0
@@ -677,14 +677,15 @@ func (h *Handler) settleReadiness(ctx context.Context, fs *function.Service, fn 
 
 // markInterval writes marks of the running interval fn was read in (readyAt, unreadyAt) and the row that follows,
 // under the record's lock and only while the function is still in that interval: a mark is never written onto a
-// later one, nor onto a function that has stopped or begun a rollout meanwhile.
+// later one, nor onto a function that has stopped, or begun or ended a rollout, meanwhile. A rollout that was in
+// progress when fn was read does not stop it: a stop's proof of serving (stampIfServing) holds during one too.
 func (h *Handler) markInterval(ctx context.Context, fn *functionDoc, set pgdoc.M, unset []string, now time.Time) error {
 	return h.fns.DB().WithTx(ctx, func(tc context.Context) error {
 		var cur functionDoc
 		if found, err := h.fns.GetForUpdate(tc, fn.ID, &cur); err != nil || !found {
 			return err
 		}
-		if cur.Instances == 0 || cur.DeployingID != "" || cur.RunningSince == nil || !cur.RunningSince.Equal(*fn.RunningSince) {
+		if cur.Instances == 0 || cur.DeployingID != fn.DeployingID || cur.RunningSince == nil || !cur.RunningSince.Equal(*fn.RunningSince) {
 			return nil
 		}
 		if _, err := h.fns.SetByID(tc, fn.ID, set, unset); err != nil {

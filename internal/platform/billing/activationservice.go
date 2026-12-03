@@ -87,6 +87,16 @@ func (s *ActivationService) Activate(ctx context.Context, bp *BillingProfile, so
 		return nil
 	}
 	now := time.Now().UTC()
+	// Only one activation of a profile mints its credits. Two that both read NEW (a deposit callback
+	// and an operator, two callbacks) both got here and both minted the sign-up bonus and the
+	// provisioning credits. The NEW→ACTIVE write is conditional, and the loser stops.
+	won, err := s.repo.claimActivation(ctx, bp.ID, now)
+	if err != nil {
+		return err
+	}
+	if !won {
+		return nil
+	}
 	if bp.ActivationConstraints == nil {
 		bp.ActivationConstraints = []ActivationConstraintPassed{}
 	}

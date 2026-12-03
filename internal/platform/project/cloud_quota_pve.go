@@ -114,13 +114,20 @@ func checkPVEQuota(limits map[string]any, d pveQuotaDemand, usage func() (pveQuo
 	return nil
 }
 
-// pveQuotaUsage sums the project's cached rows on one provider.
+// pveQuotaUsage sums the project's cached rows on one provider, and what its servers that are still being built
+// hold: their rows do not exist yet (cloud_quota_reserve_pve.go).
 func (h *Handler) pveQuotaUsage(ctx context.Context, projectID, svcID string) (pveQuotaDemand, error) {
 	rows, err := h.cloud.FindAllByProjectID(ctx, projectID)
 	if err != nil {
 		return pveQuotaDemand{}, err
 	}
-	return pveUsageOf(rows, svcID), nil
+	u := pveUsageOf(rows, svcID)
+	held, _, err := h.pveReserved(ctx, projectID, svcID)
+	if err != nil {
+		return pveQuotaDemand{}, err
+	}
+	u.VCPUs, u.RAMMb, u.DiskGb, u.Servers = u.VCPUs+held.VCPUs, u.RAMMb+held.RAMMb, u.DiskGb+held.DiskGb, u.Servers+held.Servers
+	return u, nil
 }
 
 func pveUsageOf(rows []cloud.CloudResource, svcID string) pveQuotaDemand {

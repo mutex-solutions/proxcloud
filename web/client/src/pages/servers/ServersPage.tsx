@@ -21,8 +21,9 @@ import { apiFetch } from "@/lib/api"
 import { useCloudCursorList, useCloudFeatures, useCloudScope, useProjectId } from "@/lib/hooks"
 import { timeAgo } from "@/lib/format"
 import type { CloudResource } from "@/lib/types"
+import { Badge } from "@/components/ui/badge"
 import { Checkbox } from "@/components/ui/checkbox"
-import { serverFlavor, serverIPs, serverName, serverStatus } from "./serverFields"
+import { serverAddresses, serverFlavor, serverFlavorParts, serverIPs, serverName, serverStatus } from "./serverFields"
 
 // Shown in every server delete dialog. Data volumes outlive the server and stay billed, unless ticked here.
 // Backups do not outlive it, which is easy to miss in a sentence, so they get their own warning.
@@ -159,13 +160,37 @@ export function ServersPage() {
         id: "flavor",
         accessorFn: (r) => serverFlavor(r),
         header: "Flavor",
-        cell: ({ getValue }) => <span className="text-sm text-muted-foreground">{getValue()}</span>,
+        // The name and the size each on a line of their own: one line wrapped mid-size in a narrow column.
+        cell: ({ row }) => {
+          const { name, spec } = serverFlavorParts(row.original)
+          if (!name) return <span className="text-sm text-muted-foreground">—</span>
+          return (
+            <div className="grid gap-0.5 whitespace-nowrap text-sm">
+              <span>{name}</span>
+              {spec ? <span className="text-xs text-muted-foreground">{spec}</span> : null}
+            </div>
+          )
+        },
       },
       {
         id: "ips",
         accessorFn: (r) => serverIPs(r).join(", "),
         header: "IP addresses",
-        cell: ({ getValue }) => <span className="font-mono text-sm">{getValue() || "—"}</span>,
+        // One address a line, private first; the public one says so.
+        cell: ({ row }) => {
+          const addrs = serverAddresses(row.original)
+          if (!addrs.length) return <span className="text-sm text-muted-foreground">—</span>
+          return (
+            <div className="grid gap-1 font-mono text-[0.8125rem]">
+              {addrs.map((a) => (
+                <span key={`${a.network}-${a.addr}`} className="flex items-center gap-2 whitespace-nowrap">
+                  {a.addr}
+                  {a.public ? <Badge variant="outline">Public</Badge> : null}
+                </span>
+              ))}
+            </div>
+          )
+        },
       },
       {
         id: "created",

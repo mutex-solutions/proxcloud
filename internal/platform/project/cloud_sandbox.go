@@ -75,9 +75,15 @@ func (h *Handler) sandboxBillingGate(ctx context.Context, proj *Project) error {
 // sandboxGateTTL is how long a release-gate verdict is reused before the next create asks again.
 const sandboxGateTTL = time.Minute
 
+// sandboxGateRefreshBound is how long a check the wake path started in the background (wakeReleaseGate) is waited for:
+// a check that has not answered by then is no longer covered by the verdict before it, and the next wake asks itself.
+var sandboxGateRefreshBound = 30 * time.Second
+
 type gateVerdict struct {
-	at  time.Time
+	at  time.Time // when the check that gave it started
 	err error
+	// refreshing is when the wake path started a check of this verdict in the background; zero when none runs.
+	refreshing time.Time
 }
 
 // sandboxReleaseGate is nil when the provider's three release gates hold (docs/managed-sandbox.md §3). Fail closed: no
@@ -93,12 +99,56 @@ func (h *Handler) sandboxReleaseGate(ctx context.Context, es *externalservice.Ex
 	if ok && time.Since(v.at) < sandboxGateTTL {
 		return v.err
 	}
+	return h.checkReleaseGates(ctx, es)
+}
+
+// wakeReleaseGate is sandboxReleaseGate for a function wake, which a request is held on (rc.1 drill, F2-a: the check
+// took 1.85 s of a 6.9 s cold start, on every wake after an idle minute). A verdict that the gates held is answered
+// also once it is stale, and checked again in the background, one check per provider at a time; the next wakes get
+// the new verdict. It waits for a check of its own, as sandboxReleaseGate does, when there was never a verdict, when
+// the last one was a refusal, and when the background check has not answered within sandboxGateRefreshBound.
+//
+// Why a stale "the gates hold" may let a wake through: the gates vouch for the sandbox cluster's isolation, and a
+// function that is already warm keeps serving on that cluster whatever they say now (only a start asks them). A wake
+// starts one instance of a deployment that passed them when it was rolled out, as a warm function runs one. What the
+// stale verdict adds to the minute the cache already reuses a verdict for is the time of one check (sandboxGateRefreshBound
+// at most) after the first wake that finds it stale; from then on the new verdict decides. The switches that stop
+// usage at once are not cached and still run on every wake: the job scheduler, the project's billing, a provider that
+// is disabled or no longer offers functions. Creates, deployments, rollbacks, resumes and every sandbox use still wait
+// for a fresh verdict.
+func (h *Handler) wakeReleaseGate(ctx context.Context, es *externalservice.ExternalService) error {
+	h.gateMu.Lock()
+	v, ok := h.gateCache[es.ID]
+	held := ok && v.err == nil && h.sandboxGates != nil && (v.refreshing.IsZero() || time.Since(v.refreshing) < sandboxGateRefreshBound)
+	if held && time.Since(v.at) >= sandboxGateTTL && v.refreshing.IsZero() {
+		v.refreshing = time.Now()
+		h.gateCache[es.ID] = v
+		go func() {
+			bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), sandboxGateRefreshBound)
+			defer cancel()
+			if err := h.checkReleaseGates(bg, es); err != nil {
+				slog.Error("sandbox: release gates do not hold (checked in the background for a wake)", "service", es.ID, "err", err)
+			}
+		}()
+	}
+	h.gateMu.Unlock()
+	if held {
+		return nil
+	}
+	return h.sandboxReleaseGate(ctx, es)
+}
+
+// checkReleaseGates asks the gates and caches the verdict, unless a check that started later has already answered.
+func (h *Handler) checkReleaseGates(ctx context.Context, es *externalservice.ExternalService) error {
+	started := time.Now()
 	err := sandbox.GatesErr(h.sandboxGates(ctx, es))
 	h.gateMu.Lock()
 	if h.gateCache == nil {
 		h.gateCache = map[string]gateVerdict{}
 	}
-	h.gateCache[es.ID] = gateVerdict{at: time.Now(), err: err}
+	if v, ok := h.gateCache[es.ID]; !ok || !v.at.After(started) {
+		h.gateCache[es.ID] = gateVerdict{at: started, err: err}
+	}
 	h.gateMu.Unlock()
 	return err
 }

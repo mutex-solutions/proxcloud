@@ -52,6 +52,18 @@ func (r *Repo) removeMemberFromOrgProjects(ctx context.Context, orgID, sub strin
 	return err
 }
 
+// resetProjectOwnerships turns sub's project OWNER memberships in the org's projects into MEMBER
+// ones: what a demotion from OWNER/ADMIN does on the client path too (org.Repo.ChangeMemberRole).
+func (r *Repo) resetProjectOwnerships(ctx context.Context, orgID, sub string) error {
+	_, err := r.c(projectCollection).MergeIntoArray(ctx,
+		pgdoc.M{"organizationId": orgID, "memberships": pgdoc.M{"$contains": pgdoc.M{"sub": sub}}},
+		"memberships", pgdoc.M{"sub": sub, "role": "OWNER"}, pgdoc.M{"role": "MEMBER"})
+	return err
+}
+
+// orgAdminRole reports whether an organization role is one a project OWNER membership is derived from.
+func orgAdminRole(role string) bool { return role == "OWNER" || role == "ADMIN" }
+
 const (
 	orgReadPerm   = "admin:organization:read"
 	orgUpdatePerm = "admin:organization:update"
@@ -370,7 +382,15 @@ func (h *Handler) organizationUpdate(w http.ResponseWriter, r *http.Request) {
 	if req.BillingProfileID != nil {
 		org["billingProfileId"] = *req.BillingProfileID
 	}
-	if err := h.repo.OrgReplace(r.Context(), id, org); httpx.WriteError(w, err) {
+	write := func(ctx context.Context) error { return h.repo.OrgReplace(ctx, id, org) }
+	// A new billingProfileId moves every project that pays through the organization: settled on both profiles, with the hold
+	// a project move has (ProjectCloudOps.MoveOrganization).
+	if req.BillingProfileID != nil && h.projectCloud != nil && h.projectCloud.MoveOrganization != nil {
+		err = h.projectCloud.MoveOrganization(r.Context(), id, *req.BillingProfileID, write)
+	} else {
+		err = write(r.Context())
+	}
+	if httpx.WriteError(w, err) {
 		return
 	}
 	// UPDATE ORGANIZATION: record a field-level diff of the before/after snapshots.
@@ -489,6 +509,13 @@ func (h *Handler) organizationUpdateMemberRole(w http.ResponseWriter, r *http.Re
 	}
 	if err := h.repo.OrgUpdateMemberRole(r.Context(), id, userSub, req.Role); httpx.WriteError(w, err) {
 		return
+	}
+	// A demoted owner or admin must not keep admin-level control of the org's projects through the
+	// project OWNER memberships that role gave them.
+	if orgAdminRole(orgMemberRole(member)) && !orgAdminRole(req.Role) {
+		if err := h.repo.resetProjectOwnerships(r.Context(), id, userSub); httpx.WriteError(w, err) {
+			return
+		}
 	}
 	// TODO(audit): write an admin audit event recording the member's role change.
 	dto, err := h.orgToDto(r.Context(), org)

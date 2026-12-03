@@ -19,6 +19,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { cn } from "@/lib/utils"
 import { apiFetch } from "@/lib/api"
+import { roleLabel } from "@/lib/format"
 import { useProjectId } from "@/lib/hooks"
 import { useOrg } from "./MembersPage"
 
@@ -177,7 +178,7 @@ export default function RolesPage() {
           const role = row.original
           return (
             <span className="inline-flex items-center gap-2 font-medium">
-              {role.name}
+              {roleLabel(role.name)}
               {role.builtIn ? (
                 <Badge variant="secondary" className="gap-1 text-muted-foreground">
                   <Lock className="size-3" strokeWidth={1.5} /> Built-in
@@ -318,7 +319,7 @@ export default function RolesPage() {
               {!permissions?.length ? (
                 <p className="text-sm text-muted-foreground">Loading permission catalog…</p>
               ) : (
-                <div className="max-h-64 space-y-3 overflow-y-auto rounded-md border p-3">
+                <div className="max-h-64 space-y-3 overflow-y-auto border p-3">
                   {permGroups.map(([group, perms]) => (
                     <div key={group}>
                       <p className="text-eyebrow mb-1.5">{group}</p>

@@ -40,7 +40,7 @@ export default function SearchModal({
       title="Go to page"
       description="Jump to an admin page"
       showCloseButton={false}
-      className="glass-surface top-[20%] translate-y-0 sm:max-w-xl"
+      className="top-[20%] translate-y-0 gap-0 p-0 sm:max-w-xl"
       commandProps={{ className: "bg-transparent" }}
     >
       <CommandInput placeholder="Go to page…" aria-label="Go to page" />
@@ -67,7 +67,7 @@ export default function SearchModal({
           </CommandGroup>
         ))}
       </CommandList>
-      <div className="flex items-center gap-4 border-t px-3 py-2 text-xs text-muted-foreground">
+      <div className="flex items-center gap-4 border-t border-border-strong px-3 py-2 font-mono text-[0.6875rem] text-muted-foreground">
         <KbdGroup>
           <Kbd>↑</Kbd>
           <Kbd>↓</Kbd>

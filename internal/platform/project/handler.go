@@ -51,6 +51,10 @@ type Handler struct {
 	// forecaster projects the cost-info month-end forecast (SetForecaster; nil = forecast stays the
 	// current cost, flagged approximate).
 	forecaster billing.Forecaster
+	// billingMover wraps a move to another paying profile (billing_move.go; nil = the write alone).
+	billingMover BillingMover
+	// orgMover wraps an operator's change of the profile an organization pays with (billing_move.go; nil = the write alone).
+	orgMover OrganizationMover
 	// metadata reads the admin-configured instanceMetadataOption collection for the create-form
 	// metadata panel.
 	metadata *InstanceMetadataReader
@@ -96,6 +100,10 @@ type Handler struct {
 	// publicIPs allocates Proxmox public-NIC addresses (SetPublicIPs; nil = public
 	// NICs cannot attach).
 	publicIPs *PublicIPRepo
+	// idempotency remembers creates that carried an Idempotency-Key (SetIdempotency; nil = the header is ignored).
+	idempotency *pgdoc.Store
+	// pveReservations holds what building Proxmox servers take of their project's quota (SetPVEReservations).
+	pveReservations *PVEReservationRepo
 	// seeds holds Proxmox server seeds (SetSeeds; nil = user-data is refused).
 	seeds *SeedRepo
 	// csiGW gives new Kubernetes clusters block volumes through the CSI gateway (SetCSIGateway; nil = none, except
@@ -132,6 +140,9 @@ type Handler struct {
 	fnScheduler       bool
 	fnBillingExternal bool
 	fnTokens          fnTokens
+	// fnClock is the clock the reaper, the deploy sync, the proxy's activity route, the instance count's writer and
+	// the deletes decide on (fnNow): nil = the wall clock. Tests set it to run the jobs on a timeline of their own.
+	fnClock func() time.Time
 	// lbCerts holds the projects' TLS certificates, each sealed with lbCertKeys (SetLBCertificates; nil = no
 	// certificate is taken, and no tls or https listener is served).
 	lbCerts    *pgdoc.Store
@@ -540,7 +551,10 @@ func (h *Handler) changeBillingProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	proj.BillingProfileID = target.ID
-	if _, err := h.svc.SaveIfStatus(r.Context(), proj, expect); err != nil {
+	if err := h.moveBilling(r.Context(), proj.ID, func(ctx context.Context) error {
+		_, err := h.svc.SaveIfStatus(ctx, proj, expect)
+		return err
+	}); err != nil {
 		h.fail(w, err)
 		return
 	}
@@ -781,7 +795,12 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 // permission, returning the project on success. Centralizes the gate shared by
 // the mutating endpoints. On failure it has already written the response.
 func (h *Handler) project(w http.ResponseWriter, r *http.Request, u *user.User, permKey string) (*Project, bool) {
-	p, err := h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "id"))
+	return h.projectByID(w, r, u, chi.URLParam(r, "id"), permKey)
+}
+
+// projectByID is project for the routes that name the project in another path parameter.
+func (h *Handler) projectByID(w http.ResponseWriter, r *http.Request, u *user.User, id, permKey string) (*Project, bool) {
+	p, err := h.svc.GetProject(r.Context(), u.Sub, id)
 	if err != nil {
 		h.fail(w, err)
 		return nil, false
@@ -879,13 +898,30 @@ func (h *Handler) updateOrganization(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// A move takes the project, and what it costs, out of one organization and into another, so it
+	// is decided at the organization level on both sides. project:update on the project is not
+	// enough: a project OWNER holds it whatever their organization role, and could carry the
+	// organization's project off to an organization of their own. Leaving needs what deleting the
+	// project from the organization needs, arriving what creating one there needs.
+	if proj.OrganizationID != "" {
+		for _, perm := range []string{rbac.ProjectUpdate, rbac.ProjectDelete} {
+			if err := h.policy.RequireOrgPermission(r.Context(), u.Sub, proj.OrganizationID, perm); err != nil {
+				h.fail(w, err)
+				return
+			}
+		}
+	}
 	var req struct {
 		OrganizationID string `json:"organizationId"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
-	// Validate the user is a member of the TARGET org.
+	// Validate the user is a member of the TARGET org, and may create projects there.
 	target, err := h.orgSvc.GetOrganizationForUser(r.Context(), req.OrganizationID, u.Sub)
 	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	if err := h.policy.RequireOrgPermission(r.Context(), u.Sub, target.ID, rbac.ProjectCreate); err != nil {
 		h.fail(w, err)
 		return
 	}
@@ -927,9 +963,12 @@ func (h *Handler) updateOrganization(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	proj.OrganizationID = target.ID
-	proj.BillingProfileID = ""
-	if _, err := h.svc.SaveIfStatus(r.Context(), proj, expect); err != nil {
+	// The memberships move with it: only members of the target organization stay (MoveToOrganization). The
+	// billing mover bills the source up to the move and starts the target there, in the same transaction.
+	if err := h.moveBilling(r.Context(), proj.ID, func(ctx context.Context) error {
+		_, err := h.svc.MoveToOrganization(ctx, proj, target.ID, u.Sub, expect)
+		return err
+	}); err != nil {
 		h.fail(w, err)
 		return
 	}
@@ -941,11 +980,18 @@ func (h *Handler) getMembers(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// Membership check only (no extra permission gate).
+	// Names and email addresses of the members: for those who work in the project (cloud read) or
+	// manage its members, not for every role that happens to be on it.
 	proj, err := h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "id"))
 	if err != nil {
 		h.fail(w, err)
 		return
+	}
+	if !h.policy.HasProjectPermission(r.Context(), u.Sub, proj, rbac.ProjectManageMembers) {
+		if err := h.policy.RequireProjectPermission(r.Context(), u.Sub, proj, rbac.ProjectCloudResourceRead); err != nil {
+			h.fail(w, err)
+			return
+		}
 	}
 	members, err := h.svc.Members(r.Context(), proj)
 	if err != nil {

@@ -125,7 +125,7 @@ function SecretsEditor({
             const stored = names.includes(n)
             const state = changes[n] === null ? "will be removed" : n in changes ? (stored ? "will be replaced" : "new") : setAt?.[n] ? `set ${timeAgo(setAt[n])}` : ""
             return (
-              <li key={n} className="flex items-center gap-2 rounded-md border px-3 py-1.5 text-sm">
+              <li key={n} className="flex items-center gap-2 border px-3 py-1.5 text-sm">
                 <span className={changes[n] === null ? "font-mono text-xs line-through" : "font-mono text-xs"}>{n}</span>
                 <span className="flex-1 text-xs text-muted-foreground">{state}</span>
                 {changes[n] === null ? (
@@ -194,7 +194,7 @@ function RegistryEditor({
     <fieldset className="grid gap-2">
       <legend className="mb-2 text-sm font-medium">Private registry</legend>
       {stored && !change ? (
-        <div className="flex items-center gap-2 rounded-md border px-3 py-1.5 text-sm">
+        <div className="flex items-center gap-2 border px-3 py-1.5 text-sm">
           <span className={change === null ? "min-w-0 truncate font-mono text-xs line-through" : "min-w-0 truncate font-mono text-xs"}>{stored.server} · {stored.username}</span>
           <span className="flex-1 text-xs text-muted-foreground">{change === null ? "will be removed" : stored.setAt ? `set ${timeAgo(stored.setAt)}` : ""}</span>
           {change === null ? (
@@ -242,7 +242,7 @@ function Notes({ limits }: { limits: FunctionLimits }) {
           ["Cookies", `Every function of every project is served under ${parent}. Never set a cookie with that parent as its Domain: every other function would receive it. Leave the Domain attribute out, so a cookie stays with your function's own host.`],
           ["Secrets and logs", "A function can read its secrets, so it can print them, and what it prints is in its logs. Every member who can view this project's resources can read the logs, read-only members too. On the platform's cluster a secret is kept as a plain Kubernetes Secret. Where functions of several projects run on the same machines, a break-out of the sandbox runtime on a machine could read the secrets of the functions running there."],
         ].map(([term, text]) => (
-          <div key={term} className="grid content-start gap-1 rounded-md border p-3">
+          <div key={term} className="grid content-start gap-1 border p-3">
             <dt className="font-medium">{term}</dt>
             <dd className="text-xs text-muted-foreground">{text}</dd>
           </div>
@@ -802,7 +802,7 @@ function DetailDialog({
               ) : (
                 <ul className="grid max-h-96 gap-2 overflow-auto" aria-label="Deployments">
                   {(deployments.data ?? []).map((d) => (
-                    <li key={d.id} className="grid grid-cols-[1fr_auto] items-center gap-3 rounded-md border p-3">
+                    <li key={d.id} className="grid grid-cols-[1fr_auto] items-center gap-3 border p-3">
                       <div className="grid min-w-0 gap-1">
                         <span className="flex flex-wrap items-center gap-2 text-sm font-medium">
                           #{d.seq}
@@ -837,7 +837,7 @@ function DetailDialog({
               {logs.error ? (
                 <p className="text-sm text-destructive" role="alert">{(logs.error as Error).message}</p>
               ) : (
-                <pre className="max-h-96 min-h-24 overflow-auto rounded-md bg-muted p-3 font-mono text-xs whitespace-pre-wrap" aria-label="Function logs" tabIndex={0}>
+                <pre className="max-h-96 min-h-24 overflow-auto bg-muted p-3 font-mono text-xs whitespace-pre-wrap" aria-label="Function logs" tabIndex={0}>
                   {logs.isLoading ? "Loading…" : logs.data?.logs || "No log lines. An idle function has no running instance to read logs from."}
                 </pre>
               )}

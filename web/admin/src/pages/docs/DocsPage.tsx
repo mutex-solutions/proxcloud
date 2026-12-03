@@ -92,8 +92,8 @@ function SectionNav({ slug }: { slug: string }) {
                   aria-current={slug === p.slug ? "page" : undefined}
                   className={
                     slug === p.slug
-                      ? "block rounded-sm px-2 py-1 font-medium text-primary-text"
-                      : "block rounded-sm px-2 py-1 text-muted-foreground transition-colors hover:text-foreground"
+                      ? "block px-2 py-1 font-medium text-primary-text"
+                      : "block px-2 py-1 text-muted-foreground transition-colors hover:text-foreground"
                   }
                 >
                   {p.title}
@@ -134,12 +134,12 @@ export default function DocsPage() {
     // Theme class lives on <html> (lib/theme + the pre-paint script); this
     // wrapper only paints the tokens.
     <div className="min-h-screen bg-background text-foreground">
-      <header className="sticky top-0 z-10 flex h-[var(--navbar-height)] items-center gap-2.5 border-b bg-background/80 px-4 backdrop-blur md:px-6">
+      <header className="sticky top-0 z-10 flex h-[var(--navbar-height)] items-center gap-2.5 border-b bg-background px-4 md:px-6">
         <Link to="/docs" className="flex items-center gap-2.5">
           <span className="font-display text-lg font-semibold tracking-tight">
             ProxCloud<span className="text-primary">.</span>
           </span>
-          <span className="text-eyebrow rounded border px-1.5 py-0.5">admin docs</span>
+          <span className="text-eyebrow border px-1.5 py-0.5">admin docs</span>
         </Link>
         <div className="ml-auto flex items-center gap-1.5">
           <Button variant="ghost" size="sm" asChild>
@@ -162,7 +162,7 @@ export default function DocsPage() {
         </aside>
         <main className="min-w-0 flex-1 pb-16">
           {/* Mobile substitute for the hidden sidebar: same nav, disclosed. */}
-          <details className="group mb-6 rounded-lg border md:hidden">
+          <details className="group mb-6 border md:hidden">
             <summary className="flex cursor-pointer list-none items-center justify-between px-3 py-2 text-sm font-medium [&::-webkit-details-marker]:hidden">
               Browse docs
               <ChevronDown className="size-4 text-muted-foreground transition-transform group-open:rotate-180" aria-hidden="true" />
@@ -227,15 +227,15 @@ export default function DocsPage() {
                         {children}
                       </code>
                     ) : (
-                      <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[0.85em]" {...rest}>
+                      <code className="bg-muted px-1.5 py-0.5 font-mono text-[0.85em]" {...rest}>
                         {children}
                       </code>
                     ),
                   pre: (p) => (
-                    <pre className="my-4 overflow-x-auto rounded-lg border bg-muted/60 p-4 font-mono text-sm" {...p} />
+                    <pre className="my-4 overflow-x-auto border bg-muted/60 p-4 font-mono text-sm" {...p} />
                   ),
                   table: (p) => (
-                    <div className="my-4 overflow-x-auto rounded-lg border">
+                    <div className="my-4 overflow-x-auto border">
                       <table className="w-full border-collapse text-sm" {...p} />
                     </div>
                   ),
@@ -244,7 +244,7 @@ export default function DocsPage() {
                   ),
                   td: (p) => <td className="border-b px-3 py-2 align-top" {...p} />,
                   tr: (p) => <tr className="last:[&>td]:border-b-0" {...p} />,
-                  img: (p) => <img className="my-4 max-w-full rounded-lg border" loading="lazy" {...p} />,
+                  img: (p) => <img className="my-4 max-w-full border" loading="lazy" {...p} />,
                   hr: () => <hr className="my-8" />,
                 }}
               >
@@ -255,7 +255,7 @@ export default function DocsPage() {
                   {prev ? (
                     <Link
                       to={`/docs/${prev.slug}`}
-                      className="group rounded-lg border p-4 transition-colors hover:border-primary/40 hover:bg-muted/40"
+                      className="group border p-4 transition-colors hover:border-primary/40 hover:bg-muted/40"
                     >
                       <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
                         <ArrowLeft className="size-3.5 transition-transform group-hover:-translate-x-0.5" aria-hidden="true" />
@@ -269,7 +269,7 @@ export default function DocsPage() {
                   {next ? (
                     <Link
                       to={`/docs/${next.slug}`}
-                      className="group rounded-lg border p-4 text-right transition-colors hover:border-primary/40 hover:bg-muted/40"
+                      className="group border p-4 text-right transition-colors hover:border-primary/40 hover:bg-muted/40"
                     >
                       <span className="flex items-center justify-end gap-1.5 text-xs text-muted-foreground">
                         Next · {next.section}

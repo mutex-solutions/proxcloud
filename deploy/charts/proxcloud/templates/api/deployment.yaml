@@ -21,6 +21,8 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
+      # The API drains before it exits (values: api.shutdown): the kubelet must not kill it while it does.
+      terminationGracePeriodSeconds: {{ add (int .Values.api.shutdown.delaySeconds) (int .Values.api.shutdown.graceSeconds) 30 }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -149,6 +151,10 @@ spec:
               value: {{ .Values.api.jobs.pollInterval | quote }}
             - name: PROXCLOUD_JOBS_LEASE_DURATION
               value: {{ .Values.api.jobs.leaseDuration | quote }}
+            - name: PROXCLOUD_SERVER_SHUTDOWN_DELAY
+              value: {{ printf "%ds" (int .Values.api.shutdown.delaySeconds) | quote }}
+            - name: PROXCLOUD_SERVER_SHUTDOWN_GRACE
+              value: {{ printf "%ds" (int .Values.api.shutdown.graceSeconds) | quote }}
             {{- if .Values.api.billing }}
             {{- if .Values.api.billing.provider }}
             - name: PROXCLOUD_BILLING_PROVIDER
