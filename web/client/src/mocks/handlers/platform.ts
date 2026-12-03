@@ -124,6 +124,20 @@ on("GET /project-invites/:token", ({ params }) => ({
           expiresAt: new Date(Date.now() + 7 * 86400_000).toISOString(),
         },
 }))
+// Organization invitations as the invitee sees them; "missing" previews the not-found state.
+on("GET /organization-invites/mine", () => ({
+  data: pageFlag("invited")
+    ? [{ token: "tok-org", organizationId: "org-partner", organizationName: "Partner Labs", role: "ADMIN", expiresAt: new Date(Date.now() + 6 * 86400_000).toISOString() }]
+    : [],
+}))
+on("GET /organization-invites/:token", ({ params }) => ({
+  data:
+    params.token === "missing"
+      ? {}
+      : { email: mockProfile.email, organizationId: "org-partner", organizationName: "Partner Labs", role: "ADMIN", expiresAt: new Date(Date.now() + 6 * 86400_000).toISOString() },
+}))
+on("POST /organization-invites/accept/:token", () => ({ data: {} }))
+on("POST /organization-invites/decline/:token", () => ({ data: {} }))
 on("POST /project-invites/accept/:token", () => ({ data: {} }))
 on("POST /project-invites/decline/:token", () => ({ data: {} }))
 // Pending invitations as their inviter sees them, each with its link. prj-staging is a site without mail.

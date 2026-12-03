@@ -444,6 +444,19 @@ either, so the operator marks the address as verified in Keycloak
 An invitation made before v0.9.0 has no inviter stored: only a project admin
 sees it.
 
+Organization invitations (customer realm):
+
+| Call | Who | Answer |
+|---|---|---|
+| `POST /organizations/{id}/member` `{email, role, projectIds}` | `organization:manage_members`; for a role other than `MEMBER` also `organization:manage_roles` and a role within the caller's own (`OWNER` from an `OWNER` only) | `202` with the invitation: `id`, `email`, `role`, `expiresAt` (7 days), `mailConfigured`, `inviteUrl`. The same answer whether or not an account has the address. `projectIds` omitted: every project of the organization; listed: those, each a project of the organization (`400` otherwise) |
+| `GET /organization-invites/mine` | the invitee | the pending invitations of the caller's verified email: `token`, `organizationId`, `organizationName`, `role`, `expiresAt` |
+| `GET /organization-invites/{token}`, `POST /organization-invites/accept/{token}`, `POST /organization-invites/decline/{token}` | the invitee | accept and decline need an account whose email the identity provider has verified as the invited one. Accept is `403` when the sender can no longer give the role, and keeps the role of someone who is already a member |
+
+A new invitation to the same address replaces the organization's earlier one. Nobody is a
+member before they accept, so the member list shows only people who did. The operator
+console (`POST /api/v1/admin/organizations/{id}/member`) and the Admin API still add an
+account directly.
+
 Server power actions: `START`, `STOP`, `REBOOT` (asks the guest to restart) and
 `HARDREBOOT` (resets the VM without the guest's help, for a guest that hangs;
 the console offers it under More actions). `SHOW_CONSOLE_OUTPUT` answers an
