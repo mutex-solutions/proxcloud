@@ -68,7 +68,7 @@ Or name each one: `--app-host`, `--admin-host`, `--api-host`, `--auth-host`. Cre
 | TLS mode | Certificates | DNS records | Also needed |
 |---|---|---|---|
 | `acme-http` | Let's Encrypt, HTTP-01 | Public records to the host's public address | Port 80 reachable from the internet. Port 443 for your users |
-| `acme-dns-cloudflare` | Let's Encrypt, DNS-01 | Records in a Cloudflare zone, **DNS only** (not proxied). They may point to a private address: nothing has to reach the host from the internet | A Cloudflare API token with `Zone / DNS / Edit` on that zone. Outbound access from the host to Let's Encrypt, the Cloudflare API and the DNS resolvers `1.1.1.1` and `1.0.0.1` (port 53) |
+| `acme-dns-cloudflare` | Let's Encrypt, DNS-01 | Records in a Cloudflare zone, **DNS only** (not proxied). They may point to a private address: nothing has to reach the host from the internet | A Cloudflare API token with `Zone / DNS / Edit` on that zone. Outbound access from the host to Let's Encrypt, the Cloudflare API and, on port 53, the DNS resolvers `1.1.1.1` and `1.0.0.1` and the zone's Cloudflare name servers ([a network that answers DNS itself](#a-network-that-answers-dns-itself)) |
 | `internal` | A certificate for the four hostnames from this site's own CA, `portal-ca.crt` | Any records your users resolve (a LAN DNS server, or `hosts` files) | Every client trusts `portal-ca.crt` once: browsers, and the sandbox proxy as its portal CA. For a LAN |
 
 With `internal` the script makes a CA for this site at the first install (`portal-ca.crt` and its key
@@ -104,6 +104,35 @@ The Cloudflare token is read from `--cloudflare-token-file <file>`, from the env
 Traefik as a Docker secret file, never as a command argument or in `.env`. To replace it, run
 `install` with the new token, then `docker compose restart traefik-acme-dns-cloudflare`: Traefik
 reads the file when it starts.
+
+### A network that answers DNS itself
+
+With `acme-dns-cloudflare`, before Traefik asks Let's Encrypt to validate, it looks the challenge
+record up at the zone's authoritative name servers (Cloudflare's, `<name>.ns.cloudflare.com`), with
+queries that ask for no recursion. Some networks send every DNS query, to any address, to a resolver
+of their own (port 53 redirected, for example to an unbound), and that resolver refuses such queries.
+Then no certificate is issued, the portal serves Traefik's own certificate, and
+`docker compose logs traefik-acme-dns-cloudflare` shows:
+
+```text
+dns01: time limit exceeded: last error: authoritative nameservers: NS <name>.ns.cloudflare.com.:53 returned REFUSED
+```
+
+The best fix is the network's: let this host reach Cloudflare's name servers on port 53. Where that
+cannot be done, skip the look-up at the authoritative name servers:
+
+```sh
+./proxcloud-up.sh install --acme-dns-disable-ans-checks
+```
+
+It records `ACME_DNS_DISABLE_ANS_CHECKS=true` in `.env` and recreates Traefik with it, and Traefik asks
+for the missing certificates when it starts. A later `install` without the flag and every `upgrade`
+keep the setting; `--no-acme-dns-disable-ans-checks` turns the look-up on again. With it skipped,
+Traefik no longer sees when Cloudflare serves the record, so it waits a fixed 60 seconds after
+creating it (`ACME_DNS_DELAY_BEFORE_CHECKS=60s`, written with the setting) and then asks Let's
+Encrypt to validate. Asked at once, Let's Encrypt found no record yet ("NXDOMAIN looking up TXT for
+_acme-challenge..."), and each such failure counts against its rate limits. Let's Encrypt reads the
+record from Cloudflare over the internet, so the network's resolver does not stand in its way.
 
 ## Install
 
@@ -462,6 +491,8 @@ Written by the script; change them by re-running `install` with flags.
 | `HTTP_PORT`, `HTTPS_PORT` | Host ports. `URL_PORT` is derived (empty on 443) |
 | `ACME_EMAIL` | Let's Encrypt account email |
 | `ACME_CA_SERVER` | Optional, by hand: another ACME directory, for example Let's Encrypt staging |
+| `ACME_DNS_DISABLE_ANS_CHECKS` | `true` or `false`: `acme-dns-cloudflare` skips the look-up of the challenge record at the zone's authoritative name servers (`--acme-dns-disable-ans-checks`, `--no-acme-dns-disable-ans-checks`; [a network that answers DNS itself](#a-network-that-answers-dns-itself)) |
+| `ACME_DNS_DELAY_BEFORE_CHECKS` | Follows `ACME_DNS_DISABLE_ANS_CHECKS`: `60s` when it is `true`, else `0s` (no wait) |
 | `OPERATOR_EMAIL` | The first operator, once created |
 | `TEMPLATE_UPDATES_VM_ENABLED` | `true` or `false`: VM template updates (`--template-updates`, `--no-template-updates`) |
 | `JOBS_SCHEDULER_ENABLED` | `true` or `false`: the job scheduler (`--scheduler`, `--no-scheduler`) |
@@ -477,6 +508,7 @@ Written by the script; change them by re-running `install` with flags.
 |---|---|
 | The install stops at "Waiting for ..." | `docker compose ps -a`, then `docker compose logs <service>` |
 | The browser shows Traefik's self-signed certificate in an `acme-*` mode | The install does not wait for certificates. `docker compose logs traefik-<mode>`: the DNS record, port 80 (HTTP-01) or the Cloudflare token (DNS-01). Fix the cause first, then `docker compose restart traefik-<mode>` to try again: every failed attempt counts against the Let's Encrypt rate limits |
+| "authoritative nameservers: NS ... returned REFUSED" in the log of `traefik-acme-dns-cloudflare` | The network answers DNS itself and refuses look-ups at Cloudflare's name servers: [a network that answers DNS itself](#a-network-that-answers-dns-itself) |
 | "does not resolve on this host" (warning) | The hostname has no DNS record yet, as seen from this host. Create it before Let's Encrypt is asked again |
 | "already has containers, created from ..." or "the development stack" | The project name is in use on this host, see [Install](#install). Choose another `--project-name`; after moving this checkout, run `uninstall` and `install` once |
 | "the volume ..._postgres-data exists, but there is no .env" | The database of an earlier install is still there and its `.env` is not. Restore the `.env` (a copy is in every backup: `backups/env-<UTC time>`) |

@@ -272,6 +272,17 @@ class ComposeFileTests(unittest.TestCase):
         self.assertEqual(len(re.findall(r"(?m)^\s+ports:$", self.text)), 1)
         self.assertIn('traefik.http.services.api.loadbalancer.server.port: "8080"', self.text)
 
+    def test_the_dns_challenge_checks_the_authoritative_name_servers_unless_env_says_not_to(self):
+        # The look-up a network that answers port 53 itself refuses ("NS ... returned REFUSED"): Traefik's own
+        # default (checked) unless .env turns it off, and only on the DNS-01 Traefik.
+        self.assertEqual(re.findall(r"(?m)^      - --certificatesresolvers\.le\.acme\.dnschallenge\.propagation\.(.+)$", self.text),
+                         ["disableanschecks=${ACME_DNS_DISABLE_ANS_CHECKS:-false}",
+                          "delaybeforechecks=${ACME_DNS_DELAY_BEFORE_CHECKS:-0s}"])
+        self.assertEqual(self.text.count("ACME_DNS_DISABLE_ANS_CHECKS"), 1)
+        self.assertEqual(self.text.count("ACME_DNS_DELAY_BEFORE_CHECKS"), 1)
+        self.assertLess(self.text.index("  traefik-acme-dns-cloudflare:"), self.text.index("disableanschecks"))
+        self.assertLess(self.text.index("disableanschecks"), self.text.index("\n  postgres:"))
+
     def test_internal_traefik_serves_the_issued_certificate_for_every_hostname(self):
         # Without a default certificate Traefik makes its own at every start, which names none of the hostnames.
         text = (COMPOSE / "traefik-internal.yaml").read_text()
@@ -426,6 +437,11 @@ class ScriptDryRunTests(unittest.TestCase):
         self.assertEqual("acme.email=acme@example.com" in command, mode != "internal")
         self.assertEqual("httpchallenge.entrypoint=web" in command, mode == "acme-http")
         self.assertEqual("dnschallenge.provider=cloudflare" in command, mode == "acme-dns-cloudflare")
+        self.assertEqual("--certificatesresolvers.le.acme.dnschallenge.propagation.disableanschecks=false" in traefik["command"],
+                         mode == "acme-dns-cloudflare")
+        self.assertEqual("--certificatesresolvers.le.acme.dnschallenge.propagation.delaybeforechecks=0s" in traefik["command"],
+                         mode == "acme-dns-cloudflare")
+        self.assertNotIn("disableanschecks=true", command)
         self.assertEqual("secrets" in traefik, mode == "acme-dns-cloudflare")
         volumes = sorted((Path(v["source"]).name, v["target"]) for v in traefik["volumes"])
         if mode == "internal":
@@ -588,6 +604,50 @@ class ScriptDryRunTests(unittest.TestCase):
                 refused = install.run(command, flag, "--dry-run")
                 self.assertNotEqual(refused.returncode, 0)
                 self.assertIn("%s does not take %s" % (command, flag), refused.stderr)
+
+    def test_the_authoritative_name_server_check_is_switched_by_flag_and_kept(self):
+        dns = ("--tls", "acme-dns-cloudflare", "--acme-email", "acme@example.com")
+        env = {"CF_DNS_API_TOKEN": "render-only-token"}
+        flag = "--certificatesresolvers.le.acme.dnschallenge.propagation."
+        install = Install(self)
+
+        def step(*flags, expected):
+            # Off, Let's Encrypt would be asked at once and find no record yet (NXDOMAIN): a 60 s wait goes with it.
+            delay = "60s" if expected == "true" else "0s"
+            result = install.install(*BASE, *dns, *flags, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(read_env(install.dir)["ACME_DNS_DISABLE_ANS_CHECKS"], expected)
+            self.assertEqual(read_env(install.dir)["ACME_DNS_DELAY_BEFORE_CHECKS"], delay)
+            self.assertRegex(result.stdout, r"DNS-01 check +%s" % ("not at" if expected == "true" else "at"))
+            model = self.compose_model(install, "acme-dns-cloudflare")
+            if model is not None:
+                command = model["services"]["traefik-acme-dns-cloudflare"]["command"]
+                self.assertEqual([c for c in command if c.startswith(flag)],
+                                 [flag + "disableanschecks=" + expected, flag + "delaybeforechecks=" + delay])
+            install.adopt()
+
+        step(expected="false")  # off by default, and written
+        step("--acme-dns-disable-ans-checks", expected="true")
+        step(expected="true")  # a re-run without the flag keeps it
+        upgrade = install.run("upgrade", "v9.9.9", "--dry-run")
+        self.assertEqual(upgrade.returncode, 0, upgrade.stderr)
+        self.assertEqual(read_env(install.dir)["ACME_DNS_DISABLE_ANS_CHECKS"], "true")  # and so does an upgrade
+        self.assertEqual(read_env(install.dir)["ACME_DNS_DELAY_BEFORE_CHECKS"], "60s")
+        step("--no-acme-dns-disable-ans-checks", expected="false")
+        # Only the DNS-01 mode has the check, and only install takes the flag.
+        other = Install(self).install(*BASE, "--tls", "internal", "--acme-dns-disable-ans-checks")
+        self.assertNotEqual(other.returncode, 0)
+        self.assertIn("--acme-dns-disable-ans-checks belongs to --tls acme-dns-cloudflare", other.stderr)
+        for command in ("status", "upgrade", "backup"):
+            with self.subTest(command=command):
+                refused = install.run(command, "--acme-dns-disable-ans-checks", "--dry-run")
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn("%s does not take --acme-dns-disable-ans-checks" % command, refused.stderr)
+        (install.dir / ".env").write_text((install.dir / ".env").read_text().replace(
+            "ACME_DNS_DISABLE_ANS_CHECKS=false", "ACME_DNS_DISABLE_ANS_CHECKS=yes"))
+        bad = install.install(*BASE, *dns, env=env)
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("invalid ACME_DNS_DISABLE_ANS_CHECKS 'yes' in .env", bad.stderr)
 
     def test_the_scheduler_needs_a_release_after_v0_6_0(self):
         # Up to v0.6.0 the API also mounts its unauthenticated /debug/* job triggers on the management
