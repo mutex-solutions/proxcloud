@@ -49,16 +49,20 @@ know whether the server exists. With the header:
 
 | The key was… | Answer |
 |---|---|
-| never seen in this project | the create runs |
+| never seen in this project from this caller | the create runs |
 | used by a request that still runs | `409`, `Retry-After: 10`; nothing is created |
 | used by a create that succeeded, same body | the status of the first answer and the resource it created **as it is now**, with the response header `Idempotency-Replayed: true`; nothing is created |
 | used with a different body | `422` |
 | used by a create that failed | the create runs again (a failure frees the key) |
 | used by a create whose resource was deleted since | `409` |
 
-A key is kept per project for 24 hours after a successful create, and for 30 minutes when its request never
-finished (the API pod was restarted): until then a retry is answered `409`. What is stored is a hash of the key, a
-hash of the body, the status and the resource's id, never the body or the answer. A replay therefore answers the
+A key is the caller's: it is kept per project and per signed-in user (the token's issuer and subject), so another
+member of the project who sends the same key and body gets a create of their own, never the first member's resource
+(a keypair, which has no project, included). It is kept for 24 hours after a successful create, and for 30 minutes
+when its request never finished (the API pod was restarted): until then a retry is answered `409`. What is stored is
+a hash of the key, an HMAC-SHA256 of the body under a key derived from the platform's encryption key
+(`proxcloud.encryption.default.key`, so a server's `adminPass` in the body cannot be tested against what is stored),
+the status and the resource's id, never the body or the answer. A replay therefore answers the
 resource's row: a secret that a create shows once (a generated private key) is not shown again. Without the header
 a create behaves as before. A create body is at most 1 MiB (`413`).
 

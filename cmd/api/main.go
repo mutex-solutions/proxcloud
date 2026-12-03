@@ -412,8 +412,9 @@ func run() error {
 	projectH.SetPublicIPs(publicIPRepo)
 	// What a server that is still being built holds of its project's quota (pgdoc `pveQuotaReservation`).
 	projectH.SetPVEReservations(project.NewPVEReservationRepo(pg))
-	// Creates that carried an Idempotency-Key (pgdoc `cloudIdempotency`).
-	projectH.SetIdempotency(pg.C("cloudIdempotency"))
+	// Creates that carried an Idempotency-Key (pgdoc `cloudIdempotency`); their bodies' HMAC is keyed from the
+	// encryption key.
+	projectH.SetIdempotency(pg.C("cloudIdempotency"), cfg.Encryption.DefaultKey)
 	// Kamaji Managed Kubernetes — enables kamaji provisioning + the KUBERNETES_CLUSTER write
 	// surface (Application CRs on the provider's management cluster). The sync job's orphan sweep
 	// uses the same factory: it releases a deleted cluster's PVE tokens and addresses.
