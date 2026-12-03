@@ -33,6 +33,10 @@ install (default) is idempotent: it asks only for what is missing, keeps the sec
   --tls <mode>                 internal | acme-http | acme-dns-cloudflare
   --acme-email <e>             Let's Encrypt account email (acme modes)
   --cloudflare-token-file <f>  Cloudflare API token file, copied to ./cf-token (or CF_DNS_API_TOKEN)
+  --acme-dns-disable-ans-checks
+                               acme-dns-cloudflare: do not look the challenge record up at the zone's
+                               authoritative name servers, for a network that answers DNS itself and
+                               refuses those look-ups ("returned REFUSED"), and wait 60 s instead; off by default
   --operator-email <e>         first operator, created in Keycloak realm master
   --version <vX.Y.Z>           ProxCloud release of a first install (default: the pinned release).
                                Afterwards the release changes with: upgrade <version>.
@@ -51,7 +55,8 @@ install (default) is idempotent: it asks only for what is missing, keeps the sec
                                balancers) on <address>:8444, an IPv4 address of this host the platform
                                cluster's nodes reach; published there only, with a certificate the API makes
                                itself. Off by default. Needs ProxCloud v0.11.0 or later, or a dev-<sha> build
-  --no-template-updates, --no-scheduler, --no-managed-services, --no-cluster-gateway
+  --no-template-updates, --no-scheduler, --no-managed-services, --no-cluster-gateway,
+  --no-acme-dns-disable-ans-checks
                                turn one off again. Without its flag an option keeps the value in .env
 
 Common:
@@ -242,13 +247,14 @@ internal_tls() {
 # ---- docker ----
 # docker compose for this project. Compose lets the calling shell's environment win over .env, so
 # every name .env sets (and six more that would change the model) is dropped from it first: an
-# exported PROXCLOUD_VERSION or HTTP_PORT cannot start something else than .env says. The three
-# feature keys are named here because the .env of an install older than them does not have them:
+# exported PROXCLOUD_VERSION or HTTP_PORT cannot start something else than .env says. The
+# option keys are named here because the .env of an install older than them does not have them:
 # an exported JOBS_SCHEDULER_ENABLED must not start the billing timers on "upgrade".
 # PULL_VERSION is the one deliberate override (upgrade pulls before it writes .env).
 compose() {
   local drop=(-u COMPOSE_FILE -u COMPOSE_ENV_FILES -u ACME_CA_SERVER -u TEMPLATE_UPDATES_VM_ENABLED
-    -u JOBS_SCHEDULER_ENABLED -u PLATFORM_ENABLED -u CLUSTER_GATEWAY_ADDRESS) key
+    -u JOBS_SCHEDULER_ENABLED -u PLATFORM_ENABLED -u CLUSTER_GATEWAY_ADDRESS -u ACME_DNS_DISABLE_ANS_CHECKS
+    -u ACME_DNS_DELAY_BEFORE_CHECKS) key
   while IFS= read -r key; do
     drop+=(-u "$key")
   done < <(sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' "$ENV_FILE")
@@ -484,6 +490,7 @@ cmd_install() {
   # The gateway: an address sets it, --no-cluster-gateway ("off") clears it, nothing keeps .env's.
   CLUSTER_GATEWAY="$(first "$F_CLUSTER_GATEWAY" "$(env_get CLUSTER_GATEWAY_ADDRESS)")"
   [ "$CLUSTER_GATEWAY" != off ] || CLUSTER_GATEWAY=""
+  NO_ANS_CHECKS="$(first "$F_NO_ANS_CHECKS" "$(env_get ACME_DNS_DISABLE_ANS_CHECKS)" false)"
 
   ACME_EMAIL="$(first "$F_ACME_EMAIL" "${PROXCLOUD_ACME_EMAIL:-}" "$(env_get ACME_EMAIL)")"
   case "$TLS_MODE" in
@@ -559,6 +566,10 @@ cmd_install() {
 
   [ -z "$F_CF_TOKEN_FILE" ] || [ "$TLS_MODE" = acme-dns-cloudflare ] \
     || die "--cloudflare-token-file belongs to --tls acme-dns-cloudflare"
+  is_bool "$NO_ANS_CHECKS" \
+    || die "invalid ACME_DNS_DISABLE_ANS_CHECKS '$NO_ANS_CHECKS' in .env (true or false): pass --acme-dns-disable-ans-checks or --no-acme-dns-disable-ans-checks"
+  [ "$F_NO_ANS_CHECKS" != true ] || [ "$TLS_MODE" = acme-dns-cloudflare ] \
+    || die "--acme-dns-disable-ans-checks belongs to --tls acme-dns-cloudflare"
   if [ "$TLS_MODE" = acme-dns-cloudflare ]; then
     if [ -n "$F_CF_TOKEN_FILE" ]; then
       [ -r "$F_CF_TOKEN_FILE" ] || die "cannot read --cloudflare-token-file $F_CF_TOKEN_FILE"
@@ -620,6 +631,11 @@ EOF
   env_set TEMPLATE_UPDATES_VM_ENABLED "$TEMPLATE_UPDATES"
   env_set JOBS_SCHEDULER_ENABLED "$SCHEDULER"
   env_set PLATFORM_ENABLED "$MANAGED"
+  env_set ACME_DNS_DISABLE_ANS_CHECKS "$NO_ANS_CHECKS"
+  # Without the look-up lego asks Let's Encrypt at once and Let's Encrypt finds no record yet (NXDOMAIN): wait instead.
+  local delay=0s
+  [ "$NO_ANS_CHECKS" != true ] || delay=60s
+  env_set ACME_DNS_DELAY_BEFORE_CHECKS "$delay"
   # The gateway's publish, environment and certificate volume are one more Compose file; COMPOSE_FILE in .env
   # names the model's files, so every command of this script and a plain "docker compose" here agree.
   if [ -n "$CLUSTER_GATEWAY" ]; then
@@ -679,6 +695,11 @@ EOF
     echo "  Cluster gateway   on: https://$CLUSTER_GATEWAY:8444 for the platform cluster's nodes (--no-cluster-gateway turns it off)"
   else
     echo "  Cluster gateway   off (--cluster-gateway <address> turns it on)"
+  fi
+  if [ "$TLS_MODE" = acme-dns-cloudflare ] && [ "$NO_ANS_CHECKS" = true ]; then
+    echo "  DNS-01 check      not at the authoritative name servers, a 60 s wait instead (--no-acme-dns-disable-ans-checks checks there again)"
+  elif [ "$TLS_MODE" = acme-dns-cloudflare ]; then
+    echo "  DNS-01 check      at the authoritative name servers (--acme-dns-disable-ans-checks skips it)"
   fi
   cat <<EOF
 
@@ -776,7 +797,7 @@ esac
 DRY_RUN=0 ASSUME_YES=0 PURGE=0 POSITIONAL=""
 F_DOMAIN="" F_APP_HOST="" F_ADMIN_HOST="" F_API_HOST="" F_AUTH_HOST="" F_TLS="" F_ACME_EMAIL=""
 F_CF_TOKEN_FILE="" F_OPERATOR_EMAIL="" F_VERSION="" F_HTTP_PORT="" F_HTTPS_PORT="" F_PROJECT=""
-F_TEMPLATE_UPDATES="" F_SCHEDULER="" F_MANAGED="" F_CLUSTER_GATEWAY=""
+F_TEMPLATE_UPDATES="" F_SCHEDULER="" F_MANAGED="" F_CLUSTER_GATEWAY="" F_NO_ANS_CHECKS=""
 PROJECT="" URL_PORT="" TLS_MODE="" PULL_VERSION="" INSTALL_OPTIONS=""
 
 while [ $# -gt 0 ]; do
@@ -793,6 +814,8 @@ while [ $# -gt 0 ]; do
     --managed-services) F_MANAGED=true; INSTALL_OPTIONS="$INSTALL_OPTIONS $1"; shift; continue ;;
     --no-managed-services) F_MANAGED=false; INSTALL_OPTIONS="$INSTALL_OPTIONS $1"; shift; continue ;;
     --no-cluster-gateway) F_CLUSTER_GATEWAY=off; INSTALL_OPTIONS="$INSTALL_OPTIONS $1"; shift; continue ;;
+    --acme-dns-disable-ans-checks) F_NO_ANS_CHECKS=true; INSTALL_OPTIONS="$INSTALL_OPTIONS $1"; shift; continue ;;
+    --no-acme-dns-disable-ans-checks) F_NO_ANS_CHECKS=false; INSTALL_OPTIONS="$INSTALL_OPTIONS $1"; shift; continue ;;
     --*=*) set -- "${1%%=*}" "${1#*=}" "${@:2}"; continue ;;
     --*) [ $# -ge 2 ] || die "$1 needs a value" ;;
     *)
