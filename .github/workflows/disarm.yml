@@ -1,0 +1,62 @@
+name: disarm
+
+# A pull request whose merge is armed (auto-merge, or a place in the merge queue) merges by itself once the required
+# checks are green. GitHub keeps auto-merge on after a push by anyone with write access, so a commit pushed after the
+# review would merge unreviewed. On every new head of a pull request this workflow takes the arm off (auto-merge
+# disabled, and out of the merge queue) and says so in one comment; the reviewer arms it again only after reviewing
+# the new commits (docs/ci-release.md, "The merge flow"). A pull request that is not armed is left alone.
+#
+# pull_request_target runs this file as it is on main, with a token of the base repository, for pull requests from
+# forks too. So it checks nothing out and runs no file of the pull request: its only inputs are the pull request's
+# number and head commit, passed through the environment, never spliced into the script.
+on:
+  pull_request_target:
+    types: [synchronize]
+
+permissions:
+  pull-requests: write
+
+concurrency:
+  group: disarm-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  disarm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Take the arm off and say so
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          state="$(gh api graphql -F owner="${GH_REPO%%/*}" -F name="${GH_REPO#*/}" -F number="$NUMBER" -f query='
+            query($owner: String!, $name: String!, $number: Int!) {
+              repository(owner: $owner, name: $name) {
+                pullRequest(number: $number) { id autoMergeRequest { enabledAt } isInMergeQueue }
+              }
+            }' --jq '.data.repository.pullRequest | [.id, (.autoMergeRequest != null), .isInMergeQueue] | @tsv')"
+          read -r id armed queued <<< "$state"
+          if [ "$armed" != true ] && [ "$queued" != true ]; then
+            echo "pull request #$NUMBER is not armed: nothing to do"
+            exit 0
+          fi
+          done="" failed=0
+          if [ "$armed" = true ]; then
+            gh pr merge "$NUMBER" --disable-auto
+            done="auto-merge is disabled"
+          fi
+          if [ "$queued" = true ]; then
+            if gh api graphql -F id="$id" -f query='mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { clientMutationId } }' >/dev/null; then
+              done="${done:+$done, and }the pull request is out of the merge queue"
+            else
+              done="${done:+$done, but }the pull request could NOT be taken out of the merge queue: remove it by hand"
+              failed=1
+            fi
+          fi
+          gh pr comment "$NUMBER" --body "A new commit (${HEAD_SHA}) arrived on this pull request while its merge was armed: ${done}. A commit pushed after the review merges only once a reviewer has reviewed it and armed the merge again (docs/ci-release.md, \"The merge flow\")."
+          exit "$failed"

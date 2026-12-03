@@ -55,7 +55,7 @@ class ClassifyTests(unittest.TestCase):
 
     def test_docs_that_tests_read_run_those_tests_and_no_image(self):
         for path, jobs in (("CHANGELOG.md", {"go_test", "installer"}),
-                           ("docs/releases/v0.9.0.md", {"installer"}),
+                           ("docs/releases/v0.9.0.md", {"installer", "go_guest"}),  # a release pull request
                            ("docs/proxmox-permissions.md", {"go_test"}),
                            ("docs/vm-artifact-publishing.md", {"go_test"}),
                            ("docs/billing.md", {"go_test"})):
@@ -92,8 +92,25 @@ class ClassifyTests(unittest.TestCase):
     def test_go_modules_reach_every_go_build(self):
         for path in ("go.mod", "go.sum"):
             got = run(path)
-            self.assertEqual(got["jobs"], {"go_test", "installer", "template_images"})
+            self.assertEqual(got["jobs"], {"go_test", "go_guest", "installer", "template_images"})
             self.assertEqual(got["scan"], ["filesystem", "api", "sandbox-proxy", "sandbox-runtime", "sandbox-import"])
+
+    def test_guest_tests_only_for_what_they_drive(self):
+        # The real-guest load balancer tests (job go-guest) run on a pull request for the appliance code, the guest
+        # agent calls it runs through, their own files and images, the Go modules, and a release pull request.
+        for path in ("internal/cloud/pve/lb.go", "internal/cloud/pve/lblvs.go", "internal/cloud/pve/lbtls_test.go",
+                     "internal/cloud/pve/lbcerttest/lbcerttest.go", "internal/cloud/pve/lbguesttest/lbguesttest.go",
+                     "internal/cloud/pve/agent.go", "test/integration/lb_udp_test.go", "test/integration/lb_guest_test.go",
+                     "test/integration/images/debian-trixie.Dockerfile", "go.mod", "go.sum", "docs/releases/v0.14.0.md"):
+            self.assertIn("go_guest", run(path)["jobs"], path)
+        for path in ("internal/cloud/pve/qemu.go", "internal/cloud/pve/agent_test.go", "internal/cloud/lbgw/gateway.go",
+                     "internal/platform/project/e2b.go", "test/integration/sandbox_test.go", "cmd/lb-controller/main.go",
+                     "web/client/src/pages/network/LoadBalancersPage.tsx", "CHANGELOG.md", "docs/ci-release.md",
+                     "deploy/platform/platform-bom.yaml", "installer/playbooks/site.yml"):
+            self.assertNotIn("go_guest", run(path)["jobs"], path)
+        self.assertEqual(run("internal/platform/project/e2b.go")["out"]["go_guest"], "false")
+        self.assertEqual(run(".github/workflows/test.yml")["out"]["go_guest"], "true")  # a full run
+        self.assertEqual(run("Makefile")["out"]["go_guest"], "true")  # unknown path: a full run
 
     def test_node_lockfile(self):
         got = run("web/client/package-lock.json")
@@ -319,10 +336,25 @@ class DetectTests(unittest.TestCase):
 
     def test_other_events_run_everything(self):
         head = self.git("rev-parse", "HEAD").strip()
-        for event in ("push", "schedule", "workflow_dispatch", "merge_group", ""):
+        for event in ("push", "schedule", "workflow_dispatch", "pull_request_target", ""):
             out = self.detect(head, head, event)
             self.assertEqual((out["full"], out["not_run"]), ("true", ""), event)
             self.assertEqual(len(json.loads(out["images"])), 5)
+
+    def test_merge_group_follows_its_diff_but_runs_every_go_test(self):
+        base = self.git("rev-parse", "HEAD").strip()
+        head = self.commit({"web/client/a.ts": "queued"})
+        out = self.detect(base, head, "merge_group")
+        self.assertEqual((out["go_test"], out["go_guest"], out["full"]), ("true", "true", "false"))
+        self.assertEqual((out["spa_smoke"], out["template_images"]), ('["client"]', "false"))
+        self.assertEqual([leg["image"] for leg in json.loads(out["scan"])], ["filesystem", "web-client"])
+        self.assertIn("the merge queue runs every Go test", out["reason"])
+        # The same diff on a pull request selects no Go job.
+        pull = self.detect(base, head)
+        self.assertEqual((pull["go_test"], pull["go_guest"]), ("false", "false"))
+        # A merge group whose diff cannot be computed runs everything, as a pull request does.
+        broken = self.detect("", head, "merge_group")
+        self.assertEqual((broken["full"], broken["template_images"], broken["go_guest"]), ("true", "true", "true"))
 
 
 class GateTests(unittest.TestCase):
