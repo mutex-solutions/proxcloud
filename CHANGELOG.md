@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **An `Idempotency-Key` is the caller's, and the body is kept as an HMAC** (refs #585). The key was remembered per
+- **An `Idempotency-Key` is the caller's, and the body is kept as an HMAC** (#639, refs #585). The key was remembered per
   project: two members of a project who sent the same key and body shared one record, and for a keypair (a user's
   resource, with no project) the second member was answered with the first member's keypair row and got no keypair of
   their own. The key is now remembered per project and caller (the token's issuer and subject). The body was kept as a
