@@ -30,28 +30,57 @@ To spread inbound traffic across several servers behind one address, use a [load
 
 ## Firewalling with security groups
 
-**Network → Security groups** are the firewalls around your servers. Each group is a list of rules that allow **inbound** traffic: a protocol, a destination port or port range, and the source address range. Attach one or more groups to a server; inbound traffic that no rule allows is dropped, and replies to connections the server opened need no rule. Every project starts with a default group. A common first rule is allowing SSH (port 22) from your own address.
+**Network → Security groups** are the firewalls around your servers. Each group is a list of rules that allow traffic: **inbound** rules say what may reach the group's servers, **outbound** rules what they may reach. Attach one or more groups to a server; inbound traffic that no rule allows is dropped, and replies to connections the server opened need no rule. Every project starts with a default group. A common first rule is allowing SSH (port 22) from your own address.
+
+A group has a name and an optional one-line **description**, given when it is created and shown in the list; it cannot be changed later.
 
 A group named `k8s-<cluster id>` belongs to a Kubernetes cluster and firewalls its nodes ([Kubernetes](/docs/guides/kubernetes), "Firewall around the nodes"). You may change its rules; you cannot delete it or attach it to a server, and you cannot attach your own groups to a cluster's nodes.
 
-What a security group does not do:
+**Limits.** A project holds up to 10 security groups and 100 rules in them, unless your operator set other numbers for it. The `default` group and a cluster's group are the platform's and are not counted. A create or a rule beyond the limit is refused, and the dialog says so (`Quota exceeded for securityGroupRules: 100 in use, 1 requested, limit 100`); nothing is changed. Every project's rules end up in one firewall file of the site, which is why the number is bounded.
 
-- **It does not filter outbound traffic.** A server may open any outbound connection. The API accepts a rule with direction `egress` and the console lists it as such, but it restricts nothing; the API's answer says so.
-- **There are no deny rules, no rule order, no logging and no rule that names another group as the source.** The API refuses a rule that asks for one of these instead of storing a wider rule than you asked for.
+The rule form asks for:
 
-The rule form asks for a **protocol** from a list (TCP, UDP, SCTP, ICMP, GRE, ESP, AH, or any), a **port** or port range for the protocols that have ports, the **source** as a CIDR (empty for anywhere), and an optional **description**, shown in the rule list. The direction is always ingress. The pencil on a rule opens the same form on that rule. Saving an edit is one action: the changed rule is added and then the old one is removed, so the traffic the rule allows is not interrupted. If someone else changes the group in between, you are told that both rules are there; delete the old one. A rule your operator made in Proxmox with settings this form does not have (a deny, a source port, a list of ports, a macro) cannot be edited here: the edit is refused, because it would lose those settings. Delete it and add a new rule instead.
+- the **direction**: inbound or outbound;
+- a **protocol** from a list: TCP, UDP, SCTP, ICMP, GRE, ESP, AH, IP in IP, OSPF, UDP-Lite, or any;
+- a **port** or port range, for TCP, UDP and SCTP: the destination port;
+- for ICMP, an **ICMP type**: every type, or one of echo request (ping), echo reply, destination unreachable, fragmentation needed, time exceeded and timestamp request. "Echo request" alone lets ping in and nothing else of ICMP;
+- the **source** of an inbound rule, or the **destination** of an outbound one: an IPv4 range such as `203.0.113.0/24` or one address (empty for anywhere), or **the servers of a security group** (below);
+- an optional one-line **description**, shown in the rule list.
 
-With no group ticked when you create a server, the group `default` applies. Unless you changed it, `default` allows traffic only from your project's own networks: nothing from outside reaches the server until a group allows it.
+The pencil on a rule opens the same form on that rule. Saving an edit is one action: the changed rule is added and then the old one is removed, so the traffic the rule allows is not interrupted. The edit sends the whole rule again, its ICMP type and its group included. If someone else changes the group in between, you are told that both rules are there; delete the old one.
 
-A rule's fields are checked before it is stored: the protocol is `tcp`, `udp`, `sctp`, `icmp`, `gre`, `esp` or `ah` (empty for any); a port range needs `tcp`, `udp` or `sctp` and ports from 1 to 65535; the remote is a CIDR such as `203.0.113.0/24` or a single address (empty for anywhere).
+The list shows each rule as the firewall holds it. A rule your operator made in Proxmox can be something this form does not make: a **Drop** or **Reject** in the Action column, a rule **switched off** (it filters nothing), a macro, a source port, a list of ports, a protocol given as a number, or a limit to one address on the server's side. Such a rule can be deleted here, not edited: the edit would lose those settings, so the pencil is greyed out. Delete it and add a new rule instead.
 
-If someone else changes the group while you have its page open, deleting a rule from your page answers that the rules have changed and reloads the list; delete the rule again from the current list. Nothing is deleted by the refused attempt.
+### Rules by group
+
+A rule's source or destination can be **the servers of a security group** of your project, the same group included: "the servers of `web` may reach port 5432 of the servers of `db`". The rule follows the group: a server that joins it, leaves it or is replaced needs no change to the rule. Pick **The servers of a security group** under Source (or Destination) and choose the group.
+
+This works only on **networks whose addresses the platform assigns** (networks without DHCP: VLAN and EVPN zones, and simple zones without DHCP). There each server is known by the one address the platform gave it, and its own firewall keeps it from sending from any other. On a network with DHCP, which is what a site makes by default, a neighbour on the network can send from a member's address, so nothing there can be let in by membership. The form names the networks of your project that qualify. A rule by group is refused while a server of the named group sits on a network with DHCP, and the message names the server; attaching such a server to a group that a rule names is refused the same way. A server's public address is never a member: a rule by group matches its private address. A group cannot be deleted while a rule of another group names it.
+
+### Outbound traffic of a server
+
+By default a server may open any outbound connection, and the outbound rules of its groups restrict nothing on it. A server's **Security** tab has the switch **Filter outbound traffic**:
+
+- **Off** (open, the default): the server can send to any address.
+- **On** (filtered): the server reaches only what the outbound rules of its security groups name, plus DNS to the resolver it was given. Port 53 to any other address stays closed.
+
+**DNS answers every name.** A filtered server can still look any name up, and data can leave inside DNS lookups: the filter is not proof against that. Networks are IPv4 only, and no IPv6 leaves a server.
+
+The platform checks every filtered server on each sync (every 15 minutes). A server found open (restored from a backup taken before the switch, or changed by hand in Proxmox) is filtered again in the same pass, and its Security tab says so until the next check confirms it. A snapshot rollback keeps the filter. The answer to a saved outbound rule says on how many of the group's servers it is enforced ("Enforced on 1 of 3 servers that use this group").
+
+The switch cannot be turned on for a Kubernetes cluster's worker or a load balancer's server, and not while the site's firewall is not enforcing (below). Turning it off is never refused. Through the API: the server action `SET_EGRESS_POLICY` with `egressPolicy` `allow` or `deny`, or `egressPolicy` at the server's create.
+
+### When the site's firewall is not enforcing
+
+Security groups and the outbound filter are enforced by the Proxmox VE cluster firewall, which is switched on for a server before its first boot. If your operator's site stops enforcing it (the firewall switched off, or a node that applies no change), the security group pages and the server pages show a banner: **This site's firewall is not enforcing**. While it shows, no rule and no filter is applied, so traffic they should stop reaches your servers. Groups and servers can still be changed and the rules apply again once the firewall is back; ask your operator.
 
 ![A security group with an SSH rule](/docs-img/security-group-rules.png)
 
 *Illustration: current console UI with synthetic demo data; no live cloud operation was performed.*
 
-Security groups are enforced by the Proxmox VE cluster firewall, which is switched on for a server before its first boot.
+What a security group does not do: there are no deny rules, no rule order and no logging. The API refuses a rule that asks for one of these instead of storing a wider rule than you asked for. If someone else changes the group while you have its page open, deleting a rule from your page answers that the rules have changed and reloads the list; delete the rule again from the current list. Nothing is deleted by the refused attempt.
+
+With no group ticked when you create a server, the group `default` applies. Unless you changed it, `default` allows traffic only from your project's own networks: nothing from outside reaches the server until a group allows it.
 
 ## Subnets and routing
 

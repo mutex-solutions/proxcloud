@@ -1,0 +1,137 @@
+//go:build integration
+
+package syncjob
+
+import (
+	"context"
+	"encoding/hex"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sort"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/project"
+	"github.com/testcontainers/testcontainers-go"
+	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
+)
+
+func sweepPG(t *testing.T) *pgdoc.DB {
+	t.Helper()
+	ctx := context.Background()
+	p, err := tcpostgres.Run(ctx, "postgres:17-alpine", tcpostgres.WithDatabase("sweep"), tcpostgres.WithUsername("sweep"), tcpostgres.WithPassword("sweep"), tcpostgres.BasicWaitStrategies())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = testcontainers.TerminateContainer(p) })
+	dsn, err := p.ConnectionString(ctx, "sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := pgdoc.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close(context.Background()) })
+	return db
+}
+
+// staleBuildPVE is a cluster with one unfinished create, vm 500 in project p1's pool, older than any create can be.
+// destroyed runs once, when the poll of the destroy's task answers that it finished.
+func staleBuildPVE(t *testing.T, destroyed func()) *pve.Service {
+	t.Helper()
+	name := "pc-build-" + strconv.FormatInt(time.Now().Add(-pve.BuildingGrace()-time.Minute).Unix(), 10) + "-" + hex.EncodeToString([]byte("sweep!"))
+	const stopUPID, deleteUPID = "UPID:pve1:0:0:0:qmstop:500:u:", "UPID:pve1:0:0:0:qmdestroy:500:u:"
+	var once sync.Once
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api2/json/cluster/resources":
+			fmt.Fprintf(w, `{"data":[{"id":"qemu/500","type":"qemu","vmid":500,"node":"pve1","pool":"pc-p1","name":%q}]}`, name)
+		case "GET /api2/json/nodes/pve1/qemu/500/config":
+			fmt.Fprintf(w, `{"data":{"name":%q}}`, name)
+		case "POST /api2/json/nodes/pve1/qemu/500/status/stop":
+			fmt.Fprintf(w, `{"data":%q}`, stopUPID)
+		case "DELETE /api2/json/nodes/pve1/qemu/500":
+			fmt.Fprintf(w, `{"data":%q}`, deleteUPID)
+		case "GET /api2/json/nodes/pve1/tasks/" + stopUPID + "/status":
+			fmt.Fprint(w, `{"data":{"status":"stopped","exitstatus":"OK"}}`)
+		case "GET /api2/json/nodes/pve1/tasks/" + deleteUPID + "/status":
+			once.Do(destroyed)
+			fmt.Fprint(w, `{"data":{"status":"stopped","exitstatus":"OK"}}`)
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprintf(w, `{"errors":{"path":"no fake for %s %s"}}`, r.Method, r.URL.Path)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c, err := pve.New(pve.Config{APIURL: srv.URL, TokenID: "portal@pve!sweep", Secret: "key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &pve.Service{C: c, ServiceID: "s", PoolPrefix: "pc-"}
+}
+
+// A swept build's addresses are freed right after its destroy, whatever happens to the sync's context then, and only
+// the project's allocations of that vmid from before the destroy: a new create may hold the vmid by then.
+func TestSweptBuildAddressesFreedRightAfterTheDestroy(t *testing.T) {
+	db := sweepPG(t)
+	ips := project.NewPublicIPRepo(db)
+	col := db.C("pvePublicIp")
+	if err := col.Ensure(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	hourAgo := time.Now().UTC().Add(-time.Hour)
+	alloc := func(projectID, network, ip, nic string, at time.Time) project.PublicIP {
+		return project.PublicIP{ID: "s/" + network + "/" + ip, ServiceID: "s", NetworkID: network, IP: ip, Prefix: 24, ProjectID: projectID, ServerID: "500", NIC: nic, BeforeRow: nic == "net1", CreatedAt: &at}
+	}
+	insert := func(a project.PublicIP) {
+		if _, err := col.InsertOne(context.Background(), a); err != nil {
+			t.Error(err)
+		}
+	}
+	left := func() string {
+		held, err := ips.ForServer(context.Background(), "s", "500")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, a := range held {
+			out = append(out, a.ProjectID+" "+a.IP)
+		}
+		sort.Strings(out)
+		return fmt.Sprint(out)
+	}
+	run := func(t *testing.T, destroyed func(cancel context.CancelFunc)) {
+		t.Helper()
+		if _, err := col.DeleteMany(context.Background(), pgdoc.M{}); err != nil {
+			t.Fatal(err)
+		}
+		insert(alloc("p1", "v1", "10.0.0.5", "net0", hourAgo))      // the build's address on its vnet
+		insert(alloc("p1", "pub", "198.51.100.5", "net1", hourAgo)) // a public NIC plugged during its build
+		insert(alloc("p2", "v2", "10.0.1.5", "net0", hourAgo))      // not this project's
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		s := staleBuildPVE(t, func() { destroyed(cancel) })
+		j := New(nil, nil, nil, nil).WithPublicIPInventory(ips)
+		j.removeStaleBuilds(ctx, s, &project.Project{ID: "p1"}, &externalservice.ExternalService{ID: "s"})
+	}
+
+	t.Run("the sync's context ends right after the destroy", func(t *testing.T) {
+		run(t, func(cancel context.CancelFunc) { cancel() })
+		if got := left(); got != "[p2 10.0.1.5]" {
+			t.Fatalf("allocations of vm 500 left = %s, want only p2's: the destroyed build's addresses stay held", got)
+		}
+	})
+	t.Run("a new create takes the vmid once the destroy is done", func(t *testing.T) {
+		run(t, func(context.CancelFunc) { insert(alloc("p1", "v1", "10.0.0.6", "net0", time.Now().UTC())) })
+		if got := left(); got != "[p1 10.0.0.6 p2 10.0.1.5]" {
+			t.Fatalf("allocations of vm 500 left = %s, want the new create's and p2's", got)
+		}
+	})
+}

@@ -208,6 +208,42 @@ func TestCreateServerGrowAndStart(t *testing.T) {
 			t.Fatalf("a disk larger than the flavor's was resized: %v", err)
 		}
 	})
+	// The template's disk counts as 4 GiB when rounded up, and is 3.5 GiB: it is grown to the 4 GiB asked for.
+	t.Run("a part of a GiB short", func(t *testing.T) {
+		b := &buildCluster{disk: "local-zfs:vm-500-disk-0,size=3584M"}
+		var resized []url.Values
+		grow := func(w http.ResponseWriter, r *http.Request) {
+			_ = r.ParseForm()
+			b.mu.Lock()
+			resized = append(resized, r.PostForm)
+			b.mu.Unlock()
+			fmt.Fprint(w, `{"data":"UPID:pve1:0:0:0:qmop:500:u:"}`)
+		}
+		req := buildReq
+		req.Spec.DiskGb = 4
+		if _, err := b.service(t, fakeRoutes{"PUT " + vm + "/resize": grow}).CreateServer(context.Background(), req); err != nil {
+			t.Fatal(err)
+		}
+		if len(resized) != 1 || resized[0].Get("disk") != "scsi0" || resized[0].Get("size") != "4G" {
+			t.Fatalf("resizes = %v, want scsi0 grown to 4G", resized)
+		}
+	})
+	t.Run("as large to the byte", func(t *testing.T) {
+		b := &buildCluster{disk: "local-zfs:vm-500-disk-0,size=20480M"}
+		if _, err := b.service(t, fakeRoutes{"PUT " + vm + "/resize": refuse}).CreateServer(context.Background(), buildReq); err != nil {
+			t.Fatalf("a disk of exactly the flavor's size was resized: %v", err)
+		}
+	})
+	// A size whose bytes overflow int64 must not wrap below the disk and skip the grow.
+	t.Run("too large to count in bytes", func(t *testing.T) {
+		b := &buildCluster{disk: "local-zfs:vm-500-disk-0,size=10G"}
+		req := buildReq
+		req.Spec.DiskGb = 1<<33 + 4
+		_, err := b.service(t, fakeRoutes{"PUT " + vm + "/resize": refuse}).CreateServer(context.Background(), req)
+		if err == nil || !strings.Contains(err.Error(), "grow root disk") || b.deleted != 1 {
+			t.Fatalf("err = %v, deleted %d: want the create failed and the VM destroyed", err, b.deleted)
+		}
+	})
 	t.Run("start refused", func(t *testing.T) {
 		b := &buildCluster{disk: "local-zfs:vm-500-disk-0,size=20G"}
 		cr, err := b.service(t, fakeRoutes{"POST " + vm + "/status/start": refuse}).CreateServer(context.Background(), buildReq)
@@ -340,6 +376,11 @@ func TestResolveVMRefusesABuild(t *testing.T) {
 // The sweep destroys what a create left unfinished once no create can still be at work on it, and nothing else.
 func TestRemoveStaleBuilds(t *testing.T) {
 	old := newBuildName(time.Now().Add(-buildingGrace - time.Minute))
+	sweep := func(s *Service, projectID string) ([]int, error) {
+		var removed []int
+		err := s.RemoveStaleBuilds(context.Background(), projectID, func(vmid int, _ time.Time) { removed = append(removed, vmid) })
+		return removed, err
+	}
 	for _, c := range []struct {
 		name    string
 		vmName  string
@@ -354,7 +395,7 @@ func TestRemoveStaleBuilds(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			b := &buildCluster{name: c.vmName, lock: c.lock}
-			removed, err := b.service(t, nil).RemoveStaleBuilds(context.Background(), "p1")
+			removed, err := sweep(b.service(t, nil), "p1")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -366,21 +407,41 @@ func TestRemoveStaleBuilds(t *testing.T) {
 	t.Run("renamed while the sweep looked: the create finished", func(t *testing.T) {
 		b := &buildCluster{name: old}
 		s := b.service(t, fakeRoutes{"GET /api2/json/nodes/pve1/qemu/500/config": say(`{"data":{"name":"web-1"}}`)})
-		if removed, _ := s.RemoveStaleBuilds(context.Background(), "p1"); len(removed) != 0 || b.deleted != 0 {
+		if removed, _ := sweep(s, "p1"); len(removed) != 0 || b.deleted != 0 {
 			t.Fatalf("removed = %v, destroys = %d", removed, b.deleted)
 		}
 	})
 	t.Run("another project's pool", func(t *testing.T) {
 		b := &buildCluster{name: old}
-		if removed, _ := b.service(t, nil).RemoveStaleBuilds(context.Background(), "p2"); len(removed) != 0 || b.deleted != 0 {
+		if removed, _ := sweep(b.service(t, nil), "p2"); len(removed) != 0 || b.deleted != 0 {
 			t.Fatalf("removed = %v, destroys = %d", removed, b.deleted)
 		}
 	})
 	t.Run("a destroy that is not confirmed is reported and tried again", func(t *testing.T) {
 		b := &buildCluster{name: old}
-		removed, err := b.service(t, fakeRoutes{"DELETE /api2/json/nodes/pve1/qemu/500": refuse}).RemoveStaleBuilds(context.Background(), "p1")
+		removed, err := sweep(b.service(t, fakeRoutes{"DELETE /api2/json/nodes/pve1/qemu/500": refuse}), "p1")
 		if err == nil || len(removed) != 0 {
 			t.Fatalf("removed = %v, err = %v", removed, err)
+		}
+	})
+	t.Run("the caller hears of each destroy at once, with a time from before it", func(t *testing.T) {
+		b := &buildCluster{name: old}
+		var destroyedAt time.Time
+		routes := b.routes()
+		destroy := routes["DELETE /api2/json/nodes/pve1/qemu/500"]
+		s := b.service(t, fakeRoutes{"DELETE /api2/json/nodes/pve1/qemu/500": func(w http.ResponseWriter, r *http.Request) {
+			destroyedAt = time.Now()
+			destroy(w, r)
+		}})
+		calls := 0
+		err := s.RemoveStaleBuilds(context.Background(), "p1", func(vmid int, began time.Time) {
+			calls++
+			if vmid != 500 || b.deleted != 1 || !began.Before(destroyedAt) {
+				t.Errorf("vmid %d after %d destroys, began %v, destroy at %v", vmid, b.deleted, began, destroyedAt)
+			}
+		})
+		if err != nil || calls != 1 {
+			t.Fatalf("calls = %d, err = %v", calls, err)
 		}
 	})
 }

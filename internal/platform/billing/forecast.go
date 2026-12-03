@@ -358,14 +358,10 @@ func ProjectMonthEnd(bills []pricing.Bill, in ForecastInput, now time.Time) *For
 			end = res.EndsAt.UTC()
 		}
 		item := items[itemKey{res.ResourceID, res.ResourceType}]
-		net := decimal.Zero
-		if item != nil {
-			net = item.NetAmount
-		}
 		added := decimal.Zero
 		for _, rate := range sortedRates(res.Rates) {
 			units := unitsLeft(rate.TimeUnit, item, res.CreatedAt, res.ChargeFrom, monthStart, now, end)
-			add, held := pricing.ProjectedAccrual(in.Billing, rate.TimeUnit, rate.Results, item, net.Add(added), units, res.VariableRate)
+			add, held := pricing.ProjectedAccrual(in.Billing, rate.TimeUnit, rate.Results, item, units, res.VariableRate)
 			if held {
 				mark(f.reasons, res.ProjectID, ForecastUsage)
 			}
