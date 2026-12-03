@@ -33,8 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   actions; the sync keeps it for up to 24 hours. The password reaches the job only as its bcrypt hash, also for PVE's
   `cipassword`; user data is stored encrypted, as in the seed. **The console** goes to Servers as soon as the create
   is accepted; the server list and the server page refresh every 5 s while a server is in `BUILD`, and the server page
-  shows why a create failed. The shutdown grace stays 16 minutes (`PROXCLOUD_SERVER_SHUTDOWN_GRACE`, chart
-  `api.shutdown.graceSeconds: 960`, Compose `stop_grace_period: 17m`): a rebuild, an image made from a server and a
+  shows why a create failed. The MCP tool `create_server` tells an agent to read the row until it leaves `BUILD`, for
+  `ACTIVE` or `ERROR` with its reason, not to wait for `ACTIVE` alone. The shutdown grace stays 16 minutes
+  (`PROXCLOUD_SERVER_SHUTDOWN_GRACE`, chart `api.shutdown.graceSeconds: 960`, Compose `stop_grace_period: 17m`): a rebuild, an image made from a server and a
   load balancer create still run inside their request, and a rebuild cut half way can leave its server without a boot
   disk. `test/e2e/iaas_parity.py` reads a server create's `202` and its row's fault. Tested against a fake cluster
   (`TestServerCreateJobResumesAfterTheProcessStops`: a process stopped during the clone and one stopped after the
