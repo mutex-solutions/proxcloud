@@ -6,7 +6,8 @@ package admin
 // model names use the shared GPU alias vocabulary (see internal/cloud/gpu.go), plus the Proxmox
 // resource keys (externalservice.PVEQuotaKeys: servers, vcpus, ramMb, diskGb, networks,
 // floatingIps), and the sandbox keys (externalservice.SandboxQuotaKeys: sandboxes, sandboxVcpus,
-// sandboxRamMb, sandboxGpus; an absent one falls back to the provider's, then the built-in default).
+// sandboxRamMb, sandboxGpus; an absent one falls back to the provider's, then the built-in default), and the security
+// group limits (externalservice.SecurityGroupQuotaKeys: securityGroups, securityGroupRules; resolved the same way).
 // Enforcement is the project cloud gate (project/gpuquota.go, project/cloud_quota_pve.go,
 // project/cloud_sandbox.go). An empty body clears the quota; a Proxmox project then falls
 // back to its provider's default quota.
@@ -14,8 +15,8 @@ package admin
 // PUT /admin/project/{id}/function-quota stores the project's function quota in a document of its own,
 // doc.functionQuota = {functions, vcpus, ramMb} (an absent key falls back to the provider's
 // functions.projectQuota, then the built-in default; an empty body clears it). It is NOT part of doc.quota,
-// and the quota route refuses its keys: any key of doc.quota other than the sandbox ones makes that document a
-// Proxmox quota, in which every absent key is unlimited.
+// and the quota route refuses its keys: any key of doc.quota other than the sandbox ones and the security group
+// limits makes that document a Proxmox quota, in which every absent key is unlimited.
 
 import (
 	"encoding/json"
@@ -160,7 +161,7 @@ func normalizeProjectQuota(body pgdoc.M) (pgdoc.M, *httpx.HTTPError) {
 			return nil, httpx.BadRequest(fmt.Sprintf("quota.%s is not a key of the project quota: function limits are set with PUT /project/{id}/function-quota (functions, vcpus, ramMb)", key))
 		}
 	}
-	for _, key := range append(slices.Clone(externalservice.PVEQuotaKeys), externalservice.SandboxQuotaKeys...) {
+	for _, key := range slices.Concat(externalservice.PVEQuotaKeys, externalservice.SandboxQuotaKeys, externalservice.SecurityGroupQuotaKeys) {
 		v, ok := body[key]
 		if !ok {
 			continue

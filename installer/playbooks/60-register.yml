@@ -516,9 +516,8 @@
           ansible.builtin.command: python3 /tmp/proxcloud-seed/seed-operator.py --provider {{ pc.provider.name | quote }}
           environment:
             PROXCLOUD_API: "{{ pc_svc_api }}"
-            PROXCLOUD_TOKEN_URL: "{{ pc_svc_kc }}/realms/{{ pc.keycloak.admin_realm }}/protocol/openid-connect/token"
-            PROXCLOUD_ADMIN_USER: "{{ pc.keycloak.operator.username }}"
-            PROXCLOUD_ADMIN_PASSWORD: "{{ pc_operator_password }}"
+            # The installer's Admin API key: the operator clients take no password grant.
+            PROXCLOUD_ADMIN_KEY: "{{ api_key | to_json }}"
           changed_when: true
           no_log: "{{ not ansible_verbosity }}"
         - name: Apply the site's quota

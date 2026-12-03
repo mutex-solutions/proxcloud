@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -78,9 +79,9 @@ func TestMemberRoleAssignmentRequiresRoleManagement(t *testing.T) {
 		{"manager", "POWER", 403},
 		{"manager", "WILDCARD", 403},
 		{"manager", "READ_ONLY", 403}, // every custom-role assignment is a role-management action
-		{"manager", rbac.RoleMember, 200},
-		{"owner", "POWER", 200},
-		{"owner", "READ_ONLY", 200},
+		{"manager", rbac.RoleMember, 202},
+		{"owner", "POWER", 202},
+		{"owner", "READ_ONLY", 202},
 		{"owner", "UNKNOWN_ROLE", 400},
 		{"owner", "", 400},
 	} {
@@ -94,17 +95,31 @@ func TestMemberRoleAssignmentRequiresRoleManagement(t *testing.T) {
 			if w.Code != tc.want {
 				t.Fatalf("got %d %s, want %d", w.Code, w.Body.String(), tc.want)
 			}
+			if tc.want == 202 {
+				// The role is the invitation's; the person holds it once they accept.
+				var mine struct {
+					Data []struct {
+						Token string `json:"token"`
+					} `json:"data"`
+				}
+				if err := json.Unmarshal(request(sub, http.MethodGet, "/organization-invites/mine", "").Body.Bytes(), &mine); err != nil || len(mine.Data) != 1 {
+					t.Fatalf("invitations of %s: %v %+v", sub, err, mine)
+				}
+				if w := request(sub, http.MethodPost, "/organization-invites/accept/"+mine.Data[0].Token, ""); w.Code != 202 {
+					t.Fatalf("accept: %d %s", w.Code, w.Body.String())
+				}
+			}
 			m, err := repo.FindMember(ctx, o.ID, sub)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.want != 200 {
+			if tc.want != 202 {
 				if m != nil {
 					t.Fatal("denied assignment persisted a membership")
 				}
 				return
 			}
-			successes++
+			successes += 2 // the INVITE and the ACCEPT_INVITE events
 			if m == nil || m.Role() != tc.role {
 				t.Fatalf("successful assignment missing or wrong role: %#v", m)
 			}

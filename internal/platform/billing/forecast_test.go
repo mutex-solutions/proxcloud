@@ -327,3 +327,24 @@ func (failingForecaster) ForecastInput(context.Context, string, time.Time) (Fore
 func costInfoFor(bills []pricing.Bill, now time.Time) map[string]any {
 	return CostInfoMap(BillCostBreakdown(bills, now, nil))
 }
+
+// A type priced on two time units: the hours are projected against the hour rule's cap only (#596).
+// 300 hours charged at 0.064 and a month rule paid: the 420 hours left add 420 × 0.064.
+func TestForecast_TwoTimeUnitsCappedOnTheirOwnRules(t *testing.T) {
+	now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC) // 300 hours in, 420 left
+	for _, monthly := range []string{"10", "100"} {
+		item := chargedHourly("p1", "lb", "load_balancer", mustDec(monthly).Add(mustDec("19.2")).String(), 300, now)
+		item.TimeUnits.Month = i64(1)
+		item.AppliedPricePlanRules = []pricing.BillItemAppliedPricePlanRule{
+			{PricePlanRuleID: "r-month", TimeUnit: pricing.TimeUnitMonth, AppliedAmounts: []pricing.BillItemAppliedPricePlanRuleAmount{{AttributeName: "existence", NetAmount: mustDec(monthly)}}},
+			{PricePlanRuleID: "r-hour", TimeUnit: pricing.TimeUnitHour, AppliedAmounts: []pricing.BillItemAppliedPricePlanRuleAmount{{AttributeName: "existence", NetAmount: mustDec("19.2")}}},
+		}
+		month := ForecastRate{TimeUnit: pricing.TimeUnitMonth, Results: []pricing.PricePlanRuleResult{{
+			PricePlanRule: pricing.PricePlanRule{ID: "r-month", TimeUnit: pricing.TimeUnitMonth},
+			Amounts:       []pricing.PricePlanRuleResultAmount{{AttributeName: "existence", NetAmount: mustDec(monthly)}},
+		}}}
+		in := ForecastInput{Resources: []ForecastResource{{ResourceID: "lb", ResourceType: "load_balancer", ProjectID: "p1",
+			Rates: []ForecastRate{month, hourRate("r-hour", "0.064")}}}}
+		decEq(t, "month rule "+monthly, ProjectMonthEnd([]pricing.Bill{openBill(item)}, in, now).Projected, "26.88")
+	}
+}

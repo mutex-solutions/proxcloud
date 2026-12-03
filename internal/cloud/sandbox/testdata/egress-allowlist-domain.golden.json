@@ -1,0 +1,95 @@
+{
+  "apiVersion": "cilium.io/v2",
+  "kind": "CiliumNetworkPolicy",
+  "metadata": {
+    "labels": {
+      "app.kubernetes.io/managed-by": "proxcloud",
+      "proxcloud.io/sandbox-id": "sbx-00000001"
+    },
+    "name": "sbx-00000001-egress",
+    "namespace": "sb-p1",
+    "ownerReferences": [
+      {
+        "apiVersion": "agents.x-k8s.io/v1beta1",
+        "blockOwnerDeletion": false,
+        "kind": "Sandbox",
+        "name": "sbx-00000001",
+        "uid": "uid-1"
+      }
+    ]
+  },
+  "spec": {
+    "egress": [
+      {
+        "toEndpoints": [
+          {
+            "matchLabels": {
+              "k8s:io.kubernetes.pod.namespace": "kube-system",
+              "k8s:k8s-app": "kube-dns"
+            }
+          }
+        ],
+        "toPorts": [
+          {
+            "ports": [
+              {
+                "port": "53",
+                "protocol": "ANY"
+              }
+            ],
+            "rules": {
+              "dns": [
+                {
+                  "matchPattern": "*"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "toCIDRSet": [
+          {
+            "cidr": "8.8.4.0/24"
+          }
+        ]
+      },
+      {
+        "toFQDNs": [
+          {
+            "matchPattern": "*.example.com"
+          },
+          {
+            "matchName": "api.x.io"
+          }
+        ]
+      },
+      {
+        "toCIDRSet": [
+          {
+            "cidr": "8.8.8.8/32"
+          }
+        ],
+        "toPorts": [
+          {
+            "ports": [
+              {
+                "port": "53",
+                "protocol": "UDP"
+              },
+              {
+                "port": "53",
+                "protocol": "TCP"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "endpointSelector": {
+      "matchLabels": {
+        "proxcloud.io/sandbox-id": "sbx-00000001"
+      }
+    }
+  }
+}

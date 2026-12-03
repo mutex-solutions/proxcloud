@@ -707,7 +707,42 @@ On the project cloud routes (`/api/v1/project/{id}/...`), for a project attached
 | `GET_LOGS {tailLines?}` | The newest lines of its output (default 200, at most 2000) |
 | `GET_ACCESS` | How to reach its ports (SB4): `{domain, host: "{port}-<id>.<domain>", trafficAccessToken?}`, read from the live sandbox; 409 when the provider publishes no ports (`config.sandbox.domain` unset) |
 | `SET_TIMEOUT {timeoutSeconds}` | The end moves to now plus that (keepalive or shorten), within the provider's maximum |
+| `SET_NETWORK {network: {allowInternet?, allowOut?, denyOut?}}` | Replaces the outbound rules of a running sandbox (below). `network` must be an object; `{}` is the open internet. 400 without it: a call that names no rules never opens anything |
 | `REFRESH` | The live state |
+
+**Outbound rules (`network`).** The create and `SET_NETWORK` take the same block, and the row carries it back as
+`data.network` (absent when no rules were set: the open internet). It is the engine of the E2B-compatible API
+([e2b-compat.md](e2b-compat.md)); for the same rules both creates render the same policy.
+
+| Field | Meaning |
+|---|---|
+| `allowInternet` | `false`: the sandbox reaches only `allowOut` (and the cluster DNS). Omitted or `true`: the open internet, minus `denyOut` |
+| `allowOut` | IPv4 addresses, CIDRs or domains (`example.com`, `*.example.com`). With `allowInternet: false`: the only destinations. On the open internet: an address or CIDR that lies inside a `denyOut` range stays reachable (a hole in that deny); any other entry changes nothing |
+| `denyOut` | IPv4 addresses or CIDRs that are blocked on the open internet. `0.0.0.0/0` is the SDK's spelling of `allowInternet: false`; the two together with `allowInternet: true` are refused |
+| `dnsServers` | Resolvers a sandbox with a domain in `allowOut` may ask directly, on port 53 (UDP and TCP) only. Default `8.8.8.8` |
+
+At most 64 `allowOut` and `denyOut` entries together, counting the one that `allowInternet: false` stands for. A field
+the block does not know is refused (400), on the create too: a misspelt `allowInternet` must not start a sandbox with
+the open internet. A rule the policy cannot carry is refused (400) and never stored, so the row shows only rules
+that are in force: a `denyOut` entry beside `allowInternet: false` (everything outside `allowOut` is blocked
+already, and an `allowOut` range that contains it would win), and a domain in `allowOut` beside a `denyOut` list on
+the open internet (a deny has exceptions by address only). The E2B-compatible API accepts both shapes as E2B does and
+enforces them the same way: there the deny has no effect, and the domain does not lift a deny. What the rules do
+not do:
+
+- A domain rule allows the **addresses** the name resolved to, not the name: another site on the same address is
+  reachable too. `*.example.com` matches one label (`a.example.com`), not `example.com` and not `a.b.example.com`.
+  Names are learned from lookups through the cluster DNS only.
+- The cluster DNS answers every name whatever the rules say, so neither an allow list nor "no internet" stops data
+  from leaving through DNS lookups.
+- IPv4 only. Private, CGNAT and link-local ranges stay unreachable whatever `allowOut` says (the guardrail).
+- `SET_NETWORK` changes the rules for new connections. Whether a connection that is already open is cut is not
+  promised either way.
+- A sandbox made before this change keeps the policy it was given (its resolvers on every port) until its rules
+  are set again, it is resumed from a pause (a resume writes the policy again from the stored rules), or it is
+  created anew.
+
+A DISABLED or deleting project cannot change rules (409): `SET_NETWORK` is not a read and lowers no usage.
 
 Errors: 409 for a DISABLED or deleting project, 403 for a SUSPENDED billing profile, 503 while the provider is
 `DISABLED` (what runs may finish: logs, delete), while a release gate does not hold or the cluster is unreachable, 429 over the project quota or the cluster ResourceQuota, 400 for a bad request,

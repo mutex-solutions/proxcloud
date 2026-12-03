@@ -44,6 +44,30 @@ test("D11: on a site without mail the invitation link is shown to copy, and the 
   await expect(row.getByRole("button", { name: "Copy link" })).toBeVisible()
 })
 
+test("#592: inviting to the organization makes an invitation the person accepts, not a member", async ({ page }) => {
+  await page.goto(`${SITE}/org/members`)
+  await page.getByRole("button", { name: "Invite to organization" }).click()
+  await page.getByRole("textbox", { name: "Email" }).fill("someone@example.com")
+  await page.getByRole("button", { name: "Send invite" }).click()
+  await expect(page.getByTestId("org-invite-link")).toContainText("/join-organization?invite-token=")
+  await page.getByRole("dialog").getByRole("button", { name: "Done" }).click()
+  await expect(page.getByRole("cell", { name: "someone@example.com", exact: true })).toHaveCount(0)
+
+  await page.goto("/join-organization?invite-token=tok-org")
+  await expect(page.getByText("Join organization")).toBeVisible()
+  await expect(page.getByText("Partner Labs")).toBeVisible()
+  await page.getByRole("button", { name: "Accept invite" }).click()
+  await expect(page.getByText("Invite accepted — welcome to the organization")).toBeVisible()
+})
+
+test("#592: the start page lets the invited person decline, not only accept", async ({ page }) => {
+  await page.goto("/?no-projects&invited")
+  await expect(page.getByText("Pending invitations")).toBeVisible()
+  const row = page.locator("div.border", { hasText: "Partner Labs" }).last() // the row, not the card around it
+  await row.getByRole("button", { name: "Decline" }).click()
+  await expect(page.getByText("Invitation declined")).toBeVisible()
+})
+
 test("UX 1: the create form says a key-only server cannot be reached where there is no public network", async ({ page }) => {
   await page.goto(`${BARE}/servers/new`)
   const note = page.getByTestId("no-public-network")
@@ -125,18 +149,18 @@ test("UX 5: the rule form has a protocol list, a description, says its direction
 
   await page.getByRole("button", { name: "Add rule" }).click()
   const dialog = page.getByRole("dialog")
-  await expect(dialog.getByTestId("rule-direction")).toContainText("Ingress (inbound)")
+  await expect(dialog.getByRole("combobox", { name: "Direction" })).toContainText("Inbound")
   // Protocol is a list of what the API takes; one without ports closes the port fields.
   await dialog.getByRole("combobox", { name: "Protocol" }).click()
-  for (const name of ["TCP", "UDP", "SCTP", "ICMP", "GRE", "ESP", "AH", "Any protocol"]) {
+  for (const name of ["TCP", "UDP", "SCTP", "ICMP", "GRE", "ESP", "AH", "IP in IP", "OSPF", "UDP-Lite", "Any protocol"]) {
     await expect(page.getByRole("option", { name, exact: true })).toBeVisible()
   }
-  await page.getByRole("option", { name: "ICMP", exact: true }).click()
+  await page.getByRole("option", { name: "GRE", exact: true }).click()
   await expect(dialog.getByLabel("Port from")).toBeDisabled()
   await dialog.getByRole("combobox", { name: "Protocol" }).click()
   await page.getByRole("option", { name: "TCP", exact: true }).click()
   await dialog.getByLabel("Port from").fill("22")
-  await dialog.getByLabel(/Source/).fill("203.0.113.0/24")
+  await dialog.getByLabel(/Source range/).fill("203.0.113.0/24")
   await dialog.getByLabel("Description (optional)").fill("ssh, office")
   await dialog.getByRole("button", { name: "Add rule" }).click()
   await expect(page.getByText("Rule added")).toBeVisible()

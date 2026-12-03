@@ -248,7 +248,7 @@ a CNI that enforces policies. The installer does not apply one, since the ranges
 
 ## Credentials
 
-- **Installer's admin key:** `proxcloud-api admin-key create -description installer`, run in the API pod by stage 60, mints an Admin-API SigV4 key directly in PostgreSQL. It needs database access and no login, which is what makes it usable before the first operator exists. Delete it from the admin console (API keys) if you do not want to keep it, and remove `generated/admin-api-key.json`.
+- **Installer's admin key:** `proxcloud-api admin-key create -description installer`, run in the API pod by stage 60, mints an Admin-API SigV4 key directly in PostgreSQL. It needs database access and no login, which is what makes it usable before the first operator exists. Stage 60 registers the provider and runs the first-run seed (`deploy/seed/seed-operator.py`) with it; no client takes the password grant. Delete it from the admin console (API keys) if you do not want to keep it, and remove `generated/admin-api-key.json`.
 - **Operator login:** user `keycloak.operator.username` in realm `proxcloud-admin`, password in `generated/operator-password`. That realm has no self-registration, because every login in it is an administrator.
 - **Customers:** realm `proxcloud`, with self-registration on.
 

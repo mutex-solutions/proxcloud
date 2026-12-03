@@ -58,6 +58,11 @@ type CreateServerReq struct {
 	AssignIP func(ctx context.Context, vmid int) (ip string, prefix int, gateway string, err error)
 	// Seed writes the server's NoCloud seed before its first boot (nil = PVE's own drive).
 	Seed func(ctx context.Context, node string, vmid int) error
+	// EgressDeny creates the server with its outbound traffic filtered (egressPolicy deny, egress.go): RecordEgress
+	// stores what was asked first, then the platform's DNS rules, then policy_out DROP, all before the first boot.
+	// false = policy_out ACCEPT, written explicitly whatever the clone inherited.
+	EgressDeny   bool
+	RecordEgress func(ctx context.Context, vmid int, uuid string) error
 	// SpreadGroup rides the VM's tags: the scheduler keeps a group's members apart.
 	SpreadGroup string
 	// LoadBalancerID marks the VM as a load balancer's appliance ("" for a tenant's server).
@@ -93,6 +98,23 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 	pool := s.PoolFor(req.ProjectID)
 	if err := s.refuseWorkerGroups(ctx, req.ProjectID, req.SecurityGroups); err != nil {
 		return nil, err
+	}
+	// A group whose members a rule allows takes only a server with an assigned address (memberset.go). Refused here,
+	// before the clone; the attach below looks again under the lock.
+	if req.AssignIP == nil && len(req.SecurityGroups) > 0 {
+		sets, err := s.projectMemberSets(ctx, req.ProjectID)
+		if err != nil {
+			return nil, err
+		}
+		for _, g := range req.SecurityGroups {
+			if slices.Contains(sets, MemberSetName(g)) {
+				groups, err := s.projectGroups(ctx, req.ProjectID)
+				if err != nil {
+					return nil, err
+				}
+				return nil, errMemberOnDHCP(req.Name, groups[g])
+			}
+		}
 	}
 
 	// vmid: NextID is racy by design — retry a fresh id on "already exists".
@@ -204,19 +226,28 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 
 	// Firewall before the first boot: a VM never runs unfiltered. Failure destroys
 	// it rather than start it open. A clone inherits the source's firewall config, so a
-	// server made from a project image starts from its groups: only the chosen ones stay.
+	// server made from a project image starts from its groups: only the chosen ones stay. A chosen group deleted
+	// while the clone ran refuses the create (attachNewServer).
 	err = s.clearVMRules(ctx, node, vmid)
-	for _, g := range req.SecurityGroups {
-		if err != nil {
-			break
-		}
-		err = s.C.AddVMGroupRule(ctx, node, vmid, g)
+	if err == nil {
+		err = s.fwLocked(ctx, func(ctx context.Context) error { return s.attachNewServer(ctx, req, node, vmid, fixedIP) })
 	}
 	if err == nil {
 		err = s.SecureVM(ctx, node, vmid)
 	}
 	if err == nil && fixedIP != "" {
 		err = s.SetIPFilter(ctx, node, vmid, "net0", []string{fixedIP + "/32"})
+	}
+	if err == nil && !req.EgressDeny {
+		err = s.writeOpenEgress(ctx, node, vmid)
+	}
+	if err == nil && req.EgressDeny {
+		if req.RecordEgress != nil {
+			err = req.RecordEgress(ctx, vmid, vmConfigUUID(cloned))
+		}
+		if err == nil {
+			_, err = s.DenyEgress(ctx, node, vmid)
+		}
 	}
 	if err != nil {
 		return nil, s.undoCreate(ctx, node, vmid, fmt.Errorf("pve create: firewall: %w", err))
@@ -379,6 +410,41 @@ func (r *ClusterResource) PoweredOn() bool { return r.Status == "running" || r.S
 // ErrNotInProject is ResolveVM refusing a vmid that names no VM of the project's pool. Tenant input reaches it (an attach
 // target, a load balancer member), so callers answer it as a missing server, not as a failing backend.
 var ErrNotInProject = errors.New("pve: server not in this project")
+
+// attachNewServer gives a server being created its groups, under the firewall lock. The groups were resolved before
+// the clone, which takes its time: one deleted since is refused here, because a server that names a missing group
+// stops every firewall update on its node. The server joins the members of each group a rule names.
+func (s *Service) attachNewServer(ctx context.Context, req CreateServerReq, node string, vmid int, fixedIP string) error {
+	if len(req.SecurityGroups) == 0 {
+		return nil // a load balancer's appliance: its rules are its listeners'
+	}
+	groups, err := s.projectGroups(ctx, req.ProjectID)
+	if err != nil {
+		return err
+	}
+	for _, g := range req.SecurityGroups {
+		name, owned := groups[g]
+		if !owned {
+			return conflictf("Security group %s was deleted while the server was being created", g)
+		}
+		set, named, err := s.memberSetOf(ctx, req.ProjectID, g)
+		if err != nil {
+			return err
+		}
+		if named && fixedIP == "" {
+			return errMemberOnDHCP(req.Name, name)
+		}
+		if err := s.C.AddVMGroupRule(ctx, node, vmid, g); err != nil {
+			return err
+		}
+		if named {
+			if err := s.addMember(ctx, set, fixedIP); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
 
 // ResolveVM finds a pool VM by vmid string, verifying pool membership — the
 // per-op ownership re-check (platform-is-the-PDP): a cached row names the vmid,
