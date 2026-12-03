@@ -40,7 +40,9 @@ wants a cloud console and API on its own hardware.
 **Status:** young project, first commit in October 2026. Latest release:
 [v0.13.0](https://github.com/mutex-solutions/proxcloud/releases/tag/v0.13.0). Each release's notes say what
 ran on the project's lab of three Proxmox VE 9.2 nodes and what did not; nothing here is certified for
-production. Read the notes of the release you install.
+production. Stable is not full acceptance: live installer and split/managed-service acceptance have not been
+performed, the scheduler is off by default, production mail delivery and saved sandbox lifecycle remain held,
+and portal template updates are off by default and not lab-verified. Read the notes of the release you install.
 
 <p align="center">
   <picture>
@@ -75,7 +77,7 @@ lab of three Proxmox VE 9.2 nodes.
 |---|---|---|
 | Self-service compute | Servers (VMs), volumes, snapshots, SDN networks, security groups, public IPs and keypairs, on one or more Proxmox VE clusters | Released. The Platform setup wizard and a tenant server ran end to end on the lab (`v0.7.0-rc.1`) |
 | Organizations and access | Organizations, projects, per-project roles, invitations; sign-in through Keycloak or any OpenID Connect provider | Released |
-| Usage billing | Metered usage rated against price plans; bills, credits, savings plans, promotions, taxes; card and bank-transfer payments through Stripe | Released. Bills were right to the cent on the lab (`v0.13.0-rc.1`). A real invoice through a payment provider is not verified |
+| Usage billing | Metered usage rated against price plans; bills, credits, savings plans, promotions, taxes; card and bank-transfer payments through Stripe | Released. Bills were right to the cent on the lab (`v0.13.0-rc.2`). A real invoice through a payment provider is not verified |
 | S3 object storage | Buckets and access keys on Ceph RGW | Released, optional. No lab result in the release notes |
 | Load balancers | HAProxy appliances, alone or as a keepalived pair; TCP, UDP, TLS, HTTP and HTTPS listeners | Released in `v0.11.1` after five lab drills. UDP only on a pair |
 | Managed Kubernetes | Kamaji control planes as pods, workers through Cluster API (CAPMOX), Cilium, MetalLB; a LoadBalancer controller that reads `proxcloud.io/lb-*` annotations | Released. Create, scale-out, a tenant LoadBalancer and delete verified on the lab. No autoscaling or GPU node groups |
