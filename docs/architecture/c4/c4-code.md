@@ -861,6 +861,7 @@ sequenceDiagram
   autonumber
   participant SPA as web/client
   participant H as project handlers
+  participant J as ServerJobRunner
   participant PS as pve.Service
   participant PVE as Proxmox API
   participant R as cloud.Repo
@@ -882,11 +883,20 @@ sequenceDiagram
   H->>PVE: nodes, cluster resources (vm)
   H->>H: PickNode (capacity, allowed nodes, free GPUs, profile storage free >= disk + headroom)
   H->>PS: ServerSecurityGroups (ensure default group)
-  H->>PS: CreateServer
-  PS->>PVE: NextID, full clone (target node, profile storage) into project pool under a build name (pc-build-unix-nonce), wait (lost polls retried)
+  H->>R: one transaction: row in BUILD (externalId pc-build-…), job pve.server.create/v1, its record (pveServerBuild)
+  H-->>SPA: 202 the row (the idempotency record keeps its id and the job's)
+  J->>R: claim the job (lease renewed every third of it while it builds)
+  opt a run that stopped left something
+    J->>PS: RemoveBuild: its clone still under the build name is destroyed (locked: Defer 15 s), address and seed freed
+    J->>PS: ResumedServer: its vmid already holds the server's name: started if needed, read back, no new clone
+  end
+  J->>R: Checkpoint: the run's build name
+  J->>PS: CreateServer
+  PS->>PVE: NextID, full clone (target node, profile storage) into project pool under the build name, wait (lost polls retried)
+  PS->>J: Cloned: Checkpoint the vmid
   alt clone failed or its wait was lost
     PS->>PVE: stop the task, wait for it, destroy the VM only if it has this build name
-    PS-->>H: error (VMLeftError while the task is not known to have stopped)
+    PS-->>J: error (VMLeftError while the task is not known to have stopped)
   end
   PS->>PVE: read config
   PS->>PVE: set config: cores, memory, tags, net0 on vnet with firewall=1, drop extra NICs
@@ -895,14 +905,14 @@ sequenceDiagram
   PS->>PVE: SecureVM: ipfilter-net0, firewall options
   alt grow or firewall step failed
     PS->>PVE: destroy VM
-    PS-->>H: error (502)
+    PS-->>J: error: the row shows ERROR with the reason, the reservation goes, the Idempotency-Key is freed, the job is dead
   end
   PS->>PVE: set config: name (the build is whole)
   PS->>PVE: start VM (a failed start keeps the server, createWarning on the row)
-  PS-->>H: cache row
-  H->>R: insert row, audit
-  H->>R: delete the reservation
-  H-->>SPA: 200 resource
+  PS-->>J: cache row
+  J->>R: Checkpoint: the row moves to the vmid (ChangeExternalID) and takes the server's data, reservation and record deleted
+  J->>R: Complete the job
+  SPA->>R: GET the row every 5 s while it reads BUILD
   SJ->>PVE: every 15 min, per project: RemoveStaleBuilds (build-named VMs older than 25 min are destroyed, their address freed)
   SJ->>PVE: pool VMs (a build-named VM, or one without the proxcloud tag and without a row, is no server)
   SJ->>R: Reconcile rows

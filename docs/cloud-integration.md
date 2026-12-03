@@ -948,6 +948,7 @@ and why sync and metrics exist: to keep the cache truthful. See
 sequenceDiagram
     participant SPA as Customer SPA
     participant H as project handlers
+    participant J as ServerJobRunner (any API process)
     participant PS as pve.Service
     participant PVE as Proxmox VE API
     participant CACHE as cloudResource cache
@@ -959,30 +960,35 @@ sequenceDiagram
     H->>H: pvePlacement (boot-disk cap, active nodes,<br/>template locality; 409 on refusal)
     H->>PVE: nodes and cluster resources
     H->>H: pve.PickNode (capacity, GPUs,<br/>storage free >= disk + headroom)
-    H->>PS: CreateServer
-    PS->>PVE: full clone (target node, profile storage)<br/>into the project pool, under a build name
+    H->>CACHE: one transaction: row in BUILD (externalId pc-build-…),<br/>job pve.server.create/v1, its record
+    H-->>SPA: 202 {data: the row}
+    J->>CACHE: claim the job (lease, renewed while it builds)
+    J->>CACHE: record the build name
+    J->>PS: CreateServer
+    PS->>PVE: full clone (target node, profile storage)<br/>into the project pool, under the build name
+    J->>CACHE: record the vmid
     PS->>PVE: cores, memory, net0 on the vnet, disk resize
     PS->>PVE: SecureVM (firewall before first boot)
     PS->>PVE: name := the server's name (the build is whole)
     PS->>PVE: start VM
-    PS-->>H: cache row
-    H->>CACHE: insert (createdAt on insert only)
-    H->>H: release the quota reservation
-    H-->>SPA: 200 {result: resource}
+    PS-->>J: cache row
+    J->>CACHE: the row moves to the vmid and takes the server's data,<br/>the reservation and the record go
+    SPA->>CACHE: GET the row every 5 s while it reads BUILD
 
     Note over CACHE: every 15 min, servicesSync reconciles<br/>the cache against the pool (repairs drift)
 ```
 
-The create writes Proxmox **and** the cache synchronously, so the SPA sees the
-resource immediately. If the firewall step fails the VM is destroyed and the
-create fails. The full step list, including security groups and the failure
-branch, is in
+The request checks, places and holds the create and answers `202` with the server's row in `BUILD`
+([api.md](api.md#a-server-create-answers-202-proxmox)); a durable job builds it (`cloud_server_job_pve.go`). If the
+firewall step fails the VM is destroyed and the row shows `ERROR` with the reason. The full step list, including
+security groups and the failure branch, is in
 [C4 sequence (a)](architecture/c4/c4-code.md#sequence-a-create-server).
 
 ### A create that does not finish
 
-The whole create runs inside one API request. What keeps a create that stops half way (the pod is restarted or
-killed, Proxmox stops answering) from leaving a server behind (`internal/cloud/pve/building.go`):
+A tenant's server create runs in a durable job; a load balancer's appliances are still built inside their request.
+What keeps a build that stops half way (the process is restarted or killed, Proxmox stops answering) from leaving a
+server behind (`internal/cloud/pve/building.go`):
 
 - **The build name.** The clone is made as `pc-build-<unix>-<nonce>` and gets the name the tenant chose in the
   create's last config write, after the firewall and the seed and before the start. The clone call itself sets the
@@ -1016,20 +1022,34 @@ killed, Proxmox stops answering) from leaving a server behind (`internal/cloud/p
   that does not start is still created: it stays, stopped, its row says `SHUTOFF`, and the answer carries
   `data.createWarning`.
 
-What this does **not** do: resume a create. A create interrupted by a restart is gone, its VM is removed within
-about 25 to 40 minutes (the grace, then the next 15-minute sync), and the tenant has to ask again (an
-`Idempotency-Key` makes the retry safe, see [api.md](api.md)). The API pod's shutdown waits for creates that are
-running (see [configuration.md](configuration.md), `PROXCLOUD_SERVER_SHUTDOWN_GRACE`), so a rollout normally
-interrupts none. Tests only: none of this has run on a lab.
+**A create job resumes** (`cloud_server_job_pve.go`, `durablejobs.ServerCreate`). The job records each run's build
+name before the clone and the clone's vmid once PVE accepted it. The process that runs it renews its lease while it
+builds and is not waited for at a stop: once the lease has run out (`PROXCLOUD_JOBS_LEASE_DURATION`, a minute),
+another process takes the job and looks at what the stopped run left:
+
+- a VM of the pool under the run's build name: still locked (PVE goes on with a clone task whatever became of the
+  process) the job waits, 15 s at a time, for up to an hour; then the VM is destroyed with its address and seed
+  (`RemoveBuild`), and the build runs again under a new build name;
+- the vmid holding the server's name with the `proxcloud` tag (the run stopped after the rename): that server is
+  taken as it is, started if it is not running (`ResumedServer`); no second clone is made;
+- nothing: the build runs again.
+
+The row the create answered with becomes the server's in every case, so its id does not change. A build that fails is
+not run again: its row shows `ERROR` with the reason, the reservation is released and the `Idempotency-Key` is free.
+A job whose process stops ten times in a row is dead (`lease_expired`) and its row stays in `BUILD` until the sync lets
+it go (24 hours); its reservation runs out by itself and the sweep removes its clone. Tested against a fake cluster
+(`TestServerCreateJobResumesAfterTheProcessStops`, a process stopped in the clone and one stopped after the rename);
+not run on a lab.
 
 ### The quota while a server is built
 
-The quota counts cached rows, and a server's row exists only when its build is done. A server create therefore takes
+The quota counts cached rows, and a server's row holds its flavor only when its build is done (the row of a create
+still building names none, and the quota skips it). A server create therefore takes
 the project's quota lock (`pg_advisory_xact_lock`, key `pve-quota:<service>:<project>`), checks the quota against the
 rows **and** the reservations of the creates still building, and writes its own reservation
 (`pveQuotaReservation`) before the lock is released (`reservePVEServer`). The reservation is deleted when the create
-returns, after the server's rows are written or the create failed; one whose create died with its pod runs out after
-25 minutes. A GPU create also records the PCI mappings it picked, under a lock per provider, and no other create
+job ends, after the server's rows are written or the build failed; each run of the job extends it by 25 minutes, and
+one whose job died runs out by itself. A GPU create also records the PCI mappings it picked, under a lock per provider, and no other create
 picks them meanwhile (`reservePVEGPUSlots`): the free devices are read off the VMs' configs, and a server that is
 still being cloned has none in its config yet. Every other check of the same quota (a volume, a resize, a restore, a
 cluster's node group) counts the reservations too, but is itself still a check followed by an act.

@@ -102,14 +102,24 @@ func (h *Handler) pveCreate(w http.ResponseWriter, r *http.Request, u *user.User
 	}
 }
 
+// pveCreateServer answers once the create is checked, placed and held, with the server's row in BUILD (202): a job
+// builds it (cloud_server_job_pve.go). Without the job store (tools, tests) the build runs in the request (200).
 func (h *Handler) pveCreateServer(w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, es *externalservice.ExternalService, data map[string]any) {
-	saved, err := h.pveBuildServer(r.Context(), u, proj, es, data, nil)
+	var saved *cloud.CloudResource
+	var err error
+	status := http.StatusOK
+	if h.serverJobs != nil {
+		status = http.StatusAccepted
+		saved, err = h.pveQueueServer(r.Context(), u, proj, es, data)
+	} else {
+		saved, err = h.pveBuildServer(r.Context(), u, proj, es, data, nil)
+	}
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
 	h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_CREATE", "", saved)
-	httpx.OK(w, *saved)
+	httpx.Raw(w, status, httpx.Response[cloud.CloudResource]{Data: saved})
 }
 
 // pveAppliance is what a platform-owned VM asks of pveBuildServer beyond a tenant's server: its tag,
@@ -126,41 +136,81 @@ type pveAppliance struct {
 // pveBuildServer creates a server and its row. An appliance only reaches it with a data map the
 // platform wrote; a tenant's request never sets ap.
 func (h *Handler) pveBuildServer(ctx context.Context, u *user.User, proj *Project, es *externalservice.ExternalService, data map[string]any, ap *pveAppliance) (*cloud.CloudResource, error) {
+	plan, ps, release, err := h.pvePlanServer(ctx, u, proj, es, data, ap)
+	if err != nil {
+		return nil, err
+	}
+	// Held until this returns: by then the server's rows are written, or it does not exist.
+	defer release()
+	started := time.Now().UTC()
+	cr, err := h.pveRunPlan(ctx, ps, es, proj, plan, ap)
+	if err != nil {
+		return nil, err
+	}
+	h.pveArchiveStaleRow(ctx, cr, started)
+	saved, ierr := h.cloud.Insert(ctx, cr)
+	if ierr != nil {
+		// The VM exists cloud-side; a 500 would invite a duplicate-create retry.
+		// Accept and let the sync reconcile (the WriteService server precedent).
+		saved = cr
+	}
+	// The new root disk is a VOLUME row: show (and bill) it now, not after the next sync.
+	h.pveSyncVolumes(ctx, es, proj)
+	return saved, nil
+}
+
+// pveServerPlan is a server create checked, placed and held: what CreateServer needs, in a form a job can store. The
+// password is only there as its hash.
+type pveServerPlan struct {
+	Req pve.CreateServerReq `json:"req"`
+	// Pool is net0's address pool on a vnet without DHCP (nil: the zone's DHCP serves the server).
+	Pool *externalservice.PVEPublicNetwork `json:"pool,omitempty"`
+	// Seed is the server's NoCloud seed (nil: PVE's own drive). StaticSeed: only a CD can bring its address.
+	Seed       *pveSeedInput `json:"seed,omitempty"`
+	StaticSeed bool          `json:"staticSeed,omitempty"`
+	// ReservationID is the create's hold on its project's quota ("" without a reservation store).
+	ReservationID string `json:"reservationId,omitempty"`
+}
+
+// pvePlanServer checks a server create, places it and holds its quota: everything before the clone, a few reads of
+// the cluster. release gives the hold back (once the rows are written, or the create failed); it is held only when err
+// is nil.
+func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project, es *externalservice.ExternalService, data map[string]any, ap *pveAppliance) (_ *pveServerPlan, _ *pve.Service, release func(), err error) {
 	if h.pveFlavors == nil {
-		return nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "flavor catalog not configured")
+		return nil, nil, nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "flavor catalog not configured")
 	}
 	name := strAny(data["name"])
 	if herr := vmNameErr(name); herr != nil {
-		return nil, herr
+		return nil, nil, nil, herr
 	}
-	fl, err := h.pveFlavors.Get(ctx, strAny(data["flavorId"]))
-	if err != nil || fl == nil || !fl.Active {
-		return nil, httpx.BadRequest("Unknown flavor")
+	fl, ferr := h.pveFlavors.Get(ctx, strAny(data["flavorId"]))
+	if ferr != nil || fl == nil || !fl.Active {
+		return nil, nil, nil, httpx.BadRequest("Unknown flavor")
 	}
 	if h.pveFor == nil {
-		return nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox service not configured")
+		return nil, nil, nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox service not configured")
 	}
 	ps, perr := h.pveFor(es)
 	if perr != nil || ps == nil {
-		return nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox client not ready")
+		return nil, nil, nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox client not ready")
 	}
 	tpl, herr := h.pveResolveTemplate(ctx, es, proj, strAny(data["imageId"]))
 	if herr != nil {
-		return nil, herr
+		return nil, nil, nil, herr
 	}
 	// A server must sit on one of the project's vnets: the template's own NIC is an
 	// admin bridge with no anti-spoof set, so ipfilter would leave it dead (and
 	// without ipfilter it would be an open L2 foothold).
 	bridge := h.pveResolveBridge(ctx, es, proj, data)
 	if bridge == "" {
-		return nil, httpx.BadRequest("Select one of this project's networks for the server")
+		return nil, nil, nil, httpx.BadRequest("Select one of this project's networks for the server")
 	}
 	rootGiB, rootType := 0, ""
 	if rv, ok := data["rootVolume"].(map[string]any); ok {
 		rootGiB, rootType = intAny(rv["sizeGiB"]), strAny(rv["type"])
 	}
 	if rootGiB > 0 && rootGiB < tpl.MinDiskGb {
-		return nil, httpx.BadRequest(fmt.Sprintf("Root disk must be at least %d GB for this image", tpl.MinDiskGb))
+		return nil, nil, nil, httpx.BadRequest(fmt.Sprintf("Root disk must be at least %d GB for this image", tpl.MinDiskGb))
 	}
 	// Quota gate (platform-side; PVE has no quota concept at all): GPUs and vcpus/ram/servers/disk, checked and
 	// held in one step per project, so creates sent together cannot all pass on the same usage
@@ -175,10 +225,13 @@ func (h *Handler) pveBuildServer(ctx context.Context, u *user.User, proj *Projec
 		VCPUs: fl.VCPUs, RAMMb: fl.RAMMb, Servers: 1, DiskGb: diskGb,
 	}, fl.GPUModel, fl.GPUCount)
 	if qerr != nil {
-		return nil, qerr
+		return nil, nil, nil, qerr
 	}
-	// Held until this returns: by then the server's rows are written, or it does not exist.
-	defer releaseQuota()
+	defer func() {
+		if err != nil {
+			releaseQuota()
+		}
+	}()
 	// GPU: build the alias's device inventory (every mapping carrying it) and its
 	// free slots per node — both feed the scheduler and, after placement, the exact
 	// mappings this VM reserves. An unmapped GPU flavor fails honestly.
@@ -188,11 +241,11 @@ func (h *Handler) pveBuildServer(ctx context.Context, u *user.User, proj *Projec
 		alias := cloud.NormalizeGPUAlias(fl.GPUModel)
 		mappings := es.PVEGPUMappingsFor(alias)
 		if len(mappings) == 0 {
-			return nil, httpx.BadRequest(fmt.Sprintf("GPU model %q has no PCI mapping on this provider", fl.GPUModel))
+			return nil, nil, nil, httpx.BadRequest(fmt.Sprintf("GPU model %q has no PCI mapping on this provider", fl.GPUModel))
 		}
 		inv, ierr := ps.GPUInventoryFor(ctx, alias, mappings)
 		if ierr != nil {
-			return nil, upstreamErr(computeBackend, ierr)
+			return nil, nil, nil, upstreamErr(computeBackend, ierr)
 		}
 		gpuInv, gpuFree = inv, inv.FreeCountByNode()
 	}
@@ -200,11 +253,11 @@ func (h *Handler) pveBuildServer(ctx context.Context, u *user.User, proj *Projec
 	// restriction + free space) and tell whether the template can be cloned off its node.
 	caps, derr := ps.C.DetectStorage(ctx)
 	if derr != nil {
-		return nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox cluster unavailable")
+		return nil, nil, nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox cluster unavailable")
 	}
 	tplCfg, terr := ps.C.GetVMConfig(ctx, tpl.Node, tpl.VMID)
 	if terr != nil {
-		return nil, httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("Image %q is not available right now", tpl.Name))
+		return nil, nil, nil, httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("Image %q is not available right now", tpl.Name))
 	}
 	// The boot volume type the user picked, else the flavor's profile, else the provider default.
 	profiles := es.PVEStorageProfiles()
@@ -216,32 +269,32 @@ func (h *Handler) pveBuildServer(ctx context.Context, u *user.User, proj *Projec
 		profileSlug = es.PVEDefaultStorageProfile()
 	}
 	if _, known := profiles[profileSlug]; !known && rootType != "" {
-		return nil, httpx.BadRequest("Unknown volume type")
+		return nil, nil, nil, httpx.BadRequest("Unknown volume type")
 	}
 	pl, herr := pvePlacement(tpl, pve.TemplateShared(tplCfg, caps), profileSlug, profiles, caps)
 	if herr != nil {
-		return nil, herr
+		return nil, nil, nil, herr
 	}
 	if ap != nil && ap.node != "" {
 		if pl.allowed == nil || pl.allowed[ap.node] {
 			pl.allowed = map[string]bool{ap.node: true}
 		} else {
-			return nil, httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("Image %q cannot be created on node %s, where this appliance must run: its network is a simple zone, whose traffic stays on one node", tpl.Name, ap.node))
+			return nil, nil, nil, httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("Image %q cannot be created on node %s, where this appliance must run: its network is a simple zone, whose traffic stays on one node", tpl.Name, ap.node))
 		}
 	}
 	// Scheduler: capacity-ranked node pick over the live cluster snapshot.
 	nodes, nerr := ps.C.Nodes(ctx)
 	vms, verr := ps.C.ClusterResources(ctx, "vm")
 	if nerr != nil || verr != nil {
-		return nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox cluster unavailable")
+		return nil, nil, nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox cluster unavailable")
 	}
 	reserve, rerr := ps.ReserveMem(ctx, vms)
 	if rerr != nil {
-		return nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox cluster unavailable")
+		return nil, nil, nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox cluster unavailable")
 	}
 	spreadGroup, strictSpread := pve.SpreadGroupSlug(strAny(data["spreadGroup"])), false
 	if strAny(data["spreadGroup"]) != "" && spreadGroup == "" {
-		return nil, httpx.BadRequest("Spread group names use letters, digits and dashes")
+		return nil, nil, nil, httpx.BadRequest("Spread group names use letters, digits and dashes")
 	}
 	if v, ok := data["spreadStrict"].(bool); ok {
 		strictSpread = v && spreadGroup != ""
@@ -255,13 +308,13 @@ func (h *Handler) pveBuildServer(ctx context.Context, u *user.User, proj *Projec
 	})
 	if serr != nil {
 		if strictSpread {
-			return nil, httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("Every node that can host this server already runs a member of spread group %q", spreadGroup))
+			return nil, nil, nil, httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("Every node that can host this server already runs a member of spread group %q", spreadGroup))
 		}
 		msg := "No capacity available for this flavor (CPU, RAM, GPU or free disk space)"
 		if len(pl.allowed) == 1 && pl.allowed[tpl.Node] {
 			msg += fmt.Sprintf(" on node %s, the only node image %q can be created on", tpl.Node, tpl.Name)
 		}
-		return nil, httpx.NewError(http.StatusConflict, http.StatusConflict, msg)
+		return nil, nil, nil, httpx.NewError(http.StatusConflict, http.StatusConflict, msg)
 	}
 	// A per-node copy on the target clones locally; otherwise the primary clones across (shared).
 	tplVMID, tplNode := tpl.VMID, tpl.Node
@@ -277,11 +330,11 @@ func (h *Handler) pveBuildServer(ctx context.Context, u *user.User, proj *Projec
 		picked, perr := h.reservePVEGPUSlots(ctx, es, reservation, gpuInv, target, fl.GPUCount)
 		var taken *gpuSlotsTaken
 		if errors.As(perr, &taken) || (perr != nil && reservation == "") {
-			return nil, httpx.NewError(http.StatusConflict, http.StatusConflict, perr.Error())
+			return nil, nil, nil, httpx.NewError(http.StatusConflict, http.StatusConflict, perr.Error())
 		}
 		if perr != nil {
 			slog.Error("pve create: reserve gpu slots", "project", proj.ID, "serviceId", es.ID, "err", perr)
-			return nil, errQuotaUsageUnavailable()
+			return nil, nil, nil, errQuotaUsageUnavailable()
 		}
 		gpuMappings = picked
 	}
@@ -291,7 +344,7 @@ func (h *Handler) pveBuildServer(ctx context.Context, u *user.User, proj *Projec
 		if pub := h.pveKeypairPublicKey(ctx, es.ID, u, kn); pub != "" {
 			sshKeys = pub
 		} else {
-			return nil, httpx.BadRequest("Keypair not found")
+			return nil, nil, nil, httpx.BadRequest("Keypair not found")
 		}
 	}
 	// Security groups: the user's pick (names or ids), else the project default.
@@ -302,79 +355,63 @@ func (h *Handler) pveBuildServer(ctx context.Context, u *user.User, proj *Projec
 	}
 	var notFound *pve.SecurityGroupNotFoundError
 	if errors.As(gerr, &notFound) {
-		return nil, httpx.BadRequest("Security group not found: " + notFound.Ref)
+		return nil, nil, nil, httpx.BadRequest("Security group not found: " + notFound.Ref)
 	}
 	if gerr != nil {
-		return nil, upstreamErr(computeBackend, gerr)
+		return nil, nil, nil, upstreamErr(computeBackend, gerr)
 	}
 	// A vnet whose zone has no DHCP (EVPN, VLAN): the platform allocates net0's address.
-	var assignIP func(context.Context, int) (string, int, string, error)
-	allocatedVMID := ""
+	plan := &pveServerPlan{ReservationID: reservation}
 	cidr, gateway, first, last, static, serr := ps.VnetStaticPoolFor(ctx, bridge, pveWantedSubnet(data))
 	if serr != nil {
-		return nil, upstreamErr(computeBackend, serr)
+		return nil, nil, nil, upstreamErr(computeBackend, serr)
 	}
 	if ap != nil && !static {
-		return nil, httpx.BadRequest("A load balancer needs a network whose addresses the platform assigns (a network without DHCP)")
+		return nil, nil, nil, httpx.BadRequest("A load balancer needs a network whose addresses the platform assigns (a network without DHCP)")
 	}
 	if static {
 		if h.publicIPs == nil {
-			return nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "IP allocation service not configured")
+			return nil, nil, nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "IP allocation service not configured")
 		}
-		pool := externalservice.PVEPublicNetwork{ID: bridge, CIDR: cidr, Gateway: gateway, Ranges: []string{first + "-" + last}}
-		assignIP = func(ctx context.Context, vmid int) (string, int, string, error) {
-			allocatedVMID = strconv.Itoa(vmid)
-			a, err := h.publicIPs.Allocate(ctx, es.ID, proj.ID, allocatedVMID, "net0", pool)
-			if err != nil {
-				return "", 0, "", err
-			}
-			return a.IP, a.Prefix, gateway, nil
-		}
+		plan.Pool = &externalservice.PVEPublicNetwork{ID: bridge, CIDR: cidr, Gateway: gateway, Ranges: []string{first + "-" + last}}
 	}
 	// User-data, vendor-data or instance metadata need the platform's own seed.
 	userData := strAny(data["userData"])
 	if len(userData) > maxUserData {
-		return nil, httpx.BadRequest(fmt.Sprintf("User data must be at most %d bytes", maxUserData))
+		return nil, nil, nil, httpx.BadRequest(fmt.Sprintf("User data must be at most %d bytes", maxUserData))
 	}
 	metadata, herr := h.pveSeedMetadata(ctx, es.ID, h.pveRegion(proj, es), data)
 	if herr != nil {
-		return nil, herr
+		return nil, nil, nil, herr
 	}
-	var seedStep func(context.Context, string, int) error
-	seededVMID := 0
 	loginUser := strAny(data["adminUser"])
 	if loginUser != "" && (strAny(data["adminPass"]) == "" || !seedLoginUserRe.MatchString(loginUser)) {
-		return nil, httpx.BadRequest("A login user needs a password and a name of lowercase letters, digits, - and _")
+		return nil, nil, nil, httpx.BadRequest("A login user needs a password and a name of lowercase letters, digits, - and _")
 	}
 	if herr := pvePasswordErr(strAny(data["adminPass"])); herr != nil {
-		return nil, herr
+		return nil, nil, nil, herr
 	}
-	seedIn := pveSeedInput{Name: name, UserData: userData, Password: strAny(data["adminPass"]), LoginUser: loginUser, SSHKeys: sshKeys, Metadata: metadata}
+	// The password is kept as its hash only, which is all the seed and PVE's cipassword need.
+	passwordHash := ""
+	if pass := strAny(data["adminPass"]); pass != "" {
+		b, berr := bcrypt.GenerateFromPassword([]byte(pass), bcrypt.DefaultCost)
+		if berr != nil {
+			return nil, nil, nil, berr
+		}
+		passwordHash = string(b)
+	}
+	seedIn := pveSeedInput{Name: name, UserData: userData, PasswordHash: passwordHash, LoginUser: loginUser, SSHKeys: sshKeys, Metadata: metadata}
 	if pveNeedsSeed(es, seedIn) {
 		if h.seeds == nil {
-			return nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Server seed store not configured")
+			return nil, nil, nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Server seed store not configured")
 		}
-		write := h.pveSeedStep(ps, es, proj, seedIn, static)
-		seedStep = func(ctx context.Context, node string, vmid int) error {
-			seededVMID = vmid
-			if ap != nil {
-				if err := ap.beforeBoot(ctx, ps, node, vmid); err != nil {
-					return err
-				}
-			}
-			return write(ctx, node, vmid)
-		}
-	} else if ap != nil {
-		seedStep = func(ctx context.Context, node string, vmid int) error { return ap.beforeBoot(ctx, ps, node, vmid) }
+		plan.Seed, plan.StaticSeed = &seedIn, static
 	}
 	lbID := ""
 	if ap != nil {
 		lbID = ap.loadBalancerID
 	}
-	started := time.Now().UTC()
-	cr, cerr := ps.CreateServer(ctx, pve.CreateServerReq{
-		Seed:           seedStep,
-		AssignIP:       assignIP,
+	plan.Req = pve.CreateServerReq{
 		SpreadGroup:    spreadGroup,
 		LoadBalancerID: lbID,
 		ProjectID:      proj.ID,
@@ -392,10 +429,44 @@ func (h *Handler) pveBuildServer(ctx context.Context, u *user.User, proj *Projec
 		Bridge:         bridge,
 		GPUMappingIDs:  gpuMappings,
 		SSHKeys:        sshKeys,
-		Password:       strAny(data["adminPass"]),
+		Password:       passwordHash,
 		RootDiskGiB:    rootGiB,
 		SecurityGroups: groups,
-	})
+	}
+	return plan, ps, releaseQuota, nil
+}
+
+// pveRunPlan builds the planned server: the clone and all that follows, minutes. What it allocated for a server that
+// is not made (its address, its seed) is given back; a VM that may still be there keeps them (VMLeftError).
+func (h *Handler) pveRunPlan(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, plan *pveServerPlan, ap *pveAppliance) (*cloud.CloudResource, error) {
+	req := plan.Req
+	allocatedVMID, seededVMID := "", 0
+	if plan.Pool != nil {
+		pool := *plan.Pool
+		req.AssignIP = func(ctx context.Context, vmid int) (string, int, string, error) {
+			allocatedVMID = strconv.Itoa(vmid)
+			a, err := h.publicIPs.Allocate(ctx, es.ID, proj.ID, allocatedVMID, "net0", pool)
+			if err != nil {
+				return "", 0, "", err
+			}
+			return a.IP, a.Prefix, pool.Gateway, nil
+		}
+	}
+	if plan.Seed != nil {
+		write := h.pveSeedStep(ps, es, proj, *plan.Seed, plan.StaticSeed)
+		req.Seed = func(ctx context.Context, node string, vmid int) error {
+			seededVMID = vmid
+			if ap != nil {
+				if err := ap.beforeBoot(ctx, ps, node, vmid); err != nil {
+					return err
+				}
+			}
+			return write(ctx, node, vmid)
+		}
+	} else if ap != nil {
+		req.Seed = func(ctx context.Context, node string, vmid int) error { return ap.beforeBoot(ctx, ps, node, vmid) }
+	}
+	cr, cerr := ps.CreateServer(ctx, req)
 	if cerr != nil {
 		var left *pve.VMLeftError
 		if errors.As(cerr, &left) {
@@ -418,16 +489,7 @@ func (h *Handler) pveBuildServer(ctx context.Context, u *user.User, proj *Projec
 		return nil, pveVolumeErr(cerr)
 	}
 	cr.ServiceID = es.ID
-	h.pveArchiveStaleRow(ctx, cr, started)
-	saved, ierr := h.cloud.Insert(ctx, cr)
-	if ierr != nil {
-		// The VM exists cloud-side; a 500 would invite a duplicate-create retry.
-		// Accept and let the sync reconcile (the WriteService server precedent).
-		saved = cr
-	}
-	// The new root disk is a VOLUME row: show (and bill) it now, not after the next sync.
-	h.pveSyncVolumes(ctx, es, proj)
-	return saved, nil
+	return cr, nil
 }
 
 // pveImageCatalog is the provider's public images: tagged templates read live from the cluster plus
@@ -689,6 +751,12 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 	ctx = context.WithoutCancel(ctx) // see pveCreate
 	switch cr.Type {
 	case cloud.TypeServer:
+		if cr.PendingCreate() {
+			if herr := pendingServerErr(cr, true); herr != nil {
+				return herr
+			}
+			return nil // a failed create: there is no VM, only its row goes
+		}
 		if h.pveFor == nil {
 			return fmt.Errorf("proxmox service not configured")
 		}
@@ -805,6 +873,19 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 	}
 }
 
+// pendingServerErr refuses a write on the row of a server whose create has not made it (cloud_server_job_pve.go): no
+// VM is there yet. The row of a failed create may be deleted, which removes only the row (nil).
+func pendingServerErr(cr *cloud.CloudResource, deleting bool) *httpx.HTTPError {
+	srv, _ := cr.Data["server"].(map[string]any)
+	switch {
+	case strAny(srv["status"]) != "ERROR":
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, "This server is still being created. Try again when it is ready")
+	case deleting:
+		return nil
+	}
+	return httpx.NewError(http.StatusConflict, http.StatusConflict, "The create of this server failed. Delete it and create it again")
+}
+
 // pveArchiveServerVolumes drops the VOLUME rows of a destroyed server: its disks either went with it or moved to a
 // holder under a new volid, and billing of the old rows must stop now rather than at the next sync.
 func (h *Handler) pveArchiveServerVolumes(ctx context.Context, es *externalservice.ExternalService, proj *Project, serverExtID string) {
@@ -832,6 +913,10 @@ func (h *Handler) pveArchiveServerVolumes(ctx context.Context, es *externalservi
 func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, action string, data map[string]any) bool {
 	r = r.WithContext(context.WithoutCancel(r.Context())) // see pveCreate
 	ctx := r.Context()
+	if cr.PendingCreate() {
+		h.fail(w, pendingServerErr(cr, false))
+		return true
+	}
 	if cr.Type == cloud.TypeLoadBalancer {
 		return h.pveLoadBalancerAction(w, r, u, proj, es, cr, action, data)
 	}

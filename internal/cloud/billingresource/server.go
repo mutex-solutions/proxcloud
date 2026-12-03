@@ -36,6 +36,9 @@ var serverWrittenOffStatuses = map[string]bool{"DELETED": true, "ERROR": true, "
 
 func (p *ServerProvider) GetBillingInformation(ctx context.Context, bc billingapi.BillingContext, cr *cloud.CloudResource) ([]*billingapi.BillingResource, error) {
 	out := []*billingapi.BillingResource{}
+	if cr.PendingCreate() {
+		return out, nil // no server yet: billing starts when it exists (its row's info.createdAt), as before the create job
+	}
 	notEligible := false
 	if server, ok := mapAt(cr.Data, "server"); ok {
 		notEligible = serverNotEligibleStatuses[str(server["status"])]

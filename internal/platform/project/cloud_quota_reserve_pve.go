@@ -85,6 +85,17 @@ func (r *PVEReservationRepo) release(ctx context.Context, id string) {
 	}
 }
 
+// extend keeps a reservation for another TTL: a create job's run may start long after its request (a restart). A
+// reservation that ran out meanwhile is gone, and the create goes on without its hold.
+func (r *PVEReservationRepo) extend(ctx context.Context, id string) {
+	if r == nil || id == "" {
+		return
+	}
+	if _, err := r.col.SetByID(ctx, id, pgdoc.M{"expiresAt": time.Now().UTC().Add(pveReservationTTL())}, nil); err != nil {
+		slog.Warn("pve quota: extend a reservation; it runs out by itself", "id", id, "err", err)
+	}
+}
+
 // reserved is what the project's building servers hold on the provider, as usage.
 func (h *Handler) pveReserved(ctx context.Context, projectID, svcID string) (pveQuotaDemand, map[string]int, error) {
 	gpus := map[string]int{}

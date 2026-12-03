@@ -253,9 +253,21 @@ func (p *ServerSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, e
 
 // KeepUnread: a VM on a dead node is still the tenant's. Its row stays, with what it knew; only the status changes,
 // which also stops the server's bill for as long as nobody can use it.
+//
+// The row of a server whose create has not made it (cloud.CloudResource.PendingCreate) is no VM's: its create job owns
+// it, and a failed one stays for its tenant to read and delete, for PendingRowKeep.
 func (p *ServerSyncProvider) KeepUnread(cached *cloud.CloudResource) (keep, changed bool) {
-	return false, false
+	asked := cached.CreatedAt // such a row has none until its server exists: info.createdAt is when it was asked for
+	if asked == nil && cached.Info != nil {
+		asked = cached.Info.CreatedAt
+	}
+	return cached.PendingCreate() && asked != nil && nowUTC().Sub(*asked) < PendingRowKeep, false
 }
+
+// PendingRowKeep bounds how long the sync keeps the row of a server create that has not made it: far beyond any
+// create job, and a day for a tenant to see why one failed.
+// ponytail: fixed; a create job that runs longer loses its row, and the sync gives its server a new one.
+const PendingRowKeep = 24 * time.Hour
 
 // sampledData builds a sampled VM's payload, carrying the agent IPs, GPU specs and paused state of
 // the cached row so a sample never undoes what the last full pass learned. /cluster/resources calls

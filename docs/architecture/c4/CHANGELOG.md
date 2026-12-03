@@ -4,6 +4,32 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-12-03: a server create answers 202 and builds in a durable job (#591)
+
+**What changed:** a new durable job kind `pve.server.create/v1` (`internal/durablejobs/store.go`, external, not in
+`ClaimDeadKinds`, never replayed) and its runner `project.ServerJobRunner` (`internal/platform/project/
+cloud_server_job_pve.go`), started by `cmd/api/main.go` always, 8 builds at a time per process, lease renewed every
+third of `PROXCLOUD_JOBS_LEASE_DURATION`. `POST /project/{id}/cloud` type `SERVER` on Proxmox splits in two:
+`pvePlanServer` (checks, placement, quota reservation, password hashed) in the request, which writes the row in `BUILD`
+(external id = a build name), the job and its record (collection `pveServerBuild`) in one transaction and answers
+`202`; `pveRunPlan` (`pve.Service.CreateServer`) in the job. `CreateServerReq` takes the run's `BuildName` and a
+`Cloned` hook that records the vmid; `pve.Service.RemoveBuild` and `ResumedServer` let the next run remove or take
+what a stopped run left. At the end the row moves to the vmid (`cloud.Repo.ChangeExternalID`), or shows `ERROR` with a
+fault; the reservation (extended at each run) and the record go. `cloud.CloudResource.PendingCreate` marks such a row:
+the server sync keeps it (`KeepUnread`, 24 hours) and its inventory proof and observation pass over it, the quota and
+billing skip it, writes on it answer `409` (a failed one may be deleted). The idempotency record keeps the job's id and
+a failed build frees the key. The shutdown grace goes from 16 minutes to 1 (`PROXCLOUD_SERVER_SHUTDOWN_GRACE`, chart
+`api.shutdown.graceSeconds: 60`, Compose `stop_grace_period: 95s`): the runner is not waited for, its lease runs out
+and another process resumes. The console's server list and page refresh every 5 s while a server builds and show a
+failed create's reason. Load balancer appliances still build inside their request (`pveBuildServer`).
+
+**Why:** a server create was one HTTP request of up to 15 minutes, so proxies, browsers and rollouts all waited for it
+(rollouts up to 16 minutes per pod).
+
+**Diagrams:** `c4-code.md` sequence (a); `c3-components.md`: the Project cloud handlers row.
+
+**Not verified:** on a lab. `TestServerCreateJobResumesAfterTheProcessStops` runs the job against a fake cluster.
+
 ## 2026-12-03: the Go tests of CI run in parallel jobs (#623, CI only, no new element)
 
 **What changed:** no container, component, relation or behaviour of the product.

@@ -23,7 +23,7 @@ import { timeAgo } from "@/lib/format"
 import type { CloudResource } from "@/lib/types"
 import { Badge } from "@/components/ui/badge"
 import { Checkbox } from "@/components/ui/checkbox"
-import { serverAddresses, serverFlavor, serverFlavorParts, serverIPs, serverName, serverStatus } from "./serverFields"
+import { serverAddresses, serverBuilding, serverFlavor, serverFlavorParts, serverIPs, serverName, serverStatus } from "./serverFields"
 
 // Shown in every server delete dialog. Data volumes outlive the server and stay billed, unless ticked here.
 // Backups do not outlive it, which is easy to miss in a sentence, so they get their own warning.
@@ -79,7 +79,7 @@ export function ServersPage() {
   const qc = useQueryClient()
   const {
     rows: all, isLoading, refetch, isFetching, error, hasNextPage, fetchNextPage, isFetchingNextPage,
-  } = useCloudCursorList(pid, "SERVER")
+  } = useCloudCursorList(pid, "SERVER", "", serverBuilding)
   // A load balancer's VM is managed on its own page; it still bills and counts as a server.
   const data = useMemo(() => all.filter((r) => !r.data?.server?.loadBalancerId), [all])
   const [pending, setPending] = useState<PendingRow | null>(null)

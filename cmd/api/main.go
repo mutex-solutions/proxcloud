@@ -1035,6 +1035,17 @@ func run() error {
 	krDone := make(chan struct{})
 	go func() { defer close(krDone); krRunner.Run(krCtx) }()
 	defer func() { stopKR(); <-krDone }()
+	// A server create on Proxmox answers 202 and builds in a durable job (cloud_server_job_pve.go), always on. At a stop
+	// the runner returns at once: the builds it runs are not waited for, and the next process resumes their jobs.
+	if err := projectH.SetServerJobs(ctx, jobStore, pg); err != nil {
+		return fmt.Errorf("server create jobs: %w", err)
+	}
+	// ponytail: 8 builds at a time per process, fixed; make it a setting if one process ever has to build more.
+	scRunner := &project.ServerJobRunner{Jobs: jobStore, Handler: projectH, Workers: 8, Poll: cfg.Jobs.PollInterval, Lease: cfg.Jobs.LeaseDuration, Log: log}
+	scCtx, stopSC := context.WithCancel(ctx)
+	scDone := make(chan struct{})
+	go func() { defer close(scDone); scRunner.Run(scCtx) }()
+	defer func() { stopSC(); <-scDone }()
 	// GHCR template updates (docs/template-updates.md): discovery always; the VM import runner only
 	// when PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED=true. Every GitHub call uses the GitHub
 	// integration's token (decrypted per call, never logged).
@@ -1606,7 +1617,7 @@ func run() error {
 	//  1. readiness goes DOWN, and the pod waits for the endpoint removal to reach every proxy, still serving;
 	//  2. the platform runner hands its job back;
 	//  3. within ONE budget, side by side: the HTTP servers stop taking connections and let the requests that run
-	//     finish (a server create takes up to 15 minutes; one that is cut leaves a VM for the sweep), and the
+	//     finish (a server create is not one: it builds in a durable job that the next process resumes), and the
 	//     scheduler stops firing, lets its runs finish for a while, then cancels them;
 	//  4. the deferred stops (job worker, runners) and the database close follow as run returns.
 	// A second signal ends the wait at once.
@@ -2015,8 +2026,8 @@ func (s billingCloudSuspender) pauseProjectServers(ctx context.Context, p *proje
 			continue
 		}
 		for si := range servers {
-			if !pause && !servers[si].PausedBySuspension {
-				continue
+			if servers[si].PendingCreate() || (!pause && !servers[si].PausedBySuspension) {
+				continue // a server still being created has no VM to pause yet
 			}
 			vm, rerr := ps.ResolveVM(ctx, p.ID, servers[si].ExternalID)
 			if rerr != nil {

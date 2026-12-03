@@ -49,8 +49,8 @@ type Config struct {
 		// ShutdownDelay is how long the pod stays up, already not ready, before it stops taking connections: the
 		// time the endpoint removal needs to reach every proxy.
 		ShutdownDelay time.Duration
-		// ShutdownGrace bounds the whole drain that follows: requests that are running (a server create takes up
-		// to 15 minutes), running scheduled jobs and the job worker.
+		// ShutdownGrace bounds the whole drain that follows: requests that are running and running scheduled jobs. A
+		// server create is not one of them: it builds in a durable job, which the next process resumes.
 		ShutdownGrace time.Duration
 	}
 	Management struct {
@@ -308,7 +308,7 @@ func Load() (*Config, error) {
 	c.Jobs.SyncProjectTimeout = 5 * time.Minute
 	// The HTTP server's limits and its shutdown, and the primary pool's bounds (docs/configuration.md).
 	c.Server.MaxBodyBytes, c.Server.WriteRatePerMinute, c.Server.WriteBurst = 1<<20, 600, 300
-	c.Server.ShutdownDelay, c.Server.ShutdownGrace = 5*time.Second, 16*time.Minute
+	c.Server.ShutdownDelay, c.Server.ShutdownGrace = 5*time.Second, time.Minute
 	c.DB.MaxConns, c.DB.MaxConnIdleTime, c.DB.MaxConnLifetime = 0, 5*time.Minute, time.Hour
 	for key, target := range map[string]*int64{"PROXCLOUD_SERVER_MAX_BODY_BYTES": &c.Server.MaxBodyBytes} {
 		if raw := os.Getenv(key); raw != "" {

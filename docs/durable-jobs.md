@@ -105,6 +105,26 @@ of a 5-minute lease and every step may run twice. After 24 hours the job is `dea
 (`cascade_not_finished`) and is not replayed (`409`): the provider sync's sweep does
 the same release.
 
+`pve.server.create/v1` builds one Proxmox server whose create answered `202`
+([api.md](api.md#a-server-create-answers-202-proxmox), `cloud_server_job_pve.go`). The
+request queues it in the transaction that writes the server's row in `BUILD` and the
+job's record (collection `pveServerBuild`: the checked plan, user data encrypted, the
+password only as its hash), key = the row's first `externalId`. Its runner
+(`project.ServerJobRunner`, always on, 8 builds at a time per process) renews a lease of
+`PROXCLOUD_JOBS_LEASE_DURATION` every third of it while the build runs, and stops the
+build when the lease is lost. Before each run it records the clone's build name, and
+the vmid once PVE accepted the clone (`Store.Checkpoint`). A run that finds what a
+stopped run left removes a clone still under its build name, with its address and seed
+(`pve.Service.RemoveBuild`), and builds again, or takes a server that already has its
+name (`pve.Service.ResumedServer`). A clone that is still locked (PVE goes on with a
+clone whatever became of the process) returns the job to `pending` for 15 s through
+`Store.Defer` (`clone_busy`), for up to an hour (`clone_left_busy`). At the end the row
+moves to the vmid; a failed build leaves the row in `ERROR` (`build_failed`). Both
+release the quota reservation. A store or provider that cannot be read retries after
+30 s and spends an attempt (10): the last one fails the create. A process that stops
+is not waited for: its lease runs out and another process resumes the job. Never
+replayed (`409`): the tenant creates the server again.
+
 ## Status, selftest and replay
 
 - `GET /api/v1/admin/durable-jobs`: `admin:bill:read`; primary authorization first,

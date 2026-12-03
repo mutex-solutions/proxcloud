@@ -334,6 +334,9 @@ func (v *vmInventory) verify(ctx context.Context, typ string, cached, listed []c
 			}
 			continue
 		}
+		if cr.PendingCreate() {
+			continue // no VM yet: its create job owns the row (KeepUnread)
+		}
 		d, _ := cr.Data["volume"].(map[string]any)
 		if cr.MovingSince != nil || cr.Data["volumeMovingSince"] != nil || d["volumeMovingSince"] != nil || d["holderCarrier"] != nil {
 			return bad(cr.ExternalID, "resource move is unresolved", nil)

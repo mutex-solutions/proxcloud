@@ -8,7 +8,8 @@ package project
 //   - once it succeeded, a request with the same key and the same body is answered with the resource it made, as
 //     it is now, and the status of the first answer (header Idempotency-Replayed: true);
 //   - the same key with another body is answered 422;
-//   - a first request that failed frees the key: the retry runs.
+//   - a first request that failed frees the key: the retry runs. So does a server create that answered 202 and whose
+//     job then failed: the record keeps the job's id for that (cloud_server_job_pve.go).
 //
 // What is kept is the key's hash, a hash of the body, the status and the id of the row: never the body or the answer,
 // which may hold a secret. So a replay answers the row, and a secret that a create shows once is not shown again.
@@ -55,6 +56,7 @@ type idempotencyDoc struct {
 	State       string    `json:"state"`
 	Status      int       `json:"status,omitempty"`
 	ResourceID  string    `json:"resourceId,omitempty"`
+	JobID       string    `json:"jobId,omitempty"` // the job that builds the resource (a server create's 202)
 	CreatedAt   time.Time `json:"createdAt"`
 	ExpiresAt   time.Time `json:"expiresAt"`
 }
@@ -134,9 +136,9 @@ func (h *Handler) idempotentCreate(w http.ResponseWriter, r *http.Request, proj 
 		// be settled, or the retry is told "in progress" for half an hour.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer cancel()
-		id := ""
+		id, jobID := "", ""
 		if status >= 200 && status < 300 {
-			id = createdResourceID(answer)
+			id, jobID = createdResourceID(answer)
 		}
 		if id == "" {
 			// Failed, or an answer that names no row: nothing to repeat, the key is free again.
@@ -145,25 +147,31 @@ func (h *Handler) idempotentCreate(w http.ResponseWriter, r *http.Request, proj 
 			}
 			return
 		}
-		if _, err := h.idempotency.SetByID(ctx, doc.ID, pgdoc.M{
-			"state": idempotencyStateDone, "status": status, "resourceId": id, "expiresAt": time.Now().UTC().Add(idempotencyKept),
-		}, nil); err != nil {
+		set := pgdoc.M{"state": idempotencyStateDone, "status": status, "resourceId": id, "expiresAt": time.Now().UTC().Add(idempotencyKept)}
+		if jobID != "" {
+			set["jobId"] = jobID
+		}
+		if _, err := h.idempotency.SetByID(ctx, doc.ID, set, nil); err != nil {
 			slog.Error("idempotency: record a create's result; its key answers 'in progress' until it runs out", "project", proj.ID, "err", err)
 		}
 	}, false
 }
 
-// createdResourceID reads the row id out of a create's answer ({"data": {"id": ...}}).
-func createdResourceID(answer []byte) string {
+// createdResourceID reads the row id out of a create's answer ({"data": {"id": ...}}), and the id of the job that
+// builds it, when a job does ({"data": {"data": {"jobId": ...}}}).
+func createdResourceID(answer []byte) (id, jobID string) {
 	var env struct {
 		Data struct {
-			ID string `json:"id"`
+			ID   string `json:"id"`
+			Data struct {
+				JobID string `json:"jobId"`
+			} `json:"data"`
 		} `json:"data"`
 	}
 	if json.NewDecoder(bytes.NewReader(answer)).Decode(&env) != nil {
-		return ""
+		return "", ""
 	}
-	return env.Data.ID
+	return env.Data.ID, env.Data.Data.JobID
 }
 
 // replayCreate answers a repeated create with the resource the first one made, as it is now.

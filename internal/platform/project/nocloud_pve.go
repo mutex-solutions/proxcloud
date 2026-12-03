@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"golang.org/x/crypto/bcrypt"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
@@ -146,10 +145,11 @@ func seedHostname(name string) string {
 	return h
 }
 
-// pveSeedInput is what a server create asks of its seed.
+// pveSeedInput is what a server create asks of its seed. The password is only kept as its crypt(3) hash: a create
+// that runs as a job stores this.
 type pveSeedInput struct {
-	Name, UserData, Password, LoginUser, SSHKeys string
-	Metadata                                     map[string]string
+	Name, UserData, PasswordHash, LoginUser, SSHKeys string
+	Metadata                                         map[string]string
 }
 
 // seedLoginUserRe is a name useradd takes on every image. It goes into a JSON document, so this is about a create that
@@ -209,21 +209,13 @@ func (h *Handler) pveSeedMetadata(ctx context.Context, serviceID, region string,
 // pveNeedsSeed reports whether a server needs a platform seed instead of PVE's drive. PVE's drive sets a password but
 // not ssh_pwauth, and a cloud image then refuses that password over ssh, the one place a tenant would type it.
 func pveNeedsSeed(es *externalservice.ExternalService, in pveSeedInput) bool {
-	return in.UserData != "" || in.Password != "" || len(in.Metadata) > 0 || es.PVEMetadataSettings().VendorData != ""
+	return in.UserData != "" || in.PasswordHash != "" || len(in.Metadata) > 0 || es.PVEMetadataSettings().VendorData != ""
 }
 
 // pveSeedStep returns the CreateServer hook writing the server's seed before its first boot. static
 // says the vnet has no DHCP, so only a CD can bring the guest's address (pve/seed.go).
 func (h *Handler) pveSeedStep(ps *pve.Service, es *externalservice.ExternalService, proj *Project, in pveSeedInput, static bool) func(ctx context.Context, node string, vmid int) error {
 	return func(ctx context.Context, node string, vmid int) error {
-		hash := ""
-		if in.Password != "" {
-			b, err := bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
-			if err != nil {
-				return err
-			}
-			hash = string(b)
-		}
 		iid, err := randomHex(8)
 		if err != nil {
 			return err
@@ -232,7 +224,7 @@ func (h *Handler) pveSeedStep(ps *pve.Service, es *externalservice.ExternalServi
 		s := &ServerSeed{
 			ServiceID: es.ID, ProjectID: proj.ID, ServerID: strconv.Itoa(vmid), Node: node,
 			InstanceID: "iid-" + iid, Hostname: seedHostname(in.Name), UserData: in.UserData, LoginUser: in.LoginUser,
-			PasswordHash: hash, SSHKeys: in.SSHKeys, Metadata: in.Metadata, CreatedAt: &now,
+			PasswordHash: in.PasswordHash, SSHKeys: in.SSHKeys, Metadata: in.Metadata, CreatedAt: &now,
 		}
 		settings := es.PVEMetadataSettings()
 		base := settings.URL

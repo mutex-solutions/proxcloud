@@ -274,6 +274,9 @@ func (p *ServerSyncProvider) ObserveVerified(ctx context.Context, refs []cloud.C
 	}
 	byVM := map[int]cloud.CloudResource{}
 	for _, cr := range refs {
+		if cr.PendingCreate() {
+			continue // no VM behind it yet
+		}
 		if cr.ID == "" || cr.ProjectID != p.projectID || cr.ServiceID != p.svc.ServiceID || cr.Type != cloud.TypeServer || cr.Region != p.region {
 			return out
 		}

@@ -40,7 +40,7 @@ Legend: **env** = environment variable, **file** = `application.yml` key, **helm
 | Request body cap | `PROXCLOUD_SERVER_MAX_BODY_BYTES` | — (env only) | through `api.extraEnv` | `1048576` (1 MiB) | The most a request body may hold on every route that has no cap of its own; `0` = no cap. A larger body is answered `413`. The routes with their own bound are listed below. |
 | Write rate | `PROXCLOUD_SERVER_WRITE_RATE_PER_MINUTE`, `PROXCLOUD_SERVER_WRITE_BURST` | — (env only) | through `api.extraEnv` | `600`, `300` | One principal's mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`) on one API pod: a bucket of `BURST` requests that refills at `RATE` a minute. Past it the answer is `429` with `Retry-After`. `RATE=0` = no limit. |
 | Shutdown delay | `PROXCLOUD_SERVER_SHUTDOWN_DELAY` | — (env only) | `api.shutdown.delaySeconds` | `5s` | How long a stopping pod stays up, already not ready, before it stops taking connections. |
-| Shutdown grace | `PROXCLOUD_SERVER_SHUTDOWN_GRACE` | — (env only) | `api.shutdown.graceSeconds` | `16m` | How long a stopping pod lets the requests that run finish. A server create runs inside one request for up to 15 minutes. |
+| Shutdown grace | `PROXCLOUD_SERVER_SHUTDOWN_GRACE` | — (env only) | `api.shutdown.graceSeconds` | `1m` | How long a stopping pod lets the requests that run finish. A server create is not one: it builds in a durable job that another process resumes. A rebuild, an image made from a server and a load balancer create still run inside their request: up to `16m` lets a rollout wait for them. |
 
 **Request limits.** The body cap is applied before authentication (a signed Admin API request's body is read to
 check its signature). A body that announces more than the cap gets `413`; one that announces no length is cut off
@@ -66,9 +66,11 @@ the 120 s idle timeout and the body cap.
 **Shutdown.** On `SIGTERM` the pod answers its readiness probe `DOWN` and waits the delay while it still serves,
 so every proxy drops it first. Then it stops taking connections and lets running requests finish for up to the
 grace; at the same time the scheduler stops firing, gives its running jobs 30 s, and cancels them. The chart sets
-`terminationGracePeriodSeconds` to delay + grace + 30 and the Compose file sets `stop_grace_period: 17m`; an
-orchestrator that kills the process earlier cuts creates half way (their VM is then removed by the sync, see
-[cloud-integration.md](cloud-integration.md#a-create-that-does-not-finish)). A second signal ends the wait.
+`terminationGracePeriodSeconds` to delay + grace + 30 and the Compose file sets `stop_grace_period: 95s`. Server
+creates are not waited for: they build in durable jobs, and the next process resumes them (see
+[cloud-integration.md](cloud-integration.md#a-create-that-does-not-finish)). A rebuild, an image made from a server
+or a load balancer create that runs when the grace ends is cut, as any request is; what such a cut leaves is
+described with each. A second signal ends the wait.
 
 
 ### PostgreSQL (required)

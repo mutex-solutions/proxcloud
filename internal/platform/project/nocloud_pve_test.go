@@ -51,7 +51,7 @@ func TestPveNeedsSeed(t *testing.T) {
 	if pveNeedsSeed(plain, pveSeedInput{SSHKeys: "k"}) {
 		t.Fatal("keys stay on PVE's own drive")
 	}
-	if !pveNeedsSeed(plain, pveSeedInput{Password: "x"}) {
+	if !pveNeedsSeed(plain, pveSeedInput{PasswordHash: "$2a$10$x"}) {
 		t.Fatal("a password needs ssh_pwauth, which PVE's drive cannot carry")
 	}
 	if !pveNeedsSeed(plain, pveSeedInput{UserData: "#cloud-config\n"}) {
