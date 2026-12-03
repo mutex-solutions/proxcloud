@@ -45,10 +45,10 @@ production. Read the notes of the release you install.
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/proxcloud-tour.png">
-    <img src="docs/assets/proxcloud-tour.gif" width="800" alt="Tour of the customer console: a server is created, then the Kubernetes, Sandboxes, Functions and Billing pages are opened">
+    <img src="docs/assets/proxcloud-tour.gif" width="800" alt="Tour of the customer console: a server is created, then the Kubernetes, Functions and Billing pages are opened">
   </picture>
   <br>
-  <sub>The customer console in mock mode, recorded on <code>v0.13.0-rc.2</code>. Every name, address and amount
+  <sub>The customer console in mock mode, recorded on <code>v0.13.0</code>. Every name, address and amount
   is demo data from the repository; no Proxmox site was involved.
   <a href="docs/assets/proxcloud-tour.png">Still image</a>.</sub>
 </p>
