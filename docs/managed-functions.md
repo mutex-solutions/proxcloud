@@ -5,7 +5,9 @@ sandbox provider's cluster. This page says what the portal does for a function, 
 does not do yet.
 
 **State of this page: functions can be switched on from 0.13.0, on a managed platform with a shared sandbox
-group, and they are off until an operator switches them on. Not verified on a lab.** Three steps, each the
+group, and they are off until an operator switches them on. Run on a lab through the product on v0.13.0-rc.1 and
+v0.13.0-rc.2, with `shared`; what ran and what did not is in the
+[release notes of v0.13.0](releases/v0.13.0.md).** Three steps, each the
 operator's: the platform is on the BOM of 0.13.0, which pins the sandbox chart with the function objects (0.2.2;
 an upgrade from 0.12.0 or 0.13.0-rc.1 moves the chart and builds nothing of functions); the install settings tick
 **Functions** (`spec.sandbox.functions.enabled`), and the apply builds the function side
@@ -13,10 +15,9 @@ an upgrade from 0.12.0 or 0.13.0-rc.1 moves the chart and builds nothing of func
 block is switched on through [its gate](#switching-functions-on), one row of which asks for a `sandbox-proxy` that
 reports to this portal with the provider's function wake token. Until the third step the routes below answer `403`
 to everything but a read and a delete, and there is nothing to read. What this release does not offer is listed
-under [What is not built yet](#what-is-not-built-yet). Nothing on this page has run on a cluster: every statement
-about the cluster was tested against an in-memory one
-(`internal/platform/project/cloud_function_*_integration_test.go`), every statement about records against a
-real PostgreSQL. Scaling on load has never run on a cluster anywhere.
+under [What is not built yet](#what-is-not-built-yet). Beside the lab drills, every statement about the cluster
+is tested against an in-memory one (`internal/platform/project/cloud_function_*_integration_test.go`), every
+statement about records against a real PostgreSQL. Scaling on load has never run on a cluster anywhere.
 
 **On the managed platform** functions are offered with placement `shared` only in this release, and only for a
 portal whose certificate `sandbox-proxy` can verify: the platform's save and its Check (row `functions-portal`)
@@ -453,14 +454,17 @@ token and ends the functions before it deletes a cluster, and the operator's for
 - **Builds from source, public endpoints, hostnames of the tenant's own and GPUs**: refused by the API as not
   offered ([The API](#the-api)).
 
-Known limits of what is built, none of them measured on a lab yet:
+Known limits of what is built (the two stops below were measured on a lab, the others were not):
 
 - Scaling on load has not run on a cluster, and `concurrency` is not enforced per instance.
 - Record and cluster can differ for up to a minute after two writers raced in opposite directions, until the
   deploy sync runs.
 - Instances the cluster cannot place **beside a ready one** are billed for one to two minutes, until the deploy
   sync takes them off the count.
-- A scale-down ends requests that run longer than the pod's grace period.
+- A deployment, a scale-down or a delete stops an instance 3 s after it is told to (`DrainSeconds`, a `preStop`
+  sleep), and the process then gets SIGTERM and 10 s more. A request still running at the SIGTERM is cut unless the
+  process finishes it within those 10 s; a server that exits at once on SIGTERM cuts it at once. On a lab
+  (v0.13.0-rc.2) each rollout of a single-instance function cut one request of 3 s.
 - A `sandbox-proxy` replica that stops ends the requests it still holds about 125 s after its pod's delete (5 s of
   `preStop`, then `DRAIN_TIMEOUT` 120 s; [managed-sandbox.md §4.1](managed-sandbox.md#41-sandbox-proxy)).
 - A proxy replica that is killed loses up to one report period of activity.
