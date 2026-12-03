@@ -52,14 +52,22 @@ on("DELETE /organizations/:orgId/roles/:roleId", ({ params }) => {
 // Single sign-on before it is set up: the draft the API answers on the first read (providerView in
 // internal/platform/sso/handler.go), with one domain claimed and not yet verified.
 const ssoIssuer = "https://auth.example.com/realms/clients/broker/org-3f9a1c2b7d4e/endpoint"
-on("GET /organizations/:orgId/sso", () => ({
-  data: {
-    configured: false, alias: "org-3f9a1c2b7d4e", redirectUri: ssoIssuer, spMetadataUrl: `${ssoIssuer}/descriptor`,
-    hasSecret: false, groupRoleMap: {}, defaultProjectIds: [], autoProvision: false, trustEmail: false,
-    enabled: false, enforceSso: false, breakGlassSubs: [], operatorDisabled: false,
-    domains: [{ domain: "example.com", verified: false, recordName: "_proxcloud-challenge.example.com", recordValue: "c7e1d2f09a4b" }],
-  },
-}))
+let sso: Record<string, unknown> = {
+  configured: false, alias: "org-3f9a1c2b7d4e", redirectUri: ssoIssuer, spMetadataUrl: `${ssoIssuer}/descriptor`,
+  hasSecret: false, groupRoleMap: {}, defaultProjectIds: [], autoProvision: false, trustEmail: false,
+  enabled: false, enforceSso: false, breakGlassSubs: [], operatorDisabled: false,
+  domains: [{ domain: "example.com", verified: false, recordName: "_proxcloud-challenge.example.com", recordValue: "c7e1d2f09a4b" }],
+}
+on("GET /organizations/:orgId/sso", () => ({ data: sso }))
+// A save keeps what the body leaves out, as the API does for defaultProjectIds. For e2e specs,
+// __mockSsoPuts lists the bodies sent.
+on("PUT /organizations/:orgId/sso", ({ opts }) => {
+  const body = opts.body as Record<string, unknown>
+  ;((globalThis as { __mockSsoPuts?: unknown[] }).__mockSsoPuts ??= []).push(body)
+  const { clientSecret, ...rest } = body
+  sso = { ...sso, ...rest, configured: true, hasSecret: Boolean(clientSecret) || Boolean(sso.hasSecret) }
+  return { data: sso }
+})
 on("GET /organizations/:orgId/audit", ({ query }) => pageByCursor(orgAuditEvents, query))
 on("GET /organizations/:orgId/audit/export", () => ({
   data: new Response(new Blob(["id,timestamp,action,outcome\nevt-1,2026-07-10T09:15:00Z,server.start,SUCCESS\n"], { type: "text/csv" })),

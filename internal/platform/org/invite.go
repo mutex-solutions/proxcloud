@@ -103,9 +103,9 @@ func (r *Repo) deleteInvites(ctx context.Context, orgID, email string) error {
 	return err
 }
 
-// orgProjectIDs keeps the ids that are projects of the organization now. nil stays nil: every
+// ProjectIDsInOrg keeps the ids that are projects of the organization now. nil stays nil: every
 // project.
-func (r *Repo) orgProjectIDs(ctx context.Context, orgID string, ids []string) ([]string, error) {
+func (r *Repo) ProjectIDsInOrg(ctx context.Context, orgID string, ids []string) ([]string, error) {
 	if ids == nil {
 		return nil, nil
 	}
@@ -185,7 +185,7 @@ func (h *Handler) invite(w http.ResponseWriter, r *http.Request, u *user.User, o
 		return
 	}
 	if projectIDs != nil {
-		kept, err := h.repo.orgProjectIDs(ctx, orgID, projectIDs)
+		kept, err := h.repo.ProjectIDsInOrg(ctx, orgID, projectIDs)
 		if err != nil {
 			h.fail(w, err)
 			return
@@ -305,7 +305,7 @@ func (h *Handler) acceptInvite(w http.ResponseWriter, r *http.Request) {
 		}
 		if h.projectMembers != nil {
 			// A project asked for and deleted since is left out, not an error the invitee cannot fix.
-			ids, err := h.repo.orgProjectIDs(ctx, orgID, inv.ProjectIDs)
+			ids, err := h.repo.ProjectIDsInOrg(ctx, orgID, inv.ProjectIDs)
 			if err == nil {
 				err = h.projectMembers.AddMemberToOrgProjects(ctx, orgID, u.Sub, ids)
 			}

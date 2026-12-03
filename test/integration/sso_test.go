@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
@@ -627,5 +629,63 @@ func TestSSODiscoverReconcileDelete(t *testing.T) {
 	}
 	if u, _ := e.users.FindBySub(ctx, "bound"); u.SSOAlias != "" {
 		t.Fatalf("binding kept: %s", u.SSOAlias)
+	}
+}
+
+// The projects new SSO members join: a PUT that leaves defaultProjectIds out keeps the stored list
+// (a client that does not know the field must not wipe it), [] clears it, and only projects of the
+// organization are taken.
+func TestSSODefaultProjectsKeptClearedAndChecked(t *testing.T) {
+	e := newSSOEnv(t)
+	ctx := context.Background()
+	a, b := e.org(t, "A", "owner-a"), e.org(t, "B", "owner-b")
+	for id, orgID := range map[string]string{"pa1": a, "pa2": a, "pb1": b} {
+		if _, err := e.db.C("project").InsertOne(ctx, pgdoc.M{"_id": id, "organizationId": orgID, "name": id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := chi.NewRouter()
+	sso.NewHandler(e.svc, org.NewPolicy(e.orgs), e.users, ssoIssuer, nil).Routes(r)
+	put := func(extra string) (int, []string) {
+		t.Helper()
+		body := `{"protocol":"oidc","discoveryUrl":"` + e.kc.URL + `/x/.well-known/openid-configuration","clientId":"c","clientSecret":"s","enabled":true` + extra + `}`
+		req := httptest.NewRequest(http.MethodPut, "/organizations/"+a+"/sso", strings.NewReader(body))
+		req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: "owner-a", Email: "owner@a.test", EmailVerified: true}))
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		var out struct {
+			Data struct {
+				DefaultProjectIDs []string `json:"defaultProjectIds"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return w.Code, out.Data.DefaultProjectIDs
+	}
+	stored := func() []string {
+		t.Helper()
+		p, err := e.repo.ProviderForOrg(ctx, a)
+		if err != nil || p == nil {
+			t.Fatalf("provider: %v", err)
+		}
+		return p.DefaultProjectIDs
+	}
+
+	if code, got := put(`,"defaultProjectIds":["pa1","pa2"]`); code != http.StatusOK || len(got) != 2 {
+		t.Fatalf("set: %d %v", code, got)
+	}
+	if code, got := put(``); code != http.StatusOK || len(got) != 2 || len(stored()) != 2 {
+		t.Fatalf("a PUT without the field must keep the list: %d %v stored %v", code, got, stored())
+	}
+	if code, _ := put(`,"defaultProjectIds":["pa1","pb1"]`); code != http.StatusBadRequest {
+		t.Fatalf("another organization's project: want 400, got %d", code)
+	}
+	if code, _ := put(`,"defaultProjectIds":["nope"]`); code != http.StatusBadRequest {
+		t.Fatalf("unknown project: want 400, got %d", code)
+	}
+	if got := stored(); len(got) != 2 {
+		t.Fatalf("a refused PUT changed the list: %v", got)
+	}
+	if code, got := put(`,"defaultProjectIds":[]`); code != http.StatusOK || len(got) != 0 || len(stored()) != 0 {
+		t.Fatalf("[] must clear the list: %d %v stored %v", code, got, stored())
 	}
 }
