@@ -19,8 +19,8 @@ and rules: [README.md](README.md#maintenance-rule).
   port asks the API port (`127.0.0.1:<server.port>/openapi.json`, a new connection each time) and stays `UP` while
   draining.
 - Diagrams: `c4-code.md` sequence (a) (the retry, the recheck and its undo), `c3-components.md` (Health row).
-- Tests: `building_test.go`, `drain_test.go`, `cloud_create_gate_integration_test.go` (in the project integration
-  list of `test.yml`). Docs: `docs/cloud-integration.md`, `docs/architecture.md`, `CHANGELOG.md`.
+- Tests: `building_test.go`, `rebuild_test.go`, `drain_test.go`, `cloud_create_gate_integration_test.go` (in the
+  project integration list of `test.yml`). Docs: `docs/cloud-integration.md`, `docs/architecture.md`, `CHANGELOG.md`.
 
 **Why:** the post-merge triage of #583 and #585 on #595 left three items for after v0.13.0. A burst of creates on
 one template failed on the template's clone lock while the first clone still copied its disk. A create that finished

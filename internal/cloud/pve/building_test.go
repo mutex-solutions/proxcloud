@@ -191,8 +191,7 @@ func TestCreateServerCloneWaitFails(t *testing.T) {
 // A burst of creates queues on the template's clone lock for as long as the clones ahead of it run: a create keeps
 // retrying until its own clock ends, not for a fixed three tries.
 func TestCreateServerWaitsForTheCloneLock(t *testing.T) {
-	cloneBackoffBase, cloneBackoffMax = time.Millisecond, 4*time.Millisecond
-	t.Cleanup(func() { cloneBackoffBase, cloneBackoffMax = 500*time.Millisecond, 15*time.Second })
+	shortCloneBackoff(t)
 	locked := func(n int) (fakeRoutes, *int) {
 		b := &buildCluster{}
 		clone := b.routes()["POST /api2/json/nodes/pve1/qemu/9000/clone"]
@@ -236,6 +235,13 @@ func TestCreateServerWaitsForTheCloneLock(t *testing.T) {
 			t.Fatalf("wait %d = %v, want between %v and %v", attempt, got, d/2, d)
 		}
 	}
+}
+
+// shortCloneBackoff makes the clone retries wait milliseconds for the test, and puts the real waits back after it.
+func shortCloneBackoff(t *testing.T) {
+	base, most := cloneBackoffBase, cloneBackoffMax
+	cloneBackoffBase, cloneBackoffMax = time.Millisecond, 4*time.Millisecond
+	t.Cleanup(func() { cloneBackoffBase, cloneBackoffMax = base, most })
 }
 
 // A project whose deletion starts while its create runs: the create is undone before the build gets its name, and
