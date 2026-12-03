@@ -22,7 +22,7 @@ artifacts and later controlled PVE template canaries remain separate steps. Read
 | `helm.yml` | Chart-path PRs to `main`; app or managed-chart tags | PR lint/render only. App `v*` publishes `proxcloud`; `database-cluster-v*`, `proxmox-kamaji-cluster-v*`, `proxcloud-platform-v*` and `proxcloud-sandbox-v*` publish their independent charts. Hosted runner; no publication on ordinary merge. |
 | `charts-mirror.yml` | PRs to `main` that touch the mirror manifest, the BOM, the script or its tests; `charts-mirror-v*` tags | PR runs the script's tests and a dry run with a read-only token: every third-party chart of the BOM is fetched, verified against its pin and packaged, nothing is pushed. A tag on a commit of `main` pushes each chart version that [the chart mirror](#chart-mirror) definitely does not serve yet to `ghcr.io/mutex-solutions/charts-mirror`, does not push over a served version, and records the digests. That is a rule of the script, not of the registry; see [limits of the gate](#limits-of-the-gate). Hosted runner. |
 | `bom-verify.yml` | PRs to `main` that touch `deploy/platform/**` or the script; weekly schedule; manual dispatch | Compares every pin of the platform BOM, and of each [previous BOM](#previous-boms), with its registry by anonymous pull; on a release PR (the BOM's `release` is not `-dev`) with `--release`, the tag's gate before the tag. Never a required check (it has a `paths` filter). Read-only token, no secret, nothing is pushed. Hosted runner. |
-| `disarm.yml` | `pull_request_target` on `synchronize` (a new head of any PR) | When the PR's merge is armed (auto-merge on, or in the merge queue), disables auto-merge, takes it out of the queue and leaves one comment ([The merge flow](#the-merge-flow)). No checkout, no file of the PR runs, token `pull-requests: write` only. Hosted runner. |
+| `disarm.yml` | `pull_request` on `synchronize` (a new head of any PR) | When the PR's merge is armed (auto-merge on, or in the merge queue), disables auto-merge, takes it out of the queue and leaves one comment ([The merge flow](#the-merge-flow)). No checkout, no file of the PR runs, token `pull-requests: write` only (read-only on a fork's PR). Hosted runner. |
 | `sandbox-templates.yml` | Selected source pushes/PRs, schedule, manual dispatch | PR read-only build; trusted runs push built-in images, then `main` opens a digest-pin PR. Not cluster deployment. Hosted runner. |
 | `vm-export-tools.yml` | Tool-image recipe pushes/PRs, manual dispatch on `main` | PR builds, smokes and scans the VM export tool image with a read-only token. `main` then pushes it to GHCR under one tag it never replaces and records the digest; `capsule.py` pins one reviewed digest and the export job pulls it. Hosted runner. |
 | `clusterctl.yml` | Image-recipe PRs to `main`; `proxcloud-clusterctl-v*` tags | PR builds and scans `proxcloud-clusterctl` (clusterctl and kubectl built from the upstream source of their release tags with patched `golang.org/x/net` and `golang.org/x/text`, baked provider manifests) with a read-only token. A tag that equals the image's version label and points at a commit of `main` pushes it once to GHCR under that version, refusing an existing tag, and records the digest. Hosted runner. |
@@ -56,10 +56,8 @@ counts under both names and a deleted file under its own) and matches them again
 | `docs/releases/**` (a release pull request) | `installer`, `go-guest`, `rebrand-gate` | none | none |
 | `docs/proxmox-permissions.md`, `docs/vm-artifact-publishing.md`, `docs/billing.md` | `go-test`, `rebrand-gate` | none | none |
 | Go: `cmd/**`, `internal/**`, `pkg/**` | `go-test`, `installer` | api, sandbox-proxy, sandbox-runtime | filesystem, api, sandbox-proxy, sandbox-runtime (and sandbox-import for `cmd/sandbox-import/**`, `internal/sandboximport/**`; `template-images` for `cmd/mcp-gateway/**`) |
-| `go.mod`, `go.sum` | `go-test`, `go-guest`, `installer` | api, sandbox-proxy, sandbox-runtime | filesystem, the four Go images, `template-images` |
-| of the Go code, the load balancer appliance: `internal/cloud/pve/lb*` (with `lbcerttest/`, `lbguesttest/`), `internal/cloud/pve/agent.go` | also `go-guest` | the same | the same |
+| `go.mod`, `go.sum` | `go-test`, `installer` | api, sandbox-proxy, sandbox-runtime | filesystem, the four Go images, `template-images` |
 | `test/**` | `go-test`, `installer` | none | filesystem |
-| of which `test/integration/lb_*`, `test/integration/images/**` | also `go-guest` | none | the same |
 | `deploy/**` (charts, Compose, cluster manifests, clusterctl, ...) | `go-test`, `installer` | none | filesystem |
 | of which `deploy/seed/**`, `deploy/platform/**`, `deploy/embed.go`, the two `argocd-health.yaml`, `deploy/Dockerfile` (and a `deploy/Dockerfile.dockerignore`) | the same | api | also api (`base-images` for the Dockerfile) |
 | of which `deploy/sandbox-*.Dockerfile` | the same | that image | also that image and `base-images` |
@@ -94,15 +92,17 @@ Rules behind the table:
   tests of the `installer` job read Go sources, Dockerfiles, workflows, `CHANGELOG.md` and
   `docs/releases/`. A test that starts reading another document must add it to `RULES`:
   `test_ci_changes.py` finds such a read in the Go tests and fails until the row exists.
-- **`go-test` in the table stands for the two Go jobs** `go-test` and `go-platform`: one output of
-  `changes` (`go_test`) selects both ([The Go test jobs](#the-go-test-jobs)).
-- **`go-guest` (the nine real-guest load balancer tests, three shards of about 13 minutes) has its
-  own output, `go_guest`.** On a pull request it runs only when the change reaches what those tests
-  drive: the appliance code (`internal/cloud/pve/lb*` and the guest agent calls of `agent.go`), the
-  tests' own files and guest images, the Go modules, or a file under `docs/releases/` (every release
-  pull request adds one). It always runs in the merge queue, on `main`, in a full run and every night
-  (20 times, [The nightly run](#the-nightly-run)). A change elsewhere that breaks a guest test is
-  therefore seen in the merge queue, before it lands, not on the pull request.
+- **`go-test` in the table stands for the three Go jobs** `go-test`, `go-platform` and `go-guest`:
+  one output of `changes` (`go_test`) selects the first two, and on a pull request `go_guest` is set
+  whenever `go_test` is ([The Go test jobs](#the-go-test-jobs)).
+- **`go-guest` (the nine real-guest load balancer tests, three shards of about 13 minutes) runs on
+  every pull request that runs `go-test`**, and on a release pull request (a file under
+  `docs/releases/`). It always runs in the merge queue, on `main`, in a full run and every night
+  (20 times, [The nightly run](#the-nightly-run)). Running it on a pull request only for the files
+  those tests drive (the appliance code `internal/cloud/pve/lb*` and `agent.go`, the tests' own files
+  and guest images, the Go modules) waits for the owner's condition: the merge queue on, which then
+  runs every guest test before a change lands. The list stays in `ci_changes.py`
+  (`LB_GUEST_PATHS`), unused until then.
 - **`rebrand-gate` always runs**: it reads every file, documentation included, in about 10 seconds.
   `bom-verify` of `docker.yml` always runs too (off a tag: its unit tests, 5 seconds).
 - **`template-images`** builds and scans the eleven sandbox templates in about 15 minutes. On a
@@ -217,8 +217,8 @@ about 41 minutes, 30 of them the nine real-guest load balancer tests):
 `test.yml` runs every night on `main` (`schedule`, 19:41 UTC; GitHub may start a scheduled run
 late under load). It runs every job, as a push to `main` does, and `go-guest` runs each test of its
 three shards 20 times in one `go test` (`-count=20`): about 140 runs of every guest test a week.
-That loop replaces what the guest tests on every pull request round did by chance (the stop/start
-race of v0.11.1 failed one run in 20). Its limits are its own: 320 minutes for the tests and 330
+That loop adds a sized loop to what the guest tests on every pull request round do by chance (the
+stop/start race of v0.11.1 failed one run in 20). Its limits are its own: 320 minutes for the tests and 330
 for the job (GitHub stops a job at 6 hours); the longest shard takes about 3.5 to 4 hours today.
 A nightly shard that no longer fits fails, and is split like a daytime one, never shortened.
 
@@ -364,19 +364,34 @@ GitHub's merge queue lands it once every required check is green on the tree tha
   otherwise turns on auto-merge, which adds it when they turn green. The writer of a change never
   arms it; nobody merges with `--admin` or bypasses the queue.
 - **A new commit takes the arm off.** `disarm.yml` runs on every new head of a pull request
-  (`pull_request_target`, `synchronize`): when the merge is armed it disables auto-merge, takes the
+  (`pull_request`, `synchronize`): when the merge is armed it disables auto-merge, takes the
   pull request out of the queue and leaves one comment. GitHub itself keeps auto-merge on after a
-  push by anyone with write access, and every agent and Dependabot has it, so without this a fix
-  pushed after the review would merge unreviewed. The reviewer arms again only after reviewing
-  the new commits. The workflow checks nothing out and runs no file of the pull request; it runs
-  as it is on `main`, so a change to it takes effect only once merged.
+  push by anyone with write access, so without this a fix pushed after the review would merge
+  unreviewed. The reviewer arms again only after reviewing the new commits. The workflow checks
+  nothing out and runs no file of the pull request. Who it covers:
+  - A pull request from a branch of this repository: its run gets the write token, so pushes by
+    maintainers and agents, the users with write access whom GitHub does not disarm, are covered.
+  - A pull request from a fork: its run gets a read-only token and cannot disarm. GitHub itself
+    disables auto-merge when a user without write access pushes. A maintainer's push to a fork's
+    branch is not covered (the run fails red if it finds the pull request armed), so a fork's pull
+    request is armed only after its last push.
+  - Dependabot: a run that Dependabot starts gets the write token too. GitHub gives it a
+    read-only token by default, and the workflow's `permissions` key raises it, as it does for the
+    security comment of `security-scan.yml` on Dependabot's pull requests. Dependabot pull requests
+    are still never armed (below).
+  - It is `pull_request`, not `pull_request_target`, because GitHub restricts
+    `pull_request_target` on public repositories by default. So a run uses `disarm.yml` as the
+    pull request has it: a pull request that changes the file is reviewed for that. A push that
+    leaves a pull request conflicting starts no `pull_request` run, but it cannot merge either, and
+    the push that resolves the conflict starts one.
 - **A red check or a removal from the queue is a finding.** When a required check fails on an
   armed pull request, or the queue removes it (a failed check on the group, a timeout, a
   conflict), it is re-armed or re-queued only after a triage verdict, as for any failed test. A
   failure of a package mirror or a registry keeps its two reruns.
 - **A held pull request** ("nothing merges before the tag" of a release in progress) is armed only
-  when its hold ends, by the step that ends it. Dependabot pull requests are never armed by
-  automation.
+  when its hold ends, by the step that ends it.
+- **Dependabot pull requests are never armed**, by anyone: their updates land through a batch
+  pull request that a maintainer or an agent opens, reviewed and armed like any other.
 - **The queue tests what lands.** Its run (`merge_group`) has every required check: `test.yml`
   runs every Go test, the guest tests included, and the other jobs the group's changes can
   affect; `security-scan.yml` scans what they can affect; `docker.yml` builds those images. A
