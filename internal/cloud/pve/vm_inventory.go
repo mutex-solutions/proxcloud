@@ -570,12 +570,30 @@ func (c *Client) vmInventoryPermission(ctx context.Context, path, priv string, p
 	if err := c.inventoryRead(ctx, "/access/permissions", url.Values{"path": {path}}, &perms); err != nil {
 		return err
 	}
-	flag := string(perms[path][priv])
+	raw, ok := perms[path][priv]
+	if !ok && perms != nil {
+		return &missingPrivilegeError{path: path, priv: priv}
+	}
+	flag := string(raw)
 	if flag != "0" && flag != "1" && flag != "false" && flag != "true" {
 		return fmt.Errorf("configured token cannot prove %s on %s", priv, path)
 	}
 	if propagate && flag != "1" && flag != "true" {
-		return fmt.Errorf("configured token cannot prove propagated %s on %s", priv, path)
+		return &missingPrivilegeError{path: path, priv: priv, propagated: true}
 	}
 	return nil
+}
+
+// missingPrivilegeError is PVE answering the token's own permissions without priv on path: a grant
+// to repair (visibility untrusted), not malformed data.
+type missingPrivilegeError struct {
+	path, priv string
+	propagated bool
+}
+
+func (e *missingPrivilegeError) Error() string {
+	if e.propagated {
+		return fmt.Sprintf("configured token cannot prove propagated %s on %s", e.priv, e.path)
+	}
+	return fmt.Sprintf("configured token cannot prove %s on %s", e.priv, e.path)
 }

@@ -4,7 +4,7 @@ import { useMemo, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
-import { Clock, Cpu, FileText, MoreHorizontal, Plus, RefreshCw, SquareTerminal, Trash2 } from "lucide-react"
+import { Clock, Cpu, FileText, MoreHorizontal, Plus, RefreshCw, ShieldCheck, SquareTerminal, Trash2 } from "lucide-react"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { DataTable, sortableHeader } from "@/components/data-table"
 import { EmptyState } from "@/components/empty-state"
@@ -27,7 +27,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { apiFetch, type CloudScope } from "@/lib/api"
 import { timeAgo } from "@/lib/format"
 import { useLocations, useProjectId, useProjectServices } from "@/lib/hooks"
-import type { CloudResource, SandboxExecResult, SandboxLimits, SandboxTemplate } from "@/lib/types"
+import type { CloudResource, SandboxExecResult, SandboxLimits, SandboxNetwork, SandboxTemplate } from "@/lib/types"
 import { ApiKeysTab } from "./SandboxApiKeys"
 import { TemplatesTab } from "./SandboxTemplates"
 
@@ -45,6 +45,87 @@ function expiresIn(iso?: string): string {
   if (ms <= 0) return "expiring"
   const min = Math.round(ms / 60000)
   return min < 90 ? `in ${min} min` : `in ${Math.round(min / 60)} h`
+}
+
+// Outbound rules. The console offers three modes; a deny list on the open internet (denyOut) is set through the
+// API and shown here as it is.
+type OutboundMode = "open" | "allow" | "none"
+const MAX_ALLOWED = 63 // the API takes 64 rules, and "no internet except" is one of them
+
+function sbNetwork(r: CloudResource): SandboxNetwork | undefined {
+  return r.data?.network as SandboxNetwork | undefined
+}
+function outboundMode(n?: SandboxNetwork): OutboundMode {
+  if (!n || n.allowInternet) return "open"
+  return n.allowOut.length > 0 ? "allow" : "none"
+}
+function outboundLabel(n?: SandboxNetwork): string {
+  const mode = outboundMode(n)
+  if (mode === "none") return "No internet"
+  if (mode === "allow") return `Allow list (${n!.allowOut.length})`
+  return n && n.denyOut.length > 0 ? `Open, ${n.denyOut.length} blocked` : "Open internet"
+}
+function parseAllowed(text: string): string[] {
+  return text.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean)
+}
+// The block a create and SET_NETWORK take. Open keeps a deny list that was set through the API while the internet
+// was open, with its exceptions (allowOut): a save that changes nothing in the form changes no rule.
+function networkBody(mode: OutboundMode, allowed: string, keep?: SandboxNetwork): Record<string, unknown> {
+  if (mode === "open") {
+    return keep?.allowInternet && keep.denyOut.length > 0 ? { allowInternet: true, allowOut: keep.allowOut, denyOut: keep.denyOut } : {}
+  }
+  return { allowInternet: false, allowOut: mode === "allow" ? parseAllowed(allowed) : [] }
+}
+function outboundValid(mode: OutboundMode, allowed: string): boolean {
+  const n = parseAllowed(allowed).length
+  return mode !== "allow" || (n > 0 && n <= MAX_ALLOWED)
+}
+
+// The form block of the outbound rules, in the create dialog and in the rules dialog.
+function OutboundFields({
+  idPrefix, mode, onMode, allowed, onAllowed,
+}: {
+  idPrefix: string
+  mode: OutboundMode
+  onMode: (m: OutboundMode) => void
+  allowed: string
+  onAllowed: (v: string) => void
+}) {
+  return (
+    <div className="grid gap-2">
+      <Label htmlFor={`${idPrefix}-outbound`}>Outbound traffic</Label>
+      <Select value={mode} onValueChange={(v) => onMode(v as OutboundMode)}>
+        <SelectTrigger id={`${idPrefix}-outbound`}><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value="open">Open internet</SelectItem>
+          <SelectItem value="allow">Only the destinations I list</SelectItem>
+          <SelectItem value="none">No internet</SelectItem>
+        </SelectContent>
+      </Select>
+      {mode === "allow" && (
+        <>
+          <Label htmlFor={`${idPrefix}-allowed`}>Allowed destinations</Label>
+          <Textarea
+            id={`${idPrefix}-allowed`}
+            className="min-h-20 font-mono text-sm"
+            value={allowed}
+            onChange={(e) => onAllowed(e.target.value)}
+            placeholder={"203.0.113.10\n198.51.100.0/24\napi.example.com\n*.example.org"}
+            aria-describedby={`${idPrefix}-outbound-hint`}
+          />
+        </>
+      )}
+      {mode !== "open" && (
+        <p id={`${idPrefix}-outbound-hint`} className="text-xs text-muted-foreground">
+          {mode === "allow"
+            ? `One per line, up to ${MAX_ALLOWED}: an IPv4 address, a CIDR or a domain (example.com, or *.example.com for one label below it). A domain opens the addresses its name resolved to. `
+            : "The sandbox reaches nothing outside. "}
+          Name lookups still answer for every name, so this does not stop data from leaving through DNS. Private
+          address ranges are never reachable.
+        </p>
+      )}
+    </div>
+  )
 }
 
 function useSandboxData(pid: string) {
@@ -81,6 +162,7 @@ export default function SandboxesPage() {
   const [createOpen, setCreateOpen] = useState(false)
   const [execFor, setExecFor] = useState<CloudResource | null>(null)
   const [logsFor, setLogsFor] = useState<CloudResource | null>(null)
+  const [rulesFor, setRulesFor] = useState<CloudResource | null>(null)
   const [toDelete, setToDelete] = useState<CloudResource | null>(null)
 
   const del = useMutation({
@@ -154,6 +236,12 @@ export default function SandboxesPage() {
         },
       },
       {
+        id: "outbound",
+        accessorFn: (r) => outboundLabel(sbNetwork(r)),
+        header: sortableHeader("Outbound"),
+        cell: ({ getValue }) => <span className="text-sm">{getValue()}</span>,
+      },
+      {
         id: "status",
         accessorFn: (r) => (r.data?.status as string) ?? "",
         header: sortableHeader("Status"),
@@ -192,6 +280,9 @@ export default function SandboxesPage() {
                   </DropdownMenuItem>
                   <DropdownMenuItem disabled={!running} onClick={() => setLogsFor(r)}>
                     <FileText className="size-4" /> Logs
+                  </DropdownMenuItem>
+                  <DropdownMenuItem disabled={!running} onClick={() => setRulesFor(r)}>
+                    <ShieldCheck className="size-4" /> Outbound rules
                   </DropdownMenuItem>
                   <DropdownMenuItem disabled={extend.isPending} onClick={() => extend.mutate(r)}>
                     <Clock className="size-4" /> Extend by 1 hour
@@ -276,6 +367,7 @@ export default function SandboxesPage() {
       />
       <ExecDialog pid={pid} scope={scope} sandbox={execFor} onClose={() => setExecFor(null)} />
       <LogsDialog pid={pid} scope={scope} sandbox={logsFor} onClose={() => setLogsFor(null)} />
+      <OutboundDialog key={rulesFor?.id ?? "none"} pid={pid} scope={scope} sandbox={rulesFor} onClose={() => setRulesFor(null)} onSaved={invalidate} />
 
       <Dialog open={!!toDelete} onOpenChange={(o) => !o && setToDelete(null)}>
         <DialogContent>
@@ -315,6 +407,8 @@ function CreateSandboxDialog({
   const [mem, setMem] = useState("")
   const [gpu, setGpu] = useState(NO_GPU)
   const [hours, setHours] = useState("1")
+  const [outbound, setOutbound] = useState<OutboundMode>("open")
+  const [allowed, setAllowed] = useState("")
   const tpl = templates.find((t) => t.name === template)
   const maxHours = Math.max(1, Math.floor((limits.maxTimeoutSeconds ?? 86400) / 3600))
   const cpuN = cpu === "" ? (tpl?.cpu ?? 1) : Number(cpu)
@@ -324,10 +418,11 @@ function CreateSandboxDialog({
     !!tpl &&
     Number.isInteger(cpuN) && cpuN >= 1 && cpuN <= (limits.maxCpu ?? 8) &&
     Number.isInteger(memN) && memN >= 1 && memN <= (limits.maxMemoryGiB ?? 32) &&
-    hoursN > 0 && hoursN <= maxHours
+    hoursN > 0 && hoursN <= maxHours &&
+    outboundValid(outbound, allowed)
 
   const reset = () => {
-    setName(""); setTemplate(""); setCpu(""); setMem(""); setGpu(NO_GPU); setHours("1")
+    setName(""); setTemplate(""); setCpu(""); setMem(""); setGpu(NO_GPU); setHours("1"); setOutbound("open"); setAllowed("")
   }
   const create = useMutation({
     mutationFn: () =>
@@ -343,6 +438,8 @@ function CreateSandboxDialog({
             memoryGiB: memN,
             timeoutSeconds: Math.round(hoursN * 3600),
             ...(gpu !== NO_GPU && !tpl?.gpu ? { gpu: { model: gpu, count: 1 } } : {}),
+            // The default sends no network block: the request of a sandbox with the open internet is unchanged.
+            ...(outbound !== "open" ? { network: networkBody(outbound, allowed) } : {}),
           },
         },
       }),
@@ -375,7 +472,7 @@ function CreateSandboxDialog({
                 ))}
               </SelectContent>
             </Select>
-            {tpl && <p className="font-mono text-xs text-muted-foreground">{tpl.image}</p>}
+            {tpl && <p className="font-mono text-xs break-all text-muted-foreground">{tpl.image}</p>}
           </div>
           <div className="grid gap-2">
             <Label htmlFor="sb-name">Name (optional)</Label>
@@ -407,6 +504,7 @@ function CreateSandboxDialog({
               </Select>
             </div>
           )}
+          <OutboundFields idPrefix="sb" mode={outbound} onMode={setOutbound} allowed={allowed} onAllowed={setAllowed} />
           <p className="text-xs text-muted-foreground">
             Limits: up to {limits.maxCpu ?? 8} vCPU and {limits.maxMemoryGiB ?? 32} GiB per sandbox, {maxHours} h; egress capped at {tpl?.egressMbps ?? limits.egressMbps ?? 100} Mbps. Your
             project&apos;s sandbox quota caps what all its sandboxes hold together.
@@ -416,6 +514,76 @@ function CreateSandboxDialog({
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button disabled={!valid || create.isPending} onClick={() => create.mutate()}>
             {create.isPending ? "Starting…" : "Start sandbox"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+// The outbound rules of one sandbox: what is in force, and a replace on the running sandbox (SET_NETWORK).
+function OutboundDialog({
+  pid, scope, sandbox, onClose, onSaved,
+}: {
+  pid: string
+  scope?: CloudScope
+  sandbox: CloudResource | null
+  onClose: () => void
+  onSaved: () => void
+}) {
+  const current = sandbox ? sbNetwork(sandbox) : undefined
+  const [mode, setMode] = useState<OutboundMode>(outboundMode(current))
+  const [allowed, setAllowed] = useState((current?.allowOut ?? []).join("\n"))
+  // A deny list is in force on the open internet only; beside an allow list it does nothing and is not shown as a block.
+  const denied = current?.allowInternet ? current.denyOut : []
+  const save = useMutation({
+    mutationFn: () =>
+      apiFetch(`/project/${pid}/cloud/${sandbox!.id}/action`, {
+        method: "POST",
+        cloud: scope,
+        body: { action: "SET_NETWORK", data: { network: networkBody(mode, allowed, current) } },
+      }),
+    onSuccess: () => {
+      toast.success("Outbound rules replaced")
+      onSaved()
+      onClose()
+    },
+    onError: (e: Error) => toast.error(e.message),
+  })
+  return (
+    <Dialog open={!!sandbox} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Outbound rules</DialogTitle>
+          <DialogDescription>
+            What {sandbox ? sbName(sandbox) : "the sandbox"} may reach. Saving replaces the rules on the running sandbox; connections that are already open may stay open.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="grid gap-4">
+          <dl className="grid gap-1 text-sm">
+            <div className="flex gap-2">
+              <dt className="text-muted-foreground">In force</dt>
+              <dd className="font-medium">{outboundLabel(current)}</dd>
+            </div>
+            {current && current.allowOut.length > 0 && (
+              <div className="grid gap-1">
+                <dt className="text-muted-foreground">Allowed</dt>
+                <dd className="font-mono text-xs break-all">{current.allowOut.join(", ")}</dd>
+              </div>
+            )}
+            {denied.length > 0 && (
+              <div className="grid gap-1">
+                <dt className="text-muted-foreground">Blocked (set through the API; kept while the internet is open)</dt>
+                <dd className="font-mono text-xs break-all">{denied.join(", ")}</dd>
+              </div>
+            )}
+          </dl>
+          <OutboundFields idPrefix="sbr" mode={mode} onMode={setMode} allowed={allowed} onAllowed={setAllowed} />
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button disabled={!outboundValid(mode, allowed) || save.isPending} onClick={() => save.mutate()}>
+            {save.isPending ? "Saving…" : "Replace rules"}
           </Button>
         </DialogFooter>
       </DialogContent>

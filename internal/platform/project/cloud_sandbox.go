@@ -425,6 +425,8 @@ func refreshSandboxRow(ctx context.Context, ss *sandbox.Service, projectID strin
 // (the caller falls through to its generic handling).
 //
 //	SET_TIMEOUT {timeoutSeconds}: shutdown moves to now+timeoutSeconds (keepalive or shorten)
+//	SET_NETWORK {network: {allowInternet?, allowOut?, denyOut?}}: replaces the outbound rules of a running
+//	                              sandbox, the block a create takes; {} is the open internet
 //	REFRESH {}:                   the live state of this sandbox
 //	EXEC {command:[...] | cmd:"…", stdin?, timeoutSeconds?}: run one command, wait for it,
 //	                              → {result: {stdout, stderr, exitCode, truncated}}
@@ -446,8 +448,26 @@ func (h *Handler) sandboxAction(w http.ResponseWriter, r *http.Request, proj *Pr
 			return true
 		}
 	}
+	// The rules are read before anything is asked of the cluster. A SET_NETWORK that names no network is refused:
+	// "nothing given" must never be read as "open the internet".
+	var network *sandbox.Network
+	if action == "SET_NETWORK" {
+		if _, ok := data["network"].(map[string]any); !ok {
+			h.fail(w, httpx.BadRequest("SET_NETWORK needs data.network: {allowInternet, allowOut, denyOut}; an empty object is the open internet"))
+			return true
+		}
+		n, err := sandbox.NetworkFromData(data["network"])
+		if err == nil {
+			err = n.Validate()
+		}
+		if err != nil {
+			h.fail(w, httpx.BadRequest(err.Error()))
+			return true
+		}
+		network = n
+	}
 	switch action {
-	case "SET_TIMEOUT", "REFRESH":
+	case "SET_TIMEOUT", "REFRESH", "SET_NETWORK":
 	case "EXEC":
 		h.sandboxExec(w, r, proj, es, cr, data)
 		return true
@@ -469,9 +489,14 @@ func (h *Handler) sandboxAction(w http.ResponseWriter, r *http.Request, proj *Pr
 		live map[string]any
 		err  error
 	)
-	if action == "SET_TIMEOUT" {
+	switch action {
+	case "SET_TIMEOUT":
 		live, err = ss.SetTimeout(r.Context(), proj.ID, cr.ExternalID, intAny(data["timeoutSeconds"]))
-	} else {
+	case "SET_NETWORK":
+		if err = ss.SetNetwork(r.Context(), proj.ID, cr.ExternalID, network); err == nil {
+			live, err = ss.GetSandbox(r.Context(), proj.ID, cr.ExternalID)
+		}
+	default:
 		live, err = ss.GetSandbox(r.Context(), proj.ID, cr.ExternalID)
 	}
 	if errors.Is(err, sandbox.ErrBadTimeout) {
