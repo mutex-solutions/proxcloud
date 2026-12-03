@@ -90,6 +90,95 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   portal image, `template/browser`, a filesystem report, at another path and on 2026-12-31; a neighbouring ID that
   is not on the list (CVE-2026-140229, -140232, -140233, -140253) still blocks.
 
+## [0.14.0-rc.1] - 2026-12-04
+
+The first release candidate of 0.14.0, published as a prerelease and never as `latest`. It is not the release:
+`v0.13.0` stays the current stable release, and the chart, the installer's ProxCloud pin and the Compose default still
+name it. 0.14.0 is the firewall: security groups closer to what a tenant expects of a cloud (limits per project, ICMP
+types, more protocols, descriptions, and rules by group on networks whose addresses the platform assigns), a site's
+firewall enforcement report, an outbound filter per server, and a sandbox's outbound rules from the console and the
+native API. The candidate holds what `main` held at `a5752d9d`, where its notes were closed: thirty-seven pull requests
+since `v0.13.0`, whose entries are under [Unreleased] above and in the fragments of `docs/changelog.d/` (#625; a
+candidate keeps them, and the release pull request of 0.14.0 joins them). They are the firewall (#566, #567, #569,
+#570, #572, #577, #578) and the sandbox outbound rules (#568); the two fixes a site's check found (#598, #599); the
+reviewed fixes that waited for `v0.13.0` (#620, #622, #627, #628, #630, #633, #634, #635, #636, #637, #639, #640,
+#644); a Compose option for DNS-01 behind a resolver that refuses non-recursive queries (#647); the default projects of
+single sign-on (#648); the dependency batch (#626); test changes (#617, #619, #624, #646); CI (#623, #625, #629, #643,
+#645); the README (#621) and the kept BOM of 0.13.0 (#638). A pull request merged after that commit and before the tag
+is not in the notes. The entries are not repeated here. Of the firewall only a spike ran on a lab, by hand on the
+lab's `v0.12.0` portal; nothing of this candidate has run on a lab, and the candidate exists for the drill. Not for a
+production site.
+
+### Changed
+
+- **The platform BOM's release is `0.14.0-rc.1`** (`deploy/platform/platform-bom.yaml`, sha256
+  `9c4f1deed8d39da732cb6e1a519de633bd4fd3102d8c67bcd1622b86459e16bc` on the release branch), with the pins of `main`,
+  which are those of `0.13.0`: no pull request since that tag moved a pin, and against `main` the release line alone
+  differs. No chart of the product differs from its newest tag (`git diff proxmox-kamaji-cluster-v0.1.20 --
+  deploy/charts/proxmox-kamaji-cluster`, `git diff database-cluster-v0.5.2 -- deploy/charts/database-cluster`,
+  `git diff proxcloud-platform-v0.1.3 -- deploy/charts/proxcloud-platform` and
+  `git diff proxcloud-sandbox-v0.2.2 -- deploy/charts/proxcloud-sandbox` print nothing), and nothing under
+  `cmd/sandbox-proxy`, `internal/sandboxproxy` or `deploy/sandbox-runtime.Dockerfile` changed since `v0.13.0`, so no
+  chart tag is needed. It is a release BOM: the release gate passes on it and on the thirty previous BOMs. The two
+  goldens that carry the release label (`render-secrets`, `render-seed-argocd`) follow; nothing else of the product
+  changes.
+- **The plan from each previous BOM** (`PlanFor`, read by a throwaway test on the release branch, four installation
+  cases each: no sandboxes, `shared` built, `separate` built, `shared` asked for and not built; phrase
+  `upgrade <name> to 0.14.0-rc.1`; no part, no seed row, no machines row, no functions row). From 0.13.0 and from
+  0.13.0-rc.2: the release, record only, in all four cases. From 0.13.0-rc.1: the release, and `workload/sandbox` 0.2.1
+  to 0.2.2 (class chart, stage `workload-platform`, wave 4 with `shared`, no wave with `separate`) where a run built
+  sandboxes. From 0.12.0 and 0.12.0-rc.3: the same with `workload/sandbox` 0.1.0 to 0.2.2. From 0.12.0-rc.2 and
+  0.12.0-rc.1: those rows and `tenantCharts.kubernetes` 0.1.19 to 0.1.20, record only. From 0.11.1, its five
+  candidates, 0.11.0, its two candidates, 0.10.2 and 0.10.2-rc.1: four changes, the sandbox chart added at 0.2.2. From
+  0.10.1 and its two candidates: six, with `cert-manager` v1.20.2 to v1.21.3 on both clusters. From the nine BOMs on
+  Kubernetes 1.35.10: a refusal by the pair gate (22 changes from 0.10.0 and 0.10.0-rc.1, 23 from the four of 0.9, 26
+  from the three of 0.8). These are the answers the release `v0.13.0` gave, with the release line of the target.
+- **A candidate moves nothing a final moves.** The app chart, the installer's ProxCloud pin and `DEFAULT_VERSION`
+  stay on `v0.13.0`.
+
+### Verified on a lab
+
+Nothing of this candidate. Before it, a spike of 2026-11-30 (06:09 to 10:53 UTC) wrote the Proxmox objects this
+release uses by hand, through the Proxmox API, on the lab's `v0.12.0` portal (one lab of three Proxmox VE 9.2.26 nodes,
+all on the nftables firewall `proxmox-firewall`). Measured there: a group rule whose
+remote is a cluster IP set (`+dc/<set>`) let a member in within 5.8 s of its add and refused it within 5.8 s of its
+removal, 20 of 20 each way in every loop, on a zone without DHCP and on a DHCP zone, both node kinds, with no VM
+restart; an empty set matched nothing (0 of more than 2,300 tries, no journal line); on a DHCP zone a guest that took a
+member's address got in 40 of 40 times (the reason rules by group are refused there), on the zone without DHCP 60 of
+60 such tries were refused; an echo-request rule let ping in and none of nine other ICMP kinds (0 of 27); Proxmox takes
+an ICMP type by name only and protocols by name or number; `policy_out DROP` acted within 6.1 s both ways (80 of 80
+flips), kept 4 of 4 open inbound connections whole, and with DNS opened to the server's resolver alone names resolved
+and port 53 elsewhere stayed closed; a DHCP renewal passed under `DROP` (6 of 6); no IPv6 frame left a guest in 18
+rounds; `DROP` and the DNS rules survived a rebuild, a resize, an offline move and a snapshot rollback; a stale rule id
+was refused with `409` through the `v0.12.0` portal (10 of 10); a deleted set lost only the rule that named it, and a
+deleted group that a VM still named stopped every firewall update on that VM's node, silently; at about 2,700 rules
+and set entries in the cluster's file a write was enforced on all three nodes within 8.2 s, and four writers at once
+made 14 writes fail on Proxmox's cluster lock. Not explained: in the run where the spike's own script fault left the
+three nodes without firewall updates for 3 min 40 s, a guest on one node accepted connections on ports with no rule
+for one firewall cycle, twice, and about 320 later cycles showed no repeat. Not run there: a sandbox's domain allow
+list, a restore from a backup, the file sizes the plan asked for past that point, an EVPN zone. It is a spike with
+hand-made objects on an older portal, not a test of this code.
+
+### Not verified
+
+- Everything of this candidate on a lab or a site: the portal's own path to every firewall feature (limits, the
+  writer per provider and the site total, ICMP types, protocols, descriptions, rules by group and their member sets,
+  the enforcement report, the outbound switch with its repair, the console), the sandbox outbound rules from the
+  console and the native API, the two fixes of the site's check, the reviewed fixes, the Compose option, the default
+  projects of single sign-on and the dependency batch. Each rests on tests with fakes, PostgreSQL, renders or mock
+  consoles.
+- The upgrade from `v0.13.0` to this candidate (portal and BOM), and a rollback of the portal.
+- The candidate's images and its tag's workflows: they do not exist before the tag.
+
+### Known issues
+
+- The open findings of the reviews that an operator or a tenant can meet are listed in
+  `docs/releases/v0.14.0-rc.1.md`. Among them: the per-project lock of the limits waits on a pool of eight database
+  connections that long sandbox commands also hold, with no deadline; the client console's server create form has no
+  outbound switch and the MCP tools do not know the new firewall fields; FW9's checks of the sandbox allow lists
+  (#565) are not merged.
+- The known issues of 0.13.0 that are still true.
+
 ## [0.13.0] - 2026-12-03
 
 The release after `v0.12.0`. It offers serverless functions on the managed-services platform: a tenant runs a
