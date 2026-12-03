@@ -23,6 +23,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three kept BOMs under which `spec.sandbox.functions` is taken (placement `shared`). No move to that BOM and no apply
   on such a platform was run on a lab by this change.
 
+- **CI: the guest tests run on every pull request again, and `disarm.yml` runs on `pull_request`** (#643,
+  `.github/workflows/disarm.yml`, `.github/scripts/ci_changes.py`, `.github/scripts/tests/test_ci_{changes,gates}.py`;
+  no product code). #629 ran the nine real-guest load balancer tests (`go-guest`) on a pull request only when it
+  touched the load balancer's files, which the owner accepted only together with the merge queue. The queue is not on:
+  `disarm.yml` used `pull_request_target`, which GitHub restricts on public repositories by default, so it never
+  started. On a pull request `go-guest` now runs whenever `go-test` does, and on a release pull request; the path list
+  stays in `ci_changes.py` (`LB_GUEST_PATHS`), unused until the queue is on. `disarm.yml` runs on `pull_request`
+  (`synchronize`) with `pull-requests: write` and no checkout: a pull request from a branch of this repository gets the
+  write token, so pushes by users with write access, whom GitHub does not disarm, are covered; a fork's run has a
+  read-only token, and GitHub disables auto-merge itself on a push by a user without write access. Dependabot pull
+  requests are never armed ([docs/ci-release.md](docs/ci-release.md#the-merge-flow)).
+
 - **CI: required gates for the tests and the image builds, the merge queue, the guest tests by path, a nightly loop**
   (#629, `.github/workflows/{test,docker,security-scan,bom-verify,helm,disarm}.yml`, `.github/scripts/ci_changes.py`,
   `.github/scripts/release_policy.py`, `.github/scripts/tests/test_ci_gates.py`; no product code). Only
