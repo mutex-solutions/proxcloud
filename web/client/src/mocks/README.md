@@ -38,5 +38,11 @@ on("GET /project/:pid/thing", ({ params }) => ({ data: db.things }))
 
 Simulate an error: `throw new ApiError(402, 402, "Insufficient funds")`.
 
+A Playwright spec changes what the mock answers through a `__mock…` property of
+`globalThis`, set with `page.addInitScript` before the page loads (or with
+`page.evaluate` before the call): `__mockBillingSummary` and `__mockCostInfo`
+are laid over the billing fixtures, `__mockPrices` sets a price preview's monthly
+value by `resourceId`. Each hook is described where its handler reads it.
+
 The `[mock] no handler for …` console warnings are the to-do list: navigate the
 app, watch the console, fill the gaps.

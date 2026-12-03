@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { Pencil, Plus, Trash2 } from "lucide-react"
+import { CopyButton } from "@/components/detail-list"
 import { PageHeader } from "@/components/layout/PageHeader"
 import {
   Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator,
@@ -202,22 +203,26 @@ export default function SecurityGroupDetailPage() {
       />
 
       <div className="mb-4 flex items-center gap-3">
-        <span className="font-mono text-xs text-muted-foreground">{group.externalId}</span>
+        <span className="text-sm text-muted-foreground">Group ID</span>
+        <span className="flex items-center gap-1.5 font-mono text-[0.8125rem]">
+          {group.externalId}
+          {group.externalId ? <CopyButton value={group.externalId} label="group ID" /> : null}
+        </span>
       </div>
 
       <div className="mb-3 text-eyebrow">Rules</div>
       {rules.isLoading ? (
         <Skeleton className="h-40" />
       ) : rules.isError ? (
-        <div className="rounded-xl border bg-card p-6 text-sm text-muted-foreground">
+        <div className="border bg-card p-6 text-sm text-muted-foreground">
           {(rules.error as Error).message}
         </div>
       ) : !rules.data?.result?.length ? (
-        <div className="rounded-xl border border-dashed p-8 text-center text-sm text-muted-foreground">
+        <div className="border border-dashed p-8 text-center text-sm text-muted-foreground">
           No rules in this group yet — add one to allow traffic.
         </div>
       ) : (
-        <div className="overflow-hidden rounded-xl border bg-card">
+        <div className="overflow-hidden border bg-card">
           <Table>
             <TableHeader>
               <TableRow className="hover:bg-transparent">

@@ -217,7 +217,7 @@ export default function S3KeysPage() {
             hint="This project has no S3 object storage service."
           />
         ) : (
-          <p className="rounded-md bg-muted p-4 text-sm text-muted-foreground">{(creds.error as Error).message}</p>
+          <p className="bg-muted p-4 text-sm text-muted-foreground">{(creds.error as Error).message}</p>
         )}
       </>
     )
@@ -237,7 +237,7 @@ export default function S3KeysPage() {
       />
 
       {creds.isLoading ? (
-        <div className="mb-6 grid gap-3 rounded-xl border bg-card p-4">
+        <div className="mb-6 grid gap-3 border bg-card p-4">
           <Skeleton className="h-5 w-44" />
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Skeleton className="h-9" />
@@ -265,7 +265,7 @@ export default function S3KeysPage() {
             <PlainField label="Access key" value={creds.data.accessKey} />
             <SecretField label="Secret key" value={creds.data.secretKey} />
           </div>
-          <pre className="mt-4 overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs">
+          <pre className="mt-4 overflow-x-auto bg-muted p-3 font-mono text-xs">
 {`aws --endpoint-url ${creds.data.s3Endpoint} s3 ls`}
           </pre>
         </Card>

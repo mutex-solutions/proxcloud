@@ -575,25 +575,39 @@ func (b *cephBackend) UpdateBucketObject(ctx context.Context, bucket, objectName
 	return err
 }
 
-// downloadObject reads an object's bytes + content-type (whole object into memory).
+// DownloadObject reads an object's bytes + content-type, whole into memory: for small objects the caller itself
+// needs as bytes. Anything served to a client goes through OpenObject.
 func (b *cephBackend) DownloadObject(ctx context.Context, bucket, objectName string) ([]byte, string, error) {
-	if err := b.needS3(); err != nil {
+	obj, err := b.OpenObject(ctx, bucket, objectName)
+	if err != nil {
 		return nil, "", err
+	}
+	defer obj.Body.Close()
+	data, err := io.ReadAll(obj.Body)
+	if err != nil {
+		return nil, "", err
+	}
+	return data, obj.ContentType, nil
+}
+
+// OpenObject opens an object for reading without holding it in memory: an object is as large as its bucket's quota
+// allows, and a download of several of them at once would otherwise take the API's memory with it.
+func (b *cephBackend) OpenObject(ctx context.Context, bucket, objectName string) (*ObjectStream, error) {
+	if err := b.needS3(); err != nil {
+		return nil, err
 	}
 	out, err := b.s3.GetObject(ctx, &s3.GetObjectInput{Bucket: &bucket, Key: &objectName})
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	defer out.Body.Close()
-	data, err := io.ReadAll(out.Body)
-	if err != nil {
-		return nil, "", err
+	obj := &ObjectStream{Body: out.Body, ContentType: awsv2.ToString(out.ContentType), Size: -1}
+	if obj.ContentType == "" {
+		obj.ContentType = "application/octet-stream"
 	}
-	ct := awsv2.ToString(out.ContentType)
-	if ct == "" {
-		ct = "application/octet-stream"
+	if out.ContentLength != nil && *out.ContentLength >= 0 {
+		obj.Size = *out.ContentLength
 	}
-	return data, ct, nil
+	return obj, nil
 }
 
 // isBucketPublic reports whether the bucket's OBJECTS are anonymously readable. On S3 that is decided by

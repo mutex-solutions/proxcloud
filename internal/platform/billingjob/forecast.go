@@ -49,7 +49,10 @@ func (s *Service) ForecastInput(ctx context.Context, profileID string, now time.
 	if err != nil {
 		return in, err
 	}
-	bc := s.billingContext(ctx)
+	bc, err := s.billingContext(ctx)
+	if err != nil {
+		return in, err
+	}
 	in.Billing = bc
 	cycleStart, _ := monthBounds(now)
 	planIDs, includePublic := pricePlanConfig(profile)
@@ -63,10 +66,12 @@ func (s *Service) ForecastInput(ctx context.Context, profileID string, now time.
 		// The hour pass's resolution: the live rows plus those archived this month (a minute or hour
 		// rule still bills their last interval; a month rule skips them, as its pass does, because
 		// their end is behind `now`).
-		resources, err := s.billingResources(ctx, bc, projects, es, pricing.TimeUnitHour, cycleStart, now)
+		resources, stale, err := s.billingResources(ctx, bc, projects, es, pricing.TimeUnitHour, cycleStart, now)
 		if err != nil {
 			return in, err
 		}
+		// Stale metering only: a server in ERROR is written off the same way and is not a stale meter.
+		in.Stale = in.Stale || stale
 		if len(resources) == 0 {
 			continue
 		}
@@ -83,9 +88,6 @@ func (s *Service) ForecastInput(ctx context.Context, profileID string, now time.
 		}
 		for _, res := range pricing.FromAPIResources(resources) {
 			if res.NotEligibleForBilling {
-				if res.SkipInterval {
-					in.Stale = true
-				}
 				continue
 			}
 			// An interval that ended is charged by the next minute pass. Commonly the function started again in the

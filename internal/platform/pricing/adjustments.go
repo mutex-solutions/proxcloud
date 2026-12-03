@@ -4,7 +4,6 @@ import (
 	"sort"
 	"time"
 
-	"github.com/cockroachdb/apd/v3"
 	"github.com/shopspring/decimal"
 )
 
@@ -13,8 +12,8 @@ import (
 //     reaches its monthly commitment.
 //   - a price-plan-scoped rule adds a tiered add/subtract adjustment.
 // Both build a BillingResource per matching bill item (from item.metadata + the catalog type) and
-// reuse the Engine's filter matcher. The savings
-// discount divides at precision 2, HALF_UP; the price-adjustment percentage uses DECIMAL128.
+// reuse the Engine's filter matcher. Both percentages divide at DECIMAL128.
+// ClampAdjustments then keeps the bill's net at zero or above.
 
 // AdjustmentTarget mirrors SavingsPlanTarget / PriceAdjustmentTarget: bill items of ResourceType
 // passing ALL Filters contribute to the target amount.
@@ -57,17 +56,6 @@ type PriceAdjustmentModifier struct {
 	AsPercentage bool            `json:"asPercentage"`
 	Value        decimal.Decimal `json:"value"`
 	Operator     string          `json:"operator,omitempty"`
-}
-
-// divMathCtx2 divides at 2 significant
-// digits, HALF_UP (the savings discount fractions).
-func divMathCtx2(a, b decimal.Decimal) decimal.Decimal {
-	ad, _, _ := apd.NewFromString(a.String())
-	bd, _, _ := apd.NewFromString(b.String())
-	res := new(apd.Decimal)
-	_, _ = mathCtx2.Quo(res, ad, bd)
-	out, _ := decimal.NewFromString(res.Text('f'))
-	return out
 }
 
 func decimalMin(a, b decimal.Decimal) decimal.Decimal {
@@ -164,22 +152,51 @@ func (e *Engine) ApplySavingsContractDiscounts(bill *Bill, contracts []SavingsCo
 	}
 }
 
-// savingsAdjustmentAmount computes the savings adjustment (a negative = a discount).
+// savingsAdjustmentAmount computes the savings adjustment (a negative = a discount):
+//   - paid upfront: -min(committed, usage), the usage up to the commitment is prepaid;
+//   - else: -min(usage, committed) × discountRate/100, the discount on the committed part.
+//
+// The fraction is an exact DECIMAL128 division. It was taken at two significant digits, so 12.5%
+// discounted 13% and 7.25% discounted 7.3%.
+//
+// There is NO shortfall charge: a month whose target usage stays below the commitment gets no
+// adjustment at all (ApplySavingsContractDiscounts skips it) and is billed at list price. The branch
+// that would have charged the difference could never run, since it needed usage below
+// committed × (1 − rate) on a path only taken at usage ≥ committed, and is gone. Charging a shortfall
+// is a product decision, not a rounding fix.
 func savingsAdjustmentAmount(c *SavingsContractAdj, usage decimal.Decimal) decimal.Decimal {
 	committed := c.MonthlyCommittedAmount
 	if c.PaidUpfront {
-		// upfront = committed; return -min(committed, usage)
 		return decimalMin(committed, usage).Neg()
 	}
-	rateFrac := divMathCtx2(c.DiscountRate, decimal.NewFromInt(100)) // discountRate/100
-	discount := decimalMin(usage, committed).Mul(rateFrac)
-	// diff = usage - (committed - (committed*discountRate)/100)
-	committedDiscount := divMathCtx2(committed.Mul(c.DiscountRate), decimal.NewFromInt(100))
-	diff := usage.Sub(committed.Sub(committedDiscount))
-	if diff.Cmp(decimal.Zero) >= 0 {
-		return discount.Neg()
+	rateFrac := divDecimal128(c.DiscountRate, decimal.NewFromInt(100)) // discountRate/100
+	return decimalMin(usage, committed).Mul(rateFrac).Neg()
+}
+
+// ClampAdjustments keeps the bill's net (Σ item nets + Σ adjustments) at zero or above: a discount
+// is at most what it discounts. Adjustments are computed one by one against the usage, so a flat
+// subtract larger than the month's usage, or two discounts on the same items, took the total below
+// zero, and settling a negative total added the difference to the customer's credit. The excess is
+// taken off the negative adjustments from the last one back; items and positive adjustments are
+// never touched. It reports the amount taken off (zero when the net was not negative).
+func ClampAdjustments(bill *Bill) decimal.Decimal {
+	excess := GetNetAmountBillProductCurrencyWithAdjustments(bill).Neg()
+	if !excess.IsPositive() {
+		return decimal.Zero
 	}
-	return diff.Neg()
+	clamped := decimal.Zero
+	for i := len(bill.Adjustments) - 1; i >= 0 && excess.IsPositive(); i-- {
+		a := bill.Adjustments[i].Amount
+		if a == nil || !a.IsNegative() {
+			continue
+		}
+		take := decimalMin(excess, a.Neg())
+		amt := a.Add(take)
+		bill.Adjustments[i].Amount = &amt
+		excess = excess.Sub(take)
+		clamped = clamped.Add(take)
+	}
+	return clamped
 }
 
 // ApplyPriceAdjustmentRules applies the price-adjustment rules: for each

@@ -106,7 +106,7 @@ function Field({ label, value, mono }: { label: string; value?: React.ReactNode;
 
 function ErrorPanel({ error }: { error: unknown }) {
   return (
-    <div className="rounded-lg border bg-muted/40 p-6 text-sm text-muted-foreground">
+    <div className="border bg-muted/40 p-6 text-sm text-muted-foreground">
       {error instanceof Error ? error.message : "Something went wrong"}
     </div>
   )

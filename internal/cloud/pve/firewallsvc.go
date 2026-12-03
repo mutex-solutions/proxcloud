@@ -46,6 +46,78 @@ func (s *Service) CreateSecurityGroup(ctx context.Context, projectID, name strin
 	return id, nil
 }
 
+// SecurityGroupUsage counts, from Proxmox as it is now, what a project's limits are held against: the groups the
+// tenant made, and (with countRules) the rules in them plus those of the group addTo, the one a rule is about to be
+// added to. What the platform makes is not the tenant's to be refused for: one group named "default" and every k8s-
+// group are not counted, and neither are their rules, except those of addTo (a rule added there is the tenant's
+// write). A read that fails is an error, never a lower count.
+func (s *Service) SecurityGroupUsage(ctx context.Context, projectID, addTo string, countRules bool) (groups, rules int, err error) {
+	all, err := s.C.ListFirewallGroups(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	defaultSeen := false
+	for _, g := range all {
+		pid, name, ok := aliasProject(g.Comment)
+		if !ok || pid != projectID {
+			continue
+		}
+		platformMade := IsWorkerGroupName(name) || (name == DefaultSecurityGroupName && !defaultSeen)
+		defaultSeen = defaultSeen || name == DefaultSecurityGroupName
+		if !platformMade {
+			groups++
+		}
+		if countRules && (!platformMade || g.Group == addTo) {
+			rs, err := s.C.ListFirewallRules(ctx, g.Group)
+			if err != nil {
+				return 0, 0, err
+			}
+			rules += len(rs)
+		}
+	}
+	return groups, rules, nil
+}
+
+// FirewallFileWarnLines is the size of the datacenter's firewall file above which the operator is warned. Every node
+// renders the whole file on every firewall cycle, and every write and read of it costs in proportion: by the growth
+// measured on the lab's three nodes a change takes 10 s to be enforced at about 5,000 rules and set entries (spike V8:
+// measured up to about 2,700, two points; to be measured again on .105).
+const FirewallFileWarnLines = 5000
+
+// FirewallFileLines counts the rules and set entries of the datacenter's firewall file (cluster.fw): its own rule
+// list, every group's rules and every IP set's entries, whoever made them, since the cost is the file's. It reads
+// one list per group and per set.
+func (s *Service) FirewallFileLines(ctx context.Context) (int, error) {
+	rules, err := s.C.ListClusterFirewallRules(ctx)
+	if err != nil {
+		return 0, err
+	}
+	n := len(rules)
+	groups, err := s.C.ListFirewallGroups(ctx)
+	if err != nil {
+		return 0, err
+	}
+	for _, g := range groups {
+		rs, err := s.C.ListFirewallRules(ctx, g.Group)
+		if err != nil {
+			return 0, err
+		}
+		n += len(rs)
+	}
+	sets, err := s.C.ListClusterIPSets(ctx)
+	if err != nil {
+		return 0, err
+	}
+	for _, set := range sets {
+		entries, err := s.C.ListClusterIPSetEntries(ctx, set.Name)
+		if err != nil {
+			return 0, err
+		}
+		n += len(entries)
+	}
+	return n, nil
+}
+
 // ownedGroup verifies a group's ownership comment; nil = absent.
 func (s *Service) ownedGroup(ctx context.Context, projectID, groupID string) (*FirewallGroup, error) {
 	groups, err := s.C.ListFirewallGroups(ctx)
@@ -719,6 +791,10 @@ type SecurityGroupSyncProvider struct {
 	svc       *Service
 	region    string
 	projectID string
+	// Group, when set, limits List to that one group: after a rule write only the group written to is read again.
+	// Every rule list read parses the whole firewall file, so a write that re-read every group of its project cost
+	// one read per group (spike V8).
+	Group string
 }
 
 func (s *Service) SecurityGroupSyncProvider(region, projectID string) *SecurityGroupSyncProvider {
@@ -738,27 +814,31 @@ func (p *SecurityGroupSyncProvider) List(ctx context.Context) ([]cloud.CloudReso
 	var out []cloud.CloudResource
 	for _, g := range groups {
 		pid, name, ok := aliasProject(g.Comment)
-		if !ok || pid != p.projectID {
+		if !ok || pid != p.projectID || (p.Group != "" && g.Group != p.Group) {
 			continue
 		}
+		// A rule list that cannot be read ends the pass: stored as "no rules", the row would show a group that
+		// allows nothing while Proxmox still enforces its rules.
+		rs, err := p.svc.C.ListFirewallRules(ctx, g.Group)
+		if err != nil {
+			return nil, err
+		}
 		rules := []any{}
-		if rs, err := p.svc.C.ListFirewallRules(ctx, g.Group); err == nil {
-			for _, r := range rs {
-				// The remote of an inbound rule is where traffic comes from, of an outbound rule where it goes.
-				remote := r.Source
-				if r.Type == "out" {
-					remote = r.Dest
-				}
-				rules = append(rules, map[string]any{
-					"id":               SecurityGroupRuleID(g.Group, r),
-					"direction":        map[string]string{"in": "ingress", "out": "egress"}[r.Type],
-					"protocol":         r.Proto,
-					"port_range":       r.DPort,
-					"remote_ip_prefix": remote,
-					"description":      r.Comment,
-					"pos":              r.Pos,
-				})
+		for _, r := range rs {
+			// The remote of an inbound rule is where traffic comes from, of an outbound rule where it goes.
+			remote := r.Source
+			if r.Type == "out" {
+				remote = r.Dest
 			}
+			rules = append(rules, map[string]any{
+				"id":               SecurityGroupRuleID(g.Group, r),
+				"direction":        map[string]string{"in": "ingress", "out": "egress"}[r.Type],
+				"protocol":         r.Proto,
+				"port_range":       r.DPort,
+				"remote_ip_prefix": remote,
+				"description":      r.Comment,
+				"pos":              r.Pos,
+			})
 		}
 		out = append(out, cloud.CloudResource{
 			ExternalID: g.Group,

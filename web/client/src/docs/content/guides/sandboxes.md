@@ -8,7 +8,24 @@ A sandbox is not a persistent server: deleting it or reaching its time limit rem
 
 Select **New sandbox**, choose an offered template, set runtime vCPU, memory and a time limit, and select **Start sandbox**. GPU templates retain their configured GPU; choose a CPU-only template for a CPU-only workload. The server checks current availability and project limits; an enabled control is not a reservation.
 
-On a running sandbox, **Run command** shows output and the exit code. **Logs** retrieves recent output. The row menu also offers timeout extension and deletion. These controls keep the location's existing E2B, GPU and egress restrictions; changing template build settings does not change those restrictions.
+### Outbound traffic
+
+**Outbound traffic** in the same dialog decides what the sandbox may reach:
+
+- **Open internet** (the default): everything public.
+- **Only the destinations I list**: one per line, an IPv4 address, a CIDR, or a domain (`example.com`, or `*.example.com` for one label below it). Up to 63 entries.
+- **No internet**: nothing outside.
+
+The list shows the choice in the **Outbound** column. On a running sandbox, **Outbound rules** in the row menu shows what is in force and replaces it. The replacement applies to new connections.
+
+Know the limits before you rely on these rules:
+
+- A domain entry opens the **addresses** its name resolved to, not the name. Another site served from the same address is reachable too.
+- Name lookups answer for every name in all three modes. The rules do not stop data from leaving through DNS.
+- IPv4 only. Private address ranges are never reachable, whatever the list says.
+- A deny list on the open internet (`denyOut`) is set through the API; the console shows it and keeps it while the mode stays **Open internet**.
+
+On a running sandbox, **Run command** shows output and the exit code. **Logs** retrieves recent output. The row menu also offers the outbound rules, timeout extension and deletion. These controls keep the location's existing E2B, GPU and egress restrictions; changing template build settings does not change those restrictions.
 
 ## Project templates
 

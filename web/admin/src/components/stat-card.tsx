@@ -40,17 +40,17 @@ export function StatCard({
   className,
 }: StatCardProps) {
   return (
-    <Card className={cn("gap-2 py-5", className)}>
-      <div className="flex items-center justify-between gap-2 px-5">
-        <span className="text-sm font-medium text-muted-foreground">{label}</span>
+    <Card className={cn("gap-2.5 py-4", className)}>
+      <div className="flex items-center justify-between gap-2 px-4">
+        <span className="text-eyebrow">{label}</span>
         {Icon && (
-          <span className="rounded-md bg-primary/10 p-1.5 text-primary">
+          <span className="border border-border p-1 text-muted-foreground">
             <Icon className="size-4" aria-hidden="true" />
           </span>
         )}
       </div>
-      <div className="px-5">
-        <div className="text-2xl font-bold tracking-tight tabular-nums">
+      <div className="px-4">
+        <div className="font-display text-[1.625rem] leading-8 font-semibold tracking-tight tabular-nums">
           {numericValue !== undefined ? (
             <NumberFlow value={numericValue} format={format} />
           ) : (
@@ -84,7 +84,7 @@ export function StatCard({
         )}
       </div>
       {sparkline && sparkline.length > 1 && (
-        <div className="mt-auto px-5">
+        <div className="mt-auto px-4">
           <Sparkline points={sparkline} fill />
         </div>
       )}

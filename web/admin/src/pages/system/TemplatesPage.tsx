@@ -286,7 +286,7 @@ function MessageTemplatesTab() {
               {categories.length > 0 ? (
                 <div className="space-y-1.5">
                   <Label>Placeholders</Label>
-                  <div className="max-h-40 space-y-2 overflow-y-auto rounded-md border p-2">
+                  <div className="max-h-40 space-y-2 overflow-y-auto border p-2">
                     {Object.entries(placeholders ?? {}).map(([cat, list]) => (
                       <div key={cat}>
                         <div className="text-xs font-medium text-muted-foreground">{cat}</div>
@@ -297,7 +297,7 @@ function MessageTemplatesTab() {
                               type="button"
                               title={`${p.description} — click to copy`}
                               onClick={() => copyPlaceholder(p.key)}
-                              className="rounded border bg-muted/40 px-1.5 py-0.5 font-mono text-[11px] hover:bg-muted"
+                              className="border bg-muted/40 px-1.5 py-0.5 font-mono text-[11px] hover:bg-muted"
                             >
                               {p.key}
                             </button>
@@ -310,7 +310,7 @@ function MessageTemplatesTab() {
                 </div>
               ) : null}
 
-              <div className="flex items-center justify-between rounded-md border p-3">
+              <div className="flex items-center justify-between border p-3">
                 <div>
                   <Label htmlFor="mt-disabled">Disabled</Label>
                   <p className="text-xs text-muted-foreground">A disabled template is not sent.</p>
@@ -456,7 +456,7 @@ function PdfTemplatesTab() {
             <DialogTitle>Preview — {preview?.name}</DialogTitle>
             <DialogDescription>Rendered with sample data.</DialogDescription>
           </DialogHeader>
-          <iframe title="Template preview" sandbox="" srcDoc={preview?.html ?? ""} className="h-[70vh] w-full rounded-md border bg-white" />
+          <iframe title="Template preview" sandbox="" srcDoc={preview?.html ?? ""} className="h-[70vh] w-full border bg-white" />
         </DialogContent>
       </Dialog>
 

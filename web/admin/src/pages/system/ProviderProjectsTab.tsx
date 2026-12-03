@@ -306,7 +306,7 @@ function RunCard({
   // A run that died (or ended on its provider) can leave projects not done: retrying covers those too.
   const failedProjects = c.failed > 0 || (run.status === "failed" && (c.pending > 0 || c.running > 0 || !run.planned))
   return (
-    <div className="space-y-3 rounded-lg border p-4">
+    <div className="space-y-3 border p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <Badge variant={statusVariant(run.status)}>{STATUS_TEXT[run.status] ?? run.status}</Badge>
@@ -332,7 +332,7 @@ function RunCard({
         <p className="text-sm text-destructive">{CODE_TEXT[run.code] ?? run.code}</p>
       ) : null}
       <div>
-        <div className="h-2 w-full overflow-hidden rounded bg-muted" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+        <div className="h-2 w-full overflow-hidden bg-muted" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
           <div className="h-full bg-primary transition-all" style={{ width: `${pct}%` }} />
         </div>
         <p className="mt-1 text-xs text-muted-foreground">
@@ -369,7 +369,7 @@ function skippedHint(byCode?: Record<string, number>): string | undefined {
 
 function Stat({ label, value, hint, danger }: { label: string; value: number; hint?: string; danger?: boolean }) {
   return (
-    <div className="rounded-md border p-2" title={hint}>
+    <div className="border p-2" title={hint}>
       <div className="text-xs text-muted-foreground">{label}</div>
       <div className={`text-lg font-semibold tabular-nums ${danger ? "text-destructive" : ""}`}>{value}</div>
       {hint ? <div className="truncate text-xs text-muted-foreground">{hint}</div> : null}
@@ -506,7 +506,7 @@ function BulkAttachDialog({
                 onChange={(e) => setSearch(e.target.value)}
                 aria-label="Search"
               />
-              <div className="max-h-64 overflow-y-auto rounded-md border">
+              <div className="max-h-64 overflow-y-auto border">
                 {candidates.isLoading ? (
                   <p className="p-3 text-sm text-muted-foreground">Searching…</p>
                 ) : (candidates.data ?? []).length === 0 ? (

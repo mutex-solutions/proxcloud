@@ -284,7 +284,7 @@ func (h *Handler) inviteAccess(ctx context.Context, sub, projectID string) (proj
 	if h.requireInvitePermission(ctx, sub, proj) == nil {
 		return proj, true, nil
 	}
-	if !proj.IsMember(sub) {
+	if !proj.IsMember(sub) || !h.projectSvc.CanAccess(ctx, sub, proj) {
 		return nil, false, httpx.NotFound(fmt.Sprintf("The project with id %s was not found. ", projectID))
 	}
 	return proj, false, nil

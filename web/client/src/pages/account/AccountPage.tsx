@@ -2,6 +2,7 @@ import { useState } from "react"
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { Copy, ExternalLink, KeyRound, Pencil, Plus, ScrollText, Terminal, Trash2 } from "lucide-react"
+import { CopyButton } from "@/components/detail-list"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { EmptyState } from "@/components/empty-state"
 import { StatusBadge } from "@/components/status-badge"
@@ -195,7 +196,7 @@ export default function AccountPage() {
           <Skeleton className="h-32" />
         </div>
       ) : error ? (
-        <div className="rounded-md border bg-muted/40 p-4 text-sm text-muted-foreground">
+        <div className="border bg-muted/40 p-4 text-sm text-muted-foreground">
           {(error as Error).message}
         </div>
       ) : (
@@ -240,8 +241,11 @@ export default function AccountPage() {
                   <dd className="font-medium">{details?.email ?? "—"}</dd>
                 </div>
                 <div>
-                  <dt className="text-muted-foreground">Subject</dt>
-                  <dd className="font-mono text-xs">{details?.sub}</dd>
+                  <dt className="text-muted-foreground">User ID</dt>
+                  <dd className="flex items-center gap-1.5 font-mono text-xs">
+                    <span className="min-w-0 break-all">{details?.sub}</span>
+                    {details?.sub ? <CopyButton value={details.sub} label="user ID" /> : null}
+                  </dd>
                 </div>
                 <div>
                   <dt className="text-muted-foreground">Member since</dt>
@@ -373,7 +377,7 @@ export default function AccountPage() {
             {audit.isLoading ? (
               <Skeleton className="h-40" />
             ) : audit.error ? (
-              <div className="rounded-md border bg-muted/40 p-4 text-sm text-muted-foreground">
+              <div className="border bg-muted/40 p-4 text-sm text-muted-foreground">
                 {(audit.error as Error).message}
               </div>
             ) : !events.length ? (
@@ -596,7 +600,7 @@ export default function AccountPage() {
               <span className="font-mono text-xs">Authorization: Bearer &lt;token&gt;</span>.
             </DialogDescription>
           </DialogHeader>
-          <pre className="max-h-32 overflow-auto rounded-lg border bg-muted/50 p-3 font-mono text-xs break-all whitespace-pre-wrap">
+          <pre className="max-h-32 overflow-auto border bg-muted/50 p-3 font-mono text-xs break-all whitespace-pre-wrap">
             {newToken?.token}
           </pre>
           <p className="flex items-center gap-2 text-xs text-muted-foreground">

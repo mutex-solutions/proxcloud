@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"sync/atomic"
 )
 
 // Checker reports a named dependency's health (nil error = UP).
@@ -19,7 +20,13 @@ type Checker struct {
 
 type Handler struct {
 	readiness []Checker
+	draining  atomic.Bool
 }
+
+// Drain makes readiness answer DOWN from now on, whatever the dependencies say: the pod is about to stop and must
+// leave the Service's endpoints before it stops taking connections. Liveness stays UP, or the kubelet would kill a
+// pod that is still finishing its requests.
+func (h *Handler) Drain() { h.draining.Store(true) }
 
 func New(readiness ...Checker) *Handler {
 	return &Handler{readiness: readiness}
@@ -35,6 +42,9 @@ func (h *Handler) Liveness(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) Readiness(w http.ResponseWriter, r *http.Request) {
 	comps := map[string]string{}
 	status := "UP"
+	if h.draining.Load() {
+		status, comps["shutdown"] = "DOWN", "DOWN"
+	}
 	for _, c := range h.readiness {
 		if err := c.Check(r.Context()); err != nil {
 			status = "DOWN"

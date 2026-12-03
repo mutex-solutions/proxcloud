@@ -26,7 +26,8 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/lb-cont
 
 # CGO_ENABLED=0 keeps the Go binary independent of the runtime's libc. This
 # changes the API container only, not database/server major versions or data.
-FROM alpine:3.24.4
+FROM alpine:3.24.4 AS runtime
+# docker.yml never takes this stage from its build cache (no-cache-filters: runtime): its OS packages are fresh.
 # ca-certificates for outbound TLS; bash and psql for the existing seed SQL.
 # This psql client supports password/TLS; Kerberos/GSSAPI seeding is not provided
 # by this client. For that authentication, use a suitable psql in the DB pod.

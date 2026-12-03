@@ -62,9 +62,9 @@ function QuickActions({ pid }: { pid: string }) {
             to={a.to}
             target={a.external ? "_blank" : undefined}
             rel={a.external ? "noopener noreferrer" : undefined}
-            className="group flex items-center gap-3 rounded-xl border bg-card p-3 shadow-sm transition-colors hover:bg-accent/50"
+            className="group flex items-center gap-3 border bg-card p-3 transition-colors hover:bg-accent/50"
           >
-            <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border bg-muted/50 text-muted-foreground">
+            <span className="flex size-8 shrink-0 items-center justify-center border bg-muted/50 text-muted-foreground">
               <a.icon className="size-4" strokeWidth={1.5} />
             </span>
             <span className="min-w-0">
@@ -333,7 +333,7 @@ export function DashboardPage() {
                   {byService.map((r) => (
                     <div
                       key={r.key}
-                      className="flex items-center justify-between rounded bg-muted/40 px-2 py-1.5 text-xs"
+                      className="flex items-center justify-between bg-muted/40 px-2 py-1.5 text-xs"
                     >
                       <div className="flex items-center gap-2">
                         <span className="size-2 rounded-full" style={{ backgroundColor: r.color }} />

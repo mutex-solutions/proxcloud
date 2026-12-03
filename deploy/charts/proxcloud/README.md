@@ -16,7 +16,7 @@ Three ways to install it:
 Docker Compose (`docker compose up` at the repo root) is the fourth option, for a
 single development machine.
 
-**Release status (2026-11-29):** the chart/BOM selects `v0.12.0`, the current stable
+**Release status (2026-12-03):** the chart/BOM selects `v0.13.0`, the current stable
 release (after the first stable `v0.4.0`; it has breaking API changes, see the
 changelog). Its tag publishes this chart version
 and the images; verify the actual public chart and image artifacts before
@@ -33,7 +33,7 @@ fresh cluster (kind, k3d, minikube or a real one) with no operators. Needs
 `helm` 3.8+, `kubectl` and a default StorageClass.
 
 **Images first.** The chart pulls `ghcr.io/mutex-solutions/proxcloud-{api,web,admin}`
-at the chart's `appVersion` (`v0.12.0`). **Verify the release's images are
+at the chart's `appVersion` (`v0.13.0`). **Verify the release's images are
 published and pullable before using these pull defaults.** Otherwise use images
 built from the checkout containing the PostgreSQL job engine, or explicitly pin a
 known compatible new image/tag/digest. Do not point the new chart at a v0.3.x API:
@@ -148,8 +148,11 @@ keycloakx:
 ```
 
 Add `tls` blocks for HTTPS. On plain HTTP to a host other than `localhost`, set
-`keycloakConfigCli.sslRequired: none` and `keycloakConfigCli.requirePkce: false`:
-a browser has no WebCrypto outside a secure context, so PKCE cannot work there.
+`keycloakConfigCli.sslRequired: none`, `keycloakConfigCli.requirePkce: false`,
+`ui.allowInsecureAuth: true` and `admin.allowInsecureAuth: true`:
+a browser has no WebCrypto outside a secure context, so PKCE cannot work there, and
+without the last two the consoles refuse to sign in over plain HTTP
+([configuration](../../../docs/configuration.md#consoles-browser-runtime)).
 
 ## Production install
 
@@ -188,6 +191,7 @@ complete production set: `installer/playbooks/templates/app-proxcloud.yml.j2`.
 | `api.jobs.debugTriggers` | `false` | On-demand `POST :8081/debug/*` triggers, with no authentication: any pod that can reach the API pod can run them. Development and lab only. `schedulerEnabled` does not expose them; in production run a job on demand with the authenticated `/api/v1/admin/job/*` endpoints ([jobs-scheduling.md](../../../docs/jobs-scheduling.md#manual-triggers)). |
 | `api.jobs.workerConcurrency` | `2` | Bounded workers per API pod, `1..16`; always run even with scheduler/debug off. |
 | `api.jobs.pollInterval`, `api.jobs.leaseDuration` | `1s`, `1m` | Go durations, `100ms..1m` / `10s..10m`. |
+| `api.shutdown.delaySeconds`, `api.shutdown.graceSeconds` | `5`, `960` | A stopping API pod answers not ready for `delaySeconds`, then lets running requests finish for up to `graceSeconds` (a server create takes up to 15 minutes). `terminationGracePeriodSeconds` is their sum plus 30. A rollout takes as long as the longest request in flight. |
 | `api.jobs.rabbitFanout` | `false` | Deprecated; **true is a migration error**, not a legacy consumer opt-in. |
 | `jobsMigration.*` | unset | Existing upgrades require retain/cutover + stopped old producers/consumers, drain/reconciliation and snapshot evidence ([runbook](../../../docs/postgres-jobs-migration.md)). |
 | `api.billing.{provider,url,token,timeout,callbackToken}` | `native` | `external` hands rating to a separate billing service ([`docs/configuration.md`](../../../docs/configuration.md)). |

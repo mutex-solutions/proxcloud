@@ -126,6 +126,10 @@ A detached volume on local storage can only be attached to a server on the same 
 
 The provider's **Quota** tab sets the default quota that applies to every project without a quota of its own: `servers`, `vcpus`, `ramMb`, `diskGb`, `networks`, `floatingIps` (public addresses) and `gpu` (the any-model GPU limit). Changing the default applies to those projects at once. A project's own quota, set on its **Quota** tab, replaces the default for that project.
 
+Two more keys, `securityGroups` and `securityGroupRules`, limit what a project's members write into the cluster's firewall configuration, which every project's rules are read from: the security groups they make, and the rules in those groups. They are never unlimited. Each is resolved by itself: the project's value, else the provider default's, else 10 groups and 100 rules. The project's `default` group and the group of a Kubernetes cluster are made by the platform and are not counted; a rule a member adds to one of them is. A project that already holds more keeps everything and is refused the next group or rule until it is below the limit or the limit is raised.
+
+Below the quota, the **Firewall file** card shows how many rules and IP set entries the cluster's firewall file holds: every project's, the platform's and any made in Proxmox. Every node reads the whole file whenever a rule changes, so this total, not one project's, decides how fast a change takes effect. Above 5,000 the card warns: on the cluster this was measured on, a change reached every node within about 8 seconds at 2,700, and the measured growth reaches 10 seconds at about 5,000. Lower the limits of the projects that hold the most, or place new projects on another provider.
+
 ## Usage metrics
 
 The **Metrics** tab chooses where the traffic-billing job reads per-VM network usage:

@@ -251,6 +251,12 @@ func (s *PayService) RecordManualPayment(ctx context.Context, billID string, p M
 		if unpaidGross.IsPositive() {
 			netBase = unpaidNet.Mul(received).Div(unpaidGross).Round(2)
 		}
+		// More than the bill owes: the bill takes what it owes and the rest becomes spendable credit.
+		// The whole amount used to be applied to the bill, which closed it and left the excess nowhere.
+		excessBase := decimal.Zero
+		if netBase.GreaterThan(unpaidNet) {
+			excessBase, netBase = netBase.Sub(unpaidNet), unpaidNet
+		}
 		amount := rate.Mul(netBase) // net in the profile currency (ApplyPaidCollectOnBill converts it back)
 
 		paidAt := p.PaidAt.UTC()
@@ -269,8 +275,20 @@ func (s *PayService) RecordManualPayment(ctx context.Context, billID string, p M
 			},
 			CreatedAt: &paidAt,
 		}
+		if excessBase.IsPositive() {
+			txn.Metadata["overpaymentCredited"] = excessBase.String()
+		}
 		if txn, err = s.repo.SaveCollectTransaction(ctx, txn); err != nil {
 			return err
+		}
+		if excessBase.IsPositive() {
+			credit := &pricing.AccountCredit{
+				BillingProfileID: bill.BillingProfileID, InitialAmount: &excessBase, Amount: &excessBase,
+				Currency: baseCurrency, InvoiceCurrency: profile.Currency, InvoiceExchangeRate: &rate, CreatedAt: &now,
+			}
+			if err := s.repo.CreateAccountCreditForTxn(ctx, txn.ID, credit); err != nil {
+				return err
+			}
 		}
 		pricing.ApplyPaidCollectOnBill(bill, txn, baseCurrency)
 		return s.repo.SaveBillDoc(ctx, bill)

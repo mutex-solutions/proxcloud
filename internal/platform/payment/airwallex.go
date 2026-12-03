@@ -210,12 +210,16 @@ type awxConsent struct {
 	PaymentMethod *awxPaymentMethod `json:"payment_method"`
 }
 
-// amountOf renders integer cents as the decimal major-unit amount Airwallex expects.
-func amountOf(cents int64) decimal.Decimal { return decimal.New(cents, -2) }
-
-// wireAmount is amountOf as a bare JSON number (shopspring/decimal marshals to a quoted string by
+// wireAmount is the major-unit amount Airwallex expects, at the precision a charge in the currency
+// can carry (currency.go), as a bare JSON number (shopspring/decimal marshals to a quoted string by
 // default, and Airwallex validates `amount` as a number).
-func wireAmount(cents int64) json.Number { return json.Number(amountOf(cents).String()) }
+func wireAmount(amount decimal.Decimal, currency string) (json.Number, error) {
+	major, err := gatewayAmount(amount, currency)
+	if err != nil {
+		return "", err
+	}
+	return json.Number(major.String()), nil
+}
 
 // descriptor trims a statement descriptor to Airwallex's 32-character limit.
 func descriptor(s string) string {
@@ -270,14 +274,18 @@ func splitName(name string) (string, string) {
 	return name, ""
 }
 
-func (g *AirwallexGateway) createIntent(ctx context.Context, customerID string, cents int64, currency, desc string, meta map[string]any, requestID string) (awxIntent, error) {
+func (g *AirwallexGateway) createIntent(ctx context.Context, customerID string, amount decimal.Decimal, currency, desc string, meta map[string]any, requestID string) (awxIntent, error) {
 	rid := requestID
 	if rid == "" {
 		rid = uuid.NewString()
 	}
+	wire, err := wireAmount(amount, currency)
+	if err != nil {
+		return awxIntent{}, err
+	}
 	body := map[string]any{
 		"request_id":        rid,
-		"amount":            wireAmount(cents),
+		"amount":            wire,
 		"currency":          strings.ToUpper(currency),
 		"merchant_order_id": rid,
 		"descriptor":        descriptor(desc),
@@ -289,13 +297,13 @@ func (g *AirwallexGateway) createIntent(ctx context.Context, customerID string, 
 		body["metadata"] = meta
 	}
 	var out awxIntent
-	err := g.call(ctx, http.MethodPost, "/api/v1/pa/payment_intents/create", body, &out)
+	err = g.call(ctx, http.MethodPost, "/api/v1/pa/payment_intents/create", body, &out)
 	return out, err
 }
 
 // CreatePaymentIntent creates the add-funds intent; the browser confirms it with the card element.
 func (g *AirwallexGateway) CreatePaymentIntent(ctx context.Context, in PaymentIntentInput) (PaymentIntentResult, error) {
-	pi, err := g.createIntent(ctx, in.CustomerID, in.AmountCents, in.Currency, in.Description, map[string]any{"purpose": "add_funds"}, "")
+	pi, err := g.createIntent(ctx, in.CustomerID, in.Amount, in.Currency, in.Description, map[string]any{"purpose": "add_funds"}, "")
 	if err != nil {
 		return PaymentIntentResult{}, err
 	}
@@ -357,7 +365,7 @@ func (g *AirwallexGateway) CollectPaymentIntent(ctx context.Context, in CollectI
 	if in.Reference != "" {
 		createID, confirmID = "collect-"+in.Reference, "collect-confirm-"+in.Reference
 	}
-	pi, err := g.createIntent(ctx, c.CustomerID, in.AmountCents, in.Currency, "ProxCloud bill", map[string]any{"purpose": "collect"}, createID)
+	pi, err := g.createIntent(ctx, c.CustomerID, in.Amount, in.Currency, "ProxCloud bill", map[string]any{"purpose": "collect"}, createID)
 	if err != nil {
 		return PaymentIntentResult{}, err
 	}
@@ -494,7 +502,7 @@ func (g *AirwallexGateway) sleep(ctx context.Context, d time.Duration) bool {
 // it with the card element, auto_capture=false and payment_consent{next_triggered_by: merchant},
 // which authorizes the hold and creates the reusable consent in one step.
 func (g *AirwallexGateway) CreateSetupIntent(ctx context.Context, in SetupIntentInput) (SetupIntentResult, error) {
-	pi, err := g.createIntent(ctx, in.CustomerID, in.AmountCents, in.Currency, in.Description, map[string]any{"purpose": "card_verification"}, "")
+	pi, err := g.createIntent(ctx, in.CustomerID, in.Amount, in.Currency, in.Description, map[string]any{"purpose": "card_verification"}, "")
 	if err != nil {
 		return SetupIntentResult{}, err
 	}

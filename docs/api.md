@@ -40,6 +40,32 @@ envelope (`pkg/httpx/response.go`):
 - A few endpoints return a bare object/list with no envelope (e.g.
   `account/details`, some affiliate reads) via `Raw`.
 
+### Creating a resource once: `Idempotency-Key`
+
+`POST /api/v1/project/{id}/cloud` (every resource type) takes an optional request header `Idempotency-Key`: 1 to
+255 printable ASCII characters without spaces, chosen by the client, one per thing it wants created (a UUID). A
+create is not safe to repeat blindly: a client whose connection dropped while a server was being built does not
+know whether the server exists. With the header:
+
+| The key was… | Answer |
+|---|---|
+| never seen in this project | the create runs |
+| used by a request that still runs | `409`, `Retry-After: 10`; nothing is created |
+| used by a create that succeeded, same body | the status of the first answer and the resource it created **as it is now**, with the response header `Idempotency-Replayed: true`; nothing is created |
+| used with a different body | `422` |
+| used by a create that failed | the create runs again (a failure frees the key) |
+| used by a create whose resource was deleted since | `409` |
+
+A key is kept per project for 24 hours after a successful create, and for 30 minutes when its request never
+finished (the API pod was restarted): until then a retry is answered `409`. What is stored is a hash of the key, a
+hash of the body, the status and the resource's id, never the body or the answer. A replay therefore answers the
+resource's row: a secret that a create shows once (a generated private key) is not shown again. Without the header
+a create behaves as before. A create body is at most 1 MiB (`413`).
+
+The customer console sends a key with every server create: one per submission, reused while the form is unchanged
+and replaced when the form changes or a create succeeds. On a `409` with `Retry-After` it goes to Servers and says the
+server is still being created.
+
 ### Pagination
 
 Two paging shapes coexist under the `paging` field:
@@ -116,6 +142,33 @@ Security group rules on a Proxmox provider: actions on
 allow list for inbound traffic. Nothing here is lab-verified on PVE 9.2 in this
 form; the tests run against a fake Proxmox.
 
+A project is limited in what it writes into the cluster's firewall configuration, which every project's rules are
+read from: 10 security groups and 100 rules in them, unless the project's quota or the provider's default quota says
+otherwise (`securityGroups`, `securityGroupRules`; each key by itself: the project's, else the provider default's,
+else the built-in number; never unlimited). The count is read from Proxmox under a lock per project, held until the
+write is done. The project's `default` group and a Kubernetes cluster's group are the platform's and are not counted,
+nor are the rules the platform wrote into them; for a rule added to one of them, that group's rules count with the
+project's own. So the rule limit bounds the project's own groups, and each platform-made group by itself: with
+`default` alone a project can hold up to twice the limit (100 in its own groups and `default` filled to 100), and
+up to the limit more for each cluster's group. Creating a group or adding a rule beyond the limit answers `409`
+(`Quota exceeded for securityGroupRules: 100 in use, 1 requested, limit 100`) and nothing reaches Proxmox; `503`
+when the count cannot be read. A project that already holds more keeps everything and is refused the next add. A
+group's `name` (at most 64 characters) and a rule's `description` (at most 255) are one line without control
+characters, or the answer is `400`.
+
+Every write to that configuration goes to Proxmox one at a time per provider. When Proxmox answers that its own lock
+of the file timed out (`500 cfs-lock 'firewall-cluster' error: got lock request timeout`), nothing was written and
+the write is sent again, up to three times; after that a group create, `ADD_RULE`, `UPDATE_RULE`, `DELETE_RULE` and a
+group delete answer `409` with `The firewall is busy with other changes. Try again in a moment`. After a rule add,
+edit or delete the cache row of that group alone is read again.
+
+`GET /api/v1/admin/service/{id}/firewall-size` (`admin:service:read`, a Proxmox provider; `400` for another kind,
+`502` when Proxmox cannot be read) answers `{"lines": n, "warnAbove": 5000}`: the rules and IP set entries of the
+cluster's firewall file, the cluster's own rules, every group's and every set's, whoever made them, read live with
+one request per group and per set. The provider's Quota tab shows it, with a warning above `warnAbove`: the size at
+which the growth measured on the lab's three nodes reaches 10 s to enforce a change (measured up to about 2,700; to
+be measured again on a real cluster).
+
 - `LIST_RULES`: the rules, from the cache row. Each has `id`, `direction`
   (`ingress` or `egress`), `protocol`, `port_range` (`22` or `8000:8100`),
   `remote_ip_prefix` (the source of an ingress rule, the destination of an egress
@@ -157,7 +210,9 @@ form; the tests run against a fake Proxmox.
   action other than ACCEPT, a source port, a port list, a macro, an ICMP type,
   a remote on the near side) is not edited: the answer is a `409` that says to
   delete it and add a new one, because the edit would drop those settings. Not
-  verified on a lab.
+  verified on a lab. An edit takes the project's lock and is allowed at the rule
+  limit (the group holds one rule more for a moment); above the limit it answers
+  `409`, as an add does.
 
 Load balancer readiness: `POST /api/v1/project/{id}/cloud/action` with
 `{"action":"LIST_LOAD_BALANCER_WARNINGS"}` on a Proxmox service answers
@@ -926,8 +981,9 @@ are several, `errors.details.problems`.
   `spec.sandbox.functions` (`{enabled, portalURL, portalCA}`: [managed-services.md](managed-services.md#functions-on-the-sandbox-machines))
   asks a run for the function side of the sandboxes. `enabled: true` is refused while the installation's BOM pins a
   sandbox chart older than 0.2.0 (`400 invalid_installation`, "pins sandbox chart 0.1.0, which has no functions"):
-  under every BOM this build embeds. `portalURL` is the portal's API as sandbox-proxy reaches it, `https` only; left
-  empty, the save stores the API's own base URL (`PROXCLOUD_SELF_API_BASE_URL`), and with neither the block is
+  under every BOM before 0.13.0-rc.1, whose own pins 0.2.1 (0.13.0's pins 0.2.2); a platform is moved there by an
+  upgrade, which builds nothing of functions. `portalURL` is the portal's API as sandbox-proxy reaches it, `https`
+  only; left empty, the save stores the API's own base URL (`PROXCLOUD_SELF_API_BASE_URL`), and with neither the block is
   refused. `enabled: true` with `placement: separate` is refused (`400 invalid_installation`): this release offers
   functions with placement `shared` only. `portalCA` is PEM certificates only, at most 64 KiB. `enabled: true` is also
   refused while the certificate the portal serves at `portalURL` does not verify for the URL's host with the system's
@@ -1456,6 +1512,9 @@ in the admin console.
 | `403` | Authenticated but not authorized — e.g. wrong realm at the Admin API gate, or an MCP principal whose realm has no toolset. |
 | `404` | Resource not found. |
 | `409` | Conflict — e.g. creating a resource that already exists, or a project `/init` cannot bring up. |
+| `413` | The request body is larger than the route accepts (1 MiB unless the route has its own bound, see [configuration.md](configuration.md#server)). |
+| `422` | An `Idempotency-Key` was sent again with a different request body. |
+| `429` | Too many mutating requests from this principal; `Retry-After` says when to try again ([configuration.md](configuration.md#server)). |
 | `501` | The endpoint exists but the capability is **not enabled / not configured in this deployment** — the code path drives a subsystem (cloud orchestration, an external provider) that this deployment has not wired up. It is a deliberate "not implemented here" response, not a runtime error. |
 
 The customer API error envelope is `{"errors": {"code", "message"}}`; an error a

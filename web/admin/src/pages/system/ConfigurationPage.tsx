@@ -123,7 +123,7 @@ function BrandAssetField({
       <Label htmlFor={id}>{label}</Label>
       <div className="flex min-w-0 items-center gap-3">
         <div
-          className={`${widePreview ? "h-12 w-20" : "size-12"} flex shrink-0 items-center justify-center overflow-hidden rounded-lg border bg-muted/30`}
+          className={`${widePreview ? "h-12 w-20" : "size-12"} flex shrink-0 items-center justify-center overflow-hidden border bg-muted/30`}
         >
           {canPreview ? (
             <img
@@ -285,7 +285,7 @@ export default function ConfigurationPage() {
             {platformQ.isLoading ? (
               <Skeleton className="h-48" />
             ) : platformQ.error ? (
-              <div className="rounded-lg border bg-muted/40 p-4 text-sm text-muted-foreground">
+              <div className="border bg-muted/40 p-4 text-sm text-muted-foreground">
                 {(platformQ.error as Error).message}
               </div>
             ) : !cfg?.id || !form ? (
@@ -330,7 +330,7 @@ export default function ConfigurationPage() {
                 </div>
 
                 <div className="space-y-3">
-                  <div className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-lg border p-4">
+                  <div className="flex flex-wrap items-center gap-x-6 gap-y-3 border p-4">
                     <div className="flex items-center gap-2">
                       <Switch
                         id="pc-quota"
@@ -353,7 +353,7 @@ export default function ConfigurationPage() {
                     </div>
                     <p className="text-xs text-muted-foreground">Max projects per organization. 0 = only operators create projects.</p>
                   </div>
-                  <div className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-lg border p-4">
+                  <div className="flex flex-wrap items-center gap-x-6 gap-y-3 border p-4">
                     <div className="flex items-center gap-2">
                       <Switch
                         id="pc-org-quota"
@@ -380,7 +380,7 @@ export default function ConfigurationPage() {
 
                 <div className="space-y-3">
                   <div className="text-eyebrow mb-2">Managed services shown to tenants</div>
-                  <div className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-lg border p-4">
+                  <div className="flex flex-wrap items-center gap-x-6 gap-y-3 border p-4">
                     {MANAGED_SERVICES.map((svc) => (
                       <div key={svc.slug} className="flex items-center gap-2">
                         <Switch
@@ -503,7 +503,7 @@ export default function ConfigurationPage() {
             {billingQ.isLoading ? (
               <Skeleton className="h-24" />
             ) : billingQ.error ? (
-              <div className="rounded-lg border bg-muted/40 p-4 text-sm text-muted-foreground">
+              <div className="border bg-muted/40 p-4 text-sm text-muted-foreground">
                 {(billingQ.error as Error).message}
               </div>
             ) : !billingQ.data?.id ? (
