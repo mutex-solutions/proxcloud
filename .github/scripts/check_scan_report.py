@@ -62,9 +62,12 @@ NpmTarVex = namedtuple("NpmTarVex", "vulnerabilities package installed purl pkg_
 # CVE-2026-140252 and the 17 tar advisories of 2026-12-02 are fixed only in tar 8.0.0
 # (CVE-2026-140240: 8.0.2; CVE-2026-140242 also in 7.5.24, which npm does not bundle
 # either), and no npm or Node.js release bundles tar 8 (npm 10.9.11, 11.21.2/11.21.3,
-# 12.2.3 and Node 22-27 all bundle 7.5.22). npm is needed at run time
-# in these images. Remove this entry when npm bundles tar >= 8.0.2, and no later than
-# `expires`. It is matched only when (see _npm_tar_vex_applies):
+# 12.2.3 and Node 22-27 all bundle 7.5.22). CVE-2026-140230 and CVE-2026-140231 were
+# approved by the owner on 2026-12-03 for the same reason: fixed only in tar 8.0.0, and
+# npm latest still bundles ^7.5.22 (checked with npm view npm@latest dependencies.tar).
+# npm is needed at run time in these images. Remove this entry when npm bundles
+# tar >= 8.0.2, and no later than `expires`. It is matched only when (see
+# _npm_tar_vex_applies):
 #   - the caller names one of `targets` (--target) and the report is an identified
 #     image (--expected-image-id); the portal images, the lockfiles and the raw bases
 #     are never in `targets`;
@@ -77,6 +80,7 @@ NpmTarVex = namedtuple("NpmTarVex", "vulnerabilities package installed purl pkg_
 # On/after `expires` (UTC date) it no longer applies.
 NPM_TAR_VEX = NpmTarVex(
     vulnerabilities=(
+        "CVE-2026-140230", "CVE-2026-140231",
         "CVE-2026-140234", "CVE-2026-140235", "CVE-2026-140236", "CVE-2026-140237",
         "CVE-2026-140238", "CVE-2026-140239", "CVE-2026-140240", "CVE-2026-140241",
         "CVE-2026-140242", "CVE-2026-140244", "CVE-2026-140245", "CVE-2026-140246",
@@ -91,7 +95,7 @@ NPM_TAR_VEX = NpmTarVex(
     expires=date(2026, 12, 31),
     summary="tar 7.5.22 only as npm's own bundled copy (node_modules/npm/node_modules/tar) in the "
             "template and controlled base images; no npm release bundles tar >= 8.0.2 yet (#611); "
-            "approved by the owner on 2026-12-02")
+            "approved by the owner on 2026-12-02 (CVE-2026-140230 and CVE-2026-140231 on 2026-12-03)")
 
 OWNER_VEX = (PIP_SBOM_VEX, NPM_TAR_VEX)
 # One label for the scan summaries; both entries expire the same day today.

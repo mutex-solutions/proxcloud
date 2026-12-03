@@ -4,19 +4,21 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
-## 2026-12-02: the consoles' route manifests match their routers (#617, no new element)
+## 2026-12-03: guest tests on every pull request, disarm on `pull_request` (#643, CI only, no new element)
 
-**What changed:** no container, component, relation or key flow. Test and mock code of `web/client` and `web/admin`:
-the route manifests `e2e/routes.ts` list exactly the routes of `src/App.tsx`, a new `e2e/route-manifest.spec.ts` in
-each console checks that, and the client mock (`src/mocks/handlers/people.ts`) answers
-`GET /organizations/{id}/sso`. One layout class in the client's `SsoPage.tsx`, and a text color on the
-connection-failed overlays of `ServerConsolePage.tsx`.
+**What changed:** no container, component, relation or behaviour of the product.
 
-**Why:** eight client entries named routes that no longer exist and fell to the catch-all (the dashboard), and ten
-pages of the two consoles had no entry, so the screenshot and accessibility suites checked the dashboard nine times
-and never opened those pages.
+- `.github/scripts/ci_changes.py`: on a pull request `go_guest` is set whenever `go_test` is (and for
+  `docs/releases/`); the row `lb` is now the unused constant `LB_GUEST_PATHS`.
+- `.github/workflows/disarm.yml`: trigger `pull_request` (`synchronize`) instead of `pull_request_target`; token
+  `pull-requests: write`, no checkout, the same step.
+- Tests: `test_ci_changes.py`, `test_ci_gates.py`. Docs: `docs/ci-release.md`.
 
-**Diagrams updated:** none.
+**Why:** GitHub restricts `pull_request_target` on public repositories by default, so `disarm.yml` never started and
+the merge queue could not be turned on. The owner accepted guest tests by path only together with the queue, so a
+pull request runs them with every Go change until it is on.
+
+**Diagrams updated:** none (no element changed).
 
 ## 2026-12-03: required test and image gates, the merge queue, guest tests by path and a nightly loop (#629, CI only, no new element)
 

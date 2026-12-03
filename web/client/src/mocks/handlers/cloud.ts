@@ -94,6 +94,17 @@ on("GET /project/:pid/cloud/:resourceId", ({ params }) => {
 
 // --- Create / delete --------------------------------------------------------
 
+// The backend's read of a sandbox's outbound rules; like it, a block that is not an object or has an unknown field
+// is refused.
+function sandboxNetworkView(n: unknown) {
+  const known = ["allowInternet", "allowOut", "denyOut", "dnsServers"]
+  if (!n || typeof n !== "object" || Array.isArray(n) || Object.keys(n).some((k) => !known.includes(k))) {
+    throw new ApiError(400, 400, "network: unknown field (fields: allowInternet, allowOut, denyOut, dnsServers)")
+  }
+  const v = n as { allowInternet?: boolean; allowOut?: string[]; denyOut?: string[] }
+  return { allowInternet: v.allowInternet !== false, allowOut: v.allowOut ?? [], denyOut: v.denyOut ?? [] }
+}
+
 // Idempotency-Key as the API keeps it (docs/api.md): the same key and body answer the resource the first create
 // made, the key with another body 422. For e2e specs, __mockCreates lists what each create carried, and
 // __mockCreateAnswers holds statuses the next creates answer instead of running (a proxy's 504, a 409 while the
@@ -149,6 +160,16 @@ on("POST /project/:pid/cloud", ({ params, opts }) => {
         status: "PROGRESSING", sync_status: "Progressing", chart_version: "0.1.0",
         created_at: new Date().toISOString(), endpoint: "", port: dbPorts[d.engine] ?? 5432,
       },
+    }
+  }
+  // A sandbox row as the backend caches it: RUNNING at once here, and the outbound rules in their read form
+  // (only when the create named some).
+  if (body.type === "SANDBOX") {
+    const d = body.data ?? {}
+    resource.data = {
+      ...d, status: "RUNNING", ready: true, egressBandwidth: "100M", startedAt: new Date().toISOString(),
+      shutdownTime: new Date(Date.now() + (d.timeoutSeconds ?? 3600) * 1000).toISOString(),
+      ...(d.network ? { network: sandboxNetworkView(d.network) } : {}),
     }
   }
   db.cloud.push(resource)
@@ -217,6 +238,14 @@ on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
     if (!r) return
     r.status = status
     if (r.data?.server) r.data.server.status = status
+  }
+
+  // A new row object, not a change in place: the list hands these objects to the page's query cache, which would
+  // read a row changed in place as "nothing changed".
+  if (r?.type === "SANDBOX" && action === "SET_NETWORK") {
+    const next = { ...r, data: { ...r.data, network: sandboxNetworkView(data?.network) } }
+    db.cloud = db.cloud.map((x) => (x === r ? next : x))
+    return ok(next)
   }
 
   // Managed databases first — their verbs (RESIZE) collide with the server ones, and the page
