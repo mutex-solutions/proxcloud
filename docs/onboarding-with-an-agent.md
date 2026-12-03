@@ -31,12 +31,17 @@ refusal, read it and stop, do not work around it. Names and addresses below are 
   datacenter firewall and the nftables firewall on, an import store that takes `import` content (ours: `local`; on a
   fresh node you add it in 5.4), a Linux host with Docker for the portal, four DNS names, a platform network, a GitHub
   token (classic) with `read:packages`, room for the Homelab preset.
-- An agent with a shell on your workstation, and `ssh`, `curl` 7.75 or later (for `--aws-sigv4`), `python3` and
-  `openssl` there. An MCP client for the customer steps.
+- An agent with a shell on your workstation, and `ssh`, `curl` 7.76.0 or later (`--aws-sigv4`, and the
+  `--fail-with-body` of the `pc` helper in section 4), `kubectl` (5.12), `python3` and `openssl` there. An MCP client
+  for the customer steps. Every signed call below writes its query parameters in sorted order
+  (`setup/status?live=1&serviceId=<id>`), because curl before 8.3.0 signs the query as written while the API checks
+  the signature over the sorted query, so an unsorted one answers 401.
 - The values you chose, written down for the agent: portal domain or the four host names, TLS mode, the operator and
-  ACME e-mails, the Proxmox API URL, the stores (the import store, which takes `import` content: ours `local`), the
-  tenant zone and `cidrPool`, the platform network (bridge, VLAN, prefix, gateway, DNS), the seed address, the cluster API address, the node range, the load balancer range, the
-  sandbox range, the proxy address, the sandbox domain, the prices. None of these is a secret.
+  ACME e-mails, the Proxmox API URL, the stores (the import store, which takes `import` content: ours `local`; the
+  server seed ISO store, `config.metadata.isoStorage` of 5.6: ours `local`), the tenant zone and `cidrPool`, the
+  platform network (bridge, VLAN, prefix, gateway, DNS), the seed address, the cluster API address, the node range,
+  the load balancer range, the sandbox range, the proxy address, the sandbox domain, the prices. None of these is a
+  secret.
 
 ## 3. Secrets
 
@@ -90,13 +95,14 @@ With TLS mode `internal`, add `--cacert` with the portal's `portal-ca.crt` to th
 `~/proxcloud-setup/env` holds no secret. Every command below that calls `$API` or writes a file in
 `~/proxcloud-setup` starts with `. ~/proxcloud-setup/env`, so `$API` is set and files are written mode 600 also in a
 shell that starts afresh for each command. The calls that the text and the tables name without a command
-(`GET $API/…`) are run the same way: `. ~/proxcloud-setup/env; ~/proxcloud-setup/pc "$API/…"`.
+(`GET $API/…`) are run the same way: `. ~/proxcloud-setup/env; ~/proxcloud-setup/pc "$API/…"`. A query with more
+than one parameter goes with its parameters in sorted order, as written here (section 2).
 
 ## 5. The steps
 
 Each step: who does it, the exact command or call, the check after it, our time.
 
-**Reading the setup status.** `GET $API/admin/setup/status?serviceId=<id>&live=1` also runs the connection test, and
+**Reading the setup status.** `GET $API/admin/setup/status?live=1&serviceId=<id>` also runs the connection test, and
 every row of it becomes an item of the step it is about: `zone`, `cidr-pool`, `frr`, `public-networks` and
 `store-reach` go to `network`; `storage-profile`, `import-store`, `boot-iso` and `csi-vmid` to `storage`; every
 other row, `token` and `privileges:…` among them, to `connect`
@@ -208,7 +214,7 @@ from the file. Delete `connect.json` and the body file.
 **Check:** no `fail` row; `import-store` is `ok` (when it warns that no storage takes `import` content, the person
 runs the `pvesm set` of 5.4, then the checks run again); the other warnings are ones you can name (ours:
 `privileges:/mapping/pci`, no GPUs chosen; `csi-vmid`, VM 9999 in use);
-`GET $API/admin/setup/status?serviceId=<id>&live=1`: `connect` done, or `attention` from warnings only (with ours,
+`GET $API/admin/setup/status?live=1&serviceId=<id>`: `connect` done, or `attention` from warnings only (with ours,
 `attention` from `privileges:/mapping/pci`).
 
 ### 5.6 Network, storage, OS templates (agent)
@@ -219,7 +225,7 @@ back whole, as `web/admin/src/pages/setup/NetworkStorage.tsx` and `TemplatesStep
 | What | Call |
 |---|---|
 | Zone, `cidrPool` (set once), blocked networks | `PUT $API/admin/service/<id>` `{"config": {"network": {…}}}` |
-| Server seeds on an ISO | `PUT $API/admin/service/<id>` `{"config": {"metadata": {…, "forceIso": true}}}` |
+| Server seeds on an ISO, and their store | `PUT $API/admin/service/<id>` `{"config": {"metadata": {…, "forceIso": true, "isoStorage": "local"}}}` |
 | Detect the stores | `POST $API/admin/service/<id>/storage/detect` |
 | Profiles, default profile, import and backup stores | `PUT $API/admin/service/<id>` `{"config": {"storageProfiles": {…}, "defaultStorageProfile": "…", "importStorage": "…", "backupStorage": "…"}}` |
 | GitHub token | `POST $API/admin/integrations` `{"thirdParty": "GitHub", "name": "GitHub", "config": {}, "secret": {"token": "…"}}` (body file from `github-token`) |
@@ -228,11 +234,23 @@ back whole, as `web/admin/src/pages/setup/NetworkStorage.tsx` and `TemplatesStep
 | Import, one per image and node | `POST $API/admin/template-updates/vm` `{"package", "digest", "confirmDigest", "serviceId", "node", "importStorage", "diskStorage"}` |
 | Smoke state, then publish | `GET $API/admin/template-updates/templates`; `POST $API/admin/template-updates/templates/<importId>/publish` `{"confirmDigest": "sha256:…"}` |
 
+The `isoStorage` of `metadata` is the server seed ISO store of section 2: on the provider page, tab **Connection**,
+the key `isoStorage` of the JSON block **Server seeds (user-data delivery)**; the setup wizard has no field for it. A
+server created with a password, user-data or metadata gets them on a seed CD there when its network has no DHCP (our
+zone `pc`) or `forceIso` is on: a plain file (the password as a bcrypt hash) for the server's lifetime. Left empty,
+each CD goes on the first active store of the server's node that takes `iso` content, a shared one before any
+node-local one (`pve.PickSeedStorage`; PVE does not migrate a VM whose CD is on a node-local store): on our site a NAS
+store. So send the store the person chose, before the first server of 5.12: a node-local one on a one-node site
+(ours: `local`), or a shared one exported to the node addresses only on a cluster whose servers migrate
+([onboarding.md, Provider setup](onboarding.md#provider-setup), step 3). It is not the top-level
+`config.isoStorage`, the Kubernetes workers' bootstrap ISO store.
+
 A smoke test runs by itself after each import ([template-updates.md](template-updates.md)); publish only what passed.
-**Check:** `GET $API/admin/setup/status?serviceId=<id>&live=1`: `network`, `storage` and `templates` done, or
+**Check:** `GET $API/admin/setup/status?live=1&serviceId=<id>`: `network`, `storage` and `templates` done, or
 `attention` from warnings only (with ours, `storage` is `attention` from `csi-vmid`, VM 9999 in use); the item
-`importStore` of `storage` is `done` (it is no row of the connection test: while it is `attention`, stop, 5.4). Our
-time: two images imported and smoke-tested in **about 5 min**.
+`importStore` of `storage` is `done` (it is no row of the connection test: while it is `attention`, stop, 5.4);
+`GET $API/admin/service/<id>` shows `config.metadata.isoStorage` as the person chose it (no item of the setup status
+reads it). Our time: two images imported and smoke-tested in **about 5 min**.
 
 ### 5.7 Catalog, prices and invoice details (agent shows, you confirm and fill)
 
@@ -303,7 +321,7 @@ ssh portal 'cd ~/proxcloud/deploy/compose && sed -i "s/^COMPOSE_FILE=.*/COMPOSE_
 
 **Check (such a site):** the last command prints `disableanschecks=true`.
 
-**Check:** `GET $API/admin/setup/status?serviceId=<id>&live=1`: `golive` done, its `scheduler` item `done`. Our time:
+**Check:** `GET $API/admin/setup/status?live=1&serviceId=<id>`: `golive` done, its `scheduler` item `done`. Our time:
 go live 1.5 s, the scheduler switch 19.2 s after a 2.5 s backup.
 
 ### 5.9 Managed services (agent, you run the root command)
@@ -458,8 +476,8 @@ v0.13.0 tag does not have it), step by step.
 Values (none of them is a secret):
 - portal host: ssh portal (a user in the docker group); domain cloud.example.org; TLS acme-dns-cloudflare;
   operator e-mail admin@example.org; ACME e-mail ops@example.org; this network answers DNS itself: yes/no
-- Proxmox: API https://192.0.2.11:8006, node pve, import store local (takes import content: yes/no), boot store
-  <store>, ISO store local
+- Proxmox: API https://192.0.2.11:8006, node pve, import store local (takes import content: yes/no), server seed
+  ISO store local (config.metadata.isoStorage, 5.6), boot store <store>, ISO store local
 - tenant zone <zone> (simple, no DHCP), cidrPool <cidr>
 - platform network: bridge <bridge>, VLAN <tag>, prefix <cidr>, gateway <ip>, DNS <ips>; seed <ip>; cluster API <ip>;
   node range <from>-<to>; load balancer range <from>-<to>; sandbox range <cidr>; proxy <ip>; sandbox domain <name>

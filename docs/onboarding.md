@@ -162,7 +162,16 @@ Operator console, **System**, **Platform setup** (`/setup`): one tab per step, e
    [VM id 9999 and the CSI volumes](managed-services.md#vm-id-9999-and-the-csi-volumes)). **Save provider**.
 3. **Network.** The default zone (ours: `pc`, a simple zone without DHCP), the project network range `cidrPool` (set
    once; ours `10.100.0.0/16`), blocked networks (ours: the part of the platform network the platform machines use),
-   and Server seeds: **On an ISO**.
+   and Server seeds: **On an ISO**. Where those ISOs go has no field in the wizard: it is the key `isoStorage` in the
+   JSON block **Server seeds (user-data delivery)** of the Proxmox provider's page, tab **Connection**
+   (`config.metadata.isoStorage`; the wizard's save keeps it). A server created with a password, user-data or
+   metadata gets them on a seed CD there when its network has no DHCP, as our zone `pc`, or seeds are on an ISO: a
+   plain file (the password as a bcrypt hash) for the server's lifetime. Left empty, each CD goes on the first
+   active store of the server's node that takes `iso` content, a shared one before any node-local one (PVE does not
+   migrate a VM whose CD is on a node-local store). Set it before the first server: a node-local store on a one-node
+   site (ours: `local`), or a shared store exported to the node addresses only on a cluster whose servers migrate
+   ([Server seeds](cloud-integration.md#server-seeds)). It is not the top-level `isoStorage`, the Kubernetes workers'
+   bootstrap ISO store.
 4. **Storage.** The detected stores, the storage profiles, the default profile, the import store and the backup
    store. The wizard proposed a profile only on the node's boot pool; we added one on the NVMe pool on the provider
    page and made it the default. The import store list offers only the stores that take `import` content (ours:
@@ -295,9 +304,9 @@ The customer console (`https://app.cloud.example.org`):
 2. **Network and server.** Create a network (6.6 s on our site, one SDN apply on the node; the dialog stayed open
    although the network was made: Cancel and Refresh show it). Then a server from the Ubuntu 26.04 template, 1 vCPU,
    1 GiB, 10 GiB: the request took 15.2 s and the server was Active at once; its serial console shows the login
-   prompt. Set where seed ISOs go before the first server (operator console, the Proxmox provider's page, the seed
-   ISO store; ours: `local`): on our site the first server's seed CD went to a NAS store the product picked by
-   itself, and our operator set `local` afterwards.
+   prompt. Its seed CD went on the seed ISO store, `config.metadata.isoStorage` ([Provider setup](#provider-setup),
+   step 3). On our site that key was still empty at the first server, so the product picked a NAS store, the shared
+   store coming first, and our operator set `local` afterwards.
 3. **Kubernetes.** On a one-node site whose tenant zone is `simple` and whose platform network is a VLAN behind the
    router, tenant workers cannot reach the platform until the node has a "leg" on the platform bridge
    ([The path from tenants to the platform](managed-services.md#the-path-from-tenants-to-the-platform)). Our site ran
