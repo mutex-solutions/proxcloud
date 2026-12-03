@@ -23,6 +23,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three kept BOMs under which `spec.sandbox.functions` is taken (placement `shared`). No move to that BOM and no apply
   on such a platform was run on a lab by this change.
 
+- **CI: the guest tests run on every pull request again, and `disarm.yml` runs on `pull_request`** (#643,
+  `.github/workflows/disarm.yml`, `.github/scripts/ci_changes.py`, `.github/scripts/tests/test_ci_{changes,gates}.py`;
+  no product code). #629 ran the nine real-guest load balancer tests (`go-guest`) on a pull request only when it
+  touched the load balancer's files, which the owner accepted only together with the merge queue. The queue is not on:
+  `disarm.yml` used `pull_request_target`, which GitHub restricts on public repositories by default, so it never
+  started. On a pull request `go-guest` now runs whenever `go-test` does, and on a release pull request; the path list
+  stays in `ci_changes.py` (`LB_GUEST_PATHS`), unused until the queue is on. `disarm.yml` runs on `pull_request`
+  (`synchronize`) with `pull-requests: write` and no checkout: a pull request from a branch of this repository gets the
+  write token, so pushes by users with write access, whom GitHub does not disarm, are covered; a fork's run has a
+  read-only token, and GitHub disables auto-merge itself on a push by a user without write access. Dependabot pull
+  requests are never armed ([docs/ci-release.md](docs/ci-release.md#the-merge-flow)).
+
 - **CI: required gates for the tests and the image builds, the merge queue, the guest tests by path, a nightly loop**
   (#629, `.github/workflows/{test,docker,security-scan,bom-verify,helm,disarm}.yml`, `.github/scripts/ci_changes.py`,
   `.github/scripts/release_policy.py`, `.github/scripts/tests/test_ci_gates.py`; no product code). Only
@@ -64,27 +76,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runs are never cancelled. `make test-integration` still runs every test of `test/integration`; `-tags=integration`
   alone now leaves the guest tests out.
 
-### Fixed
+### Security
 
-- **A server create waits out the template's clone lock, and a create that ends after its project started its
-  deletion is undone** (closes #595, `internal/cloud/pve/write.go`, `internal/platform/project/cloud_writes_pve.go`).
-  Proxmox clones one template at a time and refuses a clone asked for meanwhile with `can't lock file`. A create, and a
-  rebuild's donor clone, asked again three times within about 3 seconds, so in a burst of creates on one template the
-  fourth failed while the first clone still copied its disk. Both now ask again after a wait that doubles from 0.5 s
-  up to 15 s, drawn between half and all of it so the burst does not ask in step, until the create's own 15 minutes
-  run out. Separately, the project's gate (deleting or suspended) was asked only when the request came in, and a
-  create runs for minutes: one that finished after the project's teardown had read its pool left a server there.
-  The gate is now asked once more, on the project as it is then, just before the build gets its name; a project that
-  is deleting, suspended or gone by then undoes the create (the VM is destroyed, its address and seed released, no
-  row written) and the answer is the gate's (`409` "This project is being deleted"). The per-server lock the issue
-  also proposed is not added: the project lease that resize, delete and (since #616) rebuild hold covers the unsafe
-  case.
-- **Liveness asks the API port** (`internal/health/health.go`, `cmd/api/main.go`). `GET /actuator/health` on the
-  management port answered `UP` for as long as that port answered, so an API port that took connections and never
-  answered was not restarted. Liveness now asks the API port for `/openapi.json` (a static route: no database, no
-  authentication) on a new connection and answers `503 DOWN` when it does not answer within the probe's time; the
-  database stays a readiness check only, so its outage restarts nothing. While the pod drains liveness stays `UP`:
-  the API port closes first on purpose. Each probe adds one access log line for `GET /openapi.json` (every 10 s).
+- **The owner-approved exception for npm's own bundled `tar` 7.5.22 also covers CVE-2026-140230 and
+  CVE-2026-140231** (`.github/scripts/check_scan_report.py`; no product code). Both HIGH advisories were published
+  after the exception (#612) and made `scan-controlled-base-prototype`, `template-images` and `security-gate` fail
+  on every pull request. They are fixed only in `tar` 8.0.0, and npm's latest release still bundles `^7.5.22`
+  (`npm view npm@latest dependencies.tar`), so npm cannot be bumped past them. The owner approved the two IDs on
+  2026-12-03 under the same conditions: `tar` exactly 7.5.22 (`pkg:npm/tar@7.5.22`) at npm's own folder only, the
+  same ten template and controlled base targets, an identified image only, expiry 2026-12-31 or earlier when an npm
+  release bundles `tar` 8.0.2 or later (#611); the portal images, lockfiles and raw bases are never covered.
+  *Test.* `.github/scripts/tests`: the two IDs are cleared only at npm's own path in a target image and block in a
+  portal image, `template/browser`, a filesystem report, at another path and on 2026-12-31; a neighbouring ID that
+  is not on the list (CVE-2026-140229, -140232, -140233, -140253) still blocks.
 
 ## [0.13.0] - 2026-12-03
 

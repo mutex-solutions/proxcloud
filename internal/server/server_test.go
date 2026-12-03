@@ -10,6 +10,8 @@ func TestAccessLogRedactsPathTokens(t *testing.T) {
 		"/api/v1/project-invites/abc123":              "/api/v1/project-invites/REDACTED",
 		"/api/v1/project-invites/accept/abc123":       "/api/v1/project-invites/accept/REDACTED",
 		"/api/v1/project-invites/decline/abc123":      "/api/v1/project-invites/decline/REDACTED",
+		"/api/v1/organization-invites/abc123":         "/api/v1/organization-invites/REDACTED",
+		"/api/v1/organization-invites/accept/abc123":  "/api/v1/organization-invites/accept/REDACTED",
 		"/api/v1/project/6aee58/cloud/6aee59/action":  "/api/v1/project/6aee58/cloud/6aee59/action",
 		"/api/v1/bill/6aee58/download/6aee59/receipt": "/api/v1/bill/6aee58/download/REDACTED/receipt",
 	} {

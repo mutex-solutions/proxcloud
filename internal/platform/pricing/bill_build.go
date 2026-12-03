@@ -103,8 +103,9 @@ func getBillItemName(res *BillingResource) string {
 }
 
 // updateBillItems: skip ineligible resources; gate
-// on the cap (frozen once net ≥ cap); advance the cadence counter; create/update the
-// applied price-plan-rule amounts; re-derive item.NetAmount = round16(min(Σ, cap)).
+// on the cap (frozen once this time unit's share of the net ≥ cap); advance the cadence counter;
+// create/update the applied price-plan-rule amounts; re-derive item.NetAmount = round16(the other
+// time units' share + min(Σ this time unit's applied, cap)). ownApplied says which rules are whose.
 //
 // The cap is one month at THIS charge's rate, which is right while the rate is fixed. A resource
 // whose rate changes while it lives (BillingResource.VariableRate) can be above a month of today's
@@ -124,9 +125,15 @@ func updateBillItems(rc RatingContext, bc BillingContext, res *BillingResource, 
 	}
 	totalCap := getTotalCap(bc, rc.TimeUnit, results)
 	uncapped := res.VariableRate && rc.TimeUnit != TimeUnitMonth
-	if !(totalCap.Cmp(item.NetAmount) > 0) && !(uncapped && totalCap.IsPositive()) { // strict >
+	tagTimeUnit(item, rc.TimeUnit, results)
+	share := item.NetAmount
+	if own, shared := ownApplied(item, rc.TimeUnit, results); shared {
+		share = capAt(own, totalCap, uncapped)
+	}
+	if !(totalCap.Cmp(share) > 0) && !(uncapped && totalCap.IsPositive()) { // strict >
 		return
 	}
+	rest := item.NetAmount.Sub(share)
 	diff := getTimeUnitsDiff(bc, rc, item, res)
 	switch rc.TimeUnit {
 	case TimeUnitMinute:
@@ -142,15 +149,11 @@ func updateBillItems(rc RatingContext, bc BillingContext, res *BillingResource, 
 		if applied := findAppliedRule(item, ppid); applied != nil {
 			updateAppliedPricePlanRule(results[i], applied, diff)
 		} else {
-			createAppliedPricePlanRule(item, results[i], ppid, diff)
+			createAppliedPricePlanRule(item, rc.TimeUnit, results[i], ppid, diff)
 		}
 	}
-	calc := calculateBillItemAppliedAmounts(item)
-	net := calc
-	if !uncapped && calc.Cmp(totalCap) > 0 {
-		net = totalCap
-	}
-	item.NetAmount = round16(net)
+	own, _ := ownApplied(item, rc.TimeUnit, results)
+	item.NetAmount = round16(rest.Add(capAt(own, totalCap, uncapped)))
 	item.Name = getBillItemName(res)
 	item.Metadata = res.Values
 }
@@ -177,6 +180,65 @@ func advanceWatermark(rc RatingContext, item *BillItem, res *BillingResource) {
 			item.TimeUnits.MonthLastRateTime = &ct
 		}
 	}
+}
+
+// ownApplied is what the item's rules of timeUnit hold. A pass rates the rules of its own time unit
+// only, so once another time unit has charged the item (shared) those are the applied rules tagged
+// with timeUnit, a rule that no longer rates the item (a plan change, a resize) included, and each
+// time unit is capped on its own rules: an hour rule and a month rule on one type both bill in full,
+// and a month rule replaced mid-month is not paid twice. An entry with no tag (written by an older
+// build, not seen by a pass since) counts when its rule is in results. One whose rule is not has no
+// known time unit (a month rule replaced before the upgrade, say), so the item keeps the old cap, its
+// whole net (shared false), until the month ends: never more than the older build billed. The rest of
+// the net is the other time units' share, as their own passes capped it. An item no other time unit
+// has charged is all this time unit's, as before.
+//
+// ponytail: the share is re-derived as min(own, cap) at today's cap. A time unit that was clamped and
+// whose cap then rose above its applied total (its rate down, then up, in one month) gives the other
+// time units' share the difference. Store each time unit's capped amount on the item if that matters.
+func ownApplied(item *BillItem, timeUnit string, results []PricePlanRuleResult) (own decimal.Decimal, shared bool) {
+	if tu := item.TimeUnits; tu != nil {
+		for unit, n := range map[string]*int64{TimeUnitMinute: tu.Minute, TimeUnitHour: tu.Hour, TimeUnitMonth: tu.Month} {
+			shared = shared || (unit != timeUnit && n != nil && *n > 0)
+		}
+	}
+	if !shared {
+		return calculateBillItemAppliedAmounts(item), false
+	}
+	rules := map[string]bool{}
+	for i := range results {
+		rules[results[i].PricePlanRule.ID] = true
+	}
+	own = decimal.Zero
+	for _, applied := range item.AppliedPricePlanRules {
+		switch {
+		case applied.TimeUnit == timeUnit || rules[applied.PricePlanRuleID]:
+			for _, a := range applied.AppliedAmounts {
+				own = own.Add(a.NetAmount)
+			}
+		case applied.TimeUnit == "":
+			return calculateBillItemAppliedAmounts(item), false
+		}
+	}
+	return own, true
+}
+
+// tagTimeUnit marks the item's applied rules of results as timeUnit's, before the gate, so an entry
+// an older build wrote is tagged too while its rule still rates the item.
+func tagTimeUnit(item *BillItem, timeUnit string, results []PricePlanRuleResult) {
+	for i := range results {
+		if applied := findAppliedRule(item, results[i].PricePlanRule.ID); applied != nil {
+			applied.TimeUnit = timeUnit
+		}
+	}
+}
+
+// capAt is v, or limit when v is above it and the charge is capped.
+func capAt(v, limit decimal.Decimal, uncapped bool) decimal.Decimal {
+	if !uncapped && v.Cmp(limit) > 0 {
+		return limit
+	}
+	return v
 }
 
 // getTotalCap: Σ over results of
@@ -246,6 +308,45 @@ func getTimeUnitsDiff(bc BillingContext, rc RatingContext, item *BillItem, res *
 	return max(0, min64(units, limit-used))
 }
 
+// ChargedUpTo reports whether a minute or hour charge at `cutoff` would count no unit for any of the
+// resources on this bill: each has its item, with that cadence's watermark at or past the end of
+// what it ran (the cutoff, or its deletion when earlier), so getTimeUnitsDiff is 0 for it. A resource
+// created after the cutoff is not rated (ChargeBillingResources), nor an earlier interval on an hour
+// charge (SaveChargingToBill). Anything else, an item missing included, is something left to charge.
+func ChargedUpTo(bill *Bill, resources []*BillingResource, timeUnit string, cutoff time.Time) bool {
+	for _, res := range resources {
+		if (res.CreatedAt != nil && res.CreatedAt.After(cutoff)) || (res.EarlierInterval && timeUnit != TimeUnitMinute) {
+			continue
+		}
+		end := cutoff
+		if res.DeletedAt != nil && res.DeletedAt.Before(end) {
+			end = *res.DeletedAt
+		}
+		if last := watermark(bill, res, timeUnit); last == nil || last.Before(end) {
+			return false
+		}
+	}
+	return true
+}
+
+// watermark is the minute or hour watermark of the resource's item on the bill, nil without one.
+func watermark(bill *Bill, res *BillingResource, timeUnit string) *time.Time {
+	for i := range bill.Items {
+		it := &bill.Items[i]
+		if it.ResourceID != res.ResourceID || it.ResourceType != res.ResourceType || it.TimeUnits == nil {
+			continue
+		}
+		switch timeUnit {
+		case TimeUnitMinute:
+			return it.TimeUnits.MinuteLastRateTime
+		case TimeUnitHour:
+			return it.TimeUnits.HourLastRateTime
+		}
+		return nil
+	}
+	return nil
+}
+
 func calculateBillItemAppliedAmounts(item *BillItem) decimal.Decimal {
 	total := decimal.Zero
 	for i := range item.AppliedPricePlanRules {
@@ -260,8 +361,8 @@ func calculateBillItemAppliedAmounts(item *BillItem) decimal.Decimal {
 // OVERWRITE_TOTAL stores the amount bare, like updateAppliedPricePlanRule: a usage value is already
 // a month-to-date total, and multiplying it by the hours since the resource was created would bill
 // it hundreds of times over the first time it is rated.
-func createAppliedPricePlanRule(item *BillItem, result PricePlanRuleResult, ppid string, diff int64) {
-	applied := BillItemAppliedPricePlanRule{PricePlanRuleID: ppid, AppliedAmounts: []BillItemAppliedPricePlanRuleAmount{}}
+func createAppliedPricePlanRule(item *BillItem, timeUnit string, result PricePlanRuleResult, ppid string, diff int64) {
+	applied := BillItemAppliedPricePlanRule{PricePlanRuleID: ppid, TimeUnit: timeUnit, AppliedAmounts: []BillItemAppliedPricePlanRuleAmount{}}
 	d := decimal.NewFromInt(diff)
 	if applyOverwriteTotal(result.PricePlanRule) {
 		d = decimal.NewFromInt(1)
@@ -304,21 +405,20 @@ func updateAppliedPricePlanRule(result PricePlanRuleResult, applied *BillItemApp
 
 // ProjectedAccrual is what `units` more charge passes of timeUnit would add to a bill item, given the
 // resource's rating results for that time unit (the month-end forecast; nothing is written). item is
-// the resource's bill item, nil when it has none yet; net is that item's net as the projection
-// stands (item.NetAmount plus what earlier time units already projected onto it). It follows
-// updateBillItems:
+// the resource's bill item, nil when it has none yet. It follows updateBillItems:
 //   - per unit it adds Σ round16(amount), the per-unit accrual createAppliedPricePlanRule and
 //     updateAppliedPricePlanRule multiply by the units;
 //   - the units stop at the time-unit limit (limit − units already charged this month), so a month
 //     rule charged once is never projected again;
-//   - the item stops at its cap (getTotalCap): nothing is added once its net reaches it. Not for a
-//     variableRate resource on a minute or hour rule, which updateBillItems does not cap either.
+//   - the item stops at its cap (getTotalCap): nothing is added once this time unit's share of its net
+//     (ownApplied) reaches it. Not for a variableRate resource on a minute or hour rule, which
+//     updateBillItems does not cap either.
 //
 // An OVERWRITE_TOTAL result on a minute or hour rule adds nothing: its amount is a month-to-date
 // usage total that replaces the previous one, and how the usage grows is unknown. usageHeld reports
 // that such a total was held at its current value, so the caller can call the forecast approximate.
 // On a month rule the single charge stores the amount as is, so it counts like any other.
-func ProjectedAccrual(bc BillingContext, timeUnit string, results []PricePlanRuleResult, item *BillItem, net decimal.Decimal, units int64, variableRate bool) (add decimal.Decimal, usageHeld bool) {
+func ProjectedAccrual(bc BillingContext, timeUnit string, results []PricePlanRuleResult, item *BillItem, units int64, variableRate bool) (add decimal.Decimal, usageHeld bool) {
 	if units <= 0 {
 		return decimal.Zero, false
 	}
@@ -357,6 +457,13 @@ func ProjectedAccrual(bc BillingContext, timeUnit string, results []PricePlanRul
 	}
 	totalCap := getTotalCap(bc, timeUnit, results)
 	uncapped := variableRate && timeUnit != TimeUnitMonth
+	net := decimal.Zero
+	if item != nil {
+		net = item.NetAmount
+		if own, shared := ownApplied(item, timeUnit, results); shared {
+			net = capAt(own, totalCap, uncapped)
+		}
+	}
 	if !(totalCap.Cmp(net) > 0) && !(uncapped && totalCap.IsPositive()) {
 		return decimal.Zero, usageHeld
 	}

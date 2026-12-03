@@ -59,6 +59,11 @@ type CreateServerReq struct {
 	AssignIP func(ctx context.Context, vmid int) (ip string, prefix int, gateway string, err error)
 	// Seed writes the server's NoCloud seed before its first boot (nil = PVE's own drive).
 	Seed func(ctx context.Context, node string, vmid int) error
+	// EgressDeny creates the server with its outbound traffic filtered (egressPolicy deny, egress.go): RecordEgress
+	// stores what was asked first, then the platform's DNS rules, then policy_out DROP, all before the first boot.
+	// false = policy_out ACCEPT, written explicitly whatever the clone inherited.
+	EgressDeny   bool
+	RecordEgress func(ctx context.Context, vmid int, uuid string) error
 	// SpreadGroup rides the VM's tags: the scheduler keeps a group's members apart.
 	SpreadGroup string
 	// LoadBalancerID marks the VM as a load balancer's appliance ("" for a tenant's server).
@@ -98,6 +103,23 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 	pool := s.PoolFor(req.ProjectID)
 	if err := s.refuseWorkerGroups(ctx, req.ProjectID, req.SecurityGroups); err != nil {
 		return nil, err
+	}
+	// A group whose members a rule allows takes only a server with an assigned address (memberset.go). Refused here,
+	// before the clone; the attach below looks again under the lock.
+	if req.AssignIP == nil && len(req.SecurityGroups) > 0 {
+		sets, err := s.projectMemberSets(ctx, req.ProjectID)
+		if err != nil {
+			return nil, err
+		}
+		for _, g := range req.SecurityGroups {
+			if slices.Contains(sets, MemberSetName(g)) {
+				groups, err := s.projectGroups(ctx, req.ProjectID)
+				if err != nil {
+					return nil, err
+				}
+				return nil, errMemberOnDHCP(req.Name, groups[g])
+			}
+		}
 	}
 
 	// vmid: NextID is racy by design — retry a fresh id on "already exists".
@@ -204,19 +226,28 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 
 	// Firewall before the first boot: a VM never runs unfiltered. Failure destroys
 	// it rather than start it open. A clone inherits the source's firewall config, so a
-	// server made from a project image starts from its groups: only the chosen ones stay.
+	// server made from a project image starts from its groups: only the chosen ones stay. A chosen group deleted
+	// while the clone ran refuses the create (attachNewServer).
 	err = s.clearVMRules(ctx, node, vmid)
-	for _, g := range req.SecurityGroups {
-		if err != nil {
-			break
-		}
-		err = s.C.AddVMGroupRule(ctx, node, vmid, g)
+	if err == nil {
+		err = s.fwLocked(ctx, func(ctx context.Context) error { return s.attachNewServer(ctx, req, node, vmid, fixedIP) })
 	}
 	if err == nil {
 		err = s.SecureVM(ctx, node, vmid)
 	}
 	if err == nil && fixedIP != "" {
 		err = s.SetIPFilter(ctx, node, vmid, "net0", []string{fixedIP + "/32"})
+	}
+	if err == nil && !req.EgressDeny {
+		err = s.writeOpenEgress(ctx, node, vmid)
+	}
+	if err == nil && req.EgressDeny {
+		if req.RecordEgress != nil {
+			err = req.RecordEgress(ctx, vmid, vmConfigUUID(cloned))
+		}
+		if err == nil {
+			_, err = s.DenyEgress(ctx, node, vmid)
+		}
 	}
 	if err != nil {
 		return nil, s.undoCreate(ctx, node, vmid, fmt.Errorf("pve create: firewall: %w", err))
@@ -268,8 +299,13 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 const DataCreateWarning = "createWarning"
 
 // growRootDisk grows the boot disk to gib, and does nothing for a disk that is already that large or a VM without
-// one of the boot slots.
+// one of the boot slots. The sizes are compared in bytes, as ResizeServer does: ParseDisks rounds up, so a 3584M disk
+// would count as the 4 GiB it is not. A size too large to count in bytes fails, as Proxmox refused it before.
 func (s *Service) growRootDisk(ctx context.Context, node string, vmid, gib int) error {
+	target, err := volumeTargetBytes(gib)
+	if err != nil {
+		return err
+	}
 	cfg, err := s.C.GetVMConfig(ctx, node, vmid)
 	if err != nil {
 		return err
@@ -278,10 +314,8 @@ func (s *Service) growRootDisk(ctx context.Context, node string, vmid, gib int) 
 		if cfg.Str(slot) == "" {
 			continue
 		}
-		for _, d := range ParseDisks(cfg) {
-			if d.Slot == slot && d.SizeGiB >= gib {
-				return nil
-			}
+		if cur, ok := diskSizeBytes(cfg.Str(slot)); ok && cur >= target {
+			return nil
 		}
 		up, err := s.C.ResizeDisk(ctx, node, vmid, slot, fmt.Sprintf("%dG", gib))
 		if err != nil {
@@ -293,7 +327,8 @@ func (s *Service) growRootDisk(ctx context.Context, node string, vmid, gib int) 
 }
 
 // VMLeftError: a create failed and the VM it made is not known to be gone. Its addresses stay held, since the VM may
-// still be using them: the sync adopts it, and its delete or the orphan sweep frees them.
+// still be using them. The VM still has its build name, so no sync takes it for a server: RemoveStaleBuilds destroys
+// it once it is past buildingGrace, and the sync frees its addresses then.
 type VMLeftError struct {
 	VMID int
 	Err  error
@@ -382,6 +417,41 @@ func (r *ClusterResource) PoweredOn() bool { return r.Status == "running" || r.S
 // ErrNotInProject is ResolveVM refusing a vmid that names no VM of the project's pool. Tenant input reaches it (an attach
 // target, a load balancer member), so callers answer it as a missing server, not as a failing backend.
 var ErrNotInProject = errors.New("pve: server not in this project")
+
+// attachNewServer gives a server being created its groups, under the firewall lock. The groups were resolved before
+// the clone, which takes its time: one deleted since is refused here, because a server that names a missing group
+// stops every firewall update on its node. The server joins the members of each group a rule names.
+func (s *Service) attachNewServer(ctx context.Context, req CreateServerReq, node string, vmid int, fixedIP string) error {
+	if len(req.SecurityGroups) == 0 {
+		return nil // a load balancer's appliance: its rules are its listeners'
+	}
+	groups, err := s.projectGroups(ctx, req.ProjectID)
+	if err != nil {
+		return err
+	}
+	for _, g := range req.SecurityGroups {
+		name, owned := groups[g]
+		if !owned {
+			return conflictf("Security group %s was deleted while the server was being created", g)
+		}
+		set, named, err := s.memberSetOf(ctx, req.ProjectID, g)
+		if err != nil {
+			return err
+		}
+		if named && fixedIP == "" {
+			return errMemberOnDHCP(req.Name, name)
+		}
+		if err := s.C.AddVMGroupRule(ctx, node, vmid, g); err != nil {
+			return err
+		}
+		if named {
+			if err := s.addMember(ctx, set, fixedIP); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
 
 // ResolveVM finds a pool VM by vmid string, verifying pool membership — the
 // per-op ownership re-check (platform-is-the-PDP): a cached row names the vmid,
@@ -745,7 +815,7 @@ func (s *Service) Console(ctx context.Context, projectID, externalID string, ser
 }
 
 // imageBuildPrefix names a clone that is not a server: one CreateImage has not converted yet, or the
-// disk donor of a rebuild. No sync takes it for a server.
+// disk donor of a rebuild (newRebuildDonorName). No sync takes it for a server.
 const imageBuildPrefix = "pc-img-build-"
 
 // CreateImage snapshots a pool VM into a project-owned template (full clone →
@@ -968,7 +1038,7 @@ func (s *Service) RebuildServer(ctx context.Context, req RebuildReq) (string, er
 
 	// The fresh disk first: nothing has happened to the server if this fails.
 	tmpID, err := s.cloneRetry(ctx, req.TemplateNode, req.TemplateVMID, CloneOpts{
-		Name: imageBuildPrefix + "rebuild-" + req.ServerID, Pool: s.PoolFor(req.ProjectID), Target: nodeIfOther(node, req.TemplateNode), Storage: storage, Full: true,
+		Name: newRebuildDonorName(time.Now(), req.ServerID), Pool: s.PoolFor(req.ProjectID), Target: nodeIfOther(node, req.TemplateNode), Storage: storage, Full: true,
 	})
 	if err != nil {
 		return "", fmt.Errorf("pve rebuild: clone: %w", err)
@@ -1132,7 +1202,7 @@ func cloneBackoff(attempt int) time.Duration {
 
 // dropLostClone removes the clone of a task whose wait failed, once the task is known to have stopped and only if
 // the VM under the number carries the name this clone was given (another create may hold the number). Otherwise it
-// stays: it is named as a build, so no sync takes it for a server.
+// stays: it is named as a build, so no sync takes it for a server, and RemoveStaleBuilds destroys it once it is old.
 func (s *Service) dropLostClone(ctx context.Context, vmid int, up UPID, name string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), opTimeout)
 	defer cancel()

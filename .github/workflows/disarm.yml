@@ -6,11 +6,21 @@ name: disarm
 # disabled, and out of the merge queue) and says so in one comment; the reviewer arms it again only after reviewing
 # the new commits (docs/ci-release.md, "The merge flow"). A pull request that is not armed is left alone.
 #
-# pull_request_target runs this file as it is on main, with a token of the base repository, for pull requests from
-# forks too. So it checks nothing out and runs no file of the pull request: its only inputs are the pull request's
-# number and head commit, passed through the environment, never spliced into the script.
+# The trigger is pull_request, not pull_request_target: GitHub restricts pull_request_target on public repositories
+# by default, and the run never started. Who that covers:
+# - A pull request from a branch of this repository gets the write token below. Its pushers are the users with write
+#   access (maintainers, agents), the pushes GitHub does not disarm by itself.
+# - A pull request from a fork gets a read-only token, so this run cannot disarm it. GitHub itself disables auto-merge
+#   when a user without write access pushes. A maintainer's push to a fork's branch is not covered: this run then
+#   fails (red) when it finds the pull request armed, so arm a fork's pull request only after its last push.
+# - A run that Dependabot starts gets the write token too: its read-only default is raised by the permissions key
+#   below, as for the security comment of security-scan.yml. Dependabot pull requests are still never armed: their
+#   updates land through a batch pull request (docs/ci-release.md, "The merge flow").
+# A pull_request run uses this file as the pull request has it, so a pull request that changes it is reviewed for
+# that. It checks nothing out and runs no file of the pull request: its only inputs are the pull request's number and
+# head commit, passed through the environment, never spliced into the script.
 on:
-  pull_request_target:
+  pull_request:
     types: [synchronize]
 
 permissions:

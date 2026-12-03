@@ -102,4 +102,22 @@ There is **no build-cancel endpoint**. The Cancel buttons close dialogs only, an
 
 Managed saved lifecycle is currently held: pause/resume/paused CONNECT/wake/fork and AutoPause/AutoResume promises return a fixed 403 before lifecycle effects. The native paused list exposes `resumeAvailable:false` and a fixed `resumeUnavailableReason`, never raw saved CRs or tokens. Explicit discard retains its existing active-lease/uncertainty fences; refusal does not rearm the original source deadline. Capture/export remains separate (`snapshotCaptureEnabled`).
 
-Runtime sandboxes remain ordinary `SANDBOX` cloud resources under `/project/{pid}`. Existing resource listing, creation, cloud deletion and action requests (`EXEC`, `GET_LOGS`, `SET_TIMEOUT`) retain their own location, E2B, GPU and egress guards. Template controls do not replace or relax those gates. Use your deployment's API reference for the wider cloud-resource API and the [E2B API](/docs/api/e2b) for SDK access tokens and lifecycle operations.
+Runtime sandboxes remain ordinary `SANDBOX` cloud resources under `/project/{pid}`. Existing resource listing, creation, cloud deletion and action requests (`EXEC`, `GET_LOGS`, `SET_TIMEOUT`, `SET_NETWORK`) retain their own location, E2B, GPU and egress guards. Template controls do not replace or relax those gates. Use your deployment's API reference for the wider cloud-resource API and the [E2B API](/docs/api/e2b) for SDK access tokens and lifecycle operations.
+
+### Outbound rules
+
+A create (`POST /project/{pid}/cloud` with `type: "SANDBOX"`) takes an optional `network` block in `data`, and a running sandbox takes the same block through an action:
+
+```json
+{ "action": "SET_NETWORK", "data": { "network": { "allowInternet": false, "allowOut": ["203.0.113.10", "api.example.com"] } } }
+```
+
+| Field | Meaning |
+|---|---|
+| `allowInternet` | `false`: only `allowOut` is reachable. Omitted or `true`: the open internet, minus `denyOut`. |
+| `allowOut` | IPv4 addresses, CIDRs or domains (`example.com`, `*.example.com`). With `allowInternet: false`: the only destinations. On the open internet: an address or CIDR inside a `denyOut` range stays reachable. |
+| `denyOut` | IPv4 addresses or CIDRs, blocked on the open internet. |
+
+The row returns the rules as `data.network` (`{allowInternet, allowOut, denyOut}`); it is absent when none were set. `SET_NETWORK` replaces all rules, requires `network` to be an object (`{}` is the open internet) and answers **400** without it. An unknown field in the block, more than 64 entries, an IPv6 address or a domain in `denyOut` answer **400**. So does a rule that could not be enforced as written: a `denyOut` entry together with `allowInternet: false`, or a domain in `allowOut` together with a `denyOut` list on the open internet. A disabled project answers **409**.
+
+A domain rule opens the addresses its name resolved to. Name lookups answer for every name, so the rules do not stop data from leaving through DNS. Private address ranges are never reachable. See the [Sandboxes guide](/docs/guides/sandboxes).

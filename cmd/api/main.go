@@ -378,6 +378,8 @@ func run() error {
 	if err := holderOps.Ensure(context.Background()); err != nil {
 		return fmt.Errorf("holder operation store: %w", err)
 	}
+	// Public-NIC IP allocations (pgdoc `pvePublicIp`).
+	publicIPRepo := project.NewPublicIPRepo(pg)
 	pveWithHolderLock := func(es *externalservice.ExternalService) (*pve.Service, error) {
 		s, err := pve.NewService(es.PVEConfig(), es.ID, es.PVEPoolPrefix())
 		if err != nil {
@@ -385,6 +387,9 @@ func run() error {
 		}
 		s.HolderOperations = holderOps
 		s.SeedArtifacts = pve.NewSeedArtifactRepo(pg)
+		// Security group writes: one writer per provider, and the addresses a group's members are known by.
+		s.FirewallLock = lock.New(pg).Hold
+		s.MemberAddrs = project.MemberAddrs(publicIPRepo, es.ID)
 		// A pool VM without the portal's tag gets a row only if it has one already (pve/building.go).
 		s.KnownServers = func(ctx context.Context, projectID string) (map[string]bool, error) {
 			rows, err := cloudRepo.FindByServiceProjectAndType(ctx, es.ID, projectID, cloud.TypeServer)
@@ -407,13 +412,12 @@ func run() error {
 	projectH.SetPVEFlavors(pveFlavorRepo)
 	// SDN applies are cluster-global on PVE and must be serialized platform-wide.
 	projectH.SetSDNLock(lock.New(pg))
-	// Public-NIC IP allocations (pgdoc `pvePublicIp`).
-	publicIPRepo := project.NewPublicIPRepo(pg)
 	projectH.SetPublicIPs(publicIPRepo)
 	// What a server that is still being built holds of its project's quota (pgdoc `pveQuotaReservation`).
 	projectH.SetPVEReservations(project.NewPVEReservationRepo(pg))
-	// Creates that carried an Idempotency-Key (pgdoc `cloudIdempotency`).
-	projectH.SetIdempotency(pg.C("cloudIdempotency"))
+	// Creates that carried an Idempotency-Key (pgdoc `cloudIdempotency`); their bodies' HMAC is keyed from the
+	// encryption key.
+	projectH.SetIdempotency(pg.C("cloudIdempotency"), cfg.Encryption.DefaultKey)
 	// Kamaji Managed Kubernetes — enables kamaji provisioning + the KUBERNETES_CLUSTER write
 	// surface (Application CRs on the provider's management cluster). The sync job's orphan sweep
 	// uses the same factory: it releases a deleted cluster's PVE tokens and addresses.
@@ -440,7 +444,12 @@ func run() error {
 	lbStore := lbgw.NewStore(pg)
 	projectH.SetLBGateway(lbStore)
 	kamajiFactory := project.KamajiFactory(esSvc, cloudRepo, func(es *externalservice.ExternalService) (*pve.Service, error) {
-		return pve.NewService(es.PVEConfig(), es.ID, es.PVEPoolPrefix())
+		s, err := pve.NewService(es.PVEConfig(), es.ID, es.PVEPoolPrefix())
+		if err != nil {
+			return nil, err
+		}
+		s.FirewallLock = lock.New(pg).Hold // a cluster's release deletes its security group
+		return s, nil
 	}, publicIPRepo, csiGateway, projectH.LBReleaseCluster, cfg.CSIGateway.LBControllerImage)
 	projectH.SetKamaji(kamajiFactory)
 	projectH.SetSeeds(project.NewSeedRepo(pg, enc))
@@ -459,6 +468,7 @@ func run() error {
 	}
 	inviteRepo.SetInviteCanceler(mailOutbox) // keyless and producer-independent
 	inviteH := projectinvite.NewHandler(inviteRepo, users, projectSvc, orgRepo, auditSvc, mailSvc, cfg.Self.UIBaseURL)
+	orgH.SetInviteMail(mailSvc, cfg.Self.UIBaseURL)
 	if cfg.Mail.ProjectInviteOutboxEnabled {
 		if blobErr != nil {
 			return fmt.Errorf("project invite payload key unavailable")

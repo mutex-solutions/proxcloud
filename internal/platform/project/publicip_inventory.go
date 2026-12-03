@@ -59,6 +59,11 @@ func (r *PublicIPRepo) ReleaseIfUnchanged(ctx context.Context, expected PublicIP
 			return err
 		})
 	}
+	// The caller proved the server gone and the address unused. It leaves the member sets before the row is looked
+	// at again: when the row then stays, a member that is still there is back in its set at the next sync.
+	if err := r.leaveSets(ctx, []PublicIP{expected}); err != nil {
+		return false, err
+	}
 	if r.guard != nil && expected.IsPublic() {
 		if err := r.guard(ctx, expected.ProjectID, []PublicIP{expected}, release); err != nil {
 			return false, err

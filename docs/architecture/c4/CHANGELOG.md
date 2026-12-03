@@ -4,28 +4,21 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
-## 2026-12-03: clone lock backoff, the create's gate asked again, liveness asks the API port (#644, closes #595, no new element)
+## 2026-12-03: guest tests on every pull request, disarm on `pull_request` (#643, CI only, no new element)
 
-**What changed:** no container or relation; two behaviour changes in components.
+**What changed:** no container, component, relation or behaviour of the product.
 
-- Proxmox servers (`internal/cloud/pve/write.go`): `CreateServer` and `cloneRetry` retry a refused clone (`can't
-  lock`, `already exists`) through `retryClone`: a jittered wait doubling from 0.5 s to 15 s, until the caller's
-  context ends (was three tries within about 3 s). `CreateServerReq.StillWanted`, asked just before the build gets
-  its name; an error goes through `undoCreate`.
-- Project handlers (`internal/platform/project/cloud_writes_pve.go`): `stillWanted` reads the project again and runs
-  `refuseNewUsage` on it, passed to every Proxmox server create (`pveBuildServer`, tenant servers and load balancer
-  appliances).
-- Health (`internal/health/health.go`, `cmd/api/main.go`): `Handler.Live` and `Answers`; liveness on the management
-  port asks the API port (`127.0.0.1:<server.port>/openapi.json`, a new connection each time) and stays `UP` while
-  draining.
-- Diagrams: `c4-code.md` sequence (a) (the retry, the recheck and its undo), `c3-components.md` (Health row).
-- Tests: `building_test.go`, `rebuild_test.go`, `drain_test.go`, `cloud_create_gate_integration_test.go` (in the
-  project integration list of `test.yml`). Docs: `docs/cloud-integration.md`, `docs/architecture.md`, `CHANGELOG.md`.
+- `.github/scripts/ci_changes.py`: on a pull request `go_guest` is set whenever `go_test` is (and for
+  `docs/releases/`); the row `lb` is now the unused constant `LB_GUEST_PATHS`.
+- `.github/workflows/disarm.yml`: trigger `pull_request` (`synchronize`) instead of `pull_request_target`; token
+  `pull-requests: write`, no checkout, the same step.
+- Tests: `test_ci_changes.py`, `test_ci_gates.py`. Docs: `docs/ci-release.md`.
 
-**Why:** the post-merge triage of #583 and #585 on #595 left three items for after v0.13.0. A burst of creates on
-one template failed on the template's clone lock while the first clone still copied its disk. A create that finished
-after the project's teardown had read its pool left a server in a project on its way out, since the gate ran only at
-the request. The probes reach the management port only, so an API port that stopped answering was never restarted.
+**Why:** GitHub restricts `pull_request_target` on public repositories by default, so `disarm.yml` never started and
+the merge queue could not be turned on. The owner accepted guest tests by path only together with the queue, so a
+pull request runs them with every Go change until it is on.
+
+**Diagrams updated:** none (no element changed).
 
 ## 2026-12-03: required test and image gates, the merge queue, guest tests by path and a nightly loop (#629, CI only, no new element)
 

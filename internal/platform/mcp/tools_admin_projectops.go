@@ -5,7 +5,7 @@ package mcp
 var adminProjectOpsTools = []toolDef{
 	{
 		name:   "set_project_quota",
-		desc:   "Replace a project's quota document, enforced when resources are created or resized through ProxCloud. Keys (non-negative integers): servers, vcpus, ramMb, diskGb, networks, floatingIps; sandboxes, sandboxVcpus, sandboxRamMb, sandboxGpus; and gpu = {\"<model>\"|\"*\": n} (per-GPU-model device limits, \"*\" = any model). Once the document sets any non-sandbox key, an absent non-sandbox key is unlimited; without one, the provider's default quota applies to them. An absent sandbox key falls back to the sandbox provider's default. An empty object {} clears the project's quota, so the provider's default quota applies again (unlimited only when the provider has none).",
+		desc:   "Replace a project's quota document, enforced when resources are created or resized through ProxCloud. Keys (non-negative integers): servers, vcpus, ramMb, diskGb, networks, floatingIps; securityGroups, securityGroupRules; sandboxes, sandboxVcpus, sandboxRamMb, sandboxGpus; and gpu = {\"<model>\"|\"*\": n} (per-GPU-model device limits, \"*\" = any model). Once the document sets any key other than the sandbox and security group ones, an absent key of that kind is unlimited; without one, the provider's default quota applies to them. An absent sandbox key falls back to the sandbox provider's default. An absent securityGroups or securityGroupRules falls back to the provider default's, then to 10 and 100: never unlimited. An empty object {} clears the project's quota, so the provider's default quota applies again (unlimited only when the provider has none).",
 		method: "PUT",
 		path:   "/api/v1/admin/project/{id}/quota",
 		params: []param{

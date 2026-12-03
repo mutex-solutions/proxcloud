@@ -176,8 +176,8 @@ func TestBillingEquality(t *testing.T) {
 	}
 	catalog := billingresource.Catalog()
 	for _, typ := range catalog {
-		// minute: primes × 0.0001, hour: × 0.01, month: × 1. Minute and hour nets stay under a month
-		// rule's cap for a resource a day old, and the pre-cycle volume crosses all three caps.
+		// minute: primes × 0.0001, hour: × 0.01, month: × 1. Each time unit is capped on its own rules
+		// (#596): the pre-cycle volume reaches the minute and the hour cap, and pays its month rule once.
 		for _, u := range []struct {
 			unit string
 			exp  int32
