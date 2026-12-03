@@ -57,6 +57,15 @@ func TestPVEQuotaReservationHoldsParallelCreates(t *testing.T) {
 	} else {
 		release()
 	}
+	// The same for the row a create writes once its server is built: the cache makes its tables before its first
+	// write, and one that failed must not fail every later write of the process.
+	row := &cloud.CloudResource{ServiceID: es.ID, ExternalID: "100", Type: cloud.TypeNetwork, ProjectID: "p0"}
+	if _, err := h.cloud.Insert(gone, row); err == nil {
+		t.Fatal("a row write without a database succeeded")
+	}
+	if _, err := h.cloud.Insert(ctx, row); err != nil {
+		t.Fatalf("the row write after a failed first one: %v", err)
+	}
 
 	run := func(n int) (passed int64, releases []func()) {
 		var mu sync.Mutex
