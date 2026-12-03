@@ -23,6 +23,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three kept BOMs under which `spec.sandbox.functions` is taken (placement `shared`). No move to that BOM and no apply
   on such a platform was run on a lab by this change.
 
+- **CI: the guest tests run on every pull request again, and `disarm.yml` runs on `pull_request`** (#643,
+  `.github/workflows/disarm.yml`, `.github/scripts/ci_changes.py`, `.github/scripts/tests/test_ci_{changes,gates}.py`;
+  no product code). #629 ran the nine real-guest load balancer tests (`go-guest`) on a pull request only when it
+  touched the load balancer's files, which the owner accepted only together with the merge queue. The queue is not on:
+  `disarm.yml` used `pull_request_target`, which GitHub restricts on public repositories by default, so it never
+  started. On a pull request `go-guest` now runs whenever `go-test` does, and on a release pull request; the path list
+  stays in `ci_changes.py` (`LB_GUEST_PATHS`), unused until the queue is on. `disarm.yml` runs on `pull_request`
+  (`synchronize`) with `pull-requests: write` and no checkout: a pull request from a branch of this repository gets the
+  write token, so pushes by users with write access, whom GitHub does not disarm, are covered; a fork's run has a
+  read-only token, and GitHub disables auto-merge itself on a push by a user without write access. Dependabot pull
+  requests are never armed ([docs/ci-release.md](docs/ci-release.md#the-merge-flow)).
+
+- **CI: required gates for the tests and the image builds, the merge queue, the guest tests by path, a nightly loop**
+  (#629, `.github/workflows/{test,docker,security-scan,bom-verify,helm,disarm}.yml`, `.github/scripts/ci_changes.py`,
+  `.github/scripts/release_policy.py`, `.github/scripts/tests/test_ci_gates.py`; no product code). Only
+  `security-gate` was required, so a pull request could merge with `test` still running or red. `test.yml` and
+  `docker.yml` now end in one gate job each, `test-gate` and `docker-gate`, that always runs, needs every other job
+  of its workflow and fails when one failed, was cancelled, or was skipped although `changes` asked for it
+  (`ci_changes.py gate`, as `security-gate` does); a script test fails when a job is missing from its gate. The
+  three workflows of the required checks run in the merge queue (`merge_group`): there every Go test runs, and the
+  other jobs, scans and image builds follow the group's changes; a queue run pushes no image, writes no cache,
+  creates no Release, opens no issue and writes no comment. On a pull request the nine real-guest load balancer
+  tests (`go-guest`) now run only when it touches the appliance code (`internal/cloud/pve/lb*`, `agent.go`), their
+  own files and images, the Go modules, or `docs/releases/` (every release pull request); the merge queue, `main`
+  and every night run them all. The nightly run (`schedule`) loops each guest test 20 times in the three shards; a
+  red night opens one issue, and `docker.yml` and `helm.yml` refuse a `v*` tag while the newest nightly run is red
+  until a comment by a maintainer names it with `triage-verdict: <run id> <reason>` (a rerun that turned it green
+  is not one). `disarm.yml` takes the arm off a pull request (auto-merge disabled, out of the queue, one comment)
+  on every new commit, so a commit pushed after the review never merges unreviewed. `bom-verify.yml` runs
+  `bom_verify.py --release` on a release pull request's BOM, before the tag. The new merge flow (the reviewer arms
+  the merge, a red check or a queue removal is a finding, merging steps no longer wait for `main`'s run, the tag
+  step does) is in [docs/ci-release.md](docs/ci-release.md#the-merge-flow); the ruleset and queue settings are the
+  owner's and are not changed here.
+
 - **CI: the Go tests run in parallel jobs, and a superseded pull request run is cancelled** (#623,
   `.github/workflows/test.yml`, `.github/workflows/docker.yml`, `.github/scripts/go_test_report.py`, the build tag
   `guest` on the files of the nine real-guest load balancer tests; no product code, no test removed or shortened).
@@ -42,24 +76,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runs are never cancelled. `make test-integration` still runs every test of `test/integration`; `-tags=integration`
   alone now leaves the guest tests out.
 
-### Fixed
+### Security
 
-- **Proxmox: the stale build sweep takes a rebuild's disk donor that was left, and reports a stale build that
-  stays locked** (#640, refs #583, `internal/cloud/pve/building.go`, `internal/cloud/pve/write.go`). A rebuild whose donor
-  clone could not be confirmed stopped left the donor VM (`pc-img-build-rebuild-<server>`, a full copy of the image's
-  disk) in the project's pool, and nothing removed it. The donor's name now carries the time the rebuild began
-  (`pc-img-build-rebuild-<unix>-<server>`), and `RemoveStaleBuilds`, at the start of each project's services sync,
-  destroys an unlocked donor of the pool older than 25 minutes, with a WARN line. A build or donor past that age that
-  is still locked is left as before, and now gets a WARN line on every sync, since only an operator can clear a lock
-  a dead task left (`qm unlock`). A donor named before this change has no time in its name and is left. Since the
-  sweep now destroys a VM by a donor's name, server create and rename, image create and image import answer 400
-  ("This name is reserved") for a name under `pc-img-build-` and for one that would read as a donor's under that
-  prefix (`rebuild-<unix>-...`), as they already did for a build name (`pve.ReservedName`,
-  `internal/platform/project/cloud_writes_pve.go`, `internal/platform/project/imageimport_pve.go`). Before, a tenant
-  could name or rename a server so: the sync and the sampler then took it for no server, so it was not billed, and
-  under this change the sweep would have destroyed it without freeing its addresses. Checked with a fake Proxmox API
-  (`TestRemoveStaleBuildsTakesOldDonors`, `TestRemoveStaleBuildsLogsALockedLeftover`, `TestRebuildServer`) and
-  `TestVMNameErr`, `TestValidateImageImport`, which fail on the previous `main`. Not verified on a lab.
+- **The owner-approved exception for npm's own bundled `tar` 7.5.22 also covers CVE-2026-140230 and
+  CVE-2026-140231** (`.github/scripts/check_scan_report.py`; no product code). Both HIGH advisories were published
+  after the exception (#612) and made `scan-controlled-base-prototype`, `template-images` and `security-gate` fail
+  on every pull request. They are fixed only in `tar` 8.0.0, and npm's latest release still bundles `^7.5.22`
+  (`npm view npm@latest dependencies.tar`), so npm cannot be bumped past them. The owner approved the two IDs on
+  2026-12-03 under the same conditions: `tar` exactly 7.5.22 (`pkg:npm/tar@7.5.22`) at npm's own folder only, the
+  same ten template and controlled base targets, an identified image only, expiry 2026-12-31 or earlier when an npm
+  release bundles `tar` 8.0.2 or later (#611); the portal images, lockfiles and raw bases are never covered.
+  *Test.* `.github/scripts/tests`: the two IDs are cleared only at npm's own path in a target image and block in a
+  portal image, `template/browser`, a filesystem report, at another path and on 2026-12-31; a neighbouring ID that
+  is not on the list (CVE-2026-140229, -140232, -140233, -140253) still blocks.
 
 ## [0.13.0] - 2026-12-03
 

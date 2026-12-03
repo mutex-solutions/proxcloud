@@ -1,10 +1,12 @@
 name: test
 
 # Go unit tests + the build-tagged integration tests (testcontainers spins
-# up a throwaway PostgreSQL; ubuntu-latest runners ship Docker). Runs on push to main
-# and on PRs so a regression gates before the image/chart release tags are cut.
-# A push to main runs every job. A pull request runs the jobs its changed files can affect
-# (job `changes`, .github/scripts/ci_changes.py; docs/ci-release.md, "What runs when").
+# up a throwaway PostgreSQL; ubuntu-latest runners ship Docker). Runs on push to main,
+# on PRs and in the merge queue, so a regression gates before it lands and before the
+# image/chart release tags are cut.
+# A push to main and the nightly run run every job. A pull request runs the jobs its changed files can affect
+# (job `changes`, .github/scripts/ci_changes.py; docs/ci-release.md, "What runs when"); a merge queue run runs every
+# Go test and the other jobs its group's changes can affect. The required check is test-gate.
 on:
   push:
     branches:
@@ -12,6 +14,12 @@ on:
   pull_request:
     branches:
       - main
+  merge_group:
+    types: [checks_requested]
+  # The nightly run: every job, and every real-guest test 20 times (job go-guest). A red night opens an issue (job
+  # nightly-issue) and refuses the next tag until a triage verdict names the run (release_policy.py nightly).
+  schedule:
+    - cron: "41 19 * * *"
 
 permissions:
   contents: read
@@ -27,10 +35,15 @@ jobs:
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # One output per job of test-gate's `needs` (ci_changes.py gate): whether that job had to run.
     outputs:
       go_test: ${{ steps.classify.outputs.go_test }}
+      go_guest: ${{ steps.classify.outputs.go_guest }}
+      go_platform: ${{ steps.classify.outputs.go_test }}
       installer: ${{ steps.classify.outputs.installer }}
       spa_smoke: ${{ steps.classify.outputs.spa_smoke }}
+      rebrand_gate: 'true'
+      reason: ${{ steps.classify.outputs.reason }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -39,14 +52,15 @@ jobs:
       - id: classify
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         shell: bash
         run: python3 .github/scripts/ci_changes.py detect | tee -a "$GITHUB_OUTPUT"
 
   # Units, the integration tests that start no guest, and cmd/api. The real-guest load balancer tests (build tag
-  # `guest`) are the job go-guest, the integration tests of internal/platform the job go-platform; one output of
-  # `changes` (go_test) selects all three. Every go test of this file runs with -json through
+  # `guest`) are the job go-guest, the integration tests of internal/platform the job go-platform. The output go_test
+  # of `changes` selects go-test and go-platform; go_guest selects go-guest: on a pull request whenever go_test is set
+  # and for a release pull request, always in the merge queue, on main and at night. Every go test of this file runs with -json through
   # .github/scripts/go_test_report.py: a failure is printed when it happens and the 20 slowest tests at the end, and
   # a command in which no test passed fails. A Go job that passes 20 minutes fails: a suite that outgrows its job gets
   # another job or shard, never a shorter loop of a race test (docs/ci-release.md, "The Go test jobs").
@@ -109,12 +123,15 @@ jobs:
   # exactly the guest tests its shard runs. TestLBApplianceUDPStopStart loops 120 stops and starts of the UDP
   # service in each of two guests (about 10 minutes): that count is the evidence of the fix of #477 and is not
   # lowered to fit the budget; a shard that cannot finish in 20 minutes is split.
+  # The nightly run (schedule) runs every test of each shard 20 times in one go test (-count=20): about 3.5 to 4 hours
+  # for the longest shard today, so its limits are 320 minutes for the tests and 330 for the job, under the 6 hours
+  # GitHub allows a job. A nightly shard that no longer fits fails, and is split like a daytime one.
   go-guest:
     name: go-guest (${{ matrix.shard }})
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go_test == 'true') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go_guest == 'true') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: ${{ github.event_name == 'schedule' && 330 || 20 }}
     strategy:
       fail-fast: false
       matrix:
@@ -134,6 +151,8 @@ jobs:
     # The UDP tests fail instead of skipping when the guest has no IPVS.
     env:
       LB_UDP_REQUIRE_IPVS: "1"
+      COUNT: ${{ github.event_name == 'schedule' && 20 || 1 }}
+      GO_TIMEOUT: ${{ github.event_name == 'schedule' && '320m' || '17m' }}
     defaults:
       run:
         shell: bash
@@ -251,13 +270,13 @@ jobs:
           RUN: ${{ matrix.run }}
           SKIP: ${{ matrix.skip }}
           EXPECT: ${{ matrix.expect }}
-        run: go test -json -count=1 -tags=integration,guest -timeout 17m -run "$RUN" -skip "$SKIP" ./test/integration 2>&1 | python3 .github/scripts/go_test_report.py --expect "$EXPECT"
+        run: go test -json -count="$COUNT" -tags=integration,guest -timeout "$GO_TIMEOUT" -run "$RUN" -skip "$SKIP" ./test/integration 2>&1 | python3 .github/scripts/go_test_report.py --expect "$EXPECT"
 
   # The integration tests of internal/platform: one PostgreSQL per test, and the function tests under the race
   # detector (its build is about 90 seconds of this job).
   go-platform:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go_test == 'true') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go_platform == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -271,9 +290,10 @@ jobs:
           cache: true
       - name: Integration tests of internal/platform (testcontainers PostgreSQL)
         run: |
-          go test -json -tags=integration ./internal/platform/project -run '^(TestBuildArchiveSurvivesCleanupAndRestart|TestPVESubnetRefreshFollowsTheLiveZone|TestPricePreviewReadsOnlyTheProjectsOwnServer|TestPVEServerRefreshKeepsTheRowIdentity|TestLBPairApplyOrderAndStatus|TestLBCertificatesReachThePair|TestLBClusterStateConverges|TestLBControllerEnable|TestLBTenantAddressRows|TestPVEQuotaReservationHoldsParallelCreates|TestCreateIdempotencyKey)$' 2>&1 | python3 .github/scripts/go_test_report.py
+          go test -json -tags=integration ./internal/platform/project -run '^(TestBuildArchiveSurvivesCleanupAndRestart|TestPVESubnetRefreshFollowsTheLiveZone|TestPricePreviewReadsOnlyTheProjectsOwnServer|TestPVEServerRefreshKeepsTheRowIdentity|TestLBPairApplyOrderAndStatus|TestLBCertificatesReachThePair|TestLBClusterStateConverges|TestLBControllerEnable|TestLBTenantAddressRows|TestPVEQuotaReservationHoldsParallelCreates|TestCreateIdempotencyKey|TestSandboxSetNetworkAction)$' 2>&1 | python3 .github/scripts/go_test_report.py
           go test -json -race -tags=integration ./internal/platform/project -run '^TestFunction' 2>&1 | python3 .github/scripts/go_test_report.py
           go test -json -tags=integration ./internal/platform/admin -run '^TestProviderSaveHandsOverTheFunctionFloors$' 2>&1 | python3 .github/scripts/go_test_report.py
+          go test -json -tags=integration ./internal/cloud/syncjob -run '^TestSweptBuildAddressesFreedRightAfterTheDestroy$' 2>&1 | python3 .github/scripts/go_test_report.py
 
   # tsc and vite build stay green on a bundle that renders a white page, so open the real build.
   spa-smoke:
@@ -328,6 +348,7 @@ jobs:
           .venv/bin/python ../.github/scripts/tests/test_release_notes.py
           .venv/bin/python ../.github/scripts/tests/test_ci_changes.py
           .venv/bin/python ../.github/scripts/tests/test_go_test_split.py
+          .venv/bin/python ../.github/scripts/tests/test_ci_gates.py
           .venv/bin/python ../deploy/tests/test_clusterctl_image.py
           .venv/bin/python ../deploy/tests/test_sandbox_node_setup.py
           ANSIBLE_CONFIG=ansible.cfg .venv/bin/ansible-playbook -i inventory/example/hosts.yml -e pc_site_dir=/tmp/site -e pc_node=x --syntax-check \
@@ -340,6 +361,7 @@ jobs:
 
   # Reads every tracked file of the repository, documentation included: always runs (about 10 seconds).
   # It searches with git grep, which the runner has: no package is installed, so no package mirror can fail it.
+  # It also checks the change log fragments, which needs the pull request's history.
   rebrand-gate:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -347,6 +369,20 @@ jobs:
       REBRAND_PATTERN: 's[t]ratos|m[e]nlo|o[s]ie|a[c]vile|kamaji-s[y]sadmin'
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # docs/ci-release.md, "Change log fragments": every fragment parses; on a pull request a change to the
+      # product adds its fragment, and only a release pull request edits CHANGELOG.md or the C4 change log.
+      - name: Check the change log fragments
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          python3 -m unittest discover -s .github/scripts/tests -p test_assemble_changelog.py
+          python3 .github/scripts/assemble_changelog.py check
       - name: Check for old-brand strings
         run: |
           if git grep -I -i -n -E "$REBRAND_PATTERN"; then
@@ -358,7 +394,7 @@ jobs:
       # Names from the previous cloud backend (the backend is Proxmox VE). Terms match at a
       # word start, so camelCase leftovers are caught too; a few short terms also need a word
       # end to skip ordinary English words. The env-key alternative is case-sensitive.
-      # Exclusions: the C4 changelog (history may name the old backend), countries.json
+      # Exclusions: the C4 changelog and its fragments (history may name the old backend), countries.json
       # (place names that collide with the terms) and vendored upstream manifests (the
       # Kubernetes pod schema names other platforms' in-tree volume plugins).
       - name: Check for previous-backend terms
@@ -366,10 +402,64 @@ jobs:
           LEGACY_BACKEND_PATTERN: '\b(o[p]enstack|k[e]ystone|n[o]va\b|n[e]utron|g[l]ance|c[i]nder|s[w]ift|o[c]tavia|h[e]at\b|g[n]occhi|c[e]ilometer|b[a]rbican|m[a]nila|m[a]gnum|d[e]signate\b|k[o]lla|v[h]i\b|g[o]phercloud)|(?-i:\bO[S]_(AUTH_URL|REGION_NAME|USERNAME|PASSWORD|USER_DOMAIN_NAME|PROJECT_NAME|PROJECT_DOMAIN_NAME|APPLICATION_CREDENTIAL))'
         run: |
           if git grep -I -i -n -P -e "$LEGACY_BACKEND_PATTERN" -- . \
-               ':!docs/architecture/c4/CHANGELOG.md' ':!internal/platform/billing/countries.json' \
+               ':!docs/architecture/c4/CHANGELOG.md' ':!docs/architecture/c4/changelog.d' \
+               ':!internal/platform/billing/countries.json' \
                ':!deploy/sandbox-cluster/agent-sandbox' ':!deploy/charts/proxcloud-sandbox/files/agent-sandbox'; then
             echo "::error::previous-backend terms found"; exit 1
           fi
           if git ls-files | grep -i -P -e "$LEGACY_BACKEND_PATTERN"; then
             echo "::error::previous-backend file names found"; exit 1
+          fi
+
+  # The required check. `needs` is every other job of this file but nightly-issue, which reports on this one
+  # (test_ci_gates.py fails when a job is missing): a failed or cancelled job blocks; a skipped job passes only as
+  # "not applicable", when `changes` succeeded and did not ask for it (ci_changes.py gate).
+  test-gate:
+    name: test-gate
+    if: always()
+    needs: [changes, go-test, go-guest, go-platform, spa-smoke, installer, rebrand-gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Require every job that had to run, and say what was not applicable
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 .github/scripts/ci_changes.py gate
+
+  # A red nightly run opens one issue, or comments on it while it is open; a person closes it. While the newest
+  # nightly run is red, a v* tag is refused until a triage verdict names that run (release_policy.py nightly, in
+  # docker.yml and helm.yml; docs/ci-release.md, "The nightly run").
+  nightly-issue:
+    name: nightly-issue
+    if: always() && github.event_name == 'schedule' && needs.test-gate.result != 'success'
+    needs: test-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    # No checkout: this write-token job runs no file of the repository.
+    steps:
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: "test: the nightly run of main fails"
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_ID: ${{ github.run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          body="The nightly run ${RUN_ID} of \`main\` failed: ${RUN_URL} (commit ${GITHUB_SHA}). The job summary of \`test-gate\` names the failed job.
+
+          A \`v*\` tag is refused while the newest nightly run is red, until a maintainer has triaged it and written, here or on the pull request of the fix, a comment with a line \`triage-verdict: ${RUN_ID} <what it was and why the tag may go on>\`. A failed test is a finding, never a rerun (docs/ci-release.md, \"The nightly run\")."
+          number="$(gh issue list --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number // empty')"
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "$body"
+          else
+            gh issue create --title "$TITLE" --body "$body
+
+          Close this issue when the nightly run is green again; later failures are added here as comments."
           fi

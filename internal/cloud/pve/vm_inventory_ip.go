@@ -23,6 +23,8 @@ func (s *Service) ProveVMAndAddressUnused(ctx context.Context, project string, o
 	if err != nil || id <= 0 {
 		return vmInventoryError(cloud.TypeServer, old.ExternalID, "invalid allocation VM identity", err)
 	}
+	// It frees an address: every guest's config is read before and after, whatever the pass read already.
+	ctx = freshReads(ctx)
 	inv, err := s.readVMInventory(ctx, project, cloud.TypeServer, nil, false)
 	if err != nil {
 		return err

@@ -88,6 +88,38 @@ func TestPVEDefaultQuota(t *testing.T) {
 
 // The setup defaults fill only what the operator has not set: a limit under either spelling, an explicit unlimited
 // and the per-model GPU limits all stay.
+// The security group limits: the project's key, else the provider default's, else the built-in number, each key by
+// itself. Nothing makes one unlimited: a negative value (the provider default's "unlimited") or a non-number falls
+// through.
+func TestSecurityGroupLimit(t *testing.T) {
+	provider := func(quota map[string]any) *ExternalService {
+		return &ExternalService{Config: map[string]any{"provisioning": map[string]any{"quota": quota}}}
+	}
+	for _, tt := range []struct {
+		name                  string
+		project, provider     map[string]any
+		wantGroups, wantRules int
+	}{
+		{"neither set: the built-in numbers", nil, nil, 10, 100},
+		{"a quota without the keys: the built-in numbers", map[string]any{"servers": float64(5)}, map[string]any{"vcpus": float64(8)}, 10, 100},
+		{"the provider default", nil, map[string]any{"securityGroups": float64(20), "securityGroupRules": float64(300)}, 20, 300},
+		{"the project's key wins, key by key", map[string]any{"securityGroups": float64(3)}, map[string]any{"securityGroups": float64(20), "securityGroupRules": float64(300)}, 3, 300},
+		{"zero is a limit", map[string]any{"securityGroups": float64(0)}, nil, 0, 100},
+		{"negative is not unlimited", map[string]any{"securityGroups": float64(-1)}, map[string]any{"securityGroupRules": float64(-1)}, 10, 100},
+		{"a non-number falls through", map[string]any{"securityGroups": "many"}, map[string]any{"securityGroups": float64(7)}, 7, 100},
+	} {
+		es := provider(tt.provider)
+		if g, r := es.SecurityGroupLimit(tt.project, "securityGroups"), es.SecurityGroupLimit(tt.project, "securityGroupRules"); g != tt.wantGroups || r != tt.wantRules {
+			t.Errorf("%s: %d groups, %d rules, want %d and %d", tt.name, g, r, tt.wantGroups, tt.wantRules)
+		}
+	}
+	// The keys are not part of what PVEDefaultQuota hands the other gates: a default of these keys alone is still
+	// "no Proxmox default".
+	if got := provider(map[string]any{"securityGroups": float64(20)}).PVEDefaultQuota(); got != nil {
+		t.Errorf("PVEDefaultQuota = %v, want nil for a default of security group limits only", got)
+	}
+}
+
 func TestMergePVEDefaultQuota(t *testing.T) {
 	defaults := map[string]int{"servers": 20, "vcpus": 80, "networks": 10}
 	gpu := map[string]any{"nvidia-4090": float64(2), "*": float64(0)}

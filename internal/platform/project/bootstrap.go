@@ -269,7 +269,7 @@ func (h *Handler) BootstrapProxmoxOnto(ctx context.Context, p *Project, es *exte
 		return err
 	}
 	// Show the default group right away, not after the next sync cycle.
-	h.pveSyncSecurityGroups(ctx, es, p)
+	h.pveSyncSecurityGroups(ctx, es, p, "")
 	return nil
 }
 

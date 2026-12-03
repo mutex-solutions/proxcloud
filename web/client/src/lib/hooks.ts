@@ -182,6 +182,16 @@ export function useProjectServices(pid: string) {
   })
 }
 
+// The site's firewall as the services sync last read it (firewallEnforced on the compute service of
+// GET /project/{id}/service). Off: no security group rule and no outbound filter of a server is applied. Nothing is
+// refused for it but setting a server to deny; the reason stays with the operator.
+export function useFirewallNotEnforcing(pid: string): { at?: string } | undefined {
+  const scope = useCloudScope(pid)
+  const { data } = useProjectServices(pid)
+  const state = data?.find((s) => s.id === scope?.serviceId)?.firewallEnforced
+  return state && !state.ok ? { at: state.at } : undefined
+}
+
 // UI menu gating — GET /init/{pid} returns menu.items keyed by service
 // slug ({enabled}). The ADMIN toggles these per region on the cloud
 // provider's Services tab; a disabled/absent service hides its client section.

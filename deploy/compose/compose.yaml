@@ -96,6 +96,12 @@ services:
       - --certificatesresolvers.le.acme.caserver=${ACME_CA_SERVER:-https://acme-v02.api.letsencrypt.org/directory}
       - --certificatesresolvers.le.acme.dnschallenge.provider=cloudflare
       - --certificatesresolvers.le.acme.dnschallenge.resolvers=1.1.1.1:53,1.0.0.1:53
+      # true skips the look-up of the challenge record at the zone's authoritative name servers, which a LAN
+      # that answers port 53 itself refuses (README.md, "DNS and TLS modes"; install --acme-dns-disable-ans-checks).
+      - --certificatesresolvers.le.acme.dnschallenge.propagation.disableanschecks=${ACME_DNS_DISABLE_ANS_CHECKS:-false}
+      # Without that look-up lego asks Let's Encrypt at once, before Cloudflare serves the record (NXDOMAIN):
+      # the script writes 60s with the option on, 0s (Traefik's default, no wait) otherwise.
+      - --certificatesresolvers.le.acme.dnschallenge.propagation.delaybeforechecks=${ACME_DNS_DELAY_BEFORE_CHECKS:-0s}
       - --log.level=INFO
     environment:
       CF_DNS_API_TOKEN_FILE: /run/secrets/cf-token

@@ -302,9 +302,15 @@ are not evidence of publication or installation. The releases `v0.5.1`, `v0.5.2`
    `--prerelease --latest=false`, stable releases use `--latest`. Notes and release
    creation use only the validated tag/version and fixed policy flags.
    The release pull request holds `docs/releases/vX.Y.Z.md`, the Release body,
-   next to the complete `CHANGELOG.md` section
-   ([release notes](ci-release.md#release-notes)).
-4. Require successful tests for the exact release commit and verify **all** image
+   next to the complete `CHANGELOG.md` section, joined from the change log fragments
+   ([release notes](ci-release.md#release-notes),
+   [change log fragments](ci-release.md#change-log-fragments)).
+4. Require successful tests for the exact release commit (`main`'s own runs of
+   `test.yml`, `docker.yml` and `security-scan.yml` on it: the tag step waits for
+   them, the merging steps do not), the `--release` run of `bom-verify.yml` on the
+   release pull request's head, and a newest nightly run of `test.yml` that is
+   green or named by a triage verdict (the tag's workflows refuse otherwise:
+   [the nightly run](ci-release.md#the-nightly-run)). Then verify **all** image
    and chart publication jobs, package visibility and anonymous pulls. The current
    image and Helm workflows are independent; image completion alone is not chart
    completion or a deployment. Keep the default `images.build: true` meanwhile.

@@ -9,9 +9,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/go-chi/chi/v5"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
@@ -87,14 +90,23 @@ type ssoEnv struct {
 	repo  *sso.Repo
 	kc    *fakeKeycloak
 	txt   map[string][]string
+	added map[string][]string // the project ids Provision asked for, by sub
 	mu    sync.Mutex
+}
+
+// AddMemberToOrgProjects stands in for the project service: it records what Provision asks for.
+func (e *ssoEnv) AddMemberToOrgProjects(_ context.Context, _, sub string, ids []string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.added[sub] = ids
+	return nil
 }
 
 func newSSOEnv(t *testing.T) *ssoEnv {
 	t.Helper()
 	ctx := context.Background()
 	db := freshPG(t)
-	e := &ssoEnv{db: db, orgs: org.NewRepo(db), users: user.NewRepo(db), repo: sso.NewRepo(db), kc: newFakeKeycloak(t), txt: map[string][]string{}}
+	e := &ssoEnv{db: db, orgs: org.NewRepo(db), users: user.NewRepo(db), repo: sso.NewRepo(db), kc: newFakeKeycloak(t), txt: map[string][]string{}, added: map[string][]string{}}
 	for _, ensure := range []func(context.Context) error{e.orgs.EnsureIndexes, e.users.EnsureIndexes, e.repo.EnsureIndexes} {
 		if err := ensure(ctx); err != nil {
 			t.Fatal(err)
@@ -109,7 +121,7 @@ func newSSOEnv(t *testing.T) *ssoEnv {
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	e.svc = sso.NewService(e.repo, kc, textcrypt.New("test-key"), e.orgs, org.NewPolicy(e.orgs), e.users,
-		audit.NewService(audit.NewRepo(db), log), db.C("client_api_keys"), nil, log, sso.Options{
+		audit.NewService(audit.NewRepo(db), log), db.C("client_api_keys"), e, log, sso.Options{
 			MainIssuer:      ssoIssuer,
 			OperatorClients: []string{"proxcloud-admin"},
 			ReservedDomains: []string{"ops.test"},
@@ -627,5 +639,106 @@ func TestSSODiscoverReconcileDelete(t *testing.T) {
 	}
 	if u, _ := e.users.FindBySub(ctx, "bound"); u.SSOAlias != "" {
 		t.Fatalf("binding kept: %s", u.SSOAlias)
+	}
+}
+
+// The projects new SSO members join: a PUT that leaves defaultProjectIds out keeps the stored list
+// (a client that does not know the field must not wipe it), [] clears it, and only projects of the
+// organization are taken.
+func TestSSODefaultProjectsKeptClearedAndChecked(t *testing.T) {
+	e := newSSOEnv(t)
+	ctx := context.Background()
+	a, b := e.org(t, "A", "owner-a"), e.org(t, "B", "owner-b")
+	for id, orgID := range map[string]string{"pa1": a, "pa2": a, "pb1": b} {
+		if _, err := e.db.C("project").InsertOne(ctx, pgdoc.M{"_id": id, "organizationId": orgID, "name": id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := chi.NewRouter()
+	sso.NewHandler(e.svc, org.NewPolicy(e.orgs), e.users, ssoIssuer, nil).Routes(r)
+	put := func(extra string) (int, []string) {
+		t.Helper()
+		body := `{"protocol":"oidc","discoveryUrl":"` + e.kc.URL + `/x/.well-known/openid-configuration","clientId":"c","clientSecret":"s","enabled":true` + extra + `}`
+		req := httptest.NewRequest(http.MethodPut, "/organizations/"+a+"/sso", strings.NewReader(body))
+		req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: "owner-a", Email: "owner@a.test", EmailVerified: true}))
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		var out struct {
+			Data struct {
+				DefaultProjectIDs []string `json:"defaultProjectIds"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return w.Code, out.Data.DefaultProjectIDs
+	}
+	stored := func() []string {
+		t.Helper()
+		p, err := e.repo.ProviderForOrg(ctx, a)
+		if err != nil || p == nil {
+			t.Fatalf("provider: %v", err)
+		}
+		return p.DefaultProjectIDs
+	}
+
+	if code, got := put(`,"defaultProjectIds":["pa1","pa2"]`); code != http.StatusOK || len(got) != 2 {
+		t.Fatalf("set: %d %v", code, got)
+	}
+	if code, got := put(``); code != http.StatusOK || len(got) != 2 || len(stored()) != 2 {
+		t.Fatalf("a PUT without the field must keep the list: %d %v stored %v", code, got, stored())
+	}
+	if code, _ := put(`,"defaultProjectIds":["pa1","pb1"]`); code != http.StatusBadRequest {
+		t.Fatalf("another organization's project: want 400, got %d", code)
+	}
+	if code, _ := put(`,"defaultProjectIds":["nope"]`); code != http.StatusBadRequest {
+		t.Fatalf("unknown project: want 400, got %d", code)
+	}
+	if got := stored(); len(got) != 2 {
+		t.Fatalf("a refused PUT changed the list: %v", got)
+	}
+	if code, got := put(`,"defaultProjectIds":[]`); code != http.StatusOK || len(got) != 0 || len(stored()) != 0 {
+		t.Fatalf("[] must clear the list: %d %v stored %v", code, got, stored())
+	}
+}
+
+// First sign-in joins the default projects that are still the organization's: one moved or deleted
+// since is left out, and with none left the person joins no project (nil would mean every project).
+// Someone already in the organization is not added again.
+func TestSSOProvisionDefaultProjectsStillInOrg(t *testing.T) {
+	e := newSSOEnv(t)
+	ctx := context.Background()
+	a, b := e.org(t, "Acme", "owner"), e.org(t, "Other", "owner-b")
+	for _, id := range []string{"p1", "p2", "p3"} {
+		if _, err := e.db.C("project").InsertOne(ctx, pgdoc.M{"_id": id, "organizationId": a, "name": id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids := []string{"p1", "p2"}
+	p := e.configure(t, a, func(r *sso.PutRequest) { r.DefaultProjectIDs = &ids })
+	if _, err := e.db.C("project").SetFieldsOne(ctx, pgdoc.M{"_id": "p2"}, pgdoc.M{"organizationId": b}, nil); err != nil {
+		t.Fatal(err)
+	}
+	provision := func(sub string) ([]string, bool) {
+		t.Helper()
+		if err := e.svc.Provision(ctx, brokered(sub, p.Alias, sub+"@acme.test"), &user.User{Sub: sub, Email: sub + "@acme.test"}); err != nil {
+			t.Fatal(err)
+		}
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		got, ok := e.added[sub]
+		delete(e.added, sub)
+		return got, ok
+	}
+
+	if got, _ := provision("alice"); !slices.Equal(got, []string{"p1"}) {
+		t.Fatalf("moved project not left out: %v", got)
+	}
+	if got, ok := provision("alice"); ok {
+		t.Fatalf("an existing member joined projects again: %v", got)
+	}
+	if _, err := e.db.C("project").DeleteOne(ctx, pgdoc.M{"_id": "p1"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := provision("bob"); ok && (got == nil || len(got) > 0) {
+		t.Fatalf("no default project left, yet asked for %v (nil is every project)", got)
 	}
 }

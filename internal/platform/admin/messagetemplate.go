@@ -285,5 +285,11 @@ func messageTemplatePlaceholderMap() map[string][]messageTemplatePlaceholder {
 			ph("{{email}}", "Email of the project invitee"),
 			ph("{{expiryHours}}", "Hours until the invite expires"),
 		),
+		"ORGANIZATION": withCommon(
+			ph("{{organizationName}}", "Name of the organization"),
+			ph("{{organizationInviteUrl}}", "URL to accept the organization invite"),
+			ph("{{email}}", "Email of the invitee"),
+			ph("{{expiryDays}}", "Days until the invite expires"),
+		),
 	}
 }

@@ -4,6 +4,8 @@ package project
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -22,7 +24,8 @@ import (
 )
 
 // The Idempotency-Key of a create, against a real PostgreSQL (the primary key is the guard): one create per key
-// however many requests carry it, a replay that answers the resource, and a key that a failed create gives back.
+// however many requests carry it, a replay that answers the resource, and a key that a failed create gives back. The
+// key is the caller's: another member of the project with the same key and body gets a create of their own.
 func TestCreateIdempotencyKey(t *testing.T) {
 	ctx := context.Background()
 	pgc, err := tcpostgres.Run(ctx, "postgres:17-alpine", tcpostgres.WithDatabase("i"), tcpostgres.WithUsername("u"), tcpostgres.WithPassword("p"), tcpostgres.BasicWaitStrategies())
@@ -38,15 +41,21 @@ func TestCreateIdempotencyKey(t *testing.T) {
 	defer db.Close(ctx)
 
 	h := &Handler{cloud: cloud.NewRepo(db)}
-	h.SetIdempotency(db.C("cloudIdempotency"))
+	col := db.C("cloudIdempotency")
+	h.SetIdempotency(col, "an-encryption-key-of-at-least-32-characters")
 	p1, p2 := &Project{ID: "p1"}, &Project{ID: "p2"}
 	const body = `{"type":"SERVER","data":{"name":"web-1"}}`
+	// as is the caller of the next requests: two members of the same projects, signed in through the same realm.
+	alice := &httpx.RequestContext{Issuer: "https://id.example.test/realms/proxcloud", Sub: "alice"}
+	bob := &httpx.RequestContext{Issuer: alice.Issuer, Sub: "bob"}
+	as := alice
 
 	// create stands for one POST /project/{id}/cloud: the gate, then (when it lets the request through) a create
 	// that makes a row and answers it, or fails.
 	var made atomic.Int64
 	create := func(proj *Project, key, body string, fail bool, during func()) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("POST", "/project/"+proj.ID+"/cloud", strings.NewReader(body))
+		r = r.WithContext(httpx.WithRC(r.Context(), as))
 		if key != "" {
 			r.Header.Set(IdempotencyKeyHeader, key)
 		}
@@ -63,7 +72,12 @@ func TestCreateIdempotencyKey(t *testing.T) {
 		} else {
 			n := made.Add(1)
 			now := time.Now().UTC()
-			row, err := h.cloud.Insert(ctx, &cloud.CloudResource{ServiceID: "svc", ProjectID: proj.ID, Type: cloud.TypeServer, ExternalID: "vm-" + proj.ID + "-" + string(rune('a'+n)),
+			// A keypair is the user's: its row has no project.
+			typ, projectID := cloud.TypeServer, proj.ID
+			if strings.Contains(body, `"KEYPAIR"`) {
+				typ, projectID = cloud.TypeKeypair, ""
+			}
+			row, err := h.cloud.Insert(ctx, &cloud.CloudResource{ServiceID: "svc", ProjectID: projectID, Type: typ, ExternalID: "vm-" + proj.ID + "-" + string(rune('a'+n)),
 				Data: map[string]any{"server": map[string]any{"name": "web-1"}}, CreatedAt: &now, UpdatedAt: &now})
 			if err != nil {
 				t.Fatal(err)
@@ -88,6 +102,15 @@ func TestCreateIdempotencyKey(t *testing.T) {
 	if first.Code != 200 || first.Header().Get(IdempotencyReplayedHeader) != "" {
 		t.Fatalf("first: %d %v", first.Code, first.Header())
 	}
+	// The body is kept as a keyed HMAC, not a plain SHA-256: a create's body can carry a server's adminPass.
+	var kept []idempotencyDoc
+	if err := col.Find(ctx, pgdoc.M{"projectId": "p1"}, &kept); err != nil {
+		t.Fatal(err)
+	}
+	plain := sha256.Sum256([]byte(body))
+	if len(kept) != 1 || kept[0].RequestHash == "" || kept[0].RequestHash == hex.EncodeToString(plain[:]) {
+		t.Fatalf("the remembered body is not an HMAC: %+v", kept)
+	}
 	again := create(p1, "key-1", body, false, nil)
 	if again.Code != 200 || again.Header().Get(IdempotencyReplayedHeader) != "true" || rowID(again) != rowID(first) || made.Load() != 1 {
 		t.Fatalf("a repeat made a second resource or another answer: %d %v, %d created", again.Code, again.Header(), made.Load())
@@ -99,11 +122,18 @@ func TestCreateIdempotencyKey(t *testing.T) {
 	if w := create(p2, "key-1", body, false, nil); w.Code != 200 || w.Header().Get(IdempotencyReplayedHeader) != "" || made.Load() != 2 {
 		t.Fatalf("another project's request with the same key: %d, %d created", w.Code, made.Load())
 	}
+	// The key is the caller's: another member of p1 with the same key and body is a new create, not alice's row.
+	as = bob
+	if w := create(p1, "key-1", body, false, nil); w.Code != 200 || w.Header().Get(IdempotencyReplayedHeader) != "" || rowID(w) == rowID(first) || made.Load() != 3 {
+		t.Fatalf("another member's request with the same key and body: %d %v, %d created", w.Code, w.Header(), made.Load())
+	}
+	as = alice
 	// No key: every request is a create, as before.
+	before := made.Load()
 	create(p1, "", body, false, nil)
 	create(p1, "", body, false, nil)
-	if made.Load() != 4 {
-		t.Fatalf("requests without a key: %d created, want 4", made.Load())
+	if made.Load() != before+2 {
+		t.Fatalf("requests without a key: %d created, want 2", made.Load()-before)
 	}
 	for _, bad := range []string{"has space", strings.Repeat("k", 256), "café"} {
 		if w := create(p1, bad, body, false, nil); w.Code != http.StatusBadRequest {
@@ -115,7 +145,7 @@ func TestCreateIdempotencyKey(t *testing.T) {
 	if w := create(p1, "key-fail", body, true, nil); w.Code != http.StatusBadGateway {
 		t.Fatalf("failed create: %d", w.Code)
 	}
-	before := made.Load()
+	before = made.Load()
 	if w := create(p1, "key-fail", body, false, nil); w.Code != 200 || made.Load() != before+1 {
 		t.Fatalf("the retry of a failed create: %d, %d created", w.Code, made.Load()-before)
 	}
@@ -153,6 +183,33 @@ func TestCreateIdempotencyKey(t *testing.T) {
 		}
 	}
 
+	// A keypair has no project, so the project check of a replay lets it through: the second member who sends the
+	// same key and body must still get a keypair of their own, never the first one's, and each a replay of their own.
+	const kp = `{"type":"KEYPAIR","data":{"name":"laptop"}}`
+	before = made.Load()
+	aliceKP := create(p1, "key-kp", kp, false, nil)
+	as = bob
+	bobKP := create(p1, "key-kp", kp, false, nil)
+	bobAgain := create(p1, "key-kp", kp, false, nil)
+	as = alice
+	aliceAgain := create(p1, "key-kp", kp, false, nil)
+	if aliceKP.Code != 200 || bobKP.Code != 200 || bobKP.Header().Get(IdempotencyReplayedHeader) != "" || made.Load() != before+2 || rowID(bobKP) == rowID(aliceKP) {
+		t.Fatalf("a second member's keypair with the same key and body: %d %v, %d created", bobKP.Code, bobKP.Header(), made.Load()-before)
+	}
+	if rowID(bobAgain) != rowID(bobKP) || rowID(aliceAgain) != rowID(aliceKP) || aliceAgain.Header().Get(IdempotencyReplayedHeader) != "true" || made.Load() != before+2 {
+		t.Fatalf("the members' replays of their keypairs: bob %d, alice %d, %d created", bobAgain.Code, aliceAgain.Code, made.Load()-before)
+	}
+
+	// A remembered create whose row is another project's never answers that row.
+	other := create(p2, "key-other", body, false, nil)
+	mine := create(p1, "key-other", body, false, nil)
+	if n, err := col.SetFields(ctx, pgdoc.M{"projectId": "p1", "resourceId": rowID(mine)}, pgdoc.M{"resourceId": rowID(other)}, nil); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	if w := create(p1, "key-other", body, false, nil); w.Code != http.StatusConflict || strings.Contains(w.Body.String(), rowID(other)) {
+		t.Fatalf("a replay that names another project's row: %d %s", w.Code, w.Body.String())
+	}
+
 	// A resource deleted since is not created again by its key.
 	row, _ := h.cloud.FindByID(ctx, rowID(first))
 	if err := h.cloud.DeleteAndArchive(ctx, row, time.Now().UTC()); err != nil {
@@ -164,7 +221,6 @@ func TestCreateIdempotencyKey(t *testing.T) {
 	}
 
 	// A key whose request died with its pod (still IN_PROGRESS) and a finished one both run out.
-	col := db.C("cloudIdempotency")
 	if _, err := col.SetFields(ctx, pgdoc.M{"projectId": "p1"}, pgdoc.M{"expiresAt": time.Now().UTC().Add(-time.Minute)}, nil); err != nil {
 		t.Fatal(err)
 	}
