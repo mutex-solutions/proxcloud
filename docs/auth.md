@@ -164,12 +164,18 @@ organization role (`project.Policy`). These rules keep the two in step
   (`project.Service.CanAccess`) and every project permission (`project.Policy`) require
   a current membership of the project's organization, for an explicit project member
   and a project `OWNER` too. A project with no organization is reached by its members.
+  So a project membership is given to members of the organization only:
+  `POST /project/{id}/members`, the operator's `POST /admin/projects/manage` and the
+  `userIds` of the operator's project create (`POST /admin/project`) answer `400` for
+  anybody else.
 - **Leaving the organization leaves its projects.** Removing a member
   (`DELETE /organizations/{id}/member/{sub}`, and the operator and Admin API removals)
   deletes their memberships of the organization's projects in the same transaction.
   Removing someone who is no longer a member is allowed and clears what an earlier
   removal left. Adding a member starts from no project memberships: one left from an
-  earlier time in the organization is dropped before the projects asked for are given.
+  earlier time in the organization is dropped before the projects asked for are given,
+  on the customer console and on the operator's add (`POST /admin/organizations/{id}/member`,
+  which gives no project).
 - **A demotion resets project `OWNER`.** A role change that takes permissions away turns
   the member's project `OWNER` memberships in that organization into `MEMBER`, in the
   same transaction. The membership does not record whether `OWNER` came from the

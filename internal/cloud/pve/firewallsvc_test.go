@@ -277,3 +277,220 @@ func TestDeleteProjectSecurityGroups(t *testing.T) {
 		t.Fatalf("calls = %v, want %v", calls, want)
 	}
 }
+
+// TestFirewallNotEnforcing: the site check of the services sync (rule A9). It answers "" only for a site whose
+// datacenter switch is on and whose online nodes all run nftables; a site it could not ask is an error, never "".
+func TestFirewallNotEnforcing(t *testing.T) {
+	type site struct {
+		dc     string            // body of /cluster/firewall/options; "" = the read fails
+		nodes  map[string]string // node -> status
+		nft    map[string]string // node -> body of its firewall options; absent = the read fails
+		want   []string          // what the reason names
+		not    []string          // what it must not name
+		failed bool
+	}
+	on, legacy := `{"data":{"nftables":1}}`, `{"data":{}}`
+	empty := func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"data":[]}`) }
+	for name, tc := range map[string]site{
+		"enforcing": {dc: `{"data":{"enable":1}}`, nodes: map[string]string{"n1": "online", "n2": "online"}, nft: map[string]string{"n1": on, "n2": on}},
+		"the datacenter switch is off": {dc: `{"data":{"enable":0}}`, nodes: map[string]string{"n1": "online"}, nft: map[string]string{"n1": on},
+			want: []string{"datacenter firewall is switched off"}, not: []string{"n1"}},
+		"the switch was never set": {dc: `{"data":{}}`, nodes: map[string]string{"n1": "online"}, nft: map[string]string{"n1": on},
+			want: []string{"datacenter firewall is switched off"}},
+		"a node on the legacy firewall": {dc: `{"data":{"enable":1}}`, nodes: map[string]string{"n1": "online", "n2": "online"}, nft: map[string]string{"n1": on, "n2": legacy},
+			want: []string{"node n2 ", "legacy iptables"}, not: []string{"datacenter", "n1"}},
+		"both": {dc: `{"data":{"enable":0}}`, nodes: map[string]string{"n1": "online"}, nft: map[string]string{"n1": legacy},
+			want: []string{"datacenter firewall is switched off", "node n1 "}},
+		"an offline node cannot be asked and is skipped": {dc: `{"data":{"enable":1}}`, nodes: map[string]string{"n1": "online", "n2": "offline"}, nft: map[string]string{"n1": on}},
+		"the switch cannot be read":                      {nodes: map[string]string{"n1": "online"}, nft: map[string]string{"n1": on}, failed: true},
+		"a node cannot be read":                          {dc: `{"data":{"enable":1}}`, nodes: map[string]string{"n1": "online", "n2": "online"}, nft: map[string]string{"n1": on}, failed: true},
+		// The switch alone answers: a node that cannot be asked must not keep a site that is off looking enforcing.
+		"the switch is off and a node cannot be read": {dc: `{"data":{"enable":0}}`, nodes: map[string]string{"n1": "online", "n2": "online"}, nft: map[string]string{"n1": on},
+			want: []string{"datacenter firewall is switched off"}, not: []string{"n1", "n2"}},
+	} {
+		routes := map[string]func(http.ResponseWriter, *http.Request){
+			"GET /api2/json/nodes": func(w http.ResponseWriter, r *http.Request) {
+				rows := []string{}
+				for n, st := range tc.nodes {
+					rows = append(rows, fmt.Sprintf(`{"node":%q,"status":%q}`, n, st))
+				}
+				fmt.Fprintf(w, `{"data":[%s]}`, strings.Join(rows, ","))
+			},
+			// No VM, group or set: the reading of missing references finds nothing here (TestFirewallMissingReferences).
+			"GET /api2/json/cluster/resources":       empty,
+			"GET /api2/json/cluster/firewall/groups": empty,
+			"GET /api2/json/cluster/firewall/ipset":  empty,
+		}
+		if tc.dc != "" {
+			routes["GET /api2/json/cluster/firewall/options"] = func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, tc.dc) }
+		}
+		for n, body := range tc.nft {
+			routes["GET /api2/json/nodes/"+n+"/firewall/options"] = func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }
+		}
+		_, c := fakePVE(t, routes)
+		reason, warning, err := c.FirewallNotEnforcing(context.Background())
+		if (err != nil) != tc.failed || tc.failed && reason != "" || warning != "" {
+			t.Errorf("%s: reason %q, err %v", name, reason, err)
+			continue
+		}
+		if len(tc.want) == 0 && !tc.failed && reason != "" {
+			t.Errorf("%s: an enforcing site answers %q", name, reason)
+		}
+		for _, w := range tc.want {
+			if !strings.Contains(reason, w) {
+				t.Errorf("%s: %q does not say %q", name, reason, w)
+			}
+		}
+		for _, w := range tc.not {
+			if strings.Contains(reason, w) {
+				t.Errorf("%s: %q names %q", name, reason, w)
+			}
+		}
+	}
+}
+
+// TestFirewallMissingReferences: the third reading of the site check (v0.14.0 spike V9). A VM whose rule list names a
+// security group the cluster does not hold stops every firewall update on its node: the site is not enforcing, with
+// the node and the VM named. A rule of the product's groups that names a missing IP set is skipped by Proxmox alone:
+// a warning, the site stays enforcing. Somebody else's rule that names a missing set changes nothing.
+func TestFirewallMissingReferences(t *testing.T) {
+	type site struct {
+		vms         string            // rows of /cluster/resources?type=vm
+		down        bool              // node n2 is offline in /cluster/resources?type=node
+		vmRules     map[string]string // "node/vmid" -> body of its rule list; absent = the read fails
+		groups      string            // rows of /cluster/firewall/groups
+		groupRules  map[string]string // group -> body of its rules; absent = the read fails
+		sets        string            // rows of /cluster/firewall/ipset
+		groupsLater string            // rows of every later read of /cluster/firewall/groups ("" = groups)
+		setsLater   string            // rows of every later read of /cluster/firewall/ipset ("" = sets)
+		want, not   []string          // what the reason names / must not name
+		warn, quiet []string          // what the warning names / must not name
+		failed      bool
+	}
+	vm := func(node string, id int, name string) string {
+		return fmt.Sprintf(`{"type":"qemu","node":%q,"vmid":%d,"name":%q,"status":"running"}`, node, id, name)
+	}
+	groupRef := func(g string) string { return `{"data":[{"pos":0,"type":"group","action":"` + g + `","enable":1}]}` }
+	none := `{"data":[]}`
+	// A VM's own rules: only a rule of type "group" names a group (the action of the others is ACCEPT, DROP, ...).
+	direct := `{"data":[{"pos":0,"type":"in","action":"ACCEPT","proto":"tcp","dport":"22","enable":1},{"pos":1,"type":"out","action":"DROP","enable":1}]}`
+	ours := `{"group":"g1abc","comment":"st:p1:web"},{"group":"sbx12ab0000","comment":"proxcloud:sandbox"},{"group":"other","comment":"an operator's group"}`
+	rulesNaming := func(src, dst string) string {
+		return fmt.Sprintf(`{"data":[{"pos":0,"type":"in","action":"ACCEPT","proto":"tcp","dport":"22","enable":1},{"pos":1,"type":"in","action":"ACCEPT","source":%q,"dest":%q,"enable":1}]}`, src, dst)
+	}
+	twoVMs := "[" + vm("n1", 101, "web") + "," + vm("n1", 102, "db") + "," + vm("n2", 201, "app") + "]"
+	// later answers first with the first rows and with the later ones ever after (none given: the first again).
+	later := func(first, then string) func(http.ResponseWriter, *http.Request) {
+		reads := 0
+		return func(w http.ResponseWriter, r *http.Request) {
+			if reads++; reads > 1 && then != "" {
+				first = then
+			}
+			fmt.Fprintf(w, `{"data":%s}`, first)
+		}
+	}
+	for name, tc := range map[string]site{
+		"every reference held": {vms: twoVMs, groups: `[{"group":"kept","comment":"st:p1:kept"}]`, sets: `[]`,
+			vmRules: map[string]string{"n1/101": groupRef("kept"), "n1/102": direct, "n2/201": groupRef("kept")}, groupRules: map[string]string{"kept": none}},
+		"a VM names a group that is gone": {vms: twoVMs, groups: `[{"group":"kept","comment":"st:p1:kept"}]`, sets: `[]`,
+			vmRules: map[string]string{"n1/101": groupRef("gone1"), "n1/102": groupRef("kept"), "n2/201": groupRef("kept")}, groupRules: map[string]string{"kept": none},
+			want: []string{"node n1 applies no firewall change", "VM 101 (web) names the security group gone1"}, not: []string{"n2", "102", "201", "datacenter"}},
+		"a VM the product did not make counts too": {vms: "[" + vm("n2", 100, "owner-vm") + "]", groups: `[]`, sets: `[]`,
+			vmRules: map[string]string{"n2/100": groupRef("hand-made")},
+			want:    []string{"node n2 applies no firewall change", "VM 100 (owner-vm) names the security group hand-made"}},
+		"a VM on a node that is down is not read": {vms: "[" + vm("n2", 201, "app") + "]", down: true, groups: `[]`, sets: `[]`},
+		"a VM gone since the list is skipped": {vms: "[" + vm("n1", 101, "web") + "]", groups: `[]`, sets: `[]`,
+			vmRules: map[string]string{"n1/101": "gone"}},
+		"a VM that cannot be read, nothing else found": {vms: twoVMs, groups: `[]`, sets: `[]`,
+			vmRules: map[string]string{"n1/101": none, "n2/201": none}, failed: true},
+		"a VM that cannot be read after one names a group that is gone": {vms: twoVMs, groups: `[]`, sets: `[]`,
+			vmRules: map[string]string{"n1/101": groupRef("gone1")},
+			want:    []string{"node n1 applies no firewall change", "VM 101 (web)"}},
+		"a product rule names a set that is gone": {vms: `[]`, groups: "[" + ours + "]", sets: `[{"name":"g1abc-m"}]`,
+			groupRules: map[string]string{"g1abc": rulesNaming("+dc/g1abc-m", "+gone-set"), "sbx12ab0000": rulesNaming("", "+dc/sbx12ab0000-o")},
+			warn:       []string{"rule 1 of the security group g1abc names the IP set gone-set", "rule 1 of the security group sbx12ab0000 names the IP set sbx12ab0000-o", "skips that rule"},
+			quiet:      []string{"g1abc-m", "other"}},
+		"a foreign rule names a set that is gone": {vms: `[]`, groups: "[" + ours + "]", sets: `[{"name":"sbx12ab0000-o"}]`,
+			groupRules: map[string]string{"g1abc": none, "sbx12ab0000": rulesNaming("", "+dc/sbx12ab0000-o"), "other": rulesNaming("+dc/gone", "")}},
+		"a product group that cannot be read": {vms: `[]`, groups: "[" + ours + "]", sets: `[]`,
+			groupRules: map[string]string{"sbx12ab0000": none}, failed: true},
+		// A tenant makes a group and attaches it while the check reads: the VM's read names a group the first list did
+		// not hold, and a later list holds it. Not a frozen node.
+		"a group made and named while the check reads": {vms: twoVMs, groups: `[]`, groupsLater: `[{"group":"new1","comment":"st:p1:new"}]`, sets: `[]`,
+			vmRules: map[string]string{"n1/101": groupRef("new1"), "n1/102": none, "n2/201": none}},
+		"a group gone in both lists": {vms: twoVMs, groups: `[]`, groupsLater: `[{"group":"new1","comment":"st:p1:new"}]`, sets: `[]`,
+			vmRules: map[string]string{"n1/101": groupRef("new1"), "n1/102": none, "n2/201": groupRef("gone2")}, groupRules: map[string]string{"new1": none},
+			want: []string{"node n2 applies no firewall change", "VM 201 (app) names the security group gone2"}, not: []string{"new1", "n1"}},
+		// A set made before the rule that names it (the order the product writes): the rule's read names a set the
+		// first list did not hold, and a later list holds it. Not skipped.
+		"a set made and named while the check reads": {vms: `[]`, groups: `[{"group":"g1abc","comment":"st:p1:web"}]`, sets: `[]`, setsLater: `[{"name":"g1abc-m"}]`,
+			groupRules: map[string]string{"g1abc": rulesNaming("+dc/g1abc-m", "")}},
+	} {
+		routes := map[string]func(http.ResponseWriter, *http.Request){
+			"GET /api2/json/cluster/firewall/options": func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"data":{"enable":1}}`) },
+			"GET /api2/json/nodes": func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprint(w, `{"data":[{"node":"n1","status":"online"}]}`)
+			},
+			"GET /api2/json/nodes/n1/firewall/options": func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"data":{"nftables":1}}`) },
+			"GET /api2/json/cluster/resources": func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("type") == "node" {
+					n2 := "online"
+					if tc.down {
+						n2 = "offline"
+					}
+					fmt.Fprintf(w, `{"data":[{"type":"node","node":"n1","status":"online"},{"type":"node","node":"n2","status":%q}]}`, n2)
+					return
+				}
+				fmt.Fprintf(w, `{"data":%s}`, tc.vms)
+			},
+			"GET /api2/json/cluster/firewall/groups": later(tc.groups, tc.groupsLater),
+			"GET /api2/json/cluster/firewall/ipset":  later(tc.sets, tc.setsLater),
+		}
+		for key, body := range tc.vmRules {
+			node, id, _ := strings.Cut(key, "/")
+			routes["GET /api2/json/nodes/"+node+"/qemu/"+id+"/firewall/rules"] = func(w http.ResponseWriter, r *http.Request) {
+				if body == "gone" {
+					w.WriteHeader(http.StatusInternalServerError)
+					fmt.Fprintf(w, `{"errors":{"vmid":"Configuration file 'nodes/%s/qemu-server/%s.conf' does not exist"}}`, node, id)
+					return
+				}
+				fmt.Fprint(w, body)
+			}
+		}
+		for g, body := range tc.groupRules {
+			routes["GET /api2/json/cluster/firewall/groups/"+g] = func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }
+		}
+		_, c := fakePVE(t, routes)
+		reason, warning, err := c.FirewallNotEnforcing(context.Background())
+		if (err != nil) != tc.failed || tc.failed && (reason != "" || warning != "") {
+			t.Errorf("%s: reason %q, warning %q, err %v", name, reason, warning, err)
+			continue
+		}
+		if len(tc.want) == 0 && reason != "" {
+			t.Errorf("%s: an enforcing site answers %q", name, reason)
+		}
+		if len(tc.warn) == 0 && warning != "" {
+			t.Errorf("%s: warns %q", name, warning)
+		}
+		for _, w := range tc.want {
+			if !strings.Contains(reason, w) {
+				t.Errorf("%s: %q does not say %q", name, reason, w)
+			}
+		}
+		for _, w := range tc.not {
+			if strings.Contains(reason, w) {
+				t.Errorf("%s: %q names %q", name, reason, w)
+			}
+		}
+		for _, w := range tc.warn {
+			if !strings.Contains(warning, w) {
+				t.Errorf("%s: warning %q does not say %q", name, warning, w)
+			}
+		}
+		for _, w := range tc.quiet {
+			if strings.Contains(warning, w) {
+				t.Errorf("%s: warning %q names %q", name, warning, w)
+			}
+		}
+	}
+}

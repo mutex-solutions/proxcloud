@@ -198,11 +198,12 @@ class GeneratedFromChartTests(unittest.TestCase):
         # password grant: deploy/seed/seed-operator.py signs in with it.
         self.assertIs(by_id["proxcloud-ui"]["directAccessGrantsEnabled"], False)
         self.assertIs(by_id["proxcloud-admin"]["directAccessGrantsEnabled"], True)
-        # A refresh token is good for one use, an access token for five minutes.
-        for realm in (clients, master):
+        # A refresh token is good for one use. An access token is good for five minutes, and on the
+        # operator realm `master` for Keycloak's own default there, one minute: never longer.
+        for realm, lifespan in ((clients, 300), (master, 60)):
             self.assertEqual(
                 (realm["revokeRefreshToken"], realm["refreshTokenMaxReuse"], realm["accessTokenLifespan"]),
-                (True, 0, 300))
+                (True, 0, lifespan))
         # Every variable the import substitutes is one compose.yaml hands to keycloak-config-cli.
         used = set(re.findall(r"\$\(env:([A-Z_]+)\)", json.dumps([clients, master])))
         compose = (COMPOSE / "compose.yaml").read_text()
