@@ -1,4 +1,5 @@
 {
+  "accessTokenLifespan": 300,
   "attributes": {
     "userProfileEnabled": "true"
   },
@@ -59,7 +60,7 @@
         "basic",
         "proxcloud-sso"
       ],
-      "directAccessGrantsEnabled": true,
+      "directAccessGrantsEnabled": false,
       "enabled": true,
       "publicClient": true,
       "redirectUris": [
@@ -99,9 +100,11 @@
   "enabled": true,
   "loginWithEmailAllowed": true,
   "realm": "clients",
+  "refreshTokenMaxReuse": 0,
   "registrationAllowed": true,
   "registrationEmailAsUsername": true,
   "resetPasswordAllowed": true,
+  "revokeRefreshToken": true,
   "sslRequired": "external",
   "userProfile": {
     "attributes": [

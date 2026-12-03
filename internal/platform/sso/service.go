@@ -349,7 +349,7 @@ func (s *Service) Put(ctx context.Context, actor *user.User, orgID string, req P
 	}
 	s.invalidate()
 	if p.Active() && p.EnforceSSO && !wasEnforcing {
-		if err := s.revokeMemberPATs(ctx, orgID, p.BreakGlassSubs); err != nil {
+		if err := s.revokeMemberPATs(ctx, p); err != nil {
 			s.log.Error("sso: revoking member API tokens", "org", orgID, "err", err)
 		}
 	}
@@ -701,10 +701,20 @@ func (s *Service) Provision(ctx context.Context, rc *httpx.RequestContext, u *us
 	return nil
 }
 
-// OnMemberRemoved revokes the API tokens of someone removed from an enforcing org.
+// OnMemberRemoved revokes the API tokens of someone removed from an enforcing org, when that
+// org's enforcement applied to them (covered). The tokens of a person the org merely added, whose
+// account and address are their own, are not the org's to delete: they work in other organizations.
 func (s *Service) OnMemberRemoved(ctx context.Context, orgID, sub string) {
 	p, err := s.repo.ProviderForOrg(ctx, orgID)
 	if err != nil || p == nil || !p.Active() || !p.EnforceSSO {
+		return
+	}
+	subs, err := s.coveredSubs(ctx, p, []string{sub})
+	if err != nil {
+		s.log.Error("sso: revoking API tokens", "sub", sub, "err", err)
+		return
+	}
+	if len(subs) == 0 {
 		return
 	}
 	if _, err := s.pat.DeleteMany(ctx, pgdoc.M{"sub": sub}); err != nil {
@@ -712,21 +722,47 @@ func (s *Service) OnMemberRemoved(ctx context.Context, orgID, sub string) {
 	}
 }
 
+// coveredSubs keeps the subs the provider's enforcement applies to (covered). Someone with no
+// account has no address and no binding to judge by, and is left out.
+func (s *Service) coveredSubs(ctx context.Context, p *Provider, subs []string) ([]string, error) {
+	out := make([]string, 0, len(subs))
+	for _, sub := range subs {
+		u, err := s.users.FindBySub(ctx, sub)
+		if err != nil {
+			return nil, err
+		}
+		if u == nil {
+			continue
+		}
+		owner := ""
+		if d := domainOf(u.Email); d != "" {
+			if owner, err = s.repo.VerifiedOwner(ctx, d); err != nil {
+				return nil, err
+			}
+		}
+		if covered(p, owner, u.SSOAlias) {
+			out = append(out, sub)
+		}
+	}
+	return out, nil
+}
+
 // revokeMemberPATs runs when enforcement turns on. The guard already refuses these tokens; deleting
-// them means they do not come back to life if enforcement is ever turned off.
-func (s *Service) revokeMemberPATs(ctx context.Context, orgID string, keep []string) error {
-	members, err := s.orgs.Members(ctx, orgID)
+// them means they do not come back to life if enforcement is ever turned off. Only the members the
+// enforcement applies to (covered) lose theirs: the guard refuses nobody else.
+func (s *Service) revokeMemberPATs(ctx context.Context, p *Provider) error {
+	members, err := s.orgs.Members(ctx, p.OrganizationID)
 	if err != nil {
 		return err
 	}
 	subs := make([]string, 0, len(members))
 	for _, m := range members {
-		if !slices.Contains(keep, m.Sub) {
+		if !slices.Contains(p.BreakGlassSubs, m.Sub) {
 			subs = append(subs, m.Sub)
 		}
 	}
-	if len(subs) == 0 {
-		return nil
+	if subs, err = s.coveredSubs(ctx, p, subs); err != nil || len(subs) == 0 {
+		return err
 	}
 	_, err = s.pat.DeleteMany(ctx, pgdoc.M{"sub": pgdoc.M{"$in": subs}})
 	return err

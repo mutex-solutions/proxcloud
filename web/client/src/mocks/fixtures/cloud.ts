@@ -133,7 +133,8 @@ export const volumeTypes = [
 ]
 
 // egress: the outbound policy the API stamps on a Proxmox server row (egressPolicy, and egressEnforced on a deny one).
-function server(name: string, status: string, flavor: any, addr: string, egress: Record<string, unknown> = { egressPolicy: "allow" }) {
+// publicAddr: an address on the operator's public network, under the key the API uses for it.
+function server(name: string, status: string, flavor: any, addr: string, publicAddr?: string, egress: Record<string, unknown> = { egressPolicy: "allow" }) {
   return res(
     "SERVER",
     name,
@@ -144,7 +145,11 @@ function server(name: string, status: string, flavor: any, addr: string, egress:
         status,
         ...egress,
         key_name: "ops-key",
-        addresses: { "net-private": [{ addr, version: 4 }] },
+        image: { id: "ubuntu-24.04" },
+        addresses: {
+          "net-private": [{ addr, version: 4 }],
+          ...(publicAddr ? { public: [{ addr: publicAddr, version: 4 }] } : {}),
+        },
         flavor: {
           original_name: flavor.name,
           vcpus: flavor.vcpus,
@@ -163,8 +168,8 @@ export function seedCloudResources(): CloudResource[] {
   const servers = [
     server("web-01", "ACTIVE", flavorMedium, "10.0.0.11"),
     // Set to deny, and its last check found it open (a restore, a hand edit): the sync is writing the filter back.
-    server("web-02", "ACTIVE", flavorMedium, "10.0.0.12", { egressPolicy: "deny", egressEnforced: false }),
-    server("worker-01", "SHUTOFF", flavorLarge, "10.0.0.21", { egressPolicy: "deny", egressEnforced: true }),
+    server("web-02", "ACTIVE", flavorMedium, "10.0.0.12", "203.0.113.21", { egressPolicy: "deny", egressEnforced: false }),
+    server("worker-01", "SHUTOFF", flavorLarge, "10.0.0.21", undefined, { egressPolicy: "deny", egressEnforced: true }),
     server("gpu-trainer", "BUILD", flavorGpu, "10.0.0.31"),
   ]
   const webExt = servers[0].externalId!

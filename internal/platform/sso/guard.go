@@ -119,8 +119,9 @@ func (s *Service) Guard(ctx context.Context, rc *httpx.RequestContext) string {
 
 	// Read fresh, not cached: a binding or membership that is a minute old is exactly the window an
 	// attacker would use. Both are indexed lookups and only happen when SSO is in play for this token.
+	// Enforcement needs the account too: which IdP provisioned it decides whose rule applies.
 	var account *user.User
-	if rc.IdP != "" || rc.PAT {
+	if rc.IdP != "" || rc.PAT || len(snap.enforcing) > 0 {
 		if account, err = s.users.FindBySub(ctx, rc.Sub); err != nil {
 			return RefusedUnavailable
 		}
@@ -155,16 +156,12 @@ func (s *Service) Guard(ctx context.Context, rc *httpx.RequestContext) string {
 		}
 	}
 
-	if len(snap.enforcing) == 0 {
-		return ""
-	}
-	orgs, err := s.orgs.OrgIDsForSub(ctx, rc.Sub)
-	if err != nil {
-		return RefusedUnavailable
+	alias := ""
+	if account != nil {
+		alias = account.SSOAlias
 	}
 	for _, p := range snap.enforcing {
-		covered := snap.domainOrg[domainOf(email)] == p.OrganizationID || slices.Contains(orgs, p.OrganizationID)
-		if !covered || rc.IdP == p.Alias {
+		if !covered(p, snap.domainOrg[domainOf(email)], alias) || rc.IdP == p.Alias {
 			continue
 		}
 		if slices.Contains(p.BreakGlassSubs, rc.Sub) && s.policy.IsOwner(ctx, p.OrganizationID, rc.Sub) {
@@ -174,6 +171,19 @@ func (s *Service) Guard(ctx context.Context, rc *httpx.RequestContext) string {
 		return s.refuse(rc, p.OrganizationID, RefusedRequired)
 	}
 	return ""
+}
+
+// covered says whether an organization's SSO enforcement applies to a person: the organization's
+// IdP provisioned the account, or the person's email is in one of the organization's verified
+// domains (domainOrg is the organization holding the email's domain, "" when none does).
+//
+// Being a member is not enough. An organization adds a member by email with no consent from that
+// person, so enforcement by membership let any organization lock a stranger out of every other
+// organization they belong to, and delete their API tokens, by adding them and turning enforcement
+// on. Both tests here are things the organization had to prove (a DNS record for the domain) or
+// the person had to do (sign in through its IdP).
+func covered(p *Provider, domainOrg, accountAlias string) bool {
+	return domainOrg == p.OrganizationID || (accountAlias != "" && accountAlias == p.Alias)
 }
 
 func (s *Service) refuse(rc *httpx.RequestContext, orgID, code string) string {

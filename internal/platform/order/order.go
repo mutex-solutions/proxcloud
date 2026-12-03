@@ -44,8 +44,10 @@ type Order struct {
 	TaxAmount        *decimal.Decimal `json:"taxAmount,omitempty"`
 	Items            []OrderItem      `json:"items,omitempty"`
 	Status           string           `json:"status,omitempty"`
-	CreatedAt        *time.Time       `json:"createdAt,omitempty"`
-	UpdatedAt        *time.Time       `json:"updatedAt,omitempty"`
+	// PaidByTransactionID is the deposit or card charge that paid the order (BindPaid).
+	PaidByTransactionID string     `json:"paidByTransactionId,omitempty"`
+	CreatedAt           *time.Time `json:"createdAt,omitempty"`
+	UpdatedAt           *time.Time `json:"updatedAt,omitempty"`
 }
 
 // Create inserts a new order.
@@ -79,6 +81,35 @@ func (r *Repo) UpdateStatusForProfile(ctx context.Context, id, billingProfileID,
 		pgdoc.M{"status": status, "updatedAt": now}, nil)
 	return err
 }
+
+// BindPaid marks the order PAID by one payment transaction, and reports whether the order took that
+// payment. It does when the order is the paying profile's, the settled gross covers what it owes and
+// it is not PAID yet; the write is conditional on all of that, so two payments racing for one order
+// cannot both win. An order this transaction already paid answers true again (a settle retried after
+// a failure further on), so the caller does not also keep the money as credit. Everything else is
+// false with no error: the caller keeps the money as credit instead of losing it.
+func (r *Repo) BindPaid(ctx context.Context, id, billingProfileID, transactionID string, gross decimal.Decimal) (bool, error) {
+	if id == "" {
+		return false, nil
+	}
+	o, err := r.Get(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	if !ShouldMarkPaid(o, billingProfileID, gross) {
+		return false, nil
+	}
+	if o.Status == StatusPaid {
+		return transactionID != "" && o.PaidByTransactionID == transactionID, nil
+	}
+	now := time.Now().UTC()
+	return r.orders.SetFieldsOne(ctx,
+		pgdoc.M{"_id": id, "billingProfileId": billingProfileID, "status": pgdoc.M{"$ne": StatusPaid}},
+		pgdoc.M{"status": StatusPaid, "paidByTransactionId": transactionID, "updatedAt": now}, nil)
+}
+
+// StatusPaid is the status of an order a payment settled.
+const StatusPaid = "PAID"
 
 // ShouldMarkPaid reports whether a settlement should flip this order PAID: the order must exist,
 // belong to the PAYING profile, and the settled gross must cover its total. The payment seam uses it

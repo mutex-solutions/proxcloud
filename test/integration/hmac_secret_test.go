@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -16,6 +17,10 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
+// plainSecret is the product's shape of a plain secret (internal/platform/admin/hmackey.go hmacPlainSecret).
+// A bare "sk" prefix is not enough: sealed text is random base64 and starts with "sk" about once in 4,096 runs.
+var plainSecret = regexp.MustCompile(`^sk[0-9a-f]{40}$`)
+
 func storedSecret(t *testing.T, db *pgdoc.DB, id string) string {
 	t.Helper()
 	var doc struct {
@@ -25,6 +30,17 @@ func storedSecret(t *testing.T, db *pgdoc.DB, id string) string {
 		t.Fatalf("row %s: found=%v err=%v", id, found, err)
 	}
 	return doc.SecretKey
+}
+
+// TestPlainSecretShape: sealed text that happens to start with "sk" (CI run 46799429873) is not plain.
+func TestPlainSecretShape(t *testing.T) {
+	sealedLike := "skfBP4pw" + strings.Repeat("A", 99) + "=" // base64 of salt[16] || iv[16] || 48 cipher bytes
+	if plainSecret.MatchString(sealedLike) {
+		t.Fatalf("sealed text %q taken as plain", sealedLike)
+	}
+	if !plainSecret.MatchString(admin.NewAdminAPIKey("x")["secretKey"].(string)) {
+		t.Fatal("a generated secret is not plain")
+	}
 }
 
 // TestSealStoredHmacKeys converts plain rows once, and the secret still opens afterwards.
@@ -39,7 +55,7 @@ func TestSealStoredHmacKeys(t *testing.T) {
 	freshPlain, _ := fresh["secretKey"].(string)
 	mustInsert(t, db, "hmac_keys", admin.SealHmacKey(enc, fresh))
 
-	if s := storedSecret(t, db, freshID); s == freshPlain || strings.HasPrefix(s, "sk") {
+	if s := storedSecret(t, db, freshID); s == freshPlain || plainSecret.MatchString(s) {
 		t.Fatalf("a new key is stored as %q", s)
 	}
 	if fresh["secretKey"] != freshPlain {
@@ -108,7 +124,7 @@ func TestAdminGeneratedHmacKeyIsSealed(t *testing.T) {
 	data := dataOf(t, w)
 	id, _ := data["id"].(string)
 	secret, _ := data["secretKey"].(string)
-	if !strings.HasPrefix(secret, "sk") {
+	if !plainSecret.MatchString(secret) {
 		t.Fatalf("the response's secret = %q", secret)
 	}
 	stored := storedSecret(t, db, id)

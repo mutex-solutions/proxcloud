@@ -18,6 +18,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/feature"
+	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -43,10 +44,8 @@ func (h *Handler) initUI(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	projectID := chi.URLParam(r, "projectId")
-	p, err := h.svc.GetProject(r.Context(), u.Sub, projectID)
-	if err != nil {
-		h.fail(w, err)
+	p, ok := h.projectByID(w, r, u, chi.URLParam(r, "projectId"), rbac.ProjectCloudResourceRead)
+	if !ok {
 		return
 	}
 	features := map[string][]string{}
@@ -227,9 +226,8 @@ func (h *Handler) projectCostInfo(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p, err := h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "id"))
-	if err != nil {
-		h.fail(w, err)
+	p, ok := h.project(w, r, u, rbac.ProjectCloudResourceRead)
+	if !ok {
 		return
 	}
 	bpID := p.BillingProfileID
@@ -237,6 +235,11 @@ func (h *Handler) projectCostInfo(w http.ResponseWriter, r *http.Request) {
 		if o, err := h.orgSvc.GetOrganizationForUser(r.Context(), p.OrganizationID, u.Sub); err == nil && o != nil {
 			bpID = o.BillingProfileID
 		}
+	}
+	// The balance, the credits and the bills behind the cost figures are the billing profile's:
+	// without billing_profile:read the answer keeps its shape and carries zeros.
+	if !h.policy.HasProjectPermission(r.Context(), u.Sub, p, rbac.BillingProfileRead) {
+		bpID = ""
 	}
 	now := time.Now().UTC()
 	zero := jsonNum("0")
@@ -429,9 +432,8 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p, err := h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "projectId"))
-	if err != nil {
-		h.fail(w, err)
+	p, ok := h.projectByID(w, r, u, chi.URLParam(r, "projectId"), rbac.ProjectCloudResourceRead)
+	if !ok {
 		return
 	}
 	items := []map[string]any{}
@@ -457,7 +459,7 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		// BillSearchProvider: the project's billing-profile bills (also feature-gated on "billing").
-		if feature.IsEnabled("billing") {
+		if feature.IsEnabled("billing") && h.policy.HasProjectPermission(r.Context(), u.Sub, p, rbac.BillingProfileReadInvoices) {
 			bpID := p.BillingProfileID
 			if bpID == "" {
 				if o, err := h.orgSvc.FindOrganization(r.Context(), p.OrganizationID); err == nil && o != nil {

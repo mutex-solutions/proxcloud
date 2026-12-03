@@ -812,7 +812,7 @@ function DatabaseFormDialog({
           </div>
 
           {supports(engine, "RESTORE") && restoreCandidates.length > 0 && (
-            <div className="grid gap-2 rounded-lg border p-3">
+            <div className="grid gap-2 border p-3">
               <Label>Restore from a backup (optional)</Label>
               <p className="text-xs text-muted-foreground">
                 Recovers another {engineLabel(engine)} database into this new one. The source is
@@ -903,7 +903,7 @@ function DatabaseFormDialog({
           </div>
 
           {engine === "opensearch" ? (
-            <div className="flex items-center justify-between rounded-lg border p-3">
+            <div className="flex items-center justify-between border p-3">
               <div>
                 <Label htmlFor="db-dashboards" className="text-sm font-medium">OpenSearch Dashboards</Label>
                 <div className="text-xs text-muted-foreground">
@@ -915,7 +915,7 @@ function DatabaseFormDialog({
           ) : null}
 
           {engine === "opensearch" && dashboards ? (
-            <div className="grid gap-3 rounded-lg border p-3">
+            <div className="grid gap-3 border p-3">
               <div className="text-sm font-medium">Dashboards single sign-on (optional)</div>
               <div className="grid gap-2">
                 <Label htmlFor="db-sso-connect">OIDC discovery URL</Label>
@@ -1157,36 +1157,36 @@ function DatabaseDetail({
     <>
       <div className="space-y-6">
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <div className="rounded-lg border bg-card p-3">
+          <div className="border bg-card p-3">
             <div className="text-xs text-muted-foreground">Status</div>
             <div className="mt-1">
               <StatusBadge status={(d.status as string) || undefined} />
             </div>
           </div>
-          <div className="rounded-lg border bg-card p-3">
+          <div className="border bg-card p-3">
             <div className="text-xs text-muted-foreground">Engine</div>
             <div className="text-sm">
               {engineLabel(engine)} <span className="text-muted-foreground">{String(d.version ?? "")}</span>
             </div>
           </div>
-          <div className="rounded-lg border bg-card p-3">
+          <div className="border bg-card p-3">
             <div className="text-xs text-muted-foreground">Size</div>
             <div className="text-sm">{sizeOf(d) || "\u2014"}</div>
           </div>
-          <div className="rounded-lg border bg-card p-3">
+          <div className="border bg-card p-3">
             <div className="text-xs text-muted-foreground">Sync</div>
             <div className="text-sm">{(d.sync_status as string) || "\u2014"}</div>
           </div>
         </div>
 
         {typeof d.status_message === "string" && d.status_message !== "" && (
-          <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm" role="status">
+          <div className="border border-warning/40 bg-warning/10 p-3 text-sm" role="status">
             {d.status_message}
           </div>
         )}
 
         {busy && (
-          <div className="flex items-center gap-2 rounded-xl border bg-card p-4">
+          <div className="flex items-center gap-2 border bg-card p-4">
             <Loader2 className="size-4 animate-spin text-muted-foreground" />
             <span className="text-sm">
               Working on it {"\u2014"} this page refreshes itself. The endpoint appears once the
@@ -1426,7 +1426,7 @@ function DatabaseDetail({
                       </p>
                     ) : (
                       runs.map((b) => (
-                        <div key={b.name} className="flex items-center justify-between gap-3 rounded-lg border p-2 text-xs">
+                        <div key={b.name} className="flex items-center justify-between gap-3 border p-2 text-xs">
                           <span className="truncate font-mono">{b.name}</span>
                           <span className="flex shrink-0 items-center gap-3">
                             <span className="text-muted-foreground">
@@ -1798,7 +1798,7 @@ function ConnectionInfoCard({ info, onClose }: { info: ConnectionInfo; onClose: 
     { label: "Username", value: String(info.username ?? ""), mono: true },
   ]
   return (
-    <div className="grid gap-2 rounded-xl border bg-card p-4">
+    <div className="grid gap-2 border bg-card p-4">
       <div className="flex items-center justify-between">
         <span className="text-sm font-medium">Connection info</span>
         <Button variant="ghost" size="sm" onClick={onClose}>Hide</Button>
@@ -2335,7 +2335,7 @@ function AccessDialog({
                 <p className="text-xs text-muted-foreground">No databases yet.</p>
               ) : (
                 dbs.map((db) => (
-                  <div key={db.name} className="flex items-center justify-between rounded-lg border p-2">
+                  <div key={db.name} className="flex items-center justify-between border p-2">
                     <div className="font-mono text-sm">{db.name}</div>
                     <div className="flex items-center gap-2">
                       <span className="text-xs text-muted-foreground">
@@ -2365,7 +2365,7 @@ function AccessDialog({
                 </p>
               ) : (
                 rs.map((r) => (
-                  <div key={r.name} className="flex items-center justify-between rounded-lg border p-2">
+                  <div key={r.name} className="flex items-center justify-between border p-2">
                     <div>
                       <div className="font-mono text-sm">{r.name}</div>
                       <div className="text-xs text-muted-foreground">
@@ -2378,7 +2378,7 @@ function AccessDialog({
                   </div>
                 ))
               )}
-              <div className="grid gap-2 rounded-lg border p-3">
+              <div className="grid gap-2 border p-3">
                 <div className="grid gap-2 sm:grid-cols-2">
                   <Input value={newRole} onChange={(e) => setNewRole(e.target.value)} placeholder="logs_reader" className="font-mono" />
                   <Input value={newRolePatterns} onChange={(e) => setNewRolePatterns(e.target.value)} placeholder="logs-*, app-*" className="font-mono" />
@@ -2412,7 +2412,7 @@ function AccessDialog({
               <p className="text-xs text-muted-foreground">No users yet.</p>
             ) : (
               us.map((u) => (
-                <div key={u.name} className="grid gap-2 rounded-lg border p-3">
+                <div key={u.name} className="grid gap-2 border p-3">
                   <div className="flex items-center justify-between">
                     <div>
                       <div className="font-mono text-sm">{u.name}</div>
@@ -2520,7 +2520,7 @@ function NewCredentialsDialog({ creds, onClose }: { creds: Record<string, string
         </DialogHeader>
         <div className="grid gap-2 py-2">
           {Object.entries(creds).map(([user, password]) => (
-            <div key={user} className="grid gap-1 rounded-lg border p-3">
+            <div key={user} className="grid gap-1 border p-3">
               <div className="text-xs text-muted-foreground">{user}</div>
               <div className="flex gap-2">
                 <Input readOnly className="font-mono text-xs" value={password} onFocus={(e) => e.currentTarget.select()} />
@@ -2565,7 +2565,7 @@ function BackupFirstToggle({
   what: string
 }) {
   return (
-    <div className="flex items-center justify-between rounded-lg border p-3">
+    <div className="flex items-center justify-between border p-3">
       <div>
         <Label htmlFor="bf-toggle" className="text-sm font-medium">Take a backup first</Label>
         <div className="text-xs text-muted-foreground">
@@ -2662,7 +2662,7 @@ function BackupDialog({
         </DialogHeader>
 
         <div className="grid gap-4 py-2">
-          <div className="flex items-center justify-between rounded-lg border p-3">
+          <div className="flex items-center justify-between border p-3">
             <div>
               <Label htmlFor="bk-enabled" className="text-sm font-medium">Scheduled backups</Label>
               <div className="text-xs text-muted-foreground">
@@ -2722,7 +2722,7 @@ function BackupDialog({
               ) : (
                 <div className="grid gap-1">
                   {runs.slice(0, 10).map((b) => (
-                    <div key={b.name} className="flex items-center justify-between rounded-lg border p-2 text-xs">
+                    <div key={b.name} className="flex items-center justify-between border p-2 text-xs">
                       <span className="font-mono">{b.name}</span>
                       <span className="flex items-center gap-3">
                         <span className="text-muted-foreground">{timeAgo(b.finishedAt || b.startedAt || b.createdAt)}</span>
@@ -2824,7 +2824,7 @@ function LogsPanel({
           {entries.map((e) => (
             <div key={e.pod} className="grid gap-1">
               <div className="font-mono text-xs text-muted-foreground">{e.pod}</div>
-              <pre className="max-h-96 overflow-auto rounded-lg border bg-muted/40 p-3 text-xs leading-relaxed whitespace-pre-wrap">
+              <pre className="max-h-96 overflow-auto border bg-muted/40 p-3 text-xs leading-relaxed whitespace-pre-wrap">
                 {e.error ? `— ${e.error}` : e.log || "(empty)"}
               </pre>
             </div>
@@ -2869,7 +2869,7 @@ function ParametersDialog({
         </DialogHeader>
         <div className="grid gap-3 py-2">
           {defs.map((d) => (
-            <div key={d.name} className="grid gap-1 rounded-lg border p-3">
+            <div key={d.name} className="grid gap-1 border p-3">
               <div className="flex items-center justify-between gap-3">
                 <Label htmlFor={`p-${d.name}`} className="font-mono text-sm">{d.name}</Label>
                 <div className="flex items-center gap-2">
@@ -2981,7 +2981,7 @@ function IndexPoliciesDialog({
             <p className="text-xs text-muted-foreground">No policies yet — indices are kept forever.</p>
           ) : (
             ps.map((p) => (
-              <div key={p.name} className="flex items-center justify-between rounded-lg border p-3">
+              <div key={p.name} className="flex items-center justify-between border p-3">
                 <div>
                   <div className="font-mono text-sm">{p.name}</div>
                   <div className="text-xs text-muted-foreground">
@@ -2997,7 +2997,7 @@ function IndexPoliciesDialog({
             ))
           )}
 
-          <div className="grid gap-2 rounded-lg border p-3">
+          <div className="grid gap-2 border p-3">
             <div className="grid gap-2 sm:grid-cols-2">
               <div className="grid gap-1">
                 <Label htmlFor="ip-name" className="text-xs">Name</Label>

@@ -87,7 +87,7 @@ func TestGPUSpecsFromConfig(t *testing.T) {
 func TestSampledServerProvider(t *testing.T) {
 	page := []ClusterResource{
 		{Type: "qemu", VMID: 101, Name: "a", Node: "n1", Status: "running", Pool: "pc-p1", MaxCPU: 2, MaxMem: 2 << 30, Tags: "fl-x;" + CreatedTag(7)},
-		{Type: "qemu", VMID: 102, Name: "out-of-portal", Node: "n1", Status: "stopped", Pool: "pc-p1"},
+		{Type: "qemu", VMID: 102, Name: "out-of-portal", Node: "n1", Status: "stopped", Pool: "pc-p1", Tags: TagManaged},
 		{Type: "qemu", VMID: 103, Name: "other project", Node: "n1", Status: "running", Pool: "pc-p2"},
 		{Type: "qemu", VMID: 104, Name: "tpl", Node: "n1", Status: "stopped", Pool: "pc-p1", Template: 1, MaxDisk: 3 << 30},
 		{Type: "qemu", VMID: 105, Name: "paused", Node: "n1", Status: "running", Pool: "pc-p1", Tags: CreatedTag(8)},

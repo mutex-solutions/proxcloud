@@ -17,16 +17,15 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select"
 import { apiFetch } from "@/lib/api"
-import { timeAgo } from "@/lib/format"
+import { fmtBytes, timeAgo } from "@/lib/format"
 import { useCloudList, useLocations, useProjectId } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
 
 const share = (r: CloudResource) => (r.data?.share as Record<string, any>) ?? {}
-const gb = (bytes: number) => `${(bytes / 2 ** 30).toFixed(bytes < 2 ** 30 ? 2 : 0)} GB`
 
 function CopyLine({ text }: { text: string }) {
   return (
-    <div className="flex items-center gap-2 rounded-md bg-muted p-2 font-mono text-xs break-all">
+    <div className="flex items-center gap-2 bg-muted p-2 font-mono text-xs break-all">
       <span className="flex-1">{text}</span>
       <Button
         variant="ghost"
@@ -137,8 +136,8 @@ export default function FileSharesPage() {
     () => [
       { id: "name", header: sortableHeader("Name"), accessorFn: (r) => share(r).name ?? "" },
       { id: "protocol", header: "Protocol", accessorFn: (r) => share(r).protocol ?? "" },
-      { id: "size", header: "Size", accessorFn: (r) => gb(share(r).sizeBytes ?? 0) },
-      { id: "used", header: "Used", accessorFn: (r) => gb(share(r).usedBytes ?? 0) },
+      { id: "size", header: "Size", accessorFn: (r) => fmtBytes(share(r).sizeBytes ?? 0) },
+      { id: "used", header: "Used", accessorFn: (r) => fmtBytes(share(r).usedBytes ?? 0) },
       { id: "created", header: "Created", accessorFn: (r) => timeAgo(r.createdAt) },
       {
         id: "actions",
@@ -225,7 +224,7 @@ export default function FileSharesPage() {
               </Select>
             </div>
             <div className="grid gap-1">
-              <Label htmlFor="sh-size">Size (GB)</Label>
+              <Label htmlFor="sh-size">Size (GiB)</Label>
               <Input id="sh-size" type="number" min={1} value={form.sizeGb} onChange={(e) => setForm({ ...form, sizeGb: e.target.value })} />
             </div>
           </div>
@@ -248,7 +247,7 @@ export default function FileSharesPage() {
             <div className="grid gap-3">
               <CopyLine text={String(share(details).mount ?? "")} />
               {password ? (
-                <div className="grid gap-1 rounded-md border border-amber-500/40 bg-amber-500/5 p-3">
+                <div className="grid gap-1 border border-warning/40 bg-warning/5 p-3">
                   <Label>Password for {String(share(details).username ?? "")}</Label>
                   <CopyLine text={password} />
                   <p className="text-xs text-muted-foreground">
@@ -288,7 +287,7 @@ export default function FileSharesPage() {
             <DialogDescription>Billing may follow the allocated size. It cannot go below what is used.</DialogDescription>
           </DialogHeader>
           <div className="grid gap-1">
-            <Label htmlFor="sh-new">Size (GB)</Label>
+            <Label htmlFor="sh-new">Size (GiB)</Label>
             <Input id="sh-new" type="number" min={1} value={newSize} onChange={(e) => setNewSize(e.target.value)} />
           </div>
           <DialogFooter>

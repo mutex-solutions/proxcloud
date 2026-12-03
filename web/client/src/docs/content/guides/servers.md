@@ -72,7 +72,7 @@ again. Other servers in the project are not affected. To have a server restart o
 
 The **Protection** tab turns on automatic restart on another host when the server's host fails. On local disks this
 keeps a copy of the disks on a second host, with the data as of the last sync (anything written after it is lost),
-and the copy is billed per replicated GB once the first sync is done. On shared storage every host already reaches the
+and the copy is billed per replicated GiB once the first sync is done. On shared storage every host already reaches the
 disks, so nothing is copied.
 
 ## Backups

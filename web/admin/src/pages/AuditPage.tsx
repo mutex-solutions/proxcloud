@@ -127,7 +127,7 @@ export default function AuditPage() {
 
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <Button variant={abuseOnly ? "default" : "outline"} onClick={() => setAbuseOnly(!abuseOnly)}>Sandbox abuse events</Button>
-        <label className="text-sm">Project ID <input className="ml-2 rounded border p-2" value={projectId} onChange={(e) => setProjectId(e.target.value)} /></label>
+        <label className="text-sm">Project ID <input className="ml-2 border p-2" value={projectId} onChange={(e) => setProjectId(e.target.value)} /></label>
         {abuseOnly && projectId && <span className="text-sm">Detections: {counts.data?.data?.projectCount ?? "…"}</span>}
       </div>
       {isLoading ? (
@@ -139,7 +139,7 @@ export default function AuditPage() {
           </div>
         </Card>
       ) : error ? (
-        <div className="rounded-md border bg-muted/40 p-4 text-sm text-muted-foreground">
+        <div className="border bg-muted/40 p-4 text-sm text-muted-foreground">
           {(error as Error).message}
         </div>
       ) : rows.length === 0 ? (
@@ -236,7 +236,7 @@ export default function AuditPage() {
               {detail?.organization?.name ? ` · ${detail.organization.name}` : ""}
             </DialogDescription>
           </DialogHeader>
-          <div className="max-h-[60vh] overflow-y-auto rounded-md border">
+          <div className="max-h-[60vh] overflow-y-auto border">
             <Table>
               <TableHeader>
                 <TableRow className="hover:bg-transparent">

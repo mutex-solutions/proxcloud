@@ -12,14 +12,16 @@ import { Link, useNavigate, useParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import {
-  Archive, Camera, Globe, HardDrive, History, MoreVertical, Play, Plus, RotateCw, Square, Trash2, X,
+  Archive, Camera, Globe, HardDrive, History, MoreVertical, Play, Plus, RotateCw, Square, SquareTerminal, Trash2, X,
 } from "lucide-react"
+import { CopyButton, DetailItem, DetailList } from "@/components/detail-list"
 import { FirewallNotEnforcingBanner } from "@/components/firewall-banner"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { StatusBadge } from "@/components/status-badge"
 import {
   Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import {
@@ -39,12 +41,15 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { apiFetch, type CloudScope } from "@/lib/api"
 import { isValidServerName, SERVER_NAME_RULE } from "@/lib/server-name"
-import { fmtDateTime, timeAgo } from "@/lib/format"
+import { fmtBytes, fmtDateTime, fmtGiB, fmtMiB, fmtMoney, fmtRate, timeAgo } from "@/lib/format"
 import { useCloudFeatures, useCloudList, useCloudResource, useCloudScope, useFirewallNotEnforcing, useProjectId, usePublicNetworks } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
 import { ServerProtection } from "./ServerProtection"
 import { ServerDeleteVolumes } from "./ServersPage"
-import { projectImages, serverFlavor, serverIPs, serverName, serverStatus } from "./serverFields"
+import {
+  HOURS_PER_MONTH, monthlyPrice, projectImages, serverAddresses, serverFlavorParts, serverName, serverStatus,
+  type PricePreview, type ServerAddress,
+} from "./serverFields"
 
 const ACTION_LABELS: Record<string, string> = {
   START: "Start", STOP: "Stop", SOFTREBOOT: "Reboot", HARDREBOOT: "Hard reboot", RESIZE: "Resize", RENAME: "Rename",
@@ -190,6 +195,13 @@ export function ServerDetailPage() {
   const status = serverStatus(server)
   const ext = server.externalId ?? ""
   const name = serverName(server)
+  const flavor = serverFlavorParts(server)
+  const imageName = ((s.image as { name?: string; id?: string } | undefined)?.name ??
+    (s.image as { id?: string } | undefined)?.id ??
+    "") as string
+  const addresses = serverAddresses(server)
+  const privateAddrs = addresses.filter((a) => !a.public)
+  const publicAddrs = addresses.filter((a) => a.public)
 
   const closeForm = () => setDialog(null)
 
@@ -213,9 +225,11 @@ export function ServerDetailPage() {
             </BreadcrumbList>
           </Breadcrumb>
         }
-        description={`${serverFlavor(server)} — ${serverIPs(server).join(", ") || "no addresses"}`}
         actions={
           <>
+            <Button size="sm" onClick={openConsole}>
+              <SquareTerminal className="size-4" /> Console
+            </Button>
             <Button
               variant="outline"
               size="sm"
@@ -295,7 +309,7 @@ export function ServerDetailPage() {
                     Set password
                   </DropdownMenuItem>
                 )}
-                <DropdownMenuItem onClick={openConsole}>Console (VNC)</DropdownMenuItem>
+                <DropdownMenuItem onClick={openConsole}>Console</DropdownMenuItem>
                 {/* For a guest that hangs: Reboot asks the guest to restart and waits for it; this resets the VM. */}
                 <DropdownMenuItem
                   disabled={status !== "ACTIVE"}
@@ -320,15 +334,20 @@ export function ServerDetailPage() {
         }
       />
 
-      <div className="mb-4 flex items-center gap-3">
+      {/* The state, then what this server is in a few tags. Its ids are in Details, each with its label. */}
+      <div className="mb-5 flex flex-wrap items-center gap-x-3 gap-y-2">
         <StatusBadge status={status} />
-        <span className="font-mono text-xs text-muted-foreground">{server.externalId}</span>
+        {[flavor.name, imageName, server.region].filter(Boolean).map((t) => (
+          <span key={t} className="border border-border px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+            {t}
+          </span>
+        ))}
       </div>
 
       <FirewallNotEnforcingBanner pid={pid} />
 
       {status === "VERIFY_RESIZE" && !resizeActed ? (
-        <div className="mb-4 flex flex-wrap items-center gap-3 rounded-md border bg-muted p-3 text-sm">
+        <div className="mb-4 flex flex-wrap items-center gap-3 border border-border-strong bg-muted p-3 text-sm">
           <span>The resize is waiting for verification.</span>
           <Button
             size="sm"
@@ -357,8 +376,8 @@ export function ServerDetailPage() {
       <Tabs defaultValue="overview">
         {/* 7 triggers overflow narrow viewports — the wrapper scrolls horizontally
             instead of wrapping/clipping (thin scrollbar as the affordance). */}
-        <div className="-mx-1 overflow-x-auto px-1 pb-1">
-          <TabsList className="w-max">
+        <div className="-mx-1 overflow-x-auto border-b border-border px-1 pb-1">
+          <TabsList variant="line" className="w-max">
             <TabsTrigger value="overview">Overview</TabsTrigger>
             <TabsTrigger value="network">Network</TabsTrigger>
             <TabsTrigger value="security">Security</TabsTrigger>
@@ -373,21 +392,39 @@ export function ServerDetailPage() {
         </div>
 
         <TabsContent value="overview" className="mt-4">
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Details</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <dl className="grid gap-x-8 gap-y-3 text-sm sm:grid-cols-2">
-                <Row k="Status" v={<StatusBadge status={status} />} />
-                <Row k="Flavor" v={serverFlavor(server)} />
-                <Row k="IP addresses" v={<span className="font-mono">{serverIPs(server).join(", ") || "—"}</span>} />
-                <Row k="Created" v={fmtDateTime((s.created as string) ?? server.info?.createdAt ?? server.createdAt)} />
-                {features.has("spreadGroups") && s.spreadGroup ? <Row k="Spread group" v={String(s.spreadGroup)} /> : null}
-              </dl>
-            </CardContent>
-          </Card>
-          <ServerAccess pid={pid} server={server} scope={scope} canAttach={features.has("publicIp")} canSetPassword={features.has("serverPassword")} />
+          <div className="grid items-start gap-4 lg:grid-cols-3">
+            <Panel title="Details" className="lg:col-span-2">
+              <DetailList>
+                <DetailItem label="Status"><StatusBadge status={status} /></DetailItem>
+                {ext ? <DetailItem label="VM ID" mono copy={ext}>{ext}</DetailItem> : null}
+                <DetailItem label="Flavor">
+                  {flavor.name || "—"}
+                  {flavor.spec ? <span className="text-muted-foreground"> · {flavor.spec}</span> : null}
+                </DetailItem>
+                {imageName ? <DetailItem label="Image">{imageName}</DetailItem> : null}
+                <DetailItem label={privateAddrs.length > 1 ? "Private IPs" : "Private IP"} mono={privateAddrs.length > 0}>
+                  <AddressLines addrs={privateAddrs} />
+                </DetailItem>
+                {publicAddrs.length > 0 ? (
+                  <DetailItem label={publicAddrs.length > 1 ? "Public IPs" : "Public IP"} mono>
+                    <AddressLines addrs={publicAddrs} />
+                  </DetailItem>
+                ) : null}
+                {s.key_name ? <DetailItem label="Key pair">{String(s.key_name)}</DetailItem> : null}
+                {server.region ? <DetailItem label="Location">{server.region}</DetailItem> : null}
+                {features.has("spreadGroups") && s.spreadGroup ? (
+                  <DetailItem label="Spread group">{String(s.spreadGroup)}</DetailItem>
+                ) : null}
+                <DetailItem label="Created">
+                  {fmtDateTime((s.created as string) ?? server.info?.createdAt ?? server.createdAt)}
+                </DetailItem>
+              </DetailList>
+            </Panel>
+            <div className="grid gap-4">
+              <ServerAccess pid={pid} server={server} scope={scope} canAttach={features.has("publicIp")} canSetPassword={features.has("serverPassword")} />
+              <ServerCost price={server.pricePlan as PricePreview | undefined} />
+            </div>
+          </div>
         </TabsContent>
 
         <TabsContent value="network" className="mt-4">
@@ -524,7 +561,7 @@ export function ServerDetailPage() {
                   .map((f) => (
                     <SelectItem key={f.externalId} value={f.externalId!}>
                       {f.data?.name ?? f.externalId} · {f.data?.vcpus ?? "?"} vCPU ·{" "}
-                      {f.data?.ram ? `${Math.round(f.data.ram / 1024)} GB` : "?"}
+                      {f.data?.ram ? fmtMiB(f.data.ram) : "?"}
                     </SelectItem>
                   ))}
               </SelectContent>
@@ -680,49 +717,102 @@ export function ServerDetailPage() {
   )
 }
 
-function Row({ k, v }: { k: string; v: React.ReactNode }) {
+// A titled panel of the detail page: a mono label on a hard rule, then the content.
+function Panel({
+  title, action, className, children, ...rest
+}: { title: string; action?: React.ReactNode; className?: string; children: React.ReactNode } & React.ComponentProps<"div">) {
   return (
-    <div className="flex items-center justify-between gap-4 border-b pb-2 last:border-0 sm:border-0 sm:pb-0">
-      <dt className="text-muted-foreground">{k}</dt>
-      <dd className="text-right">{v}</dd>
+    <Card className={`gap-0 overflow-hidden py-0 ${className ?? ""}`} {...rest}>
+      <div className="flex min-h-11 items-center justify-between gap-3 border-b border-border-strong px-5 py-2">
+        <h2 className="text-eyebrow">{title}</h2>
+        {action}
+      </div>
+      <div className="p-5">{children}</div>
+    </Card>
+  )
+}
+
+// Addresses one a line, each with its copy button.
+function AddressLines({ addrs }: { addrs: ServerAddress[] }) {
+  if (!addrs.length) return <span className="text-muted-foreground">None yet</span>
+  return (
+    <span className="grid gap-0.5">
+      {addrs.map((a) => (
+        <span key={`${a.network}-${a.addr}`} className="flex items-center gap-1.5">
+          {a.addr}
+          <CopyButton value={a.addr} label={a.addr} />
+        </span>
+      ))}
+    </span>
+  )
+}
+
+// A command on a line of its own, to copy.
+function CommandLine({ command }: { command: string }) {
+  return (
+    <div className="flex items-center gap-2 border border-border bg-muted px-3 py-2 font-mono text-[0.8125rem]">
+      <span className="select-none text-muted-foreground" aria-hidden="true">$</span>
+      <span className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap">{command}</span>
+      <CopyButton value={command} label="command" />
     </div>
+  )
+}
+
+// ── What the server itself costs a month, as the API rates it against the project's price plans.
+// Nothing is shown where billing is off or no plan rates this flavor. ──
+function ServerCost({ price }: { price?: PricePreview }) {
+  const month = monthlyPrice(price)
+  if (month === undefined) return null
+  return (
+    <Panel title="Cost" data-testid="server-cost">
+      <div className="flex items-baseline gap-2">
+        <span className="font-mono text-2xl font-semibold tracking-tight">{fmtMoney(month, price?.currency || "USD")}</span>
+        <span className="text-sm text-muted-foreground">/ month</span>
+      </div>
+      <p className="mt-1 font-mono text-xs text-muted-foreground">
+        ≈ {fmtRate(month / HOURS_PER_MONTH, price?.currency || "USD")} / hour
+      </p>
+      <p className="mt-3 text-xs text-muted-foreground">
+        For the server at this flavor. Its volumes, backups and public address are billed as items of their own.
+      </p>
+    </Panel>
   )
 }
 
 // ── Addresses (NIC/IP) panel: the guest-reported addresses from the server row, grouped by
 // network. Shown instead of the ports tab on providers without ports (Proxmox). ──
 function AddressesTab({ server }: { server: CloudResource }) {
-  const addrs = (server.data?.server?.addresses ?? {}) as Record<string, Array<{ addr?: string; version?: number }>>
-  const rows = Object.entries(addrs).flatMap(([net, list]) =>
-    (Array.isArray(list) ? list : []).filter((a) => a?.addr).map((a) => ({ net, addr: a.addr as string, version: a.version })),
-  )
+  const rows = serverAddresses(server)
   if (!rows.length) {
     return (
-      <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+      <p className="border border-dashed border-border-strong p-6 text-center text-sm text-muted-foreground">
         No addresses reported yet. They appear once the server is running with its guest agent.
       </p>
     )
   }
   return (
-    <Card className="overflow-hidden py-0">
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead>Network</TableHead>
-            <TableHead>Address</TableHead>
-            <TableHead>Version</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {rows.map((r) => (
-            <TableRow key={`${r.net}-${r.addr}`}>
-              <TableCell>{r.net}</TableCell>
-              <TableCell className="font-mono text-sm">{r.addr}</TableCell>
-              <TableCell className="text-sm text-muted-foreground">{r.version ? `IPv${r.version}` : "—"}</TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+    <Card className="gap-0 overflow-hidden py-0">
+      <h2 className="text-eyebrow flex min-h-11 items-center border-b border-border-strong px-5 py-2">Network interfaces</h2>
+      <ul>
+        {rows.map((r, i) => (
+          <li key={`${r.network}-${r.addr}`} className="flex items-start gap-3 border-b border-border px-5 py-3 last:border-0">
+            <span className="mt-0.5 flex size-6 shrink-0 items-center justify-center border border-border font-mono text-xs text-muted-foreground">
+              {i}
+            </span>
+            <div className="grid min-w-0 gap-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono text-sm font-medium">{r.addr}</span>
+                <CopyButton value={r.addr} label={r.addr} />
+                <Badge variant={r.public ? "default" : "secondary"}>{r.public ? "Public" : "Private"}</Badge>
+              </div>
+              <div className="text-xs text-muted-foreground">
+                {r.public ? "Public network" : `Network ${r.network}`}
+                {r.version ? ` · IPv${r.version}` : ""}
+              </div>
+            </div>
+          </li>
+        ))}
+      </ul>
     </Card>
   )
 }
@@ -787,7 +877,7 @@ function NetworkTab({
       {ports.isLoading ? (
         <Skeleton className="h-40" />
       ) : !ports.data?.length ? (
-        <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+        <p className="border border-dashed p-6 text-center text-sm text-muted-foreground">
           No ports attached to this server.
         </p>
       ) : (
@@ -971,7 +1061,7 @@ function SecurityTab({
       {attached.isLoading ? (
         <Skeleton className="h-40" />
       ) : !attached.data?.length ? (
-        <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+        <p className="border border-dashed p-6 text-center text-sm text-muted-foreground">
           No security groups attached to this server.
         </p>
       ) : (
@@ -1055,7 +1145,7 @@ function VolumesTab({ pid, ext, scope }: { pid: string; ext: string; scope?: Clo
             {freeVols.map((v) => (
               <SelectItem key={v.id} value={v.id}>
                 {volName(v)}
-                {v.data?.volume?.size ? ` · ${v.data.volume.size} GB` : ""}
+                {v.data?.volume?.size ? ` · ${fmtGiB(v.data.volume.size)}` : ""}
               </SelectItem>
             ))}
           </SelectContent>
@@ -1072,7 +1162,7 @@ function VolumesTab({ pid, ext, scope }: { pid: string; ext: string; scope?: Clo
       {volumes.isLoading ? (
         <Skeleton className="h-40" />
       ) : !attachedVols.length ? (
-        <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+        <p className="border border-dashed p-6 text-center text-sm text-muted-foreground">
           No volumes attached to this server.
         </p>
       ) : (
@@ -1091,7 +1181,7 @@ function VolumesTab({ pid, ext, scope }: { pid: string; ext: string; scope?: Clo
                 <TableRow key={v.id}>
                   <TableCell className="font-medium">{volName(v)}</TableCell>
                   <TableCell className="text-sm text-muted-foreground">
-                    {v.data?.volume?.size ? `${v.data.volume.size} GB` : "—"}
+                    {fmtGiB(v.data?.volume?.size || undefined)}
                   </TableCell>
                   <TableCell>
                     <StatusBadge status={(v.data?.volume?.status as string) ?? v.status} />
@@ -1130,7 +1220,7 @@ function EventsTab({ pid, resourceId, scope }: { pid: string; resourceId: string
   if (events.isLoading) return <Skeleton className="h-40" />
   if (!events.data?.length) {
     return (
-      <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+      <p className="border border-dashed p-6 text-center text-sm text-muted-foreground">
         No events recorded for this server.
       </p>
     )
@@ -1167,9 +1257,9 @@ function ServerAccess({
   pid, server, scope, canAttach, canSetPassword,
 }: { pid: string; server: CloudResource; scope?: CloudScope; canAttach: boolean; canSetPassword: boolean }) {
   const networks = usePublicNetworks(pid, scope)
-  const addrs = (server.data?.server?.addresses ?? {}) as Record<string, Array<{ addr?: string }>>
-  const publicIp = (addrs.public ?? []).map((a) => a.addr).find(Boolean)
-  const privateIp = serverIPs(server).find((ip) => ip !== publicIp)
+  const addrs = serverAddresses(server)
+  const publicIp = addrs.find((a) => a.public)?.addr
+  const privateIp = addrs.find((a) => !a.public)?.addr
   // Loading or failed: "this site gives no public network" would be a guess.
   if (!networks.data) return null
   const offered = canAttach && networks.data.length > 0
@@ -1177,16 +1267,13 @@ function ServerAccess({
     ? "From your browser: More actions → Set password, then More actions → Console (the Serial tab; press Enter for the login prompt)."
     : "From your browser: More actions → Console, with a password set when the server was created."
   return (
-    <Card className="mt-4" data-testid="server-access">
-      <CardHeader>
-        <CardTitle className="text-base">How to reach this server</CardTitle>
-      </CardHeader>
-      <CardContent className="grid gap-2 text-sm">
+    <Panel title="Connect" data-testid="server-access">
+      <div className="grid gap-3 text-sm">
+        {publicIp || privateIp ? <CommandLine command={`ssh <user>@${publicIp ?? privateIp}`} /> : null}
         {publicIp ? (
           <p>
-            Over SSH from the internet: <span className="font-mono">ssh &lt;user&gt;@{publicIp}</span>, when one of its
-            security groups allows TCP 22 from your address. The user is the image's default (for example{" "}
-            <span className="font-mono">ubuntu</span>).
+            Over SSH from the internet, when one of its security groups allows TCP 22 from your address. The user is
+            the image's default (for example <span className="font-mono">ubuntu</span>).
           </p>
         ) : offered ? (
           <p>
@@ -1201,12 +1288,14 @@ function ServerAccess({
         )}
         {!publicIp && (
           <p className="text-muted-foreground">
-            From another server on the same network: <span className="font-mono">ssh &lt;user&gt;@{privateIp ?? "<private address>"}</span>.
+            {privateIp
+              ? "The command above works from another server on the same network."
+              : "From another server on the same network, SSH to its private address once it has one."}
           </p>
         )}
         <p className="text-muted-foreground">{consoleWay}</p>
-      </CardContent>
-    </Card>
+      </div>
+    </Panel>
   )
 }
 
@@ -1219,8 +1308,7 @@ function PublicIpCard({
   const networks = usePublicNetworks(pid, scope)
   const [networkId, setNetworkId] = useState("")
   const [reboot, setReboot] = useState(false)
-  const addrs = (server.data?.server?.addresses ?? {}) as Record<string, Array<{ addr?: string }>>
-  const publicIps = (addrs.public ?? []).map((a) => a.addr).filter(Boolean) as string[]
+  const publicIps = serverAddresses(server).filter((a) => a.public).map((a) => a.addr)
   const change = useMutation({
     mutationFn: (p: { action: string; networkId?: string }) =>
       actionFetch(pid, resourceId, scope, p.action, p.networkId ? { networkId: p.networkId } : {}),
@@ -1234,16 +1322,19 @@ function PublicIpCard({
   })
   const rows = networks.data ?? []
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base">
-          <Globe className="size-4" /> Public IP
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="grid gap-3 text-sm">
+    <Panel title="Public IP">
+      <div className="grid gap-3 text-sm">
         {publicIps.length ? (
           <div className="flex flex-wrap items-center gap-3">
-            <span className="font-mono">{publicIps.join(", ")}</span>
+            <Globe className="size-4 text-muted-foreground" aria-hidden="true" />
+            <span className="grid gap-0.5 font-mono">
+              {publicIps.map((ip) => (
+                <span key={ip} className="flex items-center gap-1.5">
+                  {ip}
+                  <CopyButton value={ip} label={ip} />
+                </span>
+              ))}
+            </span>
             <Button
               variant="outline"
               size="sm"
@@ -1285,8 +1376,8 @@ function PublicIpCard({
             Reboot the server for the guest to pick up the change. The public NIC takes the default route.
           </p>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </Panel>
   )
 }
 
@@ -1331,7 +1422,7 @@ function BackupsTab({ pid, resourceId, scope }: { pid: string; resourceId: strin
       {backups.isLoading ? (
         <Skeleton className="h-40" />
       ) : !rows.length ? (
-        <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+        <p className="border border-dashed p-6 text-center text-sm text-muted-foreground">
           No backups of this server yet.
         </p>
       ) : (
@@ -1351,7 +1442,7 @@ function BackupsTab({ pid, resourceId, scope }: { pid: string; resourceId: strin
                     {b.createdAt ? new Date(b.createdAt * 1000).toLocaleString() : "—"}
                   </TableCell>
                   <TableCell className="text-sm tabular-nums text-muted-foreground">
-                    {((b.sizeBytes ?? 0) / 1073741824).toFixed(2)} GB
+                    {fmtBytes(b.sizeBytes ?? 0)}
                   </TableCell>
                   <TableCell className="text-right">
                     <Button variant="ghost" size="sm" disabled={run.isPending} onClick={() => setPending({ action: "RESTORE_BACKUP", id: b.id })}>
@@ -1458,7 +1549,7 @@ function DiskSnapshotsTab({ pid, resourceId, scope }: { pid: string; resourceId:
       {snaps.isLoading ? (
         <Skeleton className="h-40" />
       ) : !rows.length ? (
-        <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+        <p className="border border-dashed p-6 text-center text-sm text-muted-foreground">
           No snapshots of this server yet.
         </p>
       ) : (
@@ -1592,7 +1683,7 @@ function SnapshotsTab({
       {snaps.isLoading ? (
         <Skeleton className="h-40" />
       ) : !rows.length ? (
-        <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+        <p className="border border-dashed p-6 text-center text-sm text-muted-foreground">
           No images made from this server yet.
         </p>
       ) : (
@@ -1617,7 +1708,7 @@ function SnapshotsTab({
                       <StatusBadge status={img.status as string} />
                     </TableCell>
                     <TableCell className="text-sm text-muted-foreground">
-                      {size ? `${(size / 1073741824).toFixed(2)} GB` : "—"}
+                      {size ? fmtBytes(size) : "—"}
                     </TableCell>
                     <TableCell className="text-sm text-muted-foreground">
                       {timeAgo(im.info?.createdAt ?? im.createdAt ?? (img.created_at as string))}
@@ -1668,7 +1759,7 @@ function ConsoleLog({ pid, resourceId }: { pid: string; resourceId: string }) {
         {logs.data?.result ? (
           // Terminal look via tokens: inverted foreground/background reads as a
           // dark console in light mode and a deep panel in dark mode.
-          <pre className="mt-4 max-h-96 overflow-auto rounded-lg bg-foreground/95 p-4 font-mono text-xs leading-relaxed text-background">
+          <pre className="mt-4 max-h-96 overflow-auto bg-foreground/95 p-4 font-mono text-xs leading-relaxed text-background">
             {String(logs.data.result)}
           </pre>
         ) : null}

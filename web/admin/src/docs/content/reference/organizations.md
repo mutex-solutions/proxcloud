@@ -104,9 +104,11 @@ Updates an organization. **Partial update:** only fields present in the body ove
 | `description` | string | no | New description. |
 | `billing_profile_id` | string | no | New billing profile id. |
 
+A new `billing_profile_id` moves every project of the organization that has no billing profile of its own. Each is settled on both profiles, as a project move is: the profile left is charged up to the change, and the profile joined starts billing from it. When the new profile is not active yet (`NEW` or `SUSPENDED`), or the field is empty, a project that holds anything billable refuses the change (`409`), and an `ENABLED` project that holds nothing is disabled.
+
 Response `200`: `{ "data": { ...organization } }`.
 
-Errors: `404 NOT_FOUND`, `400 BAD_REQUEST`.
+Errors: `404 NOT_FOUND`, `400 BAD_REQUEST`, `409 CONFLICT` (a project would go unbilled; the message names it), `503 SERVICE_UNAVAILABLE` (a provider of a project cannot say what the project runs there).
 
 ## GET /admin-api/v1/organizations/{id}/members
 

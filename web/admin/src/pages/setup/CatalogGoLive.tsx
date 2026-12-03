@@ -120,7 +120,7 @@ export function CatalogStep({ step, serviceId }: { step?: SetupStep; serviceId: 
       {defaults.data ? (
         <ul className="grid grid-cols-1 gap-3" aria-label="Defaults">
           {defaults.data.items.map((it) => (
-            <li key={it.id} className="grid grid-cols-1 gap-2 rounded-lg border p-3">
+            <li key={it.id} className="grid grid-cols-1 gap-2 border p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 {it.state === "todo" ? (
                   <label className="flex items-center gap-2 text-sm font-medium">
@@ -140,7 +140,7 @@ export function CatalogStep({ step, serviceId }: { step?: SetupStep; serviceId: 
       ) : null}
 
       {withPlan ? (
-        <label className="flex items-start gap-2 rounded-lg border border-amber-500/40 p-3 text-sm">
+        <label className="flex items-start gap-2 border border-warning/40 p-3 text-sm">
           <Checkbox className="mt-0.5" checked={ratesOK} onCheckedChange={(on) => setRatesOK(on === true)} />
           <span>
             I reviewed these rates. The plan is created enabled: every resource it matches is billed at them in{" "}

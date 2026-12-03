@@ -96,26 +96,68 @@ type Job struct {
 type Scheduler struct {
 	c    *cron.Cron
 	lock *lock.ShedLock
+	// base is the parent of every run's context: Shutdown cancels it, so a job that is running when the process is
+	// told to stop is told too.
+	base   context.Context
+	cancel context.CancelFunc
 }
 
 func New(l *lock.ShedLock) *Scheduler {
-	return &Scheduler{c: cron.New(cron.WithSeconds()), lock: l}
+	base, cancel := context.WithCancel(context.Background())
+	return &Scheduler{c: cron.New(cron.WithSeconds()), lock: l, base: base, cancel: cancel}
 }
 
 // Register schedules a job; each fire runs under its distributed lock (skipped on a fleet-mate).
 func (s *Scheduler) Register(j Job) error {
 	_, err := s.c.AddFunc(j.Spec, func() {
-		_, _ = s.RunLocked(context.Background(), j.Name, j.AtMostFor, j.AtLeastFor, time.Now().UTC(), j.Fn)
+		_, _ = s.RunLocked(s.base, j.Name, j.AtMostFor, j.AtLeastFor, s.lock.Now(s.base), j.Fn)
 	})
 	return err
 }
 
 func (s *Scheduler) Start() { s.c.Start() }
-func (s *Scheduler) Stop()  { s.c.Stop() }
+
+// Stop stops the cron and cancels the runs in progress without waiting for them.
+func (s *Scheduler) Stop() {
+	s.c.Stop()
+	s.cancel()
+}
+
+// Shutdown stops the cron, lets the runs in progress finish until ctx ends, then cancels what still runs and waits
+// a little for it to return. It reports whether every run had ended.
+func (s *Scheduler) Shutdown(ctx context.Context) bool {
+	done := s.c.Stop().Done() // closed once no job function is running
+	select {
+	case <-done:
+		s.cancel()
+		return true
+	case <-ctx.Done():
+	}
+	s.cancel()
+	select {
+	case <-done:
+		return true
+	case <-time.After(cancelWait):
+		return false
+	}
+}
+
+// cancelWait is how long Shutdown waits for a cancelled run to return.
+var cancelWait = 10 * time.Second
+
+// runTimeout is how long one run may take: the lock's ceiling less a margin. Past atMostFor the lock is anyone's,
+// and a second pod starts the same job beside this one; a run that ends before it never shares its work.
+func runTimeout(atMostFor time.Duration) time.Duration {
+	margin := min(10*time.Second, atMostFor/10)
+	return atMostFor - margin
+}
 
 // RunLocked acquires the job's distributed lock, runs fn iff acquired, then releases honouring
 // atLeastFor. Returns whether fn ran. Exposed (with an injected `now`) so the lock guard is
 // deterministically testable without the cron clock.
+//
+// fn gets a context of its own that ends at runTimeout(atMostFor), or with ctx: a job has to pass it to everything
+// it waits on. A run that is cut off logs a warning with the job's name; the lock is released either way.
 //
 // fn runs panic-guarded: a panicking job must not take down the process (robfig/cron
 // does not recover, so an unguarded panic in any job crashes the whole API pod) — it is
@@ -125,8 +167,25 @@ func (s *Scheduler) RunLocked(ctx context.Context, name string, atMostFor, atLea
 	if err != nil || !ok {
 		return false, err
 	}
-	defer func() { _ = s.lock.Unlock(ctx, name, atLeastFor, now, time.Now().UTC()) }()
-	runRecovered(ctx, name, fn)
+	// The release must go through when the run's context is over: that is when it matters most.
+	defer func() {
+		_ = s.lock.Unlock(context.WithoutCancel(ctx), name, atLeastFor, now, s.lock.Now(context.WithoutCancel(ctx)))
+	}()
+	runCtx := ctx
+	if atMostFor > 0 {
+		var cancel context.CancelFunc
+		runCtx, cancel = context.WithTimeout(ctx, runTimeout(atMostFor))
+		defer cancel()
+	}
+	started := time.Now()
+	runRecovered(runCtx, name, fn)
+	switch {
+	case ctx.Err() != nil:
+		slog.Warn("scheduled job cancelled: the process is stopping", "job", name, "ran", time.Since(started).Round(time.Second))
+	case runCtx.Err() != nil:
+		slog.Warn("scheduled job hit its time limit and was cancelled; what it did not get to waits for its next run",
+			"job", name, "limit", runTimeout(atMostFor), "atMostFor", atMostFor)
+	}
 	return true, nil
 }
 

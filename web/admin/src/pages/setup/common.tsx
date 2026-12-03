@@ -114,7 +114,7 @@ export function CheckRows({ checks }: { checks?: PVECheck[] }) {
 export function CopyBlock({ text, label }: { text: string; label: string }) {
   return (
     <div className="relative min-w-0">
-      <pre className="max-h-96 overflow-auto rounded-lg border bg-muted/40 p-3 pr-12 font-mono text-xs whitespace-pre" aria-label={label} tabIndex={0}>
+      <pre className="max-h-96 overflow-auto border bg-muted/40 p-3 pr-12 font-mono text-xs whitespace-pre" aria-label={label} tabIndex={0}>
         {text}
       </pre>
       <Button

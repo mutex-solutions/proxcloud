@@ -255,7 +255,7 @@ export default function BankTransfersPage() {
       />
 
       {integrations.isError ? (
-        <div className="rounded-lg border bg-muted/40 p-4 text-sm text-muted-foreground">
+        <div className="border bg-muted/40 p-4 text-sm text-muted-foreground">
           {(integrations.error as Error).message}
         </div>
       ) : !integrations.isLoading && !gw ? (

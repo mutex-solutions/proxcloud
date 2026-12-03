@@ -22,7 +22,7 @@ export function EmptyState({
   action?: ReactNode
 }) {
   return (
-    <Empty className="border border-dashed">
+    <Empty className="border border-dashed border-border-strong/50">
       <EmptyHeader>
         {Icon ? (
           <EmptyMedia variant="icon">

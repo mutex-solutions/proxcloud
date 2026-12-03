@@ -11,7 +11,7 @@ import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog"
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -20,7 +20,7 @@ import {
 } from "@/components/ui/select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { apiFetch } from "@/lib/api"
-import { fmtDateTime } from "@/lib/format"
+import { fmtDateTime, roleLabel } from "@/lib/format"
 import { useProject, useProjectId } from "@/lib/hooks"
 import type { Organization } from "@/lib/types"
 
@@ -116,6 +116,8 @@ export default function MembersPage() {
   const [addOpen, setAddOpen] = useState(false)
   const [addEmail, setAddEmail] = useState("")
   const [addRole, setAddRole] = useState("MEMBER")
+  // The organization invitation just made on a site without mail: the dialog stays open to hand over its link.
+  const [orgCreated, setOrgCreated] = useState<PendingInvite | null>(null)
   const [removing, setRemoving] = useState<Member | null>(null)
   const [pmAddOpen, setPmAddOpen] = useState(false)
   const [pmSub, setPmSub] = useState("")
@@ -161,22 +163,30 @@ export default function MembersPage() {
   }
 
   const addMember = useMutation({
-    // POST /organizations/{id}/member {email, role} — the user must already exist;
-    // omitted projectIds → the member is propagated onto all org projects.
+    // POST /organizations/{id}/member {email, role} → 202 with an invitation, the same answer for any
+    // address. The person joins (and gets every org project, projectIds omitted) when they accept.
     mutationFn: () =>
-      apiFetch(`/organizations/${org?.id}/member`, {
+      apiFetch<PendingInvite | undefined>(`/organizations/${org?.id}/member`, {
         method: "POST",
         body: { email: addEmail.trim(), role: addRole },
       }),
-    onSuccess: () => {
-      toast.success(`${addEmail.trim()} added to the organization`)
-      setAddOpen(false)
-      setAddEmail("")
-      invalidateOrg()
-      invalidateProject()
+    onSuccess: (inv) => {
+      if (inv?.inviteUrl && !inv.mailConfigured) {
+        setOrgCreated(inv)
+        return
+      }
+      toast.success(`Invitation sent to ${addEmail.trim()}`)
+      closeAdd(false)
     },
     onError: (e: Error) => toast.error(e.message),
   })
+  const closeAdd = (open: boolean) => {
+    setAddOpen(open)
+    if (!open) {
+      setOrgCreated(null)
+      setAddEmail("")
+    }
+  }
 
   const changeRole = useMutation({
     // PUT /organizations/{id}/member/{sub}/role {role}.
@@ -262,14 +272,8 @@ export default function MembersPage() {
         header: sortableHeader("Email"),
         cell: ({ getValue }) => <span className="text-sm">{getValue() || "—"}</span>,
       },
-      {
-        id: "sub",
-        accessorFn: (m) => m.sub,
-        header: "Subject",
-        cell: ({ getValue }) => (
-          <span className="font-mono text-xs text-muted-foreground">{getValue()}</span>
-        ),
-      },
+      // A member is a name and an email. Their user ID is for support and the API: it is copied from
+      // the row's menu, not read in a column.
       {
         id: "role",
         accessorFn: (m) => m.role ?? "",
@@ -288,7 +292,7 @@ export default function MembersPage() {
               <SelectContent>
                 {roleNames.map((r) => (
                   <SelectItem key={r} value={r}>
-                    {r}
+                    {roleLabel(r)}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -311,6 +315,19 @@ export default function MembersPage() {
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
+                  <DropdownMenuItem
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(m.sub)
+                        toast.success("User ID copied")
+                      } catch {
+                        toast.error(`Couldn't copy. Select and copy it: ${m.sub}`, { duration: 30000 })
+                      }
+                    }}
+                  >
+                    <Copy className="size-4" /> Copy user ID
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
                   <DropdownMenuItem variant="destructive" onClick={() => setRemoving(m)}>
                     <Trash2 className="size-4" /> Remove
                   </DropdownMenuItem>
@@ -357,8 +374,8 @@ export default function MembersPage() {
                 <SelectValue placeholder="Set role" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="MEMBER">MEMBER</SelectItem>
-                <SelectItem value="OWNER">OWNER</SelectItem>
+                <SelectItem value="MEMBER">{roleLabel("MEMBER")}</SelectItem>
+                <SelectItem value="OWNER">{roleLabel("OWNER")}</SelectItem>
               </SelectContent>
             </Select>
           )
@@ -405,7 +422,7 @@ export default function MembersPage() {
               <Mail className="size-4" /> Invite by email
             </Button>
             <Button size="sm" onClick={() => setAddOpen(true)} disabled={!org}>
-              <UserPlus className="size-4" /> Add existing user
+              <UserPlus className="size-4" /> Invite to organization
             </Button>
           </>
         }
@@ -467,16 +484,16 @@ export default function MembersPage() {
           </p>
         </div>
         {pending.data && !pending.data.mailConfigured ? (
-          <p className="mb-3 rounded-md border bg-muted/50 px-3 py-2 text-sm" data-testid="no-mail-notice">
+          <p className="mb-3 border bg-muted/50 px-3 py-2 text-sm" data-testid="no-mail-notice">
             {NO_MAIL}
           </p>
         ) : null}
         {pending.isLoading ? null : pending.error ? (
           <p className="text-sm text-muted-foreground">{(pending.error as Error).message}</p>
         ) : !pending.data?.invites?.length ? (
-          <p className="rounded-xl border border-dashed p-6 text-center text-sm text-muted-foreground">No pending invitations.</p>
+          <p className="border border-dashed p-6 text-center text-sm text-muted-foreground">No pending invitations.</p>
         ) : (
-          <div className="overflow-hidden rounded-xl border bg-card">
+          <div className="overflow-hidden border bg-card">
             <Table>
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
@@ -522,7 +539,7 @@ export default function MembersPage() {
                 The invitation for <span className="font-medium">{created.email}</span> is made, but no email was sent.{" "}
                 {NO_MAIL}
               </p>
-              <div className="flex items-center gap-2 rounded-md bg-muted p-2 font-mono text-xs break-all">
+              <div className="flex items-center gap-2 bg-muted p-2 font-mono text-xs break-all">
                 <span className="flex-1">{created.inviteUrl}</span>
               </div>
             </div>
@@ -578,50 +595,72 @@ export default function MembersPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Add existing user directly to the organization (no email round-trip). */}
-      <Dialog open={addOpen} onOpenChange={setAddOpen}>
+      {/* Invite to the organization with a role: the person joins it and its projects when they accept. */}
+      <Dialog open={addOpen} onOpenChange={closeAdd}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Add existing user</DialogTitle>
+            <DialogTitle>Invite to organization</DialogTitle>
             <DialogDescription>
-              Add a user who already has an account to this organization and its projects.
+              Invite someone to this organization and its projects with a role. They join when they accept, signed in
+              with this email address, which their account must have verified. The invite expires in 7 days.
             </DialogDescription>
           </DialogHeader>
-          <div className="grid gap-4">
-            <div>
-              <Label className="mb-1.5 block" htmlFor="add-member-email">Email</Label>
-              <Input
-                id="add-member-email"
-                type="email"
-                autoComplete="email"
-                placeholder="teammate@example.com"
-                value={addEmail}
-                onChange={(e) => setAddEmail(e.target.value)}
-              />
+          {orgCreated ? (
+            <div className="grid gap-3" data-testid="org-invite-link">
+              <p className="text-sm">
+                The invitation for <span className="font-medium">{orgCreated.email}</span> is made, but no email was
+                sent. {NO_MAIL}
+              </p>
+              <div className="flex items-center gap-2 bg-muted p-2 font-mono text-xs break-all">
+                <span className="flex-1">{orgCreated.inviteUrl}</span>
+              </div>
             </div>
-            <div>
-              <Label className="mb-1.5 block" htmlFor="add-member-role">Role</Label>
-              <Select value={addRole} onValueChange={setAddRole}>
-                <SelectTrigger id="add-member-role" className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {roleNames.map((r) => (
-                    <SelectItem key={r} value={r}>
-                      {r}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+          ) : (
+            <div className="grid gap-4">
+              <div>
+                <Label className="mb-1.5 block" htmlFor="add-member-email">Email</Label>
+                <Input
+                  id="add-member-email"
+                  type="email"
+                  autoComplete="email"
+                  placeholder="teammate@example.com"
+                  value={addEmail}
+                  onChange={(e) => setAddEmail(e.target.value)}
+                />
+              </div>
+              <div>
+                <Label className="mb-1.5 block" htmlFor="add-member-role">Role</Label>
+                <Select value={addRole} onValueChange={setAddRole}>
+                  <SelectTrigger id="add-member-role" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {roleNames.map((r) => (
+                      <SelectItem key={r} value={r}>
+                        {roleLabel(r)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
-          </div>
+          )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setAddOpen(false)}>
-              Cancel
-            </Button>
-            <Button onClick={() => addMember.mutate()} disabled={!addEmail.trim() || addMember.isPending}>
-              {addMember.isPending ? "Adding…" : "Add member"}
-            </Button>
+            {orgCreated ? (
+              <>
+                {orgCreated.inviteUrl ? <CopyLink url={orgCreated.inviteUrl} /> : null}
+                <Button onClick={() => closeAdd(false)}>Done</Button>
+              </>
+            ) : (
+              <>
+                <Button variant="outline" onClick={() => closeAdd(false)}>
+                  Cancel
+                </Button>
+                <Button onClick={() => addMember.mutate()} disabled={!addEmail.trim() || addMember.isPending}>
+                  {addMember.isPending ? "Inviting…" : "Send invite"}
+                </Button>
+              </>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -685,8 +724,8 @@ export default function MembersPage() {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="MEMBER">MEMBER</SelectItem>
-                  <SelectItem value="OWNER">OWNER</SelectItem>
+                  <SelectItem value="MEMBER">{roleLabel("MEMBER")}</SelectItem>
+                  <SelectItem value="OWNER">{roleLabel("OWNER")}</SelectItem>
                 </SelectContent>
               </Select>
             </div>

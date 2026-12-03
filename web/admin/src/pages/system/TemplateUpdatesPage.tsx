@@ -404,7 +404,7 @@ function VMTab({ rows, loading, canManage, enabled, onUpdate, onPublishAll }: {
                       </div>
                     )}
                     {!!r.skipped?.length && (
-                      <div className="text-xs text-amber-600" title={r.skipped.map((s) => `${s.tag}: ${s.reason}`).join("\n")}>
+                      <div className="text-xs text-warning-text" title={r.skipped.map((s) => `${s.tag}: ${s.reason}`).join("\n")}>
                         {r.skipped.length} newer tag(s) refused by contract checks
                       </div>
                     )}
@@ -906,7 +906,7 @@ function SandboxTab({ rows, loading, state, enabled, canManage, onUpdate, onRoll
                       </TableCell>
                       <TableCell className="text-xs">
                         {j.code ? <code>{j.code}</code> : null} {j.message}
-                        {j.warnings?.map((w) => <div key={w} className="text-amber-600">{w}</div>)}
+                        {j.warnings?.map((w) => <div key={w} className="text-warning-text">{w}</div>)}
                       </TableCell>
                     </TableRow>
                   )
@@ -1041,7 +1041,7 @@ function HistoryTab({ data, loading }: { data?: History; loading: boolean }) {
                     </TableCell>
                     <TableCell className="text-xs">
                       {r.message}
-                      {r.warnings?.map((w) => <div key={w} className="text-amber-600">{w}</div>)}
+                      {r.warnings?.map((w) => <div key={w} className="text-warning-text">{w}</div>)}
                     </TableCell>
                   </TableRow>
                 )
@@ -1130,13 +1130,13 @@ function ImportedTab({ data, loading, canManage, onAction }: {
                           }}>{t.versionsMapLine}</Button>
                         </div>
                       )}
-                      {t.warnings?.map((w) => <div key={w} className="text-xs text-amber-600">{w}</div>)}
+                      {t.warnings?.map((w) => <div key={w} className="text-xs text-warning-text">{w}</div>)}
                     </TableCell>
                     <TableCell className="text-xs">
                       {!t.smoke ? (
                         <span className="text-muted-foreground">not run</span>
                       ) : !t.smoke.jobId ? (
-                        <span className="text-amber-600" title={t.smoke.message}>not started: {t.smoke.code}</span>
+                        <span className="text-warning-text" title={t.smoke.message}>not started: {t.smoke.code}</span>
                       ) : (
                         <>
                           <div>
@@ -1230,14 +1230,14 @@ function LifecycleDialog({ kind, t, onClose, onDone }: { kind: "smoke" | "publis
                   <TableCell><Badge variant={p.status === "withdrawn" ? "secondary" : "destructive"}>{p.status}</Badge></TableCell>
                   <TableCell className="text-xs">
                     {p.changed.length > 0 && <div>changed VM {p.changed.join(", ")}</div>}
-                    {p.remaining.length > 0 ? <div>still published on the line: VM {p.remaining.join(", ")}</div> : <div className="text-amber-600">no published version of {t.slug} left</div>}
+                    {p.remaining.length > 0 ? <div>still published on the line: VM {p.remaining.join(", ")}</div> : <div className="text-warning-text">no published version of {t.slug} left</div>}
                     {p.versionsMapLine && (
                       <Button size="sm" variant="link" className="h-auto p-0 font-mono text-xs" onClick={() => {
                         void navigator.clipboard?.writeText(p.versionsMapLine!)
                         toast.success("Version-map line copied")
                       }}>{p.versionsMapLine}</Button>
                     )}
-                    {p.warnings?.map((w) => <div key={w} className="text-amber-600">{w}</div>)}
+                    {p.warnings?.map((w) => <div key={w} className="text-warning-text">{w}</div>)}
                   </TableCell>
                 </TableRow>
               ))}
@@ -1349,7 +1349,7 @@ function SmokeHistory({ smokes }: { smokes?: SmokeReceipt[] }) {
                   {s.result ? <Badge variant={s.result === "PASS" ? "secondary" : "destructive"}>{s.result}</Badge> : <Badge variant="outline">{s.step}</Badge>}
                   {s.code && <span className="ml-1 font-mono">{s.code}</span>}
                   {s.result === "FAIL" && s.message && <div className="text-muted-foreground">{s.message}</div>}
-                  {s.warnings?.map((w) => <div key={w} className="text-amber-600">{w}</div>)}
+                  {s.warnings?.map((w) => <div key={w} className="text-warning-text">{w}</div>)}
                 </TableCell>
                 <TableCell className="text-xs text-muted-foreground">
                   {s.checks?.osPrettyName && <div>{s.checks.osPrettyName}</div>}

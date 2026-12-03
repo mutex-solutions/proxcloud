@@ -16,9 +16,10 @@ import (
 const collectionName = "shedLock"
 
 type ShedLock struct {
-	db   *pgdoc.DB
-	col  *pgdoc.Store
-	host string
+	db    *pgdoc.DB
+	col   *pgdoc.Store
+	host  string
+	clock *dbClock
 }
 
 func New(db *pgdoc.DB) *ShedLock {
@@ -26,7 +27,60 @@ func New(db *pgdoc.DB) *ShedLock {
 	if h == "" {
 		h = "proxcloud"
 	}
-	return &ShedLock{db: db, col: db.C(collectionName), host: h}
+	return &ShedLock{db: db, col: db.C(collectionName), host: h, clock: clockOf(db)}
+}
+
+// dbClock is the difference between a database's clock and this process's, measured now and then. One per database
+// and process: every ShedLock of the process reads the same clock, so a lock one of them releases "now" is free for
+// the next one a microsecond later, as it was when they all read the process's own clock.
+type dbClock struct {
+	mu       sync.Mutex
+	offset   time.Duration // the database's clock minus this process's
+	askedAt  time.Time
+	measured bool
+}
+
+var clocks sync.Map // *pgdoc.DB -> *dbClock
+
+func clockOf(db *pgdoc.DB) *dbClock {
+	c, _ := clocks.LoadOrStore(db, &dbClock{})
+	return c.(*dbClock)
+}
+
+const (
+	// clockRefresh is how often the difference to the database's clock is measured again.
+	clockRefresh = time.Minute
+	// clockJitter is the change of the difference that is taken for noise of the measurement (a round trip) and
+	// not applied: a clock that moved back by it would find a lock just released still held.
+	clockJitter = 50 * time.Millisecond
+)
+
+// Now is the time on the database's clock: this process's clock plus the difference measured against the database
+// at most clockRefresh ago. Every pod compares lockUntil with the time it passes to Lock, so two pods whose clocks
+// differ by more than a lock's length could hold one lock together, or lock each other out; on the database's clock
+// they agree. A database that cannot be asked leaves the last difference in place (zero at first): the process's
+// own clock, as before.
+func (l *ShedLock) Now(ctx context.Context) time.Time {
+	c := l.clock
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if l.db != nil && l.db.Pool != nil && time.Since(c.askedAt) >= clockRefresh {
+		qctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		var dbNow time.Time
+		before := time.Now()
+		err := l.db.Pool.QueryRow(qctx, "SELECT clock_timestamp()").Scan(&dbNow)
+		cancel()
+		c.askedAt = time.Now()
+		if err == nil {
+			took := time.Since(before)
+			if offset := dbNow.Sub(before.Add(took / 2)); !c.measured || (offset-c.offset).Abs() > clockJitter {
+				c.offset, c.measured = offset, true
+			}
+		} else {
+			c.askedAt = c.askedAt.Add(-clockRefresh + 5*time.Second) // ask again soon, not on every call
+		}
+	}
+	return time.Now().UTC().Add(c.offset)
 }
 
 // Lock tries to acquire the named lock for up to atMostFor (the safety ceiling if the holder
@@ -66,14 +120,14 @@ func (l *ShedLock) Wait(ctx context.Context, name string, atMostFor, wait time.D
 	if err != nil || !ok {
 		return nil, false, err
 	}
-	return func() { _ = l.Unlock(context.WithoutCancel(ctx), name, 0, at, time.Now().UTC()) }, true, nil
+	return func() { _ = l.Unlock(context.WithoutCancel(ctx), name, 0, at, l.Now(ctx)) }, true, nil
 }
 
 // waitLock is Lock retried for up to wait; at is the acquisition, which Unlock and the extends of Hold name.
 func (l *ShedLock) waitLock(ctx context.Context, name string, atMostFor, wait time.Duration) (at time.Time, acquired bool, err error) {
 	const step = 500 * time.Millisecond
 	for left := wait; ; left -= step {
-		now := time.Now().UTC()
+		now := l.Now(ctx)
 		ok, err := l.Lock(ctx, name, atMostFor, now)
 		if err != nil || ok {
 			return now, ok, err
@@ -116,7 +170,7 @@ func (l *ShedLock) Hold(ctx context.Context, name string, lease, wait time.Durat
 			case <-tick.C:
 			}
 			owned, err := l.col.SetFieldsOne(ctx, pgdoc.M{"_id": name, "lockedBy": l.host, "lockedAt": acquisition(at)},
-				pgdoc.M{"lockUntil": time.Now().UTC().Add(lease)}, nil)
+				pgdoc.M{"lockUntil": l.Now(ctx).Add(lease)}, nil)
 			if err != nil {
 				slog.Warn("lock: extend a held lock, tried again", "lock", name, "err", err)
 			} else if !owned { // it expired and someone took it: nothing left to extend
@@ -130,7 +184,7 @@ func (l *ShedLock) Hold(ctx context.Context, name string, lease, wait time.Durat
 		once.Do(func() {
 			close(stop)
 			<-done
-			_ = l.Unlock(context.WithoutCancel(ctx), name, 0, at, time.Now().UTC())
+			_ = l.Unlock(context.WithoutCancel(ctx), name, 0, at, l.Now(ctx))
 		})
 	}, true, nil
 }

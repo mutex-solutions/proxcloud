@@ -153,6 +153,23 @@ type FunctionGate struct {
 // SetFunctionGate wires the inputs of the function gate (cmd/api).
 func (h *Handler) SetFunctionGate(g FunctionGate) { h.functionGate = g }
 
+// SetFunctionFloors wires the stamp of a lowered floor on a provider's running functions
+// (project.Handler.LowerFunctionFloors in cmd/api).
+func (h *Handler) SetFunctionFloors(f func(ctx context.Context, providerID string, was, next sandbox.FunctionsConfig) error) {
+	h.lowerFunctionFloors = f
+}
+
+// functionsBlock is a sandbox provider doc's functions block as the portal runs it (defaults applied); false for any
+// other provider.
+func functionsBlock(doc pgdoc.M) (sandbox.FunctionsConfig, bool) {
+	cfg, _ := doc["config"].(map[string]any)
+	es := externalservice.ExternalService{Config: cfg}
+	if !es.IsSandbox() {
+		return sandbox.FunctionsConfig{}, false
+	}
+	return es.SandboxConfig().WithDefaults().Functions, true
+}
+
 // The function rows of the release check. Their names start with "function": they decide whether
 // config.sandbox.functions.enabled is accepted, never whether the provider goes live for sandboxes.
 const (

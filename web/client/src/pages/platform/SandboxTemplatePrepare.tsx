@@ -58,7 +58,7 @@ export function SandboxTemplatePrepare({ pid, template, capabilities, onClose, o
             : !capabilities.warmingEnabled ? <p className="text-sm text-muted-foreground">Image preparation is disabled at this location.</p>
               : !template.ready ? <p className="text-sm text-muted-foreground">This template has no ready artifact. Wait for a successful build or import before preparing it.</p>
                 : coverage.isLoading ? <p className="text-sm text-muted-foreground">Loading coverage…</p> : null}
-          {data && <div className="grid gap-3 rounded-md border p-4">
+          {data && <div className="grid gap-3 border p-4">
             <p className="text-lg font-medium">Coverage: {data.pulled}/{data.total} nodes</p>
             {!data.enabled ? <p className="text-sm text-muted-foreground">Preparation is disabled; coverage is not available.</p>
               : stale ? <p className="text-sm text-muted-foreground">No active preparation, or the preparation has expired. Shown coverage is stale; prepare again to refresh intent.</p>
@@ -70,13 +70,13 @@ export function SandboxTemplatePrepare({ pid, template, capabilities, onClose, o
               <div><dt className="text-muted-foreground">Preparation expires</dt><dd>{data.expiresAt && Date.parse(data.expiresAt) > 0 ? fmtDateTime(data.expiresAt) : "No active preparation"}</dd></div>
             </dl>
           </div>}
-          {coverage.error && <p className="text-sm text-red-700 dark:text-red-400" role="alert">Coverage is unavailable: {coverage.error.message}{data ? " Last known coverage is shown above and may be stale." : ""}</p>}
-          {prepare.error && <p className="text-sm text-red-700 dark:text-red-400" role="alert">{prepare.error.message}</p>}
+          {coverage.error && <p className="text-sm text-destructive-text" role="alert">Coverage is unavailable: {coverage.error.message}{data ? " Last known coverage is shown above and may be stale." : ""}</p>}
+          {prepare.error && <p className="text-sm text-destructive-text" role="alert">{prepare.error.message}</p>}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Close</Button>
           <Button variant="outline" className="transition-colors dark:bg-background dark:text-foreground dark:hover:bg-background dark:hover:text-foreground" disabled={!enabled || coverage.isFetching || prepare.isPending} onClick={() => void coverage.refetch()}><RefreshCw aria-hidden="true" /> Refresh coverage</Button>
-          <Button className="text-black" disabled={!enabled || prepare.isPending || data?.enabled === false} onClick={() => prepare.mutate()}>{prepare.isPending ? "Preparing…" : "Prepare image"}</Button>
+          <Button disabled={!enabled || prepare.isPending || data?.enabled === false} onClick={() => prepare.mutate()}>{prepare.isPending ? "Preparing…" : "Prepare image"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

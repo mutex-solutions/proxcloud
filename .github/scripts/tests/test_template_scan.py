@@ -79,6 +79,8 @@ class TemplateTests(unittest.TestCase):
                 self.assertIn("--ignore-unfixed=false", scan)
                 self.assertEqual(scan[-1], IMAGE_ID)
                 self.assertIn("--expected-image-id", calls[2][0])
+                gate = calls[2][0]
+                self.assertEqual(gate[gate.index("--target") + 1], "template/base")  # scopes NPM_TAR_VEX
 
     def test_invalid_inspect_and_scan_timeout_are_incomplete(self):
         status, calls = self.scan_fixture(inspect_id="unknown")

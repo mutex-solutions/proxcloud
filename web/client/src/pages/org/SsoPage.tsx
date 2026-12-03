@@ -17,6 +17,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { ApiError, apiFetch } from "@/lib/api"
+import { roleLabel } from "@/lib/format"
 import { useProjectId } from "@/lib/hooks"
 import { useOrg } from "./MembersPage"
 import type { OrgRole } from "./RolesPage"
@@ -63,10 +64,11 @@ function grantable(r: OrgRole) {
 function CopyRow({ label, value }: { label: string; value: string }) {
   const [copied, setCopied] = useState(false)
   return (
-    <div>
+    // min-w-0: a grid item is otherwise as wide as the URL, and the page scrolls sideways on a phone.
+    <div className="min-w-0">
       <Label className="text-xs text-muted-foreground">{label}</Label>
       <div className="mt-1 flex items-center gap-2">
-        <code className="min-w-0 flex-1 truncate rounded-md border bg-muted/50 px-2 py-1.5 font-mono text-xs">{value}</code>
+        <code className="min-w-0 flex-1 truncate border bg-muted/50 px-2 py-1.5 font-mono text-xs">{value}</code>
         <Button
           variant="outline"
           size="icon"
@@ -128,7 +130,7 @@ function DomainsCard({ orgId, domains }: { orgId: string; domains: DomainClaim[]
         </p>
       </div>
       {domains.map((d) => (
-        <div key={d.domain} className="flex flex-col gap-3 rounded-md border p-3">
+        <div key={d.domain} className="flex flex-col gap-3 border p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <span className="font-mono text-sm">{d.domain}</span>
@@ -320,7 +322,7 @@ function ProviderForm({ orgId, cfg }: { orgId: string; cfg: SsoConfig }) {
             <Select value={defaultRole} onValueChange={setDefaultRole}>
               <SelectTrigger id="sso-role"><SelectValue /></SelectTrigger>
               <SelectContent>
-                {roleNames.map((r) => <SelectItem key={r} value={r}>{r}</SelectItem>)}
+                {roleNames.map((r) => <SelectItem key={r} value={r}>{roleLabel(r)}</SelectItem>)}
               </SelectContent>
             </Select>
           </div>
@@ -342,7 +344,7 @@ function ProviderForm({ orgId, cfg }: { orgId: string; cfg: SsoConfig }) {
               <Select value={role} onValueChange={(v) => setGroupRows(groupRows.map((row, j) => (j === i ? [row[0], v] : row)))}>
                 <SelectTrigger className="w-48" aria-label="Role for this group"><SelectValue placeholder="Role" /></SelectTrigger>
                 <SelectContent>
-                  {roleNames.map((r) => <SelectItem key={r} value={r}>{r}</SelectItem>)}
+                  {roleNames.map((r) => <SelectItem key={r} value={r}>{roleLabel(r)}</SelectItem>)}
                 </SelectContent>
               </Select>
               <Button
@@ -367,7 +369,7 @@ function ProviderForm({ orgId, cfg }: { orgId: string; cfg: SsoConfig }) {
         <div>
           <h2 className="font-medium">Enforcement</h2>
           <p className="text-sm text-muted-foreground">
-            Require SSO for members and for everyone with a verified domain address. Passwords and API tokens stop working for them.
+            Require SSO for everyone with a verified domain address and everyone your provider signed up. Passwords and API tokens stop working for them. Members with an outside address who never used your provider are not affected.
           </p>
         </div>
         <ToggleRow
