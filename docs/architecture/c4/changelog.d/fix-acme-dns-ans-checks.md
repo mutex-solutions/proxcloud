@@ -1,4 +1,4 @@
-## 2026-12-03: Compose TLS mode `acme-dns-cloudflare` may skip the authoritative name server look-up (deployment, no new element)
+## 2026-12-03: Compose TLS mode `acme-dns-cloudflare` may skip the authoritative name server look-up (#647, deployment, no new element)
 
 **What changed:** no container, component or relation. In the one-host Compose install (`deploy/compose`),
 `traefik-acme-dns-cloudflare` runs with

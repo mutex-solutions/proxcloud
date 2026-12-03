@@ -1,6 +1,6 @@
 ### Added
 
-- **Compose: an install option for a network that answers DNS itself** (`deploy/compose/compose.yaml`,
+- **Compose: an install option for a network that answers DNS itself** (#647, `deploy/compose/compose.yaml`,
   `deploy/compose/proxcloud-up.sh`, `deploy/compose/README.md`). Before Let's Encrypt validates, TLS mode
   `acme-dns-cloudflare` looks the challenge record up at the zone's authoritative name servers, with queries that ask
   for no recursion. On a network that sends every DNS query to a resolver of its own, which refuses such queries, no
