@@ -13,9 +13,13 @@ name: security-scan
 # scan, and passes over a skipped one only when `changes` succeeded and said its inputs are unchanged.
 # The daily run is what finds a new CVE in a target that no pull request touches. A full scan of main
 # that fails blocks no pull request and no tag: job full-scan-issue opens (or comments on) one issue.
+# A merge queue run (merge_group) scans what its group's changes can affect, as a pull request does; it
+# opens no issue (full-scan-issue needs refs/heads/main) and writes no comment (pull_request only).
 on:
   pull_request:
     branches: [main]
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main]
   schedule:
@@ -60,8 +64,8 @@ jobs:
       - id: classify
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         shell: bash
         run: |
           set -euo pipefail
