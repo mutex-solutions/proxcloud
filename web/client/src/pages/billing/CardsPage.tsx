@@ -3,7 +3,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { CreditCard as CreditCardIcon, MoreHorizontal, Plus, Star, Trash2 } from "lucide-react"
-import { PageHeader } from "@/components/layout/PageHeader"
 import { DataTable, sortableHeader } from "@/components/data-table"
 import { EmptyState } from "@/components/empty-state"
 import { Badge } from "@/components/ui/badge"
@@ -19,6 +18,7 @@ import { apiFetch } from "@/lib/api"
 import { fmtDate, fmtMoney } from "@/lib/format"
 import { useBillingSummary, useProjectId } from "@/lib/hooks"
 import type { CreditCard, Gateway } from "@/lib/types"
+import { BillingSection } from "./BillingLayout"
 import {
   GatewaySelect, cardGateways, defaultGatewayId, errMsg, gatewaySlug, useCardElement,
 } from "./NewCardDepositDialog"
@@ -89,7 +89,7 @@ export default function CardsPage() {
           const c = row.original
           return (
             <span className="flex items-center gap-3">
-              <span className="flex h-7 w-10 shrink-0 items-center justify-center rounded-md border bg-muted/50">
+              <span className="flex h-7 w-10 shrink-0 items-center justify-center border bg-muted/50">
                 <CreditCardIcon className="size-4 text-muted-foreground" aria-hidden="true" />
               </span>
               <span className="font-mono text-sm tracking-wider tabular-nums">{c.panMasked ?? c.id}</span>
@@ -151,17 +151,15 @@ export default function CardsPage() {
   )
 
   return (
-    <>
-      <PageHeader
-        title="Cards"
-        eyebrow="Billing"
-        description="Saved payment cards on this billing profile."
-        actions={
-          <Button size="sm" onClick={() => setAddOpen(true)} disabled={!bp || !cardGws.length}>
-            <Plus className="size-4" /> Add card
-          </Button>
-        }
-      />
+    <BillingSection
+      title="Cards"
+      description="Saved payment cards on this billing profile."
+      actions={
+        <Button size="sm" onClick={() => setAddOpen(true)} disabled={!bp || !cardGws.length}>
+          <Plus className="size-4" /> Add card
+        </Button>
+      }
+    >
 
       {isLoading || !bp ? (
         <Skeleton className="h-64" />
@@ -220,7 +218,7 @@ export default function CardsPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </>
+    </BillingSection>
   )
 }
 
@@ -321,7 +319,7 @@ function AddCardDialog({
           </DialogDescription>
         </DialogHeader>
         <GatewaySelect gateways={gateways} value={gwId} onChange={setGwId} disabled={saving} />
-        <div className="rounded-md border bg-muted/30 p-3">
+        <div className="border bg-muted/30 p-3">
           <div ref={el.mountRef} />
         </div>
         {shownError ? <p className="text-sm text-destructive">{shownError}</p> : null}

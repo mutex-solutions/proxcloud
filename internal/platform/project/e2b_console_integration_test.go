@@ -59,6 +59,14 @@ func consoleSessionFixture(t *testing.T) (*Handler, context.Context, chi.Router)
 			t.Fatal(err)
 		}
 	}
+	// A project membership counts only for a member of the project's organization. The owners are plain members
+	// there (project OWNER is what gives them the project); "reader" belongs to it under a role that is not
+	// defined, so holds no permission at all: on the project and refused everything, as before.
+	for sub, role := range map[string]string{"owner-p": "MEMBER", "owner-foreign": "MEMBER", "reader": "NO_PERMISSIONS"} {
+		if _, err := db.C("organization_members").InsertOne(ctx, pgdoc.M{"organizationId": "org", "sub": sub, "roles": []string{role}}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	router := chi.NewRouter()
 	h.Routes(router)
 	return h, ctx, router

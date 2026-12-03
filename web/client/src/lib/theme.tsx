@@ -34,7 +34,7 @@ function apply(pref: ThemePref) {
   // Keep browser chrome in sync with the RESOLVED theme (the static media
   // metas only track the OS preference).
   const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]:not([media])')
-  if (meta) meta.content = dark ? "#0c0b09" : "#FFFDF6"
+  if (meta) meta.content = dark ? "#0D0D0C" : "#F1F0EA"
 }
 
 const listeners = new Set<() => void>()

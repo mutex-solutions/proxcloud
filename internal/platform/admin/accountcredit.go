@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -182,27 +184,51 @@ func (h *Handler) accountCreditUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	before := maps.Clone(existing)
 	set, err := h.repo.AccountCreditUpdateFields(req)
 	if err != nil {
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
 	}
-	// The 4 fields are set directly (a null in the request becomes a null field). We
-	// overwrite-or-drop the 4 mutable fields so an omitted/blank value clears, then apply the new.
-	for _, k := range []string{"invoiceCurrency", "initialAmount", "amount", "currency"} {
-		delete(existing, k)
-	}
-	for k, v := range set {
-		existing[k] = v
-	}
-	if err := h.repo.ReplaceDoc(r.Context(), accountCreditCollection, id, existing); httpx.WriteError(w, err) {
+	// The credit is replaced whole, so it is read again and written under the profile's credit lock: a
+	// bill settling from this credit between the read above and the write would have its spend put back.
+	var before pgdoc.M
+	err = h.underCreditLock(r.Context(), existing, func(ctx context.Context) error {
+		fresh, err := h.repo.FindDoc(ctx, accountCreditCollection, id)
+		if err != nil {
+			return err
+		}
+		if fresh == nil {
+			return httpx.BadRequest("Account credit not found")
+		}
+		before, existing = maps.Clone(fresh), fresh
+		// The 4 fields are set directly (a null in the request becomes a null field). We
+		// overwrite-or-drop the 4 mutable fields so an omitted/blank value clears, then apply the new.
+		for _, k := range []string{"invoiceCurrency", "initialAmount", "amount", "currency"} {
+			delete(existing, k)
+		}
+		for k, v := range set {
+			existing[k] = v
+		}
+		return h.repo.ReplaceDoc(ctx, accountCreditCollection, id, existing)
+	})
+	if httpx.WriteError(w, err) {
 		return
 	}
 	// UPDATE audit: field-level diff (middleware computes diffSnapshots(before, after)).
 	after, _ := h.repo.FindDoc(r.Context(), accountCreditCollection, id)
 	audit.RecordSnapshots(r.Context(), before, after)
 	httpx.OK(w, shapeDoc(existing))
+}
+
+// underCreditLock runs a write of an account credit under its profile's credit lock
+// (billing.Repo.WithProfileLock), the lock every settle of that profile's credits holds. A credit with
+// no profile on it, or a handler without the billing repo, has nothing to lock against.
+func (h *Handler) underCreditLock(ctx context.Context, credit pgdoc.M, fn func(ctx context.Context) error) error {
+	profileID, _ := credit["billingProfileId"].(string)
+	if h.billing == nil || profileID == "" {
+		return fn(ctx)
+	}
+	return h.billing.WithProfileLock(ctx, profileID, fn)
 }
 
 // accountCreditDelete deletes a credit by id (400 when absent, which also reads the audit snapshot),
@@ -221,7 +247,11 @@ func (h *Handler) accountCreditDelete(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("Account credit not found"))
 		return
 	}
-	if _, err := h.repo.DeleteDoc(r.Context(), accountCreditCollection, id); httpx.WriteError(w, err) {
+	err = h.underCreditLock(r.Context(), existing, func(ctx context.Context) error {
+		_, err := h.repo.DeleteDoc(ctx, accountCreditCollection, id)
+		return err
+	})
+	if httpx.WriteError(w, err) {
 		return
 	}
 	// TODO(audit): write an admin audit event when an account credit is deleted.

@@ -4,15 +4,20 @@ A function is a customer's container image behind a stable internal HTTPS URL, r
 sandbox provider's cluster. This page says what the portal does for a function, what it stores, and what it
 does not do yet.
 
-**State of this page: the portal's side is built and cannot be switched on yet.** A sandbox provider's
-functions block is accepted only through [its gate](#switching-functions-on), and one row of that gate asks for
-a `sandbox-proxy` that reports to this portal with the provider's function wake token. No platform this release
-can build has such a proxy (the sandbox chart with the function objects is not pinned), so the row cannot hold,
-the routes below answer `403` to everything but a read and a delete, and there is nothing to read. The parts that
-are still missing are listed under [What is not built yet](#what-is-not-built-yet). Nothing on this page has run
-on a cluster: every statement about the cluster was tested against an in-memory one
-(`internal/platform/project/cloud_function_*_integration_test.go`), every statement about records against a
-real PostgreSQL. Scaling on load has never run on a cluster anywhere.
+**State of this page: functions can be switched on from 0.13.0, on a managed platform with a shared sandbox
+group, and they are off until an operator switches them on. Run on a lab through the product on v0.13.0-rc.1 and
+v0.13.0-rc.2, with `shared`; what ran and what did not is in the
+[release notes of v0.13.0](releases/v0.13.0.md).** Three steps, each the
+operator's: the platform is on the BOM of 0.13.0, which pins the sandbox chart with the function objects (0.2.2;
+an upgrade from 0.12.0 or 0.13.0-rc.1 moves the chart and builds nothing of functions); the install settings tick
+**Functions** (`spec.sandbox.functions.enabled`), and the apply builds the function side
+([managed-services.md](managed-services.md#functions-on-the-sandbox-machines)); the sandbox provider's functions
+block is switched on through [its gate](#switching-functions-on), one row of which asks for a `sandbox-proxy` that
+reports to this portal with the provider's function wake token. Until the third step the routes below answer `403`
+to everything but a read and a delete, and there is nothing to read. What this release does not offer is listed
+under [What is not built yet](#what-is-not-built-yet). Beside the lab drills, every statement about the cluster
+is tested against an in-memory one (`internal/platform/project/cloud_function_*_integration_test.go`), every
+statement about records against a real PostgreSQL. Scaling on load has never run on a cluster anywhere.
 
 **On the managed platform** functions are offered with placement `shared` only in this release, and only for a
 portal whose certificate `sandbox-proxy` can verify: the platform's save and its Check (row `functions-portal`)
@@ -50,7 +55,11 @@ This is the request path as it is built in `sandbox-proxy` (its function mode, o
   memory; one that writes more is evicted.
 - **What an instance may reach on the network** is set by the cluster's policies for function namespaces. A
   function namespace carries the tenant label of a sandbox namespace, so the sandbox chart's pod policy and egress
-  guardrail select it; the policy that opens the internet for function pods is not in the chart yet.
+  guardrail select it. Since sandbox chart 0.2.0 the chart also opens the internet for function pods
+  (CiliumClusterwideNetworkPolicy `function-tenant-egress-internet`, `templates/runtime.yaml`): `0.0.0.0/0` on
+  every port and protocol, under the guardrail's denies, which win (TCP 25, the private, CGNAT and link-local
+  ranges, `guardrail.extraDeny`). A CIDR rule matches no endpoint of the cluster, so other pods, the nodes and the
+  API server stay closed.
 
 ## The API
 
@@ -66,7 +75,7 @@ reads, `project:cloud_resource:manage` for everything else. No new permission.
 | `DELETE /functions/{fn}` | Stop it and remove it (`202`) |
 | `GET /functions/{fn}/deployments` | Its deployments, newest first. Ten are kept, and the one that serves |
 | `POST /functions/{fn}/rollback` | `{deploymentId, registryAuth?}`: roll back to a deployment that once served |
-| `POST /functions/{fn}/action` | `{action: "suspend" \| "resume"}` |
+| `POST /functions/{fn}/action` | `{action: "suspend" \| "resume"}`. While it is suspended, a `PATCH` that makes a new deployment and a rollback answer `409` "the function is suspended: resume it first" (at zero instances a rollout would finish without running and serve); the scale settings may still change |
 | `GET /functions/{fn}/logs?tail=` | The newest log lines of its instances (200 by default, 5000 at most) |
 
 A function's `status` is derived: `DEPLOYING` (a rollout is in progress), `READY` (an instance is ready),
@@ -80,7 +89,8 @@ function's address keeps it awake, and with more instances allowed drives it to 
 **A rollback runs the bits that ran.** A deployment records the digest its instances ran when it became active
 (`imageDigest`). A rollback to a deployment that named a tag deploys `<repository>@<that digest>`, whatever the
 tag points at since. Its secrets and registry credentials are the ones the function has now: they are not
-versioned. A LATER instance of the CURRENT deployment under a tag may still pull a tag that moved: name a digest
+versioned. Like an update, it is held to the provider's per-function limits of today: one to a deployment whose
+`cpuMillis` or `memoryMi` is above them answers `400`. A LATER instance of the CURRENT deployment under a tag may still pull a tag that moved: name a digest
 where that matters.
 
 **A failed start is explained in one of nine fixed sentences** (`reason`, `lastError`, a deployment's
@@ -147,14 +157,18 @@ menu entry and the routes hide together.
 A project's function quota is three numbers: `functions`, `vcpus`, `ramMb`. Each is the project's own
 (`functionQuota`, set by the operator), else the provider's `config.sandbox.functions.projectQuota`, else the
 built-in 20 functions, 8 vCPUs and 16384 MiB. Never unlimited: an absent key falls back. The number of
-functions is also held to the provider's `maxFunctions`.
+functions is also held to the provider's `maxFunctions`. Each number is at most 10000 functions, 100000 vCPUs and
+1073741824 MiB: the operator's route answers `400` above that, and a provider `projectQuota` above it makes the
+functions block not valid (functions are off there, as for any other bad value of the block).
 
 - **What a function holds is reserved, not measured:** `cpuMillis` and `memoryMi` times its `maxInstances`,
   whether it runs or sleeps, and the larger of its two sizes while a deployment rolls out. So a request the
   portal lets wake a function is never refused by the namespace's own quota.
 - Checked at a create, at an update or rollback that raises what the function holds, and at a resume (`429`).
   A change that does not raise it is never refused, so a project over a quota that was lowered can still make
-  its functions smaller or delete them. Of several creates at the limit only as many as fit succeed.
+  its functions smaller or delete them. A suspended function is made smaller only after its resume, and the resume
+  is held to the quota: one that does not fit until it is smaller waits for the operator to raise the quota, or is
+  deleted. Of several creates at the limit only as many as fit succeed.
 - The namespace's ResourceQuota `proxcloud-function` is written from the same three numbers before anything
   may start an instance (a create, a deployment, a change of the scale settings, a resume). It is the backstop:
   at the limit a rollout's one extra instance does not fit, the new deployment fails with "the instance could
@@ -182,7 +196,29 @@ have one writer.
   floor: `minInstances`, at most the provider's `maxMinInstances`, at least the provider's `minInstances`, and
   zero for a function that never had a deployment become ready.
 - **Wake.** A request for a function without a ready instance is held by the proxy, which asks the portal to
-  start one and waits up to 50 seconds for it. The portal sets the count to one and answers at once.
+  start one and waits up to 50 seconds for it. The portal sets the count to one and answers at once. It does not
+  wait for the provider's release gates either when its last verdict on them held: that verdict is reused for a
+  minute, and once it is older the wake still goes through on it while the gates are checked again beside it, one
+  check per provider at a time and for at most 30 seconds; the next wakes get the new verdict (v0.13.0-rc.1 checked
+  them on the wake itself after every idle minute, 1.85 s of the drill's 6.9 s cold start, the drill's F2-a). A
+  wake waits for a check of its own when there was no verdict yet (a portal that just started), when the last one
+  was a refusal, and when the check beside a wake has not answered within the 30 seconds. Why this may let a wake
+  through on a stale verdict: the gates vouch for the sandbox cluster's isolation, a warm function keeps serving
+  there whatever they say now (only a start asks them), and a wake starts one instance of a deployment that passed
+  them; what it adds to the minute a verdict is reused anyway is the time of one check after the first stale wake.
+  The scheduler, the project's billing and a provider that is disabled or no longer offers functions are not
+  cached and stop a wake at once. A create, a deployment, a rollback, a resume and every sandbox use still wait for
+  a fresh verdict.
+- **An instance that refuses.** A request whose dial to an instance is refused was not sent, so it goes on:
+  to another listed instance at once (a rollout or a scale-down stopped the cached one), once; otherwise it is
+  held as for a wake, in a place within the same bounds (100 per function and 1000 per replica, then `503` with
+  `Retry-After` at once) and within the same 50 seconds, and the instance is dialed again every 100 ms. That is
+  the case of a function whose only instance's process exited: the kubelet restarts the container in its pod,
+  and for about a second the cluster still lists the pod as ready (v0.13.0-rc.1 answered every request of that
+  second `502`, the drill's F3-a). Past the 50 seconds the answer is `502` "The function instance is not
+  reachable". A request that had a connection is never sent again: its instance may have acted on it. Only the
+  first refusal of a request reads the pod list again; a held request re-reads it when the cached one expires
+  (2 seconds), so the dials of held requests cost the cluster no read each.
 - **Load.** With `maxInstances` above 1 a function runs `ceil(requests in flight / concurrency)` instances, the
   requests in flight being the sum over the replicas heard from within two of their report periods. Up at once,
   down one instance per 60 seconds and only while no report asked for every instance. One API replica decides
@@ -234,6 +270,12 @@ offers functions and of a project that cannot be billed, and raises a function b
 - An idle function is ended **at the moment its idle time ran out** (`lastActiveAt` plus the idle time, never
   before the interval's start), not at the moment the reaper got to it. A reaper that was away, because the
   scheduler was off or the portal down, does not make the owner pay for the time nobody looked.
+- A function its floor held is ended **no earlier than the moment the floor was lowered** (`floorLoweredAt` on its
+  record): it ran until then because of the floor, idle or not. The tenant's update that lowers `minInstances`
+  stamps the moment, and so does the operator's save of the provider that lowers its `minInstances` or
+  `maxMinInstances`, on each running function whose floor it lowers. v0.13.0-rc.1 dated that stop back to the last
+  activity plus the idle time (on the lab 40 minutes before the instance stopped, the drill's F2-b): the minutes
+  already charged stayed charged, but a charge pass missed during the hold would have left them unbilled.
 - The first run after a gap of 45 seconds or more stops nothing for being idle: the reports that keep serving
   functions awake were away as long. They arrive every 5 seconds, so the next run decides on fresh stamps.
   A run that finds no function keeps no record of itself (a site without functions is read, never written), so
@@ -283,6 +325,17 @@ such a function "running" for as long as its callers retry.
 - An interval that never had a ready instance is ended as **void**: it joins no ended interval, and the record
   and the row keep no bound of it. Nothing of it is ever billed. So is the start of a first deployment that
   fails.
+- **This holds whatever stops the interval**, not only the deploy sync: the reaper's idle rule (a single caller
+  held and given up idles out before the sync's second look when its wake came just after the sync's run, the
+  rc.1 drill's F4-a), a suspend, a delete, a project's deletion, a stop because functions are off where it runs
+  or its project cannot be billed. Every stop goes through `scale`, and `writeInstances` ends an interval whose
+  record has no `readyAt` as void. A stop that comes before anyone has stamped `readyAt` first asks the cluster
+  (`stampIfServing`, before the instances are taken down): a ready instance stamps `readyAt` there and then, so a
+  start that served is billed exactly as if the sync had seen it; none, or a cluster that cannot say, proves
+  nothing and the interval is void. The stop of a first deployment that failed asks nothing: it is void whatever
+  ran. A delete asks the same before it removes the Deployment, a project's deletion
+  before it removes the namespace. `EndFunctions` (a platform run that deletes the cluster) makes no cluster call:
+  an interval nobody has stamped yet, at most the minute or two before the sync looks, ends there as void.
 - An interval that had a ready instance and lost it is ended like any other, and billed to that moment.
 - The next request starts the function again; while nothing becomes ready that start is ended the same way. A
   function with a floor of one is started again by the reaper: one attempt every two minutes (about every three
@@ -362,13 +415,15 @@ request (method and path), never its body.
   (`RUNNING`, `IDLE`, `SUSPENDED`, `DELETED`), `runningSince`, `readyAt`, `stoppedAt`, `endedIntervals
   [{from, to, instances, cpuMillis, memoryMi}]` (kept ten minutes).
 - **`readyAt` is what the meter waits for.** A running interval without it is one nobody has seen serve: it
-  is charged from `runningSince` once `readyAt` is stamped, or once it ends some other way than as void. A void
-  interval leaves no `runningSince` and no `stoppedAt` on the row, and no entry in `endedIntervals`.
+  is charged from `runningSince` once `readyAt` is stamped. One that ends without it, by any path, is void (the
+  stop stamps it first when the cluster shows a ready instance then): it leaves no `runningSince` and no
+  `stoppedAt` on the row, and no entry in `endedIntervals`.
 - **The record and its row change in one transaction**, at every boundary of a running interval, at every
   change of the size that is billed, and when `readyAt` is stamped. One function (`scale`) writes the instance
   count, under the record's lock: of two writers of the same start or stop exactly one makes a boundary.
-- **A delete archives the row at once**, marked `DELETED` with `stoppedAt` set when the function was running.
-  No row lingers among the live ones. A create that could not be started leaves an archived row with no running
+- **A delete archives the row at once**, marked `DELETED` with `stoppedAt` set when the function was running a
+  start that served; a running start nobody saw serve leaves no `runningSince` and no `stoppedAt` there (void, as
+  at any stop). No row lingers among the live ones. A create that could not be started leaves an archived row with no running
   interval at all. A project's deletion does the same for every function, after deleting
   the project's function namespace on each sandbox provider that has a placement (one with no placement holds no
   namespace and is not asked); where a namespace cannot be deleted nothing is
@@ -387,22 +442,29 @@ request (method and path), never its body.
 
 ## What is not built yet
 
-Each of these is a later part of the same work; until all are in, functions cannot be switched on.
+What a platform needs for functions is in this release: the cluster's side (the role
+`proxcloud-function-namespace`, the policies and the proxy's function mode, in sandbox chart 0.2.2 behind
+`functions.enabled`, which the BOM pins from 0.13.0), the platform run that sets them up, mints the function wake
+token and ends the functions before it deletes a cluster, and the operator's forms. Not offered:
 
-- **The cluster's side of a platform**: the role `proxcloud-function-namespace`, the policies and the proxy's
-  function mode are in the sandbox chart's source (0.2.0, behind `functions.enabled`, #510), which no BOM pins; the
-  platform run that sets them up, mints the function wake token and calls `EndFunctions` before it deletes a
-  cluster is not built.
-- **The operator's forms** for the provider's functions block and the gate's rows.
+- **Placement `separate`**: the install settings refuse the Functions tick there
+  ([managed-services.md](managed-services.md#functions-on-the-sandbox-machines)).
+- **A sandbox provider the installer built** (`deploy/sandbox-cluster`): its `sandbox-proxy` has no function mode,
+  and only a platform run stores a function wake token, so the gate's `function-proxy` row never holds there.
+- **Builds from source, public endpoints, hostnames of the tenant's own and GPUs**: refused by the API as not
+  offered ([The API](#the-api)).
 
-Known limits of what is built, to be measured on a lab before functions are offered:
+Known limits of what is built (the two stops below were measured on a lab, the others were not):
 
 - Scaling on load has not run on a cluster, and `concurrency` is not enforced per instance.
 - Record and cluster can differ for up to a minute after two writers raced in opposite directions, until the
   deploy sync runs.
 - Instances the cluster cannot place **beside a ready one** are billed for one to two minutes, until the deploy
   sync takes them off the count.
-- A scale-down ends requests that run longer than the pod's grace period.
+- A deployment, a scale-down or a delete stops an instance 3 s after it is told to (`DrainSeconds`, a `preStop`
+  sleep), and the process then gets SIGTERM and 10 s more. A request still running at the SIGTERM is cut unless the
+  process finishes it within those 10 s; a server that exits at once on SIGTERM cuts it at once. On a lab
+  (v0.13.0-rc.2) each rollout of a single-instance function cut one request of 3 s.
 - A `sandbox-proxy` replica that stops ends the requests it still holds about 125 s after its pod's delete (5 s of
   `preStop`, then `DRAIN_TIMEOUT` 120 s; [managed-sandbox.md §4.1](managed-sandbox.md#41-sandbox-proxy)).
 - A proxy replica that is killed loses up to one report period of activity.
@@ -413,8 +475,11 @@ Known limits of what is built, to be measured on a lab before functions are offe
 
 Nothing changes for an installation that upgrades: four empty collections (`functions`,
 `function_deployments`, `function_hosts`, `function_proxies`) and their indexes are created at start, and two
-scheduler jobs run that find nothing to do. No `FUNCTION` row can exist while the provider's block cannot be
-switched on.
+scheduler jobs run that find nothing to do. A managed platform's move to the BOM of 0.13.0 brings the sandbox
+chart with the function objects and switches nothing on
+([managed-services.md](managed-services.md#functions-on-the-sandbox-machines), "The upgrade that brings the
+chart"). No `FUNCTION` row exists until an operator has ticked Functions in the install settings, applied, and
+switched the provider's block on.
 
 **Before a portal is rolled back to a release without functions, once functions exist:** switch the functions
 block of every sandbox provider off and wait until no function runs (one run of the reaper, 15 seconds; `GET`

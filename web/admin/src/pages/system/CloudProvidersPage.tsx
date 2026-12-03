@@ -66,6 +66,10 @@ export type CloudProvider = {
   config?: {
     apiUrl?: string
     provider?: string
+    // Proxmox: what the services sync last read about the site's firewall (absent until it has). ok false = no
+    // security group, address filter or isolation rule is enforced there; reason says why. warning names the product's
+    // rules that Proxmox skips (they name an IP set that is gone).
+    firewallEnforced?: { ok?: boolean; reason?: string; warning?: string; at?: string }
     regions?: Record<string, unknown>
     services?: Record<string, Record<string, boolean>>
     auth?: Record<string, unknown>
@@ -341,7 +345,7 @@ function CephProviderForm({ form, setForm, provider }: { form: CephFormState; se
         <Button type="button" variant="outline" onClick={() => void test()} disabled={testing || !cephFormValid({ ...form, name: form.name || "-" })}>
           {testing ? "Testing…" : "Test connection"}
         </Button>
-        {result && !result.error ? <span className="text-xs text-emerald-600">Connection OK</span> : null}
+        {result && !result.error ? <span className="text-xs text-success-text">Connection OK</span> : null}
         {result?.error ? <span className="text-xs text-destructive">{result.error}</span> : null}
       </div>
     </div>

@@ -101,7 +101,7 @@ export default function ValidationsPage() {
           const v = row.original
           const who = validationWho(v)
           return (
-            <div className="flex justify-end gap-2" onClick={(e) => e.stopPropagation()}>
+            <div className="flex flex-wrap justify-end gap-2" onClick={(e) => e.stopPropagation()}>
               <Button
                 variant="outline"
                 size="sm"

@@ -13,8 +13,8 @@ package platformlife
 //     machine. They go once no MachineDeployment, MachineSet or Machine of the group is left, the templates first: the
 //     pool is what they name.
 //
-//   - On the platform cluster the projects' namespaces sb-<project> of the sandbox provider, before the sandbox chart's
-//     Application goes (sandboxProjectNamespacesGone).
+//   - On the platform cluster the projects' namespaces sb-<project> and fn-<project> of the sandbox provider, before
+//     the sandbox chart's Application goes (sandboxProjectNamespacesGone).
 //
 // Separate has none of the three: its definitions and the projects' namespaces are inside pc-sandbox and its pool and
 // templates in the namespace pc-sandbox on the platform cluster, and all go with the cluster.
@@ -215,15 +215,16 @@ func SandboxProviderOff(row map[string]any, at time.Time) bool {
 // answers is confirmed only once that machine is deleted, which this very off does further on.
 const projectNamespaceWait = 5 * time.Minute
 
-// sandboxProjectNamespacesGone deletes, in an off of placement shared, the namespaces sb-<project> of the sandbox
-// provider on the platform cluster, and waits for them, before the sandbox chart's Application is deleted: its
-// controller still takes its objects away, and the portal's identity, which could have deleted them at a project's
-// teardown, goes with that chart (drill E3-B: both namespaces of the lab stayed). With separate they go with
-// pc-sandbox.
+// sandboxProjectNamespacesGone deletes, in an off of placement shared, the namespaces sb-<project> and fn-<project> of
+// the sandbox provider on the platform cluster, and waits for them, before the sandbox chart's Application is deleted:
+// its controller still takes its objects away, and the portal's identity, which could have deleted them at a
+// project's teardown, goes with that chart (drill E3-B: both namespaces of the lab stayed). The deletes are the
+// platform's own identity's: with functions off the chart's policy refuses the portal's identity any write in fn-*. Every
+// function's running interval was ended before (endFunctions). With separate they go with pc-sandbox.
 //
 // Only a namespace that is the product's own for that provider goes: managed by the product, labelled as a tenant's,
-// with the provider's id, and named sb-<the project its label names>. Any other namespace is never deleted, whatever
-// its name.
+// with the provider's id, and named sb- or fn- plus the project its label names. Any other namespace is never
+// deleted, whatever its name.
 func (x *acq) sandboxProjectNamespacesGone(ctx context.Context, wl *kamajik8s.Client) error {
 	var providerID string
 	if p := x.in.Status.Providers; p != nil {
@@ -240,7 +241,7 @@ func (x *acq) sandboxProjectNamespacesGone(ctx context.Context, wl *kamajik8s.Cl
 	for _, ns := range items {
 		name := str(ns, "metadata", "name")
 		labels, _ := dig(ns, "metadata", "labels").(map[string]any)
-		if project := str(labels, sandbox.LabelProject); project == "" || name != sandbox.NamespaceFor(project) || str(labels, sandbox.LabelService) != providerID ||
+		if project := str(labels, sandbox.LabelProject); project == "" || name != sandbox.NamespaceFor(project) && name != sandbox.FunctionNamespace(project) || str(labels, sandbox.LabelService) != providerID ||
 			str(labels, sandbox.LabelManagedBy) != sandbox.ManagedByValue || str(labels, sandbox.LabelTenant) != "true" {
 			continue
 		}
@@ -261,7 +262,7 @@ func (x *acq) sandboxProjectNamespacesGone(ctx context.Context, wl *kamajik8s.Cl
 		going = append(going, name)
 	}
 	if len(going) > 0 {
-		return waiting(CodeMachineDeleteStuck, "Sandboxes are switched off: the platform cluster is deleting the sandbox namespaces of %d projects (%s), and the run goes on when they are gone.", len(going), clip(strings.Join(going, ", ")))
+		return waiting(CodeMachineDeleteStuck, "Sandboxes are switched off: the platform cluster is deleting %d sandbox and function namespaces of projects (%s), and the run goes on when they are gone.", len(going), clip(strings.Join(going, ", ")))
 	}
 	return nil
 }

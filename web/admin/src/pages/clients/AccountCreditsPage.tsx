@@ -132,7 +132,7 @@ export default function AccountCreditsPage() {
       />
 
       {profiles.isError ? (
-        <div className="rounded-lg border bg-muted/40 p-4 text-sm text-muted-foreground">
+        <div className="border bg-muted/40 p-4 text-sm text-muted-foreground">
           {(profiles.error as Error).message}
         </div>
       ) : !profiles.isLoading && !bp ? (

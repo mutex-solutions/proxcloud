@@ -9,7 +9,7 @@ They introduce no schema, dependency, credential or external service.
 | Actor | Required authority | Protected result |
 | --- | --- | --- |
 | Client reading an order | `billing_profile:read` on the organization owning its stored billing profile | Typed order totals, line items and metadata |
-| Organization member adding a person | `organization:manage_members`; also `organization:manage_roles` for any role other than `MEMBER` | The new member's effective role |
+| Organization member adding a person | `organization:manage_members`; also `organization:manage_roles` for any role other than `MEMBER`, which must hold nothing beyond the caller's own role; `OWNER` only from an `OWNER` | The new member's effective role |
 | Caller reaching a private native sandbox | That sandbox's traffic token on **every** application port, including `49983` | The owner's private application response |
 | Caller reaching envd on an envd-enabled pod | envd's own access token, checked by envd | envd commands/files; control-plane routes remain blocked by the proxy |
 
@@ -81,7 +81,12 @@ and revocation observed between requests.
 1. Require membership in the target org and `organization:manage_members`.
 2. Decode the request; require `organization:manage_roles` unless role is MEMBER.
 3. Resolve any custom role in that same organization; reject unknown names.
-4. Resolve an IdP-verified email, then perform existing membership and audit work.
+4. Require that the role is within the caller's own: `OWNER` only from an `OWNER`, any
+   other role but `MEMBER` only when its permissions are all held by the caller
+   (`org.Policy.RequireRoleWithinOwn`). A role change and a removal apply the same rule
+   to the role the member holds now, and never take the last `OWNER`; they are described
+   in [auth.md](auth.md#organization-roles-and-what-follows-them).
+5. Resolve an IdP-verified email, then perform existing membership and audit work.
 
 Native PostgreSQL tests check real handler/repository/policy results, including
 ordinary invitation success, authorized custom-role success, denied POWER/wildcard

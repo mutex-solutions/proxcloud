@@ -15,10 +15,16 @@ function pageByCursor<T extends { id?: string }>(items: T[], query: URLSearchPar
 }
 
 on("GET /organizations/:orgId/members", () => ({ data: db.orgMembers }))
+// An invitation, not a membership: the same answer for any address. This mock site sends no mail.
 on("POST /organizations/:orgId/member", ({ opts }) => {
   const body = opts.body as { email?: string; role?: string }
-  db.orgMembers.push({ sub: db.nextId("user"), firstName: "Invited", lastName: "User", email: body.email ?? "", role: body.role ?? "MEMBER" })
-  return { data: {} }
+  const id = db.nextId("orginv")
+  return {
+    data: {
+      id, email: body.email ?? "", role: body.role ?? "MEMBER", expiresAt: new Date(Date.now() + 7 * 86400_000).toISOString(),
+      mailConfigured: false, inviteUrl: `${window.location.origin}/join-organization?invite-token=tok-${id}`,
+    },
+  }
 })
 on("PUT /organizations/:orgId/member/:sub/role", ({ params, opts }) => {
   const m = db.orgMembers.find((x) => x.sub === params.sub)
@@ -43,6 +49,17 @@ on("DELETE /organizations/:orgId/roles/:roleId", ({ params }) => {
   return { data: {} }
 })
 
+// Single sign-on before it is set up: the draft the API answers on the first read (providerView in
+// internal/platform/sso/handler.go), with one domain claimed and not yet verified.
+const ssoIssuer = "https://auth.example.com/realms/clients/broker/org-3f9a1c2b7d4e/endpoint"
+on("GET /organizations/:orgId/sso", () => ({
+  data: {
+    configured: false, alias: "org-3f9a1c2b7d4e", redirectUri: ssoIssuer, spMetadataUrl: `${ssoIssuer}/descriptor`,
+    hasSecret: false, groupRoleMap: {}, defaultProjectIds: [], autoProvision: false, trustEmail: false,
+    enabled: false, enforceSso: false, breakGlassSubs: [], operatorDisabled: false,
+    domains: [{ domain: "example.com", verified: false, recordName: "_proxcloud-challenge.example.com", recordValue: "c7e1d2f09a4b" }],
+  },
+}))
 on("GET /organizations/:orgId/audit", ({ query }) => pageByCursor(orgAuditEvents, query))
 on("GET /organizations/:orgId/audit/export", () => ({
   data: new Response(new Blob(["id,timestamp,action,outcome\nevt-1,2026-07-10T09:15:00Z,server.start,SUCCESS\n"], { type: "text/csv" })),

@@ -310,7 +310,7 @@ export function DbaasProviderForm({
           </p>
         </div>
       </div>
-      <div className="grid gap-3 rounded-lg border p-3">
+      <div className="grid gap-3 border p-3">
         <div>
           <Label className="text-sm font-medium">Backup object store (optional)</Label>
           <p className="text-xs text-muted-foreground">
@@ -389,7 +389,7 @@ export function DbaasProviderForm({
           instance), e.g. <code>postgresql=17@1,3</code>.
         </p>
       </div>
-      <div className="flex items-center justify-between rounded-lg border p-3">
+      <div className="flex items-center justify-between border p-3">
         <div>
           <Label htmlFor="db-valkey" className="text-sm font-medium">Offer Valkey (beta)</Label>
           <div className="text-xs text-muted-foreground">

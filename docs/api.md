@@ -40,6 +40,32 @@ envelope (`pkg/httpx/response.go`):
 - A few endpoints return a bare object/list with no envelope (e.g.
   `account/details`, some affiliate reads) via `Raw`.
 
+### Creating a resource once: `Idempotency-Key`
+
+`POST /api/v1/project/{id}/cloud` (every resource type) takes an optional request header `Idempotency-Key`: 1 to
+255 printable ASCII characters without spaces, chosen by the client, one per thing it wants created (a UUID). A
+create is not safe to repeat blindly: a client whose connection dropped while a server was being built does not
+know whether the server exists. With the header:
+
+| The key was… | Answer |
+|---|---|
+| never seen in this project | the create runs |
+| used by a request that still runs | `409`, `Retry-After: 10`; nothing is created |
+| used by a create that succeeded, same body | the status of the first answer and the resource it created **as it is now**, with the response header `Idempotency-Replayed: true`; nothing is created |
+| used with a different body | `422` |
+| used by a create that failed | the create runs again (a failure frees the key) |
+| used by a create whose resource was deleted since | `409` |
+
+A key is kept per project for 24 hours after a successful create, and for 30 minutes when its request never
+finished (the API pod was restarted): until then a retry is answered `409`. What is stored is a hash of the key, a
+hash of the body, the status and the resource's id, never the body or the answer. A replay therefore answers the
+resource's row: a secret that a create shows once (a generated private key) is not shown again. Without the header
+a create behaves as before. A create body is at most 1 MiB (`413`).
+
+The customer console sends a key with every server create: one per submission, reused while the form is unchanged
+and replaced when the form changes or a create succeeds. On a `409` with `Retry-After` it goes to Servers and says the
+server is still being created.
+
 ### Pagination
 
 Two paging shapes coexist under the `paging` field:
@@ -452,6 +478,19 @@ either, so the operator marks the address as verified in Keycloak
 An invitation made before v0.9.0 has no inviter stored: only a project admin
 sees it.
 
+Organization invitations (customer realm):
+
+| Call | Who | Answer |
+|---|---|---|
+| `POST /organizations/{id}/member` `{email, role, projectIds}` | `organization:manage_members`; for a role other than `MEMBER` also `organization:manage_roles` and a role within the caller's own (`OWNER` from an `OWNER` only) | `202` with the invitation: `id`, `email`, `role`, `expiresAt` (7 days), `mailConfigured`, `inviteUrl`. The same answer whether or not an account has the address. `projectIds` omitted: every project of the organization; listed: those, each a project of the organization (`400` otherwise) |
+| `GET /organization-invites/mine` | the invitee | the pending invitations of the caller's verified email: `token`, `organizationId`, `organizationName`, `role`, `expiresAt` |
+| `GET /organization-invites/{token}`, `POST /organization-invites/accept/{token}`, `POST /organization-invites/decline/{token}` | the invitee | accept and decline need an account whose email the identity provider has verified as the invited one. Accept is `403` when the sender can no longer give the role, and keeps the role of someone who is already a member |
+
+A new invitation to the same address replaces the organization's earlier one. Nobody is a
+member before they accept, so the member list shows only people who did. The operator
+console (`POST /api/v1/admin/organizations/{id}/member`) and the Admin API still add an
+account directly.
+
 Server power actions: `START`, `STOP`, `REBOOT` (asks the guest to restart) and
 `HARDREBOOT` (resets the VM without the guest's help, for a guest that hangs;
 the console offers it under More actions). `SHOW_CONSOLE_OUTPUT` answers an
@@ -512,6 +551,47 @@ several findings puts one on each line of `message`. Rows after `connect` or
 
 The rows from `version` down exist only in `checks`: they never turn the default
 call into a `400` and never add to `warnings`.
+
+**After the save, the same two reads run on every services sync.** A site passes `firewall-datacenter` and
+`firewall-nodes` once, at Test connection; the switch can be turned off, or a node added on the legacy firewall,
+later. Each sync cycle (15 minutes) reads both again for every enabled Proxmox provider and stores the answer on the
+provider as `config.firewallEnforced`:
+
+```json
+{"ok": false, "reason": "the datacenter firewall is switched off (Datacenter > Firewall > Options): no security group, address filter or tenant isolation rule is enforced", "at": "2026-11-30T10:00:00Z"}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `ok` | `false`: Proxmox enforces no rule on this site, or not on every online node |
+| `reason` | Why, for the operator; it names nodes, and VMs when a VM names a group that is gone. Absent when `ok` is `true` |
+| `warning` | The product's rules that Proxmox skips because they name an IP set the cluster does not hold, for the operator. Absent when there is none; it never makes `ok` false |
+| `at` | When the sync last read the site. A site that cannot be asked keeps its last state and its last `at`. With the switch read as off, a node that cannot be asked does not hold the answer back |
+
+The key is absent until a sync has read the site. The sync is its only writer. A change of `ok` or of `reason` is
+one `ERROR` log line with `alert=pve_firewall_not_enforced` and one audit event `FIREWALL_NOT_ENFORCED` on the provider
+(the reason is its error message); the pass that reads an enforcing site again writes one `FIREWALL_ENFORCED`. A pass
+that reads what the last one read writes only `at`.
+
+Besides the two options the check reads every VM's rule list (every VM the token can see, whoever made it) and the
+rules of the product's groups (tenant groups, comment `st:...`; sandbox generations, comment `proxcloud:...`):
+
+- A VM whose rule list names a security group the cluster does not hold makes `ok` false, with the node and the VM
+  in `reason`. Proxmox then applies no firewall change on that node at all, keeps the node's last rule set and still
+  answers every write with `200` (measured in the v0.14.0 firewall spike).
+- A rule of the product's groups that names an IP set the cluster does not hold is the `warning`: Proxmox skips that
+  rule alone, and as every such rule is an ACCEPT it allows nothing until the set is there again. A change of the
+  warning is one `WARN` log line; it writes no audit event.
+- A rule that is not the product's, also one that names an IP set that is gone, changes nothing.
+
+A group or set missing from the first list is looked up once more in a list read after the rules: one made while the
+check reads (a group made and then attached, a set made and then named) is not reported.
+
+A VM or group that cannot be read is an unanswered read, as a node is: without anything found the stored state
+stays. Nothing is refused and nothing is repaired: servers and groups can still be created on such a site.
+
+A project's console gets the flag without the reason: each Proxmox entry of `GET /api/v1/project/{id}/service`
+carries `firewallEnforced: {"ok": bool, "at": time}` once a sync has read the site, and no such key before.
 
 With `?checks=all` a caller with `admin:service:manage` also gets `bridges`,
 the bridges of every node as `{node, iface, type, cidr, management}`
@@ -576,7 +656,7 @@ portal without a function service; `503` for whatever starts usage while the job
 the portal's encryption key), the quota (`429`) and the off states are in
 [managed-functions.md](managed-functions.md). The operator sets a project's function quota with
 `PUT /api/v1/admin/project/{id}/function-quota` (`{functions, vcpus, ramMb}`, each a non-negative integer and
-optional; an empty body removes it; `ADMIN_PROJECT_UPDATE`). It is a document of its own:
+optional, at most 10000, 100000 and 1073741824 (`400` above); an empty body removes it; `ADMIN_PROJECT_UPDATE`). It is a document of its own:
 `PUT /api/v1/admin/project/{id}/quota` refuses the keys `functions`, `functionVcpus`, `functionRamMb` and
 `functionQuota` (`400`), because a key there that is not a sandbox key turns the project's quota into a Proxmox
 quota in which every absent key is unlimited. A save of a sandbox provider with
@@ -1036,8 +1116,9 @@ are several, `errors.details.problems`.
   `spec.sandbox.functions` (`{enabled, portalURL, portalCA}`: [managed-services.md](managed-services.md#functions-on-the-sandbox-machines))
   asks a run for the function side of the sandboxes. `enabled: true` is refused while the installation's BOM pins a
   sandbox chart older than 0.2.0 (`400 invalid_installation`, "pins sandbox chart 0.1.0, which has no functions"):
-  under every BOM this build embeds. `portalURL` is the portal's API as sandbox-proxy reaches it, `https` only; left
-  empty, the save stores the API's own base URL (`PROXCLOUD_SELF_API_BASE_URL`), and with neither the block is
+  under every BOM before 0.13.0-rc.1, whose own pins 0.2.1 (0.13.0's pins 0.2.2); a platform is moved there by an
+  upgrade, which builds nothing of functions. `portalURL` is the portal's API as sandbox-proxy reaches it, `https`
+  only; left empty, the save stores the API's own base URL (`PROXCLOUD_SELF_API_BASE_URL`), and with neither the block is
   refused. `enabled: true` with `placement: separate` is refused (`400 invalid_installation`): this release offers
   functions with placement `shared` only. `portalCA` is PEM certificates only, at most 64 KiB. `enabled: true` is also
   refused while the certificate the portal serves at `portalURL` does not verify for the URL's host with the system's
@@ -1566,6 +1647,9 @@ in the admin console.
 | `403` | Authenticated but not authorized — e.g. wrong realm at the Admin API gate, or an MCP principal whose realm has no toolset. |
 | `404` | Resource not found. |
 | `409` | Conflict — e.g. creating a resource that already exists, or a project `/init` cannot bring up. |
+| `413` | The request body is larger than the route accepts (1 MiB unless the route has its own bound, see [configuration.md](configuration.md#server)). |
+| `422` | An `Idempotency-Key` was sent again with a different request body. |
+| `429` | Too many mutating requests from this principal; `Retry-After` says when to try again ([configuration.md](configuration.md#server)). |
 | `501` | The endpoint exists but the capability is **not enabled / not configured in this deployment** — the code path drives a subsystem (cloud orchestration, an external provider) that this deployment has not wired up. It is a deliberate "not implemented here" response, not a runtime error. |
 
 The customer API error envelope is `{"errors": {"code", "message"}}`; an error a

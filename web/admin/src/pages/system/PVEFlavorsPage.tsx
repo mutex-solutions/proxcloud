@@ -182,7 +182,7 @@ export default function PVEFlavorsPage() {
                 <Input id="fl-gpun" type="number" min={0} value={form.gpuCount ?? 0} onChange={(e) => setForm({ ...form, gpuCount: num(e.target.value) })} disabled={!form.gpuModel} />
               </div>
             </div>
-            <div className="flex items-center justify-between rounded-lg border p-3">
+            <div className="flex items-center justify-between border p-3">
               <div>
                 <Label className="text-sm font-medium">Active</Label>
                 <div className="text-xs text-muted-foreground">Only active flavors show in the client wizard.</div>

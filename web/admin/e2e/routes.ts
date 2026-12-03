@@ -1,7 +1,8 @@
 // Route manifest for validation: every admin route from src/App.tsx, with
 // mock-fixture params resolved (ids live in src/mocks/fixtures). Drives the
 // screenshot matrix, the axe matrix, and the nothing-skipped tracking during
-// the restyle.
+// the restyle. e2e/route-manifest.spec.ts holds it to the router: an entry per
+// route, and no entry the router redirects.
 export type RouteEntry = {
   /** Path with mock fixture ids inlined (see src/mocks/fixtures). */
   path: string
@@ -11,10 +12,12 @@ export type RouteEntry = {
   hasDialogs?: boolean
   /** Public route (no auth chrome). */
   public?: boolean
+  /** The path the app sends this one to (an index or alias route). The matrices skip it: the target has its own entry. */
+  redirectsTo?: string
 }
 
 export const routes: RouteEntry[] = [
-  { path: "/", name: "home", hasChart: true },
+  { path: "/", name: "home", redirectsTo: "/dashboard" },
   { path: "/dashboard", name: "dashboard", hasChart: true },
 
   // Client area
@@ -51,6 +54,8 @@ export const routes: RouteEntry[] = [
   { path: "/setup?tab=catalog", name: "setup-catalog" },
   { path: "/setup?tab=golive", name: "setup-golive" },
   { path: "/setup?tab=managed", name: "setup-managed" },
+  // Where the API sends an install without a platform configuration.
+  { path: "/onboarding", name: "onboarding", redirectsTo: "/setup" },
   // Managed services: the mock starts in the state ?mock-platform names (src/mocks/handlers/platform.ts).
   { path: "/platform", name: "platform" },
   { path: "/platform?mock-platform=disabled", name: "platform-disabled" },
@@ -59,7 +64,9 @@ export const routes: RouteEntry[] = [
   { path: "/platform?mock-platform=ready", name: "platform-ready" },
   { path: "/system/cloud-providers", name: "cloud-providers", hasTable: true, hasDialogs: true },
   { path: "/system/cloud-providers/svc-proxmox-01", name: "cloud-provider-detail", hasTable: true, hasDialogs: true },
+  { path: "/system/template-updates", name: "template-updates", hasTable: true, hasDialogs: true },
   { path: "/system/catalog", name: "catalog", hasTable: true, hasDialogs: true },
+  { path: "/system/pve-flavors", name: "pve-flavors", hasTable: true, hasDialogs: true },
   { path: "/system/templates", name: "templates", hasDialogs: true },
   { path: "/system/integrations", name: "integrations", hasDialogs: true },
   { path: "/system/configuration", name: "configuration", hasDialogs: true },
@@ -67,6 +74,7 @@ export const routes: RouteEntry[] = [
   { path: "/system/menu", name: "menu", hasTable: true, hasDialogs: true },
   { path: "/system/roles", name: "roles", hasTable: true, hasDialogs: true },
   { path: "/system/hmac-keys", name: "hmac-keys", hasTable: true, hasDialogs: true },
+  { path: "/system/sso", name: "sso", hasDialogs: true },
   { path: "/audit", name: "audit", hasTable: true, hasDialogs: true },
 
   // Public docs

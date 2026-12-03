@@ -1,6 +1,7 @@
 package pricing
 
 import (
+	"errors"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -95,15 +96,25 @@ func TakePromotionalCredits(credits []*PromotionalCredit, amount decimal.Decimal
 	return applied, nil
 }
 
+// ErrNegativeSettle is SettleBillAmount's refusal of a negative amount.
+var ErrNegativeSettle = errors.New("pricing: a negative amount cannot be settled against credits")
+
 // SettleBillAmount settles `amount` against the
 // bill, PROMOTIONAL credits FIRST then ACCOUNT credits for the remainder. Appends
 // the applied sub-docs to the bill and mutates the credits' balances in place;
 // returns the applied results so the caller can persist them. Running totals are NOT
 // rounded (only the stored sub-doc amounts + the unpaid total are).
+//
+// A negative amount is refused (ErrNegativeSettle): settling one walked the account credits backwards
+// and ADDED the difference to the customer's balance. Nothing owes a bill a negative amount; the
+// callers clamp the bill first (ClampAdjustments).
 func SettleBillAmount(bill *Bill, amount decimal.Decimal, promoCredits []*PromotionalCredit, accountCredits []*AccountCredit, taxRates []TaxRate, baseCurrency, profileCurrency string, x *Exchanger, now time.Time) ([]AppliedPromotionalCredit, []AccountCreditSettlement, error) {
 	grossDiff := amount
 	if grossDiff.IsZero() {
 		return nil, nil, nil
+	}
+	if grossDiff.IsNegative() {
+		return nil, nil, ErrNegativeSettle
 	}
 	remainingAmount := grossDiff
 	promo, err := TakePromotionalCredits(promoCredits, grossDiff, baseCurrency, profileCurrency, x, now)

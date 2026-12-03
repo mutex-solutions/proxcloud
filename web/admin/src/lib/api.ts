@@ -29,6 +29,54 @@ export function setTokenProvider(fn: () => string | undefined) {
   tokenProvider = fn
 }
 
+// A 401 on a request that carried the session's token means the token is no longer accepted
+// (expired, or revoked at the identity provider). The session is renewed once, with one renewal
+// for all the requests that fail together, and the request is sent again with the new token.
+// When it cannot be renewed the session is dropped, so the login page shows instead of a
+// console in which every request fails.
+export type SessionRecovery = {
+  // Resolves to the new access token, or to undefined when the session cannot be renewed.
+  renew: () => Promise<string | undefined>
+  expire: () => void
+}
+let sessionRecovery: SessionRecovery | null = null
+export function setSessionRecovery(recovery: SessionRecovery | null) {
+  sessionRecovery = recovery
+}
+
+let renewing: Promise<string | undefined> | null = null
+function renewSession(recovery: SessionRecovery): Promise<string | undefined> {
+  renewing ??= recovery
+    .renew()
+    .catch(() => undefined)
+    .finally(() => {
+      renewing = null
+    })
+  return renewing
+}
+
+async function send(path: string, method: string, headers: Record<string, string>, body?: BodyInit): Promise<Response> {
+  const request = (token?: string) =>
+    fetch(`${config.apiUrl}${path}`, {
+      method,
+      headers: token ? { ...headers, Authorization: `Bearer ${token}` } : headers,
+      body,
+    })
+  const token = tokenProvider()
+  const resp = await request(token)
+  const recovery = sessionRecovery
+  if (resp.status !== 401 || !token || !recovery) return resp
+  // Another request may have renewed the session while this one was in flight.
+  const current = tokenProvider()
+  const fresh = current && current !== token ? current : await renewSession(recovery)
+  if (!fresh) {
+    recovery.expire()
+    return resp
+  }
+  // Sent once more only: a 401 on a fresh token is the API's answer, not a stale session.
+  return request(fresh)
+}
+
 export type CloudScope = { serviceId: string; region: string }
 
 export type ReqOpts = {
@@ -59,8 +107,6 @@ export async function apiFetch<T = unknown>(path: string, opts: ReqOpts = {}): P
 export async function apiFetchEnvelope<T = unknown>(path: string, opts: ReqOpts = {}): Promise<Envelope<T>> {
   if (mockHandler) return (await mockHandler(path, opts)) as Envelope<T>
   const headers: Record<string, string> = { ...(opts.headers ?? {}) }
-  const token = tokenProvider()
-  if (token) headers["Authorization"] = `Bearer ${token}`
   if (opts.cloud) {
     headers["x-service-id"] = opts.cloud.serviceId
     headers["x-region-id"] = opts.cloud.region
@@ -76,11 +122,7 @@ export async function apiFetchEnvelope<T = unknown>(path: string, opts: ReqOpts 
     body = JSON.stringify(opts.body)
   }
 
-  const resp = await fetch(`${config.apiUrl}${path}`, {
-    method: opts.method ?? (body !== undefined ? "POST" : "GET"),
-    headers,
-    body,
-  })
+  const resp = await send(path, opts.method ?? (body !== undefined ? "POST" : "GET"), headers, body)
 
   if (opts.raw) return { data: resp as unknown as T }
 
@@ -104,18 +146,12 @@ export async function apiFetchEnvelope<T = unknown>(path: string, opts: ReqOpts 
 export async function apiFetchRaw<T = unknown>(path: string, opts: ReqOpts = {}): Promise<T> {
   if (mockHandler) return (await mockHandler(path, opts)).data as T
   const headers: Record<string, string> = { ...(opts.headers ?? {}) }
-  const token = tokenProvider()
-  if (token) headers["Authorization"] = `Bearer ${token}`
   let body: BodyInit | undefined
   if (opts.body !== undefined) {
     headers["Content-Type"] = "application/json"
     body = JSON.stringify(opts.body)
   }
-  const resp = await fetch(`${config.apiUrl}${path}`, {
-    method: opts.method ?? (body !== undefined ? "POST" : "GET"),
-    headers,
-    body,
-  })
+  const resp = await send(path, opts.method ?? (body !== undefined ? "POST" : "GET"), headers, body)
   if (!resp.ok) throw new ApiError(resp.status, resp.status, await resp.text())
   return (await resp.json()) as T
 }

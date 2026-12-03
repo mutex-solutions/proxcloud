@@ -33,6 +33,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -791,6 +792,7 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 		return
 	}
 	connection, status := objectStoreConnection(doc), doc["status"]
+	wasFunctions, _ := functionsBlock(doc) // a struct: apply may change the doc's maps in place
 	if aerr := apply(r, doc); aerr != nil {
 		httpx.WriteError(w, aerr)
 		return
@@ -813,6 +815,12 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 	}
 	if err := h.repo.ReplaceDoc(r.Context(), externalServiceCollection, id, doc); httpx.WriteError(w, err) {
 		return
+	}
+	// A lower floor lets the reaper stop functions the old one held: their stops are dated from now, not before.
+	if next, ok := functionsBlock(doc); ok && h.lowerFunctionFloors != nil {
+		if err := h.lowerFunctionFloors(r.Context(), id, wasFunctions, next); err != nil {
+			slog.Warn("sandbox provider: stamp the lowered floor of its functions", "service", id, "err", err)
+		}
 	}
 	// TODO(audit): CONFIGURE/UPDATE PLATFORM audit event {setting:...}
 	shapeExternalService(doc)

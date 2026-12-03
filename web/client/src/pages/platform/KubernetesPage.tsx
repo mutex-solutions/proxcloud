@@ -31,7 +31,7 @@ import {
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
-import { timeAgo } from "@/lib/format"
+import { fmtMiB, timeAgo } from "@/lib/format"
 import {
   useCloudList, useCloudScope, useLocations, useProject, useProjectGpuCapacity, useProjectId, useProjectQuota, useProjectServices,
 } from "@/lib/hooks"
@@ -76,7 +76,7 @@ type Flavor = {
 type FlavorOption = {
   id: string
   name: string
-  spec?: string // "4 vCPU · 8 GB RAM"
+  spec?: string // "4 vCPU · 8 GiB RAM"
   blocked?: boolean // exceeds project quota or region GPU capacity — must not be picked
 }
 // A pickable cluster network: one of the project's own networks.
@@ -190,7 +190,7 @@ function clusterAttention(c: Cluster): boolean {
 }
 function AttentionBadge() {
   return (
-    <Badge variant="outline" className="whitespace-nowrap border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-400">
+    <Badge variant="outline" className="whitespace-nowrap border-warning/50 bg-warning/10 text-warning-text">
       <AlertTriangle className="size-3" /> Needs attention
     </Badge>
   )
@@ -455,7 +455,7 @@ function useKubernetesData(pid: string) {
             gpuCapacityViolations(gpuCapacity.data, f).length > 0
           const spec = [
             f.data?.vcpus != null ? `${f.data.vcpus} vCPU` : "",
-            f.data?.ram ? `${Math.round(f.data.ram / 1024)} GB RAM` : "",
+            f.data?.ram ? `${fmtMiB(f.data.ram)} RAM` : "",
           ]
             .filter(Boolean)
             .join(" · ")
@@ -886,7 +886,7 @@ function ClusterLoadBalancer({ pid, mode, gatewayFabric, view, release, resource
     retry: false,
   })
   return (
-    <div className="grid gap-3 rounded-xl border bg-card p-4 text-sm" data-testid="k8s-lb">
+    <div className="grid gap-3 border bg-card p-4 text-sm" data-testid="k8s-lb">
       <div className="font-medium">Load balancer</div>
       <p className="text-muted-foreground" data-testid="k8s-lb-mode">
         {mode === "default"
@@ -910,7 +910,7 @@ function ClusterLoadBalancer({ pid, mode, gatewayFabric, view, release, resource
         </p>
       )}
       {mode && !!v?.controllerProtocol && !!v.protocol && v.controllerProtocol < v.protocol && (
-        <p className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3" data-testid="k8s-lb-old-controller">
+        <p className="border border-warning/40 bg-warning/10 p-3" data-testid="k8s-lb-old-controller">
           This cluster's load balancer controller is older than the platform (protocol {v.controllerProtocol} of {v.protocol}). A
           Service with a UDP port is refused, and the <code>proxcloud.io/lb-*</code> annotations other than{" "}
           <code>proxcloud.io/lb-proxy-protocol</code> are not read, so no TLS from a Secret and no kept address. Apply the
@@ -1136,7 +1136,7 @@ function ClusterFormDialog({
               </Select>
             </div>
           </div>
-          <div className="flex items-center justify-between rounded-lg border p-3">
+          <div className="flex items-center justify-between border p-3">
             <div>
               <Label className="text-sm font-medium">High availability</Label>
               <div className="text-xs text-muted-foreground">3 control-plane replicas instead of 1.</div>
@@ -1146,7 +1146,7 @@ function ClusterFormDialog({
 
           <NodeGroupsEditor groups={groups} setGroups={setGroups} flavors={flavors} variants={variants} />
 
-          <div className="grid gap-3 rounded-lg border p-3">
+          <div className="grid gap-3 border p-3">
             <div>
               <Label>Add-ons</Label>
               <p className="text-xs text-muted-foreground">
@@ -1220,7 +1220,7 @@ function ClusterFormDialog({
             {oidcOpen ? "Hide" : "Configure"} OIDC authentication (optional)
           </button>
           {oidcOpen && (
-            <div className="grid gap-4 rounded-lg border p-3">
+            <div className="grid gap-4 border p-3">
               <OidcFields value={oidc} onChange={setOidc} idPrefix="oidc" />
               <p className="text-xs text-muted-foreground">
                 Point the cluster's API server at your own identity provider. You manage RBAC bindings for OIDC users.
@@ -1301,7 +1301,7 @@ function NodeGroupsEditor({
         </Button>
       </div>
       {groups.map((g, i) => (
-        <div key={i} className="grid gap-3 rounded-lg border p-3">
+        <div key={i} className="grid gap-3 border p-3">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="grid gap-2">
               <Label htmlFor={`ng-name-${i}`}>Name</Label>
@@ -1602,25 +1602,25 @@ function ClusterDetail({
     <>
         <div className="space-y-6">
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <div className="rounded-lg border bg-card p-3">
+            <div className="border bg-card p-3">
               <div className="text-xs text-muted-foreground">Status</div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <StatusBadge status={(c.status as string) || undefined} />
                 {attention ? <AttentionBadge /> : null}
               </div>
             </div>
-            <div className="rounded-lg border bg-card p-3">
+            <div className="border bg-card p-3">
               <div className="text-xs text-muted-foreground">Version</div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="font-mono text-sm">{current || "—"}</span>
                 {upgradeTargets.length > 0 ? <Badge variant="outline">Upgrade available</Badge> : null}
               </div>
             </div>
-            <div className="rounded-lg border bg-card p-3">
+            <div className="border bg-card p-3">
               <div className="text-xs text-muted-foreground">Control plane</div>
               <div className="text-sm">{c.cp_replicas ? `${c.cp_replicas} replicas` : "—"}</div>
             </div>
-            <div className="rounded-lg border bg-card p-3">
+            <div className="border bg-card p-3">
               <div className="text-xs text-muted-foreground">Sync</div>
               <div className="text-sm">{(c.sync_status as string) || "—"}</div>
             </div>
@@ -1672,7 +1672,7 @@ function ClusterDetail({
           )}
 
           {updateAvailable && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-4" data-testid="k8s-platform-update">
+            <div className="flex flex-wrap items-center justify-between gap-3 border bg-card p-4" data-testid="k8s-platform-update">
               <div>
                 <div className="text-sm font-medium">Platform update available</div>
                 {chartUpdate ? (
@@ -1695,11 +1695,11 @@ function ClusterDetail({
           )}
 
           {(busy || attention) && (
-            <div className={attention ? "rounded-xl border border-amber-500/50 bg-amber-500/5 p-4" : "rounded-xl border bg-card p-4"}>
+            <div className={attention ? "border border-warning/50 bg-warning/5 p-4" : "border bg-card p-4"}>
               {/* A live region: the background poll turns "Working on it" into "Needs attention", and back. */}
               <div role="status" className="mb-3 flex items-center gap-2">
                 {attention ? (
-                  <AlertTriangle className="size-4 text-amber-600" />
+                  <AlertTriangle className="size-4 text-warning-text" />
                 ) : (
                   <Loader2 className="size-4 animate-spin text-muted-foreground" />
                 )}
@@ -1719,9 +1719,9 @@ function ClusterDetail({
                   return (
                     <li key={i} className="flex items-start gap-2 text-sm">
                       {s.done ? (
-                        <CheckCircle2 className="mt-0.5 size-4 text-emerald-600" />
+                        <CheckCircle2 className="mt-0.5 size-4 text-success-text" />
                       ) : s.attention ? (
-                        <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600" />
+                        <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning-text" />
                       ) : i === firstPending ? (
                         <Loader2 className="mt-0.5 size-4 animate-spin text-muted-foreground" />
                       ) : (
@@ -1753,7 +1753,7 @@ function ClusterDetail({
           {/* Why a PersistentVolumeClaim can sit Pending: what storage this cluster was given. */}
           {Array.isArray(c.storage_classes) && (
             (c.storage_classes as string[]).length === 0 && !c.rwx ? (
-              <div className="rounded-xl border border-amber-500/40 bg-amber-500/5 p-4 text-sm">
+              <div className="border border-warning/40 bg-warning/5 p-4 text-sm">
                 <div className="font-medium">No storage in this cluster</div>
                 <p className="text-muted-foreground">
                   The cluster has no StorageClass, so a PersistentVolumeClaim stays Pending. Your platform operator
@@ -1789,7 +1789,7 @@ function ClusterDetail({
             </p>
           )}
 
-          <div className="overflow-hidden rounded-xl border bg-card">
+          <div className="overflow-hidden border bg-card">
             <Table>
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
@@ -1846,7 +1846,7 @@ function ClusterDetail({
           </div>
 
           {/* The pool's actual VMs — click through to the server page (console, metrics, volumes). */}
-          <div className="overflow-hidden rounded-xl border bg-card">
+          <div className="overflow-hidden border bg-card">
             <Table>
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
@@ -2054,7 +2054,7 @@ function ClusterDetail({
               </DialogDescription>
             </DialogHeader>
             {replaceOf?.lastReady ? (
-              <p role="alert" className="rounded-lg border border-amber-500/50 bg-amber-500/5 p-3 text-sm">
+              <p role="alert" className="border border-warning/50 bg-warning/5 p-3 text-sm">
                 This is the last Ready node of its node group. Its pods have nowhere to run in the group until the new
                 node is Ready, which takes several minutes.
               </p>
@@ -2196,7 +2196,7 @@ function EditNodeGroupsDialog({
         </DialogHeader>
         <NodeGroupsEditor groups={groups} setGroups={setGroups} flavors={flavors} variants={variants} />
         {emptied.map((g) => (
-          <p key={g.name} role="alert" className="rounded-lg border border-amber-500/50 bg-amber-500/5 p-3 text-sm">
+          <p key={g.name} role="alert" className="border border-warning/50 bg-warning/5 p-3 text-sm">
             Node group “{g.name}” runs on {initial.find((x) => x.name === g.name)?.hostsInUse} hosts. With {g.count}{" "}
             {Number(g.count) === 1 ? "node" : "nodes"}, every worker on at least one host is removed. A volume on that
             host's local storage stays there, and a pod that uses it cannot start on another host.

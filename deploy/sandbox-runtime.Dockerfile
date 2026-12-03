@@ -24,7 +24,8 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/sandbox
 
 # Keep a real maintained OS package database so BusyBox/musl are included in
 # vulnerability scans; this donor image does not replace tenant or host OSes.
-FROM alpine:3.24.4
+FROM alpine:3.24.4 AS runtime
+# docker.yml never takes this stage from its build cache (no-cache-filters: runtime): its OS packages are fresh.
 RUN apk upgrade --no-cache
 ARG E2B_INFRA_REF=e85b9f5f6de6c92b002f376b4f91b1652d3c942e
 COPY --from=envd /out/envd /proxcloud-sandbox/bin/envd

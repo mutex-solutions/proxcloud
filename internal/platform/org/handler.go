@@ -21,6 +21,8 @@ type Handler struct {
 	audit          *audit.Service
 	projectMembers ProjectMemberAdder // nil-safe; set post-construction (avoids the org→project cycle)
 	onMemberRemove func(ctx context.Context, orgID, sub string)
+	notifier       Notifier // invitation mail; nil sends none (SetInviteMail)
+	uiBaseURL      string
 }
 
 // ProjectMemberAdder propagates a new organization member onto the org's projects.
@@ -56,6 +58,10 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Delete("/organizations/{id}/member/{sub}", h.removeMember)
 	r.Put("/organizations/{id}/member/{sub}/role", h.updateMemberRole)
 	r.Get("/organizations/{id}/members", h.getMembers)
+	r.Get("/organization-invites/mine", h.myInvites)
+	r.Get("/organization-invites/{token}", h.getInvite)
+	r.Post("/organization-invites/accept/{token}", h.acceptInvite)
+	r.Post("/organization-invites/decline/{token}", h.declineInvite)
 }
 
 // fail writes a typed *HTTPError envelope, else a 500.
@@ -213,6 +219,7 @@ func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, "Successful operation")
 }
 
+// addMember invites a person to the organization (invite.go): nobody becomes a member here.
 func (h *Handler) addMember(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.principal(w, r)
 	if !ok {
@@ -236,44 +243,7 @@ func (h *Handler) addMember(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, httpx.BadRequest("invalid request body"))
 		return
 	}
-	// Adding an ordinary MEMBER is membership management. Assigning any other role is role
-	// management, including custom roles whose permissions can change after assignment.
-	if roleRequiresManagement(req.Role) {
-		if err := h.policy.RequirePermission(r.Context(), u.Sub, id, rbac.OrganizationManageRoles); err != nil {
-			h.fail(w, err)
-			return
-		}
-	}
-	if err := h.requireKnownRole(r.Context(), id, req.Role); err != nil {
-		h.fail(w, err)
-		return
-	}
-	// Only an IdP-verified email may resolve to a person: anyone can sign up with
-	// an address they do not own.
-	member, err := h.users.FindVerifiedByEmail(r.Context(), req.Email)
-	if err != nil {
-		h.fail(w, err)
-		return
-	}
-	if member == nil {
-		h.fail(w, httpx.BadRequest("User with email "+req.Email+" not found or the email is not verified"))
-		return
-	}
-	if _, err := h.repo.AddMember(r.Context(), id, member.Sub, req.Role); err != nil {
-		h.fail(w, err)
-		return
-	}
-	// Propagate the new member onto the org's projects (projectIds==null → all
-	// org projects, else the validated subset).
-	if h.projectMembers != nil {
-		if err := h.projectMembers.AddMemberToOrgProjects(r.Context(), id, member.Sub, req.ProjectIDs); err != nil {
-			h.fail(w, err)
-			return
-		}
-	}
-	o, _ := h.svc.GetOrganization(r.Context(), id)
-	h.memberAudit(u, o, id, audit.ActionAddMember, memberSnapshot(member, "role", req.Role))
-	httpx.OK(w, h.toDto(r.Context(), o, u.Sub))
+	h.invite(w, r, u, id, inviteEmail(req.Email), req.Role, req.ProjectIDs)
 }
 
 // memberAudit emits an ORGANIZATION member-management event.
@@ -342,11 +312,18 @@ func (h *Handler) removeMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sub := chi.URLParam(r, "sub")
-	if err := h.repo.RemoveMember(r.Context(), id, sub); err != nil {
+	// The membership and the member's project memberships in this organization go in one
+	// transaction; the check runs on the membership as it stands under the member lock. An OWNER is
+	// removed by an OWNER only, the last owner by nobody, and nobody removes a member whose role
+	// holds more than their own.
+	removed, err := h.repo.RemoveMemberChecked(r.Context(), id, sub, func(ctx context.Context, target *Member) error {
+		return h.policy.RequireRoleWithinOwn(ctx, u.Sub, id, target.Role())
+	})
+	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	if h.onMemberRemove != nil {
+	if removed != nil && h.onMemberRemove != nil {
 		h.onMemberRemove(r.Context(), id, sub)
 	}
 	o, _ := h.svc.GetOrganization(r.Context(), id)
@@ -385,8 +362,22 @@ func (h *Handler) updateMemberRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sub := chi.URLParam(r, "sub")
-	if err := h.repo.UpdateMemberRole(r.Context(), id, sub, req.Role); err != nil {
+	// Both ends of the change are checked: the role given, and the role the member holds now. So an
+	// ADMIN can neither make anyone OWNER nor demote one, and the last owner stays an owner. A
+	// change that takes permissions away also resets the member's project OWNER memberships
+	// (Repo.ChangeMemberRole).
+	was, err := h.repo.ChangeMemberRole(r.Context(), id, sub, req.Role, func(ctx context.Context, target *Member) error {
+		if err := h.policy.RequireRoleWithinOwn(ctx, u.Sub, id, req.Role); err != nil {
+			return err
+		}
+		return h.policy.RequireRoleWithinOwn(ctx, u.Sub, id, target.Role())
+	})
+	if err != nil {
 		h.fail(w, err)
+		return
+	}
+	if was == nil {
+		h.fail(w, httpx.NotFound("User is not a member of this organization"))
 		return
 	}
 	o, _ := h.svc.GetOrganization(r.Context(), id)

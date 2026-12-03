@@ -20,7 +20,7 @@ export function SandboxTemplateBuildsDialog({ pid, template, onClose, onCloseAut
         </DialogHeader>
         {template.ready && template.status !== "ready" && <p className="text-sm text-muted-foreground">An older successful build is still usable. The latest build is {template.status}.</p>}
         <ul className="grid gap-3">
-          {template.builds.map((build) => <li key={build.buildID} className="grid min-w-0 gap-2 rounded-md border p-3">
+          {template.builds.map((build) => <li key={build.buildID} className="grid min-w-0 gap-2 border p-3">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <StatusBadge status={build.status} />
               {build.mode === "import" && <Badge variant="outline">Imported</Badge>}
@@ -28,7 +28,7 @@ export function SandboxTemplateBuildsDialog({ pid, template, onClose, onCloseAut
               <span className="break-all font-mono text-xs text-muted-foreground">{build.buildID}</span>
               <span className="ml-auto text-xs text-muted-foreground">{fmtDateTime(build.createdAt)}{build.finishedAt && build.createdAt ? ` · ${Math.max(1, Math.round((Date.parse(build.finishedAt) - Date.parse(build.createdAt)) / 1000))} s` : ""}</span>
             </div>
-            {build.reason && <p className="break-words text-sm text-red-700 dark:text-red-400">{plainBuildText(build.reason)}</p>}
+            {build.reason && <p className="break-words text-sm text-destructive-text">{plainBuildText(build.reason)}</p>}
             {build.buildResources && build.buildResources.buildCpu > 0 && <p className="text-xs text-muted-foreground">Builder: {build.buildResources.buildCpu} vCPU · {build.buildResources.buildMemoryGiB} GiB memory · {build.buildResources.buildDiskGiB} GiB disk</p>}
             {build.source && <p className="break-all font-mono text-xs text-muted-foreground">Source: {plainBuildText(build.source)}</p>}
             {build.image && <p className="break-all font-mono text-xs text-muted-foreground">Image: {plainBuildText(build.image)}</p>}
