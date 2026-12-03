@@ -3,7 +3,7 @@ package cloud
 import (
 	"context"
 	"errors"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -14,13 +14,12 @@ import (
 // archive). The count reads back the project endpoints; the transactional locked
 // upsert/OCC-update + archive + recreation guard back the sync job.
 type Repo struct {
-	db          *pgdoc.DB
-	resources   *pgdoc.Store
-	history     *pgdoc.Store
-	meter       *pgdoc.Store
-	tasks       *pgdoc.Store
-	ensureOnce  sync.Once
-	ensureError error
+	db        *pgdoc.DB
+	resources *pgdoc.Store
+	history   *pgdoc.Store
+	meter     *pgdoc.Store
+	tasks     *pgdoc.Store
+	ensured   atomic.Bool // resources and history exist: set by the first ensure that worked
 }
 
 func NewRepo(db *pgdoc.DB) *Repo {
@@ -39,16 +38,21 @@ func (r *Repo) DB() *pgdoc.DB { return r.db }
 // ensure creates the backing tables on first use. Insert/Update open a
 // transaction as their first statement, where the store's on-demand
 // table-create can't fire (a failed statement aborts the tx), so the tables
-// must exist beforehand.
+// must exist beforehand. Until that has worked once in this process, every
+// write tries it: one that failed (the database away for a moment, a caller
+// whose context ended) must not fail every later write of the process.
 func (r *Repo) ensure(ctx context.Context) error {
-	r.ensureOnce.Do(func() {
-		if err := r.resources.Ensure(ctx); err != nil {
-			r.ensureError = err
-			return
-		}
-		r.ensureError = r.history.Ensure(ctx)
-	})
-	return r.ensureError
+	if r.ensured.Load() {
+		return nil
+	}
+	if err := r.resources.Ensure(ctx); err != nil {
+		return err
+	}
+	if err := r.history.Ensure(ctx); err != nil {
+		return err
+	}
+	r.ensured.Store(true)
+	return nil
 }
 
 // toDbRecord is the set-patch used by both Insert and Update — EXACTLY the persisted

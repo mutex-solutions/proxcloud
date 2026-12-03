@@ -1141,7 +1141,9 @@ returns, after the server's rows are written or the create failed; one whose cre
 25 minutes. A GPU create also records the PCI mappings it picked, under a lock per provider, and no other create
 picks them meanwhile (`reservePVEGPUSlots`): the free devices are read off the VMs' configs, and a server that is
 still being cloned has none in its config yet. Every other check of the same quota (a volume, a resize, a restore, a
-cluster's node group) counts the reservations too, but is itself still a check followed by an act.
+cluster's node group) counts the reservations too, but is itself still a check followed by an act. The table is
+created by the first create of each API pod, outside the transaction (a missing table aborts it); a create that could
+not create it (the database away for a moment) answers 503, and the next create tries again.
 
 ---
 
