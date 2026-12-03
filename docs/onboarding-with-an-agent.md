@@ -83,6 +83,14 @@ With TLS mode `internal`, add `--cacert` with the portal's `portal-ca.crt` to th
 
 Each step: who does it, the exact command or call, the check after it, our time.
 
+**Reading the setup status.** `GET $API/admin/setup/status?serviceId=<id>&live=1` also runs the connection test, and
+every row of it becomes an item of the step it is about: `csi-vmid` goes to `storage`, the `token` and
+`privileges:…` rows to `connect` ([api.md, Platform setup](api.md#platform-setup--apiv1adminsetup)). A `warn` row is
+an item in state `attention` and makes its step `attention`; a `fail` row is an item in state `todo`. So a step a
+check below wants `done` also passes when it is `attention` and each of its items that is not `done` is a `warn` row
+of the connection test (ours: `privileges:/mapping/pci` in `connect`, `csi-vmid` in `storage`): list those warnings
+to the person, with their messages, and go on. An item in `todo` is a failed row or work not done: stop there.
+
 ### 5.1 Portal (agent)
 
 ```sh
@@ -153,8 +161,9 @@ certificate (ours did: the node's certificate names no IP address), the answer c
 `connect.json` and runs the checks again. Then the provider save the page sends, `POST /api/v1/admin/service` with
 the provider document of `proxmoxFormToBody` in `web/admin/src/pages/system/proxmoxProvider.tsx`, `config` with
 `attachToNewProjects: false`, `secret.tokenSecret` from the file. Delete `connect.json` and the body file.
-**Check:** no `fail` row; the warnings are ones you can name (ours: `/mapping/pci`, no GPUs chosen; `csi-vmid`, VM
-9999 in use); setup step `connect` done.
+**Check:** no `fail` row; the warnings are ones you can name (ours: `privileges:/mapping/pci`, no GPUs chosen;
+`csi-vmid`, VM 9999 in use); `GET $API/admin/setup/status?serviceId=<id>&live=1`: `connect` done, or `attention` from
+warnings only (with ours, `attention` from `privileges:/mapping/pci`).
 
 ### 5.6 Network, storage, OS templates (agent)
 
@@ -174,7 +183,8 @@ back whole, as `web/admin/src/pages/setup/NetworkStorage.tsx` and `TemplatesStep
 | Smoke state, then publish | `GET $API/admin/template-updates/templates`; `POST $API/admin/template-updates/templates/<importId>/publish` `{"confirmDigest": "sha256:…"}` |
 
 A smoke test runs by itself after each import ([template-updates.md](template-updates.md)); publish only what passed.
-**Check:** `GET $API/admin/setup/status?serviceId=<id>&live=1`: `network`, `storage` and `templates` done. Our time:
+**Check:** `GET $API/admin/setup/status?serviceId=<id>&live=1`: `network`, `storage` and `templates` done, or
+`attention` from warnings only (with ours, `storage` is `attention` from `csi-vmid`, VM 9999 in use). Our time:
 two images imported and smoke-tested in **about 5 min**.
 
 ### 5.7 Catalog and prices (agent shows, you confirm)
@@ -385,7 +395,8 @@ Rules:
 - You hold no root or root@pam credential, never call the Proxmox API yourself and run nothing as root on Proxmox.
   Show me each root script, say what it does, and wait for me to run it.
 - After each step, run its check and show me the result before the next step. On a failed check or a refusal, stop
-  and tell me what the answer says.
+  and tell me what the answer says. A warning is not a failure: a step in "attention" only from warnings of the
+  connection test passes; list them to me and go on.
 - Show me the rates and wait for my yes before the defaults apply and before the scheduler goes on.
 - Show me the presented fingerprint and wait until I compared it with pvenode cert info.
 - At most two retries of a failed run, then stop. Everything in the "Never" list of the guide holds.

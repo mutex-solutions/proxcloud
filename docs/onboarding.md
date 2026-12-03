@@ -107,9 +107,12 @@ used a `compose.override.yaml` that repeats the `command` list of `traefik-acme-
 and adds `--certificatesresolvers.le.acme.dnschallenge.propagation.disableanschecks=true` and
 `--certificatesresolvers.le.acme.dnschallenge.propagation.delaybeforechecks=60s`, with
 `COMPOSE_FILE=compose.yaml:compose.override.yaml` in `.env`. Every later `./proxcloud-up.sh install` (the scheduler
-switch in [Provider setup](#provider-setup) is one) writes `COMPOSE_FILE=compose.yaml` again and drops it: put the
-line back after each, and at the upgrade remove the override and use the flag. With the 60 s
-wait all four names had their Let's Encrypt certificate about 75 s after Traefik was recreated.
+switch in [Provider setup](#provider-setup) is one) writes `COMPOSE_FILE=compose.yaml` again and drops it, and
+recreates `traefik-acme-dns-cloudflare` without the two flags: it keeps its certificates until the next renewal,
+which then fails on the same REFUSED look-up. So after each such run put the line back in `.env` and run
+`docker compose up -d` in `deploy/compose`, which recreates Traefik with the override; at the upgrade remove the
+override and use the flag. With the 60 s wait all four names had their Let's Encrypt certificate about 75 s after
+Traefik was recreated.
 
 The certificate matters beyond the browser warning: functions are refused while the sandbox proxy cannot verify the
 portal's certificate ([Switch on functions](#switch-on-functions)), and the E2B SDK calls the API over HTTPS. With TLS
@@ -166,7 +169,10 @@ Operator console, **System**, **Platform setup** (`/setup`): one tab per step, e
    ```
 
    On our site **19.2 s** (after a 2.5 s backup). With the scheduler on, usage is charged and bills are issued on a
-   timer: switch it on once the prices are the ones you want invoiced. **Check again**: every step done.
+   timer: switch it on once the prices are the ones you want invoiced. **Check again**, which asks the cluster: each
+   step is **Done**, or **Needs attention** only for warnings you have read and accepted. With the two warnings of
+   step 2, **Connect** (`/mapping/pci`) and **Storage** (`csi-vmid`) need attention. **Managed services (optional)**
+   stays open until the next chapter installs them.
 
 ## Managed services
 
