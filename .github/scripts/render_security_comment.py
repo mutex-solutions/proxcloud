@@ -193,7 +193,7 @@ def render(reports_dir, source_sha, run_url, scan_result, template_result, gate_
                f"The {review} (UTC) re-review deadline has passed: HIGH/CRITICAL without a fixed version **block again** until re-reviewed.")
     pip, tar = OWNER_VEX
     entries = ((pip, f"{pip.vulnerability} for {pip.package} {pip.installed} present only as a component of pip {pip.carrier_version}'s vendored SBOM"),
-               (tar, f"{len(tar.vulnerabilities)} {tar.package} advisories for {tar.package} {tar.installed} only as npm's own bundled copy (node_modules/npm/node_modules/tar) in {len(tar.targets)} template/controlled base targets, approved by the owner on 2026-12-02"))
+               (tar, f"{len(tar.vulnerabilities)} {tar.package} advisories for {tar.package} {tar.installed} only as npm's own bundled copy (node_modules/npm/node_modules/tar) in {len(tar.targets)} template/controlled base targets, approved by the owner on 2026-12-02 and 2026-12-03"))
     vex = ("Two owner-approved VEX entries, each dated; every match is listed below, never hidden: "
            + "; ".join(f"{text} (expires {v.expires.isoformat()})" if today < v.expires else
                        f"{text}: expired on {v.expires.isoformat()} and is no longer applied" for v, text in entries) + ".")
