@@ -106,8 +106,9 @@ after v0.13.0 (#647): `./proxcloud-up.sh install` of the v0.13.0 tag does not kn
 used a `compose.override.yaml` that repeats the `command` list of `traefik-acme-dns-cloudflare` from `compose.yaml`
 and adds `--certificatesresolvers.le.acme.dnschallenge.propagation.disableanschecks=true` and
 `--certificatesresolvers.le.acme.dnschallenge.propagation.delaybeforechecks=60s`, with
-`COMPOSE_FILE=compose.yaml:compose.override.yaml` in `.env`. A later `./proxcloud-up.sh install` writes
-`COMPOSE_FILE=compose.yaml` again and drops it: remove the override at the upgrade and use the flag. With the 60 s
+`COMPOSE_FILE=compose.yaml:compose.override.yaml` in `.env`. Every later `./proxcloud-up.sh install` (the scheduler
+switch in [Provider setup](#provider-setup) is one) writes `COMPOSE_FILE=compose.yaml` again and drops it: put the
+line back after each, and at the upgrade remove the override and use the flag. With the 60 s
 wait all four names had their Let's Encrypt certificate about 75 s after Traefik was recreated.
 
 The certificate matters beyond the browser warning: functions are refused while the sandbox proxy cannot verify the

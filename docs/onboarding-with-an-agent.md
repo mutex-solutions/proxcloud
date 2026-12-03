@@ -17,7 +17,7 @@ refusal, read it and stop, do not work around it. Names and addresses below are 
 |---|---|
 | Installs the portal over SSH on the portal host and runs `./proxcloud-up.sh` | Give it SSH to that host as a user in the `docker` group, and no other access |
 | Makes an Admin API key on the portal host and signs every operator call with it | Sign in to the operator console once and set the operator's password |
-| Fetches the two root scripts and says what they do | **Read each script and run it as root on one Proxmox node.** The agent holds no Proxmox credential |
+| Fetches the two root scripts and says what they do | **Read each script and run it as root on one Proxmox node.** The agent never signs in to Proxmox: the token secrets the scripts print go from your files to the portal |
 | Runs the connection checks | Compare the certificate fingerprint with `pvenode cert info` on the node |
 | Shows the default rates | Confirm the prices you want invoiced before the scheduler goes on |
 | Saves the settings, starts the runs, polls them, reads the gates | Choose the names, the addresses, the stores and the prices |
@@ -63,7 +63,7 @@ directory when you are done.
 ## 4. The operator API helper
 
 Every operator call below is signed with an Admin API key (SigV4). The operator console's own sign-in is a browser
-flow, and from the release after v0.13.0 the operator realm takes no password grant (#628), so a key is the way for a
+flow, and from the release after v0.13.0 the operator console's clients take no password grant (#628), so a key is the way for a
 script ([auth.md, HMAC keys](auth.md#hmac-keys)). `curl` signs SigV4 itself. Write once:
 
 ```sh
@@ -219,7 +219,7 @@ said the prices are the ones to invoice:
 ssh portal 'cd ~/proxcloud/deploy/compose && ./proxcloud-up.sh backup && ./proxcloud-up.sh install --scheduler'
 ```
 
-**Check:** `GET $API/admin/setup/status?serviceId=<id>&live=1`: `golive` done and no scheduler item. Our time:
+**Check:** `GET $API/admin/setup/status?serviceId=<id>&live=1`: `golive` done, its `scheduler` item `done`. Our time:
 go live 1.5 s, the scheduler switch 19.2 s after a 2.5 s backup.
 
 ### 5.9 Managed services (agent, you run the root command)
@@ -341,7 +341,8 @@ its disk, the worker and its disk, the sandbox minutes and the function minutes.
 
 The agent never:
 
-- runs anything as root on Proxmox, or holds a root, `root@pam` or Proxmox token credential;
+- runs anything as root on Proxmox, holds a root or `root@pam` credential, or calls the Proxmox API itself (the token
+  secrets of `pve-token-secret` and `enroll.txt` go from their files to the portal, nowhere else);
 - hands you a root script it did not show you, or goes past a `STOP` line of one;
 - prints, echoes or pastes a secret: token secrets, the `PC-ENROLL` line, `.env`, the operator password, the Admin
   API key, personal access tokens, sandbox keys, kubeconfigs; and never calls `get_kubeconfig` or
@@ -358,14 +359,16 @@ The agent never:
 Our wall times, from [onboarding.md](onboarding.md#wrap-up): first command to sandboxes live about 1 h 28 min, of
 which the managed-services install was 17 min 33 s, the OS image imports about 5 min and the sandbox fence about
 21 min. The agent waits through those. You are needed for the first sign-in, the two root runs (and the leg on a
-one-node VLAN site), the fingerprint, the prices, and the customer's sign-up, billing details and keys.
+one-node VLAN site), the fingerprint, the prices, and the customer's sign-up, billing details, network, keys and
+kubeconfig.
 
 ## 8. A prompt to start from
 
 Fill in the values; keep the rules.
 
 ```text
-Set up ProxCloud v0.13.0 on my site, following docs/onboarding-with-an-agent.md of the v0.13.0 checkout, step by step.
+Set up ProxCloud v0.13.0 on my site, following docs/onboarding-with-an-agent.md of ProxCloud's main branch (the
+v0.13.0 tag does not have it), step by step.
 
 Values (none of them is a secret):
 - portal host: ssh portal (a user in the docker group); domain cloud.example.org; TLS acme-dns-cloudflare;
@@ -379,8 +382,8 @@ Values (none of them is a secret):
 Rules:
 - Secrets are files in ~/proxcloud-setup (700/600). Never print, echo or paste one; use them only as file arguments.
   When you need one, tell me the file name and wait until I say it is there.
-- You hold no Proxmox credential and run nothing as root on Proxmox. Show me each root script, say what it does,
-  and wait for me to run it.
+- You hold no root or root@pam credential, never call the Proxmox API yourself and run nothing as root on Proxmox.
+  Show me each root script, say what it does, and wait for me to run it.
 - After each step, run its check and show me the result before the next step. On a failed check or a refusal, stop
   and tell me what the answer says.
 - Show me the rates and wait for my yes before the defaults apply and before the scheduler goes on.
