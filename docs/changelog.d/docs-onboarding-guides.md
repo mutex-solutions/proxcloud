@@ -1,6 +1,6 @@
 ### Added
 
-- **Onboarding guides for v0.13.0, by clicks and by an agent** (`docs/onboarding.md`,
+- **Onboarding guides for v0.13.0, by clicks and by an agent** (#649, `docs/onboarding.md`,
   `docs/onboarding-with-an-agent.md`, `docs/README.md`; no product code). `onboarding.md` is the written form of the
   onboarding video: a fresh v0.13.0 Compose install on one Proxmox VE node through the operator console, the
   managed-services install with the Homelab preset, sandboxes and functions, then a customer's server, Kubernetes
