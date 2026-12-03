@@ -1,11 +1,11 @@
 # Current support boundaries and first-release readiness
 
-Status snapshot: **2026-11-29**, preparing the release `v0.12.0` on top of `v0.11.1`
-(tag 2026-11-26). This is an evidence summary, not a release announcement or a production SLA.
+Status snapshot: **2026-12-03**, preparing the release `v0.13.0` on top of `v0.12.0`
+(tag 2026-11-29). This is an evidence summary, not a release announcement or a production SLA.
 `v0.4.0-rc.1` (tag 2026-11-11) was published as a non-latest prerelease, `v0.4.0` (tag 2026-11-12)
 as the first stable release, `v0.5.0` (tag 2026-11-13) as the second, the patches `v0.5.1` and `v0.5.2` and the
-stable `v0.6.0` (tags 2026-11-14), and `v0.7.0-rc.1` as a non-latest prerelease and the stable `v0.7.0` (tags 2026-11-15), the stable `v0.8.0` (tag 2026-11-17), the patches `v0.8.1` and `v0.8.2` (tags 2026-11-18), and `v0.9.0-rc.1` and `v0.9.0-rc.2` as non-latest prereleases, the stable `v0.9.0` and the patch `v0.9.1` (tags 2026-11-19), and `v0.10.0-rc.1` as a non-latest prerelease, the stable `v0.10.0`, and `v0.10.1-rc.1` and `v0.10.1-rc.2` as non-latest prereleases (tags 2026-11-20), and the stable `v0.10.1`, `v0.10.2-rc.1` as a non-latest prerelease, the stable `v0.10.2` and `v0.11.0-rc.1` as a non-latest prerelease (tags 2026-11-21), and `v0.11.0-rc.2` as a non-latest prerelease and the stable `v0.11.0` (tags 2026-11-22), and `v0.11.1-rc.1` (tag 2026-11-23), `v0.11.1-rc.2` and `v0.11.1-rc.3` (tags 2026-11-24) and `v0.11.1-rc.4` and `v0.11.1-rc.5` (tags 2026-11-25) as non-latest prereleases, and the stable `v0.11.1` and `v0.12.0-rc.1` (tags 2026-11-26), `v0.12.0-rc.2` (tag 2026-11-27) and `v0.12.0-rc.3` (tag 2026-11-29) as non-latest prereleases. Pushing the `v0.12.0` tag
-publishes the stable images, app chart and GitHub Release. `v0.5.1` to `v0.12.0` have no breaking API change against
+stable `v0.6.0` (tags 2026-11-14), and `v0.7.0-rc.1` as a non-latest prerelease and the stable `v0.7.0` (tags 2026-11-15), the stable `v0.8.0` (tag 2026-11-17), the patches `v0.8.1` and `v0.8.2` (tags 2026-11-18), and `v0.9.0-rc.1` and `v0.9.0-rc.2` as non-latest prereleases, the stable `v0.9.0` and the patch `v0.9.1` (tags 2026-11-19), and `v0.10.0-rc.1` as a non-latest prerelease, the stable `v0.10.0`, and `v0.10.1-rc.1` and `v0.10.1-rc.2` as non-latest prereleases (tags 2026-11-20), and the stable `v0.10.1`, `v0.10.2-rc.1` as a non-latest prerelease, the stable `v0.10.2` and `v0.11.0-rc.1` as a non-latest prerelease (tags 2026-11-21), and `v0.11.0-rc.2` as a non-latest prerelease and the stable `v0.11.0` (tags 2026-11-22), and `v0.11.1-rc.1` (tag 2026-11-23), `v0.11.1-rc.2` and `v0.11.1-rc.3` (tags 2026-11-24) and `v0.11.1-rc.4` and `v0.11.1-rc.5` (tags 2026-11-25) as non-latest prereleases, and the stable `v0.11.1` and `v0.12.0-rc.1` (tags 2026-11-26), `v0.12.0-rc.2` (tag 2026-11-27) and `v0.12.0-rc.3` (tag 2026-11-29) as non-latest prereleases, and the stable `v0.12.0` (tag 2026-11-29), and `v0.13.0-rc.1` (tag 2026-11-30) and `v0.13.0-rc.2` (tag 2026-12-02) as non-latest prereleases. Pushing the `v0.13.0` tag
+publishes the stable images, app chart and GitHub Release. `v0.5.1` to `v0.13.0` have no breaking API change against
 `v0.5.0` (`v0.6.0` changes the VM image size contract; `v0.7.0` stops serving the management port job triggers with
 only the scheduler on and refuses a new problem in a Proxmox provider's network block on save; `v0.8.0` ignores a
 node group's `imageId`, answers a VLAN-zone tenant network without DHCP and SNAT, and changes the Proxmox grant
@@ -13,19 +13,19 @@ that mints cluster tokens, which existing managed Kubernetes sites must migrate;
 group rule by `ruleId` only, refuses rule fields it cannot store and `enableDhcp: true` in a zone without a DHCP
 server; `v0.8.2` adds answers and takes none away; `v0.9.0` reserves security group names that start with `k8s-`,
 refuses `spec.sandbox` and a preset on an installed platform, and checks the worker repair and worker firewall
-settings of a Kubernetes provider on save; `v0.9.1` changes no answer of the API; `v0.10.0` adds answers and takes none away; `v0.10.1` refuses a network with host bits in a field that ends in Kubernetes and adds answers; `v0.10.2` adds answers and takes none away; `v0.11.0` adds answers and builds a new load balancer on two appliances unless the request says `ha: false`; `v0.11.1` adds answers, bills the address of a cluster's Service from its allocation where it had no floating IP row, and answers no ICMP "port unreachable" for a UDP port without a listener on a pair with a UDP listener; `v0.12.0` adds answers, refuses an `ssh-dss` key, a project's delete while the job scheduler is off and a certificate signed over SHA-1, MD5, MD2 or RIPEMD-160 at the upload, selects no node for a node selector term without a key, and asks for a price rule before a sandbox provider goes live; see the changelog);
+settings of a Kubernetes provider on save; `v0.9.1` changes no answer of the API; `v0.10.0` adds answers and takes none away; `v0.10.1` refuses a network with host bits in a field that ends in Kubernetes and adds answers; `v0.10.2` adds answers and takes none away; `v0.11.0` adds answers and builds a new load balancer on two appliances unless the request says `ha: false`; `v0.11.1` adds answers, bills the address of a cluster's Service from its allocation where it had no floating IP row, and answers no ICMP "port unreachable" for a UDP port without a listener on a pair with a UDP listener; `v0.12.0` adds answers, refuses an `ssh-dss` key, a project's delete while the job scheduler is off and a certificate signed over SHA-1, MD5, MD2 or RIPEMD-160 at the upload, selects no node for a node selector term without a key, and asks for a price rule before a sandbox provider goes live; `v0.13.0` adds answers, caps request bodies at 1 MiB and writes at a rate per principal (`413`, `429`), opens a project only to a current member of its organization, refuses `project:cloud_resource:read`-less custom roles on the older cloud read routes and the password grant on `proxcloud-ui`, and answers a replayed or still-running server create with the same `Idempotency-Key` as the first; see the changelog);
 `v0.5.0` contains breaking API changes against `v0.4.0`; see the [changelog](../CHANGELOG.md). This source change publishes
 nothing and performs no live acceptance; the [lab acceptance of Platform setup](#platform-setup-lab-acceptance)
 was run on `v0.7.0-rc.1`, and the [managed services lab rounds](#managed-services-lab-rounds) on builds of
-`main` before `v0.8.0`, for `v0.8.1` and `v0.8.2` on the released `v0.8.0` followed by a build of `main`, and for `v0.9.0` on a build of `main` and on its two release candidates; the fixes of `v0.9.1` were not run on a lab; `v0.10.0` on its release candidate `v0.10.0-rc.1`; `v0.10.1` on its two release candidates, without the fixes merged after the second; `v0.10.2` on its release candidate `v0.10.2-rc.1`; `v0.11.0` on its two release candidates; `v0.11.1` on its five release candidates; `v0.12.0` on its three release candidates, `separate` up to `register` only. Check GitHub's Releases/Actions pages before choosing a deployment
+`main` before `v0.8.0`, for `v0.8.1` and `v0.8.2` on the released `v0.8.0` followed by a build of `main`, and for `v0.9.0` on a build of `main` and on its two release candidates; the fixes of `v0.9.1` were not run on a lab; `v0.10.0` on its release candidate `v0.10.0-rc.1`; `v0.10.1` on its two release candidates, without the fixes merged after the second; `v0.10.2` on its release candidate `v0.10.2-rc.1`; `v0.11.0` on its two release candidates; `v0.11.1` on its five release candidates; `v0.12.0` on its three release candidates, `separate` up to `register` only; `v0.13.0` on its two release candidates, `shared` only. Check GitHub's Releases/Actions pages before choosing a deployment
 commit.
 
 ## What is available now
 
 - Source on `main`, public development container images on GHCR, the
-  `v0.4.0-rc.1`, `v0.7.0-rc.1`, `v0.9.0-rc.1`, `v0.9.0-rc.2`, `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2` and `v0.12.0-rc.3` prereleases and the stable releases `v0.4.0`, `v0.5.0`, `v0.5.1`, `v0.5.2`,
-  `v0.6.0`, `v0.7.0`, `v0.8.0`, `v0.8.1`, `v0.8.2`, `v0.9.0`, `v0.9.1`, `v0.10.0`, `v0.10.1`, `v0.10.2`, `v0.11.0` and `v0.11.1` (images and app charts of the same versions). The
-  app chart `0.12.0`, appVersion and installer BOM `v0.12.0` and the platform BOM `0.12.0` name the current stable release; its tag publishes those artifacts.
+  `v0.4.0-rc.1`, `v0.7.0-rc.1`, `v0.9.0-rc.1`, `v0.9.0-rc.2`, `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1` and `v0.13.0-rc.2` prereleases and the stable releases `v0.4.0`, `v0.5.0`, `v0.5.1`, `v0.5.2`,
+  `v0.6.0`, `v0.7.0`, `v0.8.0`, `v0.8.1`, `v0.8.2`, `v0.9.0`, `v0.9.1`, `v0.10.0`, `v0.10.1`, `v0.10.2`, `v0.11.0`, `v0.11.1` and `v0.12.0` (images and app charts of the same versions). The
+  app chart `0.13.0`, appVersion and installer BOM `v0.13.0` and the platform BOM `0.13.0` name the current stable release; its tag publishes those artifacts.
   Verify they are pullable before using `images.build: false`; a source pin is not proof that a registry artifact exists.
 - The installer defaults to `images.build: true`, building the API and two
   consoles plus app chart from the checkout. A source/local-registry installation
@@ -54,7 +54,7 @@ See [quickstart](quickstart.md), [installation](install.md),
 | Template updates (admin portal) | Discovery, GitHub classic PAT integration, VM import, smoke test, publish and withdraw have unit and integration tests only. The VM import and smoke test are **not lab-verified on PVE 9.2**, and the PAT integration has not been verified against the real GitHub packages. The VM executor is off unless `PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED=true`. Sandbox image mirroring (GHCR → sandbox registry, prepull switch, rollback) has unit, PostgreSQL, integration and offline CEL admission-policy tests only; it is **not lab-verified** on a real sandbox cluster with Zot and GHCR, and runs only with `PROXCLOUD_TEMPLATE_UPDATES_SANDBOX_ENABLED=true`. It pulls public `sandbox-*` packages anonymously (private packages are refused). Residual risks: the narrow Zot `mirror` account may create a new `library/sandbox-<name>` repository (it cannot overwrite or delete an image), and the optional, operator-applied `warming-rbac.yaml` already gives the portal's sandbox identity wider pod/Secret rights in `sandbox-system` (not a regression; [§5.3](template-updates.md#53-prepull-rbac-and-admission-policy)). See [template updates](template-updates.md#7-open-items). |
 | Kubernetes node VM image | `ghcr.io/mutex-solutions/proxcloud-vm-ubuntu-2604-k8s` was published on 2026-11-12 as a separate, manually dispatched artifact; it is not part of the app chart or the release tag. Publication is not node acceptance: no kubeadm join or NodeReady is claimed, and the runtime checks in [the sanitization boundary](public-vm-sanitization.md#kubernetes-variant---k8s-os-ubuntu-2604) remain the acceptance gate. |
 | Managed services / split installer | Existing code and historical lab records are not blanket current-main fresh-install, upgrade or all-engine acceptance. Verify the selected service/operator/chart combination. |
-| Serverless functions on the managed platform | On `main` for `v0.13.0`, not released: the platform BOM pins sandbox chart `proxcloud-sandbox` `0.2.1` by digest (`upgradeFrom` `0.1.0`), and functions are **off until an operator ticks them**, with placement `shared` only. Evidence is unit and integration tests, renders of both published charts with a run's values, and the three upgrade plans from the BOM `0.12.0` as files. **Not verified on a lab**: no function has run on a cluster, and the upgrade run that moves the chart has not run there; a lab moved the Application by hand from `0.1.0` to `0.2.0` only ([managed-services.md](managed-services.md#functions-on-the-sandbox-machines), [managed-functions.md](managed-functions.md)). |
+| Serverless functions on the managed platform | Released in `v0.13.0`: the platform BOM pins sandbox chart `proxcloud-sandbox` `0.2.2` by digest (`upgradeFrom` `0.1.0` and `0.2.1`), and functions are **off until an operator ticks them**, with placement `shared` only. Run on a lab through the product on `v0.13.0-rc.1` and `v0.13.0-rc.2` (`shared`): the BOM move with a sandbox running, the tick and the provider's gate, wakes, cold starts, kills of a function's only instance, rollbacks, isolation of a function's instance, the off, and bills to the cent. **Not run on a lab**: placement `separate`, scaling past one instance, a private image, a proxy replica killed, the 90-day certificate renewal and a portal rollback. The [release notes of v0.13.0](releases/v0.13.0.md) list what ran and what did not. |
 
 No environment-specific endpoint, token, node name, build address or runner
 registration belongs in public documentation or release artifacts.
@@ -233,6 +233,22 @@ replacement of an old certificate at an apply; the price rule refusal at "live";
 browser, the JavaScript SDK and the MCP gateway; Debian 13 appliances; the published artifacts of `v0.12.0` itself
 and any move to the BOM `0.12.0`. The full lists are in the [release notes of v0.12.0](releases/v0.12.0.md).
 
+For `v0.13.0` the same lab ran two drills, each followed by a read-only audit: on the published images of
+`v0.13.0-rc.1` (2026-11-30 and 2026-12-01) and `v0.13.0-rc.2` (2026-12-02), dates in UTC. The first ran the portal
+upgrade from `v0.12.0`, the BOM move from `0.12.0` with `shared` built and a sandbox running, functions switched on
+through the product, cold starts, rollbacks under load and the isolation of a function's instance, and found one
+must-fix defect: a start of a function that never served was billed (#581). The second showed it corrected (13 of 13
+never-ready starts void), the portal upgrade from `v0.13.0-rc.1` and the two-row BOM move with only `sandbox-proxy`
+rolled, a function's only instance killed with no request failed that started after it was gone, a cold start p50 of
+4.8 s, both consoles in their new look (51 customer and 42 operator routes), access tied to organization membership,
+sign-in with PKCE and without the customer client's password grant, server creates with an `Idempotency-Key`, and
+bills to the cent. Its audit found no must-fix defect, and its verdict was that the candidate can become the release
+unchanged. What the drills do not show: the upgrade from `v0.12.0` to this code on a lab (it ran on one test site
+only), placement
+`separate`, scaling past one instance, the request body cap and the write rate limit, sign-in through an external
+identity provider, what needs a payment gateway, the installer path, and the published artifacts of `v0.13.0`
+itself. The full lists are in the [release notes of v0.13.0](releases/v0.13.0.md).
+
 ## Intentional safety holds and operational defaults
 
 - **Managed sandbox saved lifecycle is held.** Pause, saved resume, paused
@@ -269,7 +285,7 @@ The owner decided on 2026-11-12 to release `v0.4.0` as stable, and on 2026-11-13
 that the next release is the stable `v0.5.0`, each with a narrowly scoped core and
 explicitly held features; neither need claim every managed service. Those decisions
 are not evidence of publication or installation. The releases `v0.5.1`, `v0.5.2` and `v0.6.0` (2026-11-14),
-`v0.7.0` (2026-11-15), `v0.8.0` (2026-11-17), `v0.8.1` and `v0.8.2` (2026-11-18), `v0.9.0` and `v0.9.1` (2026-11-19), `v0.10.0` (2026-11-20), `v0.10.1` and `v0.10.2` (2026-11-21), `v0.11.0` (2026-11-22), `v0.11.1` (2026-11-26) and `v0.12.0` follow the same gate. For every release:
+`v0.7.0` (2026-11-15), `v0.8.0` (2026-11-17), `v0.8.1` and `v0.8.2` (2026-11-18), `v0.9.0` and `v0.9.1` (2026-11-19), `v0.10.0` (2026-11-20), `v0.10.1` and `v0.10.2` (2026-11-21), `v0.11.0` (2026-11-22), `v0.11.1` (2026-11-26), `v0.12.0` (2026-11-29) and `v0.13.0` follow the same gate. For every release:
 
 1. Review the exact release commit for the release and its supported core surface
    and explicit experimental/held features. The version is not published until
@@ -294,7 +310,7 @@ are not evidence of publication or installation. The releases `v0.5.1`, `v0.5.2`
    completion or a deployment. Keep the default `images.build: true` meanwhile.
 5. After publication, install the exact released chart/images with
    `images.build: false` on a clean evaluation site (not performed for `v0.4.0`,
-   and not yet performed for `v0.5.0` to `v0.12.0` when this was prepared; a portal-only Docker Compose
+   and not yet performed for `v0.5.0` to `v0.13.0` when this was prepared; a portal-only Docker Compose
    site is running `v0.5.2` on a homelab, and the [Platform setup lab acceptance](#platform-setup-lab-acceptance)
    used a Docker Compose install of `v0.7.0-rc.1`; neither is this acceptance). The installer
    accepts valid SemVer with **base version >= 0.4.0**, including prereleases; this local guard
