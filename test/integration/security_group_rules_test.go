@@ -71,6 +71,9 @@ func (f *sgPVE) service(t *testing.T) *pve.Service {
 			for k := range r {
 				row[k] = r.Get(k)
 			}
+			if r.Has("enable") { // a number on PVE: a rule switched off there reads 0
+				row["enable"], _ = strconv.Atoi(r.Get("enable"))
+			}
 			out = append(out, row)
 		}
 		write(w, out)
@@ -401,16 +404,17 @@ func TestSecurityGroupUpdateRuleReplacesTheRule(t *testing.T) {
 }
 
 // A rule an operator made in Proxmox can say what a rule of the API cannot: another action, a source port, a macro,
-// a port list. The list shows it as a plain allow rule, and an edit would store only what the form holds: a DROP
-// would become an ACCEPT, "80,443" every port. The edit is refused, and nothing is written.
+// a port list, or it is switched off. An edit would store only what the form holds: a DROP would become an ACCEPT,
+// "80,443" every port, a rule switched off one in force. The edit is refused, and nothing is written.
 func TestSecurityGroupUpdateRuleRefusesARuleMadeOutside(t *testing.T) {
 	for name, made := range map[string]url.Values{
-		"drop":        {"type": {"in"}, "action": {"DROP"}, "proto": {"tcp"}, "dport": {"22"}},
-		"source port": {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"tcp"}, "dport": {"22"}, "sport": {"1024:65535"}},
-		"port list":   {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"tcp"}, "dport": {"80,443"}},
-		"macro":       {"type": {"in"}, "action": {"ACCEPT"}, "macro": {"SSH"}},
-		"icmp type":   {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"icmp"}, "icmp-type": {"echo-request"}},
-		"dest on in":  {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"tcp"}, "dport": {"22"}, "dest": {"10.0.0.5"}},
+		"drop":         {"type": {"in"}, "action": {"DROP"}, "proto": {"tcp"}, "dport": {"22"}},
+		"source port":  {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"tcp"}, "dport": {"22"}, "sport": {"1024:65535"}},
+		"port list":    {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"tcp"}, "dport": {"80,443"}},
+		"macro":        {"type": {"in"}, "action": {"ACCEPT"}, "macro": {"SSH"}},
+		"icmp type":    {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"icmp"}, "icmp-type": {"echo-request"}},
+		"dest on in":   {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"tcp"}, "dport": {"22"}, "dest": {"10.0.0.5"}},
+		"switched off": {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"tcp"}, "dport": {"22"}, "enable": {"0"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newSGRig(t)

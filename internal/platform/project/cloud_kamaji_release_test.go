@@ -118,7 +118,8 @@ func (noShares) FindByProjectAndType(context.Context, string, string) ([]cloud.C
 
 // CAPMOX deletes the workers with the cluster's token, so the release keeps the token, and everything else, while a VM
 // of the cluster is left in the project's pool. A VM on a dead node is not that: it has no name, and a failed create
-// (AbandonCluster runs this same release) must not leave its token and addresses until the node is back.
+// (AbandonCluster runs this same release) must not leave its token and addresses until the node is back. It does keep
+// the cluster's security group, which it may name.
 func TestKamajiReleaseKeepsTheTokenWhileAWorkerIsLeft(t *testing.T) {
 	var vms, webRules string
 	var groupFails bool
@@ -167,14 +168,20 @@ func TestKamajiReleaseKeepsTheTokenWhileAWorkerIsLeft(t *testing.T) {
 		{"type":"qemu","vmid":126,"node":"pve1","name":"pc-c-ab-workers-pve1-aaaaa","pool":"pc-p1","status":"running"},
 		{"type":"qemu","vmid":127,"node":"pve1","name":"pc-c-a-workers-pve1-bbbbb","pool":"pc-p2","status":"running"}`
 	vms = live + `,{"type":"qemu","vmid":130,"node":"pve2","pool":"pc-p1","status":"unknown"}`
-	// A server of the tenant references the group (attached before that was refused): the group is left to the
-	// tenant, and the release is done.
-	webRules = `{"pos":0,"type":"group","action":"gworkers","enable":1}`
-	if err := release(ctx, "pve", "p1", "pc-c-a"); err != nil || len(groupsDeleted) != 0 {
-		t.Fatalf("a group a server references: err %v, groups deleted %v", err, groupsDeleted)
+	// The VM on the dead node may name the group, and a group deleted under it would stop that node's firewall when
+	// it is back: the group stays (an error, so the release runs again), the token and the rest go all the same.
+	if err := release(ctx, "pve", "p1", "pc-c-a"); err == nil || len(groupsDeleted) != 0 {
+		t.Fatalf("a VM that cannot be read: err %v, groups deleted %v: want the group kept and an error", err, groupsDeleted)
 	}
 	if len(revoked) != 2 || !strings.HasSuffix(revoked[0], "/access/users/capmox@pve/token/pc-c-a") || csi != 1 {
 		t.Fatalf("revoked = %v, %d CSI releases", revoked, csi)
+	}
+	// The node is back. A server of the tenant references the group (attached before that was refused): the group is
+	// left to the tenant, and the release is done.
+	vms, revoked = live, nil
+	webRules = `{"pos":0,"type":"group","action":"gworkers","enable":1}`
+	if err := release(ctx, "pve", "p1", "pc-c-a"); err != nil || len(groupsDeleted) != 0 || len(revoked) != 2 {
+		t.Fatalf("a group a server references: err %v, groups deleted %v, revoked %v", err, groupsDeleted, revoked)
 	}
 	// The group cannot be deleted (Proxmox refuses, or does not answer): the release is run again, and the token is
 	// revoked all the same.

@@ -142,7 +142,7 @@ func (f *fwPVE) service(t *testing.T) *pve.Service {
 		}
 		out := []any{}
 		for i, c := range f.rules[id] {
-			out = append(out, map[string]any{"pos": i, "type": "in", "action": "ACCEPT", "comment": c, "digest": fmt.Sprint(len(f.rules[id]))})
+			out = append(out, map[string]any{"pos": i, "type": "in", "action": "ACCEPT", "enable": 1, "comment": c, "digest": fmt.Sprint(len(f.rules[id]))})
 		}
 		write(w, out)
 	})

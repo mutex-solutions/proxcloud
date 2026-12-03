@@ -298,7 +298,16 @@ by sync and the charge loop.
   lock).
 - **Firewall** (`firewallsvc.go`) — security groups as cluster firewall groups,
   the project default group, VM firewall options and per-NIC ipfilter sets
-  (`SecureVM`).
+  (`SecureVM`). `AttachSecurityGroup` refuses a worker node and a load
+  balancer's VM itself, whoever calls it. `DetachSecurityGroup` deletes the
+  VM's rule by position with the digest of the list it read, one rule per read
+  (a delete changes the digest), and answers a `ConflictError` when Proxmox
+  says the list changed. The rule list of a group (`listedGroupRule`) says
+  what a rule made in Proxmox is (`action`, `enabled`, `macro`, `source_port`,
+  `local_ip_prefix`) and adds none of those keys to a rule made with
+  `ADD_RULE`. Of the platform's own rules one gets a key: the rule for
+  LoadBalancer Services in a Kubernetes cluster's group is listed with
+  `local_ip_prefix`, the cluster's MetalLB addresses.
 - **Scheduler** (`scheduler.go`, `PickNode`) — capacity-ranked node choice with
   CPU overcommit, storage-profile node restriction, free space on the profile's
   storage (minus headroom) and free GPU slots. Memory taken on a node is the
@@ -808,7 +817,9 @@ How it runs (`internal/providerattach`):
 
 Teardown (`project/teardown.go`) destroys the pool's VMs and the pool, the
 project's vnets and EVPN zone, its security groups, releases public IPs and
-archives the cache rows.
+archives the cache rows. The security groups go in the order that never leaves
+a VM naming a missing group: every reference a VM of the pool still holds to
+one of them, then their rules, then the groups.
 
 ---
 
