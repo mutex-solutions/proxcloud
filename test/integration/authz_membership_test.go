@@ -248,13 +248,13 @@ func TestRemovedOrDemotedMemberLosesTheProjects(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		f.want("owner", http.MethodPost, "/organizations/"+o+"/member", `{"email":"back@example.invalid","role":"MEMBER","projectIds":[]}`, 200)
+		f.join("owner", o, "back", `{"email":"back@example.invalid","role":"MEMBER","projectIds":[]}`)
 		if f.project(old.ID).IsMember("back") {
 			t.Fatal("a member who was added again got an old project OWNER membership back")
 		}
 		// Asked for, the projects are given, as a member.
 		f.want("owner", http.MethodDelete, "/organizations/"+o+"/member/back", "", 200)
-		f.want("owner", http.MethodPost, "/organizations/"+o+"/member", fmt.Sprintf(`{"email":"back@example.invalid","role":"MEMBER","projectIds":[%q]}`, old.ID), 200)
+		f.join("owner", o, "back", fmt.Sprintf(`{"email":"back@example.invalid","role":"MEMBER","projectIds":[%q]}`, old.ID))
 		if got := projectRole(f.project(old.ID), "back"); got != project.RoleMember {
 			t.Fatalf("project role after being added again: %q", got)
 		}
@@ -303,14 +303,14 @@ func TestOnlyAnOwnerGrantsOrTakesTheOwnerRole(t *testing.T) {
 	t.Run("what an admin could do before still works", func(t *testing.T) {
 		f.want("admin", http.MethodPut, member+"/mia/role", `{"role":"ADMIN"}`, 200)
 		f.want("admin", http.MethodPut, member+"/mia/role", `{"role":"MEMBER"}`, 200)
-		f.want("admin", http.MethodPost, member, `{"email":"newbie@example.invalid","role":"ADMIN","projectIds":[]}`, 200)
+		f.join("admin", o, "newbie", `{"email":"newbie@example.invalid","role":"ADMIN","projectIds":[]}`)
 		f.want("admin", http.MethodDelete, member+"/newbie", "", 200)
 		f.want("admin", http.MethodDelete, member+"/ned", "", 200)
 		f.want("admin", http.MethodPut, member+"/nobody/role", `{"role":"MEMBER"}`, 404)
 	})
 
 	t.Run("an owner hands the role on", func(t *testing.T) {
-		f.want("owner", http.MethodPost, member, `{"email":"second@example.invalid","role":"OWNER","projectIds":[]}`, 200)
+		f.join("owner", o, "second", `{"email":"second@example.invalid","role":"OWNER","projectIds":[]}`)
 		f.want("second", http.MethodPut, member+"/owner/role", `{"role":"ADMIN"}`, 200) // two owners: one may step down
 		f.want("owner", http.MethodDelete, member+"/second", "", 403)                   // and is then an admin like any other
 		f.want("second", http.MethodDelete, member+"/second", "", 400)                  // the last owner again

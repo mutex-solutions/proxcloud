@@ -298,7 +298,63 @@ by sync and the charge loop.
   lock).
 - **Firewall** (`firewallsvc.go`) — security groups as cluster firewall groups,
   the project default group, VM firewall options and per-NIC ipfilter sets
-  (`SecureVM`).
+  (`SecureVM`). `AttachSecurityGroup` refuses a worker node and a load
+  balancer's VM itself, whoever calls it. `DetachSecurityGroup` deletes the
+  VM's rule by position with the digest of the list it read, one rule per read
+  (a delete changes the digest), and answers a `ConflictError` when Proxmox
+  says the list changed. The rule list of a group (`listedGroupRule`) says
+  what a rule made in Proxmox is (`action`, `enabled`, `macro`, `source_port`,
+  `local_ip_prefix`) and adds none of those keys to a rule made with
+  `ADD_RULE`. Of the platform's own rules one gets a key: the rule for
+  LoadBalancer Services in a Kubernetes cluster's group is listed with
+  `local_ip_prefix`, the cluster's MetalLB addresses. A group rule may carry
+  an ICMP type (`icmp.go`: the six names the lab rendered, mapped from the
+  numbers the API takes): `Client.AddFirewallRule` sends `icmp-type`, and
+  `ruleForm`, the body of cluster and VM rules, never does, so those bodies are
+  what they were. `SecurityGroupRuleID` fingerprints the type when a rule has
+  one, and `madeOutsideAPI` counts only a type outside the table. A group's
+  description is on the cache row alone (`CarrySecurityGroupDescription`, in
+  the provider's `MergeCached` and in the handler's inline sync). A rule whose remote is a security
+  group (`memberset.go`, `remoteGroupId`): the group's members are kept in a
+  cluster IP set `<group id>-m` (comment `st:<project>:members:<group name>`)
+  and the rule's remote is `+dc/<set>`; the name is derived from a group looked
+  up in Proxmox, never taken from a request. A member is a server whose rule
+  list references the group, by the address the platform assigned to its first
+  NIC (the allocation rows, `project.MemberAddrs`: a `net0` row, never a public
+  one; for a cluster's group the reserved worker addresses). A server on a
+  DHCP zone has no such address, so the rule, the attach and the create are
+  refused there. Orders, each from a lab finding: the set is made and filled
+  before the rule (`ensureRuleRemote`), a rule goes before its set
+  (`dropUnnamedMemberSets`), a member joins the set after its server references
+  the group and leaves it before, and an address leaves every set before its
+  row is released (`PublicIPRepo.leave`, on every release path; a failure keeps
+  the row). A set changes entry by entry and is never rebuilt. A group is
+  deleted only by `DeleteSecurityGroup`, which reads every server of the
+  project under the provider's firewall lock (`Service.FirewallLock`, one
+  writer per provider, also taken by attach, detach, the rule writes and the
+  sync's pass): Proxmox deletes a group a server still references without a
+  word, and that server's node then applies no firewall change at all.
+  Project teardown removes VM references, then all rules, then the groups,
+  then the sets. The provider sync runs `ReconcileMemberSets` per project and
+  writes nothing from an incomplete read.
+- **Outbound filter** (`egress.go`; the record and the action in
+  `project/cloud_egress_pve.go`) — `SecureVM` no longer sends `policy_out`, so
+  a NIC change keeps what the server has; only `CreateServer` (always, from the
+  request: a clone carries its source's firewall file) and `SET_EGRESS_POLICY`
+  write it. `DenyEgress`: the platform's DNS rules (`proxcloud:egress`, UDP and
+  TCP 53 to `EgressResolvers`: the vnet's gateway on a DHCP zone, else the VM's
+  cloud-init `nameserver`, else the node's DNS), `firewall=1` on every NIC, then
+  `enable 1, policy_out DROP`. `AllowEgress`: `policy_out ACCEPT`, then the
+  rules go. What was asked lives in the collection `server_egress_policies`
+  (one document per `deny` server, keyed by provider and vmid, with the VM's
+  uuid), never on the cache row; the row's `egressPolicy` / `egressEnforced` are
+  stamped from it when the row is answered. The provider sync runs
+  `project.ReconcileServerEgress` per project: each recorded server is read
+  (`ReadEgress`) and written back when it does not read as filtered, under the
+  same advisory lock as the action; an unread VM is left alone, a vmid that
+  holds another VM (uuid) or sits in another pool drops the record. Refused on a
+  worker node and a load balancer's VM (`EgressTarget`), and `deny` while
+  `firewallEnforced` is not ok.
 - **Scheduler** (`scheduler.go`, `PickNode`) — capacity-ranked node choice with
   CPU overcommit, storage-profile node restriction, free space on the profile's
   storage (minus headroom) and free GPU slots. Memory taken on a node is the
@@ -587,6 +643,15 @@ point (`proxmox.go` header):
   They also keep tenants off the nodes' management networks and `blockedCidrs`, and fence the
   sandbox cluster's workers (`sandboxCidrs`) off tenants and those networks in both directions. Details:
   [C4.1 tenant network isolation](architecture/c4/c4-code.md#c41-tenant-network-isolation).
+- All of the above is enforced by the Proxmox firewall, and only while the datacenter firewall is on and every node
+  runs nftables. Test connection checks both once; the services sync reads both again on every cycle
+  (`syncjob.checkFirewallEnforced`, `pve.Client.FirewallNotEnforcing`) and stores `config.firewallEnforced
+  {ok, reason, at}` on the provider. Not enforcing is an `ERROR` line (`alert=pve_firewall_not_enforced`) and an audit
+  event once per change, a red row on the provider's page, and `firewallEnforced.ok: false` in the service a
+  project's console reads. A VM whose rule list names a security group the cluster does not hold is not enforcing
+  too, with the node and the VM named: Proxmox stops every firewall update on that node. A rule of the product's
+  groups that names an IP set that is gone is a warning only (Proxmox skips that rule). Nothing is refused or
+  repaired by it ([api.md](api.md)).
 - With `config.sandbox`, the sync puts every VM of that pool behind its own VM firewall (both policies DROP, address
   pinned, only its control plane, DNS, the other workers and the internet allowed) and takes the
   `proxcloud.io/unsecured` taint off a worker once that is in place:
@@ -626,6 +691,43 @@ No quota is copied onto the project. A project without its own Proxmox quota
 (set on its admin Quota tab) is held to the provider's default quota
 (`config.provisioning.quota`) as it is at each check, so changing the default
 applies to every such project at once.
+
+Two keys of the same documents are not part of that rule: `securityGroups` and
+`securityGroupRules`, the limits on the security groups a project's members make
+and on the rules in them (`Handler.securityGroupLimited`,
+`internal/platform/project/cloud_quota_pve.go`). Each is resolved by itself
+(`ExternalService.SecurityGroupLimit`): the project's value, else the provider
+default's, else 10 and 100. There is no unlimited, and a project that holds only
+these keys still gets the provider's default for every other key. The count is
+read from Proxmox (`pve.Service.SecurityGroupUsage`), not from the cache rows,
+under an advisory lock per project and provider that is held until the Proxmox
+write returns; a read that fails answers `503`. Only the tenant's handlers
+(the group create, `ADD_RULE`, `UPDATE_RULE`) go through it. The platform's own
+groups (a project's `default`, a cluster's `k8s-<id>`) are made through
+`pve.Service` and are neither counted nor ever refused; a rule a tenant adds to
+one of them is counted with that group's rules. The rule limit therefore bounds
+the tenant's own groups and each platform-made group by itself, not their sum:
+a project can hold the limit in its own groups and, beside it, up to the limit
+in its `default` group and in each cluster's group. The numbers were kept after
+the size test on the lab (three nested Proxmox VE 9.2 nodes): every node renders
+the whole firewall file on every cycle, so its size decides how fast a change is
+enforced; at about 2,700 rules and set entries a change reached every node
+within 8.2 s, and the measured growth reaches 10 s at about 5,000.
+
+The firewall file is also what every write of it waits on: Proxmox takes one
+lock of the whole cluster for any change to a group, a rule, an IP set or an
+alias of `cluster.fw`, and a writer that waits more than 10 s gets
+`500 cfs-lock 'firewall-cluster' error: got lock request timeout`. The client
+(`pve.Client.do`, `internal/cloud/pve/client.go`) therefore holds one writer
+slot per provider for every write under `/cluster/firewall/`, whichever part of
+the product sends it, and sends a write again (three tries, a second apart) when
+Proxmox answers with that timeout, since nothing was written; after the last try
+the caller gets `pve.ErrFirewallBusy`, a `409` "try again" for a tenant. The
+slot is per API process. Reads are not held. The site's total is on the
+provider's Quota tab (`GET /api/v1/admin/service/{id}/firewall-size`,
+`pve.Service.FirewallFileLines`), with a warning above
+`pve.FirewallFileWarnLines` (5,000, the lab's figure; to be measured on a real
+cluster).
 
 It is idempotent. There is no per-project identity on the cluster: customers
 never get Proxmox credentials, and access is enforced by platform RBAC.
@@ -762,7 +864,9 @@ How it runs (`internal/providerattach`):
 
 Teardown (`project/teardown.go`) destroys the pool's VMs and the pool, the
 project's vnets and EVPN zone, its security groups, releases public IPs and
-archives the cache rows.
+archives the cache rows. The security groups go in the order that never leaves
+a VM naming a missing group: every reference a VM of the pool still holds to
+one of them, then their rules, then the groups.
 
 ---
 
@@ -995,8 +1099,12 @@ killed, Proxmox stops answering) from leaving a server behind (`internal/cloud/p
   delete guards of networks and security groups still see it: they read the pool, not the rows.
 - **The sweep.** `RemoveStaleBuilds`, at the start of each project's services sync, destroys a VM of the pool that
   has a build name, no lock, and is older than `BuildingGrace()`: the create's 15 minutes, the 5 of its rollback, and
-  5 more for the clocks of two pods (25 minutes). It then frees the address the VM held (an allocation without a row
-  is not released by the orphan pass); its seed goes with the seed sweep. It writes a WARN line and the audit event
+  5 more for the clocks of two pods (25 minutes). Right after each destroy, before the sweep goes on, it frees the
+  addresses the VM held (an allocation without a row is not released by the orphan pass, which flags it every minute
+  and skips the project's floating IP rows). That release runs on its own 30-second context, so a sync context that
+  ends after the destroy (the project's 5-minute bound, the run limit, a shutdown) does not leave the address held,
+  and it takes only the project's allocations of that vmid made before the destroy began: from then on the vmid may
+  be a new create's. Its seed goes with the seed sweep. It writes a WARN line and the audit event
   `CLOUD_RESOURCE_BUILD_REMOVED`. It acts on the VM's own name, not on an absence, so it runs whether or not the
   project's inventory could be proved. A VM whose node is down, that is locked, or whose config no longer has the
   name (the create finished meanwhile) is left for the next sync.
@@ -1012,7 +1120,8 @@ killed, Proxmox stops answering) from leaving a server behind (`internal/cloud/p
   a WARN for each (`no proxcloud tag and no row`); add the tag `proxcloud` to the VM to adopt it.
 - **A grow or a start that fails.** A root disk that cannot be grown to the size that was asked for fails the
   create and the VM is destroyed (before, the server came up with the template's disk and was reported as created).
-  A disk that is already as large, as with a project image larger than the flavor's disk, is not touched. A server
+  A disk that is already as large, as with a project image larger than the flavor's disk, is not touched; the sizes
+  are compared in bytes, so a `3584M` disk is grown to a 4 GiB request. A server
   that does not start is still created: it stays, stopped, its row says `SHUTOFF`, and the answer carries
   `data.createWarning`.
 
@@ -1032,7 +1141,9 @@ returns, after the server's rows are written or the create failed; one whose cre
 25 minutes. A GPU create also records the PCI mappings it picked, under a lock per provider, and no other create
 picks them meanwhile (`reservePVEGPUSlots`): the free devices are read off the VMs' configs, and a server that is
 still being cloned has none in its config yet. Every other check of the same quota (a volume, a resize, a restore, a
-cluster's node group) counts the reservations too, but is itself still a check followed by an act.
+cluster's node group) counts the reservations too, but is itself still a check followed by an act. The table is
+created by the first create of each API pod, outside the transaction (a missing table aborts it); a create that could
+not create it (the database away for a moment) answers 503, and the next create tries again.
 
 ---
 

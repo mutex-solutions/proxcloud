@@ -7,25 +7,88 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Upgrade notes
+### Changed
 
-- **`Idempotency-Key` records of `0.13.0` are not found after the upgrade.** A key is now remembered per project and
-  caller, and the record's id changed with it. A retry after the upgrade of a create that began before it is a new
-  create, not a replay or a `409`. Only the customer console's server create sends a key, one per submission: upgrade
-  when no server is being created, as for `0.13.0`. A portal rolled back to `0.13.0` does not find the new records
-  either; all of them run out within 24 hours.
+- **The platform BOM on `main` is `0.14.0-dev`, and the build carries the BOM of `0.13.0`**
+  (`deploy/platform/platform-bom.yaml`, `deploy/platform/previous/0.13.0.yaml`, sha256
+  `f91f03580b9d6b881f13c90b468eb5026ac4c7badaa3f402dca2a8b5d6e69d88`, the file of the tag byte for byte). The
+  `v0.13.0` release commit left the BOM at `0.13.0`, and the release gate refuses only `-dev`. For an upgrade: a
+  platform installed by `v0.13.0` or moved to its BOM is not refused (`bom_unsupported`) under a later build while
+  the file is carried, and its pins are those of `main`, sandbox chart 0.2.2 among them, so the plan from it has one
+  change, the release, record only, whether or not a run built sandboxes: no `workload/sandbox` row, no seed part, no
+  machine replaced. `TestPreviousBOMsMoveCertManager` states that answer, and `TestUpgradeRollsNoMachine` compares
+  twenty-one of the thirty previous BOMs with the BOM on `main`, none of them rolling. It pins tenant cluster chart
+  0.1.20 and sandbox chart 0.2.2, so `TestSandboxIsOffered` holds that a platform on it is taken `spec.sandbox` in
+  both placements, and `TestFunctionsNeedTheChartThisBuildPins` that it, `0.13.0-rc.2` and `0.13.0-rc.1` are the
+  three kept BOMs under which `spec.sandbox.functions` is taken (placement `shared`). No move to that BOM and no apply
+  on such a platform was run on a lab by this change.
+
+- **CI: the guest tests run on every pull request again, and `disarm.yml` runs on `pull_request`** (#643,
+  `.github/workflows/disarm.yml`, `.github/scripts/ci_changes.py`, `.github/scripts/tests/test_ci_{changes,gates}.py`;
+  no product code). #629 ran the nine real-guest load balancer tests (`go-guest`) on a pull request only when it
+  touched the load balancer's files, which the owner accepted only together with the merge queue. The queue is not on:
+  `disarm.yml` used `pull_request_target`, which GitHub restricts on public repositories by default, so it never
+  started. On a pull request `go-guest` now runs whenever `go-test` does, and on a release pull request; the path list
+  stays in `ci_changes.py` (`LB_GUEST_PATHS`), unused until the queue is on. `disarm.yml` runs on `pull_request`
+  (`synchronize`) with `pull-requests: write` and no checkout: a pull request from a branch of this repository gets the
+  write token, so pushes by users with write access, whom GitHub does not disarm, are covered; a fork's run has a
+  read-only token, and GitHub disables auto-merge itself on a push by a user without write access. Dependabot pull
+  requests are never armed ([docs/ci-release.md](docs/ci-release.md#the-merge-flow)).
+
+- **CI: required gates for the tests and the image builds, the merge queue, the guest tests by path, a nightly loop**
+  (#629, `.github/workflows/{test,docker,security-scan,bom-verify,helm,disarm}.yml`, `.github/scripts/ci_changes.py`,
+  `.github/scripts/release_policy.py`, `.github/scripts/tests/test_ci_gates.py`; no product code). Only
+  `security-gate` was required, so a pull request could merge with `test` still running or red. `test.yml` and
+  `docker.yml` now end in one gate job each, `test-gate` and `docker-gate`, that always runs, needs every other job
+  of its workflow and fails when one failed, was cancelled, or was skipped although `changes` asked for it
+  (`ci_changes.py gate`, as `security-gate` does); a script test fails when a job is missing from its gate. The
+  three workflows of the required checks run in the merge queue (`merge_group`): there every Go test runs, and the
+  other jobs, scans and image builds follow the group's changes; a queue run pushes no image, writes no cache,
+  creates no Release, opens no issue and writes no comment. On a pull request the nine real-guest load balancer
+  tests (`go-guest`) now run only when it touches the appliance code (`internal/cloud/pve/lb*`, `agent.go`), their
+  own files and images, the Go modules, or `docs/releases/` (every release pull request); the merge queue, `main`
+  and every night run them all. The nightly run (`schedule`) loops each guest test 20 times in the three shards; a
+  red night opens one issue, and `docker.yml` and `helm.yml` refuse a `v*` tag while the newest nightly run is red
+  until a comment by a maintainer names it with `triage-verdict: <run id> <reason>` (a rerun that turned it green
+  is not one). `disarm.yml` takes the arm off a pull request (auto-merge disabled, out of the queue, one comment)
+  on every new commit, so a commit pushed after the review never merges unreviewed. `bom-verify.yml` runs
+  `bom_verify.py --release` on a release pull request's BOM, before the tag. The new merge flow (the reviewer arms
+  the merge, a red check or a queue removal is a finding, merging steps no longer wait for `main`'s run, the tag
+  step does) is in [docs/ci-release.md](docs/ci-release.md#the-merge-flow); the ruleset and queue settings are the
+  owner's and are not changed here.
+
+- **CI: the Go tests run in parallel jobs, and a superseded pull request run is cancelled** (#623,
+  `.github/workflows/test.yml`, `.github/workflows/docker.yml`, `.github/scripts/go_test_report.py`, the build tag
+  `guest` on the files of the nine real-guest load balancer tests; no product code, no test removed or shortened).
+  `go-test` ran every Go test one after the other in about 41 minutes, 30 of them the nine load balancer tests that
+  boot systemd guests, and every pull request round waited for it. Now three jobs run side by side
+  ([docs/ci-release.md](docs/ci-release.md#the-go-test-jobs)): `go-test` (units, the integration tests that start no
+  guest, `cmd/api`), `go-guest` (the guest tests, build tags `integration && guest`, in three shards whose `-run` /
+  `-skip` patterns cover every `TestLB` name exactly once: `UDPStopStart`, the other `UDP` tests, the rest) and
+  `go-platform` (`internal/platform/project` and `admin`). A shard cannot turn green with nothing tested: it fails
+  unless every test on its list passed with no subtest skipped, a runner without IPVS fails `go-guest` instead of
+  skipping the UDP tests (`LB_UDP_REQUIRE_IPVS=1` always), and a script test fails when a guest file holds a test
+  whose name does not start with `TestLB` or a guest test is in no shard or two. Every `go test` of `test.yml` runs
+  with `-json` through a script that prints a failure when the test ends (a 0.15 s failure was reported after 35
+  minutes) and the 20 slowest tests at the end; every job of `test.yml` fails after 20 minutes, and a job that no
+  longer fits gets another shard: `TestLBApplianceUDPStopStart` keeps its 120 stop/start cycles. `test.yml` and
+  `docker.yml` cancel the older run of a pull request when a new commit is pushed; runs of `main`, tags and manual
+  runs are never cancelled. `make test-integration` still runs every test of `test/integration`; `-tags=integration`
+  alone now leaves the guest tests out.
 
 ### Security
 
-- **An `Idempotency-Key` is the caller's, and the body is kept as an HMAC** (#639, refs #585). The key was remembered per
-  project: two members of a project who sent the same key and body shared one record, and for a keypair (a user's
-  resource, with no project) the second member was answered with the first member's keypair row and got no keypair of
-  their own. The key is now remembered per project and caller (the token's issuer and subject). The body was kept as a
-  plain SHA-256, and a server create's body carries its `adminPass`: whoever could read the `cloudIdempotency` table
-  could test guesses of that password for 24 hours, where the seed keeps only a bcrypt hash. It is now an HMAC-SHA256
-  under a key derived from the encryption key (`proxcloud.encryption.default.key`). The integration test covers both,
-  and a replay whose record names another project's row, a check that no test covered
-  ([api.md](docs/api.md#creating-a-resource-once-idempotency-key)).
+- **The owner-approved exception for npm's own bundled `tar` 7.5.22 also covers CVE-2026-140230 and
+  CVE-2026-140231** (`.github/scripts/check_scan_report.py`; no product code). Both HIGH advisories were published
+  after the exception (#612) and made `scan-controlled-base-prototype`, `template-images` and `security-gate` fail
+  on every pull request. They are fixed only in `tar` 8.0.0, and npm's latest release still bundles `^7.5.22`
+  (`npm view npm@latest dependencies.tar`), so npm cannot be bumped past them. The owner approved the two IDs on
+  2026-12-03 under the same conditions: `tar` exactly 7.5.22 (`pkg:npm/tar@7.5.22`) at npm's own folder only, the
+  same ten template and controlled base targets, an identified image only, expiry 2026-12-31 or earlier when an npm
+  release bundles `tar` 8.0.2 or later (#611); the portal images, lockfiles and raw bases are never covered.
+  *Test.* `.github/scripts/tests`: the two IDs are cleared only at npm's own path in a target image and block in a
+  portal image, `template/browser`, a filesystem report, at another path and on 2026-12-31; a neighbouring ID that
+  is not on the list (CVE-2026-140229, -140232, -140233, -140253) still blocks.
 
 ## [0.13.0] - 2026-12-03
 

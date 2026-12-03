@@ -1,4 +1,5 @@
 // Billing: summary, cost info, bills, transactions, cards, funds, savings, credits.
+import type { BillingSummary, CostInfo } from "@/lib/types"
 import { on } from "../router"
 import { db } from "../db"
 import {
@@ -6,9 +7,15 @@ import {
   costInfo, countries, orgCostInfo, paymentGateways, savingsPlans,
 } from "../fixtures/billing"
 
-on("GET /project/:pid/billing", () => ({ data: billingSummary }))
+// For e2e specs: __mockBillingSummary stands in another profile (a postpaid one), __mockCostInfo another month of
+// the profile's spend; each is laid over its fixture.
+const hooks = globalThis as { __mockBillingSummary?: Partial<BillingSummary>; __mockCostInfo?: Partial<CostInfo> }
+
+on("GET /project/:pid/billing", () => ({ data: { ...billingSummary, ...hooks.__mockBillingSummary } }))
 on("GET /project/:pid/cost-info", () => ({ data: costInfo }))
-on("GET /bill/:bp/cost-info", () => ({ data: orgCostInfo }))
+on("GET /bill/:bp/cost-info", () => ({
+  data: { ...orgCostInfo, billingProfileCostInfo: { ...costInfo, ...hooks.__mockCostInfo } },
+}))
 
 on("GET /bill/:bp", () => ({ data: bills }))
 on("GET /bill/:bp/:billId", ({ params }) => ({ data: bills.find((b) => b.id === params.billId) }))

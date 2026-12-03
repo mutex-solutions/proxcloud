@@ -143,7 +143,8 @@ class CommentTests(unittest.TestCase):
         for text in ("block on any HIGH/CRITICAL with a fixed version", "tracked", "until 2027-03-12 (UTC)",
                      "raw upstream/builder/donor bases are report-only", "missing, stale or incomplete base scan does",
                      "Two owner-approved VEX entries, each dated", "CVE-2025-47273 for setuptools 70.3.0",
-                     "18 tar advisories for tar 7.5.22 only as npm's own bundled copy", "approved by the owner on 2026-12-02",
+                     "20 tar advisories for tar 7.5.22 only as npm's own bundled copy",
+                     "approved by the owner on 2026-12-02 and 2026-12-03",
                      "expires 2026-12-31",
                      "No other ignore", "Missing/invalid reports, stale DB and scanner failures block"):
             self.assertIn(text, body)
@@ -228,7 +229,7 @@ class CommentTests(unittest.TestCase):
             self.assertIn(f"| {target} | HIGH | ⛔ blocks (fix available) | <code>tar</code> |", body)
         self.assertIn("✅ Owner-approved VEX (expires 2026-12-31): 2", body)
         after = R.render(self.root, SHA, URL, "failure", "failure", "failure", now=datetime(2026, 12, 31, tzinfo=timezone.utc))
-        self.assertIn("approved by the owner on 2026-12-02: expired on 2026-12-31 and is no longer applied", after)
+        self.assertIn("approved by the owner on 2026-12-02 and 2026-12-03: expired on 2026-12-31 and is no longer applied", after)
 
     def test_worst_case_npm_tar_vex_rows_fit_the_comment(self):
         ids = R.OWNER_VEX[1].vulnerabilities
@@ -236,8 +237,8 @@ class CommentTests(unittest.TestCase):
             self.tar_fixture(target, ids)
         self.fixture(vulns=[self.vuln(f"CVE-2026-{1000 + i}") for i in range(200)])
         body = self.render()
-        self.assertEqual(body.count("| <code>tar</code> | [CVE-2026-1402"), 180)
-        self.assertIn("✅ Owner-approved VEX (expires 2026-12-31): 180", body)
+        self.assertEqual(body.count("| <code>tar</code> | [CVE-2026-1402"), 200)
+        self.assertIn("✅ Owner-approved VEX (expires 2026-12-31): 200", body)
         self.assertLessEqual(len(body), 55000)
 
     def test_raw_base_findings_are_report_only(self):

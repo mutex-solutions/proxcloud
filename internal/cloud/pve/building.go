@@ -141,16 +141,17 @@ func (s *Service) undoClone(ctx context.Context, vmid int, up UPID, buildName st
 }
 
 // RemoveStaleBuilds destroys the VMs of the project's pool whose create never finished: under a build name,
-// unlocked, and older than buildingGrace. It answers the vmids it removed, so the caller can free what they held
-// (their address). Every doubt leaves the VM for the next sync: a lock, a node that is down, a config that cannot be
-// read or no longer has the name (a create that finished meanwhile).
-func (s *Service) RemoveStaleBuilds(ctx context.Context, projectID string) ([]int, error) {
+// unlocked, and older than buildingGrace. It calls removed right after each destroy it confirmed, with the vmid and
+// the time the destroy began, so the caller frees what that VM held (its address) before the sweep goes on: the vmid
+// is free from then on and a new create may take it, so only what was there before that time was the VM's. Every
+// doubt leaves the VM for the next sync: a lock, a node that is down, a config that cannot be read or no longer has
+// the name (a create that finished meanwhile).
+func (s *Service) RemoveStaleBuilds(ctx context.Context, projectID string, removed func(vmid int, destroyBegan time.Time)) error {
 	rows, err := s.C.ClusterResources(ctx, "vm")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	pool := s.PoolFor(projectID)
-	var removed []int
 	var problems []error
 	for _, r := range rows {
 		if r.Type != "qemu" || r.Pool != pool || r.Template == 1 || r.NodeDown || r.Lock != "" {
@@ -165,12 +166,15 @@ func (s *Service) RemoveStaleBuilds(ctx context.Context, projectID string) ([]in
 			continue
 		}
 		var left *VMLeftError
+		began := time.Now()
 		if err := s.undoCreate(ctx, r.Node, r.VMID, nil); errors.As(err, &left) {
 			problems = append(problems, fmt.Errorf("pve: remove unfinished server %d: not confirmed destroyed", r.VMID))
 			continue
 		}
 		slog.Warn("pve: removed a server whose create never finished", "vmid", r.VMID, "name", r.Name, "node", r.Node, "pool", pool, "since", since.UTC())
-		removed = append(removed, r.VMID)
+		if removed != nil {
+			removed(r.VMID, began)
+		}
 	}
-	return removed, errors.Join(problems...)
+	return errors.Join(problems...)
 }

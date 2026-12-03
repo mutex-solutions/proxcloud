@@ -120,7 +120,9 @@ var intervalUnits = []string{pricing.TimeUnitMinute, pricing.TimeUnitHour}
 // cascade: once the project's doc is gone no pass lists it, and its archived rows are never fed. It
 // is the pass that would have closed the unit the project stopped in, run now for this one project,
 // under the profile lock like every charge. Repeating it charges nothing: the watermarks are where
-// it left them.
+// it left them. Once the cycle's bill is sent it returns pricing.ErrChargeReconciliation only when that
+// bill did not count the unit: a project stopped at 23:50 on the 31st whose cascade fails past the
+// send was billed to 00:00 by the passes that held it, and is not an alert at every sweep.
 //
 // Nothing is charged for a project that was not being rated when it stopped (no stop recorded), when
 // billing is off, or when its profile is not one a charge passes over.
@@ -204,6 +206,19 @@ func (s *Service) chargeProjectAt(ctx context.Context, profile *billing.BillingP
 			if _, err := s.writeOffStale(ctx, es, resources, at); err != nil {
 				return err
 			}
+			rated := pricing.FromAPIResources(resources)
+			// An issued cycle that counted the unit already has nothing left to charge: the passes that
+			// held a stopped project billed the unit it stopped in before the bill was sent. Only what is
+			// left is ErrChargeReconciliation.
+			if !start {
+				issued, err := s.d.Pricing.IssuedBill(ctx, profile.ID, cycleStart, cycleEnd)
+				if err != nil {
+					return err
+				}
+				if issued != nil && pricing.ChargedUpTo(issued, rated, unit, cutoff) {
+					continue
+				}
+			}
 			plans, rules, err := s.d.Pricing.ChargeRules(ctx, planIDs, includePublic, es.ID, unit)
 			if err != nil {
 				return err
@@ -213,7 +228,7 @@ func (s *Service) chargeProjectAt(ctx context.Context, profile *billing.BillingP
 				return err
 			}
 			rc := pricing.RatingContext{TimeUnit: unit, CycleTimestamp: cutoff}
-			if _, err := pricing.ChargeBillingResources(ctx, s.d.Pricing, s.d.Engine, rc, bc, profile.ID, rules, pricing.FromAPIResources(resources), cycleStart, cycleEnd, cutoff, profile.Currency, adjust); err != nil {
+			if _, err := pricing.ChargeBillingResources(ctx, s.d.Pricing, s.d.Engine, rc, bc, profile.ID, rules, rated, cycleStart, cycleEnd, cutoff, profile.Currency, adjust); err != nil {
 				return err
 			}
 		}

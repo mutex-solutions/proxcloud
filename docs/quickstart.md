@@ -97,11 +97,15 @@ steps are done (the state `GET /api/v1/admin/setup/status` reports, read again f
    warns when the job scheduler is off: nothing then syncs or charges on a timer.
 
 Without the page, the same still works by hand: the [pveum commands](proxmox-permissions.md#pveum-commands), System →
-Cloud providers → Add provider → Proxmox with **Test connection**, and the customer basics in one command:
+Cloud providers → Add provider → Proxmox with **Test connection**, and the customer basics in one command, signed with
+an Admin API key:
 
 ```sh
+PROXCLOUD_ADMIN_KEY="$(docker compose exec -T api proxcloud-api admin-key create -description seed)" \
 PROXCLOUD_HOST=localhost deploy/seed/seed-operator.py --provider "<provider name>"
 ```
+
+The key stays until you delete it under System → API keys.
 
 ### B. One Proxmox node (evaluation)
 
@@ -433,12 +437,11 @@ kubectl -n proxcloud port-forward svc/proxcloud-keycloak-http 8190:80 &
 
 The URLs are written into the tokens, so keep the ports. A seed Job has already written the platform and billing
 configuration. Then register a Proxmox provider ([A2](#a2-connect-an-existing-proxmox-cluster)) and seed the customer
-basics through the port-forwards:
+basics through the API's port-forward, signed with an Admin API key made in the API pod:
 
 ```sh
 PROXCLOUD_API=http://localhost:8180/api/v1 \
-PROXCLOUD_TOKEN_URL=http://localhost:8190/realms/master/protocol/openid-connect/token \
-PROXCLOUD_ADMIN_PASSWORD="$(kubectl -n proxcloud get secret proxcloud-keycloak-admin -o jsonpath='{.data.admin-password}' | base64 -d)" \
+PROXCLOUD_ADMIN_KEY="$(kubectl -n proxcloud exec deploy/proxcloud-api -c api -- proxcloud-api admin-key create -description seed)" \
 deploy/seed/seed-operator.py --provider "<provider name>"
 ```
 
@@ -486,16 +489,17 @@ retain runbook](postgres-jobs-migration.md); do not let Helm/Argo prune the old 
 
    Keep the encryption key: stored provider secrets cannot be read without it.
 
-4. Register a Proxmox provider, then seed the customer basics from any machine that reaches the API and the issuer:
+4. Register a Proxmox provider, then seed the customer basics from any machine that reaches the API:
 
    ```sh
    PROXCLOUD_API=https://api.example.org/api/v1 \
-   PROXCLOUD_TOKEN_URL=https://id.example.org/realms/proxcloud-admin/protocol/openid-connect/token \
-   PROXCLOUD_ADMIN_USER=<operator> PROXCLOUD_ADMIN_PASSWORD=<password> \
+   PROXCLOUD_ADMIN_KEY="$(kubectl -n proxcloud exec deploy/proxcloud-api -c api -- proxcloud-api admin-key create -description seed)" \
    deploy/seed/seed-operator.py --provider "<provider name>"
    ```
 
-   The operator client (`proxcloud-admin`) must allow the password grant; the clients `keycloakConfigCli` creates do.
+   The seed signs its calls with that Admin API key, so no client needs the password grant. A key made in the
+   operator console (System → API keys) works as well: `PROXCLOUD_ADMIN_KEY='{"id": "pk…", "secretKey": "sk…"}'`.
+   Delete the key there when the seed is done.
 
 ### F. Production on one host with Docker Compose
 

@@ -29,6 +29,24 @@ func (r *Repo) openBill(ctx context.Context, billingProfileID string, cycleStart
 	return &b, nil
 }
 
+// IssuedBill returns the profile's SENT or PAID bill of this cycle, nil when there is none. A charge
+// into an issued cycle is ErrChargeReconciliation.
+func (r *Repo) IssuedBill(ctx context.Context, billingProfileID string, cycleStart, cycleEnd time.Time) (*Bill, error) {
+	if err := r.ensureBills(ctx); err != nil {
+		return nil, err
+	}
+	var b Bill
+	found, err := r.bills.FindOne(ctx, pgdoc.M{
+		"billingProfileId":       billingProfileID,
+		"status":                 pgdoc.M{"$in": []string{string(BillStatusSent), string(BillStatusPaid)}},
+		"billingCycle.startDate": pgdoc.M{"$gte": cycleStart, "$lt": cycleEnd},
+	}, &b)
+	if err != nil || !found {
+		return nil, err
+	}
+	return &b, nil
+}
+
 // createBill inserts a fresh OPEN bill for the cycle. invoiceCurrency = the billing profile's
 // currency; without it the client Bill History renders the net amount as "<n> undefined".
 func (r *Repo) createBill(ctx context.Context, billingProfileID string, cycleStart, cycleEnd time.Time, currency string) (*Bill, error) {

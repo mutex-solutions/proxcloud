@@ -4,23 +4,93 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
-## 2026-12-03: an Idempotency-Key is the caller's, and the body is kept as an HMAC (#639, refs #585, no new element)
+## 2026-12-03: guest tests on every pull request, disarm on `pull_request` (#643, CI only, no new element)
 
-**What changed:** no container, component or relation. `project.Handler.idempotentCreate`
-(`internal/platform/project/cloud_idempotency.go`) remembers a key per project and caller: the record's id is the hash
-of the project, the token's issuer and subject and the key, and a request without a caller in its context ignores
-the header. The request hash is an HMAC-SHA256 of the body under a key derived from the encryption key
-(`proxcloud.encryption.default.key`, label `proxcloud/cloud-idempotency/v1/request`); `SetIdempotency` takes that key
-and `cmd/api/main.go` passes it.
+**What changed:** no container, component, relation or behaviour of the product.
 
-**Why:** two members of a project who sent the same key and body shared one record. For a keypair, a user's resource
-with no project, the replay's project check let the row through, and the second member was answered with the first
-member's keypair row and got no keypair of their own. The plain SHA-256 of a server create's body, which carries its
-`adminPass`, let whoever reads the `cloudIdempotency` table test guesses of that password for 24 hours; the seed keeps
-only a bcrypt hash. The label keeps the HMAC from ever equalling a key the strict-blob scheme derives from the same
-secret. The integration test now covers both, and the replay's project check, whose removal left it green.
+- `.github/scripts/ci_changes.py`: on a pull request `go_guest` is set whenever `go_test` is (and for
+  `docs/releases/`); the row `lb` is now the unused constant `LB_GUEST_PATHS`.
+- `.github/workflows/disarm.yml`: trigger `pull_request` (`synchronize`) instead of `pull_request_target`; token
+  `pull-requests: write`, no checkout, the same step.
+- Tests: `test_ci_changes.py`, `test_ci_gates.py`. Docs: `docs/ci-release.md`.
 
-**Diagrams updated:** `c3-components.md`, the Request limits row.
+**Why:** GitHub restricts `pull_request_target` on public repositories by default, so `disarm.yml` never started and
+the merge queue could not be turned on. The owner accepted guest tests by path only together with the queue, so a
+pull request runs them with every Go change until it is on.
+
+**Diagrams updated:** none (no element changed).
+
+## 2026-12-03: required test and image gates, the merge queue, guest tests by path and a nightly loop (#629, CI only, no new element)
+
+**What changed:** no container, component, relation or behaviour of the product.
+
+- `.github/workflows/test.yml`: triggers `merge_group` and a nightly `schedule`; `changes` has one output per job of
+  the gate (`go_guest` and `go_platform` new, `rebrand_gate` the literal `'true'`, `reason`); `go-guest` runs on
+  `go_guest`, with `-count` 20 and limits of 320 and 330 minutes on the schedule (1, 17 and 20 otherwise); new job
+  `test-gate` (`if: always()`, needs every other job, `ci_changes.py gate`); new job `nightly-issue` (schedule only,
+  `issues: write`, no checkout) opens or comments on one issue when a night is red.
+- `.github/workflows/docker.yml`: trigger `merge_group`; `changes` outputs `bom_verify`, `build` (the condition of the
+  build job, now read by it), `release` (a tag push, now read by the release job) and `reason`; new job
+  `docker-gate`; the job `bom-verify` runs `release_policy.py nightly` on a tag, with read access to runs and
+  comments.
+- `.github/workflows/security-scan.yml`: trigger `merge_group`; `changes` takes the group's base and head.
+- `.github/workflows/helm.yml`: the app chart publication runs `release_policy.py nightly` before the login.
+- `.github/workflows/bom-verify.yml`: `--release` when the BOM's `release` is not `-dev` (a release pull request).
+- `.github/workflows/disarm.yml` (new): `pull_request_target` on `synchronize`, token `pull-requests: write`, no
+  checkout; disables auto-merge, dequeues and comments when the pull request is armed.
+- `.github/scripts/ci_changes.py`: output `go_guest` (row `lb`, `docs/releases/`, `go.mod`/`go.sum`, every full run);
+  `detect` classifies a `merge_group` by its diff and sets `go_test` and `go_guest`.
+- `.github/scripts/release_policy.py`: command `nightly` (the newest completed scheduled run of `test.yml` on `main`,
+  green on its first attempt, or named by a `triage-verdict:` line of an owner, member or collaborator).
+- Tests: `test_ci_gates.py` (new: gate `needs` and outputs, merge queue triggers and what a queue run cannot reach,
+  disarm, the `--release` switch), `test_ci_changes.py`, `test_go_test_split.py`, `test_release_policy.py`.
+- `docs/ci-release.md` ("The merge flow", "The nightly run", the required checks), `docs/release-readiness.md`,
+  `CONTRIBUTING.md`.
+
+**Why:** the agents waited for CI before every merge and for `main`'s run after it, and auto-merge (on for the
+repository) merged with `test` red because only `security-gate` was required. Required gates make GitHub enforce
+"every job green" for everyone; the queue tests the tree that lands, so no step merges `main` in or waits for `main`
+after a merge. The guest tests on every pull request were a free loop that caught a 1-in-20 race; the nightly loop
+of a named size, with a tag that waits for it, replaces it. The disarm workflow exists because GitHub keeps
+auto-merge armed after a push by anyone with write access.
+
+**Diagrams updated:** none (no element changed).
+
+## 2026-12-03: the Go tests of CI run in parallel jobs (#623, CI only, no new element)
+
+**What changed:** no container, component, relation or behaviour of the product.
+
+- `.github/workflows/test.yml`: `go-test` keeps `gofmt`, the unit tests, the Compose install test, the prepull
+  policy module and the integration tests of `test/integration` that start no guest (with `cmd/api`). New job
+  `go-guest`: the nine real-guest load balancer tests in a matrix of three shards (`udp-stop-start`: `-run
+  '^TestLB.*UDPStopStart'`; `udp`: `-run '^TestLB.*UDP' -skip 'UDPStopStart'`; `other`: `-run '^TestLB' -skip
+  'UDP'`), each with its list of expected tests, `-count=1`, `LB_UDP_REQUIRE_IPVS=1` and a `modprobe ip_vs` that
+  fails the job; the four guest images are built in each shard and only `other` writes their cache on `main`. New
+  job `go-platform`: the three commands of `internal/platform/project` and `admin`, unchanged. Every job has
+  `timeout-minutes` of 20 or less; the long Go commands stop at `-timeout 17m`. A `concurrency` group per pull
+  request with `cancel-in-progress` for `pull_request` only; any other run is a group of its own.
+- `.github/workflows/docker.yml`: the same `concurrency` group.
+- `test/integration/lb_{appliance,guest,keepalived,lone,tls,udp,udp_before_listener,udp_changes,udp_stop_start}_test.go`:
+  build constraint `integration && guest`; `lb_guest_test.go` holds the guests' helpers and no test.
+- `.github/scripts/go_test_report.py` (new): reads `go test -json`, prints a failed test with its output when it
+  ends, the package lines, the 20 slowest tests by wall time and the passed tests and skipped tests and subtests;
+  exits 1 on a failure, when no test passed, or when a test of `--expect` did not pass or a subtest of it skipped.
+- `.github/scripts/tests/test_go_test_split.py` (new, job `installer`): guest files hold only `TestLB` tests and sit
+  in `test/integration`; every guest test matches exactly one shard and is on that shard's list; `go-guest` requires
+  IPVS; every `go test` goes through the report script under `pipefail`; budgets; cancel only on pull requests; the
+  report script's failures.
+- `Makefile` (`test-integration` with `-tags=integration,guest`), `CONTRIBUTING.md`, `README.md`,
+  `docs/ci-release.md` ("The Go test jobs").
+
+**Why:** a pull request round waited about 41 minutes for one job, 30 of them nine tests that ran one after the other;
+three jobs side by side bring a round to the longest of them. The guards are there because a split can make a job
+green with nothing tested: a `-run` / `-skip` pair that matches nothing passes with "no tests to run", and the UDP
+tests skipped when the runner had no IPVS (the old step only warned). The 20-minute budget stops the suite from
+growing back unnoticed; it is met by another shard, never by fewer cycles of a race test (the 120 cycles of
+`TestLBApplianceUDPStopStart` are the evidence for the fix of #477). Superseded pull request runs held runners that
+the five parallel jobs now need.
+
+**Diagrams updated:** none (no element changed).
 
 ## 2026-12-02: a server rebuild holds the project's lease (#616, refs #595, no new element)
 

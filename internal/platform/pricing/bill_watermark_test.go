@@ -92,3 +92,39 @@ func TestSandboxMinutesBilledOnce(t *testing.T) {
 		}
 	}
 }
+
+// ChargedUpTo says a charge at the cutoff counts nothing for a resource exactly when getTimeUnitsDiff is 0
+// for its item, and that a resource the charge does not rate is no unit left.
+func TestChargedUpTo(t *testing.T) {
+	cutoff := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) *time.Time { v := cutoff.Add(d); return &v }
+	for _, c := range []struct {
+		name string
+		mark *time.Time // the item's hour watermark; nil = no item
+		res  func(*BillingResource)
+		want bool
+	}{
+		{"watermark on the cutoff", at(0), nil, true},
+		{"watermark an hour short", at(-time.Hour), nil, false},
+		{"no item", nil, nil, false},
+		{"deleted before the cutoff, watermark on the deletion", at(-11*time.Hour - 40*time.Minute), func(r *BillingResource) { r.DeletedAt = at(-11*time.Hour - 40*time.Minute) }, true},
+		{"deleted before the cutoff, watermark short of it", at(-12 * time.Hour), func(r *BillingResource) { r.DeletedAt = at(-11*time.Hour - 40*time.Minute) }, false},
+		{"created after the cutoff", nil, func(r *BillingResource) { r.CreatedAt = at(time.Minute) }, true},
+		{"an earlier interval on an hour charge", nil, func(r *BillingResource) { r.EarlierInterval = true }, true},
+	} {
+		res := billRes("r", nil)
+		if c.res != nil {
+			c.res(res)
+		}
+		bill := &Bill{}
+		if c.mark != nil {
+			bill.Items = []BillItem{itemWith(&BillItemTimeUnits{Hour: ptr64(1), HourLastRateTime: c.mark})}
+			if diff := getTimeUnitsDiff(BillingContext{}, RatingContext{TimeUnit: TimeUnitHour, CycleTimestamp: cutoff}, &bill.Items[0], res); (diff == 0) != c.want {
+				t.Fatalf("%s: getTimeUnitsDiff = %d, the case is wrong", c.name, diff)
+			}
+		}
+		if got := ChargedUpTo(bill, []*BillingResource{res}, TimeUnitHour, cutoff); got != c.want {
+			t.Errorf("%s: ChargedUpTo = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
