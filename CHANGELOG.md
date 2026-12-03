@@ -23,6 +23,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three kept BOMs under which `spec.sandbox.functions` is taken (placement `shared`). No move to that BOM and no apply
   on such a platform was run on a lab by this change.
 
+- **CI: the guest tests run on every pull request again, and `disarm.yml` runs on `pull_request`** (#643,
+  `.github/workflows/disarm.yml`, `.github/scripts/ci_changes.py`, `.github/scripts/tests/test_ci_{changes,gates}.py`;
+  no product code). #629 ran the nine real-guest load balancer tests (`go-guest`) on a pull request only when it
+  touched the load balancer's files, which the owner accepted only together with the merge queue. The queue is not on:
+  `disarm.yml` used `pull_request_target`, which GitHub restricts on public repositories by default, so it never
+  started. On a pull request `go-guest` now runs whenever `go-test` does, and on a release pull request; the path list
+  stays in `ci_changes.py` (`LB_GUEST_PATHS`), unused until the queue is on. `disarm.yml` runs on `pull_request`
+  (`synchronize`) with `pull-requests: write` and no checkout: a pull request from a branch of this repository gets the
+  write token, so pushes by users with write access, whom GitHub does not disarm, are covered; a fork's run has a
+  read-only token, and GitHub disables auto-merge itself on a push by a user without write access. Dependabot pull
+  requests are never armed ([docs/ci-release.md](docs/ci-release.md#the-merge-flow)).
+
 - **CI: required gates for the tests and the image builds, the merge queue, the guest tests by path, a nightly loop**
   (#629, `.github/workflows/{test,docker,security-scan,bom-verify,helm,disarm}.yml`, `.github/scripts/ci_changes.py`,
   `.github/scripts/release_policy.py`, `.github/scripts/tests/test_ci_gates.py`; no product code). Only
@@ -63,35 +75,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `docker.yml` cancel the older run of a pull request when a new commit is pushed; runs of `main`, tags and manual
   runs are never cancelled. `make test-integration` still runs every test of `test/integration`; `-tags=integration`
   alone now leaves the guest tests out.
-- **Fifteen dependency updates (early December)**, the open Dependabot pull requests #535 to #549 taken together.
-  Go modules: `github.com/aws/smithy-go` 1.28.10, `github.com/aws/aws-sdk-go-v2` 1.48.1 and its `credentials`
-  1.21.4, `service/s3` 1.116.1 and `service/ecr` 1.69.1 (patch releases: smithy-go validates event stream lengths
-  and decodes JSON blobs with fewer allocations; the others follow it); the module minimum stays `go 1.26.0`.
-  Customer console (`web/client`): `react-router-dom` 7.18.7, `@stripe/stripe-js` 10.4.0, `@tailwindcss/vite`
-  4.3.5, `shadcn` 4.23.1 and `@types/react` 19.3.3. Operator console (`web/admin`): `react-router-dom` 7.18.7,
-  `@axe-core/playwright` 4.14.1, `shadcn` 4.23.1, `@types/react` 19.3.3 and `@types/node` 26.6.11. No package's
-  licence changed; the packages new to a lockfile carry licences the lockfiles already hold (Apache-2.0,
-  BlueOak-1.0.0), and no runtime minimum moved. What changes with them:
-  - **The customer console's CSS is built by the same compiler as the operator console's.** With
-    `@tailwindcss/vite` 4.3.5 the copy of `tailwindcss` 4.3.3 nested under it goes, and `web/client` compiles with
-    `tailwindcss` 4.3.5 and `lightningcss` 1.33.0, as `web/admin` already does. The built CSS is 47 bytes smaller:
-    `group-*` and `peer-*` variants are written `:is(:where(.group)… .class)` instead of
-    `.class:is(:where(.group)… *)` (same specificity), `var(--x,)` becomes `var(--x, )`, and the `@supports` guard
-    of the property fallbacks tests `margin-trim:block`. Screenshots: see the pull request.
-  - **`react-router` 7.18.6 checks navigation targets**: a link, `navigate()` or redirect whose target resolves
-    to another origin without being written as an explicit URL (`https://…`, `//…`) now throws "External
-    navigation is not allowed". Neither console navigates the router to another origin (external links are
-    plain `<a href>`; the operator console's docs page hands only `/docs` links to the router).
-  - **`shadcn` 4.23.1 is the CLI only**: the `shadcn/tailwind.css` both consoles import is identical to the one
-    of the previous versions. In `web/client` the CLI moves from `@modelcontextprotocol/sdk` 1.x to the MCP SDK 2
-    packages `@modelcontextprotocol/server` and `@modelcontextprotocol/core`, as in `web/admin` already, and no
-    longer pulls in `express`, `hono` and their dependencies (77 fewer packages in the lockfile); `minimatch` 11
-    brings `@isaacs/nonrecursive-glob-match` to both consoles. `npm audit` goes from 6 moderate findings in
-    `web/client` and 4 in `web/admin` to none; all of them were in the CLI's dependencies, none in the built
-    console.
-  - **`@axe-core/playwright` 4.14.1 brings `axe-core` 4.14.1** to the operator console's accessibility test
-    (development only); `web/client` already had it. It declares Node >= 22.12.0; CI and the image build use
-    24.22.2.
+
+### Security
+
+- **The owner-approved exception for npm's own bundled `tar` 7.5.22 also covers CVE-2026-140230 and
+  CVE-2026-140231** (`.github/scripts/check_scan_report.py`; no product code). Both HIGH advisories were published
+  after the exception (#612) and made `scan-controlled-base-prototype`, `template-images` and `security-gate` fail
+  on every pull request. They are fixed only in `tar` 8.0.0, and npm's latest release still bundles `^7.5.22`
+  (`npm view npm@latest dependencies.tar`), so npm cannot be bumped past them. The owner approved the two IDs on
+  2026-12-03 under the same conditions: `tar` exactly 7.5.22 (`pkg:npm/tar@7.5.22`) at npm's own folder only, the
+  same ten template and controlled base targets, an identified image only, expiry 2026-12-31 or earlier when an npm
+  release bundles `tar` 8.0.2 or later (#611); the portal images, lockfiles and raw bases are never covered.
+  *Test.* `.github/scripts/tests`: the two IDs are cleared only at npm's own path in a target image and block in a
+  portal image, `template/browser`, a filesystem report, at another path and on 2026-12-31; a neighbouring ID that
+  is not on the list (CVE-2026-140229, -140232, -140233, -140253) still blocks.
 
 ## [0.13.0] - 2026-12-03
 
