@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 )
@@ -174,5 +175,39 @@ func TestObserveVerifiedRequiresProofAndNeverLeaksGuessedRefs(t *testing.T) {
 	// All fake routes are GET-only; any mutation is an unexpected fakePVE route.
 	if strings.Contains(fmt.Sprint(p.ObserveVerified(context.Background(), nil)), "secret") {
 		t.Fatal("raw config exported")
+	}
+}
+
+// The row of a server whose create has not made it has no VM yet: the proof of the project's servers passes over it
+// (else every server of the project would wait for one that builds), the sync keeps it for PendingRowKeep, and no
+// observation is made of it.
+func TestPendingServerRowStaysOutOfTheInventory(t *testing.T) {
+	ctx := context.Background()
+	s, _ := fakeVMInventoryService(t, []ClusterResource{{Type: "qemu", VMID: 101, Node: "n1", Name: "vm", Pool: "pc-p1"}}, map[int]VMConfig{101: {}})
+	p := s.ServerSyncProvider("region", "p1", nil)
+	rows, err := p.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	young := nowUTC().Add(-time.Hour)
+	pending := cloud.CloudResource{ID: "pending-row", ServiceID: "svc", ProjectID: "p1", Region: "region", Type: cloud.TypeServer,
+		ExternalID: NewBuildName(), Info: &cloud.Info{CreatedAt: &young}}
+	if err := p.VerifyInventory(ctx, append([]cloud.CloudResource{pending}, rows...), rows); err != nil {
+		t.Fatal(err)
+	}
+	if keep, _ := p.KeepUnread(&pending); !keep {
+		t.Fatal("the sync let go of a building server's row")
+	}
+	rows[0].ID, rows[0].ServiceID = "platform-row", "svc"
+	if o := p.ObserveVerified(ctx, append(rows, pending)); o.VMTrust != ObservationVerified || len(o.Servers) != 1 {
+		t.Fatal(o)
+	}
+	old := nowUTC().Add(-PendingRowKeep - time.Minute)
+	pending.Info.CreatedAt = &old
+	if keep, _ := p.KeepUnread(&pending); keep {
+		t.Fatal("the row of a create that never ended is kept for good")
+	}
+	if keep, _ := p.KeepUnread(&rows[0]); keep {
+		t.Fatal("a server's row is kept without its VM")
 	}
 }

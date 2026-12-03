@@ -40,6 +40,11 @@ const (
 	// queued when the delete is accepted. It waits through Defer, keeps no receipts (every step is idempotent) and is
 	// never replayed: the provider sync's sweep does the same work for a job that gave up.
 	KamajiRelease = "kamaji.release/v1"
+	// ServerCreate builds one Proxmox server whose create answered 202 (project.ServerJobRunner). External-effect kind:
+	// each run records its clone (build name, then vmid) through Checkpoint before going on, and the next run removes
+	// or takes what a run that stopped left. Never replayed: a failed create shows ERROR and the tenant creates again.
+	// A job that died without ending its create (lease_expired) is ended by the runner's dead-job pass (ClaimDead).
+	ServerCreate = "pve.server.create/v1"
 )
 
 var (
@@ -83,14 +88,15 @@ func known(kind string) bool { return kind == Billing || kind == Selftest || Ext
 // Worker refuses to register them.
 func External(kind string) bool {
 	return kind == TemplateUpdateVM || kind == ProviderAttach || kind == TemplateUpdateSmoke || kind == TemplateUpdateSandbox ||
-		kind == PlatformRun || kind == KamajiRelease
+		kind == PlatformRun || kind == KamajiRelease || kind == ServerCreate
 }
 
 // ClaimDeadKinds are the kinds ClaimDead re-acquires for a cleanup: the template update runner's
-// (its dead-job pass cleans their Proxmox leftovers) and the sandbox mirror runner's (its dead-job
-// pass deletes the job's worker pods and restores a pin the DaemonSets never ran). A dead bulk
+// (its dead-job pass cleans their Proxmox leftovers), the sandbox mirror runner's (its dead-job
+// pass deletes the job's worker pods and restores a pin the DaemonSets never ran) and the server
+// create runner's (its dead-job pass fails the create and releases what it held). A dead bulk
 // attach (ProviderAttach) is deliberately not one: it has no cleanup pass.
-var ClaimDeadKinds = []string{TemplateUpdateVM, TemplateUpdateSmoke, TemplateUpdateSandbox}
+var ClaimDeadKinds = []string{TemplateUpdateVM, TemplateUpdateSmoke, TemplateUpdateSandbox, ServerCreate}
 
 // Checkpoint commits fn (DB-only writes: a step receipt) only while j's acquisition still owns an
 // unexpired lease, exactly like Complete but without acknowledging the job. A runner calls it

@@ -88,21 +88,22 @@ export function useCloudList(pid: string, type: string, extraQuery = "", refetch
 // Keyset-paged cloud-resource list (POST /project/{pid}/resource?type=X) — the BE-paged
 // twin of useCloudList for the big fleet lists (servers, volumes, …). "Load more" via
 // paging.nextMarker. Use useCloudList (full) for secondary lookup lists a page joins against.
-export function useCloudCursorList(pid: string, type: string, extraQuery = "") {
+export function useCloudCursorList(pid: string, type: string, extraQuery = "", pollWhile?: (r: CloudResource) => boolean) {
   const scope = useCloudScope(pid)
   return useCursorList<CloudResource>(
     ["cloud", pid, type, extraQuery],
     `/project/${pid}/resource?type=${type}${extraQuery}`,
-    { method: "POST", cloud: scope, enabled: !!pid && !!scope },
+    { method: "POST", cloud: scope, enabled: !!pid && !!scope, pollWhile },
   )
 }
 
-export function useCloudResource(pid: string, resourceId?: string) {
+export function useCloudResource(pid: string, resourceId?: string, pollWhile?: (r: CloudResource) => boolean) {
   const scope = useCloudScope(pid)
   return useQuery({
     queryKey: ["cloud-resource", pid, resourceId],
     queryFn: () => apiFetch<CloudResource>(`/project/${pid}/cloud/${resourceId}`, { cloud: scope }),
     enabled: !!pid && !!resourceId && !!scope,
+    refetchInterval: (q) => (pollWhile && q.state.data && pollWhile(q.state.data) ? 5000 : false),
   })
 }
 
@@ -254,9 +255,11 @@ export function useFeatures() {
 export function useCursorList<T = unknown>(
   key: readonly unknown[],
   path: string,
-  opts?: { enabled?: boolean; limit?: number; method?: string; cloud?: CloudScope },
+  // pollWhile: refresh every 5 s while a loaded row matches (a server still being created).
+  opts?: { enabled?: boolean; limit?: number; method?: string; cloud?: CloudScope; pollWhile?: (row: T) => boolean },
 ) {
   const limit = opts?.limit ?? 50
+  const pollWhile = opts?.pollWhile
   const q = useInfiniteQuery({
     queryKey: [...key, "cursor", limit],
     queryFn: ({ pageParam }) => {
@@ -267,6 +270,8 @@ export function useCursorList<T = unknown>(
     initialPageParam: "",
     getNextPageParam: (last) => (last.paging as { nextMarker?: string } | undefined)?.nextMarker ?? undefined,
     enabled: opts?.enabled ?? true,
+    refetchInterval: (query) =>
+      pollWhile && query.state.data?.pages.some((p) => (p.data ?? []).some(pollWhile)) ? 5000 : false,
   })
   const rows = q.data?.pages.flatMap((p) => p.data ?? []) ?? []
   return { ...q, rows }

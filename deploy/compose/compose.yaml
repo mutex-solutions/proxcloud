@@ -210,8 +210,10 @@ services:
   api:
     image: ghcr.io/mutex-solutions/proxcloud-api:${PROXCLOUD_VERSION}
     restart: unless-stopped
-    # The API drains before it exits: 5 s not ready, then up to 16 minutes for requests that run (a server create
-    # takes up to 15). Docker's default of 10 s would kill a create half way.
+    # The API drains before it exits: 5 s not ready, then up to 16 minutes for requests that run. A server create is
+    # not waited for (it builds in a durable job that the API resumes when it is back), but a rebuild, an image made
+    # from a server and a load balancer create run inside their request for up to 15 minutes. Docker's default of
+    # 10 s would cut them half way.
     stop_grace_period: 17m
     logging: *logging
     # The API reads the realms' OIDC metadata when it starts and retries every 30 seconds until

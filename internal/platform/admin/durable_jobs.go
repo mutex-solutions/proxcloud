@@ -81,6 +81,11 @@ func (h *Handler) durableReplay(w http.ResponseWriter, r *http.Request) {
 		httpx.Err(w, 409, 409, "A cluster release is not replayed: start a provider sync, its sweep releases the cluster")
 		return
 	}
+	// A server create is never replayed: a failed one shows ERROR on its row, and the tenant creates the server again.
+	if kind == durablejobs.ServerCreate {
+		httpx.Err(w, 409, 409, "A server create is not replayed: the tenant creates the server again")
+		return
+	}
 	// A smoke test is never replayed: its result is per run (a new one is queued from the page).
 	if kind == durablejobs.TemplateUpdateSmoke {
 		httpx.Err(w, 409, 409, "A smoke test is not replayed: run a new smoke test from Template updates")

@@ -10,6 +10,14 @@ export function serverName(r: CloudResource): string {
 export function serverStatus(r: CloudResource): string | undefined {
   return (r.data?.server?.status as string) ?? r.status
 }
+// A server create answers before the server exists: its row reads BUILD until a job has built it (or ERROR, with
+// data.server.fault.message, when the build failed).
+export function serverBuilding(r: CloudResource): boolean {
+  return serverStatus(r) === "BUILD"
+}
+export function serverFault(r: CloudResource): string | undefined {
+  return (r.data?.server?.fault as { message?: string } | undefined)?.message
+}
 export function serverIPs(r: CloudResource): string[] {
   return serverAddresses(r).map((a) => a.addr)
 }

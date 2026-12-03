@@ -6,7 +6,8 @@ package project
 // creates sent together all read the same usage and all passed. A create now takes the project's quota lock, checks
 // the quota against the rows AND the reservations of the creates still building, and writes its own reservation
 // before the lock is released; the next check counts it. The reservation goes when the create ends, either way, after
-// the rows it stood for are written. One whose create died with its pod runs out by itself (ExpiresAt).
+// the rows it stood for are written. One whose create died with its pod runs out by itself (ExpiresAt). A create that
+// answered 202 holds it until its job ends, as long as its row may be pending (cloud_server_job_pve.go).
 //
 // Every other check of the same quota (a volume, a resize, a cluster) reads the reservations too, without taking the
 // lock: it sees a building server, and is itself still check-then-act.

@@ -49,8 +49,9 @@ type Config struct {
 		// ShutdownDelay is how long the pod stays up, already not ready, before it stops taking connections: the
 		// time the endpoint removal needs to reach every proxy.
 		ShutdownDelay time.Duration
-		// ShutdownGrace bounds the whole drain that follows: requests that are running (a server create takes up
-		// to 15 minutes), running scheduled jobs and the job worker.
+		// ShutdownGrace bounds the whole drain that follows: requests that are running and running scheduled jobs. A
+		// server create is not one of them (it builds in a durable job, which the next process resumes), but a
+		// rebuild, an image made from a server and a load balancer create still run inside their request for minutes.
 		ShutdownGrace time.Duration
 	}
 	Management struct {

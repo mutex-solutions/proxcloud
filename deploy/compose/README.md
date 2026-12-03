@@ -377,11 +377,12 @@ vX.Y.Z`), then:
 It takes a backup, pulls the three images at that tag, restarts what changed and waits for the API.
 A tag that cannot be pulled leaves the running install untouched.
 
-**Upgrade or restart when no server is being created.** The API stops in order: 5 s after it is told
-to stop it reports not ready, and it then waits for the requests that run, a server create among them
-(up to 15 minutes, `stop_grace_period: 17m` in `compose.yaml`). The portal answers `502` to every new
-request from those 5 s until that create ends. Measured once on a lab: 141 s of `502` during a create
-of 165 s.
+**Upgrade or restart when no rebuild, image or load balancer is being made.** The API stops in order:
+5 s after it is told to stop it reports not ready, and it then waits for the requests that run, up to
+16 minutes (`stop_grace_period: 17m` in `compose.yaml`). The portal answers `502` to new requests
+meanwhile. A server create is not waited for: it builds in a durable job, which the API resumes when it
+is back. A rebuild, an image made from a server or a load balancer create still runs inside its request
+(up to 15 minutes), and the stop waits for it.
 
 To go back to the previous release, restore the backup the upgrade took, with its own `.env`:
 

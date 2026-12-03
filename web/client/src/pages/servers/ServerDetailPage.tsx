@@ -45,8 +45,8 @@ import type { CloudResource } from "@/lib/types"
 import { ServerProtection } from "./ServerProtection"
 import { ServerDeleteVolumes } from "./ServersPage"
 import {
-  HOURS_PER_MONTH, monthlyPrice, projectImages, serverAddresses, serverFlavorParts, serverName, serverStatus,
-  type PricePreview, type ServerAddress,
+  HOURS_PER_MONTH, monthlyPrice, projectImages, serverAddresses, serverBuilding, serverFault, serverFlavorParts, serverName,
+  serverStatus, type PricePreview, type ServerAddress,
 } from "./serverFields"
 
 const ACTION_LABELS: Record<string, string> = {
@@ -86,7 +86,7 @@ export function ServerDetailPage() {
   // Rebuild / rescue / set password / ports / snapshots show only when the provider serves them.
   const features = useCloudFeatures(pid)
   const qc = useQueryClient()
-  const { data: server, isLoading } = useCloudResource(pid, resourceId)
+  const { data: server, isLoading } = useCloudResource(pid, resourceId, serverBuilding)
   const [pending, setPending] = useState<PendingAction>(null)
   const [dialog, setDialog] = useState<FormDialog>(null)
   const [renameVal, setRenameVal] = useState("")
@@ -341,6 +341,17 @@ export function ServerDetailPage() {
           </span>
         ))}
       </div>
+
+      {status === "BUILD" ? (
+        <p className="mb-4 border border-border bg-muted p-3 text-sm">
+          This server is being created. Its page fills in once it is ready, usually within a few minutes.
+        </p>
+      ) : null}
+      {serverFault(server) ? (
+        <p className="mb-4 border border-destructive/40 bg-destructive/10 p-3 text-sm" role="alert">
+          {serverFault(server)}
+        </p>
+      ) : null}
 
       {status === "VERIFY_RESIZE" && !resizeActed ? (
         <div className="mb-4 flex flex-wrap items-center gap-3 border border-border-strong bg-muted p-3 text-sm">

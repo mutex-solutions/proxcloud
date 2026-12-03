@@ -79,11 +79,11 @@ api:
 
   # What happens when an API pod is told to stop (a rollout, a node drain). It first answers "not ready" for
   # delaySeconds while it still serves, so every proxy drops it; then it takes no new connection and lets the
-  # requests that run finish for up to graceSeconds. A server create runs inside one request for up to 15 minutes:
-  # a pod killed before it ends leaves a half-built VM (the sync removes it about 25 minutes later, and the tenant
-  # has to ask again). The pod's terminationGracePeriodSeconds is delaySeconds + graceSeconds + 30.
-  # A rollout therefore takes as long as the longest request in flight, 16 minutes at most by default; lower
-  # graceSeconds to trade that for interrupted creates.
+  # requests that run finish for up to graceSeconds. The pod's terminationGracePeriodSeconds is
+  # delaySeconds + graceSeconds + 30. A server create is not waited for: it builds in a durable job, and another
+  # API pod resumes it about a minute later. A rebuild, an image made from a server and a load balancer create
+  # still run inside their request for up to 15 minutes, and one that is cut can leave its server without a boot
+  # disk: a rollout waits for them, 16 minutes at most. Lower graceSeconds only when none of them runs.
   shutdown:
     delaySeconds: 5
     graceSeconds: 960

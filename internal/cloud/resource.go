@@ -101,6 +101,16 @@ type CloudResource struct {
 	MovingSince *time.Time `json:"movingSince,omitempty"`
 }
 
+// BuildNamePrefix starts the name of a Proxmox clone whose server create has not finished (pve/building.go). A server
+// create that runs as a job answers with a row whose external id has this form until the server exists.
+const BuildNamePrefix = "pc-build-"
+
+// PendingCreate reports the row of a server whose create has not made it yet: no VM stands behind it, or the create
+// failed (status ERROR). Its external id is a build name, not a vmid. The sync keeps it, quota and billing skip it.
+func (r *CloudResource) PendingCreate() bool {
+	return r.Type == TypeServer && strings.HasPrefix(r.ExternalID, BuildNamePrefix)
+}
+
 // MoveKeepFor bounds MovingSince: a portal that died mid-move must not keep a gone resource's row for good.
 // ponytail: fixed bound; a disk copy longer than this splits its row as before the marker existed.
 const MoveKeepFor = 3 * time.Hour

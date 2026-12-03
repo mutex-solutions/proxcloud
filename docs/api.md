@@ -53,7 +53,7 @@ know whether the server exists. With the header:
 | used by a request that still runs | `409`, `Retry-After: 10`; nothing is created |
 | used by a create that succeeded, same body | the status of the first answer and the resource it created **as it is now**, with the response header `Idempotency-Replayed: true`; nothing is created |
 | used with a different body | `422` |
-| used by a create that failed | the create runs again (a failure frees the key) |
+| used by a create that failed | the create runs again (a failure frees the key, and so does a server whose build failed after its `202`) |
 | used by a create whose resource was deleted since | `409` |
 
 A key is kept per project for 24 hours after a successful create, and for 30 minutes when its request never
@@ -65,6 +65,32 @@ a create behaves as before. A create body is at most 1 MiB (`413`).
 The customer console sends a key with every server create: one per submission, reused while the form is unchanged
 and replaced when the form changes or a create succeeds. On a `409` with `Retry-After` it goes to Servers and says the
 server is still being created.
+
+### A server create answers `202` (Proxmox)
+
+`POST /api/v1/project/{id}/cloud` with `"type": "SERVER"` on a Proxmox provider checks the request, picks the node
+and holds the project's quota, then answers **`202 Accepted`** with the server's row, before any VM exists. The
+build (clone, configuration, disk, firewall, seed, start: about 40 s on the lab, up to 15 minutes for a full clone of
+a large image) runs in a durable job (`pve.server.create/v1`, [durable-jobs.md](durable-jobs.md)). Every check the
+create made before still answers at once: `400` for a request that cannot be built, `409` for the quota, the capacity
+or a spread group, `503` for a cluster that cannot be read.
+
+The row answered with keeps its `id`. Until the server exists:
+
+- `data.server.status` is `BUILD` and `externalId` is `pc-build-<unix>-<nonce>`, not a vmid; `data.jobId` names the
+  job. The row is not billed and does not count in the quota twice (the create's reservation holds it).
+- Actions and a delete answer `409` ("still being created").
+- Once built, the row takes the server's data: `externalId` is the vmid, `data.server.status` its state (`ACTIVE`;
+  `SHUTOFF` with `data.createWarning` for one that did not start).
+- A build that fails sets `data.server.status` to `ERROR` and `data.server.fault.message` to the reason. A refusal
+  the build itself meets arrives this way, not as the create's status: a privilege the provider's token lacks (the
+  seed's `Datastore.AllocateTemplate`), an image deleted while the create waited ("Image … is no longer available").
+  Such a row may only be deleted (`DELETE` removes the row; there is no VM). It is kept for 24 hours.
+
+Read the row (`GET /api/v1/project/{id}/cloud/{resourceId}`) until its status is no longer `BUILD`; the console's
+Servers page and server page refresh every 5 s while a server builds. A restart of the API during the build does not
+lose it: another process resumes the job within about a minute (`PROXCLOUD_JOBS_LEASE_DURATION`). An install wired
+without the job store (tools, tests) still builds in the request and answers `200`.
 
 ### Pagination
 

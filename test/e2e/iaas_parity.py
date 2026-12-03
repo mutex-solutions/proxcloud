@@ -11,6 +11,10 @@ Inside-the-guest checks run with `qm guest exec` when E2E_SSH is set.
 Optional: E2E_PUBLIC_NETWORK (attach a public IP), E2E_PASSWORD_PRIV=1 (the token holds
 VM.GuestAgent.Unrestricted), E2E_ISO_PRIV=1 (it holds Datastore.AllocateTemplate: user-data on a vnet
 without DHCP).
+
+A server create on Proxmox answers 202 with the row in BUILD (docs/api.md, "A server create answers 202"):
+the script reads the row until it leaves BUILD. A refusal that the build meets (the seed's privilege) is
+then the row's ERROR with data.server.fault.message, not the create's status.
 """
 import json
 import os
@@ -31,6 +35,8 @@ PUBLIC = os.environ.get("E2E_PUBLIC_NETWORK", "")
 PASSWORD_PRIV = os.environ.get("E2E_PASSWORD_PRIV") == "1"
 ISO_PRIV = os.environ.get("E2E_ISO_PRIV") == "1"
 PREFIX = "e2e-" + hex(int(time.time()))[-5:]
+BUILD_TIMEOUT = 1200  # a full clone of a large image takes up to 15 minutes
+POLL = float(os.environ.get("E2E_POLL", "5"))
 
 made = []
 failures = []
@@ -59,11 +65,43 @@ def check(name, ok, detail=""):
         failures.append(name)
 
 
-def create(typ, **data):
+def server_status(row):
+    return ((row.get("data") or {}).get("server") or {}).get("status")
+
+
+def fault(row):
+    """Why a server's create failed (its row in ERROR), or None."""
+    srv = (row.get("data") or {}).get("server") or {}
+    return (srv.get("fault") or {}).get("message", "") if srv.get("status") == "ERROR" else None
+
+
+def settle(row):
+    """The row once its server is built or its build failed: a server create answers 202 with the row in BUILD."""
+    end = time.time() + BUILD_TIMEOUT
+    while server_status(row) == "BUILD":
+        if time.time() > end:
+            raise SystemExit(f"server {row['id']} still BUILD after {BUILD_TIMEOUT} s")
+        time.sleep(POLL)
+        status, cur = call("GET", f"/project/{PID}/cloud/{row['id']}")
+        if status == 200:
+            row = cur
+    return row
+
+
+def post(typ, data):
+    """(status, row) of a create, the row settled when the create answered 202 (a row it made is cleaned up)."""
     status, row = call("POST", f"/project/{PID}/cloud", {"type": typ, "data": data})
-    if status != 200:
-        raise SystemExit(f"create {typ} {data.get('name')}: {status} {row}")
-    made.append(row["id"])
+    if status in (200, 202):
+        made.append(row["id"])
+    if status == 202:
+        row = settle(row)
+    return status, row
+
+
+def create(typ, **data):
+    status, row = post(typ, data)
+    if status not in (200, 202) or fault(row) is not None:
+        raise SystemExit(f"create {typ} {data.get('name')}: {status} {fault(row) or row}")
     return row
 
 
@@ -172,8 +210,8 @@ def run():
         st, _ = call("POST", f"/project/{PID}/cloud", {"type": "IMAGE", "data": {"name": f"{PREFIX}-x", "url": "http://169.254.169.254/"}})
         check("an internal URL is refused", st == 400, st)
         img = create("IMAGE", name=f"{PREFIX}-imp", url=url)
-        imported = create("SERVER", name=f"{PREFIX}-imp", flavorId=FLAVOR, imageId=img["externalId"], networkIds=[netid])
-        check("a server starts from it", imported["data"]["server"]["status"] != "ERROR", imported["data"]["server"]["status"])
+        st, imported = post("SERVER", {"name": f"{PREFIX}-imp", "flavorId": FLAVOR, "imageId": img["externalId"], "networkIds": [netid]})
+        check("a server starts from it", st in (200, 202) and fault(imported) is None, (st, fault(imported)))
 
     # Rebuild keeps the identity.
     _, before = call("GET", f"/project/{PID}/cloud/{a['id']}")
@@ -193,19 +231,24 @@ def run():
         st, res = action(b["id"], "DETACH_PUBLIC_NETWORK")
         check("detach it", st == 200, (st, res))
 
-    # User-data on a vnet without DHCP needs the seed CD.
-    st, res = call("POST", f"/project/{PID}/cloud", {"type": "SERVER", "data": {
+    seed_server(netid)
+
+
+def seed_server(netid):
+    """User-data on a vnet without DHCP needs the seed CD: built with the privilege, refused without it."""
+    st, res = post("SERVER", {
         "name": f"{PREFIX}-seed", "flavorId": FLAVOR, "imageId": IMAGE, "networkIds": [netid],
         "userData": "#cloud-config\nwrite_files:\n  - path: /var/tmp/e2e-ud\n    content: from-seed\n",
         "metadata": {"env": "e2e"},
-    }})
+    })
     if ISO_PRIV:
-        check("server with user-data", st == 200, (st, res))
-        made.append(res["id"])
-        if SSH:
+        check("server with user-data", st in (200, 202) and fault(res) is None, (st, res))
+        if SSH and fault(res) is None:
             check("user-data ran", guest(res, "cat /var/tmp/e2e-ud") == "from-seed")
     else:
-        check("user-data without the privilege says so", st == 409 and "Datastore.AllocateTemplate" in json.dumps(res), (st, res))
+        # A refusal of the request (409) or, once the create answered 202, of its build (the row's fault).
+        why = json.dumps(res) if st == 409 else (fault(res) or "") if st == 202 else ""
+        check("user-data without the privilege says so", "Datastore.AllocateTemplate" in why, (st, res))
 
 
 def cleanup():
@@ -214,9 +257,10 @@ def cleanup():
         print(f"cleanup {rid}: {st}", flush=True)
 
 
-try:
-    run()
-finally:
-    cleanup()
-print(f"\n{len(failures)} failed" if failures else "\nall passed")
-raise SystemExit(1 if failures else 0)
+if __name__ == "__main__":
+    try:
+        run()
+    finally:
+        cleanup()
+    print(f"\n{len(failures)} failed" if failures else "\nall passed")
+    raise SystemExit(1 if failures else 0)

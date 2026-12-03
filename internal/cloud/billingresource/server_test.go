@@ -121,3 +121,13 @@ func TestProtectionBRSkipsSharedStorage(t *testing.T) {
 		t.Fatalf("shared: %+v", br)
 	}
 }
+
+// A server whose create has not made it is not billed: its billing starts when it exists, as before the create job.
+func TestPendingServerIsNotBilled(t *testing.T) {
+	cr := &cloud.CloudResource{ID: "row", Type: cloud.TypeServer, ExternalID: cloud.BuildNamePrefix + "1796262342-1e7093011592",
+		Data: map[string]any{"server": map[string]any{"status": "BUILD", "flavor": map[string]any{"vcpus": 2, "ram": 2048}}}}
+	got, err := (&ServerProvider{}).GetBillingInformation(context.Background(), billingapi.BillingContext{}, cr)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("billing resources %v, %v: want none", got, err)
+	}
+}

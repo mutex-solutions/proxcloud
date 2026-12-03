@@ -2,10 +2,11 @@ package pve
 
 // building.go — a server that is still being built, and what is left of one whose create never finished.
 //
-// CreateServer runs inside one API request: clone, configure, grow the disk, firewall, seed, start. A pod that dies
-// in the middle (a rollout, an OOM kill) leaves the VM where it was: a clone with the template's NIC and no firewall,
-// or one whose address has no row. The sync used to take any named VM of the project pool for a server, so the
-// leftover became a billable server its project could start.
+// CreateServer is minutes of steps: clone, configure, grow the disk, firewall, seed, start. A process that dies in the
+// middle (a rollout, an OOM kill) leaves the VM where it was: a clone with the template's NIC and no firewall, or one
+// whose address has no row. The sync used to take any named VM of the project pool for a server, so the leftover
+// became a billable server its project could start. (A tenant's create now runs as a durable job, whose next run
+// removes or takes what a stopped run left: RemoveBuild, ResumedServer. The rules here stay for every create.)
 //
 // A clone is therefore made under a build name, "pc-build-<unix>-<nonce>", and gets the name the tenant chose in the
 // create's last config write before the start. The clone call itself sets the name, so no moment exists in which the
@@ -27,10 +28,12 @@ import (
 	"regexp"
 	"strconv"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 )
 
 // buildNamePrefix starts the name of a clone whose create has not finished.
-const buildNamePrefix = "pc-build-"
+const buildNamePrefix = cloud.BuildNamePrefix
 
 var buildNameRe = regexp.MustCompile(`^pc-build-([0-9]{9,12})-[0-9a-f]{12}$`)
 
@@ -45,13 +48,52 @@ var buildingGrace = createTimeout + opTimeout + 5*time.Minute
 // BuildingGrace is how old an unfinished server gets before the sync removes it.
 func BuildingGrace() time.Duration { return buildingGrace }
 
-// CreateTimeout bounds one server create end to end: what a shutdown has to wait to let a running create finish.
-func CreateTimeout() time.Duration { return createTimeout }
+// NewBuildName is the name of a clone made now: the build name of a create's attempt.
+func NewBuildName() string { return newBuildName(nowUTC()) }
 
 func newBuildName(now time.Time) string {
 	var b [6]byte
 	_, _ = rand.Read(b[:])
 	return buildNamePrefix + strconv.FormatInt(now.Unix(), 10) + "-" + hex.EncodeToString(b[:])
+}
+
+// ErrBuildBusy: the clone a stopped create left is locked (PVE goes on with a clone task whatever became of the API
+// process that started it) or its node is down. It can be removed once that is over.
+var ErrBuildBusy = errors.New("pve: the unfinished server is locked or its node is down")
+
+// RemoveBuild destroys the clone a create left under buildName in the project's pool, when the create stopped before
+// it named the server, and answers its vmid (0: there is none). The name is what proves the clone is this create's:
+// vmid, the clone's number if the create recorded it, only finds a VM that /cluster/resources lists without a name yet.
+func (s *Service) RemoveBuild(ctx context.Context, projectID, buildName string, vmid int) (int, error) {
+	rows, err := s.C.ClusterResources(ctx, "vm")
+	if err != nil {
+		return 0, err
+	}
+	pool := s.PoolFor(projectID)
+	for _, r := range rows {
+		if r.Type != "qemu" || r.Pool != pool || r.Template == 1 || !(r.Name == buildName || (r.Name == "" && r.VMID == vmid)) {
+			continue
+		}
+		if r.NodeDown || r.Lock != "" {
+			return r.VMID, ErrBuildBusy
+		}
+		cfg, err := s.C.GetVMConfig(ctx, r.Node, r.VMID)
+		if err != nil {
+			return r.VMID, err
+		}
+		if cfg.Str("name") != buildName {
+			continue
+		}
+		if cfg.Str("lock") != "" {
+			return r.VMID, ErrBuildBusy
+		}
+		if err := s.undoCreate(ctx, r.Node, r.VMID, nil); err != nil {
+			return r.VMID, err
+		}
+		slog.Warn("pve: removed the clone of a create that stopped", "vmid", r.VMID, "name", buildName, "node", r.Node, "pool", pool)
+		return r.VMID, nil
+	}
+	return 0, nil
 }
 
 // IsBuildName reports the name of a server whose create has not finished. No tenant's server may carry one: the
