@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	mrand "math/rand/v2"
 	"strings"
 	"time"
@@ -52,7 +53,7 @@ type AddFundsService struct {
 	gatewayFor  GatewayFactory
 	notifier    billing.Notifier
 	reviewer    billing.ProfileReviewer
-	orderStatus func(ctx context.Context, orderID, billingProfileID string, gross decimal.Decimal, status string) error
+	orderStatus OrderBinder
 	billPayer   func(ctx context.Context, profile *billing.BillingProfile, billID string) error
 	adminURL    string // admin console base URL ({{adminUrl}} in operator notifications)
 }
@@ -68,9 +69,37 @@ func (s *AddFundsService) SetNotifier(n billing.Notifier) { s.notifier = n }
 // after a successful deposit). Nil → no-op.
 func (s *AddFundsService) SetReviewer(r billing.ProfileReviewer) { s.reviewer = r }
 
+// OrderBinder marks the order a payment was made for as PAID by that payment. bound reports whether
+// the order took it: true when this call flipped it, or when an earlier attempt of the same
+// transaction already had (a retried settle). False means the order did not take the money: it is
+// not the paying profile's, the gross does not cover what it owes, another payment paid it already,
+// or it is gone. The caller then keeps the money as spendable credit; a payment is never taken for
+// nothing.
+type OrderBinder func(ctx context.Context, orderID, billingProfileID, transactionID string, gross decimal.Decimal) (bound bool, err error)
+
+// bindOrder calls the binder; without one no order takes a payment.
+func bindOrder(ctx context.Context, bind OrderBinder, orderID, billingProfileID, transactionID string, gross decimal.Decimal) (bool, error) {
+	if bind == nil {
+		return false, nil
+	}
+	return bind(ctx, orderID, billingProfileID, transactionID, gross)
+}
+
+// orderNotBoundNote is what a transaction says when its order did not take the payment.
+const orderNotBoundNote = "the order did not take this payment; it was credited to the account balance"
+
+// logOrderNotBound is the operator's trace of a payment its order did not take. The transaction
+// carries the same in its metadata (orderNotBound, orderNotBoundAccountCreditId).
+func logOrderNotBound(flow, transactionID, orderID, billingProfileID, accountCreditID string) {
+	slog.Error("payment: the order did not take the payment, the amount is now account credit",
+		"alert", "payment_order_not_bound", "flow", flow, "transactionId", transactionID, "orderId", orderID,
+		"billingProfileId", billingProfileID, "accountCreditId", accountCreditID)
+}
+
 // SetOrderStatusUpdater wires the order flip (mark the order PAID when the deposit
-// paid an order). The updater binds the flip to the paying profile + gross amount. Nil → no-op.
-func (s *AddFundsService) SetOrderStatusUpdater(f func(ctx context.Context, orderID, billingProfileID string, gross decimal.Decimal, status string) error) {
+// paid an order). The binder ties the flip to the paying profile, the gross amount and the
+// transaction, and says whether the order took the payment. Nil → no order takes one.
+func (s *AddFundsService) SetOrderStatusUpdater(f OrderBinder) {
 	s.orderStatus = f
 }
 
@@ -179,7 +208,9 @@ func (s *AddFundsService) AddFunds(ctx context.Context, profile *billing.Billing
 		all, _ := s.pricing.AllTaxRates(ctx)
 		rates = pricing.SelectTaxRates(all, profile.Country, profile.Company, now)
 	}
-	gross := pricing.CalculateGrossAmount(amount, rates)
+	// The gross is what the gateway is asked for: rounded to what a charge in the currency can carry
+	// (whole yen, two decimals of a dinar), so the transaction records the amount that is charged.
+	gross := ChargeableAmount(pricing.CalculateGrossAmount(amount, rates), profile.Currency)
 
 	// Persist the PENDING transaction (invoiceGatewayId falls back to the payment gateway until
 	// a default invoice gateway is configured — invoice generation lands with the callback).
@@ -270,7 +301,7 @@ func (s *AddFundsService) AddFunds(ctx context.Context, profile *billing.Billing
 	}
 	pi, err := g.CreatePaymentIntent(ctx, PaymentIntentInput{
 		CustomerID:  custID,
-		AmountCents: gross.Mul(decimal.NewFromInt(100)).IntPart(),
+		Amount:      gross,
 		Currency:    profile.Currency,
 		Description: "Add funds to account",
 		OffSession:  true,
@@ -403,10 +434,22 @@ func (s *AddFundsService) settleClaimed(ctx context.Context, txn *billing.Accoun
 		contractID, _ := txn.Metadata["savingsContractId"].(string)
 		switch {
 		case txn.OrderID != "":
-			if s.orderStatus != nil {
-				if err := s.orderStatus(ctx, txn.OrderID, txn.BillingProfileID, grossOrZero(txn.GrossAmount), "PAID"); err != nil {
+			bound, err := bindOrder(ctx, s.orderStatus, txn.OrderID, txn.BillingProfileID, txn.ID, grossOrZero(txn.GrossAmount))
+			if err != nil {
+				return nil, err
+			}
+			if !bound {
+				// The money came in and no order took it: it stands as spendable credit, where the
+				// customer can use it and the operator can refund it.
+				if err := s.createAccountCredit(ctx, profile, txn); err != nil {
 					return nil, err
 				}
+				if txn.Metadata == nil {
+					txn.Metadata = pgdoc.M{}
+				}
+				txn.Metadata["orderNotBound"] = true
+				creditID, _ := txn.AccountCredit["id"].(string)
+				logOrderNotBound("deposit", txn.ID, txn.OrderID, txn.BillingProfileID, creditID)
 			}
 		case contractID != "":
 			activated, err := s.activateSavingsContract(ctx, profile, txn, contractID)

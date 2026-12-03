@@ -64,6 +64,9 @@ type ProjectDoc = {
   // Admin-managed per-project quota; gpu = {model alias (or "*") → device limit}, plus the
   // Proxmox resource keys (RESOURCE_QUOTA_KEYS). Other stored keys are preserved on save.
   quota?: { gpu?: Record<string, number> } & Record<string, unknown>
+  // What the project's functions may hold (FUNCTION_QUOTA_KEYS). A field of its own, never a key of quota: any key
+  // there but the sandbox ones makes quota a Proxmox quota, where an absent key is unlimited.
+  functionQuota?: Record<string, number>
   createdAt?: string
 }
 
@@ -150,6 +153,15 @@ const RESOURCE_QUOTA_KEYS: Array<{ key: string; label: string; blank?: string }>
   { key: "sandboxGpus", label: "Sandbox GPUs", blank: "Provider default (0)" },
 ]
 
+// The keys of the project's functionQuota, with the built-in default a blank one falls back to when the sandbox
+// provider names none (sandbox.FunctionsConfig.WithDefaults). Usage is counted as reserved: every function at its
+// highest instance count.
+const FUNCTION_QUOTA_KEYS: Array<{ key: "functions" | "vcpus" | "ramMb"; label: string; def: number }> = [
+  { key: "functions", label: "Functions", def: 20 },
+  { key: "vcpus", label: "Function vCPUs", def: 8 },
+  { key: "ramMb", label: "Function RAM (MiB)", def: 16384 },
+]
+
 function parseGPUQuotaLimit(value: string): number | undefined {
   if (!/^\d+$/.test(value.trim())) return undefined
   const parsed = Number(value)
@@ -167,7 +179,7 @@ function Field({ label, value, mono }: { label: string; value?: React.ReactNode;
 
 function ErrorPanel({ error }: { error: unknown }) {
   return (
-    <div className="rounded-lg border bg-muted/40 p-6 text-sm text-muted-foreground">
+    <div className="border bg-muted/40 p-6 text-sm text-muted-foreground">
       {error instanceof Error ? error.message : "Something went wrong"}
     </div>
   )
@@ -204,9 +216,12 @@ export default function ProjectDetailPage() {
   const bps = useAdminList<BillingProfile>("/admin/billing-profile", bpOpen)
   const orgsList = useAdminList<{ id: string; name?: string }>("/admin/organizations", orgOpen)
   const users = useAdminList<AdminUser>("/admin/user", addMemberOpen)
-  const providers = useAdminList<{ id: string; name?: string; status?: string; config?: { provider?: string } }>(
+  const providers = useAdminList<{
+    id: string; name?: string; status?: string
+    config?: { provider?: string; sandbox?: { functions?: { enabled?: boolean; projectQuota?: Record<string, number> } } }
+  }>(
     "/admin/service",
-    attachOpen,
+    attachOpen || tab === "quota",
   )
 
   const externalServiceId = project?.services?.find((s) => s.serviceId)?.serviceId ?? ""
@@ -243,6 +258,19 @@ export default function ProjectDetailPage() {
   }, [project?.quota])
   const resourceQuotaValid = RESOURCE_QUOTA_KEYS.every(
     ({ key }) => !(resourceQuota[key] ?? "").trim() || parseGPUQuotaLimit(resourceQuota[key]) !== undefined,
+  )
+  // The function quota is on the page only where it means something: a sandbox provider of this project offers
+  // functions, or the project already holds one.
+  const functionsProvider = (providers.data?.data ?? []).find(
+    (p) => p.config?.sandbox?.functions?.enabled === true && project?.services?.some((s) => s.serviceId === p.id),
+  )
+  const functionQuotaOffered = !!functionsProvider || !!project?.functionQuota
+  const [functionQuota, setFunctionQuota] = useState<Record<string, string>>({})
+  useEffect(() => {
+    setFunctionQuota(Object.fromEntries(FUNCTION_QUOTA_KEYS.map(({ key }) => [key, project?.functionQuota?.[key] != null ? String(project.functionQuota[key]) : ""])))
+  }, [project?.functionQuota])
+  const functionQuotaValid = FUNCTION_QUOTA_KEYS.every(
+    ({ key }) => !(functionQuota[key] ?? "").trim() || parseGPUQuotaLimit(functionQuota[key]) !== undefined,
   )
   const [quotaModel, setQuotaModel] = useState("")
   const [quotaLimit, setQuotaLimit] = useState("")
@@ -496,6 +524,27 @@ export default function ProjectDetailPage() {
     },
     onSuccess: () => {
       toast.success("Project quota saved")
+      invalidateProject()
+    },
+    onError: (e: Error) => toast.error(e.message),
+  })
+
+  // PUT /admin/project/{id}/function-quota: the project's functionQuota, whole. A key left out falls back to the
+  // sandbox provider's default, then the built-in one; never unlimited. An empty object clears it.
+  const saveFunctionQuota = useMutation({
+    mutationFn: () => {
+      const body: Record<string, number> = {}
+      for (const { key, label } of FUNCTION_QUOTA_KEYS) {
+        const raw = (functionQuota[key] ?? "").trim()
+        if (!raw) continue
+        const limit = parseGPUQuotaLimit(raw)
+        if (limit === undefined) throw new Error(`${label} limit must be a non-negative whole number`)
+        body[key] = limit
+      }
+      return apiFetch(`${projectPath}/function-quota`, { method: "PUT", body })
+    },
+    onSuccess: () => {
+      toast.success("Function quota saved")
       invalidateProject()
     },
     onError: (e: Error) => toast.error(e.message),
@@ -824,12 +873,12 @@ export default function ProjectDetailPage() {
                   <p className="text-sm text-muted-foreground">{(counts.error as Error).message}</p>
                 ) : (
                   <div className="flex flex-wrap gap-3">
-                    <div className="rounded-md border px-3 py-1.5 text-sm">
+                    <div className="border px-3 py-1.5 text-sm">
                       <span className="text-xs text-muted-foreground">TOTAL </span>
                       <span className="font-medium tabular-nums">{counts.data?.TOTAL ?? 0}</span>
                     </div>
                     {countEntries.map(([type, n]) => (
-                      <div key={type} className="rounded-md border px-3 py-1.5 text-sm">
+                      <div key={type} className="border px-3 py-1.5 text-sm">
                         <span className="font-mono text-xs text-muted-foreground">{type} </span>
                         <span className="font-medium tabular-nums">{n}</span>
                       </div>
@@ -1004,6 +1053,52 @@ export default function ProjectDetailPage() {
                 </Button>
               </CardContent>
             </Card>
+            {functionQuotaOffered ? (
+              <Card>
+                <CardHeader>
+                  <h2 className="text-base font-semibold">Function quota</h2>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    What this project&apos;s functions may hold together, checked when a function is created, changed or
+                    resumed. Usage is counted as reserved: the CPU and memory of every function at its highest instance
+                    count, running or not. Blank = the sandbox provider&apos;s default; never unlimited.
+                  </p>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
+                    {FUNCTION_QUOTA_KEYS.map(({ key, label, def }) => {
+                      const raw = functionQuota[key] ?? ""
+                      const invalid = !!raw.trim() && parseGPUQuotaLimit(raw) === undefined
+                      return (
+                        <div key={key} className="grid gap-1">
+                          <Label className="text-xs" htmlFor={`fq-${key}`}>
+                            {label}
+                          </Label>
+                          <Input
+                            id={`fq-${key}`}
+                            type="number"
+                            min={0}
+                            step={1}
+                            placeholder={`Provider default (${functionsProvider?.config?.sandbox?.functions?.projectQuota?.[key] || def})`}
+                            aria-invalid={invalid}
+                            aria-describedby={invalid ? `fq-${key}-error` : undefined}
+                            value={raw}
+                            onChange={(e) => setFunctionQuota((q) => ({ ...q, [key]: e.target.value }))}
+                          />
+                          {invalid ? (
+                            <p id={`fq-${key}-error`} className="text-xs text-destructive">
+                              Whole number required.
+                            </p>
+                          ) : null}
+                        </div>
+                      )
+                    })}
+                  </div>
+                  <Button onClick={() => saveFunctionQuota.mutate()} disabled={saveFunctionQuota.isPending || !functionQuotaValid}>
+                    {saveFunctionQuota.isPending ? "Saving…" : "Save function quota"}
+                  </Button>
+                </CardContent>
+              </Card>
+            ) : null}
             <Card>
               <CardHeader className="flex flex-row items-start justify-between gap-3">
                 <div>
@@ -1021,7 +1116,7 @@ export default function ProjectDetailPage() {
                 </Button>
               </CardHeader>
               <CardContent className="space-y-4">
-                <div className="flex items-start justify-between gap-4 rounded-lg border p-3">
+                <div className="flex items-start justify-between gap-4 border p-3">
                   <div>
                     <p className="text-sm font-medium">Show GPU capacity to this project</p>
                     <p className="mt-0.5 text-xs text-muted-foreground">
@@ -1045,7 +1140,7 @@ export default function ProjectDetailPage() {
                 </p>
 
                 <div className="grid gap-3 sm:grid-cols-3">
-                  <div className="rounded-xl border bg-muted/20 p-4">
+                  <div className="border bg-muted/20 p-4">
                     <div className="flex items-center gap-2 text-sm text-muted-foreground">
                       <CircuitBoard className="size-4" aria-hidden="true" /> GPU devices in use
                     </div>
@@ -1055,7 +1150,7 @@ export default function ProjectDetailPage() {
                       </span>
                     </p>
                   </div>
-                  <div className="rounded-xl border bg-muted/20 p-4">
+                  <div className="border bg-muted/20 p-4">
                     <p className="text-sm text-muted-foreground">Models in use</p>
                     <p className="mt-2 font-mono text-2xl font-semibold tabular-nums">
                       {gpuUsage.isLoading
@@ -1065,18 +1160,18 @@ export default function ProjectDetailPage() {
                           : "—"}
                     </p>
                   </div>
-                  <div className="rounded-xl border bg-muted/20 p-4">
+                  <div className="border bg-muted/20 p-4">
                     <p className="text-sm text-muted-foreground">Configured limits</p>
                     <p className="mt-2 font-mono text-2xl font-semibold tabular-nums">{quotaRows.length}</p>
                   </div>
                 </div>
 
                 {gpuUsage.error ? (
-                  <p className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive" role="alert">
+                  <p className="border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive" role="alert">
                     Could not load GPU usage: {gpuUsage.error instanceof Error ? gpuUsage.error.message : "Unknown error"}
                   </p>
                 ) : !gpuUsage.isLoading && gpuUsage.data && !gpuUsageAvailable ? (
-                  <p className="rounded-lg border bg-muted/40 p-3 text-sm text-muted-foreground" role="status">
+                  <p className="border bg-muted/40 p-3 text-sm text-muted-foreground" role="status">
                     GPU usage is currently unavailable. Try syncing the project; configured limits remain in place.
                   </p>
                 ) : null}
@@ -1086,7 +1181,7 @@ export default function ProjectDetailPage() {
                   {gpuUsage.isLoading ? (
                     <Skeleton className="h-24 w-full" />
                   ) : gpuStatusRows.length === 0 ? (
-                    <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
+                    <p className="border border-dashed p-4 text-sm text-muted-foreground">
                       No GPU usage or limits for this project yet.
                     </p>
                   ) : (
@@ -1101,7 +1196,7 @@ export default function ProjectDetailPage() {
                           <div
                             key={row.model}
                             data-testid={`gpu-status-${row.model}`}
-                            className="min-w-0 rounded-xl border p-4"
+                            className="min-w-0 border p-4"
                           >
                             <p className="break-words font-mono text-xs font-medium">
                               {row.model === "*" ? "Other GPU models (*)" : row.model}

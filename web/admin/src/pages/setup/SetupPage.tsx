@@ -74,7 +74,7 @@ function PrepareStep() {
           <Label htmlFor="setup-import-store">Import store (optional)</Label>
           <Input id="setup-import-store" className="font-mono" value={importStorage} onChange={(e) => setImportStorage(e.target.value)} placeholder="nas-templates" autoComplete="off" />
         </div>
-        <div className="flex items-center justify-between gap-3 rounded-lg border p-3">
+        <div className="flex items-center justify-between gap-3 border p-3">
           <Label htmlFor="setup-gpu" className="text-sm">The cluster has GPUs to map</Label>
           <Switch id="setup-gpu" checked={gpu} onCheckedChange={setGpu} />
         </div>

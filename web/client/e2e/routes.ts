@@ -56,6 +56,7 @@ export const routes: RouteEntry[] = [
   { path: `${P}/secrets`, name: "secrets", hasTable: true, hasDialogs: true },
 
   // Billing
+  // Billing is one page with a tab per route; /billing itself redirects to the Funds tab.
   { path: `${P}/billing/savings`, name: "billing-savings", hasTable: true, hasDialogs: true },
   { path: `${P}/billing/credits`, name: "billing-credits", hasTable: true, hasDialogs: true },
   { path: `${P}/billing/funds`, name: "billing-funds", hasDialogs: true },

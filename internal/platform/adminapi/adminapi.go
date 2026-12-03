@@ -45,6 +45,9 @@ type Handler struct {
 	// per-spec service selection, no per-user cloud grants). nil → 501 when not wired.
 	bootstrapProject func(ctx context.Context, projectID string) error
 	keycloak         identityAccounts // nil = no service account for the customer realm
+	// moveOrganization wraps an organization update that changes the profile it pays with
+	// (project.Handler.MoveOrganizationBilling). nil → the write alone.
+	moveOrganization func(ctx context.Context, orgID, profileID string, write func(ctx context.Context) error) error
 }
 
 // identityAccounts makes and removes login accounts (sso.KCAdmin).
@@ -55,6 +58,11 @@ type identityAccounts interface {
 
 // SetKeycloak wires login accounts for users created without a sub.
 func (h *Handler) SetKeycloak(k identityAccounts) { h.keycloak = k }
+
+// SetOrganizationMove wires what a change of an organization's billing profile goes through.
+func (h *Handler) SetOrganizationMove(f func(ctx context.Context, orgID, profileID string, write func(ctx context.Context) error) error) {
+	h.moveOrganization = f
+}
 
 // SetActivation wires the billing ActivationService.
 func (h *Handler) SetActivation(a *billing.ActivationService) { h.activation = a }

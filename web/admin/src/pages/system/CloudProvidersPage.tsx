@@ -341,7 +341,7 @@ function CephProviderForm({ form, setForm, provider }: { form: CephFormState; se
         <Button type="button" variant="outline" onClick={() => void test()} disabled={testing || !cephFormValid({ ...form, name: form.name || "-" })}>
           {testing ? "Testing…" : "Test connection"}
         </Button>
-        {result && !result.error ? <span className="text-xs text-emerald-600">Connection OK</span> : null}
+        {result && !result.error ? <span className="text-xs text-success-text">Connection OK</span> : null}
         {result?.error ? <span className="text-xs text-destructive">{result.error}</span> : null}
       </div>
     </div>

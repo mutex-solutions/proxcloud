@@ -3,7 +3,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { BadgePercent, Gift } from "lucide-react"
-import { PageHeader } from "@/components/layout/PageHeader"
 import { DataTable, sortableHeader, sortableRightHeader } from "@/components/data-table"
 import { EmptyState } from "@/components/empty-state"
 import { Button } from "@/components/ui/button"
@@ -13,6 +12,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { apiFetch } from "@/lib/api"
 import { fmtDate, fmtMoney } from "@/lib/format"
 import { useBillingSummary, useProjectId } from "@/lib/hooks"
+import { BillingSection } from "./BillingLayout"
 
 type PromoCredit = {
   id: string
@@ -116,21 +116,17 @@ export default function CreditsPage() {
 
   if (isLoading || !bp) {
     return (
-      <>
-        <PageHeader title="Promotional credits" eyebrow="Billing" />
+      <BillingSection title="Promotional credits">
         <Skeleton className="h-64" />
-      </>
+      </BillingSection>
     )
   }
 
   return (
-    <>
-      <PageHeader
-        title="Promotional credits"
-        eyebrow="Billing"
-        description="Credits granted by promotions — they settle bills before account credit."
-      />
-
+    <BillingSection
+      title="Promotional credits"
+      description="Credits granted by promotions — they settle bills before account credit."
+    >
       <div className="grid items-start gap-4 lg:grid-cols-3">
         <div className="min-w-0 lg:col-span-2">
           {!creditsLoading && !error && !credits?.length ? (
@@ -152,7 +148,7 @@ export default function CreditsPage() {
 
         <RedeemCard pid={pid} bp={bp} />
       </div>
-    </>
+    </BillingSection>
   )
 }
 

@@ -156,32 +156,47 @@ func (s *Service) HiddenServices(ctx context.Context) []string {
 // Save persists a project's fields other than its status (services from cloud bootstrap).
 func (s *Service) Save(ctx context.Context, p *Project) error { return s.repo.Save(ctx, p) }
 
-// GetProject loads a project the user can access: either an explicit member, or an
-// OWNER/ADMIN of the owning organization (the same visibility ListForSub grants, and
-// which the RBAC project:* on those roles already authorizes). Else 404.
+// GetProject loads a project the user can access (CanAccess). Else 404.
 func (s *Service) GetProject(ctx context.Context, sub, id string) (*Project, error) {
 	p, err := s.repo.FindByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	if p == nil || (!p.IsMember(sub) && !s.orgAdminOrOwner(ctx, sub, p.OrganizationID)) {
+	if p == nil || !s.CanAccess(ctx, sub, p) {
 		return nil, httpx.NotFound(fmt.Sprintf("The project with id %s was not found. ", id))
 	}
 	return p, nil
 }
 
-// orgAdminOrOwner reports whether sub is an OWNER/ADMIN of the org, who can reach every
-// project in it — parity with visibleOrgIDs (the project list already shows them these).
-func (s *Service) orgAdminOrOwner(ctx context.Context, sub, orgID string) bool {
-	if orgID == "" {
+// CanAccess reports whether sub can reach the project: a member of the project's organization who
+// is either an explicit project member, or an OWNER/ADMIN of that organization (the same
+// visibility ListForSub grants, and which the RBAC project:* on those roles already authorizes).
+//
+// The organization membership is required of an explicit project member too. A project membership
+// is given to organization members only (AddMember), so one whose holder has left the
+// organization is a leftover, and must not keep them in the project: that is how a removed member
+// kept full control of the organization's projects. A project with no organization is reached by
+// its members alone.
+func (s *Service) CanAccess(ctx context.Context, sub string, p *Project) bool {
+	if p == nil || sub == "" {
 		return false
 	}
-	m, err := s.orgRepo.FindMember(ctx, orgID, sub)
+	if p.OrganizationID == "" {
+		return p.IsMember(sub)
+	}
+	m, err := s.orgRepo.FindMember(ctx, p.OrganizationID, sub)
 	if err != nil || m == nil {
 		return false
 	}
 	r := m.Role()
-	return r == "OWNER" || r == "ADMIN"
+	return p.IsMember(sub) || r == "OWNER" || r == "ADMIN"
+}
+
+// IsProjectMember reports whether sub is an explicit member of the project and still belongs to
+// its organization (the gate of the project's event stream).
+func (s *Service) IsProjectMember(ctx context.Context, projectID, sub string) bool {
+	p, err := s.repo.FindByID(ctx, projectID)
+	return err == nil && p != nil && p.IsMember(sub) && s.CanAccess(ctx, sub, p)
 }
 
 // GetProjectByID loads a project by id regardless of membership, else 404.
@@ -197,11 +212,20 @@ func (s *Service) GetProjectByID(ctx context.Context, id string) (*Project, erro
 }
 
 // ListForSub returns the projects the user is a member of, plus projects of orgs
-// where the user is OWNER/ADMIN.
+// where the user is OWNER/ADMIN. Like CanAccess, it leaves out a project whose organization the
+// user no longer belongs to.
 func (s *Service) ListForSub(ctx context.Context, sub string) ([]ProjectView, error) {
-	visOrgIDs, err := s.visibleOrgIDs(ctx, sub)
+	ms, err := s.orgRepo.MembersForSub(ctx, sub)
 	if err != nil {
 		return nil, err
+	}
+	memberOf := map[string]bool{}
+	visOrgIDs := make([]string, 0, len(ms)) // org ids where sub has OWNER/ADMIN (project visibility)
+	for _, m := range ms {
+		memberOf[m.OrganizationID] = true
+		if r := m.Role(); r == "OWNER" || r == "ADMIN" {
+			visOrgIDs = append(visOrgIDs, m.OrganizationID)
+		}
 	}
 	projects, err := s.repo.ListForMember(ctx, sub, visOrgIDs)
 	if err != nil {
@@ -209,24 +233,12 @@ func (s *Service) ListForSub(ctx context.Context, sub string) ([]ProjectView, er
 	}
 	views := make([]ProjectView, 0, len(projects))
 	for i := range projects {
+		if id := projects[i].OrganizationID; id != "" && !memberOf[id] {
+			continue
+		}
 		views = append(views, toView(&projects[i]))
 	}
 	return views, nil
-}
-
-// visibleOrgIDs returns org ids where sub has OWNER/ADMIN (project visibility).
-func (s *Service) visibleOrgIDs(ctx context.Context, sub string) ([]string, error) {
-	ms, err := s.orgRepo.MembersForSub(ctx, sub)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]string, 0, len(ms))
-	for _, m := range ms {
-		if r := m.Role(); r == "OWNER" || r == "ADMIN" {
-			out = append(out, m.OrganizationID)
-		}
-	}
-	return out, nil
 }
 
 // Rename sets a new name.
@@ -485,7 +497,19 @@ func (s *Service) RemoveMember(ctx context.Context, projID, sub string) (*Projec
 		return nil, httpx.BadRequest("User is already removed from project")
 	}
 	if p.Memberships[idx].Role == RoleOwner {
-		return nil, httpx.BadRequest("Project owner cannot be removed from project")
+		// An owner who has left the project's organization is a leftover and goes like anyone else:
+		// refusing would leave the organization unable to take its own project back.
+		inOrg := p.OrganizationID == ""
+		if !inOrg {
+			om, err := s.orgRepo.FindMember(ctx, p.OrganizationID, u.Sub)
+			if err != nil {
+				return nil, err
+			}
+			inOrg = om != nil
+		}
+		if inOrg {
+			return nil, httpx.BadRequest("Project owner cannot be removed from project")
+		}
 	}
 	p.Memberships = append(p.Memberships[:idx], p.Memberships[idx+1:]...)
 	if err := s.repo.Save(ctx, p); err != nil {
@@ -600,4 +624,47 @@ func toView(p *Project) ProjectView {
 		PublicNetworksVisible: p.PublicNetworksVisible,
 		GpuCapacityVisible:    p.GpuCapacityVisible,
 	}
+}
+
+// MoveToOrganization moves the project to another organization: the project then pays through the
+// target organization (a profile of another organization may not stay attached), and its
+// memberships are brought in line with the target, since a project membership belongs to members
+// of the project's organization only:
+//
+//   - a member who is not in the target organization is dropped;
+//   - a project OWNER stays one only as the mover or as an OWNER/ADMIN of the target (a plain
+//     member of the target was never given admin-level control of a project there);
+//   - the mover is kept, added when they reached the project through their organization role alone,
+//     with the role a creator of the project would get in the target.
+//
+// expect is the status the move was decided on (SaveIfStatus).
+func (s *Service) MoveToOrganization(ctx context.Context, p *Project, targetOrgID, moverSub, expect string) (*Project, error) {
+	members, err := s.orgRepo.Members(ctx, targetOrgID)
+	if err != nil {
+		return nil, err
+	}
+	roleIn := make(map[string]string, len(members))
+	for i := range members {
+		roleIn[members[i].Sub] = members[i].Role()
+	}
+	kept := make([]Membership, 0, len(p.Memberships)+1)
+	moverKept := false
+	for _, m := range p.Memberships {
+		orgRole, ok := roleIn[m.Sub]
+		if !ok {
+			continue
+		}
+		if m.Role == RoleOwner && m.Sub != moverSub && mapRole(orgRole) != RoleOwner {
+			m.Role = RoleMember
+		}
+		moverKept = moverKept || m.Sub == moverSub
+		kept = append(kept, m)
+	}
+	if orgRole, ok := roleIn[moverSub]; ok && !moverKept {
+		kept = append(kept, Membership{Sub: moverSub, Role: mapRole(orgRole)})
+	}
+	p.Memberships = kept
+	p.OrganizationID = targetOrgID
+	p.BillingProfileID = ""
+	return s.SaveIfStatus(ctx, p, expect)
 }

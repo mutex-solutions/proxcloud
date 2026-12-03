@@ -3,7 +3,8 @@ import { toast } from "sonner"
 import { ShieldCheck, ShieldOff } from "lucide-react"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card } from "@/components/ui/card"
+import { DetailItem, DetailList } from "@/components/detail-list"
 import { apiFetch } from "@/lib/api"
 import { timeAgo } from "@/lib/format"
 
@@ -46,37 +47,28 @@ export function ServerProtection({ pid, resourceId }: { pid: string; resourceId:
   if (error) return <p className="text-sm text-muted-foreground">{(error as Error).message}</p>
   const p = data?.protection
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-eyebrow">Protection</CardTitle>
-      </CardHeader>
-      <CardContent className="grid gap-4 text-sm">
-        <p className="text-muted-foreground">
+    <Card className="gap-0 overflow-hidden py-0">
+      <h2 className="text-eyebrow flex min-h-11 items-center border-b border-border-strong px-5 py-2">Protection</h2>
+      <div className="grid gap-4 p-5 text-sm">
+        <p className="max-w-3xl text-muted-foreground">
           If this server's host fails, the server restarts on another one. On local disks that takes a copy on a second
           host, with the data as of the last sync: anything written after that is lost, and it is billed per replicated
-          GB once the first sync is done. On shared storage every host already reaches the disks: nothing is copied, the
+          GiB once the first sync is done. On shared storage every host already reaches the disks: nothing is copied, the
           restart is like a power cut, and there is no charge.
         </p>
         {p ? (
-          <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-1">
-            <dt className="text-muted-foreground">Status</dt>
-            <dd>{LABEL[p.state]}</dd>
+          <DetailList className="max-w-3xl">
+            <DetailItem label="Status">{LABEL[p.state]}</DetailItem>
             {p.mode === "shared" ? (
-              <>
-                <dt className="text-muted-foreground">Disks</dt>
-                <dd>On shared storage, no copy needed</dd>
-              </>
+              <DetailItem label="Disks">On shared storage, no copy needed</DetailItem>
             ) : (
               <>
-                <dt className="text-muted-foreground">Copy on</dt>
-                <dd>{p.target}</dd>
-                <dt className="text-muted-foreground">Target data loss</dt>
-                <dd>at most {p.rpoTargetMinutes} minutes</dd>
-                <dt className="text-muted-foreground">Last sync</dt>
-                <dd>{p.lastSync ? timeAgo(new Date(p.lastSync * 1000)) : "not yet"}</dd>
+                <DetailItem label="Copy on" mono>{p.target}</DetailItem>
+                <DetailItem label="Target data loss">At most {p.rpoTargetMinutes} minutes</DetailItem>
+                <DetailItem label="Last sync">{p.lastSync ? timeAgo(new Date(p.lastSync * 1000)) : "Not yet"}</DetailItem>
               </>
             )}
-          </dl>
+          </DetailList>
         ) : null}
         {p?.error ? (
           <Alert variant="destructive">
@@ -96,7 +88,7 @@ export function ServerProtection({ pid, resourceId }: { pid: string; resourceId:
             </Button>
           )}
         </div>
-      </CardContent>
+      </div>
     </Card>
   )
 }

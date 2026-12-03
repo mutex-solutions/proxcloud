@@ -294,6 +294,7 @@ not after leaving a moving mark or stopping a server.
 | `ExtendVolume`, `diskSizeBytes`, `volumeTargetBytes` | Required provider headroom; bounded positive integer GiB target and exact live byte size. Current=1 config agrees with current=0 and has no pending edits/lock. Missing, malformed or overflowing sizes refuse409, never zero/full-target guesses. |
 | `checkVolumeGrowth` | Same provider token reads the disk's storage definition and node capacity. Active images storage, present bounded total/used metrics and only `target-current` bytes through `StorageHasRoom`; shared/thin storage keeps the existing conservative headroom policy. No cached size, read replica, root fallback or tenant headroom override. |
 | `ResizeServer` | Root growth joins the project holder session and uses `ExtendVolume` before power/flavor writes. A smaller/equal flavor retains the live disk; growth failure propagates instead of silently changing the flavor. |
+| `RebuildServer` | Holds the project holder lease for the whole run, so a server delete (`RetireServer`) waits. After the donor clone the config is read again: a different SMBIOS UUID or `pc-c-` stamp is 409 before any stop, detach or disk move on that vmid; only the donor is destroyed. |
 | `CheckRetypeVolumeSnapshots`, `checkRetypeSnapshots` | API checks before `MarkMoving`; service repeats under `beginHolders` before the move intent/POST. Ignore only the `current` pseudo-entry, reject ANY real VM snapshot. Null/malformed/permission-failed inventory is unknown409, not snapshot-free evidence. |
 
 ```mermaid
@@ -732,6 +733,7 @@ flowchart TB
 | `Engine.ApplyPricePlanRules` | `internal/platform/pricing/engine.go:30` | Filters, tiers, modifiers per rule |
 | `SaveChargingToBill`, `getTimeUnitsDiff` | `internal/platform/pricing/bill_build.go:35`, `:213` | Bill item upsert; units elapsed since the last rating, or since the start of the resource's running interval when it reports one |
 | `Service.billAdjuster` | `billingjob.go:165` | Savings-contract discounts and price-adjustment rules after rating |
+| `Service.MoveProject`, `MoveOrganization`, `settleMove` | `internal/platform/billingjob/stopped.go:238`, `:281`, `:328` | A change of who pays, in the write's transaction under both profile locks: the profile left charged up to the change, the profile joined started at it. `MoveOrganization` moves every project of the organization with no profile of its own; the operator surfaces reach it through `project.Handler.MoveOrganizationBilling` (the hold onto a profile that cannot pay) |
 
 ```mermaid
 flowchart LR
@@ -809,6 +811,7 @@ as 300 s; stock defaults do not guarantee the longer wait. [Compatibility limits
 |---|---|---|
 | `Handler.sandboxBillingGate` | `internal/platform/project/cloud_sandbox.go` | `refuseNewUsage` (deleting or DISABLED, so an operator's disable and a billing suspension alike), then the billing profile not SUSPENDED |
 | `Handler.sandboxReleaseGate` | `cloud_sandbox.go` | The three release gates, cached per provider for a minute, fail closed |
+| `Handler.wakeReleaseGate` | `cloud_sandbox.go` | The same for a function's wake only: an expired verdict that held is answered and checked again in the background (one check per provider, at most 30 s); no verdict, a refusal or a background check past its bound waits for a check of its own |
 | `ExternalService.SandboxProjectQuota` | `internal/platform/externalservice/sandbox.go` | Per key: the project's value, else `config.sandbox.projectQuota`, else 5 sandboxes / 16 vCPU / 32768 MB / 0 GPU |
 | `ProjectQuota.check` | `internal/cloud/sandbox/quota.go` | Live sandboxes plus the new one against the project quota (429); the provider's per-sandbox limits apply first |
 | `Job.SandboxReleaseGates` | `internal/cloud/syncjob/sandboxgate.go` | NodeRestriction, isolation and fence, read through the Proxmox provider of the workers (`config.sandbox.proxmoxServiceId`) |
@@ -864,9 +867,14 @@ sequenceDiagram
   participant SJ as syncjob
   participant BJ as billingjob
 
-  SPA->>H: POST /project/{id}/cloud type SERVER
+  SPA->>H: POST /project/{id}/cloud type SERVER, Idempotency-Key (one per submission, kept while the form is unchanged)
+  alt the key's first request still runs
+    H-->>SPA: 409, Retry-After (the console goes to Servers and says the server is still being created)
+  else the key's create succeeded, same body
+    H-->>SPA: the first answer's status and the server as it is now, Idempotency-Replayed: true
+  end
   H->>H: flavor, template, project network required
-  H->>H: GPU quota, then enforcePVEQuota (503 if usage unreadable)
+  H->>R: reservePVEServer: project quota lock, GPU quota and enforcePVEQuota over rows + reservations, insert reservation (503 if usage unreadable)
   H->>PVE: storage detection (storage + cluster resources), template config
   H->>H: profile refuses boot disks (capacity class or bootDisk false): 409
   H->>H: profile nodes = nodes where its storage is active (409 when none)
@@ -875,21 +883,28 @@ sequenceDiagram
   H->>H: PickNode (capacity, allowed nodes, free GPUs, profile storage free >= disk + headroom)
   H->>PS: ServerSecurityGroups (ensure default group)
   H->>PS: CreateServer
-  PS->>PVE: NextID, full clone (target node, profile storage) into project pool, wait
+  PS->>PVE: NextID, full clone (target node, profile storage) into project pool under a build name (pc-build-unix-nonce), wait (lost polls retried)
+  alt clone failed or its wait was lost
+    PS->>PVE: stop the task, wait for it, destroy the VM only if it has this build name
+    PS-->>H: error (VMLeftError while the task is not known to have stopped)
+  end
   PS->>PVE: read config
   PS->>PVE: set config: cores, memory, tags, net0 on vnet with firewall=1, drop extra NICs
-  PS->>PVE: resize boot disk
+  PS->>PVE: grow boot disk when it is smaller than asked
   PS->>PVE: add security group rules
   PS->>PVE: SecureVM: ipfilter-net0, firewall options
-  alt firewall step failed
+  alt grow or firewall step failed
     PS->>PVE: destroy VM
     PS-->>H: error (502)
   end
-  PS->>PVE: start VM
+  PS->>PVE: set config: name (the build is whole)
+  PS->>PVE: start VM (a failed start keeps the server, createWarning on the row)
   PS-->>H: cache row
   H->>R: insert row, audit
+  H->>R: delete the reservation
   H-->>SPA: 200 resource
-  SJ->>PVE: every 15 min, pool VMs
+  SJ->>PVE: every 15 min, per project: RemoveStaleBuilds (build-named VMs older than 25 min are destroyed, their address freed)
+  SJ->>PVE: pool VMs (a build-named VM, or one without the proxcloud tag and without a row, is no server)
   SJ->>R: Reconcile rows
   BJ->>R: every minute, GetBillingResources
   BJ->>BJ: instance and traffic units, rate, bill item

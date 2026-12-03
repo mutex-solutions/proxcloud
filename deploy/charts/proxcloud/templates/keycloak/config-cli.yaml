@@ -5,8 +5,13 @@ realms like master are updated in place, and unmanaged clients are never
 deleted). This is what makes `helm install` a one-shot bring-up when the
 bundled keycloakx is enabled.
 Every derived realm has Keycloak's brute force detection on (its default thresholds:
-a temporary lockout after repeated failed logins): the token endpoints are public and
-the clients allow the password grant.
+a temporary lockout after repeated failed logins): the token endpoints are public.
+The password grant (directAccessGrantsEnabled) is off on the customer console's client:
+a browser client signs in through the redirect only. It stays on for the operator
+console's client, which deploy/seed/seed-operator.py signs in with, and for the
+machine Admin API client.
+Every derived realm also rotates refresh tokens (a used one is revoked, and using it
+again ends the session) and issues access tokens for five minutes.
 */ -}}
 {{- if .Values.keycloakConfigCli.enabled }}
 {{- $cli := .Values.keycloakConfigCli }}
@@ -29,7 +34,7 @@ the clients allow the password grant.
       "enabled" true
       "publicClient" true
       "standardFlowEnabled" true
-      "directAccessGrantsEnabled" true
+      "directAccessGrantsEnabled" false
       "redirectUris" (list (printf "%s/*" $ui))
       "webOrigins" (list $ui)
       "attributes" (dict "pkce.code.challenge.method" (ternary "S256" "" .Values.keycloakConfigCli.requirePkce) "post.logout.redirect.uris" (printf "%s/*" $ui)) }}
@@ -86,6 +91,12 @@ the clients allow the password grant.
 {{- $def := index $realms $name | default (dict "realm" $name "enabled" true "bruteForceProtected" true "sslRequired" .Values.keycloakConfigCli.sslRequired "clients" (list)) }}
 {{- $_ := set $def "clients" (append (index $def "clients") $client) }}
 {{- $_ := set $realms $name $def }}
+{{- end }}
+{{- /* Token lifetimes, on every derived realm: a stolen refresh token is good for one use, a stolen access token for five minutes. */}}
+{{- range $name, $def := $realms }}
+{{- $_ := set $def "revokeRefreshToken" true }}
+{{- $_ := set $def "refreshTokenMaxReuse" 0 }}
+{{- $_ := set $def "accessTokenLifespan" 300 }}
 {{- end }}
 apiVersion: v1
 kind: ConfigMap

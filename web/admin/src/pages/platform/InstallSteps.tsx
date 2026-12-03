@@ -18,7 +18,7 @@ import { useAdminList } from "@/lib/hooks"
 import { cn } from "@/lib/utils"
 import { CheckRows, CopyBlock, ErrorNote, LINK, StepCard, errMsg, fetchText, useClusterInfo } from "@/pages/setup/common"
 import {
-  CAPI_TOKEN, CSI_TOKEN, ENROLL_PREFIX, GROUPS, PLATFORM_KEY, GROUP_USE, PRESETS, SHARED_GIVES_UP, TOKEN_SECRET, applyPreset, attachDefault, bomBuildsThree, bomOffersSandboxes, checkAction, enrollProblem, emptyForm, errCode, errProblems, formToSpec, gib, isConflict, plannedMemory, sandboxRoom, specToForm, validate,
+  CAPI_TOKEN, CSI_TOKEN, ENROLL_PREFIX, GROUPS, PLATFORM_KEY, GROUP_USE, PRESETS, SHARED_GIVES_UP, TOKEN_SECRET, applyPreset, attachDefault, bomBuildsThree, bomOffersFunctions, bomOffersSandboxes, checkAction, enrollProblem, emptyForm, errCode, errProblems, formToSpec, FUNCTIONS_GIVE_UP, SEPARATE_FUNCTIONS_REFUSED, gib, isConflict, plannedMemory, sandboxRoom, specToForm, validate,
   type BOM, type Check, type Form, type Installation, type MachineForm, type Plan, type Preset, type Problem, type SandboxForm, type SiteNode, type TenantProbe, type Upgrade, type UpgradePart,
 } from "./model"
 import { AttachChoice } from "./Tenants"
@@ -113,9 +113,11 @@ const H3 = ({ children }: { children: React.ReactNode }) => <h3 className="borde
 // The Sandboxes block of the settings: off, a node group of the platform cluster, or a cluster of its own. built is
 // what a run made (status.sandbox): from then on the placement only goes to Off, and the range and the proxy address
 // stay. Shown only for a release whose BOM has the sandbox chart, or when the stored settings already hold a block.
-function SandboxSettings({ value, onChange, nodes, problems, canManage, built, schedulerOff }: {
+// functionsOffered: the BOM pins a sandbox chart with the function objects, or the stored block already names
+// functions; without it nothing of functions is on the page and nothing of them is sent.
+function SandboxSettings({ value, onChange, nodes, problems, canManage, built, schedulerOff, functionsOffered }: {
   value: SandboxForm; onChange: (v: SandboxForm) => void; nodes: string[]; problems: Problem[]; canManage: boolean
-  built?: NonNullable<Installation["status"]["sandbox"]>; schedulerOff: boolean
+  built?: NonNullable<Installation["status"]["sandbox"]>; schedulerOff: boolean; functionsOffered: boolean
 }) {
   const on = value.placement === "shared" || value.placement === "separate"
   const set = (next: Partial<SandboxForm>) => onChange({ ...value, ...next })
@@ -123,7 +125,10 @@ function SandboxSettings({ value, onChange, nodes, problems, canManage, built, s
   const choice = (placement: SandboxForm["placement"], title: string, body: string) => (
     <label className="flex items-start gap-2 text-sm">
       <input type="radio" name="pf-sandbox-placement" className="mt-1" disabled={!canManage || (!!built && placement !== "off" && placement !== built.placement)}
-        checked={value.placement === placement || (placement === "off" && value.placement === "")} onChange={() => set({ placement, accept: false })} />
+        checked={value.placement === placement || (placement === "off" && value.placement === "")}
+        // The Functions tick was made under the text of one placement: another placement clears it. A built placement
+        // only goes to Off and back, where the text is the same, so there the tick stays (a cleared one would be saved as off).
+        onChange={() => set({ placement, accept: false, functions: { ...value.functions, enabled: !!built && value.functions.enabled } })} />
       <span><span className="font-medium">{title}.</span> {body}</span>
     </label>
   )
@@ -131,7 +136,7 @@ function SandboxSettings({ value, onChange, nodes, problems, canManage, built, s
     const g = value[key]
     const setGroup = (next: Partial<typeof g>) => set({ [key]: { ...g, ...next } })
     return (
-      <div className="grid gap-3 rounded-lg border p-3" role="group" aria-label={`Group ${group}`}>
+      <div className="grid gap-3 border p-3" role="group" aria-label={`Group ${group}`}>
         <p className="text-sm">
           <span className="font-mono font-medium">{group}</span>{" "}
           <span className="text-muted-foreground">{key === "machines" ? "runs the sandboxes, and nothing else" : "runs sandbox-proxy and the sandbox controller, never on a machine that runs a sandbox"}</span>
@@ -146,6 +151,10 @@ function SandboxSettings({ value, onChange, nodes, problems, canManage, built, s
     )
   }
   const acceptProblem = problems.find((p) => p.field === "sbxAccept")
+  const fn = value.functions
+  const setFn = (next: Partial<SandboxForm["functions"]>) => set({ functions: { ...fn, ...next } })
+  const caProblem = problems.find((p) => p.field === "sbxFnCa")
+  const separateProblem = problems.find((p) => p.field === "sbxFunctions")
   return (
     <>
       <H3>Sandboxes</H3>
@@ -198,6 +207,54 @@ function SandboxSettings({ value, onChange, nodes, problems, canManage, built, s
             {acceptProblem ? <p id="sbxAccept-error" className="mt-1 text-xs text-destructive">{acceptProblem.message}</p> : null}
           </AlertDescription>
         </Alert>
+      ) : null}
+      {on && functionsOffered && value.placement === "separate" ? (
+        // This release offers functions with placement shared only (platformlife.separateFunctionsRefused): no tick here.
+        <Alert role="note" aria-label="What functions add">
+          <AlertTitle>Functions (optional)</AlertTitle>
+          <AlertDescription>
+            <p>{SEPARATE_FUNCTIONS_REFUSED}</p>
+            {separateProblem ? <p className="mt-1 text-destructive">{separateProblem.message}</p> : null}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+      {on && functionsOffered && value.placement === "shared" ? (
+        <>
+          {/* The text comes first and the tick after it, in the page and in the reading order: nothing of functions is saved unread. */}
+          <Alert role="note" aria-label="What functions add">
+            <AlertTitle>Functions (optional)</AlertTitle>
+            <AlertDescription>
+              <p>
+                Serverless functions on the sandbox machines: a tenant deploys a container image and calls it at https://&lt;name&gt;-&lt;6 hex&gt;.{value.domain.trim() || "<domain>"}.
+                Traffic starts it, it stops when idle, and it is billed per minute while an instance runs. The install builds the function side; tenants see nothing
+                until you switch Functions on on the sandbox provider&apos;s page. What it adds to what a shared node group gives up:
+              </p>
+              <ul className="list-disc pl-5">{FUNCTIONS_GIVE_UP.map((line) => <li key={line}>{line}</li>)}</ul>
+              <span className="mt-3 flex items-start gap-2">
+                <Checkbox id="sbxFunctions" className="mt-0.5" checked={fn.enabled} disabled={!canManage} aria-describedby="sbxFunctions-hint" onCheckedChange={(v) => setFn({ enabled: v === true })} />
+                <Label htmlFor="sbxFunctions" className="font-normal">Functions: I have read this, and tenants of this site may run functions on the sandbox machines.</Label>
+              </span>
+              <p id="sbxFunctions-hint" className="mt-1 text-xs text-muted-foreground">
+                Taking the tick away again is refused while the sandbox provider&apos;s functions block is on or a function exists. Sandboxes can be switched off with
+                the tick set (the provider disabled, as always): the run ends every running function first and keeps the records, and sandboxes built again with
+                functions run them again.
+              </p>
+            </AlertDescription>
+          </Alert>
+          {fn.enabled ? (
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field id="sbxFnUrl" label="Portal URL (optional)" value={fn.portalURL} onChange={(e) => setFn({ portalURL: e.target.value })} disabled={!canManage} problems={problems} placeholder="this API's own address"
+                hint="Where sandbox-proxy reaches this ProxCloud's API over HTTPS, to start a stopped function and to report traffic. Empty: the save fills in this API's own address (PROXCLOUD_SELF_API_BASE_URL). The save and the Check refuse a portal whose certificate the proxy cannot verify (a compose portal in TLS mode internal: give its portal-ca.crt as the CA). A portal on a private address is closed to function pods; one on a public address they reach as the internet does, and its two internal routes answer only to the proxy's token." />
+              <div className="grid content-start gap-1.5">
+                <Label htmlFor="sbxFnCa">Portal CA (PEM, optional)</Label>
+                <Textarea id="sbxFnCa" className="min-h-16 font-mono text-xs" value={fn.portalCA} onChange={(e) => setFn({ portalCA: e.target.value })} disabled={!canManage} autoComplete="off"
+                  placeholder="-----BEGIN CERTIFICATE-----" aria-invalid={caProblem ? true : undefined} aria-describedby={caProblem ? "sbxFnCa-hint sbxFnCa-error" : "sbxFnCa-hint"} />
+                <p id="sbxFnCa-hint" className="text-xs text-muted-foreground">The certificate that signed the portal&apos;s, for the proxy to trust. Empty: the portal&apos;s certificate is publicly trusted.</p>
+                {caProblem ? <p id="sbxFnCa-error" className="text-xs text-destructive">{caProblem.message}</p> : null}
+              </div>
+            </div>
+          ) : null}
+        </>
       ) : null}
     </>
   )
@@ -286,7 +343,7 @@ export function SettingsStep({ installation, serviceId, canManage, locked, confl
         <legend className="mb-1.5 text-sm font-semibold">Start from</legend>
         <div className="grid gap-2 sm:grid-cols-3">
           {PRESETS.map((p) => (
-            <label key={p.id} className={cn("flex items-start gap-2 rounded-lg border p-3 text-sm", preset === p.id && "border-foreground")}>
+            <label key={p.id} className={cn("flex items-start gap-2 border p-3 text-sm", preset === p.id && "border-foreground")}>
               <input type="radio" name="pf-preset" className="mt-1" checked={preset === p.id} disabled={fixed} onChange={() => pick(p.id)} />
               <span><span className="font-medium">{p.title}</span><span className="block text-muted-foreground">{p.text}</span></span>
             </label>
@@ -335,7 +392,7 @@ export function SettingsStep({ installation, serviceId, canManage, locked, confl
         const gf = form.groups[g]
         const setGroup = (next: Partial<typeof gf>) => setForm({ ...form, groups: { ...form.groups, [g]: { ...gf, ...next } } })
         return (
-          <div key={g} className="grid gap-3 rounded-lg border p-3" role="group" aria-label={`Group ${g}`}>
+          <div key={g} className="grid gap-3 border p-3" role="group" aria-label={`Group ${g}`}>
             <p className="text-sm"><span className="font-mono font-medium">{g}</span> <span className="text-muted-foreground">runs {GROUP_USE[g]}</span></p>
             <NodePicker id={`${g}-nodes`} group={g} nodes={nodes} value={gf.nodes} onChange={(v) => setGroup({ nodes: v })} problems={problems} disabled={!canManage} />
             <div className="grid gap-3 sm:grid-cols-[8rem_1fr]">
@@ -418,7 +475,7 @@ export function SettingsStep({ installation, serviceId, canManage, locked, confl
         <Sizes id="cp" what="Control plane" value={form.cp} onChange={(m) => setForm({ ...form, cp: m })} problems={problems} disabled={!canManage} />
         <div className="grid content-start gap-1.5 sm:col-span-2">
           <Label htmlFor="cpReplicas">Control plane machines</Label>
-          <select id="cpReplicas" className="h-9 w-40 rounded-md border bg-background px-2 text-sm" value={form.cpReplicas} disabled={!canManage} aria-describedby="cpReplicas-hint"
+          <select id="cpReplicas" className="h-9 w-40 border bg-background px-2 text-sm" value={form.cpReplicas} disabled={!canManage} aria-describedby="cpReplicas-hint"
             onChange={(e) => setForm({ ...form, cpReplicas: e.target.value })}>
             <option value="1" disabled={wasThree}>1</option>
             <option value="3" disabled={!three && form.cpReplicas !== "3"}>3, on this one node</option>
@@ -436,7 +493,7 @@ export function SettingsStep({ installation, serviceId, canManage, locked, confl
 
       {bomOffersSandboxes(bom.data) || form.sandbox.placement !== "" ? (
         <SandboxSettings value={form.sandbox} onChange={(sandbox) => setForm({ ...form, sandbox })} nodes={nodes} problems={problems} canManage={canManage}
-          built={installation?.status.sandbox} schedulerOff={!!installation?.schedulerNote} />
+          built={installation?.status.sandbox} schedulerOff={!!installation?.schedulerNote} functionsOffered={bomOffersFunctions(bom.data) || form.sandbox.functions.stored} />
       ) : null}
 
       <H3>Storage</H3>
@@ -620,7 +677,7 @@ function TenantPathTest({ installation, canManage }: { installation: Installatio
   const p = probe.data
   const running = p?.state === "running"
   return (
-    <section aria-label="Test of the tenant path" className="grid gap-2 rounded-lg border p-3 text-sm">
+    <section aria-label="Test of the tenant path" className="grid gap-2 border p-3 text-sm">
       <h3 className="font-semibold">Test the tenant path</h3>
       <p className="text-muted-foreground">
         The checks above read the configuration. This test opens a connection: it makes a small network in the tenant zone and a small VM on the
@@ -631,7 +688,7 @@ function TenantPathTest({ installation, canManage }: { installation: Installatio
       <div className="flex flex-wrap items-end gap-3">
         <div className="grid gap-1.5">
           <Label htmlFor="probe-node">Node to test from</Label>
-          <select id="probe-node" className="h-9 rounded-md border bg-background px-2 font-mono text-sm" value={node} onChange={(e) => setNode(e.target.value)} disabled={!canManage || running || start.isPending}>
+          <select id="probe-node" className="h-9 border bg-background px-2 font-mono text-sm" value={node} onChange={(e) => setNode(e.target.value)} disabled={!canManage || running || start.isPending}>
             {nodes.map((n) => <option key={n} value={n}>{n}</option>)}
           </select>
         </div>
@@ -758,7 +815,7 @@ function UpgradePlan({ installation, upgrade, replaces, canManage, dirty, pendin
     const reasons = p.blocking.filter((b) => !b.startsWith(SEED_BACKUP))
     const label = seed ? "Seed and node image" : "Platform cluster"
     return (
-      <li key={p.id} className="grid gap-1.5 rounded-md border p-2" data-part={p.id}>
+      <li key={p.id} className="grid gap-1.5 border p-2" data-part={p.id}>
         <p>
           <span className="font-semibold">{n}. {label}{p.done ? " (done)" : ""}.</span>{" "}
           {seed
@@ -780,7 +837,7 @@ function UpgradePlan({ installation, upgrade, replaces, canManage, dirty, pendin
     )
   }
   return (
-    <section aria-labelledby={id} className="grid gap-2 rounded-md border p-3 text-sm">
+    <section aria-labelledby={id} className="grid gap-2 border p-3 text-sm">
       <h3 id={id} className="font-semibold">
         {twoPart ? `Kubernetes upgrade to release ${to.release}` : upgrade.inProgress ? `The upgrade to release ${to.release} has not finished` : offered ? `Upgrade to release ${to.release}${replaces ? " instead" : ""}` : replaces ? `Release ${to.release} cannot take the place of the unfinished upgrade` : `The platform stays on release ${from.release}`}
       </h3>

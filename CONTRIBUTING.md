@@ -72,7 +72,7 @@ Backend (via the `Makefile`):
 make build             # go build ./...
 make vet               # go vet ./...
 make test              # go test ./...
-make test-integration  # go test -tags=integration ./test/integration/... (needs Docker)
+make test-integration  # go test -tags=integration,guest ./test/integration/... (needs Docker)
 make binary            # static binary -> bin/proxcloud-api
 make image             # docker build -f deploy/Dockerfile
 ```
@@ -96,8 +96,12 @@ npm run build   # tsc type-check + production build
 
 Integration tests live in `test/integration` behind the `integration` build tag,
 so `go test ./...` skips them by default. Run them explicitly with `make
-test-integration` (or `go test -tags=integration ./test/integration/...`). They
-require Docker to be running; each run gets a fresh, disposable PostgreSQL.
+test-integration` (or `go test -tags=integration,guest ./test/integration/...`). They
+require Docker to be running; each run gets a fresh, disposable PostgreSQL. The
+real-guest load balancer tests also carry the build tag `guest`: without it
+(`-tags=integration`) they are left out. Their names start with `TestLB`, which CI
+checks, because the CI job `go-guest` splits them into shards by name
+([docs/ci-release.md](docs/ci-release.md#the-go-test-jobs)).
 
 #### The guest images of the load balancer tests
 
@@ -113,8 +117,14 @@ docker buildx build --load -t proxcloud-lb-test:debian-trixie \
   -f test/integration/images/debian-trixie.Dockerfile test/integration/images
 docker buildx build --load -t proxcloud-lb-test:ubuntu-26.04 \
   -f test/integration/images/ubuntu-26.04.Dockerfile test/integration/images
+docker buildx build --load --target install -t proxcloud-lb-test:debian-trixie-install \
+  -f test/integration/images/debian-trixie.Dockerfile test/integration/images
+docker buildx build --load --target install -t proxcloud-lb-test:ubuntu-26.04-install \
+  -f test/integration/images/ubuntu-26.04.Dockerfile test/integration/images
 export LB_TEST_IMAGE_DEBIAN=proxcloud-lb-test:debian-trixie
 export LB_TEST_IMAGE_UBUNTU=proxcloud-lb-test:ubuntu-26.04
+export LB_TEST_INSTALL_IMAGE_DEBIAN=proxcloud-lb-test:debian-trixie-install
+export LB_TEST_INSTALL_IMAGE_UBUNTU=proxcloud-lb-test:ubuntu-26.04-install
 make test-integration
 ```
 
@@ -130,10 +140,13 @@ make test-integration
 - A test that needs a package the images lack fails and says so: add the package to
   both Dockerfiles (and to the test's own `lbInstall`/`lbInit` call, which is what a
   run without the images installs).
-- `TestLBApplianceServesWhatIsRecorded` and `TestLBSingleApplianceInstalls` never use
-  these images: the product's own install on a plain distribution image is what they
-  show (the pair's install line and the UDP service's; the single appliance's), so
-  they always need the mirror.
+- `TestLBApplianceServesWhatIsRecorded` and `TestLBSingleApplianceInstalls` show the
+  product's own install (the pair's install line and the UDP service's; the single
+  appliance's), so they run on the target `install`: systemd, procps and sshd
+  installed, and the packages of the install lines downloaded into apt's cache and not
+  installed. The product's `apt-get` installs them from the mirror when it answers and
+  from that cache when it does not. Without `LB_TEST_INSTALL_IMAGE_*` they run on the
+  plain image and need the mirror.
 - The UDP tests need the kernel's IPVS (`sudo modprobe ip_vs`); without it they skip,
   unless `LB_UDP_REQUIRE_IPVS` is set, as CI sets it.
 
@@ -178,7 +191,11 @@ in `web/`.
    See [CI/release operations](docs/ci-release.md) and
    [chart publishing](deploy/charts/README.md). Do not create a tag as part of a
    routine documentation or code PR.
-5. Address review feedback; a maintainer merges once CI is green.
+5. Address review feedback. A reviewer, never the author, arms the merge after the review
+   (`gh pr merge <number> --auto --squash --match-head-commit <reviewed sha>`); GitHub's merge
+   queue merges it once the required checks (`security-gate`, `test-gate`, `docker-gate`) are
+   green on the tree that lands. A new commit takes the arm off. Until the queue is switched on,
+   a maintainer merges once CI is green. See [the merge flow](docs/ci-release.md#the-merge-flow).
 
 ## Reporting bugs & requesting features
 

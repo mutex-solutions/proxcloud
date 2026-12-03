@@ -210,6 +210,9 @@ services:
   api:
     image: ghcr.io/mutex-solutions/proxcloud-api:${PROXCLOUD_VERSION}
     restart: unless-stopped
+    # The API drains before it exits: 5 s not ready, then up to 16 minutes for requests that run (a server create
+    # takes up to 15). Docker's default of 10 s would kill a create half way.
+    stop_grace_period: 17m
     logging: *logging
     # The API reads the realms' OIDC metadata when it starts and retries every 30 seconds until
     # it has them. proxcloud-up.sh applies the realms first, so the first attempt succeeds.

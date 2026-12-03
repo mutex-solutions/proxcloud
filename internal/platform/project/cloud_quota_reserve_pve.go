@@ -1,0 +1,230 @@
+package project
+
+// cloud_quota_reserve_pve.go — what a server create holds of its project's quota while it builds.
+//
+// The quota counts cached rows, and a server's row exists only once its build is done, minutes after the check. Fifty
+// creates sent together all read the same usage and all passed. A create now takes the project's quota lock, checks
+// the quota against the rows AND the reservations of the creates still building, and writes its own reservation
+// before the lock is released; the next check counts it. The reservation goes when the create ends, either way, after
+// the rows it stood for are written. One whose create died with its pod runs out by itself (ExpiresAt).
+//
+// Every other check of the same quota (a volume, a resize, a cluster) reads the reservations too, without taking the
+// lock: it sees a building server, and is itself still check-then-act.
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
+)
+
+// PVEReservation is one building server's hold on its project's quota (collection pveQuotaReservation).
+type PVEReservation struct {
+	ID        string `json:"id"`
+	ServiceID string `json:"serviceId"`
+	ProjectID string `json:"projectId"`
+	VCPUs     int    `json:"vcpus"`
+	RAMMb     int    `json:"ramMb"`
+	DiskGb    int    `json:"diskGb"`
+	Servers   int    `json:"servers"`
+	GPUModel  string `json:"gpuModel,omitempty"` // normalized alias
+	GPUCount  int    `json:"gpuCount,omitempty"`
+	// GPUMappings are the PCI mappings the create picked: no other create of the provider picks them meanwhile.
+	GPUMappings []string  `json:"gpuMappings,omitempty"`
+	CreatedAt   time.Time `json:"createdAt"`
+	ExpiresAt   time.Time `json:"expiresAt"`
+}
+
+// pveReservationTTL outlives any create and its rollback (pve.BuildingGrace is the same reasoning for the VM).
+func pveReservationTTL() time.Duration { return pve.BuildingGrace() }
+
+type PVEReservationRepo struct {
+	col    *pgdoc.Store
+	ensure sync.Once
+}
+
+func NewPVEReservationRepo(db *pgdoc.DB) *PVEReservationRepo {
+	return &PVEReservationRepo{col: db.C("pveQuotaReservation")}
+}
+
+// SetPVEReservations wires the store (nil = creates check the quota without holding it: tools and tests).
+func (h *Handler) SetPVEReservations(r *PVEReservationRepo) { h.pveReservations = r }
+
+// active lists the reservations matching filter that have not run out, and drops the ones that have.
+func (r *PVEReservationRepo) active(ctx context.Context, filter pgdoc.M, now time.Time) ([]PVEReservation, error) {
+	var rows []PVEReservation
+	if err := r.col.Find(ctx, filter, &rows); err != nil {
+		return nil, err
+	}
+	live := rows[:0]
+	for _, row := range rows {
+		if row.ExpiresAt.After(now) {
+			live = append(live, row)
+		} else if _, err := r.col.DeleteByID(ctx, row.ID); err != nil {
+			slog.Warn("pve quota: drop a reservation that ran out", "id", row.ID, "err", err)
+		}
+	}
+	return live, nil
+}
+
+func (r *PVEReservationRepo) release(ctx context.Context, id string) {
+	// The create's own context may be over; the reservation must still go.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	if _, err := r.col.DeleteByID(ctx, id); err != nil {
+		slog.Warn("pve quota: release a reservation; it runs out by itself", "id", id, "err", err)
+	}
+}
+
+// reserved is what the project's building servers hold on the provider, as usage.
+func (h *Handler) pveReserved(ctx context.Context, projectID, svcID string) (pveQuotaDemand, map[string]int, error) {
+	gpus := map[string]int{}
+	if h.pveReservations == nil {
+		return pveQuotaDemand{}, gpus, nil
+	}
+	rows, err := h.pveReservations.active(ctx, pgdoc.M{"serviceId": svcID, "projectId": projectID}, time.Now().UTC())
+	if err != nil {
+		return pveQuotaDemand{}, nil, err
+	}
+	var u pveQuotaDemand
+	for _, r := range rows {
+		u.VCPUs, u.RAMMb, u.DiskGb, u.Servers = u.VCPUs+r.VCPUs, u.RAMMb+r.RAMMb, u.DiskGb+r.DiskGb, u.Servers+r.Servers
+		if r.GPUCount > 0 {
+			gpus[r.GPUModel] += r.GPUCount
+		}
+	}
+	return u, gpus, nil
+}
+
+func pveQuotaLock(svcID, projectID string) string { return "pve-quota:" + svcID + ":" + projectID }
+
+// reservePVEServer is the quota gate of a server create: the resource quota and the GPU quota, checked and held in
+// one step per project. release gives the hold back; call it once the server's rows are written, or the create failed.
+func (h *Handler) reservePVEServer(ctx context.Context, proj *Project, es *externalservice.ExternalService, d pveQuotaDemand, gpuModel string, gpuCount int) (id string, release func(), herr *httpx.HTTPError) {
+	check := func(ctx context.Context) *httpx.HTTPError {
+		if gpuCount > 0 {
+			if err := h.checkPVEGPUQuota(ctx, proj, es, gpuModel, gpuCount, nil); err != nil {
+				return err
+			}
+		}
+		return h.enforcePVEQuota(ctx, proj, es, d)
+	}
+	if h.pveReservations == nil {
+		return "", func() {}, check(ctx)
+	}
+	now := time.Now().UTC()
+	res := PVEReservation{
+		ID: pgdoc.NewID(), ServiceID: es.ID, ProjectID: proj.ID,
+		VCPUs: d.VCPUs, RAMMb: d.RAMMb, DiskGb: d.DiskGb, Servers: d.Servers,
+		CreatedAt: now, ExpiresAt: now.Add(pveReservationTTL()),
+	}
+	if gpuCount > 0 {
+		res.GPUModel, res.GPUCount = cloud.NormalizeGPUAlias(gpuModel), gpuCount
+	}
+	// The tables have to exist before the transaction: a statement that meets a missing one aborts it, where the
+	// same statement outside a transaction creates it. Once per process: the reservations, and one read of the rows.
+	h.pveReservations.ensure.Do(func() {
+		if err := h.pveReservations.col.Ensure(ctx); err != nil {
+			slog.Warn("pve quota: create the reservation table", "err", err)
+		}
+		_, _ = h.cloud.FindAllByProjectID(ctx, proj.ID)
+	})
+	db := h.pveReservations.col.DB()
+	err := db.WithTx(ctx, func(tc context.Context) error {
+		if err := db.LockXact(tc, pveQuotaLock(es.ID, proj.ID)); err != nil {
+			return err
+		}
+		// Read in this transaction (read committed): each statement sees what the creates before this one committed
+		// while it waited for the lock, and no second connection is needed while the lock is held.
+		if herr = check(tc); herr != nil {
+			return nil
+		}
+		_, err := h.pveReservations.col.InsertOne(tc, res)
+		return err
+	})
+	if err != nil {
+		slog.Error("pve quota: reserve", "project", proj.ID, "serviceId", es.ID, "err", err)
+		return "", nil, errQuotaUsageUnavailable()
+	}
+	if herr != nil {
+		return "", nil, herr
+	}
+	return res.ID, func() { h.pveReservations.release(ctx, res.ID) }, nil
+}
+
+// reservePVEGPUSlots picks the PCI mappings of a create on node and records them on its reservation, one create of
+// the provider at a time: the free slots are read off the VMs' configs, and a server that is still being cloned has
+// none of its devices in its config yet. Without a reservation store the pick is the plain one.
+func (h *Handler) reservePVEGPUSlots(ctx context.Context, es *externalservice.ExternalService, reservationID string, inv *pve.GPUInventory, node string, n int) ([]string, error) {
+	if h.pveReservations == nil || reservationID == "" {
+		return inv.PickGPUSlots(node, n)
+	}
+	var picked []string
+	db := h.pveReservations.col.DB()
+	err := db.WithTx(ctx, func(tc context.Context) error {
+		if err := db.LockXact(tc, "pve-gpu-slots:"+es.ID); err != nil {
+			return err
+		}
+		held, err := h.pveReservations.active(tc, pgdoc.M{"serviceId": es.ID}, time.Now().UTC())
+		if err != nil {
+			return err
+		}
+		free := *inv
+		free.Free = slices.DeleteFunc(slices.Clone(inv.Free), func(s pve.GPUSlot) bool {
+			return slices.ContainsFunc(held, func(r PVEReservation) bool {
+				return r.ID != reservationID && slices.Contains(r.GPUMappings, s.MappingID)
+			})
+		})
+		if picked, err = free.PickGPUSlots(node, n); err != nil {
+			return &gpuSlotsTaken{err}
+		}
+		_, err = h.pveReservations.col.SetByID(tc, reservationID, pgdoc.M{"gpuMappings": picked}, nil)
+		return err
+	})
+	return picked, err
+}
+
+// gpuSlotsTaken: the node has too few free devices (a tenant's 409), as opposed to a store that failed.
+type gpuSlotsTaken struct{ error }
+
+// checkPVEGPUQuota is enforcePVEGPUQuota with the building servers' GPUs counted.
+func (h *Handler) checkPVEGPUQuota(ctx context.Context, proj *Project, es *externalservice.ExternalService, gpuModel string, gpuCount int, replaced *cloud.CloudResource) *httpx.HTTPError {
+	model := cloud.NormalizeGPUAlias(gpuModel)
+	limit, limited := gpuLimitFor(pveQuotaLimits(proj, es), model)
+	if !limited {
+		return nil
+	}
+	usage, err := h.cloud.GPUUsageByProject(ctx, proj.ID)
+	if err != nil {
+		return errQuotaUsageUnavailable()
+	}
+	_, building, err := h.pveReserved(ctx, proj.ID, es.ID)
+	if err != nil {
+		return errQuotaUsageUnavailable()
+	}
+	used := usage[model]
+	if replaced != nil {
+		if srv, ok := replaced.Data["server"].(map[string]any); ok {
+			if flv, ok := srv["flavor"].(map[string]any); ok {
+				if m, n := cloud.GPUFromFlavor(flv["extra_specs"]); n > 0 && cloud.NormalizeGPUAlias(m) == model {
+					used = max(used-n, 0)
+				}
+			}
+		}
+	}
+	used += building[model]
+	if used+gpuCount > limit {
+		return httpx.NewError(http.StatusConflict, http.StatusConflict,
+			fmt.Sprintf("GPU quota exceeded for %s: %d in use, %d requested, limit %d", model, used, gpuCount, limit))
+	}
+	return nil
+}

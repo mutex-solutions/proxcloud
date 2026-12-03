@@ -315,6 +315,12 @@ func TestSandboxHeldSnapshotBilledUntilAuthorizedDiscard(t *testing.T) {
 	}
 	// The test layer is a few KB: price a 2 GB snapshot stored since three whole hours ago.
 	now := time.Now().UTC().Truncate(time.Hour)
+	// The hours charged below start three hours before now. Keep them inside one calendar month: in the first three
+	// hours of a month they reached into the previous one, whose pass at 00:00 closes that month and opens no bill,
+	// and the test failed with "no bill" (CI on 2026-12-01 at 00:27 and 00:32 UTC).
+	if monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC); now.Sub(monthStart) < 3*time.Hour {
+		now = monthStart.Add(3 * time.Hour)
+	}
 	stored := now.Add(-3 * time.Hour)
 	row := rows[0]
 	row.Data["sizeGB"], row.Data["createdAt"], row.CreatedAt = 2.0, stored.Format(time.RFC3339), &stored

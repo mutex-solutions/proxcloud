@@ -220,7 +220,7 @@ export default function DnsZonesPage() {
                 <Label htmlFor="dns-proof-name">Full record name</Label>
                 <Input id="dns-proof-name" readOnly value={ownership.recordName} className="font-mono text-xs" />
                 <Label htmlFor="dns-proof-value">Exact TXT value (shown only for this challenge)</Label>
-                <textarea id="dns-proof-value" readOnly value={ownership.recordValue ?? "Token is no longer available. Start a new challenge."} className="min-h-20 w-full break-all rounded-md border bg-transparent p-2 font-mono text-xs" />
+                <textarea id="dns-proof-value" readOnly value={ownership.recordValue ?? "Token is no longer available. Start a new challenge."} className="min-h-20 w-full break-all border bg-transparent p-2 font-mono text-xs" />
               </div>
               <p><strong>2. Verify</strong> after publishing. DNS caches, including negative caches, may delay visibility. The challenge expires at {new Date(ownership.expiresAt).toLocaleString()}.</p>
               <p role="status">Status: <strong>{expired ? "EXPIRED" : ownership.state}</strong>{ownership.verifiedUntil && ` · Create before ${new Date(ownership.verifiedUntil).toLocaleString()}`}</p>
@@ -305,7 +305,7 @@ export default function DnsZonesPage() {
             <Label htmlFor="dns-content">Content, one record per line</Label>
             <textarea
               id="dns-content"
-              className="min-h-16 rounded-md border bg-transparent p-2 text-sm"
+              className="min-h-16 border bg-transparent p-2 text-sm"
               value={record.content}
               onChange={(e) => setRecord({ ...record, content: e.target.value })}
             />

@@ -6,9 +6,16 @@ name: docker
 #   push a git tag -> that tag name (e.g. v1.2.3) — always builds
 #   pull request   -> build only, no push — only the images whose sources the pull request
 #                     changes (.github/scripts/ci_changes.py; docs/ci-release.md, "What runs when")
+#   merge queue    -> the same for the group's changes: build only, no push (the login and push steps run on
+#                     `push` and `workflow_dispatch` only), no cache write (main only), no Release (tags only)
 #   manual run     -> build + push from any branch (Actions ▸ docker ▸ Run workflow):
 #                     tag `dev-<short-sha>`, or `dev-<image_tag>` if a suffix is given.
 #                     Use it to deploy a PR branch to the test environment.
+#
+# Every image is built, loaded and scanned with the Trivy release and gate of security-scan.yml
+# (check_scan_report.py) before it is pushed: a blocking finding fails that image's leg before its push, and
+# then no GitHub Release is created. The final stage of each Dockerfile (`runtime`) is never taken from the
+# build cache, so its OS packages are those of the day of the build.
 #
 # On a `v*` tag, once every image is built the `release` job creates the
 # matching GitHub Release (the chart is published in parallel by helm.yml). Its
@@ -19,7 +26,10 @@ name: docker
 # On a `v*` tag the `bom-verify` job first runs .github/scripts/bom_verify.py --release: no image is built or
 # pushed, and no GitHub Release is created, when the platform BOM is still `-dev`, holds a `pending` digest or a
 # `0.0.0+` version, or pins a digest the registry no longer serves. The previous BOMs the images embed
-# (deploy/platform/previous/) are compared the same way.
+# (deploy/platform/previous/) are compared the same way. The same job refuses the tag while the newest nightly run
+# of test.yml is red and no triage verdict names it (release_policy.py nightly).
+#
+# The required check is docker-gate: every job of this file, judged by ci_changes.py gate.
 #
 # Auth is the built-in GITHUB_TOKEN (packages: write / contents: write) — no
 # external secrets.
@@ -32,6 +42,8 @@ on:
   pull_request:
     branches:
       - main
+  merge_group:
+    types: [checks_requested]
   # Manual: build + PUSH an on-demand image from any branch (e.g. a PR branch) so it can be
   # deployed to the test environment. Tag defaults to `dev-<short-sha>` like a push to main;
   # set `image_tag` to give the build a memorable name (e.g. `test-metrics`) — it is prefixed
@@ -43,19 +55,31 @@ on:
         required: false
         default: ""
 
+# A new push to a pull request cancels the older run of that pull request (it pushes nothing). A run of main, of a
+# tag or of a manual dispatch is never cancelled and never waits: its group is the run itself.
+concurrency:
+  group: docker-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # Gate: on a push to main, only rebuild when image-relevant sources changed — a
-  # docs / README / CHANGELOG / chart-only push skips the build (output `build`, ignored for
-  # tags, PRs and manual runs). Fail-safe: builds when the diff can't be computed.
-  # Output `images` is the build matrix: every image, except on a pull request, where it holds
-  # the images whose sources the pull request changes (all of them when in doubt).
+  # docs / README / CHANGELOG / chart-only push skips the build (step `filter`, ignored for
+  # tags, PRs, the merge queue and manual runs). Fail-safe: builds when the diff can't be computed.
+  # Output `images` is the build matrix: every image, except on a pull request or in the merge queue,
+  # where it holds the images whose sources the changes reach (all of them when in doubt).
   changes:
     runs-on: ubuntu-latest
     permissions:
       contents: read
     outputs:
-      build: ${{ steps.filter.outputs.build }}
       images: ${{ steps.classify.outputs.images }}
+      # One output per job of docker-gate's `needs` (ci_changes.py gate): whether that job had to run. `build` is
+      # the condition of the build job: tags, pull requests, merge queue and manual runs build the images of their
+      # matrix; a push to main only when the filter saw image-relevant changes.
+      bom_verify: 'true'
+      build: ${{ (github.ref_type == 'tag' || github.event_name != 'push' || steps.filter.outputs.build == 'true') && steps.classify.outputs.images != '[]' }}
+      release: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+      reason: ${{ steps.classify.outputs.reason }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -63,8 +87,8 @@ jobs:
       - id: classify
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         shell: bash
         run: python3 .github/scripts/ci_changes.py detect | tee -a "$GITHUB_OUTPUT"
       - id: filter
@@ -87,8 +111,12 @@ jobs:
   bom-verify:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # The reads are for the nightly gate below (runs, issue and pull request comments); nothing is written.
     permissions:
       contents: read
+      actions: read
+      issues: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -105,16 +133,32 @@ jobs:
             echo "== $bom"
             python3 .github/scripts/bom_verify.py --release --bom "$bom"
           done
+      - name: Release gate - the newest nightly run is green or has a triage verdict
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/release_policy.py nightly
 
   build:
     needs: [changes, bom-verify]
     # Tags (release) and manual runs always build every image; a push to main builds only when the
-    # gate saw image-relevant changes; a pull request builds the images it can affect (none: skipped).
-    if: (github.ref_type == 'tag' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.build == 'true') && needs.changes.outputs.images != '[]'
+    # gate saw image-relevant changes; a pull request or a merge queue run builds the images it can affect (none:
+    # skipped). The condition is the output `build` of `changes`, which docker-gate judges this job by.
+    if: needs.changes.outputs.build == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
+    env:
+      IMAGE_REF: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
+      # The Trivy release of security-scan.yml (test_release_policy.py keeps the pins and the scan equal).
+      TRIVY_VERSION: '0.76.2'
+      TRIVY_SHA256: bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
+      TRIVY_NO_PROGRESS: 'true'
+      TRIVY_DISABLE_VEX_NOTICE: 'true'
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
@@ -128,14 +172,6 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
-
-      - name: Log in to ghcr.io
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Compute tag
         id: meta
@@ -160,14 +196,26 @@ jobs:
             echo "tag=dev-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build and push
+      # Built and loaded here, scanned with the gate of security-scan.yml, and only then pushed: the image pushed is
+      # the one that passed the scan (the gate checks the scanned image ID).
+      - name: Build
         uses: docker/build-push-action@v7
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
-          push: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
-          tags: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}:${{ steps.meta.outputs.tag }}
+          tags: ${{ env.IMAGE_REF }}:${{ steps.meta.outputs.tag }}
           build-args: ${{ matrix.build-args }}
+          load: true
+          provenance: false
+          # Fresh OS packages in every build, the tag's included. The final stage of each Dockerfile is named
+          # `runtime` and is never taken from the cache: its `apk upgrade` and its base image (pulled again) are
+          # those of the day of the build. The cache had kept the `RUN apk upgrade` layer of proxcloud-api and the
+          # whole proxcloud-sandbox-runtime image across builds, v0.13.0-rc.1 included: an OpenSSL with two fixed
+          # HIGH CVEs (CVE-2026-124709, CVE-2026-107494) that security-scan.yml, which builds with --pull and no
+          # cache, never saw. Only proxcloud-sandbox-runtime (mode=max below) still takes its build stages from the
+          # cache; the four mode=min images cached nothing but their final stage, so they now build every stage.
+          pull: true
+          no-cache-filters: runtime
           # The BuildKit layer cache, in the repository's Actions cache (10 GB, least recently used evicted
           # first). Three rules, measured in #516 (docs/ci-release.md, "The build cache of the product images"):
           # - One scope per image. The legs of this matrix shared the default scope, and a scope holds the
@@ -181,17 +229,88 @@ jobs:
           #   and a build of a pinned commit, 46 seconds) no source of ours changes. The four others write
           #   mode=min (the layers of the final image): what mode=max adds for them is the Go module and npm
           #   downloads (137 to 201 MB each), which take as long to fetch from the cache as to download
-          #   again, and the compile, which every source change rebuilds. A build whose sources did not
-          #   change is taken from the cache whole in both modes.
+          #   again, and the compile, which every source change rebuilds.
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: ${{ github.ref == 'refs/heads/main' && format('type=gha,mode={0},scope={1}', matrix.image == 'proxcloud-sandbox-runtime' && 'max' || 'min', matrix.image) || '' }}
+
+      - name: Record the built image
+        env:
+          IMAGE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p result tools
+          printf 'TRIVY_CACHE_DIR=%s/docker-trivy\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'LOCAL_IMAGE=%s:%s\n' "$IMAGE_REF" "$IMAGE_TAG" >> "$GITHUB_ENV"
+          printf '%s\n' "$GITHUB_SHA" > result/source-sha.txt
+          docker image inspect "$IMAGE_REF:$IMAGE_TAG" --format '{{.Id}}' > result/image-id.txt
+
+      - name: Download and verify official Trivy release before extracting binary
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --retry 3 \
+            --proto '=https' --proto-redir '=https' \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" \
+            --output tools/trivy.tar.gz
+          test "$(stat -c %s tools/trivy.tar.gz)" = 52714130
+          printf '%s  %s\n' "$TRIVY_SHA256" tools/trivy.tar.gz | sha256sum --check --strict
+          tar xzf tools/trivy.tar.gz -C tools trivy
+          tools/trivy --version > result/trivy-version.txt
+
+      - name: Download fresh vulnerability database
+        run: |
+          set -euo pipefail
+          tools/trivy image --config '' --ignorefile '' --disable-telemetry \
+            --skip-version-check --download-db-only
+          cp "$TRIVY_CACHE_DIR/db/metadata.json" result/db-metadata.json
+          python3 .github/scripts/check_scan_report.py --db-metadata result/db-metadata.json
+
+      - name: Scan actual local image including unfixed vulnerabilities
+        run: |
+          set -euo pipefail
+          tools/trivy image --config '' --ignorefile '' --disable-telemetry \
+            --skip-version-check --ignore-unfixed=false --exit-on-eol 1 \
+            --image-src docker --platform linux/amd64 \
+            --scanners vuln --skip-db-update --severity HIGH,CRITICAL \
+            --exit-code 0 --format json --output result/scan.json \
+            "$LOCAL_IMAGE"
+
+      # The owner policy of security-scan.yml, unchanged: a blocking finding fails the leg before the push, and the
+      # release job, which needs every leg, creates no GitHub Release.
+      - name: Fail closed on malformed reports, stale DB, EOL, or fixable HIGH/CRITICAL
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/check_scan_report.py \
+            --db-metadata result/db-metadata.json \
+            --expected-image-id "$(<result/image-id.txt)" result/scan.json
+
+      - name: Preserve reports even when scan or gate fails
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docker-scan-${{ matrix.image }}-${{ github.sha }}
+          path: result/
+          if-no-files-found: error
+          retention-days: 3
+
+      # The registry login comes after the gate: the build and the scan never see a registry credential.
+      - name: Log in to ghcr.io
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push the scanned image
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        run: docker push "$LOCAL_IMAGE"
 
   # ---- tag v*: create the GitHub Release once every image is built -----------
   # Runs only for a tag push and only after every `build` matrix leg succeeds,
   # so a release never appears before its images exist.
   release:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: build
+    if: needs.changes.outputs.release == 'true'
+    needs: [changes, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write   # create the release
@@ -268,3 +387,23 @@ jobs:
             --generate-notes \
             --verify-tag \
             "${release_flags[@]}"
+
+  # The required check. `needs` is every other job of this file (test_ci_gates.py fails when a job is missing): a
+  # failed or cancelled job blocks; a skipped job passes only as "not applicable", when `changes` succeeded and did
+  # not ask for it (ci_changes.py gate): `build` when this event has no image to build, `release` off a tag.
+  docker-gate:
+    name: docker-gate
+    if: always()
+    needs: [changes, bom-verify, build, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Require every job that had to run, and say what was not applicable
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 .github/scripts/ci_changes.py gate

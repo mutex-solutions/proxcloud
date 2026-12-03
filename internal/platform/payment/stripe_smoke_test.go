@@ -5,6 +5,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/shopspring/decimal"
 	stripe "github.com/stripe/stripe-go/v82"
 )
 
@@ -39,7 +40,7 @@ func TestStripeSmoke(t *testing.T) {
 	// here is the cold-start fallback.
 
 	pi, err := g.CreatePaymentIntent(ctx, PaymentIntentInput{
-		CustomerID: cust, AmountCents: 500, Currency: "usd", Description: "Add funds to account", OffSession: true,
+		CustomerID: cust, Amount: decimal.NewFromInt(5), Currency: "usd", Description: "Add funds to account", OffSession: true,
 	})
 	if err != nil {
 		t.Fatalf("create payment intent: %v", err)
@@ -82,7 +83,7 @@ func TestStripeCardSmoke(t *testing.T) {
 	if err != nil {
 		t.Fatalf("customer: %v", err)
 	}
-	si, err := g.CreateSetupIntent(ctx, SetupIntentInput{CustomerID: cust, Description: "Card verification", AmountCents: CardVerificationAmountCents, Currency: "usd"})
+	si, err := g.CreateSetupIntent(ctx, SetupIntentInput{CustomerID: cust, Description: "Card verification", Amount: CardVerificationAmount("usd"), Currency: "usd"})
 	if err != nil {
 		t.Fatalf("create verification intent: %v", err)
 	}
@@ -129,7 +130,7 @@ func TestStripeCollectRefundSmoke(t *testing.T) {
 	if err != nil {
 		t.Fatalf("customer: %v", err)
 	}
-	si, err := g.CreateSetupIntent(ctx, SetupIntentInput{CustomerID: cust, Description: "Card verification", AmountCents: CardVerificationAmountCents, Currency: "usd"})
+	si, err := g.CreateSetupIntent(ctx, SetupIntentInput{CustomerID: cust, Description: "Card verification", Amount: CardVerificationAmount("usd"), Currency: "usd"})
 	if err != nil {
 		t.Fatalf("verification intent: %v", err)
 	}
@@ -146,7 +147,7 @@ func TestStripeCollectRefundSmoke(t *testing.T) {
 	}
 
 	// collect: charge the saved card immediately.
-	pi, err := g.CollectPaymentIntent(ctx, CollectInput{CardTokenID: card.TokenID, AmountCents: 1200, Currency: "usd"})
+	pi, err := g.CollectPaymentIntent(ctx, CollectInput{CardTokenID: card.TokenID, Amount: decimal.NewFromInt(12), Currency: "usd"})
 	if err != nil {
 		t.Fatalf("collect: %v", err)
 	}

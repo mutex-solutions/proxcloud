@@ -41,6 +41,7 @@ type objectBackend interface {
 	DeleteBucketObject(ctx context.Context, bucket, objectName string) error
 	UpdateBucketObject(ctx context.Context, bucket, objectName string, metadata map[string]string) error
 	DownloadObject(ctx context.Context, bucket, objectName string) ([]byte, string, error)
+	OpenObject(ctx context.Context, bucket, objectName string) (*ObjectStream, error)
 
 	// Configuration.
 	GetBucketSettings(ctx context.Context, bucket string) (*BucketSettings, error)
@@ -140,4 +141,12 @@ func bucketData(backend, name string, objectCount, bytes int64) map[string]any {
 		"sizeInGb":       decimal.RequireFromString(bucketGiB(bytes)),
 		"storageBackend": backend,
 	}
+}
+
+// ObjectStream is an object being read: the caller copies Body out and closes it. Size is -1 when the store did not
+// say it.
+type ObjectStream struct {
+	Body        io.ReadCloser
+	ContentType string
+	Size        int64
 }

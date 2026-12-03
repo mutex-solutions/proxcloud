@@ -16,7 +16,7 @@ import re
 import stat
 from urllib.parse import urlsplit
 
-from check_scan_report import OWNER_VEX, UNFIXED_REVIEW_BY, utc_today, validate_db, validate_report
+from check_scan_report import OWNER_VEX, UNFIXED_REVIEW_BY, VEX_EXPIRES, utc_today, validate_db, validate_report
 
 PRODUCTS = ("filesystem", "api", "web-client", "web-admin", "sandbox-proxy", "sandbox-runtime", "sandbox-import", "controlled-base-prototype")
 TEMPLATES = ("base", "mcp-gateway", "code-interpreter", "node", "browser", "desktop", "codex", "opencode", "claude", "amp", "gemini")
@@ -116,7 +116,7 @@ def render(reports_dir, source_sha, run_url, scan_result, template_result, gate_
         raise ValueError("invalid job result")
     now = now or datetime.now(timezone.utc)
     today = utc_today(now)
-    review, vex_expiry = UNFIXED_REVIEW_BY.isoformat(), OWNER_VEX.expires.isoformat()
+    review, vex_expiry = UNFIXED_REVIEW_BY.isoformat(), VEX_EXPIRES
     labels = {"blocking": "⛔ blocks (fix available)" if today < UNFIXED_REVIEW_BY else "⛔ blocks",
               "tracked": f"⏳ tracked, no fix (until {review})",
               "report-only": "📄 report-only (raw base)"}
@@ -137,7 +137,7 @@ def render(reports_dir, source_sha, run_url, scan_result, template_result, gate_
             if image_id is not None and not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
                 raise ValueError("invalid image ID")
             report = evidence.document(base + nested + "scan.json")
-            gate = validate_report(report, image_id, now)
+            gate = validate_report(report, image_id, now, target)
             raw_base = target.startswith("base/")
             local = {}
             for finding in (*gate.blocking, *gate.tracked, *gate.vex):
@@ -177,7 +177,8 @@ def render(reports_dir, source_sha, run_url, scan_result, template_result, gate_
     critical = sum(v["severity"] == "CRITICAL" for v in findings.values())
     counts = {kind: sum(v["kind"] == kind for v in findings.values()) for kind in CLASS_ORDER}
     # VEX matches get their own section so the bounded table can never truncate
-    # them away; dedup keys allow at most one match per target (<= 32 rows).
+    # them away; dedup keys allow at most one row per target and advisory (the npm tar
+    # entry: 18 advisories x 10 targets at most).
     vex_rows = [f"| {key[0]} | {vuln['severity']} | {code(vuln['package'])} | {advisory(vuln)} | {code(vuln['installed'])} | {code(vuln['fixed'] or 'NO FIX AVAILABLE')} |"
                 for key, vuln in ordered if vuln["kind"] == "vex"]
     ordered = [kv for kv in ordered if kv[1]["kind"] != "vex"]
@@ -190,9 +191,12 @@ def render(reports_dir, source_sha, run_url, scan_result, template_result, gate_
     unfixed = (f"HIGH/CRITICAL without any fixed version are **tracked** (shown and counted here, not blocking) until {review} (UTC); from that date they block again until re-reviewed."
                if today < UNFIXED_REVIEW_BY else
                f"The {review} (UTC) re-review deadline has passed: HIGH/CRITICAL without a fixed version **block again** until re-reviewed.")
-    vex = (f"Exactly one owner-approved VEX: {OWNER_VEX.vulnerability} for {OWNER_VEX.package} {OWNER_VEX.installed} present only as a component of pip {OWNER_VEX.carrier_version}'s vendored SBOM (expires {vex_expiry}); every match is listed below, never hidden."
-           if today < OWNER_VEX.expires else
-           f"The owner-approved VEX for {OWNER_VEX.vulnerability} expired on {vex_expiry} and is no longer applied.")
+    pip, tar = OWNER_VEX
+    entries = ((pip, f"{pip.vulnerability} for {pip.package} {pip.installed} present only as a component of pip {pip.carrier_version}'s vendored SBOM"),
+               (tar, f"{len(tar.vulnerabilities)} {tar.package} advisories for {tar.package} {tar.installed} only as npm's own bundled copy (node_modules/npm/node_modules/tar) in {len(tar.targets)} template/controlled base targets, approved by the owner on 2026-12-02"))
+    vex = ("Two owner-approved VEX entries, each dated; every match is listed below, never hidden: "
+           + "; ".join(f"{text} (expires {v.expires.isoformat()})" if today < v.expires else
+                       f"{text}: expired on {v.expires.isoformat()} and is no longer applied" for v, text in entries) + ".")
     lines = ["<!-- proxcloud-security-scan-v1 -->", "## 🛡️ Security scan · " + status, "",
              f"**🔴 Critical: {critical} · 🟠 High: {len(findings) - critical} · Coverage: {valid}/32 targets{partial}**",
              f"⛔ Blocking: {counts['blocking']} · ⏳ Tracked (no fix): {counts['tracked']} · 📄 Raw-base report-only: {counts['report-only']} · ✅ Owner-approved VEX (expires {vex_expiry}): {counts['vex']}", "",

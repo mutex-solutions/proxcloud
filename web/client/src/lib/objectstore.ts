@@ -130,6 +130,7 @@ export function useS3Credentials(pid: string, enabled = true) {
     queryFn: () => apiFetch<S3Credentials>(`/project/${pid}/s3-credentials`),
     enabled: !!pid && enabled,
     retry: false,
+    gcTime: 0, // a secret: dropped from the cache as soon as nothing shows it
   })
 }
 
@@ -139,5 +140,6 @@ export function useS3Keys(pid: string, enabled = true) {
     queryFn: () => apiFetch<S3Key[]>(`/project/${pid}/s3-keys`),
     enabled: !!pid && enabled,
     retry: false,
+    gcTime: 0, // a secret: dropped from the cache as soon as nothing shows it
   })
 }

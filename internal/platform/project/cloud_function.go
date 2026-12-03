@@ -148,6 +148,9 @@ type functionDoc struct {
 	// deploy sync's first sighting of the running interval without a ready instance: the next run ends it.
 	ReadyAt   *time.Time `json:"readyAt,omitempty"`
 	UnreadyAt *time.Time `json:"unreadyAt,omitempty"`
+	// FloorLoweredAt is when the function's floor was last lowered (its minInstances, or the location's floor): until
+	// then the floor held it running, idle or not, so an idle stop is not dated before it (ReapFunctions).
+	FloorLoweredAt *time.Time `json:"floorLoweredAt,omitempty"`
 	// ScaledAt is the last change of the count by the load (rescaleFunction), BusyAt the last time the load asked
 	// for every instance the function has, LoadAt the last time its load was looked at, and UnplacedAt the last
 	// sighting of instances the cluster has not placed (trimUnplaced). All four belong to scaling on load.
@@ -442,6 +445,9 @@ type fnCaller struct {
 	// manage: the caller may change functions, so may see env values. Others get the names only (env is where
 	// customers put what should have been a secret).
 	manage bool
+	// wake: the caller is the proxy's wake, which a request is held on: it does not wait for a stale release-gate
+	// verdict that held (wakeReleaseGate).
+	wake bool
 }
 
 func (c *fnCaller) env(env map[string]string) map[string]string {
@@ -583,6 +589,10 @@ func (h *Handler) functionOf(w http.ResponseWriter, r *http.Request, c *fnCaller
 // errFunctionBusy: one rollout at a time.
 var errFunctionBusy = errors.New("a deployment of this function is already in progress")
 
+// errFunctionSuspended: a suspended function runs no instance, and a rollout at zero instances finishes at once: it
+// would become the serving deployment without ever having run.
+var errFunctionSuspended = errors.New("the function is suspended: resume it first")
+
 // errFunctionsUnavailable is what a tenant sees while a release gate of the location does not hold: the reason is
 // the operator's.
 var errFunctionsUnavailable = httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable,
@@ -590,7 +600,7 @@ var errFunctionsUnavailable = httpx.NewError(http.StatusServiceUnavailable, http
 
 // functionUsageGate is what everything that adds usage passes (create, a deployment, a rollback, a resume, a wake):
 // the job scheduler runs (SetFunctionScheduler), the project can be billed (sandboxBillingGate) and the location's
-// release gates hold, as for a sandbox.
+// release gates hold, as for a sandbox (a wake does not wait for a stale verdict that held: wakeReleaseGate).
 func (h *Handler) functionUsageGate(ctx context.Context, c *fnCaller) error {
 	// Without the job scheduler nothing stops an idle function and nothing charges a running one: no usage starts.
 	if !h.fnScheduler {
@@ -600,7 +610,11 @@ func (h *Handler) functionUsageGate(ctx context.Context, c *fnCaller) error {
 	if err := h.sandboxBillingGate(ctx, c.proj); err != nil {
 		return err
 	}
-	if err := h.sandboxReleaseGate(ctx, c.es); err != nil {
+	gate := h.sandboxReleaseGate
+	if c.wake {
+		gate = h.wakeReleaseGate
+	}
+	if err := gate(ctx, c.es); err != nil {
 		slog.Error("function: release gates do not hold, usage refused", "service", c.es.ID, "project", c.proj.ID, "err", err)
 		return errFunctionsUnavailable
 	}
@@ -639,7 +653,7 @@ func functionHTTPError(err error) (status int, msg string, ok bool) {
 		return http.StatusNotFound, "function not found", true
 	case errors.Is(err, function.ErrDisabled):
 		return http.StatusForbidden, errFunctionsOff.Msg, true
-	case errors.Is(err, errFunctionBusy):
+	case errors.Is(err, errFunctionBusy), errors.Is(err, errFunctionSuspended):
 		return http.StatusConflict, err.Error(), true
 	case errors.Is(err, kamajik8s.ErrUnreachable):
 		return http.StatusServiceUnavailable, "functions are not available", true
@@ -889,7 +903,7 @@ func (h *Handler) functionCreate(w http.ResponseWriter, r *http.Request) {
 			// The function stays, FAILED: its Secret may still hold the values, and only a function that has a
 			// record is ever cleaned up again (its delete, or a deploy).
 			slog.Error("function: delete after failed create, the function is kept", "function", fn.ID, "err", derr)
-		} else if derr := h.dropFunctionRecords(cleanup, pgdoc.M{"_id": fn.ID}, now, true); derr != nil {
+		} else if derr := h.dropFunctionRecords(cleanup, pgdoc.M{"_id": fn.ID}, now); derr != nil {
 			slog.Error("function: drop the records of a failed create", "function", fn.ID, "err", derr)
 		}
 		h.functionFail(w, err)
@@ -1032,7 +1046,11 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 		if !scale {
 			return nil
 		}
-		_, err := h.fns.SetByID(tc, fn.ID, pgdoc.M{"minInstances": spec.MinInstances, "idleSeconds": spec.IdleSeconds, "maxInstances": spec.MaxInstances, "concurrency": spec.Concurrency, "updatedAt": now}, nil)
+		set := pgdoc.M{"minInstances": spec.MinInstances, "idleSeconds": spec.IdleSeconds, "maxInstances": spec.MaxInstances, "concurrency": spec.Concurrency, "updatedAt": now}
+		if functionFloor(fn, fc) > function.EffectiveFloor(fc, spec.MinInstances) { // the floor held it until now
+			set["floorLoweredAt"] = h.fnNow()
+		}
+		_, err := h.fns.SetByID(tc, fn.ID, set, nil)
 		return err
 	}
 	verb := "UPDATE"
@@ -1085,10 +1103,10 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 // dropFunctionRecords deletes the functions that match filter with their deployment records, and ends their cloud
-// rows: archived with stoppedAt set, so the last running interval is billed and nothing after it. One transaction:
-// no row outlives its record, and no record its row. void is for a function that never came to be (a create that
-// could not be started): its row is archived with no running interval at all, so nothing of it is ever billed.
-func (h *Handler) dropFunctionRecords(ctx context.Context, filter pgdoc.M, now time.Time, void bool) error {
+// rows: archived with stoppedAt set, so the last running interval is billed and nothing after it, or with no running
+// interval at all when nobody saw it serve (endFunctionRow). One transaction: no row outlives its record, and no
+// record its row.
+func (h *Handler) dropFunctionRecords(ctx context.Context, filter pgdoc.M, now time.Time) error {
 	return h.fns.DB().WithTx(ctx, func(tc context.Context) error {
 		var fns []functionDoc
 		if err := h.fns.Find(tc, filter, &fns); err != nil {
@@ -1102,7 +1120,7 @@ func (h *Handler) dropFunctionRecords(ctx context.Context, filter pgdoc.M, now t
 			if _, err := h.fns.DeleteByID(tc, fn.ID); err != nil {
 				return err
 			}
-			if err := h.endFunctionRow(tc, fn, now, void); err != nil {
+			if err := h.endFunctionRow(tc, fn, now); err != nil {
 				return err
 			}
 		}
@@ -1124,6 +1142,7 @@ func (h *Handler) functionDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	if c.fs != nil {
+		h.stampIfServing(ctx, c.fs, fn) // as at any stop: a start that serves is billed, one that never did is void
 		if err := c.fs.Delete(ctx, c.proj.ID, fn.ID); err != nil {
 			h.functionFail(w, err)
 			return
@@ -1132,7 +1151,7 @@ func (h *Handler) functionDelete(w http.ResponseWriter, r *http.Request) {
 	row, _ := h.cloud.FindByServiceIDAndExternalID(ctx, fn.ServiceID, fn.ID) // for the audit event: gone after the drop
 	// The record goes with its row: every writer of the row first writes the record, so none can bring the row back
 	// afterwards.
-	if err := h.dropFunctionRecords(ctx, pgdoc.M{"_id": fn.ID}, time.Now().UTC(), false); err != nil {
+	if err := h.dropFunctionRecords(ctx, pgdoc.M{"_id": fn.ID}, h.fnNow()); err != nil {
 		h.fail(w, err)
 		return
 	}
@@ -1220,6 +1239,11 @@ func (h *Handler) functionRollback(w http.ResponseWriter, r *http.Request) {
 	}
 	if dep.State != depSuperseded {
 		h.fail(w, httpx.BadRequest("only a superseded deployment can be rolled back to"))
+		return
+	}
+	// A rollback is a rollout: held to the limits of today, as an update is.
+	if err := function.CheckSize(c.fs.Config(), dep.CPUMillis, dep.MemoryMi); err != nil {
+		h.fail(w, httpx.BadRequest("that deployment's size is above this location's limits now: "+err.Error()))
 		return
 	}
 	if err := h.functionUsageGate(ctx, c); err != nil {
@@ -1312,18 +1336,27 @@ func (h *Handler) functionAction(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	var row *cloud.CloudResource
-	// The mark in the record and the row's status, or neither.
+	// The mark in the record and the row's status, or neither. A suspend holds only while no rollout is claimed: one
+	// claimed since the function was read above would finish at zero instances (startDeployment's claim refuses a
+	// suspended function, for the other order).
 	record := func() error {
 		return h.fns.DB().WithTx(ctx, func(tc context.Context) error {
-			if _, err := h.fns.SetByID(tc, fn.ID, pgdoc.M{"suspended": suspend, "updatedAt": now}, nil); err != nil {
+			filter := pgdoc.M{"_id": fn.ID}
+			if suspend {
+				filter["deployingId"] = nil
+			}
+			won, err := h.fns.SetFieldsOne(tc, filter, pgdoc.M{"suspended": suspend, "updatedAt": now}, nil)
+			if err != nil {
 				return err
 			}
 			var cur functionDoc
 			if found, err := h.fns.Get(tc, fn.ID, &cur); err != nil || !found {
 				return cmp.Or(err, function.ErrNotFound)
 			}
+			if !won {
+				return errFunctionBusy
+			}
 			*fn = cur
-			var err error
 			row, err = h.syncFunctionRow(tc, fn, now)
 			return err
 		})

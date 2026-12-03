@@ -1,12 +1,12 @@
 # CI, template builds and release operations
 
 This page describes the checked-in workflows, not a guarantee that a release has
-already been published. As of **2026-11-29**, GHCR has public development images,
+already been published. As of **2026-12-03**, GHCR has public development images,
 the `v0.4.0-rc.1` prerelease (tag 2026-11-11, images and app chart `0.4.0-rc.1`)
 and the first stable release `v0.4.0` (tag 2026-11-12, images and app chart
 `0.4.0`), then the stable `v0.5.0` (tag 2026-11-13), the patches `v0.5.1` and `v0.5.2` and the stable `v0.6.0` (tags 2026-11-14),
 the `v0.7.0-rc.1` prerelease and the stable `v0.7.0` (tags 2026-11-15), the stable `v0.8.0` (tag 2026-11-17) and the patches `v0.8.1` and `v0.8.2` (tags 2026-11-18), and the release candidates
-`v0.9.0-rc.1` and `v0.9.0-rc.2`, prereleases, the stable `v0.9.0` and the patch `v0.9.1` (tags 2026-11-19; [Release candidates](#release-candidates)), and the first candidate of `v0.10.0`, `v0.10.0-rc.1`, a prerelease, the stable `v0.10.0` and the two candidates of `v0.10.1`, `v0.10.1-rc.1` and `v0.10.1-rc.2`, prereleases (tags 2026-11-20), and the stable `v0.10.1`, the first candidate of `v0.10.2`, `v0.10.2-rc.1`, a prerelease, the stable `v0.10.2` and the first candidate of `v0.11.0`, `v0.11.0-rc.1`, a prerelease (tags 2026-11-21), and its second candidate, `v0.11.0-rc.2`, a prerelease, and the stable `v0.11.0` (tags 2026-11-22), and the first candidate of `v0.11.1`, `v0.11.1-rc.1`, a prerelease (tag 2026-11-23), and its second and third candidates, `v0.11.1-rc.2` and `v0.11.1-rc.3`, prereleases (tags 2026-11-24), and its fourth and fifth candidates, `v0.11.1-rc.4` and `v0.11.1-rc.5`, prereleases (tags 2026-11-25), and the stable `v0.11.1` and the first candidate of `v0.12.0`, `v0.12.0-rc.1`, a prerelease (tags 2026-11-26), and its second candidate, `v0.12.0-rc.2`, a prerelease (tag 2026-11-27), and its third candidate, `v0.12.0-rc.3`, a prerelease, and the stable `v0.12.0` (tags 2026-11-29). Pushing the next tag runs the app image/chart publication and GitHub Release
+`v0.9.0-rc.1` and `v0.9.0-rc.2`, prereleases, the stable `v0.9.0` and the patch `v0.9.1` (tags 2026-11-19; [Release candidates](#release-candidates)), and the first candidate of `v0.10.0`, `v0.10.0-rc.1`, a prerelease, the stable `v0.10.0` and the two candidates of `v0.10.1`, `v0.10.1-rc.1` and `v0.10.1-rc.2`, prereleases (tags 2026-11-20), and the stable `v0.10.1`, the first candidate of `v0.10.2`, `v0.10.2-rc.1`, a prerelease, the stable `v0.10.2` and the first candidate of `v0.11.0`, `v0.11.0-rc.1`, a prerelease (tags 2026-11-21), and its second candidate, `v0.11.0-rc.2`, a prerelease, and the stable `v0.11.0` (tags 2026-11-22), and the first candidate of `v0.11.1`, `v0.11.1-rc.1`, a prerelease (tag 2026-11-23), and its second and third candidates, `v0.11.1-rc.2` and `v0.11.1-rc.3`, prereleases (tags 2026-11-24), and its fourth and fifth candidates, `v0.11.1-rc.4` and `v0.11.1-rc.5`, prereleases (tags 2026-11-25), and the stable `v0.11.1` and the first candidate of `v0.12.0`, `v0.12.0-rc.1`, a prerelease (tags 2026-11-26), and its second candidate, `v0.12.0-rc.2`, a prerelease (tag 2026-11-27), and its third candidate, `v0.12.0-rc.3`, a prerelease, and the stable `v0.12.0` (tags 2026-11-29), and the first candidate of `v0.13.0`, `v0.13.0-rc.1`, a prerelease (tag 2026-11-30), and its second candidate, `v0.13.0-rc.2`, a prerelease (tag 2026-12-02), and the stable `v0.13.0` (tag 2026-12-03). Pushing the next tag runs the app image/chart publication and GitHub Release
 creation.
 This source change does none of those operations, and installation from released
 artifacts and later controlled PVE template canaries remain separate steps. Read
@@ -16,12 +16,13 @@ artifacts and later controlled PVE template canaries remain separate steps. Read
 
 | Workflow | Triggers | Effect / runner |
 |---|---|---|
-| `test.yml` | PRs targeting `main` (only the jobs the changed files can affect: [What runs when](#what-runs-when)); pushes to `main` | Hosted Go unit/integration tests, both SPA build/smoke tests, installer syntax/tests, credential-free Packer validation and offline image-pipeline tests, naming gates. Not triggered by release tags. |
-| `security-scan.yml` | PRs targeting `main` (only the scans the changed files can affect: [What runs when](#what-runs-when)); pushes to `main`; daily schedule; manual dispatch | Exact-head Trivy 0.76.2 scans of lockfiles, six local product images, eleven non-GPU template outputs, thirteen raw upstream bases (report-only) and a nondefault controlled-base prototype; required `security-gate` job and a PR summary comment. Nothing is pushed. Not triggered by release tags. |
-| `docker.yml` | PRs to `main`, `main` pushes, `v*` tags, manual dispatch | Job `bom-verify` runs first; on a tag it is the [platform BOM release gate](#platform-bom-verification-and-release-gate) and the builds wait for it. PRs build, without pushing, those of the five images whose sources they change ([What runs when](#what-runs-when)). Image-relevant `main` pushes publish `dev-<7-char-sha>`; docs/chart-only changes can skip. Tags publish exact image tags; manual dispatch pushes `dev-<sha>` or `dev-<suffix>`. Hosted runner. |
+| `test.yml` | PRs targeting `main` (only the jobs the changed files can affect: [What runs when](#what-runs-when)); the merge queue (`merge_group`); pushes to `main`; nightly schedule | Hosted Go unit/integration tests, both SPA build/smoke tests, installer syntax/tests, credential-free Packer validation and offline image-pipeline tests, naming gates; required check `test-gate`. The nightly run loops every real-guest test 20 times ([The nightly run](#the-nightly-run)). Not triggered by release tags. |
+| `security-scan.yml` | PRs targeting `main` (only the scans the changed files can affect: [What runs when](#what-runs-when)); the merge queue (the same, for the group's changes); pushes to `main`; daily schedule; manual dispatch | Exact-head Trivy 0.76.2 scans of lockfiles, six local product images, eleven non-GPU template outputs, thirteen raw upstream bases (report-only) and a nondefault controlled-base prototype; required `security-gate` job and a PR summary comment. Nothing is pushed. Not triggered by release tags. |
+| `docker.yml` | PRs to `main`, the merge queue, `main` pushes, `v*` tags, manual dispatch | Job `bom-verify` runs first; on a tag it is the [platform BOM release gate](#platform-bom-verification-and-release-gate) and [the nightly gate](#the-nightly-run), and the builds wait for it. Required check `docker-gate`; a merge queue run builds like a PR and pushes nothing. PRs build, without pushing, those of the five images whose sources they change ([What runs when](#what-runs-when)). Image-relevant `main` pushes publish `dev-<7-char-sha>`; docs/chart-only changes can skip. Tags publish exact image tags; manual dispatch pushes `dev-<sha>` or `dev-<suffix>`. Every image is scanned with the gate of `security-scan.yml` before it is pushed ([the build cache](#the-build-cache-of-the-product-images)). Hosted runner. |
 | `helm.yml` | Chart-path PRs to `main`; app or managed-chart tags | PR lint/render only. App `v*` publishes `proxcloud`; `database-cluster-v*`, `proxmox-kamaji-cluster-v*`, `proxcloud-platform-v*` and `proxcloud-sandbox-v*` publish their independent charts. Hosted runner; no publication on ordinary merge. |
 | `charts-mirror.yml` | PRs to `main` that touch the mirror manifest, the BOM, the script or its tests; `charts-mirror-v*` tags | PR runs the script's tests and a dry run with a read-only token: every third-party chart of the BOM is fetched, verified against its pin and packaged, nothing is pushed. A tag on a commit of `main` pushes each chart version that [the chart mirror](#chart-mirror) definitely does not serve yet to `ghcr.io/mutex-solutions/charts-mirror`, does not push over a served version, and records the digests. That is a rule of the script, not of the registry; see [limits of the gate](#limits-of-the-gate). Hosted runner. |
-| `bom-verify.yml` | PRs to `main` that touch `deploy/platform/**` or the script; weekly schedule; manual dispatch | Compares every pin of the platform BOM, and of each [previous BOM](#previous-boms), with its registry by anonymous pull. Read-only token, no secret, nothing is pushed. Hosted runner. |
+| `bom-verify.yml` | PRs to `main` that touch `deploy/platform/**` or the script; weekly schedule; manual dispatch | Compares every pin of the platform BOM, and of each [previous BOM](#previous-boms), with its registry by anonymous pull; on a release PR (the BOM's `release` is not `-dev`) with `--release`, the tag's gate before the tag. Never a required check (it has a `paths` filter). Read-only token, no secret, nothing is pushed. Hosted runner. |
+| `disarm.yml` | `pull_request_target` on `synchronize` (a new head of any PR) | When the PR's merge is armed (auto-merge on, or in the merge queue), disables auto-merge, takes it out of the queue and leaves one comment ([The merge flow](#the-merge-flow)). No checkout, no file of the PR runs, token `pull-requests: write` only. Hosted runner. |
 | `sandbox-templates.yml` | Selected source pushes/PRs, schedule, manual dispatch | PR read-only build; trusted runs push built-in images, then `main` opens a digest-pin PR. Not cluster deployment. Hosted runner. |
 | `vm-export-tools.yml` | Tool-image recipe pushes/PRs, manual dispatch on `main` | PR builds, smokes and scans the VM export tool image with a read-only token. `main` then pushes it to GHCR under one tag it never replaces and records the digest; `capsule.py` pins one reviewed digest and the export job pulls it. Hosted runner. |
 | `clusterctl.yml` | Image-recipe PRs to `main`; `proxcloud-clusterctl-v*` tags | PR builds and scans `proxcloud-clusterctl` (clusterctl and kubectl built from the upstream source of their release tags with patched `golang.org/x/net` and `golang.org/x/text`, baked provider manifests) with a read-only token. A tag that equals the image's version label and points at a commit of `main` pushes it once to GHCR under that version, refusing an existing tag, and records the digest. Hosted runner. |
@@ -38,7 +39,9 @@ not prove new images were pushed for that commit.
 
 A pull request runs the jobs its changed files can affect. A push to `main`, a tag, the schedule
 and a manual run are unchanged: they run everything (for `docker.yml` on `main`, everything the
-existing image-source filter of its `changes` job lets through).
+existing image-source filter of its `changes` job lets through). A merge queue run (`merge_group`)
+is classified by the changes of its group (`merge_group.base_sha` to `head_sha`), like a pull
+request, except that it always runs every Go test, the real-guest load balancer tests included.
 
 Each of `test.yml`, `docker.yml` and `security-scan.yml` starts with a job `changes`. It runs
 `.github/scripts/ci_changes.py detect`, which lists the files between the point where the pull
@@ -50,11 +53,13 @@ counts under both names and a deleted file under its own) and matches them again
 |---|---|---|---|
 | Documentation: `docs/**/*.md`, root `*.md`, `LICENSE` | `rebrand-gate` | none | none |
 | Documentation a test reads: `CHANGELOG.md` | `go-test`, `installer`, `rebrand-gate` | none | none |
-| `docs/releases/**` | `installer`, `rebrand-gate` | none | none |
+| `docs/releases/**` (a release pull request) | `installer`, `go-guest`, `rebrand-gate` | none | none |
 | `docs/proxmox-permissions.md`, `docs/vm-artifact-publishing.md`, `docs/billing.md` | `go-test`, `rebrand-gate` | none | none |
 | Go: `cmd/**`, `internal/**`, `pkg/**` | `go-test`, `installer` | api, sandbox-proxy, sandbox-runtime | filesystem, api, sandbox-proxy, sandbox-runtime (and sandbox-import for `cmd/sandbox-import/**`, `internal/sandboximport/**`; `template-images` for `cmd/mcp-gateway/**`) |
-| `go.mod`, `go.sum` | `go-test`, `installer` | api, sandbox-proxy, sandbox-runtime | filesystem, the four Go images, `template-images` |
+| `go.mod`, `go.sum` | `go-test`, `go-guest`, `installer` | api, sandbox-proxy, sandbox-runtime | filesystem, the four Go images, `template-images` |
+| of the Go code, the load balancer appliance: `internal/cloud/pve/lb*` (with `lbcerttest/`, `lbguesttest/`), `internal/cloud/pve/agent.go` | also `go-guest` | the same | the same |
 | `test/**` | `go-test`, `installer` | none | filesystem |
+| of which `test/integration/lb_*`, `test/integration/images/**` | also `go-guest` | none | the same |
 | `deploy/**` (charts, Compose, cluster manifests, clusterctl, ...) | `go-test`, `installer` | none | filesystem |
 | of which `deploy/seed/**`, `deploy/platform/**`, `deploy/embed.go`, the two `argocd-health.yaml`, `deploy/Dockerfile` (and a `deploy/Dockerfile.dockerignore`) | the same | api | also api (`base-images` for the Dockerfile) |
 | of which `deploy/sandbox-*.Dockerfile` | the same | that image | also that image and `base-images` |
@@ -89,6 +94,15 @@ Rules behind the table:
   tests of the `installer` job read Go sources, Dockerfiles, workflows, `CHANGELOG.md` and
   `docs/releases/`. A test that starts reading another document must add it to `RULES`:
   `test_ci_changes.py` finds such a read in the Go tests and fails until the row exists.
+- **`go-test` in the table stands for the two Go jobs** `go-test` and `go-platform`: one output of
+  `changes` (`go_test`) selects both ([The Go test jobs](#the-go-test-jobs)).
+- **`go-guest` (the nine real-guest load balancer tests, three shards of about 13 minutes) has its
+  own output, `go_guest`.** On a pull request it runs only when the change reaches what those tests
+  drive: the appliance code (`internal/cloud/pve/lb*` and the guest agent calls of `agent.go`), the
+  tests' own files and guest images, the Go modules, or a file under `docs/releases/` (every release
+  pull request adds one). It always runs in the merge queue, on `main`, in a full run and every night
+  (20 times, [The nightly run](#the-nightly-run)). A change elsewhere that breaks a guest test is
+  therefore seen in the merge queue, before it lands, not on the pull request.
 - **`rebrand-gate` always runs**: it reads every file, documentation included, in about 10 seconds.
   `bom-verify` of `docker.yml` always runs too (off a tag: its unit tests, 5 seconds).
 - **`template-images`** builds and scans the eleven sandbox templates in about 15 minutes. On a
@@ -98,11 +112,20 @@ Rules behind the table:
 
 To see what a branch would run: `git diff --name-only --no-renames origin/main...HEAD | python3 .github/scripts/ci_changes.py classify`.
 
-### The required check when jobs are skipped
+### The required checks when jobs are skipped
 
-The ruleset `require-security-gate` requires one check, `security-gate`, on a branch that is up
-to date with `main`. The job runs on every pull request (`if: always()`), so the check is never
-left waiting. It hands its whole `needs` context to `ci_changes.py gate`:
+Three checks are meant to be required on `main`, one per workflow: `security-gate`
+(`security-scan.yml`), `test-gate` (`test.yml`) and `docker-gate` (`docker.yml`). Until the
+settings of [The merge flow](#the-merge-flow) are applied, the ruleset `require-security-gate`
+requires `security-gate` alone. Each gate job runs on every pull request and merge queue run
+(`if: always()`), so its check is never left waiting, and `needs` every other job of its workflow
+except the ones that only report on it (`nightly-issue`; `full-scan-issue` and the two comment
+jobs of `security-scan.yml`). `.github/scripts/tests/test_ci_gates.py` (job `installer`) fails
+when a job is missing from its gate's `needs`, and when `changes` has no output under a needed
+job's name (`-` as `_`) that the job's `if` reads, or the literal `'true'` for a job that always
+runs (`rebrand-gate`, `bom-verify`). A shard of a matrix is never a required check: the gate
+judges the whole matrix, and a reshaped matrix would leave a required shard name waiting. Each
+gate hands its whole `needs` context to `ci_changes.py gate`:
 
 | State of a needed job | Verdict |
 |---|---|
@@ -115,8 +138,10 @@ left waiting. It hands its whole `needs` context to `ci_changes.py gate`:
 
 A documentation-only pull request therefore gets a green `security-gate` whose summary says that
 nothing was scanned, and the comment `security-summary` writes shows `Coverage: 0/32 targets ·
-32 not scanned in this run`. `test.yml` has no aggregate job and no required check; when its
-`changes` job fails, its three gated jobs run.
+32 not scanned in this run`. In `docker.yml` a skipped `build` is not applicable when the event
+has no image to build (and, on `main`, when the image-source filter saw no change), a skipped
+`release` off a tag. When the `changes` job of `test.yml` fails, its gated jobs still run, and
+`test-gate` blocks.
 
 ### What still scans everything
 
@@ -132,48 +157,138 @@ database, so a new CVE in a sandbox template showed up on the next pull request 
   while it is open (job `full-scan-issue`, the only job with `issues: write`; it runs no
   repository file). A person closes the issue. **It blocks nothing**: no pull request and no
   `v*` tag waits for a green full scan. `docker.yml` does not read the scan result on a tag,
-  and `security-scan.yml` has never run on tags.
+  and `security-scan.yml` has never run on tags; `docker.yml` scans each image it is about to
+  push itself, with the same Trivy release and gate (below).
 - a full scan of `main` is not cancelled by the next merge: the next one waits for it. Pull
   request runs still cancel their older run.
 - `sandbox-templates.yml` rebuilds and republishes the templates weekly, but it does not scan
   them; and `security-scan.yml` scans images built from the source at that commit, not the
   digests published in `deploy/templates/images.yaml`.
 
+### The Go test jobs
+
+The Go tests of `test.yml` run in three jobs side by side, so that a round waits for the longest
+of them and not for their sum (until 2026-12 one job, `go-test`, ran them one after the other in
+about 41 minutes, 30 of them the nine real-guest load balancer tests):
+
+| Job | What it runs |
+|---|---|
+| `go-test` | `gofmt`, the unit tests (`go test ./...`), the Compose install test, the prepull policy module, and the integration tests of `test/integration` that start no guest, with `cmd/api` |
+| `go-guest (udp-stop-start)`, `go-guest (udp)`, `go-guest (other)` | the nine real-guest load balancer tests (build tags `integration && guest`), each shard on its own runner, with the four guest images (below) |
+| `go-platform` | the integration tests of `internal/platform/project` (one PostgreSQL per test, the function tests under `-race`) and the one of `internal/platform/admin` |
+
+- **Every guest test runs in exactly one shard, by construction.** The shards are `-run` / `-skip`
+  pairs over the names that start with `TestLB`: a name with `UDPStopStart`; a name with `UDP`
+  and without `UDPStopStart`; a name without `UDP`. A new guest test lands in one of them
+  whatever its name. `.github/scripts/tests/test_go_test_split.py` (job `installer`) fails when a
+  file with the `guest` tag holds a test whose name does not start with `TestLB` (no shard would
+  run it), when a guest test matches no shard or two, and when the list `expect` of a shard is
+  not exactly the guest tests it runs. The plain `TestLBCertificateRoutes` also matches the
+  pattern of `other` and runs there as well as in `go-test`.
+- **A shard cannot turn green with nothing tested.** Each shard passes its `expect` list to the
+  report script, which fails unless every test on it passed with no subtest skipped: a pattern
+  that matches nothing, a test that skips, or a test whose subtests skip (the UDP tests skip
+  inside their per-distribution subtests, and their top-level test still says PASS) fails the
+  shard. In `go-guest` a runner whose kernel has no IPVS fails the job
+  at `sudo modprobe ip_vs`, and `LB_UDP_REQUIRE_IPVS=1` is set for every shard, so the UDP tests
+  fail instead of skipping. The guest tests run with `-count=1`, never from the test cache.
+- **Failures early, times at the end.** Every `go test` of `test.yml` runs with `-json` through
+  `.github/scripts/go_test_report.py`: it prints a failed test with its output when the test
+  ends (not when its package ends, which for `test/integration` was half an hour later), the
+  package lines as before, the 20 slowest tests (by wall time, so a test with parallel subtests
+  shows its real length), and in two collapsed groups the tests that passed and the tests and
+  subtests that skipped, with their reason. A command in which no test passed fails.
+- **A time budget.** Every job of `test.yml` has `timeout-minutes` of 20 or less, and the Go
+  commands with the long tests stop at `-timeout 17m`, which prints the test still running. A
+  job that no longer fits gets another job or shard. A loop of a race test is never shortened to
+  fit: `TestLBApplianceUDPStopStart` loops 120 stops and starts of the UDP service in each of two
+  guests (about 10 minutes), and those cycles are the evidence for the fix of the stop/start race
+  (#477); a pull request that lowers such a count must carry the detection arithmetic, as #477's
+  tables did.
+- **Superseded runs are cancelled on pull requests only.** `test.yml` and `docker.yml` have a
+  `concurrency` group per pull request with `cancel-in-progress`; a run of `main`, of a tag or of
+  a manual dispatch has a group of its own and is never cancelled or queued behind another.
+- Locally: `make test-integration` runs all of `test/integration`, guest tests included
+  (`-tags=integration,guest`); `go test -tags=integration ./test/integration/...` leaves the
+  guest tests out.
+
+### The nightly run
+
+`test.yml` runs every night on `main` (`schedule`, 19:41 UTC; GitHub may start a scheduled run
+late under load). It runs every job, as a push to `main` does, and `go-guest` runs each test of its
+three shards 20 times in one `go test` (`-count=20`): about 140 runs of every guest test a week.
+That loop replaces what the guest tests on every pull request round did by chance (the stop/start
+race of v0.11.1 failed one run in 20). Its limits are its own: 320 minutes for the tests and 330
+for the job (GitHub stops a job at 6 hours); the longest shard takes about 3.5 to 4 hours today.
+A nightly shard that no longer fits fails, and is split like a daytime one, never shortened.
+
+- **A red night opens one issue.** When `test-gate` of a nightly run is not green, the job
+  `nightly-issue` (the only job of `test.yml` with a write token, `issues: write`, no checkout)
+  opens the issue `test: the nightly run of main fails` with the run's link and id, or comments
+  on it while it is open. A person closes it when the nights are green again.
+- **A red night refuses the next tag until a triage verdict.** `release_policy.py nightly`, a step
+  of the job `bom-verify` of `docker.yml` (which every image build and the GitHub Release wait
+  for) and of the job `publish` of `helm.yml` (before the registry login), reads the newest
+  completed scheduled run of `test.yml` on `main`. The tag goes on when that run is green on its
+  first attempt. Otherwise it needs a triage verdict that names the run: a comment, on the issue
+  or on the pull request of the fix, by an owner, member or collaborator of the repository (not a
+  bot), with a line that starts `triage-verdict: <run id> ` followed by what it was and why the tag
+  may go on. Without one the step fails and nothing is published; with no completed nightly run
+  yet, it fails too.
+- **A rerun is not a verdict.** A nightly run made green by re-running its jobs (attempt 2 or
+  later) still needs a verdict. A failed test is a finding, never a rerun: the triage names the
+  cause with evidence (a product defect whose fix is in the tagged commit, a test defect with its
+  fix, a package mirror that did not answer and ran no test).
+
 ### The guest images of the load balancer tests
 
 The real-guest load balancer tests of `test/integration` run in privileged systemd
-containers of `debian:trixie` and `ubuntu:26.04`. `go-test` builds one image per
-distribution before the integration step (`test/integration/images`, `docker buildx`
-through `docker/build-push-action`, loaded into the runner's Docker, pushed nowhere)
-and names them to the tests with `LB_TEST_IMAGE_DEBIAN` and `LB_TEST_IMAGE_UBUNTU`, so
-that no test installs from a distribution mirror while it runs.
+containers of `debian:trixie` and `ubuntu:26.04`. Each shard of `go-guest` builds two images per
+distribution before its tests (`test/integration/images`, `docker buildx`
+through `docker/build-push-action`, loaded into the runner's Docker, pushed nowhere),
+so that no test installs from a distribution mirror while it runs:
+
+- the default target, with every package the tests need, named to the tests with
+  `LB_TEST_IMAGE_DEBIAN` and `LB_TEST_IMAGE_UBUNTU`;
+- the target `install`, the guest of the two tests of the product's own install
+  (below), named with `LB_TEST_INSTALL_IMAGE_DEBIAN` and `LB_TEST_INSTALL_IMAGE_UBUNTU`.
 
 - **Current packages, from a cache.** The base is pinned by digest (Dependabot moves
   it). The package layer installs what the mirror serves, with no version pinned, and
   its cache key holds the build argument `REFRESH`, which the job sets to the ISO week:
   the first run of a week installs again, a later run takes the layer from the
-  Actions cache (scopes `lb-test-debian-trixie` and `lb-test-ubuntu-26.04`). The step
+  Actions cache (scopes `lb-test-debian-trixie`, `lb-test-ubuntu-26.04`,
+  `lb-test-install-debian-trixie` and `lb-test-install-ubuntu-26.04`). The step
   "What the appliance test images hold" prints the versions in every run.
 - **The cache is not a promise.** GitHub keeps 10 GB of cache per repository and
   evicts the least recently used entries first. Only a push to `main` writes these
-  two entries, and every run of every pull request reads them, which keeps them in
-  use. A run that finds no layer installs from the mirror (about 70 seconds for both
-  images, 12 from the cache): after an eviction, in the first days of a week until
+  four entries (from the shard `other` of `go-guest`), and every run of every pull request
+  reads them, which keeps them in use. A run that finds no layer installs from the mirror (about 70 seconds for the
+  two appliance images, 12 from the cache): after an eviction, in the first days of a week until
   `main` moves, and in a pull request that changes the Dockerfiles. On 2026-11-26, a
   day of many pull requests with the repository at 10.8 GB, an entry that only its
   own pull request read was gone within the hour. So the mirror can still fail this
-  job, at the build step and under its own name; it can no longer fail a test, apart
-  from the two below.
+  job, at the build step and under its own name; it can no longer fail a test.
 - **A mirror failure reads as one.** The package step tries three times and then fails
   with a line that starts with `mirror`; the job adds the annotation "Appliance test
-  images not built" and runs no integration test. That is the mirror: run the job
+  images not built" and runs no guest test. That is the mirror: run the job
   again. A failed test after that step is a test.
-- **Two tests still need the mirror, on purpose.** `TestLBApplianceServesWhatIsRecorded`
-  (the pair's install line and the UDP service's) and `TestLBSingleApplianceInstalls`
-  (the single appliance's) run on the plain distribution image whatever the variables
-  say, because the product's own install is what they show; they read no variable and
-  have no skip. When an install does not end, the failure says `mirror` if the mirror
-  does not answer the guest.
+- **The product's own install runs in the test, from the image when the mirror does
+  not answer.** `TestLBApplianceServesWhatIsRecorded` (the pair's install line and the
+  UDP service's) and `TestLBSingleApplianceInstalls` (the single appliance's) show the
+  product installing HAProxy, keepalived and nftables, so their guest (target
+  `install`) has none of those installed: it has what a cloud image has (systemd,
+  procps, sshd) and the `.deb` files of the install lines in apt's cache, with the
+  package lists of the build. The product's `apt-get update` takes the mirror's current
+  lists when the mirror answers; when it does not, the lists stay and `apt-get install`
+  takes the files from the cache. Both tests fail when the image already has what the
+  product installs, and the probe that names the mirror in a failure must report
+  nothing but fetches from the mirror. Neither installs anything of its own: on 2026-12-01 an `apt-get` of
+  the test's own, its output thrown away, met an outage of Ubuntu's archive and the
+  test failed with `Unit ssh.service not found`. Where an install does not end all the
+  same, the failure says `package mirror` if the mirror does not answer the guest.
+  Without the variables (a local run) both tests run on the plain image and need the
+  mirror.
 - **A package a test needs and the images lack fails that test**, with the files to add
   it to. Without that, the test would install it from the mirror in every run, unseen.
 
@@ -183,7 +298,7 @@ Building them locally: [CONTRIBUTING.md](../CONTRIBUTING.md#the-guest-images-of-
 
 `docker.yml` keeps BuildKit layers of the five images in the repository's Actions cache
 (`type=gha`). GitHub keeps 10 GB per repository and evicts the least recently used
-entries first. Three rules, measured in #516:
+entries first. Five rules; the first three were measured in #516:
 
 - **Only a run on `main` writes; every run reads.** An entry belongs to the ref that
   wrote it: a pull request reads its own entries and those of `main`, a tag reads its
@@ -206,13 +321,80 @@ entries first. Three rules, measured in #516:
   every source change). The downloads take as long to fetch from the cache (10 to 13
   seconds) as to run again (4 to 12 seconds).
 
-What to expect: a build whose sources did not change since `main` last built the image
-is taken from the cache whole (3 to 9 seconds a leg, in both modes); a build whose
-sources changed compiles again (16 to 79 seconds a leg), as it did before. A pull
-request that changes a Dockerfile, `go.mod` or a lockfile finds less, and one opened
-after an eviction finds nothing: the cache makes a build faster, never different.
+- **The final stage is never taken from the cache.** The last stage of each Dockerfile
+  is named `runtime`, and the build passes `no-cache-filters: runtime` and `pull: true`:
+  its base image is resolved again and its `apk upgrade` runs again in every build, tags
+  included. Until this rule the cache kept the `RUN apk upgrade` layer of
+  `proxcloud-api` and the whole `proxcloud-sandbox-runtime` image across builds:
+  `v0.13.0-rc.1` and the `dev-` images of `main` after it shipped `libssl3`/`libcrypto3`
+  3.5.9-r1 (CVE-2026-124709 and CVE-2026-107494, high, both fixed), while
+  `security-scan.yml`, which builds with `--pull` and no cache, scanned fresh packages
+  and passed. Only `proxcloud-sandbox-runtime` (`mode=max`) still takes its build stages
+  (envd, the Go compile) from the cache; the four `mode=min` images cached nothing but
+  their final stage, so they now run every stage in every build.
+- **Scanned before it is pushed.** Each leg loads its image (`load: true`, no
+  provenance attestation, so the registry gets a single-platform manifest), scans it
+  with the Trivy release and the commands of `security-scan.yml`, and runs
+  `check_scan_report.py` with the scanned image ID. A blocking finding fails the leg
+  before the registry login and the push, and the `release` job, which needs every leg,
+  creates no GitHub Release. The other legs of a tag still push their images: the
+  matrix does not wait for every scan before the first push. The reports are kept for
+  three days (artifact `docker-scan-<image>-<sha>`).
+
+What to expect: `proxcloud-sandbox-runtime` takes its build stages from the cache and
+runs only its final stage again; the four other images compile in every build, which a
+build whose sources changed did before too (16 to 79 seconds a leg). The scan adds about
+10 seconds a leg (Trivy and database downloads, the scan). Measured on the pull request
+that made this change: 45 to 108 seconds a leg in all, against 19 to 91 seconds on the
+last run of `main` before it. A pull request that changes a Dockerfile, `go.mod` or a
+lockfile finds less in the cache, and one opened after an eviction finds nothing: the
+cache makes a build faster, never different.
 `security-scan.yml`, `helm.yml` and the template and VM image workflows keep no build
 cache. The two guest images of the load balancer tests (above) follow the same rule.
+
+## The merge flow
+
+A pull request is merged by GitHub, not by a person or an agent: a reviewer arms the merge, and
+GitHub's merge queue lands it once every required check is green on the tree that would become
+`main`.
+
+- **The reviewer arms the merge after its review**, at the head it reviewed:
+  `gh pr merge <number> --auto --squash --match-head-commit <reviewed sha>`. On a branch that
+  requires the queue, `gh` adds the pull request to the queue when its checks are green, and
+  otherwise turns on auto-merge, which adds it when they turn green. The writer of a change never
+  arms it; nobody merges with `--admin` or bypasses the queue.
+- **A new commit takes the arm off.** `disarm.yml` runs on every new head of a pull request
+  (`pull_request_target`, `synchronize`): when the merge is armed it disables auto-merge, takes the
+  pull request out of the queue and leaves one comment. GitHub itself keeps auto-merge on after a
+  push by anyone with write access, and every agent and Dependabot has it, so without this a fix
+  pushed after the review would merge unreviewed. The reviewer arms again only after reviewing
+  the new commits. The workflow checks nothing out and runs no file of the pull request; it runs
+  as it is on `main`, so a change to it takes effect only once merged.
+- **A red check or a removal from the queue is a finding.** When a required check fails on an
+  armed pull request, or the queue removes it (a failed check on the group, a timeout, a
+  conflict), it is re-armed or re-queued only after a triage verdict, as for any failed test. A
+  failure of a package mirror or a registry keeps its two reruns.
+- **A held pull request** ("nothing merges before the tag" of a release in progress) is armed only
+  when its hold ends, by the step that ends it. Dependabot pull requests are never armed by
+  automation.
+- **The queue tests what lands.** Its run (`merge_group`) has every required check: `test.yml`
+  runs every Go test, the guest tests included, and the other jobs the group's changes can
+  affect; `security-scan.yml` scans what they can affect; `docker.yml` builds those images. A
+  queue run pushes no image (the login and push steps of `docker.yml` run on `push` and
+  `workflow_dispatch` only), writes no build cache (`main` only), creates no Release (tag pushes
+  only), opens no issue (`full-scan-issue` needs `refs/heads/main`, a queue run's ref is
+  `refs/heads/gh-readonly-queue/main/...`; `nightly-issue` needs `schedule`) and writes no pull
+  request comment (`pull_request` only). `test_ci_gates.py` reads those conditions.
+- **No merging step waits for `main`'s run any more.** `main`'s head is a tree the queue tested
+  before it landed. The tag step still waits for `main`'s own runs of `test.yml`, `docker.yml`
+  and `security-scan.yml` on the release commit, and for a green or triaged nightly run
+  ([The nightly run](#the-nightly-run)).
+- **The settings** (repository owner, not in this repository): the ruleset on `main` requires
+  `security-gate`, `test-gate` and `docker-gate`, and the merge queue with squash merges, only
+  non-failing pull requests merged (`ALLGREEN`), one entry built at a time, at least one entry per
+  merge and a check timeout of at least 90 minutes (`template-images` has run 69). `bom-verify.yml`
+  is never required. Until they are applied, a reviewer merges as before, once every check of the
+  round is green.
 
 ## Container images and chart versions
 
@@ -233,7 +415,7 @@ The configured destination for app Helm publication is
 `0.4.0` stable charts).
 On an app release tag, the workflow sets chart version to the tag without `v` and
 appVersion to the full tag, matching the image tags. The release contract is app
-chart `0.12.0`, appVersion/image tag and installer BOM `v0.12.0`, platform BOM `release: 0.12.0`, and the same tag as
+chart `0.13.0`, appVersion/image tag and installer BOM `v0.13.0`, platform BOM `release: 0.13.0`, and the same tag as
 `DEFAULT_VERSION` of the Docker Compose install (`deploy/compose/proxcloud-up.sh`).
 Keep `images.build: true` until the exact chart and images are published and
 verified; use `false` explicitly for released-artifact evaluation after that.
@@ -344,7 +526,11 @@ redirects only.
 Where it runs:
 
 - `bom-verify.yml`, on pull requests that touch the BOM, the script or its
-  tests, and every Monday on `main`. The schedule was chosen over a run on each
+  tests, and every Monday on `main`. On a release pull request (a BOM whose
+  `release` is not `-dev`, a candidate or a stable release) it runs with
+  `--release`: the check the tag will run, once per candidate, before the tag.
+  Whoever needs that check reads this run at the release pull request's head
+  commit instead of running the script again. The schedule was chosen over a run on each
   `main` push: the BOM only changes through a pull request, which already ran
   the check, while a tag or index entry moved upstream is independent of our
   pushes. GitHub disables a schedule after 60 days without repository activity.
@@ -474,6 +660,18 @@ so `main` could not be tagged until the next release commit dropped `-dev`: the 
 `v0.12.0` sets the release to `0.12.0` (checked on 2026-11-29 on that commit: `--release` prints
 `all pins match`, on the BOM and on the twenty-six previous BOMs). The pull request after that tag
 set the BOM on `main` to `0.13.0-dev` and added `deploy/platform/previous/0.12.0.yaml`, so `main`
+could not be tagged until the next release commit dropped `-dev`: the commit of the candidate
+`v0.13.0-rc.1` sets the release to `0.13.0-rc.1` (checked on 2026-11-30 on that commit: `--release`
+prints `all pins match`, on the BOM and on the twenty-seven previous BOMs). The pull request after that
+tag set the BOM on `main` to `0.13.0-dev` again and added `deploy/platform/previous/0.13.0-rc.1.yaml`,
+so `main` could not be tagged until the next release commit dropped `-dev`: the commit of the candidate
+`v0.13.0-rc.2` sets the release to `0.13.0-rc.2` (checked on 2026-12-02 on that commit: `--release`
+prints `all pins match`, on the BOM and on the twenty-eight previous BOMs). The pull request after that
+tag set the BOM on `main` to `0.13.0-dev` again and added `deploy/platform/previous/0.13.0-rc.2.yaml`,
+so `main` could not be tagged until the next release commit dropped `-dev`: the release commit of
+`v0.13.0` sets the release to `0.13.0` (checked on 2026-12-03 on that commit: `--release` prints
+`all pins match`, on the BOM and on the twenty-nine previous BOMs). The pull request after that tag
+set the BOM on `main` to `0.14.0-dev` and added `deploy/platform/previous/0.13.0.yaml`, so `main`
 cannot be tagged until the next release commit drops `-dev`. The gate does not
 compare the BOM's release with the tag
 (below): a commit whose BOM has no `-dev` passes this part for any tag.
@@ -962,6 +1160,86 @@ the `docker` and `helm` runs of the tag succeeded on the first attempt, and the 
 2026-11-29). The pull request after it added `deploy/platform/previous/0.12.0.yaml` and set the BOM on `main` to
 `0.13.0-dev`, with the pins of the release.
 
+`v0.13.0-rc.1` is the first candidate of `v0.13.0`, "serverless functions on the managed platform", cut from `main`
+as the candidates before it were: its commit takes the BOM from `0.13.0-dev` to `0.13.0-rc.1`, with the pins `main`
+had. They are those of `0.12.0` but one (#571): the component `sandbox`, chart `proxcloud-sandbox` 0.2.1 where it
+was 0.1.0, with `upgradeFrom: ["0.1.0"]`. 0.2.1 holds the function objects behind `functions.enabled` (off by
+default) and a `sandbox-proxy` that drains for up to 120 s when it stops; the tag `proxcloud-sandbox-v0.2.1`
+published it from `main` (`84da1635`) before the release commit. No chart of the product differs from its newest tag
+(`git diff` against `proxmox-kamaji-cluster-v0.1.20`, `database-cluster-v0.5.2`, `proxcloud-platform-v0.1.3` and
+`proxcloud-sandbox-v0.2.1` prints nothing on its commit), so the BOM needs no new chart version. Since `v0.12.0`
+`main` took twenty-five pull requests up to `54710ffb`, where the candidate's notes were closed: the function work
+(#495, #510, #511, #512, #518, #556, #571), the fixes of its reviews and of the lab spike of 2026-11-29 (#551, #552,
+#553, #554, #555, #557, #558, #560, #561, #563, #564), the stable site CA of the Compose TLS mode `internal` (#559),
+the billing fix at a month boundary (#530), the installer's sandbox system group (#533), two dependency decisions
+(#532, #534), a test fix (#562) and the kept BOM of 0.12.0 (#550). Functions are offered with placement `shared`
+only and stay off until an operator switches them on; the upgrade of a platform builds nothing of them. The app
+chart, the installer's ProxCloud pin and `DEFAULT_VERSION` stay on `v0.12.0`. Its tag is on the commit `bae063bc`;
+the `docker` and `helm` runs of the tag succeeded on the first attempt, and the GitHub Release is a prerelease, with
+`v0.12.0` still the latest (read on 2026-12-01). The pull request after it added
+`deploy/platform/previous/0.13.0-rc.1.yaml` and set the BOM on `main` back to `0.13.0-dev`, with the pins of the
+candidate. When it was cut nothing of functions had run on a lab through the product: the spike tried pieces of it
+by hand on the lab's `v0.12.0` portal, and the candidate exists for the drill.
+
+`v0.13.0-rc.2` is the second candidate of `v0.13.0`, cut from `main` as the first was: its commit takes the BOM from
+`0.13.0-dev` to `0.13.0-rc.2`, with the pins of `main`: those of `0.13.0-rc.1` but the sandbox chart
+`proxcloud-sandbox`, 0.2.2 where the first candidate has 0.2.1 (#606), so against `main` the release line alone
+differs. No chart of the product differs from its newest tag (`git diff` against `proxmox-kamaji-cluster-v0.1.20`,
+`database-cluster-v0.5.2`, `proxcloud-platform-v0.1.3` and `proxcloud-sandbox-v0.2.2` prints nothing on its commit),
+so no chart tag is owed. The drill of the first candidate (2026-11-30 and 2026-12-01, through the product on one lab)
+found one defect that keeps it from becoming the release: a start of a function that never served was billed (6 of 12
+such starts, 2 minutes each). #581 fixes it. Since that candidate `main` took thirty pull requests up to
+`ef4ad36a`, where the notes were closed: that fix, the three fixes the drill recommended (the `sandbox-proxy` hold for
+a function's only instance, #589, which chart 0.2.2 pins, #601, and the BOM pins, #606; the release gates off the wake
+path and the stop dated at a floor's lowering, #600), `cross-spawn` 7.1.2 for CVE-2026-137199 in the lockfiles of the
+consoles and of the `mcp-gateway` template (#603; the template image the candidate pins was built before it), OpenSSL
+in the console images for CVE-2026-124709 (#604), BusyBox in the console images for CVE-2026-140044 (#614), release
+images built with fresh OS packages and scanned before their push (#610), an owner-approved scan exception for npm's
+own `tar` in the sandbox templates that expires on 2026-12-31 (#612), an organization's billing profile change settled
+as a project move (#609), a server rebuild under the project's lease (#616), two corrections of the upgrade notes
+(#613, #615), the consoles' look and pages (#575, #576, #579, #582, #587, #590),
+the consoles' browser hardening and realms (#580), server creates (#583), the API's bounds and shutdown (#585),
+authorization (#586), billing and payments (#588), the customer console's `Idempotency-Key` on server creates
+(#607), three test fixes (#584, #605, #608) and the kept BOM of `0.13.0-rc.1` (#574). Twelve of them (#575, #576, #579, #580, #582, #583, #584, #585, #586, #587, #588, #590) were opened and merged
+by a second maintainer with no review before the merge; the candidate was cut before their review after the merge
+ended and before any lab drill of it, by the project owner's choice. The app chart, the installer's ProxCloud pin and
+`DEFAULT_VERSION` stay on `v0.12.0`. Its tag is on the commit `031a494f`; the `docker` and `helm` runs of the tag
+succeeded on the first attempt, and the GitHub Release is a prerelease, with `v0.12.0` still the latest (read on
+2026-12-02). The pull request after it added `deploy/platform/previous/0.13.0-rc.2.yaml` and set the BOM on `main`
+back to `0.13.0-dev`, with the pins of the candidate. When that pull request was opened the review after the merge
+of those twelve pull requests had not ended and no lab drill of the candidate had run: the tag went out before both,
+by the owner's choice, and none of the fixes since the first candidate had run on a lab.
+
+The review after the merge of those twelve pull requests ended before the drill of the candidate. Its five fixes
+for this release (#607, #609, #613, #615, #616) had been merged before the candidate's commit, so they are in it;
+its other fixes follow in a later release. The drill of `v0.13.0-rc.2` ran on the same lab on 2026-12-02 (UTC),
+through the product, on the candidate's published images, and a read-only audit followed that recomputed its
+figures from the raw logs and found no must-fix defect. The portal upgrade from `v0.13.0-rc.1` took 37.6 s with
+the backup first and recreated neither the database, Keycloak nor Traefik; the API was unreachable through Traefik
+for 6.9 s. The BOM move from `0.13.0-rc.1` with `shared` built and a sandbox running had exactly two rows and took
+43.5 s: only `sandbox-proxy` rolled, one replica at a time with its drain, and no machine, node, DaemonSet or QEMU
+process changed. A start that never served billed nothing (13 of 13), a function's only instance killed failed
+none of the 3,004 requests that started after it was gone, and a cold start from zero took p50 4.8 s and p95 6.4 s.
+Both consoles opened 51 customer and 42 operator routes with no page error; access followed organization membership;
+both realms signed in with PKCE and refused the customer client's password grant; server creates with an
+`Idempotency-Key` replayed the same server; and the bills were right to the cent. The audit's verdict was that the
+candidate can become `v0.13.0` unchanged, with the release line and the notes changed.
+
+`v0.13.0` is the release those two candidates prepared, cut from `main`: its release commit takes the BOM from
+`0.13.0-dev` to `0.13.0`, with the pins of `0.13.0-rc.2` and the `release` line alone different. Between the tag
+`v0.13.0-rc.2` and `main` before that commit no product file changed: `git log v0.13.0-rc.2..origin/main` shows one
+commit, the pull request after the candidate's tag (#618), and `git diff v0.13.0-rc.2..origin/main -- .
+':!deploy/platform/previous' ':!internal/platformlife/testdata/previous' ':!docs' ':!CHANGELOG.md'` shows the BOM's
+release line set back to `0.13.0-dev`, the two goldens that carry it, and the five test files that name the kept
+BOM of `0.13.0-rc.2`. The release commit adds the version lines a final moves and nothing of the product. No chart
+of the product differs from its newest tag (`git diff` against `proxmox-kamaji-cluster-v0.1.20`,
+`database-cluster-v0.5.2`, `proxcloud-platform-v0.1.3` and `proxcloud-sandbox-v0.2.2` prints nothing on the release
+commit), so the BOM needs no new chart version. The app chart, the installer's ProxCloud pin and `DEFAULT_VERSION`
+move to `0.13.0` / `v0.13.0`; the installer's k3s and Kubernetes pins stay at 1.35.10. The release adds the texts
+the drill asked for. Its tag is on the commit `4171804d`; the `docker` and `helm` runs of the tag succeeded on the
+first attempt, and the GitHub Release is the latest (read on 2026-12-03). The pull request after it added
+`deploy/platform/previous/0.13.0.yaml` and set the BOM on `main` to `0.14.0-dev`, with the pins of the release.
+
 Not verified on a lab: anything on the published images of `v0.9.0` or `v0.9.1`, the move
 of a platform from a candidate's BOM to that of `0.9.0`, and any move to that of `0.9.1`.
 One production site moved its platform from the BOM of 0.8.0 to that of `0.9.0` on the
@@ -976,7 +1254,9 @@ lab moved to `0.11.0-rc.1` and from it to `0.11.0-rc.2`, which have its pins); a
 images of `v0.11.1`, and any move to the BOM `0.11.1` (the lab moved to `0.11.1-rc.1` and from each
 candidate to the next up to `0.11.1-rc.5`, which have its pins); anything on the published images of `v0.12.0`,
 and any move to the BOM `0.12.0` (the lab moved to `0.12.0-rc.1` and from each candidate to the next up to
-`0.12.0-rc.3`, which has its pins), and `separate` beyond `register`.
+`0.12.0-rc.3`, which has its pins), and `separate` beyond `register`; anything on the published images of
+`v0.13.0`, and any move to the BOM `0.13.0` (the lab moved from `0.12.0` to `0.13.0-rc.1` and from it to
+`0.13.0-rc.2`, which has its pins), and the upgrade from `v0.12.0` to the code of `v0.13.0-rc.2` on a lab.
 
 ## Previous BOMs
 
@@ -1031,7 +1311,7 @@ that no later build carries, so its platform is refused after an upgrade
 been removed yet; when one is, the platforms of that release are refused again,
 so it needs a release note.
 
-The previous BOMs are `0.8.0`, `0.8.1`, `0.8.2`, `0.9.0-rc.1`, `0.9.0-rc.2`, `0.9.0`, `0.9.1`, `0.10.0-rc.1`, `0.10.0`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.1`, `0.10.2-rc.1`, `0.10.2`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.0`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.11.1`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3` and `0.12.0`. `0.8.0` was added by hand from its tag
+The previous BOMs are `0.8.0`, `0.8.1`, `0.8.2`, `0.9.0-rc.1`, `0.9.0-rc.2`, `0.9.0`, `0.9.1`, `0.10.0-rc.1`, `0.10.0`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.1`, `0.10.2-rc.1`, `0.10.2`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.0`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.11.1`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.12.0`, `0.13.0-rc.1`, `0.13.0-rc.2` and `0.13.0`. `0.8.0` was added by hand from its tag
 (sha256 `8eb874987d3bbaf55f309295ee241ec320c0cf9e0805b3bd1812ef908b6600c6`, the
 value a platform installed by v0.8.0 records). `0.8.1` is the first one the
 procedure above added (sha256
@@ -1345,9 +1625,65 @@ to its BOM records it, so a later build needs this file to go on with that
 platform. `spec.sandbox` is taken on it in both placements, as on `0.12.0-rc.3`
 (`TestSandboxIsOffered`).
 
+`0.13.0-rc.1` has the pins of `0.12.0` but the sandbox chart: `proxcloud-sandbox`
+0.2.1 with `upgradeFrom: ["0.1.0"]`, where `0.12.0` has 0.1.0 (sha256
+`8967c5a66f340c3ac17f0c99fb9f26133f2f33d3e723d599a757a6ee8470aa65`). The two
+files differ in the `release` line, that chart line, the `upgradeFrom` line and
+the comment lines that say what functions need. It was copied from the tag
+`v0.13.0-rc.1` (`bae063bc`), after the tag existed:
+`git show v0.13.0-rc.1:deploy/platform/platform-bom.yaml | sha256sum` gives that
+hash. Its goldens equal the current goldens at the tag, file for file (`cmp`),
+and differ from the 0.12.0 ones in the release alone: its label and, in the
+seed golden, the one description that names it. They are the render of an
+installation without sandboxes, as those are, so no sandbox chart is in them.
+`bom_verify.py --release` printed `all pins match` on the twenty-eight previous
+BOMs on 2026-12-01. It sorts before `0.8.0` too. A platform moved to it (the
+candidate's drill) records it, so a later build needs this file to go on with
+that platform. `spec.sandbox` is taken on it in both placements, as on `0.12.0`
+(`TestSandboxIsOffered`), and it is the one kept BOM under which
+`spec.sandbox.functions` is taken (placement `shared`;
+`TestFunctionsNeedTheChartThisBuildPins`).
+
+`0.13.0-rc.2` has the pins of `0.13.0-rc.1` but the sandbox chart:
+`proxcloud-sandbox` 0.2.2 with `upgradeFrom: ["0.1.0", "0.2.1"]`, where
+`0.13.0-rc.1` has 0.2.1 with `upgradeFrom: ["0.1.0"]` (sha256
+`4a79937bdb709bd4927ead6045c8574ee3f42de3f62123446a78200debf4d913`). The two
+files differ in the `release` line, that chart line, the `upgradeFrom` line and
+one comment line on what 0.2.2 adds. It was copied from the tag
+`v0.13.0-rc.2` (`031a494f`), after the tag existed:
+`git show v0.13.0-rc.2:deploy/platform/platform-bom.yaml | sha256sum` gives that
+hash. Its goldens equal the current goldens at the tag, file for file (`cmp`),
+and differ from the 0.13.0-rc.1 ones in the release alone: its label and, in the
+seed golden, the one description that names it. They are the render of an
+installation without sandboxes, as those are, so no sandbox chart is in them.
+`bom_verify.py --release` printed `all pins match` on the twenty-nine previous
+BOMs on 2026-12-02. It sorts before `0.8.0` too. A platform moved to it (the
+candidate's drill) records it, so a later build needs this file to go on with
+that platform. `spec.sandbox` is taken on it in both placements, as on
+`0.13.0-rc.1` (`TestSandboxIsOffered`), and it and `0.13.0-rc.1` are the two
+kept BOMs under which `spec.sandbox.functions` is taken (placement `shared`;
+`TestFunctionsNeedTheChartThisBuildPins`).
+
+`0.13.0` has the pins of `0.13.0-rc.2` (sha256
+`f91f03580b9d6b881f13c90b468eb5026ac4c7badaa3f402dca2a8b5d6e69d88`). The two
+files differ in the `release` line alone. It was copied from the tag `v0.13.0`
+(`4171804d`), after the tag existed:
+`git show v0.13.0:deploy/platform/platform-bom.yaml | sha256sum` gives that
+hash. Its goldens equal the current goldens at the tag, file for file (`cmp`),
+and differ from the 0.13.0-rc.2 ones in the release alone: its label and, in the
+seed golden, the one description that names it. They are the render of an
+installation without sandboxes, as those are, so no sandbox chart is in them.
+`bom_verify.py --release` printed `all pins match` on the thirty previous BOMs on
+2026-12-03. It sorts before `0.8.0` too. A platform installed by `v0.13.0` or
+moved to its BOM records it, so a later build needs this file to go on with that
+platform. `spec.sandbox` is taken on it in both placements, as on `0.13.0-rc.2`
+(`TestSandboxIsOffered`), and it, `0.13.0-rc.2` and `0.13.0-rc.1` are the three
+kept BOMs under which `spec.sandbox.functions` is taken (placement `shared`;
+`TestFunctionsNeedTheChartThisBuildPins`).
+
 Not verified: an apply on a platform that `v0.8.1` or `v0.8.2`
 installed, an install by `v0.8.1` or `v0.8.2`, and an apply on a platform that
-is on the BOM `0.9.0-rc.1`, `0.9.0-rc.2`, `0.9.0`, `0.9.1`, `0.10.0-rc.1`, `0.10.0`, `0.10.1-rc.2`, `0.10.1`, `0.10.2-rc.1`, `0.10.2`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.0`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.11.1`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3` or `0.12.0`, installed by that build or moved to it, and a whole move to `0.10.1-rc.1` (its drill on one lab, 2026-11-20, did part "seed" and stopped in part "platform").
+is on the BOM `0.9.0-rc.1`, `0.9.0-rc.2`, `0.9.0`, `0.9.1`, `0.10.0-rc.1`, `0.10.0`, `0.10.1-rc.2`, `0.10.1`, `0.10.2-rc.1`, `0.10.2`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.0`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.11.1`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.12.0`, `0.13.0-rc.1`, `0.13.0-rc.2` or `0.13.0`, installed by that build or moved to it, and a whole move to `0.10.1-rc.1` (its drill on one lab, 2026-11-20, did part "seed" and stopped in part "platform").
 One apply with a
 previous BOM was run on a lab (2026-11-18, a platform installed by the released
 `v0.8.0`, on the build `dev-751a190` of `main`): it succeeded and `status.bom`
@@ -1407,6 +1743,25 @@ in a pair that changes no k3s, Kubernetes version or node image. `go test
   test also fails when step 0 already renders the target's machines. The steps
   after 0 are `TestRollRendersOneUnitAtATime`'s. The comparison of a pair that
   replaces no machine is unchanged.
+- **A sandbox chart move replaces the proxy alone
+  (`TestSandboxChartMoveReplacesOnlyTheProxy`, `sandbox_functions_test.go`).**
+  The sandbox chart is a feature component: a pair that moves it has a row
+  only for an installation whose sandboxes a run built
+  (`TestSandboxChartMovePlansByPlacement`, with the three plans from the BOM
+  `0.12.0` as files under `testdata/upgrade/0.12.0-to-0.13.0-sandbox-*`). For
+  the pair `0.12.0` to this build the test takes both charts as published, by
+  each BOM's digest (the test chart cache, below), and renders them with the
+  values a run writes under each BOM. Placement `shared`: the values must be
+  equal, and of everything the chart renders only the Deployment
+  `sandbox-proxy` may differ, in its image and its drain; node-setup's
+  DaemonSet must be the same bytes (a change there restarts containerd on
+  every sandbox machine, which ends every sandbox), the chart must render no
+  Cluster API object, and the platform's cluster chart must render the same
+  machines with the sandbox group under both BOMs. Placement `separate`: the
+  values of `pc-sandbox` may differ in the add-on's version alone, and its
+  cluster chart then only in the add-on's HelmChartProxy. List a version in
+  `upgradeFrom` of `sandbox` only for a pair this test compared: a new sandbox
+  chart version needs the comparison from every version it lists.
 - **A cert-manager move was read (`TestCertManagerMoveRenders`).** Every
   cert-manager row a pair allows must be a move listed in `certManagerReads`
   (`upgrade_chart_test.go`), where the release records what it read in
@@ -1419,7 +1774,7 @@ in a pair that changes no k3s, Kubernetes version or node image. `go test
   the objects the new chart stops and starts rendering to be exactly the ones
   listed. List the old version in cert-manager's `upgradeFrom` only with such
   an entry.
-- **The test chart cache (`chartcache_test.go`).** The two tests above read a
+- **The test chart cache (`chartcache_test.go`).** The three tests above read a
   published chart from the registry once per digest per machine, not once per
   call. The cache is `proxcloud-test-charts` under the user's cache directory
   (`~/.cache` on Linux), or the directory `PROXCLOUD_TEST_CHART_CACHE` names;
@@ -1471,14 +1826,84 @@ What a release must do when it changes a pin, before its tag:
    build of the release commit, `GET …/plan` of such an installation, or
    `PlanFor` in a test.
 
-The pairs of the BOM on `main` today (the twenty-six below and 0.12.0 to it). `main` has the pins of the release
-`v0.12.0`, so the pair from 0.12.0 differs in the release line alone, and so does the pair from 0.12.0-rc.3:
-`Classify` gives one change, the release, record only, with no `/tenantCharts.kubernetes` row, no
-`seed/pc-platform` row, no `workload/sandbox` row, no seed part and no machine replaced. The twenty-five older pairs
-are the ones the release had, below. `TestUpgradeRollsNoMachine` compares eighteen of the twenty-seven and passes,
-none of them at step 0 of a roll, and `TestPreviousBOMsMoveAsTheirPinsDiffer` and `TestPreviousBOMsMoveCertManager`
-hold each pair to its answer (2026-11-29). A development BOM carries nothing, as before the candidates (below), and
-on `main` the release gate refuses `-dev` alone.
+The pairs of the BOM on `main` today (the twenty-nine below and 0.13.0 to it). `main` has the pins of the release
+`v0.13.0`, so the pair from 0.13.0 differs in the release line alone, and so does the pair from 0.13.0-rc.2:
+`Classify` gives one change, the release, record only, with no `workload/sandbox` row, no `/tenantCharts.kubernetes`
+row, no seed part and no machine replaced, whether or not a run built sandboxes. The twenty-eight older pairs are the
+ones the release had, below. `TestUpgradeRollsNoMachine` compares twenty-one of the thirty and passes, none of them at
+step 0 of a roll, and `TestPreviousBOMsMoveAsTheirPinsDiffer` and `TestPreviousBOMsMoveCertManager` hold each pair to
+its answer (2026-12-03). A development BOM carries nothing, as before the candidates (below), and on `main` the
+release gate refuses `-dev` alone.
+
+The pairs of the BOM of the release `v0.13.0` (the twenty-eight below and 0.13.0-rc.2 to it). It has the pins of
+its second candidate, so the pair from 0.13.0-rc.2 differs in the release line alone: `Classify` gives one change,
+the release, record only, with no `workload/sandbox` row, no `/tenantCharts.kubernetes` row, no seed part and no
+machine replaced, whether or not a run built sandboxes, phrase `upgrade <name> to 0.13.0`. The twenty-eight older
+pairs are the ones the second candidate had, below, with the release `0.13.0` in place of the candidate's: from
+0.13.0-rc.1 the release and, where a run built sandboxes, `workload/sandbox` 0.2.1 to 0.2.2; from 0.12.0 and
+0.12.0-rc.3 the release and, where a run built sandboxes, `workload/sandbox` 0.1.0 to 0.2.2 (class chart, stage
+`workload-platform`, wave 4 with `shared`, no wave with `separate`); from 0.12.0-rc.2 and 0.12.0-rc.1 also
+`tenantCharts.kubernetes` 0.1.19 to 0.1.20 (record only); from 0.11.1 and its five candidates four (the release and
+the tenant chart, record only, `seed/pc-platform` 0.1.16 to 0.1.19, class chart, stage `cluster`, wave 3, and
+`workload/sandbox` to 0.2.2, class added, stage `workload-platform`, wave 4); from 0.11.0, 0.11.0-rc.1,
+0.11.0-rc.2, 0.10.2 and 0.10.2-rc.1 the same four (the tenant chart from 0.1.17 or 0.1.16); from 0.10.1,
+0.10.1-rc.1 and 0.10.1-rc.2 six (those and `cert-manager` v1.20.2 to v1.21.3 on the seed and on the platform
+cluster), all allowed with no part and no functions row; from the nine BOMs on Kubernetes 1.35.10 refused by the
+pair gate (22, 23 and 26 changes by `PlanFor`; `PlanFor` on the twenty-nine embedded BOMs, one control plane
+machine and one machine per group, four cases each, 2026-12-03, on the release commit). `TestUpgradeRollsNoMachine`
+compares twenty of the twenty-nine and passes, none of them at step 0 of a roll, and
+`TestPreviousBOMsMoveAsTheirPinsDiffer` and `TestPreviousBOMsMoveCertManager` hold each pair to its answer. Like
+the candidates', this BOM carries no unfinished target (`TestRollTowardAKeptCandidateGoesOn`). The move from 0.12.0
+to the pins of 0.13.0-rc.1 and from 0.13.0-rc.1 to 0.13.0-rc.2 ran on a lab; no move to 0.13.0 itself was run.
+
+The pairs of the BOM on `main` after the second candidate (the twenty-eight below and 0.13.0-rc.2 to it). `main`
+had the pins of the candidate `v0.13.0-rc.2`, so the pair from 0.13.0-rc.2 differed in the release line alone:
+`Classify` gave one change, the release, record only, with no `workload/sandbox` row, no `/tenantCharts.kubernetes`
+row, no seed part and no machine replaced, whether or not a run built sandboxes. The twenty-eight older pairs were
+the ones the candidate had, below. A development BOM carries nothing, as before the candidates (below), and on
+`main` the release gate refuses `-dev` alone.
+
+The pairs of the BOM of the candidate `v0.13.0-rc.2` (the twenty-seven below and 0.13.0-rc.1 to it). It has the
+pins of the candidate `v0.13.0-rc.1` but the sandbox chart: 0.2.2 where the first candidate has 0.2.1, with
+`upgradeFrom: ["0.1.0", "0.2.1"]`. So the pair from 0.13.0-rc.1 gives the release, record only, and, where a run built
+sandboxes, the row `workload/sandbox` 0.2.1 to 0.2.2 (class chart, stage `workload-platform`), with no
+`/tenantCharts.kubernetes` row, no seed part and no machine replaced (`TestSandboxChartMovePlansByPlacement`, plan
+files `internal/platformlife/testdata/upgrade/0.13.0-rc.1-to-0.13.0-sandbox-*`); the move changes the image of
+`sandbox-proxy` and nothing else (`TestSandboxChartMoveFromTheCandidateChangesOnlyTheProxyImage`). The twenty-seven
+older pairs are the ones the first candidate had, below, with the sandbox chart's row to 0.2.2 where it was to 0.2.1.
+`TestUpgradeRollsNoMachine` compares nineteen of the twenty-eight and passes, none of them at step 0 of a roll, and
+`TestPreviousBOMsMoveAsTheirPinsDiffer` and `TestPreviousBOMsMoveCertManager` hold each pair to its answer
+(2026-12-02, on the candidate's commit; phrase `upgrade <name> to 0.13.0-rc.2`). The move from 0.13.0-rc.1 to
+0.13.0-rc.2 ran on one lab (2026-12-02 UTC: two rows with `shared` built, 43.5 s, only `sandbox-proxy` rolled); the
+others were read, not run. A development BOM carries nothing, as before the candidates (below), and on `main` the
+release gate refuses `-dev` alone.
+
+The pairs of the BOM of the candidate `v0.13.0-rc.1` (the twenty-seven previous BOMs to it). It has the pins of
+the release `v0.12.0` but the sandbox chart, 0.2.1 (#571). The sandbox chart is a feature component, so its row
+depends on the installation (`TestSandboxChartMovePlansByPlacement`). `PlanFor` gives (2026-11-30, on the
+candidate's commit, one control plane machine and one machine per group, phrase `upgrade <name> to 0.13.0-rc.1`, all
+allowed with no seed part, no machines row and no functions row): from 0.12.0 and 0.12.0-rc.3 the release alone
+(record only) for an installation without sandboxes or with sandboxes asked for and not built, and the release and
+`workload/sandbox` 0.1.0 to 0.2.1 (class chart, stage `workload-platform`; wave 4 and the Application
+`pc-platform-sandbox` with `shared`, no wave and the add-on of `pc-sandbox` with `separate`) where a run built them;
+from 0.12.0-rc.2 and 0.12.0-rc.1 the same and `tenantCharts.kubernetes` 0.1.19 to 0.1.20 (record only); from 0.11.1
+and its five candidates four changes, the release and the tenant chart (record only), `seed/pc-platform` 0.1.16 to
+0.1.19 (class chart, stage `cluster`, wave 3) and `workload/sandbox` to 0.2.1 (class added, stage
+`workload-platform`, wave 4); from 0.11.0, 0.11.0-rc.1, 0.11.0-rc.2, 0.10.2 and 0.10.2-rc.1 the same four (the tenant
+chart from 0.1.17 or 0.1.16); from 0.10.1, 0.10.1-rc.1 and 0.10.1-rc.2 six (those and `cert-manager` v1.20.2 to
+v1.21.3 on the seed and on the platform cluster); from the nine BOMs on Kubernetes 1.35.10 a refusal by the pair gate
+(22, 23 and 26 changes). `TestUpgradeRollsNoMachine` compares eighteen of the twenty-seven and passes, none of them
+at step 0 of a roll, and `TestPreviousBOMsMoveAsTheirPinsDiffer` and `TestPreviousBOMsMoveCertManager` hold each pair
+to its answer. No move to 0.13.0-rc.1 was run anywhere.
+
+The pairs of the BOM on `main` before that candidate (the twenty-six below and 0.12.0 to it). After the `v0.12.0`
+tag `main` had the pins of that release, so the pair from 0.12.0 differed in the release line alone, and so did the
+pair from 0.12.0-rc.3: `Classify` gave one change, the release, record only, with no seed part and no machine
+replaced. #571 then moved the sandbox chart to 0.2.1, and every allowed pair gained the row `workload/sandbox` (class
+chart from a BOM that names 0.1.0, class added at 0.2.1 from one that names no sandbox chart).
+`TestUpgradeRollsNoMachine` compared eighteen of the twenty-seven and passed, none of them at step 0 of a roll
+(2026-11-30). A development BOM carries nothing, as before the candidates (below), and on `main` the release gate
+refuses `-dev` alone.
 
 The pairs of the BOM of the release `v0.12.0` (the twenty-five below and 0.12.0-rc.3 to it). It has the pins of its
 third candidate, so the pair from 0.12.0-rc.3 differs in the release line alone: `Classify` gives one change, the
@@ -2297,7 +2722,7 @@ file (`docker.yml`, job `release`, step "Assemble release notes"). Without the
 file the step prints a warning and falls back to the `## [X.Y.Z]` section of
 `CHANGELOG.md`, as every release up to `v0.8.2` did; the script test below fails
 when a changelog section of a release from `0.8.0` on has no file, so only an rc tag
-without a file takes that path (`v0.9.0-rc.1`, `v0.9.0-rc.2`, `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2` and `v0.12.0-rc.3` have one). An empty file, or one over 120000 characters, fails
+without a file takes that path (`v0.9.0-rc.1`, `v0.9.0-rc.2`, `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1` and `v0.13.0-rc.2` have one). An empty file, or one over 120000 characters, fails
 the step, and no Release is created. GitHub's generated commit and pull request
 list (`--generate-notes`) follows the body either way.
 
@@ -2344,9 +2769,11 @@ replaces the whole body, the generated list included), not by a workflow.
 The workflows currently **do not** provide a single atomic release gate:
 
 - Docker publication, `test.yml` and `security-scan.yml` are independent. Tag
-  pushes run neither tests nor scans; the only check they run before the image
-  builds is the platform BOM gate above. Choose an exact commit whose tests and
-  security gate completed successfully.
+  pushes run no tests and not `security-scan.yml`; the checks they run are the
+  platform BOM gate above and [the nightly gate](#the-nightly-run), before the
+  image builds and the chart, and the image scan of `docker.yml`, before each
+  push. Choose an exact commit whose tests and security gate completed
+  successfully on `main`.
 - GitHub Release creation waits for all five image builds, but not for the
   separate Helm publication workflow (which runs the platform BOM gate itself). Verify both before telling users to install.
 - The Release job validates the tag from the environment with the stdlib

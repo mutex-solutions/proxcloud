@@ -1,4 +1,5 @@
 {
+  "accessTokenLifespan": 300,
   "bruteForceProtected": true,
   "clients": [
     {
@@ -28,5 +29,7 @@
   ],
   "enabled": true,
   "realm": "master",
+  "refreshTokenMaxReuse": 0,
+  "revokeRefreshToken": true,
   "sslRequired": "external"
 }

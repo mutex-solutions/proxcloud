@@ -582,6 +582,35 @@ func (s *Store) PullFromArray(ctx context.Context, filter M, field string, match
 	return tag.RowsAffected(), nil
 }
 
+// MergeIntoArray merges patch into every element matching the given subset (object fields) of the
+// array field, in every matching document that holds such an element. Order is kept. It answers
+// the number of documents changed.
+func (s *Store) MergeIntoArray(ctx context.Context, filter M, field string, match, patch M) (int64, error) {
+	matchFrag, err := encodeValue(match)
+	if err != nil {
+		return 0, err
+	}
+	patchFrag, err := encodeValue(patch)
+	if err != nil {
+		return 0, err
+	}
+	args := []any{matchFrag, patchFrag}
+	path := pathLit(strings.Split(field, "."))
+	arr := jsonExpr(field)
+	docExpr := "jsonb_set(doc, " + path + ", (SELECT jsonb_agg(CASE WHEN e @> $1::jsonb THEN e || $2::jsonb ELSE e END ORDER BY i) " +
+		"FROM jsonb_array_elements(" + arr + ") WITH ORDINALITY AS t(e, i)), false)"
+	where, err := translateFilter(filter, &args)
+	if err != nil {
+		return 0, err
+	}
+	tag, err := s.exec(ctx, "UPDATE "+s.ident()+" SET doc = "+docExpr+
+		" WHERE ("+where+") AND jsonb_typeof("+arr+") = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements("+arr+") e WHERE e @> $1::jsonb)", args...)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
 // --- find options ---
 
 // SortKey orders results by a document field (Kind picks the cast; "_id"

@@ -72,15 +72,17 @@ func (s *Service) ResolveByProfileID(ctx context.Context, profileID, timeUnit st
 
 	// The rating side must see the SAME per-time-unit limits this side resolved with: they feed both
 	// the charge cap and the elapsed-units calculation, so a mismatch silently rates differently.
-	// billingContext() returns no limits today (the engine falls back to its defaults on both sides),
-	// but propagating it now means the day billingConfiguration.settings.timeUnitLimits starts being
-	// honoured here, the remote path follows automatically instead of quietly diverging.
-	bc := s.billingContext(ctx)
+	// billingContext() reads billingConfiguration.settings.timeUnitLimits (nil when unset: the engine
+	// falls back to its defaults on both sides).
+	bc, err := s.billingContext(ctx)
+	if err != nil {
+		return req, err
+	}
 	req.TimeUnitLimits = bc.TimeUnitLimits
 
 	for i := range externalServices {
 		es := &externalServices[i]
-		resources, err := s.billingResources(ctx, bc, projects, es, timeUnit, cycleStart, cycleTimestamp)
+		resources, _, err := s.billingResources(ctx, bc, projects, es, timeUnit, cycleStart, cycleTimestamp)
 		if err != nil {
 			return req, err
 		}

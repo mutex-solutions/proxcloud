@@ -116,7 +116,7 @@ function PermissionPicker({
   }
 
   return (
-    <div className="max-h-[45vh] space-y-3 overflow-y-auto rounded-md border p-3">
+    <div className="max-h-[45vh] space-y-3 overflow-y-auto border p-3">
       {groups.map(([area, items]) => {
         const keys = items.map((i) => i.key)
         const sel = keys.filter((k) => form.permissions.has(k)).length
@@ -255,7 +255,7 @@ export default function RolesPage() {
           {rolesQ.isLoading ? (
             <Skeleton className="h-64" />
           ) : rolesQ.error ? (
-            <div className="rounded-lg border bg-muted/40 p-4 text-sm text-muted-foreground">
+            <div className="border bg-muted/40 p-4 text-sm text-muted-foreground">
               {(rolesQ.error as Error).message}
             </div>
           ) : roles.length === 0 ? (

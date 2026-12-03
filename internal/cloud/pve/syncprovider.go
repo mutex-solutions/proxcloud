@@ -135,7 +135,11 @@ type ServerSyncProvider struct {
 	cached    map[string]*cloud.CloudResource
 	unread    map[int]bool
 	inventory *vmInventory
+	skipped   []SkippedVM
 }
+
+// Skipped is what the last List left out of the project's servers, and why.
+func (p *ServerSyncProvider) Skipped() []SkippedVM { return p.skipped }
 
 func (s *Service) ServerSyncProvider(region, projectID string, gpuAlias GPUAliasFunc) *ServerSyncProvider {
 	return &ServerSyncProvider{svc: s, region: region, projectID: projectID, gpuAlias: gpuAlias}
@@ -168,11 +172,26 @@ func (p *ServerSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, e
 	}
 	vms, _ := splitVMs(p.inventory.page, p.svc.PoolFor(p.projectID))
 	p.unread = map[int]bool{}
+	p.skipped = nil
+	var known map[string]bool
+	if p.isSampled && p.cached != nil {
+		known = make(map[string]bool, len(p.cached))
+		for id := range p.cached {
+			known[id] = true
+		}
+	} else if known, err = p.svc.knownServers(ctx, p.projectID); err != nil {
+		return nil, err
+	}
 	now := nowUTC()
 	out := make([]cloud.CloudResource, 0, len(vms))
 	for _, r := range vms {
 		var data map[string]any
 		cfg := p.inventory.configs[r.VMID]
+		// A VM whose create has not finished, or that the portal neither made nor holds a row for, is no server.
+		if why := skipVM(r, known); why != "" {
+			p.skipped = append(p.skipped, SkippedVM{VMID: r.VMID, Name: r.Name, Node: r.Node, Reason: why})
+			continue
+		}
 		if blankRow(r) {
 			if cfg != nil && blankConfig(cfg) {
 				continue // a create that never finished: no server, and RemoveBlankVMs retries removing it
@@ -357,10 +376,19 @@ func (p *VolumeSyncProvider) list(ctx context.Context, skip func(ClusterResource
 		}
 	}
 	p.unread = map[int]bool{}
+	known, err := p.svc.knownServers(ctx, p.projectID)
+	if err != nil {
+		return nil, err
+	}
 	now := nowUTC()
 	var out []cloud.CloudResource
 	for _, r := range vms {
 		cfg := p.inventory.configs[r.VMID]
+		// The disks of a VM that is no server yet (or is not the portal's) are not billed or counted: its create
+		// holds a quota reservation for them until its row exists.
+		if skipVM(r, known) != "" {
+			continue
+		}
 		profile := TagValue(cfg.Str("tags"), tagProfilePref)
 		identity := taggedIdentity(cfg.Str("tags"), cfg.Str("lock"))
 		if identity == "" {
