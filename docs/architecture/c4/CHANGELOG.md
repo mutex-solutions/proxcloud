@@ -39,7 +39,7 @@ growing back unnoticed; it is met by another shard, never by fewer cycles of a r
 the five parallel jobs now need.
 
 **Diagrams updated:** none (no element changed).
-## 2026-12-03: the stale build sweep takes rebuild donors and reports locked leftovers (refs #583, no new element)
+## 2026-12-03: the stale build sweep takes rebuild donors and reports locked leftovers (#640, refs #583, no new element)
 
 **What changed:** no container, component or relation. `pve.Service.RebuildServer` (`internal/cloud/pve/write.go`)
 names its disk donor `pc-img-build-rebuild-<unix>-<server>` (`newRebuildDonorName`), the time the rebuild began, in

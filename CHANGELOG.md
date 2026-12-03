@@ -45,7 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Proxmox: the stale build sweep takes a rebuild's disk donor that was left, and reports a stale build that
-  stays locked** (refs #583, `internal/cloud/pve/building.go`, `internal/cloud/pve/write.go`). A rebuild whose donor
+  stays locked** (#640, refs #583, `internal/cloud/pve/building.go`, `internal/cloud/pve/write.go`). A rebuild whose donor
   clone could not be confirmed stopped left the donor VM (`pc-img-build-rebuild-<server>`, a full copy of the image's
   disk) in the project's pool, and nothing removed it. The donor's name now carries the time the rebuild began
   (`pc-img-build-rebuild-<unix>-<server>`), and `RemoveStaleBuilds`, at the start of each project's services sync,
