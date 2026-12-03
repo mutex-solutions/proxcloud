@@ -128,9 +128,11 @@ cannot be done, skip the look-up at the authoritative name servers:
 It records `ACME_DNS_DISABLE_ANS_CHECKS=true` in `.env` and recreates Traefik with it, and Traefik asks
 for the missing certificates when it starts. A later `install` without the flag and every `upgrade`
 keep the setting; `--no-acme-dns-disable-ans-checks` turns the look-up on again. With it skipped,
-Traefik asks Let's Encrypt to validate as soon as the record is created at Cloudflare, without
-waiting to see it on the name servers. Let's Encrypt reads the record from Cloudflare over the
-internet, so the network's resolver does not stand in its way.
+Traefik no longer sees when Cloudflare serves the record, so it waits a fixed 60 seconds after
+creating it (`ACME_DNS_DELAY_BEFORE_CHECKS=60s`, written with the setting) and then asks Let's
+Encrypt to validate. Asked at once, Let's Encrypt found no record yet ("NXDOMAIN looking up TXT for
+_acme-challenge..."), and each such failure counts against its rate limits. Let's Encrypt reads the
+record from Cloudflare over the internet, so the network's resolver does not stand in its way.
 
 ## Install
 
@@ -490,6 +492,7 @@ Written by the script; change them by re-running `install` with flags.
 | `ACME_EMAIL` | Let's Encrypt account email |
 | `ACME_CA_SERVER` | Optional, by hand: another ACME directory, for example Let's Encrypt staging |
 | `ACME_DNS_DISABLE_ANS_CHECKS` | `true` or `false`: `acme-dns-cloudflare` skips the look-up of the challenge record at the zone's authoritative name servers (`--acme-dns-disable-ans-checks`, `--no-acme-dns-disable-ans-checks`; [a network that answers DNS itself](#a-network-that-answers-dns-itself)) |
+| `ACME_DNS_DELAY_BEFORE_CHECKS` | Follows `ACME_DNS_DISABLE_ANS_CHECKS`: `60s` when it is `true`, else `0s` (no wait) |
 | `OPERATOR_EMAIL` | The first operator, once created |
 | `TEMPLATE_UPDATES_VM_ENABLED` | `true` or `false`: VM template updates (`--template-updates`, `--no-template-updates`) |
 | `JOBS_SCHEDULER_ENABLED` | `true` or `false`: the job scheduler (`--scheduler`, `--no-scheduler`) |

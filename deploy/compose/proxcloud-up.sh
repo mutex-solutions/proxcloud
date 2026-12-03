@@ -36,7 +36,7 @@ install (default) is idempotent: it asks only for what is missing, keeps the sec
   --acme-dns-disable-ans-checks
                                acme-dns-cloudflare: do not look the challenge record up at the zone's
                                authoritative name servers, for a network that answers DNS itself and
-                               refuses those look-ups ("returned REFUSED"); off by default
+                               refuses those look-ups ("returned REFUSED"), and wait 60 s instead; off by default
   --operator-email <e>         first operator, created in Keycloak realm master
   --version <vX.Y.Z>           ProxCloud release of a first install (default: the pinned release).
                                Afterwards the release changes with: upgrade <version>.
@@ -253,7 +253,8 @@ internal_tls() {
 # PULL_VERSION is the one deliberate override (upgrade pulls before it writes .env).
 compose() {
   local drop=(-u COMPOSE_FILE -u COMPOSE_ENV_FILES -u ACME_CA_SERVER -u TEMPLATE_UPDATES_VM_ENABLED
-    -u JOBS_SCHEDULER_ENABLED -u PLATFORM_ENABLED -u CLUSTER_GATEWAY_ADDRESS -u ACME_DNS_DISABLE_ANS_CHECKS) key
+    -u JOBS_SCHEDULER_ENABLED -u PLATFORM_ENABLED -u CLUSTER_GATEWAY_ADDRESS -u ACME_DNS_DISABLE_ANS_CHECKS
+    -u ACME_DNS_DELAY_BEFORE_CHECKS) key
   while IFS= read -r key; do
     drop+=(-u "$key")
   done < <(sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' "$ENV_FILE")
@@ -631,6 +632,10 @@ EOF
   env_set JOBS_SCHEDULER_ENABLED "$SCHEDULER"
   env_set PLATFORM_ENABLED "$MANAGED"
   env_set ACME_DNS_DISABLE_ANS_CHECKS "$NO_ANS_CHECKS"
+  # Without the look-up lego asks Let's Encrypt at once and Let's Encrypt finds no record yet (NXDOMAIN): wait instead.
+  local delay=0s
+  [ "$NO_ANS_CHECKS" != true ] || delay=60s
+  env_set ACME_DNS_DELAY_BEFORE_CHECKS "$delay"
   # The gateway's publish, environment and certificate volume are one more Compose file; COMPOSE_FILE in .env
   # names the model's files, so every command of this script and a plain "docker compose" here agree.
   if [ -n "$CLUSTER_GATEWAY" ]; then
@@ -692,7 +697,7 @@ EOF
     echo "  Cluster gateway   off (--cluster-gateway <address> turns it on)"
   fi
   if [ "$TLS_MODE" = acme-dns-cloudflare ] && [ "$NO_ANS_CHECKS" = true ]; then
-    echo "  DNS-01 check      not at the authoritative name servers (--no-acme-dns-disable-ans-checks checks there again)"
+    echo "  DNS-01 check      not at the authoritative name servers, a 60 s wait instead (--no-acme-dns-disable-ans-checks checks there again)"
   elif [ "$TLS_MODE" = acme-dns-cloudflare ]; then
     echo "  DNS-01 check      at the authoritative name servers (--acme-dns-disable-ans-checks skips it)"
   fi
