@@ -1303,7 +1303,12 @@ runs each tick.
   accrue in.
 - **`billingConfiguration.settings.timeUnitLimits`** — the units of each cadence in a month: the
   charge's cap and the price display's multiplier (else the 30-day-month defaults; see *Time units
-  and their divisors*).
+  and their divisors*). The operator's create and update (`POST` / `PUT
+  /api/v1/admin/billing/configuration`) refuse with `400` any key but `minute`, `hour` and `month`, a
+  value that is not a whole number, `month` other than 1, `hour` above 744 and `minute` above 44640 (a
+  31-day month). Absent, `null` or 0 keeps the default. The charge reads the values as whole numbers:
+  a fraction would fail every charge pass and the forecast, and a `month` of 2 would charge a month rule
+  twice.
 - **`billingConfiguration.suspensionConfiguration`** — the global dunning policy.
 - **`billingConfiguration.provisioningSettings.promotionals`** — provisioning
   promotional credits minted on activation.

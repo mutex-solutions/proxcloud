@@ -100,12 +100,12 @@ a Proxmox VE cluster in the operator console (System → Cloud providers, see
 [`docs/proxmox-permissions.md`](../../../docs/proxmox-permissions.md)) and run
 `deploy/seed/seed-operator.py` for flavors, a price plan and the default quota
 ([`docs/development.md`](../../../docs/development.md#seed-an-operator-setup)),
-pointed at the port-forwards:
+pointed at the API's port-forward and signed with an Admin API key made in the
+API pod (no client takes the password grant):
 
 ```sh
 PROXCLOUD_API=http://localhost:8180/api/v1 \
-PROXCLOUD_TOKEN_URL=http://localhost:8190/realms/master/protocol/openid-connect/token \
-PROXCLOUD_ADMIN_PASSWORD="$(kubectl -n proxcloud get secret proxcloud-keycloak-admin -o jsonpath='{.data.admin-password}' | base64 -d)" \
+PROXCLOUD_ADMIN_KEY="$(kubectl -n proxcloud exec deploy/proxcloud-api -c api -- proxcloud-api admin-key create -description seed)" \
 deploy/seed/seed-operator.py --provider "<provider name>"
 ```
 

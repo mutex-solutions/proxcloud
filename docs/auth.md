@@ -256,6 +256,13 @@ a verified domain or has them sign in through the IdP once.
 Everything else returns `403`. So a valid customer (`auth.main` realm) token
 authenticates at the platform level but is still refused at the Admin API gate.
 
+On the realms the chart (`keycloakConfigCli`) and the Compose install derive,
+`proxcloud-admin-api` has no flow at all: no redirect and no password grant, and
+`proxcloud-admin` takes the redirect only. A script or machine therefore uses an
+Admin API key (SigV4, see [HMAC keys](#hmac-keys)); `deploy/seed/seed-operator.py`
+and the installer do. On your own identity provider the bearer path works with
+whatever flow you give that client.
+
 ```mermaid
 flowchart TD
     r[Request to /admin-api/v1] --> rc{RequestContext?}

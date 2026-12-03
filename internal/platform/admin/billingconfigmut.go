@@ -2,7 +2,9 @@ package admin
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
+	"math"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -10,6 +12,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
+	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -124,8 +127,8 @@ var billingConfigMutableKeys = []string{
 	"autoActivationFlow", "suspensionConfiguration", "savingsContractNotificationConfig",
 }
 
-// billingConfigCreate handles createConfiguration (POST): save the body → single(saved). No
-// validation (create() saves directly). Gated ADMIN_BILLING_CONFIG_UPDATE.
+// billingConfigCreate handles createConfiguration (POST): save the body → single(saved). Only
+// settings.timeUnitLimits is validated (the charge reads it). Gated ADMIN_BILLING_CONFIG_UPDATE.
 func (h *Handler) billingConfigCreate(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, billingConfigUpdatePerm) {
 		return
@@ -133,6 +136,10 @@ func (h *Handler) billingConfigCreate(w http.ResponseWriter, r *http.Request) {
 	var req billingConfigReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
+		return
+	}
+	if err := validateTimeUnitLimits(req.Settings); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 	saved, err := h.repo.InsertDoc(r.Context(), billingConfigCollection, req.doc())
@@ -265,6 +272,45 @@ func (h *Handler) validateBillingConfig(req billingConfigReq) *httpx.HTTPError {
 	if country := addressCountry(req.Address); country != "" {
 		if !countryExists(country) {
 			return httpx.BadRequest(msgCountryNotValid)
+		}
+	}
+	return validateTimeUnitLimits(req.Settings)
+}
+
+// timeUnitLimitMax is the largest settings.timeUnitLimits value per unit: a 31-day month.
+var timeUnitLimitMax = map[string]float64{
+	pricing.TimeUnitMinute: 31 * 24 * 60,
+	pricing.TimeUnitHour:   31 * 24,
+	pricing.TimeUnitMonth:  1,
+}
+
+// validateTimeUnitLimits refuses a settings.timeUnitLimits the charge cannot use. The charge
+// (billingjob.billingContext) and the price display read it as whole numbers, so a fraction fails
+// every charge pass and the forecast; the value caps each cadence, so a month above 1 charges a
+// month rule that many times. Absent, null or 0 keeps the default.
+func validateTimeUnitLimits(settings pgdoc.M) *httpx.HTTPError {
+	raw, ok := settings["timeUnitLimits"]
+	if !ok || raw == nil {
+		return nil
+	}
+	limits, ok := raw.(map[string]any)
+	if !ok {
+		return httpx.BadRequest("settings.timeUnitLimits must be an object with minute, hour or month")
+	}
+	for unit, v := range limits {
+		limit, known := timeUnitLimitMax[unit]
+		if !known {
+			return httpx.BadRequest(fmt.Sprintf("settings.timeUnitLimits.%s is not a time unit: use minute, hour or month", unit))
+		}
+		if v == nil {
+			continue
+		}
+		if n, isNum := v.(float64); !isNum || n != math.Trunc(n) || n < 0 || n > limit {
+			want := fmt.Sprintf("a whole number from 1 to %d", int(limit))
+			if limit == 1 {
+				want = "1"
+			}
+			return httpx.BadRequest(fmt.Sprintf("settings.timeUnitLimits.%s must be %s, or 0 for the default", unit, want))
 		}
 	}
 	return nil

@@ -6,10 +6,10 @@ deleted). This is what makes `helm install` a one-shot bring-up when the
 bundled keycloakx is enabled.
 Every derived realm has Keycloak's brute force detection on (its default thresholds:
 a temporary lockout after repeated failed logins): the token endpoints are public.
-The password grant (directAccessGrantsEnabled) is off on the customer console's client:
-a browser client signs in through the redirect only. It stays on for the operator
-console's client, which deploy/seed/seed-operator.py signs in with, and for the
-machine Admin API client.
+The password grant (directAccessGrantsEnabled) is off on every derived client: a console
+signs in through the redirect only, and the machine Admin API client gets no flow at all.
+Scripts, deploy/seed/seed-operator.py included, sign with an Admin API key (SigV4). The
+flag is set false rather than left out, so an upgrade turns it off on an existing client.
 Every derived realm also rotates refresh tokens (a used one is revoked, and using it
 again ends the session) and issues access tokens for five minutes, or for one minute
 on master, Keycloak's own default there.
@@ -71,7 +71,7 @@ on master, Keycloak's own default there.
       "enabled" true
       "publicClient" true
       "standardFlowEnabled" true
-      "directAccessGrantsEnabled" true
+      "directAccessGrantsEnabled" false
       "redirectUris" (list (printf "%s/*" $admin))
       "webOrigins" (list $admin)
       "attributes" (dict "pkce.code.challenge.method" (ternary "S256" "" .Values.keycloakConfigCli.requirePkce) "post.logout.redirect.uris" (printf "%s/*" $admin)) }}
@@ -87,7 +87,7 @@ on master, Keycloak's own default there.
       "enabled" true
       "publicClient" true
       "standardFlowEnabled" false
-      "directAccessGrantsEnabled" true }}
+      "directAccessGrantsEnabled" false }}
 {{- if and $ssoScopes (eq $name $mainRealm) }}{{- $_ := set $client "defaultClientScopes" $ssoScopes }}{{- end }}
 {{- $def := index $realms $name | default (dict "realm" $name "enabled" true "bruteForceProtected" true "sslRequired" .Values.keycloakConfigCli.sslRequired "clients" (list)) }}
 {{- $_ := set $def "clients" (append (index $def "clients") $client) }}

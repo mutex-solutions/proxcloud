@@ -25,6 +25,10 @@ func TestTimeUnitSizeInMonth(t *testing.T) {
 	if got := timeUnitSizeInMonth("month", limits); got != 1 {
 		t.Errorf("month (not overridden) = %d, want 1", got)
 	}
+	// 0 (stored for a null too) keeps the default, as in the charge: not a monthly price of 0.
+	if got := timeUnitSizeInMonth("hour", map[string]int{"hour": 0}); got != 720 {
+		t.Errorf("hour set to 0 = %d, want the default 720", got)
+	}
 }
 
 func TestInstanceValuesFromVolumeBackedServerDoesNotPriceFlavorDisk(t *testing.T) {
