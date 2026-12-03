@@ -70,16 +70,16 @@ and portal template updates are off by default and not lab-verified. Read the no
 
 ## ✨ Features
 
-The status column comes from the release notes ([docs/releases](docs/releases/)). "Lab" is the project's
-lab of three Proxmox VE 9.2 nodes.
+The status column comes from the release notes ([docs/releases](docs/releases/)) and the guides they link.
+"Lab" is the project's lab of three Proxmox VE 9.2 nodes.
 
 | Feature | What it does | Status |
 |---|---|---|
-| Self-service compute | Servers (VMs), volumes, snapshots, SDN networks, security groups, public IPs and keypairs, on one or more Proxmox VE clusters | Released. The Platform setup wizard and a tenant server ran end to end on the lab (`v0.7.0-rc.1`) |
-| Organizations and access | Organizations, projects, per-project roles, invitations; sign-in through Keycloak or any OpenID Connect provider | Released |
-| Usage billing | Metered usage rated against price plans; bills, credits, savings plans, promotions, taxes; card and bank-transfer payments through Stripe | Released. Bills were right to the cent on the lab (`v0.13.0-rc.2`). A real invoice through a payment provider is not verified |
+| Self-service compute | Servers (VMs), volumes, snapshots, SDN networks, security groups, public IPs and keypairs, on one or more Proxmox VE clusters | Released. Server creates verified on the lab (`v0.13.0-rc.2`); the Platform setup wizard and a tenant server ran end to end there on `v0.7.0-rc.1` |
+| Organizations and access | Organizations, projects, per-project roles, project invitations; sign-in through Keycloak or any OpenID Connect provider | Released. Access by organization membership verified on the lab (`v0.13.0-rc.2`). Sign-in through an external identity provider is not verified |
+| Usage billing | Metered usage rated against price plans; bills, credits, savings plans, promotions, taxes; card payments through Stripe or Airwallex, and bank transfers | Released. Bills were right to the cent on the lab (`v0.13.0-rc.2`). A real invoice through a payment provider is not verified |
 | S3 object storage | Buckets and access keys on Ceph RGW | Released, optional. No lab result in the release notes |
-| Load balancers | HAProxy appliances, alone or as a keepalived pair; TCP, UDP, TLS, HTTP and HTTPS listeners | Released in `v0.11.1` after five lab drills. UDP only on a pair |
+| Load balancers | HAProxy appliances, alone or as a keepalived pair; TCP, UDP, TLS, HTTP and HTTPS listeners | Released. Pairs since `v0.11.0`; UDP, TLS and HTTPS since `v0.11.1`, after its five lab drills. UDP only on a pair |
 | Managed Kubernetes | Kamaji control planes as pods, workers through Cluster API (CAPMOX), Cilium, MetalLB; a LoadBalancer controller that reads `proxcloud.io/lb-*` annotations | Released. Create, scale-out, a tenant LoadBalancer and delete verified on the lab. No autoscaling or GPU node groups |
 | Managed databases | PostgreSQL, MySQL, MariaDB, Valkey, FerretDB, OpenSearch and Kafka, from one chart | Released. One database was created on the lab (`v0.9.0-rc.2`); the engines one by one are not verified |
 | Sandboxes | gVisor sandboxes with an E2B-compatible API ([what works](docs/e2b-compat.md)) | Released in `v0.12.0`. Placement `shared` verified on the lab; E2B Python SDK 2.63.0 passed its suite 24 of 24. Placement `separate` not verified. Pause, resume and fork are held |
@@ -141,8 +141,8 @@ and outbound access to ghcr.io, quay.io and Docker Hub.
    Back up `deploy/compose/.env` off the host: its encryption key cannot be recovered.
 
 2. **Connect Proxmox VE** in the operator console, System → Platform setup. The wizard has seven steps: run
-   the generated script as root on one Proxmox node, turn on the datacenter and nftables firewalls, connect
-   with the token, choose the network and storage, publish OS templates, set the catalog and prices, go live
+   the generated script as root on one Proxmox node and turn on the datacenter and nftables firewalls, connect
+   with the token, choose the network, then the storage, publish OS templates, set the catalog and prices, go live
    ([quickstart A2](docs/quickstart.md#a2-connect-an-existing-proxmox-cluster)). OS templates come either
    from [images/build.py](images/README.md) or from an import in the console, which needs
    `./proxcloud-up.sh install --template-updates` and a GitHub token.
@@ -192,8 +192,8 @@ release's notes.
   sandbox or a function is root on a machine of the platform cluster, beside every tenant's control plane
   and database.
 - **Function endpoints have no caller authentication and no rate limit.** Do not forward port 443 from
-  the internet to the sandbox proxy address of a platform that offers functions. A cold start takes
-  seconds (about 7 s measured on a release candidate), and the image is pulled on every start.
+  the internet to the sandbox proxy address of a platform that offers functions. A cold start from zero
+  took p50 4.8 s and p95 6.4 s on the lab with the image on the machine, and the image is pulled on every start.
 - **Not run on the lab:** the Homelab preset as an install and a one-node site have no lab result in the
   release notes. Template updates in the operator console are off by default and not lab-verified.
 - **Open advisories** in pinned images, and the scan exceptions that cover them, are listed under Known
@@ -259,7 +259,7 @@ and [C2 containers](docs/architecture/c4/c2-containers.md).
 - **Backend** — Go 1.26+ minimum; [supported build/test target Go 1.27.4](docs/supported-go-build-baseline.md) (fresh validation pending), [chi](https://github.com/go-chi/chi) router, PostgreSQL (jsonb document store and durable jobs via [pgx](https://github.com/jackc/pgx)), a Proxmox VE REST client (`internal/cloud/pve`), aws-sdk-go-v2 for S3, Stripe, the [MCP Go SDK](https://github.com/modelcontextprotocol/go-sdk), and [koanf](https://github.com/knadh/koanf) config (env + `application.yml`).
 - **Frontends** — React 19 + Vite + TypeScript, Tailwind CSS v4, shadcn/ui + Radix, TanStack Query, and `react-oidc-context` (authorization-code + PKCE).
 - **Identity** — Keycloak or any OIDC provider.
-- **Managed services** build on k3s, ArgoCD, cert-manager, Cluster API, CAPMOX, Kamaji, Cilium, MetalLB, CloudNativePG, proxmox-csi, gVisor, HAProxy, keepalived and Traefik ([platform BOM](deploy/platform/platform-bom.yaml)).
+- **Managed services** build on k3s, ArgoCD, cert-manager, Cluster API, CAPMOX, Kamaji, Cilium, MetalLB, CloudNativePG, proxmox-csi and gVisor ([platform BOM](deploy/platform/platform-bom.yaml)); load balancers are HAProxy and keepalived appliances.
 
 ## 📚 Documentation
 
