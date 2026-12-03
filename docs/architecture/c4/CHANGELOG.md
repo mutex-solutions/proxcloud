@@ -12,7 +12,8 @@ and rules: [README.md](README.md#maintenance-rule).
 with this time unit, capped at the pass's cap; the rest of the net stays the other time units' share. The item's
 net is that rest plus this time unit's capped amount. Each applied rule records the time unit of the pass that
 charged it (`BillItemAppliedPricePlanRule.TimeUnit`, set at creation and by `tagTimeUnit` before the gate), so a
-rule replaced mid-month still counts as its time unit's. `billing.ProjectMonthEnd` no longer passes a running net:
+rule replaced mid-month still counts as its time unit's. An untagged entry whose rule no longer rates the item
+(written by an older build before a replacement) keeps the item on the old cap for the month. `billing.ProjectMonthEnd` no longer passes a running net:
 `ProjectedAccrual` lost its `net` parameter.
 
 **Why:** the cap is one time unit's (limit × this pass's rules), and it was compared with the net of every time

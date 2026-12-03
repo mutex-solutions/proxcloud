@@ -187,9 +187,11 @@ func advanceWatermark(rc RatingContext, item *BillItem, res *BillingResource) {
 // with timeUnit, a rule that no longer rates the item (a plan change, a resize) included, and each
 // time unit is capped on its own rules: an hour rule and a month rule on one type both bill in full,
 // and a month rule replaced mid-month is not paid twice. An entry with no tag (written by an older
-// build, not seen by a pass since) counts when its rule is in results. The rest of the net is the
-// other time units' share, as their own passes capped it. An item no other time unit has charged is
-// all this time unit's, as before.
+// build, not seen by a pass since) counts when its rule is in results. One whose rule is not has no
+// known time unit (a month rule replaced before the upgrade, say), so the item keeps the old cap, its
+// whole net (shared false), until the month ends: never more than the older build billed. The rest of
+// the net is the other time units' share, as their own passes capped it. An item no other time unit
+// has charged is all this time unit's, as before.
 //
 // ponytail: the share is re-derived as min(own, cap) at today's cap. A time unit that was clamped and
 // whose cap then rose above its applied total (its rate down, then up, in one month) gives the other
@@ -209,10 +211,13 @@ func ownApplied(item *BillItem, timeUnit string, results []PricePlanRuleResult) 
 	}
 	own = decimal.Zero
 	for _, applied := range item.AppliedPricePlanRules {
-		if applied.TimeUnit == timeUnit || rules[applied.PricePlanRuleID] {
+		switch {
+		case applied.TimeUnit == timeUnit || rules[applied.PricePlanRuleID]:
 			for _, a := range applied.AppliedAmounts {
 				own = own.Add(a.NetAmount)
 			}
+		case applied.TimeUnit == "":
+			return calculateBillItemAppliedAmounts(item), false
 		}
 	}
 	return own, true

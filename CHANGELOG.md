@@ -15,7 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first passes after the upgrade catch up: the hours or minutes the old cap held back are charged from where they
   stopped, and a `month` rule that never charged is charged once. A line the old cap had clamped can end the month
   short by up to one pass's amount. A `month` rule replaced mid-month is not charged twice, on a type of one time
-  unit or of two. Bills of past months do not change. Each applied rule of a bill item now records the time unit
+  unit or of two. An item whose rule was replaced before the upgrade, in the month of the upgrade, keeps the old
+  cap until that month ends, so it bills what the previous release did. Bills of past months do not change. Each applied rule of a bill item now records the time unit
   that charged it (`timeUnit`); a portal rolled back ignores it. List the types concerned with
   `SELECT doc->>'resourceType', array_agg(DISTINCT doc->>'timeUnit'), array_agg(DISTINCT doc->>'pricePlanId')
   FROM "pricePlanRule" GROUP BY 1 HAVING count(DISTINCT doc->>'timeUnit') > 1;`.
@@ -89,7 +90,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each pass tags the applied rules of its results before the gate, so an entry an older build wrote is tagged while
   its rule still rates the resource. Once another time unit has charged an item, a pass measures its cap against its
   own share: the applied amounts of the rules tagged with its time unit (an untagged entry counts when its rule is in
-  the pass's results), capped at its cap. The rest of the net is the other time units' share as their passes capped
+  the pass's results; one whose rule is not keeps the item on the old cap for the month), capped at its cap. The rest of the net is the other time units' share as their passes capped
   it, and the item's net is that rest plus this pass's capped amount. A rule that no longer rates the resource (a
   plan change, a resize onto a rule with another filter) keeps its tag, so a month rule replaced mid-month is not
   charged twice: next to an hour rule, 10 replaced by 10 bills 56.08 and 10 replaced by 20 bills 66.08 (one month

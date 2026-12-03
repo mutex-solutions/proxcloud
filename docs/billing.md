@@ -313,7 +313,10 @@ filter) included, so a month rule replaced mid-month is not paid twice: a month 
 by another of 10 still bills 56.08 with the hours, and one replaced by a rule of 20 bills 66.08 (the
 highest month rule). Each pass tags the applied rules of its results before the gate, so an entry
 written by a build without tags is tagged while its rule still rates the resource; until then it
-counts when its rule is in the pass's results. An item no other time unit has charged is all this
+counts when its rule is in the pass's results. An untagged entry whose rule no longer rates the
+resource (a month rule replaced before the upgrade, say) has no known time unit, so its item keeps
+the old cap (its whole net) until the month ends: it bills what the build before did, never a
+month rule on top of the one it replaced. An item no other time unit has charged is all this
 time unit's, as before; a resource type priced on one time unit (every one of the seed) bills as
 before. The share is re-derived at today's cap: a time unit that was
 clamped and whose cap then rose above its applied total in the same month (its rate down, then up)

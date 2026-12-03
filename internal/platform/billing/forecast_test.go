@@ -336,8 +336,8 @@ func TestForecast_TwoTimeUnitsCappedOnTheirOwnRules(t *testing.T) {
 		item := chargedHourly("p1", "lb", "load_balancer", mustDec(monthly).Add(mustDec("19.2")).String(), 300, now)
 		item.TimeUnits.Month = i64(1)
 		item.AppliedPricePlanRules = []pricing.BillItemAppliedPricePlanRule{
-			{PricePlanRuleID: "r-month", AppliedAmounts: []pricing.BillItemAppliedPricePlanRuleAmount{{AttributeName: "existence", NetAmount: mustDec(monthly)}}},
-			{PricePlanRuleID: "r-hour", AppliedAmounts: []pricing.BillItemAppliedPricePlanRuleAmount{{AttributeName: "existence", NetAmount: mustDec("19.2")}}},
+			{PricePlanRuleID: "r-month", TimeUnit: pricing.TimeUnitMonth, AppliedAmounts: []pricing.BillItemAppliedPricePlanRuleAmount{{AttributeName: "existence", NetAmount: mustDec(monthly)}}},
+			{PricePlanRuleID: "r-hour", TimeUnit: pricing.TimeUnitHour, AppliedAmounts: []pricing.BillItemAppliedPricePlanRuleAmount{{AttributeName: "existence", NetAmount: mustDec("19.2")}}},
 		}
 		month := ForecastRate{TimeUnit: pricing.TimeUnitMonth, Results: []pricing.PricePlanRuleResult{{
 			PricePlanRule: pricing.PricePlanRule{ID: "r-month", TimeUnit: pricing.TimeUnitMonth},
