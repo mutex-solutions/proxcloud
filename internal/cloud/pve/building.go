@@ -27,6 +27,7 @@ import (
 	"log/slog"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -65,6 +66,13 @@ func newBuildName(now time.Time) string {
 // IsBuildName reports the name of a server whose create has not finished. No tenant's server may carry one: the
 // platform refuses it at create and rename.
 func IsBuildName(name string) bool { return buildNameRe.MatchString(name) }
+
+// ReservedName reports a name no tenant may give a server or an image. A build name; a name under imageBuildPrefix,
+// which the sync and the sampler take for no server and RemoveStaleBuilds destroys when it looks like an old donor's;
+// and an image name that would make its VM (imageBuildPrefix + name, while it is made) look like a donor's.
+func ReservedName(name string) bool {
+	return IsBuildName(name) || strings.HasPrefix(name, imageBuildPrefix) || rebuildDonorRe.MatchString(imageBuildPrefix+name)
+}
 
 // buildingSince is when the create that made the build name began.
 func buildingSince(name string) (time.Time, bool) { return nameSince(buildNameRe, name) }

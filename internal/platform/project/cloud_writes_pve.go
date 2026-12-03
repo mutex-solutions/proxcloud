@@ -1586,8 +1586,9 @@ func vmNameErr(name string) *httpx.HTTPError {
 	if !pve.ValidVMName(name) {
 		return httpx.BadRequest("The name must be a DNS name: letters, digits and hyphens, with dots between parts. Each part starts and ends with a letter or digit")
 	}
-	// The name a server has while it is built: a server that kept one would be taken for a create that never finished.
-	if pve.IsBuildName(name) {
+	// A name the platform keeps for its own VMs: a server under one would be taken for a create that never finished or
+	// for a rebuild's donor, and destroyed by the stale build sweep.
+	if pve.ReservedName(name) {
 		return httpx.BadRequest("This name is reserved. Choose another one")
 	}
 	return nil

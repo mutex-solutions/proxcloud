@@ -37,6 +37,8 @@ func TestValidateImageImport(t *testing.T) {
 		{"a", "qcow2", sum, "md5", false},
 		{"a", "qcow2", sum[:63] + "z", "sha256", false},
 		{"a", "qcow2", sum, "sha512", false},
+		{"rebuild-1", "qcow2", "", "", true},
+		{"rebuild-1764554400-web", "qcow2", "", "", false}, // its VM would look like an old rebuild donor
 	} {
 		if got := validateImageImport(c.name, c.format, c.checksum, c.algorithm) == nil; got != c.ok {
 			t.Errorf("%+v: got %v", c, got)

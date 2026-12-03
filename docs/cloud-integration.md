@@ -1005,8 +1005,10 @@ killed, Proxmox stops answering) from leaving a server behind (`internal/cloud/p
   WARN line on every sync (`still locked past its grace`): a task that died can leave a lock, and only an operator
   can clear it (`qm unlock <vmid>` once no task is at work on the VM). The sweep takes a rebuild's disk donor the
   same way, by the time in its name (`pc-img-build-rebuild-<unix>-<server>`), with a WARN line and no audit event or
-  address release, since a donor holds no address. A donor named before this rule (`pc-img-build-rebuild-<server>`,
-  no time) is left; an operator destroys it by hand. The VMs of an image create or import (`pc-img-build-<name>`)
+  address release, since a donor holds no address. A tenant cannot make a VM look like a donor: a server name under
+  `pc-img-build-`, and a server or image name that under that prefix would read as a donor's
+  (`rebuild-<unix>-...`), answer 400 at create, rename and image create or import. A donor named before this rule
+  (`pc-img-build-rebuild-<server>`, no time) is left; an operator destroys it by hand. The VMs of an image create or import (`pc-img-build-<name>`)
   are not swept.
 - **A clone whose task is lost.** `WaitTask` asks again, with a backoff, after a poll that failed in passing (no
   connection, 408, 429, 502, 503, 504, pveproxy's 595 to 599), for 2 minutes at most since the last answer; an answer
