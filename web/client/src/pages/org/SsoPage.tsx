@@ -18,7 +18,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { ApiError, apiFetch } from "@/lib/api"
 import { roleLabel } from "@/lib/format"
-import { useProjectId } from "@/lib/hooks"
+import { useProjectId, useProjects } from "@/lib/hooks"
 import { useOrg } from "./MembersPage"
 import type { OrgRole } from "./RolesPage"
 
@@ -44,6 +44,7 @@ type SsoConfig = {
   defaultRole?: string
   groupsClaim?: string
   groupRoleMap: Record<string, string>
+  defaultProjectIds: string[]
   autoProvision: boolean
   trustEmail: boolean
   enabled: boolean
@@ -182,6 +183,8 @@ function ProviderForm({ orgId, cfg }: { orgId: string; cfg: SsoConfig }) {
   const [enabled, setEnabled] = useState(cfg.configured ? cfg.enabled : true)
   const [enforceSso, setEnforceSso] = useState(cfg.enforceSso)
   const [breakGlass, setBreakGlass] = useState<string[]>(cfg.breakGlassSubs)
+  // Ids of projects this page does not list stay selected: the save sends the whole list.
+  const [defaultProjects, setDefaultProjects] = useState<string[]>(cfg.defaultProjectIds)
 
   const { data: roles } = useQuery({
     queryKey: ["org-roles", orgId],
@@ -191,6 +194,8 @@ function ProviderForm({ orgId, cfg }: { orgId: string; cfg: SsoConfig }) {
     queryKey: ["org-members", orgId],
     queryFn: () => apiFetch<Member[]>(`/organizations/${orgId}/members`),
   })
+  const { data: allProjects } = useProjects()
+  const orgProjects = useMemo(() => (allProjects ?? []).filter((p) => p.organizationId === orgId), [allProjects, orgId])
   const roleNames = useMemo(() => (roles ?? []).filter(grantable).map((r) => r.name), [roles])
   const owners = useMemo(() => (members ?? []).filter((m) => m.role === "OWNER"), [members])
 
@@ -202,7 +207,7 @@ function ProviderForm({ orgId, cfg }: { orgId: string; cfg: SsoConfig }) {
         body: {
           protocol, discoveryUrl, clientId, clientSecret, scopes, providerName, defaultRole, groupsClaim,
           groupRoleMap: Object.fromEntries(groupRows.filter(([g, r]) => g.trim() && r)),
-          autoProvision, trustEmail, enabled, enforceSso, breakGlassSubs: breakGlass,
+          defaultProjectIds: defaultProjects, autoProvision, trustEmail, enabled, enforceSso, breakGlassSubs: breakGlass,
         },
       }),
     onSuccess: () => { setClientSecret(""); toast.success("Single sign-on saved"); refresh() },
@@ -363,6 +368,25 @@ function ProviderForm({ orgId, cfg }: { orgId: string; cfg: SsoConfig }) {
             </Button>
           </div>
         </div>
+        <fieldset className="flex flex-col gap-2">
+          <legend className="text-sm font-medium">Default projects</legend>
+          <p className="text-xs text-muted-foreground">
+            People added on first sign-in also join these projects as Member. Nobody already in the organization is changed.
+          </p>
+          {orgProjects.length === 0 && <p className="text-sm text-muted-foreground">This organization has no projects yet.</p>}
+          {orgProjects.map((p) => {
+            const on = defaultProjects.includes(p.id)
+            return (
+              <label key={p.id} className="flex items-center gap-2 text-sm">
+                <Checkbox
+                  checked={on}
+                  onCheckedChange={(v) => setDefaultProjects(v ? [...defaultProjects, p.id] : defaultProjects.filter((id) => id !== p.id))}
+                />
+                {p.name}
+              </label>
+            )
+          })}
+        </fieldset>
       </Card>
 
       <Card className="flex flex-col gap-4 p-5">

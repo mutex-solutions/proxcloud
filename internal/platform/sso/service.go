@@ -201,7 +201,8 @@ func pickRole(p *Provider, groups []string) string {
 	return p.DefaultRole
 }
 
-// PutRequest is the org admin's desired configuration. An empty ClientSecret keeps the stored one.
+// PutRequest is the org admin's desired configuration. An empty ClientSecret keeps the stored one,
+// and so does a nil DefaultProjectIDs (the field left out) the stored projects; [] clears them.
 type PutRequest struct {
 	Protocol          string            `json:"protocol"`
 	DiscoveryURL      string            `json:"discoveryUrl"`
@@ -212,7 +213,7 @@ type PutRequest struct {
 	DefaultRole       string            `json:"defaultRole"`
 	GroupsClaim       string            `json:"groupsClaim"`
 	GroupRoleMap      map[string]string `json:"groupRoleMap"`
-	DefaultProjectIDs []string          `json:"defaultProjectIds"`
+	DefaultProjectIDs *[]string         `json:"defaultProjectIds"`
 	AutoProvision     bool              `json:"autoProvision"`
 	TrustEmail        bool              `json:"trustEmail"`
 	Enabled           bool              `json:"enabled"`
@@ -284,6 +285,17 @@ func (s *Service) Put(ctx context.Context, actor *user.User, orgID string, req P
 			return nil, httpx.BadRequest("Break-glass accounts must be owners of this organization")
 		}
 	}
+	if req.DefaultProjectIDs != nil && len(*req.DefaultProjectIDs) > 0 {
+		kept, err := s.orgs.ProjectIDsInOrg(ctx, orgID, *req.DefaultProjectIDs)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range *req.DefaultProjectIDs {
+			if !slices.Contains(kept, id) {
+				return nil, httpx.BadRequest("Project IDs do not belong to this organization: " + id)
+			}
+		}
+	}
 
 	p, err := s.Draft(ctx, orgID)
 	if err != nil {
@@ -319,7 +331,10 @@ func (s *Service) Put(ctx context.Context, actor *user.User, orgID string, req P
 	wasEnforcing := p.Active() && p.EnforceSSO
 	p.Protocol, p.DiscoveryURL, p.ClientID = req.Protocol, strings.TrimSpace(req.DiscoveryURL), strings.TrimSpace(req.ClientID)
 	p.Scopes, p.ProviderName, p.DefaultRole = strings.TrimSpace(req.Scopes), strings.TrimSpace(req.ProviderName), req.DefaultRole
-	p.GroupsClaim, p.GroupRoleMap, p.DefaultProjectIDs = strings.TrimSpace(req.GroupsClaim), req.GroupRoleMap, req.DefaultProjectIDs
+	p.GroupsClaim, p.GroupRoleMap = strings.TrimSpace(req.GroupsClaim), req.GroupRoleMap
+	if req.DefaultProjectIDs != nil {
+		p.DefaultProjectIDs = *req.DefaultProjectIDs
+	}
 	p.AutoProvision, p.TrustEmail, p.Enabled, p.EnforceSSO = req.AutoProvision, req.TrustEmail, req.Enabled, req.EnforceSSO
 	p.BreakGlassSubs = req.BreakGlassSubs
 	if p.ProviderName == "" {
@@ -355,7 +370,8 @@ func (s *Service) Put(ctx context.Context, actor *user.User, orgID string, req P
 	}
 	s.auditOrg(actor, orgID, actionUpdated, map[string]any{
 		"alias": p.Alias, "protocol": p.Protocol, "enabled": p.Enabled, "enforceSso": p.EnforceSSO,
-		"autoProvision": p.AutoProvision, "defaultRole": p.DefaultRole, "secretChanged": req.ClientSecret != "",
+		"autoProvision": p.AutoProvision, "defaultRole": p.DefaultRole, "defaultProjectIds": p.DefaultProjectIDs,
+		"secretChanged": req.ClientSecret != "",
 	})
 	return p, nil
 }
@@ -691,7 +707,12 @@ func (s *Service) Provision(ctx context.Context, rc *httpx.RequestContext, u *us
 		return err
 	}
 	if len(p.DefaultProjectIDs) > 0 && s.projects != nil {
-		if err := s.projects.AddMemberToOrgProjects(ctx, p.OrganizationID, u.Sub, p.DefaultProjectIDs); err != nil {
+		// A project deleted or moved since the list was saved is left out, not a reason to join none.
+		ids, err := s.orgs.ProjectIDsInOrg(ctx, p.OrganizationID, p.DefaultProjectIDs)
+		if err == nil {
+			err = s.projects.AddMemberToOrgProjects(ctx, p.OrganizationID, u.Sub, ids)
+		}
+		if err != nil {
 			s.log.Warn("sso: default projects not applied", "org", p.OrganizationID, "err", err)
 		}
 	}

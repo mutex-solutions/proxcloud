@@ -243,6 +243,17 @@ address who never signed in through the IdP therefore keeps password sign-in and
 tokens; an organization that wants every member behind its IdP gives them addresses in
 a verified domain or has them sign in through the IdP once.
 
+**Provisioning** (`Service.Provision` in `internal/platform/sso/service.go`). With
+`autoProvision` on, the first sign-in through an organization's IdP of someone not yet in
+the organization adds them with the role the groups pick (never one that can manage
+members or roles), and adds them as project `MEMBER` to each of the provider's
+`defaultProjectIds` that is still a project of the organization (a project deleted or
+moved since is left out). This happens only at that first sign-in: someone already in the
+organization is never changed, and editing the list later neither adds members to
+projects nor removes anyone. `PUT /organizations/{id}/sso` checks the list when it is
+saved, `400` for an id that is not a project of the organization; a body without
+`defaultProjectIds` keeps the stored list and `[]` clears it.
+
 ## The Admin API gate
 
 `/admin-api/v1` sits behind an extra authorization gate on top of `Enforce`

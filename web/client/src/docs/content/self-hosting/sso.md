@@ -55,10 +55,12 @@ Under **Organization, Single sign-on**, someone with `organization:manage_roles`
 
 1. Registers ProxCloud at their provider using the redirect URI (OIDC) or service provider metadata URL (SAML) shown on the page.
 2. Adds their email domain and publishes the TXT record `_proxcloud-challenge.<domain>`. The domain counts once ProxCloud has seen the record.
-3. Enters the discovery or metadata URL, the client ID and secret, and how groups map to roles.
+3. Enters the discovery or metadata URL, the client ID and secret, how groups map to roles, and the default projects.
 4. Optionally turns on enforcement, after naming a break-glass owner.
 
 Their people then enter their work email on the sign-in page and land at their provider.
+
+**Default projects.** With **Add people on first sign-in** on, a person the provider signs in for the first time joins the organization with the role their groups give and also joins each default project with the project role Member. This happens once, at that first sign-in: changing the list later adds nobody to a project and removes nobody, and someone already in the organization is never changed. Only projects of the organization can be chosen; one deleted or moved to another organization since is left out. Through the API, `PUT /api/v1/organizations/{id}/sso` takes `defaultProjectIds`: a body without the field keeps the stored list, `[]` clears it, and an id that is not a project of the organization answers `400`.
 
 ### Microsoft Entra ID
 
