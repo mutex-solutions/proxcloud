@@ -57,6 +57,8 @@ func (f *vmFW) service(t *testing.T) *pve.Service {
 	mux.HandleFunc("GET /api2/json/cluster/firewall/groups", func(w http.ResponseWriter, _ *http.Request) {
 		write(w, []any{map[string]any{"group": "gaaa", "comment": "st:p1:web"}, map[string]any{"group": "gbbb", "comment": "st:p1:db"}})
 	})
+	// No rule names the members of a group here: an attach and a detach ask, and go on as before.
+	mux.HandleFunc("GET /api2/json/cluster/firewall/ipset", func(w http.ResponseWriter, _ *http.Request) { write(w, []any{}) })
 	mux.HandleFunc("GET /api2/json/nodes/pve1/qemu/101/firewall/rules", func(w http.ResponseWriter, _ *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()

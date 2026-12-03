@@ -214,8 +214,10 @@ that changes it. A group made in Proxmox itself, or before v0.14.0, has an empty
   ports; they need `tcp`, `udp` or `sctp`), `icmpType` and `icmpCode` (whole
   numbers; they need `icmp`; see below), `remoteIpPrefix` (an IPv4 CIDR without
   host bits, or one IPv4 address; absent for anywhere; an IPv6 value is a `400`
-  that says so, because networks are IPv4 only), `description`. Every rule is an
-  allow rule. Any other key is a `400` that names it (`remoteGroupId`, `action`,
+  that says so, because networks are IPv4 only), `remoteGroupId` (in place of
+  `remoteIpPrefix`: the remote is the servers of a security group of the
+  project; see "Rules by group" below), `description`. Every rule is an
+  allow rule. Any other key is a `400` that names it (`action`,
   `log`, `priority` and the rest: the provider cannot honour them, and dropping
   one would store a wider rule than asked), and so is a value that fails the
   checks above. What only Proxmox refuses comes back as a `400` with its text.
@@ -249,6 +251,38 @@ that changes it. A group made in Proxmox itself, or before v0.14.0, has an empty
   (the name stands for every code of type 8), and so is `icmpType: 3,
   icmpCode: 1`. `icmpType` or `icmpCode` with another protocol, or `icmpCode`
   without `icmpType`, is a `400`.
+  **Rules by group.** `remoteGroupId` is the id of a security group of the same
+  project (the group's own id or the id of its row; `remoteIpPrefix` with it is
+  a `400`). An inbound rule then allows traffic from the servers that use that
+  group, an outbound rule names them as the destination, and the rule stays
+  right when a server joins or leaves the group or is replaced. A group of
+  another project, or one that does not exist, is a `404`. `LIST_RULES` shows
+  such a rule with `remote_group_id` and an empty `remote_ip_prefix`; send
+  `remoteGroupId` again in an `UPDATE_RULE`, which replaces the whole rule.
+
+  It works **only on networks whose addresses the platform assigns** (a network
+  without DHCP: an EVPN or VLAN zone). There a server is a member by the one
+  address the platform gave it, and its own filter keeps it from sending from
+  any other. On a network with DHCP, which is the kind a site makes by default,
+  Proxmox hands the address out and a neighbour on the network can send from
+  it (lab: 40 of 40 tries), so nothing there can be let in by membership:
+  - `ADD_RULE` and `UPDATE_RULE` with `remoteGroupId` answer `409` while a
+    server that uses the named group is on a network with DHCP; the message
+    names the server.
+  - `ADD_SECURITY_GROUP`, and a server create that names the group, answer
+    `409` for a server on a network with DHCP while a rule names that group.
+    For a server created without a choice of groups this is the project's
+    `default` group.
+  A server's public address is never a member: a rule by group matches its
+  private address alone. The group of a Kubernetes cluster can be named too;
+  its members are the addresses reserved for the cluster's workers. A group
+  cannot be deleted while a rule of another group names it (`409` that names
+  the rule and its group). How it is kept: `docs/cloud-integration.md`,
+  "Firewall". A new or removed member acts within one firewall cycle of the
+  node (the lab measured at most 6 seconds for a set's entry). A connection
+  that is already open is not expected to be cut when its member leaves: the
+  lab measured that for a deleted rule (10 of 10 stayed), not for a set's
+  entry.
 - `DELETE_RULE`, data `ruleId` (the `id` from `LIST_RULES`). Without `ruleId` the
   answer is `400`; `pos` is no longer taken, because a position names whatever
   rule sits there now. When no rule of the group has that id any more (a rule was

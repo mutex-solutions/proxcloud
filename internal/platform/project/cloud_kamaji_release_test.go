@@ -131,6 +131,8 @@ func TestKamajiReleaseKeepsTheTokenWhileAWorkerIsLeft(t *testing.T) {
 			fmt.Fprint(w, `{"data":[{"type":"node","node":"pve1","status":"online"},{"type":"node","node":"pve2","status":"offline"}]}`)
 		case r.Method == http.MethodGet && path == "/cluster/resources":
 			fmt.Fprintf(w, `{"data":[%s]}`, vms)
+		case r.Method == http.MethodGet && path == "/cluster/firewall/ipset": // no rule names a group's members
+			_, _ = w.Write([]byte(`{"data":[]}`))
 		case r.Method == http.MethodGet && path == "/cluster/firewall/groups":
 			fmt.Fprint(w, `{"data":[{"group":"gworkers","comment":"st:p1:k8s-pc-c-a"},{"group":"gother","comment":"st:p1:k8s-pc-c-ab"}]}`)
 		case r.Method == http.MethodGet && path == "/cluster/firewall/groups/gworkers":

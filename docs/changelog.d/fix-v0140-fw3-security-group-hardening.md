@@ -45,5 +45,7 @@
     the missing group.
   - *Project teardown takes every server's and image's reference to the project's groups off first*, then the
     groups' rules, then the groups. A VM that cannot be read stops the teardown before it writes, to be run again.
-  - The lock is held in the API process (one per provider); a site that ran two API replicas side by side would
-    not share it. Tested against a fake Proxmox (loops of 200 and 150 concurrent rounds) and PostgreSQL.
+  - The lock is the provider's firewall lock in the database (`pve-firewall-<service id>`, the one the rule writes
+    and the sync take as well), so API replicas share it; a service built without the database (tools, tests)
+    holds it in the API process. Tested against a fake Proxmox (loops of 200 and 150 concurrent rounds) and
+    PostgreSQL.

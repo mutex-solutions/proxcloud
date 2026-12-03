@@ -222,6 +222,8 @@ type sandboxFake struct {
 	netDown bool // the node does not report its networks (it is down or fenced off)
 	// cluster is the cluster firewall's rule list (cluster.fw [RULES]), top first: a new rule lands on top, as on PVE.
 	cluster []FirewallRule
+	// fail makes a call answer 500 without being carried out or recorded (memberset_test.go).
+	fail func(method, path string) bool
 	// onClone runs (under mu) when a VM is cloned: something that happens while a server's clone runs.
 	onClone func()
 }
@@ -231,6 +233,7 @@ type fakeVM struct {
 	tags       string // semicolon-separated, as PVE lists them
 	status     string // "" = running
 	node       string // "" = pve1; any other node is down
+	template   bool   // a project image (memberset_test.go)
 	cfg        VMConfig
 	opts       map[string]any
 	rules      []FirewallRule
@@ -266,6 +269,11 @@ func (f *sandboxFake) serve(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
 	p := strings.TrimPrefix(r.URL.Path, "/api2/json")
 	seg := strings.Split(strings.Trim(p, "/"), "/")
+	if f.fail != nil && f.fail(r.Method, p) {
+		w.WriteHeader(500)
+		fmt.Fprint(w, `{"errors":{"fake":"made to fail"}}`)
+		return
+	}
 	if r.Method != http.MethodGet {
 		f.writes = append(f.writes, r.Method+" "+p)
 	}
@@ -337,7 +345,11 @@ func (f *sandboxFake) serve(w http.ResponseWriter, r *http.Request) {
 			if node == "" {
 				node = "pve1"
 			}
-			out = append(out, map[string]any{"type": "qemu", "vmid": id, "node": node, "name": vm.name, "pool": vm.pool, "status": status, "tags": vm.tags})
+			row := map[string]any{"type": "qemu", "vmid": id, "node": node, "name": vm.name, "pool": vm.pool, "status": status, "tags": vm.tags}
+			if vm.template {
+				row["template"] = 1
+			}
+			out = append(out, row)
 		}
 		reply(w, out)
 	case p == "/nodes":
@@ -359,7 +371,11 @@ func (f *sandboxFake) serve(w http.ResponseWriter, r *http.Request) {
 			f.sets[seg[3]] = append(f.sets[seg[3]], entry())
 			reply(w, nil)
 		case http.MethodDelete:
-			delete(f.sets, seg[3])
+			if len(seg) == 5 { // one entry
+				f.sets[seg[3]] = slices.DeleteFunc(f.sets[seg[3]], func(e IPSet) bool { return e.CIDR == seg[4] })
+			} else {
+				delete(f.sets, seg[3])
+			}
 			reply(w, nil)
 		}
 	case p == "/cluster/firewall/groups" && r.Method == http.MethodGet:

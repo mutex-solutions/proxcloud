@@ -433,6 +433,15 @@ func (c *Client) AddClusterIPSetEntry(ctx context.Context, name, cidr string, no
 	return c.post(ctx, "/cluster/firewall/ipset/"+url.PathEscape(name), f.values(), nil)
 }
 
+// DeleteClusterIPSetEntry removes one entry, named as PVE lists it (a host without /32). Absent is success.
+func (c *Client) DeleteClusterIPSetEntry(ctx context.Context, name, cidr string) error {
+	err := c.delete(ctx, "/cluster/firewall/ipset/"+url.PathEscape(name)+"/"+url.PathEscape(cidr), nil, nil)
+	if err != nil && IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
 // DeleteClusterIPSet drops a set with its entries.
 func (c *Client) DeleteClusterIPSet(ctx context.Context, name string) error {
 	err := c.delete(ctx, "/cluster/firewall/ipset/"+url.PathEscape(name), formVals{"force": "1"}.values(), nil)

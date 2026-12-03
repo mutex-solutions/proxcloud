@@ -314,7 +314,29 @@ by sync and the charge loop.
   what they were. `SecurityGroupRuleID` fingerprints the type when a rule has
   one, and `madeOutsideAPI` counts only a type outside the table. A group's
   description is on the cache row alone (`CarrySecurityGroupDescription`, in
-  the provider's `MergeCached` and in the handler's inline sync).
+  the provider's `MergeCached` and in the handler's inline sync). A rule whose remote is a security
+  group (`memberset.go`, `remoteGroupId`): the group's members are kept in a
+  cluster IP set `<group id>-m` (comment `st:<project>:members:<group name>`)
+  and the rule's remote is `+dc/<set>`; the name is derived from a group looked
+  up in Proxmox, never taken from a request. A member is a server whose rule
+  list references the group, by the address the platform assigned to its first
+  NIC (the allocation rows, `project.MemberAddrs`: a `net0` row, never a public
+  one; for a cluster's group the reserved worker addresses). A server on a
+  DHCP zone has no such address, so the rule, the attach and the create are
+  refused there. Orders, each from a lab finding: the set is made and filled
+  before the rule (`ensureRuleRemote`), a rule goes before its set
+  (`dropUnnamedMemberSets`), a member joins the set after its server references
+  the group and leaves it before, and an address leaves every set before its
+  row is released (`PublicIPRepo.leave`, on every release path; a failure keeps
+  the row). A set changes entry by entry and is never rebuilt. A group is
+  deleted only by `DeleteSecurityGroup`, which reads every server of the
+  project under the provider's firewall lock (`Service.FirewallLock`, one
+  writer per provider, also taken by attach, detach, the rule writes and the
+  sync's pass): Proxmox deletes a group a server still references without a
+  word, and that server's node then applies no firewall change at all.
+  Project teardown removes VM references, then all rules, then the groups,
+  then the sets. The provider sync runs `ReconcileMemberSets` per project and
+  writes nothing from an incomplete read.
 - **Scheduler** (`scheduler.go`, `PickNode`) — capacity-ranked node choice with
   CPU overcommit, storage-profile node restriction, free space on the profile's
   storage (minus headroom) and free GPU slots. Memory taken on a node is the

@@ -211,9 +211,9 @@ func TestServerCreateRefusesAGroupDeletedMeanwhile(t *testing.T) {
 	fake.onClone = func() { delete(fake.groups, id) }
 	_, err = s.CreateServer(ctx, CreateServerReq{ProjectID: "p1", Name: "web", TemplateVMID: 9000, TemplateNode: "pve1",
 		Spec: ServerSpec{Slug: "s", VCPUs: 1, RAMMb: 512}, SecurityGroups: []string{id}})
-	var nf *SecurityGroupNotFoundError
-	if !errors.As(err, &nf) || nf.Ref != id {
-		t.Fatalf("create with a group deleted during the clone: %v, want the group not found", err)
+	var ce *ConflictError
+	if !errors.As(err, &ce) || !strings.Contains(ce.Msg, id+" was deleted while the server was being created") {
+		t.Fatalf("create with a group deleted during the clone: %v, want a 409 naming the group", err)
 	}
 	for vmid, vm := range fake.vms {
 		if namesGroup(vm.rules, id) {

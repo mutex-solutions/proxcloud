@@ -94,6 +94,23 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 	if err := s.refuseWorkerGroups(ctx, req.ProjectID, req.SecurityGroups); err != nil {
 		return nil, err
 	}
+	// A group whose members a rule allows takes only a server with an assigned address (memberset.go). Refused here,
+	// before the clone; the attach below looks again under the lock.
+	if req.AssignIP == nil && len(req.SecurityGroups) > 0 {
+		sets, err := s.projectMemberSets(ctx, req.ProjectID)
+		if err != nil {
+			return nil, err
+		}
+		for _, g := range req.SecurityGroups {
+			if slices.Contains(sets, MemberSetName(g)) {
+				groups, err := s.projectGroups(ctx, req.ProjectID)
+				if err != nil {
+					return nil, err
+				}
+				return nil, errMemberOnDHCP(req.Name, groups[g])
+			}
+		}
+	}
 
 	// vmid: NextID is racy by design — retry a fresh id on "already exists".
 	// The clone is made under a build name and gets req.Name in the last write before the start (building.go).
@@ -205,10 +222,10 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 	// Firewall before the first boot: a VM never runs unfiltered. Failure destroys
 	// it rather than start it open. A clone inherits the source's firewall config, so a
 	// server made from a project image starts from its groups: only the chosen ones stay. A chosen group deleted
-	// while the clone ran refuses the create (addGroupRefs).
+	// while the clone ran refuses the create (attachNewServer).
 	err = s.clearVMRules(ctx, node, vmid)
-	if err == nil && len(req.SecurityGroups) > 0 {
-		err = s.addGroupRefs(ctx, node, vmid, req.SecurityGroups...)
+	if err == nil {
+		err = s.fwLocked(ctx, func(ctx context.Context) error { return s.attachNewServer(ctx, req, node, vmid, fixedIP) })
 	}
 	if err == nil {
 		err = s.SecureVM(ctx, node, vmid)
@@ -374,6 +391,41 @@ func (r *ClusterResource) PoweredOn() bool { return r.Status == "running" || r.S
 // ErrNotInProject is ResolveVM refusing a vmid that names no VM of the project's pool. Tenant input reaches it (an attach
 // target, a load balancer member), so callers answer it as a missing server, not as a failing backend.
 var ErrNotInProject = errors.New("pve: server not in this project")
+
+// attachNewServer gives a server being created its groups, under the firewall lock. The groups were resolved before
+// the clone, which takes its time: one deleted since is refused here, because a server that names a missing group
+// stops every firewall update on its node. The server joins the members of each group a rule names.
+func (s *Service) attachNewServer(ctx context.Context, req CreateServerReq, node string, vmid int, fixedIP string) error {
+	if len(req.SecurityGroups) == 0 {
+		return nil // a load balancer's appliance: its rules are its listeners'
+	}
+	groups, err := s.projectGroups(ctx, req.ProjectID)
+	if err != nil {
+		return err
+	}
+	for _, g := range req.SecurityGroups {
+		name, owned := groups[g]
+		if !owned {
+			return conflictf("Security group %s was deleted while the server was being created", g)
+		}
+		set, named, err := s.memberSetOf(ctx, req.ProjectID, g)
+		if err != nil {
+			return err
+		}
+		if named && fixedIP == "" {
+			return errMemberOnDHCP(req.Name, name)
+		}
+		if err := s.C.AddVMGroupRule(ctx, node, vmid, g); err != nil {
+			return err
+		}
+		if named {
+			if err := s.addMember(ctx, set, fixedIP); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
 
 // ResolveVM finds a pool VM by vmid string, verifying pool membership — the
 // per-op ownership re-check (platform-is-the-PDP): a cached row names the vmid,

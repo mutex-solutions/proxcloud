@@ -532,12 +532,13 @@ func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *ex
 	// absence, so it needs no proved inventory, and the lists below no longer see it.
 	j.removeStaleBuilds(ctx, ps, p, es)
 	serverProvider := ps.ServerSyncProvider(region, p.ID, es.PVEGPUAliasOf)
+	groupProvider := ps.SecurityGroupSyncProvider(region, p.ID)
 	provs := []providers.Provider{
 		serverProvider,
 		ps.VolumeSyncProvider(region, p.ID, es.PVEVolumeProfileFunc()),
 		ps.ImageSyncProvider(region, p.ID),
 		ps.NetworkSyncProvider(region, p.ID),
-		ps.SecurityGroupSyncProvider(region, p.ID),
+		groupProvider,
 		j.floatingIPProvider(region, p.ID, es.ID),
 	}
 	if j.csiVolumes != nil {
@@ -582,6 +583,10 @@ func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *ex
 		}
 	}
 	j.reconcileIsolation(ctx, ps, p, es)
+	// Rules that allow the members of a group: each such group's set holds its members again (pve/memberset.go).
+	if err := ps.ReconcileMemberSets(ctx, p.ID, groupProvider.NamesMembers()); err != nil {
+		j.log.Warn("syncjob: security group members, no set was changed from an incomplete read; retrying on the next sync", "project", p.ID, "serviceId", es.ID, "err", err)
+	}
 	if err := ps.ShowGraphicalDisplay(ctx, p.ID); err != nil {
 		j.log.Warn("syncjob: graphical display, retrying on the next sync", "project", p.ID, "serviceId", es.ID, "err", err)
 	}

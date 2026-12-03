@@ -250,6 +250,38 @@ func TestServerSecurityGroups(t *testing.T) {
 	}
 }
 
+// TestDeleteProjectSecurityGroups: teardown empties and drops only the
+// project's own groups.
+func TestDeleteProjectSecurityGroups(t *testing.T) {
+	var calls []string
+	_, c := fakePVE(t, map[string]func(http.ResponseWriter, *http.Request){
+		"GET /api2/json/cluster/firewall/groups": func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, `{"data":[{"group":"gaaa","comment":"st:p1:default"},{"group":"gbbb","comment":"st:p2:default"},{"group":"ops","comment":"admin"}]}`)
+		},
+		// Teardown looks at the pool for a VM that still names one of the groups, and for member sets: none here.
+		"GET /api2/json/cluster/resources":      func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"data":[]}`) },
+		"GET /api2/json/cluster/firewall/ipset": func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"data":[]}`) },
+		"GET /api2/json/cluster/firewall/groups/gaaa": func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, `{"data":[{"pos":0,"type":"in","action":"ACCEPT"}]}`)
+		},
+		"DELETE /api2/json/cluster/firewall/groups/gaaa/0": func(w http.ResponseWriter, r *http.Request) {
+			calls = append(calls, "del rule gaaa 0")
+			fmt.Fprint(w, `{"data":null}`)
+		},
+		"DELETE /api2/json/cluster/firewall/groups/gaaa": func(w http.ResponseWriter, r *http.Request) {
+			calls = append(calls, "del group gaaa")
+			fmt.Fprint(w, `{"data":null}`)
+		},
+	})
+	srv := &Service{C: c, ServiceID: "svc", PoolPrefix: "pc-"}
+	if err := srv.DeleteProjectSecurityGroups(context.Background(), "p1"); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"del rule gaaa 0", "del group gaaa"}; !reflect.DeepEqual(calls, want) {
+		t.Fatalf("calls = %v, want %v", calls, want)
+	}
+}
+
 // Rule A10: no tenant group on a load balancer's VM, and the refusal is the service's own. The handler refuses the
 // row before it gets here; this test calls the service as any other caller would.
 func TestAttachSecurityGroupRefusesAnAppliance(t *testing.T) {
@@ -281,7 +313,7 @@ func TestAttachSecurityGroupRefusesAnAppliance(t *testing.T) {
 func TestListedGroupRule(t *testing.T) {
 	keys := func(r FirewallRule) []string {
 		var out []string
-		for k := range listedGroupRule("g", r) {
+		for k := range listedGroupRule("g", r, nil) {
 			out = append(out, k)
 		}
 		slices.Sort(out)
@@ -311,7 +343,7 @@ func TestListedGroupRule(t *testing.T) {
 			map[string]any{"remote_ip_prefix": "203.0.113.0/24", "local_ip_prefix": "10.0.1.5"}},
 		"forward": {FirewallRule{Type: "forward", Action: "ACCEPT", Enable: 1}, map[string]any{"direction": "forward"}},
 	} {
-		got := listedGroupRule("g", tt.rule)
+		got := listedGroupRule("g", tt.rule, nil)
 		for k, v := range tt.want {
 			if got[k] != v {
 				t.Errorf("%s: %s is listed as %v, want %v", name, k, got[k], v)
@@ -345,7 +377,7 @@ func TestListedGroupRuleOfThePlatformGroups(t *testing.T) {
 	narrowed := 0
 	for _, r := range append(defaultGroupRules("10.100.0.0/16"), worker...) {
 		r.Enable = 1
-		row := listedGroupRule("g", r)
+		row := listedGroupRule("g", r, nil)
 		want := slices.Clone(plain)
 		if r.Dest != "" {
 			narrowed++
@@ -459,7 +491,7 @@ func TestListedGroupRuleICMPType(t *testing.T) {
 		"on icmpv6":            {FirewallRule{Proto: "icmpv6", ICMPType: "echo-request"}, map[string]any{"icmp_type_name": "echo-request"}, true},
 	} {
 		tt.rule.Type, tt.rule.Action, tt.rule.Enable = "in", "ACCEPT", 1
-		row := listedGroupRule("g", tt.rule)
+		row := listedGroupRule("g", tt.rule, nil)
 		for _, k := range []string{"icmp_type_name", "icmp_type", "icmp_code"} {
 			if got, want := row[k], tt.want[k]; got != want {
 				t.Errorf("%s: %s is listed as %v, want %v", name, k, got, want)

@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/netip"
 	"path"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -778,7 +779,8 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 		} else if held {
 			return httpx.NewError(http.StatusConflict, http.StatusConflict, "This security group belongs to a Kubernetes cluster and is deleted with it")
 		}
-		// The service refuses (409, naming every server) while a VM references the group, under the lock attach takes.
+		// The service refuses (409) while a VM references the group, naming every one, or a rule of another group
+		// allows its members, under the lock an attach takes (pve.DeleteSecurityGroup).
 		return ps.DeleteSecurityGroup(ctx, proj.ID, cr.ExternalID)
 	case cloud.TypeVolume:
 		if herr := csiVolumeGuard(cr); herr != nil {
@@ -1607,6 +1609,11 @@ func pveVolumeErr(err error) *httpx.HTTPError {
 // sgRuleErr: the rule's fields come from the tenant; sgRuleFromPayload checks them first, and what only PVE refuses
 // comes back as its 400, which names what to fix and holds no address.
 func sgRuleErr(err error) *httpx.HTTPError {
+	// remoteGroupId names no group of this project: also the answer for a group of another project.
+	var notFound *pve.SecurityGroupNotFoundError
+	if errors.As(err, &notFound) {
+		return httpx.NewError(http.StatusNotFound, http.StatusNotFound, "Security group not found: "+notFound.Ref)
+	}
 	var ae *pve.APIError
 	if !errors.As(err, &ae) || ae.Status != http.StatusBadRequest || len(ae.Errors) == 0 {
 		return pveVolumeErr(err)
@@ -1991,6 +1998,7 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 			h.fail(w, herr)
 			return true
 		}
+		h.sgRemoteGroupByRow(ctx, proj, &rule)
 		refused, err := h.securityGroupLimited(ctx, proj, es, ps, "securityGroupRules", cr.ExternalID, 1, func() error {
 			return ps.SGAddRule(ctx, proj.ID, cr.ExternalID, rule)
 		})
@@ -2025,6 +2033,7 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 			h.fail(w, herr)
 			return true
 		}
+		h.sgRemoteGroupByRow(ctx, proj, &rule)
 		refused, err := h.securityGroupLimited(ctx, proj, es, ps, "securityGroupRules", cr.ExternalID, 0, func() error {
 			return ps.SGReplaceRule(ctx, proj.ID, cr.ExternalID, ruleID, rule)
 		})
@@ -2074,7 +2083,28 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 const sgEgressWarning = "Outbound traffic is always allowed: an egress rule is stored but restricts nothing"
 
 // sgRuleFields are the ADD_RULE keys a Proxmox security group rule can honour.
-var sgRuleFields = []string{"direction", "protocol", "portRangeMin", "portRangeMax", "icmpType", "icmpCode", "remoteIpPrefix", "description"}
+var sgRuleFields = []string{"direction", "protocol", "portRangeMin", "portRangeMax", "icmpType", "icmpCode", "remoteIpPrefix", "remoteGroupId", "description"}
+
+// sgGroupRef is what remoteGroupId may be: a group's id or the id of its row. Checked before the text is used for
+// anything, although no text of a request becomes a set name: the group is looked up, and the name derived from it.
+var sgGroupRef = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+
+// sgRemoteGroupByRow lets remoteGroupId be the id of the group's row, as ADD_SECURITY_GROUP takes it: the rule then
+// names the group that row stands for. Whether the group is the project's is decided against Proxmox when the rule
+// is written (pve.SGAddRule), not here.
+func (h *Handler) sgRemoteGroupByRow(ctx context.Context, proj *Project, rule *pve.FirewallRule) {
+	remote := &rule.Source
+	if rule.Type == "out" {
+		remote = &rule.Dest
+	}
+	ref := pve.RemoteGroupOf(*remote)
+	if ref == "" {
+		return
+	}
+	if g, err := h.cloud.FindByID(ctx, ref); err == nil && g != nil && g.Type == cloud.TypeSecurityGroup && g.ProjectID == proj.ID {
+		*remote = pve.RemoteGroupRef(g.ExternalID)
+	}
+}
 
 // sgProtocols are the protocols a rule takes, each with its number; a rule may give the name or the number (as
 // text), and the name is what is stored, so one protocol has one spelling in a group. They are the ones the lab
@@ -2164,7 +2194,10 @@ const sgICMPHelp = "That ICMP type cannot be written. icmpType takes 0 (echo rep
 	"(fragmentation needed). Leave both out to allow every ICMP type"
 
 // sgRuleFromPayload validates ADD_RULE data and maps it to the PVE rule. Every key it cannot honour is refused:
-// dropping one (remoteGroupId, action, log, priority) stored a wider rule than asked, e.g. a DROP as an ALLOW.
+// dropping one (action, log, priority) stored a wider rule than asked, e.g. a DROP as an ALLOW.
+//
+// remoteGroupId makes the remote the members of a security group. The rule comes back with pve.RemoteGroupRef of
+// the text given, which is not yet a group: pve.SGAddRule resolves it to a group of the project or refuses.
 func sgRuleFromPayload(data map[string]any) (pve.FirewallRule, *httpx.HTTPError) {
 	var rule pve.FirewallRule
 	var unknown []string
@@ -2180,7 +2213,7 @@ func sgRuleFromPayload(data map[string]any) (pve.FirewallRule, *httpx.HTTPError)
 		return rule, httpx.BadRequest("Unsupported rule field: " + strings.Join(unknown, ", ") + ". A rule takes " + strings.Join(sgRuleFields, ", "))
 	}
 	text := map[string]string{}
-	for _, k := range []string{"direction", "protocol", "remoteIpPrefix", "description"} {
+	for _, k := range []string{"direction", "protocol", "remoteIpPrefix", "remoteGroupId", "description"} {
 		if v := data[k]; v != nil {
 			s, ok := v.(string)
 			if !ok {
@@ -2227,6 +2260,19 @@ func sgRuleFromPayload(data map[string]any) (pve.FirewallRule, *httpx.HTTPError)
 		rule.DPort = strconv.Itoa(lo)
 	case lo != 0:
 		rule.DPort = fmt.Sprintf("%d:%d", lo, hi)
+	}
+	if group := text["remoteGroupId"]; group != "" {
+		if text["remoteIpPrefix"] != "" {
+			return rule, httpx.BadRequest("A rule takes remoteIpPrefix or remoteGroupId, not both")
+		}
+		if !sgGroupRef.MatchString(group) {
+			return rule, httpx.BadRequest("remoteGroupId must be the id of a security group of this project")
+		}
+		if rule.Type == "out" {
+			rule.Dest = pve.RemoteGroupRef(group)
+		} else {
+			rule.Source = pve.RemoteGroupRef(group)
+		}
 	}
 	if cidr := text["remoteIpPrefix"]; cidr != "" {
 		addr := netip.Addr{}

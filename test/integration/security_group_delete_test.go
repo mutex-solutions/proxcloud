@@ -40,6 +40,10 @@ func (f *groupUsersPVE) service(t *testing.T) *pve.Service {
 	mux.HandleFunc("GET /api2/json/cluster/firewall/groups/gaaa", func(w http.ResponseWriter, _ *http.Request) {
 		write(w, []any{})
 	})
+	// A delete then drops the member sets no rule names any more: none here.
+	mux.HandleFunc("GET /api2/json/cluster/firewall/ipset", func(w http.ResponseWriter, _ *http.Request) {
+		write(w, []any{})
+	})
 	mux.HandleFunc("GET /api2/json/nodes/pve1/qemu/{vmid}/firewall/rules", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
