@@ -1,0 +1,1 @@
+Throw-away file for the merge queue smoke test. Never merged.
