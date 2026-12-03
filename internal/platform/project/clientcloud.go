@@ -609,6 +609,13 @@ func externalServiceDto(es *externalservice.ExternalService) map[string]any {
 		"regions":    orEmptyMap(get("regions")),
 		"services":   orEmptyMap(get("services")),
 	}
+	// proxmox: whether the site applies firewall rules at all, as the services sync last read it (absent until it
+	// has). The consoles warn on ok false; the reason names nodes and stays with the operator.
+	if es.IsProxmox() {
+		if st, known := es.PVEFirewallEnforced(); known {
+			dto["firewallEnforced"] = map[string]any{"ok": st.OK, "at": st.At}
+		}
+	}
 	// kamaji: the curated k8s VERSION list (keys only — image ids are operator detail) feeds the
 	// client create/upgrade pickers. Config is not a secret; still expose the minimum needed.
 	if es.IsKamaji() {

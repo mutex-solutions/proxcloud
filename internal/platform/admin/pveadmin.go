@@ -819,6 +819,33 @@ func (h *Handler) proxmoxDetectStorage(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, pveDetectResponse{caps, es.PVEProposedProfiles(caps.Storages)})
 }
 
+// proxmoxFirewallSize answers how many rules and set entries the provider's datacenter firewall file holds, with the
+// line above which the operator is warned (pve.FirewallFileWarnLines). Read live: one list per group and per set.
+func (h *Handler) proxmoxFirewallSize(w http.ResponseWriter, r *http.Request) {
+	if !h.require(w, r, "admin:service:read") {
+		return
+	}
+	es, ok := h.loadServiceOr(w, r, chi.URLParam(r, "id"))
+	if !ok {
+		return
+	}
+	if !es.IsProxmox() || h.pveFor == nil {
+		httpx.WriteError(w, httpx.BadRequest("The firewall file belongs to a Proxmox VE provider"))
+		return
+	}
+	ps, err := h.pveFor(es)
+	if err != nil {
+		httpx.WriteError(w, httpx.BadRequest("Proxmox connection failed: "+err.Error()))
+		return
+	}
+	lines, err := ps.FirewallFileLines(r.Context())
+	if err != nil {
+		httpx.WriteError(w, httpx.NewError(http.StatusBadGateway, http.StatusBadGateway, "Reading the firewall file failed: "+err.Error()))
+		return
+	}
+	httpx.OK(w, map[string]int{"lines": lines, "warnAbove": pve.FirewallFileWarnLines})
+}
+
 // pveDetectResponse is the detect answer: config.capabilities as stored (detectedAt, storages: the installer reads
 // them) plus the proposal.
 type pveDetectResponse struct {

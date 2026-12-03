@@ -293,6 +293,7 @@ func (j *Job) detectProxmoxCapabilities(ctx context.Context) {
 		if _, err := j.services.DetectPVECapabilities(ctx, es, ps.C); err != nil {
 			j.log.Warn("syncjob: pve capability detection", "serviceId", es.ID, "err", err)
 		}
+		j.checkFirewallEnforced(ctx, ps, es)
 		// A project whose inventory could not be proved in this run (inventoryFailed) holds back only what deletes on
 		// the word of a list: its own rows and what follows them (syncProxmoxService), and of the provider's passes
 		// the seed sweep (a seed whose SERVER row is gone) and the sandbox pass's sweep (firewall generations no
@@ -326,6 +327,48 @@ func (j *Job) detectProxmoxCapabilities(ctx context.Context) {
 		if err := j.reconcileSandboxWorkers(ctx, ps, es, !untrusted); err != nil {
 			j.logSandboxWorkers(ctx, es, err)
 		}
+	}
+}
+
+// Audit actions of the site's firewall state: one row when a provider stops enforcing (or for another reason than
+// before), one when it enforces again.
+const (
+	auditFirewallNotEnforced = "FIREWALL_NOT_ENFORCED"
+	auditFirewallEnforced    = "FIREWALL_ENFORCED"
+)
+
+// checkFirewallEnforced reads, once per sync cycle, whether the provider's site applies firewall rules at all
+// (pve.FirewallNotEnforcing) and stores the answer as config.firewallEnforced {ok, reason, at}: the provider's page
+// and the tenant's service answer show it. A change of the answer is an ERROR line (INFO when it enforces again) and
+// one audit row; a pass that reads what the last one read writes only the time. A rule of the product's that Proxmox
+// skips is the state's warning (operator only, ok stays true): one WARN line when it changes. A site that cannot be
+// asked keeps its last state: an unreachable Proxmox is not a firewall that is off. Nothing is refused or repaired here.
+func (j *Job) checkFirewallEnforced(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) {
+	reason, warning, err := ps.C.FirewallNotEnforcing(ctx)
+	if err != nil {
+		j.log.Warn("syncjob: read the site's firewall state; the stored state stays", "serviceId", es.ID, "err", err)
+		return
+	}
+	now := j.now()
+	next := externalservice.PVEFirewallEnforced{OK: reason == "", Reason: reason, Warning: warning, At: now}
+	prev, known := es.PVEFirewallEnforced()
+	if err := j.services.SetPVEFirewallEnforced(ctx, es.ID, next); err != nil {
+		j.log.Error("syncjob: save the site's firewall state", "serviceId", es.ID, "err", err)
+		return // not announced: the next pass still sees the change
+	}
+	if warning != "" && warning != prev.Warning {
+		j.log.Warn("proxmox firewall skips a rule of this product: a rule names an IP set that is gone",
+			"serviceId", es.ID, "service", es.Name, "warning", warning)
+	}
+	switch {
+	case known && prev.OK == next.OK && prev.Reason == next.Reason, !known && next.OK:
+	case !next.OK:
+		j.log.Error("proxmox firewall not enforcing: security groups, address filters and tenant isolation are not applied on this provider",
+			"alert", "pve_firewall_not_enforced", "serviceId", es.ID, "service", es.Name, "reason", reason)
+		j.providerAudit(es, auditFirewallNotEnforced, audit.OutcomeFailure, reason, now)
+	default:
+		j.log.Info("proxmox firewall enforcing again", "serviceId", es.ID, "service", es.Name, "was", prev.Reason)
+		j.providerAudit(es, auditFirewallEnforced, audit.OutcomeSuccess, "", now)
 	}
 }
 
