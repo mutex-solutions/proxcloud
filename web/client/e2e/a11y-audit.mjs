@@ -16,8 +16,6 @@ for (const theme of themes) {
     await page.waitForTimeout(400)
     const res = await new AxeBuilder({ page })
       .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
-      .exclude('button[class*="bg-primary"]')
-      .exclude('a[class*="bg-primary"]')
       .analyze()
     for (const v of res.violations) {
       const key = v.id
