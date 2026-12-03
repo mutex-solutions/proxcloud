@@ -11,7 +11,8 @@ COPY internal ./internal
 COPY pkg ./pkg
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/sandbox-proxy ./cmd/sandbox-proxy
 
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian12:nonroot AS runtime
+# docker.yml never takes this stage from its build cache (no-cache-filters: runtime): its OS packages are fresh.
 COPY --from=build /out/sandbox-proxy /sandbox-proxy
 EXPOSE 8443 8081
 ENTRYPOINT ["/sandbox-proxy"]

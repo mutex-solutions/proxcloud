@@ -53,6 +53,8 @@ type Handler struct {
 	forecaster billing.Forecaster
 	// billingMover wraps a move to another paying profile (billing_move.go; nil = the write alone).
 	billingMover BillingMover
+	// orgMover wraps an operator's change of the profile an organization pays with (billing_move.go; nil = the write alone).
+	orgMover OrganizationMover
 	// metadata reads the admin-configured instanceMetadataOption collection for the create-form
 	// metadata panel.
 	metadata *InstanceMetadataReader

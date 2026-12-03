@@ -100,7 +100,7 @@ class BaseTests(unittest.TestCase):
                 SCAN.inspect_json("fixture", ["--raw"], 999999999)
 
     SUMMARY = ("Blocking HIGH/CRITICAL: 1; tracked without fix (non-blocking until 2027-03-12): 0; "
-               "owner-approved VEX CVE-2025-47273 (expires 2026-12-31): 0; image OS EOL: False\n")
+               "owner-approved VEX (expires 2026-12-31): 0; image OS EOL: False\n")
 
     def scan_fixture(self, scan_rc=0, gate_rc=0, timeout=False, gate_output=SUMMARY):
         calls = []

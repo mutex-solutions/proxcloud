@@ -105,7 +105,10 @@ type Handler struct {
 	sandboxGates func(ctx context.Context, es *externalservice.ExternalService) []sandbox.Gate
 	// functionGate is what the gate of a sandbox provider's functions block reads beside the scheduler
 	// (SetFunctionGate; unset = functions cannot be switched on).
-	functionGate         FunctionGate
+	functionGate FunctionGate
+	// lowerFunctionFloors stamps the moment a save lowers the floor of a provider's running functions
+	// (SetFunctionFloors; nil = not stamped: their idle stops are then dated by their last activity alone).
+	lowerFunctionFloors  func(ctx context.Context, providerID string, was, next sandbox.FunctionsConfig) error
 	seedArtifacts        *pve.SeedArtifactRepo // secret-free operator cleanup status
 	pveIncidents         chi.Router            // operator-only DB observation reads; nil until explicitly wired
 	mailOutbox           mailOutboxReader
@@ -209,6 +212,9 @@ type ProjectCloudOps struct {
 	// BillingMove wraps the write of a project update that may change who pays for it (project.BillingMover).
 	// nil → the write alone.
 	BillingMove func(ctx context.Context, projectID string, write func(ctx context.Context) error) error
+	// MoveOrganization wraps the write of an organization update that changes the profile it pays with
+	// (project.Handler.MoveOrganizationBilling): its projects with no profile of their own move with it. nil → the write alone.
+	MoveOrganization func(ctx context.Context, orgID, profileID string, write func(ctx context.Context) error) error
 }
 
 // SetProjectCloudOps wires the live project-cloud legs (cmd/api only).

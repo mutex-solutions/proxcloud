@@ -64,8 +64,11 @@ same PR as the code.
    [c4-code.md](c4-code.md)) **must, in the same PR:**
    - update the affected diagram(s) and table rows, including the status column
      (a Planned element that ships becomes Implemented), and
-   - append an entry to [CHANGELOG.md](CHANGELOG.md) with the date, the PR number,
-     what changed, **why** it changed, and which files were touched.
+   - write an entry with the date, the PR number, what changed, **why** it
+     changed, and which files were touched, as a fragment of its own,
+     `changelog.d/<slug>.md` in this folder. The PR never edits
+     [CHANGELOG.md](CHANGELOG.md): the release pull request joins the fragments
+     into it ([change log fragments](../../ci-release.md#change-log-fragments)).
 2. **PRs that do not affect the architecture** (bug fixes inside a component,
    UI-only changes, tests, docs, dependency bumps) tick *No architecture impact*
    in the [PR template](../../../.github/pull_request_template.md) and give a
@@ -79,7 +82,9 @@ same PR as the code.
 
 ## Changelog entry format
 
-Newest entries go on top of [CHANGELOG.md](CHANGELOG.md).
+One entry per fragment, `changelog.d/<slug>.md`. The release puts the fragments on
+top of [CHANGELOG.md](CHANGELOG.md), newest date first. A fragment holds no other
+`#` or `##` heading; `###` inside the entry is fine.
 
 ```markdown
 ## YYYY-MM-DD: PR #NN <short title>

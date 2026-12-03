@@ -34,6 +34,71 @@ def read_yaml(relative_path):
     return yaml.safe_load((ROOT / relative_path).read_text(encoding="utf-8"))
 
 
+def nightly_run(conclusion="failure", attempt=1, run_id=4711):
+    return {"id": run_id, "conclusion": conclusion, "run_attempt": attempt, "created_at": "2026-12-04T19:41:00Z",
+            "html_url": "https://github.com/o/r/actions/runs/%d" % run_id}
+
+
+def comment(body, association="MEMBER", user_type="User"):
+    return {"body": body, "author_association": association, "user": {"type": user_type}}
+
+
+class NightlyGateTests(unittest.TestCase):
+    def test_a_green_first_attempt_passes_without_reading_comments(self):
+        get = mock.Mock(return_value={"workflow_runs": [nightly_run("success")]})
+        self.assertIsNone(policy.check_nightly("o/r", get))
+        get.assert_called_once_with(
+            "/repos/o/r/actions/workflows/test.yml/runs?branch=main&event=schedule&status=completed&per_page=1")
+
+    def test_a_red_or_rerun_night_needs_a_verdict_that_names_it(self):
+        verdict = "triage-verdict: 4711 mirror: the package step failed three times, no test ran"
+        for run in (nightly_run("failure"), nightly_run("cancelled"), nightly_run("timed_out"),
+                    nightly_run("success", attempt=2)):  # a rerun that turned green is not a verdict
+            with self.subTest(conclusion=run["conclusion"], attempt=run["run_attempt"]):
+                self.assertIn("no triage verdict names it", policy.nightly_verdict(run, []))
+                self.assertIsNone(policy.nightly_verdict(run, [comment("Looked at it.\n" + verdict)]))
+        run = nightly_run()
+        for refused in (comment(verdict, association="CONTRIBUTOR"), comment(verdict, association="NONE"),
+                        comment(verdict, user_type="Bot"),
+                        comment("triage-verdict: 4712 another run"),         # names another run
+                        comment("triage-verdict: 4711"),                     # no verdict after the id
+                        comment("> " + verdict),                             # a quote of someone's verdict
+                        comment("see `triage-verdict: 4711 x` in the issue"),  # not at the start of a line
+                        comment("triage-verdict: 47110 a longer id")):
+            with self.subTest(body=refused["body"], who=refused["author_association"]):
+                self.assertIsNotNone(policy.nightly_verdict(run, [refused]))
+        self.assertIn("no scheduled run", policy.nightly_verdict(None, []))
+
+    def test_comments_are_read_since_the_run_on_every_page(self):
+        pages = {1: [comment("x")] * 100, 2: [comment("triage-verdict: 4711 test defect, fixed in #700")]}
+        calls = []
+
+        def get(path):
+            calls.append(path)
+            if "/actions/" in path:
+                return {"workflow_runs": [nightly_run()]}
+            return pages[int(path.rsplit("page=", 1)[1])]
+
+        self.assertIsNone(policy.check_nightly("o/r", get))
+        self.assertEqual(calls[1:], ["/repos/o/r/issues/comments?since=2026-12-04T19%3A41%3A00Z&per_page=100&page=1",
+                                     "/repos/o/r/issues/comments?since=2026-12-04T19%3A41%3A00Z&per_page=100&page=2"])
+        self.assertIn("no scheduled run", policy.check_nightly("o/r", lambda path: {"workflow_runs": []}))
+
+    def test_main_fails_closed(self):
+        for result, code in ((None, 0), ("red", 1)):
+            with mock.patch.object(policy, "check_nightly", return_value=result), \
+                    mock.patch.object(policy.sys, "argv", ["release_policy.py", "nightly"]), \
+                    mock.patch.dict(policy.os.environ, {"GITHUB_REPOSITORY": "o/r"}), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(policy.main(), code)
+        with mock.patch.object(policy, "github_get", side_effect=OSError("network")), \
+                mock.patch.object(policy.sys, "argv", ["release_policy.py", "nightly"]), \
+                mock.patch.dict(policy.os.environ, {"GITHUB_REPOSITORY": "o/r", "GH_TOKEN": "t"}), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(policy.main(), 1)
+        self.assertIn("could not be read", err.getvalue())
+
+
 class ReleasePolicyTests(unittest.TestCase):
     def test_stable_is_explicitly_latest_not_prerelease(self):
         for tag in ("v0.4.0", "v1.2.3", "v10.20.30"):
@@ -128,8 +193,8 @@ class ReleaseContractTests(unittest.TestCase):
     def test_chart_images_and_installer_pin_exact_same_stable_release(self):
         chart = read_yaml("deploy/charts/proxcloud/Chart.yaml")
         versions = read_yaml("installer/playbooks/group_vars/all/versions.yml")["pc_versions"]
-        self.assertEqual(chart["version"], "0.12.0")
-        self.assertEqual(chart["appVersion"], "v0.12.0")
+        self.assertEqual(chart["version"], "0.13.0")
+        self.assertEqual(chart["appVersion"], "v0.13.0")
         self.assertEqual(versions["proxcloud"], chart["appVersion"])
         pinned = policy.release_policy(versions["proxcloud"])
         self.assertEqual(pinned["version"], chart["version"])
@@ -149,7 +214,7 @@ class ReleaseContractTests(unittest.TestCase):
     def test_managed_chart_versions_stay_independent(self):
         self.assertEqual(read_yaml("deploy/charts/database-cluster/Chart.yaml")["version"], "0.5.2")
         self.assertEqual(read_yaml("deploy/charts/proxmox-kamaji-cluster/Chart.yaml")["version"], "0.1.20")
-        self.assertEqual(read_yaml("deploy/charts/proxcloud-sandbox/Chart.yaml")["version"], "0.2.1")
+        self.assertEqual(read_yaml("deploy/charts/proxcloud-sandbox/Chart.yaml")["version"], "0.2.2")
 
     def test_charts_readme_names_the_source_versions(self):
         # deploy/charts/README.md's "current source versions" sentence is the operator's reading of Chart.yaml.
@@ -171,7 +236,7 @@ class ReleaseContractTests(unittest.TestCase):
     def test_image_and_app_chart_publication_validate_before_effects(self):
         build = read_yaml(".github/workflows/docker.yml")["jobs"]["build"]["steps"]
         compute = next(step for step in build if step.get("id") == "meta")
-        push = next(step for step in build if step.get("name") == "Build and push")
+        push = next(step for step in build if step.get("name") == "Build")
         self.assertLess(build.index(compute), build.index(push))
         self.assertIn('if [ "$GITHUB_REF_TYPE" = "tag" ]; then', compute["run"])
         self.assertIn('python3 .github/scripts/release_policy.py >> "$GITHUB_OUTPUT"', compute["run"])
@@ -189,11 +254,49 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertIn('--app-version "$RELEASE_TAG"', package["run"])
         self.assertNotIn("${{", package["run"])
 
+    def test_images_are_fresh_and_scanned_before_the_push(self):
+        # A cached `RUN apk upgrade` layer shipped fixed OpenSSL CVEs in v0.13.0-rc.1 that security-scan.yml, built
+        # without the cache, never saw: the final stage is never cached, and what is pushed passed the same gate.
+        ci_changes = load_module("ci_changes", ".github/scripts/ci_changes.py")
+        build = read_yaml(".github/workflows/docker.yml")["jobs"]["build"]
+        steps, names = build["steps"], [step.get("name") for step in build["steps"]]
+        image = steps[names.index("Build")]["with"]
+        self.assertEqual((image["pull"], image["no-cache-filters"], image["load"]), (True, "runtime", True))
+        self.assertNotIn("push", image)
+        published = {dockerfile for dockerfile, _, _, name in ci_changes.IMAGES.values() if name}
+        self.assertEqual(len(published), 4)  # web/Dockerfile builds both consoles
+        for dockerfile in published:
+            froms = re.findall(r"^FROM (.+)$", (ROOT / dockerfile).read_text(encoding="utf-8"), re.MULTILINE)
+            self.assertTrue(froms[-1].endswith(" AS runtime"), dockerfile)
+        # The Trivy release and the commands of security-scan.yml, the scanned image ID, then login and push.
+        scan_workflow = read_yaml(".github/workflows/security-scan.yml")
+        trivy = lambda env: {k: v for k, v in env.items() if k.startswith("TRIVY_")}
+        self.assertEqual(len(trivy(build["env"])), 4)
+        self.assertEqual(trivy(build["env"]), trivy(scan_workflow["env"]))
+        reference = {step.get("name"): step.get("run") for step in scan_workflow["jobs"]["scan"]["steps"]}
+        for name in ("Download and verify official Trivy release before extracting binary",
+                     "Download fresh vulnerability database"):
+            self.assertEqual(steps[names.index(name)]["run"], reference[name])
+        scan = "Scan actual local image including unfixed vulnerabilities"
+        self.assertEqual(steps[names.index(scan)]["run"].replace('"$LOCAL_IMAGE"', '"security-scan:${SOURCE_SHA}"'),
+                         reference[scan])
+        gate = "Fail closed on malformed reports, stale DB, EOL, or fixable HIGH/CRITICAL"
+        self.assertIn('--expected-image-id "$(<result/image-id.txt)" result/scan.json', steps[names.index(gate)]["run"])
+        self.assertNotIn("if", steps[names.index(gate)])
+        login, push = names.index("Log in to ghcr.io"), names.index("Push the scanned image")
+        self.assertLess(names.index("Build"), names.index(scan))
+        self.assertLess(names.index(scan), names.index(gate))
+        self.assertLess(names.index(gate), login)
+        self.assertLess(login, push)
+        self.assertEqual(steps[push]["run"], 'docker push "$LOCAL_IMAGE"')
+
     def test_images_and_release_wait_for_the_bom_gate(self):
         jobs = read_yaml(".github/workflows/docker.yml")["jobs"]
         gate = jobs["bom-verify"]
         self.assertNotIn("if", gate)  # a skipped job would skip the build that needs it
-        self.assertEqual(gate["permissions"], {"contents": "read"})
+        # Read-only: the reads beyond contents are the nightly gate's (runs, issue and pull request comments).
+        self.assertEqual(gate["permissions"], {"contents": "read", "actions": "read", "issues": "read",
+                                               "pull-requests": "read"})
         step = next(s for s in gate["steps"] if s.get("run") == "python3 .github/scripts/bom_verify.py --release")
         self.assertEqual(step["if"], "github.ref_type == 'tag'")
         # The BOMs of earlier releases, which the images embed for the platforms those releases installed.
@@ -201,7 +304,7 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertEqual(previous["if"], "github.ref_type == 'tag'")
         self.assertIn('bom_verify.py --release --bom "$bom"', previous["run"])
         self.assertIn("bom-verify", jobs["build"]["needs"])
-        self.assertEqual(jobs["release"]["needs"], "build")
+        self.assertEqual(jobs["release"]["needs"], ["changes", "build"])
         self.assertNotIn("secrets.", str(gate))
         # helm.yml is a separate workflow: its app chart publication runs the same gate before it logs in or pushes.
         publish = read_yaml(".github/workflows/helm.yml")["jobs"]["publish"]["steps"]
@@ -211,6 +314,22 @@ class ReleaseContractTests(unittest.TestCase):
             later = next(s for s in publish if s.get("name") == name)
             self.assertLess(publish.index(chart_gate), publish.index(later))
         self.assertIn("helm push", later["run"])
+
+    def test_a_tag_waits_for_a_green_or_triaged_nightly(self):
+        # docker.yml's bom-verify job (which every image build and the Release wait for) and helm.yml's chart
+        # publication refuse a tag while the newest nightly run is red without a triage verdict.
+        nightly = "python3 .github/scripts/release_policy.py nightly"
+        gate = read_yaml(".github/workflows/docker.yml")["jobs"]["bom-verify"]["steps"]
+        step = next(s for s in gate if s.get("run") == nightly)
+        self.assertEqual(step["if"], "github.ref_type == 'tag'")
+        self.assertEqual(step["env"], {"GH_TOKEN": "${{ github.token }}"})
+        publish = read_yaml(".github/workflows/helm.yml")["jobs"]
+        steps = publish["publish"]["steps"]
+        chart_step = next(s for s in steps if s.get("run") == nightly)
+        self.assertNotIn("if", chart_step)
+        self.assertLess(steps.index(chart_step), steps.index(next(s for s in steps if s.get("name") == "ghcr login")))
+        for name in ("actions", "issues", "pull-requests"):
+            self.assertEqual(publish["publish"]["permissions"][name], "read")
 
     def test_release_job_uses_validated_environment_and_array_flags(self):
         workflow = read_yaml(".github/workflows/docker.yml")

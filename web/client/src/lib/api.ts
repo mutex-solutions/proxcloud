@@ -16,11 +16,14 @@ export class ApiError extends Error {
   status: number
   code: number
   details?: unknown
-  constructor(status: number, code: number, message: string, details?: unknown) {
+  // The answer's headers, when it came from the API (the Retry-After of a 409).
+  headers?: Headers
+  constructor(status: number, code: number, message: string, details?: unknown, headers?: Headers) {
     super(message)
     this.status = status
     this.code = code
     this.details = details
+    this.headers = headers
   }
 }
 
@@ -144,9 +147,9 @@ export async function apiFetchEnvelope<T = unknown>(path: string, opts: ReqOpts 
   }
   if (env.errors) {
     if (resp.status === 403 && env.errors.message?.startsWith("sso_")) ssoRefusalHandler(env.errors.message)
-    throw new ApiError(resp.status, env.errors.code, env.errors.message, env.errors.details)
+    throw new ApiError(resp.status, env.errors.code, env.errors.message, env.errors.details, resp.headers)
   }
-  if (!resp.ok) throw new ApiError(resp.status, resp.status, resp.statusText)
+  if (!resp.ok) throw new ApiError(resp.status, resp.status, resp.statusText, undefined, resp.headers)
   // raw (non-enveloped) JSON endpoints: treat the whole payload as data
   if (env.data === undefined && !("paging" in env)) return { data: env as unknown as T }
   return env

@@ -1454,3 +1454,210 @@ func TestFunctionSyncRestoresAndSweeps(t *testing.T) {
 		t.Fatalf("namespaces after the sweep: %v, want %v", left, want)
 	}
 }
+
+// F2-a of the rc.1 drill: the wake route does not wait for the release gates when its verdict is a stale "they
+// hold" (a wake after an idle minute: the drill's cold start spent 1.85 s of 6.9 s there). Ten cold starts, each
+// after an idle minute, with the check of the gates never answered while the wake runs: each wake answers 200 and
+// starts one instance, and the check runs beside it. Once a check refuses, wakes are refused, and a stale refusal
+// is checked again before a wake goes through.
+func TestFunctionWakeDoesNotWaitForTheGates(t *testing.T) {
+	e := newFnEnv(t)
+	id := e.ready(`{"name":"api","image":"nginx:1"}`) // its create and rollout leave a verdict that held
+	p := newGateProbe(t)
+	e.h.SetSandboxGates(p.check)
+	// minute sets the verdict's age past its TTL: the minute the function was idle.
+	minute := func() {
+		e.h.gateMu.Lock()
+		defer e.h.gateMu.Unlock()
+		v := e.h.gateCache["svc"]
+		v.at = v.at.Add(-sandboxGateTTL - time.Second)
+		e.h.gateCache["svc"] = v
+	}
+	wake := func(why string) (chan int, time.Time) {
+		done := make(chan int, 1)
+		start := time.Now()
+		go func() {
+			code, _ := e.proxyRaw(fnWakeToken, id+"/wake", "")
+			done <- code
+		}()
+		return done, start
+	}
+	answered := func(why string, done chan int) int {
+		t.Helper()
+		select {
+		case code := <-done:
+			return code
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: the wake waited for the release gates", why)
+			return 0
+		}
+	}
+	settled := func(why string) gateVerdict {
+		t.Helper()
+		for range 500 {
+			e.h.gateMu.Lock()
+			v := e.h.gateCache["svc"]
+			e.h.gateMu.Unlock()
+			if v.refreshing.IsZero() && time.Since(v.at) < sandboxGateTTL {
+				return v
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("%s: the background check left no new verdict", why)
+		return gateVerdict{}
+	}
+
+	var took []time.Duration
+	for round := range 10 {
+		e.asleep(id)
+		minute()
+		done, start := wake("a cold start")
+		if code := answered("a cold start", done); code != 200 {
+			t.Fatalf("round %d: wake %d", round, code)
+		}
+		took = append(took, time.Since(start))
+		if fn := e.fn(id); fn.Instances != 1 || e.cluster.replicas("fn-p", id) != 1 {
+			t.Fatalf("round %d: the wake did not start one instance: %+v", round, fn)
+		}
+		p.next(t, "a cold start") <- nil // the check that ran beside the wake
+		settled("a cold start")
+	}
+	slices.Sort(took)
+	t.Logf("wake route on a cold start after an idle minute, the gate check unanswered: p50 %v, max %v", took[len(took)/2], took[len(took)-1])
+
+	// The check beside a wake refuses: the next wakes are refused at once, from the verdict.
+	e.asleep(id)
+	minute()
+	done, _ := wake("a cold start")
+	if code := answered("a cold start", done); code != 200 {
+		t.Fatal(code)
+	}
+	p.next(t, "a cold start") <- errors.New("a machine is not fenced")
+	if v := settled("a refusal"); v.err == nil {
+		t.Fatal("the refusal was not kept")
+	}
+	e.asleep(id)
+	done, _ = wake("a wake on a refusal")
+	if code := answered("a wake on a refusal", done); code != 503 {
+		t.Fatalf("a wake on a fresh refusal: %d, want 503", code)
+	}
+	p.none(t, "a wake on a fresh refusal")
+	// A stale refusal: the wake waits for its own check, and goes through when the gates hold again.
+	minute()
+	done, _ = wake("a wake on a stale refusal")
+	check := p.next(t, "a wake on a stale refusal")
+	select {
+	case code := <-done:
+		t.Fatalf("a wake on a stale refusal answered %d before its check did", code)
+	case <-time.After(100 * time.Millisecond):
+	}
+	check <- nil
+	if code := answered("a wake on a stale refusal", done); code != 200 {
+		t.Fatalf("a wake once the gates hold again: %d", code)
+	}
+}
+
+// F2-b of the rc.1 drill: a function its floor held runs, idle or not, until the floor is lowered. The idle stop that
+// follows ends its interval at the lowering, not at its last activity plus its idle time (here 55 minutes before):
+// for the tenant's minInstances and for the location's floor (the operator's save). A later interval is not moved.
+func TestFunctionFloorLoweredDatesTheIdleStop(t *testing.T) {
+	e := newFnEnv(t)
+	id := e.ready(`{"name":"api","image":"nginx:1","minInstances":1,"idleSeconds":300}`)
+	// timeline backdates the interval the function is in: running and serving since started ago, its last activity
+	// active ago, and a lowering of its floor (if any) lowered ago.
+	timeline := func(started, active, lowered time.Duration) {
+		t.Helper()
+		now := time.Now().UTC()
+		set := pgdoc.M{"runningSince": now.Add(-started), "readyAt": now.Add(-started), "lastActiveAt": now.Add(-active)}
+		if lowered > 0 {
+			set["floorLoweredAt"] = now.Add(-lowered)
+		}
+		if _, err := e.h.fns.SetByID(e.ctx, id, set, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held := func(why string) {
+		t.Helper()
+		timeline(2*time.Hour, time.Hour, 0)
+		e.reap()
+		if fn := e.fn(id); fn.Instances != 1 {
+			t.Fatalf("%s: the floor did not hold it: %+v", why, fn)
+		}
+	}
+	// endsAt runs the reaper and checks that the interval ended at the lowering (the record, its ended interval, the
+	// row the meter reads), which is on record within [from, to].
+	endsAt := func(why string, from, to time.Time) {
+		t.Helper()
+		before := e.fn(id)
+		lowered := before.FloorLoweredAt
+		if lowered == nil || lowered.Before(from) || lowered.After(to) {
+			t.Fatalf("%s: the lowering is on record at %v, want between %v and %v", why, lowered, from, to)
+		}
+		e.reap()
+		fn := e.fn(id)
+		if fn.Instances != 0 || fn.StoppedAt == nil || !fn.StoppedAt.Equal(*lowered) {
+			t.Fatalf("%s: stopped at %v, want the lowering %v, not %v (its last activity plus its idle time)", why, fn.StoppedAt, lowered, before.LastActiveAt.Add(300*time.Second))
+		}
+		if last := fn.Ended[len(fn.Ended)-1]; !last.From.Equal(*before.RunningSince) || !last.To.Equal(*lowered) {
+			t.Fatalf("%s: the ended interval: %+v, want %v to %v", why, last, before.RunningSince, lowered)
+		}
+		if row := e.row(id); row.Data["stoppedAt"] != lowered.Format(time.RFC3339) {
+			t.Fatalf("%s: the row says stopped at %v, want %v", why, row.Data["stoppedAt"], lowered.Format(time.RFC3339))
+		}
+	}
+
+	// The tenant lowers the function's floor.
+	held("minInstances 1")
+	from := time.Now().UTC()
+	if code, _ := e.call("owner-p", "PATCH", "/project/p/functions/"+id, `{"minInstances":0}`); code != 200 {
+		t.Fatal(code)
+	}
+	endsAt("minInstances lowered", from, time.Now().UTC())
+	stamp := *e.fn(id).FloorLoweredAt
+	if code, _ := e.call("owner-p", "PATCH", "/project/p/functions/"+id, `{"minInstances":0,"idleSeconds":120}`); code != 200 {
+		t.Fatal(code)
+	}
+	if fn := e.fn(id); !fn.FloorLoweredAt.Equal(stamp) {
+		t.Fatalf("an update that lowers no floor stamped one: %v", fn.FloorLoweredAt)
+	}
+
+	// A later interval (woken after the lowering) ends at its last activity plus its idle time: the lowering is
+	// older than its start.
+	if code := e.proxy(fnWakeToken, id+"/wake", ""); code != 200 {
+		t.Fatal(code)
+	}
+	timeline(2*time.Hour, time.Hour, 3*time.Hour)
+	active := *e.fn(id).LastActiveAt
+	e.reap()
+	if fn := e.fn(id); fn.Instances != 0 || fn.StoppedAt == nil || !fn.StoppedAt.Equal(active.Add(120*time.Second)) {
+		t.Fatalf("a later idle stop: stopped at %v, want %v", fn.StoppedAt, active.Add(120*time.Second))
+	}
+
+	// The operator's floor: the location keeps every function at one instance, then no longer.
+	stamp = *e.fn(id).FloorLoweredAt
+	was := e.fs().Config()
+	e.provider(externalservice.StatusPublic, map[string]any{"enabled": true, "maxMinInstances": 1, "maxFunctions": 3, "minInstances": 1})
+	e.reap() // raised to the location's floor
+	held("the location's floor")
+	floor := e.fs().Config()
+	if err := e.h.LowerFunctionFloors(e.ctx, "svc", was, floor); err != nil { // raised: nothing to stamp
+		t.Fatal(err)
+	}
+	if fn := e.fn(id); !fn.FloorLoweredAt.Equal(stamp) {
+		t.Fatalf("a raised floor stamped a lowering: %v", fn.FloorLoweredAt)
+	}
+	// A save that keeps the floor (any other field of the block): a stamp would date a stop that is due already
+	// later than its idle time, and bill the minutes in between.
+	if err := e.h.LowerFunctionFloors(e.ctx, "svc", floor, floor); err != nil {
+		t.Fatal(err)
+	}
+	if fn := e.fn(id); !fn.FloorLoweredAt.Equal(stamp) {
+		t.Fatalf("a save that kept the floor stamped a lowering: %v", fn.FloorLoweredAt)
+	}
+	from = time.Now().UTC()
+	e.provider(externalservice.StatusPublic, fnBlock())
+	if err := e.h.LowerFunctionFloors(e.ctx, "svc", floor, e.fs().Config()); err != nil {
+		t.Fatal(err)
+	}
+	endsAt("the location's floor lowered", from, time.Now().UTC())
+}

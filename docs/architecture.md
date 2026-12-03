@@ -170,7 +170,8 @@ flowchart LR
   credentialed with a bearer token) and answers `OPTIONS` preflight with `204`
   **before** auth runs, so preflight never 401s. Allowed origins are derived from
   the configured UI/admin base URLs plus an optional `PROXCLOUD_CORS_ALLOWED_ORIGINS`
-  list.
+  list. `Retry-After` and `Idempotency-Replayed` are named in `Access-Control-Expose-Headers`, so a
+  console on another host can read them.
 - **Body cap** (`internal/server/limits.go`) — a request body over its route's cap is answered `413` before
   anything reads it; it sits before auth because a signed request's body is read to verify it. 1 MiB by default,
   with the routes that take more listed in `bodyLimits` (uploads, the operator surfaces).

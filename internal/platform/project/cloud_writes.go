@@ -933,7 +933,7 @@ func (h *Handler) cloudAction(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// sandbox actions (EXEC, GET_LOGS, SET_TIMEOUT, REFRESH), against the sandbox's own service.
+	// sandbox actions (EXEC, GET_LOGS, SET_TIMEOUT, SET_NETWORK, REFRESH), against the sandbox's own service.
 	if cr.Type == cloud.TypeSandbox {
 		if es, err := h.esSvc.Get(r.Context(), svcID); err == nil && es != nil {
 			if audited(func(w http.ResponseWriter) bool { return h.sandboxAction(w, r, proj, es, cr, req.Action, req.Data) }) {

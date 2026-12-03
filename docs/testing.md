@@ -86,6 +86,19 @@ Each frontend has `npm run build`, `npm run lint` and Playwright scripts; use
 checks runtime errors. It does **not** prove authenticated client/admin workflows,
 external IdP setup, payment delivery or PVE resource lifecycle.
 
+The local Playwright suites (`test:e2e`, `test:a11y`, `shots`) run against the mock
+app (`npm run dev:mock`). The screenshot and axe matrices open every entry of
+`e2e/routes.ts`, the route manifest of each console. `e2e/route-manifest.spec.ts`
+holds that manifest to `src/App.tsx`: every `<Route path>` needs an entry (with mock
+fixture ids for its parameters), every entry must end on the path it names, and no
+page may show `data is undefined` (a query the mock does not answer). A route that
+redirects on purpose gets an entry with `redirectsTo`, and the matrices skip it. Add
+the entry, and a mock handler for any new endpoint, in the PR that adds the route:
+
+```sh
+npx playwright test e2e/route-manifest.spec.ts   # in web/client and web/admin
+```
+
 The hosted installer job runs its unit checks and Ansible `--syntax-check`, not an
 installation against a real site. Image-network regressions are safe to run locally:
 
