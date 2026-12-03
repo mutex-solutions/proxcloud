@@ -137,6 +137,12 @@ func (h *Handler) view(r *http.Request, p *Provider) (*providerView, error) {
 	if v.GroupRoleMap == nil {
 		v.GroupRoleMap = map[string]string{}
 	}
+	// A project deleted or moved since is not shown, so a save of what the page shows is not refused for it.
+	if len(p.DefaultProjectIDs) > 0 {
+		if v.DefaultProjectIDs, err = h.svc.orgs.ProjectIDsInOrg(r.Context(), p.OrganizationID, p.DefaultProjectIDs); err != nil {
+			return nil, err
+		}
+	}
 	if v.DefaultProjectIDs == nil {
 		v.DefaultProjectIDs = []string{}
 	}

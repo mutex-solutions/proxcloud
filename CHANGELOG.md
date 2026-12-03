@@ -9,15 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Tests: the axe checks of the Managed services, Platform setup and Functions pages now cover primary buttons**
-  (`web/admin/e2e/{platform,platform-sandboxes,platform-functions,setup}.spec.ts`, `web/client/e2e/functions.spec.ts`,
-  `web/client/e2e/a11y-audit.mjs`; tests only, no product code). #575 made primary buttons near-black on Blaze Orange
-  and took the old white-on-orange exception out of both `e2e/a11y.spec.ts`. Six other axe helpers still excluded
-  `button[class*="bg-primary"]`, and five of them also excluded `a[class*="bg-primary"]`. As a result, those pages
-  could get a contrast regression on a primary button and the tests would not catch it. Those exclusions are gone.
-  The specs pass as they are (14 client tests and 83 operator tests). With the primary text set back to white, 2
-  client tests and 30 operator tests now fail on `color-contrast`. Before this change, all of them passed.
-
 - **The platform BOM on `main` is `0.14.0-dev`, and the build carries the BOM of `0.13.0`**
   (`deploy/platform/platform-bom.yaml`, `deploy/platform/previous/0.13.0.yaml`, sha256
   `f91f03580b9d6b881f13c90b468eb5026ac4c7badaa3f402dca2a8b5d6e69d88`, the file of the tag byte for byte). The
@@ -31,6 +22,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   both placements, and `TestFunctionsNeedTheChartThisBuildPins` that it, `0.13.0-rc.2` and `0.13.0-rc.1` are the
   three kept BOMs under which `spec.sandbox.functions` is taken (placement `shared`). No move to that BOM and no apply
   on such a platform was run on a lab by this change.
+
+- **CI: the guest tests run on every pull request again, and `disarm.yml` runs on `pull_request`** (#643,
+  `.github/workflows/disarm.yml`, `.github/scripts/ci_changes.py`, `.github/scripts/tests/test_ci_{changes,gates}.py`;
+  no product code). #629 ran the nine real-guest load balancer tests (`go-guest`) on a pull request only when it
+  touched the load balancer's files, which the owner accepted only together with the merge queue. The queue is not on:
+  `disarm.yml` used `pull_request_target`, which GitHub restricts on public repositories by default, so it never
+  started. On a pull request `go-guest` now runs whenever `go-test` does, and on a release pull request; the path list
+  stays in `ci_changes.py` (`LB_GUEST_PATHS`), unused until the queue is on. `disarm.yml` runs on `pull_request`
+  (`synchronize`) with `pull-requests: write` and no checkout: a pull request from a branch of this repository gets the
+  write token, so pushes by users with write access, whom GitHub does not disarm, are covered; a fork's run has a
+  read-only token, and GitHub disables auto-merge itself on a push by a user without write access. Dependabot pull
+  requests are never armed ([docs/ci-release.md](docs/ci-release.md#the-merge-flow)).
 
 - **CI: required gates for the tests and the image builds, the merge queue, the guest tests by path, a nightly loop**
   (#629, `.github/workflows/{test,docker,security-scan,bom-verify,helm,disarm}.yml`, `.github/scripts/ci_changes.py`,
@@ -72,6 +75,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `docker.yml` cancel the older run of a pull request when a new commit is pushed; runs of `main`, tags and manual
   runs are never cancelled. `make test-integration` still runs every test of `test/integration`; `-tags=integration`
   alone now leaves the guest tests out.
+
+### Security
+
+- **The owner-approved exception for npm's own bundled `tar` 7.5.22 also covers CVE-2026-140230 and
+  CVE-2026-140231** (`.github/scripts/check_scan_report.py`; no product code). Both HIGH advisories were published
+  after the exception (#612) and made `scan-controlled-base-prototype`, `template-images` and `security-gate` fail
+  on every pull request. They are fixed only in `tar` 8.0.0, and npm's latest release still bundles `^7.5.22`
+  (`npm view npm@latest dependencies.tar`), so npm cannot be bumped past them. The owner approved the two IDs on
+  2026-12-03 under the same conditions: `tar` exactly 7.5.22 (`pkg:npm/tar@7.5.22`) at npm's own folder only, the
+  same ten template and controlled base targets, an identified image only, expiry 2026-12-31 or earlier when an npm
+  release bundles `tar` 8.0.2 or later (#611); the portal images, lockfiles and raw bases are never covered.
+  *Test.* `.github/scripts/tests`: the two IDs are cleared only at npm's own path in a target image and block in a
+  portal image, `template/browser`, a filesystem report, at another path and on 2026-12-31; a neighbouring ID that
+  is not on the list (CVE-2026-140229, -140232, -140233, -140253) still blocks.
 
 ## [0.13.0] - 2026-12-03
 

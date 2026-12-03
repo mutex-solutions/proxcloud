@@ -10,6 +10,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
+	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/paging"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -26,10 +27,12 @@ type AdminPermission struct {
 type Repo struct {
 	col *pgdoc.Store
 	db  *pgdoc.DB
+	// orgs writes organization memberships under the rules the customer console keeps (org/membership.go).
+	orgs *org.Repo
 }
 
 func NewRepo(db *pgdoc.DB) *Repo {
-	return &Repo{col: db.C("adminPermission"), db: db}
+	return &Repo{col: db.C("adminPermission"), db: db, orgs: org.NewRepo(db)}
 }
 
 // ListRaw returns a collection's documents as raw maps (never nil) — the empty-state admin

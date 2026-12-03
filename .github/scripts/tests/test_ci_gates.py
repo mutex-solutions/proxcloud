@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The required checks and the merge queue: each gate judges every job of its workflow, a merge queue run publishes
-nothing and opens no issue, the disarm workflow runs no file of a pull request, and bom-verify.yml runs --release on
+nothing and opens no issue, the disarm workflow checks nothing out, and bom-verify.yml runs --release on
 a release pull request without becoming a check the queue could wait for.
 
 Uses the installer lane's Python/PyYAML; no network, no GitHub API.
@@ -96,17 +96,19 @@ class GateWiringTests(unittest.TestCase):
             self.assertFalse(ci.gate(bad)[0], (job, result))
         needs["changes"]["outputs"]["build"] = "true"  # an image to build, and the build was skipped
         self.assertFalse(ci.gate(needs)[0])
-        # test.yml on a pull request that touches no load balancer file: go-guest is not applicable.
+        # test.yml on a pull request that touches only internal/platform: go-guest runs with go-test, so a skipped
+        # go-guest fails the gate.
         out = ci.classify(["internal/platform/project/e2b.go"])
         outputs = {key: out[key] for key in ("go_test", "go_guest", "installer", "spa_smoke", "reason")}
         outputs.update(go_platform=out["go_test"], rebrand_gate="true")
         needs = {"changes": {"result": "success", "outputs": outputs},
-                 **{job: {"result": "success"} for job in ("go-test", "go-platform", "installer", "rebrand-gate")},
-                 "go-guest": {"result": "skipped"}, "spa-smoke": {"result": "skipped"}}
+                 **{job: {"result": "success"} for job in ("go-test", "go-guest", "go-platform", "installer",
+                                                           "rebrand-gate")},
+                 "spa-smoke": {"result": "skipped"}}
+        self.assertEqual((outputs["go_test"], outputs["go_guest"]), ("true", "true"))
         self.assertTrue(ci.gate(needs)[0])
         self.assertFalse(ci.gate({**needs, "rebrand-gate": {"result": "skipped"}})[0])
-        outputs["go_guest"] = "true"
-        self.assertFalse(ci.gate(needs)[0])
+        self.assertFalse(ci.gate({**needs, "go-guest": {"result": "skipped"}})[0])
 
 
 class MergeQueueTests(unittest.TestCase):
@@ -182,13 +184,15 @@ class DisarmTests(unittest.TestCase):
         self.steps = self.flow["jobs"]["disarm"]["steps"]
 
     def test_runs_on_every_new_head_with_a_minimal_token_and_no_checkout(self):
-        self.assertEqual(self.flow["on"], {"pull_request_target": {"types": ["synchronize"]}})
+        # pull_request, not pull_request_target: GitHub restricts pull_request_target on public repositories.
+        self.assertEqual(self.flow["on"], {"pull_request": {"types": ["synchronize"]}})
         self.assertEqual(self.flow["permissions"], {"pull-requests": "write"})
         self.assertEqual(list(self.flow["jobs"]), ["disarm"])
         self.assertNotIn("permissions", self.flow["jobs"]["disarm"])
         self.assertNotIn("if", self.flow["jobs"]["disarm"])  # Dependabot and forks included
         for step in self.steps:
             self.assertNotIn("uses", step, "no action, no checkout: nothing of the pull request runs here")
+            self.assertNotRegex(step.get("run", ""), r"\bgit\b", "no clone or checkout in the script either")
             self.assertNotIn("${{", step.get("run", ""), "event values go through env, never into the script")
 
     def test_disables_auto_merge_leaves_the_queue_and_comments_once(self):

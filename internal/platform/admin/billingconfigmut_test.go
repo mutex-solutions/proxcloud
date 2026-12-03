@@ -172,3 +172,45 @@ func TestEqualFold(t *testing.T) {
 		}
 	}
 }
+
+// settings.timeUnitLimits caps the charge and is read as whole numbers: only minute/hour/month,
+// whole, 0 < minute <= 44640, 0 < hour <= 744, month 1; absent, null or 0 is the default.
+func TestValidateTimeUnitLimits(t *testing.T) {
+	for body, ok := range map[string]bool{
+		`{}`:                                true,
+		`{"other":1}`:                       true,
+		`{"timeUnitLimits":null}`:           true,
+		`{"timeUnitLimits":{}}`:             true,
+		`{"timeUnitLimits":{"hour":744}}`:   true,
+		`{"timeUnitLimits":{"hour":744.0}}`: true,
+		`{"timeUnitLimits":{"minute":44640,"hour":1,"month":1}}`: true,
+		`{"timeUnitLimits":{"hour":0,"month":0}}`:                true,
+		`{"timeUnitLimits":{"hour":null}}`:                       true,
+		`{"timeUnitLimits":{"month":2}}`:                         false,
+		`{"timeUnitLimits":{"hour":730.5}}`:                      false,
+		`{"timeUnitLimits":{"hour":745}}`:                        false,
+		`{"timeUnitLimits":{"minute":44641}}`:                    false,
+		`{"timeUnitLimits":{"hour":-1}}`:                         false,
+		`{"timeUnitLimits":{"hour":"744"}}`:                      false,
+		`{"timeUnitLimits":{"day":31}}`:                          false,
+		`{"timeUnitLimits":{"day":0}}`:                           false,
+		`{"timeUnitLimits":[744]}`:                               false,
+	} {
+		var settings pgdoc.M
+		if err := json.Unmarshal([]byte(body), &settings); err != nil {
+			t.Fatal(err)
+		}
+		err := validateTimeUnitLimits(settings)
+		if ok != (err == nil) {
+			t.Errorf("settings %s: err = %v, want ok=%v", body, err, ok)
+		}
+		if err != nil && err.Status != 400 {
+			t.Errorf("settings %s: status %d, want 400", body, err.Status)
+		}
+	}
+	// The update's validator runs it too.
+	h := &Handler{}
+	if err := h.validateBillingConfig(billingConfigReq{BaseCurrency: "USD", Settings: pgdoc.M{"timeUnitLimits": map[string]any{"month": 2.0}}}); err == nil {
+		t.Error("validateBillingConfig accepted a month limit of 2")
+	}
+}

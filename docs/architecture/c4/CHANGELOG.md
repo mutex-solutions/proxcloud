@@ -4,17 +4,21 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
-## 2026-12-03: the axe helpers of the console e2e specs no longer skip primary buttons (refs #575, tests only, no new element)
+## 2026-12-03: guest tests on every pull request, disarm on `pull_request` (#643, CI only, no new element)
 
 **What changed:** no container, component, relation or behaviour of the product.
 
-- `web/admin/e2e/{platform,platform-sandboxes,platform-functions,setup}.spec.ts`, `web/client/e2e/functions.spec.ts`,
-  `web/client/e2e/a11y-audit.mjs`: the `.exclude('button[class*="bg-primary"]')` and
-  `.exclude('a[class*="bg-primary"]')` calls are removed from their axe checks.
+- `.github/scripts/ci_changes.py`: on a pull request `go_guest` is set whenever `go_test` is (and for
+  `docs/releases/`); the row `lb` is now the unused constant `LB_GUEST_PATHS`.
+- `.github/workflows/disarm.yml`: trigger `pull_request` (`synchronize`) instead of `pull_request_target`; token
+  `pull-requests: write`, no checkout, the same step.
+- Tests: `test_ci_changes.py`, `test_ci_gates.py`. Docs: `docs/ci-release.md`.
 
-**Why:** #575 made primary buttons near-black on Blaze Orange (5.9:1) and removed the white-on-orange exception
-from both `e2e/a11y.spec.ts`. These six helpers kept it, so a primary button whose contrast regressed would still
-pass on the Managed services, Platform setup and Functions pages.
+**Why:** GitHub restricts `pull_request_target` on public repositories by default, so `disarm.yml` never started and
+the merge queue could not be turned on. The owner accepted guest tests by path only together with the queue, so a
+pull request runs them with every Go change until it is on.
+
+**Diagrams updated:** none (no element changed).
 
 ## 2026-12-03: required test and image gates, the merge queue, guest tests by path and a nightly loop (#629, CI only, no new element)
 

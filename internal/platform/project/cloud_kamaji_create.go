@@ -35,7 +35,9 @@ const (
 )
 
 // kamajiReservation names a cluster's addresses in the allocation store.
-func kamajiReservation(clusterID string) string { return "k8s:" + clusterID }
+func kamajiReservation(clusterID string) string { return kamajiReservationPrefix + clusterID }
+
+const kamajiReservationPrefix = "k8s:"
 
 // kamajiCompute resolves the proxmox provider hosting a project's workers.
 func (h *Handler) kamajiCompute(ctx context.Context, p *Project, d kamaji.ClusterDefaults) (*externalservice.ExternalService, error) {

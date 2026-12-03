@@ -100,8 +100,10 @@ type Handler struct {
 	// publicIPs allocates Proxmox public-NIC addresses (SetPublicIPs; nil = public
 	// NICs cannot attach).
 	publicIPs *PublicIPRepo
-	// idempotency remembers creates that carried an Idempotency-Key (SetIdempotency; nil = the header is ignored).
-	idempotency *pgdoc.Store
+	// idempotency remembers creates that carried an Idempotency-Key (SetIdempotency; nil = the header is ignored);
+	// idempotencyMAC keys the HMAC of their bodies.
+	idempotency    *pgdoc.Store
+	idempotencyMAC []byte
 	// pveReservations holds what building Proxmox servers take of their project's quota (SetPVEReservations).
 	pveReservations *PVEReservationRepo
 	// seeds holds Proxmox server seeds (SetSeeds; nil = user-data is refused).

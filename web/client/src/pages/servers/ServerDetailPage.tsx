@@ -15,6 +15,7 @@ import {
   Archive, Camera, Globe, HardDrive, History, MoreVertical, Play, Plus, RotateCw, Square, SquareTerminal, Trash2, X,
 } from "lucide-react"
 import { CopyButton, DetailItem, DetailList } from "@/components/detail-list"
+import { FirewallNotEnforcingBanner } from "@/components/firewall-banner"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { StatusBadge } from "@/components/status-badge"
 import {
@@ -22,7 +23,7 @@ import {
 } from "@/components/ui/breadcrumb"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent } from "@/components/ui/card"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog"
@@ -35,12 +36,13 @@ import {
   Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue,
 } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { apiFetch, type CloudScope } from "@/lib/api"
 import { isValidServerName, SERVER_NAME_RULE } from "@/lib/server-name"
 import { fmtBytes, fmtDateTime, fmtGiB, fmtMiB, fmtMoney, fmtRate, timeAgo } from "@/lib/format"
-import { useCloudFeatures, useCloudList, useCloudResource, useCloudScope, useProjectId, usePublicNetworks } from "@/lib/hooks"
+import { useCloudFeatures, useCloudList, useCloudResource, useCloudScope, useFirewallNotEnforcing, useProjectId, usePublicNetworks } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
 import { ServerProtection } from "./ServerProtection"
 import { ServerDeleteVolumes } from "./ServersPage"
@@ -342,6 +344,8 @@ export function ServerDetailPage() {
         ))}
       </div>
 
+      <FirewallNotEnforcingBanner pid={pid} />
+
       {status === "VERIFY_RESIZE" && !resizeActed ? (
         <div className="mb-4 flex flex-wrap items-center gap-3 border border-border-strong bg-muted p-3 text-sm">
           <span>The resize is waiting for verification.</span>
@@ -437,7 +441,10 @@ export function ServerDetailPage() {
         </TabsContent>
 
         <TabsContent value="security" className="mt-4">
-          <SecurityTab pid={pid} resourceId={resourceId} scope={scope} />
+          <div className="grid gap-4">
+            <OutboundCard pid={pid} resourceId={resourceId} scope={scope} server={server} />
+            <SecurityTab pid={pid} resourceId={resourceId} scope={scope} />
+          </div>
         </TabsContent>
 
         <TabsContent value="protection" className="mt-4">
@@ -921,6 +928,72 @@ function NetworkTab({
   )
 }
 
+// ── Outbound traffic: the server's egressPolicy (SET_EGRESS_POLICY). allow = open; deny = only what the outbound
+// rules of its groups name, plus DNS to its resolver. The row carries what was asked and, on a deny server,
+// egressEnforced: false when the last check found it open (the check writes the filter back in the same pass).
+// Shown only on a row that carries the policy (a Proxmox server). ──
+function OutboundCard({
+  pid, resourceId, scope, server,
+}: { pid: string; resourceId: string; scope?: CloudScope; server: CloudResource }) {
+  const qc = useQueryClient()
+  const notEnforcing = !!useFirewallNotEnforcing(pid)
+  const s = server.data?.server ?? {}
+  const policy = s.egressPolicy as string | undefined
+  const set = useMutation({
+    mutationFn: (egressPolicy: string) =>
+      actionFetch<CloudResource>(pid, resourceId, scope, "SET_EGRESS_POLICY", { egressPolicy }),
+    onSuccess: (d, egressPolicy) => {
+      toast.success(egressPolicy === "deny" ? "Outbound traffic filtered" : "Outbound traffic open")
+      // The answer is the server's row with the policy as it now stands.
+      if (d?.result) qc.setQueryData(["cloud-resource", pid, resourceId], d.result)
+      void qc.invalidateQueries({ queryKey: ["cloud", pid, "SERVER"] })
+    },
+    onError: (e: Error) => toast.error(e.message),
+  })
+  if (policy !== "allow" && policy !== "deny") return null
+  const deny = policy === "deny"
+  return (
+    <Card data-testid="server-outbound">
+      <CardHeader>
+        <CardTitle className="text-base">Outbound traffic</CardTitle>
+      </CardHeader>
+      <CardContent className="grid gap-3 text-sm">
+        <div className="flex items-center justify-between gap-4">
+          <Label htmlFor="egress-switch">Filter outbound traffic</Label>
+          <Switch
+            id="egress-switch"
+            checked={deny}
+            // Switching the filter on is refused while the site's firewall is not enforcing; opening never is.
+            disabled={set.isPending || (!deny && notEnforcing)}
+            onCheckedChange={(on) => set.mutate(on ? "deny" : "allow")}
+          />
+        </div>
+        <p data-testid="server-outbound-state">
+          {!deny
+            ? "Open: this server can send to any address. The outbound rules of its security groups apply only once the filter is on."
+            : s.egressEnforced === false
+              ? "Asked to be filtered, not confirmed: the last read of this server did not find its outbound traffic filtered."
+              : "Filtered: this server reaches only what the outbound rules of its security groups name, plus DNS."}
+        </p>
+        <p className="text-muted-foreground">
+          With the filter on, DNS stays open to the resolver the server was given, and DNS answers every name: data can
+          still leave inside DNS lookups, so the filter is not proof against that.
+        </p>
+        {deny && s.egressEnforced === false ? (
+          <p role="status" className="font-medium text-destructive" data-testid="server-outbound-not-enforced">
+            The last check did not find this server filtered (a restore from a backup, a change made in Proxmox, or a
+            switch that did not finish). Each check writes the filter again; until one finds it in place, treat this
+            server's outbound traffic as open.
+          </p>
+        ) : null}
+        {!deny && notEnforcing ? (
+          <p className="text-muted-foreground">The filter cannot be switched on while this site's firewall is not enforcing.</p>
+        ) : null}
+      </CardContent>
+    </Card>
+  )
+}
+
 // ── Security tab: the server's security groups (LIST_SECURITY_GROUPS action) + add/remove by NAME
 // (clusterAction ADD/REMOVE_SECURITY_GROUP read firstStr(data, "name", ...)). ──
 function SecurityTab({
@@ -969,7 +1042,7 @@ function SecurityTab({
     <div className="grid gap-4">
       <div className="flex flex-wrap items-center gap-2">
         <Select value={addName} onValueChange={setAddName}>
-          <SelectTrigger className="w-72">
+          <SelectTrigger className="w-72" aria-label="Security group to add">
             <SelectValue placeholder={addable.length ? "Select a security group" : "No security groups to add"} />
           </SelectTrigger>
           <SelectContent>

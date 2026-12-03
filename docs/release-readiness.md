@@ -302,8 +302,9 @@ are not evidence of publication or installation. The releases `v0.5.1`, `v0.5.2`
    `--prerelease --latest=false`, stable releases use `--latest`. Notes and release
    creation use only the validated tag/version and fixed policy flags.
    The release pull request holds `docs/releases/vX.Y.Z.md`, the Release body,
-   next to the complete `CHANGELOG.md` section
-   ([release notes](ci-release.md#release-notes)).
+   next to the complete `CHANGELOG.md` section, joined from the change log fragments
+   ([release notes](ci-release.md#release-notes),
+   [change log fragments](ci-release.md#change-log-fragments)).
 4. Require successful tests for the exact release commit (`main`'s own runs of
    `test.yml`, `docker.yml` and `security-scan.yml` on it: the tag step waits for
    them, the merging steps do not), the `--release` run of `bom-verify.yml` on the

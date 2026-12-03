@@ -3,7 +3,11 @@
 package integration
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -211,6 +215,72 @@ func TestFinalChargeIsIdempotent(t *testing.T) {
 	// The project is still there (the cascade failed): the passes that see it write the time off.
 	f.hourly(oct(10, 11, 0), oct(10, 12, 0))
 	f.wantBilled("while the deletion is retried", bp, stopped, "3")
+}
+
+// The final charge after the month's bill is sent. A project stopped at 23:50 on the 31st whose
+// cascade keeps failing past the send at 00:30: the deletion sweep retries every minute. The held
+// passes at 00:00 billed the hour it stopped in, so the sweep has nothing left to charge. Each retry
+// got ErrChargeReconciliation and logged alert=project_final_charge_unbilled. When the 00:00 passes
+// did not run, the hour it stopped in is not on the sent bill, and the alert stays.
+func TestFinalChargeAfterTheMonthIsSent(t *testing.T) {
+	nov1 := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name        string
+		closingPass bool
+		want        string
+		wantAlert   bool
+	}{
+		{"the held passes at 00:00 billed the hour it stopped in", true, "4", false},
+		{"no pass after the stop: the hour it stopped in is left", false, "3", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newUnratedFixture(t, nil)
+			bp := f.profile(billing.StatusActive)
+			stopped := oct(31, 23, 50)
+			id := f.project(bp, project.StatusEnabled, oct(31, 20, 0))
+			f.hourly(oct(31, 21, 0), oct(31, 22, 0), oct(31, 23, 0))
+			f.set("project", id, pgdoc.M{"status": project.StatusDeleteInProgress, "scheduledForDeletionAt": stopped, "billingStoppedAt": stopped})
+			if c.closingPass {
+				f.now = nov1
+				for _, unit := range []string{pricing.TimeUnitMinute, pricing.TimeUnitHour} {
+					if err := f.driver.Charge(ctx, unit, nov1); err != nil {
+						t.Fatalf("%s pass at 00:00: %v", unit, err)
+					}
+				}
+			}
+			billingRepo := billing.NewRepo(f.db)
+			profile, err := billingRepo.FindByID(ctx, bp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := billing.NewBillSendService(billingRepo, pricing.NewRepo(f.db)).SendBillForProfile(ctx, profile, nov1.Add(30*time.Minute)); err != nil || !ok {
+				t.Fatalf("send: ok=%v err=%v", ok, err)
+			}
+
+			// The sweep at 00:31: the cascade fails again.
+			var logs bytes.Buffer
+			job := project.NewDeletionJob(project.NewRepo(f.db), deleterFunc(func(context.Context, string) error {
+				return errors.New("cloud unreachable")
+			}), slog.New(slog.NewTextHandler(&logs, nil)))
+			job.SetFinalCharger(f.driver.ChargeStoppedProject)
+			if n, err := job.ExecuteAll(ctx); err != nil || n != 0 {
+				t.Fatalf("deleted = %d, %v; want 0", n, err)
+			}
+			if alert := strings.Contains(logs.String(), "alert=project_final_charge_unbilled"); alert != c.wantAlert {
+				t.Fatalf("alert logged = %v, want %v; log:\n%s", alert, c.wantAlert, logs.String())
+			}
+			p, err := project.NewRepo(f.db).FindByID(ctx, id)
+			if err != nil || p == nil {
+				t.Fatal(err)
+			}
+			err = f.driver.ChargeStoppedProject(ctx, p)
+			if c.wantAlert != errors.Is(err, pricing.ErrChargeReconciliation) || (!c.wantAlert && err != nil) {
+				t.Fatalf("final charge: %v", err)
+			}
+			f.wantBilled("October, sent", bp, stopped, c.want)
+		})
+	}
 }
 
 // H3. A DISABLED project is not rated (docs/billing.md). The hours it was down were billed in one go

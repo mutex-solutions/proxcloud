@@ -71,9 +71,11 @@ type BillItem struct {
 }
 
 // BillItemAppliedPricePlanRule groups the per-attribute applied amounts contributed
-// by one price-plan rule.
+// by one price-plan rule. TimeUnit is the time unit of the pass that charged the rule (empty on an
+// entry an older build wrote and no pass has seen since); ownApplied reads it.
 type BillItemAppliedPricePlanRule struct {
 	PricePlanRuleID string                               `json:"pricePlanRuleId,omitempty"`
+	TimeUnit        string                               `json:"timeUnit,omitempty"`
 	AppliedAmounts  []BillItemAppliedPricePlanRuleAmount `json:"appliedAmounts"`
 }
 

@@ -176,3 +176,89 @@ func TestObserveVerifiedRequiresProofAndNeverLeaksGuessedRefs(t *testing.T) {
 		t.Fatal("raw config exported")
 	}
 }
+
+// The portal token with exactly the grants of docs/proxmox-permissions.md (ProxCloudPlatform on / with
+// propagate 0, PVEAuditor on /nodes with propagate 1, nothing on /access) proves node visibility; a real
+// missing grant is a permission problem (VISIBILITY_UNTRUSTED), never MALFORMED evidence (site .105,
+// 2026-12-01: a permanent false VISIBILITY_WARNING on the documented grants).
+func TestObserveNodesOnTheDocumentedGrants(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		perms func(path string) map[string]int
+		want  ObservationTrust
+	}{
+		{"documented", nil, ObservationVerified},
+		{"no Sys.Audit on /", func(p string) map[string]int {
+			if p == "/" {
+				return map[string]int{}
+			}
+			return nil
+		}, ObservationUntrusted},
+		{"no PVEAuditor on /nodes", func(p string) map[string]int {
+			if strings.HasPrefix(p, "/nodes") {
+				return map[string]int{}
+			}
+			return nil
+		}, ObservationUntrusted},
+		{"NoAccess on one node", func(p string) map[string]int {
+			if p == "/nodes/node2" {
+				return map[string]int{}
+			}
+			return nil
+		}, ObservationUntrusted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, c := fakePVE(t, map[string]func(http.ResponseWriter, *http.Request){
+				"GET /api2/json/access/permissions": func(w http.ResponseWriter, r *http.Request) {
+					path := r.URL.Query().Get("path")
+					got := map[string]int{}
+					switch {
+					case path == "/":
+						got = map[string]int{"Sys.Audit": 0, "Sys.Console": 0, "Sys.Modify": 0}
+					case path == "/nodes" || strings.HasPrefix(path, "/nodes/"):
+						got = map[string]int{"Sys.Audit": 1}
+					}
+					if tc.perms != nil {
+						if p := tc.perms(path); p != nil {
+							got = p
+						}
+					}
+					b, _ := json.Marshal(map[string]any{"data": map[string]any{path: got}})
+					fmt.Fprint(w, string(b))
+				},
+				"GET /api2/json/access/acl": func(w http.ResponseWriter, r *http.Request) {
+					fmt.Fprint(w, `{"data":[]}`) // filtered: the token holds nothing on /access
+				},
+				"GET /api2/json/nodes": func(w http.ResponseWriter, r *http.Request) {
+					fmt.Fprint(w, `{"data":[{"node":"node1","status":"online"},{"node":"node2","status":"online"}]}`)
+				},
+				"GET /api2/json/cluster/status": func(w http.ResponseWriter, r *http.Request) {
+					fmt.Fprint(w, `{"data":[{"type":"cluster","quorate":1},{"type":"node","name":"node1","online":1},{"type":"node","name":"node2","online":1}]}`)
+				},
+			})
+			o := (&Service{C: c}).ObserveNodes(context.Background())
+			if o.ProviderTrust != tc.want || o.Trust != tc.want {
+				t.Fatalf("provider %s nodes %s, want %s", o.ProviderTrust, o.Trust, tc.want)
+			}
+			if tc.want == ObservationVerified && len(o.Nodes) != 2 {
+				t.Fatal(o)
+			}
+			if tc.want != ObservationVerified && len(o.Nodes) != 0 {
+				t.Fatal("a node fact without proved visibility", o)
+			}
+		})
+	}
+}
+
+func TestUnreadablePermissionStaysMalformed(t *testing.T) {
+	for flag, want := range map[string]ObservationTrust{`{}`: ObservationUntrusted, `{"Sys.Audit":"1"}`: ObservationMalformed} {
+		_, c := fakePVE(t, map[string]func(http.ResponseWriter, *http.Request){
+			"GET /api2/json/access/permissions": func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprint(w, `{"data":{"/":`+flag+`}}`)
+			},
+		})
+		if got := observationTrust(c.vmInventoryPermission(context.Background(), "/", "Sys.Audit", false)); got != want {
+			t.Errorf("%s: %s, want %s", flag, got, want)
+		}
+	}
+}

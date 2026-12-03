@@ -222,7 +222,9 @@ A second signal ends the wait at once. Before this order the process gave everyt
 
 ### Management router (`:8081`)
 
-A plain `net/http.ServeMux`: `GET /actuator/health` (liveness),
+A plain `net/http.ServeMux`: `GET /actuator/health` (liveness: 503 `DOWN` when the API port does not answer a
+request for `/openapi.json` from inside the pod on a new connection; `UP` while the pod drains, when that port is
+closed on purpose),
 `GET /actuator/health/readiness` (PostgreSQL; no broker health dependency),
 `GET /actuator/info`, a build probe, the billing-service callbacks (when a shared
 token is configured), and — only when debug triggers are on
