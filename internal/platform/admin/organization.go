@@ -52,18 +52,6 @@ func (r *Repo) removeMemberFromOrgProjects(ctx context.Context, orgID, sub strin
 	return err
 }
 
-// resetProjectOwnerships turns sub's project OWNER memberships in the org's projects into MEMBER
-// ones: what a demotion from OWNER/ADMIN does on the client path too (org.Repo.ChangeMemberRole).
-func (r *Repo) resetProjectOwnerships(ctx context.Context, orgID, sub string) error {
-	_, err := r.c(projectCollection).MergeIntoArray(ctx,
-		pgdoc.M{"organizationId": orgID, "memberships": pgdoc.M{"$contains": pgdoc.M{"sub": sub}}},
-		"memberships", pgdoc.M{"sub": sub, "role": "OWNER"}, pgdoc.M{"role": "MEMBER"})
-	return err
-}
-
-// orgAdminRole reports whether an organization role is one a project OWNER membership is derived from.
-func orgAdminRole(role string) bool { return role == "OWNER" || role == "ADMIN" }
-
 const (
 	orgReadPerm   = "admin:organization:read"
 	orgUpdatePerm = "admin:organization:update"
@@ -478,8 +466,10 @@ func (h *Handler) organizationMembers(w http.ResponseWriter, r *http.Request) {
 }
 
 // organizationUpdateMemberRole handles the update-member-role endpoint (ADMIN_ORGANIZATION_UPDATE):
-// load the org (404 when absent), load the membership (404 "User is not a member of this organization"),
-// update the role, and return the dto.
+// load the org (404 when absent), change the role through org.Repo.ChangeMemberRole (404 "User is not a
+// member of this organization"; 400 when it would take OWNER from the only owner, since then nobody
+// could grant OWNER again), and return the dto. A demotion resets the member's project OWNER rows as it
+// does on the customer console.
 func (h *Handler) organizationUpdateMemberRole(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, orgUpdatePerm) {
 		return
@@ -499,23 +489,13 @@ func (h *Handler) organizationUpdateMemberRole(w http.ResponseWriter, r *http.Re
 		httpx.WriteError(w, httpx.NotFound("Organization not found"))
 		return
 	}
-	member, err := h.repo.OrgMember(r.Context(), id, userSub)
+	was, err := h.repo.orgs.ChangeMemberRole(r.Context(), id, userSub, req.Role, nil)
 	if httpx.WriteError(w, err) {
 		return
 	}
-	if member == nil {
+	if was == nil {
 		httpx.WriteError(w, httpx.NotFound("User is not a member of this organization"))
 		return
-	}
-	if err := h.repo.OrgUpdateMemberRole(r.Context(), id, userSub, req.Role); httpx.WriteError(w, err) {
-		return
-	}
-	// A demoted owner or admin must not keep admin-level control of the org's projects through the
-	// project OWNER memberships that role gave them.
-	if orgAdminRole(orgMemberRole(member)) && !orgAdminRole(req.Role) {
-		if err := h.repo.resetProjectOwnerships(r.Context(), id, userSub); httpx.WriteError(w, err) {
-			return
-		}
 	}
 	// TODO(audit): write an admin audit event recording the member's role change.
 	dto, err := h.orgToDto(r.Context(), org)
@@ -528,8 +508,10 @@ func (h *Handler) organizationUpdateMemberRole(w http.ResponseWriter, r *http.Re
 // organizationAddMember handles the add-member endpoint (ADMIN_ORGANIZATION_UPDATE): resolve the user by id
 // → 400 "User with id <id> not found" → load the org (404 when absent) → already-member 400
 // "User is already a member of this organization" → re-resolve the user by sub → 400
-// "User with sub <sub> not found" → add the member → return the dto. The per-project membership cascade
-// (best-effort/swallowed) is DEFERRED.
+// "User with sub <sub> not found" → add the member through org.Repo.AddMember, which drops the person's
+// rows left in the org's projects from an earlier membership (a former project OWNER does not come back
+// as OWNER) → return the dto. Giving the new member projects is DEFERRED: the operator adds them on
+// each project (POST /admin/projects/manage).
 func (h *Handler) organizationAddMember(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, orgUpdatePerm) {
 		return
@@ -577,7 +559,7 @@ func (h *Handler) organizationAddMember(w http.ResponseWriter, r *http.Request) 
 		httpx.WriteError(w, httpx.BadRequest("User with sub "+sub+" not found"))
 		return
 	}
-	if err := h.repo.OrgAddMember(r.Context(), id, sub, req.Role); httpx.WriteError(w, err) {
+	if _, err := h.repo.orgs.AddMember(r.Context(), id, sub, req.Role); httpx.WriteError(w, err) {
 		return
 	}
 	// TODO(audit): write an admin audit event recording the added member.

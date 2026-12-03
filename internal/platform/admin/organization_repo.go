@@ -91,19 +91,6 @@ func (r *Repo) OrgAddMember(ctx context.Context, orgID, sub, role string) error 
 	return err
 }
 
-// OrgUpdateMemberRole sets roles=[newRole] for the
-// (org,sub) membership.
-func (r *Repo) OrgUpdateMemberRole(ctx context.Context, orgID, sub, newRole string) error {
-	roles := pgdoc.A{}
-	if newRole != "" {
-		roles = pgdoc.A{newRole}
-	}
-	_, err := r.c("organization_members").SetFieldsOne(ctx,
-		pgdoc.M{"organizationId": orgID, "sub": sub},
-		pgdoc.M{"roles": roles}, nil)
-	return err
-}
-
 // OrgRemoveMember deletes the (org,sub) membership.
 func (r *Repo) OrgRemoveMember(ctx context.Context, orgID, sub string) error {
 	_, err := r.c("organization_members").DeleteOne(ctx,
