@@ -20,6 +20,7 @@ refusal, read it and stop, do not work around it. Names and addresses below are 
 | Fetches the two root scripts and says what they do | **Read each script and run it as root on one Proxmox node.** The agent never signs in to Proxmox: the token secrets the scripts print go from your files to the portal |
 | Runs the connection checks | Compare the certificate fingerprint with `pvenode cert info` on the node |
 | Shows the default rates | Confirm the prices you want invoiced before the scheduler goes on |
+| Checks the invoice details | Fill the business name, address and country your invoices carry, in the operator console |
 | Saves the settings, starts the runs, polls them, reads the gates | Choose the names, the addresses, the stores and the prices |
 | Creates the customer's resources through MCP | Sign up as the customer, fill the billing details, make the personal access token and the sandbox key |
 
@@ -84,12 +85,16 @@ With TLS mode `internal`, add `--cacert` with the portal's `portal-ca.crt` to th
 Each step: who does it, the exact command or call, the check after it, our time.
 
 **Reading the setup status.** `GET $API/admin/setup/status?serviceId=<id>&live=1` also runs the connection test, and
-every row of it becomes an item of the step it is about: `csi-vmid` goes to `storage`, the `token` and
-`privileges:…` rows to `connect` ([api.md, Platform setup](api.md#platform-setup--apiv1adminsetup)). A `warn` row is
-an item in state `attention` and makes its step `attention`; a `fail` row is an item in state `todo`. So a step a
-check below wants `done` also passes when it is `attention` and each of its items that is not `done` is a `warn` row
-of the connection test (ours: `privileges:/mapping/pci` in `connect`, `csi-vmid` in `storage`): list those warnings
-to the person, with their messages, and go on. An item in `todo` is a failed row or work not done: stop there.
+every row of it becomes an item of the step it is about: `zone`, `cidr-pool`, `frr`, `public-networks` and
+`store-reach` go to `network`; `storage-profile`, `import-store`, `boot-iso` and `csi-vmid` to `storage`; every
+other row, `token` and `privileges:…` among them, to `connect`
+([api.md, Platform setup](api.md#platform-setup--apiv1adminsetup)). A row keeps its id, except `zone`, `cidr-pool`
+and `storage-profile`, which take the place and the id of the items `zone`, `cidrPool` and `defaultProfile`. A `warn`
+row is an item in state `attention` and makes its step `attention`; a `fail` row is an item in state `todo`. So a
+step a check below wants `done` also passes when it is `attention` and each of its items that is not `done` is a
+`warn` row of the connection test (ours: `privileges:/mapping/pci` in `connect`, `csi-vmid` in `storage`): list
+those warnings to the person, with their messages, and go on. Any other item that is not `done` is a failed row or
+work a step of this guide does (`seeds` in 5.6, `billingDetails` in 5.7, `scheduler` in 5.8): stop there.
 
 ### 5.1 Portal (agent)
 
@@ -187,7 +192,7 @@ A smoke test runs by itself after each import ([template-updates.md](template-up
 `attention` from warnings only (with ours, `storage` is `attention` from `csi-vmid`, VM 9999 in use). Our time:
 two images imported and smoke-tested in **about 5 min**.
 
-### 5.7 Catalog and prices (agent shows, you confirm)
+### 5.7 Catalog, prices and invoice details (agent shows, you confirm and fill)
 
 ```sh
 ~/proxcloud-setup/pc "$API/admin/setup/defaults?serviceId=<id>"
@@ -210,9 +215,20 @@ Then the per-minute rules for sandboxes and functions, which the defaults do not
  "prices": [{"attributeName": "vcpus", "tiers": [{"value": "0.00142"}]}, {"attributeName": "ram_gb", "tiers": [{"value": "0.00018"}]}]}
 ```
 
-and the same with `"resourceType": "function"`, at your prices (ours above). **Check:** step `catalog` done;
-`GET $API/admin/price-plan/<plan id>/rule` lists both; the plan is `enabled`. Our time: the apply, 4 items in about
-1 s.
+and the same with `"resourceType": "function"`, at your prices (ours above).
+
+**You** fill the details your invoices carry, which no default writes. A fresh install's billing configuration holds
+only the base currency USD, so until then `catalog` stays `attention` with the item `billingDetails`: "The billing
+configuration lacks the business name, address or country that invoices carry". In the operator console, **System**,
+**Billing configuration**, tab **Business details**: **Business name**, **Address** and **Country** (**City** and
+**Postal code** are printed too), **Save configuration**; then tell the agent. In the API these are
+`company.businessName`, `address.address` and `address.country` (alpha-2) of
+`GET $API/admin/billing/configuration/current`. If you give the agent the values instead, it sets the three in that
+answer's `data` object and sends the whole object back with `PUT $API/admin/billing/configuration/<its id>`: the
+call replaces every field it is not given.
+
+**Check:** step `catalog` done, its item `billingDetails` `done`; `GET $API/admin/price-plan/<plan id>/rule` lists
+both rules; the plan is `enabled`. Our time: the apply, 4 items in about 1 s.
 
 ### 5.8 Go live and the scheduler (agent)
 
@@ -369,8 +385,8 @@ The agent never:
 Our wall times, from [onboarding.md](onboarding.md#wrap-up): first command to sandboxes live about 1 h 28 min, of
 which the managed-services install was 17 min 33 s, the OS image imports about 5 min and the sandbox fence about
 21 min. The agent waits through those. You are needed for the first sign-in, the two root runs (and the leg on a
-one-node VLAN site), the fingerprint, the prices, and the customer's sign-up, billing details, network, keys and
-kubeconfig.
+one-node VLAN site), the fingerprint, the prices, the invoice details, and the customer's sign-up, billing details,
+network, keys and kubeconfig.
 
 ## 8. A prompt to start from
 
@@ -398,6 +414,7 @@ Rules:
   and tell me what the answer says. A warning is not a failure: a step in "attention" only from warnings of the
   connection test passes; list them to me and go on.
 - Show me the rates and wait for my yes before the defaults apply and before the scheduler goes on.
+- At 5.7, wait until I say the invoice details (business name, address, country) are saved.
 - Show me the presented fingerprint and wait until I compared it with pvenode cert info.
 - At most two retries of a failed run, then stop. Everything in the "Never" list of the guide holds.
 ```

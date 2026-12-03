@@ -159,7 +159,13 @@ Operator console, **System**, **Platform setup** (`/setup`): one tab per step, e
    add the per-minute rules for `sandbox` and `function`. We used 0.00142 per vCPU-minute and 0.00018 per GiB-minute
    for both; the page adds one priced attribute per rule, so that was four rules. Without a `sandbox` rule the
    sandbox provider cannot go live, and without a `function` rule functions bill nothing. Careful in the plan list:
-   a click on a row's **Enabled** switch turns the plan off (it happened to us; we switched it on again).
+   a click on a row's **Enabled** switch turns the plan off (it happened to us; we switched it on again). Last, the
+   details your invoices carry, which the defaults do not write: **System**, **Billing configuration**, tab
+   **Business details**: **Business name**, **Address** and **Country** (**City** and **Postal code** are printed
+   too), **Save configuration**. The step links that page under "Recommended, not required": invoices go out without
+   these details, but the step reads **Done** only with all three. A fresh install's billing configuration holds
+   only the base currency USD, so until then the step needs attention: "The billing configuration lacks the
+   business name, address or country that invoices carry".
 7. **Go live.** Turns on the attach policy, runs one provider sync and attaches the projects made meanwhile (1.5 s).
    The page warns that the job scheduler is off. Take a backup and switch it on, on the portal host:
 
@@ -169,10 +175,19 @@ Operator console, **System**, **Platform setup** (`/setup`): one tab per step, e
    ```
 
    On our site **19.2 s** (after a 2.5 s backup). With the scheduler on, usage is charged and bills are issued on a
-   timer: switch it on once the prices are the ones you want invoiced. **Check again**, which asks the cluster: each
-   step is **Done**, or **Needs attention** only for warnings you have read and accepted. With the two warnings of
-   step 2, **Connect** (`/mapping/pci`) and **Storage** (`csi-vmid`) need attention. **Managed services (optional)**
-   stays open until the next chapter installs them.
+   timer: switch it on once the prices are the ones you want invoiced. **Check again**, which asks the cluster.
+   **OS templates**, **Catalog and pricing** and **Go live** now read **Done**. The others:
+
+   - **Connect**, **Network** and **Storage** read **Needs attention** only for a warning of the connection test,
+     listed in the step with its id and message: read each, then fix it or accept it. On our site the two warnings
+     of step 2: **Connect** for `privileges:/mapping/pci` and **Storage** for `csi-vmid`. On another site these
+     steps can also warn about a privilege the token lacks on another path (**Connect**), a `cidrPool` that overlaps
+     a node's management network or a network store that tenant networks reach (`store-reach`, **Network**), or an
+     import store or Kubernetes boot ISO store that does not fit (`import-store`, `boot-iso`, **Storage**).
+   - **Catalog and pricing** needs attention only for business details that were not filled (`billingDetails`), a
+     flavor that no price rule prices (`unpricedFlavors`), or more than one enabled public price plan (`pricePlan`).
+   - **Managed services (optional)** reads **To do** ("No managed-services installation yet") until the next
+     chapter installs them, and **Needs attention** while that install runs or after it failed.
 
 ## Managed services
 
