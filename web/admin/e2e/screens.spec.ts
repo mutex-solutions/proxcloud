@@ -15,7 +15,7 @@ const viewports = [
 
 for (const vp of viewports) {
   for (const theme of themes) {
-    for (const route of routes) {
+    for (const route of routes.filter((r) => !r.redirectsTo)) {
       test(`shot ${route.name} [${theme}] [${vp.name}]`, async ({ page }) => {
         await page.setViewportSize({ width: vp.width, height: vp.height })
         await page.emulateMedia({ reducedMotion: "reduce" })

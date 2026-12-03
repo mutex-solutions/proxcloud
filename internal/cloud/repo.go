@@ -33,6 +33,9 @@ func NewRepo(db *pgdoc.DB) *Repo {
 	}
 }
 
+// DB is the database the rows live in (advisory locks around a count and the write it gates).
+func (r *Repo) DB() *pgdoc.DB { return r.db }
+
 // ensure creates the backing tables on first use. Insert/Update open a
 // transaction as their first statement, where the store's on-demand
 // table-create can't fire (a failed statement aborts the tx), so the tables

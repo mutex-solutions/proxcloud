@@ -4,6 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { CircleAlert, MoreHorizontal, Play, Plus, RefreshCw, RotateCw, Server, Square, Trash2 } from "lucide-react"
+import { FirewallNotEnforcingBanner } from "@/components/firewall-banner"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { DataTable, sortableHeader } from "@/components/data-table"
 import { EmptyState } from "@/components/empty-state"
@@ -280,6 +281,8 @@ export function ServersPage() {
           </>
         }
       />
+
+      <FirewallNotEnforcingBanner pid={pid} />
 
       {!isLoading && !data.length ? (
         <EmptyState

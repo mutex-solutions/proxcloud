@@ -304,11 +304,11 @@ func toMonthlyPrice(rule pricing.PricePlanRule, amount decimal.Decimal, timeUnit
 }
 
 // timeUnitSizeInMonth: the billingConfiguration.settings
-// .timeUnitLimits override for the time unit if present, else the per-unit default (MINUTE 43200 /
-// HOUR 720 / MONTH 1). Honouring the config lets a deployment customise the month size (e.g. a 730-hr
-// month).
+// .timeUnitLimits override for the time unit if present and above 0, else the per-unit default (MINUTE
+// 43200 / HOUR 720 / MONTH 1), as the charge reads it (billingjob.billingContext). Honouring the config
+// lets a deployment customise the month size (e.g. a 730-hr month).
 func timeUnitSizeInMonth(timeUnit string, limits map[string]int) int {
-	if v, ok := limits[timeUnit]; ok {
+	if v := limits[timeUnit]; v > 0 {
 		return v
 	}
 	switch timeUnit {

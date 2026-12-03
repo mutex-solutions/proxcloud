@@ -86,6 +86,8 @@ func (f *workerPVE) serve(w http.ResponseWriter, r *http.Request) {
 	case p == "/cluster/resources":
 		reply([]map[string]any{{"type": "qemu", "vmid": 201, "node": "pve1", "name": "pc-c-a-default-pve1-x", "pool": "pc-p1",
 			"status": "running", "tags": "proxcloud;pc-k8s-pc-c-a"}})
+	case p == "/cluster/firewall/ipset" && get: // no rule names a group's members
+		_, _ = w.Write([]byte(`{"data":[]}`))
 	case p == "/cluster/firewall/groups" && get:
 		out := []map[string]any{}
 		for g := range f.groups {

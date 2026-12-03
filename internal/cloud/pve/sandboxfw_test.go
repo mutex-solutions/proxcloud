@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -221,6 +222,10 @@ type sandboxFake struct {
 	netDown bool // the node does not report its networks (it is down or fenced off)
 	// cluster is the cluster firewall's rule list (cluster.fw [RULES]), top first: a new rule lands on top, as on PVE.
 	cluster []FirewallRule
+	// fail makes a call answer 500 without being carried out or recorded (memberset_test.go).
+	fail func(method, path string) bool
+	// onClone runs (under mu) when a VM is cloned: something that happens while a server's clone runs.
+	onClone func()
 }
 
 type fakeVM struct {
@@ -228,6 +233,7 @@ type fakeVM struct {
 	tags       string // semicolon-separated, as PVE lists them
 	status     string // "" = running
 	node       string // "" = pve1; any other node is down
+	template   bool   // a project image (memberset_test.go)
 	cfg        VMConfig
 	opts       map[string]any
 	rules      []FirewallRule
@@ -263,6 +269,11 @@ func (f *sandboxFake) serve(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
 	p := strings.TrimPrefix(r.URL.Path, "/api2/json")
 	seg := strings.Split(strings.Trim(p, "/"), "/")
+	if f.fail != nil && f.fail(r.Method, p) {
+		w.WriteHeader(500)
+		fmt.Fprint(w, `{"errors":{"fake":"made to fail"}}`)
+		return
+	}
 	if r.Method != http.MethodGet {
 		f.writes = append(f.writes, r.Method+" "+p)
 	}
@@ -312,10 +323,15 @@ func (f *sandboxFake) serve(w http.ResponseWriter, r *http.Request) {
 			{"iface": "vmbr1"},
 		})
 	case p == "/cluster/sdn/vnets":
-		reply(w, []map[string]any{{"vnet": "vtenant", "zone": "overlay"}, {"vnet": "pcsbx", "zone": "overlay"}})
+		reply(w, []map[string]any{{"vnet": "vtenant", "zone": "overlay"}, {"vnet": "pcsbx", "zone": "overlay"}, {"vnet": "vdhcp", "zone": "simple1"}})
+	case p == "/cluster/sdn/zones":
+		reply(w, []map[string]any{{"zone": "overlay", "type": "evpn"}, {"zone": "simple1", "type": "simple", "dhcp": "dnsmasq"}})
 	case strings.HasPrefix(p, "/cluster/sdn/vnets/") && seg[len(seg)-1] == "subnets":
-		cidr := map[string]string{"pcsbx": "10.110.0.0/24", "vtenant": "10.100.0.0/24"}[seg[3]]
-		reply(w, []map[string]any{{"cidr": cidr}})
+		cidr := map[string]string{"pcsbx": "10.110.0.0/24", "vtenant": "10.100.0.0/24", "vdhcp": "10.121.2.0/24"}[seg[3]]
+		gw := map[string]string{"vtenant": "10.100.0.1", "vdhcp": "10.121.2.1"}[seg[3]]
+		reply(w, []map[string]any{{"cidr": cidr, "gateway": gw}})
+	case p == "/nodes/pve1/dns": // what Proxmox's cloud-init drive gives a server that sets no nameserver
+		reply(w, map[string]any{"dns1": "1.1.1.1", "dns2": "2606:4700:4700::1111"})
 	case p == "/cluster/resources" && r.Form.Get("type") == "node":
 		out := []map[string]any{{"type": "node", "node": "pve1", "status": "online"}}
 		for _, vm := range f.vms {
@@ -334,7 +350,11 @@ func (f *sandboxFake) serve(w http.ResponseWriter, r *http.Request) {
 			if node == "" {
 				node = "pve1"
 			}
-			out = append(out, map[string]any{"type": "qemu", "vmid": id, "node": node, "name": vm.name, "pool": vm.pool, "status": status, "tags": vm.tags})
+			row := map[string]any{"type": "qemu", "vmid": id, "node": node, "name": vm.name, "pool": vm.pool, "status": status, "tags": vm.tags}
+			if vm.template {
+				row["template"] = 1
+			}
+			out = append(out, row)
 		}
 		reply(w, out)
 	case p == "/nodes":
@@ -356,7 +376,11 @@ func (f *sandboxFake) serve(w http.ResponseWriter, r *http.Request) {
 			f.sets[seg[3]] = append(f.sets[seg[3]], entry())
 			reply(w, nil)
 		case http.MethodDelete:
-			delete(f.sets, seg[3])
+			if len(seg) == 5 { // one entry
+				f.sets[seg[3]] = slices.DeleteFunc(f.sets[seg[3]], func(e IPSet) bool { return e.CIDR == seg[4] })
+			} else {
+				delete(f.sets, seg[3])
+			}
 			reply(w, nil)
 		}
 	case p == "/cluster/firewall/groups" && r.Method == http.MethodGet:
@@ -386,6 +410,23 @@ func (f *sandboxFake) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	case strings.HasPrefix(p, "/nodes/pve1/tasks/"):
 		reply(w, map[string]any{"status": "stopped", "exitstatus": "OK"})
+	case p == "/cluster/nextid":
+		id := 210
+		for f.vms[id] != nil {
+			id++
+		}
+		reply(w, strconv.Itoa(id))
+	case strings.HasPrefix(p, "/nodes/pve1/qemu/") && strings.HasSuffix(p, "/clone"):
+		src, _ := strconv.Atoi(seg[3])
+		id, _ := strconv.Atoi(r.Form.Get("newid"))
+		vm := f.addVM(id, r.Form.Get("name"), r.Form.Get("pool"))
+		maps.Copy(vm.cfg, f.vms[src].cfg)
+		maps.Copy(vm.opts, f.vms[src].opts) // a clone carries its source's firewall file, as on Proxmox
+		vm.rules = slices.Clone(f.vms[src].rules)
+		if f.onClone != nil {
+			f.onClone()
+		}
+		reply(w, "UPID:pve1:1:1:1:qmclone:"+seg[3]+":x:")
 	case strings.HasPrefix(p, "/nodes/pve1/qemu/"):
 		id, _ := strconv.Atoi(seg[3])
 		vm := f.vms[id]
@@ -393,6 +434,10 @@ func (f *sandboxFake) serve(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case rest == "config" && r.Method == http.MethodGet:
 			reply(w, vm.cfg)
+		case rest == "status/current":
+			reply(w, map[string]any{"status": "running", "qmpstatus": "running", "name": vm.name, "tags": vm.tags})
+		case strings.HasPrefix(rest, "status/"):
+			reply(w, "UPID:pve1:1:1:1:qmstart:"+seg[3]+":x:")
 		case rest == "config":
 			for k := range r.Form {
 				vm.cfg[k] = r.Form.Get(k)

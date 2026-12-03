@@ -290,7 +290,8 @@ function VncConsole({ pid, resourceId, cloud }: { pid: string; resourceId: strin
         {state === "error" || state === "disconnected" ? (
           <div className="absolute inset-0 grid place-items-center bg-black/80 p-6 text-center">
             <div className="space-y-3">
-              <p className="text-sm text-muted-foreground">{message || "Console unavailable."}</p>
+              {/* The overlay is black in both themes, so the text is a fixed light color, not a theme token. */}
+              <p className="text-sm text-white/80">{message || "Console unavailable."}</p>
               <Button size="sm" onClick={() => setAttempt((n) => n + 1)}>
                 <RefreshCw className="size-4" /> Reconnect
               </Button>
@@ -513,7 +514,7 @@ function SerialConsole({ pid, resourceId, cloud }: { pid: string; resourceId: st
         {state === "error" || state === "disconnected" ? (
           <div className="absolute inset-0 grid place-items-center bg-black/80 p-6 text-center">
             <div className="space-y-3">
-              <p className="text-sm text-muted-foreground">{message || "Serial console unavailable."}</p>
+              <p className="text-sm text-white/80">{message || "Serial console unavailable."}</p>
               <Button size="sm" onClick={() => setAttempt((n) => n + 1)}>
                 <RefreshCw className="size-4" /> Reconnect
               </Button>
