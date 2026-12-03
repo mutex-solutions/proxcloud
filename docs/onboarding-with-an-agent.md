@@ -56,6 +56,10 @@ umask 077; mkdir -p ~/proxcloud-setup
 | `e2b.key` | The customer's sandbox API key | You |
 | `kubeconfig` | The tenant cluster's kubeconfig, downloaded in the console | You |
 
+An agent's shell often starts afresh for each command, and then the `umask 077` above is gone: a file written later
+would get the default mode, usually 644. Section 4 writes `~/proxcloud-setup/env`, and every command below that
+writes a file here starts with `. ~/proxcloud-setup/env`, which sets `umask 077` again.
+
 Rules for the agent: read a secret only as a file argument (`curl -K file`, `--data-binary @file`) or inside one
 command (`"$(cat file)"`, never in a command that prints or logs it); never `cat`, `echo` or print one; build a request
 body that carries a secret into a file in this directory and delete it after the call. Rules for you: never paste a
@@ -70,6 +74,7 @@ flow, and from the release after v0.13.0 the operator console's clients take no 
 script ([auth.md, HMAC keys](auth.md#hmac-keys)). `curl` signs SigV4 itself. Write once:
 
 ```sh
+umask 077
 cat > ~/proxcloud-setup/pc <<'EOF'
 #!/bin/sh
 # Signed call to the operator API: pc [curl options] <url>
@@ -77,10 +82,15 @@ exec curl -sS --fail-with-body -K "$HOME/proxcloud-setup/curl-admin.cfg" \
   --aws-sigv4 "aws:amz:us-east-1:execute-api" -H 'Content-Type: application/json' "$@"
 EOF
 chmod 700 ~/proxcloud-setup/pc
-API=https://api.cloud.example.org/api/v1
+printf '%s\n' 'umask 077' 'API=https://api.cloud.example.org/api/v1' > ~/proxcloud-setup/env
 ```
 
 With TLS mode `internal`, add `--cacert` with the portal's `portal-ca.crt` to that `curl` line.
+
+`~/proxcloud-setup/env` holds no secret. Every command below that calls `$API` or writes a file in
+`~/proxcloud-setup` starts with `. ~/proxcloud-setup/env`, so `$API` is set and files are written mode 600 also in a
+shell that starts afresh for each command. The calls that the text and the tables name without a command
+(`GET $API/…`) are run the same way: `. ~/proxcloud-setup/env; ~/proxcloud-setup/pc "$API/…"`.
 
 ## 5. The steps
 
@@ -124,7 +134,12 @@ ssh portal 'openssl s_client -connect localhost:443 -servername api.cloud.exampl
 `docker compose logs traefik-acme-dns-cloudflare` means a network that answers DNS itself:
 [onboarding.md, Certificates](onboarding.md#certificates-on-a-network-that-answers-dns-itself) (the
 `--acme-dns-disable-ans-checks` setting, from the release after v0.13.0). Functions and the E2B SDK need a certificate
-that verifies. Our time: **1 min 55 s**, every image pulled.
+that verifies. On v0.13.0 the agent writes the `compose.override.yaml` described there, adds
+`COMPOSE_FILE=compose.yaml:compose.override.yaml` to `.env` and runs `docker compose up -d` in `deploy/compose`.
+Every later `./proxcloud-up.sh install` of v0.13.0 (the scheduler switch of 5.8 is one) writes
+`COMPOSE_FILE=compose.yaml` again and recreates `traefik-acme-dns-cloudflare` without the two flags: its
+certificates stay until the next renewal, which then fails. So after each such run the agent puts the line back and
+runs `docker compose up -d` again (5.8 has the command). Our time: **1 min 55 s**, every image pulled.
 
 ### 5.2 First sign-in (you)
 
@@ -134,6 +149,7 @@ deletes the file on the host. Our time: 30 s.
 ### 5.3 Admin API key (agent)
 
 ```sh
+. ~/proxcloud-setup/env
 ssh portal 'cd ~/proxcloud/deploy/compose && docker compose exec -T api proxcloud-api admin-key create -description onboarding' \
   > ~/proxcloud-setup/admin-key.json
 python3 -c 'import json,sys; k=json.load(open(sys.argv[1])); print("user = \"%s:%s\"" % (k["id"], k["secretKey"]))' \
@@ -141,12 +157,13 @@ python3 -c 'import json,sys; k=json.load(open(sys.argv[1])); print("user = \"%s:
 ```
 
 The command prints `{id, secretKey}` once and needs no sign-in ([auth.md, HMAC keys](auth.md#hmac-keys)).
-**Check:** `~/proxcloud-setup/pc "$API/admin/setup/status"` answers `200` with the steps `connect`, `network`,
-`storage`, `templates`, `catalog`, `golive`, `managed`.
+**Check:** `. ~/proxcloud-setup/env; ~/proxcloud-setup/pc "$API/admin/setup/status"` answers `200` with the steps
+`connect`, `network`, `storage`, `templates`, `catalog`, `golive`, `managed`.
 
 ### 5.4 Prepare Proxmox (agent fetches, you run)
 
 ```sh
+. ~/proxcloud-setup/env
 ~/proxcloud-setup/pc "$API/admin/setup/proxmox-script?importStorage=local" -o ~/proxcloud-setup/prepare-proxmox.sh
 ```
 
@@ -164,13 +181,16 @@ node; when `local` is not listed, add `import` to its content as root, keeping w
 pvesm set local --content iso,vztmpl,backup,import
 ```
 
-Ours already took it. **Check (you):** the script's last lines, `pvesh get /cluster/firewall/options` shows
-`enable: 1`, and `pvesm status --content import` lists `local`. The agent reads the same in 5.5 (row
-`import-store`). Our time: 13.7 s.
+Ours already took it. **Check (you):** the script's last lines; `pvesh get /cluster/firewall/options` shows
+`enable: 1` (the datacenter firewall) and `pvesh get /nodes/<node>/firewall/options` shows `nftables: 1` on every node
+(the node's nftables firewall), else the rows `firewall-datacenter` and `firewall-nodes` of 5.5 fail; and
+`pvesm status --content import` lists `local`. The agent reads the same in 5.5 (rows `firewall-datacenter`,
+`firewall-nodes` and `import-store`). Our time: 13.7 s.
 
 ### 5.5 Connect (agent, you compare the fingerprint)
 
 ```sh
+. ~/proxcloud-setup/env
 python3 -c 'import json,sys; print(json.dumps({"apiUrl": sys.argv[1], "tokenId": "proxcloud@pve!platform",
   "tokenSecret": open(sys.argv[2]).read().strip()}))' https://192.0.2.11:8006 ~/proxcloud-setup/pve-token-secret \
   > ~/proxcloud-setup/connect.json
@@ -179,10 +199,12 @@ python3 -c 'import json,sys; print(json.dumps({"apiUrl": sys.argv[1], "tokenId":
 
 The answer has one row per check ([api.md](api.md), "Proxmox connection test"). When `connect` failed over the
 certificate (ours did: the node's certificate names no IP address), the answer carries `presentedFingerprint`.
-**You** compare it with `pvenode cert info` on the node; only when they are equal the agent adds `"fingerprint"` to
-`connect.json` and runs the checks again. Then the provider save the page sends, `POST /api/v1/admin/service` with
-the provider document of `proxmoxFormToBody` in `web/admin/src/pages/system/proxmoxProvider.tsx`, `config` with
-`attachToNewProjects: false`, `secret.tokenSecret` from the file. Delete `connect.json` and the body file.
+**You** compare it with `pvenode cert info` on the node, the last command of the 5.4 script: the `pve-ssl.pem` entry
+on a stock node, the `pveproxy-ssl.pem` entry on a node with its own certificate (ours). Only when they are equal the
+agent adds `"fingerprint"` to `connect.json` and runs the checks again. Then the provider save the page sends,
+`POST /api/v1/admin/service` with the provider document of `proxmoxFormToBody` in
+`web/admin/src/pages/system/proxmoxProvider.tsx`, `config` with `attachToNewProjects: false`, `secret.tokenSecret`
+from the file. Delete `connect.json` and the body file.
 **Check:** no `fail` row; `import-store` is `ok` (when it warns that no storage takes `import` content, the person
 runs the `pvesm set` of 5.4, then the checks run again); the other warnings are ones you can name (ours:
 `privileges:/mapping/pci`, no GPUs chosen; `csi-vmid`, VM 9999 in use);
@@ -215,12 +237,14 @@ time: two images imported and smoke-tested in **about 5 min**.
 ### 5.7 Catalog, prices and invoice details (agent shows, you confirm and fill)
 
 ```sh
+. ~/proxcloud-setup/env
 ~/proxcloud-setup/pc "$API/admin/setup/defaults?serviceId=<id>"
 ```
 
 The agent shows you the preview: the flavors, the quota and the rate table. Only after you confirmed the rates:
 
 ```sh
+. ~/proxcloud-setup/env
 ~/proxcloud-setup/pc -X POST --data '{"serviceId": "<id>", "items": ["flavors", "pricePlan", "quota", "region"], "confirmRates": true}' \
   "$API/admin/setup/defaults"
 ```
@@ -237,11 +261,12 @@ Then the per-minute rules for sandboxes and functions, which the defaults do not
 
 and the same with `"resourceType": "function"`, at your prices (ours above).
 
-**You** fill the details your invoices carry, which no default writes. A fresh install's billing configuration holds
-only the base currency USD, so until then `catalog` stays `attention` with the item `billingDetails`: "The billing
-configuration lacks the business name, address or country that invoices carry". In the operator console, **System**,
-**Billing configuration**, tab **Business details**: **Business name**, **Address** and **Country** (**City** and
-**Postal code** are printed too), **Save configuration**; then tell the agent. In the API these are
+**You** fill the details your invoices carry, which no default writes. A fresh install's billing configuration has
+the base currency USD and no business details, so until then `catalog` stays `attention` with the item
+`billingDetails`: "The billing configuration lacks the business name, address or country that invoices carry". In
+the operator console, **System**, **Billing configuration**, tab **Business details**: **Business name**,
+**Address** and **Country** (**City** and **Postal code** are printed too), **Save configuration**; then tell the
+agent. In the API these are
 `company.businessName`, `address.address` and `address.country` (alpha-2) of
 `GET $API/admin/billing/configuration/current`. If you give the agent the values instead, it sets the three in that
 answer's `data` object and sends the whole object back with `PUT $API/admin/billing/configuration/<its id>`: the
@@ -253,6 +278,7 @@ both rules; the plan is `enabled`. Our time: the apply, 4 items in about 1 s.
 ### 5.8 Go live and the scheduler (agent)
 
 ```sh
+. ~/proxcloud-setup/env
 ~/proxcloud-setup/pc -X PUT --data '{"attachToNewProjects": true}' "$API/admin/service/<id>/attach-policy"
 ~/proxcloud-setup/pc -X POST "$API/admin/job/external-service/sync"
 ~/proxcloud-setup/pc -X POST --data '{"scope": {"mode": "all"}}' "$API/admin/service/<id>/bulk-attach/preview"
@@ -265,6 +291,18 @@ said the prices are the ones to invoice:
 ssh portal 'cd ~/proxcloud/deploy/compose && ./proxcloud-up.sh backup && ./proxcloud-up.sh install --scheduler'
 ```
 
+On a site that runs the `compose.override.yaml` of 5.1 (a network that answers DNS itself, on v0.13.0), that
+`install` wrote `COMPOSE_FILE=compose.yaml` and recreated Traefik without the override. The agent puts it back at
+once (or, when you keep such edits to yourself, tells you to):
+
+```sh
+ssh portal 'cd ~/proxcloud/deploy/compose && sed -i "s/^COMPOSE_FILE=.*/COMPOSE_FILE=compose.yaml:compose.override.yaml/" .env &&
+  docker compose up -d &&
+  docker inspect --format "{{.Args}}" "$(docker compose ps -q traefik-acme-dns-cloudflare)" | grep -o "disableanschecks=true"'
+```
+
+**Check (such a site):** the last command prints `disableanschecks=true`.
+
 **Check:** `GET $API/admin/setup/status?serviceId=<id>&live=1`: `golive` done, its `scheduler` item `done`. Our time:
 go live 1.5 s, the scheduler switch 19.2 s after a 2.5 s backup.
 
@@ -272,10 +310,11 @@ go live 1.5 s, the scheduler switch 19.2 s after a 2.5 s backup.
 
 1. **Settings.** `POST $API/admin/platform/installations` with `{"name", "serviceId", "preset": "homelab", "spec"}`.
    The `spec` keys are in [api.md, Managed-services platform](api.md#managed-services-platform--apiv1adminplatform);
-   ours had `pveApiUrl`, `storage {boot, iso, import}`, `network {bridge, prefix, gateway, dns}`, `seed {node,
+   ours had `pveApiUrl`, `storage {boot, iso, import}`, `network {bridge, vlan, prefix, gateway, dns}`, `seed {node,
    address, apiSources}`, one cluster `{endpoint, nodeRange, metallbRange}` and `tenants {attach: "all"}`, no
-   `sandbox` yet. **Check:** `200` with the installation `id` in phase `draft`; read `siteChanges` (what the save wrote
-   into the provider's network).
+   `sandbox` yet. `network.vlan` is the VLAN tag of section 2: it tags the NICs of the seed and of every platform
+   machine on the bridge, and without it they come up untagged. **Check:** `200` with the installation `id` in phase
+   `draft`; read `siteChanges` (what the save wrote into the provider's network).
 2. **Root command.** `GET $API/admin/setup/proxmox-script?installation=<inst>` to a file. The agent says what it adds
    ([managed-services.md, section 3](managed-services.md#3-proxmox-identities)). **You** read and run it as root and
    put its last line, `PC-ENROLL:…`, into `enroll.txt`. The agent builds `{"enroll": "<the line>"}` into a body file,
@@ -428,7 +467,10 @@ Values (none of them is a secret):
 
 Rules:
 - Secrets are files in ~/proxcloud-setup (700/600). Never print, echo or paste one; use them only as file arguments.
-  When you need one, tell me the file name and wait until I say it is there.
+  When you need one, tell me the file name and wait until I say it is there. Start every command that calls the
+  API or writes a file there with ". ~/proxcloud-setup/env" (umask 077 and API), as the guide's commands do.
+- If this network answers DNS itself, put the COMPOSE_FILE line of the override back after every
+  ./proxcloud-up.sh install (5.1, 5.8).
 - You hold no root or root@pam credential, never call the Proxmox API yourself and run nothing as root on Proxmox.
   Show me each root script, say what it does, and wait for me to run it.
 - After each step, run its check and show me the result before the next step. On a failed check or a refusal, stop

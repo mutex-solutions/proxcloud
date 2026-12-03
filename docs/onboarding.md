@@ -139,11 +139,14 @@ Operator console, **System**, **Platform setup** (`/setup`): one tab per step, e
    one node. It creates the role `ProxCloudPlatform`, the pools `pc-templates` and `proxcloud-system`, the user
    `proxcloud@pve` with the token `platform`, and the ACLs; it changes no traffic and no VM
    ([what it does](proxmox-permissions.md#portal-token-script)). It prints the token secret once: keep it in a file
-   (mode 600), not in a chat or a note. Check that both firewalls are on with `pvesh get /cluster/firewall/options`
-   (`enable: 1`). On our site the script ran in **13.7 s**. The script grants the token rights on the import store
-   but does not change what the store takes, and the OS image import of step 5 is refused on a store without `import`
-   content. `pvesm status --content import` on the node lists the stores that take it; when the import store is not
-   among them, add `import` to its content as root, keeping what it holds (`pvesh get /storage/local` shows it):
+   (mode 600), not in a chat or a note. Check that both firewalls are on: the datacenter firewall with
+   `pvesh get /cluster/firewall/options` (`enable: 1`), and the node's nftables firewall with
+   `pvesh get /nodes/<node>/firewall/options` (`nftables: 1`) on every node. With either one off, the connection test
+   of step 2 fails (`firewall-datacenter`, `firewall-nodes`). On our site the script ran in **13.7 s**. The script
+   grants the token rights on the import store but does not change what the store takes, and the OS image import of
+   step 5 is refused on a store without `import` content. `pvesm status --content import` on the node lists the
+   stores that take it; when the import store is not among them, add `import` to its content as root, keeping what
+   it holds (`pvesh get /storage/local` shows it):
 
    ```sh
    pvesm set local --content iso,vztmpl,backup,import
@@ -152,9 +155,10 @@ Operator console, **System**, **Platform setup** (`/setup`): one tab per step, e
    Ours already took it.
 2. **Connect.** API URL (`https://192.0.2.11:8006`), token ID `proxcloud@pve!platform`, the secret, **Run the checks**.
    Our first run failed in 1.5 s: the node's certificate names no IP address. The page then shows the fingerprint the
-   node presented: compare it with `pvenode cert info` on the node (the `pveproxy-ssl.pem` entry), pin it only when
-   they are equal, and run the checks again. Every check passed; two warnings stayed, as expected on our node: no
-   rights for GPU mappings (`/mapping/pci`, we chose no GPUs) and VM id 9999 in use (`csi-vmid`, see
+   node presented: compare it with `pvenode cert info` on the node, the last command of the step 1 script. A stock
+   node presents its `pve-ssl.pem` entry; a node with its own certificate, as ours, its `pveproxy-ssl.pem` entry. Pin
+   it only when they are equal, and run the checks again. Every check passed; two warnings stayed, as expected on our
+   node: no rights for GPU mappings (`/mapping/pci`, we chose no GPUs) and VM id 9999 in use (`csi-vmid`, see
    [VM id 9999 and the CSI volumes](managed-services.md#vm-id-9999-and-the-csi-volumes)). **Save provider**.
 3. **Network.** The default zone (ours: `pc`, a simple zone without DHCP), the project network range `cidrPool` (set
    once; ours `10.100.0.0/16`), blocked networks (ours: the part of the platform network the platform machines use),
@@ -177,9 +181,9 @@ Operator console, **System**, **Platform setup** (`/setup`): one tab per step, e
    details your invoices carry, which the defaults do not write: **System**, **Billing configuration**, tab
    **Business details**: **Business name**, **Address** and **Country** (**City** and **Postal code** are printed
    too), **Save configuration**. The step links that page under "Recommended, not required": invoices go out without
-   these details, but the step reads **Done** only with all three. A fresh install's billing configuration holds
-   only the base currency USD, so until then the step needs attention: "The billing configuration lacks the
-   business name, address or country that invoices carry".
+   these details, but the step reads **Done** only with all three. A fresh install's billing configuration has the
+   base currency USD and no business details, so until then the step needs attention: "The billing configuration
+   lacks the business name, address or country that invoices carry".
 7. **Go live.** Turns on the attach policy, runs one provider sync and attaches the projects made meanwhile (1.5 s).
    The page warns that the job scheduler is off. Take a backup and switch it on, on the portal host:
 
@@ -188,6 +192,9 @@ Operator console, **System**, **Platform setup** (`/setup`): one tab per step, e
    ./proxcloud-up.sh install --scheduler
    ```
 
+   On a site that runs the `compose.override.yaml` of
+   [Certificates](#certificates-on-a-network-that-answers-dns-itself), put
+   `COMPOSE_FILE=compose.yaml:compose.override.yaml` back in `.env` and run `docker compose up -d` right after.
    On our site **19.2 s** (after a 2.5 s backup). With the scheduler on, usage is charged and bills are issued on a
    timer: switch it on once the prices are the ones you want invoiced. **Check again**, which asks the cluster.
    **OS templates**, **Catalog and pricing** and **Go live** now read **Done**. The others:
