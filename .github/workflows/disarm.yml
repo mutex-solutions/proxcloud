@@ -11,7 +11,8 @@ name: disarm
 # - A pull request from a branch of this repository gets the write token below. Its pushers are the users with write
 #   access (maintainers, agents), the pushes GitHub does not disarm by itself.
 # - A pull request from a fork gets a read-only token, so this run cannot disarm it. GitHub itself disables auto-merge
-#   when a user without write access pushes, which is who pushes to a fork.
+#   when a user without write access pushes. A maintainer's push to a fork's branch is not covered: this run then
+#   fails (red) when it finds the pull request armed, so arm a fork's pull request only after its last push.
 # - Dependabot's runs get a read-only token too. Dependabot pull requests are never armed: their updates land through
 #   a batch pull request (docs/ci-release.md, "The merge flow").
 # A pull_request run uses this file as the pull request has it, so a pull request that changes it is reviewed for

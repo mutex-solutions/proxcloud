@@ -372,7 +372,9 @@ GitHub's merge queue lands it once every required check is green on the tree tha
   - A pull request from a branch of this repository: its run gets the write token, so pushes by
     maintainers and agents, the users with write access whom GitHub does not disarm, are covered.
   - A pull request from a fork: its run gets a read-only token and cannot disarm. GitHub itself
-    disables auto-merge when a user without write access pushes.
+    disables auto-merge when a user without write access pushes. A maintainer's push to a fork's
+    branch is not covered (the run fails red if it finds the pull request armed), so a fork's pull
+    request is armed only after its last push.
   - Dependabot: its runs get a read-only token too, hence the rule below.
   - It is `pull_request`, not `pull_request_target`, because GitHub restricts
     `pull_request_target` on public repositories by default. So a run uses `disarm.yml` as the
