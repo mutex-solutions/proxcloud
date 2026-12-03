@@ -903,7 +903,7 @@ sequenceDiagram
   H->>R: insert row, audit
   H->>R: delete the reservation
   H-->>SPA: 200 resource
-  SJ->>PVE: every 15 min, per project: RemoveStaleBuilds (build-named VMs older than 25 min are destroyed, their address freed)
+  SJ->>PVE: every 15 min, per project: RemoveStaleBuilds (build-named VMs older than 25 min are destroyed, their address freed; rebuild donors older than 25 min too; one still locked is logged)
   SJ->>PVE: pool VMs (a build-named VM, or one without the proxcloud tag and without a row, is no server)
   SJ->>R: Reconcile rows
   BJ->>R: every minute, GetBillingResources

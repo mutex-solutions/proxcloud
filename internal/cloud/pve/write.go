@@ -287,7 +287,8 @@ func (s *Service) growRootDisk(ctx context.Context, node string, vmid, gib int) 
 }
 
 // VMLeftError: a create failed and the VM it made is not known to be gone. Its addresses stay held, since the VM may
-// still be using them: the sync adopts it, and its delete or the orphan sweep frees them.
+// still be using them. The VM still has its build name, so no sync takes it for a server: RemoveStaleBuilds destroys
+// it once it is past buildingGrace, and the sync frees its addresses then.
 type VMLeftError struct {
 	VMID int
 	Err  error
@@ -739,7 +740,7 @@ func (s *Service) Console(ctx context.Context, projectID, externalID string, ser
 }
 
 // imageBuildPrefix names a clone that is not a server: one CreateImage has not converted yet, or the
-// disk donor of a rebuild. No sync takes it for a server.
+// disk donor of a rebuild (newRebuildDonorName). No sync takes it for a server.
 const imageBuildPrefix = "pc-img-build-"
 
 // CreateImage snapshots a pool VM into a project-owned template (full clone →
@@ -962,7 +963,7 @@ func (s *Service) RebuildServer(ctx context.Context, req RebuildReq) (string, er
 
 	// The fresh disk first: nothing has happened to the server if this fails.
 	tmpID, err := s.cloneRetry(ctx, req.TemplateNode, req.TemplateVMID, CloneOpts{
-		Name: imageBuildPrefix + "rebuild-" + req.ServerID, Pool: s.PoolFor(req.ProjectID), Target: nodeIfOther(node, req.TemplateNode), Storage: storage, Full: true,
+		Name: newRebuildDonorName(time.Now(), req.ServerID), Pool: s.PoolFor(req.ProjectID), Target: nodeIfOther(node, req.TemplateNode), Storage: storage, Full: true,
 	})
 	if err != nil {
 		return "", fmt.Errorf("pve rebuild: clone: %w", err)
@@ -1106,7 +1107,7 @@ func (s *Service) cloneRetry(ctx context.Context, node string, vmid int, o Clone
 
 // dropLostClone removes the clone of a task whose wait failed, once the task is known to have stopped and only if
 // the VM under the number carries the name this clone was given (another create may hold the number). Otherwise it
-// stays: it is named as a build, so no sync takes it for a server.
+// stays: it is named as a build, so no sync takes it for a server, and RemoveStaleBuilds destroys it once it is old.
 func (s *Service) dropLostClone(ctx context.Context, vmid int, up UPID, name string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), opTimeout)
 	defer cancel()

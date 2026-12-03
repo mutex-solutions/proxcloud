@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 )
+
+var donorName = regexp.MustCompile(`^pc-img-build-rebuild-[0-9]{9,12}-101$`)
 
 // rebuildCluster fakes VM 101 on pve1 (pool tp-p1) with the given snapshots, a donor clone that gets
 // vmid 200, and records every config write. moveFails makes the disk move fail.
@@ -65,7 +68,8 @@ func rebuildRoutes(t *testing.T, qmp, snapshots string, moveFails bool, writes *
 		"GET /api2/json/cluster/nextid": func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"data":"200"}`) },
 		"POST /api2/json/nodes/pve1/qemu/9000/clone": func(w http.ResponseWriter, r *http.Request) {
 			_ = r.ParseForm()
-			if !strings.HasPrefix(r.PostForm.Get("name"), imageBuildPrefix) || r.PostForm.Get("storage") != "local-zfs" {
+			// The donor's name says when its rebuild began, so the stale sweep can take one that is left.
+			if !donorName.MatchString(r.PostForm.Get("name")) || r.PostForm.Get("storage") != "local-zfs" {
 				t.Errorf("clone form %v", r.PostForm)
 			}
 			task(w, r)

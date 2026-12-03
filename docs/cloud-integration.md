@@ -461,8 +461,10 @@ the same key. `network-config` is rendered from `ipconfigN` and is absent for pl
 - **Rebuild** (`REBUILD {imageId}`): swaps the boot disk for a fresh copy of the image and keeps the vmid,
   NICs, addresses, firewall and data disks. The copy goes on the old disk's storage, because PVE only moves
   a disk between VMs on one node and storage; the old disk is parked as `unusedN` until the new one is in,
-  and put back on any failure. The disk donor VM is named like an image build for the seconds it exists:
-  sync and billing skip it. 409 with snapshots on the server, or when the image needs a bigger disk.
+  and put back on any failure. The disk donor VM is named like an image build for the seconds it exists
+  (`pc-img-build-rebuild-<unix>-<server>`, the time the rebuild began): sync and billing skip it, and a donor the
+  rebuild could not destroy goes with the stale build sweep below. 409 with snapshots on the server, or when the
+  image needs a bigger disk.
   A rebuild holds the project's lease for its whole run, as a resize does: a delete of the server or a volume
   change in the project started meanwhile waits for it (409 after a minute). After the donor clone it reads the
   server again: if its smbios uuid or created stamp changed (PVE gave the vmid to another VM), it answers 409
@@ -999,13 +1001,19 @@ killed, Proxmox stops answering) from leaving a server behind (`internal/cloud/p
   is not released by the orphan pass); its seed goes with the seed sweep. It writes a WARN line and the audit event
   `CLOUD_RESOURCE_BUILD_REMOVED`. It acts on the VM's own name, not on an absence, so it runs whether or not the
   project's inventory could be proved. A VM whose node is down, that is locked, or whose config no longer has the
-  name (the create finished meanwhile) is left for the next sync.
+  name (the create finished meanwhile) is left for the next sync. A lock that is still there past the grace gets a
+  WARN line on every sync (`still locked past its grace`): a task that died can leave a lock, and only an operator
+  can clear it (`qm unlock <vmid>` once no task is at work on the VM). The sweep takes a rebuild's disk donor the
+  same way, by the time in its name (`pc-img-build-rebuild-<unix>-<server>`), with a WARN line and no audit event or
+  address release, since a donor holds no address. A donor named before this rule (`pc-img-build-rebuild-<server>`,
+  no time) is left; an operator destroys it by hand. The VMs of an image create or import (`pc-img-build-<name>`)
+  are not swept.
 - **A clone whose task is lost.** `WaitTask` asks again, with a backoff, after a poll that failed in passing (no
   connection, 408, 429, 502, 503, 504, pveproxy's 595 to 599), for 2 minutes at most since the last answer; an answer
   of the API itself (another 4xx, a plain 500) ends the wait as before. When the wait for the clone still fails, the
   task is stopped and waited for, and the VM is destroyed only if it carries this create's own build name (a clone
   refused because another create took the vmid names that create's VM). While the task is not known to have stopped
-  the VM is left, and the sweep takes it.
+  the VM is left, and the sweep takes it. The same holds for a rebuild's donor clone.
 - **A VM without the `proxcloud` tag.** The portal tags every VM it makes. A VM of a project pool that has no such
   tag gets a row only if it already has one: every server that had a row before this rule keeps it, whatever its
   tags, and a VM someone puts into a pool by hand is no longer adopted and billed by itself. The services sync logs

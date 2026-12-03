@@ -42,6 +42,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runs are never cancelled. `make test-integration` still runs every test of `test/integration`; `-tags=integration`
   alone now leaves the guest tests out.
 
+### Fixed
+
+- **Proxmox: the stale build sweep takes a rebuild's disk donor that was left, and reports a stale build that
+  stays locked** (refs #583, `internal/cloud/pve/building.go`, `internal/cloud/pve/write.go`). A rebuild whose donor
+  clone could not be confirmed stopped left the donor VM (`pc-img-build-rebuild-<server>`, a full copy of the image's
+  disk) in the project's pool, and nothing removed it. The donor's name now carries the time the rebuild began
+  (`pc-img-build-rebuild-<unix>-<server>`), and `RemoveStaleBuilds`, at the start of each project's services sync,
+  destroys an unlocked donor of the pool older than 25 minutes, with a WARN line. A build or donor past that age that
+  is still locked is left as before, and now gets a WARN line on every sync, since only an operator can clear a lock
+  a dead task left (`qm unlock`). A donor named before this change has no time in its name and is left. Checked with
+  a fake Proxmox API (`TestRemoveStaleBuildsTakesOldDonors`, `TestRemoveStaleBuildsLogsALockedLeftover`,
+  `TestRebuildServer`), which fail on the previous `main`. Not verified on a lab.
+
 ## [0.13.0] - 2026-12-03
 
 The release after `v0.12.0`. It offers serverless functions on the managed-services platform: a tenant runs a

@@ -15,7 +15,8 @@ package pve
 // and RemoveStaleBuilds destroys it once it is older than any create can be. The name also says whose it is and how
 // old: the nonce tells this create's clone from a VM that took the same vmid, the time needs no clock of PVE's.
 //
-// CreateImage and a rebuild's donor use the same idea under imageBuildPrefix.
+// CreateImage and a rebuild's donor use the same idea under imageBuildPrefix. A donor's name carries its time as well
+// ("pc-img-build-rebuild-<unix>-<server>"), so RemoveStaleBuilds also takes a donor a rebuild could not destroy.
 
 import (
 	"context"
@@ -33,6 +34,13 @@ import (
 const buildNamePrefix = "pc-build-"
 
 var buildNameRe = regexp.MustCompile(`^pc-build-([0-9]{9,12})-[0-9a-f]{12}$`)
+
+var rebuildDonorRe = regexp.MustCompile(`^pc-img-build-rebuild-([0-9]{9,12})-.`)
+
+// newRebuildDonorName names the disk donor of a rebuild of serverID that begins now.
+func newRebuildDonorName(now time.Time, serverID string) string {
+	return imageBuildPrefix + "rebuild-" + strconv.FormatInt(now.Unix(), 10) + "-" + serverID
+}
 
 // ErrBuilding is ResolveVM refusing a VM whose create has not finished. It wraps ErrNotInProject: to a tenant the
 // server does not exist yet.
@@ -59,8 +67,13 @@ func newBuildName(now time.Time) string {
 func IsBuildName(name string) bool { return buildNameRe.MatchString(name) }
 
 // buildingSince is when the create that made the build name began.
-func buildingSince(name string) (time.Time, bool) {
-	m := buildNameRe.FindStringSubmatch(name)
+func buildingSince(name string) (time.Time, bool) { return nameSince(buildNameRe, name) }
+
+// donorSince is when the rebuild that made the donor name began.
+func donorSince(name string) (time.Time, bool) { return nameSince(rebuildDonorRe, name) }
+
+func nameSince(re *regexp.Regexp, name string) (time.Time, bool) {
+	m := re.FindStringSubmatch(name)
 	if m == nil {
 		return time.Time{}, false
 	}
@@ -143,7 +156,9 @@ func (s *Service) undoClone(ctx context.Context, vmid int, up UPID, buildName st
 // RemoveStaleBuilds destroys the VMs of the project's pool whose create never finished: under a build name,
 // unlocked, and older than buildingGrace. It answers the vmids it removed, so the caller can free what they held
 // (their address). Every doubt leaves the VM for the next sync: a lock, a node that is down, a config that cannot be
-// read or no longer has the name (a create that finished meanwhile).
+// read or no longer has the name (a create that finished meanwhile). A rebuild's donor left as old goes the same way;
+// it held no address, so its vmid is not answered. A lock that outlives the grace is logged (a task that died can
+// leave one, and only an operator can clear it).
 func (s *Service) RemoveStaleBuilds(ctx context.Context, projectID string) ([]int, error) {
 	rows, err := s.C.ClusterResources(ctx, "vm")
 	if err != nil {
@@ -153,11 +168,20 @@ func (s *Service) RemoveStaleBuilds(ctx context.Context, projectID string) ([]in
 	var removed []int
 	var problems []error
 	for _, r := range rows {
-		if r.Type != "qemu" || r.Pool != pool || r.Template == 1 || r.NodeDown || r.Lock != "" {
+		if r.Type != "qemu" || r.Pool != pool || r.Template == 1 || r.NodeDown {
 			continue
 		}
 		since, ok := buildingSince(r.Name)
+		donor := !ok
+		if donor {
+			since, ok = donorSince(r.Name)
+		}
 		if !ok || time.Since(since) < buildingGrace {
+			continue
+		}
+		if r.Lock != "" {
+			slog.Warn("pve: an unfinished build is still locked past its grace and is left; clear the lock (qm unlock) if no task is at work on it",
+				"vmid", r.VMID, "name", r.Name, "node", r.Node, "pool", pool, "lock", r.Lock, "since", since.UTC())
 			continue
 		}
 		cfg, err := s.C.GetVMConfig(ctx, r.Node, r.VMID)
@@ -166,7 +190,11 @@ func (s *Service) RemoveStaleBuilds(ctx context.Context, projectID string) ([]in
 		}
 		var left *VMLeftError
 		if err := s.undoCreate(ctx, r.Node, r.VMID, nil); errors.As(err, &left) {
-			problems = append(problems, fmt.Errorf("pve: remove unfinished server %d: not confirmed destroyed", r.VMID))
+			problems = append(problems, fmt.Errorf("pve: remove unfinished build %d: not confirmed destroyed", r.VMID))
+			continue
+		}
+		if donor {
+			slog.Warn("pve: removed the disk donor of a rebuild that was left behind", "vmid", r.VMID, "name", r.Name, "node", r.Node, "pool", pool, "since", since.UTC())
 			continue
 		}
 		slog.Warn("pve: removed a server whose create never finished", "vmid", r.VMID, "name", r.Name, "node", r.Node, "pool", pool, "since", since.UTC())

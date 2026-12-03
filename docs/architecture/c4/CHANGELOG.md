@@ -39,6 +39,20 @@ growing back unnoticed; it is met by another shard, never by fewer cycles of a r
 the five parallel jobs now need.
 
 **Diagrams updated:** none (no element changed).
+## 2026-12-03: the stale build sweep takes rebuild donors and reports locked leftovers (refs #583, no new element)
+
+**What changed:** no container, component or relation. `pve.Service.RebuildServer` (`internal/cloud/pve/write.go`)
+names its disk donor `pc-img-build-rebuild-<unix>-<server>` (`newRebuildDonorName`), the time the rebuild began, in
+place of `pc-img-build-rebuild-<server>`. `pve.Service.RemoveStaleBuilds` (`internal/cloud/pve/building.go`) destroys
+an unlocked donor of the project's pool older than `BuildingGrace()` as it does a build-named VM, without answering
+its vmid (a donor holds no address, so the sync frees nothing and writes no audit event for it), and logs a WARN for
+a build or donor past the grace that is still locked, which it leaves as before.
+
+**Why:** `dropLostClone` leaves the donor when it cannot confirm the clone task stopped, and nothing swept the
+`pc-img-build-` prefix, so the donor and its full disk stayed in the pool for good. A stale build whose lock outlived
+its task was skipped without a line, so nobody learned that it needed `qm unlock`.
+
+**Diagrams updated:** `c4-code.md`, sequence (a): the sweep's step.
 
 ## 2026-12-02: a server rebuild holds the project's lease (#616, refs #595, no new element)
 

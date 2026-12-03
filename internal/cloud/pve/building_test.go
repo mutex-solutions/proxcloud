@@ -1,9 +1,11 @@
 package pve
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -232,6 +234,10 @@ func TestBuildNames(t *testing.T) {
 	if since, ok := buildingSince(name); !ok || !since.Equal(now) {
 		t.Fatalf("since = %v %v", since, ok)
 	}
+	donor := newRebuildDonorName(now, "101")
+	if since, ok := donorSince(donor); !ok || !since.Equal(now) || !ValidVMName(donor) || IsBuildName(donor) {
+		t.Fatalf("donor name %q: since = %v %v", donor, since, ok)
+	}
 	for _, n := range []string{"web-1", "pc-build", "pc-build-1", "pc-build-server", "pc-build-1764554400-xyz", "pc-img-build-x", "a-" + name, name + "-b"} {
 		if IsBuildName(n) {
 			t.Errorf("%q is a tenant's name, not a build name", n)
@@ -383,4 +389,57 @@ func TestRemoveStaleBuilds(t *testing.T) {
 			t.Fatalf("removed = %v, err = %v", removed, err)
 		}
 	})
+}
+
+// A rebuild's donor that the rebuild could not destroy goes once no rebuild can still use it, from its own pool only.
+// It held no address, so its vmid is not answered.
+func TestRemoveStaleBuildsTakesOldDonors(t *testing.T) {
+	old := fmt.Sprintf("pc-img-build-rebuild-%d-101", time.Now().Add(-buildingGrace-time.Minute).Unix())
+	for _, c := range []struct {
+		name, vmName, lock, project string
+		destroyed                   bool
+	}{
+		{"an old donor of the pool", old, "", "p1", true},
+		{"an old donor of another pool", old, "", "p2", false},
+		{"locked: a task is at work on it", old, "clone", "p1", false},
+		{"a rebuild may still use it", fmt.Sprintf("pc-img-build-rebuild-%d-101", time.Now().Unix()), "", "p1", false},
+		{"no time in its name", "pc-img-build-rebuild-101", "", "p1", false},
+		{"an image build", "pc-img-build-golden", "", "p1", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b := &buildCluster{name: c.vmName, lock: c.lock}
+			removed, err := b.service(t, nil).RemoveStaleBuilds(context.Background(), c.project)
+			if err != nil || len(removed) != 0 || (b.deleted == 1) != c.destroyed {
+				t.Fatalf("removed = %v, err = %v, destroys = %d, want destroyed = %v", removed, err, b.deleted, c.destroyed)
+			}
+		})
+	}
+}
+
+// A build past its grace that stays locked is left and said once per sweep: a task that died can leave the lock, and
+// only an operator can clear it. A locked build a create may still be at work on is not worth a line.
+func TestRemoveStaleBuildsLogsALockedLeftover(t *testing.T) {
+	var logged bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	defer slog.SetDefault(prev)
+	for _, c := range []struct {
+		name  string
+		since time.Time
+		lines int
+	}{
+		{"past the grace", time.Now().Add(-buildingGrace - time.Minute), 1},
+		{"a create may still hold it", time.Now(), 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			logged.Reset()
+			b := &buildCluster{name: newBuildName(c.since), lock: "clone"}
+			if _, err := b.service(t, nil).RemoveStaleBuilds(context.Background(), "p1"); err != nil {
+				t.Fatal(err)
+			}
+			if n := strings.Count(logged.String(), "still locked past its grace"); n != c.lines || b.deleted != 0 {
+				t.Fatalf("lines = %d, destroys = %d, want %d lines and none; log:\n%s", n, b.deleted, c.lines, logged.String())
+			}
+		})
+	}
 }
