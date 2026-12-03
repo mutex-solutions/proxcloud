@@ -103,7 +103,7 @@ cloud remediation, cache mutation or billing-policy change is part of the observ
 | Symbol | Observation invariant |
 |---|---|
 | `pveincident.BeginCapture`, `Observe` | PRIMARY DB clock, provider-wide monotonic epoch and 60s admission; 2min TTL, three bad observations spanning 2min to open, two healthy spanning 60s to recover. Unknown/gaps reset streaks, never imply recovery. |
-| `pve.ObserveNodes` | Same product token, root/node Sys.Audit plus full ACL bracket and equal `/nodes`/cluster membership census. Explicit offline is permitted evidence; absence/403/partial/malformed/unreachable is not proof of DOWN. Independent of VM visibility. |
+| `pve.ObserveNodes` | Same product token, its own `Sys.Audit` on `/` and on `/nodes/<node>` for every cluster member, proved before and after an equal `/nodes`/cluster membership census; nothing on `/access` (the documented grants). A privilege the token lacks is VISIBILITY_UNTRUSTED evidence, never MALFORMED. Explicit offline is permitted evidence; absence/403/partial/malformed/unreachable is not proof of DOWN. Independent of VM visibility. |
 | `ServerSyncProvider.ObserveVerified` | Only an already verified current pool/config UUID may export exact platform server/project identities. Fresh GET-only protection reads are bracketed by unchanged inventory proof; no StampProtection/ReconcileProtection or guessed cached ownership. |
 | `pveincident.classify`, transition | Fixed safe reason codes, honest unknown/malformed facts, initial replication syncing distinct from degraded. Missing previously known subjects also freeze aggregate visibility recovery. |
 | Incident repository | Version-CAS state + append-only episode/event + synchronous `audit.Log` commit together; duplicate/stale epochs and parallel pods emit no duplicate transitions. Event records freeze evidence quality/completeness at transition time. Audit app timestamp is not the observation clock. |
@@ -637,7 +637,9 @@ Invariants:
 |---|---|---|
 | `Service.CreateServer` | `internal/cloud/pve/write.go:68` | Clone, configure, resize, firewall, start |
 | `nicFirewallParams`, `extraNICKeys` | `internal/cloud/pve/firewallsvc.go:193`, `:211` | `firewall=1` on every NIC; drop every cloned NIC beyond `net0` and its `ipconfigN` |
-| `vmFirewallOptions` | `firewallsvc.go:243` | `enable=1 ipfilter=1 macfilter=1 dhcp=1 policy_in=DROP policy_out=ACCEPT` |
+| `vmFirewallOptions` | `firewallsvc.go` | `enable=1 ipfilter=1 macfilter=1 dhcp=1 policy_in=DROP`; no `policy_out`, so a NIC change keeps the server's outbound policy |
+| `DenyEgress`, `AllowEgress`, `EgressResolvers`, `ReadEgress`, `EgressTarget` | `internal/cloud/pve/egress.go` | The outbound filter: `proxcloud:egress` rules (UDP and TCP 53 to the server's resolver) then `policy_out=DROP`; back: `ACCEPT` then the rules go. Only these and `CreateServer` write `policy_out` |
+| `pveSetEgressPolicy`, `ReconcileServerEgress`, `stampServerEgress` | `internal/platform/project/cloud_egress_pve.go` | `SET_EGRESS_POLICY`, the record (`server_egress_policies`), the sync's per-server check and repair, the row's `egressPolicy` / `egressEnforced` |
 | `Service.SecureVM` | `firewallsvc.go:257` | `ipfilter-netN` = the vnet's subnets for each NIC on a tenant vnet, then the VM firewall options |
 | `Service.SetIPFilter` | `firewallsvc.go:295` | Makes an ipfilter set hold exactly the given CIDRs; a changed set is dropped and rebuilt (fail closed) |
 | `defaultGroupRules`, `EnsureDefaultSecurityGroup` | `firewallsvc.go:351`, `:361` | Project `default` group: ingress from `cidrPool` only (other tenants are already dropped by the isolation rules) |
@@ -680,7 +682,12 @@ Invariants:
 
 Keys: `servers`, `vcpus`, `ramMb`, `diskGb`, `networks`, `floatingIps`, plus the
 `gpu` map. Sandbox keys (`sandboxes`, `sandboxVcpus`, `sandboxRamMb`, `sandboxGpus`) live on the same
-document but follow C4.5: an absent one falls back to the sandbox provider's default, never to unlimited. A key absent from a non-empty quota is unlimited; with no project quota
+document but follow C4.5: an absent one falls back to the sandbox provider's default, never to unlimited. The security
+group limits (`securityGroups`, `securityGroupRules`) live there too and are resolved key by key
+(`ExternalService.SecurityGroupLimit`: project, provider default, then 10 and 100; never unlimited); they do not make a
+document a Proxmox quota (`hasPVEQuota`). Their gate is `Handler.securityGroupLimited`: a live count
+(`pve.Service.SecurityGroupUsage`) under an advisory lock per project, held until the Proxmox write returns, in the
+tenant's group create, `ADD_RULE` and `UPDATE_RULE` only. A key absent from a non-empty quota is unlimited; with no project quota
 and no provider default, everything is unlimited. `floatingIps` usage is counted
 from the `pvePublicIp` table, not the cache.
 
@@ -729,11 +736,12 @@ flowchart TB
 | `FunctionProvider.GetBillingInformation` | `internal/cloud/billingresource/function.go` | `function` unit charged by its running intervals: `chargeFrom` = the interval's start, `variableRate`, the ended intervals as `earlierInterval` resources, not eligible until a start is seen serving, nothing for an interval that ended before the cycle; a stale sandbox provider's function time is written off in `Service.billingResources` |
 | `ServerProvider.GetBillingInformation` | `internal/cloud/billingresource/server.go:34` | `instance` unit (flavor, GPU) plus `instance_traffic` unit; not billed in DELETED, ERROR, UNKNOWN, BUILD |
 | `SelectPricePlansForService`, `ApplicableRules` | `internal/platform/pricing/planselect.go:46`, `:60` | Profile plans plus public plans for the provider, filtered by time unit |
-| `ChargeBillingResources` | `internal/platform/pricing/charge.go:39` | Under the profile lock: current bill, created on demand (never by the pass closing the month), rate each resource, adjustments, save |
+| `ChargeBillingResources` | `internal/platform/pricing/charge.go:37` | Under the profile lock: current bill, created on demand (never by the pass closing the month), rate each resource, adjustments, save |
 | `Engine.ApplyPricePlanRules` | `internal/platform/pricing/engine.go:30` | Filters, tiers, modifiers per rule |
 | `SaveChargingToBill`, `ownApplied`, `getTimeUnitsDiff` | `internal/platform/pricing/bill_build.go:35`, `:199`, `:275` | Bill item upsert; each time unit capped on its own rules (applied rules tagged with their time unit) once another time unit has charged the item; units elapsed since the last rating, or since the start of the resource's running interval when it reports one |
 | `Service.billAdjuster` | `billingjob.go:165` | Savings-contract discounts and price-adjustment rules after rating |
-| `Service.MoveProject`, `MoveOrganization`, `settleMove` | `internal/platform/billingjob/stopped.go:238`, `:281`, `:328` | A change of who pays, in the write's transaction under both profile locks: the profile left charged up to the change, the profile joined started at it. `MoveOrganization` moves every project of the organization with no profile of its own; the operator surfaces reach it through `project.Handler.MoveOrganizationBilling` (the hold onto a profile that cannot pay) |
+| `Service.MoveProject`, `MoveOrganization`, `settleMove` | `internal/platform/billingjob/stopped.go:253`, `:296`, `:343` | A change of who pays, in the write's transaction under both profile locks: the profile left charged up to the change, the profile joined started at it. `MoveOrganization` moves every project of the organization with no profile of its own; the operator surfaces reach it through `project.Handler.MoveOrganizationBilling` (the hold onto a profile that cannot pay) |
+| `Service.ChargeStoppedProject`, `pricing.ChargedUpTo` | `internal/platform/billingjob/stopped.go:129`, `internal/platform/pricing/bill_build.go:254` | The deletion job's last charge of a project, up to the end of the unit it stopped in. On a cycle whose bill is issued it charges nothing and raises no reconciliation when every item's watermark already reaches that end; only something left is `ErrChargeReconciliation` |
 
 ```mermaid
 flowchart LR

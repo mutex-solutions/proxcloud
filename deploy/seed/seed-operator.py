@@ -6,18 +6,16 @@ never duplicated. Register the provider first (admin console or POST /admin/serv
 
     deploy/seed/seed-operator.py --provider "My Proxmox"
 
-Environment: PROXCLOUD_HOST (localhost; API :8080, Keycloak :8090), or PROXCLOUD_API and
-PROXCLOUD_TOKEN_URL in full, plus PROXCLOUD_ADMIN_USER / PROXCLOUD_ADMIN_PASSWORD (admin/admin,
-the dev realm's operator) and PROXCLOUD_ADMIN_CLIENT (proxcloud-admin).
+Environment: PROXCLOUD_ADMIN_KEY, an Admin API key as `proxcloud-api admin-key create` prints it
+({"id": "pk...", "secretKey": "sk..."}; the operator console makes one under System -> API keys),
+and PROXCLOUD_HOST (localhost; API :8080) or PROXCLOUD_API in full. Every call is signed with the
+key (SigV4), so no client needs the password grant.
 """
-import argparse, json, os, pathlib, sys, urllib.error, urllib.parse, urllib.request
+import argparse, datetime, hashlib, hmac, json, os, pathlib, sys, urllib.error, urllib.parse, urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
 HOST = os.environ.get("PROXCLOUD_HOST", "localhost")
 API = os.environ.get("PROXCLOUD_API", f"http://{HOST}:8080/api/v1")
-TOKEN_URL = os.environ.get(
-    "PROXCLOUD_TOKEN_URL", f"http://{HOST}:8090/realms/proxcloud/protocol/openid-connect/token"
-)
 # Resource types the platform bills today; the seed file also prices managed services. The sandbox CPU + RAM rule
 # holds the default price decided on 2026-11-28; the sandbox GPU and snapshot rules are placeholders until a rate is
 # signed. All three keep their PLACEHOLDER names: the rules are matched by name below, so a renamed rule would be
@@ -29,26 +27,57 @@ RULE_TYPES = {"instance", "instance_traffic", "volume", "floating_ip", "image", 
 DEFAULT_QUOTA = {"servers": 20, "vcpus": 80, "ramMb": 102400, "diskGb": 2000, "networks": 10, "floatingIps": 5}
 
 
-def token():
-    form = urllib.parse.urlencode({
-        "grant_type": "password",
-        "client_id": os.environ.get("PROXCLOUD_ADMIN_CLIENT", "proxcloud-admin"),
-        "username": os.environ.get("PROXCLOUD_ADMIN_USER", "admin"),
-        "password": os.environ.get("PROXCLOUD_ADMIN_PASSWORD", "admin"),
-    }).encode()
-    return json.load(urllib.request.urlopen(TOKEN_URL, form))["access_token"]
+def admin_key():
+    raw = os.environ.get("PROXCLOUD_ADMIN_KEY", "")
+    try:
+        key = json.loads(raw)
+        return key["id"], key["secretKey"]
+    except (ValueError, TypeError, KeyError):
+        sys.exit('PROXCLOUD_ADMIN_KEY must be an Admin API key: {"id": "pk...", "secretKey": "sk..."}')
+
+
+def _sign(key, msg):
+    return hmac.new(key, msg.encode(), hashlib.sha256).digest()
+
+
+def sigv4_headers(method, url, body, access_key, secret_key, amz_date):
+    """The signer of installer/library/proxcloud_api.py: host + x-amz-date signed, scope us-east-1/execute-api,
+    as pkg/auth/sigv4.go verifies (seed_test.go runs this one against it)."""
+    u = urllib.parse.urlsplit(url)
+    query = "&".join(sorted(
+        "%s=%s" % (urllib.parse.quote(k, safe="-_.~"), urllib.parse.quote(v, safe="-_.~"))
+        for k, v in urllib.parse.parse_qsl(u.query, keep_blank_values=True)
+    ))
+    canonical = "\n".join([
+        method, u.path or "/", query,
+        "host:%s\nx-amz-date:%s\n" % (u.netloc, amz_date),
+        "host;x-amz-date", hashlib.sha256(body).hexdigest(),
+    ])
+    date = amz_date[:8]
+    scope = "%s/us-east-1/execute-api/aws4_request" % date
+    to_sign = "\n".join(["AWS4-HMAC-SHA256", amz_date, scope, hashlib.sha256(canonical.encode()).hexdigest()])
+    key = ("AWS4" + secret_key).encode()
+    for part in (date, "us-east-1", "execute-api", "aws4_request"):
+        key = _sign(key, part)
+    signature = hmac.new(key, to_sign.encode(), hashlib.sha256).hexdigest()
+    return {
+        "Host": u.netloc,
+        "X-Amz-Date": amz_date,
+        "Authorization": "AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=host;x-amz-date, Signature=%s" % (access_key, scope, signature),
+    }
 
 
 class Admin:
-    def __init__(self, tok):
-        self.tok = tok
+    def __init__(self, key):
+        self.key_id, self.secret = key
 
     def __call__(self, method, path, body=None, ok_404=False):
-        req = urllib.request.Request(
-            API + "/admin" + path, method=method,
-            data=json.dumps(body).encode() if body is not None else None,
-            headers={"Authorization": "Bearer " + self.tok, "Content-Type": "application/json"},
-        )
+        url = API + "/admin" + path
+        data = json.dumps(body).encode() if body is not None else b""
+        amz_date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        headers = sigv4_headers(method, url, data, self.key_id, self.secret, amz_date)
+        headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, method=method, data=data or None, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=60) as res:
                 raw = res.read()
@@ -75,7 +104,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--provider", required=True, help="name of the registered Proxmox provider")
     args = ap.parse_args()
-    admin = Admin(token())
+    admin = Admin(admin_key())
 
     svc = next((s for s in admin("GET", "/service") or [] if s.get("name") == args.provider), None)
     if not svc:

@@ -24,6 +24,7 @@ func (h *Handler) routeCloudAdmin(r chi.Router) {
 	r.Get("/setup/proxmox-script", h.proxmoxSetupScript)
 	r.Get("/service/{id}/seed-cleanup", h.seedCleanupStatus)
 	r.Post("/service/{id}/storage/detect", h.proxmoxDetectStorage)
+	r.Get("/service/{id}/firewall-size", h.proxmoxFirewallSize)
 	r.Post("/service/{id}/server/{vmid}/migrate", h.proxmoxMigrateServer)
 	r.Put("/service/{id}/storage-classes", h.proxmoxStorageClasses)
 	r.Get("/service/os-images", h.imagesAll)

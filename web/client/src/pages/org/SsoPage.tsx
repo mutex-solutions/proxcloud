@@ -64,7 +64,8 @@ function grantable(r: OrgRole) {
 function CopyRow({ label, value }: { label: string; value: string }) {
   const [copied, setCopied] = useState(false)
   return (
-    <div>
+    // min-w-0: a grid item is otherwise as wide as the URL, and the page scrolls sideways on a phone.
+    <div className="min-w-0">
       <Label className="text-xs text-muted-foreground">{label}</Label>
       <div className="mt-1 flex items-center gap-2">
         <code className="min-w-0 flex-1 truncate border bg-muted/50 px-2 py-1.5 font-mono text-xs">{value}</code>

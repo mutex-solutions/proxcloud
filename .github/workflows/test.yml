@@ -59,8 +59,8 @@ jobs:
 
   # Units, the integration tests that start no guest, and cmd/api. The real-guest load balancer tests (build tag
   # `guest`) are the job go-guest, the integration tests of internal/platform the job go-platform. The output go_test
-  # of `changes` selects go-test and go-platform; go_guest selects go-guest: on a pull request only for the load
-  # balancer's files and release pull requests, always in the merge queue, on main and at night. Every go test of this file runs with -json through
+  # of `changes` selects go-test and go-platform; go_guest selects go-guest: on a pull request whenever go_test is set
+  # and for a release pull request, always in the merge queue, on main and at night. Every go test of this file runs with -json through
   # .github/scripts/go_test_report.py: a failure is printed when it happens and the 20 slowest tests at the end, and
   # a command in which no test passed fails. A Go job that passes 20 minutes fails: a suite that outgrows its job gets
   # another job or shard, never a shorter loop of a race test (docs/ci-release.md, "The Go test jobs").
@@ -290,7 +290,7 @@ jobs:
           cache: true
       - name: Integration tests of internal/platform (testcontainers PostgreSQL)
         run: |
-          go test -json -tags=integration ./internal/platform/project -run '^(TestBuildArchiveSurvivesCleanupAndRestart|TestPVESubnetRefreshFollowsTheLiveZone|TestPricePreviewReadsOnlyTheProjectsOwnServer|TestPVEServerRefreshKeepsTheRowIdentity|TestLBPairApplyOrderAndStatus|TestLBCertificatesReachThePair|TestLBClusterStateConverges|TestLBControllerEnable|TestLBTenantAddressRows|TestPVEQuotaReservationHoldsParallelCreates|TestCreateIdempotencyKey)$' 2>&1 | python3 .github/scripts/go_test_report.py
+          go test -json -tags=integration ./internal/platform/project -run '^(TestBuildArchiveSurvivesCleanupAndRestart|TestPVESubnetRefreshFollowsTheLiveZone|TestPricePreviewReadsOnlyTheProjectsOwnServer|TestPVEServerRefreshKeepsTheRowIdentity|TestLBPairApplyOrderAndStatus|TestLBCertificatesReachThePair|TestLBClusterStateConverges|TestLBControllerEnable|TestLBTenantAddressRows|TestPVEQuotaReservationHoldsParallelCreates|TestCreateIdempotencyKey|TestSandboxSetNetworkAction)$' 2>&1 | python3 .github/scripts/go_test_report.py
           go test -json -race -tags=integration ./internal/platform/project -run '^TestFunction' 2>&1 | python3 .github/scripts/go_test_report.py
           go test -json -tags=integration ./internal/platform/admin -run '^TestProviderSaveHandsOverTheFunctionFloors$' 2>&1 | python3 .github/scripts/go_test_report.py
 
@@ -360,6 +360,7 @@ jobs:
 
   # Reads every tracked file of the repository, documentation included: always runs (about 10 seconds).
   # It searches with git grep, which the runner has: no package is installed, so no package mirror can fail it.
+  # It also checks the change log fragments, which needs the pull request's history.
   rebrand-gate:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -367,6 +368,20 @@ jobs:
       REBRAND_PATTERN: 's[t]ratos|m[e]nlo|o[s]ie|a[c]vile|kamaji-s[y]sadmin'
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # docs/ci-release.md, "Change log fragments": every fragment parses; on a pull request a change to the
+      # product adds its fragment, and only a release pull request edits CHANGELOG.md or the C4 change log.
+      - name: Check the change log fragments
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          python3 -m unittest discover -s .github/scripts/tests -p test_assemble_changelog.py
+          python3 .github/scripts/assemble_changelog.py check
       - name: Check for old-brand strings
         run: |
           if git grep -I -i -n -E "$REBRAND_PATTERN"; then
@@ -378,7 +393,7 @@ jobs:
       # Names from the previous cloud backend (the backend is Proxmox VE). Terms match at a
       # word start, so camelCase leftovers are caught too; a few short terms also need a word
       # end to skip ordinary English words. The env-key alternative is case-sensitive.
-      # Exclusions: the C4 changelog (history may name the old backend), countries.json
+      # Exclusions: the C4 changelog and its fragments (history may name the old backend), countries.json
       # (place names that collide with the terms) and vendored upstream manifests (the
       # Kubernetes pod schema names other platforms' in-tree volume plugins).
       - name: Check for previous-backend terms
@@ -386,7 +401,8 @@ jobs:
           LEGACY_BACKEND_PATTERN: '\b(o[p]enstack|k[e]ystone|n[o]va\b|n[e]utron|g[l]ance|c[i]nder|s[w]ift|o[c]tavia|h[e]at\b|g[n]occhi|c[e]ilometer|b[a]rbican|m[a]nila|m[a]gnum|d[e]signate\b|k[o]lla|v[h]i\b|g[o]phercloud)|(?-i:\bO[S]_(AUTH_URL|REGION_NAME|USERNAME|PASSWORD|USER_DOMAIN_NAME|PROJECT_NAME|PROJECT_DOMAIN_NAME|APPLICATION_CREDENTIAL))'
         run: |
           if git grep -I -i -n -P -e "$LEGACY_BACKEND_PATTERN" -- . \
-               ':!docs/architecture/c4/CHANGELOG.md' ':!internal/platform/billing/countries.json' \
+               ':!docs/architecture/c4/CHANGELOG.md' ':!docs/architecture/c4/changelog.d' \
+               ':!internal/platform/billing/countries.json' \
                ':!deploy/sandbox-cluster/agent-sandbox' ':!deploy/charts/proxcloud-sandbox/files/agent-sandbox'; then
             echo "::error::previous-backend terms found"; exit 1
           fi

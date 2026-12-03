@@ -1,11 +1,22 @@
 package seed
 
 import (
+	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"reflect"
 	"regexp"
+	"strings"
+	"sync"
 	"testing"
+
+	"github.com/mutex-solutions/proxcloud/pkg/auth"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // Every embedded file is the file on disk and parses; the build fails first when one is missing.
@@ -63,5 +74,50 @@ func TestSeedOperatorRuleTypes(t *testing.T) {
 		if !types[want] {
 			t.Errorf("RULE_TYPES %v has no %q", types, want)
 		}
+	}
+}
+
+// seed-operator.py signs its calls with an Admin API key that the API's own SigV4 gate accepts, and a wrong secret is
+// refused: the seed needs the password grant on no client (#593).
+func TestSeedOperatorSignsWithAnAdminAPIKey(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatal("python3 is required in CI, or this test proves nothing")
+		}
+		t.Skip("python3 not installed")
+	}
+	a := auth.New(slog.New(slog.DiscardHandler))
+	a.SetHmacLookup(func(_ context.Context, id string) (string, bool) { return "sksecret", id == "pkseed" })
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(a.Enforce(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		seen = append(seen, r.Method+" "+r.URL.Path+" "+httpx.RC(r.Context()).SigV4KeyID+" "+string(body))
+		mu.Unlock()
+		_, _ = io.WriteString(w, `{"data":{"id":"small"}}`)
+	})))
+	defer srv.Close()
+	call := func(key string) (string, error) {
+		cmd := exec.Command(py, "-I", "-c", `import importlib.util
+spec = importlib.util.spec_from_file_location("seed", "seed-operator.py")
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+m.Admin(m.admin_key())("PUT", "/flavors/small", {"vcpus": 1})`)
+		cmd.Env = append(os.Environ(), "PROXCLOUD_API="+srv.URL+"/api/v1", "PROXCLOUD_ADMIN_KEY="+key)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	if out, err := call(`{"id": "pkseed", "secretKey": "sksecret"}`); err != nil {
+		t.Fatalf("signed call refused: %v\n%s", err, out)
+	}
+	if out, err := call(`{"id": "pkseed", "secretKey": "skwrong"}`); err == nil || !strings.Contains(out, ": 401") {
+		t.Fatalf("a wrong secret was not refused: %v\n%s", err, out)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := `PUT /api/v1/admin/flavors/small pkseed {"vcpus": 1}`; len(seen) != 1 || seen[0] != want {
+		t.Fatalf("the API saw %q, want only %q", seen, want)
 	}
 }

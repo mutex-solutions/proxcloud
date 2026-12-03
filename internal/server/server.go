@@ -38,7 +38,7 @@ import (
 
 // tokenPaths are the routes with a bearer credential in the path: a seed, an object download, a
 // console session, an invite. Whoever reads the logs must not be able to use them.
-var tokenPaths = regexp.MustCompile(`(/(?:nocloud|download|console|project-invites(?:/accept|/decline)?)/)[^/]+`)
+var tokenPaths = regexp.MustCompile(`(/(?:nocloud|download|console|(?:project|organization)-invites(?:/accept|/decline)?)/)[^/]+`)
 
 // redactPath is the path as the access log may show it.
 func redactPath(p string) string { return tokenPaths.ReplaceAllString(p, "${1}REDACTED") }

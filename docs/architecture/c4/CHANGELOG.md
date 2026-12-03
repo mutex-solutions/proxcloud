@@ -4,26 +4,21 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
-## 2026-12-03: each time unit of a bill item is capped on its own rules (Closes #596, no new element)
+## 2026-12-03: guest tests on every pull request, disarm on `pull_request` (#643, CI only, no new element)
 
-**What changed:** no container, component or relation. In `internal/platform/pricing/bill_build.go`,
-`updateBillItems` and `ProjectedAccrual` measure a pass's cap against this time unit's share of the item
-(`ownApplied`, `capAt`): once another time unit has charged the item, the applied amounts of the rules tagged
-with this time unit, capped at the pass's cap; the rest of the net stays the other time units' share. The item's
-net is that rest plus this time unit's capped amount. Each applied rule records the time unit of the pass that
-charged it (`BillItemAppliedPricePlanRule.TimeUnit`, set at creation and by `tagTimeUnit` before the gate), so a
-rule replaced mid-month still counts as its time unit's. An untagged entry whose rule no longer rates the item
-(written by an older build before a replacement) keeps the item on the old cap for the month. `billing.ProjectMonthEnd` no longer passes a running net:
-`ProjectedAccrual` lost its `net` parameter.
+**What changed:** no container, component, relation or behaviour of the product.
 
-**Why:** the cap is one time unit's (limit × this pass's rules), and it was compared with the net of every time
-unit on the item, then the whole net was clamped to it. A type priced by an hour rule of 0.064 and a month rule
-of 10 stopped its hours at 564 and billed 46.08 instead of 56.08; with a month rule of 100 the hours never
-charged. The forecast had the same gate. Counting only the rules of the pass's results would charge a month rule
-replaced mid-month a second time; the tag keeps it. An item only one time unit has charged keeps the old cap, so
-the seed's plans (one time unit per type) bill as before.
+- `.github/scripts/ci_changes.py`: on a pull request `go_guest` is set whenever `go_test` is (and for
+  `docs/releases/`); the row `lb` is now the unused constant `LB_GUEST_PATHS`.
+- `.github/workflows/disarm.yml`: trigger `pull_request` (`synchronize`) instead of `pull_request_target`; token
+  `pull-requests: write`, no checkout, the same step.
+- Tests: `test_ci_changes.py`, `test_ci_gates.py`. Docs: `docs/ci-release.md`.
 
-**Diagrams updated:** `c4-code.md`, the billing row of `SaveChargingToBill` (`ownApplied`, new line numbers).
+**Why:** GitHub restricts `pull_request_target` on public repositories by default, so `disarm.yml` never started and
+the merge queue could not be turned on. The owner accepted guest tests by path only together with the queue, so a
+pull request runs them with every Go change until it is on.
+
+**Diagrams updated:** none (no element changed).
 
 ## 2026-12-03: required test and image gates, the merge queue, guest tests by path and a nightly loop (#629, CI only, no new element)
 

@@ -10,12 +10,18 @@ package project
 // project without its own quota at once. Unlimited only when neither is set; inside a
 // non-empty quota an absent key is unlimited. A usage read that fails blocks the create (503) — never a silent
 // pass.
+//
+// The security group limits (externalservice.SecurityGroupQuotaKeys) share the document and follow none of that: each
+// key is resolved by itself and has a built-in number (securityGroupLimited).
 
 import (
 	"context"
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
@@ -40,8 +46,9 @@ func errQuotaUsageUnavailable() *httpx.HTTPError {
 }
 
 // pveQuotaLimits is the quota that applies to proj on es (see the file comment).
-// The sandbox keys (externalservice.SandboxQuotaKeys) share the document but are not a Proxmox quota: a project that
-// holds only those still gets the provider default.
+// The sandbox keys (externalservice.SandboxQuotaKeys) and the security group limits
+// (externalservice.SecurityGroupQuotaKeys) share the document but are not a Proxmox quota: a project that holds only
+// those still gets the provider default.
 func pveQuotaLimits(proj *Project, es *externalservice.ExternalService) map[string]any {
 	if hasPVEQuota(proj.Quota) {
 		return proj.Quota
@@ -49,10 +56,10 @@ func pveQuotaLimits(proj *Project, es *externalservice.ExternalService) map[stri
 	return es.PVEDefaultQuota()
 }
 
-// hasPVEQuota reports whether q holds any key other than the sandbox ones.
+// hasPVEQuota reports whether q holds any key other than the sandbox ones and the security group limits.
 func hasPVEQuota(q map[string]any) bool {
 	for k := range q {
-		if !slices.Contains(externalservice.SandboxQuotaKeys, k) {
+		if !slices.Contains(externalservice.SandboxQuotaKeys, k) && !slices.Contains(externalservice.SecurityGroupQuotaKeys, k) {
 			return true
 		}
 	}
@@ -71,6 +78,61 @@ func (h *Handler) enforcePVEQuota(ctx context.Context, proj *Project, es *extern
 			n, err := h.publicIPs.CountForProject(ctx, es.ID, proj.ID)
 			return int(n), err
 		})
+}
+
+// securityGroupLimited runs write, a tenant's Proxmox write into the firewall file every project shares, if the
+// project stays within its limit for key (one of externalservice.SecurityGroupQuotaKeys). The count is read from
+// Proxmox under the project's lock, which is held until write returns: counted from the cache rows, or without the
+// lock, parallel adds would each see room. add is what write adds: 1 for a new group or rule, 0 for the edit of a
+// rule, which is allowed at the limit and refused above it (an edit adds the new rule before it deletes the old one,
+// and keeps both when the delete loses a race). addTo is the group a rule goes into.
+//
+// Only the tenant's handlers come here. The platform makes groups through pve.Service itself (a project's default
+// group, a cluster's), and is never refused.
+//
+// refused is the answer when nothing was written (409 over the limit; 503 when the count or the lock could not be
+// had); err is write's own.
+func (h *Handler) securityGroupLimited(ctx context.Context, proj *Project, es *externalservice.ExternalService, ps *pve.Service, key, addTo string, add int, write func() error) (refused *httpx.HTTPError, err error) {
+	_, lockErr := h.cloud.DB().WithAdvisoryLock(ctx, "security-group-limit:"+es.ID+":"+proj.ID, false, func() error {
+		groups, rules, uerr := ps.SecurityGroupUsage(ctx, proj.ID, addTo, key == "securityGroupRules")
+		if uerr != nil {
+			refused = errQuotaUsageUnavailable()
+			return nil
+		}
+		used := groups
+		if key == "securityGroupRules" {
+			used = rules
+		}
+		if limit := es.SecurityGroupLimit(proj.Quota, key); used+add > limit {
+			msg := fmt.Sprintf("Quota exceeded for %s: %d in use, %d requested, limit %d", key, used, add, limit)
+			if add == 0 {
+				msg = fmt.Sprintf("Quota exceeded for %s: %d in use, limit %d. Delete a rule before editing one", key, used, limit)
+			}
+			refused = httpx.NewError(http.StatusConflict, http.StatusConflict, msg)
+			return nil
+		}
+		err = write()
+		return nil
+	})
+	if lockErr != nil {
+		return errQuotaUsageUnavailable(), nil
+	}
+	return refused, err
+}
+
+// sgNameMax and sgDescriptionMax bound the tenant's text that ends in a comment of the shared firewall file.
+const (
+	sgNameMax        = 64
+	sgDescriptionMax = 255
+)
+
+// sgText refuses tenant text that could not stay one comment of the shared firewall file: over-long, or with a
+// control character or a line or paragraph separator in it.
+func sgText(field, s string, limit int) *httpx.HTTPError {
+	if utf8.RuneCountInString(s) > limit || strings.ContainsFunc(s, unicode.IsControl) || strings.ContainsAny(s, "\u2028\u2029") {
+		return httpx.BadRequest(fmt.Sprintf("%s must be one line of at most %d characters, without control characters", field, limit))
+	}
+	return nil
 }
 
 // byKey maps the demand onto the quota keys.
