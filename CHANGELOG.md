@@ -140,7 +140,7 @@ production site.
 
 Nothing of this candidate. Before it, a spike of 2026-11-30 (06:09 to 10:53 UTC) wrote the Proxmox objects this
 release uses by hand, through the Proxmox API, on the lab's `v0.12.0` portal (one lab of three Proxmox VE 9.2.26 nodes,
-all on the nftables firewall `proxmox-firewall`; a read-only audit followed). Measured there: a group rule whose
+all on the nftables firewall `proxmox-firewall`). Measured there: a group rule whose
 remote is a cluster IP set (`+dc/<set>`) let a member in within 5.8 s of its add and refused it within 5.8 s of its
 removal, 20 of 20 each way in every loop, on a zone without DHCP and on a DHCP zone, both node kinds, with no VM
 restart; an empty set matched nothing (0 of more than 2,300 tries, no journal line); on a DHCP zone a guest that took a
@@ -153,9 +153,11 @@ rounds; `DROP` and the DNS rules survived a rebuild, a resize, an offline move a
 was refused with `409` through the `v0.12.0` portal (10 of 10); a deleted set lost only the rule that named it, and a
 deleted group that a VM still named stopped every firewall update on that VM's node, silently; at about 2,700 rules
 and set entries in the cluster's file a write was enforced on all three nodes within 8.2 s, and four writers at once
-made 14 writes fail on Proxmox's cluster lock. Not run there: a sandbox's domain allow list, a restore from a backup,
-the file sizes the plan asked for past that point, an EVPN zone. It is a spike with hand-made objects on an older
-portal, not a test of this code.
+made 14 writes fail on Proxmox's cluster lock. Not explained: in the run where the spike's own script fault left the
+three nodes without firewall updates for 3 min 40 s, a guest on one node accepted connections on ports with no rule
+for one firewall cycle, twice, and about 320 later cycles showed no repeat. Not run there: a sandbox's domain allow
+list, a restore from a backup, the file sizes the plan asked for past that point, an EVPN zone. It is a spike with
+hand-made objects on an older portal, not a test of this code.
 
 ### Not verified
 
