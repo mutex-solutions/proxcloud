@@ -103,7 +103,7 @@ cloud remediation, cache mutation or billing-policy change is part of the observ
 | Symbol | Observation invariant |
 |---|---|
 | `pveincident.BeginCapture`, `Observe` | PRIMARY DB clock, provider-wide monotonic epoch and 60s admission; 2min TTL, three bad observations spanning 2min to open, two healthy spanning 60s to recover. Unknown/gaps reset streaks, never imply recovery. |
-| `pve.ObserveNodes` | Same product token, root/node Sys.Audit plus full ACL bracket and equal `/nodes`/cluster membership census. Explicit offline is permitted evidence; absence/403/partial/malformed/unreachable is not proof of DOWN. Independent of VM visibility. |
+| `pve.ObserveNodes` | Same product token, its own `Sys.Audit` on `/` and on `/nodes/<node>` for every cluster member, proved before and after an equal `/nodes`/cluster membership census; nothing on `/access` (the documented grants). A privilege the token lacks is VISIBILITY_UNTRUSTED evidence, never MALFORMED. Explicit offline is permitted evidence; absence/403/partial/malformed/unreachable is not proof of DOWN. Independent of VM visibility. |
 | `ServerSyncProvider.ObserveVerified` | Only an already verified current pool/config UUID may export exact platform server/project identities. Fresh GET-only protection reads are bracketed by unchanged inventory proof; no StampProtection/ReconcileProtection or guessed cached ownership. |
 | `pveincident.classify`, transition | Fixed safe reason codes, honest unknown/malformed facts, initial replication syncing distinct from degraded. Missing previously known subjects also freeze aggregate visibility recovery. |
 | Incident repository | Version-CAS state + append-only episode/event + synchronous `audit.Log` commit together; duplicate/stale epochs and parallel pods emit no duplicate transitions. Event records freeze evidence quality/completeness at transition time. Audit app timestamp is not the observation clock. |
@@ -294,6 +294,7 @@ not after leaving a moving mark or stopping a server.
 | `ExtendVolume`, `diskSizeBytes`, `volumeTargetBytes` | Required provider headroom; bounded positive integer GiB target and exact live byte size. Current=1 config agrees with current=0 and has no pending edits/lock. Missing, malformed or overflowing sizes refuse409, never zero/full-target guesses. |
 | `checkVolumeGrowth` | Same provider token reads the disk's storage definition and node capacity. Active images storage, present bounded total/used metrics and only `target-current` bytes through `StorageHasRoom`; shared/thin storage keeps the existing conservative headroom policy. No cached size, read replica, root fallback or tenant headroom override. |
 | `ResizeServer` | Root growth joins the project holder session and uses `ExtendVolume` before power/flavor writes. A smaller/equal flavor retains the live disk; growth failure propagates instead of silently changing the flavor. |
+| `RebuildServer` | Holds the project holder lease for the whole run, so a server delete (`RetireServer`) waits. After the donor clone the config is read again: a different SMBIOS UUID or `pc-c-` stamp is 409 before any stop, detach or disk move on that vmid; only the donor is destroyed. |
 | `CheckRetypeVolumeSnapshots`, `checkRetypeSnapshots` | API checks before `MarkMoving`; service repeats under `beginHolders` before the move intent/POST. Ignore only the `current` pseudo-entry, reject ANY real VM snapshot. Null/malformed/permission-failed inventory is unknown409, not snapshot-free evidence. |
 
 ```mermaid
@@ -732,6 +733,7 @@ flowchart TB
 | `Engine.ApplyPricePlanRules` | `internal/platform/pricing/engine.go:30` | Filters, tiers, modifiers per rule |
 | `SaveChargingToBill`, `getTimeUnitsDiff` | `internal/platform/pricing/bill_build.go:35`, `:213` | Bill item upsert; units elapsed since the last rating, or since the start of the resource's running interval when it reports one |
 | `Service.billAdjuster` | `billingjob.go:165` | Savings-contract discounts and price-adjustment rules after rating |
+| `Service.MoveProject`, `MoveOrganization`, `settleMove` | `internal/platform/billingjob/stopped.go:238`, `:281`, `:328` | A change of who pays, in the write's transaction under both profile locks: the profile left charged up to the change, the profile joined started at it. `MoveOrganization` moves every project of the organization with no profile of its own; the operator surfaces reach it through `project.Handler.MoveOrganizationBilling` (the hold onto a profile that cannot pay) |
 
 ```mermaid
 flowchart LR
@@ -809,6 +811,7 @@ as 300 s; stock defaults do not guarantee the longer wait. [Compatibility limits
 |---|---|---|
 | `Handler.sandboxBillingGate` | `internal/platform/project/cloud_sandbox.go` | `refuseNewUsage` (deleting or DISABLED, so an operator's disable and a billing suspension alike), then the billing profile not SUSPENDED |
 | `Handler.sandboxReleaseGate` | `cloud_sandbox.go` | The three release gates, cached per provider for a minute, fail closed |
+| `Handler.wakeReleaseGate` | `cloud_sandbox.go` | The same for a function's wake only: an expired verdict that held is answered and checked again in the background (one check per provider, at most 30 s); no verdict, a refusal or a background check past its bound waits for a check of its own |
 | `ExternalService.SandboxProjectQuota` | `internal/platform/externalservice/sandbox.go` | Per key: the project's value, else `config.sandbox.projectQuota`, else 5 sandboxes / 16 vCPU / 32768 MB / 0 GPU |
 | `ProjectQuota.check` | `internal/cloud/sandbox/quota.go` | Live sandboxes plus the new one against the project quota (429); the provider's per-sandbox limits apply first |
 | `Job.SandboxReleaseGates` | `internal/cloud/syncjob/sandboxgate.go` | NodeRestriction, isolation and fence, read through the Proxmox provider of the workers (`config.sandbox.proxmoxServiceId`) |
@@ -864,7 +867,12 @@ sequenceDiagram
   participant SJ as syncjob
   participant BJ as billingjob
 
-  SPA->>H: POST /project/{id}/cloud type SERVER
+  SPA->>H: POST /project/{id}/cloud type SERVER, Idempotency-Key (one per submission, kept while the form is unchanged)
+  alt the key's first request still runs
+    H-->>SPA: 409, Retry-After (the console goes to Servers and says the server is still being created)
+  else the key's create succeeded, same body
+    H-->>SPA: the first answer's status and the server as it is now, Idempotency-Replayed: true
+  end
   H->>H: flavor, template, project network required
   H->>R: reservePVEServer: project quota lock, GPU quota and enforcePVEQuota over rows + reservations, insert reservation (503 if usage unreadable)
   H->>PVE: storage detection (storage + cluster resources), template config

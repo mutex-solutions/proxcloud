@@ -346,6 +346,17 @@ nothing accrues. That is what the charge does (`billingjob/stopped.go`):
   their watermarks at the end of the unit the move fell in. Without that the joined profile opened
   each item at the start of the month and billed the month to date a second time. The unit of the
   move is billed once, to the profile that had the project when the unit started.
+- **An organization re-pointed at another profile moves its projects with it** (`MoveOrganization`,
+  around the write of the operator's `PUT /admin/organizations/{id}` and the Admin API's
+  `PUT /admin-api/v1/organizations/{id}`). Every project of the organization with no profile of its
+  own is settled as a project move is, all in the one transaction of the write. Before the write the
+  hold of a project move applies to each `ENABLED` or `DISABLED` one (`MoveOrganizationBilling`): onto
+  a profile that is `NEW` or `SUSPENDED`, or onto none, a project holding anything billable refuses the
+  change with `409` (the message names the project), and an `ENABLED` project holding nothing is
+  disabled in the same transaction. A project the hold disables is still charged up to the move on the
+  profile left: it was being rated there until then. The Admin API's `POST /admin-api/v1/billing_profiles`
+  with an `organization_id` re-points that organization at the `NEW` profile it makes, through the same
+  move; a refusal removes the new profile again.
 
 The same holds across a month boundary: a new month's bill is opened by the held passes too, so a
 profile suspended on the 31st and resumed on the 2nd starts the new month's items at the resume.
@@ -357,8 +368,11 @@ Limits, all on the side of billing less:
   project moved between profiles is charged it by both. The seed has no month rule.
 - A pass is a queued job that resolves the state it finds when it runs (`docs/durable-jobs.md`). A
   pass delayed past a resume sees the project up and bills its unit as running.
-- With the scheduler off no pass moves anything: the first pass after it is switched on bills back
-  to the last watermark, for rated and held resources alike.
+- With the scheduler off no pass moves anything. The first pass after it is switched on bills a
+  rated resource back to its last watermark. A held one is billed only up to the end of the unit
+  its project stopped in (`billingStoppedAt`), and the time it was held is written off. The pass
+  goes by the state it finds: a project that stopped and came back while the scheduler was off is
+  rated by then, and billed for the whole time.
 - A project that left `ENABLED` on a build older than `billingStoppedAt` has no stop recorded: the
   unit it stopped in is not billed, and the time after is written off as above.
 - Under `PROXCLOUD_BILLING_PROVIDER=external` none of this runs here: the requests carry the

@@ -382,7 +382,15 @@ func (h *Handler) organizationUpdate(w http.ResponseWriter, r *http.Request) {
 	if req.BillingProfileID != nil {
 		org["billingProfileId"] = *req.BillingProfileID
 	}
-	if err := h.repo.OrgReplace(r.Context(), id, org); httpx.WriteError(w, err) {
+	write := func(ctx context.Context) error { return h.repo.OrgReplace(ctx, id, org) }
+	// A new billingProfileId moves every project that pays through the organization: settled on both profiles, with the hold
+	// a project move has (ProjectCloudOps.MoveOrganization).
+	if req.BillingProfileID != nil && h.projectCloud != nil && h.projectCloud.MoveOrganization != nil {
+		err = h.projectCloud.MoveOrganization(r.Context(), id, *req.BillingProfileID, write)
+	} else {
+		err = write(r.Context())
+	}
+	if httpx.WriteError(w, err) {
 		return
 	}
 	// UPDATE ORGANIZATION: record a field-level diff of the before/after snapshots.

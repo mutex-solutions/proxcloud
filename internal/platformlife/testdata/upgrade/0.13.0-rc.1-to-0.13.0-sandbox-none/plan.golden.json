@@ -1,0 +1,22 @@
+{
+  "from": {
+    "release": "0.13.0-rc.1",
+    "sha256": "8967c5a66f340c3ac17f0c99fb9f26133f2f33d3e723d599a757a6ee8470aa65"
+  },
+  "to": {
+    "release": "0.13.0",
+    "sha256": ""
+  },
+  "allowed": true,
+  "confirm": "upgrade lab to 0.13.0",
+  "changes": [
+    {
+      "name": "release",
+      "from": "0.13.0-rc.1",
+      "to": "0.13.0",
+      "class": "record only",
+      "impact": "Nothing is synced for it: the platform's record and the labels of its objects name the new release."
+    }
+  ],
+  "blocking": []
+}

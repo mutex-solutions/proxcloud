@@ -384,6 +384,9 @@ export type ProjectSandboxTemplate = {
   updatedAt?: string
 }
 
+// A sandbox's outbound rules as the row shows them (data.network; absent = none set, the open internet). The same
+// block a create and SET_NETWORK take. allowInternet false: only allowOut is reachable.
+export type SandboxNetwork = { allowInternet: boolean; allowOut: string[]; denyOut: string[] }
 export type SandboxExecResult = { stdout: string; stderr: string; exitCode: number; truncated?: boolean }
 
 // Functions (/project/{id}/functions): a container image behind a stable internal HTTPS URL that

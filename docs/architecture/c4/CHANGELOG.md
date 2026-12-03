@@ -4,19 +4,218 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
-## 2026-12-01: the Proxmox state sampler reads each VM once a pass (one table row)
+## 2026-12-03: guest tests on every pull request, disarm on `pull_request` (#643, CI only, no new element)
 
-**What changed:** no container, component or relation. `samplePVE` (`internal/cloud/syncjob/pve_meter.go`) runs its
-pass under `pve.WithPassReads`: within the pass, `inventoryRead` (`internal/cloud/pve/vm_inventory.go`) answers a VM's
-config, its pending list and an `/access/permissions` path from the first read. The census reads (VM page, pool,
-`/nodes`, `/cluster/status`, the ACL tree, `/cluster/nextid`) are not kept, so every proof still reads them.
-`ProveVMAndAddressUnused`, which frees an address, drops the pass's answers and reads every config before and after.
-The 15-minute sync does not use it.
+**What changed:** no container, component, relation or behaviour of the product.
 
-**Why:** a site's check of 2026-12-01 (finding 2): about 80 GETs a minute for three tenant VMs, because the SERVER and
-IMAGE inventories and the incident observation of one pass each read and re-proved every VM (six times each).
+- `.github/scripts/ci_changes.py`: on a pull request `go_guest` is set whenever `go_test` is (and for
+  `docs/releases/`); the row `lb` is now the unused constant `LB_GUEST_PATHS`.
+- `.github/workflows/disarm.yml`: trigger `pull_request` (`synchronize`) instead of `pull_request_target`; token
+  `pull-requests: write`, no checkout, the same step.
+- Tests: `test_ci_changes.py`, `test_ci_gates.py`. Docs: `docs/ci-release.md`.
 
-**Diagrams updated:** `c3-components.md`, the row "Proxmox state sampler". No element or relation is added.
+**Why:** GitHub restricts `pull_request_target` on public repositories by default, so `disarm.yml` never started and
+the merge queue could not be turned on. The owner accepted guest tests by path only together with the queue, so a
+pull request runs them with every Go change until it is on.
+
+**Diagrams updated:** none (no element changed).
+
+## 2026-12-03: required test and image gates, the merge queue, guest tests by path and a nightly loop (#629, CI only, no new element)
+
+**What changed:** no container, component, relation or behaviour of the product.
+
+- `.github/workflows/test.yml`: triggers `merge_group` and a nightly `schedule`; `changes` has one output per job of
+  the gate (`go_guest` and `go_platform` new, `rebrand_gate` the literal `'true'`, `reason`); `go-guest` runs on
+  `go_guest`, with `-count` 20 and limits of 320 and 330 minutes on the schedule (1, 17 and 20 otherwise); new job
+  `test-gate` (`if: always()`, needs every other job, `ci_changes.py gate`); new job `nightly-issue` (schedule only,
+  `issues: write`, no checkout) opens or comments on one issue when a night is red.
+- `.github/workflows/docker.yml`: trigger `merge_group`; `changes` outputs `bom_verify`, `build` (the condition of the
+  build job, now read by it), `release` (a tag push, now read by the release job) and `reason`; new job
+  `docker-gate`; the job `bom-verify` runs `release_policy.py nightly` on a tag, with read access to runs and
+  comments.
+- `.github/workflows/security-scan.yml`: trigger `merge_group`; `changes` takes the group's base and head.
+- `.github/workflows/helm.yml`: the app chart publication runs `release_policy.py nightly` before the login.
+- `.github/workflows/bom-verify.yml`: `--release` when the BOM's `release` is not `-dev` (a release pull request).
+- `.github/workflows/disarm.yml` (new): `pull_request_target` on `synchronize`, token `pull-requests: write`, no
+  checkout; disables auto-merge, dequeues and comments when the pull request is armed.
+- `.github/scripts/ci_changes.py`: output `go_guest` (row `lb`, `docs/releases/`, `go.mod`/`go.sum`, every full run);
+  `detect` classifies a `merge_group` by its diff and sets `go_test` and `go_guest`.
+- `.github/scripts/release_policy.py`: command `nightly` (the newest completed scheduled run of `test.yml` on `main`,
+  green on its first attempt, or named by a `triage-verdict:` line of an owner, member or collaborator).
+- Tests: `test_ci_gates.py` (new: gate `needs` and outputs, merge queue triggers and what a queue run cannot reach,
+  disarm, the `--release` switch), `test_ci_changes.py`, `test_go_test_split.py`, `test_release_policy.py`.
+- `docs/ci-release.md` ("The merge flow", "The nightly run", the required checks), `docs/release-readiness.md`,
+  `CONTRIBUTING.md`.
+
+**Why:** the agents waited for CI before every merge and for `main`'s run after it, and auto-merge (on for the
+repository) merged with `test` red because only `security-gate` was required. Required gates make GitHub enforce
+"every job green" for everyone; the queue tests the tree that lands, so no step merges `main` in or waits for `main`
+after a merge. The guest tests on every pull request were a free loop that caught a 1-in-20 race; the nightly loop
+of a named size, with a tag that waits for it, replaces it. The disarm workflow exists because GitHub keeps
+auto-merge armed after a push by anyone with write access.
+
+**Diagrams updated:** none (no element changed).
+
+## 2026-12-03: the Go tests of CI run in parallel jobs (#623, CI only, no new element)
+
+**What changed:** no container, component, relation or behaviour of the product.
+
+- `.github/workflows/test.yml`: `go-test` keeps `gofmt`, the unit tests, the Compose install test, the prepull
+  policy module and the integration tests of `test/integration` that start no guest (with `cmd/api`). New job
+  `go-guest`: the nine real-guest load balancer tests in a matrix of three shards (`udp-stop-start`: `-run
+  '^TestLB.*UDPStopStart'`; `udp`: `-run '^TestLB.*UDP' -skip 'UDPStopStart'`; `other`: `-run '^TestLB' -skip
+  'UDP'`), each with its list of expected tests, `-count=1`, `LB_UDP_REQUIRE_IPVS=1` and a `modprobe ip_vs` that
+  fails the job; the four guest images are built in each shard and only `other` writes their cache on `main`. New
+  job `go-platform`: the three commands of `internal/platform/project` and `admin`, unchanged. Every job has
+  `timeout-minutes` of 20 or less; the long Go commands stop at `-timeout 17m`. A `concurrency` group per pull
+  request with `cancel-in-progress` for `pull_request` only; any other run is a group of its own.
+- `.github/workflows/docker.yml`: the same `concurrency` group.
+- `test/integration/lb_{appliance,guest,keepalived,lone,tls,udp,udp_before_listener,udp_changes,udp_stop_start}_test.go`:
+  build constraint `integration && guest`; `lb_guest_test.go` holds the guests' helpers and no test.
+- `.github/scripts/go_test_report.py` (new): reads `go test -json`, prints a failed test with its output when it
+  ends, the package lines, the 20 slowest tests by wall time and the passed tests and skipped tests and subtests;
+  exits 1 on a failure, when no test passed, or when a test of `--expect` did not pass or a subtest of it skipped.
+- `.github/scripts/tests/test_go_test_split.py` (new, job `installer`): guest files hold only `TestLB` tests and sit
+  in `test/integration`; every guest test matches exactly one shard and is on that shard's list; `go-guest` requires
+  IPVS; every `go test` goes through the report script under `pipefail`; budgets; cancel only on pull requests; the
+  report script's failures.
+- `Makefile` (`test-integration` with `-tags=integration,guest`), `CONTRIBUTING.md`, `README.md`,
+  `docs/ci-release.md` ("The Go test jobs").
+
+**Why:** a pull request round waited about 41 minutes for one job, 30 of them nine tests that ran one after the other;
+three jobs side by side bring a round to the longest of them. The guards are there because a split can make a job
+green with nothing tested: a `-run` / `-skip` pair that matches nothing passes with "no tests to run", and the UDP
+tests skipped when the runner had no IPVS (the old step only warned). The 20-minute budget stops the suite from
+growing back unnoticed; it is met by another shard, never by fewer cycles of a race test (the 120 cycles of
+`TestLBApplianceUDPStopStart` are the evidence for the fix of #477). Superseded pull request runs held runners that
+the five parallel jobs now need.
+
+**Diagrams updated:** none (no element changed).
+
+## 2026-12-02: a server rebuild holds the project's lease (#616, refs #595, no new element)
+
+**What changed:** no container, component or relation. `pve.Service.RebuildServer` (`internal/cloud/pve/write.go`)
+takes the project's holder lease (`beginHolders`) at its start, as `ResizeServer` does, and releases it after the
+donor VM is destroyed. After the donor clone it reads the server's config again and answers `409` (donor destroyed,
+nothing changed on the server) when the SMBIOS UUID or the `pc-c-` created stamp differs from the config read at
+the start.
+
+**Why:** a server delete (`RetireServer`, under the same lease) could run during the donor clone, which takes
+minutes. PVE could then give the freed vmid to a new VM, possibly another project's, and the rebuild's stop, detach,
+disk move and unused-disk delete acted on that VM: its boot disk destroyed, the VM left stopped.
+
+**Diagrams updated:** `c4-code.md`, the volume safety table: a row for `RebuildServer`.
+
+## 2026-12-02: an organization re-pointed at another billing profile settles its projects (#609, no new element)
+
+**What changed:** no container, component or relation. Inside `billingjob` the settlement of a project move
+(`MoveProject`) became `settleMove`, and `MoveOrganization` runs it for every project of an organization with no
+profile of its own, in the transaction of the organization's write. `project.Handler.MoveOrganizationBilling` applies
+the hold of a project move to each of them first (onto a `NEW` or `SUSPENDED` profile, or none: `409` while one holds
+anything billable, an `ENABLED` one holding nothing is disabled in the write). The operator's
+`PUT /api/v1/admin/organizations/{id}` (`admin/organization.go`) and the Admin API's
+`PUT /admin-api/v1/organizations/{id}` (`adminapi/organizations.go`) write `billingProfileId` through it, and so does
+the Admin API's `POST /admin-api/v1/billing_profiles` (`adminapi/billingprofiles.go`) when it re-points an organization
+that exists at the profile it makes (a refusal removes that profile again); `cmd/api/main.go` wires it, with the charge
+job's move under native billing only, as for a project. `MoveOrganization` lists the projects before the write, as
+`MoveProject` reads its project, so a project the hold disables is still charged up to the move on the profile left.
+
+**Why:** both handlers re-pointed `organization.billingProfileId` with a plain write. That moves every org-paid project
+without going through the charge job: the profile joined opened each item at the start of the month (or the
+resource's creation) and billed the month to date a second time, and the profile left never billed the hour in
+progress. Reproduced with the integration fixture: profile A billed hours 8 and 9, the organization moved to B at
+10:20, and after the 11:00 pass A had billed 2 hours and B 3 (hours 8 and 9 again).
+
+**Diagrams updated:** `c4-code.md`, the billing job table: a row for `MoveProject`, `MoveOrganization` and
+`settleMove`.
+
+## 2026-12-02: the customer console sends an Idempotency-Key with a server create (#607, closes #594, no new element)
+
+**What changed:** no container, component or relation. In the key flow "create server" the call of `web/client`
+(`CreateServerPage.tsx`) now carries an `Idempotency-Key`: one per submission, kept with the JSON of the body it was
+sent with, reused while the form is unchanged and replaced when the form changes or a create succeeds. The key comes
+from `crypto.randomUUID`, or from `crypto.getRandomValues` where the console has no secure context (plain HTTP with
+`PROXCLOUD_ALLOW_INSECURE_AUTH=true`). A `409` with `Retry-After` (the key's first request still runs) takes the
+console to Servers instead of an error; a replay is a success. `ApiError` (`lib/api.ts`) keeps the answer's headers
+so the page can read `Retry-After`, and the API's CORS middleware (`internal/server/server.go`) names `Retry-After`
+and `Idempotency-Replayed` in `Access-Control-Expose-Headers`: the console runs on another host than the API, and
+without it the browser hides `Retry-After` from the page.
+
+**Why:** a server create runs inside its request (about 40 s on the lab, up to 15 minutes). A proxy or browser
+timeout showed an error while the build went on, and pressing Create again built and billed a second server. The API
+side of the key shipped in the entry of 2026-12-01 below; the console did not send it.
+
+**Diagrams updated:** `c4-code.md`, Sequence (a) create server: the first call names the key, and the two answers
+of a key already seen (`409` while it runs, the replay once it succeeded).
+
+## 2026-12-02: the platform BOM pins sandbox chart 0.2.2 (no new element)
+
+**What changed:** no component, container, route or relation. The component `sandbox` of the platform BOM
+(`deploy/platform/platform-bom.yaml`) moves from chart `proxcloud-sandbox` 0.2.1 to 0.2.2, by the digest its tag
+`proxcloud-sandbox-v0.2.2` published (`sha256:7888b58a...4993a`), with `upgradeFrom: ["0.1.0", "0.2.1"]`. A
+platform of 0.12.0 moves 0.1.0 to 0.2.2 as before; a platform of the candidate 0.13.0-rc.1 moves 0.2.1 to 0.2.2,
+which changes the image of sandbox-proxy and nothing else, so its replicas (which drain) are replaced once.
+
+**Why:** the entry below reaches a platform only through the BOM. Without 0.2.1 in `upgradeFrom` the upgrade of a
+site that installed 0.13.0-rc.1 would be refused at the sandbox row.
+
+**Diagrams updated:** `c2-containers.md`: the sandbox chart's label (0.2.2, pinned by the BOM) and row (0.2.1 pinned
+by 0.13.0-rc.1, 0.2.2 published and pinned from 0.13.0).
+
+## 2026-12-02: chart `proxcloud-sandbox` 0.2.2 pins the proxy build that holds a restarting instance's requests (no new element)
+
+**What changed:** no component, container, route or relation. `images.proxy` of chart `proxcloud-sandbox`
+(`values.yaml`, the four goldens) moves from the build of `main` `6948c22a` to the build of `main` `72b8c7a8`
+(`dev-72b8c7a`, by digest), and the chart's version from 0.2.1 to 0.2.2. Nothing else of the chart changes. 0.2.2
+is not published, and the platform BOM still pins 0.2.1.
+
+**Why:** the entry below ("sandbox-proxy holds a request while a function's only instance restarts") reaches a site
+only through the image the chart pins. 0.2.1 is published, so the new pin takes a new chart version.
+
+**Diagrams updated:** `c2-containers.md`, the sandbox chart row (0.2.2 not published yet). The C2 chart label still
+names 0.2.1, the version the BOM pins.
+
+## 2026-12-02: the tests of the load balancer's own install need no mirror (#605, test harness, no new element)
+
+**What changed:** no container, component, relation or behaviour of the product.
+
+- `test/integration/images/{debian-trixie,ubuntu-26.04}.Dockerfile`: a second target, `install`, from the same
+  pinned base: systemd, procps and sshd installed; HAProxy, socat, keepalived, iproute2 and nftables downloaded into
+  apt's cache and not installed, with the package lists kept and `docker-clean` removed (it empties the cache at
+  every `apt-get update`). The default target is unchanged.
+- `test/integration/lb_guest_test.go`: `lbInstallGuest` takes the image from `LB_TEST_INSTALL_IMAGE_DEBIAN` /
+  `LB_TEST_INSTALL_IMAGE_UBUNTU`, the plain image when unset; the failures of an install that needs the mirror say
+  `package mirror`.
+- `test/integration/lb_appliance_test.go`: `TestLBApplianceServesWhatIsRecorded` and
+  `TestLBSingleApplianceInstalls` run on that image. The pair test no longer runs `apt-get install openssh-server`
+  itself (sshd is in the image; `lbInit` installs it on the plain one) and fails when the image already has what
+  the pair's install line installs. The single appliance's test no longer asks the mirror probe to say nothing
+  after an install, only that every error it reports be a fetch from the mirror.
+- `.github/workflows/test.yml` (`go-test`): builds the two `install` images (scopes `lb-test-install-*`, written by
+  `main` only) and names them to the integration step. `docs/ci-release.md`, `CONTRIBUTING.md`.
+
+**Why:** CI run 46674480287 (v0.13.0-rc.2 preparation): during an outage of Ubuntu's archive the pair test's own
+`apt-get`, its output thrown away, installed nothing, and the test failed with `Unit ssh.service not found`, a
+mirror outage read as a test failure. The product's install lines stay the subject of the two tests and still run
+`apt-get` in the guest; when the mirror does not answer, apt takes the packages from the image.
+
+**Diagrams updated:** none. C2's CI row names `test.yml` and no image of it.
+
+## 2026-12-01: a function's wake does not wait for the release gates; a floor's lowering dates the idle stop (no new element)
+
+**What changed:** no container, component or relation. Inside the portal's function rows: the wake route's usage
+gate answers from an expired release-gate verdict that held and checks the gates again in a goroutine of the same
+API process (`wakeReleaseGate`, one check per provider, bounded at 30 s); every other caller still waits for a fresh
+verdict. The function record gains `floorLoweredAt`, written by the tenant's `PATCH` that lowers `minInstances` and
+by the operator's save of a sandbox provider that lowers its floor (the admin handler calls the project handler's
+`LowerFunctionFloors` after the save is stored, wired in `cmd/api`); the reaper never dates an idle stop before it.
+
+**Why:** the v0.13.0-rc.1 drill's F2-a (every wake after an idle minute ran the gates on the request: 1.85 s of a
+6.9 s cold start) and F2-b (a function its floor held was recorded as stopped at its last activity plus its idle
+time once the floor was lowered, 40 minutes before the instance stopped).
+
+**Diagrams updated:** `c3-components.md`, the "Functions, portal side" row (the wake's gate, the reaper's date);
+`c4-code.md`, C4.5's usage-gate table (`wakeReleaseGate`). No element or relation is added.
 
 ## 2026-12-01: sandbox-proxy holds a request while a function's only instance restarts (no new element)
 

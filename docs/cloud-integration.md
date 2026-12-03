@@ -463,6 +463,10 @@ the same key. `network-config` is rendered from `ipconfigN` and is absent for pl
   a disk between VMs on one node and storage; the old disk is parked as `unusedN` until the new one is in,
   and put back on any failure. The disk donor VM is named like an image build for the seconds it exists:
   sync and billing skip it. 409 with snapshots on the server, or when the image needs a bigger disk.
+  A rebuild holds the project's lease for its whole run, as a resize does: a delete of the server or a volume
+  change in the project started meanwhile waits for it (409 after a minute). After the donor clone it reads the
+  server again: if its smbios uuid or created stamp changed (PVE gave the vmid to another VM), it answers 409
+  before any change to that VM and destroys only the donor.
   The new boot disk is a new volume with a row of its own, and the row of the destroyed one is archived in
   the same request, also when the rebuild fails after the swap. The same reconcile of the project's VOLUME
   rows ends a snapshot rollback and a restore, so the rows equal the disks without waiting for the
