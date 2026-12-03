@@ -62,12 +62,14 @@ on("POST /project/:pid/resource", ({ query }) => {
 type BillingResource = { resourceId?: string; resourceType?: string; values?: Record<string, any> }
 function mockPrice(r: BillingResource) {
   const v = r.values ?? {}
+  // __mockPrices: an e2e spec's stand-in for a plan that rates a resource (by its resourceId) at another monthly value.
   const month =
-    r.resourceType === "instance"
+    (globalThis as { __mockPrices?: Record<string, number> }).__mockPrices?.[r.resourceId ?? ""] ??
+    (r.resourceType === "instance"
       ? Number(v.vcpus ?? 0) * 6 + (Number(v.ram_mb ?? 0) / 1024) * 2.5 + Number(v.gpu_count ?? 0) * 320
       : r.resourceType === "volume"
         ? Number(v.size ?? 0) * (v.type === "high-iops" ? 0.16 : 0.08)
-        : 0
+        : 0)
   return { resourceId: r.resourceId, currency: "USD", billingCycles: [{ type: "month", value: month.toFixed(2) }] }
 }
 on("POST /pricing/:pid/service/:serviceId/types", ({ opts }) => ({
@@ -93,6 +95,17 @@ on("GET /project/:pid/cloud/:resourceId", ({ params }) => {
 })
 
 // --- Create / delete --------------------------------------------------------
+
+// The backend's read of a sandbox's outbound rules; like it, a block that is not an object or has an unknown field
+// is refused.
+function sandboxNetworkView(n: unknown) {
+  const known = ["allowInternet", "allowOut", "denyOut", "dnsServers"]
+  if (!n || typeof n !== "object" || Array.isArray(n) || Object.keys(n).some((k) => !known.includes(k))) {
+    throw new ApiError(400, 400, "network: unknown field (fields: allowInternet, allowOut, denyOut, dnsServers)")
+  }
+  const v = n as { allowInternet?: boolean; allowOut?: string[]; denyOut?: string[] }
+  return { allowInternet: v.allowInternet !== false, allowOut: v.allowOut ?? [], denyOut: v.denyOut ?? [] }
+}
 
 // Idempotency-Key as the API keeps it (docs/api.md): the same key and body answer the resource the first create
 // made, the key with another body 422. For e2e specs, __mockCreates lists what each create carried, and
@@ -149,6 +162,16 @@ on("POST /project/:pid/cloud", ({ params, opts }) => {
         status: "PROGRESSING", sync_status: "Progressing", chart_version: "0.1.0",
         created_at: new Date().toISOString(), endpoint: "", port: dbPorts[d.engine] ?? 5432,
       },
+    }
+  }
+  // A sandbox row as the backend caches it: RUNNING at once here, and the outbound rules in their read form
+  // (only when the create named some).
+  if (body.type === "SANDBOX") {
+    const d = body.data ?? {}
+    resource.data = {
+      ...d, status: "RUNNING", ready: true, egressBandwidth: "100M", startedAt: new Date().toISOString(),
+      shutdownTime: new Date(Date.now() + (d.timeoutSeconds ?? 3600) * 1000).toISOString(),
+      ...(d.network ? { network: sandboxNetworkView(d.network) } : {}),
     }
   }
   db.cloud.push(resource)
@@ -217,6 +240,14 @@ on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
     if (!r) return
     r.status = status
     if (r.data?.server) r.data.server.status = status
+  }
+
+  // A new row object, not a change in place: the list hands these objects to the page's query cache, which would
+  // read a row changed in place as "nothing changed".
+  if (r?.type === "SANDBOX" && action === "SET_NETWORK") {
+    const next = { ...r, data: { ...r.data, network: sandboxNetworkView(data?.network) } }
+    db.cloud = db.cloud.map((x) => (x === r ? next : x))
+    return ok(next)
   }
 
   // Managed databases first — their verbs (RESIZE) collide with the server ones, and the page

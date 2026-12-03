@@ -48,3 +48,32 @@ test("billing tabs are routes, with one sidebar entry", async ({ page }) => {
   await page.getByRole("link", { name: "Add funds" }).click()
   await expect(page).toHaveURL(new RegExp(`${base}/funds$`))
 })
+
+// The strip above the tabs on 2026-06-11 00:00 UTC: 20 days of June are left, so the day's rate is
+// (estimate − so far) / 20 = (120 − 30) / 20 = $4.50, and a $125 balance lasts floor(125 / 4.5) = 27 days.
+// The month-to-date average (30 / 10 days = $3.00, 41 days) gives other figures, so the strip must use the forecast.
+// A postpaid profile charges its bills to the card, so its balance gives no days.
+for (const paymentMode of ["PREPAID", "POSTPAID"] as const) {
+  test(`the summary strip of a ${paymentMode.toLowerCase()} profile`, async ({ page }) => {
+    await page.clock.setFixedTime(new Date("2026-06-11T00:00:00Z"))
+    await page.addInitScript((mode) => {
+      Object.assign(globalThis, {
+        __mockBillingSummary: { paymentMode: mode, balance: 125, accountCredit: 100, promotionalCredit: 25 },
+        __mockCostInfo: {
+          currentMonthCosts: 30, forecastedMonthEndCosts: 120, lastMonthCosts: 75,
+          forecastApproximate: false, forecastApproximateReasons: [],
+        },
+      })
+    }, paymentMode)
+    await page.goto(`${base}/funds`)
+
+    const cell = (label: string) =>
+      page.locator("dl > div").filter({ has: page.locator("dt", { hasText: new RegExp(`^${label}$`) }) }).locator("dd > div")
+    await expect(cell("Balance")).toHaveText(["$125.00", "$100.00 account credit · $25.00 promotional"])
+    await expect(cell("June so far")).toHaveText(["$30.00", "Last month $75.00"])
+    await expect(cell("Month-end estimate")).toHaveText(["$120.00", "If nothing changes"])
+    await expect(cell("Days of credit left")).toHaveText(
+      paymentMode === "POSTPAID" ? ["—", "Bills are charged to your card"] : ["~27", "At $4.50 a day"],
+    )
+  })
+}
