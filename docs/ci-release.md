@@ -22,7 +22,7 @@ artifacts and later controlled PVE template canaries remain separate steps. Read
 | `helm.yml` | Chart-path PRs to `main`; app or managed-chart tags | PR lint/render only. App `v*` publishes `proxcloud`; `database-cluster-v*`, `proxmox-kamaji-cluster-v*`, `proxcloud-platform-v*` and `proxcloud-sandbox-v*` publish their independent charts. Hosted runner; no publication on ordinary merge. |
 | `charts-mirror.yml` | PRs to `main` that touch the mirror manifest, the BOM, the script or its tests; `charts-mirror-v*` tags | PR runs the script's tests and a dry run with a read-only token: every third-party chart of the BOM is fetched, verified against its pin and packaged, nothing is pushed. A tag on a commit of `main` pushes each chart version that [the chart mirror](#chart-mirror) definitely does not serve yet to `ghcr.io/mutex-solutions/charts-mirror`, does not push over a served version, and records the digests. That is a rule of the script, not of the registry; see [limits of the gate](#limits-of-the-gate). Hosted runner. |
 | `bom-verify.yml` | PRs to `main` that touch `deploy/platform/**` or the script; weekly schedule; manual dispatch | Compares every pin of the platform BOM, and of each [previous BOM](#previous-boms), with its registry by anonymous pull; on a release PR (the BOM's `release` is not `-dev`) with `--release`, the tag's gate before the tag. Never a required check (it has a `paths` filter). Read-only token, no secret, nothing is pushed. Hosted runner. |
-| `disarm.yml` | `pull_request` on `synchronize` (a new head of any PR) | When the PR's merge is armed (auto-merge on, or in the merge queue), disables auto-merge, takes it out of the queue and leaves one comment ([The merge flow](#the-merge-flow)). No checkout, no file of the PR runs, token `pull-requests: write` only (read-only on a fork's or Dependabot's PR). Hosted runner. |
+| `disarm.yml` | `pull_request` on `synchronize` (a new head of any PR) | When the PR's merge is armed (auto-merge on, or in the merge queue), disables auto-merge, takes it out of the queue and leaves one comment ([The merge flow](#the-merge-flow)). No checkout, no file of the PR runs, token `pull-requests: write` only (read-only on a fork's PR). Hosted runner. |
 | `sandbox-templates.yml` | Selected source pushes/PRs, schedule, manual dispatch | PR read-only build; trusted runs push built-in images, then `main` opens a digest-pin PR. Not cluster deployment. Hosted runner. |
 | `vm-export-tools.yml` | Tool-image recipe pushes/PRs, manual dispatch on `main` | PR builds, smokes and scans the VM export tool image with a read-only token. `main` then pushes it to GHCR under one tag it never replaces and records the digest; `capsule.py` pins one reviewed digest and the export job pulls it. Hosted runner. |
 | `clusterctl.yml` | Image-recipe PRs to `main`; `proxcloud-clusterctl-v*` tags | PR builds and scans `proxcloud-clusterctl` (clusterctl and kubectl built from the upstream source of their release tags with patched `golang.org/x/net` and `golang.org/x/text`, baked provider manifests) with a read-only token. A tag that equals the image's version label and points at a commit of `main` pushes it once to GHCR under that version, refusing an existing tag, and records the digest. Hosted runner. |
@@ -375,7 +375,10 @@ GitHub's merge queue lands it once every required check is green on the tree tha
     disables auto-merge when a user without write access pushes. A maintainer's push to a fork's
     branch is not covered (the run fails red if it finds the pull request armed), so a fork's pull
     request is armed only after its last push.
-  - Dependabot: its runs get a read-only token too, hence the rule below.
+  - Dependabot: a run that Dependabot starts gets the write token too. GitHub gives it a
+    read-only token by default, and the workflow's `permissions` key raises it, as it does for the
+    security comment of `security-scan.yml` on Dependabot's pull requests. Dependabot pull requests
+    are still never armed (below).
   - It is `pull_request`, not `pull_request_target`, because GitHub restricts
     `pull_request_target` on public repositories by default. So a run uses `disarm.yml` as the
     pull request has it: a pull request that changes the file is reviewed for that. A push that
@@ -389,8 +392,6 @@ GitHub's merge queue lands it once every required check is green on the tree tha
   when its hold ends, by the step that ends it.
 - **Dependabot pull requests are never armed**, by anyone: their updates land through a batch
   pull request that a maintainer or an agent opens, reviewed and armed like any other.
-  `disarm.yml` could not disarm a Dependabot pull request (read-only token), so one armed before
-  Dependabot pushes to it again would merge that push unreviewed.
 - **The queue tests what lands.** Its run (`merge_group`) has every required check: `test.yml`
   runs every Go test, the guest tests included, and the other jobs the group's changes can
   affect; `security-scan.yml` scans what they can affect; `docker.yml` builds those images. A
