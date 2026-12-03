@@ -142,17 +142,61 @@ Security group rules on a Proxmox provider: actions on
 allow list for inbound traffic. Nothing here is lab-verified on PVE 9.2 in this
 form; the tests run against a fake Proxmox.
 
+A project is limited in what it writes into the cluster's firewall configuration, which every project's rules are
+read from: 10 security groups and 100 rules in them, unless the project's quota or the provider's default quota says
+otherwise (`securityGroups`, `securityGroupRules`; each key by itself: the project's, else the provider default's,
+else the built-in number; never unlimited). The count is read from Proxmox under a lock per project, held until the
+write is done. The project's `default` group and a Kubernetes cluster's group are the platform's and are not counted,
+nor are the rules the platform wrote into them; for a rule added to one of them, that group's rules count with the
+project's own. So the rule limit bounds the project's own groups, and each platform-made group by itself: with
+`default` alone a project can hold up to twice the limit (100 in its own groups and `default` filled to 100), and
+up to the limit more for each cluster's group. Creating a group or adding a rule beyond the limit answers `409`
+(`Quota exceeded for securityGroupRules: 100 in use, 1 requested, limit 100`) and nothing reaches Proxmox; `503`
+when the count cannot be read. A project that already holds more keeps everything and is refused the next add. A
+group's `name` (at most 64 characters) and a rule's `description` (at most 255) are one line without control
+characters, or the answer is `400`.
+
+Every write to that configuration goes to Proxmox one at a time per provider. When Proxmox answers that its own lock
+of the file timed out (`500 cfs-lock 'firewall-cluster' error: got lock request timeout`), nothing was written and
+the write is sent again, up to three times; after that a group create, `ADD_RULE`, `UPDATE_RULE`, `DELETE_RULE` and a
+group delete answer `409` with `The firewall is busy with other changes. Try again in a moment`. After a rule add,
+edit or delete the cache row of that group alone is read again.
+
+`GET /api/v1/admin/service/{id}/firewall-size` (`admin:service:read`, a Proxmox provider; `400` for another kind,
+`502` when Proxmox cannot be read) answers `{"lines": n, "warnAbove": 5000}`: the rules and IP set entries of the
+cluster's firewall file, the cluster's own rules, every group's and every set's, whoever made them, read live with
+one request per group and per set. The provider's Quota tab shows it, with a warning above `warnAbove`: the size at
+which the growth measured on the lab's three nodes reaches 10 s to enforce a change (measured up to about 2,700; to
+be measured again on a real cluster).
+
 - `LIST_RULES`: the rules, from the cache row. Each has `id`, `direction`
   (`ingress` or `egress`), `protocol`, `port_range` (`22` or `8000:8100`),
   `remote_ip_prefix` (the source of an ingress rule, the destination of an egress
   rule), `description` and `pos`. The `id` is
   `<group>-<position>-<fingerprint of the rule's content>`: it names that rule at
   that position and stops matching when the rule moves or changes.
+  A rule made with `ADD_RULE` is an enabled allow rule and has those keys alone.
+  A rule an operator made in Proxmox can be something else, and is listed with
+  what makes it so, each key present only when it applies: `action` (`DROP` or
+  `REJECT`; absent means allow), `enabled` (`false` for a rule switched off in
+  Proxmox,
+  which filters nothing; absent means in force), `macro` (a Proxmox macro such as
+  `SSH`, which stands for the protocol and ports), `source_port`,
+  `local_ip_prefix` (the address on the server's own side that the rule is
+  limited to), and a `direction` that is Proxmox's own word when it is neither
+  inbound nor outbound (`forward`). Such a rule can be deleted here and cannot be
+  edited (`UPDATE_RULE` below). One rule the platform writes itself is listed
+  this way too: in the group of a Kubernetes cluster, the rule for LoadBalancer
+  Services carries `local_ip_prefix` with the cluster's MetalLB addresses (it
+  admits traffic to those addresses alone). A client that shows rules must show
+  `action` and `enabled`: without them a DROP reads as an opening. The client
+  console does not show them yet.
 - `ADD_RULE`, data `direction` (`ingress`, the default, or `egress`), `protocol`
   (`tcp`, `udp`, `sctp`, `icmp`, `gre`, `esp`, `ah`; absent or empty for any),
   `portRangeMin` and `portRangeMax` (whole numbers from 1 to 65535, destination
-  ports; they need `tcp`, `udp` or `sctp`), `remoteIpPrefix` (a CIDR without host
-  bits, or one address; absent for anywhere), `description`. Every rule is an
+  ports; they need `tcp`, `udp` or `sctp`), `remoteIpPrefix` (an IPv4 CIDR without
+  host bits, or one IPv4 address; absent for anywhere; an IPv6 value is a `400`
+  that says so, because networks are IPv4 only), `description`. Every rule is an
   allow rule. Any other key is a `400` that names it (`remoteGroupId`, `action`,
   `log`, `priority` and the rest: the provider cannot honour them, and dropping
   one would store a wider rule than asked), and so is a value that fails the
@@ -181,9 +225,33 @@ form; the tests run against a fake Proxmox.
   is refreshed, so the list shows both. An edit that changes nothing writes
   nothing. A rule made in Proxmox that holds what `ADD_RULE` cannot express (an
   action other than ACCEPT, a source port, a port list, a macro, an ICMP type,
-  a remote on the near side) is not edited: the answer is a `409` that says to
-  delete it and add a new one, because the edit would drop those settings. Not
-  verified on a lab.
+  a remote on the near side, or the rule switched off) is not edited: the answer
+  is a `409` that says to delete it and add a new one, because the edit would
+  drop those settings. Not
+  verified on a lab. An edit takes the project's lock and is allowed at the rule
+  limit (the group holds one rule more for a moment); above the limit it answers
+  `409`, as an add does.
+
+A group is put on a server and taken off it with the server actions
+`ADD_SECURITY_GROUP` and `REMOVE_SECURITY_GROUP` (the resource is the `SERVER`;
+data `securityGroup`: the group's id, cache id or name). Both answer `409` on a
+worker node of a Kubernetes cluster (its one group is the cluster's) and on a
+load balancer's server (its rules are the listeners'); the second refusal is
+also made inside `pve.Service.AttachSecurityGroup`, for every caller.
+`REMOVE_SECURITY_GROUP` deletes the server's rule that references the group, by
+position, and sends Proxmox the digest of the rule list that position was read
+from. When the server's rules changed in between (another group was attached)
+the answer is `409` (`The security groups of this server have changed. Refresh
+the list and try again`) and nothing is removed; before, the delete went to
+whatever rule had moved to that position.
+
+Deleting a group (`DELETE /project/{id}/cloud/{resourceId}` on its row) is
+refused with `409` while any VM of the project references it, naming every one
+(`This security group is in use by servers web, db. Detach it first`), and
+while a VM of the project cannot be read. Proxmox would delete it all the same,
+and the node of a server left naming it stops applying firewall changes. The
+check and the delete hold the lock that `ADD_SECURITY_GROUP` and a server's
+create take, so an attach and a delete at the same moment never both succeed.
 
 Load balancer readiness: `POST /api/v1/project/{id}/cloud/action` with
 `{"action":"LIST_LOAD_BALANCER_WARNINGS"}` on a Proxmox service answers
@@ -327,6 +395,19 @@ either, so the operator marks the address as verified in Keycloak
 An invitation made before v0.9.0 has no inviter stored: only a project admin
 sees it.
 
+Organization invitations (customer realm):
+
+| Call | Who | Answer |
+|---|---|---|
+| `POST /organizations/{id}/member` `{email, role, projectIds}` | `organization:manage_members`; for a role other than `MEMBER` also `organization:manage_roles` and a role within the caller's own (`OWNER` from an `OWNER` only) | `202` with the invitation: `id`, `email`, `role`, `expiresAt` (7 days), `mailConfigured`, `inviteUrl`. The same answer whether or not an account has the address. `projectIds` omitted: every project of the organization; listed: those, each a project of the organization (`400` otherwise) |
+| `GET /organization-invites/mine` | the invitee | the pending invitations of the caller's verified email: `token`, `organizationId`, `organizationName`, `role`, `expiresAt` |
+| `GET /organization-invites/{token}`, `POST /organization-invites/accept/{token}`, `POST /organization-invites/decline/{token}` | the invitee | accept and decline need an account whose email the identity provider has verified as the invited one. Accept is `403` when the sender can no longer give the role, and keeps the role of someone who is already a member |
+
+A new invitation to the same address replaces the organization's earlier one. Nobody is a
+member before they accept, so the member list shows only people who did. The operator
+console (`POST /api/v1/admin/organizations/{id}/member`) and the Admin API still add an
+account directly.
+
 Server power actions: `START`, `STOP`, `REBOOT` (asks the guest to restart) and
 `HARDREBOOT` (resets the VM without the guest's help, for a guest that hangs;
 the console offers it under More actions). `SHOW_CONSOLE_OUTPUT` answers an
@@ -387,6 +468,47 @@ several findings puts one on each line of `message`. Rows after `connect` or
 
 The rows from `version` down exist only in `checks`: they never turn the default
 call into a `400` and never add to `warnings`.
+
+**After the save, the same two reads run on every services sync.** A site passes `firewall-datacenter` and
+`firewall-nodes` once, at Test connection; the switch can be turned off, or a node added on the legacy firewall,
+later. Each sync cycle (15 minutes) reads both again for every enabled Proxmox provider and stores the answer on the
+provider as `config.firewallEnforced`:
+
+```json
+{"ok": false, "reason": "the datacenter firewall is switched off (Datacenter > Firewall > Options): no security group, address filter or tenant isolation rule is enforced", "at": "2026-11-30T10:00:00Z"}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `ok` | `false`: Proxmox enforces no rule on this site, or not on every online node |
+| `reason` | Why, for the operator; it names nodes, and VMs when a VM names a group that is gone. Absent when `ok` is `true` |
+| `warning` | The product's rules that Proxmox skips because they name an IP set the cluster does not hold, for the operator. Absent when there is none; it never makes `ok` false |
+| `at` | When the sync last read the site. A site that cannot be asked keeps its last state and its last `at`. With the switch read as off, a node that cannot be asked does not hold the answer back |
+
+The key is absent until a sync has read the site. The sync is its only writer. A change of `ok` or of `reason` is
+one `ERROR` log line with `alert=pve_firewall_not_enforced` and one audit event `FIREWALL_NOT_ENFORCED` on the provider
+(the reason is its error message); the pass that reads an enforcing site again writes one `FIREWALL_ENFORCED`. A pass
+that reads what the last one read writes only `at`.
+
+Besides the two options the check reads every VM's rule list (every VM the token can see, whoever made it) and the
+rules of the product's groups (tenant groups, comment `st:...`; sandbox generations, comment `proxcloud:...`):
+
+- A VM whose rule list names a security group the cluster does not hold makes `ok` false, with the node and the VM
+  in `reason`. Proxmox then applies no firewall change on that node at all, keeps the node's last rule set and still
+  answers every write with `200` (measured in the v0.14.0 firewall spike).
+- A rule of the product's groups that names an IP set the cluster does not hold is the `warning`: Proxmox skips that
+  rule alone, and as every such rule is an ACCEPT it allows nothing until the set is there again. A change of the
+  warning is one `WARN` log line; it writes no audit event.
+- A rule that is not the product's, also one that names an IP set that is gone, changes nothing.
+
+A group or set missing from the first list is looked up once more in a list read after the rules: one made while the
+check reads (a group made and then attached, a set made and then named) is not reported.
+
+A VM or group that cannot be read is an unanswered read, as a node is: without anything found the stored state
+stays. Nothing is refused and nothing is repaired: servers and groups can still be created on such a site.
+
+A project's console gets the flag without the reason: each Proxmox entry of `GET /api/v1/project/{id}/service`
+carries `firewallEnforced: {"ok": bool, "at": time}` once a sync has read the site, and no such key before.
 
 With `?checks=all` a caller with `admin:service:manage` also gets `bridges`,
 the bridges of every node as `{node, iface, type, cidr, management}`

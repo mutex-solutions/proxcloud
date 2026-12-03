@@ -298,7 +298,16 @@ by sync and the charge loop.
   lock).
 - **Firewall** (`firewallsvc.go`) — security groups as cluster firewall groups,
   the project default group, VM firewall options and per-NIC ipfilter sets
-  (`SecureVM`).
+  (`SecureVM`). `AttachSecurityGroup` refuses a worker node and a load
+  balancer's VM itself, whoever calls it. `DetachSecurityGroup` deletes the
+  VM's rule by position with the digest of the list it read, one rule per read
+  (a delete changes the digest), and answers a `ConflictError` when Proxmox
+  says the list changed. The rule list of a group (`listedGroupRule`) says
+  what a rule made in Proxmox is (`action`, `enabled`, `macro`, `source_port`,
+  `local_ip_prefix`) and adds none of those keys to a rule made with
+  `ADD_RULE`. Of the platform's own rules one gets a key: the rule for
+  LoadBalancer Services in a Kubernetes cluster's group is listed with
+  `local_ip_prefix`, the cluster's MetalLB addresses.
 - **Scheduler** (`scheduler.go`, `PickNode`) — capacity-ranked node choice with
   CPU overcommit, storage-profile node restriction, free space on the profile's
   storage (minus headroom) and free GPU slots. Memory taken on a node is the
@@ -587,6 +596,15 @@ point (`proxmox.go` header):
   They also keep tenants off the nodes' management networks and `blockedCidrs`, and fence the
   sandbox cluster's workers (`sandboxCidrs`) off tenants and those networks in both directions. Details:
   [C4.1 tenant network isolation](architecture/c4/c4-code.md#c41-tenant-network-isolation).
+- All of the above is enforced by the Proxmox firewall, and only while the datacenter firewall is on and every node
+  runs nftables. Test connection checks both once; the services sync reads both again on every cycle
+  (`syncjob.checkFirewallEnforced`, `pve.Client.FirewallNotEnforcing`) and stores `config.firewallEnforced
+  {ok, reason, at}` on the provider. Not enforcing is an `ERROR` line (`alert=pve_firewall_not_enforced`) and an audit
+  event once per change, a red row on the provider's page, and `firewallEnforced.ok: false` in the service a
+  project's console reads. A VM whose rule list names a security group the cluster does not hold is not enforcing
+  too, with the node and the VM named: Proxmox stops every firewall update on that node. A rule of the product's
+  groups that names an IP set that is gone is a warning only (Proxmox skips that rule). Nothing is refused or
+  repaired by it ([api.md](api.md)).
 - With `config.sandbox`, the sync puts every VM of that pool behind its own VM firewall (both policies DROP, address
   pinned, only its control plane, DNS, the other workers and the internet allowed) and takes the
   `proxcloud.io/unsecured` taint off a worker once that is in place:
@@ -626,6 +644,43 @@ No quota is copied onto the project. A project without its own Proxmox quota
 (set on its admin Quota tab) is held to the provider's default quota
 (`config.provisioning.quota`) as it is at each check, so changing the default
 applies to every such project at once.
+
+Two keys of the same documents are not part of that rule: `securityGroups` and
+`securityGroupRules`, the limits on the security groups a project's members make
+and on the rules in them (`Handler.securityGroupLimited`,
+`internal/platform/project/cloud_quota_pve.go`). Each is resolved by itself
+(`ExternalService.SecurityGroupLimit`): the project's value, else the provider
+default's, else 10 and 100. There is no unlimited, and a project that holds only
+these keys still gets the provider's default for every other key. The count is
+read from Proxmox (`pve.Service.SecurityGroupUsage`), not from the cache rows,
+under an advisory lock per project and provider that is held until the Proxmox
+write returns; a read that fails answers `503`. Only the tenant's handlers
+(the group create, `ADD_RULE`, `UPDATE_RULE`) go through it. The platform's own
+groups (a project's `default`, a cluster's `k8s-<id>`) are made through
+`pve.Service` and are neither counted nor ever refused; a rule a tenant adds to
+one of them is counted with that group's rules. The rule limit therefore bounds
+the tenant's own groups and each platform-made group by itself, not their sum:
+a project can hold the limit in its own groups and, beside it, up to the limit
+in its `default` group and in each cluster's group. The numbers were kept after
+the size test on the lab (three nested Proxmox VE 9.2 nodes): every node renders
+the whole firewall file on every cycle, so its size decides how fast a change is
+enforced; at about 2,700 rules and set entries a change reached every node
+within 8.2 s, and the measured growth reaches 10 s at about 5,000.
+
+The firewall file is also what every write of it waits on: Proxmox takes one
+lock of the whole cluster for any change to a group, a rule, an IP set or an
+alias of `cluster.fw`, and a writer that waits more than 10 s gets
+`500 cfs-lock 'firewall-cluster' error: got lock request timeout`. The client
+(`pve.Client.do`, `internal/cloud/pve/client.go`) therefore holds one writer
+slot per provider for every write under `/cluster/firewall/`, whichever part of
+the product sends it, and sends a write again (three tries, a second apart) when
+Proxmox answers with that timeout, since nothing was written; after the last try
+the caller gets `pve.ErrFirewallBusy`, a `409` "try again" for a tenant. The
+slot is per API process. Reads are not held. The site's total is on the
+provider's Quota tab (`GET /api/v1/admin/service/{id}/firewall-size`,
+`pve.Service.FirewallFileLines`), with a warning above
+`pve.FirewallFileWarnLines` (5,000, the lab's figure; to be measured on a real
+cluster).
 
 It is idempotent. There is no per-project identity on the cluster: customers
 never get Proxmox credentials, and access is enforced by platform RBAC.
@@ -762,7 +817,9 @@ How it runs (`internal/providerattach`):
 
 Teardown (`project/teardown.go`) destroys the pool's VMs and the pool, the
 project's vnets and EVPN zone, its security groups, releases public IPs and
-archives the cache rows.
+archives the cache rows. The security groups go in the order that never leaves
+a VM naming a missing group: every reference a VM of the pool still holds to
+one of them, then their rules, then the groups.
 
 ---
 

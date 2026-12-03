@@ -198,11 +198,12 @@ class GeneratedFromChartTests(unittest.TestCase):
         # machine Admin API client has no flow at all. Scripts use an Admin API key (#593).
         for client in ("proxcloud-ui", "proxcloud-admin", "proxcloud-admin-api"):
             self.assertIs(by_id[client]["directAccessGrantsEnabled"], False, client)
-        # A refresh token is good for one use, an access token for five minutes.
-        for realm in (clients, master):
+        # A refresh token is good for one use. An access token is good for five minutes, and on the
+        # operator realm `master` for Keycloak's own default there, one minute: never longer.
+        for realm, lifespan in ((clients, 300), (master, 60)):
             self.assertEqual(
                 (realm["revokeRefreshToken"], realm["refreshTokenMaxReuse"], realm["accessTokenLifespan"]),
-                (True, 0, 300))
+                (True, 0, lifespan))
         # Every variable the import substitutes is one compose.yaml hands to keycloak-config-cli.
         used = set(re.findall(r"\$\(env:([A-Z_]+)\)", json.dumps([clients, master])))
         compose = (COMPOSE / "compose.yaml").read_text()

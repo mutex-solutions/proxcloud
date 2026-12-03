@@ -103,7 +103,7 @@ cloud remediation, cache mutation or billing-policy change is part of the observ
 | Symbol | Observation invariant |
 |---|---|
 | `pveincident.BeginCapture`, `Observe` | PRIMARY DB clock, provider-wide monotonic epoch and 60s admission; 2min TTL, three bad observations spanning 2min to open, two healthy spanning 60s to recover. Unknown/gaps reset streaks, never imply recovery. |
-| `pve.ObserveNodes` | Same product token, root/node Sys.Audit plus full ACL bracket and equal `/nodes`/cluster membership census. Explicit offline is permitted evidence; absence/403/partial/malformed/unreachable is not proof of DOWN. Independent of VM visibility. |
+| `pve.ObserveNodes` | Same product token, its own `Sys.Audit` on `/` and on `/nodes/<node>` for every cluster member, proved before and after an equal `/nodes`/cluster membership census; nothing on `/access` (the documented grants). A privilege the token lacks is VISIBILITY_UNTRUSTED evidence, never MALFORMED. Explicit offline is permitted evidence; absence/403/partial/malformed/unreachable is not proof of DOWN. Independent of VM visibility. |
 | `ServerSyncProvider.ObserveVerified` | Only an already verified current pool/config UUID may export exact platform server/project identities. Fresh GET-only protection reads are bracketed by unchanged inventory proof; no StampProtection/ReconcileProtection or guessed cached ownership. |
 | `pveincident.classify`, transition | Fixed safe reason codes, honest unknown/malformed facts, initial replication syncing distinct from degraded. Missing previously known subjects also freeze aggregate visibility recovery. |
 | Incident repository | Version-CAS state + append-only episode/event + synchronous `audit.Log` commit together; duplicate/stale epochs and parallel pods emit no duplicate transitions. Event records freeze evidence quality/completeness at transition time. Audit app timestamp is not the observation clock. |
@@ -680,7 +680,12 @@ Invariants:
 
 Keys: `servers`, `vcpus`, `ramMb`, `diskGb`, `networks`, `floatingIps`, plus the
 `gpu` map. Sandbox keys (`sandboxes`, `sandboxVcpus`, `sandboxRamMb`, `sandboxGpus`) live on the same
-document but follow C4.5: an absent one falls back to the sandbox provider's default, never to unlimited. A key absent from a non-empty quota is unlimited; with no project quota
+document but follow C4.5: an absent one falls back to the sandbox provider's default, never to unlimited. The security
+group limits (`securityGroups`, `securityGroupRules`) live there too and are resolved key by key
+(`ExternalService.SecurityGroupLimit`: project, provider default, then 10 and 100; never unlimited); they do not make a
+document a Proxmox quota (`hasPVEQuota`). Their gate is `Handler.securityGroupLimited`: a live count
+(`pve.Service.SecurityGroupUsage`) under an advisory lock per project, held until the Proxmox write returns, in the
+tenant's group create, `ADD_RULE` and `UPDATE_RULE` only. A key absent from a non-empty quota is unlimited; with no project quota
 and no provider default, everything is unlimited. `floatingIps` usage is counted
 from the `pvePublicIp` table, not the cache.
 

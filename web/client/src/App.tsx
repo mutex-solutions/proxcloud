@@ -113,9 +113,17 @@ export default function App() {
           <Route path="org/settings" element={lazyPage(() => import("@/pages/org/OrgSettingsPage"))} />
           <Route path="account" element={lazyPage(() => import("@/pages/account/AccountPage"))} />
         </Route>
-        {/* Invite accept/decline (email deep-link: /join-project?invite-token=…) */}
+        {/* Invite accept/decline (email deep-links: /join-project and /join-organization ?invite-token=…) */}
         <Route
           path="/join-project"
+          element={
+            <Protected>
+              {lazyPage(() => import("@/pages/JoinProjectPage"))}
+            </Protected>
+          }
+        />
+        <Route
+          path="/join-organization"
           element={
             <Protected>
               {lazyPage(() => import("@/pages/JoinProjectPage"))}

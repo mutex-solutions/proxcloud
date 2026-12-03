@@ -71,6 +71,9 @@ func (f *sgPVE) service(t *testing.T) *pve.Service {
 			for k := range r {
 				row[k] = r.Get(k)
 			}
+			if r.Has("enable") { // a number on PVE: a rule switched off there reads 0
+				row["enable"], _ = strconv.Atoi(r.Get("enable"))
+			}
 			out = append(out, row)
 		}
 		write(w, out)
@@ -136,6 +139,16 @@ type sgRig struct {
 
 func newSGRig(t *testing.T) *sgRig {
 	t.Helper()
+	fake := &sgPVE{}
+	g, _ := newSGRigOn(t, fake.service(t))
+	g.fake = fake
+	return g
+}
+
+// newSGRigOn is newSGRig over any Proxmox: project p1 of organization o1 on provider "pve", and the cache row of
+// group gaaa.
+func newSGRigOn(t *testing.T, ps *pve.Service) (*sgRig, *pgdoc.DB) {
+	t.Helper()
 	db := freshPG(t)
 	repo := project.NewRepo(db)
 	orgRepo := org.NewRepo(db)
@@ -146,8 +159,6 @@ func newSGRig(t *testing.T) *sgRig {
 	h := project.NewHandler(project.NewService(repo, orgRepo, billingRepo, users, nil), project.NewPolicy(org.NewPolicy(orgRepo)),
 		org.NewService(orgRepo, billingRepo, nil), users, audit.NewService(audit.NewRepo(db), slog.Default()), billingRepo,
 		cloudRepo, esSvc, nil, nil, "r1")
-	fake := &sgPVE{}
-	ps := fake.service(t)
 	h.SetProxmox(func(*externalservice.ExternalService) (*pve.Service, error) { return ps, nil })
 	router := chi.NewRouter()
 	h.Routes(router)
@@ -168,7 +179,7 @@ func newSGRig(t *testing.T) *sgRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &sgRig{t: t, fake: fake, router: router, rowID: row.ID}
+	return &sgRig{t: t, router: router, rowID: row.ID}, db
 }
 
 // act posts one action on the group and returns the status and the body.
@@ -393,16 +404,17 @@ func TestSecurityGroupUpdateRuleReplacesTheRule(t *testing.T) {
 }
 
 // A rule an operator made in Proxmox can say what a rule of the API cannot: another action, a source port, a macro,
-// a port list. The list shows it as a plain allow rule, and an edit would store only what the form holds: a DROP
-// would become an ACCEPT, "80,443" every port. The edit is refused, and nothing is written.
+// a port list, or it is switched off. An edit would store only what the form holds: a DROP would become an ACCEPT,
+// "80,443" every port, a rule switched off one in force. The edit is refused, and nothing is written.
 func TestSecurityGroupUpdateRuleRefusesARuleMadeOutside(t *testing.T) {
 	for name, made := range map[string]url.Values{
-		"drop":        {"type": {"in"}, "action": {"DROP"}, "proto": {"tcp"}, "dport": {"22"}},
-		"source port": {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"tcp"}, "dport": {"22"}, "sport": {"1024:65535"}},
-		"port list":   {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"tcp"}, "dport": {"80,443"}},
-		"macro":       {"type": {"in"}, "action": {"ACCEPT"}, "macro": {"SSH"}},
-		"icmp type":   {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"icmp"}, "icmp-type": {"echo-request"}},
-		"dest on in":  {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"tcp"}, "dport": {"22"}, "dest": {"10.0.0.5"}},
+		"drop":         {"type": {"in"}, "action": {"DROP"}, "proto": {"tcp"}, "dport": {"22"}},
+		"source port":  {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"tcp"}, "dport": {"22"}, "sport": {"1024:65535"}},
+		"port list":    {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"tcp"}, "dport": {"80,443"}},
+		"macro":        {"type": {"in"}, "action": {"ACCEPT"}, "macro": {"SSH"}},
+		"icmp type":    {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"icmp"}, "icmp-type": {"echo-request"}},
+		"dest on in":   {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"tcp"}, "dport": {"22"}, "dest": {"10.0.0.5"}},
+		"switched off": {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"tcp"}, "dport": {"22"}, "enable": {"0"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newSGRig(t)

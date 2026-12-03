@@ -74,7 +74,14 @@ func TestPVEIncidentWireAggregatesProjectsAndRecordsUntrustedGETOnly(t *testing.
 		case "/access/acl":
 			write([]any{})
 		case "/access/permissions":
-			write(map[string]any{r.URL.Query().Get("path"): map[string]int{"Sys.Audit": 1, "VM.Audit": 1}})
+			// As docs/proxmox-permissions.md grants: Sys.Audit on / without propagation, nothing on /access.
+			p, perms := r.URL.Query().Get("path"), map[string]int{"Sys.Audit": 1, "VM.Audit": 1}
+			if p == "/" {
+				perms = map[string]int{"Sys.Audit": 0}
+			} else if p == "/access" || strings.HasPrefix(p, "/access/") {
+				perms = map[string]int{}
+			}
+			write(map[string]any{p: perms})
 		case "/cluster/resources":
 			if pageFailure {
 				w.WriteHeader(403)

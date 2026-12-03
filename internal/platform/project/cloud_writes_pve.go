@@ -778,13 +778,7 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 		} else if held {
 			return httpx.NewError(http.StatusConflict, http.StatusConflict, "This security group belongs to a Kubernetes cluster and is deleted with it")
 		}
-		inUse, err := ps.SecurityGroupInUse(ctx, proj.ID, cr.ExternalID)
-		if err != nil {
-			return err
-		}
-		if inUse != "" {
-			return httpx.NewError(http.StatusConflict, http.StatusConflict, "Security group is in use by server "+inUse)
-		}
+		// The service refuses (409, naming every server) while a VM references the group, under the lock attach takes.
 		return ps.DeleteSecurityGroup(ctx, proj.ID, cr.ExternalID)
 	case cloud.TypeVolume:
 		if herr := csiVolumeGuard(cr); herr != nil {
@@ -1776,6 +1770,10 @@ func (h *Handler) pveCreateSecurityGroup(w http.ResponseWriter, r *http.Request,
 		h.fail(w, httpx.BadRequest("name must not contain ':' or ';'"))
 		return
 	}
+	if herr := sgText("name", name, sgNameMax); herr != nil {
+		h.fail(w, herr)
+		return
+	}
 	// A group of that name switches a cluster's worker firewall on (pve/workerfw.go): only the platform makes one.
 	if pve.IsWorkerGroupName(name) {
 		h.fail(w, httpx.BadRequest("Names starting with \"k8s-\" are reserved for the security groups of Kubernetes clusters"))
@@ -1786,9 +1784,17 @@ func (h *Handler) pveCreateSecurityGroup(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	ctx := r.Context()
-	id, err := ps.CreateSecurityGroup(ctx, proj.ID, name)
+	var id string
+	refused, err := h.securityGroupLimited(ctx, proj, es, ps, "securityGroups", "", 1, func() (err error) {
+		id, err = ps.CreateSecurityGroup(ctx, proj.ID, name)
+		return err
+	})
+	if refused != nil {
+		h.fail(w, refused)
+		return
+	}
 	if err != nil {
-		h.fail(w, upstreamErr(computeBackend, err))
+		h.fail(w, pveVolumeErr(err)) // a busy firewall is "try again" (pve.ErrFirewallBusy), not a broken backend
 		return
 	}
 	now := time.Now().UTC()
@@ -1970,11 +1976,18 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 			h.fail(w, herr)
 			return true
 		}
-		if err := ps.SGAddRule(ctx, proj.ID, cr.ExternalID, rule); err != nil {
+		refused, err := h.securityGroupLimited(ctx, proj, es, ps, "securityGroupRules", cr.ExternalID, 1, func() error {
+			return ps.SGAddRule(ctx, proj.ID, cr.ExternalID, rule)
+		})
+		if refused != nil {
+			h.fail(w, refused)
+			return true
+		}
+		if err != nil {
 			h.fail(w, sgRuleErr(err))
 			return true
 		}
-		h.pveSyncSecurityGroups(ctx, es, proj)
+		h.pveSyncSecurityGroups(ctx, es, proj, cr.ExternalID)
 		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
 		result := map[string]any{}
 		if rule.Type == "out" {
@@ -1997,12 +2010,19 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 			h.fail(w, herr)
 			return true
 		}
-		if err := ps.SGReplaceRule(ctx, proj.ID, cr.ExternalID, ruleID, rule); err != nil {
-			h.pveSyncSecurityGroups(ctx, es, proj) // the rule may have been added: the client's refresh shows what is there
+		refused, err := h.securityGroupLimited(ctx, proj, es, ps, "securityGroupRules", cr.ExternalID, 0, func() error {
+			return ps.SGReplaceRule(ctx, proj.ID, cr.ExternalID, ruleID, rule)
+		})
+		if refused != nil {
+			h.fail(w, refused)
+			return true
+		}
+		if err != nil {
+			h.pveSyncSecurityGroups(ctx, es, proj, cr.ExternalID) // the rule may have been added: the client's refresh shows what is there
 			h.fail(w, sgRuleErr(err))
 			return true
 		}
-		h.pveSyncSecurityGroups(ctx, es, proj)
+		h.pveSyncSecurityGroups(ctx, es, proj, cr.ExternalID)
 		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
 		result := map[string]any{}
 		if rule.Type == "out" {
@@ -2021,12 +2041,12 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 		if err := ps.SGDeleteRule(ctx, proj.ID, cr.ExternalID, ruleID); err != nil {
 			var changed *pve.ConflictError
 			if errors.As(err, &changed) {
-				h.pveSyncSecurityGroups(ctx, es, proj) // so the client's refresh lists the rules as they are
+				h.pveSyncSecurityGroups(ctx, es, proj, cr.ExternalID) // so the client's refresh lists the rules as they are
 			}
 			h.fail(w, pveVolumeErr(err))
 			return true
 		}
-		h.pveSyncSecurityGroups(ctx, es, proj)
+		h.pveSyncSecurityGroups(ctx, es, proj, cr.ExternalID)
 		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
 		httpx.OK(w, map[string]any{"result": map[string]any{}})
 		return true
@@ -2070,6 +2090,9 @@ func sgRuleFromPayload(data map[string]any) (pve.FirewallRule, *httpx.HTTPError)
 			text[k] = strings.TrimSpace(s)
 		}
 	}
+	if herr := sgText("description", text["description"], sgDescriptionMax); herr != nil {
+		return rule, herr
+	}
 	rule = pve.FirewallRule{Type: "in", Action: "ACCEPT", Proto: strings.ToLower(text["protocol"]), Comment: text["description"]}
 	switch text["direction"] {
 	case "", "ingress":
@@ -2103,12 +2126,19 @@ func sgRuleFromPayload(data map[string]any) (pve.FirewallRule, *httpx.HTTPError)
 		rule.DPort = fmt.Sprintf("%d:%d", lo, hi)
 	}
 	if cidr := text["remoteIpPrefix"]; cidr != "" {
+		addr := netip.Addr{}
 		if p, err := netip.ParsePrefix(cidr); err == nil {
 			if p.Masked() != p {
 				return rule, httpx.BadRequest("remoteIpPrefix " + cidr + " has host bits set: use " + p.Masked().String())
 			}
-		} else if a, err := netip.ParseAddr(cidr); err != nil || a.Zone() != "" {
+			addr = p.Addr()
+		} else if addr, err = netip.ParseAddr(cidr); err != nil || addr.Zone() != "" {
 			return rule, httpx.BadRequest("remoteIpPrefix must be a CIDR such as 203.0.113.0/24 or a single address")
+		}
+		// Networks here are IPv4 only, and what an IPv6 rule does on them is not verified: refused by name, not
+		// stored and shown as if it filtered.
+		if !addr.Is4() {
+			return rule, httpx.BadRequest("remoteIpPrefix " + cidr + " is an IPv6 address. Networks are IPv4 only, so a rule takes an IPv4 CIDR or address")
 		}
 		// The remote of an inbound rule is its source, of an outbound rule its destination.
 		if rule.Type == "out" {
@@ -2137,13 +2167,16 @@ func sgPort(data map[string]any, key string) (int, *httpx.HTTPError) {
 	return n, nil
 }
 
-// pveSyncSecurityGroups reconciles the project's SG rows inline (best-effort).
-func (h *Handler) pveSyncSecurityGroups(ctx context.Context, es *externalservice.ExternalService, proj *Project) {
+// pveSyncSecurityGroups reconciles the project's SG rows inline (best-effort): every group, or with group set only
+// that one (after a rule write).
+func (h *Handler) pveSyncSecurityGroups(ctx context.Context, es *externalservice.ExternalService, proj *Project, group string) {
 	ps, err := h.pveFor(es)
 	if err != nil {
 		return
 	}
-	if rows, err := ps.SecurityGroupSyncProvider(h.pveRegion(proj, es), proj.ID).List(ctx); err == nil {
+	sync := ps.SecurityGroupSyncProvider(h.pveRegion(proj, es), proj.ID)
+	sync.Group = group
+	if rows, err := sync.List(ctx); err == nil {
 		h.pveUpsertRows(ctx, es, rows)
 	}
 }
