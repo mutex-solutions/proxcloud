@@ -13,7 +13,8 @@ import (
 // intervals (ChargeFrom, VariableRate, EarlierInterval): SaveChargingToBill, updateBillItems,
 // advanceWatermark and getTimeUnitsDiff, copied verbatim under test-only names. Everything they call
 // (the cap, the two rounding functions, the first watermark) is unchanged and shared. The cap of
-// each time unit on its own rules (#596, ownApplied and capAt) is part of the cap, so both use it.
+// each time unit on its own rules (#596, tagTimeUnit, ownApplied and capAt) is part of the cap, so both
+// use it.
 // TestResourcesWithoutIntervalsAreChargedAsBefore runs both on the same random charges.
 
 func legacySaveChargingToBill(rc RatingContext, bc BillingContext, bill *Bill, res *BillingResource, results []PricePlanRuleResult, clockNow time.Time) {
@@ -64,6 +65,7 @@ func legacyUpdateBillItems(rc RatingContext, bc BillingContext, res *BillingReso
 		return
 	}
 	totalCap := getTotalCap(bc, rc.TimeUnit, results)
+	tagTimeUnit(item, rc.TimeUnit, results)
 	share := item.NetAmount
 	if own, shared := ownApplied(item, rc.TimeUnit, results); shared {
 		share = capAt(own, totalCap, false)
@@ -87,7 +89,7 @@ func legacyUpdateBillItems(rc RatingContext, bc BillingContext, res *BillingReso
 		if applied := findAppliedRule(item, ppid); applied != nil {
 			updateAppliedPricePlanRule(results[i], applied, diff)
 		} else {
-			createAppliedPricePlanRule(item, results[i], ppid, diff)
+			createAppliedPricePlanRule(item, rc.TimeUnit, results[i], ppid, diff)
 		}
 	}
 	own, _ := ownApplied(item, rc.TimeUnit, results)

@@ -125,6 +125,7 @@ func updateBillItems(rc RatingContext, bc BillingContext, res *BillingResource, 
 	}
 	totalCap := getTotalCap(bc, rc.TimeUnit, results)
 	uncapped := res.VariableRate && rc.TimeUnit != TimeUnitMonth
+	tagTimeUnit(item, rc.TimeUnit, results)
 	share := item.NetAmount
 	if own, shared := ownApplied(item, rc.TimeUnit, results); shared {
 		share = capAt(own, totalCap, uncapped)
@@ -148,7 +149,7 @@ func updateBillItems(rc RatingContext, bc BillingContext, res *BillingResource, 
 		if applied := findAppliedRule(item, ppid); applied != nil {
 			updateAppliedPricePlanRule(results[i], applied, diff)
 		} else {
-			createAppliedPricePlanRule(item, results[i], ppid, diff)
+			createAppliedPricePlanRule(item, rc.TimeUnit, results[i], ppid, diff)
 		}
 	}
 	own, _ := ownApplied(item, rc.TimeUnit, results)
@@ -182,11 +183,13 @@ func advanceWatermark(rc RatingContext, item *BillItem, res *BillingResource) {
 }
 
 // ownApplied is what the item's rules of timeUnit hold. A pass rates the rules of its own time unit
-// only, so once another time unit has charged the item (shared) those are the rules in results, and
-// each time unit is capped on its own rules: an hour rule and a month rule on one type both bill in
-// full. The rest of the net is the other time units' share, as their own passes capped it. An item no
-// other time unit has charged is all this time unit's, as before: a rule that no longer rates it (a
-// plan change, a resize) stays under this cap, so a month rule replaced mid-month is not paid twice.
+// only, so once another time unit has charged the item (shared) those are the applied rules tagged
+// with timeUnit, a rule that no longer rates the item (a plan change, a resize) included, and each
+// time unit is capped on its own rules: an hour rule and a month rule on one type both bill in full,
+// and a month rule replaced mid-month is not paid twice. An entry with no tag (written by an older
+// build, not seen by a pass since) counts when its rule is in results. The rest of the net is the
+// other time units' share, as their own passes capped it. An item no other time unit has charged is
+// all this time unit's, as before.
 //
 // ponytail: the share is re-derived as min(own, cap) at today's cap. A time unit that was clamped and
 // whose cap then rose above its applied total (its rate down, then up, in one month) gives the other
@@ -206,13 +209,23 @@ func ownApplied(item *BillItem, timeUnit string, results []PricePlanRuleResult) 
 	}
 	own = decimal.Zero
 	for _, applied := range item.AppliedPricePlanRules {
-		if rules[applied.PricePlanRuleID] {
+		if applied.TimeUnit == timeUnit || rules[applied.PricePlanRuleID] {
 			for _, a := range applied.AppliedAmounts {
 				own = own.Add(a.NetAmount)
 			}
 		}
 	}
 	return own, true
+}
+
+// tagTimeUnit marks the item's applied rules of results as timeUnit's, before the gate, so an entry
+// an older build wrote is tagged too while its rule still rates the item.
+func tagTimeUnit(item *BillItem, timeUnit string, results []PricePlanRuleResult) {
+	for i := range results {
+		if applied := findAppliedRule(item, results[i].PricePlanRule.ID); applied != nil {
+			applied.TimeUnit = timeUnit
+		}
+	}
 }
 
 // capAt is v, or limit when v is above it and the charge is capped.
@@ -304,8 +317,8 @@ func calculateBillItemAppliedAmounts(item *BillItem) decimal.Decimal {
 // OVERWRITE_TOTAL stores the amount bare, like updateAppliedPricePlanRule: a usage value is already
 // a month-to-date total, and multiplying it by the hours since the resource was created would bill
 // it hundreds of times over the first time it is rated.
-func createAppliedPricePlanRule(item *BillItem, result PricePlanRuleResult, ppid string, diff int64) {
-	applied := BillItemAppliedPricePlanRule{PricePlanRuleID: ppid, AppliedAmounts: []BillItemAppliedPricePlanRuleAmount{}}
+func createAppliedPricePlanRule(item *BillItem, timeUnit string, result PricePlanRuleResult, ppid string, diff int64) {
+	applied := BillItemAppliedPricePlanRule{PricePlanRuleID: ppid, TimeUnit: timeUnit, AppliedAmounts: []BillItemAppliedPricePlanRuleAmount{}}
 	d := decimal.NewFromInt(diff)
 	if applyOverwriteTotal(result.PricePlanRule) {
 		d = decimal.NewFromInt(1)

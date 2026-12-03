@@ -292,7 +292,8 @@ Each cadence tick **accumulates** onto a per-resource `BillItem`:
   rated up to its `deletedAt`, and the watermark moves there, not to the cycle: otherwise the
   next charge rates the unit between the two again. `month` rules skip them, being paid up front when first rated.
 - Update per-rule/per-attribute applied amounts: `round16(perUnit) × diff` (a new
-  amount), accumulated for `ADD_TO_TOTAL`. `OVERWRITE_TOTAL` stores the amount as is, on
+  amount), accumulated for `ADD_TO_TOTAL`. Each applied rule carries the time unit of the pass
+  that charged it (`timeUnit`). `OVERWRITE_TOTAL` stores the amount as is, on
   the first charge too: it is a month-to-date total, not a per-unit price.
 - Re-derive `item.NetAmount = round16(the other time units' share + min(Σ this time unit's
   applied, cap))`.
@@ -301,15 +302,20 @@ The result is a bill whose items track a running, capped, cadence-accurate cost.
 
 **Each time unit has its own cap** (`ownApplied`, #596). A pass rates the rules of its own time unit
 only, so once another time unit has charged an item (its `minute`, `hour` or `month` counter is above
-0), this pass's share of the item is what the rules of this pass's results hold, capped at this
+0), this pass's share of the item is what its applied rules of this time unit hold, capped at this
 pass's cap; the rest of the net is the other time units' share, as their own passes capped it. A
 resource type priced on two time units therefore bills both in full: an hour rule of 0.064 and a
 month rule of 10 over a whole 30-day month bill 10 + 720 × 0.064 = 56.08. Before, the cap of one time
 unit was compared with the net of all of them: the hours stopped at 564 (46.08 billed), and with a
-month rule of 100 the hour rule never charged. An item no other time unit has charged is all this
-time unit's, as before, so a rule that no longer rates it (a plan change, a resize) stays under this
-cap and a month rule replaced mid-month is not paid twice; a resource type priced on one time unit
-(every one of the seed) bills as before. The share is re-derived at today's cap: a time unit that was
+month rule of 100 the hour rule never charged. The applied rules of this time unit are those tagged
+with it, a rule that no longer rates the resource (a plan change, a resize onto a rule with another
+filter) included, so a month rule replaced mid-month is not paid twice: a month rule of 10 replaced
+by another of 10 still bills 56.08 with the hours, and one replaced by a rule of 20 bills 66.08 (the
+highest month rule). Each pass tags the applied rules of its results before the gate, so an entry
+written by a build without tags is tagged while its rule still rates the resource; until then it
+counts when its rule is in the pass's results. An item no other time unit has charged is all this
+time unit's, as before; a resource type priced on one time unit (every one of the seed) bills as
+before. The share is re-derived at today's cap: a time unit that was
 clamped and whose cap then rose above its applied total in the same month (its rate down, then up)
 moves the difference into the other time units' share. The forecast (`ProjectedAccrual`) projects
 each time unit against its own share in the same way.
