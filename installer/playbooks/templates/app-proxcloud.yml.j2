@@ -51,9 +51,12 @@ spec:
         ui:
           image: {repository: {{ pc_image_prefix }}-web, tag: {{ pc_image_tag | to_json }}}
           ingress: {{ ingress('app.' ~ pc_domain) | trim }}
+          # Plain HTTP is no secure context: the console signs in without PKCE there, and refuses to otherwise.
+          allowInsecureAuth: {{ (pc.ingress.tls == 'none') | to_json }}
         admin:
           image: {repository: {{ pc_image_prefix }}-admin, tag: {{ pc_image_tag | to_json }}}
           ingress: {{ ingress('admin.' ~ pc_domain) | trim }}
+          allowInsecureAuth: {{ (pc.ingress.tls == 'none') | to_json }}
         auth:
           main:
             issuer: {{ pc_url_id }}/realms/{{ pc.keycloak.main_realm }}

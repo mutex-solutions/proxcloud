@@ -1,7 +1,8 @@
 // Mock-mode flag + the tiny bits that must be importable from production code
 // paths (lib/auth). Everything heavy (fixtures, handlers) lives behind the
 // dynamic import in main.tsx so real builds don't carry it.
-export const MOCK_ENABLED = import.meta.env.VITE_MOCK === "1"
+// DEV too: a production build (vite build) never enables mocks, whatever VITE_MOCK was at build time.
+export const MOCK_ENABLED = import.meta.env.DEV && import.meta.env.VITE_MOCK === "1"
 
 export const mockProfile = {
   sub: "mock-user-0001",

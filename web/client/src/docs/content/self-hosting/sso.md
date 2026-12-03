@@ -97,7 +97,9 @@ With per-organization SSO on, tenants choose URLs that Keycloak requests server-
 
 ### Enforcement
 
-With enforcement on, members of the organization and everyone with a verified-domain address must arrive through that provider. Passwords and API tokens stop working for them, and existing tokens of members are deleted. Members whose email is outside the verified domains are locked out too, unless they are break-glass owners.
+With enforcement on, everyone with a verified-domain address and everyone whose account that provider created must arrive through it. Passwords and API tokens stop working for them, and the existing tokens of such members are deleted.
+
+Enforcement does not reach a member whose email is outside the verified domains and who never signed in through the provider: an organization adds members by email without their consent, so it cannot decide how a person it merely added signs in elsewhere. Such a member keeps their password and tokens. To put every member behind the provider, give them addresses in a verified domain, or have them sign in through it once.
 
 Up to two owners can be named break-glass. They keep their password, the bypass ends if they stop being an owner, and each use is audited. Operators live in their own realm and are never affected.
 

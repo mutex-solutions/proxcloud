@@ -43,6 +43,18 @@ The installer (`keycloak.main_realm` / `admin_realm`) points `auth.admin` and
 dev compose stack uses one realm for all three; there the MCP gate matches the admin
 issuer first, so every token gets the admin toolset.
 
+**The customer realm must not be an operator realm.** An operator is whoever holds a
+token of the operator realm; the client id in the token (`azp`) narrows that only as far
+as the realm restricts who may use the client, and a customer realm with open sign-up
+restricts nobody. With `auth.main` and `auth.admin` (or `auth.admin-api`) on one issuer,
+every customer who signs up is a `SUPER_ADMIN` one login away. The API therefore refuses
+to start when the customer issuer equals an operator issuer
+(`config.Validate`, a trailing `/` ignored), with an error that names the three
+variables. `PROXCLOUD_AUTH_ALLOW_SHARED_REALM=true` (`auth.allow-shared-realm` in the
+config file) starts it anyway and logs a warning at every boot: it is for a development
+machine, and the root `docker-compose.yml` sets it because that stack has one realm. No
+installer, chart or production Compose file sets it.
+
 ### Accounts made by an operator
 
 The operator console's **Create user** makes the login in the customer realm through the Keycloak
@@ -138,6 +150,64 @@ or `Authorization: Bearer <key>` (`internal/platform/project/e2b.go`, `e2bAuth`)
 its creator must still hold cloud-resource rights there on every call: removing the
 member stops their keys.
 
+## Organization roles and what follows them
+
+Tenant authorization is per organization: a member holds one role there, built-in
+(`OWNER`, `ADMIN`, `MEMBER`, `internal/platform/rbac/roles.go`) or custom (a named set of
+permission patterns, `roleDefinition`). `org.Policy` resolves it on every request. A
+project adds one thing: a project membership `{sub, role}` with role `OWNER` or `MEMBER`,
+where a project `OWNER` holds ADMIN-level permissions on that project whatever their
+organization role (`project.Policy`). These rules keep the two in step
+(`internal/platform/org/membership.go`, `policy.go`):
+
+- **A project role counts only inside the project's organization.** Reaching a project
+  (`project.Service.CanAccess`) and every project permission (`project.Policy`) require
+  a current membership of the project's organization, for an explicit project member
+  and a project `OWNER` too. A project with no organization is reached by its members.
+- **Leaving the organization leaves its projects.** Removing a member
+  (`DELETE /organizations/{id}/member/{sub}`, and the operator and Admin API removals)
+  deletes their memberships of the organization's projects in the same transaction.
+  Removing someone who is no longer a member is allowed and clears what an earlier
+  removal left. Adding a member starts from no project memberships: one left from an
+  earlier time in the organization is dropped before the projects asked for are given.
+- **A demotion resets project `OWNER`.** A role change that takes permissions away turns
+  the member's project `OWNER` memberships in that organization into `MEMBER`, in the
+  same transaction. The membership does not record whether `OWNER` came from the
+  organization role at project creation (org `OWNER`/`ADMIN` become project `OWNER`) or
+  from an explicit grant, and an admin can grant themselves project `OWNER` anywhere, so
+  an explicit grant is reset as well; an owner or admin grants it again where wanted.
+- **`OWNER` belongs to owners.** Only an `OWNER` grants the `OWNER` role, changes the
+  role of an `OWNER`, or removes one. An organization keeps at least one `OWNER`: the
+  last one can be neither removed nor demoted (`400`), on every path.
+- **Nobody hands out more than they hold.** Besides `organization:manage_roles`,
+  granting a role other than `MEMBER`, changing or removing a member who holds one, and
+  creating, editing or deleting a custom role require that the role's permissions are
+  all within the caller's own (`rbac.Covers`, compared on what the patterns expand to).
+  `MEMBER` stays the role every member manager (`organization:manage_members`) may give
+  and take.
+- **A project `OWNER` who left can be removed.** `DELETE /project/{id}/members` refuses
+  to remove a project `OWNER`, except one who is no longer in the project's organization.
+- **Moving a project is an organization decision.** `PUT /project/{id}/organization`
+  needs `project:update` and `project:delete` at the organization level in the source
+  organization (a project `OWNER` role does not count) and `project:create` in the
+  target. After the move only members of the target organization stay on the project; a
+  project `OWNER` stays one only as the mover or as an `OWNER`/`ADMIN` of the target.
+
+The cloud read routes of a project (`POST /project/{id}/resource`,
+`GET /project/{id}/cloud/{resourceId}`, the catalog actions of
+`POST /project/{id}/cloud/action`, `/init/{projectId}`, `/search/{projectId}`,
+`cost-info`, `quota-usage`, `resources/counts`, `resource/count`, `resource-types`,
+`gpu-capacity`, `instance-metadata-options`) require `project:cloud_resource:read`, not
+membership alone; `MEMBER`, `ADMIN`, `OWNER` and a project `OWNER` all hold it. In
+`cost-info` the balance, credits and bill-derived costs need `billing_profile:read` and
+read zero without it; in search, bills need `billing_profile:read_invoices`. The member
+list of a project needs `project:cloud_resource:read` or `project:manage_members`.
+Redeeming a promotion code needs `billing_profile:update` on the profile's organization.
+
+Adding a member is still by email and without the person's consent (an invitation flow
+is a follow-up); what an organization can do to a person it added is bounded by the SSO
+rule below.
+
 ## Per-organization SSO guard
 
 With SSO on, a guard (`internal/platform/sso/guard.go`, installed with
@@ -147,6 +217,17 @@ code (`sso_required`, `sso_idp_disabled`, `sso_domain_not_allowed`,
 `sso_idp_mismatch`, `sso_operator_refused`, `sso_scope_missing`, `sso_unavailable`);
 on a public path the caller is treated as anonymous. Operators in their own realm and
 hmac keys are out of its scope.
+
+An organization's **enforcement** (`enforceSso`) applies to a person when the
+organization's IdP provisioned their account (`users.ssoAlias` is its alias) or their
+email is in one of the organization's verified domains (`covered` in `guard.go`). Being
+a member is not enough: members are added by email without consent, so enforcement by
+membership would let any organization lock a stranger out of every organization they
+belong to. The same test decides whose API tokens are deleted when enforcement turns on
+and when a member is removed from an enforcing organization. A member with an outside
+address who never signed in through the IdP therefore keeps password sign-in and their
+tokens; an organization that wants every member behind its IdP gives them addresses in
+a verified domain or has them sign in through the IdP once.
 
 ## The Admin API gate
 

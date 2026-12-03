@@ -81,7 +81,7 @@ export default function SsoPage() {
         cell: ({ row: { original: r } }) => (
           <div className="flex flex-wrap gap-1">
             {r.domains.map((d) => (
-              <span key={d} className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-xs">
+              <span key={d} className="inline-flex items-center gap-1 border px-1.5 py-0.5 font-mono text-xs">
                 {d}
                 <button
                   type="button"

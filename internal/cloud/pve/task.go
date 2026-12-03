@@ -2,7 +2,9 @@ package pve
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -45,33 +47,84 @@ func (c *Client) TaskStatus(ctx context.Context, upid UPID) (*TaskStatus, error)
 	return &st, nil
 }
 
+// taskPollTolerance is how long WaitTask keeps asking after a poll that failed in passing (see transientPoll). The
+// task runs on the cluster whatever happens to the question: one lost answer in a fifteen-minute clone must not make
+// the caller walk away from a VM that is still being written.
+var taskPollTolerance = 2 * time.Minute
+
+// transientPoll: the question did not get through, or the node that proxies it could not reach the task's node. An
+// answer of the API itself (a 4xx, a plain 500) is final, and so is the end of ctx.
+func transientPoll(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	var ae *APIError
+	if errors.As(err, &ae) {
+		switch ae.Status {
+		case http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			return true
+		}
+		return ae.Status >= 595 && ae.Status <= 599 // pveproxy's own: no connection to the node, timeout, broken pipe
+	}
+	return !strings.Contains(err.Error(), "malformed UPID") && !strings.Contains(err.Error(), "decode")
+}
+
+// sleepCtx waits d or until ctx ends, whichever is first; false = ctx ended.
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
 // WaitTask polls a task until it stops, then returns nil iff exitstatus is OK.
 // The poll interval starts fast (VM state flips are usually sub-second) and backs
-// off to 2s; the caller bounds the total wait via ctx.
+// off to 2s; the caller bounds the total wait via ctx. A poll that fails in passing
+// (transientPoll) is asked again with a backoff, for taskPollTolerance at most since
+// the last answer; any other failed poll ends the wait.
 //
 // ⚠ A stopped-OK task does NOT guarantee the object is visible in
 // /cluster/resources yet (pmxcfs propagation) — read back through the node-scoped
 // endpoint after waiting, never the cluster one.
+//
+// ⚠ An error does not say the task stopped: ask TaskStopped before destroying what it writes to.
 func (c *Client) WaitTask(ctx context.Context, upid UPID) error {
 	if upid == "" {
 		return nil // some endpoints return no UPID for synchronous no-ops
 	}
 	delay := 200 * time.Millisecond
+	var failingSince time.Time
+	retry := 500 * time.Millisecond
 	for {
 		st, err := c.TaskStatus(ctx, upid)
 		if err != nil {
-			return fmt.Errorf("pve: wait %s: %w", upid, err)
+			if !transientPoll(ctx, err) {
+				return fmt.Errorf("pve: wait %s: %w", upid, err)
+			}
+			if failingSince.IsZero() {
+				failingSince = time.Now()
+			} else if time.Since(failingSince) >= taskPollTolerance {
+				return fmt.Errorf("pve: wait %s: no answer for %s: %w", upid, taskPollTolerance, err)
+			}
+			if !sleepCtx(ctx, retry) {
+				return fmt.Errorf("pve: wait %s: %w", upid, ctx.Err())
+			}
+			retry = min(retry*2, 5*time.Second)
+			continue
 		}
+		failingSince, retry = time.Time{}, 500*time.Millisecond
 		if st.Status == "stopped" {
 			if st.ExitStatus == "OK" {
 				return nil
 			}
 			return fmt.Errorf("pve: task %s failed: %s", upid, st.ExitStatus)
 		}
-		select {
-		case <-ctx.Done():
+		if !sleepCtx(ctx, delay) {
 			return fmt.Errorf("pve: wait %s: %w", upid, ctx.Err())
-		case <-time.After(delay):
 		}
 		if delay < 2*time.Second {
 			delay *= 2
@@ -94,6 +147,16 @@ func (c *Client) TaskStopped(ctx context.Context, upid UPID, wait time.Duration)
 		case <-time.After(2 * time.Second):
 		}
 	}
+}
+
+// StopTask asks PVE to stop a running task (DELETE /nodes/{node}/tasks/{upid}). A token may stop the tasks it started.
+// The answer says the signal was sent, not that the task stopped: ask TaskStopped.
+func (c *Client) StopTask(ctx context.Context, upid UPID) error {
+	node := upid.Node()
+	if node == "" {
+		return fmt.Errorf("pve: malformed UPID %q", upid)
+	}
+	return c.delete(ctx, "/nodes/"+node+"/tasks/"+string(upid), nil, nil)
 }
 
 // TaskLog tails a task's log (for surfacing failure detail to the admin UI).

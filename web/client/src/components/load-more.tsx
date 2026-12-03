@@ -18,16 +18,16 @@ export function LoadMore({
 }) {
   if (count === 0) return null
   return (
-    <div className="mt-4 flex flex-col items-center gap-2">
-      {hasNextPage ? (
-        <Button variant="outline" onClick={onClick} disabled={isFetching}>
-          {isFetching ? "Loading…" : "Load more"}
-        </Button>
-      ) : null}
-      <p className="font-mono text-xs text-muted-foreground">
+    <div className="mt-3 flex min-h-8 flex-wrap items-center justify-between gap-x-4 gap-y-2">
+      <p className="font-mono text-xs text-muted-foreground tabular-nums">
         {count} {noun}
         {count === 1 ? "" : "s"} loaded{hasNextPage ? "" : " · end"}
       </p>
+      {hasNextPage ? (
+        <Button variant="outline" size="sm" onClick={onClick} disabled={isFetching}>
+          {isFetching ? "Loading…" : "Load more"}
+        </Button>
+      ) : null}
     </div>
   )
 }

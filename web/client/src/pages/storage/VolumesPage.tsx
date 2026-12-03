@@ -22,7 +22,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select"
 import { apiFetch } from "@/lib/api"
-import { timeAgo } from "@/lib/format"
+import { fmtGiB, timeAgo } from "@/lib/format"
 import {
   useCloudCursorList, useCloudFeatures, useCloudList, useCloudScope, useProjectId, useProjectQuota,
 } from "@/lib/hooks"
@@ -266,7 +266,7 @@ export default function VolumesPage() {
         accessorFn: (r) => (vol(r).size as number) ?? null,
         header: sortableHeader("Size"),
         cell: ({ getValue }) => (
-          <span className="text-sm tabular-nums">{getValue() != null ? `${getValue()} GB` : "—"}</span>
+          <span className="text-sm tabular-nums">{getValue() != null ? fmtGiB(getValue()) : "—"}</span>
         ),
       },
       {
@@ -432,7 +432,7 @@ export default function VolumesPage() {
               />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="vol-size">Size (GB)</Label>
+              <Label htmlFor="vol-size">Size (GiB)</Label>
               <Input
                 id="vol-size"
                 type="number"
@@ -464,7 +464,7 @@ export default function VolumesPage() {
                   <AlertDescription>An administrator must enable a volume type for this region.</AlertDescription>
                 </Alert>
               ) : soleVolumeType ? (
-                <div className="flex h-9 items-center gap-2 rounded-md border bg-muted/30 px-3 text-sm">
+                <div className="flex h-9 items-center gap-2 border bg-muted/30 px-3 text-sm">
                   <HardDrive className="size-4 text-muted-foreground" />
                   <span>{typeLabel(soleVolumeType)}</span>
                 </div>
@@ -565,7 +565,7 @@ export default function VolumesPage() {
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-2">
-            <Label htmlFor="extend-size">New size (GB)</Label>
+            <Label htmlFor="extend-size">New size (GiB)</Label>
             <Input
               id="extend-size"
               type="number"
@@ -697,7 +697,7 @@ export default function VolumesPage() {
                   <AlertDescription>An administrator must enable a volume type for this region.</AlertDescription>
                 </Alert>
               ) : soleVolumeType ? (
-                <div className="flex h-9 items-center gap-2 rounded-md border bg-muted/30 px-3 text-sm">
+                <div className="flex h-9 items-center gap-2 border bg-muted/30 px-3 text-sm">
                   <HardDrive className="size-4 text-muted-foreground" />
                   <span>{typeLabel(soleVolumeType)}</span>
                 </div>

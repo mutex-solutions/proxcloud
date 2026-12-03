@@ -3,12 +3,18 @@ name: bom-verify
 # Compares every pin of deploy/platform/platform-bom.yaml, and of each previous BOM under deploy/platform/previous/,
 # with what the registries serve (.github/scripts/bom_verify.py: OCI manifest digests, chart index digests, sha256 of
 # the k3s downloads).
-#   pull request touching the BOM or the script -> the script's unit tests, then the comparison
+#   pull request touching the BOM or the script -> the script's unit tests, then the comparison; on a release
+#                                                  pull request (the BOM's `release` is not `-dev`) the comparison
+#                                                  runs with --release, the gate the tag will run, before the tag
 #   weekly                                      -> the comparison on main: a tag or an index entry that was moved
 #                                                  upstream shows within a week, without waiting for a BOM change
 #   manual run                                  -> the same, from any branch
 # The release gate (--release on a v* tag) is the bom-verify job of docker.yml, which the image builds wait for,
-# and a step of the publish job of helm.yml, before the app chart is pushed.
+# and a step of the publish job of helm.yml, before the app chart is pushed. The --release run of a release pull
+# request is the same check one step earlier, once per candidate: whoever needs it reads this run, at the release
+# pull request's head commit, instead of running the script again. This workflow has a `paths` filter, so it reports
+# no check on most pull requests and is never a required check (a required check it does not report would wait
+# for ever).
 # Anonymous pulls only: no login, no secret, read-only token. Hosted runner.
 on:
   pull_request:
@@ -39,8 +45,17 @@ jobs:
           persist-credentials: false
       - name: Unit tests (no network)
         run: python3 -m unittest discover -s .github/scripts/tests -p test_bom_verify.py -v
-      - name: Compare the BOM with the registries
-        run: python3 .github/scripts/bom_verify.py
+      # A BOM whose release is `-dev` (main between releases) is compared as is; any other release line, a candidate
+      # or a stable release, is compared with --release, which also refuses `pending` digests and `0.0.0+` versions.
+      - name: Compare the BOM with the registries (--release when the BOM is a release's)
+        run: |
+          set -euo pipefail
+          if grep -qE '^release:[[:space:]]*"?[0-9]+\.[0-9]+\.[0-9]+-dev"?[[:space:]]*(#.*)?$' deploy/platform/platform-bom.yaml; then
+            python3 .github/scripts/bom_verify.py
+          else
+            echo "the BOM is a release's: the release gate of the tag, before the tag"
+            python3 .github/scripts/bom_verify.py --release
+          fi
       # The BOMs of earlier releases, which this build embeds for the platforms they installed (docs/ci-release.md,
       # "Previous BOMs"): an apply on such a platform pulls by these pins, so they must still be served.
       - name: Compare the previous BOMs with the registries

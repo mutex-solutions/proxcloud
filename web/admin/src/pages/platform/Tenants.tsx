@@ -106,13 +106,13 @@ export function KubernetesVersion({ installation, canManage }: { installation: I
 
   const nodes = report.data?.nodes ?? []
   return (
-    <div className="grid gap-2" role="group" aria-label="Kubernetes version for tenants">
+    <div className="grid grid-cols-1 gap-2" role="group" aria-label="Kubernetes version for tenants">
       <p>
         The install imported the node image of Kubernetes {version ?? "its release"} and did not publish it for tenants: a copy is published
         only after its smoke test passed, and the tests do not run beside the install.
       </p>
       {nodes.length ? (
-        <ul aria-label="Node image per node" className="grid gap-1">
+        <ul aria-label="Node image per node" className="grid grid-cols-1 gap-1">
           {nodes.map((n) => (
             <li key={n.node} className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
               <span className="font-mono sm:w-40">{n.node}{n.vmid ? ` · VM ${n.vmid}` : ""}</span>
@@ -126,7 +126,7 @@ export function KubernetesVersion({ installation, canManage }: { installation: I
       ) : null}
       <ErrorNote title="The node image's state could not be read" error={bom.error ?? report.error} />
       <div className="flex flex-wrap items-center gap-3">
-        <Button disabled={!canManage || !image || run.isPending} onClick={() => run.mutate()}>
+        <Button className="h-auto min-h-9 max-w-full whitespace-normal py-1.5 text-left" disabled={!canManage || !image || run.isPending} onClick={() => run.mutate()}>
           {run.isPending ? "Working…" : `Test, publish and offer Kubernetes ${version ?? ""}`.trim()}
         </Button>
         <Link to="/system/template-updates" className="underline underline-offset-4">Or do each step in Template updates</Link>

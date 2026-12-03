@@ -248,6 +248,12 @@ func (h *Handler) addMember(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
+	// organization:manage_roles is not enough for every role: OWNER is granted by an OWNER only,
+	// and no role is granted that holds more than the caller's own (Policy.RequireRoleWithinOwn).
+	if err := h.policy.RequireRoleWithinOwn(r.Context(), u.Sub, id, req.Role); err != nil {
+		h.fail(w, err)
+		return
+	}
 	// Only an IdP-verified email may resolve to a person: anyone can sign up with
 	// an address they do not own.
 	member, err := h.users.FindVerifiedByEmail(r.Context(), req.Email)
@@ -342,11 +348,18 @@ func (h *Handler) removeMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sub := chi.URLParam(r, "sub")
-	if err := h.repo.RemoveMember(r.Context(), id, sub); err != nil {
+	// The membership and the member's project memberships in this organization go in one
+	// transaction; the check runs on the membership as it stands under the member lock. An OWNER is
+	// removed by an OWNER only, the last owner by nobody, and nobody removes a member whose role
+	// holds more than their own.
+	removed, err := h.repo.RemoveMemberChecked(r.Context(), id, sub, func(ctx context.Context, target *Member) error {
+		return h.policy.RequireRoleWithinOwn(ctx, u.Sub, id, target.Role())
+	})
+	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	if h.onMemberRemove != nil {
+	if removed != nil && h.onMemberRemove != nil {
 		h.onMemberRemove(r.Context(), id, sub)
 	}
 	o, _ := h.svc.GetOrganization(r.Context(), id)
@@ -385,8 +398,22 @@ func (h *Handler) updateMemberRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sub := chi.URLParam(r, "sub")
-	if err := h.repo.UpdateMemberRole(r.Context(), id, sub, req.Role); err != nil {
+	// Both ends of the change are checked: the role given, and the role the member holds now. So an
+	// ADMIN can neither make anyone OWNER nor demote one, and the last owner stays an owner. A
+	// change that takes permissions away also resets the member's project OWNER memberships
+	// (Repo.ChangeMemberRole).
+	was, err := h.repo.ChangeMemberRole(r.Context(), id, sub, req.Role, func(ctx context.Context, target *Member) error {
+		if err := h.policy.RequireRoleWithinOwn(ctx, u.Sub, id, req.Role); err != nil {
+			return err
+		}
+		return h.policy.RequireRoleWithinOwn(ctx, u.Sub, id, target.Role())
+	})
+	if err != nil {
 		h.fail(w, err)
+		return
+	}
+	if was == nil {
+		h.fail(w, httpx.NotFound("User is not a member of this organization"))
 		return
 	}
 	o, _ := h.svc.GetOrganization(r.Context(), id)

@@ -2,9 +2,7 @@ import { useEffect, useState } from "react"
 import { Link } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
-import { BadgePercent, CreditCard as CreditCardIcon, Gift, Wallet } from "lucide-react"
-import { PageHeader } from "@/components/layout/PageHeader"
-import { StatCard } from "@/components/stat-card"
+import { BadgePercent } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -21,6 +19,7 @@ import type { CreditCard, Gateway } from "@/lib/types"
 import {
   BankTransferPanel, PendingBankTransfers, transferFromDeposit, type DepositResponse,
 } from "./BankTransferPanel"
+import { BillingSection } from "./BillingLayout"
 import { NewCardDepositDialog, cardGateways } from "./NewCardDepositDialog"
 
 type Country = { name: string; cca2: string }
@@ -39,65 +38,34 @@ export default function FundsPage() {
   const missingDetails = !needsDetails && summary?.hasBillingDetails === false
 
   return (
-    <>
-      <PageHeader
-        title="Funds"
-        eyebrow="Billing"
-        description="Balance, deposits and promo codes for this project's billing profile."
-      />
-
+    // Balance, account credit and promotional credit are in the summary strip above the tabs.
+    <BillingSection title="Funds">
       {isLoading || !bp ? (
         <Skeleton className="h-64" />
       ) : (
-        <>
-          <div className="grid gap-4 md:grid-cols-3">
-            <StatCard
-              label="Balance"
-              icon={Wallet}
-              numericValue={Number(summary?.balance ?? 0)}
-              format={{ style: "currency", currency }}
-              hint="Available on this billing profile"
+        <div className="grid items-start gap-4 lg:grid-cols-2">
+          {needsDetails ? (
+            <BillingDetailsCard bp={bp} onSaved={() => void qc.invalidateQueries({ queryKey: ["billing-summary", pid] })} />
+          ) : (
+            <DepositCard
+              pid={pid}
+              bp={bp}
+              currency={currency}
+              defaultCardId={summary?.defaultCardId}
+              preferredGatewayId={summary?.paymentGatewayId}
             />
-            <StatCard
-              label="Account credit"
-              icon={CreditCardIcon}
-              numericValue={Number(summary?.accountCredit ?? 0)}
-              format={{ style: "currency", currency }}
-              hint="From deposits and refunds"
+          )}
+          <PromoCard pid={pid} bp={bp} />
+          {missingDetails ? (
+            <BillingDetailsCard
+              bp={bp}
+              activated
+              onSaved={() => void qc.invalidateQueries({ queryKey: ["billing-summary", pid] })}
             />
-            <StatCard
-              label="Promotional credit"
-              icon={Gift}
-              numericValue={Number(summary?.promotionalCredit ?? 0)}
-              format={{ style: "currency", currency }}
-              hint="Applied to bills first"
-            />
-          </div>
-
-          <div className="mt-6 grid items-start gap-4 lg:grid-cols-2">
-            {needsDetails ? (
-              <BillingDetailsCard bp={bp} onSaved={() => void qc.invalidateQueries({ queryKey: ["billing-summary", pid] })} />
-            ) : (
-              <DepositCard
-                pid={pid}
-                bp={bp}
-                currency={currency}
-                defaultCardId={summary?.defaultCardId}
-                preferredGatewayId={summary?.paymentGatewayId}
-              />
-            )}
-            <PromoCard pid={pid} bp={bp} />
-            {missingDetails ? (
-              <BillingDetailsCard
-                bp={bp}
-                activated
-                onSaved={() => void qc.invalidateQueries({ queryKey: ["billing-summary", pid] })}
-              />
-            ) : null}
-          </div>
-        </>
+          ) : null}
+        </div>
       )}
-    </>
+    </BillingSection>
   )
 }
 

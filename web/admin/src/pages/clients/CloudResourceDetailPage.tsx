@@ -88,7 +88,7 @@ export default function CloudResourceDetailPage() {
     return (
       <>
         <PageHeader title="Cloud resource" eyebrow="Clients" breadcrumb={crumbs} description="Failed to load." />
-        <div className="rounded-lg border bg-muted/40 p-4 text-sm text-muted-foreground">{(error as Error).message}</div>
+        <div className="border bg-muted/40 p-4 text-sm text-muted-foreground">{(error as Error).message}</div>
       </>
     )
   }
@@ -208,7 +208,7 @@ export default function CloudResourceDetailPage() {
           </CardHeader>
           <CardContent>
             {res.data && Object.keys(res.data).length ? (
-              <pre className="max-h-[32rem] overflow-auto rounded-md bg-muted/40 p-4 font-mono text-xs leading-relaxed">
+              <pre className="max-h-[32rem] overflow-auto bg-muted/40 p-4 font-mono text-xs leading-relaxed">
                 {JSON.stringify(res.data, null, 2)}
               </pre>
             ) : (

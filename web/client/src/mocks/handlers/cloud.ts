@@ -56,14 +56,79 @@ on("POST /project/:pid/resource", ({ query }) => {
   return { data: items }
 })
 
-on("GET /project/:pid/cloud/:resourceId", ({ params }) => ({
-  data: db.cloud.find((r) => r.id === params.resourceId),
+// --- Price preview -------------------------------------------------------------
+// The API rates a billing resource against the project's price plans and answers by the month
+// (internal/platform/project/clientpricing.go). This rate card exists in mock mode only.
+type BillingResource = { resourceId?: string; resourceType?: string; values?: Record<string, any> }
+function mockPrice(r: BillingResource) {
+  const v = r.values ?? {}
+  // __mockPrices: an e2e spec's stand-in for a plan that rates a resource (by its resourceId) at another monthly value.
+  const month =
+    (globalThis as { __mockPrices?: Record<string, number> }).__mockPrices?.[r.resourceId ?? ""] ??
+    (r.resourceType === "instance"
+      ? Number(v.vcpus ?? 0) * 6 + (Number(v.ram_mb ?? 0) / 1024) * 2.5 + Number(v.gpu_count ?? 0) * 320
+      : r.resourceType === "volume"
+        ? Number(v.size ?? 0) * (v.type === "high-iops" ? 0.16 : 0.08)
+        : 0)
+  return { resourceId: r.resourceId, currency: "USD", billingCycles: [{ type: "month", value: month.toFixed(2) }] }
+}
+on("POST /pricing/:pid/service/:serviceId/types", ({ opts }) => ({
+  data: ((opts.body as { billingResources?: BillingResource[] })?.billingResources ?? []).map(mockPrice),
 }))
+
+on("GET /project/:pid/cloud/:resourceId", ({ params }) => {
+  const r = db.cloud.find((x) => x.id === params.resourceId)
+  // A server read carries its monthly price, as the API attaches it.
+  const flavor = r?.type === "SERVER" ? r.data?.server?.flavor : undefined
+  if (!r || !flavor) return { data: r }
+  const gpu = /:(\d+)/.exec(String(flavor.extra_specs?.["pci_passthrough:alias"] ?? ""))
+  return {
+    data: {
+      ...r,
+      pricePlan: mockPrice({
+        resourceId: r.externalId,
+        resourceType: "instance",
+        values: { vcpus: flavor.vcpus, ram_mb: flavor.ram, gpu_count: gpu ? Number(gpu[1]) : 0 },
+      }),
+    },
+  }
+})
 
 // --- Create / delete --------------------------------------------------------
 
+// The backend's read of a sandbox's outbound rules; like it, a block that is not an object or has an unknown field
+// is refused.
+function sandboxNetworkView(n: unknown) {
+  const known = ["allowInternet", "allowOut", "denyOut", "dnsServers"]
+  if (!n || typeof n !== "object" || Array.isArray(n) || Object.keys(n).some((k) => !known.includes(k))) {
+    throw new ApiError(400, 400, "network: unknown field (fields: allowInternet, allowOut, denyOut, dnsServers)")
+  }
+  const v = n as { allowInternet?: boolean; allowOut?: string[]; denyOut?: string[] }
+  return { allowInternet: v.allowInternet !== false, allowOut: v.allowOut ?? [], denyOut: v.denyOut ?? [] }
+}
+
+// Idempotency-Key as the API keeps it (docs/api.md): the same key and body answer the resource the first create
+// made, the key with another body 422. For e2e specs, __mockCreates lists what each create carried, and
+// __mockCreateAnswers holds statuses the next creates answer instead of running (a proxy's 504, a 409 while the
+// key's first request still runs).
+const createdByKey = new Map<string, { body: string; resource: unknown }>()
+
 on("POST /project/:pid/cloud", ({ params, opts }) => {
   const body = opts.body as { type: string; data?: Record<string, any> }
+  const idempotencyKey = opts.headers?.["Idempotency-Key"]
+  const hooks = globalThis as { __mockCreates?: { key?: string; name?: string }[]; __mockCreateAnswers?: number[] }
+  ;(hooks.__mockCreates ??= []).push({ key: idempotencyKey, name: body.data?.name })
+  const answer = hooks.__mockCreateAnswers?.shift()
+  if (answer === 409) {
+    throw new ApiError(409, 409, "A request with this Idempotency-Key is still in progress", undefined, new Headers({ "Retry-After": "10" }))
+  }
+  if (answer) throw new ApiError(answer, answer, "Gateway Timeout")
+  const keyed = idempotencyKey ? `${params.pid} ${idempotencyKey}` : ""
+  const seen = createdByKey.get(keyed)
+  if (seen) {
+    if (seen.body !== JSON.stringify(body)) throw new ApiError(422, 422, "This Idempotency-Key was used with a different request")
+    return { data: seen.resource }
+  }
   const id = db.nextId("res-new")
   const name = body.data?.name ?? body.data?.bucketName ?? id
   const kindKey: Record<string, string> = {
@@ -99,7 +164,18 @@ on("POST /project/:pid/cloud", ({ params, opts }) => {
       },
     }
   }
+  // A sandbox row as the backend caches it: RUNNING at once here, and the outbound rules in their read form
+  // (only when the create named some).
+  if (body.type === "SANDBOX") {
+    const d = body.data ?? {}
+    resource.data = {
+      ...d, status: "RUNNING", ready: true, egressBandwidth: "100M", startedAt: new Date().toISOString(),
+      shutdownTime: new Date(Date.now() + (d.timeoutSeconds ?? 3600) * 1000).toISOString(),
+      ...(d.network ? { network: sandboxNetworkView(d.network) } : {}),
+    }
+  }
   db.cloud.push(resource)
+  if (keyed) createdByKey.set(keyed, { body: JSON.stringify(body), resource })
   return { data: resource }
 })
 
@@ -164,6 +240,14 @@ on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
     if (!r) return
     r.status = status
     if (r.data?.server) r.data.server.status = status
+  }
+
+  // A new row object, not a change in place: the list hands these objects to the page's query cache, which would
+  // read a row changed in place as "nothing changed".
+  if (r?.type === "SANDBOX" && action === "SET_NETWORK") {
+    const next = { ...r, data: { ...r.data, network: sandboxNetworkView(data?.network) } }
+    db.cloud = db.cloud.map((x) => (x === r ? next : x))
+    return ok(next)
   }
 
   // Managed databases first — their verbs (RESIZE) collide with the server ones, and the page

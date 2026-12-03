@@ -51,3 +51,15 @@ func ExpandPatterns(patterns []string) []string {
 	sort.Strings(out)
 	return out
 }
+
+// Covers reports whether the granted patterns grant every permission the wanted patterns grant: the
+// test for "this role holds nothing its grantor does not". It compares what the patterns expand to,
+// so {"organization:*", "project:*", "billing_profile:*"} covers "*".
+func Covers(granted, wanted []string) bool {
+	for _, key := range ExpandPatterns(wanted) {
+		if !Matches(granted, key) {
+			return false
+		}
+	}
+	return true
+}

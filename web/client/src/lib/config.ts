@@ -6,6 +6,9 @@ export type ProxCloudConfig = {
   authIssuer: string
   authClientId: string
   authScope: string
+  // Plain HTTP on a non-localhost origin is not a secure context: no WebCrypto, so no PKCE.
+  // false (the default) refuses to sign in there; true signs in without PKCE (PROXCLOUD_ALLOW_INSECURE_AUTH).
+  allowInsecureAuth: boolean
 }
 
 declare global {
@@ -19,6 +22,7 @@ const defaults: ProxCloudConfig = {
   authIssuer: "http://localhost:8090/realms/proxcloud",
   authClientId: "proxcloud-ui",
   authScope: "openid profile email",
+  allowInsecureAuth: false,
 }
 
 export const config: ProxCloudConfig = { ...defaults, ...(window.__PROXCLOUD__ ?? {}) }

@@ -14,6 +14,8 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
@@ -74,6 +76,9 @@ type Job struct {
 	csiVolumes    func(region, projectID string, es *externalservice.ExternalService) providers.Provider
 	now           func() time.Time
 	log           *slog.Logger
+	// projectTimeout bounds one project's pass in Run (0 = none); runs counts Run calls, for the rotating start.
+	projectTimeout time.Duration
+	runs           atomic.Int64
 }
 
 func New(projects *project.Repo, services *externalservice.Service, cloudRepo *cloud.Repo, log *slog.Logger) *Job {
@@ -108,6 +113,9 @@ func (j *Job) WithDbaasFactory(f DbaasFactory) *Job           { j.dbaasFor = f; 
 func (j *Job) WithProxmoxFactory(f ProxmoxFactory) *Job       { j.pveFor = f; return j }
 func (j *Job) WithSandboxFactory(f SandboxFactory) *Job       { j.sandboxFor = f; return j }
 func (j *Job) WithNow(now func() time.Time) *Job              { j.now = now; return j }
+
+// WithProjectTimeout bounds one project's pass in the services sync (0 = no bound).
+func (j *Job) WithProjectTimeout(d time.Duration) *Job { j.projectTimeout = d; return j }
 
 // WithSDNLock enables the isolation reconcile: it edits the rules a network change also edits, so
 // it takes the same lock (nil = no reconcile).
@@ -233,8 +241,29 @@ func (j *Job) Run(ctx context.Context) (int, error) {
 	}
 	esCache := map[string]*externalservice.ExternalService{}
 	total := 0
-	for i := range projects {
-		total += j.syncProject(ctx, &projects[i], esCache)
+	// A run has a time limit (the scheduler's), so it may not get to every project. The walk starts one project
+	// further at every run: the projects a short run leaves out are the first of the next, never always the same.
+	start := 0
+	if n := len(projects); n > 0 {
+		start = int(j.runs.Add(1)-1) % n
+	}
+	for k := range projects {
+		if ctx.Err() != nil {
+			j.log.Warn("syncjob: the run ended before every project was synced; the rest come first at the next run",
+				"synced", k, "projects", len(projects), "err", ctx.Err())
+			return total, ctx.Err()
+		}
+		p := &projects[(start+k)%len(projects)]
+		// One project whose provider hangs must not use up the run for the projects after it.
+		pctx, cancel := ctx, context.CancelFunc(func() {})
+		if j.projectTimeout > 0 {
+			pctx, cancel = context.WithTimeout(ctx, j.projectTimeout)
+		}
+		total += j.syncProject(pctx, p, esCache)
+		if pctx.Err() != nil && ctx.Err() == nil {
+			j.log.Warn("syncjob: a project's sync hit its time limit; what it did not get to waits for the next run", "project", p.ID, "limit", j.projectTimeout)
+		}
+		cancel()
 	}
 	j.sweepKamajiOrphans(ctx)
 	j.sweepDbaasOrphans(ctx)
@@ -456,6 +485,9 @@ func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *ex
 	}
 	count := 0
 	now := j.now()
+	// Before the lists: what a create that never finished left is destroyed on the word of its own mark, not of an
+	// absence, so it needs no proved inventory, and the lists below no longer see it.
+	j.removeStaleBuilds(ctx, ps, p, es)
 	serverProvider := ps.ServerSyncProvider(region, p.ID, es.PVEGPUAliasOf)
 	provs := []providers.Provider{
 		serverProvider,
@@ -487,6 +519,14 @@ func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *ex
 		}
 		count += st.Created + st.Updated
 	}
+	for _, vm := range serverProvider.Skipped() {
+		if vm.Reason == pve.SkipUnmanaged {
+			j.log.Warn("syncjob: a VM in the project pool has no proxcloud tag and no row: not a server, not billed; tag it to adopt it or move it out of the pool",
+				"project", p.ID, "serviceId", es.ID, "vmid", vm.VMID, "name", vm.Name, "node", vm.Node)
+		} else {
+			j.log.Info("syncjob: a server is still being built, no row yet", "project", p.ID, "serviceId", es.ID, "vmid", vm.VMID, "name", vm.Name, "node", vm.Node)
+		}
+	}
 	if inventoryFailed(ctx, "", p.ID) {
 		return count // do not rewrite isolation or run cleanup from an untrusted read
 	}
@@ -508,6 +548,36 @@ func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *ex
 	return count
 }
 
+// removeStaleBuilds destroys the VMs a create left unfinished in the project's pool (pve.RemoveStaleBuilds) and frees
+// the address each held: such a VM never had a row, and an allocation without one is not released by the orphan
+// pass. Its seed has no row either and goes with the seed sweep.
+func (j *Job) removeStaleBuilds(ctx context.Context, ps *pve.Service, p *project.Project, es *externalservice.ExternalService) {
+	removed, err := ps.RemoveStaleBuilds(ctx, p.ID)
+	if err != nil {
+		j.log.Warn("syncjob: remove unfinished servers, retrying on the next sync", "project", p.ID, "serviceId", es.ID, "err", err)
+	}
+	for _, vmid := range removed {
+		id := strconv.Itoa(vmid)
+		if j.ipInventory != nil {
+			if err := j.ipInventory.ReleaseServer(ctx, es.ID, id); err != nil {
+				j.log.Error("syncjob: free the addresses of a removed unfinished server", "project", p.ID, "serviceId", es.ID, "vmid", vmid, "err", err)
+			}
+		}
+		if j.audit != nil {
+			now := j.now()
+			ev := audit.SystemEvent()
+			ev.Action = "CLOUD_RESOURCE_BUILD_REMOVED"
+			ev.ProjectID = p.ID
+			ev.ResourceType = cloud.TypeServer
+			ev.ResourceID = id
+			ev.Outcome = audit.OutcomeSuccess
+			ev.ResourceMetadata = map[string]any{"serviceId": es.ID, "reason": "the create never finished"}
+			ev.Timestamp = &now
+			j.audit.LogAsync(ev)
+		}
+	}
+}
+
 // reconcileProviderIsolation writes the isolation DROPs of a provider that carries a managed-services installation,
 // project or not: a provider with no project had none until its first tenant network, so the managed-services preflight
 // could not pass on a cluster where another portal already has tenant networks. Only that preflight needs the write, so
@@ -526,7 +596,7 @@ func (j *Job) reconcileProviderIsolation(ctx context.Context, ps *pve.Service, e
 	} else if !has {
 		return
 	}
-	start := j.now()
+	start := j.sdnLock.Now(ctx)
 	ok, err := j.sdnLock.Lock(ctx, project.SDNApplyLockName, project.SDNApplyMaxFor, start)
 	if err != nil {
 		j.log.Warn("syncjob: provider isolation: sdn lock, retried on the next sync", "serviceId", es.ID, "err", err)
@@ -536,7 +606,9 @@ func (j *Job) reconcileProviderIsolation(ctx context.Context, ps *pve.Service, e
 		j.log.Info("syncjob: provider isolation: the sdn lock is busy, skipped until the next sync", "serviceId", es.ID)
 		return
 	}
-	defer func() { _ = j.sdnLock.Unlock(ctx, project.SDNApplyLockName, 0, start, j.now()) }()
+	defer func() {
+		_ = j.sdnLock.Unlock(context.WithoutCancel(ctx), project.SDNApplyLockName, 0, start, j.sdnLock.Now(ctx))
+	}()
 	if err := ps.ReconcileProviderIsolation(ctx, netCfg.CIDRPool, netCfg.BlockedCIDRs, netCfg.SandboxCIDRs, es.PVESandboxEndpoints()...); err != nil {
 		j.log.Log(ctx, providerIsolationLevel(err), "syncjob: reconcile provider isolation", "serviceId", es.ID, "err", err)
 	}
@@ -561,12 +633,14 @@ func (j *Job) reconcileIsolation(ctx context.Context, ps *pve.Service, p *projec
 	if j.sdnLock == nil || netCfg.CIDRPool == "" {
 		return
 	}
-	start := j.now()
+	start := j.sdnLock.Now(ctx)
 	ok, err := j.sdnLock.Lock(ctx, project.SDNApplyLockName, project.SDNApplyMaxFor, start)
 	if err != nil || !ok {
 		return
 	}
-	defer func() { _ = j.sdnLock.Unlock(ctx, project.SDNApplyLockName, 0, start, j.now()) }()
+	defer func() {
+		_ = j.sdnLock.Unlock(context.WithoutCancel(ctx), project.SDNApplyLockName, 0, start, j.sdnLock.Now(ctx))
+	}()
 	rows, err := j.cloud.FindByServiceProjectAndType(ctx, es.ID, p.ID, cloud.TypeNetwork)
 	if err != nil {
 		j.log.Error("syncjob: read verified isolation inventory", "project", p.ID, "serviceId", es.ID, "err", err)

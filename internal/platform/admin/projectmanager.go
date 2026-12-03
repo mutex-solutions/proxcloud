@@ -28,6 +28,7 @@ import (
 //	user    = load by userId                        → 404 "User with id %s not found " when absent
 //	if project status == DISABLED                   → 400 "Project is suspended. Cannot add user to project"
 //	if memberships already contains user.sub        → 400 "User is already added to project"
+//	if user is not a member of the project's org    → 400 "User must be a member of the organization before being added to a project"
 //	append {sub:user.sub, role:req.role}; save project   [PERSISTED state]
 //	provision the user on the live external services     [CLOUD, not wired]
 //	return the project
@@ -134,6 +135,19 @@ func (h *Handler) projectManagerAddUser(w http.ResponseWriter, r *http.Request) 
 	if projectHasMember(proj, u.Sub) {
 		httpx.WriteError(w, httpx.BadRequest("User is already added to project"))
 		return
+	}
+	// As on the client path (project.Service.AddMember): a project membership counts only for a
+	// member of the project's organization, so one given to anybody else would be a row that opens
+	// nothing. Add the person to the organization first.
+	if orgID, _ := proj["organizationId"].(string); orgID != "" {
+		om, err := h.repo.OrgMember(r.Context(), orgID, u.Sub)
+		if httpx.WriteError(w, err) {
+			return
+		}
+		if om == nil {
+			httpx.WriteError(w, httpx.BadRequest("User must be a member of the organization before being added to a project"))
+			return
+		}
 	}
 	// Append Membership{sub, role} and return the updated project. The platform runs every cloud
 	// call through an ADMIN-scoped tenant client — members have no per-user cloud identity — so

@@ -58,6 +58,12 @@ func (r *Repo) SaveIfStatus(ctx context.Context, p *Project, expect string) (boo
 	set["scheduledForDeletionAt"] = p.ScheduledForDeletionAt
 	set["statusBeforeDeletion"] = p.StatusBeforeDeletion
 	set["disabledByOperator"] = p.DisabledByOperator
+	// Leaving ENABLED is where rating stops: the charge job bills up to this moment and not past it.
+	if expect == StatusEnabled && p.Status != StatusEnabled {
+		stopped := time.Now().UTC()
+		set["billingStoppedAt"] = stopped
+		p.BillingStoppedAt = &stopped
+	}
 	return r.col.SetFieldsOne(ctx, pgdoc.M{"_id": p.ID, "status": expect}, set, nil)
 }
 

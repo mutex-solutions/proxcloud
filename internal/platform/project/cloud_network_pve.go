@@ -41,7 +41,7 @@ func (h *Handler) lockSDN(ctx context.Context) (func(), error) {
 	if h.sdnLock == nil {
 		return nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "network service not configured")
 	}
-	now := time.Now().UTC()
+	now := h.sdnLock.Now(ctx) // the lock's clock is the database's (lock.ShedLock.Now)
 	ok, err := h.sdnLock.Lock(ctx, SDNApplyLockName, SDNApplyMaxFor, now)
 	if err != nil {
 		return nil, err
@@ -49,7 +49,7 @@ func (h *Handler) lockSDN(ctx context.Context) (func(), error) {
 	if !ok {
 		return nil, httpx.NewError(http.StatusConflict, http.StatusConflict, "Another network change is being applied — retry in a moment")
 	}
-	return func() { _ = h.sdnLock.Unlock(ctx, SDNApplyLockName, 0, now, time.Now().UTC()) }, nil
+	return func() { _ = h.sdnLock.Unlock(context.WithoutCancel(ctx), SDNApplyLockName, 0, now, h.sdnLock.Now(ctx)) }, nil
 }
 
 // withSDNLock runs fn under the sdn-apply lock; busy → 409.

@@ -132,7 +132,8 @@ export const volumeTypes = [
   { id: "high-iops", name: "high-iops", displayName: "High IOPS SSD" },
 ]
 
-function server(name: string, status: string, flavor: any, addr: string) {
+// publicAddr: an address on the operator's public network, under the key the API uses for it.
+function server(name: string, status: string, flavor: any, addr: string, publicAddr?: string) {
   return res(
     "SERVER",
     name,
@@ -142,7 +143,11 @@ function server(name: string, status: string, flavor: any, addr: string) {
         name,
         status,
         key_name: "ops-key",
-        addresses: { "net-private": [{ addr, version: 4 }] },
+        image: { id: "ubuntu-24.04" },
+        addresses: {
+          "net-private": [{ addr, version: 4 }],
+          ...(publicAddr ? { public: [{ addr: publicAddr, version: 4 }] } : {}),
+        },
         flavor: {
           original_name: flavor.name,
           vcpus: flavor.vcpus,
@@ -160,7 +165,7 @@ function server(name: string, status: string, flavor: any, addr: string) {
 export function seedCloudResources(): CloudResource[] {
   const servers = [
     server("web-01", "ACTIVE", flavorMedium, "10.0.0.11"),
-    server("web-02", "ACTIVE", flavorMedium, "10.0.0.12"),
+    server("web-02", "ACTIVE", flavorMedium, "10.0.0.12", "203.0.113.21"),
     server("worker-01", "SHUTOFF", flavorLarge, "10.0.0.21"),
     server("gpu-trainer", "BUILD", flavorGpu, "10.0.0.31"),
   ]
