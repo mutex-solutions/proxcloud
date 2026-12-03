@@ -169,12 +169,24 @@ one request per group and per set. The provider's Quota tab shows it, with a war
 which the growth measured on the lab's three nodes reaches 10 s to enforce a change (measured up to about 2,700; to
 be measured again on a real cluster).
 
+A group is created with `POST /api/v1/project/{id}/cloud`, type `SECURITY_GROUP`, data `name` and, optionally,
+`description` (one line of at most 255 characters without control characters, or `400`). The description is kept on
+the portal's row (`data.securityGroup.description`) and is not sent to Proxmox, whose one comment per group holds
+the project and the name; every sync carries it over the fresh read. It is set at the create and there is no action
+that changes it. A group made in Proxmox itself, or before v0.14.0, has an empty description.
+
 - `LIST_RULES`: the rules, from the cache row. Each has `id`, `direction`
   (`ingress` or `egress`), `protocol`, `port_range` (`22` or `8000:8100`),
   `remote_ip_prefix` (the source of an ingress rule, the destination of an egress
-  rule), `description` and `pos`. The `id` is
+  rule), `description` and `pos`. A rule that allows one ICMP type also has
+  `icmp_type` (the number `ADD_RULE` took), `icmp_code` when the rule names a
+  code, and `icmp_type_name` (the name Proxmox stores, such as `echo-request`);
+  a rule without an ICMP type has none of the three. The `id` is
   `<group>-<position>-<fingerprint of the rule's content>`: it names that rule at
-  that position and stops matching when the rule moves or changes.
+  that position and stops matching when the rule moves or changes. The
+  fingerprint covers the ICMP type, so the `id` of a rule that has one (until
+  v0.14.0 only a rule made in Proxmox could) is not the one v0.13.0 listed; the
+  `id` of every other rule is unchanged.
   A rule made with `ADD_RULE` is an enabled allow rule and has those keys alone.
   A rule an operator made in Proxmox can be something else, and is listed with
   what makes it so, each key present only when it applies: `action` (`DROP` or
@@ -183,7 +195,9 @@ be measured again on a real cluster).
   which filters nothing; absent means in force), `macro` (a Proxmox macro such as
   `SSH`, which stands for the protocol and ports), `source_port`,
   `local_ip_prefix` (the address on the server's own side that the rule is
-  limited to), and a `direction` that is Proxmox's own word when it is neither
+  limited to), `icmp_type_name` without `icmp_type` (an ICMP type `ADD_RULE`
+  does not take: Proxmox's `any`, a name outside the six below, or a type on
+  another protocol), and a `direction` that is Proxmox's own word when it is neither
   inbound nor outbound (`forward`). Such a rule can be deleted here and cannot be
   edited (`UPDATE_RULE` below). One rule the platform writes itself is listed
   this way too: in the group of a Kubernetes cluster, the rule for LoadBalancer
@@ -192,9 +206,13 @@ be measured again on a real cluster).
   `action` and `enabled`: without them a DROP reads as an opening. The client
   console does not show them yet.
 - `ADD_RULE`, data `direction` (`ingress`, the default, or `egress`), `protocol`
-  (`tcp`, `udp`, `sctp`, `icmp`, `gre`, `esp`, `ah`; absent or empty for any),
+  (a string: `tcp`, `udp`, `sctp`, `icmp`, `gre`, `esp`, `ah`, `ipencap`, `ospf`
+  or `udplite`, or the number of one of them as text, `"6"`, `"17"`, `"132"`,
+  `"1"`, `"47"`, `"50"`, `"51"`, `"4"`, `"89"`, `"136"`; absent or empty for any;
+  the rule is stored and listed under the name),
   `portRangeMin` and `portRangeMax` (whole numbers from 1 to 65535, destination
-  ports; they need `tcp`, `udp` or `sctp`), `remoteIpPrefix` (an IPv4 CIDR without
+  ports; they need `tcp`, `udp` or `sctp`), `icmpType` and `icmpCode` (whole
+  numbers; they need `icmp`; see below), `remoteIpPrefix` (an IPv4 CIDR without
   host bits, or one IPv4 address; absent for anywhere; an IPv6 value is a `400`
   that says so, because networks are IPv4 only), `description`. Every rule is an
   allow rule. Any other key is a `400` that names it (`remoteGroupId`, `action`,
@@ -204,6 +222,33 @@ be measured again on a real cluster).
   An egress rule is stored with the CIDR as its destination and **restricts
   nothing**, because every server's outbound policy is ACCEPT: the answer then
   carries `result.warning` saying so.
+
+  **Protocols.** The ten above are the ones written into a group on the lab
+  (Proxmox VE 9.2) and read back as rules of the node firewall. Proxmox's own
+  API takes every name and number of a node's `/etc/protocols`; the others are
+  refused here with a `400` until a lab run shows what a node makes of them,
+  because the rule lands in the one firewall file every project shares. Three
+  refusals have a text of their own: `vrrp` and `112` (the adverts between a
+  load balancer's two appliances are admitted by the platform's own rule),
+  `icmpv6`, `ipv6-icmp` and `58` (networks are IPv4 only), and `ipip` (on
+  Proxmox that name is protocol 94; IP in IP, protocol 4, is `ipencap`). GRE:
+  the node firewall drops a protocol 47 packet whose header does not read as
+  GRE version 0, whatever the rule says.
+
+  **ICMP types.** With `protocol: "icmp"` and no `icmpType` the rule allows
+  every ICMP message, as before. `icmpType` narrows it to one type with every
+  code: `0` echo reply, `3` destination unreachable, `8` echo request, `11` time
+  exceeded, `13` timestamp request. `icmpCode` is taken in one pair only:
+  `icmpType: 3, icmpCode: 4` (fragmentation needed). So "allow ping and nothing
+  else of ICMP" is `{"protocol": "icmp", "icmpType": 8}`. Proxmox stores an ICMP
+  type by name, not by number, and has a name for a whole type or for one type
+  and code; the six are the names written on the lab and read back as rendered
+  rules (an echo-request rule let echo requests in and no other ICMP message).
+  Any other type or pair is a `400` and is not written under the nearest name,
+  which would allow more than was asked: `icmpType: 8, icmpCode: 0` is refused
+  (the name stands for every code of type 8), and so is `icmpType: 3,
+  icmpCode: 1`. `icmpType` or `icmpCode` with another protocol, or `icmpCode`
+  without `icmpType`, is a `400`.
 - `DELETE_RULE`, data `ruleId` (the `id` from `LIST_RULES`). Without `ruleId` the
   answer is `400`; `pos` is no longer taken, because a position names whatever
   rule sits there now. When no rule of the group has that id any more (a rule was
@@ -223,8 +268,12 @@ be measured again on a real cluster).
   changes between the add and the delete the answer is a `409` whose message
   says that the new rule was added and the old one is still there; the cache row
   is refreshed, so the list shows both. An edit that changes nothing writes
-  nothing. A rule made in Proxmox that holds what `ADD_RULE` cannot express (an
-  action other than ACCEPT, a source port, a port list, a macro, an ICMP type,
+  nothing. The edit replaces the whole rule: a field that is left out is not
+  kept, so an edit of a rule with an ICMP type that sends no `icmpType` stores
+  a rule for every ICMP type. A rule with one of the six ICMP types above is
+  edited like any other. A rule made in Proxmox that holds what `ADD_RULE` cannot express (an
+  action other than ACCEPT, a source port, a port list, a macro, an ICMP type
+  outside the six or on another protocol,
   a remote on the near side, or the rule switched off) is not edited: the answer
   is a `409` that says to delete it and add a new one, because the edit would
   drop those settings. Not

@@ -1774,6 +1774,21 @@ func (h *Handler) pveCreateSecurityGroup(w http.ResponseWriter, r *http.Request,
 		h.fail(w, herr)
 		return
 	}
+	// The description is the portal's alone (pve.SecurityGroupDescription): it never reaches Proxmox, and is held
+	// to the same form as the text that does.
+	description := ""
+	if v := data["description"]; v != nil {
+		s, ok := v.(string)
+		if !ok {
+			h.fail(w, httpx.BadRequest("description must be a string"))
+			return
+		}
+		description = strings.TrimSpace(s)
+	}
+	if herr := sgText("description", description, sgDescriptionMax); herr != nil {
+		h.fail(w, herr)
+		return
+	}
 	// A group of that name switches a cluster's worker firewall on (pve/workerfw.go): only the platform makes one.
 	if pve.IsWorkerGroupName(name) {
 		h.fail(w, httpx.BadRequest("Names starting with \"k8s-\" are reserved for the security groups of Kubernetes clusters"))
@@ -1802,7 +1817,7 @@ func (h *Handler) pveCreateSecurityGroup(w http.ResponseWriter, r *http.Request,
 		ServiceID: es.ID, Region: h.pveRegion(proj, es), ProjectID: proj.ID,
 		Type: cloud.TypeSecurityGroup, ExternalID: id,
 		Data: map[string]any{"securityGroup": map[string]any{
-			"id": id, "name": name, "description": "", "security_group_rules": []any{},
+			"id": id, "name": name, pve.SecurityGroupDescription: description, "security_group_rules": []any{},
 		}},
 		CreatedAt: &now, UpdatedAt: &now,
 		Info: &cloud.Info{CreatedAt: &now, UpdatedAt: &now},
@@ -2059,10 +2074,94 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 const sgEgressWarning = "Outbound traffic is always allowed: an egress rule is stored but restricts nothing"
 
 // sgRuleFields are the ADD_RULE keys a Proxmox security group rule can honour.
-var sgRuleFields = []string{"direction", "protocol", "portRangeMin", "portRangeMax", "remoteIpPrefix", "description"}
+var sgRuleFields = []string{"direction", "protocol", "portRangeMin", "portRangeMax", "icmpType", "icmpCode", "remoteIpPrefix", "description"}
 
-// sgProtocols are the accepted protocols; true = the protocol has ports.
-var sgProtocols = map[string]bool{"tcp": true, "udp": true, "sctp": true, "icmp": false, "gre": false, "esp": false, "ah": false}
+// sgProtocols are the protocols a rule takes, each with its number; a rule may give the name or the number (as
+// text), and the name is what is stored, so one protocol has one spelling in a group. They are the ones the lab
+// wrote into a group and read back as nftables rules (PVE 9.2, 2026-11-30). Proxmox's API takes every name and
+// number of a node's /etc/protocols; what a node's firewall makes of the others is not verified.
+var sgProtocols = map[string]int{"icmp": 1, "ipencap": 4, "tcp": 6, "udp": 17, "gre": 47, "esp": 50, "ah": 51, "ospf": 89, "sctp": 132, "udplite": 136}
+
+var sgProtocolByNumber = func() map[string]string {
+	out := map[string]string{}
+	for name, n := range sgProtocols {
+		out[strconv.Itoa(n)] = name
+	}
+	return out
+}()
+
+// sgPortProtocols are the protocols a port range goes with.
+var sgPortProtocols = []string{"tcp", "udp", "sctp"}
+
+const sgProtocolHelp = "protocol must be one of tcp, udp, sctp, icmp, gre, esp, ah, ipencap, ospf, udplite, or the number of one of them, or empty for any"
+
+// sgProtocol checks the protocol of a rule and returns the name Proxmox is given ("" for any).
+func sgProtocol(p string) (string, *httpx.HTTPError) {
+	p = strings.ToLower(p)
+	if name, ok := sgProtocolByNumber[p]; ok {
+		p = name
+	}
+	switch p {
+	case "":
+		return "", nil
+	// The adverts between a load balancer's two appliances are admitted by the platform's own rule (pve.LBVRRPRule).
+	case "vrrp", "112":
+		return "", httpx.BadRequest("protocol vrrp (112) is not available in a security group")
+	case "icmpv6", "ipv6-icmp", "58":
+		return "", httpx.BadRequest("protocol icmpv6 (58) is not available: networks are IPv4 only")
+	// On Proxmox the name ipip is protocol 94, not IP in IP: taken as written, the rule would open another protocol.
+	case "ipip":
+		return "", httpx.BadRequest("protocol ipip is not taken: on Proxmox that name is protocol 94. For IP in IP (protocol 4) use ipencap")
+	}
+	if _, ok := sgProtocols[p]; !ok {
+		return "", httpx.BadRequest(sgProtocolHelp)
+	}
+	return p, nil
+}
+
+// sgICMPNumber reads icmpType or icmpCode of ADD_RULE data: -1 when absent, 400 unless a whole number from 0 to 255.
+func sgICMPNumber(data map[string]any, key string) (int, *httpx.HTTPError) {
+	v := data[key]
+	if v == nil {
+		return -1, nil
+	}
+	f, ok := v.(float64)
+	if n := intAny(v); !ok || f != float64(n) || n < 0 || n > 255 {
+		return 0, httpx.BadRequest(key + " must be a whole number from 0 to 255")
+	}
+	return int(f), nil
+}
+
+// sgICMPType maps icmpType and icmpCode to the name Proxmox stores ("" when the rule names no type). A type or pair
+// pve.ICMPTypeName has no name for is refused: the nearest name would admit more than was asked.
+func sgICMPType(data map[string]any, proto string) (string, *httpx.HTTPError) {
+	typ, herr := sgICMPNumber(data, "icmpType")
+	if herr != nil {
+		return "", herr
+	}
+	code, herr := sgICMPNumber(data, "icmpCode")
+	if herr != nil {
+		return "", herr
+	}
+	switch {
+	case typ < 0 && code < 0:
+		return "", nil
+	case proto != "icmp":
+		return "", httpx.BadRequest("icmpType and icmpCode need protocol icmp")
+	case typ < 0:
+		return "", httpx.BadRequest("icmpCode needs icmpType")
+	}
+	if name, ok := pve.ICMPTypeName(typ, code); ok {
+		return name, nil
+	}
+	return "", httpx.BadRequest(sgICMPHelp)
+}
+
+// sgICMPHelp names what pve.ICMPTypeName takes. The table is pinned by TestICMPTypeNames (pve): a name that joins
+// it joins this text.
+const sgICMPHelp = "That ICMP type cannot be written. icmpType takes 0 (echo reply), 3 (destination unreachable), 8 (echo request), " +
+	"11 (time exceeded) or 13 (timestamp request), each for every code; icmpCode takes only 4 with icmpType 3 " +
+	"(fragmentation needed). Leave both out to allow every ICMP type"
 
 // sgRuleFromPayload validates ADD_RULE data and maps it to the PVE rule. Every key it cannot honour is refused:
 // dropping one (remoteGroupId, action, log, priority) stored a wider rule than asked, e.g. a DROP as an ALLOW.
@@ -2093,7 +2192,11 @@ func sgRuleFromPayload(data map[string]any) (pve.FirewallRule, *httpx.HTTPError)
 	if herr := sgText("description", text["description"], sgDescriptionMax); herr != nil {
 		return rule, herr
 	}
-	rule = pve.FirewallRule{Type: "in", Action: "ACCEPT", Proto: strings.ToLower(text["protocol"]), Comment: text["description"]}
+	proto, herr := sgProtocol(text["protocol"])
+	if herr != nil {
+		return rule, herr
+	}
+	rule = pve.FirewallRule{Type: "in", Action: "ACCEPT", Proto: proto, Comment: text["description"]}
 	switch text["direction"] {
 	case "", "ingress":
 	case "egress":
@@ -2101,9 +2204,9 @@ func sgRuleFromPayload(data map[string]any) (pve.FirewallRule, *httpx.HTTPError)
 	default:
 		return rule, httpx.BadRequest("direction must be ingress or egress")
 	}
-	hasPorts, known := sgProtocols[rule.Proto]
-	if rule.Proto != "" && !known {
-		return rule, httpx.BadRequest("protocol must be one of tcp, udp, sctp, icmp, gre, esp, ah, or empty for any")
+	hasPorts := slices.Contains(sgPortProtocols, rule.Proto)
+	if rule.ICMPType, herr = sgICMPType(data, rule.Proto); herr != nil {
+		return rule, herr
 	}
 	lo, herr := sgPort(data, "portRangeMin")
 	if herr != nil {
@@ -2181,6 +2284,13 @@ func (h *Handler) pveSyncSecurityGroups(ctx context.Context, es *externalservice
 	}
 }
 
+// pveCarryRowOnly keeps, over a fresh read from Proxmox, what only the row holds: a volume's label and a security
+// group's description. Each is a no-op on a row of another type.
+func pveCarryRowOnly(cached, fresh map[string]any) {
+	pve.CarryVolumeLabel(cached, fresh)
+	pve.CarrySecurityGroupDescription(cached, fresh)
+}
+
 // pveUpsertRows saves freshly listed rows: a new one is billed from now, an existing one only
 // gets its data refreshed.
 func (h *Handler) pveUpsertRows(ctx context.Context, es *externalservice.ExternalService, rows []cloud.CloudResource) {
@@ -2189,9 +2299,9 @@ func (h *Handler) pveUpsertRows(ctx context.Context, es *externalservice.Externa
 		rows[i].ServiceID = es.ID
 		if existing, _ := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, rows[i].ExternalID); existing == nil {
 			rows[i].CreatedAt, rows[i].UpdatedAt = &now, &now
-			_, _ = h.cloud.Upsert(ctx, &rows[i], pve.CarryVolumeLabel)
+			_, _ = h.cloud.Upsert(ctx, &rows[i], pveCarryRowOnly)
 		} else {
-			pve.CarryVolumeLabel(existing.Data, rows[i].Data)
+			pveCarryRowOnly(existing.Data, rows[i].Data)
 			existing.Data = rows[i].Data
 			existing.UpdatedAt = &now
 			_, _ = h.cloud.Insert(ctx, existing)

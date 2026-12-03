@@ -404,7 +404,7 @@ func TestSecurityGroupUpdateRuleReplacesTheRule(t *testing.T) {
 }
 
 // A rule an operator made in Proxmox can say what a rule of the API cannot: another action, a source port, a macro,
-// a port list, or it is switched off. An edit would store only what the form holds: a DROP would become an ACCEPT,
+// a port list, an ICMP type the API does not write, or it is switched off. An edit would store only what the form holds: a DROP would become an ACCEPT,
 // "80,443" every port, a rule switched off one in force. The edit is refused, and nothing is written.
 func TestSecurityGroupUpdateRuleRefusesARuleMadeOutside(t *testing.T) {
 	for name, made := range map[string]url.Values{
@@ -412,7 +412,9 @@ func TestSecurityGroupUpdateRuleRefusesARuleMadeOutside(t *testing.T) {
 		"source port":  {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"tcp"}, "dport": {"22"}, "sport": {"1024:65535"}},
 		"port list":    {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"tcp"}, "dport": {"80,443"}},
 		"macro":        {"type": {"in"}, "action": {"ACCEPT"}, "macro": {"SSH"}},
-		"icmp type":    {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"icmp"}, "icmp-type": {"echo-request"}},
+		"icmp any":     {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"icmp"}, "icmp-type": {"any"}},
+		"icmp unnamed": {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"icmp"}, "icmp-type": {"port-unreachable"}},
+		"icmpv6 type":  {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"icmpv6"}, "icmp-type": {"echo-request"}},
 		"dest on in":   {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"tcp"}, "dport": {"22"}, "dest": {"10.0.0.5"}},
 		"switched off": {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"tcp"}, "dport": {"22"}, "enable": {"0"}},
 	} {
@@ -421,7 +423,7 @@ func TestSecurityGroupUpdateRuleRefusesARuleMadeOutside(t *testing.T) {
 			g.fake.add(made)
 			// The id as LIST_RULES gives it once the group is read again (the fake's write does not sync the row).
 			id := pve.SecurityGroupRuleID("gaaa", pve.FirewallRule{Type: made.Get("type"), Action: made.Get("action"), Proto: made.Get("proto"),
-				Source: made.Get("source"), Dest: made.Get("dest"), DPort: made.Get("dport"), SPort: made.Get("sport")})
+				Source: made.Get("source"), Dest: made.Get("dest"), DPort: made.Get("dport"), SPort: made.Get("sport"), ICMPType: made.Get("icmp-type")})
 			code, body := g.act("UPDATE_RULE", `{"ruleId":"`+id+`","protocol":"tcp","description":"mine now"}`)
 			if code != http.StatusConflict || !strings.Contains(body, "made outside ProxCloud") {
 				t.Fatalf("edit: %d %s, want 409 naming a rule made outside", code, body)

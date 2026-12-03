@@ -315,7 +315,13 @@ func (s *Service) SGAddRule(ctx context.Context, projectID, groupID string, r Fi
 // position alone names whatever rule sits there now (a new rule lands at 0 and shifts the rest), so an id read from
 // an older list stops matching once the rule moved or changed.
 func SecurityGroupRuleID(group string, r FirewallRule) string {
-	sum := sha256.Sum256([]byte(strings.Join([]string{r.Type, r.Action, r.Proto, r.Source, r.Dest, r.DPort, r.SPort, r.Comment}, "\x00")))
+	parts := []string{r.Type, r.Action, r.Proto, r.Source, r.Dest, r.DPort, r.SPort, r.Comment}
+	// Two rules that differ in the ICMP type alone are two rules. Added only when set, so the id of every other
+	// rule is the one it had before the API wrote ICMP types.
+	if r.ICMPType != "" {
+		parts = append(parts, r.ICMPType)
+	}
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	return group + "-" + strconv.Itoa(r.Pos) + "-" + hex.EncodeToString(sum[:4])
 }
 
@@ -364,13 +370,20 @@ func sameGroupRule(a, b FirewallRule) bool {
 var apiDPort = regexp.MustCompile(`^(\d+(:\d+)?)?$`)
 
 // madeOutsideAPI: the rule says something a rule of the API cannot (the API writes enabled ACCEPT rules with a
-// protocol, one port or range, and a remote on the far side). An operator made it in Proxmox, and an edit through
-// the API would drop that part: a DROP becomes an ACCEPT, "80,443" becomes every port, a rule switched off is in
-// force again.
+// protocol, one port or range or an ICMP type of protocol icmp, and a remote on the far side). An operator made it
+// in Proxmox, and an edit through the API would drop that part: a DROP becomes an ACCEPT, "80,443" becomes every
+// port, a rule switched off is in force again.
 func madeOutsideAPI(r FirewallRule) bool {
 	wrongSide := (r.Type == "in" && r.Dest != "") || (r.Type == "out" && r.Source != "")
 	return (r.Type != "in" && r.Type != "out") || r.Action != "ACCEPT" || r.Enable == 0 || r.SPort != "" || r.Macro != "" ||
-		r.ICMPType != "" || wrongSide || !apiDPort.MatchString(r.DPort)
+		foreignICMPType(r) || wrongSide || !apiDPort.MatchString(r.DPort)
+}
+
+// foreignICMPType: the rule has an ICMP type the API does not write: a name outside the table of icmp.go ("any"
+// among them), or one of another protocol (ICMPv6).
+func foreignICMPType(r FirewallRule) bool {
+	_, _, known := ICMPTypeOf(r.ICMPType)
+	return r.ICMPType != "" && (r.Proto != "icmp" || !known)
 }
 
 // SGReplaceRule puts r where the rule listed under ruleID is: the edit of a rule. PVE has no call that swaps a
@@ -949,9 +962,10 @@ func (s *Service) clearVMRules(ctx context.Context, node string, vmid int) error
 }
 
 // listedGroupRule is a group's rule as LIST_RULES shows it. A rule of the API is an enabled ACCEPT with a protocol,
-// a destination port and a remote, and is listed by those. A rule made in Proxmox can be something else, and is
-// listed with what makes it so: listed as a plain allow rule, a DROP would read as an opening and a disabled rule
-// as one in force. The extra keys appear only on such a rule, so the row of a group the API made does not change.
+// a destination port or an ICMP type, and a remote, and is listed by those. A rule made in Proxmox can be something
+// else, and is listed with what makes it so: listed as a plain allow rule, a DROP would read as an opening and a
+// disabled rule as one in force. Each extra key appears only on a rule that has it, so the row of a rule without an
+// ICMP type does not change.
 func listedGroupRule(group string, r FirewallRule) map[string]any {
 	// The remote of an inbound rule is where traffic comes from, of an outbound rule where it goes.
 	remote, local := r.Source, r.Dest
@@ -977,12 +991,37 @@ func listedGroupRule(group string, r FirewallRule) map[string]any {
 	if r.Enable == 0 {
 		row["enabled"] = false
 	}
-	for k, v := range map[string]string{"macro": r.Macro, "source_port": r.SPort, "local_ip_prefix": local} {
+	for k, v := range map[string]string{"macro": r.Macro, "source_port": r.SPort, "local_ip_prefix": local, "icmp_type_name": r.ICMPType} {
 		if v != "" {
 			row[k] = v
 		}
 	}
+	// The numbers ADD_RULE takes, for the type the API can write; any other is listed by Proxmox's name alone.
+	if typ, code, ok := ICMPTypeOf(r.ICMPType); ok && !foreignICMPType(r) {
+		row["icmp_type"] = typ
+		if code >= 0 {
+			row["icmp_code"] = code
+		}
+	}
 	return row
+}
+
+// SecurityGroupDescription is the data.securityGroup key of the text a tenant gave a group. Proxmox has one comment
+// per group and it holds the ownership alias, so the description lives on the row only: a sync carries it over
+// (MergeCached), and a re-read without it would show a group with no description again.
+const SecurityGroupDescription = "description"
+
+// CarrySecurityGroupDescription keeps a group row's description over a fresh read of the group.
+func CarrySecurityGroupDescription(cached, fresh map[string]any) {
+	c, _ := cached["securityGroup"].(map[string]any)
+	f, _ := fresh["securityGroup"].(map[string]any)
+	if d, _ := c[SecurityGroupDescription].(string); d != "" && f != nil {
+		f[SecurityGroupDescription] = d
+	}
+}
+
+func (p *SecurityGroupSyncProvider) MergeCached(cached, fresh map[string]any) {
+	CarrySecurityGroupDescription(cached, fresh)
 }
 
 // --- SECURITY_GROUP sync provider ---

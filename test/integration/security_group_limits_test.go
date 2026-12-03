@@ -212,7 +212,13 @@ func (l *limitRig) tenantGroups(n int) {
 
 func (l *limitRig) createGroup(name string) (int, string) {
 	l.t.Helper()
-	body, _ := json.Marshal(map[string]any{"type": "SECURITY_GROUP", "data": map[string]any{"name": name}})
+	return l.createGroupWith(map[string]any{"name": name})
+}
+
+// createGroupWith posts a group create with the given data.
+func (l *limitRig) createGroupWith(data map[string]any) (int, string) {
+	l.t.Helper()
+	body, _ := json.Marshal(map[string]any{"type": "SECURITY_GROUP", "data": data})
 	req := httptest.NewRequest(http.MethodPost, "/project/p1/cloud", strings.NewReader(string(body)))
 	req.Header.Set("x-service-id", "pve")
 	req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: "owner-sub"}))

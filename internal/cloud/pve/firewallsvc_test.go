@@ -364,6 +364,137 @@ func TestListedGroupRuleOfThePlatformGroups(t *testing.T) {
 	}
 }
 
+// The table of ICMP names is the six the lab wrote and read back as rendered rules. This pins it: a name joins only
+// with a lab run behind it, and the refusal text of the API (project.sgICMPHelp) names the same six.
+func TestICMPTypeNames(t *testing.T) {
+	want := map[string][2]int{"echo-reply": {0, -1}, "destination-unreachable": {3, -1}, "fragmentation-needed": {3, 4},
+		"echo-request": {8, -1}, "time-exceeded": {11, -1}, "timestamp-request": {13, -1}}
+	got := map[string][2]int{}
+	for typ := range 256 {
+		for code := -1; code < 256; code++ {
+			name, ok := ICMPTypeName(typ, code)
+			if !ok {
+				continue
+			}
+			got[name] = [2]int{typ, code}
+			if bt, bc, ok := ICMPTypeOf(name); !ok || bt != typ || bc != code {
+				t.Errorf("%s reads back as %d/%d %v, want %d/%d", name, bt, bc, ok, typ, code)
+			}
+		}
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the table names %v, want %v", got, want)
+	}
+	for _, name := range []string{"", "any", "port-unreachable", "8", "8/0", "Echo-Request"} {
+		if _, _, ok := ICMPTypeOf(name); ok {
+			t.Errorf("%q is read as a name of the table", name)
+		}
+	}
+}
+
+// Only a rule of a group is written with an ICMP type. The create body of a cluster rule (tenant isolation, API
+// access) and of a VM's own rule is the one it was before the API wrote ICMP types, also for a rule that was read
+// from Proxmox with a type on it: rebuildIsolation posts such rules back.
+func TestOnlyAGroupRuleIsWrittenWithAnICMPType(t *testing.T) {
+	bodies := map[string][]string{}
+	rec := func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		bodies[r.URL.Path] = append(bodies[r.URL.Path], r.PostForm.Encode())
+		fmt.Fprint(w, `{"data":null}`)
+	}
+	const cluster, vm, group = "/api2/json/cluster/firewall/rules", "/api2/json/nodes/pve1/qemu/100/firewall/rules", "/api2/json/cluster/firewall/groups/gaaa"
+	_, c := fakePVE(t, map[string]func(http.ResponseWriter, *http.Request){"POST " + cluster: rec, "POST " + vm: rec, "POST " + group: rec})
+	ctx := context.Background()
+	typed := FirewallRule{Type: "in", Action: "ACCEPT", Proto: "icmp", Source: "10.100.1.0/24", Comment: "proxcloud-isolation:p1",
+		Enable: 1, Pos: 3, Digest: "d", ICMPType: "echo-request"}
+	plain := typed
+	plain.ICMPType = ""
+	for _, r := range []FirewallRule{typed, plain} {
+		if err := errors.Join(c.AddClusterFirewallRule(ctx, r), c.AddVMFirewallRule(ctx, "pve1", 100, r), c.AddFirewallRule(ctx, "gaaa", r)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The body before this change, byte for byte.
+	const was = "action=ACCEPT&comment=proxcloud-isolation%3Ap1&enable=1&proto=icmp&source=10.100.1.0%2F24&type=in"
+	for _, path := range []string{cluster, vm} {
+		if got := bodies[path]; !slices.Equal(got, []string{was, was}) {
+			t.Errorf("%s was sent %q, want the body without an ICMP type both times", path, got)
+		}
+	}
+	withType := strings.Replace(was, "&proto=", "&icmp-type=echo-request&proto=", 1)
+	if got := bodies[group]; !slices.Equal(got, []string{withType, was}) {
+		t.Errorf("the group rule was sent %q, want %q and then %q", got, withType, was)
+	}
+}
+
+// The id of a rule fingerprints its ICMP type: an id read from a list stops matching when the rule at that position
+// has another type. The id of a rule without a type is the one it had before (the literal below was computed before this change).
+func TestSecurityGroupRuleIDFingerprintsTheICMPType(t *testing.T) {
+	echo := FirewallRule{Type: "in", Action: "ACCEPT", Proto: "icmp", ICMPType: "echo-request"}
+	reply, all := echo, echo
+	reply.ICMPType, all.ICMPType = "echo-reply", ""
+	ids := []string{SecurityGroupRuleID("g", echo), SecurityGroupRuleID("g", reply), SecurityGroupRuleID("g", all)}
+	if ids[0] == ids[1] || ids[0] == ids[2] || ids[1] == ids[2] {
+		t.Fatalf("rules that differ in the ICMP type alone share an id: %v", ids)
+	}
+	if got := SecurityGroupRuleID("g", FirewallRule{Type: "in", Action: "ACCEPT", Proto: "tcp", DPort: "22", Comment: "ssh"}); got != "g-0-53ce4464" {
+		t.Fatalf("the id of a rule without an ICMP type is %s, want the one it had", got)
+	}
+}
+
+// A rule with an ICMP type of the table is one the API writes: it is listed with the numbers ADD_RULE takes and can
+// be edited. Any other type ("any", a name outside the table, a type on another protocol) is listed by Proxmox's
+// name alone and is a rule made outside.
+func TestListedGroupRuleICMPType(t *testing.T) {
+	for name, tt := range map[string]struct {
+		rule    FirewallRule
+		want    map[string]any
+		outside bool
+	}{
+		"echo request":         {FirewallRule{Proto: "icmp", ICMPType: "echo-request"}, map[string]any{"icmp_type_name": "echo-request", "icmp_type": 8}, false},
+		"fragmentation needed": {FirewallRule{Proto: "icmp", ICMPType: "fragmentation-needed"}, map[string]any{"icmp_type_name": "fragmentation-needed", "icmp_type": 3, "icmp_code": 4}, false},
+		"every icmp":           {FirewallRule{Proto: "icmp"}, map[string]any{}, false},
+		"any":                  {FirewallRule{Proto: "icmp", ICMPType: "any"}, map[string]any{"icmp_type_name": "any"}, true},
+		"outside the table":    {FirewallRule{Proto: "icmp", ICMPType: "port-unreachable"}, map[string]any{"icmp_type_name": "port-unreachable"}, true},
+		"on icmpv6":            {FirewallRule{Proto: "icmpv6", ICMPType: "echo-request"}, map[string]any{"icmp_type_name": "echo-request"}, true},
+	} {
+		tt.rule.Type, tt.rule.Action, tt.rule.Enable = "in", "ACCEPT", 1
+		row := listedGroupRule("g", tt.rule)
+		for _, k := range []string{"icmp_type_name", "icmp_type", "icmp_code"} {
+			if got, want := row[k], tt.want[k]; got != want {
+				t.Errorf("%s: %s is listed as %v, want %v", name, k, got, want)
+			}
+		}
+		if got := madeOutsideAPI(tt.rule); got != tt.outside {
+			t.Errorf("%s: made outside the API = %v, want %v", name, got, tt.outside)
+		}
+	}
+}
+
+// The description of a group lives on its row alone: a fresh read from Proxmox has none, and the sync carries the
+// row's over. A read never clears one, and a row of another type is left alone.
+func TestCarrySecurityGroupDescription(t *testing.T) {
+	fresh := func() map[string]any {
+		return map[string]any{"securityGroup": map[string]any{"id": "gaaa", "name": "web", "description": ""}}
+	}
+	got := fresh()
+	(&SecurityGroupSyncProvider{}).MergeCached(map[string]any{"securityGroup": map[string]any{"description": "front door"}}, got)
+	if d := got["securityGroup"].(map[string]any)["description"]; d != "front door" {
+		t.Fatalf("after the merge the description is %q, want the row's", d)
+	}
+	got = fresh()
+	CarrySecurityGroupDescription(map[string]any{"securityGroup": map[string]any{}}, got)
+	CarrySecurityGroupDescription(map[string]any{"volume": map[string]any{"description": "x"}}, got)
+	if !reflect.DeepEqual(got, fresh()) {
+		t.Fatalf("a row without a description changed the read: %v", got)
+	}
+	vol := map[string]any{"volume": map[string]any{"id": "v"}}
+	CarrySecurityGroupDescription(map[string]any{"securityGroup": map[string]any{"description": "x"}}, vol)
+	if !reflect.DeepEqual(vol, map[string]any{"volume": map[string]any{"id": "v"}}) {
+		t.Fatalf("a row of another type was changed: %v", vol)
+	}
+}
+
 // TestFirewallNotEnforcing: the site check of the services sync (rule A9). It answers "" only for a site whose
 // datacenter switch is on and whose online nodes all run nftables; a site it could not ask is an error, never "".
 func TestFirewallNotEnforcing(t *testing.T) {
