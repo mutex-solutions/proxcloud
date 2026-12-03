@@ -9,4 +9,5 @@
   field out and clears it on `[]`. It answers `400` for an id that is not a project of the organization: such an id
   was stored unchecked before, and one made the first sign-in join no project at all. A project deleted or moved to
   another organization since the save is left out at sign-in and on the page.
-  `TestSSODefaultProjectsKeptClearedAndChecked` and `e2e/sso-default-projects.spec.ts` check it. Not verified on a lab.
+  `TestSSODefaultProjectsKeptClearedAndChecked`, `TestSSOProvisionDefaultProjectsStillInOrg` and
+  `e2e/sso-default-projects.spec.ts` check it. Not verified on a lab.
