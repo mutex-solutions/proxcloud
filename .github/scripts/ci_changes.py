@@ -9,8 +9,10 @@
                          either succeeded or was skipped because `changes` said its inputs did not change
 
 A pull request runs a job only when a changed file is among the job's inputs. Everything runs when the
-event is not a pull request (push to main, tag, schedule, manual run), when the diff cannot be computed or
-is empty, when a file under .github/ changed, and when a changed file is in no row of RULES below.
+event is not a pull request or a merge queue run (push to main, tag, schedule, manual run), when the diff cannot
+be computed or is empty, when a file under .github/ changed, and when a changed file is in no row of RULES below.
+A merge queue run (merge_group) is classified by the diff of its group, but runs every Go test, the real-guest
+load balancer tests included.
 Standard library only.
 """
 import json
@@ -31,7 +33,7 @@ IMAGES = {
     "controlled-base-prototype": ("deploy/templates/base/Dockerfile.controlled", "deploy/templates", "", None),
 }
 SPA = ("client", "admin")
-JOBS = ("go_test", "installer", "template_images", "base_images")
+JOBS = ("go_test", "go_guest", "installer", "template_images", "base_images")
 EVERYTHING = frozenset(JOBS) | {"filesystem"} | frozenset(IMAGES) | {"spa:" + app for app in SPA}
 
 GO_IMAGES = ("api", "sandbox-proxy", "sandbox-runtime")
@@ -51,10 +53,17 @@ RULES = (
     ("docs", r"(docs/.*|[^/]+)\.md$|LICENSE$", ()),
     ("docs", r"docs/(proxmox-permissions|vm-artifact-publishing|billing)\.md$|CHANGELOG\.md$", ("go_test",)),
     ("docs", r"docs/releases/|CHANGELOG\.md$", ("installer",)),
+    # A release pull request (it adds docs/releases/vX.Y.Z.md) always runs the real-guest load balancer tests.
+    ("docs", r"docs/releases/", ("go_guest",)),
     # Go. The installer job runs too: its script tests read Go sources (images/tests, release policy).
     ("go", r"(cmd|internal|pkg)/|go\.(mod|sum)$", TESTS + GO_IMAGES),
     ("go", r"cmd/sandbox-import/|internal/sandboximport/|go\.(mod|sum)$", ("sandbox-import",)),
     ("go", r"test/", TESTS),
+    # The real-guest load balancer tests (job go-guest, three shards of about 13 minutes) run on a pull request only
+    # when it changes what they drive: the appliance code of internal/cloud/pve and the guest agent calls it runs
+    # through, the tests' own files and guest images, and the Go modules they compile with. The merge queue, main,
+    # tags and the nightly run (detect: not a pull request) run them whatever changed (docs/ci-release.md).
+    ("lb", r"internal/cloud/pve/(lb|agent\.go$)|test/integration/(lb_|images/)|go\.(mod|sum)$", ("go_guest",)),
     # deploy/: Go embeds (deploy/embed.go), charts rendered by Go tests, files read by the script tests.
     # The image rows are the COPY sources of each Dockerfile (test_dockerfile_copy_sources_select_their_image
     # fails when a Dockerfile copies a path that does not select its image) and the Dockerfile itself,
@@ -126,9 +135,10 @@ def classify(paths, full_reason=""):
 
 
 def detect(env, git=None):
-    """Classify the pull request of this event; any doubt about the diff runs everything."""
-    if env.get("EVENT_NAME") != "pull_request":
-        return classify((), f"event {env.get('EVENT_NAME') or 'unknown'} is not a pull request")
+    """Classify the pull request or merge group of this event; any doubt about the diff runs everything."""
+    event = env.get("EVENT_NAME")
+    if event not in ("pull_request", "merge_group"):
+        return classify((), f"event {event or 'unknown'} is not a pull request")
     git = git or (lambda *args: subprocess.run(("git",) + args, check=True, capture_output=True, text=True).stdout)
     base, head = env.get("BASE_SHA", ""), env.get("HEAD_SHA", "")
     try:
@@ -137,9 +147,14 @@ def detect(env, git=None):
         # What the pull request changes: from where it left its base branch (whatever that branch is) to
         # its head. --no-renames lists both names of a moved file, so both areas run.
         fork = git("merge-base", base, head).strip()
-        return classify(git("diff", "--name-only", "--no-renames", fork, head).splitlines())
+        out = classify(git("diff", "--name-only", "--no-renames", fork, head).splitlines())
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
-        return classify((), f"the diff could not be computed ({type(error).__name__})")
+        out = classify((), f"the diff could not be computed ({type(error).__name__})")
+    if event == "merge_group":
+        # The queue tests the tree that lands on main: every Go test, whatever the diff selects. Scans and image
+        # builds follow the diff, as on the pull request.
+        out.update(go_test="true", go_guest="true", reason=out["reason"] + "; the merge queue runs every Go test")
+    return out
 
 
 def asked_for(value):
