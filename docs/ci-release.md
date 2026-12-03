@@ -52,7 +52,7 @@ counts under both names and a deleted file under its own) and matches them again
 | Area (changed files) | `test.yml` | `docker.yml` (build, no push) | `security-scan.yml` |
 |---|---|---|---|
 | Documentation: `docs/**/*.md`, root `*.md`, `LICENSE` | `rebrand-gate` | none | none |
-| Documentation a test reads: `CHANGELOG.md` | `go-test`, `installer`, `rebrand-gate` | none | none |
+| Documentation a test reads: `CHANGELOG.md` | `installer`, `rebrand-gate` | none | none |
 | `docs/releases/**` (a release pull request) | `installer`, `go-guest`, `rebrand-gate` | none | none |
 | `docs/proxmox-permissions.md`, `docs/vm-artifact-publishing.md`, `docs/billing.md` | `go-test`, `rebrand-gate` | none | none |
 | Go: `cmd/**`, `internal/**`, `pkg/**` | `go-test`, `installer` | api, sandbox-proxy, sandbox-runtime | filesystem, api, sandbox-proxy, sandbox-runtime (and sandbox-import for `cmd/sandbox-import/**`, `internal/sandboximport/**`; `template-images` for `cmd/mcp-gateway/**`) |
@@ -92,6 +92,10 @@ Rules behind the table:
   tests of the `installer` job read Go sources, Dockerfiles, workflows, `CHANGELOG.md` and
   `docs/releases/`. A test that starts reading another document must add it to `RULES`:
   `test_ci_changes.py` finds such a read in the Go tests and fails until the row exists.
+  One exception: `TestEveryReleaseHasItsPreviousBOM` reads the release headings of
+  `CHANGELOG.md`, yet the file alone does not run `go-test`. Only a release pull request
+  edits it ([Change log fragments](#change-log-fragments)), and a release sets the BOM's
+  `release` line, which runs `go-test`.
 - **`go-test` in the table stands for the three Go jobs** `go-test`, `go-platform` and `go-guest`:
   one output of `changes` (`go_test`) selects the first two, and on a pull request `go_guest` is set
   whenever `go_test` is ([The Go test jobs](#the-go-test-jobs)).
@@ -720,7 +724,7 @@ changes, and what it leaves:
 | Renderer goldens | Regenerated (`-update`) | They carry the release label. The goldens of the previous BOMs do not change |
 | App chart `version` and `appVersion`, `pc_versions.proxcloud`, `DEFAULT_VERSION` | Stay on the stable release | `test_chart_images_and_installer_pin_exact_same_stable_release` wants a pin whose policy is `--latest`. The workflows take the image tag, the chart version and the appVersion from the tag, not from these files |
 | "Current stable release" in README, SECURITY and the guides | Unchanged | A candidate is not the stable release |
-| `CHANGELOG.md` | `[Unreleased]` stays; a short `## [X.Y.Z-rc.N]` section is added | The release turns `[Unreleased]` into its section. `test_release_notes.py` wants a changelog section for every file under `docs/releases/` |
+| `CHANGELOG.md` | `[Unreleased]` stays; a short `## [X.Y.Z-rc.N]` section is added, written from the fragments; the fragments stay | The final's release pull request joins the fragments into its section ([Change log fragments](#change-log-fragments)). `test_release_notes.py` wants a changelog section for every file under `docs/releases/` |
 | `docs/releases/vX.Y.Z-rc.N.md` | Added, short | It is the body of the prerelease. Without it the body is the changelog section |
 
 The tag publishes the five images as `vX.Y.Z-rc.N` and the app chart as `X.Y.Z-rc.N`, and
@@ -2730,6 +2734,150 @@ Not verified:
 - The Helm download itself beyond its size and sha256, which were taken from
   `get.helm.sh` on 2026-11-16.
 
+## Change log fragments
+
+A pull request does not edit `CHANGELOG.md` or `docs/architecture/c4/CHANGELOG.md`.
+It adds its entries as files of its own, and the release pull request of a final
+joins them into the two change logs and deletes them. Two open pull requests then
+never touch the same lines, so merging `main` into a branch no longer stops at a
+change log conflict (78 rounds of CI in 13 days had nothing else to merge).
+
+| File | Holds | Format |
+|---|---|---|
+| `docs/changelog.d/<slug>.md` | The entries of this change for `CHANGELOG.md` | One or more sections `### Upgrade notes`, `### Added`, `### Changed`, `### Fixed`, `### Security` (each at most once, in any order), each followed by its entries exactly as they will read in the change log: the usual bullets, hard-wrapped at 120 characters, with the pull request number and the files. Nothing before the first section, no other heading |
+| `docs/architecture/c4/changelog.d/<slug>.md` | The entry of this change for the C4 change log | One entry in the format of [the C4 README](architecture/c4/README.md#changelog-entry-format): it starts with `## YYYY-MM-DD: <title>`, and holds no second `#` or `##` heading (`###` inside it is fine) |
+
+The slug is lower-case letters, digits and `-`, for example the branch name with `/`
+replaced by `-`: `fix-invoice-rounding.md`. One file per pull request in
+`docs/changelog.d/`, and one file per entry in the C4 folder: a pull request with
+several C4 entries names them in the order they read, top first, for example
+`<slug>-a.md` and `<slug>-b.md` (within one merge and one date the join keeps the order
+of the file names). A pull request that changes the architecture writes both kinds. An
+entry not released yet is corrected in its fragment, by any later pull request. A
+released section is corrected in the next release pull request.
+
+### The check
+
+`test.yml`, job `rebrand-gate` (it always runs), step "Check the change log fragments",
+runs `.github/scripts/assemble_changelog.py check` and the script's tests. It fails when:
+
+- a fragment does not parse: an unknown section (`### Fixes`), text before the first
+  section, an empty section, a section twice, a C4 fragment that does not start with its
+  dated title or holds two entries, a file name that is not a slug;
+- a pull request edits `CHANGELOG.md` or the C4 change log and is not a release pull
+  request (one that adds or changes a file under `docs/releases/`);
+- a pull request changes the product and adds or changes no file under
+  `docs/changelog.d/`. The product is every path that is not documentation (the `docs`
+  rows of [What runs when](#what-runs-when)), not a test (`*_test.go`, `test/`, `tests/`,
+  `testdata/`, `e2e*/`, `*.test.ts`, `*.spec.ts`) and not CI (`.github/`); a change to
+  CI alone may still add one. A release pull request needs no fragment, and neither
+  does a pull request opened by Dependabot: the pull request that batches the bumps
+  writes the entry.
+
+The C4 fragment is not required by the check: the [maintenance
+rule](architecture/c4/README.md#maintenance-rule) says when a change needs one, and
+review checks it, as before.
+
+### The release step
+
+In the release pull request of a final, before the release notes, from a checkout of
+`main` (the order below reads the Git history):
+
+```sh
+python3 .github/scripts/assemble_changelog.py join X.Y.Z YYYY-MM-DD
+```
+
+It refuses to run while a fragment fails the check, for a candidate's version, and when
+`CHANGELOG.md` already has a section `X.Y.Z`. Otherwise it:
+
+1. writes `## [X.Y.Z] - YYYY-MM-DD` under `## [Unreleased]` (which stays, empty), and
+   under it the sections in the order Upgrade notes, Added, Changed, Fixed, Security;
+   each holds the entries of every fragment that has it, in the order the fragments
+   were merged (the commit that added each file; one not committed yet comes last;
+   then by file name), separated by a blank line. Entries that were written into
+   `[Unreleased]` by hand before the fragments came stay first in their section;
+2. puts the C4 fragments on top of the C4 change log, newest date first, and within a
+   date the newest merge first;
+3. deletes the fragments it joined.
+
+Every entry is copied byte for byte; only blank lines at the ends of a fragment are
+dropped. Both change logs only gain lines, so the release pull request's diff of
+`CHANGELOG.md` reads as it did when the entries were written by hand. With no fragment
+and an empty `[Unreleased]` it changes nothing. Then, as before: write the summary of
+the release under its heading, the sections the drills give (Verified on a lab, Not
+verified, Known issues), and `docs/releases/vX.Y.Z.md`; `test_release_notes.py` runs on
+the joined file in the `installer` job.
+
+A candidate keeps the fragments: its release pull request adds the short
+`## [X.Y.Z-rc.N]` section ([Release candidates](#release-candidates)) and writes it,
+and `docs/releases/vX.Y.Z-rc.N.md`, from the fragments. To read them as the final will
+show them, run the join on a scratch copy in a folder of its own:
+`d=$(mktemp -d) && git worktree add --detach "$d/cl" origin/main`, then
+`python3 "$d/cl/.github/scripts/assemble_changelog.py" join 9.9.9 2099-01-01` and read
+`"$d/cl/CHANGELOG.md"`; remove the worktree after (`git worktree remove --force "$d/cl"`).
+
+### A pull request opened before the fragments
+
+A branch that still adds entries to `CHANGELOG.md` or the C4 change log fails the check
+once `main` with this change is merged into it. Worse, a merge can be clean and put the
+entry in the wrong place: when a release turned `[Unreleased]` into its section in
+between, Git leaves an entry added at the end of `### Fixed` in the released section.
+Convert it while merging `main`:
+
+```sh
+git fetch origin
+# 1. What this branch added to the two change logs, and its CHANGELOG.md, before the merge,
+#    in a folder of this run (two branches converted at once do not share it).
+t=$(mktemp -d)
+git diff origin/main...HEAD -- CHANGELOG.md docs/architecture/c4/CHANGELOG.md > "$t/entries.diff"
+git show HEAD:CHANGELOG.md > "$t/CHANGELOG.branch.md"
+# 2. Merge without committing, so a clean and a conflicted merge end the same way;
+#    resolve conflicts in other files as usual.
+git merge --no-commit origin/main
+# 3. Take main's change logs, whether the merge conflicted on them or not.
+git checkout origin/main -- CHANGELOG.md docs/architecture/c4/CHANGELOG.md
+```
+
+4. Move the `+` lines of `$t/entries.diff` into fragments: those of `CHANGELOG.md`
+   into `docs/changelog.d/<slug>.md` under the `###` section they were added to (the
+   nearest `###` line above them in `$t/CHANGELOG.branch.md`), those of the C4
+   change log into `docs/architecture/c4/changelog.d/<slug>.md`, one whole
+   `## YYYY-MM-DD: ...` entry per file: a branch that added several names them in their
+   order in the log, top first (`<slug>-a.md`, `<slug>-b.md`, ...). Drop the leading `+`,
+   keep everything else.
+5. A `-` line is an edit of an entry that is already on `main`. If that entry is still
+   unreleased, it is in a fragment now or in `[Unreleased]`: make the same edit in the
+   fragment, or leave it to the next release pull request and say so in the pull request.
+6. Check and conclude the merge:
+
+```sh
+git diff origin/main -- CHANGELOG.md docs/architecture/c4/CHANGELOG.md   # prints nothing
+python3 .github/scripts/assemble_changelog.py check                      # change log fragments: ok
+git add docs/changelog.d docs/architecture/c4/changelog.d CHANGELOG.md docs/architecture/c4/CHANGELOG.md
+git commit   # one merge commit: main merged in, the entries moved to fragments
+```
+
+The check run locally lints only; in CI it also reads the pull request's diff.
+
+### Why not `merge=union`
+
+A `merge=union` attribute on the two change logs looks like the same fix and is not:
+
+1. **GitHub does not apply it.** The mergeability check, the merge button, "Update
+   branch" and the merge queue ignore `merge=` attributes. The rule was never committed
+   (it lived in one clone's `.git/info/attributes`), which is why a merge was clean in
+   that clone while the pull request conflicted on GitHub: 88 of the 93 merges where
+   both sides touched the C4 change log.
+2. **Where it works it is unsafe.** It keeps the lines of both sides without a marker
+   and without a red check. An entry added under `[Unreleased]` lands inside a released
+   section when a release pull request renamed the heading in between; a line edited on
+   both sides is kept twice; a line deleted on one side and edited on the other comes
+   back; two entries of several lines can interleave. The release notes are built from
+   that file, so a bad union is a wrong public release note that no test sees.
+
+A fragment is a new file, so two pull requests never change the same lines, and the
+join is one reviewed step in one pull request, whose diff shows every entry it moved.
+
 ## Release notes
 
 The body of a GitHub Release is `docs/releases/vX.Y.Z.md` when the tag has that
@@ -2744,7 +2892,8 @@ list (`--generate-notes`) follows the body either way.
 `CHANGELOG.md` stays the complete record: every entry, with its detail, its
 file names and what was and was not verified. The release notes are the page a
 person reads in five minutes, and must say nothing the changelog section does
-not. Write the file in the release pull request, with the changelog section:
+not. Write the file in the release pull request, after the changelog section
+([Change log fragments](#change-log-fragments)):
 
 1. Start with one or two sentences that say what the release is. No `#` title: the Release page has one.
 2. Then `##` sections, in this order, each only when it has content: Highlights, Upgrade, What changed, Verified on a lab, Not verified, Known issues. Highlights and Upgrade are required.

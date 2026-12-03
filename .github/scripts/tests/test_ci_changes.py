@@ -47,14 +47,15 @@ class ClassifyTests(unittest.TestCase):
 
     def test_docs_only_runs_nothing(self):
         got = run("docs/install.md", "README.md", "docs/adr/0009-managed-services-platform-lifecycle.md",
-                  "docs/architecture/c4/CHANGELOG.md", "CONTRIBUTING.md", "LICENSE")
+                  "docs/architecture/c4/CHANGELOG.md", "docs/changelog.d/fix-a-thing.md",
+                  "docs/architecture/c4/changelog.d/fix-a-thing.md", "CONTRIBUTING.md", "LICENSE")
         self.assertEqual((got["jobs"], got["spa"], got["scan"], got["images"]), (set(), [], [], []))
         self.assertTrue(got["docs_only"])
         self.assertFalse(got["full"])
         self.assertEqual(got["out"]["not_run"], ",".join([*ALL_SCANS, "template-images", "base-images"]))
 
     def test_docs_that_tests_read_run_those_tests_and_no_image(self):
-        for path, jobs in (("CHANGELOG.md", {"go_test", "go_guest", "installer"}),
+        for path, jobs in (("CHANGELOG.md", {"installer"}),
                            ("docs/releases/v0.9.0.md", {"installer", "go_guest"}),  # a release pull request
                            ("docs/proxmox-permissions.md", {"go_test", "go_guest"}),
                            ("docs/vm-artifact-publishing.md", {"go_test", "go_guest"}),
@@ -99,12 +100,12 @@ class ClassifyTests(unittest.TestCase):
         # On a pull request the real-guest load balancer tests (job go-guest) run whenever go-test does, whatever Go
         # file changed; a release pull request (docs/releases/) runs them too.
         for path in ("internal/platform/project/e2b.go", "internal/cloud/pve/qemu.go", "internal/cloud/lbgw/gateway.go",
-                     "cmd/lb-controller/main.go", "test/integration/sandbox_test.go", "CHANGELOG.md",
+                     "cmd/lb-controller/main.go", "test/integration/sandbox_test.go",
                      "deploy/platform/platform-bom.yaml", "installer/playbooks/site.yml", "internal/cloud/pve/lb.go",
                      "test/integration/lb_udp_test.go", "go.mod", "docs/releases/v0.14.0.md"):
             self.assertIn("go_guest", run(path)["jobs"], path)
         for path in ("web/client/src/pages/network/LoadBalancersPage.tsx", "docs/ci-release.md", "images/build.py",
-                     "web/Dockerfile"):
+                     "web/Dockerfile", "CHANGELOG.md"):
             self.assertNotIn("go_guest", run(path)["jobs"], path)
         self.assertEqual(run("internal/platform/project/e2b.go")["out"]["go_guest"], "true")
         self.assertEqual(run(".github/workflows/test.yml")["out"]["go_guest"], "true")  # a full run
@@ -269,7 +270,11 @@ class ClassifyTests(unittest.TestCase):
             if "node_modules" not in path.parts:
                 found.update(literal.findall(path.read_text(encoding="utf-8", errors="replace")))
         self.assertIn("docs/proxmox-permissions.md", found)
-        for doc in sorted(found):
+        # CHANGELOG.md: TestEveryReleaseHasItsPreviousBOM reads its release headings. Only a release pull request
+        # edits the file (assemble_changelog.py check refuses it elsewhere), and a release sets the BOM's release
+        # line, which runs go-test.
+        self.assertIn("go_test", run("deploy/platform/platform-bom.yaml")["jobs"])
+        for doc in sorted(found - {"CHANGELOG.md"}):
             self.assertIn("go_test", run(doc)["jobs"], f"{doc} is read by a Go test: add it to RULES in ci_changes.py")
 
     def test_docs_read_by_script_tests_are_the_known_ones(self):
@@ -278,7 +283,9 @@ class ClassifyTests(unittest.TestCase):
             for path in (ROOT / folder).glob("*.py"):
                 if path.name != "test_ci_changes.py" and re.search(r'ROOT / "(docs|CHANGELOG\.md)', path.read_text(encoding="utf-8")):
                     readers.add(path.name)
-        self.assertEqual(readers, {"test_release_notes.py"}, "a script test reads docs/ or CHANGELOG.md: add its files to RULES")
+        # test_assemble_changelog.py runs in rebrand-gate, which always runs.
+        self.assertEqual(readers, {"test_release_notes.py", "test_assemble_changelog.py"},
+                         "a script test reads docs/ or CHANGELOG.md: add its files to RULES")
 
 
 @unittest.skipUnless(shutil.which("git"), "local Git required")
