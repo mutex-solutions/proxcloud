@@ -443,10 +443,12 @@ func TestSSOEnforceAndBreakGlass(t *testing.T) {
 	}{
 		{"through the IdP", brokered("sso-user", p.Alias, "alice@acme.test"), ""},
 		{"local in the domain", local("loc", "loc@acme.test"), sso.RefusedRequired},
-		{"local member with an outside address", local("outsider", "x@plain.test"), sso.RefusedRequired},
+		// Added by email, never through the IdP: the organization's rule is not theirs (see
+		// TestSSOEnforcementDoesNotReachPeopleAnOrganizationMerelyAdded).
+		{"local member with an outside address", local("outsider", "x@plain.test"), ""},
 		{"unrelated local user", local("other", "x@plain.test"), ""},
-		{"break-glass owner", local("owner", "x@plain.test"), ""},
-		{"second owner, not break-glass", local("second-owner", "y@plain.test"), sso.RefusedRequired},
+		{"break-glass owner", local("owner", "boss@acme.test"), ""},
+		{"second owner, not break-glass", local("second-owner", "two@acme.test"), sso.RefusedRequired},
 		{"API token of a member", pat, sso.RefusedRequired},
 	}
 	for _, c := range cases {
@@ -462,7 +464,7 @@ func TestSSOEnforceAndBreakGlass(t *testing.T) {
 	if err := e.orgs.UpdateMemberRole(ctx, id, "owner", rbac.RoleMember); err != nil {
 		t.Fatal(err)
 	}
-	if got := e.svc.Guard(ctx, local("owner", "x@plain.test")); got != sso.RefusedRequired {
+	if got := e.svc.Guard(ctx, local("owner", "boss@acme.test")); got != sso.RefusedRequired {
 		t.Errorf("demoted owner: %q", got)
 	}
 
@@ -484,6 +486,101 @@ func TestSSOEnforceAndBreakGlass(t *testing.T) {
 	}
 	_, err := e.svc.Put(ctx, &user.User{Sub: "actor"}, id, sso.PutRequest{Protocol: "oidc", DiscoveryURL: e.kc.URL + "/x/.well-known/openid-configuration", ClientID: "c", Enabled: true})
 	wantStatus(t, err, http.StatusForbidden)
+}
+
+// An organization adds a member by email, with no consent from that person. Enforcement by membership let any
+// organization lock such a person out of every organization they belong to, and delete their API tokens, by adding
+// them and switching enforcement on. Enforcement reaches only whom the organization has a claim on: accounts its
+// IdP provisioned and addresses in its verified domains.
+func TestSSOEnforcementDoesNotReachPeopleAnOrganizationMerelyAdded(t *testing.T) {
+	e := newSSOEnv(t)
+	ctx := context.Background()
+	keys := e.db.C("client_api_keys")
+	tokens := func(sub string) int64 {
+		n, err := keys.Count(ctx, pgdoc.M{"sub": sub})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	mint := func(sub string) {
+		if _, err := keys.InsertOne(ctx, pgdoc.M{"sub": sub, "secretKey": "x"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	evil := e.org(t, "Evil", "evil-owner")
+	e.verified(t, evil, "evil.test")
+	p := e.configure(t, evil, nil) // on, not enforcing yet
+
+	// The victim: their own address, their own account, a member of their own organization, an API token.
+	if _, err := e.users.FromClaims(ctx, user.Claims{Sub: "victim", Email: "v@victim.test", EmailVerified: true}); err != nil {
+		t.Fatal(err)
+	}
+	home := e.org(t, "Home", "victim")
+	mint("victim")
+	// Evil's own people: one in its domain, one its IdP provisioned who has since taken an outside address.
+	if _, err := e.users.FromClaims(ctx, user.Claims{Sub: "staff", Email: "s@evil.test", EmailVerified: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.users.FromClaims(ctx, user.Claims{Sub: "bound", Email: "b@evil.test", EmailVerified: true, IdP: p.Alias}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.users.FromClaims(ctx, user.Claims{Sub: "bound", Email: "b@plain.test", EmailVerified: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, sub := range []string{"victim", "staff", "bound"} {
+		if _, err := e.orgs.AddMember(ctx, evil, sub, rbac.RoleMember); err != nil { // what POST /organizations/{id}/member does
+			t.Fatal(err)
+		}
+	}
+	mint("staff")
+	mint("bound")
+
+	e.configure(t, evil, func(r *sso.PutRequest) { r.EnforceSSO, r.BreakGlassSubs = true, []string{"evil-owner"} })
+
+	if got := e.svc.Guard(ctx, local("victim", "v@victim.test")); got != "" {
+		t.Fatalf("a person the organization merely added is locked out: %q", got)
+	}
+	if got := e.svc.Guard(ctx, &httpx.RequestContext{Sub: "victim", Issuer: ssoIssuer, PAT: true}); got != "" {
+		t.Fatalf("their API token is refused: %q", got)
+	}
+	if tokens("victim") != 1 {
+		t.Fatal("turning enforcement on deleted the API tokens of a person the organization merely added")
+	}
+	// Enforcement still holds for the organization's own people, with a password and with a token.
+	if got := e.svc.Guard(ctx, local("staff", "s@evil.test")); got != sso.RefusedRequired {
+		t.Fatalf("a member in the verified domain: %q", got)
+	}
+	if got := e.svc.Guard(ctx, local("bound", "b@plain.test")); got != sso.RefusedRequired {
+		t.Fatalf("an account the IdP provisioned, with an outside address: %q", got)
+	}
+	if got := e.svc.Guard(ctx, &httpx.RequestContext{Sub: "bound", Issuer: ssoIssuer, PAT: true}); got != sso.RefusedRequired {
+		t.Fatalf("the API token of an account the IdP provisioned: %q", got)
+	}
+	if got := e.svc.Guard(ctx, brokered("bound", p.Alias, "b@evil.test")); got != "" {
+		t.Fatalf("through the IdP: %q", got)
+	}
+	if tokens("staff") != 0 || tokens("bound") != 0 {
+		t.Fatalf("enforcement left the tokens of the organization's own people: staff=%d bound=%d", tokens("staff"), tokens("bound"))
+	}
+
+	// Removal: the organization's own people lose their tokens, the person it merely added keeps theirs.
+	mint("staff")
+	for _, sub := range []string{"victim", "staff"} {
+		if err := e.orgs.RemoveMember(ctx, evil, sub); err != nil {
+			t.Fatal(err)
+		}
+		e.svc.OnMemberRemoved(ctx, evil, sub)
+	}
+	if tokens("victim") != 1 {
+		t.Fatal("removing a merely added person deleted their API tokens")
+	}
+	if tokens("staff") != 0 {
+		t.Fatal("removing a covered member kept their API tokens")
+	}
+	if m, _ := e.orgs.FindMember(ctx, home, "victim"); m == nil {
+		t.Fatal("the victim's own organization membership changed")
+	}
 }
 
 func TestSSODiscoverReconcileDelete(t *testing.T) {

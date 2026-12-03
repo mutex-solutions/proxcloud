@@ -14,6 +14,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -149,9 +150,8 @@ func (h *Handler) cloudResourceList(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	proj, err := h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "id"))
-	if err != nil {
-		h.fail(w, err)
+	proj, ok := h.project(w, r, u, rbac.ProjectCloudResourceRead)
+	if !ok {
 		return
 	}
 	typ := r.URL.Query().Get("type")
@@ -279,9 +279,8 @@ func (h *Handler) cloudGet(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	proj, err := h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "id"))
-	if err != nil {
-		h.fail(w, err)
+	proj, ok := h.project(w, r, u, rbac.ProjectCloudResourceRead)
+	if !ok {
 		return
 	}
 	resourceID := chi.URLParam(r, "resourceId")
@@ -443,6 +442,9 @@ func (h *Handler) cloudCreateFailed(u *user.User, p *Project, rec *createRecorde
 	h.audit.LogAsync(ev)
 }
 
+// maxCreateBody caps the body of a create. The largest field of any create is a server's user data (64 KiB).
+const maxCreateBody = 1 << 20
+
 func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.principal(w, r)
 	if !ok {
@@ -452,11 +454,28 @@ func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// From here on a create that does not succeed leaves a FAILURE audit event (cloudCreateFailed). The first MiB of
-	// the body is kept for its type and name; a longer body still reaches the legs below whole.
-	head, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(head), r.Body))
+	// From here on a create that does not succeed leaves a FAILURE audit event (cloudCreateFailed). The body is read
+	// whole, for its type and name and for the Idempotency-Key's hash: a create is JSON of a few kilobytes, and
+	// one over maxCreateBody is refused here instead of being passed on in part.
+	head, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxCreateBody))
+	if err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			httpx.Err(w, http.StatusRequestEntityTooLarge, http.StatusRequestEntityTooLarge, "The request body is too large")
+		} else {
+			h.fail(w, httpx.BadRequest("invalid request body"))
+		}
+		return
+	}
+	r.Body = io.NopCloser(bytes.NewReader(head))
+	finish, handled := h.idempotentCreate(w, r, proj, head)
+	if handled {
+		return
+	}
 	rec := &createRecorder{WrapResponseWriter: middleware.NewWrapResponseWriter(w, r.ProtoMajor)}
+	var answer bytes.Buffer
+	rec.Tee(&answer)
+	defer func() { finish(rec.Status(), answer.Bytes()) }()
 	defer func() { h.cloudCreateFailed(u, proj, rec, head) }()
 	w = rec
 	if err := refuseNewUsage(proj); err != nil {
@@ -593,6 +612,17 @@ func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, *cr)
 }
 
+// cloudDeleteTimeout bounds one delete end to end once it no longer follows its request: the longest backend delete
+// (a server with a replica and its disks) and the archive of the row.
+const cloudDeleteTimeout = 20 * time.Minute
+
+// detachedDelete is the request on a context that keeps its values, no longer ends with the client's connection and
+// ends by itself after cloudDeleteTimeout.
+func detachedDelete(r *http.Request) (*http.Request, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), cloudDeleteTimeout)
+	return r.WithContext(ctx), cancel
+}
+
 func (h *Handler) cloudDelete(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.principal(w, r)
 	if !ok {
@@ -623,6 +653,12 @@ func (h *Handler) cloudDelete(w http.ResponseWriter, r *http.Request) {
 		cr, owned = h.ownedKeypair(r.Context(), resourceID, u)
 	}
 	if owned {
+		// A delete is not the client's to abandon half way: the backend destroys the resource whatever happens to
+		// the connection, and a row that is not archived after it goes on being billed for a VM that is gone. So
+		// the whole delete, the archive of the row included, runs on its own clock.
+		var cancel context.CancelFunc
+		r, cancel = detachedDelete(r)
+		defer cancel()
 		// Delete against the resource's OWN service (see cloudAction) — a header-resolved id could name
 		// the other object-store backend, and WriteService.Delete keys on {serviceId, externalId}.
 		if cr.ServiceID != "" {
@@ -754,9 +790,8 @@ func (h *Handler) cloudBulkAction(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	proj, err := h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "id"))
-	if err != nil {
-		h.fail(w, err)
+	proj, ok := h.project(w, r, u, rbac.ProjectCloudResourceRead)
+	if !ok {
 		return
 	}
 	var req struct {
@@ -898,7 +933,7 @@ func (h *Handler) cloudAction(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// sandbox actions (EXEC, GET_LOGS, SET_TIMEOUT, REFRESH), against the sandbox's own service.
+	// sandbox actions (EXEC, GET_LOGS, SET_TIMEOUT, SET_NETWORK, REFRESH), against the sandbox's own service.
 	if cr.Type == cloud.TypeSandbox {
 		if es, err := h.esSvc.Get(r.Context(), svcID); err == nil && es != nil {
 			if audited(func(w http.ResponseWriter) bool { return h.sandboxAction(w, r, proj, es, cr, req.Action, req.Data) }) {
@@ -1139,21 +1174,33 @@ func (h *Handler) cloudObjectDownload(w http.ResponseWriter, r *http.Request) {
 	switch tok.Type {
 	case cloud.DownloadTypeObject:
 		objectName := tok.Metadata["objectName"]
-		data, ct, err := cc.DownloadObject(r.Context(), tok.ExternalID, objectName)
+		obj, err := cc.OpenObject(r.Context(), tok.ExternalID, objectName)
 		if err != nil {
 			h.fail(w, err)
 			return
 		}
-		fn := objectName
-		if i := strings.LastIndex(fn, "/"); i >= 0 {
-			fn = fn[i+1:]
-		}
-		w.Header().Set("Content-Type", ct)
-		w.Header().Set("Content-Disposition", "attachment; filename="+fn)
-		_, _ = w.Write(data)
+		defer obj.Body.Close()
+		streamObject(w, obj, objectName)
 	default:
 		h.fail(w, httpx.NewError(http.StatusNotImplemented, http.StatusNotImplemented, "download type not supported"))
 	}
+}
+
+// streamObject copies an object to the client as it is read from the store, never whole into memory: the route is
+// reached with a token alone, and an object is as large as its bucket's quota allows.
+func streamObject(w http.ResponseWriter, obj *client.ObjectStream, objectName string) {
+	fn := objectName
+	if i := strings.LastIndex(fn, "/"); i >= 0 {
+		fn = fn[i+1:]
+	}
+	w.Header().Set("Content-Type", obj.ContentType)
+	w.Header().Set("Content-Disposition", "attachment; filename="+fn)
+	if obj.Size >= 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(obj.Size, 10))
+	}
+	// An error from here on is a client that went away or a store that stopped: the status is sent, and the short
+	// body against the Content-Length tells the client.
+	_, _ = io.Copy(w, obj.Body)
 }
 
 // consoleWebsocketURL builds the PUBLIC endpoint the browser's noVNC client connects to.

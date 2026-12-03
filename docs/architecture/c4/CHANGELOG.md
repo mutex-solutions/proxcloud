@@ -4,145 +4,356 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
-## 2026-12-01: no VM ever names a security group that does not exist (no new element)
+## 2026-12-03: guest tests on every pull request, disarm on `pull_request` (#643, CI only, no new element)
 
-**What changed:** no component, container, route or relation. Inside "Project API to Proxmox VE"
-(`internal/cloud/pve`):
+**What changed:** no container, component, relation or behaviour of the product.
 
-- A lock per provider, held in the API process (`groupLocks`, `Service.lockGroups`, `firewallsvc.go`), taken by
-  every path that makes a VM reference a group (`AttachSecurityGroup`; `CreateServer` and the worker firewall pass
-  through `addGroupRefs`, which checks the group is there first) and by every group delete (`DeleteSecurityGroup`,
-  `DeleteProjectSecurityGroups`, `DeleteWorkerGroup`, `UnsecureClusterWorkers`).
-- `DeleteSecurityGroup` reads the users itself (`groupUsers` over `poolFirewallVMs`: every VM of the pool, image
-  builds and holders included; an unread one refuses) and refuses with a `ConflictError` naming all of them. The
-  handler's own read (`SecurityGroupInUse`) is gone.
-- `DeleteProjectSecurityGroups` follows rule A4: every VM's `GROUP` rule naming a project group, then the groups'
-  rules, then the groups.
-- Tests: unit `groupdelete_test.go` (the refusal, two concurrent loops, the teardown order, a create, a release);
-  integration `TestSecurityGroupDeleteNamesEveryServerThatUsesIt`.
+- `.github/scripts/ci_changes.py`: on a pull request `go_guest` is set whenever `go_test` is (and for
+  `docs/releases/`); the row `lb` is now the unused constant `LB_GUEST_PATHS`.
+- `.github/workflows/disarm.yml`: trigger `pull_request` (`synchronize`) instead of `pull_request_target`; token
+  `pull-requests: write`, no checkout, the same step.
+- Tests: `test_ci_changes.py`, `test_ci_gates.py`. Docs: `docs/ci-release.md`.
 
-**Why:** the firewall spike of v0.14.0 (V9) found that Proxmox deletes a referenced group with a 200 and the node of
-a VM that still names it stops applying firewall changes. The check before a delete was in the handler, apart from
-the delete, and attach took no lock, so the two could interleave.
+**Why:** GitHub restricts `pull_request_target` on public repositories by default, so `disarm.yml` never started and
+the merge queue could not be turned on. The owner accepted guest tests by path only together with the queue, so a
+pull request runs them with every Go change until it is on.
 
-**Diagrams updated:** none (behaviour inside existing components).
+**Diagrams updated:** none (no element changed).
 
-## 2026-11-30: a security group rule can name an ICMP type, more protocols, and a group has a description (no new element)
+## 2026-12-03: required test and image gates, the merge queue, guest tests by path and a nightly loop (#629, CI only, no new element)
 
-**What changed:** no component, container, route or relation. Inside "Project API to Proxmox VE":
+**What changed:** no container, component, relation or behaviour of the product.
 
-- New file `internal/cloud/pve/icmp.go`: the table of ICMP type names (`ICMPTypeName`, `ICMPTypeOf`), six entries,
-  each a name the lab wrote into a group and read back as a rendered rule.
-- `Client.AddFirewallRule` (`internal/cloud/pve/firewall.go`) sends `icmp-type` when the rule has one. `ruleForm`,
-  the shared body of group, cluster and VM rules, does not: `rebuildIsolation` posts cluster rules it read from
-  Proxmox back, and their body must stay what it was. The plan asked for the key in `ruleForm` "only when set";
-  one level up holds the same for a rule that was read with a type on it.
-- `SecurityGroupRuleID` (`firewallsvc.go`) fingerprints the ICMP type when set; the id of a rule without one is
-  unchanged. `madeOutsideAPI` counts an ICMP type only when the API cannot write it (`foreignICMPType`).
-  `listedGroupRule` adds `icmp_type`, `icmp_code`, `icmp_type_name`, each only on a rule that has it.
-- `sgRuleFromPayload` (`internal/platform/project/cloud_writes_pve.go`): `icmpType`, `icmpCode` (`sgICMPType`), and
-  `sgProtocol`: ten protocols by name or number, stored by name; `vrrp`, `icmpv6` and `ipip` refused by name.
-- A group's `description`: checked and stored on the cache row by `pveCreateSecurityGroup`; carried over a fresh
-  read by `SecurityGroupSyncProvider.MergeCached` (periodic sync) and `pveCarryRowOnly` (the handler's inline sync,
-  beside the volume label). Never sent to Proxmox.
-- Tests: unit `TestICMPTypeNames`, `TestOnlyAGroupRuleIsWrittenWithAnICMPType`,
-  `TestSecurityGroupRuleIDFingerprintsTheICMPType`, `TestListedGroupRuleICMPType`,
-  `TestCarrySecurityGroupDescription`; integration `TestSecurityGroupRuleProtocolsAndICMPTypes`,
-  `TestSecurityGroupICMPRuleIsListedAndEdited`, `TestSecurityGroupDescriptionSurvivesASync`, three cases in
-  `TestSecurityGroupUpdateRuleRefusesARuleMadeOutside`.
-- `docs/api.md`, `docs/cloud-integration.md`.
+- `.github/workflows/test.yml`: triggers `merge_group` and a nightly `schedule`; `changes` has one output per job of
+  the gate (`go_guest` and `go_platform` new, `rebrand_gate` the literal `'true'`, `reason`); `go-guest` runs on
+  `go_guest`, with `-count` 20 and limits of 320 and 330 minutes on the schedule (1, 17 and 20 otherwise); new job
+  `test-gate` (`if: always()`, needs every other job, `ci_changes.py gate`); new job `nightly-issue` (schedule only,
+  `issues: write`, no checkout) opens or comments on one issue when a night is red.
+- `.github/workflows/docker.yml`: trigger `merge_group`; `changes` outputs `bom_verify`, `build` (the condition of the
+  build job, now read by it), `release` (a tag push, now read by the release job) and `reason`; new job
+  `docker-gate`; the job `bom-verify` runs `release_policy.py nightly` on a tag, with read access to runs and
+  comments.
+- `.github/workflows/security-scan.yml`: trigger `merge_group`; `changes` takes the group's base and head.
+- `.github/workflows/helm.yml`: the app chart publication runs `release_policy.py nightly` before the login.
+- `.github/workflows/bom-verify.yml`: `--release` when the BOM's `release` is not `-dev` (a release pull request).
+- `.github/workflows/disarm.yml` (new): `pull_request_target` on `synchronize`, token `pull-requests: write`, no
+  checkout; disables auto-merge, dequeues and comments when the pull request is armed.
+- `.github/scripts/ci_changes.py`: output `go_guest` (row `lb`, `docs/releases/`, `go.mod`/`go.sum`, every full run);
+  `detect` classifies a `merge_group` by its diff and sets `go_test` and `go_guest`.
+- `.github/scripts/release_policy.py`: command `nightly` (the newest completed scheduled run of `test.yml` on `main`,
+  green on its first attempt, or named by a `triage-verdict:` line of an owner, member or collaborator).
+- Tests: `test_ci_gates.py` (new: gate `needs` and outputs, merge queue triggers and what a queue run cannot reach,
+  disarm, the `--release` switch), `test_ci_changes.py`, `test_go_test_split.py`, `test_release_policy.py`.
+- `docs/ci-release.md` ("The merge flow", "The nightly run", the required checks), `docs/release-readiness.md`,
+  `CONTRIBUTING.md`.
 
-**Why:** the third change of the firewall work of v0.14.0. "Allow ping and nothing else" could not be said, tunnels
-between a project's own servers needed protocols the list did not have, and a group had no text of its own. The
-tables are as narrow as the lab run: a tenant's rule lands in the one firewall file every project shares, so a
-form whose rendering nobody has seen is refused, not tried.
+**Why:** the agents waited for CI before every merge and for `main`'s run after it, and auto-merge (on for the
+repository) merged with `test` red because only `security-gate` was required. Required gates make GitHub enforce
+"every job green" for everyone; the queue tests the tree that lands, so no step merges `main` in or waits for `main`
+after a merge. The guest tests on every pull request were a free loop that caught a 1-in-20 race; the nightly loop
+of a named size, with a tag that waits for it, replaces it. The disarm workflow exists because GitHub keeps
+auto-merge armed after a push by anyone with write access.
 
-**Diagrams updated:** none; no element of C1 to C3 moves.
-## 2026-11-30: security groups refuse what cannot be enforced and list rules as they are (no new element)
+**Diagrams updated:** none (no element changed).
 
-**What changed:** no component, container, route or relation. Four behaviours inside "Project API to Proxmox VE":
+## 2026-12-03: the Go tests of CI run in parallel jobs (#623, CI only, no new element)
 
-- `pve.Service.AttachSecurityGroup` (`internal/cloud/pve/firewallsvc.go`) refuses a load balancer's VM itself
-  (`refuseAppliance`). Until now only the handler's `pveApplianceGuard` did.
-- `pve.Service.DetachSecurityGroup` deletes the VM's rule with the digest of the list the position was read from,
-  reads the list again before each further delete, and turns Proxmox's "detected modified configuration" into a
-  `ConflictError` (`409`). At most 8 passes.
-- `listedGroupRule`: the rule rows of `SecurityGroupSyncProvider.List` carry `action` (not ACCEPT), `enabled: false`,
-  `macro`, `source_port`, `local_ip_prefix` and Proxmox's own direction word, each only when it applies. A rule
-  made with `ADD_RULE` keeps its seven keys, and so do the platform's own rules but one: the rule for LoadBalancer
-  Services in a Kubernetes cluster's group (`WorkerFirewall.rules`) names the MetalLB addresses as its destination,
-  so that group's cache row gains `local_ip_prefix` on it at the first sync (`TestListedGroupRuleOfThePlatformGroups`).
-  `madeOutsideAPI` counts a rule that is switched off, so `UPDATE_RULE` refuses to edit one.
-- `sgRuleFromPayload` (`internal/platform/project/cloud_writes_pve.go`) refuses an IPv6 `remoteIpPrefix`,
-  IPv4-mapped forms included, with a `400` of its own.
-- Tests: unit `TestAttachSecurityGroupRefusesAnAppliance`, `TestListedGroupRule`; integration
-  `TestSecurityGroupDetachSendsTheListDigest`, `TestSecurityGroupListsARuleMadeOutsideAsItIs`,
-  `TestSecurityGroupRefusesAnIPv6Remote`, one more case in `TestSecurityGroupUpdateRuleRefusesARuleMadeOutside`.
-- `docs/api.md`, `docs/cloud-integration.md`.
+**What changed:** no container, component, relation or behaviour of the product.
 
-**Why:** the second change of the firewall work of v0.14.0, ahead of rules that name a group and of the outbound
-switch per server. Each of the four was a place where the product's answer and Proxmox's state could differ: a
-group on a VM whose rules the platform rewrites, a delete that hit the wrong rule, a DROP shown as an opening, a
-stored rule for an address family no network has.
-## 2026-11-30: one writer at a time for the cluster's firewall file, and its size for the operator (no new element)
+- `.github/workflows/test.yml`: `go-test` keeps `gofmt`, the unit tests, the Compose install test, the prepull
+  policy module and the integration tests of `test/integration` that start no guest (with `cmd/api`). New job
+  `go-guest`: the nine real-guest load balancer tests in a matrix of three shards (`udp-stop-start`: `-run
+  '^TestLB.*UDPStopStart'`; `udp`: `-run '^TestLB.*UDP' -skip 'UDPStopStart'`; `other`: `-run '^TestLB' -skip
+  'UDP'`), each with its list of expected tests, `-count=1`, `LB_UDP_REQUIRE_IPVS=1` and a `modprobe ip_vs` that
+  fails the job; the four guest images are built in each shard and only `other` writes their cache on `main`. New
+  job `go-platform`: the three commands of `internal/platform/project` and `admin`, unchanged. Every job has
+  `timeout-minutes` of 20 or less; the long Go commands stop at `-timeout 17m`. A `concurrency` group per pull
+  request with `cancel-in-progress` for `pull_request` only; any other run is a group of its own.
+- `.github/workflows/docker.yml`: the same `concurrency` group.
+- `test/integration/lb_{appliance,guest,keepalived,lone,tls,udp,udp_before_listener,udp_changes,udp_stop_start}_test.go`:
+  build constraint `integration && guest`; `lb_guest_test.go` holds the guests' helpers and no test.
+- `.github/scripts/go_test_report.py` (new): reads `go test -json`, prints a failed test with its output when it
+  ends, the package lines, the 20 slowest tests by wall time and the passed tests and skipped tests and subtests;
+  exits 1 on a failure, when no test passed, or when a test of `--expect` did not pass or a subtest of it skipped.
+- `.github/scripts/tests/test_go_test_split.py` (new, job `installer`): guest files hold only `TestLB` tests and sit
+  in `test/integration`; every guest test matches exactly one shard and is on that shard's list; `go-guest` requires
+  IPVS; every `go test` goes through the report script under `pipefail`; budgets; cancel only on pull requests; the
+  report script's failures.
+- `Makefile` (`test-integration` with `-tags=integration,guest`), `CONTRIBUTING.md`, `README.md`,
+  `docs/ci-release.md` ("The Go test jobs").
 
-**What changed:** no component or container. The relation "API to Proxmox VE" gains a rule for the cluster's firewall
-file, and the admin API gains one read.
+**Why:** a pull request round waited about 41 minutes for one job, 30 of them nine tests that ran one after the other;
+three jobs side by side bring a round to the longest of them. The guards are there because a split can make a job
+green with nothing tested: a `-run` / `-skip` pair that matches nothing passes with "no tests to run", and the UDP
+tests skipped when the runner had no IPVS (the old step only warned). The 20-minute budget stops the suite from
+growing back unnoticed; it is met by another shard, never by fewer cycles of a race test (the 120 cycles of
+`TestLBApplianceUDPStopStart` are the evidence for the fix of #477). Superseded pull request runs held runners that
+the five parallel jobs now need.
 
-- `pve.Client.do` (`internal/cloud/pve/client.go`): every write under `/cluster/firewall/` (groups, their rules, the
-  cluster's rules, IP sets, aliases, options) waits for the provider's one writer slot (`clusterFirewallLocks`, per
-  endpoint list, per API process), whoever sends it: the tenant handlers, the isolation and sandbox writers, the
-  worker firewall, and later the member sets. A `500` whose reason is Proxmox's own lock timeout is sent again (three
-  tries, a second apart); then `pve.ErrFirewallBusy`, a `ConflictError` ("try again", `409` for a tenant). The
-  security group create maps it like the other group writes (it answered `502`).
-- `pve.Service.FirewallFileLines` and `GET /api/v1/admin/service/{id}/firewall-size` (`admin:service:read`): the rules
-  and set entries of the whole file, read live; the admin provider page's Quota tab shows it with a warning above
-  `pve.FirewallFileWarnLines` (5,000).
-- `SecurityGroupSyncProvider.Group`: after a rule add, edit or delete the handler reads back that group alone.
-- Tests: unit `TestClusterFirewallWritesGoOneAtATime`, `TestClusterFirewallLockTimeoutIsTriedAgain`,
-  `TestFirewallFileLinesCountsTheWholeFile`; integration `TestSecurityGroupWriteMeetsAFirewallLockTimeout`,
-  `TestSecurityGroupRuleWriteRereadsOnlyItsGroup`, `TestAdminFirewallFileSize`; admin mock e2e (two Quota tab tests
-  in `provider-connection.spec.ts`).
+**Diagrams updated:** none (no element changed).
 
-**Why:** the firewall spike of v0.14.0 (V8) measured that every write and every node's cycle costs in proportion to
-the file's size, and that four writers at once make Proxmox time out its lock. The per-project lock of the limits
-does not keep two projects apart. The limits stay at 10 and 100.
+## 2026-12-02: a server rebuild holds the project's lease (#616, refs #595, no new element)
 
-**Diagrams updated:** none; no element of C1 to C3 moves.
+**What changed:** no container, component or relation. `pve.Service.RebuildServer` (`internal/cloud/pve/write.go`)
+takes the project's holder lease (`beginHolders`) at its start, as `ResizeServer` does, and releases it after the
+donor VM is destroyed. After the donor clone it reads the server's config again and answers `409` (donor destroyed,
+nothing changed on the server) when the SMBIOS UUID or the `pc-c-` created stamp differs from the config read at
+the start.
 
-## 2026-11-30: a project's security groups and rules are limited (project API, no new element)
+**Why:** a server delete (`RetireServer`, under the same lease) could run during the donor clone, which takes
+minutes. PVE could then give the freed vmid to a new VM, possibly another project's, and the rebuild's stop, detach,
+disk move and unused-disk delete acted on that VM: its boot disk destroyed, the VM left stopped.
 
-**What changed:** no component, container or route. One relation gains a step: "Project API to Proxmox VE" for a
-tenant's security group create, `ADD_RULE` and `UPDATE_RULE` now reads the project's groups and their rule lists
-before the write.
+**Diagrams updated:** `c4-code.md`, the volume safety table: a row for `RebuildServer`.
 
-- `Handler.securityGroupLimited` (`internal/platform/project/cloud_quota_pve.go`): the count
-  (`pve.Service.SecurityGroupUsage`, read from Proxmox, not from the cache rows) and the write run under a PostgreSQL
-  advisory lock per project and provider (`cloud.Repo.DB`, `pgdoc.WithAdvisoryLock`). Over the limit: `409`, nothing
-  written. Count or lock not to be had: `503`. An edit (`UPDATE_RULE`) is allowed at the limit and refused above it.
-- `ExternalService.SecurityGroupLimit` and `SecurityGroupQuotaKeys` (`internal/platform/externalservice/proxmox.go`):
-  `securityGroups` and `securityGroupRules` in the project's quota and the provider's default quota, each key by
-  itself, built-in 10 and 100, never unlimited. `hasPVEQuota` ignores the two keys, so a project holding only them
-  keeps the provider's default for the rest. The admin quota route validates them; both admin quota forms and the
-  two MCP tools name them.
-- Not counted and never refused: what the platform makes through `pve.Service` (a project's `default` group, a
-  cluster's `k8s-<id>` group, and their rules). A rule a tenant adds to one of those groups is counted with that
-  group's rules.
-- `sgText`: a group's name (64 characters) and a rule's description (255) are one line without control characters
-  before they become a comment in Proxmox.
-- `SecurityGroupSyncProvider.List` returns the error of a rule list it could not read. It stored the group with no
-  rules.
-- Tests: integration `TestSecurityGroupLimit*`, `TestSecurityGroupTextCannotBreakTheSharedFile`,
-  `TestSecurityGroupSyncKeepsRulesOnAFailedRead` (PostgreSQL and a fake Proxmox); unit `TestSecurityGroupLimit`,
-  `TestPVEQuotaLimits`, `TestValidateProjectQuota`.
-- `docs/api.md`, `docs/cloud-integration.md`, the admin guide "Connecting a Proxmox VE Cluster".
+## 2026-12-02: an organization re-pointed at another billing profile settles its projects (#609, no new element)
 
-**Why:** every project's groups and rules are kept in the one firewall file of the Proxmox cluster, and nothing
-bounded what one project wrote into it. This is the first change of the firewall work of v0.14.0, ahead of rules that
-name a group, which add more to that file. The limits are on by default because a limit that is off protects nobody.
-The size test on the lab kept the numbers (entry above).
+**What changed:** no container, component or relation. Inside `billingjob` the settlement of a project move
+(`MoveProject`) became `settleMove`, and `MoveOrganization` runs it for every project of an organization with no
+profile of its own, in the transaction of the organization's write. `project.Handler.MoveOrganizationBilling` applies
+the hold of a project move to each of them first (onto a `NEW` or `SUSPENDED` profile, or none: `409` while one holds
+anything billable, an `ENABLED` one holding nothing is disabled in the write). The operator's
+`PUT /api/v1/admin/organizations/{id}` (`admin/organization.go`) and the Admin API's
+`PUT /admin-api/v1/organizations/{id}` (`adminapi/organizations.go`) write `billingProfileId` through it, and so does
+the Admin API's `POST /admin-api/v1/billing_profiles` (`adminapi/billingprofiles.go`) when it re-points an organization
+that exists at the profile it makes (a refusal removes that profile again); `cmd/api/main.go` wires it, with the charge
+job's move under native billing only, as for a project. `MoveOrganization` lists the projects before the write, as
+`MoveProject` reads its project, so a project the hold disables is still charged up to the move on the profile left.
 
-**Diagrams updated:** none; no element of C1 to C3 moves.
+**Why:** both handlers re-pointed `organization.billingProfileId` with a plain write. That moves every org-paid project
+without going through the charge job: the profile joined opened each item at the start of the month (or the
+resource's creation) and billed the month to date a second time, and the profile left never billed the hour in
+progress. Reproduced with the integration fixture: profile A billed hours 8 and 9, the organization moved to B at
+10:20, and after the 11:00 pass A had billed 2 hours and B 3 (hours 8 and 9 again).
+
+**Diagrams updated:** `c4-code.md`, the billing job table: a row for `MoveProject`, `MoveOrganization` and
+`settleMove`.
+
+## 2026-12-02: the customer console sends an Idempotency-Key with a server create (#607, closes #594, no new element)
+
+**What changed:** no container, component or relation. In the key flow "create server" the call of `web/client`
+(`CreateServerPage.tsx`) now carries an `Idempotency-Key`: one per submission, kept with the JSON of the body it was
+sent with, reused while the form is unchanged and replaced when the form changes or a create succeeds. The key comes
+from `crypto.randomUUID`, or from `crypto.getRandomValues` where the console has no secure context (plain HTTP with
+`PROXCLOUD_ALLOW_INSECURE_AUTH=true`). A `409` with `Retry-After` (the key's first request still runs) takes the
+console to Servers instead of an error; a replay is a success. `ApiError` (`lib/api.ts`) keeps the answer's headers
+so the page can read `Retry-After`, and the API's CORS middleware (`internal/server/server.go`) names `Retry-After`
+and `Idempotency-Replayed` in `Access-Control-Expose-Headers`: the console runs on another host than the API, and
+without it the browser hides `Retry-After` from the page.
+
+**Why:** a server create runs inside its request (about 40 s on the lab, up to 15 minutes). A proxy or browser
+timeout showed an error while the build went on, and pressing Create again built and billed a second server. The API
+side of the key shipped in the entry of 2026-12-01 below; the console did not send it.
+
+**Diagrams updated:** `c4-code.md`, Sequence (a) create server: the first call names the key, and the two answers
+of a key already seen (`409` while it runs, the replay once it succeeded).
+
+## 2026-12-02: the platform BOM pins sandbox chart 0.2.2 (no new element)
+
+**What changed:** no component, container, route or relation. The component `sandbox` of the platform BOM
+(`deploy/platform/platform-bom.yaml`) moves from chart `proxcloud-sandbox` 0.2.1 to 0.2.2, by the digest its tag
+`proxcloud-sandbox-v0.2.2` published (`sha256:7888b58a...4993a`), with `upgradeFrom: ["0.1.0", "0.2.1"]`. A
+platform of 0.12.0 moves 0.1.0 to 0.2.2 as before; a platform of the candidate 0.13.0-rc.1 moves 0.2.1 to 0.2.2,
+which changes the image of sandbox-proxy and nothing else, so its replicas (which drain) are replaced once.
+
+**Why:** the entry below reaches a platform only through the BOM. Without 0.2.1 in `upgradeFrom` the upgrade of a
+site that installed 0.13.0-rc.1 would be refused at the sandbox row.
+
+**Diagrams updated:** `c2-containers.md`: the sandbox chart's label (0.2.2, pinned by the BOM) and row (0.2.1 pinned
+by 0.13.0-rc.1, 0.2.2 published and pinned from 0.13.0).
+
+## 2026-12-02: chart `proxcloud-sandbox` 0.2.2 pins the proxy build that holds a restarting instance's requests (no new element)
+
+**What changed:** no component, container, route or relation. `images.proxy` of chart `proxcloud-sandbox`
+(`values.yaml`, the four goldens) moves from the build of `main` `6948c22a` to the build of `main` `72b8c7a8`
+(`dev-72b8c7a`, by digest), and the chart's version from 0.2.1 to 0.2.2. Nothing else of the chart changes. 0.2.2
+is not published, and the platform BOM still pins 0.2.1.
+
+**Why:** the entry below ("sandbox-proxy holds a request while a function's only instance restarts") reaches a site
+only through the image the chart pins. 0.2.1 is published, so the new pin takes a new chart version.
+
+**Diagrams updated:** `c2-containers.md`, the sandbox chart row (0.2.2 not published yet). The C2 chart label still
+names 0.2.1, the version the BOM pins.
+
+## 2026-12-02: the tests of the load balancer's own install need no mirror (#605, test harness, no new element)
+
+**What changed:** no container, component, relation or behaviour of the product.
+
+- `test/integration/images/{debian-trixie,ubuntu-26.04}.Dockerfile`: a second target, `install`, from the same
+  pinned base: systemd, procps and sshd installed; HAProxy, socat, keepalived, iproute2 and nftables downloaded into
+  apt's cache and not installed, with the package lists kept and `docker-clean` removed (it empties the cache at
+  every `apt-get update`). The default target is unchanged.
+- `test/integration/lb_guest_test.go`: `lbInstallGuest` takes the image from `LB_TEST_INSTALL_IMAGE_DEBIAN` /
+  `LB_TEST_INSTALL_IMAGE_UBUNTU`, the plain image when unset; the failures of an install that needs the mirror say
+  `package mirror`.
+- `test/integration/lb_appliance_test.go`: `TestLBApplianceServesWhatIsRecorded` and
+  `TestLBSingleApplianceInstalls` run on that image. The pair test no longer runs `apt-get install openssh-server`
+  itself (sshd is in the image; `lbInit` installs it on the plain one) and fails when the image already has what
+  the pair's install line installs. The single appliance's test no longer asks the mirror probe to say nothing
+  after an install, only that every error it reports be a fetch from the mirror.
+- `.github/workflows/test.yml` (`go-test`): builds the two `install` images (scopes `lb-test-install-*`, written by
+  `main` only) and names them to the integration step. `docs/ci-release.md`, `CONTRIBUTING.md`.
+
+**Why:** CI run 46674480287 (v0.13.0-rc.2 preparation): during an outage of Ubuntu's archive the pair test's own
+`apt-get`, its output thrown away, installed nothing, and the test failed with `Unit ssh.service not found`, a
+mirror outage read as a test failure. The product's install lines stay the subject of the two tests and still run
+`apt-get` in the guest; when the mirror does not answer, apt takes the packages from the image.
+
+**Diagrams updated:** none. C2's CI row names `test.yml` and no image of it.
+
+## 2026-12-01: a function's wake does not wait for the release gates; a floor's lowering dates the idle stop (no new element)
+
+**What changed:** no container, component or relation. Inside the portal's function rows: the wake route's usage
+gate answers from an expired release-gate verdict that held and checks the gates again in a goroutine of the same
+API process (`wakeReleaseGate`, one check per provider, bounded at 30 s); every other caller still waits for a fresh
+verdict. The function record gains `floorLoweredAt`, written by the tenant's `PATCH` that lowers `minInstances` and
+by the operator's save of a sandbox provider that lowers its floor (the admin handler calls the project handler's
+`LowerFunctionFloors` after the save is stored, wired in `cmd/api`); the reaper never dates an idle stop before it.
+
+**Why:** the v0.13.0-rc.1 drill's F2-a (every wake after an idle minute ran the gates on the request: 1.85 s of a
+6.9 s cold start) and F2-b (a function its floor held was recorded as stopped at its last activity plus its idle
+time once the floor was lowered, 40 minutes before the instance stopped).
+
+**Diagrams updated:** `c3-components.md`, the "Functions, portal side" row (the wake's gate, the reaper's date);
+`c4-code.md`, C4.5's usage-gate table (`wakeReleaseGate`). No element or relation is added.
+
+## 2026-12-01: sandbox-proxy holds a request while a function's only instance restarts (no new element)
+
+**What changed:** no container, component or relation. Inside `sandbox-proxy`'s function mode (C3, the sandbox
+proxy row) a request whose dial to an instance is refused still goes to another listed instance at once, once;
+otherwise it now waits as a request for a start does, in a place within the held bounds (100 per function, 1000 per
+replica) and the 50 s wait, and dials the instance again every 100 ms, instead of answering `502`. The proxy's reads
+of the cluster are unchanged (one pod list after a request's first refusal, none per later dial).
+
+**Why:** the v0.13.0-rc.1 drill's F3-a: after a single-instance function's process died, every request of the next
+1.3 s got `502`, because the one retry dialed the same address the cluster still listed as ready.
+
+**Diagrams updated:** `c3-components.md`, the sandbox proxy row (the refused-dial hold). No element or relation is
+added. The change reaches a site with the chart `proxcloud-sandbox` that pins the proxy build carrying it (0.2.2).
+
+## 2026-12-01: request limits, idempotent creates and an ordered shutdown in the API (one component row)
+
+**What changed:** no container and no relation. The API router's chain gains a body cap before authentication and
+a per-principal rate limit for mutating requests after it (`internal/server/limits.go`); a cloud create takes an
+`Idempotency-Key` (a new collection, `cloudIdempotency`, in the same PostgreSQL). The process stops in order:
+readiness down, a delay, then one budget in which the listeners drain and the scheduler stops, the management
+listener last. A scheduled job's run has a deadline (its lock's ceiling less a margin) and ends with the process;
+the locks' clock is the database's. The primary pool has explicit bounds. An object download is streamed.
+
+**Why:** the provisioning audit's findings H2, H3, M3, M4, M5, M6 and L4: creates were not safe to retry, bodies
+and write rates had no bound, a stopping pod cut creates after 15 seconds while still ready, and a scheduled job
+ran without a deadline under a lock that could run out.
+
+**Diagrams updated:** `c3-components.md`, C3a: the row "Request limits" in the component table. No diagram element
+or relation is added: the limits are steps of the existing path from the request to `Enforce` and the handlers.
+
+## 2026-12-01: a server create that does not finish leaves no server (no new element)
+
+**What changed:** no container, component or relation. The create-server flow changes inside `pve.Service`, the
+project handlers and the services sync: the clone is made under a build name (`pc-build-<unix>-<nonce>`) and gets
+its own name in the last config write before the start; while it has the build name the sync writes no row for it,
+`ResolveVM` refuses it, and `RemoveStaleBuilds` (services sync, per project) destroys it after 25 minutes and frees
+its address. The quota gate of a create becomes a reservation under a per-project advisory lock (a new collection,
+`pveQuotaReservation`, in the same PostgreSQL). A pool VM without the `proxcloud` tag gets a row only if it already
+has one. `WaitTask` retries a status poll that failed in passing, and a clone whose wait fails is rolled back.
+
+**Why:** the provisioning audit's findings C1, C2, H1 and M2: a create runs inside one API request, and one that a
+pod restart interrupted left a half-built VM that the sync adopted as a billable, startable server; parallel
+creates all passed the same quota. This is containment; a durable create job is a later change.
+
+**Diagrams updated:** `c4-code.md`, sequence (a) create server: the reservation, the build name, the clone's
+rollback, the grow that fails the create, the naming step, the reservation's release and the sync's sweep. No element
+or relation is added.
+
+## 2026-12-01: every stop of a function's start that never served is void (no new element)
+
+**What changed:** no container, component or relation. Inside the functions component (C3, portal side) the rule
+that a running interval without `readyAt` ends as void moved from two callers (the deploy sync, a failed first
+deployment) to the one writer of the instance count (`writeInstances`), so it holds for the reaper's idle stop, a
+suspend, a delete and a project's deletion too. The stop paths call the cluster's read of a Deployment one more time
+(`stampIfServing`, before the instances are taken down) when nobody has stamped the interval yet: the existing
+relation of the portal's sandbox identity to the function namespace, a read.
+
+**Why:** the v0.13.0-rc.1 drill's must-fix F4-a: a start that could not be placed, woken by a single caller just after
+the sync's run at second 20, idled out and was stopped by the reaper before the sync's second look, and that stop was
+billed (two minutes each, 6 of 12 runs). Rule K20 of the functions plan: a start that never served bills nothing.
+
+**Diagrams updated:** `c3-components.md`, the functions row (the void rule and `stampIfServing`). No element or
+relation is added.
+
+## 2026-11-30: the platform BOM pins the sandbox chart with the function objects (no new element)
+
+**What changed:** no container, component or relation. The platform bill of materials
+(`deploy/platform/platform-bom.yaml`) moves the component `sandbox` from chart `proxcloud-sandbox` 0.1.0 to 0.2.1,
+with `upgradeFrom: ["0.1.0"]`. With it the relations this log already describes for functions can exist on a site:
+`sandbox-proxy` calling the API's function routes with the function wake token, and the portal's sandbox identity
+writing in `fn-*` namespaces. They exist only on a platform whose install settings tick functions (placement
+`shared` only) and whose sandbox provider then switches its functions block on; the upgrade that moves the chart
+creates none of them and replaces `sandbox-proxy`'s replicas once.
+
+**Why:** PR C1 of the v0.13.0 plan, the switch: every part of functions was merged dark behind this pin. The chart is
+0.2.1 and not 0.2.0 because the lab spike found that every rollout of the proxy cut every open stream (S1-a); 0.2.1
+drains.
+
+**Diagrams updated:** `c2-containers.md`: the label of the chart `proxcloud-sandbox` ("0.2.1, pinned by the BOM"),
+the chart's row in the container table (which version the BOM pins), the row of `sandbox-proxy` to the function
+routes (a platform run mints the token once the settings tick functions), and the row of the portal's sandbox
+identity in a function namespace, from Planned to Implemented (not run on a lab). No element or relation is added.
+
+## 2026-11-30: functions in the operator console (web/admin, no new element)
+
+**What changed:** no container, component or relation. The operator console (`web/admin`) gains the Functions box
+under Sandboxes in the managed-services settings (shared placement only), a Functions group on the sandbox provider's
+page, the function gates apart from the release gates, and a project's function quota. It calls routes the API
+already has: `PUT /admin/platform/installations/{id}` (`spec.sandbox.functions`), `PUT /admin/service/{id}`
+(`config.sandbox.functions`), `POST /admin/service/{id}/sandbox/release-check`, `GET
+/admin/platform/installations/{id}` (read by the provider page for `status.sandbox.functions`) and `PUT
+/admin/project/{id}/function-quota`.
+
+**Why:** PR B5 (#511) of the v0.13.0 plan: the operator needs these three places to run functions. Its texts follow
+the API on `main` (#512, #518): sandboxes off with function records allowed, the portal URL rule, the refusal codes
+`functions_block_on` and `functions_exist`, the gate row names, and functions refused with placement `separate`.
+
+**Diagrams updated:** none (no element or relation changes).
+
+## 2026-11-30: an off of shared deletes the projects' function namespaces (platform runs, no new element)
+
+**What changed:** no new container, component or relation. Component "Platform runs":
+`sandboxProjectNamespacesGone` (`internal/platformlife/sandbox_off.go`) deletes, in an off of placement `shared`,
+the provider's `fn-<project>` namespaces beside its `sb-<project>` ones, on the relation it already used (the
+platform's own identity to the platform cluster), selected by the same labels and the name rule.
+
+**Why:** fix P2 of the v0.13.0 plan. The function namespaces were left on the platform cluster after the off, and
+with functions off the sandbox chart's policy refuses the portal's identity any write in `fn-*`, so nothing could
+remove them later. The order "end every running interval, then delete" is unchanged.
+
+**Diagrams updated:** none (no element or relation changes).
+
+## 2026-11-30: a suspended function is not deployed, a rollback and the function quota are bounded (functions, no new element)
+
+**What changed:** no component, container, route or relation.
+
+- `Handler.startDeployment` (`internal/platform/project/cloud_function_deploy.go`): the rollout claim also requires
+  the record not suspended; a lost claim on a suspended function is `errFunctionSuspended` (`409`). A deploying
+  `PATCH` and a rollback of a suspended function are refused there.
+- `Handler.functionAction` (`internal/platform/project/cloud_function.go`): a suspend writes its record only while
+  no rollout is claimed (`deployingId` absent in the write's filter).
+- `Handler.functionRollback`: the deployment's size is checked against the provider's limits of today with
+  `function.CheckSize` (`internal/cloud/function/function.go`, split out of `Spec.Validate`).
+- `sandbox.MaxFunctionQuota` (`internal/cloud/sandbox/config.go`) caps each number of a function quota:
+  `normalizeFunctionQuota` (`internal/platform/admin/projectquota.go`) refuses a project's above it (`400`), and
+  `FunctionsConfig.Validate` a provider's `projectQuota` above it.
+- Tests: `TestFunctionSuspendedDeploysNothing`, `TestFunctionRollbackHeldToTodaysLimits` (integration),
+  `TestFunctionHTTPError`, `TestNormalizeFunctionQuota`, `TestFunctionsConfig`.
+- `docs/managed-functions.md` (the route table, rollback, Quota), `docs/api.md` (function quota).
+
+**Why:** findings F1, F3 and F4 of the review of #513. A rollout at zero instances finishes at once, so a deployment or
+rollback of a suspended function became the serving one without running. The guard sits in the claim that every
+rollout takes, and the suspend's write takes the same record condition from the other side, so the two never cross.
+A rollback skipped the per-function size check an update makes. A quota of more than about 9.2e15 vCPUs overflowed
+the quota check.
+
+**Diagrams updated:** none (no element of C1 to C3 moves).
 
 ## 2026-11-30: only a platform run stores a function wake token (admin API, no new element)
 

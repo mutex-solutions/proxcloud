@@ -37,9 +37,9 @@ export function LoginPage() {
   return (
     <main className="flex min-h-screen w-full gap-3 bg-background p-3 text-foreground md:gap-5 md:p-5">
       {/* Brand visual — dropped below lg */}
-      <div className="relative hidden overflow-hidden rounded-2xl border lg:block lg:w-[55%] xl:w-[58%]">
-        <div aria-hidden className="h-full w-full bg-linear-to-br from-primary/40 via-background to-background" />
-        <div className="absolute bottom-5 left-5 flex items-center gap-2 rounded-full bg-black/40 px-3 py-1.5 backdrop-blur">
+      <div className="relative hidden overflow-hidden border lg:block lg:w-[55%] xl:w-[58%]">
+        <div aria-hidden className="h-full w-full bg-muted" />
+        <div className="absolute bottom-5 left-5 flex items-center gap-2 bg-black/70 px-3 py-1.5">
           <span className="status-dot status-dot-ok" />
           <span className="font-mono text-[11px] uppercase tracking-[0.05em] text-white/80">
             All regions operational
@@ -52,7 +52,7 @@ export function LoginPage() {
         <div className="flex w-full max-w-md flex-col items-center gap-10 text-center">
           <div className="flex items-center gap-2.5">
             <img src="/brand/logo.svg" alt="ProxCloud" className="h-6 w-auto" />
-            <span className="text-eyebrow rounded border px-1.5 py-0.5">console</span>
+            <span className="text-eyebrow border px-1.5 py-0.5">console</span>
           </div>
 
           <div className="flex flex-col gap-4">

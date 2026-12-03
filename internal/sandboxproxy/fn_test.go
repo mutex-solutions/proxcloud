@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -255,13 +256,18 @@ func fnRollout(t *testing.T, old, next http.Handler) (s *httptest.Server, replac
 		return []string{fmt.Sprintf("127.0.0.1:%d", oldPort)}, nil
 	}
 	var lookups atomic.Int32
-	s, _ = fnServer(t, fnLookup(oldPort, &lookups), pods, NewWaker("http://127.0.0.1:1", "tok"))
+	// The function's places among the held are all taken: a request that waited for an instance
+	// would be answered 503 at once, so an answer from an instance shows that it did not wait.
+	held := &fnHeld{per: map[string]int{fnA: heldPerFunction}, all: heldPerFunction}
+	s = httptest.NewServer(functionHandler(fnDom, fnLookup(oldPort, &lookups), pods, NewWaker("http://127.0.0.1:1", "tok"), NewActivity(), held, quiet))
+	t.Cleanup(s.Close)
 	return s, func() { oldSrv.Close(); replaced.Store(true) }, lists
 }
 
 // An instance that stops while its address is still cached (a rollout stops the old pod as soon
 // as the new one is ready) must not cost the client a 502: nothing was sent to it, so the request
-// goes to the instance the cluster lists now, body and all.
+// goes to the instance the cluster lists now, body and all, at once: it does not wait as a request
+// whose only instance refuses does (fnRollout leaves it no place to wait in).
 func TestFnRetriesOnAnotherInstanceWhenTheCachedOneIsGone(t *testing.T) {
 	for _, method := range []string{"GET", "POST"} {
 		t.Run(method, func(t *testing.T) {
@@ -355,7 +361,9 @@ func TestFnDoesNotRetryARequestThatWasSent(t *testing.T) {
 // the Body of the request it handed out: the proxy must leave that one alone.
 func TestFnUnreadBodyIsNotTheNextRequest(t *testing.T) {
 	var lookups atomic.Int32
-	s, _ := fnServer(t, fnLookup(closedPort, &lookups), fnLocal, NewWaker("http://127.0.0.1:1", "tok"))
+	wk := NewWaker("http://127.0.0.1:1", "tok")
+	wk.Wait = 200 * time.Millisecond // the instance refuses: waited for that long, then 502
+	s, _ := fnServer(t, fnLookup(closedPort, &lookups), fnLocal, wk)
 	c, err := net.Dial("tcp", s.Listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
@@ -379,21 +387,161 @@ func TestFnUnreadBodyIsNotTheNextRequest(t *testing.T) {
 	}
 }
 
-// One retry, not a loop: when the instance listed after the failure is unreachable too, the
-// answer is the 502.
-func TestFnRetriesOnlyOnce(t *testing.T) {
+// Instances that refuse to the end: the request is waited for as for a start, up to the Waker's
+// Wait, and then answered 502; with two listed, the second is tried at once and then both in turn.
+// Between two dials it waits fnPoll in a place among the held (sampled: the place is taken nearly
+// all the time, not dialed in a loop), and gives the place back at the end. The dials cost the
+// cluster no LIST each: the cached list, and one after the first refusal.
+func TestFnRefusingInstanceIs502AfterTheWait(t *testing.T) {
+	// Nothing listens on either (ports 1 and 3 of 127.0.0.1, as closedPort).
+	for _, addrs := range [][]string{{"127.0.0.1:1"}, {"127.0.0.1:1", "127.0.0.1:3"}} {
+		t.Run(fmt.Sprint(len(addrs)), func(t *testing.T) {
+			var lookups, lists atomic.Int32
+			pods := func(context.Context, Fn) ([]string, error) {
+				lists.Add(1)
+				return addrs, nil
+			}
+			wk := NewWaker("http://127.0.0.1:1", "tok")
+			wk.Wait = 600 * time.Millisecond
+			held := &fnHeld{}
+			s := httptest.NewServer(functionHandler(fnDom, fnLookup(closedPort, &lookups), pods, wk, NewActivity(), held, quiet))
+			defer s.Close()
+			places := func() int {
+				held.mu.Lock()
+				defer held.mu.Unlock()
+				return held.all
+			}
+			done := make(chan struct{})
+			var samples, holding int
+			go func() {
+				defer close(done)
+				for start := time.Now(); time.Since(start) < wk.Wait-fnPoll; time.Sleep(5 * time.Millisecond) {
+					if samples++; places() == 1 {
+						holding++
+					}
+				}
+			}()
+			start := time.Now()
+			code, body := get(t, s, fnHostA+"."+fnDom, "/", nil)
+			if took := time.Since(start); code != 502 || !strings.Contains(body, "not reachable") || took < wk.Wait || took > wk.Wait+fnPoll+time.Second {
+				t.Fatalf("%d %s after %s, want 502 after the wait (%s)", code, body, took, wk.Wait)
+			}
+			<-done
+			if holding*10 < samples*8 || places() != 0 {
+				t.Fatalf("a place taken in %d of %d samples (want 80%% or more), %d after the answer", holding, samples, places())
+			}
+			if lists.Load() != 2 {
+				t.Fatalf("pod lists = %d, want 2", lists.Load())
+			}
+		})
+	}
+}
+
+// flakyInstance is a function's only instance on an address that stays the same: down stops it the
+// way its process dies (its connections close, its port refuses), up starts it there again, as the
+// kubelet restarts a container in its pod. The port is below the ephemeral range: no listener on
+// port 0 and no outgoing connection is given it while the instance is down.
+func flakyInstance(t *testing.T, h http.Handler) (port int, down, up func()) {
+	t.Helper()
+	var srv *http.Server
+	listen := func() error {
+		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err != nil {
+			return err
+		}
+		srv = &http.Server{Handler: h}
+		go srv.Serve(l)
+		return nil
+	}
+	for i := 0; ; i++ {
+		if port = 20000 + rand.IntN(10000); listen() == nil {
+			break
+		} else if i > 100 {
+			t.Fatal("no free port")
+		}
+	}
+	t.Cleanup(func() { srv.Close() })
+	return port, func() { srv.Close() }, func() {
+		if err := listen(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The rc.1 drill's F3-a: a function's only instance stops (its process dies, the kubelet restarts
+// it in the same pod) while the cluster still lists it as ready. 10 times, beside 20 requests
+// spread over the second it is down, GETs and POSTs: every one is held and served once it is
+// back, with its body, none answered 502 (before: every one, at once); each within fnPoll of
+// its return, plus a margin; and the dials of the waiting requests cost the cluster no LIST
+// each (at most one per request, after its first refusal).
+func TestFnHoldsForTheOnlyInstanceWhileItRestarts(t *testing.T) {
+	port, down, up := flakyInstance(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		w.Header().Set("Connection", "close") // no kept-alive connection to find closed: every request dials
+		_, _ = fmt.Fprintf(w, "%s:%s", r.Method, b)
+	}))
 	var lookups, lists atomic.Int32
 	pods := func(_ context.Context, f Fn) ([]string, error) {
 		lists.Add(1)
-		return fnAddr(f), nil
+		return fnAddr(f), nil // the kubelet has not seen the crash yet
 	}
-	s, _ := fnServer(t, fnLookup(closedPort, &lookups), pods, NewWaker("http://127.0.0.1:1", "tok"))
-	if code, body := get(t, s, fnHostA+"."+fnDom, "/", nil); code != 502 || !strings.Contains(body, "not reachable") {
-		t.Fatalf("%d %s", code, body)
+	s, _ := fnServer(t, fnLookup(port, &lookups), pods, NewWaker("http://127.0.0.1:1", "tok"))
+	call := func(i int) (code int, body, want string) {
+		method, payload := "GET", ""
+		if i%2 == 1 {
+			method, payload = "POST", fmt.Sprintf("payload-%d", i)
+		}
+		req, _ := http.NewRequest(method, s.URL, strings.NewReader(payload))
+		req.Host = fnHostA + "." + fnDom
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return 0, err.Error(), ""
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return res.StatusCode, string(b), method + ":" + payload
 	}
-	if lists.Load() != 2 {
-		t.Fatalf("pod lists = %d, want 2", lists.Load())
+	if code, body, want := call(1); code != 200 || body != want {
+		t.Fatalf("before the crash: %d %s", code, body)
 	}
+	const kills, requests, downFor = 10, 20, time.Second
+	var served, failed atomic.Int32
+	var latest time.Duration
+	for range kills {
+		down()
+		var wg sync.WaitGroup
+		done := make([]time.Time, requests)
+		for i := range requests {
+			wg.Go(func() {
+				time.Sleep(time.Duration(i) * downFor / requests)
+				code, body, want := call(i)
+				if done[i] = time.Now(); code != 200 || body != want {
+					failed.Add(1)
+					t.Errorf("request %d: %d %s, want 200 %s", i, code, body, want)
+					return
+				}
+				served.Add(1)
+			})
+		}
+		time.Sleep(downFor)
+		upAt := time.Now()
+		up()
+		wg.Wait()
+		for i, d := range done {
+			late := d.Sub(upAt)
+			if late > fnPoll+500*time.Millisecond {
+				t.Errorf("request %d answered %s after the instance was back", i, late)
+			}
+			latest = max(latest, late)
+		}
+	}
+	if served.Load() != kills*requests || failed.Load() != 0 {
+		t.Fatalf("%d served, %d failed of %d", served.Load(), failed.Load(), kills*requests)
+	}
+	if n := lists.Load(); n > 1+kills*(requests+1) {
+		t.Fatalf("pod lists = %d for %d requests held, want at most %d", n, kills*requests, 1+kills*(requests+1))
+	}
+	t.Logf("%d of %d served; the last %s after its instance was back; %d pod lists", served.Load(), kills*requests, latest, lists.Load())
 }
 
 // activityAPI fakes the activity route: it records the ids of every report (and "partial" after

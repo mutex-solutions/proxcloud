@@ -66,11 +66,24 @@ job's ShedLock, runs `Fn` only if it acquired, and releases honoring
 func (s *Scheduler) RunLocked(ctx, name, atMostFor, atLeastFor, now, fn) (bool, error) {
     ok, err := s.lock.Lock(ctx, name, atMostFor, now)
     if err != nil || !ok { return false, err }   // a fleet-mate holds it -> skip
-    defer s.lock.Unlock(ctx, name, atLeastFor, now, time.Now().UTC())
-    fn(ctx)
+    defer s.lock.Unlock(context.WithoutCancel(ctx), name, atLeastFor, now, s.lock.Now(ctx))
+    runCtx, cancel := context.WithTimeout(ctx, runTimeout(atMostFor))
+    defer cancel()
+    fn(runCtx)
     return true, nil
 }
 ```
+
+**A run has a deadline.** `fn` gets a context that ends at `atMostFor` less a margin (10 seconds, or a tenth of
+`atMostFor` when that is less): past `atMostFor` the lock is anyone's and a second pod would start the same job
+beside this one. A run that is cut off logs `scheduled job hit its time limit and was cancelled` with the job's
+name; what it did not get to waits for its next run. Before, a run had no deadline and ran on under a lock it no
+longer held. The same context ends when the process is told to stop (`Scheduler.Shutdown`: running jobs get 30
+seconds, then they are cancelled). The lock is released on a context of its own, so a run that was cut still frees
+it.
+
+The services sync also bounds each project (`PROXCLOUD_JOBS_SYNC_PROJECT_TIMEOUT`, 5 minutes) and starts its walk
+one project further at every run, so the projects a short run leaves out are the first of the next.
 
 `RunLocked` is exported with an injected `now` so the lock guard is
 deterministically testable without waiting on the cron clock.
@@ -102,6 +115,11 @@ WHERE ("shedLock".doc->>'lockUntil')::timestamptz <= now;
 - If a live lock is held (`lockUntil > now`), the `WHERE` guard fails, zero rows
   are affected → **not acquired** (returns `false`, no error).
 
+**The clock is the database's.** The `now` a caller passes comes from `ShedLock.Now`: the pod's clock plus the
+difference to the database's `clock_timestamp()`, measured once a minute and shared by every lock of the process.
+Two pods whose own clocks differ no longer disagree on when a lock ends. A database that cannot be asked leaves
+the last difference in place (zero at first).
+
 `atMostFor` (ShedLock's `lockAtMostFor`) is the **safety ceiling**: if the
 holder crashes without unlocking, the lock auto-frees after this long so the job
 is not stuck forever.
@@ -132,13 +150,13 @@ cron specs from `scheduler.go`. All specs are 6-field seconds-first, UTC.
 | `autoSuspensionJob` | `0 */30 * * * *` | every 30 minutes | 20m / 5m | Walk every `SUSPENDED` profile again (finishes a failed or partial suspension), retry the resume of every VM a suspension paused in a project no longer held, then run dunning → auto-suspend delinquent billing profiles |
 | `monthlyBill` | `0 30 0 * * *` | daily 00:30 | 1h / 30s | Finalize each profile's previous-month OPEN bill (OPEN → SENT/PAID) so it becomes collectable + dunnable; after the passes that bill the month's last hour and minute onto it |
 | `monthlyCollect` | `0 0 7 1,5,9,13,16 * *` | 07:00 on the 1st/5th/9th/13th/16th | 1h / 30s | Collect SENT bills via the stored card |
-| `servicesSync` | `0 */15 * * * *` | every 15 minutes | 10m / 30s | Sync every ENABLED project's cloud resources into the cache |
+| `servicesSync` | `0 */15 * * * *` | every 15 minutes | 14m / 30s | Sync every ENABLED project's cloud resources into the cache |
 | `pveStateSync` | `15 * * * * *` | every minute at :15 | 2m / 30s | Proxmox: SERVER, IMAGE and FLOATING_IP rows of every project off one `/cluster/resources` page per provider; heartbeat and staleness alert |
 | `sandboxStateSync` | `10 * * * * *` | every minute at :10 | 2m / 30s | Sandboxes: every enabled project's SANDBOX rows off the sandbox cluster before the minutely charge (pins each start, ends each vanished row). A disabled provider is read for the projects that still have a row on it. On a provider with no placement (sandboxes switched off) the rows that are left are ended and no cluster is asked. A failing read is one log line per provider and run |
 | `sandboxTemplateAdopt` | `0 */5 * * * *` | every 5 minutes | 10m / 1m | Sandboxes: a built-in template moves to the digest the prepull DaemonSet runs once every Ready node has pulled it; only for providers with `imageAdoption` `on` (`dry-run` logs) (docs/managed-sandbox.md §6) |
 | `sandboxBuildSync` | `40 * * * * *` | every minute at :40 | 10m / 20s | Sandboxes: record the result of custom template builds nobody polls, before the build pod is cleaned up |
 | `sandboxAutoPause` | `5 * * * * *` | every minute at :05 | 30m / 20s | Registered, but skips managed saved-lifecycle work while the fixed capability is false; no AutoPause enable flag |
-| `functionReaper` | `*/15 * * * * *` | every 15 seconds | 5m / 10s | Functions: an idle function goes down to its floor (usually zero), one below its floor up to it, and every function of a provider that no longer offers functions, or of a project that cannot be billed, to zero. An idle function is ended at the moment its idle time ran out, not at the moment of the run; the first run after a gap of 45 seconds or more stops nothing for being idle. The lock is held 10 seconds at least, under the 15 second period ([managed-functions.md](managed-functions.md)) |
+| `functionReaper` | `*/15 * * * * *` | every 15 seconds | 5m / 10s | Functions: an idle function goes down to its floor (usually zero), one below its floor up to it, and every function of a provider that no longer offers functions, or of a project that cannot be billed, to zero. An idle function is ended at the moment its idle time ran out, not at the moment of the run; the first run after a gap of 45 seconds or more stops nothing for being idle. A stop of a start nobody has stamped ready asks the cluster first: with a ready instance it is billed, with none it is void and bills nothing. The lock is held 10 seconds at least, under the 15 second period ([managed-functions.md](managed-functions.md)) |
 | `functionDeploySync` | `20 * * * * *` | every minute at :20 | 10m / 20s | Functions, after the sandbox read at :10 and before the charge at :30: settles a rollout whose API process ended; rewrites a cloud row that no longer says what its record says and archives one whose record is gone; scales a Deployment to the recorded count, deletes one without a record and applies one that is missing again; stamps `readyAt` on a running interval with a ready instance and ends one that has none on two runs in a row; deletes a function namespace nothing on record needs; forgets `sandbox-proxy` replicas not heard from for 90 seconds; stamps the provider's meter heartbeat after a good list of its Deployments |
 | `sandboxRegistryPrune` | `0 17 * * * *` | every hour at :17 | 30m / 5m | `dry-run` previews old unreferenced candidates; configured `on` returns physical-delete HOLD, including project teardown |
 | `pveTaskPoll` | `*/20 * * * * *` | every 20 seconds | 1m / 10s | Proxmox: finished VM tasks past each node's cursor; records them (`LIST_EVENTS`), audits the ones the platform did not run, re-syncs their project |

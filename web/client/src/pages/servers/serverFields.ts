@@ -1,6 +1,7 @@
 // Field readers for a SERVER cloud resource, shared by the server pages and the pages that list
 // servers (Kubernetes nodes, server detail). Kept out of the page modules: a module that exports
 // both components and plain functions cannot be React Fast Refreshed in place.
+import { fmtMiB } from "@/lib/format"
 import type { CloudResource } from "@/lib/types"
 
 export function serverName(r: CloudResource): string {
@@ -10,22 +11,54 @@ export function serverStatus(r: CloudResource): string | undefined {
   return (r.data?.server?.status as string) ?? r.status
 }
 export function serverIPs(r: CloudResource): string[] {
-  const addrs = r.data?.server?.addresses as Record<string, Array<{ addr?: string }>> | undefined
-  if (!addrs) return []
-  return Object.values(addrs)
-    .flat()
-    .map((a) => a?.addr)
-    .filter((x): x is string => !!x)
+  return serverAddresses(r).map((a) => a.addr)
 }
-export function serverFlavor(r: CloudResource): string {
+
+// A server's addresses, private ones first. `addresses` is keyed by network; the key "public" holds
+// the address on an operator's public network (the Public IP card attaches and detaches it).
+export type ServerAddress = { addr: string; network: string; public: boolean; version?: number }
+export function serverAddresses(r: CloudResource): ServerAddress[] {
+  const addrs = r.data?.server?.addresses as Record<string, Array<{ addr?: string; version?: number }>> | undefined
+  if (!addrs) return []
+  return Object.entries(addrs)
+    .flatMap(([network, list]) =>
+      (Array.isArray(list) ? list : [])
+        .filter((a) => !!a?.addr)
+        .map((a) => ({ addr: a.addr as string, network, public: network === "public", version: a.version })),
+    )
+    .sort((a, b) => Number(a.public) - Number(b.public))
+}
+
+// The flavor as two parts, so a table can keep the name and the size on their own lines.
+export function serverFlavorParts(r: CloudResource): { name: string; spec: string } {
   const f = r.data?.server?.flavor as Record<string, unknown> | undefined
-  if (!f) return "—"
-  const name = (f.original_name as string) ?? (f.name as string)
+  if (!f) return { name: "", spec: "" }
+  const name = (f.original_name as string) ?? (f.name as string) ?? ""
   const vcpus = f.vcpus as number | undefined
   const ram = f.ram as number | undefined
-  if (name && vcpus && ram) return `${name} · ${vcpus} vCPU · ${Math.round(ram / 1024)} GB`
-  return name ?? "—"
+  return { name, spec: vcpus && ram ? `${vcpus} vCPU · ${fmtMiB(ram)}` : "" }
 }
+export function serverFlavor(r: CloudResource): string {
+  const { name, spec } = serverFlavorParts(r)
+  if (!name) return "—"
+  return spec ? `${name} · ${spec}` : name
+}
+
+// What the API says a resource costs a month at the project's price plans: `pricePlan` on a resource
+// read, and each entry of the price preview. Undefined when billing is off, no plan applies or nothing
+// rates it: the console then shows no price instead of a zero.
+export type PricePreview = {
+  resourceId?: string
+  currency?: string
+  billingCycles?: Array<{ type?: string; value?: number | string }>
+}
+export function monthlyPrice(p: PricePreview | undefined | null): number | undefined {
+  const v = Number(p?.billingCycles?.find((c) => c.type === "month")?.value)
+  return Number.isFinite(v) && v > 0 ? v : undefined
+}
+// The preview rates by the month; an hour of it, on the 720-hour month the API uses unless an
+// operator changed it, so it is shown as an approximation.
+export const HOURS_PER_MONTH = 720
 
 // The project's own images (made from a server or imported) in the shape of the public catalog's entries: a server is
 // created from one, and rebuilt from one, by its template id. Create and Rebuild offer the same images through this.

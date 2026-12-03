@@ -250,6 +250,10 @@ type FunctionQuota struct {
 	RAMMb     int `json:"ramMb"`
 }
 
+// MaxFunctionQuota caps each number of a function quota, the provider's default and a project's own: far above any
+// real project, and low enough that vcpus*1000 and the namespace's ResourceQuota cannot overflow.
+var MaxFunctionQuota = FunctionQuota{Functions: 10000, VCPUs: 100000, RAMMb: 1 << 30}
+
 // WithDefaults fills unset (0) limits.
 func (f FunctionsConfig) WithDefaults() FunctionsConfig {
 	for _, d := range []struct {
@@ -295,6 +299,9 @@ func (f FunctionsConfig) Validate() error {
 	}
 	if f.MaxInstances > MaxFunctionInstances {
 		errs = append(errs, fmt.Sprintf("maxInstances must be between 1 and %d", MaxFunctionInstances))
+	}
+	if q, m := f.ProjectQuota, MaxFunctionQuota; q.Functions > m.Functions || q.VCPUs > m.VCPUs || q.RAMMb > m.RAMMb {
+		errs = append(errs, fmt.Sprintf("projectQuota must be at most %d functions, %d vcpus and %d ramMb", m.Functions, m.VCPUs, m.RAMMb))
 	}
 	if len(errs) > 0 {
 		return errors.New("sandbox provider: functions: " + strings.Join(errs, "; "))

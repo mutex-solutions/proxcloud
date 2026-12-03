@@ -125,6 +125,10 @@ func (h *RoleHandler) createRole(w http.ResponseWriter, r *http.Request) {
 		Permissions []string `json:"permissions"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := h.policy.RequirePermissionsWithinOwn(r.Context(), u.Sub, orgID, req.Permissions); err != nil {
+		h.fail(w, err)
+		return
+	}
 	role, err := h.roleSvc.Create(r.Context(), orgID, req.Name, req.Description, req.Permissions)
 	if err != nil {
 		h.fail(w, err)
@@ -144,6 +148,18 @@ func (h *RoleHandler) updateRole(w http.ResponseWriter, r *http.Request) {
 		Permissions []string `json:"permissions"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
+	// Both what the role would hold and what it holds now: editing a role the actor could not
+	// grant would take it from, or hand it to, people above them.
+	if err := h.policy.RequirePermissionsWithinOwn(r.Context(), u.Sub, orgID, req.Permissions); err != nil {
+		h.fail(w, err)
+		return
+	}
+	if cur, _ := h.roleSvc.GetByID(r.Context(), orgID, chi.URLParam(r, "roleId")); cur != nil {
+		if err := h.policy.RequirePermissionsWithinOwn(r.Context(), u.Sub, orgID, cur.Permissions); err != nil {
+			h.fail(w, err)
+			return
+		}
+	}
 	role, err := h.roleSvc.Update(r.Context(), chi.URLParam(r, "roleId"), orgID, req.Description, req.Permissions)
 	if err != nil {
 		h.fail(w, err)
@@ -162,6 +178,10 @@ func (h *RoleHandler) deleteRole(w http.ResponseWriter, r *http.Request) {
 	name := ""
 	if role, _ := h.roleSvc.GetByID(r.Context(), orgID, roleID); role != nil {
 		name = role.Name
+		if err := h.policy.RequirePermissionsWithinOwn(r.Context(), u.Sub, orgID, role.Permissions); err != nil {
+			h.fail(w, err)
+			return
+		}
 	}
 	if err := h.roleSvc.Delete(r.Context(), roleID, orgID); err != nil {
 		h.fail(w, err)

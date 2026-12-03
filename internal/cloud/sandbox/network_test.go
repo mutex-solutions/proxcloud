@@ -2,6 +2,8 @@ package sandbox
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -138,5 +140,30 @@ func TestValidIDAndLifecycle(t *testing.T) {
 	p.KeepUnread(ended)
 	if ended.Data["endedAt"] != "2026-11-06T01:10:00Z" {
 		t.Errorf("a DELETED row keeps its end: %v", ended.Data)
+	}
+}
+
+// The whole policy of a sandbox with an allow list that names domains, as rendered. A change to what a sandbox may
+// reach shows here as a diff to review (`go test ./internal/cloud/sandbox -run TestEgressPolicyGolden -update`).
+func TestEgressPolicyGolden(t *testing.T) {
+	p, err := BuildEgressPolicy("sb-p1", "sbx-00000001", "uid-1",
+		&Network{DenyOut: []string{"0.0.0.0/0"}, AllowOut: []string{"8.8.4.0/24", "*.example.com", "api.x.io"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := json.MarshalIndent(p, "", "  ")
+	got = append(got, '\n')
+	golden := filepath.Join("testdata", "egress-allowlist-domain.golden.json")
+	if *updateChart {
+		if err := os.WriteFile(golden, got, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatalf("read golden (run with -update to create): %v", err)
+	}
+	if string(got) != string(want) {
+		t.Errorf("policy differs from %s (review, then -update):\n%s", golden, got)
 	}
 }

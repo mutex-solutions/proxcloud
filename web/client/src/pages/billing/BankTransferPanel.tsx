@@ -114,7 +114,7 @@ export function BankTransferPanel({
   const pending = shown.status === "PENDING"
   if (cancelled) return null
   return (
-    <div className="space-y-3 rounded-md border bg-muted/30 p-4 text-sm">
+    <div className="space-y-3 border bg-muted/30 p-4 text-sm">
       <div className="flex items-center justify-between gap-2 font-medium">
         <span className="flex items-center gap-2">
           <Landmark className="size-4 text-primary" /> Bank transfer{shown.invoiceNumber ? ` · ${shown.invoiceNumber}` : ""}
@@ -135,7 +135,7 @@ export function BankTransferPanel({
       ) : null}
 
       {shown.submittedAt ? (
-        <div className="flex items-start gap-2 rounded-md border bg-background p-3">
+        <div className="flex items-start gap-2 border bg-background p-3">
           <CheckCircle2 className="mt-0.5 size-4 text-primary" />
           <div>
             <div className="font-medium">Submitted — awaiting confirmation</div>
@@ -149,7 +149,7 @@ export function BankTransferPanel({
         </div>
       ) : pending && transfer.id ? (
         <form
-          className="space-y-3 rounded-md border bg-background p-3"
+          className="space-y-3 border bg-background p-3"
           onSubmit={(e) => {
             e.preventDefault()
             submit.mutate()

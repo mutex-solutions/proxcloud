@@ -25,7 +25,7 @@ release a fix before any public disclosure.
 
 ## Supported versions
 
-ProxCloud is under active development. `v0.12.0` is the current stable release;
+ProxCloud is under active development. `v0.13.0` is the current stable release;
 its tag publishes the app images and chart. Fixes land on `main` first. There is no
 support SLA, and live installer and split/managed-service acceptance have not been
 performed for this release. Evaluate the exact tagged commit or a reviewed commit
@@ -34,12 +34,12 @@ published artifacts are pullable before relying on them.
 
 | Version / source | Status |
 |------------------|--------|
-| `v0.12.0` | Current stable release; report issues against it; fixes land on `main` for a later release; no SLA |
+| `v0.13.0` | Current stable release; report issues against it; fixes land on `main` for a later release; no SLA |
 | Current `main` | Development fixes; no stable support/SLA promise |
-| `v0.11.1` | Previous stable release; no stated backport support; upgrade to `v0.12.0` (see the changelog) |
-| `v0.5.0`, `v0.5.1`, `v0.5.2`, `v0.6.0`, `v0.7.0`, `v0.8.0`, `v0.8.1`, `v0.8.2`, `v0.9.0`, `v0.9.1`, `v0.10.0`, `v0.10.1`, `v0.10.2`, `v0.11.0` | Older stable releases; no stated backport support; upgrade to `v0.12.0` |
-| `v0.4.0` | Older stable release; no stated backport support; upgrade to `v0.12.0` (breaking API changes since `v0.4.0`, see the changelog) |
-| `v0.4.0-rc.1`, `v0.7.0-rc.1`, `v0.9.0-rc.1`, `v0.9.0-rc.2`, `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3` | Superseded prereleases; upgrade to `v0.12.0` (each candidate of `v0.12.0` before the third has sandbox faults that the next one corrects: see the release notes of `v0.12.0`; `v0.12.0-rc.3` has the code of `v0.12.0`) |
+| `v0.12.0` | Previous stable release; no stated backport support; upgrade to `v0.13.0` (see the changelog) |
+| `v0.5.0`, `v0.5.1`, `v0.5.2`, `v0.6.0`, `v0.7.0`, `v0.8.0`, `v0.8.1`, `v0.8.2`, `v0.9.0`, `v0.9.1`, `v0.10.0`, `v0.10.1`, `v0.10.2`, `v0.11.0`, `v0.11.1` | Older stable releases; no stated backport support; upgrade to `v0.13.0` |
+| `v0.4.0` | Older stable release; no stated backport support; upgrade to `v0.13.0` (breaking API changes since `v0.4.0`, see the changelog) |
+| `v0.4.0-rc.1`, `v0.7.0-rc.1`, `v0.9.0-rc.1`, `v0.9.0-rc.2`, `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2` | Superseded prereleases; upgrade to `v0.13.0` (`v0.13.0-rc.1` bills a start of a function that never served, which `v0.13.0-rc.2` corrects: see the release notes of `v0.13.0`; `v0.13.0-rc.2` has the code of `v0.13.0`) |
 | Older / untagged downstream builds | No stated backport support; report the exact commit |
 
 Every tag from `v0.4.0-rc.1` to `v0.6.0` mounts the unauthenticated job triggers
@@ -54,8 +54,14 @@ as is, is scanned only as a report-only base: none of its findings blocks, with 
 without a fixed version, before or after that date (on 2026-11-15 it had 2 HIGH
 zlib findings with a fixed version and 47 without). The date moved from 2026-12-12
 after the [review of 2026-11-15](docs/security-unfixed-review.md), which records
-what was and was not checked. The single owner-approved VEX (CVE-2025-47273) still
-expires on 2026-12-31.
+what was and was not checked. The gate has two owner-approved VEX entries, both
+expiring on 2026-12-31: CVE-2025-47273 (setuptools listed only in pip's vendored
+SBOM), and, approved on 2026-12-02 (two more on 2026-12-03), twenty `tar`
+advisories for `tar` 7.5.22 only as npm's own bundled copy in the npm-carrying
+sandbox templates and the controlled base prototype, until an npm release
+bundles `tar` 8.0.2 or later
+([#611](https://github.com/mutex-solutions/proxcloud/issues/611)). The portal
+images are not covered.
 
 See [release readiness](docs/release-readiness.md) for validation limits.
 

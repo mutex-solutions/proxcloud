@@ -22,7 +22,7 @@ boundary or key flow needs the C4 update in THIS PR.
 See docs/architecture/c4/README.md#maintenance-rule.
 -->
 
-- [ ] C4 diagrams updated **and** an entry appended to `docs/architecture/c4/CHANGELOG.md` (date, PR number, what changed, why)
+- [ ] C4 diagrams updated **and** an entry added as `docs/architecture/c4/changelog.d/<slug>.md` (date, PR number, what changed, why)
 - [ ] No architecture impact. Reason:
 
 ## Breaking changes
@@ -37,7 +37,7 @@ See docs/architecture/c4/README.md#maintenance-rule.
 - [ ] `go test ./...` passes (and `make test-integration` if behavior needs it)
 - [ ] For UI changes: `npm run lint` and `npm run build` pass in the affected `web/*` app
 - [ ] For chart changes under `deploy/charts/proxcloud/**`: bumped `Chart.yaml` `version`
-- [ ] Updated docs / `CHANGELOG.md` where relevant
+- [ ] Updated docs, and the change log entry added as `docs/changelog.d/<slug>.md` (never `CHANGELOG.md` itself; see docs/ci-release.md, "Change log fragments")
 - [ ] No secrets or environment-specific values committed
 
 ## Notes for reviewers

@@ -1,0 +1,79 @@
+// Billing is one page: a layout route with a summary strip and a tab per child route. The tabs are
+// links, so the URL is the tab state — deep links, refresh and the back button must all agree.
+import { expect, test } from "@playwright/test"
+import { routes } from "./routes.ts"
+
+const base = routes.find((r) => r.name === "billing-funds")!.path.replace(/\/funds$/, "")
+
+test("billing tabs are routes, with one sidebar entry", async ({ page }) => {
+  await page.goto(base)
+  await expect(page).toHaveURL(new RegExp(`${base}/funds$`))
+  const tabs = page.getByRole("navigation", { name: "Billing sections" })
+  await expect(tabs.getByRole("link", { name: "Funds" })).toHaveAttribute("aria-current", "page")
+  await expect(page.getByText("Days of credit left")).toBeVisible()
+  // The header's "Add funds" leads to the Funds tab, so it is not offered there.
+  await expect(page.getByRole("link", { name: "Add funds" })).toHaveCount(0)
+
+  await tabs.getByRole("link", { name: "History" }).click()
+  await expect(page).toHaveURL(new RegExp(`${base}/history$`))
+  await expect(tabs.getByRole("link", { name: "History" })).toHaveAttribute("aria-current", "page")
+  await expect(tabs.getByRole("link", { name: "Funds" })).not.toHaveAttribute("aria-current", "page")
+
+  // A bill is a sub-page outside the tabs; its breadcrumb leads back to History.
+  await page.getByRole("cell", { name: /\$/ }).first().click()
+  await expect(page).toHaveURL(/\/billing\/history\/bills\//)
+  await expect(tabs).toHaveCount(0)
+  await page.getByRole("navigation", { name: /breadcrumb/i }).getByRole("link", { name: "History" }).click()
+  await expect(page).toHaveURL(new RegExp(`${base}/history$`))
+
+  // Back walks the tabs; the /billing redirect left no entry of its own behind.
+  await page.goBack()
+  await page.goBack()
+  await page.goBack()
+  await expect(page).toHaveURL(new RegExp(`${base}/funds$`))
+
+  // A deep link survives a refresh, and the single sidebar entry stays current on every tab.
+  await page.goto(`${base}/savings`)
+  await page.reload()
+  await expect(tabs.getByRole("link", { name: "Savings plans" })).toHaveAttribute("aria-current", "page")
+  const entry = page.locator(`a[href="${base}"]`)
+  await expect(entry).toHaveCount(1)
+  await expect(entry).toHaveAttribute("aria-current", "page")
+
+  // A tab keeps its own actions and dialogs.
+  await tabs.getByRole("link", { name: "Cards" }).click()
+  await page.getByRole("button", { name: "Add card" }).first().click()
+  await expect(page.getByRole("dialog")).toBeVisible()
+  await page.keyboard.press("Escape")
+  await page.getByRole("link", { name: "Add funds" }).click()
+  await expect(page).toHaveURL(new RegExp(`${base}/funds$`))
+})
+
+// The strip above the tabs on 2026-06-11 00:00 UTC: 20 days of June are left, so the day's rate is
+// (estimate − so far) / 20 = (120 − 30) / 20 = $4.50, and a $125 balance lasts floor(125 / 4.5) = 27 days.
+// The month-to-date average (30 / 10 days = $3.00, 41 days) gives other figures, so the strip must use the forecast.
+// A postpaid profile charges its bills to the card, so its balance gives no days.
+for (const paymentMode of ["PREPAID", "POSTPAID"] as const) {
+  test(`the summary strip of a ${paymentMode.toLowerCase()} profile`, async ({ page }) => {
+    await page.clock.setFixedTime(new Date("2026-06-11T00:00:00Z"))
+    await page.addInitScript((mode) => {
+      Object.assign(globalThis, {
+        __mockBillingSummary: { paymentMode: mode, balance: 125, accountCredit: 100, promotionalCredit: 25 },
+        __mockCostInfo: {
+          currentMonthCosts: 30, forecastedMonthEndCosts: 120, lastMonthCosts: 75,
+          forecastApproximate: false, forecastApproximateReasons: [],
+        },
+      })
+    }, paymentMode)
+    await page.goto(`${base}/funds`)
+
+    const cell = (label: string) =>
+      page.locator("dl > div").filter({ has: page.locator("dt", { hasText: new RegExp(`^${label}$`) }) }).locator("dd > div")
+    await expect(cell("Balance")).toHaveText(["$125.00", "$100.00 account credit · $25.00 promotional"])
+    await expect(cell("June so far")).toHaveText(["$30.00", "Last month $75.00"])
+    await expect(cell("Month-end estimate")).toHaveText(["$120.00", "If nothing changes"])
+    await expect(cell("Days of credit left")).toHaveText(
+      paymentMode === "POSTPAID" ? ["—", "Bills are charged to your card"] : ["~27", "At $4.50 a day"],
+    )
+  })
+}

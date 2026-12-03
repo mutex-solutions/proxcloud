@@ -10,7 +10,7 @@ The first time you sign in, ProxCloud quietly sets up your customer profile and 
 
 ## Tell us who to bill
 
-Head to **Billing → Funds**. If your billing profile is still incomplete, this page asks for your billing details before anything else:
+Open **Billing** in the sidebar; it opens on the **Funds** tab. If your billing profile is still incomplete, this tab asks for your billing details before anything else:
 
 - First and last name
 - Phone number
@@ -36,9 +36,10 @@ Once your billing details are saved and either a deposit or a card is on file, y
 
 ## Reading your balance
 
-**Billing → Funds** is always your source of truth for where you stand:
+The strip at the top of **Billing** is always your source of truth for where you stand, whichever tab is open:
 
 - **Balance** — money you've deposited, waiting to cover bills.
-- **Account credit** and **Promotional credit** — credits the operator granted you or that you redeemed with a promo code. The same page has a **Promo code** box for redeeming one.
+- **Account credit** and **Promotional credit** — credits the operator granted you or that you redeemed with a promo code, shown under the balance. The **Funds** tab has a **Promo code** box for redeeming one.
+- The **month so far**, the **month-end estimate** and **days of credit left** — what every project on the billing profile has cost this month, where the month is heading if nothing changes, and roughly how long the balance lasts at today's rate.
 
-Older invoices and payments are filed under **Billing → Billing history**. For the bigger picture of how those charges are calculated, see [How Metering and Billing Work](/docs/concepts/billing-and-metering).
+Older invoices and payments are filed under **Billing → History**. For the bigger picture of how those charges are calculated, see [How Metering and Billing Work](/docs/concepts/billing-and-metering).

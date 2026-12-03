@@ -93,7 +93,8 @@ Five charts live here:
   with `scheduling`, a CiliumNodeConfig, the portal's two identities and the admission policies that narrow them in
   shared mode. Bare defaults do not render (`proxy.address`, `proxy.domain`); `examples/values-{shared,separate}.yaml`
   do. `internal/cloud/sandbox/chart_test.go` pins both renders and keeps what it shares with `deploy/sandbox-cluster`
-  equal; `test/policy` runs its policies through the API server's CEL. The platform BOM pins 0.1.0.
+  equal; `test/policy` runs its policies through the API server's CEL. The platform BOM pinned 0.1.0 up to 0.12.0,
+  0.2.1 in 0.13.0-rc.1, and pins 0.2.2 from 0.13.0.
 
   0.2.0 adds what serverless functions need on that cluster, behind `functions.enabled` (default `false`):
   ClusterRole `proxcloud-function-namespace` (Deployments, their scale, Secrets write-only, pod lists, logs, the
@@ -107,13 +108,22 @@ Five charts live here:
   `main` `fd0afa97`, by digest. With the value off the render is what 0.1.0 gave but for that image, node-setup's
   DaemonSet included, so a platform moved to it rolls sandbox-proxy and nothing else
   (`TestSandboxChartWithoutFunctionsIsChart010`). `examples/values-{shared,separate}-functions.yaml` render with it
-  on. Published; not pinned by the platform BOM yet.
+  on. Published (`proxcloud-sandbox-v0.2.0`); no platform BOM pins it.
 
   0.2.1 lets sandbox-proxy drain when it stops: a `preStop` sleep of 5 s, `DRAIN_TIMEOUT=120s` and
   `terminationGracePeriodSeconds: 135` on the proxy's Deployment
   ([managed-sandbox.md §4.1](../../docs/managed-sandbox.md#41-sandbox-proxy)). Its proxy image is the build of `main`
   `6948c22a`, by digest, the first that reads `DRAIN_TIMEOUT` (the one 0.2.0 pins drains 20 s whatever the value).
-  Not published and not pinned by the platform BOM yet.
+  Published (`proxcloud-sandbox-v0.2.1`) and pinned by the platform BOM of 0.13.0-rc.1, with
+  `upgradeFrom: ["0.1.0"]`.
+
+  0.2.2 changes the proxy image and nothing else: the build of `main` `72b8c7a8`, by digest, the first that holds a
+  request while a function's only instance restarts instead of answering `502` (#589;
+  [managed-functions.md](../../docs/managed-functions.md)). It keeps the drain of 0.2.1. Published
+  (`proxcloud-sandbox-v0.2.2`) and pinned by the platform BOM from 0.13.0, with `upgradeFrom: ["0.1.0", "0.2.1"]`:
+  from 0.1.0 the move replaces sandbox-proxy and nothing else (`TestSandboxChartMoveReplacesOnlyTheProxy`), and the
+  replicas of 0.1.0 it stops do not drain yet; from 0.2.1 (a platform of 0.13.0-rc.1) it changes the proxy's image
+  alone (`TestSandboxChartMoveFromTheCandidateChangesOnlyTheProxyImage`), and the replicas it stops drain.
 
   0.1.18 of `proxmox-kamaji-cluster` reads three optional keys of a node group: `pool` (its Proxmox pool instead of
   `proxmox.pool`), `addresses` (its own ranges: an `InClusterIPPool` `<release>-<group>` with the network's prefix and
@@ -126,7 +136,13 @@ Five charts live here:
   ([managed-k8s.md](../../docs/managed-k8s.md)). One argument of one container is the whole change: no value, no RBAC
   and no NetworkPolicy rule is new, and a cluster without `loadBalancer.secretName` renders what 0.1.18 gave. The
   controller image must be the one of a portal that has the flag (v0.11.1 or later); an older image does not start
-  with it. Not published and not pinned by the platform BOM yet.
+  with it. Published; the platform BOM pins it for the platform cluster (`pc-platform`).
+
+  0.1.20 lets the sandbox cluster of placement `separate` start: `ciliumOperatorTolerations` and
+  `ciliumOperatorNodeSelector` (where Cilium's operator may run) and `proxmox.metallb.controllerNodeSelector` and
+  `proxmox.metallb.controllerTolerations` (where MetalLB's controller may run). All are empty for a tenant cluster,
+  whose render is then what 0.1.19 gave. Published; the platform BOM pins it for new tenant clusters
+  (`tenantCharts.kubernetes`, which also builds `pc-sandbox`).
 
 ## Publishing
 
@@ -142,7 +158,7 @@ own cadence). All five go to `oci://ghcr.io/mutex-solutions/charts`.
 | `proxcloud-platform` | `proxcloud-platform-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
 | `proxcloud-sandbox` | `proxcloud-sandbox-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
 
-The app chart/BOM selects the stable release `v0.12.0` (after the first stable
+The app chart/BOM selects the stable release `v0.13.0` (after the first stable
 `v0.4.0`); its tag publishes the app chart and images. Local
 rendering and a source pin are not proof that pull URLs exist. Use the
 source-build path until the required release images and chart are verified
@@ -150,16 +166,16 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
-the matching tag. The current source versions are database `0.5.2`, Kubernetes `0.1.19`, platform
-`0.1.3` and sandbox `0.2.0` (not published yet; the BOM pins the published `0.1.0`). All three are published and pinned by the platform
-BOM (database `0.5.2`: no
-disruption budget for a PostgreSQL of one instance; Kubernetes `0.1.19` for new tenant clusters: the load
-balancer controller with its watch, and `0.1.16` for the platform cluster: the node deletion
-timeout of the control plane's and the node groups' machines, on top of the version and the
-delete-first rollout per node of a node group of `0.1.15`, on top of the node groups' MachineHealthCheck, the
-VLAN tag and the control plane count of the platform cluster of `0.1.14`; platform `0.1.3`: `delete`
-on Machines and read access to MachineHealthChecks for the provider's service account);
-they are independent of the app's `0.12.0`. Publishing is idempotent — an
+the matching tag. The current source versions are database `0.5.2`, Kubernetes `0.1.20`, platform
+`0.1.3` and sandbox `0.2.2`. All four are published and pinned by the platform BOM (sandbox: see above;
+database `0.5.2`: no disruption budget for a PostgreSQL of one instance;
+Kubernetes `0.1.20` for new tenant clusters and `pc-sandbox`: where Cilium's operator and MetalLB's controller may
+run, on top of the load balancer controller's watch of `0.1.19`, and `0.1.19` for the platform cluster, on top of
+the node deletion timeout of `0.1.16`, the version and the delete-first rollout per node of a node group of
+`0.1.15`, and the node groups' MachineHealthCheck, the VLAN tag and the control plane count of the platform
+cluster of `0.1.14`; platform `0.1.3`: `delete` on Machines and read access to MachineHealthChecks for the
+provider's service account);
+they are independent of the app's `0.13.0`. Publishing is idempotent — an
 already-published version is skipped, so a reused version does not update an old
 artifact. These are release operations, not commands to run during normal setup.
 See [CI/release operations](../../docs/ci-release.md) for full verification.

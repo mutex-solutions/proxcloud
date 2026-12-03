@@ -3,7 +3,10 @@ package adminapi
 // organizations.go serves /admin-api/v1/organizations.
 
 import (
+	"context"
+	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -11,6 +14,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 type apiOrgMember struct {
@@ -173,8 +177,8 @@ func (h *Handler) orgUpdate(w http.ResponseWriter, r *http.Request) {
 	if req.BillingProfileID != nil {
 		o.BillingProfileID = *req.BillingProfileID
 	}
-	if err := h.orgs.Save(r.Context(), o); err != nil {
-		badRequest(w, err.Error())
+	if err := h.saveOrganization(r.Context(), o, req.BillingProfileID != nil); err != nil {
+		saveOrganizationErr(w, err)
 		return
 	}
 	h.logAdmin(r, audit.ActionUpdate, "ORGANIZATION", o.ID, o.Name)
@@ -291,4 +295,25 @@ func (h *Handler) ownerCount(r *http.Request, orgID string) int {
 		}
 	}
 	return n
+}
+
+// saveOrganization writes o. With newProfile, o.BillingProfileID is the profile it pays with from now on: that moves every
+// project of the organization with no profile of its own, settled on both profiles, with the hold a project move has
+// (project.Handler.MoveOrganizationBilling).
+func (h *Handler) saveOrganization(ctx context.Context, o *org.Organization, newProfile bool) error {
+	write := func(ctx context.Context) error { return h.orgs.Save(ctx, o) }
+	if !newProfile || h.moveOrganization == nil {
+		return write(ctx)
+	}
+	return h.moveOrganization(ctx, o.ID, o.BillingProfileID, write)
+}
+
+// saveOrganizationErr writes an error of saveOrganization. The move's refusals (409 while a project holds something billable,
+// 503 while a provider cannot say) keep their status.
+func saveOrganizationErr(w http.ResponseWriter, err error) {
+	if he := (*httpx.HTTPError)(nil); errors.As(err, &he) {
+		writeErr(w, he.Status, strings.ToUpper(strings.ReplaceAll(http.StatusText(he.Status), " ", "_")), he.Msg)
+		return
+	}
+	badRequest(w, err.Error())
 }

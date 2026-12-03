@@ -36,6 +36,12 @@ func TestProjectAccess_OrgOwnerInheritsAndRoleEdit(t *testing.T) {
 	if _, err := orgRepo.AddMember(ctx, o.ID, "outsider", rbac.RoleMember); err != nil { // org member, NOT on the project
 		t.Fatalf("add org member: %v", err)
 	}
+	// A project member is a member of the project's organization: the membership counts only then.
+	for _, sub := range []string{"pmember", "powner"} {
+		if _, err := orgRepo.AddMember(ctx, o.ID, sub, rbac.RoleMember); err != nil {
+			t.Fatalf("add org member %s: %v", sub, err)
+		}
+	}
 	p, err := projRepo.Insert(ctx, &project.Project{
 		Name: "Proj", Status: project.StatusEnabled, OrganizationID: o.ID,
 		Memberships: []project.Membership{

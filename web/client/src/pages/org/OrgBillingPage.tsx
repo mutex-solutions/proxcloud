@@ -162,11 +162,11 @@ export default function OrgBillingPage() {
         description="Per-project and per-resource spend across the organization."
         actions={
           <div className="flex items-center gap-2 max-sm:flex-wrap">
-            <div className="inline-flex gap-0.5 rounded-lg bg-muted p-0.5">
+            <div className="inline-flex gap-0.5 bg-muted p-0.5">
               <Button
                 variant="ghost"
                 size="sm"
-                className={month === "current" ? "bg-background shadow-sm hover:bg-background" : "text-muted-foreground"}
+                className={month === "current" ? "bg-background hover:bg-background" : "text-muted-foreground"}
                 onClick={() => setMonth("current")}
               >
                 This month
@@ -174,7 +174,7 @@ export default function OrgBillingPage() {
               <Button
                 variant="ghost"
                 size="sm"
-                className={month === "last" ? "bg-background shadow-sm hover:bg-background" : "text-muted-foreground"}
+                className={month === "last" ? "bg-background hover:bg-background" : "text-muted-foreground"}
                 onClick={() => setMonth("last")}
               >
                 Last month
@@ -339,7 +339,7 @@ export default function OrgBillingPage() {
                 </div>
                 <div className="flex w-full flex-1 flex-col gap-1.5">
                   {typeRows.map((t) => (
-                    <div key={t.key} className="flex items-center justify-between rounded bg-muted/40 px-2 py-1.5 text-xs">
+                    <div key={t.key} className="flex items-center justify-between bg-muted/40 px-2 py-1.5 text-xs">
                       <span className="flex items-center gap-2">
                         <span className="size-2 rounded-full" style={{ backgroundColor: t.color }} />
                         <span className="text-muted-foreground">{t.label}</span>
@@ -497,7 +497,7 @@ function PaymentSettingsCard({ summary, pid }: { summary: BillingSummary; pid: s
             <label
               key={m.value}
               className={cn(
-                "flex cursor-pointer items-start gap-3 rounded-md border p-3",
+                "flex cursor-pointer items-start gap-3 border p-3",
                 mode === m.value && "border-primary bg-muted/40",
               )}
             >
@@ -586,7 +586,7 @@ function InvoiceRecipientsCard({ summary }: { summary: BillingSummary }) {
       </CardHeader>
       <CardContent className="space-y-4">
         {contacts.length ? (
-          <ul className="divide-y rounded-md border text-sm">
+          <ul className="divide-y border text-sm">
             {contacts.map((c, i) => (
               <li key={`${c.email}-${i}`} className="flex items-center justify-between gap-3 px-3 py-1.5">
                 <span className="truncate">

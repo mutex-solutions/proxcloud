@@ -28,7 +28,7 @@ function BrandShell({ children }: { children: ReactNode }) {
       <div className="flex w-full max-w-md flex-col gap-8">
         <div className="flex items-center justify-center gap-2.5">
           <img src="/brand/logo.svg" alt="ProxCloud" className="h-6 w-auto" />
-          <span className="text-eyebrow rounded border px-1.5 py-0.5">console</span>
+          <span className="text-eyebrow border px-1.5 py-0.5">console</span>
         </div>
         {children}
         <SignedInFooter />
@@ -141,7 +141,7 @@ export default function JoinProjectPage() {
             description="Something went wrong while looking up this invite."
           />
           <CardContent className="space-y-4">
-            <p className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+            <p className="border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
               {(error as Error).message}
             </p>
             <Button variant="outline" className="w-full" onClick={() => navigate("/")}>
@@ -184,7 +184,7 @@ export default function JoinProjectPage() {
           description="You have been invited to join a project. Accepting adds you to the project and its organization."
         />
         <CardContent>
-          <dl className="divide-y rounded-lg border text-sm">
+          <dl className="divide-y border text-sm">
             <div className="flex items-center justify-between gap-4 px-4 py-2.5">
               <dt className="text-muted-foreground">Invited email</dt>
               <dd className="truncate font-medium">{invite?.email ?? "—"}</dd>

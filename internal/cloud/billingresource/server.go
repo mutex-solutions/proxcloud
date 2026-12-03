@@ -31,6 +31,9 @@ func (p *ServerProvider) Type() string { return cloud.TypeServer }
 // statuses (the API's status vocabulary, see pve.MapVMStatus) is excluded from billing (DELETED/ERROR/UNKNOWN/BUILD).
 var serverNotEligibleStatuses = map[string]bool{"DELETED": true, "ERROR": true, "UNKNOWN": true, "BUILD": true}
 
+// serverWrittenOffStatuses are the not-eligible statuses whose time is never billed, not even later.
+var serverWrittenOffStatuses = map[string]bool{"DELETED": true, "ERROR": true, "UNKNOWN": true}
+
 func (p *ServerProvider) GetBillingInformation(ctx context.Context, bc billingapi.BillingContext, cr *cloud.CloudResource) ([]*billingapi.BillingResource, error) {
 	out := []*billingapi.BillingResource{}
 	notEligible := false
@@ -100,6 +103,10 @@ func (p *ServerProvider) instanceBR(cr *cloud.CloudResource, notEligible bool) *
 		Values:                values,
 		BillingResourceType:   instanceType(),
 		NotEligibleForBilling: notEligible,
+		// BUILD is the one state billed back once the server is up (it is the server's own creation). Time in
+		// ERROR or UNKNOWN is not the customer's: it is written off, the watermark moving with each pass, so a
+		// server that recovers is charged from then and not for the time it was broken.
+		SkipInterval: serverWrittenOffStatuses[str(server["status"])],
 	}
 }
 
