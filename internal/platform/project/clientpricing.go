@@ -68,7 +68,7 @@ func (h *Handler) pricingSingle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	esID := chi.URLParam(r, "externalServiceId")
-	dto := h.priceResource(r.Context(), esID, profile, req)
+	dto := h.priceResource(r.Context(), chi.URLParam(r, "projectId"), esID, profile, req)
 	httpx.OK(w, dto)
 }
 
@@ -93,7 +93,7 @@ func (h *Handler) pricingTypes(w http.ResponseWriter, r *http.Request) {
 	esID := chi.URLParam(r, "externalServiceId")
 	out := make([]pricingResourceDTO, 0, len(req.BillingResources))
 	for _, br := range req.BillingResources {
-		out = append(out, h.priceResource(r.Context(), esID, profile, br))
+		out = append(out, h.priceResource(r.Context(), chi.URLParam(r, "projectId"), esID, profile, br))
 	}
 	httpx.List(w, out)
 }
@@ -138,11 +138,11 @@ func (h *Handler) resolveBillingProfileID(ctx context.Context, proj *Project) st
 // priceResource rates one BillingResource → PricingResource:
 // select the profile's price plans (public + scoped to the external service), apply every plan's rules
 // per time unit, sum the net amounts converted to a monthly figure.
-func (h *Handler) priceResource(ctx context.Context, esID string, profile *billing.BillingProfile, req pricingResourceReq) pricingResourceDTO {
+func (h *Handler) priceResource(ctx context.Context, projectID, esID string, profile *billing.BillingProfile, req pricingResourceReq) pricingResourceDTO {
 	res := &pricing.BillingResource{
 		ResourceID:          req.ResourceID,
 		ResourceType:        req.ResourceType,
-		Values:              h.resourceValues(ctx, req),
+		Values:              h.resourceValues(ctx, projectID, req),
 		DisplayPrice:        true,
 		BillingResourceType: billingResourceTypeFor(req.ResourceType),
 	}
@@ -186,13 +186,15 @@ func (h *Handler) priceResource(ctx context.Context, esID string, profile *billi
 
 // resourceValues returns the request's values, or — when the FE sends an instance resource with no
 // values — derives them from the cached server's flavor (vcpus/ram/disk) so the per-vCPU/RAM rules
-// still rate. Non-instance types fall back to whatever the request carried.
-func (h *Handler) resourceValues(ctx context.Context, req pricingResourceReq) map[string]any {
+// still rate. Non-instance types fall back to whatever the request carried. The server must be the
+// project's own: a resource id of another project is rated as if no server were named, so the
+// preview cannot be used to read what another tenant runs.
+func (h *Handler) resourceValues(ctx context.Context, projectID string, req pricingResourceReq) map[string]any {
 	if len(req.Values) > 0 || req.ResourceID == "" {
 		return req.Values
 	}
 	cr, err := h.cloud.FindByID(ctx, req.ResourceID)
-	if err != nil || cr == nil {
+	if err != nil || !resourceOwnedBy(cr, projectID) {
 		return req.Values
 	}
 	if req.ResourceType == "instance" || req.ResourceType == "" {
@@ -276,7 +278,7 @@ func (h *Handler) attachPricePlan(ctx context.Context, proj *Project, cr *cloud.
 	if rt == "instance" {
 		req.Values = instanceValuesFromServer(cr)
 	}
-	cr.PricePlan = h.priceResource(ctx, cr.ServiceID, profile, req)
+	cr.PricePlan = h.priceResource(ctx, proj.ID, cr.ServiceID, profile, req)
 }
 
 // billingResourceTypeFor looks up a resource type's attribute schema in the catalog (nil when the

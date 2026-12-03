@@ -70,7 +70,7 @@ class APIRuntimeContractTests(unittest.TestCase):
         ])
 
     def test_runtime_is_exact_alpine_release(self):
-        self.assertEqual(self.runtime[0], ("FROM", "alpine:3.24.4"))
+        self.assertEqual(self.runtime[0], ("FROM", "alpine:3.24.4 AS runtime"))
 
     def test_packages_upgrade_before_minimal_client_install(self):
         runs = [value for op, value in self.runtime if op == "RUN"]
@@ -89,7 +89,7 @@ class APIRuntimeContractTests(unittest.TestCase):
     def test_binary_identity_mount_ports_and_entrypoint_are_preserved(self):
         non_runs = [(op, value) for op, value in self.runtime if op != "RUN"]
         self.assertEqual(non_runs, [
-            ("FROM", "alpine:3.24.4"),
+            ("FROM", "alpine:3.24.4 AS runtime"),
             ("COPY", "--from=build /out/proxcloud-api /usr/local/bin/proxcloud-api"),
             ("COPY", "--from=build /out/lb-controller /usr/local/bin/lb-controller"),
             ("USER", "10001"),

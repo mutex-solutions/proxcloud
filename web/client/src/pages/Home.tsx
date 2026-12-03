@@ -28,7 +28,7 @@ function BrandShell({ children }: { children: ReactNode }) {
       <div className="flex w-full max-w-md flex-col gap-8">
         <div className="flex items-center justify-center gap-2.5">
           <img src="/brand/logo.svg" alt="ProxCloud" className="h-6 w-auto" />
-          <span className="text-eyebrow rounded border px-1.5 py-0.5">console</span>
+          <span className="text-eyebrow border px-1.5 py-0.5">console</span>
         </div>
         {children}
         <SignedInFooter />
@@ -148,7 +148,7 @@ function PendingInvites({ invites }: { invites: Invite[] }) {
         />
         <CardContent className="space-y-3">
           {invites.map((inv) => (
-            <div key={inv.token} className="flex items-center justify-between gap-3 rounded-lg border p-3">
+            <div key={inv.token} className="flex items-center justify-between gap-3 border p-3">
               <div className="flex min-w-0 items-center gap-3">
                 <Mail className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} />
                 <div className="min-w-0">
@@ -238,7 +238,7 @@ function FirstProject({ orgs }: { orgs: Organization[] }) {
                 <Label htmlFor="first-org">Organization</Label>
                 <select
                   id="first-org"
-                  className="h-9 w-full rounded-md border bg-transparent px-3 text-sm"
+                  className="h-9 w-full border bg-transparent px-3 text-sm"
                   value={orgId}
                   onChange={(e) => setOrgId(e.target.value)}
                 >

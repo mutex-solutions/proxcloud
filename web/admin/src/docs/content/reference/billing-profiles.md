@@ -110,6 +110,10 @@ Errors:
 |---|---|
 | `400 BAD_REQUEST` | Malformed body, or `Only 1 billing profile member is supported.` |
 | `404 NOT_FOUND` | `Organization not found`, or `User not found` (member `sub`). |
+| `409 CONFLICT` | With an `organization_id`: a project of that organization with no billing profile of its own holds something billable, which would go unbilled on a `NEW` profile. The message names the project. No profile is created. |
+| `503 SERVICE_UNAVAILABLE` | With an `organization_id`: a provider of such a project cannot say what the project runs there. No profile is created. |
+
+With an `organization_id`, the organization's projects that have no billing profile of their own move to the new profile, as on `PUT /admin-api/v1/organizations/{id}`: the profile they leave is charged up to the change, and an `ENABLED` project that holds nothing billable is disabled until the new profile is activated.
 
 ## PUT /admin-api/v1/billing_profiles/{id}
 

@@ -73,11 +73,11 @@ export default function OrgSettingsPage() {
           <Skeleton className="h-28" />
         </div>
       ) : error ? (
-        <div className="rounded-md border bg-muted/40 p-4 text-sm text-muted-foreground">
+        <div className="border bg-muted/40 p-4 text-sm text-muted-foreground">
           {(error as Error).message}
         </div>
       ) : !org ? (
-        <div className="rounded-md border bg-muted/40 p-4 text-sm text-muted-foreground">
+        <div className="border bg-muted/40 p-4 text-sm text-muted-foreground">
           No organization found.
         </div>
       ) : (

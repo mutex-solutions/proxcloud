@@ -77,7 +77,7 @@ test("volume dialog blocks capacity over storage quota", async ({ page }) => {
   await page.getByRole("button", { name: "Create volume" }).first().click()
   const dialog = page.getByRole("dialog")
   await dialog.getByLabel("Name").fill("quota-test")
-  await dialog.getByLabel("Size (GB)").fill("900")
+  await dialog.getByLabel("Size (GiB)").fill("900")
 
   await expect(dialog.getByText("This volume exceeds the project quota")).toBeVisible()
   await expect(dialog.getByRole("button", { name: "Create volume" })).toBeDisabled()
@@ -88,7 +88,7 @@ test("volume dialog checks the selected volume-type quota", async ({ page }) => 
   await page.getByRole("button", { name: "Create volume" }).first().click()
   const dialog = page.getByRole("dialog")
   await dialog.getByLabel("Name").fill("typed-quota-test")
-  await dialog.getByLabel("Size (GB)").fill("20")
+  await dialog.getByLabel("Size (GiB)").fill("20")
   await dialog.getByLabel("Storage type").click()
   await page.getByRole("option", { name: "High IOPS SSD" }).click()
 
@@ -102,7 +102,7 @@ test("volume dialog requires an enabled storage type before creating", async ({ 
   await page.getByRole("button", { name: "Create volume" }).first().click()
   const dialog = page.getByRole("dialog")
   await dialog.getByLabel("Name").fill("typed-required-test")
-  await dialog.getByLabel("Size (GB)").fill("10")
+  await dialog.getByLabel("Size (GiB)").fill("10")
 
   // Two enabled types in the mock catalog → nothing is auto-selected and the
   // create button stays disabled until the user picks one.

@@ -242,7 +242,7 @@ export default function KeypairsPage() {
               This is the only time the private key is shown — copy or download it now.
             </DialogDescription>
           </DialogHeader>
-          <pre className="max-h-64 overflow-auto rounded-lg border bg-muted/50 p-3 font-mono text-xs whitespace-pre-wrap break-all">
+          <pre className="max-h-64 overflow-auto border bg-muted/50 p-3 font-mono text-xs whitespace-pre-wrap break-all">
             {privateKey?.key}
           </pre>
           <DialogFooter>

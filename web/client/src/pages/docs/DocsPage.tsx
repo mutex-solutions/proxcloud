@@ -74,8 +74,8 @@ function DocsNav({ slug }: { slug: string }) {
                   aria-current={slug === p.slug ? "page" : undefined}
                   className={
                     slug === p.slug
-                      ? "block rounded-sm px-2 py-1 font-medium text-primary-text"
-                      : "block rounded-sm px-2 py-1 text-muted-foreground transition-colors hover:text-foreground"
+                      ? "block px-2 py-1 font-medium text-primary-text"
+                      : "block px-2 py-1 text-muted-foreground transition-colors hover:text-foreground"
                   }
                 >
                   {p.title}
@@ -105,12 +105,12 @@ export default function DocsPage() {
     // Theme class lives on <html> (lib/theme + the pre-paint script); this
     // wrapper only paints the tokens.
     <div className="min-h-screen bg-background text-foreground">
-      <header className="sticky top-0 z-10 flex h-[var(--navbar-height)] items-center gap-2.5 border-b bg-background/80 px-4 backdrop-blur md:px-6">
+      <header className="sticky top-0 z-10 flex h-[var(--navbar-height)] items-center gap-2.5 border-b bg-background px-4 md:px-6">
         <Link to="/docs" className="flex items-center gap-2.5">
           <span className="font-display text-lg font-semibold tracking-tight">
             ProxCloud<span className="text-primary">.</span>
           </span>
-          <span className="text-eyebrow rounded border px-1.5 py-0.5">docs</span>
+          <span className="text-eyebrow border px-1.5 py-0.5">docs</span>
         </Link>
         <div className="ml-auto flex items-center gap-1.5">
           <Button variant="ghost" size="sm" asChild>
@@ -131,7 +131,7 @@ export default function DocsPage() {
         <main className="min-w-0 max-w-3xl flex-1 pb-16">
           {/* Mobile: the rail is hidden, so docs need a way to move between
               pages. Keyed by slug so it re-collapses after navigating. */}
-          <details key={slug} className="group mb-6 rounded-xl border bg-card shadow-sm md:hidden">
+          <details key={slug} className="group mb-6 border bg-card md:hidden">
             <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-sm font-medium [&::-webkit-details-marker]:hidden">
               {page?.title ?? "Browse docs"}
               <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" />
@@ -173,15 +173,15 @@ export default function DocsPage() {
                         {children}
                       </code>
                     ) : (
-                      <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[0.85em]" {...rest}>
+                      <code className="bg-muted px-1.5 py-0.5 font-mono text-[0.85em]" {...rest}>
                         {children}
                       </code>
                     ),
                   pre: (p) => (
-                    <pre className="my-4 overflow-x-auto rounded-lg border bg-muted/60 p-4 font-mono text-sm" {...p} />
+                    <pre className="my-4 overflow-x-auto border bg-muted/60 p-4 font-mono text-sm" {...p} />
                   ),
                   table: (p) => (
-                    <div className="my-4 overflow-x-auto rounded-lg border">
+                    <div className="my-4 overflow-x-auto border">
                       <table className="w-full border-collapse text-sm" {...p} />
                     </div>
                   ),
@@ -190,7 +190,7 @@ export default function DocsPage() {
                   ),
                   td: (p) => <td className="border-b px-3 py-2 align-top" {...p} />,
                   tr: (p) => <tr className="last:[&>td]:border-b-0" {...p} />,
-                  img: (p) => <img className="my-4 max-w-full rounded-lg border" loading="lazy" {...p} />,
+                  img: (p) => <img className="my-4 max-w-full border" loading="lazy" {...p} />,
                   hr: () => <hr className="my-8" />,
                 }}
               >

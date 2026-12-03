@@ -34,7 +34,8 @@ var dec128Ctx = func() *apd.Context {
 }()
 
 // mathCtx2 is a 2-significant-digit, HALF_UP context, used for the tax percentage/100
-// fraction in calculateGrossAmount.
+// fraction in calculateGrossAmount only: a tax level is a whole percent, which two digits hold.
+// Nothing that can carry a fraction of a percent may divide here.
 var mathCtx2 = func() *apd.Context {
 	c := apd.BaseContext.WithPrecision(2)
 	c.Rounding = apd.RoundHalfUp

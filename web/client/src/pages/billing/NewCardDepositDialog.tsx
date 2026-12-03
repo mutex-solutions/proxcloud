@@ -217,7 +217,7 @@ export function NewCardDepositDialog({
           </DialogDescription>
         </DialogHeader>
         <GatewaySelect gateways={gateways} value={gwId} onChange={setGwId} disabled={paying} />
-        <div className="rounded-md border bg-muted/30 p-3">
+        <div className="border bg-muted/30 p-3">
           <div ref={el.mountRef} />
         </div>
         {shownError ? <p className="text-sm text-destructive">{shownError}</p> : null}

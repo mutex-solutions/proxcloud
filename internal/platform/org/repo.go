@@ -2,6 +2,7 @@ package org
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -14,6 +15,9 @@ type Repo struct {
 	members  *pgdoc.Store
 	projects *pgdoc.Store
 	roles    *pgdoc.Store
+
+	tablesMu sync.Mutex
+	tablesOK bool
 }
 
 func NewRepo(db *pgdoc.DB) *Repo {
@@ -132,17 +136,6 @@ func (r *Repo) ProjectPaidBy(ctx context.Context, bpID string) (string, error) {
 
 // --- members ---
 
-func (r *Repo) AddMember(ctx context.Context, orgID, sub, role string) (*Member, error) {
-	now := time.Now().UTC()
-	m := &Member{OrganizationID: orgID, Sub: sub, Roles: []string{role}, CreatedAt: &now, UpdatedAt: &now}
-	id, err := r.members.InsertOne(ctx, m)
-	if err != nil {
-		return nil, err
-	}
-	m.ID = id
-	return m, nil
-}
-
 func (r *Repo) FindMember(ctx context.Context, orgID, sub string) (*Member, error) {
 	var m Member
 	found, err := r.members.FindOne(ctx, pgdoc.M{"organizationId": orgID, "sub": sub}, &m)
@@ -180,17 +173,6 @@ func (r *Repo) MembersForSub(ctx context.Context, sub string) ([]Member, error) 
 		return nil, err
 	}
 	return ms, nil
-}
-
-func (r *Repo) UpdateMemberRole(ctx context.Context, orgID, sub, role string) error {
-	_, err := r.members.SetFieldsOne(ctx, pgdoc.M{"organizationId": orgID, "sub": sub},
-		pgdoc.M{"roles": []string{role}, "updatedAt": time.Now().UTC()}, nil)
-	return err
-}
-
-func (r *Repo) RemoveMember(ctx context.Context, orgID, sub string) error {
-	_, err := r.members.DeleteOne(ctx, pgdoc.M{"organizationId": orgID, "sub": sub})
-	return err
 }
 
 func (r *Repo) DeleteAllMembers(ctx context.Context, orgID string) error {

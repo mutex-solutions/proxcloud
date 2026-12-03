@@ -166,6 +166,7 @@ func TestFunctionHTTPError(t *testing.T) {
 		{function.ErrNotFound, http.StatusNotFound},
 		{fmt.Errorf("wrapped: %w", function.ErrDisabled), http.StatusForbidden},
 		{errFunctionBusy, http.StatusConflict},
+		{errFunctionSuspended, http.StatusConflict},
 		{errFunctionQuota("the project already has 3 functions, the most it may have"), http.StatusTooManyRequests},
 		{kamajik8s.ErrUnreachable, http.StatusServiceUnavailable},
 		{&kamajik8s.APIError{Status: 403, Message: `pods "x" is forbidden: exceeded quota: proxcloud-function`}, http.StatusTooManyRequests},

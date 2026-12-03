@@ -197,7 +197,7 @@ function NetworkForm({ serviceId, cfg }: { serviceId: string; cfg: Doc }) {
         <p className="text-xs text-muted-foreground">One CIDR per line, on top of the nodes' management networks, which are always blocked: storage and office networks a server could reach through an exit node.</p>
       </div>
 
-      <fieldset className="grid gap-3 rounded-lg border p-3">
+      <fieldset className="grid gap-3 border p-3">
         <legend className="px-1 text-sm font-medium">Public network (optional)</legend>
         {(stored.publicNetworks ?? []).length ? (
           <p className="text-sm text-muted-foreground">
@@ -274,7 +274,7 @@ function SeedsForm({ serviceId, cfg, seedUrl }: { serviceId: string; cfg: Doc; s
     { value: "iso", label: "On an ISO (LAN installs, self-signed certificates)" },
   ]
   return (
-    <fieldset className="grid gap-3 rounded-lg border p-3" aria-describedby="seeds-help">
+    <fieldset className="grid gap-3 border p-3" aria-describedby="seeds-help">
       <legend className="px-1 text-sm font-medium">Server seeds</legend>
       <p id="seeds-help" className="text-sm text-muted-foreground">
         How a server on a DHCP network gets its hostname, password and SSH keys. A server that cannot fetch its seed

@@ -370,7 +370,15 @@ func (h *Handler) organizationUpdate(w http.ResponseWriter, r *http.Request) {
 	if req.BillingProfileID != nil {
 		org["billingProfileId"] = *req.BillingProfileID
 	}
-	if err := h.repo.OrgReplace(r.Context(), id, org); httpx.WriteError(w, err) {
+	write := func(ctx context.Context) error { return h.repo.OrgReplace(ctx, id, org) }
+	// A new billingProfileId moves every project that pays through the organization: settled on both profiles, with the hold
+	// a project move has (ProjectCloudOps.MoveOrganization).
+	if req.BillingProfileID != nil && h.projectCloud != nil && h.projectCloud.MoveOrganization != nil {
+		err = h.projectCloud.MoveOrganization(r.Context(), id, *req.BillingProfileID, write)
+	} else {
+		err = write(r.Context())
+	}
+	if httpx.WriteError(w, err) {
 		return
 	}
 	// UPDATE ORGANIZATION: record a field-level diff of the before/after snapshots.
@@ -458,8 +466,10 @@ func (h *Handler) organizationMembers(w http.ResponseWriter, r *http.Request) {
 }
 
 // organizationUpdateMemberRole handles the update-member-role endpoint (ADMIN_ORGANIZATION_UPDATE):
-// load the org (404 when absent), load the membership (404 "User is not a member of this organization"),
-// update the role, and return the dto.
+// load the org (404 when absent), change the role through org.Repo.ChangeMemberRole (404 "User is not a
+// member of this organization"; 400 when it would take OWNER from the only owner, since then nobody
+// could grant OWNER again), and return the dto. A demotion resets the member's project OWNER rows as it
+// does on the customer console.
 func (h *Handler) organizationUpdateMemberRole(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, orgUpdatePerm) {
 		return
@@ -479,15 +489,12 @@ func (h *Handler) organizationUpdateMemberRole(w http.ResponseWriter, r *http.Re
 		httpx.WriteError(w, httpx.NotFound("Organization not found"))
 		return
 	}
-	member, err := h.repo.OrgMember(r.Context(), id, userSub)
+	was, err := h.repo.orgs.ChangeMemberRole(r.Context(), id, userSub, req.Role, nil)
 	if httpx.WriteError(w, err) {
 		return
 	}
-	if member == nil {
+	if was == nil {
 		httpx.WriteError(w, httpx.NotFound("User is not a member of this organization"))
-		return
-	}
-	if err := h.repo.OrgUpdateMemberRole(r.Context(), id, userSub, req.Role); httpx.WriteError(w, err) {
 		return
 	}
 	// TODO(audit): write an admin audit event recording the member's role change.
@@ -501,8 +508,10 @@ func (h *Handler) organizationUpdateMemberRole(w http.ResponseWriter, r *http.Re
 // organizationAddMember handles the add-member endpoint (ADMIN_ORGANIZATION_UPDATE): resolve the user by id
 // → 400 "User with id <id> not found" → load the org (404 when absent) → already-member 400
 // "User is already a member of this organization" → re-resolve the user by sub → 400
-// "User with sub <sub> not found" → add the member → return the dto. The per-project membership cascade
-// (best-effort/swallowed) is DEFERRED.
+// "User with sub <sub> not found" → add the member through org.Repo.AddMember, which drops the person's
+// rows left in the org's projects from an earlier membership (a former project OWNER does not come back
+// as OWNER) → return the dto. Giving the new member projects is DEFERRED: the operator adds them on
+// each project (POST /admin/projects/manage).
 func (h *Handler) organizationAddMember(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, orgUpdatePerm) {
 		return
@@ -550,7 +559,7 @@ func (h *Handler) organizationAddMember(w http.ResponseWriter, r *http.Request) 
 		httpx.WriteError(w, httpx.BadRequest("User with sub "+sub+" not found"))
 		return
 	}
-	if err := h.repo.OrgAddMember(r.Context(), id, sub, req.Role); httpx.WriteError(w, err) {
+	if _, err := h.repo.orgs.AddMember(r.Context(), id, sub, req.Role); httpx.WriteError(w, err) {
 		return
 	}
 	// TODO(audit): write an admin audit event recording the added member.

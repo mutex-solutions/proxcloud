@@ -22,7 +22,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select"
 import { apiFetch } from "@/lib/api"
-import { fmtBytes, timeAgo } from "@/lib/format"
+import { fmtBytes, fmtGiB, timeAgo } from "@/lib/format"
 import { useCloudCursorList, useProjectId } from "@/lib/hooks"
 import { isS3Location, useBucketLocations } from "@/lib/objectstore"
 import type { CloudResource, Location } from "@/lib/types"
@@ -32,7 +32,7 @@ export function bucketName(r: CloudResource): string {
   return (r.data?.bucketName as string) || r.externalId || r.name || r.id
 }
 
-// The exact byte count when the row has it (a few KB must not read "0 GB"), else sizeInGb, which may
+// The exact byte count when the row has it (a few KiB must not read "0 GiB"), else sizeInGb (GiB), which may
 // arrive as a number or a decimal string — tolerate both (and a legacy {$numberDecimal} wrapper).
 export function bucketGb(r: CloudResource): string {
   const bytes = Number(r.data?.sizeInBytes)
@@ -41,9 +41,9 @@ export function bucketGb(r: CloudResource): string {
   if (v == null) return "—"
   if (typeof v === "object") {
     const d = (v as Record<string, unknown>).$numberDecimal
-    return d != null ? `${d} GB` : "—"
+    return d != null ? fmtGiB(String(d)) : "—"
   }
-  return `${v} GB`
+  return fmtGiB(v as number | string)
 }
 
 export default function BucketsPage() {

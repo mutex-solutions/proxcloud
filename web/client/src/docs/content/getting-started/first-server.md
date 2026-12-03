@@ -30,6 +30,8 @@ Go to **Compute → Servers** and click **Create server**. The launch form is a 
 5. Still under **Access**, tick a **security group** that opens the ports you'll use. Every project has a default group.
 6. Give it a **name** and click **Create server**. ProxCloud clones the image into a new VM in your project, turns on its firewall before the first boot, and starts it. It moves through **BUILD** and settles on **ACTIVE** once it's up. (For what's happening behind that, see [How Provisioning Works](/docs/concepts/provisioning).)
 
+   Creating a server can take a minute or more. If the page shows an error while it waits (a slow connection or a proxy that gave up), click **Create server** again without changing the form: you get the server that is already being built, not a second one. If it is still being built, the console takes you to **Servers**, where it appears.
+
 ![The Create server page with an image and a flavor selected](/docs-img/create-server.png)
 
 *Illustration: current console UI with synthetic demo data; no live cloud operation was performed.*

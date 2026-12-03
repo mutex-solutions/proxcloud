@@ -37,6 +37,39 @@ Legend: **env** = environment variable, **file** = `application.yml` key, **helm
 | Management port | — | `management.server.port` | fixed `8081` | `8081` | Health probes; also the unauthenticated debug triggers when `PROXCLOUD_JOBS_DEBUG_TRIGGERS` is on. |
 | Log level | — | `logging.level.root` | through `api.applicationYml` | `INFO` | Root log level. |
 | CORS origins | `PROXCLOUD_CORS_ALLOWED_ORIGINS` | — | `api.corsAllowedOrigins` | the origins of the UI and admin self URLs | Extra browser origins allowed to call the API (comma list), on top of the two consoles. |
+| Request body cap | `PROXCLOUD_SERVER_MAX_BODY_BYTES` | — (env only) | through `api.extraEnv` | `1048576` (1 MiB) | The most a request body may hold on every route that has no cap of its own; `0` = no cap. A larger body is answered `413`. The routes with their own bound are listed below. |
+| Write rate | `PROXCLOUD_SERVER_WRITE_RATE_PER_MINUTE`, `PROXCLOUD_SERVER_WRITE_BURST` | — (env only) | through `api.extraEnv` | `600`, `300` | One principal's mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`) on one API pod: a bucket of `BURST` requests that refills at `RATE` a minute. Past it the answer is `429` with `Retry-After`. `RATE=0` = no limit. |
+| Shutdown delay | `PROXCLOUD_SERVER_SHUTDOWN_DELAY` | — (env only) | `api.shutdown.delaySeconds` | `5s` | How long a stopping pod stays up, already not ready, before it stops taking connections. |
+| Shutdown grace | `PROXCLOUD_SERVER_SHUTDOWN_GRACE` | — (env only) | `api.shutdown.graceSeconds` | `16m` | How long a stopping pod lets the requests that run finish. A server create runs inside one request for up to 15 minutes. |
+
+**Request limits.** The body cap is applied before authentication (a signed Admin API request's body is read to
+check its signature). A body that announces more than the cap gets `413`; one that announces no length is cut off
+at the cap and its handler answers `400`. Routes with their own bound, and why: a bucket object upload
+(`POST /api/v1/project/{id}/cloud/{resourceId}/upload-bucket-file`) is streamed to the object store and bounded by
+the bucket's quota; a template build context (`PUT /e2b/templates/{id}/files/{hash}/upload`) has the handler's
+2 GiB cap and the project's context budget; a bank transfer's proof
+(`POST /api/v1/payment/{id}/bank-transfers/{id}/submit`) has the handler's 3 MiB cap; the operator surfaces
+(`/api/v1/admin/**`, `/admin-api/v1/**`) take 16 MiB, or the configured cap when that is larger. A route added
+later that reads more than the cap has to be added to `bodyLimits` in `internal/server/limits.go`.
+
+The write rate is per principal (the authenticated user, personal access token owner or admin key), per API pod
+and in memory: with N pods a principal gets up to N times the rate. Requests the gate identifies nobody on (a
+payment callback, an invite link) are not limited here, and neither is the sandbox API (`/e2b`), which has its
+own quotas. It stops one runaway script from taking the API and the
+Proxmox cluster behind it away from everyone else; it is not a meter. The defaults are far above what a console
+session or the SDKs send.
+
+There is deliberately no read or write timeout on the API listener: both are per connection and would cut event
+streams, console sessions, object transfers and server creates. A slow client is held to the 10 s header timeout,
+the 120 s idle timeout and the body cap.
+
+**Shutdown.** On `SIGTERM` the pod answers its readiness probe `DOWN` and waits the delay while it still serves,
+so every proxy drops it first. Then it stops taking connections and lets running requests finish for up to the
+grace; at the same time the scheduler stops firing, gives its running jobs 30 s, and cancels them. The chart sets
+`terminationGracePeriodSeconds` to delay + grace + 30 and the Compose file sets `stop_grace_period: 17m`; an
+orchestrator that kills the process earlier cuts creates half way (their VM is then removed by the sync, see
+[cloud-integration.md](cloud-integration.md#a-create-that-does-not-finish)). A second signal ends the wait.
+
 
 ### PostgreSQL (required)
 
@@ -44,6 +77,8 @@ Legend: **env** = environment variable, **file** = `application.yml` key, **helm
 |---------|-----|------|------|---------|---------|
 | Primary DSN | `PROXCLOUD_DB_URL` | `db.url` | derived from `cnpg.*`, `postgresql.*` or `externalPostgresql.*`; Secret `db-url` | — (required) | **Writable primary**, also used for durable jobs, leases, retries and all finance. CNPG always uses `-rw`. Supply credentials through a Secret, not a committed DSN example. |
 | Optional reader | `PROXCLOUD_DB_READ_URL` | `db.read-url` | optional `db-read-url` in `api.existingSecret`, `externalPostgresql.readExistingSecret` / `readSecretKey`, or explicit `cnpg.statusReadReplica` | empty → primary | **History/metrics only**; never worker/finance input or writes. A configured failed reader makes those reads fail 503, not silently fall back. |
+| Pool size | `PROXCLOUD_DB_MAX_CONNS` | — (env only) | through `api.extraEnv` | `20` | The most connections the primary pool opens, per API pod. Unset: a `pool_max_conns` in the DSN, else 20. Before this setting the pool had pgx's default, the larger of 4 and the CPU count. Every pod also holds a small second pool for session locks. Keep pods × (this + 4) under the server's `max_connections`. |
+| Idle time, lifetime | `PROXCLOUD_DB_MAX_CONN_IDLE_TIME`, `PROXCLOUD_DB_MAX_CONN_LIFETIME` | — (env only) | through `api.extraEnv` | `5m`, `1h` | A connection nobody used for the idle time is closed; one older than the lifetime is closed after its current use, so the pool follows a failover instead of keeping connections for the life of the process. Go durations. |
 
 PostgreSQL is the sole primary datastore: every document kind is a
 `(id text primary key, doc jsonb not null)` table (see
@@ -113,6 +148,12 @@ The installer points `auth.main` at the Keycloak realm `proxcloud` and `auth.adm
 `auth.admin-api` at `proxcloud-admin` (`keycloak.main_realm` / `admin_realm`); the dev
 compose stack uses one realm, `proxcloud`, for all three.
 
+The API refuses to start when the customer issuer is also the operator or Admin API
+issuer: every customer account could then act as an operator
+([auth.md](auth.md#realms-and-clients)). `PROXCLOUD_AUTH_ALLOW_SHARED_REALM=true`
+(file: `auth.allow-shared-realm`; no helm value) starts it anyway, for a development
+machine only. The root `docker-compose.yml` sets it; nothing else does.
+
 ### Per-organization SSO
 
 | Concern | env | helm | Default | Meaning |
@@ -162,6 +203,7 @@ pause, and there is no `QUEUE_ENABLED` setting.
 | Worker concurrency | `PROXCLOUD_JOBS_WORKER_CONCURRENCY` | — (env only) | `2` | `1..16` bounded workers per API pod (`api.jobs.workerConcurrency`). Always active, using the writable primary. |
 | Poll interval | `PROXCLOUD_JOBS_POLL_INTERVAL` | — (env only) | `1s` | Go duration, `100ms..1m` (`api.jobs.pollInterval`). |
 | Lease duration | `PROXCLOUD_JOBS_LEASE_DURATION` | — (env only) | `1m` | Go duration, `10s..10m` (`api.jobs.leaseDuration`); engine uses database-time owner+epoch CAS fencing. |
+| Sync project timeout | `PROXCLOUD_JOBS_SYNC_PROJECT_TIMEOUT` | — (env only) | `5m` | The most one project's pass may take in the 15-minute services sync, so a project whose provider hangs cannot use up the run for the projects after it. Go duration; `0` = no bound. |
 | Legacy Rabbit fanout | `PROXCLOUD_JOBS_RABBIT_FANOUT` | `proxcloud.jobs.rabbit-fanout` | `false` | **true refuses startup**, including a true YAML setting. Stop producers, drain/reconcile and record old queue evidence before clearing. |
 
 Storage placement is configured per Proxmox provider too, not through env. The
@@ -264,6 +306,65 @@ Set these in Helm via the first-class `api.mail.smtp.*` block (plus `api.mail.fr
 which the chart injects into the pod as the `PROXCLOUD_MAIL_*` env vars above
 (see `deploy/charts/proxcloud/templates/api/deployment.yaml`). Nothing about mail
 renders into `application.yml`.
+
+### Consoles (browser runtime)
+
+The two console images (`proxcloud-web`, `proxcloud-admin`) are static bundles behind nginx. Their
+entrypoint (`web/docker-entrypoint.sh`) writes `/config.js` (`window.__PROXCLOUD__`) and the
+response headers from the container's environment at start. Nothing here is a secret: the browser
+reads all of it.
+
+| Concern | env | helm (`ui.*` / `admin.*`) | Default | Meaning |
+|---------|-----|------|---------|---------|
+| API URL | `PROXCLOUD_API_URL` (or `PROXCLOUD_API_HOST` + `PROXCLOUD_API_PREFIX`) | `apiUrl` | `<api.selfUrls.api>/api/v1` | Where the console calls the API. |
+| Issuer | `PROXCLOUD_OAUTH2_ISSUER` | `auth.main.issuer` / `auth.admin.issuer` | — | The realm the console signs in against. |
+| Client | `PROXCLOUD_OAUTH2_CLIENT_ID` | `auth.main.clientId` / `auth.admin.clientId` | `proxcloud-ui` / `proxcloud-admin` | Its public client. |
+| Scope | `PROXCLOUD_OAUTH2_SCOPE` | — | `openid profile email` | Requested scopes. |
+| Sign-in on plain HTTP | `PROXCLOUD_ALLOW_INSECURE_AUTH` | `allowInsecureAuth` | `false` | See below. |
+| More API origins | `PROXCLOUD_CSP_CONNECT_SRC` | `cspConnectSrc` (list) | — | Space-separated origins added to `connect-src` of the policy below. |
+
+**Sign-in needs HTTPS.** The consoles sign in with the authorization code flow and PKCE. A browser
+only has WebCrypto in a secure context: `https://`, or `http://localhost`. Opened over plain HTTP
+on any other address, a console shows "This console must be served over HTTPS" and does not start
+a sign-in. `PROXCLOUD_ALLOW_INSECURE_AUTH=true` is the explicit exception for a lab on plain HTTP:
+the console then signs in **without PKCE**, so the realm's clients must not require it
+(`keycloakConfigCli.requirePkce: false`, `sslRequired: none`). The installer sets all three for
+`ingress.tls: none`, and the development `docker-compose.yml` sets the flag so that
+`PROXCLOUD_HOST=<lan address>` keeps working. It has no effect on `https://` or `localhost`.
+
+**The session lives in the tab.** Tokens are kept in `sessionStorage`: closing the tab ends the
+console's session, and a new tab signs in again through the identity provider's own session (a
+redirect, no password). When the API answers `401` the console renews the session once with its
+refresh token and repeats the request; when the renewal is refused, the login page shows.
+On the realms the chart or the Compose install derives (`keycloakConfigCli`), a refresh token is
+good for one use and an access token for five minutes; on `master` for one minute, Keycloak's own
+default there, which covers the tokens of the Keycloak admin console and `admin-cli` too.
+
+**Response headers.** Every response carries `X-Content-Type-Options: nosniff`,
+`Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: DENY`, a
+`Permissions-Policy` (no camera, microphone or geolocation; `payment` for the customer console
+only) and a `Content-Security-Policy`:
+
+- scripts: the image's own files only (no inline script, no `eval`), plus Stripe.js and the
+  Airwallex SDK on the customer console;
+- `connect-src`: the console's origin, the API origin and its `ws`/`wss` form (the server
+  console), the issuer origin, the payment providers, and `PROXCLOUD_CSP_CONNECT_SRC`. Set that one
+  when an external identity provider serves its token or userinfo endpoint from another host than
+  its issuer, or when the API's public URL (`api.selfUrls.api`) is not on the host of `apiUrl`;
+- frames: the customer console may embed any `https:` page, because custom menu items are pages
+  an operator chooses (the frame is sandboxed); the operator console embeds nothing external.
+  Neither console can be framed by any site (`frame-ancestors 'none'`);
+- images: the console's origin and any `https:` site (avatars, a configured logo); styles allow
+  inline `style` attributes, which the charts need.
+
+With `PROXCLOUD_ALLOW_INSECURE_AUTH=true`, `http:` pages and images are allowed as well.
+`index.html` is served `Cache-Control: no-cache` and the content-hashed files under `/assets/`
+as immutable, so a deploy reaches open browsers at their next navigation.
+
+**HSTS is not set by the consoles.** Their nginx speaks plain HTTP behind whatever terminates TLS,
+and that is where `Strict-Transport-Security` belongs: for example
+`nginx.ingress.kubernetes.io/hsts` on ingress-nginx, or a `headers` middleware with `stsSeconds`
+on Traefik, through `ui.ingress.annotations` / `admin.ingress.annotations`.
 
 ### Feature set
 

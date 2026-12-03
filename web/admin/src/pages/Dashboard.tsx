@@ -393,7 +393,7 @@ export function DashboardPage() {
                   {byType.map((r) => (
                     <div
                       key={r.key}
-                      className="flex items-center justify-between rounded bg-muted/40 px-2 py-1.5 text-xs"
+                      className="flex items-center justify-between bg-muted/40 px-2 py-1.5 text-xs"
                     >
                       <span className="flex items-center gap-2">
                         <span className="size-2 rounded-full" style={{ backgroundColor: r.color }} />

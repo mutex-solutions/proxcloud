@@ -51,8 +51,10 @@ func (r *Repo) AccountCreditsByProfile(ctx context.Context, billingProfileID str
 
 // PromotionalCreditCandidates returns the profile's NON-EXPIRED promotional credits with a
 // positive remaining balance (the take candidates). The filter is
-// remaining amount > 0 AND expiration date after now — an expired promo must NOT be
-// applied to a bill. (Minted credits carry the NO_EXPIRATION sentinel 9999-01-01, which passes
+// remaining amount > 0 AND expiration date after `now` — an expired promo must NOT be
+// applied to a bill. `now` is the moment the expiry is judged at: the bill send passes the start
+// of the bill's cycle, so a credit that was valid during the cycle still pays for it; paying a
+// SENT bill from credit passes the present. (Minted credits carry the NO_EXPIRATION sentinel 9999-01-01, which passes
 // `> now`; same filter as AvailablePromotionalTotal.) _id ASC keeps consumption order
 // deterministic (insertion order, like the unsorted original).
 func (r *Repo) PromotionalCreditCandidates(ctx context.Context, billingProfileID string, now time.Time) ([]*pricing.PromotionalCredit, error) {

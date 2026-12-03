@@ -176,8 +176,14 @@ func (h *Handler) bpCreate(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err.Error())
 		return
 	}
+	// An organization that existed may pay with another profile: its projects move to this one as on an update, and a refusal
+	// takes the new profile back out.
 	o.BillingProfileID = bp.ID
-	_ = h.orgs.Save(r.Context(), o)
+	if err := h.saveOrganization(r.Context(), o, true); err != nil {
+		_, _ = h.db.C("billingProfile").DeleteByID(r.Context(), bp.ID)
+		saveOrganizationErr(w, err)
+		return
+	}
 	h.logAdmin(r, audit.ActionCreate, "BILLING_PROFILE", bp.ID, bp.Email)
 	writeEntity(w, mapBP(bp))
 }

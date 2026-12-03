@@ -92,6 +92,8 @@ func (j *Job) RunPVEState(ctx context.Context) (int, error) {
 }
 
 func (j *Job) samplePVE(ctx context.Context, es *externalservice.ExternalService, projects []project.Project) int {
+	// The pass's inventories and observation read each VM's config and each permission path once.
+	ctx = pve.WithPassReads(ctx)
 	observation := j.beginIncidents(ctx, es)  // DB epoch BEFORE any external GET
 	defer j.finishIncidents(ctx, observation) // unknown/error paths are observations too
 	// Read the clock first: Reconcile treats it as the snapshot time, so a portal write that lands

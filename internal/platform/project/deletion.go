@@ -2,8 +2,11 @@ package project
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 )
 
 // deletion.go runs the executeProjectDeletion cron: projects past their deletion grace window get
@@ -19,11 +22,21 @@ type ResourceDeleter interface {
 
 // DeletionJob runs the scheduled project deletions.
 type DeletionJob struct {
-	repo    *Repo
-	deleter ResourceDeleter
-	log     *slog.Logger
-	now     func() time.Time
+	repo        *Repo
+	deleter     ResourceDeleter
+	finalCharge FinalCharger
+	log         *slog.Logger
+	now         func() time.Time
 }
+
+// FinalCharger bills what a project ran up to the moment it left ENABLED (BillingStoppedAt), before its
+// resources and its doc are gone: after the cascade no charge pass lists the project any more, so a
+// project created and deleted between two hourly passes was never charged. The charge job implements it
+// (billingjob.Service.ChargeStoppedProject). It must be safe to repeat: a failed cascade runs it again.
+type FinalCharger func(ctx context.Context, p *Project) error
+
+// SetFinalCharger wires the final charge (cmd/api, native billing only). Nil → the cascade alone.
+func (j *DeletionJob) SetFinalCharger(f FinalCharger) { j.finalCharge = f }
 
 func NewDeletionJob(repo *Repo, deleter ResourceDeleter, log *slog.Logger) *DeletionJob {
 	if log == nil {
@@ -66,6 +79,20 @@ func (j *DeletionJob) deleteProject(ctx context.Context, p *Project) bool {
 		if !ok {
 			j.log.Info("project deletion: canceled during the sweep", "id", p.ID)
 			return false
+		}
+	}
+	// The last interval is charged while the rows that say what ran are still there. An error keeps the
+	// project for the next sweep: deleting first would lose the charge for good. A cycle that needs an
+	// operator (its bill is issued already) is the one failure that cannot clear by itself, so it is
+	// logged for reconciliation and the deletion goes on.
+	if j.finalCharge != nil {
+		if err := j.finalCharge(ctx, p); err != nil {
+			if !errors.Is(err, pricing.ErrChargeReconciliation) {
+				j.log.Error("project deletion: final charge failed, retrying on the next sweep", "id", p.ID, "err", err)
+				return false
+			}
+			j.log.Error("project deletion: the final interval could not be charged, its cycle needs reconciliation",
+				"alert", "project_final_charge_unbilled", "id", p.ID, "billingStoppedAt", p.BillingStoppedAt, "err", err)
 		}
 	}
 	if err := j.deleter.DeleteProjectResources(ctx, p.ID); err != nil {

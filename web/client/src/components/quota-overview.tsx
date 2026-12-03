@@ -72,7 +72,7 @@ function MetricTile({ label, metric, icon: Icon, format = formatCount, details =
   const values = metricValues(metric)
   if (!values) {
     return (
-      <div className="min-w-0 rounded-xl border bg-muted/20 p-4">
+      <div className="min-w-0 border border-border bg-background/60 p-4">
         <div className="flex items-center gap-2 text-sm font-medium">
           <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
           <span className="break-words">{label}</span>
@@ -98,7 +98,7 @@ function MetricTile({ label, metric, icon: Icon, format = formatCount, details =
     : `${format(consumed)} used of ${format(limit)}`
 
   return (
-    <div className="min-w-0 rounded-xl border bg-muted/20 p-4">
+    <div className="min-w-0 border border-border bg-background/60 p-4">
       <div className="flex items-center gap-2 text-sm font-medium">
         <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
         <span className="break-words">{label}</span>
@@ -117,16 +117,16 @@ function MetricTile({ label, metric, icon: Icon, format = formatCount, details =
       </div>
 
       {unlimited ? (
-        <div className="mt-3 h-1.5 rounded-full bg-muted" aria-label={`${label}: ${valueText}`} />
+        <div className="mt-3 h-1.5 bg-muted" aria-label={`${label}: ${valueText}`} />
       ) : limit <= 0 ? (
         <div
-          className="mt-3 h-1.5 rounded-full bg-destructive"
+          className="mt-3 h-1.5 bg-destructive"
           role="status"
           aria-label={`${label}: ${valueText}`}
         />
       ) : (
         <div
-          className="mt-3 h-1.5 overflow-hidden rounded-full bg-muted"
+          className="mt-3 h-1.5 overflow-hidden bg-muted"
           role="meter"
           aria-label={`${label} quota`}
           aria-valuemin={0}
@@ -136,7 +136,7 @@ function MetricTile({ label, metric, icon: Icon, format = formatCount, details =
         >
           <div
             className={cn(
-              "h-full rounded-full transition-[width]",
+              "h-full transition-[width]",
               exhausted ? "bg-destructive" : nearing ? "bg-warning" : "bg-primary",
             )}
             style={{ width: `${percent}%` }}
@@ -292,7 +292,7 @@ export function QuotaOverview({
 
   return (
     <Card className="min-w-0">
-      <CardHeader className="border-b">
+      <CardHeader className="border-b border-border-strong">
         <CardTitle className="text-base">Quota &amp; usage</CardTitle>
         <CardDescription>Current consumption, including resources reserved by in-flight operations.</CardDescription>
         <CardAction>
@@ -324,15 +324,15 @@ export function QuotaOverview({
             {[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-32" />)}
           </div>
         ) : !scope ? (
-          <p className="rounded-lg border border-dashed p-5 text-sm text-muted-foreground">
+          <p className="border border-dashed border-border-strong/50 p-5 text-sm text-muted-foreground">
             Quota usage is unavailable until a cloud location is attached to this project.
           </p>
         ) : error ? (
-          <p className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive" role="alert">
+          <p className="border border-destructive bg-destructive/5 p-4 text-sm text-destructive-text" role="alert">
             Could not load quota usage{error instanceof Error && error.message ? `: ${error.message}` : "."}
           </p>
         ) : !data ? (
-          <p className="rounded-lg border border-dashed p-5 text-sm text-muted-foreground">
+          <p className="border border-dashed border-border-strong/50 p-5 text-sm text-muted-foreground">
             Quota usage is currently unavailable for this region.
           </p>
         ) : (
@@ -369,7 +369,7 @@ export function QuotaOverview({
                   Each one counts in the public address quota: a server&apos;s public IP, a load balancer&apos;s address,
                   and every address of a Kubernetes cluster&apos;s Services.
                 </p>
-                <ul className="mt-2 divide-y rounded-lg border text-sm" aria-label="Public addresses in use">
+                <ul className="mt-2 divide-y divide-border border border-border text-sm" aria-label="Public addresses in use">
                   {addresses.map((a) => (
                     <li key={a.ip} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-3 py-2">
                       <span className="font-mono tabular-nums">{a.ip}</span>
@@ -381,7 +381,7 @@ export function QuotaOverview({
             ) : null}
 
             {warnings.length > 0 ? (
-              <div className="mt-4 flex gap-3 rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm text-warning-text" role="status">
+              <div className="mt-4 flex gap-3 border border-warning bg-warning/10 p-3 text-sm text-warning-text" role="status">
                 <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                 <div>
                   <p className="font-medium">Some quota data may be incomplete.</p>

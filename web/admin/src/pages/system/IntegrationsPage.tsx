@@ -288,7 +288,7 @@ export default function IntegrationsPage() {
         {statsQ.isLoading ? (
           <Skeleton className="h-40" />
         ) : statsQ.error ? (
-          <div className="rounded-lg border bg-muted/40 p-4 text-sm text-muted-foreground">{(statsQ.error as Error).message}</div>
+          <div className="border bg-muted/40 p-4 text-sm text-muted-foreground">{(statsQ.error as Error).message}</div>
         ) : (
           ["All", ...CATS.map((c) => c.label)].map((label) => (
             <TabsContent key={label} value={label} className="space-y-6">
@@ -511,7 +511,7 @@ function ConfigDialog({ target, onClose, onSaved }: { target: EditTarget; onClos
 function FieldInput({ field, value, onChange }: { field: Field; value: string | boolean; onChange: (v: string | boolean) => void }) {
   if (field.type === "switch") {
     return (
-      <div className="flex items-center justify-between rounded-md border px-3 py-2">
+      <div className="flex items-center justify-between border px-3 py-2">
         <Label htmlFor={`cfg-${field.key}`} className="cursor-pointer">{field.label}</Label>
         <Switch id={`cfg-${field.key}`} checked={Boolean(value)} onCheckedChange={(v) => onChange(v)} />
       </div>

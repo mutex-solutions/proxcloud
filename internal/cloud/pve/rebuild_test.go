@@ -6,8 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 )
 
 // rebuildCluster fakes VM 101 on pve1 (pool tp-p1) with the given snapshots, a donor clone that gets
@@ -17,10 +23,15 @@ func rebuildCluster(t *testing.T, snapshots string, moveFails bool, writes *[]ur
 }
 
 func rebuildClusterQMP(t *testing.T, qmp, snapshots string, moveFails bool, writes *[]url.Values, stopped *[]string) *Service {
+	_, c := fakePVE(t, rebuildRoutes(t, qmp, snapshots, moveFails, writes, stopped))
+	return &Service{C: c, PoolPrefix: "tp-"}
+}
+
+func rebuildRoutes(t *testing.T, qmp, snapshots string, moveFails bool, writes *[]url.Values, stopped *[]string) map[string]func(http.ResponseWriter, *http.Request) {
 	const upid = "UPID:pve1:0:0:0:x:101:u:"
 	task := func(w http.ResponseWriter, r *http.Request) { fmt.Fprintf(w, `{"data":%q}`, upid) }
-	cfg101 := `{"scsi0":"local-zfs:vm-101-disk-0,discard=on,size=8G","tags":"fl-a;img-old;proxcloud"}`
-	_, c := fakePVE(t, map[string]func(http.ResponseWriter, *http.Request){
+	cfg101 := `{"scsi0":"local-zfs:vm-101-disk-0,discard=on,size=8G","smbios1":"uuid=11111111-1111-4111-8111-111111111111","tags":"fl-a;img-old;pc-c-100;proxcloud"}`
+	return map[string]func(http.ResponseWriter, *http.Request){
 		"GET /api2/json/cluster/resources": func(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, `{"data":[{"type":"qemu","vmid":101,"node":"pve1","pool":"tp-p1","name":"web","status":"running"}]}`)
 		},
@@ -86,8 +97,7 @@ func rebuildClusterQMP(t *testing.T, qmp, snapshots string, moveFails bool, writ
 		"GET /api2/json/nodes/pve1/tasks/" + upid + "/status": func(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, `{"data":{"status":"stopped","exitstatus":"OK"}}`)
 		},
-	})
-	return &Service{C: c, PoolPrefix: "tp-"}
+	}
 }
 
 func TestRebuildServer(t *testing.T) {
@@ -150,6 +160,142 @@ func TestRebuildServer(t *testing.T) {
 			t.Fatalf("nothing may happen: %v %v", writes, stopped)
 		}
 	})
+}
+
+var rebuildReq = RebuildReq{ProjectID: "p1", ServerID: "101", TemplateVMID: 9000, TemplateNode: "pve1", ImageSlug: "new"}
+
+// A delete of the server, then a create that PVE gives the freed vmid, land while the donor is cloned (minutes for a
+// large image). The new VM may be another project's: the rebuild must not stop it, write its config or move a disk in.
+// Either mark alone tells the VMs apart: a VM made before the created stamp has only its uuid.
+func TestRebuildLeavesAVMThatTookTheVMIDAlone(t *testing.T) {
+	for name, other := range map[string]string{
+		"both":       `"smbios1":"uuid=22222222-2222-4222-8222-222222222222","tags":"fl-b;img-other;pc-c-200;proxcloud"`,
+		"uuid only":  `"smbios1":"uuid=22222222-2222-4222-8222-222222222222","tags":"fl-b;img-other;pc-c-100;proxcloud"`,
+		"stamp only": `"smbios1":"uuid=11111111-1111-4111-8111-111111111111","tags":"fl-b;img-other;pc-c-200;proxcloud"`,
+	} {
+		t.Run(name, func(t *testing.T) { rebuildAfterTheVMIDChangedHands(t, other) })
+	}
+}
+
+func rebuildAfterTheVMIDChangedHands(t *testing.T, other string) {
+	var writes []url.Values
+	var stopped []string
+	routes := rebuildRoutes(t, "running", `{"name":"current"}`, false, &writes, &stopped)
+	var replaced atomic.Bool
+	clone := routes["POST /api2/json/nodes/pve1/qemu/9000/clone"]
+	routes["POST /api2/json/nodes/pve1/qemu/9000/clone"] = func(w http.ResponseWriter, r *http.Request) {
+		replaced.Store(true)
+		clone(w, r)
+	}
+	cfg := routes["GET /api2/json/nodes/pve1/qemu/101/config"]
+	routes["GET /api2/json/nodes/pve1/qemu/101/config"] = func(w http.ResponseWriter, r *http.Request) {
+		if replaced.Load() {
+			fmt.Fprint(w, `{"data":{"scsi0":"local-zfs:vm-101-disk-0,size=32G",`+other+`}}`)
+			return
+		}
+		cfg(w, r)
+	}
+	var touched []string
+	for k, h := range routes {
+		if k == "POST /api2/json/nodes/pve1/qemu/200/move_disk" || !strings.HasPrefix(k, "GET ") && strings.Contains(k, "/qemu/101/") {
+			routes[k] = func(w http.ResponseWriter, r *http.Request) {
+				touched = append(touched, k)
+				h(w, r)
+			}
+		}
+	}
+	_, c := fakePVE(t, routes)
+	s := &Service{C: c, PoolPrefix: "tp-"}
+
+	gone, err := s.RebuildServer(context.Background(), rebuildReq)
+	if len(touched) != 0 {
+		t.Fatalf("the VM that took vmid 101 was changed: %v", touched)
+	}
+	var ce *ConflictError
+	if !errors.As(err, &ce) || gone != "" {
+		t.Fatalf("destroyed %q, err %v: want a conflict and no disk destroyed", gone, err)
+	}
+	if !slices.Equal(stopped, []string{"200"}) {
+		t.Fatalf("only the donor may be stopped and destroyed: %v", stopped)
+	}
+}
+
+// busyStore reports an acquire that found the project's lease taken.
+type busyStore struct {
+	*memHolderStore
+	busy chan struct{}
+}
+
+func (b busyStore) Acquire(ctx context.Context, n string, ttl time.Duration) (*lock.Lease, error) {
+	x, err := b.memHolderStore.Acquire(ctx, n, ttl)
+	if x == nil && err == nil {
+		select {
+		case b.busy <- struct{}{}:
+		default:
+		}
+	}
+	return x, err
+}
+
+// A delete of the server started while the rebuild clones the donor waits for the project's lease: it runs once the
+// rebuild is done, as it does after a resize.
+func TestRebuildHoldsTheProjectLease(t *testing.T) {
+	var writes []url.Values
+	var stopped []string
+	routes := rebuildRoutes(t, "running", `{"name":"current"}`, false, &writes, &stopped)
+	cloning, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	var inClone atomic.Bool
+	clone := routes["POST /api2/json/nodes/pve1/qemu/9000/clone"]
+	routes["POST /api2/json/nodes/pve1/qemu/9000/clone"] = func(w http.ResponseWriter, r *http.Request) {
+		inClone.Store(true)
+		close(cloning)
+		<-release
+		inClone.Store(false)
+		clone(w, r)
+	}
+	var lookups atomic.Int32
+	var early atomic.Bool
+	list := routes["GET /api2/json/cluster/resources"]
+	routes["GET /api2/json/cluster/resources"] = func(w http.ResponseWriter, r *http.Request) {
+		if lookups.Add(1) == 1 { // the rebuild's own
+			list(w, r)
+			return
+		}
+		if inClone.Load() {
+			early.Store(true)
+		}
+		fmt.Fprint(w, `{"data":[]}`) // the delete finds the server gone and stops there
+	}
+	_, c := fakePVE(t, routes)
+	t.Cleanup(unblock) // before the fake closes, which waits for the clone's answer
+	store := busyStore{newMemHolder(), make(chan struct{}, 1)}
+	s := &Service{C: c, PoolPrefix: "tp-", ServiceID: "s", HolderOperations: store,
+		HolderBudgets: HolderBudgets{Acquire: 10 * time.Second, DB: time.Second, Renew: time.Hour}}
+
+	rebuilt := make(chan error, 1)
+	go func() {
+		_, err := s.RebuildServer(context.Background(), rebuildReq)
+		rebuilt <- err
+	}()
+	<-cloning
+	deleted := make(chan error, 1)
+	go func() { deleted <- s.DeleteServer(context.Background(), "p1", "101") }()
+	select {
+	case <-store.busy:
+	case err := <-deleted:
+		t.Fatalf("the delete ran while the rebuild cloned the donor (early lookup %v, err %v)", early.Load(), err)
+	}
+	unblock()
+	if err := <-rebuilt; err != nil {
+		t.Fatalf("rebuild: %v", err)
+	}
+	if err := <-deleted; err != nil {
+		t.Fatalf("delete after the rebuild: %v", err)
+	}
+	if early.Load() {
+		t.Fatal("the delete looked the server up while the rebuild cloned the donor")
+	}
 }
 
 func TestSnapshotGuards(t *testing.T) {

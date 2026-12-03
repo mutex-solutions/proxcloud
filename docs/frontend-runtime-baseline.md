@@ -9,6 +9,11 @@ selects exact Node `24.22.2`; its prior floating `24` choice did not identify a 
 This removes an end-of-support Node 20 builder and the older NGINX 1.27 series from
 these source defaults without changing runtime configuration or frontend packages.
 
+The final stage also runs `apk upgrade` on the Alpine packages a published NGINX
+tag can lag on: `libxslt`, `libxml2`, `libssl3` and `libcrypto3`. Add a package
+there when the image scan finds a fixed Alpine revision the base tag does not ship
+yet, and move to a newer NGINX tag only when one carries that revision.
+
 These are compatibility candidates within supported lines, not a claim that all
 runtime OS packages/dependencies or every sandbox template are latest or safe.
 The separate MCP and template runtimes are not changed. The existing Vite 8.1.6
@@ -38,10 +43,17 @@ build; tests using that archive must not be described as Alpine builder coverage
 
 ## Required validation distinctions
 
-[The data-only baseline test](../web/tests/test_runtime_baseline.py) checks exact
+[The baseline test](../web/tests/test_runtime_baseline.py) checks exact
 Dockerfile versions, preserved multi-app copy/entrypoint contract and the hosted
-Node selection. The installer workflow runs it using its existing Python/PyYAML
-environment. This is a declaration test, not a Docker or browser execution.
+Node selection. It also runs `web/docker-entrypoint.sh` for both consoles with its
+output folders moved and nginx replaced by a no-op, with a quote, a backslash, `<`
+and a newline in the runtime values: `config.js` must read back as the same
+strings, and the generated headers must hold `nosniff`, `X-Frame-Options: DENY`
+and a Content-Security-Policy whose `script-src` allows no inline script or
+`eval`. The installer workflow runs it using its existing Python/PyYAML
+environment. It is not a Docker or browser execution: the image's own busybox
+shell and its nginx serving those files are what `web/test-public-file-modes.sh`
+checks, against built images and outside CI.
 
 Before merge, record independently reviewed source identity and all repository
 local gates with actual Node 24.22.2 and Vite 8.1.6 bytes. Cached Node 22 builds do

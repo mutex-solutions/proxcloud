@@ -11,7 +11,7 @@ import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog"
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -20,7 +20,7 @@ import {
 } from "@/components/ui/select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { apiFetch } from "@/lib/api"
-import { fmtDateTime } from "@/lib/format"
+import { fmtDateTime, roleLabel } from "@/lib/format"
 import { useProject, useProjectId } from "@/lib/hooks"
 import type { Organization } from "@/lib/types"
 
@@ -262,14 +262,8 @@ export default function MembersPage() {
         header: sortableHeader("Email"),
         cell: ({ getValue }) => <span className="text-sm">{getValue() || "—"}</span>,
       },
-      {
-        id: "sub",
-        accessorFn: (m) => m.sub,
-        header: "Subject",
-        cell: ({ getValue }) => (
-          <span className="font-mono text-xs text-muted-foreground">{getValue()}</span>
-        ),
-      },
+      // A member is a name and an email. Their user ID is for support and the API: it is copied from
+      // the row's menu, not read in a column.
       {
         id: "role",
         accessorFn: (m) => m.role ?? "",
@@ -288,7 +282,7 @@ export default function MembersPage() {
               <SelectContent>
                 {roleNames.map((r) => (
                   <SelectItem key={r} value={r}>
-                    {r}
+                    {roleLabel(r)}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -311,6 +305,19 @@ export default function MembersPage() {
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
+                  <DropdownMenuItem
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(m.sub)
+                        toast.success("User ID copied")
+                      } catch {
+                        toast.error(`Couldn't copy. Select and copy it: ${m.sub}`, { duration: 30000 })
+                      }
+                    }}
+                  >
+                    <Copy className="size-4" /> Copy user ID
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
                   <DropdownMenuItem variant="destructive" onClick={() => setRemoving(m)}>
                     <Trash2 className="size-4" /> Remove
                   </DropdownMenuItem>
@@ -357,8 +364,8 @@ export default function MembersPage() {
                 <SelectValue placeholder="Set role" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="MEMBER">MEMBER</SelectItem>
-                <SelectItem value="OWNER">OWNER</SelectItem>
+                <SelectItem value="MEMBER">{roleLabel("MEMBER")}</SelectItem>
+                <SelectItem value="OWNER">{roleLabel("OWNER")}</SelectItem>
               </SelectContent>
             </Select>
           )
@@ -467,16 +474,16 @@ export default function MembersPage() {
           </p>
         </div>
         {pending.data && !pending.data.mailConfigured ? (
-          <p className="mb-3 rounded-md border bg-muted/50 px-3 py-2 text-sm" data-testid="no-mail-notice">
+          <p className="mb-3 border bg-muted/50 px-3 py-2 text-sm" data-testid="no-mail-notice">
             {NO_MAIL}
           </p>
         ) : null}
         {pending.isLoading ? null : pending.error ? (
           <p className="text-sm text-muted-foreground">{(pending.error as Error).message}</p>
         ) : !pending.data?.invites?.length ? (
-          <p className="rounded-xl border border-dashed p-6 text-center text-sm text-muted-foreground">No pending invitations.</p>
+          <p className="border border-dashed p-6 text-center text-sm text-muted-foreground">No pending invitations.</p>
         ) : (
-          <div className="overflow-hidden rounded-xl border bg-card">
+          <div className="overflow-hidden border bg-card">
             <Table>
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
@@ -522,7 +529,7 @@ export default function MembersPage() {
                 The invitation for <span className="font-medium">{created.email}</span> is made, but no email was sent.{" "}
                 {NO_MAIL}
               </p>
-              <div className="flex items-center gap-2 rounded-md bg-muted p-2 font-mono text-xs break-all">
+              <div className="flex items-center gap-2 bg-muted p-2 font-mono text-xs break-all">
                 <span className="flex-1">{created.inviteUrl}</span>
               </div>
             </div>
@@ -608,7 +615,7 @@ export default function MembersPage() {
                 <SelectContent>
                   {roleNames.map((r) => (
                     <SelectItem key={r} value={r}>
-                      {r}
+                      {roleLabel(r)}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -685,8 +692,8 @@ export default function MembersPage() {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="MEMBER">MEMBER</SelectItem>
-                  <SelectItem value="OWNER">OWNER</SelectItem>
+                  <SelectItem value="MEMBER">{roleLabel("MEMBER")}</SelectItem>
+                  <SelectItem value="OWNER">{roleLabel("OWNER")}</SelectItem>
                 </SelectContent>
               </Select>
             </div>

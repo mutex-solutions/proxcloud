@@ -615,6 +615,11 @@ func (r *Repo) IsActive(ctx context.Context, id string) (bool, error) {
 	return bp.Status == StatusActive, nil
 }
 
+// claimActivation moves the profile NEW→ACTIVE and reports whether this call did it.
+func (r *Repo) claimActivation(ctx context.Context, id string, now time.Time) (bool, error) {
+	return r.profiles.SetFieldsOne(ctx, pgdoc.M{"_id": id, "status": StatusNew}, pgdoc.M{"status": StatusActive, "activatedAt": now}, nil)
+}
+
 // BaseCurrency reads billingConfiguration.baseCurrency,
 // or "" when no config exists.
 func (r *Repo) BaseCurrency(ctx context.Context) (string, error) {
