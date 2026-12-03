@@ -547,8 +547,6 @@ for (const theme of ["light", "dark"]) {
     await expect(page.getByRole("row").filter({ hasText: "hello-api" })).toBeVisible()
     const check = async (scope?: string) => {
       const axe = new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
-        // The documented brand exception of e2e/a11y.spec.ts: primary buttons only.
-        .exclude('button[class*="bg-primary"]')
       if (scope) axe.include(scope)
       const results = await axe.analyze()
       expect(results.violations.map((v) => ({ id: v.id, impact: v.impact, nodes: v.nodes.slice(0, 5).map((n) => n.target.join(" ")) }))).toEqual([])

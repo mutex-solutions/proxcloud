@@ -12,8 +12,6 @@ async function expectAccessible(page: Page) {
   await expect(page.locator("[data-sonner-toast]")).toHaveCount(0, { timeout: 10_000 })
   const results = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
-    .exclude('button[class*="bg-primary"]')
-    .exclude('a[class*="bg-primary"]')
     .analyze()
   expect(results.violations.map((v) => ({ id: v.id, nodes: v.nodes.slice(0, 5).map((n) => n.target.join(" ")) }))).toEqual([])
 }
