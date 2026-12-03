@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A pod that is stopping answers not ready while its dependencies are fine, and stays live.
@@ -26,5 +27,40 @@ func TestDrain(t *testing.T) {
 	}
 	if w := get(h.Liveness); w.Code != http.StatusOK {
 		t.Fatalf("liveness while draining: %d", w.Code)
+	}
+}
+
+// Liveness asks the API port: UP while it answers, DOWN when it takes connections but never answers or is gone, and UP
+// whatever it says while the pod drains (the API listener closes first).
+func TestLivenessAsksTheAPI(t *testing.T) {
+	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) }))
+	defer ok.Close()
+	stuck := make(chan struct{})
+	wedged := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-stuck }))
+	defer wedged.Close()
+	defer close(stuck)
+	gone := httptest.NewServer(http.NotFoundHandler())
+	gone.Close()
+
+	probe := func(h *Handler) *httptest.ResponseRecorder {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		w := httptest.NewRecorder()
+		h.Liveness(w, httptest.NewRequest("GET", "/", nil).WithContext(ctx))
+		return w
+	}
+	for _, c := range []struct {
+		url  string
+		code int
+	}{{ok.URL, http.StatusOK}, {wedged.URL, http.StatusServiceUnavailable}, {gone.URL, http.StatusServiceUnavailable}} {
+		h := New()
+		h.Live(Checker{Name: "api", Check: Answers(c.url)})
+		if w := probe(h); w.Code != c.code || !strings.Contains(w.Body.String(), `"api"`) {
+			t.Fatalf("%s: %d %s, want %d", c.url, w.Code, w.Body.String(), c.code)
+		}
+		h.Drain()
+		if w := probe(h); w.Code != http.StatusOK {
+			t.Fatalf("%s while draining: %d", c.url, w.Code)
+		}
 	}
 }

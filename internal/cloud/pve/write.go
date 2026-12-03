@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"net/url"
 	"slices"
 	"strconv"
@@ -67,6 +68,10 @@ type CreateServerReq struct {
 	SpreadGroup string
 	// LoadBalancerID marks the VM as a load balancer's appliance ("" for a tenant's server).
 	LoadBalancerID string
+	// StillWanted is asked once more just before the build gets its name (nil = not asked): an error undoes the
+	// create and is its answer. The platform passes its gate on new usage, so a project that started its deletion
+	// during the minutes of a create does not end up with a server its teardown has already passed by.
+	StillWanted func(ctx context.Context) error
 	// createdUnix is the identity stamp, set by CreateServer.
 	createdUnix int64
 }
@@ -135,12 +140,7 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 		if err == nil {
 			break
 		}
-		// vmid collision or the template's serialized clone lock — both retryable.
-		msg := strings.ToLower(err.Error())
-		if attempt < 3 && (strings.Contains(msg, "already exist") || strings.Contains(msg, "can't lock")) {
-			if !sleepCtx(ctx, time.Duration(attempt+1)*500*time.Millisecond) {
-				return nil, fmt.Errorf("pve create: clone: %w", ctx.Err())
-			}
+		if retryClone(ctx, attempt, err) {
 			continue
 		}
 		return nil, fmt.Errorf("pve create: clone: %w", err)
@@ -255,6 +255,12 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 	if req.Seed != nil {
 		if err := req.Seed(ctx, node, vmid); err != nil {
 			return nil, s.undoCreate(ctx, node, vmid, fmt.Errorf("pve create: seed: %w", err))
+		}
+	}
+
+	if req.StillWanted != nil {
+		if err := req.StillWanted(ctx); err != nil {
+			return nil, s.undoCreate(ctx, node, vmid, err)
 		}
 	}
 
@@ -1163,15 +1169,35 @@ func (s *Service) cloneRetry(ctx context.Context, node string, vmid int, o Clone
 			}
 			return id, nil
 		}
-		msg := strings.ToLower(err.Error())
-		if attempt < 3 && (strings.Contains(msg, "already exist") || strings.Contains(msg, "can't lock")) {
-			if !sleepCtx(ctx, time.Duration(attempt+1)*500*time.Millisecond) {
-				return 0, ctx.Err()
-			}
+		if retryClone(ctx, attempt, err) {
 			continue
 		}
 		return 0, err
 	}
+}
+
+// Clone retries wait cloneBackoffBase doubled per attempt, up to cloneBackoffMax (variables so tests can shrink them).
+var cloneBackoffBase, cloneBackoffMax = 500 * time.Millisecond, 15 * time.Second
+
+// retryClone waits before the next clone attempt when err is one a retry gets past: a vmid another create took
+// meanwhile, or the template's clone lock. PVE clones one template at a time, so a burst of creates queues on that
+// lock for as long as the clones ahead of it run, which can be minutes. The wait doubles per attempt up to
+// cloneBackoffMax and is drawn between half and all of it, so the burst does not retry in step. Only ctx ends the
+// retries: false when err is not retryable or ctx ended.
+func retryClone(ctx context.Context, attempt int, err error) bool {
+	msg := strings.ToLower(err.Error())
+	if !strings.Contains(msg, "already exist") && !strings.Contains(msg, "can't lock") {
+		return false
+	}
+	return sleepCtx(ctx, cloneBackoff(attempt))
+}
+
+func cloneBackoff(attempt int) time.Duration {
+	d := cloneBackoffMax
+	if attempt < 20 {
+		d = min(cloneBackoffBase<<attempt, cloneBackoffMax)
+	}
+	return d/2 + rand.N(d/2+1)
 }
 
 // dropLostClone removes the clone of a task whose wait failed, once the task is known to have stopped and only if

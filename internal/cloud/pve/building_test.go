@@ -190,6 +190,79 @@ func TestCreateServerCloneWaitFails(t *testing.T) {
 	}
 }
 
+// A burst of creates queues on the template's clone lock for as long as the clones ahead of it run: a create keeps
+// retrying until its own clock ends, not for a fixed three tries.
+func TestCreateServerWaitsForTheCloneLock(t *testing.T) {
+	shortCloneBackoff(t)
+	locked := func(n int) (fakeRoutes, *int) {
+		b := &buildCluster{}
+		clone := b.routes()["POST /api2/json/nodes/pve1/qemu/9000/clone"]
+		calls := 0
+		return fakeRoutes{"POST /api2/json/nodes/pve1/qemu/9000/clone": func(w http.ResponseWriter, r *http.Request) {
+			if calls++; calls <= n {
+				w.WriteHeader(http.StatusInternalServerError)
+				fmt.Fprint(w, `{"errors":{"lock":"can't lock file '/var/lock/qemu-server/lock-9000.conf' - got timeout"}}`)
+				return
+			}
+			clone(w, r)
+		}}, &calls
+	}
+	t.Run("free after five refusals", func(t *testing.T) {
+		b := &buildCluster{disk: "local-zfs:vm-500-disk-0,size=20G"}
+		routes, calls := locked(5)
+		cr, err := b.service(t, routes).CreateServer(context.Background(), buildReq)
+		if err != nil || cr == nil {
+			t.Fatalf("create = %v after %d clone calls, want it made once the lock frees", err, *calls)
+		}
+		if *calls != 6 || b.started != 1 {
+			t.Fatalf("clone calls %d, started %d", *calls, b.started)
+		}
+	})
+	t.Run("never free: ends with the create's clock", func(t *testing.T) {
+		b := &buildCluster{disk: "local-zfs:vm-500-disk-0,size=20G"}
+		routes, calls := locked(1 << 30)
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		_, err := b.service(t, routes).CreateServer(ctx, buildReq)
+		if err == nil || ctx.Err() == nil || *calls < 10 {
+			t.Fatalf("err = %v after %d clone calls, want retries until the clock ran out", err, *calls)
+		}
+		if b.deleted != 0 || len(b.configs) != 0 {
+			t.Fatalf("no clone was made, yet deleted %d, configs %d", b.deleted, len(b.configs))
+		}
+	})
+	for attempt := range 30 {
+		d := min(cloneBackoffBase<<min(attempt, 20), cloneBackoffMax)
+		if got := cloneBackoff(attempt); got < d/2 || got > d {
+			t.Fatalf("wait %d = %v, want between %v and %v", attempt, got, d/2, d)
+		}
+	}
+}
+
+// shortCloneBackoff makes the clone retries wait milliseconds for the test, and puts the real waits back after it.
+func shortCloneBackoff(t *testing.T) {
+	base, most := cloneBackoffBase, cloneBackoffMax
+	cloneBackoffBase, cloneBackoffMax = time.Millisecond, 4*time.Millisecond
+	t.Cleanup(func() { cloneBackoffBase, cloneBackoffMax = base, most })
+}
+
+// A project whose deletion starts while its create runs: the create is undone before the build gets its name, and
+// answers no row.
+func TestCreateServerUndoneWhenNoLongerWanted(t *testing.T) {
+	b := &buildCluster{disk: "local-zfs:vm-500-disk-0,size=20G"}
+	deleting := errors.New("This project is being deleted")
+	req := buildReq
+	req.StillWanted = func(context.Context) error { return deleting }
+	cr, err := b.service(t, nil).CreateServer(context.Background(), req)
+	if !errors.Is(err, deleting) || cr != nil {
+		t.Fatalf("create = %v, %v; want no row and the refusal", cr, err)
+	}
+	var left *VMLeftError
+	if errors.As(err, &left) || b.deleted != 1 || b.started != 0 || !IsBuildName(b.name) {
+		t.Fatalf("deleted %d, started %d, name %q, left %v: want the build destroyed, never named or started", b.deleted, b.started, b.name, left)
+	}
+}
+
 // A root disk that cannot be grown fails the create and takes the VM with it; a disk that is already as large is not
 // touched; a server that does not start stays and the answer says so.
 func TestCreateServerGrowAndStart(t *testing.T) {

@@ -891,7 +891,7 @@ sequenceDiagram
   H->>H: PickNode (capacity, allowed nodes, free GPUs, profile storage free >= disk + headroom)
   H->>PS: ServerSecurityGroups (ensure default group)
   H->>PS: CreateServer
-  PS->>PVE: NextID, full clone (target node, profile storage) into project pool under a build name (pc-build-unix-nonce), wait (lost polls retried)
+  PS->>PVE: NextID, full clone (target node, profile storage) into project pool under a build name (pc-build-unix-nonce), wait (lost polls retried); a vmid taken meanwhile or the template's clone lock: again after a jittered wait doubling to 15 s, until the create's 15 minutes end
   alt clone failed or its wait was lost
     PS->>PVE: stop the task, wait for it, destroy the VM only if it has this build name
     PS-->>H: error (VMLeftError while the task is not known to have stopped)
@@ -904,6 +904,11 @@ sequenceDiagram
   alt grow or firewall step failed
     PS->>PVE: destroy VM
     PS-->>H: error (502)
+  end
+  PS->>H: StillWanted: the project's gate read again (deleting, suspended, gone)
+  alt refused
+    PS->>PVE: destroy VM
+    PS-->>H: the gate's error (409); H releases address and seed, writes no row
   end
   PS->>PVE: set config: name (the build is whole)
   PS->>PVE: start VM (a failed start keeps the server, createWarning on the row)

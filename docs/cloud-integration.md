@@ -1134,6 +1134,16 @@ killed, Proxmox stops answering) from leaving a server behind (`internal/cloud/p
   are compared in bytes, so a `3584M` disk is grown to a 4 GiB request. A server
   that does not start is still created: it stays, stopped, its row says `SHUTOFF`, and the answer carries
   `data.createWarning`.
+- **The template's clone lock.** Proxmox clones one template at a time; a clone asked for meanwhile is refused with
+  `can't lock file`. A create (and a rebuild's clone) asks again, as it does when another create took its vmid, after
+  a wait that doubles from 0.5 s up to 15 s, drawn between half and all of it so a burst of creates does not ask in
+  step, until the create's 15 minutes run out (`retryClone`). Up to v0.13.0 it asked three times within about 3
+  seconds, so the fourth create of a burst on one template failed while the first clone still copied its disk.
+- **A project that starts its deletion during a create.** The project's gate (deleting, or suspended) is asked once
+  at the request and once more just before the build gets its name (`CreateServerReq.StillWanted`). A project that
+  is deleting or suspended by then, or that cannot be read, undoes the create: the VM is destroyed, its address and
+  seed are released, no row is written, and the answer is the gate's (409 "This project is being deleted"). Before, a
+  create that finished after the teardown had read the pool left a server in a project on its way out.
 
 What this does **not** do: resume a create. A create interrupted by a restart is gone, its VM is removed within
 about 25 to 40 minutes (the grace, then the next 15-minute sync), and the tenant has to ask again (an

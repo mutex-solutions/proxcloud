@@ -306,7 +306,7 @@ flowchart LR
 | Paging | `internal/platform/paging/` | Cursor paging. | Implemented |
 | Data store | `internal/pgdoc/` | PostgreSQL JSONB document API used by every repository. | Implemented |
 | Durable jobs | Primary PostgreSQL job engine | Bounded workers; no RabbitMQ connection/readiness dependency. History/metrics replica is optional and never used for queue/finance. Mail outbox remains a separate follow-up. | Implemented (engine/billing) |
-| Health | `internal/health/` | Liveness and readiness. | Implemented |
+| Health | `internal/health/` | Liveness (the API port answers a request from inside the pod; `UP` while draining) and readiness (PostgreSQL). | Implemented |
 
 ## C3e. Managed services and object storage
 

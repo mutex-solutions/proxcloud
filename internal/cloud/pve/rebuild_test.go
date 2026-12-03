@@ -168,6 +168,32 @@ func TestRebuildServer(t *testing.T) {
 
 var rebuildReq = RebuildReq{ProjectID: "p1", ServerID: "101", TemplateVMID: 9000, TemplateNode: "pve1", ImageSlug: "new"}
 
+// The donor clone of a rebuild queues on the template's clone lock as a create does: five refusals, then the rebuild
+// goes on.
+func TestRebuildWaitsForTheCloneLock(t *testing.T) {
+	shortCloneBackoff(t)
+	var writes []url.Values
+	var stopped []string
+	routes := rebuildRoutes(t, "running", `{"name":"current"}`, false, &writes, &stopped)
+	const path = "POST /api2/json/nodes/pve1/qemu/9000/clone"
+	clone := routes[path]
+	var calls atomic.Int32
+	routes[path] = func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) <= 5 {
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"errors":{"lock":"can't lock file '/var/lock/qemu-server/lock-9000.conf' - got timeout"}}`)
+			return
+		}
+		clone(w, r)
+	}
+	_, c := fakePVE(t, routes)
+	s := &Service{C: c, PoolPrefix: "tp-"}
+	gone, err := s.RebuildServer(context.Background(), rebuildReq)
+	if err != nil || gone != "local-zfs:vm-101-disk-0" || calls.Load() != 6 {
+		t.Fatalf("destroyed %q, err %v after %d clone calls: want the rebuild done once the lock frees", gone, err, calls.Load())
+	}
+}
+
 // A delete of the server, then a create that PVE gives the freed vmid, land while the donor is cloned (minutes for a
 // large image). The new VM may be another project's: the rebuild must not stop it, write its config or move a disk in.
 // Either mark alone tells the VMs apart: a VM made before the created stamp has only its uuid.

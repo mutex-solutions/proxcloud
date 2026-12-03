@@ -395,6 +395,7 @@ func (h *Handler) pveBuildServer(ctx context.Context, u *user.User, proj *Projec
 	}
 	started := time.Now().UTC()
 	cr, cerr := ps.CreateServer(ctx, pve.CreateServerReq{
+		StillWanted:    h.stillWanted(proj.ID),
 		Seed:           seedStep,
 		AssignIP:       assignIP,
 		SpreadGroup:    spreadGroup,
@@ -455,6 +456,22 @@ func (h *Handler) pveBuildServer(ctx context.Context, u *user.User, proj *Projec
 	// The new root disk is a VOLUME row: show (and bill) it now, not after the next sync.
 	h.pveSyncVolumes(ctx, es, proj)
 	return saved, nil
+}
+
+// stillWanted asks the gate of a create once more, on the project as it is now: a create runs for minutes, and the
+// project's deletion or suspension may have started since the request passed the gate. A project that cannot be read
+// refuses too: a server left in a project on its way out runs with nothing to remove it.
+func (h *Handler) stillWanted(projectID string) func(context.Context) error {
+	if !h.hasRepo() {
+		return nil
+	}
+	return func(ctx context.Context) error {
+		cur, err := h.svc.GetProjectByID(ctx, projectID)
+		if err != nil {
+			return err
+		}
+		return refuseNewUsage(cur)
+	}
 }
 
 // pveImageCatalog is the provider's public images: tagged templates read live from the cluster plus
