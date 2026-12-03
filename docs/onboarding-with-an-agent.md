@@ -18,6 +18,7 @@ refusal, read it and stop, do not work around it. Names and addresses below are 
 | Installs the portal over SSH on the portal host and runs `./proxcloud-up.sh` | Give it SSH to that host as a user in the `docker` group, and no other access |
 | Makes an Admin API key on the portal host and signs every operator call with it | Sign in to the operator console once and set the operator's password |
 | Fetches the two root scripts and says what they do | **Read each script and run it as root on one Proxmox node.** The agent never signs in to Proxmox: the token secrets the scripts print go from your files to the portal |
+| Reads whether the import store takes `import` content | Add `import` to the import store's content as root when it does not (`pvesm set`, 5.4) |
 | Runs the connection checks | Compare the certificate fingerprint with `pvenode cert info` on the node |
 | Shows the default rates | Confirm the prices you want invoiced before the scheduler goes on |
 | Checks the invoice details | Fill the business name, address and country your invoices carry, in the operator console |
@@ -27,13 +28,14 @@ refusal, read it and stop, do not work around it. Names and addresses below are 
 ## 2. Before you start
 
 - What [onboarding.md, Starting point](onboarding.md#starting-point) lists: one Proxmox VE 9.2 or later node with the
-  datacenter firewall and the nftables firewall on, a Linux host with Docker for the portal, four DNS names, a
-  platform network, a GitHub token (classic) with `read:packages`, room for the Homelab preset.
+  datacenter firewall and the nftables firewall on, an import store that takes `import` content (ours: `local`; on a
+  fresh node you add it in 5.4), a Linux host with Docker for the portal, four DNS names, a platform network, a GitHub
+  token (classic) with `read:packages`, room for the Homelab preset.
 - An agent with a shell on your workstation, and `ssh`, `curl` 7.75 or later (for `--aws-sigv4`), `python3` and
   `openssl` there. An MCP client for the customer steps.
 - The values you chose, written down for the agent: portal domain or the four host names, TLS mode, the operator and
-  ACME e-mails, the Proxmox API URL, the stores, the tenant zone and `cidrPool`, the platform network (bridge, VLAN,
-  prefix, gateway, DNS), the seed address, the cluster API address, the node range, the load balancer range, the
+  ACME e-mails, the Proxmox API URL, the stores (the import store, which takes `import` content: ours `local`), the
+  tenant zone and `cidrPool`, the platform network (bridge, VLAN, prefix, gateway, DNS), the seed address, the cluster API address, the node range, the load balancer range, the
   sandbox range, the proxy address, the sandbox domain, the prices. None of these is a secret.
 
 ## 3. Secrets
@@ -93,8 +95,11 @@ and `storage-profile`, which take the place and the id of the items `zone`, `cid
 row is an item in state `attention` and makes its step `attention`; a `fail` row is an item in state `todo`. So a
 step a check below wants `done` also passes when it is `attention` and each of its items that is not `done` is a
 `warn` row of the connection test (ours: `privileges:/mapping/pci` in `connect`, `csi-vmid` in `storage`): list
-those warnings to the person, with their messages, and go on. Any other item that is not `done` is a failed row or
-work a step of this guide does (`seeds` in 5.6, `billingDetails` in 5.7, `scheduler` in 5.8): stop there.
+those warnings to the person, with their messages, and go on. One warning is not to go on with: `import-store` is
+about the store the OS image imports of 5.6 write to, and when it says a store does not take `import` content an
+import is refused. Stop on it and show it to the person (5.4). Any other item that is not `done` is a failed row or
+work a step of this guide does (`importStore` in 5.4, `seeds` in 5.6, `billingDetails` in 5.7, `scheduler` in 5.8):
+stop there.
 
 ### 5.1 Portal (agent)
 
@@ -148,8 +153,20 @@ The command prints `{id, secretKey}` once and needs no sign-in ([auth.md, HMAC k
 The agent says what the script creates (role `ProxCloudPlatform`, pools `pc-templates` and `proxcloud-system`, user
 `proxcloud@pve`, token `platform`, ACLs) and that it changes no traffic
 ([proxmox-permissions.md](proxmox-permissions.md#portal-token-script)). **You** read it, run it as root on one node,
-and put the secret it prints into `pve-token-secret`. **Check (you):** the script's last lines, and
-`pvesh get /cluster/firewall/options` shows `enable: 1`. Our time: 13.7 s.
+and put the secret it prints into `pve-token-secret`.
+
+The script grants the token rights on the import store but does not change what the store takes, and the OS image
+imports of 5.6 are refused on a store without `import` content. **You** run `pvesm status --content import` on the
+node; when `local` is not listed, add `import` to its content as root, keeping what it holds
+(`pvesh get /storage/local` shows it; a fresh node's `local` holds `iso,vztmpl,backup`):
+
+```sh
+pvesm set local --content iso,vztmpl,backup,import
+```
+
+Ours already took it. **Check (you):** the script's last lines, `pvesh get /cluster/firewall/options` shows
+`enable: 1`, and `pvesm status --content import` lists `local`. The agent reads the same in 5.5 (row
+`import-store`). Our time: 13.7 s.
 
 ### 5.5 Connect (agent, you compare the fingerprint)
 
@@ -166,9 +183,11 @@ certificate (ours did: the node's certificate names no IP address), the answer c
 `connect.json` and runs the checks again. Then the provider save the page sends, `POST /api/v1/admin/service` with
 the provider document of `proxmoxFormToBody` in `web/admin/src/pages/system/proxmoxProvider.tsx`, `config` with
 `attachToNewProjects: false`, `secret.tokenSecret` from the file. Delete `connect.json` and the body file.
-**Check:** no `fail` row; the warnings are ones you can name (ours: `privileges:/mapping/pci`, no GPUs chosen;
-`csi-vmid`, VM 9999 in use); `GET $API/admin/setup/status?serviceId=<id>&live=1`: `connect` done, or `attention` from
-warnings only (with ours, `attention` from `privileges:/mapping/pci`).
+**Check:** no `fail` row; `import-store` is `ok` (when it warns that no storage takes `import` content, the person
+runs the `pvesm set` of 5.4, then the checks run again); the other warnings are ones you can name (ours:
+`privileges:/mapping/pci`, no GPUs chosen; `csi-vmid`, VM 9999 in use);
+`GET $API/admin/setup/status?serviceId=<id>&live=1`: `connect` done, or `attention` from warnings only (with ours,
+`attention` from `privileges:/mapping/pci`).
 
 ### 5.6 Network, storage, OS templates (agent)
 
@@ -189,8 +208,9 @@ back whole, as `web/admin/src/pages/setup/NetworkStorage.tsx` and `TemplatesStep
 
 A smoke test runs by itself after each import ([template-updates.md](template-updates.md)); publish only what passed.
 **Check:** `GET $API/admin/setup/status?serviceId=<id>&live=1`: `network`, `storage` and `templates` done, or
-`attention` from warnings only (with ours, `storage` is `attention` from `csi-vmid`, VM 9999 in use). Our time:
-two images imported and smoke-tested in **about 5 min**.
+`attention` from warnings only (with ours, `storage` is `attention` from `csi-vmid`, VM 9999 in use); the item
+`importStore` of `storage` is `done` (it is no row of the connection test: while it is `attention`, stop, 5.4). Our
+time: two images imported and smoke-tested in **about 5 min**.
 
 ### 5.7 Catalog, prices and invoice details (agent shows, you confirm and fill)
 
@@ -384,9 +404,9 @@ The agent never:
 
 Our wall times, from [onboarding.md](onboarding.md#wrap-up): first command to sandboxes live about 1 h 28 min, of
 which the managed-services install was 17 min 33 s, the OS image imports about 5 min and the sandbox fence about
-21 min. The agent waits through those. You are needed for the first sign-in, the two root runs (and the leg on a
-one-node VLAN site), the fingerprint, the prices, the invoice details, and the customer's sign-up, billing details,
-network, keys and kubeconfig.
+21 min. The agent waits through those. You are needed for the first sign-in, the two root runs, the `import` content
+of the import store when it lacks it (and the leg on a one-node VLAN site), the fingerprint, the prices, the invoice
+details, and the customer's sign-up, billing details, network, keys and kubeconfig.
 
 ## 8. A prompt to start from
 
@@ -399,7 +419,8 @@ v0.13.0 tag does not have it), step by step.
 Values (none of them is a secret):
 - portal host: ssh portal (a user in the docker group); domain cloud.example.org; TLS acme-dns-cloudflare;
   operator e-mail admin@example.org; ACME e-mail ops@example.org; this network answers DNS itself: yes/no
-- Proxmox: API https://192.0.2.11:8006, node pve, import store local, boot store <store>, ISO store local
+- Proxmox: API https://192.0.2.11:8006, node pve, import store local (takes import content: yes/no), boot store
+  <store>, ISO store local
 - tenant zone <zone> (simple, no DHCP), cidrPool <cidr>
 - platform network: bridge <bridge>, VLAN <tag>, prefix <cidr>, gateway <ip>, DNS <ips>; seed <ip>; cluster API <ip>;
   node range <from>-<to>; load balancer range <from>-<to>; sandbox range <cidr>; proxy <ip>; sandbox domain <name>
@@ -412,7 +433,8 @@ Rules:
   Show me each root script, say what it does, and wait for me to run it.
 - After each step, run its check and show me the result before the next step. On a failed check or a refusal, stop
   and tell me what the answer says. A warning is not a failure: a step in "attention" only from warnings of the
-  connection test passes; list them to me and go on.
+  connection test passes; list them to me and go on. The exception is import-store: stop on it, and at 5.4 wait
+  until I say the import store takes import content.
 - Show me the rates and wait for my yes before the defaults apply and before the scheduler goes on.
 - At 5.7, wait until I say the invoice details (business name, address, country) are saved.
 - Show me the presented fingerprint and wait until I compared it with pvenode cert info.

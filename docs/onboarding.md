@@ -37,6 +37,9 @@ managed-services install, the OS image imports and the sandbox fence.
 What our site had before the first command:
 
 - One Proxmox VE node (9.2.28), named `pve`, with the datacenter firewall and the node's nftables firewall on.
+- An import store, a store that takes `import` content, for the OS image imports: ours was `local`, whose content
+  was `iso,vztmpl,backup,import` before the first command, so the times below have no step for it. A fresh node's
+  `local` holds `iso,vztmpl,backup`: then add `import` as in [Provider setup](#provider-setup), step 1.
 - A Linux VM for the portal with Docker Engine and the Compose plugin, ports 80 and 443 free.
 - Four DNS names for the portal (customer console, operator console, API, sign-in). Our site used TLS mode
   `acme-dns-cloudflare` with a zone on Cloudflare; `internal` works on a LAN without any zone
@@ -137,7 +140,16 @@ Operator console, **System**, **Platform setup** (`/setup`): one tab per step, e
    `proxcloud@pve` with the token `platform`, and the ACLs; it changes no traffic and no VM
    ([what it does](proxmox-permissions.md#portal-token-script)). It prints the token secret once: keep it in a file
    (mode 600), not in a chat or a note. Check that both firewalls are on with `pvesh get /cluster/firewall/options`
-   (`enable: 1`). On our site the script ran in **13.7 s**.
+   (`enable: 1`). On our site the script ran in **13.7 s**. The script grants the token rights on the import store
+   but does not change what the store takes, and the OS image import of step 5 is refused on a store without `import`
+   content. `pvesm status --content import` on the node lists the stores that take it; when the import store is not
+   among them, add `import` to its content as root, keeping what it holds (`pvesh get /storage/local` shows it):
+
+   ```sh
+   pvesm set local --content iso,vztmpl,backup,import
+   ```
+
+   Ours already took it.
 2. **Connect.** API URL (`https://192.0.2.11:8006`), token ID `proxcloud@pve!platform`, the secret, **Run the checks**.
    Our first run failed in 1.5 s: the node's certificate names no IP address. The page then shows the fingerprint the
    node presented: compare it with `pvenode cert info` on the node (the `pveproxy-ssl.pem` entry), pin it only when
@@ -149,7 +161,9 @@ Operator console, **System**, **Platform setup** (`/setup`): one tab per step, e
    and Server seeds: **On an ISO**.
 4. **Storage.** The detected stores, the storage profiles, the default profile, the import store and the backup
    store. The wizard proposed a profile only on the node's boot pool; we added one on the NVMe pool on the provider
-   page and made it the default.
+   page and made it the default. The import store list offers only the stores that take `import` content (ours:
+   `local`); when none does, the list is empty and the tab shows a `pvesm set` command like the one of step 1: run
+   it as root, then **Detect storage** again.
 5. **OS templates.** Save the GitHub token (masked on the page), set the smoke-test network (a bridge, an address,
    gateway and name server for the test VM), pick the images (ours: Ubuntu 24.04 and Ubuntu 26.04), **Import**. Each
    import is smoke-tested by itself; then **Publish all that passed**. On our site both were "PASS / ready to publish"
@@ -183,7 +197,10 @@ Operator console, **System**, **Platform setup** (`/setup`): one tab per step, e
      of step 2: **Connect** for `privileges:/mapping/pci` and **Storage** for `csi-vmid`. On another site these
      steps can also warn about a privilege the token lacks on another path (**Connect**), a `cidrPool` that overlaps
      a node's management network or a network store that tenant networks reach (`store-reach`, **Network**), or an
-     import store or Kubernetes boot ISO store that does not fit (`import-store`, `boot-iso`, **Storage**).
+     import store or Kubernetes boot ISO store that does not fit (`import-store`, `boot-iso`, **Storage**). One item
+     of **Storage** that is no warning of the connection test can need attention too: `importStore`, while no store
+     takes `import` content. Then no OS image can be imported and **OS templates** cannot read **Done**: the
+     `pvesm set` of step 1 closes it, and the warning `import-store` that comes with it.
    - **Catalog and pricing** needs attention only for business details that were not filled (`billingDetails`), a
      flavor that no price rule prices (`unpricedFlavors`), or more than one enabled public price plan (`pricePlan`).
    - **Managed services (optional)** reads **To do** ("No managed-services installation yet") until the next
