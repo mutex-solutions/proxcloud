@@ -59,8 +59,8 @@ jobs:
 
   # Units, the integration tests that start no guest, and cmd/api. The real-guest load balancer tests (build tag
   # `guest`) are the job go-guest, the integration tests of internal/platform the job go-platform. The output go_test
-  # of `changes` selects go-test and go-platform; go_guest selects go-guest: on a pull request only for the load
-  # balancer's files and release pull requests, always in the merge queue, on main and at night. Every go test of this file runs with -json through
+  # of `changes` selects go-test and go-platform; go_guest selects go-guest: on a pull request whenever go_test is set
+  # and for a release pull request, always in the merge queue, on main and at night. Every go test of this file runs with -json through
   # .github/scripts/go_test_report.py: a failure is printed when it happens and the 20 slowest tests at the end, and
   # a command in which no test passed fails. A Go job that passes 20 minutes fails: a suite that outgrows its job gets
   # another job or shard, never a shorter loop of a race test (docs/ci-release.md, "The Go test jobs").
