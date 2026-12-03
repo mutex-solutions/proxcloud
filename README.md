@@ -95,7 +95,8 @@ There is no hosted demo. Two ways to look at it on a laptop, then the path to a 
 
 ### Laptop: the consoles with demo data
 
-Both consoles run in the browser with built-in demo data: no API, no database, no Proxmox. Needs Node.js 24.
+Both consoles run in the browser with built-in demo data: no API, no database, no Proxmox. Use Node.js 24, the
+version CI runs (22.12 or later also works).
 
 ```sh
 git clone https://github.com/mutex-solutions/proxcloud.git
@@ -127,8 +128,9 @@ You need a Linux x86-64 host for the portal, used for nothing else, with Docker 
 plugin v2+, ports 80 and 443, four DNS names for it (`app.`, `admin.`, `api.` and `id.` under your domain),
 and outbound access to ghcr.io, quay.io and Docker Hub.
 
-1. **Install the portal** with one command. It asks for the domain, the TLS mode (`acme-http`,
-   `acme-dns-cloudflare` or `internal`) and two email addresses, generates every secret and prints the URLs.
+1. **Install the portal** with one command. It asks for the TLS mode (`acme-http`, `acme-dns-cloudflare` or
+   `internal`), the domain and the first operator's email (and a Let's Encrypt email in the `acme-*` modes),
+   generates every secret and prints the URLs.
 
    ```sh
    git clone https://github.com/mutex-solutions/proxcloud.git
