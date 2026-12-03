@@ -65,6 +65,10 @@ func SpecFromData(projectID string, data map[string]any) (Spec, error) {
 	if err := json.Unmarshal(raw, &s); err != nil {
 		return s, fmt.Errorf("invalid sandbox payload: %w", err)
 	}
+	// The network block again, strictly: an unknown field in it is refused (NetworkFromData).
+	if s.Network, err = NetworkFromData(data["network"]); err != nil {
+		return s, err
+	}
 	s.ProjectID = projectID
 	return s, nil
 }
@@ -292,8 +296,7 @@ func BuildCR(cfg Config, serviceID string, s Spec, shutdown time.Time) map[strin
 		annotations[AnnotationMetadata] = string(b)
 	}
 	if s.Network != nil {
-		b, _ := json.Marshal(s.Network)
-		annotations[AnnotationNetwork] = string(b)
+		annotations[AnnotationNetwork] = s.Network.stored()
 	}
 	if s.AutoPause {
 		annotations[AnnotationAutoPause] = "true"

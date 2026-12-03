@@ -27,6 +27,13 @@ type Service struct {
 	// is a separately provisioned, globally readable credential (never auto-granted).
 	SeedArtifacts *SeedArtifactRepo
 	SeedReader    *Client
+	// FirewallLock serialises the provider's security group writes across API replicas (ShedLock.Hold: a lease the
+	// holder extends, so a holder that dies frees the lock within one lease), see memberset.go. Nil = no lock: tools
+	// and tests.
+	FirewallLock func(ctx context.Context, name string, lease, wait time.Duration) (release func(), acquired bool, err error)
+	// MemberAddrs says which private address the platform assigned to which server of a project (memberset.go). Nil =
+	// not known: a rule whose remote is a group is refused.
+	MemberAddrs func(ctx context.Context, projectID string) (MemberAddrs, error)
 	// KnownServers answers the vmids (as strings) the portal holds a SERVER row for in a project. With it, a pool VM
 	// without TagManaged gets a row only if it already has one (skipVM); nil = every VM without a build mark gets one.
 	KnownServers func(ctx context.Context, projectID string) (map[string]bool, error)

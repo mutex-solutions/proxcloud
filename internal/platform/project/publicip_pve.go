@@ -8,13 +8,16 @@ package project
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -48,6 +51,10 @@ type PublicIPRepo struct {
 	col *pgdoc.Store
 	// guard wraps every release of a public or cluster address: it may refuse to let the address go (file share exports).
 	guard func(ctx context.Context, projectID string, rows []PublicIP, release func() error) error
+	// leave runs before private addresses go back to the pool: it takes them out of the member sets of the project's
+	// security groups (pve/memberset.go). An error keeps the rows, so the address is not handed to another server
+	// while a rule would still let it in as the old one.
+	leave func(ctx context.Context, serviceID, projectID string, ips []string) error
 }
 
 func NewPublicIPRepo(db *pgdoc.DB) *PublicIPRepo { return &PublicIPRepo{col: db.C("pvePublicIp")} }
@@ -57,6 +64,76 @@ func (h *Handler) SetPublicIPs(r *PublicIPRepo) {
 	h.publicIPs = r
 	if r != nil {
 		r.guard = h.guardAddressRelease
+		r.leave = h.leaveMemberSets
+	}
+}
+
+// leaveMemberSets is PublicIPRepo.leave over the project's Proxmox provider. A provider that is gone has no sets.
+func (h *Handler) leaveMemberSets(ctx context.Context, serviceID, projectID string, ips []string) error {
+	if h.pveFor == nil {
+		return nil
+	}
+	es, err := h.esSvc.Get(ctx, serviceID)
+	if errors.Is(err, externalservice.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	ps, err := h.pveFor(es)
+	if err != nil {
+		return err
+	}
+	return ps.RemoveMemberAddresses(ctx, projectID, ips)
+}
+
+// privateNIC is the NIC of a server's address on its project network, where the platform assigns one.
+const privateNIC = "net0"
+
+// leaveSets calls leave for the private addresses among rows: a server's own (net0) and a cluster's reserved ones.
+// A public address is never a member of a set.
+func (r *PublicIPRepo) leaveSets(ctx context.Context, rows []PublicIP) error {
+	if r.leave == nil {
+		return nil
+	}
+	type owner struct{ service, project string }
+	byOwner := map[owner][]string{}
+	for _, row := range rows {
+		if row.NIC == privateNIC || row.NIC == ReservedNIC {
+			o := owner{row.ServiceID, row.ProjectID}
+			byOwner[o] = append(byOwner[o], row.IP)
+		}
+	}
+	for o, ips := range byOwner {
+		if err := r.leave(ctx, o.service, o.project, ips); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// MemberAddrs is pve.Service.MemberAddrs over the allocation rows of one provider: the address the platform
+// assigned to each server's first NIC, and the worker addresses reserved for each cluster. A row's NIC decides, not
+// the table: the same table holds the public addresses, and none of those is ever a member.
+func MemberAddrs(ips *PublicIPRepo, serviceID string) func(ctx context.Context, projectID string) (pve.MemberAddrs, error) {
+	return func(ctx context.Context, projectID string) (pve.MemberAddrs, error) {
+		out := pve.MemberAddrs{VM: map[int]string{}, Workers: map[string][]string{}}
+		rows, err := ips.ForProject(ctx, serviceID, projectID)
+		if err != nil {
+			return out, err
+		}
+		reserved := map[string][]PublicIP{}
+		for _, row := range rows {
+			if vmid, err := strconv.Atoi(row.ServerID); err == nil && row.NIC == privateNIC {
+				out.VM[vmid] = row.IP
+			} else if cluster, ok := strings.CutPrefix(row.ServerID, kamajiReservationPrefix); ok {
+				reserved[cluster] = append(reserved[cluster], row)
+			}
+		}
+		for cluster, held := range reserved {
+			out.Workers[cluster] = kamajiWorkerPart(held)
+		}
+		return out, nil
 	}
 }
 
@@ -162,7 +239,8 @@ func (r *PublicIPRepo) ReleaseProject(ctx context.Context, serviceID, projectID 
 	return r.release(ctx, pgdoc.M{"serviceId": serviceID, "projectId": projectID})
 }
 
-// release frees the matching rows, the one way an address gets back to the pool. A public or cluster address goes
+// release frees the matching rows, the one way an address gets back to the pool (ReleaseIfUnchanged is the sampler's,
+// for one row). A private address leaves the member sets of its project first (leave). A public or cluster address goes
 // through the guard of each project holding one first; a failed guard keeps the row, so the address cannot be
 // reallocated. A net0 row has nothing to guard: the export lists the subnet, which network delete guards. Whether a
 // cluster address can be on an export takes the project's providers to tell, so the guard decides that.
@@ -171,12 +249,18 @@ func (r *PublicIPRepo) release(ctx context.Context, filter pgdoc.M) error {
 		_, err := r.col.DeleteMany(ctx, filter)
 		return err
 	}
-	if r.guard == nil {
+	if r.guard == nil && r.leave == nil {
 		return del()
 	}
 	rows, err := r.find(ctx, filter)
 	if err != nil {
 		return err
+	}
+	if err := r.leaveSets(ctx, rows); err != nil {
+		return err
+	}
+	if r.guard == nil {
+		return del()
 	}
 	guarded := map[string][]PublicIP{}
 	for _, row := range rows {

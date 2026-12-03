@@ -1,6 +1,6 @@
 # Quick start
 
-**Release prerequisite:** broker-free deployment targets the stable **v0.12.0**
+**Release prerequisite:** broker-free deployment targets the stable **v0.13.0**
 release, not the older Rabbit-dependent API. Its tag publishes the images and app
 chart; until you have verified them pullable, use the source installer's default
 `images.build: true` or build/load known compatible images for Helm. The image/chart
@@ -97,11 +97,15 @@ steps are done (the state `GET /api/v1/admin/setup/status` reports, read again f
    warns when the job scheduler is off: nothing then syncs or charges on a timer.
 
 Without the page, the same still works by hand: the [pveum commands](proxmox-permissions.md#pveum-commands), System →
-Cloud providers → Add provider → Proxmox with **Test connection**, and the customer basics in one command:
+Cloud providers → Add provider → Proxmox with **Test connection**, and the customer basics in one command, signed with
+an Admin API key:
 
 ```sh
+PROXCLOUD_ADMIN_KEY="$(docker compose exec -T api proxcloud-api admin-key create -description seed)" \
 PROXCLOUD_HOST=localhost deploy/seed/seed-operator.py --provider "<provider name>"
 ```
+
+The key stays until you delete it under System → API keys.
 
 ### B. One Proxmox node (evaluation)
 
@@ -433,12 +437,11 @@ kubectl -n proxcloud port-forward svc/proxcloud-keycloak-http 8190:80 &
 
 The URLs are written into the tokens, so keep the ports. A seed Job has already written the platform and billing
 configuration. Then register a Proxmox provider ([A2](#a2-connect-an-existing-proxmox-cluster)) and seed the customer
-basics through the port-forwards:
+basics through the API's port-forward, signed with an Admin API key made in the API pod:
 
 ```sh
 PROXCLOUD_API=http://localhost:8180/api/v1 \
-PROXCLOUD_TOKEN_URL=http://localhost:8190/realms/master/protocol/openid-connect/token \
-PROXCLOUD_ADMIN_PASSWORD="$(kubectl -n proxcloud get secret proxcloud-keycloak-admin -o jsonpath='{.data.admin-password}' | base64 -d)" \
+PROXCLOUD_ADMIN_KEY="$(kubectl -n proxcloud exec deploy/proxcloud-api -c api -- proxcloud-api admin-key create -description seed)" \
 deploy/seed/seed-operator.py --provider "<provider name>"
 ```
 
@@ -486,16 +489,17 @@ retain runbook](postgres-jobs-migration.md); do not let Helm/Argo prune the old 
 
    Keep the encryption key: stored provider secrets cannot be read without it.
 
-4. Register a Proxmox provider, then seed the customer basics from any machine that reaches the API and the issuer:
+4. Register a Proxmox provider, then seed the customer basics from any machine that reaches the API:
 
    ```sh
    PROXCLOUD_API=https://api.example.org/api/v1 \
-   PROXCLOUD_TOKEN_URL=https://id.example.org/realms/proxcloud-admin/protocol/openid-connect/token \
-   PROXCLOUD_ADMIN_USER=<operator> PROXCLOUD_ADMIN_PASSWORD=<password> \
+   PROXCLOUD_ADMIN_KEY="$(kubectl -n proxcloud exec deploy/proxcloud-api -c api -- proxcloud-api admin-key create -description seed)" \
    deploy/seed/seed-operator.py --provider "<provider name>"
    ```
 
-   The operator client (`proxcloud-admin`) must allow the password grant; the clients `keycloakConfigCli` creates do.
+   The seed signs its calls with that Admin API key, so no client needs the password grant. A key made in the
+   operator console (System → API keys) works as well: `PROXCLOUD_ADMIN_KEY='{"id": "pk…", "secretKey": "sk…"}'`.
+   Delete the key there when the seed is done.
 
 ### F. Production on one host with Docker Compose
 
@@ -659,7 +663,7 @@ Versions are pinned in `installer/playbooks/group_vars/all/versions.yml`; every 
 | Network create answers 403, or Test connection lists missing `SDN.*` privileges, after an ACL was added by hand | A role on a child path (for example `/sdn/zones`) replaces what the parent grants that user or token | Grant `ProxCloudPlatform` on that same path too, then read the effective rights: `pveum user token permissions proxcloud@pve platform --path /sdn/zones` |
 | Stage 05 fails adding `nas-*`, or a node cannot mount it | The TrueNAS NFS share does not allow the PVE nodes, or squashes root | Allow the nodes' management subnet on each export in `nas.exports` and map root to root (PVE writes as root). Tenant shares are separate: [NAT and exports](cloud-integration.md#truenas-file-shares) |
 | Stage 55 stops on `sandbox.network.snat is required` or on the exit node | The sandbox needs its own egress address, placed on exactly one exit node over root SSH | Set `sandbox.network.snat` (or `node`), give the zone one exit node, put it in the inventory group `pve` |
-| Sandbox stages cannot pull `proxcloud-sandbox-proxy` or `proxcloud-sandbox-runtime` on an `images.build` site | Stage 35 builds only API/web/admin; sandbox stages default to the BOM release tag (`v0.12.0`), which exists only after its tag's image workflow succeeds. Public development images do not create release tags | Pin `sandbox.proxy.image` and `sandbox.runtime_image` to exact compatible images/digests your nodes can pull; verify the BOM tag is pullable before relying on it |
+| Sandbox stages cannot pull `proxcloud-sandbox-proxy` or `proxcloud-sandbox-runtime` on an `images.build` site | Stage 35 builds only API/web/admin; sandbox stages default to the BOM release tag (`v0.13.0`), which exists only after its tag's image workflow succeeds. Public development images do not create release tags | Pin `sandbox.proxy.image` and `sandbox.runtime_image` to exact compatible images/digests your nodes can pull; verify the BOM tag is pullable before relying on it |
 | Template build fails downloading the vendor image | No store with `import` content | Add `import` to a store's content, or set `templates.import_storage` |
 
 Still stuck: review the failed stage and migration gates before a verbose re-run, `make install INVENTORY=inventory/mysite ARGS=-v` (this can reconcile resources, not just read them),

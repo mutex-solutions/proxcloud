@@ -47,18 +47,19 @@ class ClassifyTests(unittest.TestCase):
 
     def test_docs_only_runs_nothing(self):
         got = run("docs/install.md", "README.md", "docs/adr/0009-managed-services-platform-lifecycle.md",
-                  "docs/architecture/c4/CHANGELOG.md", "CONTRIBUTING.md", "LICENSE")
+                  "docs/architecture/c4/CHANGELOG.md", "docs/changelog.d/fix-a-thing.md",
+                  "docs/architecture/c4/changelog.d/fix-a-thing.md", "CONTRIBUTING.md", "LICENSE")
         self.assertEqual((got["jobs"], got["spa"], got["scan"], got["images"]), (set(), [], [], []))
         self.assertTrue(got["docs_only"])
         self.assertFalse(got["full"])
         self.assertEqual(got["out"]["not_run"], ",".join([*ALL_SCANS, "template-images", "base-images"]))
 
     def test_docs_that_tests_read_run_those_tests_and_no_image(self):
-        for path, jobs in (("CHANGELOG.md", {"go_test", "installer"}),
-                           ("docs/releases/v0.9.0.md", {"installer"}),
-                           ("docs/proxmox-permissions.md", {"go_test"}),
-                           ("docs/vm-artifact-publishing.md", {"go_test"}),
-                           ("docs/billing.md", {"go_test"})):
+        for path, jobs in (("CHANGELOG.md", {"installer"}),
+                           ("docs/releases/v0.9.0.md", {"installer", "go_guest"}),  # a release pull request
+                           ("docs/proxmox-permissions.md", {"go_test", "go_guest"}),
+                           ("docs/vm-artifact-publishing.md", {"go_test", "go_guest"}),
+                           ("docs/billing.md", {"go_test", "go_guest"})):
             with self.subTest(path=path):
                 got = run(path)
                 self.assertEqual(got["jobs"], jobs)
@@ -82,7 +83,7 @@ class ClassifyTests(unittest.TestCase):
 
     def test_go_change(self):
         got = run("internal/platform/project/e2b.go")
-        self.assertEqual(got["jobs"], {"go_test", "installer"})
+        self.assertEqual(got["jobs"], {"go_test", "go_guest", "installer"})
         self.assertEqual(got["scan"], ["filesystem", "api", "sandbox-proxy", "sandbox-runtime"])
         self.assertEqual(got["images"], ["proxcloud-api", "proxcloud-sandbox-proxy", "proxcloud-sandbox-runtime"])
         self.assertEqual(got["spa"], [])
@@ -92,8 +93,36 @@ class ClassifyTests(unittest.TestCase):
     def test_go_modules_reach_every_go_build(self):
         for path in ("go.mod", "go.sum"):
             got = run(path)
-            self.assertEqual(got["jobs"], {"go_test", "installer", "template_images"})
+            self.assertEqual(got["jobs"], {"go_test", "go_guest", "installer", "template_images"})
             self.assertEqual(got["scan"], ["filesystem", "api", "sandbox-proxy", "sandbox-runtime", "sandbox-import"])
+
+    def test_guest_tests_follow_the_go_tests_on_a_pull_request(self):
+        # On a pull request the real-guest load balancer tests (job go-guest) run whenever go-test does, whatever Go
+        # file changed; a release pull request (docs/releases/) runs them too.
+        for path in ("internal/platform/project/e2b.go", "internal/cloud/pve/qemu.go", "internal/cloud/lbgw/gateway.go",
+                     "cmd/lb-controller/main.go", "test/integration/sandbox_test.go",
+                     "deploy/platform/platform-bom.yaml", "installer/playbooks/site.yml", "internal/cloud/pve/lb.go",
+                     "test/integration/lb_udp_test.go", "go.mod", "docs/releases/v0.14.0.md"):
+            self.assertIn("go_guest", run(path)["jobs"], path)
+        for path in ("web/client/src/pages/network/LoadBalancersPage.tsx", "docs/ci-release.md", "images/build.py",
+                     "web/Dockerfile", "CHANGELOG.md"):
+            self.assertNotIn("go_guest", run(path)["jobs"], path)
+        self.assertEqual(run("internal/platform/project/e2b.go")["out"]["go_guest"], "true")
+        self.assertEqual(run(".github/workflows/test.yml")["out"]["go_guest"], "true")  # a full run
+        self.assertEqual(run("Makefile")["out"]["go_guest"], "true")  # unknown path: a full run
+
+    def test_the_load_balancer_paths_are_kept_for_the_queue(self):
+        # LB_GUEST_PATHS selects nothing today; it is kept matching what the guest tests drive for the day the merge
+        # queue is on and a pull request runs go-guest only for these files again.
+        for path in ("internal/cloud/pve/lb.go", "internal/cloud/pve/lblvs.go", "internal/cloud/pve/lbtls_test.go",
+                     "internal/cloud/pve/lbcerttest/lbcerttest.go", "internal/cloud/pve/lbguesttest/lbguesttest.go",
+                     "internal/cloud/pve/agent.go", "test/integration/lb_udp_test.go", "test/integration/lb_guest_test.go",
+                     "test/integration/images/debian-trixie.Dockerfile", "go.mod", "go.sum"):
+            self.assertTrue(ci.LB_GUEST_PATHS.match(path), path)
+            self.assertTrue((ROOT / path).exists(), path)
+        for path in ("internal/cloud/pve/qemu.go", "internal/cloud/pve/agent_test.go", "internal/cloud/lbgw/gateway.go",
+                     "internal/platform/project/e2b.go", "test/integration/sandbox_test.go", "cmd/lb-controller/main.go"):
+            self.assertFalse(ci.LB_GUEST_PATHS.match(path), path)
 
     def test_node_lockfile(self):
         got = run("web/client/package-lock.json")
@@ -106,13 +135,13 @@ class ClassifyTests(unittest.TestCase):
                      "installer/playbooks/site.yml", "web/client/src/main.tsx", "docs/managed-sandbox.md"):
             self.assertNotIn("template_images", run(path)["jobs"], path)
         # images.yaml names the external Python base and is read by Go and script tests.
-        self.assertEqual(run("deploy/templates/images.yaml")["jobs"], {"go_test", "installer", "base_images"})
+        self.assertEqual(run("deploy/templates/images.yaml")["jobs"], {"go_test", "go_guest", "installer", "base_images"})
         self.assertIn("controlled-base-prototype", run("deploy/templates/common/setup-user.sh")["scan"])
 
     def test_deploy_feeds_embeds_charts_and_tests(self):
         got = run("deploy/charts/proxmox-kamaji-cluster/templates/cluster.yaml")
         self.assertEqual((got["jobs"], got["scan"], got["images"], got["spa"]),
-                         ({"go_test", "installer"}, ["filesystem"], [], []))
+                         ({"go_test", "go_guest", "installer"}, ["filesystem"], [], []))
         for path in ("deploy/embed.go", "deploy/platform/platform-bom.yaml", "deploy/seed/flavors.json",
                      "deploy/mgmt-cluster/argocd-health.yaml", "deploy/templates/images.yaml", "deploy/Dockerfile"):
             self.assertEqual(run(path)["images"], ["proxcloud-api"], path)
@@ -127,7 +156,7 @@ class ClassifyTests(unittest.TestCase):
         self.assertIn("base_images", run("deploy/sandbox-proxy.Dockerfile")["jobs"])
 
     def test_installer_and_vm_images_have_their_own_tests(self):
-        self.assertEqual(run("installer/playbooks/55-sandbox-cluster.yml")["jobs"], {"go_test", "installer"})
+        self.assertEqual(run("installer/playbooks/55-sandbox-cluster.yml")["jobs"], {"go_test", "go_guest", "installer"})
         got = run("images/build.py")
         self.assertEqual((got["jobs"], got["scan"], got["images"]), ({"installer"}, ["filesystem"], []))
 
@@ -157,7 +186,7 @@ class ClassifyTests(unittest.TestCase):
         # --no-renames gives both names of a move, and a deleted file is only a path: both classify like an edit.
         got = run("docs/old-guide.md", "web/client/src/docs/content/old-guide.md")
         self.assertEqual((got["spa"], got["docs_only"]), (["client"], False))
-        self.assertEqual(run("internal/platform/admin/removed.go")["jobs"], {"go_test", "installer"})
+        self.assertEqual(run("internal/platform/admin/removed.go")["jobs"], {"go_test", "go_guest", "installer"})
 
     def test_outputs_are_single_line_strings(self):
         for paths in ((), ("docs/a.md",), ("internal/x.go", "web/admin/a.ts")):
@@ -228,7 +257,9 @@ class ClassifyTests(unittest.TestCase):
         tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files"], check=True, capture_output=True, text=True).stdout.splitlines()
         unknown = {p for p in tracked if not any(pattern.match(p) for _, pattern, _ in ci.RULES)}
         self.assertEqual(unknown, {".codegraph/.gitignore", ".dockerignore", ".env.example", ".gitattributes",
-                                   ".githooks/pre-commit", ".gitignore", "Makefile", "docker-compose.yml"},
+                                   ".githooks/pre-commit", ".gitignore", "Makefile", "docker-compose.yml",
+                                   # The README's tour clip and its still: rarely changed, so a full run is fine.
+                                   "docs/assets/proxcloud-tour.gif", "docs/assets/proxcloud-tour.png"},
                          "a tracked path is in no row of RULES in ci_changes.py (or a listed one is gone). A pull request "
                          "that changes such a path runs every job. Give it a row in RULES, or add it to this list.")
 
@@ -241,7 +272,11 @@ class ClassifyTests(unittest.TestCase):
             if "node_modules" not in path.parts:
                 found.update(literal.findall(path.read_text(encoding="utf-8", errors="replace")))
         self.assertIn("docs/proxmox-permissions.md", found)
-        for doc in sorted(found):
+        # CHANGELOG.md: TestEveryReleaseHasItsPreviousBOM reads its release headings. Only a release pull request
+        # edits the file (assemble_changelog.py check refuses it elsewhere), and a release sets the BOM's release
+        # line, which runs go-test.
+        self.assertIn("go_test", run("deploy/platform/platform-bom.yaml")["jobs"])
+        for doc in sorted(found - {"CHANGELOG.md"}):
             self.assertIn("go_test", run(doc)["jobs"], f"{doc} is read by a Go test: add it to RULES in ci_changes.py")
 
     def test_docs_read_by_script_tests_are_the_known_ones(self):
@@ -250,7 +285,9 @@ class ClassifyTests(unittest.TestCase):
             for path in (ROOT / folder).glob("*.py"):
                 if path.name != "test_ci_changes.py" and re.search(r'ROOT / "(docs|CHANGELOG\.md)', path.read_text(encoding="utf-8")):
                     readers.add(path.name)
-        self.assertEqual(readers, {"test_release_notes.py"}, "a script test reads docs/ or CHANGELOG.md: add its files to RULES")
+        # test_assemble_changelog.py runs in rebrand-gate, which always runs.
+        self.assertEqual(readers, {"test_release_notes.py", "test_assemble_changelog.py"},
+                         "a script test reads docs/ or CHANGELOG.md: add its files to RULES")
 
 
 @unittest.skipUnless(shutil.which("git"), "local Git required")
@@ -319,10 +356,25 @@ class DetectTests(unittest.TestCase):
 
     def test_other_events_run_everything(self):
         head = self.git("rev-parse", "HEAD").strip()
-        for event in ("push", "schedule", "workflow_dispatch", "merge_group", ""):
+        for event in ("push", "schedule", "workflow_dispatch", "pull_request_target", ""):
             out = self.detect(head, head, event)
             self.assertEqual((out["full"], out["not_run"]), ("true", ""), event)
             self.assertEqual(len(json.loads(out["images"])), 5)
+
+    def test_merge_group_follows_its_diff_but_runs_every_go_test(self):
+        base = self.git("rev-parse", "HEAD").strip()
+        head = self.commit({"web/client/a.ts": "queued"})
+        out = self.detect(base, head, "merge_group")
+        self.assertEqual((out["go_test"], out["go_guest"], out["full"]), ("true", "true", "false"))
+        self.assertEqual((out["spa_smoke"], out["template_images"]), ('["client"]', "false"))
+        self.assertEqual([leg["image"] for leg in json.loads(out["scan"])], ["filesystem", "web-client"])
+        self.assertIn("the merge queue runs every Go test", out["reason"])
+        # The same diff on a pull request selects no Go job.
+        pull = self.detect(base, head)
+        self.assertEqual((pull["go_test"], pull["go_guest"]), ("false", "false"))
+        # A merge group whose diff cannot be computed runs everything, as a pull request does.
+        broken = self.detect("", head, "merge_group")
+        self.assertEqual((broken["full"], broken["template_images"], broken["go_guest"]), ("true", "true", "true"))
 
 
 class GateTests(unittest.TestCase):

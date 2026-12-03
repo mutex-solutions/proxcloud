@@ -16,7 +16,7 @@ Three ways to install it:
 Docker Compose (`docker compose up` at the repo root) is the fourth option, for a
 single development machine.
 
-**Release status (2026-11-29):** the chart/BOM selects `v0.12.0`, the current stable
+**Release status (2026-12-03):** the chart/BOM selects `v0.13.0`, the current stable
 release (after the first stable `v0.4.0`; it has breaking API changes, see the
 changelog). Its tag publishes this chart version
 and the images; verify the actual public chart and image artifacts before
@@ -33,7 +33,7 @@ fresh cluster (kind, k3d, minikube or a real one) with no operators. Needs
 `helm` 3.8+, `kubectl` and a default StorageClass.
 
 **Images first.** The chart pulls `ghcr.io/mutex-solutions/proxcloud-{api,web,admin}`
-at the chart's `appVersion` (`v0.12.0`). **Verify the release's images are
+at the chart's `appVersion` (`v0.13.0`). **Verify the release's images are
 published and pullable before using these pull defaults.** Otherwise use images
 built from the checkout containing the PostgreSQL job engine, or explicitly pin a
 known compatible new image/tag/digest. Do not point the new chart at a v0.3.x API:
@@ -100,12 +100,12 @@ a Proxmox VE cluster in the operator console (System → Cloud providers, see
 [`docs/proxmox-permissions.md`](../../../docs/proxmox-permissions.md)) and run
 `deploy/seed/seed-operator.py` for flavors, a price plan and the default quota
 ([`docs/development.md`](../../../docs/development.md#seed-an-operator-setup)),
-pointed at the port-forwards:
+pointed at the API's port-forward and signed with an Admin API key made in the
+API pod (no client takes the password grant):
 
 ```sh
 PROXCLOUD_API=http://localhost:8180/api/v1 \
-PROXCLOUD_TOKEN_URL=http://localhost:8190/realms/master/protocol/openid-connect/token \
-PROXCLOUD_ADMIN_PASSWORD="$(kubectl -n proxcloud get secret proxcloud-keycloak-admin -o jsonpath='{.data.admin-password}' | base64 -d)" \
+PROXCLOUD_ADMIN_KEY="$(kubectl -n proxcloud exec deploy/proxcloud-api -c api -- proxcloud-api admin-key create -description seed)" \
 deploy/seed/seed-operator.py --provider "<provider name>"
 ```
 

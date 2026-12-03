@@ -62,6 +62,8 @@ func (f *sgPVE) service(t *testing.T) *pve.Service {
 	mux.HandleFunc("GET /api2/json/cluster/firewall/groups", func(w http.ResponseWriter, _ *http.Request) {
 		write(w, []any{map[string]any{"group": "gaaa", "comment": "st:p1:web"}})
 	})
+	// The project has no server: an outbound rule's answer counts the group's servers.
+	mux.HandleFunc("GET /api2/json/cluster/resources", func(w http.ResponseWriter, _ *http.Request) { write(w, []any{}) })
 	mux.HandleFunc("GET /api2/json/cluster/firewall/groups/gaaa", func(w http.ResponseWriter, _ *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -70,6 +72,9 @@ func (f *sgPVE) service(t *testing.T) *pve.Service {
 			row := map[string]any{"pos": i, "digest": f.digest(), "enable": 1}
 			for k := range r {
 				row[k] = r.Get(k)
+			}
+			if r.Has("enable") { // a number on PVE: a rule switched off there reads 0
+				row["enable"], _ = strconv.Atoi(r.Get("enable"))
 			}
 			out = append(out, row)
 		}
@@ -128,13 +133,24 @@ func (f *sgPVE) service(t *testing.T) *pve.Service {
 
 // sgRig is the project handler over a fresh database and the fake group, with the group's cache row in place.
 type sgRig struct {
-	t      *testing.T
-	fake   *sgPVE
-	router http.Handler
-	rowID  string
+	t       *testing.T
+	fake    *sgPVE
+	router  http.Handler
+	handler *project.Handler
+	rowID   string
 }
 
 func newSGRig(t *testing.T) *sgRig {
+	t.Helper()
+	fake := &sgPVE{}
+	g, _ := newSGRigOn(t, fake.service(t))
+	g.fake = fake
+	return g
+}
+
+// newSGRigOn is newSGRig over any Proxmox: project p1 of organization o1 on provider "pve", and the cache row of
+// group gaaa.
+func newSGRigOn(t *testing.T, ps *pve.Service) (*sgRig, *pgdoc.DB) {
 	t.Helper()
 	db := freshPG(t)
 	repo := project.NewRepo(db)
@@ -146,8 +162,6 @@ func newSGRig(t *testing.T) *sgRig {
 	h := project.NewHandler(project.NewService(repo, orgRepo, billingRepo, users, nil), project.NewPolicy(org.NewPolicy(orgRepo)),
 		org.NewService(orgRepo, billingRepo, nil), users, audit.NewService(audit.NewRepo(db), slog.Default()), billingRepo,
 		cloudRepo, esSvc, nil, nil, "r1")
-	fake := &sgPVE{}
-	ps := fake.service(t)
 	h.SetProxmox(func(*externalservice.ExternalService) (*pve.Service, error) { return ps, nil })
 	router := chi.NewRouter()
 	h.Routes(router)
@@ -168,7 +182,7 @@ func newSGRig(t *testing.T) *sgRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &sgRig{t: t, fake: fake, router: router, rowID: row.ID}
+	return &sgRig{t: t, router: router, handler: h, rowID: row.ID}, db
 }
 
 // act posts one action on the group and returns the status and the body.
@@ -210,7 +224,9 @@ func (g *sgRig) list() []sgListedRule {
 func TestSecurityGroupAddRuleRefusesWhatItCannotStore(t *testing.T) {
 	g := newSGRig(t)
 	for _, tt := range []struct{ name, data, want string }{
-		{"remote group", `{"direction":"ingress","protocol":"tcp","portRangeMin":22,"remoteGroupId":"ge93pznd"}`, "Unsupported rule field: remoteGroupId"},
+		{"remote group and CIDR", `{"protocol":"tcp","portRangeMin":22,"remoteGroupId":"ge93pznd","remoteIpPrefix":"10.0.0.0/24"}`, "A rule takes remoteIpPrefix or remoteGroupId, not both"},
+		{"remote group that is a set's name", `{"protocol":"tcp","portRangeMin":22,"remoteGroupId":"+dc/management"}`, "remoteGroupId must be the id of a security group of this project"},
+		{"remote group not text", `{"protocol":"tcp","portRangeMin":22,"remoteGroupId":7}`, "remoteGroupId must be a string"},
 		{"deny, log, priority", `{"protocol":"tcp","portRangeMin":23,"action":"DROP","log":"info","priority":1}`, "Unsupported rule field: action, log, priority"},
 		{"direction", `{"direction":"sideways"}`, "direction must be ingress or egress"},
 		{"protocol", `{"protocol":"bogus"}`, "protocol must be one of"},
@@ -237,8 +253,8 @@ func TestSecurityGroupAddRuleRefusesWhatItCannotStore(t *testing.T) {
 	}
 }
 
-// D6: the remote CIDR of an egress rule is its destination (it was written as the source), the answer says the rule
-// restricts nothing, and the list tells the two directions apart.
+// D6: the remote CIDR of an egress rule is its destination (it was written as the source), the answer says on how
+// many of the group's servers the rule is enforced (none here), and the list tells the two directions apart.
 func TestSecurityGroupRuleDirection(t *testing.T) {
 	g := newSGRig(t)
 	code, body := g.act("ADD_RULE", `{"direction":"ingress","protocol":"TCP","portRangeMin":8000,"portRangeMax":8100,"remoteIpPrefix":"203.0.113.0/24","description":"app"}`)
@@ -246,8 +262,8 @@ func TestSecurityGroupRuleDirection(t *testing.T) {
 		t.Fatalf("ingress: %d %s", code, body)
 	}
 	code, body = g.act("ADD_RULE", `{"direction":"egress","protocol":"tcp","portRangeMin":443,"remoteIpPrefix":"1.1.1.1/32"}`)
-	if code != http.StatusOK || !strings.Contains(body, "restricts nothing") {
-		t.Fatalf("egress: %d %s, want a warning that it restricts nothing", code, body)
+	if code != http.StatusOK || !strings.Contains(body, "Enforced on 0 of 0 servers that use this group") {
+		t.Fatalf("egress: %d %s, want a warning that says where it is enforced", code, body)
 	}
 	in, out := g.fake.added[0], g.fake.added[1]
 	if in.Get("type") != "in" || in.Get("action") != "ACCEPT" || in.Get("proto") != "tcp" || in.Get("dport") != "8000:8100" ||
@@ -393,23 +409,26 @@ func TestSecurityGroupUpdateRuleReplacesTheRule(t *testing.T) {
 }
 
 // A rule an operator made in Proxmox can say what a rule of the API cannot: another action, a source port, a macro,
-// a port list. The list shows it as a plain allow rule, and an edit would store only what the form holds: a DROP
-// would become an ACCEPT, "80,443" every port. The edit is refused, and nothing is written.
+// a port list, an ICMP type the API does not write, or it is switched off. An edit would store only what the form holds: a DROP would become an ACCEPT,
+// "80,443" every port, a rule switched off one in force. The edit is refused, and nothing is written.
 func TestSecurityGroupUpdateRuleRefusesARuleMadeOutside(t *testing.T) {
 	for name, made := range map[string]url.Values{
-		"drop":        {"type": {"in"}, "action": {"DROP"}, "proto": {"tcp"}, "dport": {"22"}},
-		"source port": {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"tcp"}, "dport": {"22"}, "sport": {"1024:65535"}},
-		"port list":   {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"tcp"}, "dport": {"80,443"}},
-		"macro":       {"type": {"in"}, "action": {"ACCEPT"}, "macro": {"SSH"}},
-		"icmp type":   {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"icmp"}, "icmp-type": {"echo-request"}},
-		"dest on in":  {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"tcp"}, "dport": {"22"}, "dest": {"10.0.0.5"}},
+		"drop":         {"type": {"in"}, "action": {"DROP"}, "proto": {"tcp"}, "dport": {"22"}},
+		"source port":  {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"tcp"}, "dport": {"22"}, "sport": {"1024:65535"}},
+		"port list":    {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"tcp"}, "dport": {"80,443"}},
+		"macro":        {"type": {"in"}, "action": {"ACCEPT"}, "macro": {"SSH"}},
+		"icmp any":     {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"icmp"}, "icmp-type": {"any"}},
+		"icmp unnamed": {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"icmp"}, "icmp-type": {"port-unreachable"}},
+		"icmpv6 type":  {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"icmpv6"}, "icmp-type": {"echo-request"}},
+		"dest on in":   {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"tcp"}, "dport": {"22"}, "dest": {"10.0.0.5"}},
+		"switched off": {"type": {"in"}, "action": {"ACCEPT"}, "proto": {"tcp"}, "dport": {"22"}, "enable": {"0"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newSGRig(t)
 			g.fake.add(made)
 			// The id as LIST_RULES gives it once the group is read again (the fake's write does not sync the row).
 			id := pve.SecurityGroupRuleID("gaaa", pve.FirewallRule{Type: made.Get("type"), Action: made.Get("action"), Proto: made.Get("proto"),
-				Source: made.Get("source"), Dest: made.Get("dest"), DPort: made.Get("dport"), SPort: made.Get("sport")})
+				Source: made.Get("source"), Dest: made.Get("dest"), DPort: made.Get("dport"), SPort: made.Get("sport"), ICMPType: made.Get("icmp-type")})
 			code, body := g.act("UPDATE_RULE", `{"ruleId":"`+id+`","protocol":"tcp","description":"mine now"}`)
 			if code != http.StatusConflict || !strings.Contains(body, "made outside ProxCloud") {
 				t.Fatalf("edit: %d %s, want 409 naming a rule made outside", code, body)

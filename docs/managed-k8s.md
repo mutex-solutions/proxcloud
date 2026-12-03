@@ -1631,7 +1631,7 @@ With it a worker gets what a server gets (`pve/firewallsvc.go` `SecureVM`), adap
 |---|---|---|
 | VM firewall `enable`, NIC `firewall` | `1`, `1` on every NIC | PVE filters a NIC only with both, and with the datacenter firewall on |
 | `policy_in` | `DROP` | default-deny inbound; the security group below opens what is needed |
-| `policy_out` | `ACCEPT` | egress stays open, as for servers: a worker opens every connection to its control plane itself |
+| `policy_out` | `ACCEPT` | egress stays open, as for a server that is not set to `deny`: a worker opens every connection to its control plane itself, and the outbound filter is refused on a worker |
 | `macfilter` | `1` | a worker sends with its NIC's MAC only. MetalLB layer 2 answers ARP with that MAC, so it passes |
 | `ipfilter`, set `ipfilter-net0` | `1`; the cluster's 16 worker and 8 MetalLB addresses | see "IP filter" below |
 | `dhcp` | `0` | CAPMOX gives static addresses |
