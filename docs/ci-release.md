@@ -16,12 +16,13 @@ artifacts and later controlled PVE template canaries remain separate steps. Read
 
 | Workflow | Triggers | Effect / runner |
 |---|---|---|
-| `test.yml` | PRs targeting `main` (only the jobs the changed files can affect: [What runs when](#what-runs-when)); pushes to `main` | Hosted Go unit/integration tests, both SPA build/smoke tests, installer syntax/tests, credential-free Packer validation and offline image-pipeline tests, naming gates. Not triggered by release tags. |
-| `security-scan.yml` | PRs targeting `main` (only the scans the changed files can affect: [What runs when](#what-runs-when)); pushes to `main`; daily schedule; manual dispatch | Exact-head Trivy 0.76.2 scans of lockfiles, six local product images, eleven non-GPU template outputs, thirteen raw upstream bases (report-only) and a nondefault controlled-base prototype; required `security-gate` job and a PR summary comment. Nothing is pushed. Not triggered by release tags. |
-| `docker.yml` | PRs to `main`, `main` pushes, `v*` tags, manual dispatch | Job `bom-verify` runs first; on a tag it is the [platform BOM release gate](#platform-bom-verification-and-release-gate) and the builds wait for it. PRs build, without pushing, those of the five images whose sources they change ([What runs when](#what-runs-when)). Image-relevant `main` pushes publish `dev-<7-char-sha>`; docs/chart-only changes can skip. Tags publish exact image tags; manual dispatch pushes `dev-<sha>` or `dev-<suffix>`. Every image is scanned with the gate of `security-scan.yml` before it is pushed ([the build cache](#the-build-cache-of-the-product-images)). Hosted runner. |
+| `test.yml` | PRs targeting `main` (only the jobs the changed files can affect: [What runs when](#what-runs-when)); the merge queue (`merge_group`); pushes to `main`; nightly schedule | Hosted Go unit/integration tests, both SPA build/smoke tests, installer syntax/tests, credential-free Packer validation and offline image-pipeline tests, naming gates; required check `test-gate`. The nightly run loops every real-guest test 20 times ([The nightly run](#the-nightly-run)). Not triggered by release tags. |
+| `security-scan.yml` | PRs targeting `main` (only the scans the changed files can affect: [What runs when](#what-runs-when)); the merge queue (the same, for the group's changes); pushes to `main`; daily schedule; manual dispatch | Exact-head Trivy 0.76.2 scans of lockfiles, six local product images, eleven non-GPU template outputs, thirteen raw upstream bases (report-only) and a nondefault controlled-base prototype; required `security-gate` job and a PR summary comment. Nothing is pushed. Not triggered by release tags. |
+| `docker.yml` | PRs to `main`, the merge queue, `main` pushes, `v*` tags, manual dispatch | Job `bom-verify` runs first; on a tag it is the [platform BOM release gate](#platform-bom-verification-and-release-gate) and [the nightly gate](#the-nightly-run), and the builds wait for it. Required check `docker-gate`; a merge queue run builds like a PR and pushes nothing. PRs build, without pushing, those of the five images whose sources they change ([What runs when](#what-runs-when)). Image-relevant `main` pushes publish `dev-<7-char-sha>`; docs/chart-only changes can skip. Tags publish exact image tags; manual dispatch pushes `dev-<sha>` or `dev-<suffix>`. Every image is scanned with the gate of `security-scan.yml` before it is pushed ([the build cache](#the-build-cache-of-the-product-images)). Hosted runner. |
 | `helm.yml` | Chart-path PRs to `main`; app or managed-chart tags | PR lint/render only. App `v*` publishes `proxcloud`; `database-cluster-v*`, `proxmox-kamaji-cluster-v*`, `proxcloud-platform-v*` and `proxcloud-sandbox-v*` publish their independent charts. Hosted runner; no publication on ordinary merge. |
 | `charts-mirror.yml` | PRs to `main` that touch the mirror manifest, the BOM, the script or its tests; `charts-mirror-v*` tags | PR runs the script's tests and a dry run with a read-only token: every third-party chart of the BOM is fetched, verified against its pin and packaged, nothing is pushed. A tag on a commit of `main` pushes each chart version that [the chart mirror](#chart-mirror) definitely does not serve yet to `ghcr.io/mutex-solutions/charts-mirror`, does not push over a served version, and records the digests. That is a rule of the script, not of the registry; see [limits of the gate](#limits-of-the-gate). Hosted runner. |
-| `bom-verify.yml` | PRs to `main` that touch `deploy/platform/**` or the script; weekly schedule; manual dispatch | Compares every pin of the platform BOM, and of each [previous BOM](#previous-boms), with its registry by anonymous pull. Read-only token, no secret, nothing is pushed. Hosted runner. |
+| `bom-verify.yml` | PRs to `main` that touch `deploy/platform/**` or the script; weekly schedule; manual dispatch | Compares every pin of the platform BOM, and of each [previous BOM](#previous-boms), with its registry by anonymous pull; on a release PR (the BOM's `release` is not `-dev`) with `--release`, the tag's gate before the tag. Never a required check (it has a `paths` filter). Read-only token, no secret, nothing is pushed. Hosted runner. |
+| `disarm.yml` | `pull_request` on `synchronize` (a new head of any PR) | When the PR's merge is armed (auto-merge on, or in the merge queue), disables auto-merge, takes it out of the queue and leaves one comment ([The merge flow](#the-merge-flow)). No checkout, no file of the PR runs, token `pull-requests: write` only (read-only on a fork's PR). Hosted runner. |
 | `sandbox-templates.yml` | Selected source pushes/PRs, schedule, manual dispatch | PR read-only build; trusted runs push built-in images, then `main` opens a digest-pin PR. Not cluster deployment. Hosted runner. |
 | `vm-export-tools.yml` | Tool-image recipe pushes/PRs, manual dispatch on `main` | PR builds, smokes and scans the VM export tool image with a read-only token. `main` then pushes it to GHCR under one tag it never replaces and records the digest; `capsule.py` pins one reviewed digest and the export job pulls it. Hosted runner. |
 | `clusterctl.yml` | Image-recipe PRs to `main`; `proxcloud-clusterctl-v*` tags | PR builds and scans `proxcloud-clusterctl` (clusterctl and kubectl built from the upstream source of their release tags with patched `golang.org/x/net` and `golang.org/x/text`, baked provider manifests) with a read-only token. A tag that equals the image's version label and points at a commit of `main` pushes it once to GHCR under that version, refusing an existing tag, and records the digest. Hosted runner. |
@@ -38,7 +39,9 @@ not prove new images were pushed for that commit.
 
 A pull request runs the jobs its changed files can affect. A push to `main`, a tag, the schedule
 and a manual run are unchanged: they run everything (for `docker.yml` on `main`, everything the
-existing image-source filter of its `changes` job lets through).
+existing image-source filter of its `changes` job lets through). A merge queue run (`merge_group`)
+is classified by the changes of its group (`merge_group.base_sha` to `head_sha`), like a pull
+request, except that it always runs every Go test, the real-guest load balancer tests included.
 
 Each of `test.yml`, `docker.yml` and `security-scan.yml` starts with a job `changes`. It runs
 `.github/scripts/ci_changes.py detect`, which lists the files between the point where the pull
@@ -49,8 +52,8 @@ counts under both names and a deleted file under its own) and matches them again
 | Area (changed files) | `test.yml` | `docker.yml` (build, no push) | `security-scan.yml` |
 |---|---|---|---|
 | Documentation: `docs/**/*.md`, root `*.md`, `LICENSE` | `rebrand-gate` | none | none |
-| Documentation a test reads: `CHANGELOG.md` | `go-test`, `installer`, `rebrand-gate` | none | none |
-| `docs/releases/**` | `installer`, `rebrand-gate` | none | none |
+| Documentation a test reads: `CHANGELOG.md` | `installer`, `rebrand-gate` | none | none |
+| `docs/releases/**` (a release pull request) | `installer`, `go-guest`, `rebrand-gate` | none | none |
 | `docs/proxmox-permissions.md`, `docs/vm-artifact-publishing.md`, `docs/billing.md` | `go-test`, `rebrand-gate` | none | none |
 | Go: `cmd/**`, `internal/**`, `pkg/**` | `go-test`, `installer` | api, sandbox-proxy, sandbox-runtime | filesystem, api, sandbox-proxy, sandbox-runtime (and sandbox-import for `cmd/sandbox-import/**`, `internal/sandboximport/**`; `template-images` for `cmd/mcp-gateway/**`) |
 | `go.mod`, `go.sum` | `go-test`, `installer` | api, sandbox-proxy, sandbox-runtime | filesystem, the four Go images, `template-images` |
@@ -89,6 +92,21 @@ Rules behind the table:
   tests of the `installer` job read Go sources, Dockerfiles, workflows, `CHANGELOG.md` and
   `docs/releases/`. A test that starts reading another document must add it to `RULES`:
   `test_ci_changes.py` finds such a read in the Go tests and fails until the row exists.
+  One exception: `TestEveryReleaseHasItsPreviousBOM` reads the release headings of
+  `CHANGELOG.md`, yet the file alone does not run `go-test`. Only a release pull request
+  edits it ([Change log fragments](#change-log-fragments)), and a release sets the BOM's
+  `release` line, which runs `go-test`.
+- **`go-test` in the table stands for the three Go jobs** `go-test`, `go-platform` and `go-guest`:
+  one output of `changes` (`go_test`) selects the first two, and on a pull request `go_guest` is set
+  whenever `go_test` is ([The Go test jobs](#the-go-test-jobs)).
+- **`go-guest` (the nine real-guest load balancer tests, three shards of about 13 minutes) runs on
+  every pull request that runs `go-test`**, and on a release pull request (a file under
+  `docs/releases/`). It always runs in the merge queue, on `main`, in a full run and every night
+  (20 times, [The nightly run](#the-nightly-run)). Running it on a pull request only for the files
+  those tests drive (the appliance code `internal/cloud/pve/lb*` and `agent.go`, the tests' own files
+  and guest images, the Go modules) waits for the owner's condition: the merge queue on, which then
+  runs every guest test before a change lands. The list stays in `ci_changes.py`
+  (`LB_GUEST_PATHS`), unused until then.
 - **`rebrand-gate` always runs**: it reads every file, documentation included, in about 10 seconds.
   `bom-verify` of `docker.yml` always runs too (off a tag: its unit tests, 5 seconds).
 - **`template-images`** builds and scans the eleven sandbox templates in about 15 minutes. On a
@@ -98,11 +116,20 @@ Rules behind the table:
 
 To see what a branch would run: `git diff --name-only --no-renames origin/main...HEAD | python3 .github/scripts/ci_changes.py classify`.
 
-### The required check when jobs are skipped
+### The required checks when jobs are skipped
 
-The ruleset `require-security-gate` requires one check, `security-gate`, on a branch that is up
-to date with `main`. The job runs on every pull request (`if: always()`), so the check is never
-left waiting. It hands its whole `needs` context to `ci_changes.py gate`:
+Three checks are meant to be required on `main`, one per workflow: `security-gate`
+(`security-scan.yml`), `test-gate` (`test.yml`) and `docker-gate` (`docker.yml`). Until the
+settings of [The merge flow](#the-merge-flow) are applied, the ruleset `require-security-gate`
+requires `security-gate` alone. Each gate job runs on every pull request and merge queue run
+(`if: always()`), so its check is never left waiting, and `needs` every other job of its workflow
+except the ones that only report on it (`nightly-issue`; `full-scan-issue` and the two comment
+jobs of `security-scan.yml`). `.github/scripts/tests/test_ci_gates.py` (job `installer`) fails
+when a job is missing from its gate's `needs`, and when `changes` has no output under a needed
+job's name (`-` as `_`) that the job's `if` reads, or the literal `'true'` for a job that always
+runs (`rebrand-gate`, `bom-verify`). A shard of a matrix is never a required check: the gate
+judges the whole matrix, and a reshaped matrix would leave a required shard name waiting. Each
+gate hands its whole `needs` context to `ci_changes.py gate`:
 
 | State of a needed job | Verdict |
 |---|---|
@@ -115,8 +142,10 @@ left waiting. It hands its whole `needs` context to `ci_changes.py gate`:
 
 A documentation-only pull request therefore gets a green `security-gate` whose summary says that
 nothing was scanned, and the comment `security-summary` writes shows `Coverage: 0/32 targets ·
-32 not scanned in this run`. `test.yml` has no aggregate job and no required check; when its
-`changes` job fails, its three gated jobs run.
+32 not scanned in this run`. In `docker.yml` a skipped `build` is not applicable when the event
+has no image to build (and, on `main`, when the image-source filter saw no change), a skipped
+`release` off a tag. When the `changes` job of `test.yml` fails, its gated jobs still run, and
+`test-gate` blocks.
 
 ### What still scans everything
 
@@ -140,11 +169,86 @@ database, so a new CVE in a sandbox template showed up on the next pull request 
   them; and `security-scan.yml` scans images built from the source at that commit, not the
   digests published in `deploy/templates/images.yaml`.
 
+### The Go test jobs
+
+The Go tests of `test.yml` run in three jobs side by side, so that a round waits for the longest
+of them and not for their sum (until 2026-12 one job, `go-test`, ran them one after the other in
+about 41 minutes, 30 of them the nine real-guest load balancer tests):
+
+| Job | What it runs |
+|---|---|
+| `go-test` | `gofmt`, the unit tests (`go test ./...`), the Compose install test, the prepull policy module, and the integration tests of `test/integration` that start no guest, with `cmd/api` |
+| `go-guest (udp-stop-start)`, `go-guest (udp)`, `go-guest (other)` | the nine real-guest load balancer tests (build tags `integration && guest`), each shard on its own runner, with the four guest images (below) |
+| `go-platform` | the integration tests of `internal/platform/project` (one PostgreSQL per test, the function tests under `-race`) and the one of `internal/platform/admin` |
+
+- **Every guest test runs in exactly one shard, by construction.** The shards are `-run` / `-skip`
+  pairs over the names that start with `TestLB`: a name with `UDPStopStart`; a name with `UDP`
+  and without `UDPStopStart`; a name without `UDP`. A new guest test lands in one of them
+  whatever its name. `.github/scripts/tests/test_go_test_split.py` (job `installer`) fails when a
+  file with the `guest` tag holds a test whose name does not start with `TestLB` (no shard would
+  run it), when a guest test matches no shard or two, and when the list `expect` of a shard is
+  not exactly the guest tests it runs. The plain `TestLBCertificateRoutes` also matches the
+  pattern of `other` and runs there as well as in `go-test`.
+- **A shard cannot turn green with nothing tested.** Each shard passes its `expect` list to the
+  report script, which fails unless every test on it passed with no subtest skipped: a pattern
+  that matches nothing, a test that skips, or a test whose subtests skip (the UDP tests skip
+  inside their per-distribution subtests, and their top-level test still says PASS) fails the
+  shard. In `go-guest` a runner whose kernel has no IPVS fails the job
+  at `sudo modprobe ip_vs`, and `LB_UDP_REQUIRE_IPVS=1` is set for every shard, so the UDP tests
+  fail instead of skipping. The guest tests run with `-count=1`, never from the test cache.
+- **Failures early, times at the end.** Every `go test` of `test.yml` runs with `-json` through
+  `.github/scripts/go_test_report.py`: it prints a failed test with its output when the test
+  ends (not when its package ends, which for `test/integration` was half an hour later), the
+  package lines as before, the 20 slowest tests (by wall time, so a test with parallel subtests
+  shows its real length), and in two collapsed groups the tests that passed and the tests and
+  subtests that skipped, with their reason. A command in which no test passed fails.
+- **A time budget.** Every job of `test.yml` has `timeout-minutes` of 20 or less, and the Go
+  commands with the long tests stop at `-timeout 17m`, which prints the test still running. A
+  job that no longer fits gets another job or shard. A loop of a race test is never shortened to
+  fit: `TestLBApplianceUDPStopStart` loops 120 stops and starts of the UDP service in each of two
+  guests (about 10 minutes), and those cycles are the evidence for the fix of the stop/start race
+  (#477); a pull request that lowers such a count must carry the detection arithmetic, as #477's
+  tables did.
+- **Superseded runs are cancelled on pull requests only.** `test.yml` and `docker.yml` have a
+  `concurrency` group per pull request with `cancel-in-progress`; a run of `main`, of a tag or of
+  a manual dispatch has a group of its own and is never cancelled or queued behind another.
+- Locally: `make test-integration` runs all of `test/integration`, guest tests included
+  (`-tags=integration,guest`); `go test -tags=integration ./test/integration/...` leaves the
+  guest tests out.
+
+### The nightly run
+
+`test.yml` runs every night on `main` (`schedule`, 19:41 UTC; GitHub may start a scheduled run
+late under load). It runs every job, as a push to `main` does, and `go-guest` runs each test of its
+three shards 20 times in one `go test` (`-count=20`): about 140 runs of every guest test a week.
+That loop adds a sized loop to what the guest tests on every pull request round do by chance (the
+stop/start race of v0.11.1 failed one run in 20). Its limits are its own: 320 minutes for the tests and 330
+for the job (GitHub stops a job at 6 hours); the longest shard takes about 3.5 to 4 hours today.
+A nightly shard that no longer fits fails, and is split like a daytime one, never shortened.
+
+- **A red night opens one issue.** When `test-gate` of a nightly run is not green, the job
+  `nightly-issue` (the only job of `test.yml` with a write token, `issues: write`, no checkout)
+  opens the issue `test: the nightly run of main fails` with the run's link and id, or comments
+  on it while it is open. A person closes it when the nights are green again.
+- **A red night refuses the next tag until a triage verdict.** `release_policy.py nightly`, a step
+  of the job `bom-verify` of `docker.yml` (which every image build and the GitHub Release wait
+  for) and of the job `publish` of `helm.yml` (before the registry login), reads the newest
+  completed scheduled run of `test.yml` on `main`. The tag goes on when that run is green on its
+  first attempt. Otherwise it needs a triage verdict that names the run: a comment, on the issue
+  or on the pull request of the fix, by an owner, member or collaborator of the repository (not a
+  bot), with a line that starts `triage-verdict: <run id> ` followed by what it was and why the tag
+  may go on. Without one the step fails and nothing is published; with no completed nightly run
+  yet, it fails too.
+- **A rerun is not a verdict.** A nightly run made green by re-running its jobs (attempt 2 or
+  later) still needs a verdict. A failed test is a finding, never a rerun: the triage names the
+  cause with evidence (a product defect whose fix is in the tagged commit, a test defect with its
+  fix, a package mirror that did not answer and ran no test).
+
 ### The guest images of the load balancer tests
 
 The real-guest load balancer tests of `test/integration` run in privileged systemd
-containers of `debian:trixie` and `ubuntu:26.04`. `go-test` builds two images per
-distribution before the integration step (`test/integration/images`, `docker buildx`
+containers of `debian:trixie` and `ubuntu:26.04`. Each shard of `go-guest` builds two images per
+distribution before its tests (`test/integration/images`, `docker buildx`
 through `docker/build-push-action`, loaded into the runner's Docker, pushed nowhere),
 so that no test installs from a distribution mirror while it runs:
 
@@ -162,8 +266,8 @@ so that no test installs from a distribution mirror while it runs:
   "What the appliance test images hold" prints the versions in every run.
 - **The cache is not a promise.** GitHub keeps 10 GB of cache per repository and
   evicts the least recently used entries first. Only a push to `main` writes these
-  four entries, and every run of every pull request reads them, which keeps them in
-  use. A run that finds no layer installs from the mirror (about 70 seconds for the
+  four entries (from the shard `other` of `go-guest`), and every run of every pull request
+  reads them, which keeps them in use. A run that finds no layer installs from the mirror (about 70 seconds for the
   two appliance images, 12 from the cache): after an eviction, in the first days of a week until
   `main` moves, and in a pull request that changes the Dockerfiles. On 2026-11-26, a
   day of many pull requests with the repository at 10.8 GB, an entry that only its
@@ -171,7 +275,7 @@ so that no test installs from a distribution mirror while it runs:
   job, at the build step and under its own name; it can no longer fail a test.
 - **A mirror failure reads as one.** The package step tries three times and then fails
   with a line that starts with `mirror`; the job adds the annotation "Appliance test
-  images not built" and runs no integration test. That is the mirror: run the job
+  images not built" and runs no guest test. That is the mirror: run the job
   again. A failed test after that step is a test.
 - **The product's own install runs in the test, from the image when the mirror does
   not answer.** `TestLBApplianceServesWhatIsRecorded` (the pair's install line and the
@@ -251,6 +355,65 @@ lockfile finds less in the cache, and one opened after an eviction finds nothing
 cache makes a build faster, never different.
 `security-scan.yml`, `helm.yml` and the template and VM image workflows keep no build
 cache. The two guest images of the load balancer tests (above) follow the same rule.
+
+## The merge flow
+
+A pull request is merged by GitHub, not by a person or an agent: a reviewer arms the merge, and
+GitHub's merge queue lands it once every required check is green on the tree that would become
+`main`.
+
+- **The reviewer arms the merge after its review**, at the head it reviewed:
+  `gh pr merge <number> --auto --squash --match-head-commit <reviewed sha>`. On a branch that
+  requires the queue, `gh` adds the pull request to the queue when its checks are green, and
+  otherwise turns on auto-merge, which adds it when they turn green. The writer of a change never
+  arms it; nobody merges with `--admin` or bypasses the queue.
+- **A new commit takes the arm off.** `disarm.yml` runs on every new head of a pull request
+  (`pull_request`, `synchronize`): when the merge is armed it disables auto-merge, takes the
+  pull request out of the queue and leaves one comment. GitHub itself keeps auto-merge on after a
+  push by anyone with write access, so without this a fix pushed after the review would merge
+  unreviewed. The reviewer arms again only after reviewing the new commits. The workflow checks
+  nothing out and runs no file of the pull request. Who it covers:
+  - A pull request from a branch of this repository: its run gets the write token, so pushes by
+    maintainers and agents, the users with write access whom GitHub does not disarm, are covered.
+  - A pull request from a fork: its run gets a read-only token and cannot disarm. GitHub itself
+    disables auto-merge when a user without write access pushes. A maintainer's push to a fork's
+    branch is not covered (the run fails red if it finds the pull request armed), so a fork's pull
+    request is armed only after its last push.
+  - Dependabot: a run that Dependabot starts gets the write token too. GitHub gives it a
+    read-only token by default, and the workflow's `permissions` key raises it, as it does for the
+    security comment of `security-scan.yml` on Dependabot's pull requests. Dependabot pull requests
+    are still never armed (below).
+  - It is `pull_request`, not `pull_request_target`, because GitHub restricts
+    `pull_request_target` on public repositories by default. So a run uses `disarm.yml` as the
+    pull request has it: a pull request that changes the file is reviewed for that. A push that
+    leaves a pull request conflicting starts no `pull_request` run, but it cannot merge either, and
+    the push that resolves the conflict starts one.
+- **A red check or a removal from the queue is a finding.** When a required check fails on an
+  armed pull request, or the queue removes it (a failed check on the group, a timeout, a
+  conflict), it is re-armed or re-queued only after a triage verdict, as for any failed test. A
+  failure of a package mirror or a registry keeps its two reruns.
+- **A held pull request** ("nothing merges before the tag" of a release in progress) is armed only
+  when its hold ends, by the step that ends it.
+- **Dependabot pull requests are never armed**, by anyone: their updates land through a batch
+  pull request that a maintainer or an agent opens, reviewed and armed like any other.
+- **The queue tests what lands.** Its run (`merge_group`) has every required check: `test.yml`
+  runs every Go test, the guest tests included, and the other jobs the group's changes can
+  affect; `security-scan.yml` scans what they can affect; `docker.yml` builds those images. A
+  queue run pushes no image (the login and push steps of `docker.yml` run on `push` and
+  `workflow_dispatch` only), writes no build cache (`main` only), creates no Release (tag pushes
+  only), opens no issue (`full-scan-issue` needs `refs/heads/main`, a queue run's ref is
+  `refs/heads/gh-readonly-queue/main/...`; `nightly-issue` needs `schedule`) and writes no pull
+  request comment (`pull_request` only). `test_ci_gates.py` reads those conditions.
+- **No merging step waits for `main`'s run any more.** `main`'s head is a tree the queue tested
+  before it landed. The tag step still waits for `main`'s own runs of `test.yml`, `docker.yml`
+  and `security-scan.yml` on the release commit, and for a green or triaged nightly run
+  ([The nightly run](#the-nightly-run)).
+- **The settings** (repository owner, not in this repository): the ruleset on `main` requires
+  `security-gate`, `test-gate` and `docker-gate`, and the merge queue with squash merges, only
+  non-failing pull requests merged (`ALLGREEN`), one entry built at a time, at least one entry per
+  merge and a check timeout of at least 90 minutes (`template-images` has run 69). `bom-verify.yml`
+  is never required. Until they are applied, a reviewer merges as before, once every check of the
+  round is green.
 
 ## Container images and chart versions
 
@@ -382,7 +545,11 @@ redirects only.
 Where it runs:
 
 - `bom-verify.yml`, on pull requests that touch the BOM, the script or its
-  tests, and every Monday on `main`. The schedule was chosen over a run on each
+  tests, and every Monday on `main`. On a release pull request (a BOM whose
+  `release` is not `-dev`, a candidate or a stable release) it runs with
+  `--release`: the check the tag will run, once per candidate, before the tag.
+  Whoever needs that check reads this run at the release pull request's head
+  commit instead of running the script again. The schedule was chosen over a run on each
   `main` push: the BOM only changes through a pull request, which already ran
   the check, while a tag or index entry moved upstream is independent of our
   pushes. GitHub disables a schedule after 60 days without repository activity.
@@ -557,7 +724,7 @@ changes, and what it leaves:
 | Renderer goldens | Regenerated (`-update`) | They carry the release label. The goldens of the previous BOMs do not change |
 | App chart `version` and `appVersion`, `pc_versions.proxcloud`, `DEFAULT_VERSION` | Stay on the stable release | `test_chart_images_and_installer_pin_exact_same_stable_release` wants a pin whose policy is `--latest`. The workflows take the image tag, the chart version and the appVersion from the tag, not from these files |
 | "Current stable release" in README, SECURITY and the guides | Unchanged | A candidate is not the stable release |
-| `CHANGELOG.md` | `[Unreleased]` stays; a short `## [X.Y.Z-rc.N]` section is added | The release turns `[Unreleased]` into its section. `test_release_notes.py` wants a changelog section for every file under `docs/releases/` |
+| `CHANGELOG.md` | `[Unreleased]` stays; a short `## [X.Y.Z-rc.N]` section is added, written from the fragments; the fragments stay | The final's release pull request joins the fragments into its section ([Change log fragments](#change-log-fragments)). `test_release_notes.py` wants a changelog section for every file under `docs/releases/` |
 | `docs/releases/vX.Y.Z-rc.N.md` | Added, short | It is the body of the prerelease. Without it the body is the changelog section |
 
 The tag publishes the five images as `vX.Y.Z-rc.N` and the app chart as `X.Y.Z-rc.N`, and
@@ -2567,6 +2734,150 @@ Not verified:
 - The Helm download itself beyond its size and sha256, which were taken from
   `get.helm.sh` on 2026-11-16.
 
+## Change log fragments
+
+A pull request does not edit `CHANGELOG.md` or `docs/architecture/c4/CHANGELOG.md`.
+It adds its entries as files of its own, and the release pull request of a final
+joins them into the two change logs and deletes them. Two open pull requests then
+never touch the same lines, so merging `main` into a branch no longer stops at a
+change log conflict (78 rounds of CI in 13 days had nothing else to merge).
+
+| File | Holds | Format |
+|---|---|---|
+| `docs/changelog.d/<slug>.md` | The entries of this change for `CHANGELOG.md` | One or more sections `### Upgrade notes`, `### Added`, `### Changed`, `### Fixed`, `### Security` (each at most once, in any order), each followed by its entries exactly as they will read in the change log: the usual bullets, hard-wrapped at 120 characters, with the pull request number and the files. Nothing before the first section, no other heading |
+| `docs/architecture/c4/changelog.d/<slug>.md` | The entry of this change for the C4 change log | One entry in the format of [the C4 README](architecture/c4/README.md#changelog-entry-format): it starts with `## YYYY-MM-DD: <title>`, and holds no second `#` or `##` heading (`###` inside it is fine) |
+
+The slug is lower-case letters, digits and `-`, for example the branch name with `/`
+replaced by `-`: `fix-invoice-rounding.md`. One file per pull request in
+`docs/changelog.d/`, and one file per entry in the C4 folder: a pull request with
+several C4 entries names them in the order they read, top first, for example
+`<slug>-a.md` and `<slug>-b.md` (within one merge and one date the join keeps the order
+of the file names). A pull request that changes the architecture writes both kinds. An
+entry not released yet is corrected in its fragment, by any later pull request. A
+released section is corrected in the next release pull request.
+
+### The check
+
+`test.yml`, job `rebrand-gate` (it always runs), step "Check the change log fragments",
+runs `.github/scripts/assemble_changelog.py check` and the script's tests. It fails when:
+
+- a fragment does not parse: an unknown section (`### Fixes`), text before the first
+  section, an empty section, a section twice, a C4 fragment that does not start with its
+  dated title or holds two entries, a file name that is not a slug;
+- a pull request edits `CHANGELOG.md` or the C4 change log and is not a release pull
+  request (one that adds or changes a file under `docs/releases/`);
+- a pull request changes the product and adds or changes no file under
+  `docs/changelog.d/`. The product is every path that is not documentation (the `docs`
+  rows of [What runs when](#what-runs-when)), not a test (`*_test.go`, `test/`, `tests/`,
+  `testdata/`, `e2e*/`, `*.test.ts`, `*.spec.ts`) and not CI (`.github/`); a change to
+  CI alone may still add one. A release pull request needs no fragment, and neither
+  does a pull request opened by Dependabot: the pull request that batches the bumps
+  writes the entry.
+
+The C4 fragment is not required by the check: the [maintenance
+rule](architecture/c4/README.md#maintenance-rule) says when a change needs one, and
+review checks it, as before.
+
+### The release step
+
+In the release pull request of a final, before the release notes, from a checkout of
+`main` (the order below reads the Git history):
+
+```sh
+python3 .github/scripts/assemble_changelog.py join X.Y.Z YYYY-MM-DD
+```
+
+It refuses to run while a fragment fails the check, for a candidate's version, and when
+`CHANGELOG.md` already has a section `X.Y.Z`. Otherwise it:
+
+1. writes `## [X.Y.Z] - YYYY-MM-DD` under `## [Unreleased]` (which stays, empty), and
+   under it the sections in the order Upgrade notes, Added, Changed, Fixed, Security;
+   each holds the entries of every fragment that has it, in the order the fragments
+   were merged (the commit that added each file; one not committed yet comes last;
+   then by file name), separated by a blank line. Entries that were written into
+   `[Unreleased]` by hand before the fragments came stay first in their section;
+2. puts the C4 fragments on top of the C4 change log, newest date first, and within a
+   date the newest merge first;
+3. deletes the fragments it joined.
+
+Every entry is copied byte for byte; only blank lines at the ends of a fragment are
+dropped. Both change logs only gain lines, so the release pull request's diff of
+`CHANGELOG.md` reads as it did when the entries were written by hand. With no fragment
+and an empty `[Unreleased]` it changes nothing. Then, as before: write the summary of
+the release under its heading, the sections the drills give (Verified on a lab, Not
+verified, Known issues), and `docs/releases/vX.Y.Z.md`; `test_release_notes.py` runs on
+the joined file in the `installer` job.
+
+A candidate keeps the fragments: its release pull request adds the short
+`## [X.Y.Z-rc.N]` section ([Release candidates](#release-candidates)) and writes it,
+and `docs/releases/vX.Y.Z-rc.N.md`, from the fragments. To read them as the final will
+show them, run the join on a scratch copy in a folder of its own:
+`d=$(mktemp -d) && git worktree add --detach "$d/cl" origin/main`, then
+`python3 "$d/cl/.github/scripts/assemble_changelog.py" join 9.9.9 2099-01-01` and read
+`"$d/cl/CHANGELOG.md"`; remove the worktree after (`git worktree remove --force "$d/cl"`).
+
+### A pull request opened before the fragments
+
+A branch that still adds entries to `CHANGELOG.md` or the C4 change log fails the check
+once `main` with this change is merged into it. Worse, a merge can be clean and put the
+entry in the wrong place: when a release turned `[Unreleased]` into its section in
+between, Git leaves an entry added at the end of `### Fixed` in the released section.
+Convert it while merging `main`:
+
+```sh
+git fetch origin
+# 1. What this branch added to the two change logs, and its CHANGELOG.md, before the merge,
+#    in a folder of this run (two branches converted at once do not share it).
+t=$(mktemp -d)
+git diff origin/main...HEAD -- CHANGELOG.md docs/architecture/c4/CHANGELOG.md > "$t/entries.diff"
+git show HEAD:CHANGELOG.md > "$t/CHANGELOG.branch.md"
+# 2. Merge without committing, so a clean and a conflicted merge end the same way;
+#    resolve conflicts in other files as usual.
+git merge --no-commit origin/main
+# 3. Take main's change logs, whether the merge conflicted on them or not.
+git checkout origin/main -- CHANGELOG.md docs/architecture/c4/CHANGELOG.md
+```
+
+4. Move the `+` lines of `$t/entries.diff` into fragments: those of `CHANGELOG.md`
+   into `docs/changelog.d/<slug>.md` under the `###` section they were added to (the
+   nearest `###` line above them in `$t/CHANGELOG.branch.md`), those of the C4
+   change log into `docs/architecture/c4/changelog.d/<slug>.md`, one whole
+   `## YYYY-MM-DD: ...` entry per file: a branch that added several names them in their
+   order in the log, top first (`<slug>-a.md`, `<slug>-b.md`, ...). Drop the leading `+`,
+   keep everything else.
+5. A `-` line is an edit of an entry that is already on `main`. If that entry is still
+   unreleased, it is in a fragment now or in `[Unreleased]`: make the same edit in the
+   fragment, or leave it to the next release pull request and say so in the pull request.
+6. Check and conclude the merge:
+
+```sh
+git diff origin/main -- CHANGELOG.md docs/architecture/c4/CHANGELOG.md   # prints nothing
+python3 .github/scripts/assemble_changelog.py check                      # change log fragments: ok
+git add docs/changelog.d docs/architecture/c4/changelog.d CHANGELOG.md docs/architecture/c4/CHANGELOG.md
+git commit   # one merge commit: main merged in, the entries moved to fragments
+```
+
+The check run locally lints only; in CI it also reads the pull request's diff.
+
+### Why not `merge=union`
+
+A `merge=union` attribute on the two change logs looks like the same fix and is not:
+
+1. **GitHub does not apply it.** The mergeability check, the merge button, "Update
+   branch" and the merge queue ignore `merge=` attributes. The rule was never committed
+   (it lived in one clone's `.git/info/attributes`), which is why a merge was clean in
+   that clone while the pull request conflicted on GitHub: 88 of the 93 merges where
+   both sides touched the C4 change log.
+2. **Where it works it is unsafe.** It keeps the lines of both sides without a marker
+   and without a red check. An entry added under `[Unreleased]` lands inside a released
+   section when a release pull request renamed the heading in between; a line edited on
+   both sides is kept twice; a line deleted on one side and edited on the other comes
+   back; two entries of several lines can interleave. The release notes are built from
+   that file, so a bad union is a wrong public release note that no test sees.
+
+A fragment is a new file, so two pull requests never change the same lines, and the
+join is one reviewed step in one pull request, whose diff shows every entry it moved.
+
 ## Release notes
 
 The body of a GitHub Release is `docs/releases/vX.Y.Z.md` when the tag has that
@@ -2581,7 +2892,8 @@ list (`--generate-notes`) follows the body either way.
 `CHANGELOG.md` stays the complete record: every entry, with its detail, its
 file names and what was and was not verified. The release notes are the page a
 person reads in five minutes, and must say nothing the changelog section does
-not. Write the file in the release pull request, with the changelog section:
+not. Write the file in the release pull request, after the changelog section
+([Change log fragments](#change-log-fragments)):
 
 1. Start with one or two sentences that say what the release is. No `#` title: the Release page has one.
 2. Then `##` sections, in this order, each only when it has content: Highlights, Upgrade, What changed, Verified on a lab, Not verified, Known issues. Highlights and Upgrade are required.
@@ -2622,9 +2934,10 @@ The workflows currently **do not** provide a single atomic release gate:
 
 - Docker publication, `test.yml` and `security-scan.yml` are independent. Tag
   pushes run no tests and not `security-scan.yml`; the checks they run are the
-  platform BOM gate above, before the image builds, and the image scan of
-  `docker.yml`, before each push. Choose an exact commit whose tests and
-  security gate completed successfully.
+  platform BOM gate above and [the nightly gate](#the-nightly-run), before the
+  image builds and the chart, and the image scan of `docker.yml`, before each
+  push. Choose an exact commit whose tests and security gate completed
+  successfully on `main`.
 - GitHub Release creation waits for all five image builds, but not for the
   separate Helm publication workflow (which runs the platform BOM gate itself). Verify both before telling users to install.
 - The Release job validates the tag from the environment with the stdlib

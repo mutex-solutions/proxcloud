@@ -250,7 +250,7 @@ and [C2 containers](docs/architecture/c4/c2-containers.md).
 | `images` | OS template pipeline (Packer) |
 | `web/client` | Customer console (React SPA) |
 | `web/admin` | Operator console (React SPA) |
-| `test/integration` | Integration tests (build tag `integration`) |
+| `test/integration` | Integration tests (build tag `integration`; the real-guest load balancer tests also `guest`) |
 
 </details>
 
