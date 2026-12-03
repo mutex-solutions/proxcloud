@@ -91,7 +91,7 @@ not replayed (`409`); its run's *Retry failed projects* starts a new run instead
 test is never replayed (`409`): a new one is started from Template updates. A template
 import or sandbox mirror is replayed only when its receipt shows it died mid-flight.
 `Store.ClaimDead` re-acquires dead jobs for cleanup only for the kinds with a dead-job
-pass (`ClaimDeadKinds`: import, smoke, sandbox — not the bulk attach).
+pass (`ClaimDeadKinds`: import, smoke, sandbox, server create — not the bulk attach).
 
 `kamaji.release/v1` releases one deleted tenant Kubernetes cluster
 (docs/managed-k8s.md, "Deletion and orphan finalization"). The cluster's delete queues
@@ -119,11 +119,16 @@ stopped run left removes a clone still under its build name, with its address an
 name (`pve.Service.ResumedServer`). A clone that is still locked (PVE goes on with a
 clone whatever became of the process) returns the job to `pending` for 15 s through
 `Store.Defer` (`clone_busy`), for up to an hour (`clone_left_busy`). At the end the row
-moves to the vmid; a failed build leaves the row in `ERROR` (`build_failed`). Both
-release the quota reservation. A store or provider that cannot be read retries after
-30 s and spends an attempt (10): the last one fails the create. A process that stops
-is not waited for: its lease runs out and another process resumes the job. Never
-replayed (`409`): the tenant creates the server again.
+moves to the vmid; a failed build leaves the row in `ERROR` (`build_failed`; an image
+whose template is gone or changed since the request, `image_gone`; a project that no
+longer exists, `project_gone`). Both release the quota reservation, which the request
+set to last as long as the row may stay pending (24 hours). A store or provider that
+cannot be read retries after 30 s and spends an attempt (10): the last one fails the
+create. A process that stops is not waited for: its lease runs out and another process
+resumes the job. A job that died without ending its create (`lease_expired` on its last
+attempt) is ended by the runner's dead-job pass, once a lease: `Store.ClaimDead`, the
+row in `ERROR`, the reservation, record and `Idempotency-Key` released, last result
+`cleaned_up`. Never replayed (`409`): the tenant creates the server again.
 
 ## Status, selftest and replay
 

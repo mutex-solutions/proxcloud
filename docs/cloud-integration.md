@@ -1034,12 +1034,19 @@ another process takes the job and looks at what the stopped run left:
   taken as it is, started if it is not running (`ResumedServer`); no second clone is made;
 - nothing: the build runs again.
 
+Before each clone the run resolves the image again and clones only if it still names the same vmid on the same node
+and that VM is a template (`pveCloneSourceErr`). The request resolved the image minutes or an hour before; an image
+deleted since leaves its vmid free, and PVE hands it to the next VM, maybe another project's. Otherwise the create
+fails: its row shows `ERROR` with "Image … is no longer available".
+
 The row the create answered with becomes the server's in every case, so its id does not change. A build that fails is
 not run again: its row shows `ERROR` with the reason, the reservation is released and the `Idempotency-Key` is free.
-A job whose process stops ten times in a row is dead (`lease_expired`) and its row stays in `BUILD` until the sync lets
-it go (24 hours); its reservation runs out by itself and the sweep removes its clone. Tested against a fake cluster
-(`TestServerCreateJobResumesAfterTheProcessStops`, a process stopped in the clone and one stopped after the rename);
-not run on a lab.
+A job whose process stops ten times in a row is dead (`lease_expired`); the runner's dead-job pass (`CleanupDead`, once a
+lease, under `durablejobs.ClaimDead`) then ends its create as a failed build, and the sweep removes its clone. A
+project that no longer exists fails the create at once. Tested against a fake cluster
+(`TestServerCreateJobResumesAfterTheProcessStops`, a process stopped in the clone and one stopped after the rename;
+`TestServerCreateJobFailures`, a source that is no longer the template, the quota held past 25 minutes, a project
+gone, a dead job, a key settled after the build failed); not run on a lab.
 
 ### The quota while a server is built
 
@@ -1048,8 +1055,10 @@ still building names none, and the quota skips it). A server create therefore ta
 the project's quota lock (`pg_advisory_xact_lock`, key `pve-quota:<service>:<project>`), checks the quota against the
 rows **and** the reservations of the creates still building, and writes its own reservation
 (`pveQuotaReservation`) before the lock is released (`reservePVEServer`). The reservation is deleted when the create
-job ends, after the server's rows are written or the build failed; each run of the job extends it by 25 minutes, and
-one whose job died runs out by itself. A GPU create also records the PCI mappings it picked, under a lock per provider, and no other create
+job ends, after the server's rows are written or the build failed. A create that answered `202` holds it for as long
+as its row may stay pending (24 hours, `pve.PendingRowKeep`, set when the job is queued), so a create that waits in the
+queue, on a busy clone or for the next process keeps its quota and its GPU mappings; a dead job's is released by the
+dead-job pass. A reservation of a create that runs inside its request runs out by itself after 25 minutes. A GPU create also records the PCI mappings it picked, under a lock per provider, and no other create
 picks them meanwhile (`reservePVEGPUSlots`): the free devices are read off the VMs' configs, and a server that is
 still being cloned has none in its config yet. Every other check of the same quota (a volume, a resize, a restore, a
 cluster's node group) counts the reservations too, but is itself still a check followed by an act.

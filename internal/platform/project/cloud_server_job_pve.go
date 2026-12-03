@@ -17,16 +17,24 @@ package project
 //
 // At the end the row moves to the vmid and takes the server's data. A build that fails leaves the row in ERROR with
 // what went wrong, frees the create's Idempotency-Key as a failed request does, and is not retried. Either way the
-// reservation is released and the job ends.
+// reservation is released and the job ends. A job that died without ending (its last run's process stopped) is ended
+// the same way by the runner's dead-job pass (CleanupDead).
+//
+// The quota reservation is held for as long as the row may stay pending (pve.PendingRowKeep), not for a build's
+// length: the job may wait in the queue, defer on a busy clone or be resumed long after its request, and a row in BUILD
+// counts in the quota only through its reservation.
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
@@ -131,6 +139,12 @@ func (h *Handler) pveEnqueueServer(ctx context.Context, proj *Project, es *exter
 		if saved, err = h.cloud.Insert(tc, row); err != nil {
 			return err
 		}
+		// The hold lasts as long as the row may be pending; the job's end releases it.
+		if h.pveReservations != nil && plan.ReservationID != "" {
+			if _, err = h.pveReservations.col.SetByID(tc, plan.ReservationID, pgdoc.M{"expiresAt": now.Add(pve.PendingRowKeep)}, nil); err != nil {
+				return err
+			}
+		}
 		_, err = h.serverBuilds.InsertOne(tc, pveServerBuild{ID: key, RowID: saved.ID, JobID: jobID, ServiceID: es.ID,
 			ProjectID: proj.ID, Plan: stored, CreatedAt: now})
 		return err
@@ -154,6 +168,12 @@ func pendingServerData(req pve.CreateServerReq, status, fault string) map[string
 	return map[string]any{"flavorName": req.Spec.Slug, "server": srv}
 }
 
+// serverCreateFailedRow reports the row of a server create whose build failed (status ERROR).
+func serverCreateFailedRow(cr *cloud.CloudResource) bool {
+	srv, _ := cr.Data["server"].(map[string]any)
+	return strAny(srv["status"]) == "ERROR"
+}
+
 // ServerJobRunner runs the server create jobs, Workers at a time. Always on, like the job worker.
 type ServerJobRunner struct {
 	Jobs    *durablejobs.Store
@@ -169,8 +189,28 @@ type ServerJobRunner struct {
 // Run claims jobs until ctx ends and returns then, without waiting for the builds that run: their leases are no
 // longer renewed, and the next process takes their jobs up where they stopped. So ctx ends as the process exits, not
 // before (cmd/api stops the runner when run returns, after the drain). A build is not undone at a stop: the next run
-// finishes or removes it.
+// finishes or removes it. Once a lease, it also ends the creates whose job died (CleanupDead).
 func (r *ServerJobRunner) Run(ctx context.Context) {
+	go func() {
+		t := time.NewTicker(r.Lease)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+			for ctx.Err() == nil {
+				did, err := r.CleanupDead(ctx)
+				if err != nil && ctx.Err() == nil {
+					r.Log.Warn("server create runner: end a dead create", "err", err)
+				}
+				if !did {
+					break
+				}
+			}
+		}
+	}()
 	for range r.Workers {
 		go func() {
 			for ctx.Err() == nil {
@@ -226,6 +266,50 @@ func (r *ServerJobRunner) RunOnce(ctx context.Context) (did bool, err error) {
 	return true, r.Handler.runServerJob(work, r.Jobs, j)
 }
 
+// CleanupDead ends one create whose job died before it ended the create: its last run's process stopped, so the job
+// went dead with lease_expired and nothing released what the create held. Under a new lease (durablejobs.ClaimDead)
+// it does what a failed build does: the row shows ERROR, the reservation and the record go, the Idempotency-Key is
+// free, and the job is dead with cleaned_up. What a run left in the cluster is the sync's: a clone under a build name
+// is removed once it is older than any create (pve.RemoveStaleBuilds), a server that already had its name is adopted.
+// did reports whether a create was ended.
+func (r *ServerJobRunner) CleanupDead(ctx context.Context) (did bool, err error) {
+	h := r.Handler
+	if h.serverBuilds == nil {
+		return false, nil
+	}
+	var id string
+	err = h.serverBuilds.DB().Pool.QueryRow(ctx, `SELECT j.id::text FROM durable_job j JOIN "pveServerBuild" b ON b.doc->>'jobId'=j.id::text
+	 WHERE j.kind=$1 AND j.state='dead' AND j.last_error IS DISTINCT FROM 'cleaned_up' ORDER BY j.finished_at LIMIT 1`, durablejobs.ServerCreate).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	j, err := r.Jobs.ClaimDead(ctx, id, r.Lease)
+	if err != nil || j == nil {
+		return false, err
+	}
+	var p serverJobPayload
+	var b pveServerBuild
+	if json.Unmarshal(j.Payload, &p) != nil {
+		return true, r.Jobs.Fail(ctx, j, 0, true, "cleaned_up")
+	}
+	found, err := h.serverBuilds.Get(ctx, p.BuildID, &b)
+	if err != nil {
+		return false, err
+	}
+	if !found {
+		return true, r.Jobs.Fail(ctx, j, 0, true, "cleaned_up")
+	}
+	row, err := h.cloud.FindByID(ctx, b.RowID)
+	if err != nil {
+		return false, err
+	}
+	slog.Warn("pve create job: end a create whose job died", "job", j.ID, "project", b.ProjectID)
+	return true, h.failServerJob(ctx, r.Jobs, j, &b, row, serverCreateFailed, "cleaned_up")
+}
+
 // runServerJob is one run of a server create.
 func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *durablejobs.Job) error {
 	var p serverJobPayload
@@ -264,6 +348,9 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 		return retry("store_unavailable", err)
 	}
 	proj, err := h.svc.GetProjectByID(ctx, b.ProjectID)
+	if he := (*httpx.HTTPError)(nil); errors.As(err, &he) && he.Status == http.StatusNotFound {
+		return h.failServerJob(ctx, jobs, j, &b, row, serverCreateFailed, "project_gone")
+	}
 	if err != nil {
 		return retry("store_unavailable", err)
 	}
@@ -319,6 +406,15 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 		return h.failServerJob(ctx, jobs, j, &b, row, msg, "project_refused")
 	}
 
+	// The source the request resolved may be gone since (a queue wait, a retry, a resume): a freed vmid goes to the
+	// next VM, maybe another project's. Clone only what is still the image's template.
+	if herr := h.pveCloneSourceErr(ctx, ps, es, proj, b.Plan.Req); herr != nil {
+		if herr.Status >= http.StatusInternalServerError {
+			return retry("provider_unavailable", herr)
+		}
+		return h.failServerJob(ctx, jobs, j, &b, row, herr.Msg, "image_gone")
+	}
+
 	// A run: its clone is recorded before it is made.
 	b.BuildName, b.VMID, b.Started = pve.NewBuildName(), 0, time.Now().UTC()
 	if err := jobs.Checkpoint(ctx, j, func(tc context.Context) error {
@@ -327,7 +423,6 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 	}); err != nil {
 		return err
 	}
-	h.pveReservations.extend(ctx, b.Plan.ReservationID)
 	plan := b.Plan
 	plan.Req.BuildName = b.BuildName
 	plan.Req.Cloned = func(ctx context.Context, vmid int) error {
@@ -355,6 +450,37 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 		return h.failServerJob(ctx, jobs, j, &b, row, msg, "build_failed")
 	}
 	return h.finishServerJob(ctx, jobs, j, &b, row, cr, es, proj)
+}
+
+// pveCloneSourceErr checks, right before a create job's clone, that the clone source its request resolved is still the
+// image's template: the image resolves to the same vmid and node, and that VM is a template. A 409 names the image for
+// the tenant; a 503 is a cluster that did not answer (try again). A newer build of the image published meanwhile fails
+// the create too (its placement and quota were for the old one); creating again takes the new build.
+func (h *Handler) pveCloneSourceErr(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, req pve.CreateServerReq) *httpx.HTTPError {
+	gone := httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("Image %q is no longer available. Create the server again with another image", req.ImageSlug))
+	// The config first: it tells a cluster that does not answer from a template that is gone, before the catalog,
+	// which reads a cluster that does not answer as an image that is gone.
+	cfg, err := ps.C.GetVMConfig(ctx, req.TemplateNode, req.TemplateVMID)
+	switch {
+	case pve.IsNotFound(err):
+		return gone
+	case err != nil:
+		return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox cluster unavailable")
+	case cfg.Int("template") != 1:
+		return gone
+	}
+	tpl, herr := h.pveResolveTemplate(ctx, es, proj, req.ImageSlug)
+	if herr != nil {
+		return gone
+	}
+	vmid, node := tpl.VMID, tpl.Node
+	if id := tpl.OnNode(req.TargetNode); id != 0 {
+		vmid, node = id, req.TargetNode
+	}
+	if vmid != req.TemplateVMID || node != req.TemplateNode {
+		return gone
+	}
+	return nil
 }
 
 // finishServerJob gives the server its row: the create's row moves to the vmid and takes the server's data, so the id

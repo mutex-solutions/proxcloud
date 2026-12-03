@@ -6,7 +6,8 @@ package project
 // creates sent together all read the same usage and all passed. A create now takes the project's quota lock, checks
 // the quota against the rows AND the reservations of the creates still building, and writes its own reservation
 // before the lock is released; the next check counts it. The reservation goes when the create ends, either way, after
-// the rows it stood for are written. One whose create died with its pod runs out by itself (ExpiresAt).
+// the rows it stood for are written. One whose create died with its pod runs out by itself (ExpiresAt). A create that
+// answered 202 holds it until its job ends, as long as its row may be pending (cloud_server_job_pve.go).
 //
 // Every other check of the same quota (a volume, a resize, a cluster) reads the reservations too, without taking the
 // lock: it sees a building server, and is itself still check-then-act.
@@ -82,17 +83,6 @@ func (r *PVEReservationRepo) release(ctx context.Context, id string) {
 	defer cancel()
 	if _, err := r.col.DeleteByID(ctx, id); err != nil {
 		slog.Warn("pve quota: release a reservation; it runs out by itself", "id", id, "err", err)
-	}
-}
-
-// extend keeps a reservation for another TTL: a create job's run may start long after its request (a restart). A
-// reservation that ran out meanwhile is gone, and the create goes on without its hold.
-func (r *PVEReservationRepo) extend(ctx context.Context, id string) {
-	if r == nil || id == "" {
-		return
-	}
-	if _, err := r.col.SetByID(ctx, id, pgdoc.M{"expiresAt": time.Now().UTC().Add(pveReservationTTL())}, nil); err != nil {
-		slog.Warn("pve quota: extend a reservation; it runs out by itself", "id", id, "err", err)
 	}
 }
 

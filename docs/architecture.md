@@ -211,7 +211,8 @@ On `SIGTERM` (`cmd/api/main.go`, the end of `run`), in the order that loses noth
    `PROXCLOUD_SERVER_SHUTDOWN_DELAY` (5 s) while it still serves, so the endpoint removal reaches every proxy
    before a connection is refused.
 2. The platform runner hands its job back.
-3. Within one budget, `PROXCLOUD_SERVER_SHUTDOWN_GRACE` (1 minute), side by side: the API and CSI gateway
+3. Within one budget, `PROXCLOUD_SERVER_SHUTDOWN_GRACE` (16 minutes: a rebuild, an image made from a server and a
+   load balancer create still run inside their request), side by side: the API and CSI gateway
    listeners stop taking connections and let running requests finish; the scheduler stops firing, gives its running
    jobs 30 seconds, then cancels their contexts and waits for them to return. Requests still running when the
    budget ends are closed. A server create is not a request that runs: it builds in a durable job

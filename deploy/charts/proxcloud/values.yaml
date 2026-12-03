@@ -82,10 +82,11 @@ api:
   # requests that run finish for up to graceSeconds. The pod's terminationGracePeriodSeconds is
   # delaySeconds + graceSeconds + 30. A server create is not waited for: it builds in a durable job, and another
   # API pod resumes it about a minute later. A rebuild, an image made from a server and a load balancer create
-  # still run inside their request for minutes: raise graceSeconds (up to 960) to let a rollout wait for them.
+  # still run inside their request for up to 15 minutes, and one that is cut can leave its server without a boot
+  # disk: a rollout waits for them, 16 minutes at most. Lower graceSeconds only when none of them runs.
   shutdown:
     delaySeconds: 5
-    graceSeconds: 60
+    graceSeconds: 960
 
   # New-work gates are OFF by default: no timed billing or debug routes.
   # Durable workers ALWAYS run, including when both gates are false, to finish queued work.

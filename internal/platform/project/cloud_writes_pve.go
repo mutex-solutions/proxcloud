@@ -876,9 +876,8 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 // pendingServerErr refuses a write on the row of a server whose create has not made it (cloud_server_job_pve.go): no
 // VM is there yet. The row of a failed create may be deleted, which removes only the row (nil).
 func pendingServerErr(cr *cloud.CloudResource, deleting bool) *httpx.HTTPError {
-	srv, _ := cr.Data["server"].(map[string]any)
 	switch {
-	case strAny(srv["status"]) != "ERROR":
+	case !serverCreateFailedRow(cr):
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, "This server is still being created. Try again when it is ready")
 	case deleting:
 		return nil

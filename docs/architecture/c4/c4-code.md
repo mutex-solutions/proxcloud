@@ -890,6 +890,7 @@ sequenceDiagram
     J->>PS: RemoveBuild: its clone still under the build name is destroyed (locked: Defer 15 s), address and seed freed
     J->>PS: ResumedServer: its vmid already holds the server's name: started if needed, read back, no new clone
   end
+  J->>PVE: the image resolved again: same vmid and node, still a template (otherwise ERROR "Image … is no longer available")
   J->>R: Checkpoint: the run's build name
   J->>PS: CreateServer
   PS->>PVE: NextID, full clone (target node, profile storage) into project pool under the build name, wait (lost polls retried)

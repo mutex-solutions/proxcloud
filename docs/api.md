@@ -82,8 +82,10 @@ The row answered with keeps its `id`. Until the server exists:
 - Actions and a delete answer `409` ("still being created").
 - Once built, the row takes the server's data: `externalId` is the vmid, `data.server.status` its state (`ACTIVE`;
   `SHUTOFF` with `data.createWarning` for one that did not start).
-- A build that fails sets `data.server.status` to `ERROR` and `data.server.fault.message` to the reason. Such a row
-  may only be deleted (`DELETE` removes the row; there is no VM). It is kept for 24 hours.
+- A build that fails sets `data.server.status` to `ERROR` and `data.server.fault.message` to the reason. A refusal
+  the build itself meets arrives this way, not as the create's status: a privilege the provider's token lacks (the
+  seed's `Datastore.AllocateTemplate`), an image deleted while the create waited ("Image … is no longer available").
+  Such a row may only be deleted (`DELETE` removes the row; there is no VM). It is kept for 24 hours.
 
 Read the row (`GET /api/v1/project/{id}/cloud/{resourceId}`) until its status is no longer `BUILD`; the console's
 Servers page and server page refresh every 5 s while a server builds. A restart of the API during the build does not

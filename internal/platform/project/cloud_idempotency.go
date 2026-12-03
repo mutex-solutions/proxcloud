@@ -153,6 +153,16 @@ func (h *Handler) idempotentCreate(w http.ResponseWriter, r *http.Request, proj 
 		}
 		if _, err := h.idempotency.SetByID(ctx, doc.ID, set, nil); err != nil {
 			slog.Error("idempotency: record a create's result; its key answers 'in progress' until it runs out", "project", proj.ID, "err", err)
+			return
+		}
+		// A server's build may have failed before this record named its job: the job then freed no key. Its row
+		// already shows it (the job writes the row before it frees keys), so the key is freed here.
+		if jobID != "" {
+			if row, err := h.cloud.FindByID(ctx, id); err == nil && row != nil && row.PendingCreate() && serverCreateFailedRow(row) {
+				if _, err := h.idempotency.DeleteByID(ctx, doc.ID); err != nil {
+					slog.Warn("idempotency: free the key of a server whose build failed", "project", proj.ID, "err", err)
+				}
+			}
 		}
 	}, false
 }

@@ -21,8 +21,10 @@ func TestServerLimitsAndPoolSettings(t *testing.T) {
 		if c.Server.MaxBodyBytes != 1<<20 || c.Server.WriteRatePerMinute != 600 || c.Server.WriteBurst != 300 {
 			t.Fatalf("limits = %+v", c.Server)
 		}
-		// A server create builds in a durable job, not in a request: the grace is the scheduler's 30 s and the rest.
-		if c.Server.ShutdownDelay != 5*time.Second || c.Server.ShutdownGrace != time.Minute {
+		// A server create builds in a durable job, but a rebuild, an image made from a server and a load balancer
+		// create still run inside their request: a rollout cut between a rebuild's detach and its disk move leaves a
+		// server with no boot disk. The grace still covers them (15 minutes) with room to answer.
+		if c.Server.ShutdownDelay != 5*time.Second || c.Server.ShutdownGrace != 16*time.Minute {
 			t.Fatalf("shutdown = %s, %s", c.Server.ShutdownDelay, c.Server.ShutdownGrace)
 		}
 		if c.DB.MaxConns != 0 || c.DB.MaxConnIdleTime != 5*time.Minute || c.DB.MaxConnLifetime != time.Hour || c.Jobs.SyncProjectTimeout != 5*time.Minute {
