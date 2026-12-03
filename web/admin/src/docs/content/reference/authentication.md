@@ -52,6 +52,8 @@ AWS4-HMAC-SHA256 Credential=pk.../20260703/us-east-1/execute-api/aws4_request, S
 
 A bearer token from the dedicated **admin-api** OIDC realm is also accepted: the token's issuer and authorized party (`azp`) both have to match the configured admin-api realm and client. Tokens from any other realm — including the regular admin console realm — are rejected with `403`.
 
+The realms the Helm chart and the Docker Compose install create give the admin-api client no sign-in flow (no redirect, no password grant), so on those an HMAC key is the way in. The bearer path is for an identity provider of your own that gives the client a flow.
+
 ## Common causes of 401 / 403
 
 | Status | Cause |

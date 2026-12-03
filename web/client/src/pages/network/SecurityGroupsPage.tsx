@@ -4,6 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { MoreHorizontal, Plus, RefreshCw, Shield, Trash2 } from "lucide-react"
+import { FirewallNotEnforcingBanner } from "@/components/firewall-banner"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { DataTable, sortableHeader } from "@/components/data-table"
 import { EmptyState } from "@/components/empty-state"
@@ -25,6 +26,9 @@ import type { CloudResource } from "@/lib/types"
 function sgName(r: CloudResource): string {
   return (r.data?.securityGroup?.name as string) ?? r.name ?? r.id
 }
+function sgDescription(r: CloudResource): string {
+  return (r.data?.securityGroup?.description as string) ?? ""
+}
 function sgRuleCount(r: CloudResource): number | undefined {
   const rules = r.data?.securityGroup?.security_group_rules as unknown[] | undefined
   return rules?.length
@@ -41,6 +45,9 @@ export default function SecurityGroupsPage() {
 
   const [createOpen, setCreateOpen] = useState(false)
   const [name, setName] = useState("")
+  const [description, setDescription] = useState("")
+  // A refused create (the project's group limit, a name Proxmox cannot hold) is said in the dialog, which stays open.
+  const [createError, setCreateError] = useState("")
   const [toDelete, setToDelete] = useState<CloudResource | null>(null)
 
   const invalidate = () => void qc.invalidateQueries({ queryKey: ["cloud", pid, "SECURITY_GROUP"] })
@@ -49,17 +56,22 @@ export default function SecurityGroupsPage() {
     mutationFn: () =>
       apiFetch(`/project/${pid}/cloud`, {
         method: "POST",
-        body: { type: "SECURITY_GROUP", data: { name } },
+        body: { type: "SECURITY_GROUP", data: description.trim() ? { name, description: description.trim() } : { name } },
         cloud: scope,
       }),
     onSuccess: () => {
       toast.success(`Security group "${name}" created`)
       setCreateOpen(false)
       setName("")
+      setDescription("")
       invalidate()
     },
-    onError: (e: Error) => toast.error(e.message),
+    onError: (e: Error) => setCreateError(e.message),
   })
+  const openCreate = () => {
+    setCreateError("")
+    setCreateOpen(true)
+  }
 
   const del = useMutation({
     mutationFn: (id: string) =>
@@ -87,6 +99,13 @@ export default function SecurityGroupsPage() {
             {getValue()}
           </Link>
         ),
+      },
+      {
+        id: "description",
+        accessorFn: (r) => sgDescription(r),
+        header: () => "Description",
+        enableSorting: false,
+        cell: ({ getValue }) => <span className="text-sm text-muted-foreground">{getValue() || "—"}</span>,
       },
       {
         id: "rules",
@@ -147,12 +166,14 @@ export default function SecurityGroupsPage() {
             <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isFetching} aria-label="Refresh">
               <RefreshCw className={isFetching ? "size-4 animate-spin" : "size-4"} />
             </Button>
-            <Button size="sm" onClick={() => setCreateOpen(true)}>
+            <Button size="sm" onClick={openCreate}>
               <Plus className="size-4" /> Create security group
             </Button>
           </>
         }
       />
+
+      <FirewallNotEnforcingBanner pid={pid} />
 
       {!isLoading && !error && !data.length ? (
         <EmptyState
@@ -160,7 +181,7 @@ export default function SecurityGroupsPage() {
           title="No security groups yet"
           hint="Create a security group and add rules to allow inbound traffic to your servers."
           action={
-            <Button onClick={() => setCreateOpen(true)}>
+            <Button onClick={openCreate}>
               <Plus className="size-4" /> Create security group
             </Button>
           }
@@ -189,13 +210,33 @@ export default function SecurityGroupsPage() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Create security group</DialogTitle>
-            <DialogDescription>Rules can be added from the group's detail page after creation.</DialogDescription>
+            <DialogDescription>
+              Rules can be added from the group's detail page after creation. A project holds up to 10 security groups
+              and 100 rules in them, unless your operator set other limits; the <code>default</code> group and a
+              Kubernetes cluster's group are not counted.
+            </DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 py-2">
             <div className="grid gap-2">
               <Label htmlFor="sg-name">Name</Label>
-              <Input id="sg-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="web-servers" />
+              <Input id="sg-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="web-servers" maxLength={64} />
             </div>
+            <div className="grid gap-2">
+              <Label htmlFor="sg-description">Description (optional)</Label>
+              <Input
+                id="sg-description"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Web servers, HTTP and HTTPS from anywhere"
+                maxLength={255}
+              />
+              <p className="text-xs text-muted-foreground">One line. It cannot be changed after the create.</p>
+            </div>
+            {createError ? (
+              <p role="alert" className="text-sm text-destructive">
+                {createError}
+              </p>
+            ) : null}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setCreateOpen(false)}>

@@ -155,8 +155,11 @@ configuration, the public price plan with its compute, volume and public IP rule
 provider default quota. It goes through the admin API and can be re-run.
 
 ```sh
+PROXCLOUD_ADMIN_KEY="$(docker compose exec -T api proxcloud-api admin-key create -description seed)" \
 PROXCLOUD_HOST=<host> deploy/seed/seed-operator.py --provider "<provider name>"
 ```
+
+It signs every call with that Admin API key (SigV4); a key made under System → API keys works too.
 
 The documents come from `deploy/seed/` (`platform-configuration.json`, `flavors.json`,
 `billing-configuration.json`, `price-plan-seed.json`). Change them there or in the admin

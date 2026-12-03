@@ -1,5 +1,5 @@
 import type { ReactNode } from "react"
-import { useNavigate, useParams, useSearchParams } from "react-router-dom"
+import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { CheckCircle2, MailX } from "lucide-react"
@@ -8,14 +8,17 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Skeleton } from "@/components/ui/skeleton"
 import { apiFetch } from "@/lib/api"
 import { useAuth } from "@/lib/auth"
-import { fmtDateTime } from "@/lib/format"
+import { fmtDateTime, roleLabel } from "@/lib/format"
 
-// GET /project-invites/{token} → the invite doc for the CALLER's email + token,
-// or {} when there is no matching (or an expired) invite.
+// GET /project-invites/{token} or /organization-invites/{token} → the invite for the CALLER's
+// email + token, or {} when there is no matching (or an expired) invite.
 type Invite = {
   email?: string
   projectId?: string
   projectName?: string
+  organizationId?: string
+  organizationName?: string
+  role?: string
   expiresAt?: string
 }
 
@@ -86,24 +89,27 @@ export default function JoinProjectPage() {
   // email deep-link = /join-project?invite-token=…; direct route = /join/:token
   const token = tokenParam || searchParams.get("invite-token") || ""
   const navigate = useNavigate()
+  // /join-organization?invite-token=… is the organization invitation's link; the rest is the same flow.
+  const isOrg = useLocation().pathname.startsWith("/join-organization")
+  const kind = isOrg ? "organization" : "project"
 
   const { data: invite, isLoading, error } = useQuery({
-    queryKey: ["project-invite", token],
-    queryFn: () => apiFetch<Invite>(`/project-invites/${encodeURIComponent(token)}`),
+    queryKey: [`${kind}-invite`, token],
+    queryFn: () => apiFetch<Invite>(`/${kind}-invites/${encodeURIComponent(token)}`),
     enabled: !!token,
   })
 
   const accept = useMutation({
-    mutationFn: () => apiFetch(`/project-invites/accept/${encodeURIComponent(token)}`, { method: "POST" }),
+    mutationFn: () => apiFetch(`/${kind}-invites/accept/${encodeURIComponent(token)}`, { method: "POST" }),
     onSuccess: () => {
-      toast.success("Invite accepted — welcome to the project")
+      toast.success(`Invite accepted — welcome to the ${kind}`)
       navigate("/")
     },
     onError: (e: Error) => toast.error(e.message),
   })
 
   const decline = useMutation({
-    mutationFn: () => apiFetch(`/project-invites/decline/${encodeURIComponent(token)}`, { method: "POST" }),
+    mutationFn: () => apiFetch(`/${kind}-invites/decline/${encodeURIComponent(token)}`, { method: "POST" }),
     onSuccess: () => {
       toast.success("Invite declined")
       navigate("/")
@@ -111,7 +117,8 @@ export default function JoinProjectPage() {
     onError: (e: Error) => toast.error(e.message),
   })
 
-  const valid = !!invite?.projectId
+  const valid = !!(invite?.projectId || invite?.organizationId)
+  const name = isOrg ? invite?.organizationName : invite?.projectName
 
   if (isLoading) {
     return (
@@ -180,8 +187,12 @@ export default function JoinProjectPage() {
       <Card>
         <BrandCardHeader
           eyebrow="Invitation"
-          title="Join project"
-          description="You have been invited to join a project. Accepting adds you to the project and its organization."
+          title={isOrg ? "Join organization" : "Join project"}
+          description={
+            isOrg
+              ? "You have been invited to join an organization. Accepting adds you to it with the role below."
+              : "You have been invited to join a project. Accepting adds you to the project and its organization."
+          }
         />
         <CardContent>
           <dl className="divide-y border text-sm">
@@ -190,15 +201,21 @@ export default function JoinProjectPage() {
               <dd className="truncate font-medium">{invite?.email ?? "—"}</dd>
             </div>
             <div className="flex items-center justify-between gap-4 px-4 py-2.5">
-              <dt className="text-muted-foreground">Project</dt>
+              <dt className="text-muted-foreground">{isOrg ? "Organization" : "Project"}</dt>
               <dd className="truncate">
-                {invite?.projectName ? (
-                  <span className="font-medium">{invite.projectName}</span>
+                {name ? (
+                  <span className="font-medium">{name}</span>
                 ) : (
-                  <span className="font-mono text-xs">{invite?.projectId}</span>
+                  <span className="font-mono text-xs">{invite?.projectId ?? invite?.organizationId}</span>
                 )}
               </dd>
             </div>
+            {isOrg ? (
+              <div className="flex items-center justify-between gap-4 px-4 py-2.5">
+                <dt className="text-muted-foreground">Role</dt>
+                <dd>{roleLabel(invite?.role)}</dd>
+              </div>
+            ) : null}
             <div className="flex items-center justify-between gap-4 px-4 py-2.5">
               <dt className="text-muted-foreground">Expires</dt>
               <dd>{fmtDateTime(invite?.expiresAt)}</dd>

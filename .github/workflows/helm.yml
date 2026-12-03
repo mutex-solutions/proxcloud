@@ -120,6 +120,9 @@ jobs:
     permissions:
       contents: read
       packages: write   # push the OCI chart artifact
+      actions: read          # the nightly gate below reads runs,
+      issues: read           # issue comments
+      pull-requests: read    # and pull request comments
     steps:
       - uses: actions/checkout@v7
       - name: Validate app release tag and compute policy
@@ -131,6 +134,12 @@ jobs:
       # replaced, so a tag whose BOM fails the gate must not publish one. Anonymous pulls, before any login.
       - name: Release gate - the BOM is pinned and every pin matches the registries
         run: python3 .github/scripts/bom_verify.py --release
+      # The same gate as docker.yml's bom-verify job: no chart while the newest nightly run of test.yml is red and no
+      # triage verdict names it (docs/ci-release.md, "The nightly run").
+      - name: Release gate - the newest nightly run is green or has a triage verdict
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/release_policy.py nightly
       - uses: azure/setup-helm@v5
         with:
           token: ${{ secrets.GITHUB_TOKEN }}

@@ -6,7 +6,7 @@ import { expect, test } from "@playwright/test"
 import { routes, themes } from "./routes.ts"
 
 for (const theme of themes) {
-  for (const route of routes) {
+  for (const route of routes.filter((r) => !r.redirectsTo)) {
     test(`axe ${route.name} [${theme}]`, async ({ page }) => {
       await page.emulateMedia({ reducedMotion: "reduce" })
       await page.addInitScript((t) => localStorage.setItem("proxcloud.theme", t), theme)
