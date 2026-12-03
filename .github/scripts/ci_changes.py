@@ -12,7 +12,7 @@ A pull request runs a job only when a changed file is among the job's inputs. Ev
 event is not a pull request or a merge queue run (push to main, tag, schedule, manual run), when the diff cannot
 be computed or is empty, when a file under .github/ changed, and when a changed file is in no row of RULES below.
 A merge queue run (merge_group) is classified by the diff of its group, but runs every Go test, the real-guest
-load balancer tests included.
+load balancer tests included. On a pull request go_guest (those tests) is selected whenever go_test is.
 Standard library only.
 """
 import json
@@ -59,11 +59,6 @@ RULES = (
     ("go", r"(cmd|internal|pkg)/|go\.(mod|sum)$", TESTS + GO_IMAGES),
     ("go", r"cmd/sandbox-import/|internal/sandboximport/|go\.(mod|sum)$", ("sandbox-import",)),
     ("go", r"test/", TESTS),
-    # The real-guest load balancer tests (job go-guest, three shards of about 13 minutes) run on a pull request only
-    # when it changes what they drive: the appliance code of internal/cloud/pve and the guest agent calls it runs
-    # through, the tests' own files and guest images, and the Go modules they compile with. The merge queue, main,
-    # tags and the nightly run (detect: not a pull request) run them whatever changed (docs/ci-release.md).
-    ("lb", r"internal/cloud/pve/(lb|agent\.go$)|test/integration/(lb_|images/)|go\.(mod|sum)$", ("go_guest",)),
     # deploy/: Go embeds (deploy/embed.go), charts rendered by Go tests, files read by the script tests.
     # The image rows are the COPY sources of each Dockerfile (test_dockerfile_copy_sources_select_their_image
     # fails when a Dockerfile copies a path that does not select its image) and the Dockerfile itself,
@@ -92,6 +87,13 @@ RULES = (
 )
 RULES = tuple((area, re.compile(pattern), frozenset(runs)) for area, pattern, runs in RULES)
 
+# What the real-guest load balancer tests (job go-guest) drive: the appliance code of internal/cloud/pve and the guest
+# agent calls it runs through, the tests' own files and guest images, the Go modules they compile with. UNUSED on a
+# pull request for now: there go-guest runs whenever go-test does (classify). Running go-guest on a pull request only
+# for these paths comes back only under the owner's condition, the merge queue on, which then runs every guest test on
+# the tree that lands (docs/ci-release.md, "What runs when"). test_ci_changes.py keeps the list matching those files.
+LB_GUEST_PATHS = re.compile(r"internal/cloud/pve/(lb|agent\.go$)|test/integration/(lb_|images/)|go\.(mod|sum)$")
+
 
 def classify(paths, full_reason=""):
     """Outputs (all strings) for the changed paths. full_reason set: everything runs, for that reason."""
@@ -110,6 +112,8 @@ def classify(paths, full_reason=""):
         if "ci" in areas:
             reason = f"{path} is part of the CI definition"
             break
+    if "go_test" in runs:
+        runs.add("go_guest")  # on a pull request the guest tests run whenever the other Go tests do
     full = bool(reason)
     if full:
         runs = set(EVERYTHING)
