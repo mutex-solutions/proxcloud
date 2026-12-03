@@ -204,13 +204,11 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 
 	// Firewall before the first boot: a VM never runs unfiltered. Failure destroys
 	// it rather than start it open. A clone inherits the source's firewall config, so a
-	// server made from a project image starts from its groups: only the chosen ones stay.
+	// server made from a project image starts from its groups: only the chosen ones stay. A chosen group deleted
+	// while the clone ran refuses the create (addGroupRefs).
 	err = s.clearVMRules(ctx, node, vmid)
-	for _, g := range req.SecurityGroups {
-		if err != nil {
-			break
-		}
-		err = s.C.AddVMGroupRule(ctx, node, vmid, g)
+	if err == nil && len(req.SecurityGroups) > 0 {
+		err = s.addGroupRefs(ctx, node, vmid, req.SecurityGroups...)
 	}
 	if err == nil {
 		err = s.SecureVM(ctx, node, vmid)

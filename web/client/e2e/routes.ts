@@ -83,6 +83,7 @@ export const routes: RouteEntry[] = [
 
   // Join flow + public docs
   { path: "/join-project", name: "join-project" },
+  { path: "/join-organization", name: "join-organization" },
   // Any token but "missing" resolves to an invite in the mock (src/mocks/handlers/platform.ts).
   { path: "/join/tok-aurora", name: "join-token" },
   { path: "/docs", name: "docs", public: true },

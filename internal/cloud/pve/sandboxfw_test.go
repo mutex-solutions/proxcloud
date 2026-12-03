@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -221,6 +222,8 @@ type sandboxFake struct {
 	netDown bool // the node does not report its networks (it is down or fenced off)
 	// cluster is the cluster firewall's rule list (cluster.fw [RULES]), top first: a new rule lands on top, as on PVE.
 	cluster []FirewallRule
+	// onClone runs (under mu) when a VM is cloned: something that happens while a server's clone runs.
+	onClone func()
 }
 
 type fakeVM struct {
@@ -386,6 +389,21 @@ func (f *sandboxFake) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	case strings.HasPrefix(p, "/nodes/pve1/tasks/"):
 		reply(w, map[string]any{"status": "stopped", "exitstatus": "OK"})
+	case p == "/cluster/nextid":
+		id := 210
+		for f.vms[id] != nil {
+			id++
+		}
+		reply(w, strconv.Itoa(id))
+	case strings.HasPrefix(p, "/nodes/pve1/qemu/") && strings.HasSuffix(p, "/clone"):
+		src, _ := strconv.Atoi(seg[3])
+		id, _ := strconv.Atoi(r.Form.Get("newid"))
+		vm := f.addVM(id, r.Form.Get("name"), r.Form.Get("pool"))
+		maps.Copy(vm.cfg, f.vms[src].cfg)
+		if f.onClone != nil {
+			f.onClone()
+		}
+		reply(w, "UPID:pve1:1:1:1:qmclone:"+seg[3]+":x:")
 	case strings.HasPrefix(p, "/nodes/pve1/qemu/"):
 		id, _ := strconv.Atoi(seg[3])
 		vm := f.vms[id]

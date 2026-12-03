@@ -27,8 +27,8 @@ func TestRenderEscapesValues(t *testing.T) {
 
 func TestSystemTemplatesComplete(t *testing.T) {
 	tmpls := SystemTemplates()
-	if len(tmpls) != 24 {
-		t.Fatalf("system templates = %d, want 24", len(tmpls))
+	if len(tmpls) != 25 {
+		t.Fatalf("system templates = %d, want 25", len(tmpls))
 	}
 	for _, x := range tmpls {
 		if x.Key == "" || x.MessageTitle == "" || x.MessageBody == "" || !x.SystemTemplate {

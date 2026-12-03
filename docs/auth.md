@@ -210,9 +210,16 @@ read zero without it; in search, bills need `billing_profile:read_invoices`. The
 list of a project needs `project:cloud_resource:read` or `project:manage_members`.
 Redeeming a promotion code needs `billing_profile:update` on the profile's organization.
 
-Adding a member is still by email and without the person's consent (an invitation flow
-is a follow-up); what an organization can do to a person it added is bounded by the SSO
-rule below.
+Joining an organization takes the person's consent (`internal/platform/org/invite.go`).
+`POST /organizations/{id}/member` stores an invitation bound to the email address, with the
+role and projects asked for, and answers the same whether or not an account has the address.
+It needs what giving the role needs (`organization:manage_members`, and for any role but
+`MEMBER` `organization:manage_roles` and a role within the caller's own), checked again for
+the sender when the invitation is accepted. Only an account whose address the identity
+provider has verified as the invited one sees and accepts it, within 7 days. The operator
+console's and the Admin API's member add still add an account directly. Members added
+without consent before this remain, so what an organization can do to a member is still
+bounded by the SSO rule below.
 
 ## Per-organization SSO guard
 
@@ -227,7 +234,8 @@ hmac keys are out of its scope.
 An organization's **enforcement** (`enforceSso`) applies to a person when the
 organization's IdP provisioned their account (`users.ssoAlias` is its alias) or their
 email is in one of the organization's verified domains (`covered` in `guard.go`). Being
-a member is not enough: members are added by email without consent, so enforcement by
+a member is not enough: members were added by email without consent before invitations, and
+an operator still adds directly, so enforcement by
 membership would let any organization lock a stranger out of every organization they
 belong to. The same test decides whose API tokens are deleted when enforcement turns on
 and when a member is removed from an enforcing organization. A member with an outside

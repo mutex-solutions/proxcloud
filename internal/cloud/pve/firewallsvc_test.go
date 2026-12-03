@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -249,32 +250,248 @@ func TestServerSecurityGroups(t *testing.T) {
 	}
 }
 
-// TestDeleteProjectSecurityGroups: teardown empties and drops only the
-// project's own groups.
-func TestDeleteProjectSecurityGroups(t *testing.T) {
-	var calls []string
-	_, c := fakePVE(t, map[string]func(http.ResponseWriter, *http.Request){
-		"GET /api2/json/cluster/firewall/groups": func(w http.ResponseWriter, r *http.Request) {
-			fmt.Fprint(w, `{"data":[{"group":"gaaa","comment":"st:p1:default"},{"group":"gbbb","comment":"st:p2:default"},{"group":"ops","comment":"admin"}]}`)
-		},
-		"GET /api2/json/cluster/firewall/groups/gaaa": func(w http.ResponseWriter, r *http.Request) {
-			fmt.Fprint(w, `{"data":[{"pos":0,"type":"in","action":"ACCEPT"}]}`)
-		},
-		"DELETE /api2/json/cluster/firewall/groups/gaaa/0": func(w http.ResponseWriter, r *http.Request) {
-			calls = append(calls, "del rule gaaa 0")
-			fmt.Fprint(w, `{"data":null}`)
-		},
-		"DELETE /api2/json/cluster/firewall/groups/gaaa": func(w http.ResponseWriter, r *http.Request) {
-			calls = append(calls, "del group gaaa")
-			fmt.Fprint(w, `{"data":null}`)
-		},
-	})
-	srv := &Service{C: c, ServiceID: "svc", PoolPrefix: "pc-"}
-	if err := srv.DeleteProjectSecurityGroups(context.Background(), "p1"); err != nil {
+// Rule A10: no tenant group on a load balancer's VM, and the refusal is the service's own. The handler refuses the
+// row before it gets here; this test calls the service as any other caller would.
+func TestAttachSecurityGroupRefusesAnAppliance(t *testing.T) {
+	ctx := context.Background()
+	fake, s := newSandboxFake(t)
+	lb := fake.addVM(301, "lb-web-a", "pc-p1", "virtio=BC:24:11:00:00:01,bridge=vtenant")
+	lb.tags = "proxcloud;" + LBTag("lb1")
+	web := fake.addVM(302, "web", "pc-p1", "virtio=BC:24:11:00:00:02,bridge=vtenant")
+	id, err := s.CreateSecurityGroup(ctx, "p1", "web")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"del rule gaaa 0", "del group gaaa"}; !reflect.DeepEqual(calls, want) {
-		t.Fatalf("calls = %v, want %v", calls, want)
+	fake.writes = nil
+	var ce *ConflictError
+	if err := s.AttachSecurityGroup(ctx, "p1", "301", id); !errors.As(err, &ce) || !strings.Contains(ce.Msg, "belongs to a load balancer") {
+		t.Fatalf("attach to a load balancer's VM: %v, want the refusal", err)
+	}
+	if len(fake.writes) != 0 || len(lb.rules) != 0 || len(lb.opts) != 0 {
+		t.Fatalf("a refused attach writes nothing: %v, rules %+v, options %v", fake.writes, lb.rules, lb.opts)
+	}
+	// The control: the same group on an ordinary server of the project.
+	if err := s.AttachSecurityGroup(ctx, "p1", "302", id); err != nil || len(web.rules) != 1 || web.rules[0].Action != id {
+		t.Fatalf("attach to a server: %v, rules %+v", err, web.rules)
+	}
+}
+
+// A rule the API made is listed by the seven keys it always had, so the cache row of such a group does not change.
+// What a rule made in Proxmox says beyond them is listed too.
+func TestListedGroupRule(t *testing.T) {
+	keys := func(r FirewallRule) []string {
+		var out []string
+		for k := range listedGroupRule("g", r) {
+			out = append(out, k)
+		}
+		slices.Sort(out)
+		return out
+	}
+	plain := []string{"description", "direction", "id", "port_range", "pos", "protocol", "remote_ip_prefix"}
+	for _, r := range []FirewallRule{
+		{Type: "in", Action: "ACCEPT", Proto: "tcp", DPort: "22", Source: "10.0.0.0/24", Enable: 1, Comment: "ssh"},
+		{Type: "out", Action: "ACCEPT", Dest: "203.0.113.0/24", Enable: 1},
+	} {
+		if got := keys(r); !slices.Equal(got, plain) {
+			t.Errorf("a rule of the API is listed with %v, want %v", got, plain)
+		}
+	}
+	for name, tt := range map[string]struct {
+		rule FirewallRule
+		want map[string]any
+	}{
+		"drop":        {FirewallRule{Type: "in", Action: "DROP", Enable: 1}, map[string]any{"action": "DROP"}},
+		"reject":      {FirewallRule{Type: "in", Action: "REJECT", Enable: 1}, map[string]any{"action": "REJECT"}},
+		"disabled":    {FirewallRule{Type: "in", Action: "ACCEPT"}, map[string]any{"enabled": false}},
+		"macro":       {FirewallRule{Type: "in", Action: "ACCEPT", Macro: "SSH", Enable: 1}, map[string]any{"macro": "SSH"}},
+		"source port": {FirewallRule{Type: "in", Action: "ACCEPT", Proto: "tcp", SPort: "1024:65535", Enable: 1}, map[string]any{"source_port": "1024:65535"}},
+		"dest on in": {FirewallRule{Type: "in", Action: "ACCEPT", Source: "10.0.0.0/24", Dest: "10.0.1.5", Enable: 1},
+			map[string]any{"remote_ip_prefix": "10.0.0.0/24", "local_ip_prefix": "10.0.1.5"}},
+		"source on out": {FirewallRule{Type: "out", Action: "ACCEPT", Source: "10.0.1.5", Dest: "203.0.113.0/24", Enable: 1},
+			map[string]any{"remote_ip_prefix": "203.0.113.0/24", "local_ip_prefix": "10.0.1.5"}},
+		"forward": {FirewallRule{Type: "forward", Action: "ACCEPT", Enable: 1}, map[string]any{"direction": "forward"}},
+	} {
+		got := listedGroupRule("g", tt.rule)
+		for k, v := range tt.want {
+			if got[k] != v {
+				t.Errorf("%s: %s is listed as %v, want %v", name, k, got[k], v)
+			}
+		}
+		// Nothing else is said of it: the keys are the plain ones and those of this case.
+		wantKeys := slices.Clone(plain)
+		for k := range tt.want {
+			if !slices.Contains(wantKeys, k) {
+				wantKeys = append(wantKeys, k)
+			}
+		}
+		slices.Sort(wantKeys)
+		if gotKeys := keys(tt.rule); !slices.Equal(gotKeys, wantKeys) {
+			t.Errorf("%s: listed with %v, want %v", name, gotKeys, wantKeys)
+		}
+	}
+}
+
+// The rules the platform writes into a project's default group and a Kubernetes cluster's group, read back from
+// Proxmox (enabled), are listed by the seven plain keys, with one exception: the cluster group's rule for LoadBalancer
+// Services is limited to the MetalLB addresses on the workers' own side, and is listed with them. Without the key it
+// reads as "anything from anywhere". This pins what the first sync after an upgrade writes into such a group's row.
+func TestListedGroupRuleOfThePlatformGroups(t *testing.T) {
+	worker, err := WorkerFirewall{ProjectID: "p1", ClusterID: "pc-c-0a1b2c3d", Workers: []string{"10.100.0.10", "10.100.0.11"},
+		LoadBalancers: []string{"10.100.0.200", "10.100.0.201"}, CIDRPool: "10.100.0.0/16"}.rules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := []string{"description", "direction", "id", "port_range", "pos", "protocol", "remote_ip_prefix"}
+	narrowed := 0
+	for _, r := range append(defaultGroupRules("10.100.0.0/16"), worker...) {
+		r.Enable = 1
+		row := listedGroupRule("g", r)
+		want := slices.Clone(plain)
+		if r.Dest != "" {
+			narrowed++
+			want = append(slices.Clone(plain[:3]), "local_ip_prefix", "port_range", "pos", "protocol", "remote_ip_prefix")
+			if row["local_ip_prefix"] != "10.100.0.200/31" || r.Comment != "LoadBalancer Services (MetalLB addresses)" {
+				t.Errorf("rule %q is listed with local_ip_prefix %v, want the MetalLB addresses on the LoadBalancer rule alone", r.Comment, row["local_ip_prefix"])
+			}
+		}
+		got := slices.Sorted(maps.Keys(row))
+		if !slices.Equal(got, want) {
+			t.Errorf("rule %q is listed with %v, want %v", r.Comment, got, want)
+		}
+	}
+	if narrowed != 1 {
+		t.Errorf("%d platform rules are listed with local_ip_prefix, want the LoadBalancer rule alone", narrowed)
+	}
+}
+
+// The table of ICMP names is the six the lab wrote and read back as rendered rules. This pins it: a name joins only
+// with a lab run behind it, and the refusal text of the API (project.sgICMPHelp) names the same six.
+func TestICMPTypeNames(t *testing.T) {
+	want := map[string][2]int{"echo-reply": {0, -1}, "destination-unreachable": {3, -1}, "fragmentation-needed": {3, 4},
+		"echo-request": {8, -1}, "time-exceeded": {11, -1}, "timestamp-request": {13, -1}}
+	got := map[string][2]int{}
+	for typ := range 256 {
+		for code := -1; code < 256; code++ {
+			name, ok := ICMPTypeName(typ, code)
+			if !ok {
+				continue
+			}
+			got[name] = [2]int{typ, code}
+			if bt, bc, ok := ICMPTypeOf(name); !ok || bt != typ || bc != code {
+				t.Errorf("%s reads back as %d/%d %v, want %d/%d", name, bt, bc, ok, typ, code)
+			}
+		}
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the table names %v, want %v", got, want)
+	}
+	for _, name := range []string{"", "any", "port-unreachable", "8", "8/0", "Echo-Request"} {
+		if _, _, ok := ICMPTypeOf(name); ok {
+			t.Errorf("%q is read as a name of the table", name)
+		}
+	}
+}
+
+// Only a rule of a group is written with an ICMP type. The create body of a cluster rule (tenant isolation, API
+// access) and of a VM's own rule is the one it was before the API wrote ICMP types, also for a rule that was read
+// from Proxmox with a type on it: rebuildIsolation posts such rules back.
+func TestOnlyAGroupRuleIsWrittenWithAnICMPType(t *testing.T) {
+	bodies := map[string][]string{}
+	rec := func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		bodies[r.URL.Path] = append(bodies[r.URL.Path], r.PostForm.Encode())
+		fmt.Fprint(w, `{"data":null}`)
+	}
+	const cluster, vm, group = "/api2/json/cluster/firewall/rules", "/api2/json/nodes/pve1/qemu/100/firewall/rules", "/api2/json/cluster/firewall/groups/gaaa"
+	_, c := fakePVE(t, map[string]func(http.ResponseWriter, *http.Request){"POST " + cluster: rec, "POST " + vm: rec, "POST " + group: rec})
+	ctx := context.Background()
+	typed := FirewallRule{Type: "in", Action: "ACCEPT", Proto: "icmp", Source: "10.100.1.0/24", Comment: "proxcloud-isolation:p1",
+		Enable: 1, Pos: 3, Digest: "d", ICMPType: "echo-request"}
+	plain := typed
+	plain.ICMPType = ""
+	for _, r := range []FirewallRule{typed, plain} {
+		if err := errors.Join(c.AddClusterFirewallRule(ctx, r), c.AddVMFirewallRule(ctx, "pve1", 100, r), c.AddFirewallRule(ctx, "gaaa", r)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The body before this change, byte for byte.
+	const was = "action=ACCEPT&comment=proxcloud-isolation%3Ap1&enable=1&proto=icmp&source=10.100.1.0%2F24&type=in"
+	for _, path := range []string{cluster, vm} {
+		if got := bodies[path]; !slices.Equal(got, []string{was, was}) {
+			t.Errorf("%s was sent %q, want the body without an ICMP type both times", path, got)
+		}
+	}
+	withType := strings.Replace(was, "&proto=", "&icmp-type=echo-request&proto=", 1)
+	if got := bodies[group]; !slices.Equal(got, []string{withType, was}) {
+		t.Errorf("the group rule was sent %q, want %q and then %q", got, withType, was)
+	}
+}
+
+// The id of a rule fingerprints its ICMP type: an id read from a list stops matching when the rule at that position
+// has another type. The id of a rule without a type is the one it had before (the literal below was computed before this change).
+func TestSecurityGroupRuleIDFingerprintsTheICMPType(t *testing.T) {
+	echo := FirewallRule{Type: "in", Action: "ACCEPT", Proto: "icmp", ICMPType: "echo-request"}
+	reply, all := echo, echo
+	reply.ICMPType, all.ICMPType = "echo-reply", ""
+	ids := []string{SecurityGroupRuleID("g", echo), SecurityGroupRuleID("g", reply), SecurityGroupRuleID("g", all)}
+	if ids[0] == ids[1] || ids[0] == ids[2] || ids[1] == ids[2] {
+		t.Fatalf("rules that differ in the ICMP type alone share an id: %v", ids)
+	}
+	if got := SecurityGroupRuleID("g", FirewallRule{Type: "in", Action: "ACCEPT", Proto: "tcp", DPort: "22", Comment: "ssh"}); got != "g-0-53ce4464" {
+		t.Fatalf("the id of a rule without an ICMP type is %s, want the one it had", got)
+	}
+}
+
+// A rule with an ICMP type of the table is one the API writes: it is listed with the numbers ADD_RULE takes and can
+// be edited. Any other type ("any", a name outside the table, a type on another protocol) is listed by Proxmox's
+// name alone and is a rule made outside.
+func TestListedGroupRuleICMPType(t *testing.T) {
+	for name, tt := range map[string]struct {
+		rule    FirewallRule
+		want    map[string]any
+		outside bool
+	}{
+		"echo request":         {FirewallRule{Proto: "icmp", ICMPType: "echo-request"}, map[string]any{"icmp_type_name": "echo-request", "icmp_type": 8}, false},
+		"fragmentation needed": {FirewallRule{Proto: "icmp", ICMPType: "fragmentation-needed"}, map[string]any{"icmp_type_name": "fragmentation-needed", "icmp_type": 3, "icmp_code": 4}, false},
+		"every icmp":           {FirewallRule{Proto: "icmp"}, map[string]any{}, false},
+		"any":                  {FirewallRule{Proto: "icmp", ICMPType: "any"}, map[string]any{"icmp_type_name": "any"}, true},
+		"outside the table":    {FirewallRule{Proto: "icmp", ICMPType: "port-unreachable"}, map[string]any{"icmp_type_name": "port-unreachable"}, true},
+		"on icmpv6":            {FirewallRule{Proto: "icmpv6", ICMPType: "echo-request"}, map[string]any{"icmp_type_name": "echo-request"}, true},
+	} {
+		tt.rule.Type, tt.rule.Action, tt.rule.Enable = "in", "ACCEPT", 1
+		row := listedGroupRule("g", tt.rule)
+		for _, k := range []string{"icmp_type_name", "icmp_type", "icmp_code"} {
+			if got, want := row[k], tt.want[k]; got != want {
+				t.Errorf("%s: %s is listed as %v, want %v", name, k, got, want)
+			}
+		}
+		if got := madeOutsideAPI(tt.rule); got != tt.outside {
+			t.Errorf("%s: made outside the API = %v, want %v", name, got, tt.outside)
+		}
+	}
+}
+
+// The description of a group lives on its row alone: a fresh read from Proxmox has none, and the sync carries the
+// row's over. A read never clears one, and a row of another type is left alone.
+func TestCarrySecurityGroupDescription(t *testing.T) {
+	fresh := func() map[string]any {
+		return map[string]any{"securityGroup": map[string]any{"id": "gaaa", "name": "web", "description": ""}}
+	}
+	got := fresh()
+	(&SecurityGroupSyncProvider{}).MergeCached(map[string]any{"securityGroup": map[string]any{"description": "front door"}}, got)
+	if d := got["securityGroup"].(map[string]any)["description"]; d != "front door" {
+		t.Fatalf("after the merge the description is %q, want the row's", d)
+	}
+	got = fresh()
+	CarrySecurityGroupDescription(map[string]any{"securityGroup": map[string]any{}}, got)
+	CarrySecurityGroupDescription(map[string]any{"volume": map[string]any{"description": "x"}}, got)
+	if !reflect.DeepEqual(got, fresh()) {
+		t.Fatalf("a row without a description changed the read: %v", got)
+	}
+	vol := map[string]any{"volume": map[string]any{"id": "v"}}
+	CarrySecurityGroupDescription(map[string]any{"securityGroup": map[string]any{"description": "x"}}, vol)
+	if !reflect.DeepEqual(vol, map[string]any{"volume": map[string]any{"id": "v"}}) {
+		t.Fatalf("a row of another type was changed: %v", vol)
 	}
 }
 

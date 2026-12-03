@@ -55,8 +55,10 @@ type FirewallRule struct {
 	Comment string `json:"comment"`
 	Digest  string `json:"digest,omitempty"`
 
-	// Read only: a rule made in Proxmox may carry them, one made through the API never does.
-	Macro    string `json:"macro,omitempty"`
+	// Read only: a rule made in Proxmox may carry it, one made through the API never does.
+	Macro string `json:"macro,omitempty"`
+	// ICMPType is Proxmox's name of an ICMP type (icmp.go). Read on every rule; written into a group's rule only
+	// (AddFirewallRule).
 	ICMPType string `json:"icmp-type,omitempty"`
 }
 
@@ -68,12 +70,18 @@ func (c *Client) ListFirewallRules(ctx context.Context, group string) ([]Firewal
 	return out, nil
 }
 
-// AddFirewallRule appends a rule to a group.
+// AddFirewallRule appends a rule to a group. The ICMP type is sent here and not by ruleForm: that body is also the
+// one of the cluster rules (tenant isolation) and of a VM's own rules, and rebuildIsolation posts cluster rules it
+// read from Proxmox back. Those bodies stay what they were, whatever a rule read from Proxmox carries.
 func (c *Client) AddFirewallRule(ctx context.Context, group string, r FirewallRule) error {
-	return c.post(ctx, "/cluster/firewall/groups/"+url.PathEscape(group), ruleForm(r), nil)
+	form := ruleForm(r)
+	if r.ICMPType != "" {
+		form.Set("icmp-type", r.ICMPType)
+	}
+	return c.post(ctx, "/cluster/firewall/groups/"+url.PathEscape(group), form, nil)
 }
 
-// ruleForm is the create-rule body shared by group and cluster rules.
+// ruleForm is the create-rule body shared by group, cluster and VM rules. It never carries an ICMP type.
 func ruleForm(r FirewallRule) url.Values {
 	return formVals{
 		"type":    r.Type,
