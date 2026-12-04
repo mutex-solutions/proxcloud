@@ -209,9 +209,9 @@ var clientComputeTools = []toolDef{
 		params: []param{projectID, resourceID("Volume resource id (from list_volumes).")},
 	},
 	// Backups: a server's backups (Proxmox vzdump archives) or a managed database's.
-	action("list_backups", "List the backups of a server or a managed database. A server backup's id is what restore_server_backup and delete_server_backup take.", "LIST_BACKUPS",
+	action("list_backups", "List the backups of a server or a managed database. A server backup's id is what restore_server_backup and delete_server_backup take. A database has backups only where its database service reports databaseBackupConfigured: true in list_project_services; on another service this call answers 400.", "LIST_BACKUPS",
 		"Server or database resource id."),
-	action("create_backup", "Back up a server or a managed database now. Needs a provider with backup storage; a database engine must support backups.", "CREATE_BACKUP",
+	action("create_backup", "Back up a server or a managed database now. Needs a provider with backup storage; a database engine must support backups. For a database that is a service with databaseBackupConfigured: true in list_project_services; on another service this call answers 400.", "CREATE_BACKUP",
 		"Server or database resource id."),
 	destructive(action("restore_server_backup", "Restore a server from one of its backups. Replaces the server's current disks with the archive's; anything written since is lost. Refused when the result would exceed the project's quota.", "RESTORE_BACKUP",
 		"Server resource id.", dataParam("{\"id\": string} (a backup id from list_backups).", true))),
@@ -255,7 +255,7 @@ var clientManagedTools = []toolDef{
 	listOf("list_databases", "List the project's managed databases with their status (refreshed on read).", "DATABASE_CLUSTER"),
 	{
 		name:   "create_database",
-		desc:   "Create a managed database. Engines, versions, replica choices and storage classes are on the database service in list_project_services. Use list_backups and create_backup on it afterwards.",
+		desc:   "Create a managed database. Engines, versions, replica choices and storage classes are on the database service in list_project_services. The name is a free label: it need not be unique in the project, and the resource id of the answer is what identifies the database in every later call. Use list_backups and create_backup on it afterwards.",
 		method: "POST",
 		path:   "/api/v1/project/{id}/cloud",
 		params: []param{
