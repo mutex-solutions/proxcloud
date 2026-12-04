@@ -1,3 +1,12 @@
+### Upgrade notes
+
+- **Project cloud routes: a request that sends `?serviceId=` without a value is refused after the upgrade** (#670, refs
+  #661, `internal/platform/project/cloud_writes.go`). It was served by the project's default service and now answers
+  `400 serviceId must not be empty`, on the create, the delete, the action and the bulk action of `/project/{id}/cloud`
+  and on `quota-usage`, `gpu-capacity` and `public-networks`. A client that sends the parameter empty must name the
+  service in it or leave the parameter out: without the parameter the default is taken as before. The consoles are not
+  concerned, they name the service in the `x-service-id` header. Not verified on a lab.
+
 ### Changed
 
 - **Project cloud routes: `?serviceId=` without a value is refused** (#670, refs #661,
