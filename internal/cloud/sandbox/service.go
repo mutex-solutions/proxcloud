@@ -720,7 +720,7 @@ var ErrNotRunning = errors.New("sandbox is not running yet")
 // The command runs inside gVisor as the image's user; nothing here reaches the node.
 //
 // The exec API of Kubernetes ends a call without ending its process, so the command runs under `sandbox-init -exec`
-// (cmd/sandbox-init/exec.go), which kills it and everything it started at the timeout. That answer is
+// (cmd/sandbox-init/exec.go), which kills it and its process group at the timeout. That answer is
 // context.DeadlineExceeded together with the result: what the command wrote until then.
 //
 // A node's runtime may be older than -exec. Whether this sandbox's has it is asked once, with `sandbox-init -ready

@@ -10,7 +10,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/sandboxenv"
 )
 
-func TestRunExecKillsTheCommandAndWhatItStartedAtTheLimit(t *testing.T) {
+func TestRunExecKillsTheCommandsProcessGroupAtTheLimit(t *testing.T) {
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)

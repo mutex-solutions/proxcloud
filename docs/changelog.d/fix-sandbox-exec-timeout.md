@@ -24,9 +24,9 @@
   went on running in the sandbox: the exec API of Kubernetes ends a call without ending its process, so `sleep 20; echo
   late > /tmp/late` with a 2 s timeout still wrote the file. Where the sandbox's runtime has the mode (upgrade note
   above), the command now runs under `sandbox-init -exec <timeout>`, which at the timeout kills the command's process
-  group, that is the command and everything it started, and the 504 carries what the command wrote until then as
-  `errors.details: {stdout, stderr, truncated}`. A command that cannot be started is a 400 as before. Two limits: a
-  process that leaves the group on purpose (`setsid`) outlives the kill, and a command that itself exits 124 at the very
+  group, and the 504 carries what the command wrote until then as `errors.details: {stdout, stderr, truncated}`. A
+  command that cannot be started is a 400 as before. Two limits: a process that left the group (`setsid`, `setpgid`,
+  for example a command under `timeout` in a shell line) is not killed, and a command that itself exits 124 at the very
   limit reads as killed. Unit tests cover the kill of a child of the command, the question to the runtime and the 504
   body; not verified on a cluster.
 - **Sandboxes: a create that does not start in time says where it stopped** (#674, refs #665,

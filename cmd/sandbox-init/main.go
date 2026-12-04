@@ -6,7 +6,7 @@
 //	sandbox-init -native <argv...> mark boot then replace PID 1 with native command
 //	sandbox-init -ready     startup probe: exit 0 iff the ready marker exists
 //	sandbox-init -snapshot  gzip tar of everything changed since boot, to stdout (pause/snapshot)
-//	sandbox-init -exec <limit> <argv...> run a command, kill it and what it started at the limit
+//	sandbox-init -exec <limit> <argv...> run a command, kill it and its process group at the limit
 //	sandbox-init -ready -exec  exit sandboxenv.ExecSupported: this runtime has -exec
 package main
 

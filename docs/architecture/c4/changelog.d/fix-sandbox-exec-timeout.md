@@ -17,7 +17,7 @@ the existing relation "Portal API to the sandbox cluster" (exec over the API ser
 - `sandboxExec` (`internal/platform/project/cloud_sandbox.go`) writes the 504 with `errors.details: {stdout, stderr,
   truncated}`. In the same change, with no part in the model: the native create's 503 names the startup phase, an
   explicit 0 for `cpu`, `memoryGiB` and `timeoutSeconds` and more than 2000 `tailLines` are refused.
-- Tests: `TestRunExecKillsTheCommandAndWhatItStartedAtTheLimit`, `TestExecModeNeedsALimitAndACommandAndIsNeverPID1`,
+- Tests: `TestRunExecKillsTheCommandsProcessGroupAtTheLimit`, `TestExecModeNeedsALimitAndACommandAndIsNeverPID1`,
   `TestExecAsksTheRuntimeOncePerSandbox`, `TestExecKeepsOnlyAnAnswerOfTheRuntime`,
   `TestExecDropsAnAnswerTheRuntimeNoLongerGives`, `TestExecReadsSandboxInitsAnswers`,
   `TestSavedStartupForgetsTheRuntimesAnswer`, `TestSandboxExecTimeoutCarriesTheOutputSoFar`.

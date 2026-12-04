@@ -11,10 +11,11 @@ import (
 )
 
 // runExec implements `sandbox-init -exec <limit> <argv...>`: it runs argv on this process's stdin, stdout and
-// stderr and exits with its code. A command still running at limit is killed together with everything it started
-// (its process group): the exec API of Kubernetes ends a call without ending the process, so a command the portal
-// had answered "timed out" for went on running in the sandbox.
-// ponytail: a process that leaves the group (setsid) outlives the kill; a cgroup per exec if that ever matters.
+// stderr and exits with its code. A command still running at limit is killed with its process group: the exec API
+// of Kubernetes ends a call without ending the process, so a command the portal had answered "timed out" for went
+// on running in the sandbox.
+// ponytail: a process that left the group (setsid, setpgid, for example a command under timeout in a shell line)
+// outlives the kill; a cgroup per exec if that ever matters.
 func runExec(limit time.Duration, argv []string) int {
 	c := exec.Command(argv[0], argv[1:]...)
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
