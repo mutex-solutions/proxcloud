@@ -6,7 +6,11 @@
   disks: after a scale-down the row is up to 15 minutes old, and after a scale-up the Machines exist before their
   VMs do, so the next edit subtracted workers the usage did not hold. With a limit of 5 servers, 5 workers scaled
   down to 1 and then up to 9 passed. The edit now asks for the new groups less the workers the cluster holds as
-  servers at that moment (the servers named after the cluster's id and their root disks, from the same read as the
-  usage), and never for less than before, so a server a tenant names like a worker makes no room. The answer is the
-  same `409 Quota exceeded for <key>`; a scale-down still asks for nothing. The GPU limit is not concerned: a node
-  group cannot hold a GPU flavor.
+  servers at that moment (the servers named after the cluster's id that do not carry the portal's creation stamp,
+  and their root disks, from the same read as the usage), and never for less than before. A server a tenant names
+  like a worker makes no room when the portal created it. One whose row has no creation stamp is still taken for a
+  worker: after a scale-down it can stand in for a worker that is gone until the cluster's row is refreshed. The
+  answer is the same `409 Quota exceeded for <key>`. An edit to no more workers than the cluster holds as servers
+  asks for nothing; while a scale-up is still cloning, the workers that are no servers yet are asked for again, so
+  an edit made then, a scale-down to more workers than are servers too, is counted as its final total. The GPU
+  limit is not concerned: a node group cannot hold a GPU flavor.
