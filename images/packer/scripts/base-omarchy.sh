@@ -1,0 +1,65 @@
+#!/bin/sh
+# The template contract (images/README.md) on Omarchy as its ISO installed it: no guest agent, no cloud-init, and
+# a user whose sudo asks for the password of this build.
+timeout 600 systemctl is-system-running --wait || true
+# No system upgrade here: Omarchy refuses one that does not come from `omarchy update`, and that ends by asking
+# for a reboot. The template is the pinned release plus these three packages. When the release's package lists
+# no longer match its mirror, pacman stops the build here: the pin then needs a newer release.
+df -Pk /
+pacman -S --noconfirm --needed qemu-guest-agent cloud-init cloud-guest-utils
+df -Pk /
+systemctl enable qemu-guest-agent
+# Arch enables no unit of a package it installs. cloud-init 24.3 split one service in two; enable what is there.
+systemctl enable cloud-init-local.service cloud-config.service cloud-final.service
+for unit in cloud-init-main cloud-init-network cloud-init; do
+  if [ -e "/usr/lib/systemd/system/$unit.service" ]; then systemctl enable "$unit.service"; fi
+done
+# Proxmox hands a server its settings on a NoCloud or ConfigDrive drive; the user the installer made is the
+# default user (a server's password and SSH key go to it); the network is written for NetworkManager, which is
+# what this system runs.
+cat > /etc/cloud/cloud.cfg.d/99-proxcloud.cfg <<'CFG'
+datasource_list: [NoCloud, ConfigDrive]
+system_info:
+  default_user:
+    name: omarchy
+  network:
+    renderers: [network-manager]
+    activators: [network-manager]
+CFG
+# cleanup.sh removes the pacman keyring, whose master key is this build VM's. Each server makes its own at boot.
+cat > /etc/systemd/system/proxcloud-pacman-keyring.service <<'UNIT'
+[Unit]
+Description=Make the pacman keyring of this machine
+ConditionPathExists=!/etc/pacman.d/gnupg/trustdb.gpg
+Before=cloud-final.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/pacman-key --init
+ExecStart=/usr/bin/pacman-key --populate
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl enable proxcloud-pacman-keyring.service
+# `cipassword` must be enough to log in over SSH: the build stops if password login is off.
+sshd -T | grep -qix 'passwordauthentication yes'
+# A snapshot holds the system as it was before cleanup.sh: this build VM's SSH host keys and machine-id. None may
+# reach a template. (The installer's own read-only factory snapshot was made before the first boot and stays.)
+if command -v snapper >/dev/null; then
+  snapshots=$(snapper --csvout -c root list --columns number)
+  for number in $snapshots; do
+    case "$number" in number | 0) ;; *) snapper -c root delete --sync "$number" ;; esac
+  done
+fi
+# A rolling distribution: record the kernels and the package count this build took.
+ls /usr/lib/modules
+pacman -Q | wc -l
+# Last, because the sudo that runs this script used the password: the installer's accounts carry this build's
+# random password. Lock both. The user gets the sudo without a password that the default user of a cloud image
+# has (a server reached with an SSH key alone has no password to give sudo), so the scripts after this one run
+# as on every other template, and cloud-init sets a server's own password or key.
+printf 'omarchy ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/90-proxcloud-default-user
+chmod 0440 /etc/sudoers.d/90-proxcloud-default-user
+passwd -l omarchy
+passwd -l root
