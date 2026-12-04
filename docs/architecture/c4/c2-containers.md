@@ -214,7 +214,9 @@ marked moving for the copy, so a sync that sees the new volid first keeps the ro
 the row then follows the disk and keeps its id. The wait and the follow outlive the
 request, and a sync leaves a row alone that took its new volid after the sync listed. A retype of a row still marked moving answers 409.
 An attach to another server follows the same way: the reassign gives the disk a new volid, and the row
-keeps its id, its name and its bill item (an attach of a row still marked moving answers 409). A rebuild,
+keeps its id, its name and its bill item (an attach of a row still marked moving answers 409). A server's delete
+that keeps its data volumes follows too: each moves to the project's holder under a new volid, and its row, which the
+delete marks moving from the retire to the follow, keeps its id, its name and its bill item. A rebuild,
 a snapshot rollback and a restore end with a reconcile of the project's volume rows, which
 archives the row of a disk that is gone; when it cannot run (a VM of the project locked or unreadable), a
 rebuild still archives the row of the boot disk it destroyed. A detached volume can be deleted on its

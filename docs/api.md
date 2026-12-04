@@ -348,11 +348,12 @@ Deleting a server on a Proxmox provider (`DELETE /project/{id}/cloud/{resourceId
 on its row) destroys the VM, its boot disk and its backups, and **keeps its data
 volumes**, attached and detached alike: each stays in the project as a detached
 volume (`available`, with a new `externalId`), still billed and still counted in
-the disk quota until it is deleted itself. It keeps its resource id on a best
-effort: when a sync runs between the disk's move and the update of its row, or
-the project's disks cannot be listed then, the volume gets a new resource id, as
-it always did before. `?deleteVolumes=true` destroys the data volumes with the
-server. If a volume cannot be kept the server is not deleted.
+the disk quota until it is deleted itself. It keeps its resource id and the
+name it was given. It gets a new resource id, as it always did before, when its
+row cannot follow the disk: for example a type change or an attach of that
+volume is under way, or the project's disks cannot be listed after the delete.
+`?deleteVolumes=true` destroys the data volumes with the server. If a volume
+cannot be kept the server is not deleted.
 
 **Outbound filter of a server (`egressPolicy`).** A server is `allow` (outbound
 traffic open, what every server is unless set otherwise) or `deny`: only what
