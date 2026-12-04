@@ -2,12 +2,24 @@
 # The template contract (images/README.md) on Omarchy as its ISO installed it: no guest agent, no cloud-init, and
 # a user whose sudo asks for the password of this build.
 timeout 600 systemctl is-system-running --wait || true
+# The hosts this system takes packages from, for the build log: the installer's last step puts the release's
+# channel (`stable` on the release ISO) in place of the mirror named in user_configuration.json.
+grep -h '^Server' /etc/pacman.conf /etc/pacman.d/mirrorlist || true
 # No system upgrade here: Omarchy refuses one that does not come from `omarchy update`, and that ends by asking
 # for a reboot. The template is the pinned release plus these three packages. When the release's package lists
 # no longer match its mirror, pacman stops the build here: the pin then needs a newer release.
 df -Pk /
 pacman -S --noconfirm --needed qemu-guest-agent cloud-init cloud-guest-utils
 df -Pk /
+# Omarchy ships logind.conf.d/10-ignore-power-button.conf (HandlePowerKey=ignore; its power menu is bound in a
+# Hyprland session only). Proxmox's shutdown of a VM without the agent flag is that key, and Packer ends this
+# build with it: ignored, the stop times out and Packer destroys the VM. A later drop-in gives the key its
+# systemd default back, logind re-reads its configuration on SIGHUP, and the build stops here if it did not.
+mkdir -p /etc/systemd/logind.conf.d
+printf '[Login]\nHandlePowerKey=poweroff\n' > /etc/systemd/logind.conf.d/90-proxcloud-power-button.conf
+systemctl kill -s HUP systemd-logind.service
+sleep 2
+busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager HandlePowerKey | grep poweroff
 systemctl enable qemu-guest-agent
 # Arch enables no unit of a package it installs. cloud-init 24.3 split one service in two; enable what is there.
 systemctl enable cloud-init-local.service cloud-config.service cloud-final.service

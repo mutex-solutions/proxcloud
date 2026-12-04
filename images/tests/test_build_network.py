@@ -335,6 +335,13 @@ class BuildTests(unittest.TestCase):
         self.assertTrue(base.endswith("passwd -l omarchy\npasswd -l root\n"))
         self.assertIn("snapper -c root delete --sync", base)
         self.assertIn("systemctl enable proxcloud-pacman-keyring.service\n", base)
+        # `qemu_agent = false` above makes Packer's "Stopping VM" the ACPI power key, and Omarchy ships
+        # logind.conf.d/10-ignore-power-button.conf: a drop-in that sorts after it must undo that, the running
+        # logind must read it, and the build must stop when it did not.
+        drop_in = re.search(r"(?m)^printf '\[Login\]\\nHandlePowerKey=poweroff\\n' > /etc/systemd/logind\.conf\.d/(\S+\.conf)$", base)[1]
+        self.assertGreater(drop_in, "10-ignore-power-button.conf")
+        self.assertRegex(base, r"(?s)/logind\.conf\.d/%s\nsystemctl kill -s HUP systemd-logind\.service\n.*"
+                               r"\nbusctl get-property \S+ \S+ \S+ HandlePowerKey \| grep poweroff\n" % re.escape(drop_in))
 
     def test_iso_installer_answers_are_what_the_installer_writes_for_this_disk(self):
         """user_configuration.json is the file Omarchy's own wizard writes for a full-disk install without

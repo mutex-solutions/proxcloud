@@ -59,7 +59,8 @@ source "proxmox-iso" "omarchy" {
   // SeaBIOS, the default machine type, `vga: std` and a serial port, as on every other template: the installer
   // has a BIOS path, and a server made from this template needs no setting of its own.
   serials                  = ["socket"]
-  // The agent is not in the system until the provisioners ran; build.py turns the flag on afterwards.
+  // The agent is not in the system until the provisioners ran; build.py turns the flag on afterwards. Without
+  // the flag Packer stops the VM with the ACPI power key, which base-omarchy.sh makes the guest obey.
   qemu_agent               = false
   cloud_init               = true
   cloud_init_storage_pool  = var.storage
