@@ -63,20 +63,23 @@ func TestSSOGuardRealmLevelProviders(t *testing.T) {
 	po := e.configure(t, open, nil)
 	ps := e.configure(t, strict, func(r *sso.PutRequest) { r.EnforceSSO, r.BreakGlassSubs = true, []string{"strict-owner"} })
 
-	// Accounts the organizations' own providers made, and one row an older version wrote: before
+	// Accounts the organizations' own providers made, and two rows an older version wrote: before
 	// this rule the alias of any provider was stored as the binding.
 	for sub, c := range map[string]user.Claims{
 		"bound-open":   {Email: "bob@open.test", IdP: po.Alias},
 		"bound-strict": {Email: "sam@strict.test", IdP: ps.Alias},
 		"legacy":       {Email: "old@mail.test"},
+		"legacy-open":  {Email: "lena@open.test"},
 	} {
 		c.Sub, c.EmailVerified = sub, true
 		if _, err := e.users.FromClaims(ctx, c); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := e.db.C("users").SetFieldsOne(ctx, pgdoc.M{"sub": "legacy"}, pgdoc.M{"ssoAlias": "google"}, nil); err != nil {
-		t.Fatal(err)
+	for _, sub := range []string{"legacy", "legacy-open"} {
+		if _, err := e.db.C("users").SetFieldsOne(ctx, pgdoc.M{"sub": sub}, pgdoc.M{"ssoAlias": "google"}, nil); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	for _, c := range []struct {
@@ -132,6 +135,20 @@ func TestSSOGuardRealmLevelProviders(t *testing.T) {
 		t.Fatalf("binding to the organization's provider: %+v %v", bound, err)
 	}
 	check("realm-level provider on the account once it is bound", brokered("plain", "google", "carol@open.test"), sso.RefusedIdPMismatch)
+
+	// The same for a row an older version bound to the realm-level alias: the stored "google" must
+	// not keep the organization's alias out. If it did, the row would read as not bound for ever,
+	// and a person removed at the organization's provider would get back in through Google.
+	check("older row, before the organization's provider claims it", brokered("legacy-open", "google", "lena@open.test"), "")
+	check("organization provider claims the older row of its domain", brokered("legacy-open", po.Alias, "lena@open.test"), "")
+	claimed, err := e.users.FromClaims(ctx, user.Claims{Sub: "legacy-open", Email: "lena@open.test", EmailVerified: true, IdP: po.Alias})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored, _ := e.users.FindBySub(ctx, "legacy-open"); claimed.SSOAlias != po.Alias || stored == nil || stored.SSOAlias != po.Alias {
+		t.Errorf("the organization's provider did not replace the realm-level alias of an older row: returned %q, stored %+v", claimed.SSOAlias, stored)
+	}
+	check("realm-level provider on the older row once it is claimed", brokered("legacy-open", "google", "lena@open.test"), sso.RefusedIdPMismatch)
 }
 
 // First sign-in through a realm-level provider joins nothing: an address inside the verified domain
