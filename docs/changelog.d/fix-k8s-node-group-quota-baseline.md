@@ -10,7 +10,9 @@
   and their root disks, from the same read as the usage), and never for less than before. A server a tenant names
   like a worker makes no room when the portal created it. One whose row has no creation stamp is still taken for a
   worker: after a scale-down it can stand in for a worker that is gone until the cluster's row is refreshed. The
-  answer is the same `409 Quota exceeded for <key>`. An edit to no more workers than the cluster holds as servers
-  asks for nothing; while a scale-up is still cloning, the workers that are no servers yet are asked for again, so
-  an edit made then, a scale-down to more workers than are servers too, is counted as its final total. The GPU
-  limit is not concerned: a node group cannot hold a GPU flavor.
+  answer is the same `409 Quota exceeded for <key>`. An edit to no more workers than the cluster holds as servers,
+  and no more than the replicas the cluster last reported, asks for nothing. While a scale-up is still cloning, the
+  workers that are no servers yet are asked for again, so an edit made then, a scale-down to more workers than are
+  servers too, is counted as its final total. While the cluster's row is older than a scale-up, an edit asks for
+  the new groups less the replicas on that row, as before this fix. The GPU limit is not concerned: a node group
+  cannot hold a GPU flavor.
