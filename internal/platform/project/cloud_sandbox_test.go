@@ -22,6 +22,7 @@ func TestSandboxHTTPError(t *testing.T) {
 		{"billing gate", errSandboxForbidden("the billing profile is suspended"), http.StatusForbidden, true},
 		{"live quota", fmt.Errorf("%w: at most 10 sandboxes", sandbox.ErrQuotaExceeded), http.StatusTooManyRequests, true},
 		{"not found", sandbox.ErrNotFound, http.StatusNotFound, true},
+		{"gone during startup", &sandbox.StartupError{Progress: sandbox.StartupProgress{Phase: "control-plane", Reason: "sandbox disappeared during startup", Terminal: true}, Cause: sandbox.ErrNotFound}, http.StatusNotFound, true},
 		{"resourcequota backstop", fmt.Errorf("sandbox: create: %w", &kamajik8s.APIError{Status: 403, Message: `sandboxes "sbx-1" is forbidden: exceeded quota: proxcloud-sandbox`}), http.StatusTooManyRequests, true},
 		{"exec start failure", &kamajik8s.APIError{Status: 400, Message: "exec failed: executable file not found in $PATH"}, http.StatusBadRequest, true},
 		{"k8s validation", &kamajik8s.APIError{Status: 422, Message: "spec.podTemplate: Invalid value"}, http.StatusBadRequest, true},
