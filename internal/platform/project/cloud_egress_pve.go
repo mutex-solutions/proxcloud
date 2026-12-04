@@ -231,7 +231,7 @@ func (h *Handler) sgEgressNote(ctx context.Context, ps *pve.Service, es *externa
 // with a record is read, and one that does not read as filtered (a restore of a backup taken before the flip, a hand
 // edit) gets egressEnforced false, one audit row, and the tighter state written back in the same pass: the platform's
 // rules, then policy_out DROP. A changed resolver rewrites the DNS rule, with an audit row. A server without a record
-// is never read or written, and a server that cannot be read is left as it is.
+// is never read or written, and a server that cannot be read, or whose create has not finished, is left as it is.
 func ReconcileServerEgress(ctx context.Context, db *pgdoc.DB, a *audit.Service, ps *pve.Service, serviceID, projectID string, now time.Time) error {
 	recs, err := egressRecords(ctx, db, serviceID, projectID)
 	if err != nil {
@@ -261,6 +261,9 @@ func reconcileOneEgress(ctx context.Context, db *pgdoc.DB, a *audit.Service, ps 
 	}
 	vm, err := ps.ResolveVM(ctx, rec.ProjectID, rec.ServerID)
 	switch {
+	// Tested first: ErrBuilding wraps ErrNotInProject, and a create writes its record before its build gets its name.
+	case errors.Is(err, pve.ErrBuilding):
+		return nil
 	case errors.Is(err, pve.ErrNotInProject): // another project's pool holds the vmid: this server is gone
 		_, err = store.DeleteByID(ctx, rec.ID)
 		return err
