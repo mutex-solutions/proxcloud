@@ -340,6 +340,48 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0 if expected else 1, result.stderr)
                 self.assertEqual(capture.read_text().splitlines(), expected)
 
+    def test_os_workflow_build_target_is_an_environment_only_when_named(self):
+        workflow = (ROOT / ".github/workflows/vm-templates.yml").read_text()
+        self.assertIn('      environment:\n        description: "Build target: ', workflow)
+        self.assertIn('        type: string\n        required: false\n        default: ""\n  schedule:\n', workflow)
+        default, named = workflow.split("\njobs:\n", 1)[1].split("\n  build-environment:\n")
+        # No name: the job as it always was, with no environment key at all (repository secrets, no deployment).
+        self.assertTrue(default.startswith("  build:\n"))
+        self.assertIn("    if: github.repository == 'mutex-solutions/proxcloud' && inputs.environment == ''\n", default)
+        self.assertNotRegex(default, r"(?m)^\s*environment:")
+        # A name: the same settings and steps, read inside that environment. Fails if the key is removed.
+        self.assertEqual(named, "    runs-on: [self-hosted, proxcloud-pve]\n"
+                         "    if: github.repository == 'mutex-solutions/proxcloud' && inputs.environment != ''\n"
+                         "    timeout-minutes: 240\n    environment: ${{ inputs.environment }}\n"
+                         "    env: *build-env\n    steps: *build-steps\n")
+        self.assertEqual(workflow.count("inputs.environment"), 4)  # two job conditions, the key, the first step's variable
+        self.assertLess(default.index("- name: Select build target\n"), default.index("- name: Validate required configuration\n"))
+        self.assertEqual(default.split("    steps: &build-steps\n", 1)[1].split("\n", 1)[0], "      - name: Select build target")
+        script = workflow_run("vm-templates.yml", "Select build target")
+        self.assertNotIn("${{", script)
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, target in (("", "repository secrets"), ("site-b", "environment site-b"), ("Site_2", "environment Site_2"),
+                                 ("a" * 64, "environment " + "a" * 64), ("a" * 65, None), ("site b", None), ("site-b\n", None), (" ", None),
+                                 ("a/b", None), ("a.b", None), ("$(id)", None), ("${{ secrets.PVE_URL }}", None), ("sité", None)):
+                with self.subTest(environment=name):
+                    summary = Path(tmp) / "summary"
+                    summary.write_text("")
+                    result = subprocess.run(["bash", "-c", script], env=self.env() | dict(BUILD_ENVIRONMENT=name, GITHUB_STEP_SUMMARY=str(summary)),
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0 if target else 1, result.stderr)
+                    self.assertEqual(summary.read_text(), "Build target: %s\n" % target if target else "")
+                    self.assertEqual(result.stdout, summary.read_text() if target else
+                                     "::error::The environment input must be 1 to 64 letters, digits, dashes or underscores\n")
+
+    def test_os_workflow_triggers_are_dispatch_schedule_and_main_push_only(self):
+        workflow = (ROOT / ".github/workflows/vm-templates.yml").read_text()
+        triggers = workflow.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+        # A pull request (or any other new trigger) would run its code on the runner inside the Proxmox network.
+        self.assertEqual(re.findall(r"^  (\S+):", triggers, re.M), ["workflow_dispatch", "schedule", "push"])
+        self.assertNotRegex(workflow, r"(?m)^[^#\n]*\bpull_request")
+        self.assertIn("  push:\n    branches: [main]\n", triggers)
+        self.assertEqual(workflow.count("\non:"), 1)
+
     def test_k8s_workflow_selector_defaults_and_invalid_values(self):
         workflow = (ROOT / ".github/workflows/k8s-node-templates.yml").read_text()
         self.assertIn("K8S_OS: ${{ inputs.os || 'ubuntu-2604' }}", workflow)

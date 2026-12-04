@@ -16,6 +16,9 @@
   no two servers share one. **Source-supported only: none of the three has been built, their first
   builds and the checks by hand are owed** ([template-os-baseline.md](docs/template-os-baseline.md)). They are not
   exported as public images.
+- **OS templates: a dispatch can build on a second Proxmox cluster** (#673, `.github/workflows/vm-templates.yml`).
+  The optional `environment` input names a GitHub environment whose secrets replace the repository's for that
+  build; blank, scheduled and push runs are unchanged ([images/README.md](images/README.md), "A second build target").
 
 ### Fixed
 
