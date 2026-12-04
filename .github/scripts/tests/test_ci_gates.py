@@ -153,10 +153,12 @@ class MergeQueueTests(unittest.TestCase):
         self.assertIn("github.ref == 'refs/heads/main'", scan["full-scan-issue"]["if"])
         for job in ("render-comment", "comment"):
             self.assertIn("github.event_name == 'pull_request'", scan[job]["if"])
-        # test.yml: the only job with a write token is the nightly issue, on schedule only; the guest image cache is
-        # written on push only.
+        # test.yml: the only job with a write token is the nightly issue, on a nightly run of main only (schedule, or
+        # started by hand); the guest image cache is written on push only.
         test = workflow("test.yml")["jobs"]
-        self.assertIn("github.event_name == 'schedule'", test["nightly-issue"]["if"])
+        self.assertEqual(test["nightly-issue"]["if"], "always() && (github.event_name == 'schedule' || "
+                         "github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && "
+                         "needs.test-gate.result != 'success'")
         writers = {name for name, job in test.items() if "write" in str(job.get("permissions", {}))}
         self.assertEqual(writers, {"nightly-issue"})
         self.assertEqual(workflow("test.yml")["permissions"], {"contents": "read"})

@@ -87,19 +87,27 @@ class GuestShardTests(unittest.TestCase):
 
     def test_the_nightly_loops_every_guest_test_20_times_inside_6_hours(self):
         # A pull request, the merge queue and main run each guest test once, from no test cache; the nightly run
-        # (schedule) 20 times in the same three shards, and its own limits stay under GitHub's 6 hours for a job.
+        # (schedule, or the same run started by hand: workflow_dispatch, no inputs) 20 times in the same three shards,
+        # and its own limits stay under GitHub's 6 hours for a job.
         self.assertEqual(WORKFLOW[True]["schedule"], [{"cron": "41 19 * * *"}])
+        self.assertIsNone(WORKFLOW[True]["workflow_dispatch"])
+        nightly = "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')"
         job = WORKFLOW["jobs"]["go-guest"]
-        self.assertEqual(job["env"]["COUNT"], "${{ github.event_name == 'schedule' && 20 || 1 }}")
-        self.assertEqual(job["env"]["GO_TIMEOUT"], "${{ github.event_name == 'schedule' && '320m' || '17m' }}")
-        self.assertEqual(job["timeout-minutes"], "${{ github.event_name == 'schedule' && 330 || 20 }}")  # < 360
+        self.assertEqual(job["env"]["COUNT"], "${{ %s && 20 || 1 }}" % nightly)
+        self.assertEqual(job["env"]["GO_TIMEOUT"], "${{ %s && '320m' || '17m' }}" % nightly)
+        self.assertEqual(job["timeout-minutes"], "${{ %s && 330 || 20 }}" % nightly)  # < 360
+        # No other condition of the file names one of the two events without the other.
+        text = (ROOT / ".github/workflows/test.yml").read_text(encoding="utf-8")
+        self.assertEqual(text.count("github.event_name == 'schedule'"), text.count(nightly))
+        self.assertEqual(text.count("github.event_name == 'workflow_dispatch'"), text.count(nightly))
         self.assertIn("needs.changes.outputs.go_guest == 'true'", job["if"])
 
     def test_every_go_test_reports_and_every_job_has_a_budget(self):
         for name, job in WORKFLOW["jobs"].items():
             budget = job.get("timeout-minutes", 999)
             if name == "go-guest":  # 20 by day; the nightly limit is checked by the nightly test above
-                budget = int(re.fullmatch(r"\$\{\{ github\.event_name == 'schedule' && 330 \|\| (\d+) \}\}", budget).group(1))
+                budget = int(re.fullmatch(r"\$\{\{ \(github\.event_name == 'schedule' \|\| github\.event_name == "
+                                          r"'workflow_dispatch'\) && 330 \|\| (\d+) \}\}", budget).group(1))
             self.assertLessEqual(budget, 20, f"job {name}: timeout-minutes")
             for step in job.get("steps", []):
                 for line in step.get("run", "").splitlines():

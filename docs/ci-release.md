@@ -16,7 +16,7 @@ artifacts and later controlled PVE template canaries remain separate steps. Read
 
 | Workflow | Triggers | Effect / runner |
 |---|---|---|
-| `test.yml` | PRs targeting `main` (only the jobs the changed files can affect: [What runs when](#what-runs-when)); the merge queue (`merge_group`); pushes to `main`; nightly schedule | Hosted Go unit/integration tests, both SPA build/smoke tests, installer syntax/tests, credential-free Packer validation and offline image-pipeline tests, naming gates; required check `test-gate`. The nightly run loops every real-guest test 20 times ([The nightly run](#the-nightly-run)). Not triggered by release tags. |
+| `test.yml` | PRs targeting `main` (only the jobs the changed files can affect: [What runs when](#what-runs-when)); the merge queue (`merge_group`); pushes to `main`; nightly schedule, or the same nightly run started by hand (`workflow_dispatch`) | Hosted Go unit/integration tests, both SPA build/smoke tests, installer syntax/tests, credential-free Packer validation and offline image-pipeline tests, naming gates; required check `test-gate`. The nightly run loops every real-guest test 20 times ([The nightly run](#the-nightly-run)). Not triggered by release tags. |
 | `security-scan.yml` | PRs targeting `main` (only the scans the changed files can affect: [What runs when](#what-runs-when)); the merge queue (the same, for the group's changes); pushes to `main`; daily schedule; manual dispatch | Exact-head Trivy 0.76.2 scans of lockfiles, six local product images, eleven non-GPU template outputs, thirteen raw upstream bases (report-only) and a nondefault controlled-base prototype; required `security-gate` job and a PR summary comment. Nothing is pushed. Not triggered by release tags. |
 | `docker.yml` | PRs to `main`, the merge queue, `main` pushes, `v*` tags, manual dispatch | Job `bom-verify` runs first; on a tag it is the [platform BOM release gate](#platform-bom-verification-and-release-gate) and [the nightly gate](#the-nightly-run), and the builds wait for it. Required check `docker-gate`; a merge queue run builds like a PR and pushes nothing. PRs build, without pushing, those of the five images whose sources they change ([What runs when](#what-runs-when)). Image-relevant `main` pushes publish `dev-<7-char-sha>`; docs/chart-only changes can skip. Tags publish exact image tags; manual dispatch pushes `dev-<sha>` or `dev-<suffix>`. Every image is scanned with the gate of `security-scan.yml` before it is pushed ([the build cache](#the-build-cache-of-the-product-images)). Hosted runner. |
 | `helm.yml` | Chart-path PRs to `main`; app or managed-chart tags | PR lint/render only. App `v*` publishes `proxcloud`; `database-cluster-v*`, `proxmox-kamaji-cluster-v*`, `proxcloud-platform-v*` and `proxcloud-sandbox-v*` publish their independent charts. Hosted runner; no publication on ordinary merge. |
@@ -218,10 +218,12 @@ about 41 minutes, 30 of them the nine real-guest load balancer tests):
 
 ### The nightly run
 
-`test.yml` runs every night on `main` (`schedule`, 19:41 UTC; GitHub may start a scheduled run
-late under load). It runs every job, as a push to `main` does, and `go-guest` runs each test of its
-three shards 20 times in one `go test` (`-count=20`): about 140 runs of every guest test a week.
-That loop adds a sized loop to what the guest tests on every pull request round do by chance (the
+`test.yml` runs every night on `main` (`schedule`, 19:41 UTC). GitHub may start a scheduled run
+late under load, or skip it: the first slot, 2026-12-03 19:41 UTC, never started, and the tag of
+v0.14.0-rc.1 waited for it. The same run can be started by hand
+([Starting the nightly run by hand](#starting-the-nightly-run-by-hand)). It runs every job, as a
+push to `main` does, and `go-guest` runs each test of its three shards 20 times in one `go test`
+(`-count=20`): about 140 runs of every guest test a week. That loop adds a sized loop to what the guest tests on every pull request round do by chance (the
 stop/start race of v0.11.1 failed one run in 20). Its limits are its own: 320 minutes for the tests and 330
 for the job (GitHub stops a job at 6 hours); the longest shard takes about 3.5 to 4 hours today.
 A nightly shard that no longer fits fails, and is split like a daytime one, never shortened.
@@ -229,11 +231,14 @@ A nightly shard that no longer fits fails, and is split like a daytime one, neve
 - **A red night opens one issue.** When `test-gate` of a nightly run is not green, the job
   `nightly-issue` (the only job of `test.yml` with a write token, `issues: write`, no checkout)
   opens the issue `test: the nightly run of main fails` with the run's link and id, or comments
-  on it while it is open. A person closes it when the nights are green again.
+  on it while it is open. A person closes it when the nights are green again. A run started by
+  hand on another branch opens no issue.
 - **A red night refuses the next tag until a triage verdict.** `release_policy.py nightly`, a step
   of the job `bom-verify` of `docker.yml` (which every image build and the GitHub Release wait
   for) and of the job `publish` of `helm.yml` (before the registry login), reads the newest
-  completed scheduled run of `test.yml` on `main`. The tag goes on when that run is green on its
+  completed nightly run of `test.yml` on `main`: the newer, by its start, of the newest completed
+  scheduled run and the newest completed run started by hand (`workflow_dispatch`). A run started
+  by hand on another branch never counts. The tag goes on when that run is green on its
   first attempt. Otherwise it needs a triage verdict that names the run: a comment, on the issue
   or on the pull request of the fix, by an owner, member or collaborator of the repository (not a
   bot), with a line that starts `triage-verdict: <run id> ` followed by what it was and why the tag
@@ -243,6 +248,23 @@ A nightly shard that no longer fits fails, and is split like a daytime one, neve
   later) still needs a verdict. A failed test is a finding, never a rerun: the triage names the
   cause with evidence (a product defect whose fix is in the tagged commit, a test defect with its
   fix, a package mirror that did not answer and ran no test).
+
+#### Starting the nightly run by hand
+
+When a scheduled slot was skipped or is late, or the newest nightly run is older than a change it
+should have looped before a tag, a maintainer starts the same run on `main`:
+
+```sh
+gh workflow run test.yml --ref main
+gh run list --workflow test.yml --event workflow_dispatch --branch main --limit 1   # its id and state
+```
+
+It takes no inputs and runs exactly as the scheduled run: every job, `go-guest` 20 times with
+the limits of 320 and 330 minutes, and `nightly-issue` when it is red. Once it has completed it
+counts for a tag as a scheduled run does (the newer of the two wins); a red one needs a triage
+verdict that names its id. A run still in progress does not count. Started on
+another branch (`--ref <branch>`), it runs the same loop for that branch, opens no issue and
+does not count for a tag.
 
 ### The guest images of the load balancer tests
 
@@ -402,7 +424,8 @@ GitHub's merge queue lands it once every required check is green on the tree tha
   queue run pushes no image (the login and push steps of `docker.yml` run on `push` and
   `workflow_dispatch` only), writes no build cache (`main` only), creates no Release (tag pushes
   only), opens no issue (`full-scan-issue` needs `refs/heads/main`, a queue run's ref is
-  `refs/heads/gh-readonly-queue/main/...`; `nightly-issue` needs `schedule`) and writes no pull
+  `refs/heads/gh-readonly-queue/main/...`; `nightly-issue` needs a nightly run of
+  `refs/heads/main`) and writes no pull
   request comment (`pull_request` only). `test_ci_gates.py` reads those conditions.
 - **No merging step waits for `main`'s run any more.** `main`'s head is a tree the queue tested
   before it landed. The tag step still waits for `main`'s own runs of `test.yml`, `docker.yml`

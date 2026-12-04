@@ -6,11 +6,11 @@ are release tags here. In particular, SemVer build metadata is not a Docker tag.
 No input is stripped, evaluated as shell text, or used before full validation.
 
   release_policy.py          the outputs tag, version and flags for GITHUB_REF_NAME
-  release_policy.py nightly  exit 1 unless the newest completed nightly run of test.yml on main (event schedule)
-                             is green on its first attempt, or a triage verdict names it: a comment on an issue or
-                             a pull request by an owner, member or collaborator with a line
-                             `triage-verdict: <run id> <why the tag may go on>` (docs/ci-release.md, "The nightly
-                             run"). Reads the GitHub API with GH_TOKEN (actions, issues and pull requests: read).
+  release_policy.py nightly  exit 1 unless the newest completed nightly run of test.yml on main (event schedule, or
+                             workflow_dispatch: started by hand) is green on its first attempt, or a triage verdict
+                             names it: a comment on an issue or a pull request by an owner, member or collaborator
+                             with a line `triage-verdict: <run id> <why the tag may go on>` (docs/ci-release.md, "The
+                             nightly run"). A run started by hand on another branch never counts. Reads the GitHub API with GH_TOKEN (actions, issues and pull requests: read).
 """
 import json
 import os
@@ -33,7 +33,8 @@ def release_policy(tag):
             "flags": ["--prerelease", "--latest=false"] if prerelease else ["--latest"]}
 
 
-NIGHTLY_RUNS = "/repos/{repo}/actions/workflows/test.yml/runs?branch=main&event=schedule&status=completed&per_page=1"
+NIGHTLY_EVENTS = ("schedule", "workflow_dispatch")
+NIGHTLY_RUNS = "/repos/{repo}/actions/workflows/test.yml/runs?branch=main&event={event}&status=completed&per_page=1"
 _VERDICT = re.compile(r"(?m)^[ \t]*triage-verdict:[ \t]*([0-9]+)[ \t]+\S")
 _TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
 
@@ -42,8 +43,8 @@ def nightly_verdict(run, comments):
     """None when a tag may go on after the nightly run `run` (a run of the REST API, None when none completed),
     else why not. A green run counts only on its first attempt: a rerun that turned it green is not a verdict."""
     if run is None:
-        return ("no scheduled run of test.yml on main has completed yet: wait for the first nightly run (19:41 UTC); "
-                "only a scheduled run counts, and test.yml has no manual trigger")
+        return ("no nightly run of test.yml on main has completed yet: start one with 'gh workflow run test.yml "
+                "--ref main', or wait for the scheduled one (19:41 UTC, which GitHub may start late or skip)")
     if run.get("conclusion") == "success" and run.get("run_attempt") == 1:
         return None
     for comment in comments:
@@ -57,9 +58,12 @@ def nightly_verdict(run, comments):
 
 
 def check_nightly(repo, get):
-    """nightly_verdict for the newest nightly run, with get(path) -> the decoded JSON of a GitHub API GET."""
-    runs = get(NIGHTLY_RUNS.format(repo=repo))["workflow_runs"]
-    run = runs[0] if runs else None
+    """nightly_verdict for the newest nightly run, with get(path) -> the decoded JSON of a GitHub API GET: the newer
+    by created_at of the newest completed scheduled run and the newest completed run started by hand, both on main."""
+    runs = [run for event in NIGHTLY_EVENTS
+            for run in get(NIGHTLY_RUNS.format(repo=repo, event=event))["workflow_runs"]
+            if run.get("event") == event and run.get("head_branch") == "main"]  # the query's filters, checked again
+    run = max(runs, key=lambda run: run["created_at"], default=None)
     comments = []
     if run is not None and not (run.get("conclusion") == "success" and run.get("run_attempt") == 1):
         since = urllib.parse.quote(run["created_at"])

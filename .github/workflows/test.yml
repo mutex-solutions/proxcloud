@@ -4,9 +4,10 @@ name: test
 # up a throwaway PostgreSQL; ubuntu-latest runners ship Docker). Runs on push to main,
 # on PRs and in the merge queue, so a regression gates before it lands and before the
 # image/chart release tags are cut.
-# A push to main and the nightly run run every job. A pull request runs the jobs its changed files can affect
-# (job `changes`, .github/scripts/ci_changes.py; docs/ci-release.md, "What runs when"); a merge queue run runs every
-# Go test and the other jobs its group's changes can affect. The required check is test-gate.
+# A push to main and the nightly run (schedule, or started by hand: workflow_dispatch) run every job. A pull request
+# runs the jobs its changed files can affect (job `changes`, .github/scripts/ci_changes.py; docs/ci-release.md, "What
+# runs when"); a merge queue run runs every Go test and the other jobs its group's changes can affect. The required
+# check is test-gate.
 on:
   push:
     branches:
@@ -16,10 +17,13 @@ on:
       - main
   merge_group:
     types: [checks_requested]
-  # The nightly run: every job, and every real-guest test 20 times (job go-guest). A red night opens an issue (job
-  # nightly-issue) and refuses the next tag until a triage verdict names the run (release_policy.py nightly).
+  # The nightly run: every job, and every real-guest test 20 times (job go-guest). A red night of main opens an issue
+  # (job nightly-issue) and refuses the next tag until a triage verdict names the run (release_policy.py nightly).
+  # GitHub may start a scheduled run late or skip it; `gh workflow run test.yml --ref main` starts the same run by hand
+  # (workflow_dispatch), and release_policy.py nightly counts the newest of both on main.
   schedule:
     - cron: "41 19 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -123,15 +127,16 @@ jobs:
   # exactly the guest tests its shard runs. TestLBApplianceUDPStopStart loops 120 stops and starts of the UDP
   # service in each of two guests (about 10 minutes): that count is the evidence of the fix of #477 and is not
   # lowered to fit the budget; a shard that cannot finish in 20 minutes is split.
-  # The nightly run (schedule) runs every test of each shard 20 times in one go test (-count=20): about 3.5 to 4 hours
-  # for the longest shard today, so its limits are 320 minutes for the tests and 330 for the job, under the 6 hours
-  # GitHub allows a job. A nightly shard that no longer fits fails, and is split like a daytime one.
+  # The nightly run (schedule or workflow_dispatch) runs every test of each shard 20 times in one go test
+  # (-count=20): about 3.5 to 4 hours for the longest shard today, so its limits are 320 minutes for the tests and 330
+  # for the job, under the 6 hours GitHub allows a job. A nightly shard that no longer fits fails, and is split like a
+  # daytime one.
   go-guest:
     name: go-guest (${{ matrix.shard }})
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go_guest == 'true') }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ github.event_name == 'schedule' && 330 || 20 }}
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 330 || 20 }}
     strategy:
       fail-fast: false
       matrix:
@@ -151,8 +156,8 @@ jobs:
     # The UDP tests fail instead of skipping when the guest has no IPVS.
     env:
       LB_UDP_REQUIRE_IPVS: "1"
-      COUNT: ${{ github.event_name == 'schedule' && 20 || 1 }}
-      GO_TIMEOUT: ${{ github.event_name == 'schedule' && '320m' || '17m' }}
+      COUNT: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 20 || 1 }}
+      GO_TIMEOUT: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '320m' || '17m' }}
     defaults:
       run:
         shell: bash
@@ -429,12 +434,13 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: python3 .github/scripts/ci_changes.py gate
 
-  # A red nightly run opens one issue, or comments on it while it is open; a person closes it. While the newest
-  # nightly run is red, a v* tag is refused until a triage verdict names that run (release_policy.py nightly, in
-  # docker.yml and helm.yml; docs/ci-release.md, "The nightly run").
+  # A red nightly run of main opens one issue, or comments on it while it is open; a person closes it (a run started
+  # by hand on another branch opens none). While the newest nightly run is red, a v* tag is refused until a triage
+  # verdict names that run (release_policy.py nightly, in docker.yml and helm.yml; docs/ci-release.md, "The nightly
+  # run").
   nightly-issue:
     name: nightly-issue
-    if: always() && github.event_name == 'schedule' && needs.test-gate.result != 'success'
+    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && needs.test-gate.result != 'success'
     needs: test-gate
     runs-on: ubuntu-latest
     timeout-minutes: 5
