@@ -43,10 +43,11 @@ The branch rules are in [CONTRIBUTING.md](CONTRIBUTING.md#release-branches).
 ProxCloud is under active development. `v0.14.0` is the current stable release;
 its tag publishes the app images and chart. Fixes for it land on its release branch,
 `release/v0.14`, ship in a patch release and reach `main` by a merge of that branch;
-only the newest minor gets fixes. There is no support SLA, and live installer and split/managed-service acceptance have not been
-performed for this release. Evaluate the exact tagged commit or a reviewed commit
-with successful checks, not an assumed `latest` image tag, and verify that the
-published artifacts are pullable before relying on them.
+only the newest minor gets fixes. There is no support SLA, and live installer and
+split/managed-service acceptance have not been performed for this release. Evaluate
+the exact tagged commit or a reviewed commit with successful checks, not an assumed
+`latest` image tag, and verify that the published artifacts are pullable before
+relying on them.
 
 | Version / source | Status |
 |------------------|--------|
