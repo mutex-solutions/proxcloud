@@ -1,6 +1,6 @@
 ### Changed
 
-- **The platform BOM on `main` is `0.14.0-dev` again, and the build carries the BOM of `0.14.0-rc.1`** (#PRNUM,
+- **The platform BOM on `main` is `0.14.0-dev` again, and the build carries the BOM of `0.14.0-rc.1`** (#680,
   `deploy/platform/platform-bom.yaml`, `deploy/platform/previous/0.14.0-rc.1.yaml`, sha256
   `9c4f1deed8d39da732cb6e1a519de633bd4fd3102d8c67bcd1622b86459e16bc`, the file of the tag byte for byte). The
   candidate's commit left the BOM at `0.14.0-rc.1`, and the release gate refuses only `-dev`. A platform moved to that
