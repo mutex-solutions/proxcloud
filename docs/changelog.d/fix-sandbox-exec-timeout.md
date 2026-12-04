@@ -25,8 +25,8 @@
   late > /tmp/late` with a 2 s timeout still wrote the file. Where the sandbox's runtime has the mode (upgrade note
   above), the command now runs under `sandbox-init -exec <timeout>`, which at the timeout kills the command's process
   group, and the 504 carries what the command wrote until then as `errors.details: {stdout, stderr, truncated}`. A
-  command that cannot be started is a 400 as before. Two limits: a process that left the group (`setsid`, `setpgid`,
-  for example a command under `timeout` in a shell line) is not killed, and a command that itself exits 124 at the very
+  command that cannot be started is a 400 as before. Two limits: a process that left the group (`setsid`, `setpgid`, for
+  example a command under `timeout` in a shell line) is not killed, and a command that itself exits 124 at the very
   limit reads as killed. Unit tests cover the kill of a child of the command, the question to the runtime and the 504
   body; not verified on a cluster.
 - **Sandboxes: a create that does not start in time says where it stopped** (#674, refs #665,
@@ -55,3 +55,7 @@
 - **Sandboxes: `GET_LOGS` refuses more than 2000 `tailLines`** (#674, refs #665,
   `internal/platform/project/cloud_sandbox.go`). A larger number was silently cut to the documented maximum; it now
   answers 400.
+- **Sandboxes: the docs say what `nproc` shows in a sandbox** (#674, refs #665, `docs/managed-sandbox.md`). A sandbox's
+  `cpu` is a limit on CPU time and `node-setup` sets no CPU count for runsc, so `nproc` inside shows runsc's default,
+  which need not equal `cpu` (2 for `cpu: 1` by the default of the pinned runsc 20261116.0). No product code. Read from
+  runsc's source, not verified on a lab.

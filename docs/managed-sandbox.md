@@ -755,6 +755,13 @@ billed (billing starts at Ready, section 3.2), and answers 503 with the phase it
 it, for example `sandbox startup scheduling: waiting for a schedulable node; check size, GPU and pool capacity`. The
 reasons never carry a Kubernetes message.
 
+**`cpu` is a limit on CPU time, not a number of processors.** It is the CPU request and limit of the sandbox's
+container, and `node-setup` sets no CPU count for runsc (`runsc.toml` holds `platform` and `allow-suid` only), so what
+`nproc` shows in a sandbox is runsc's default and need not equal `cpu`: in the pinned release (`RUNSC_VERSION`
+20261116.0 in `node-setup.yaml`) that default (`cpu-num-from-quota`) is the limit rounded up, never fewer than 2 and
+never more than the node has, which makes 2 of `cpu: 1`. Read from runsc's source at that release, not seen on a lab:
+check it again when the pin moves.
+
 **A command that reaches its timeout is killed, on a sandbox runtime that has `sandbox-init -exec`.** The exec API
 of Kubernetes ends a call without ending its process, so on such a runtime `EXEC` runs the command under
 `sandbox-init -exec <timeout>` (the helper every sandbox mounts at `/.proxcloud`): at the timeout it kills the
