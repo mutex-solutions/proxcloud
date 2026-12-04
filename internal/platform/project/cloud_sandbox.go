@@ -567,8 +567,14 @@ func (h *Handler) sandboxExec(w http.ResponseWriter, r *http.Request, proj *Proj
 		h.fail(w, httpx.BadRequest(err.Error()))
 	case errors.Is(err, sandbox.ErrNotRunning):
 		httpx.Err(w, http.StatusConflict, http.StatusConflict, err.Error())
+	case errors.Is(err, sandbox.ErrExecNotRun):
+		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, err.Error())
 	case errors.Is(err, context.DeadlineExceeded):
-		httpx.Err(w, http.StatusGatewayTimeout, http.StatusGatewayTimeout, "command did not finish within its timeout")
+		he := httpx.NewError(http.StatusGatewayTimeout, http.StatusGatewayTimeout, "command did not finish within its timeout")
+		if res != nil { // killed at its timeout: what it wrote until then
+			he = he.WithDetails(map[string]any{"stdout": res.Stdout, "stderr": res.Stderr, "truncated": res.Truncated})
+		}
+		h.fail(w, he)
 	case err != nil:
 		h.sandboxFail(w, err)
 	default:

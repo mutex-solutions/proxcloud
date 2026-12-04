@@ -703,7 +703,7 @@ On the project cloud routes (`/api/v1/project/{id}/...`), for a project attached
 | `POST /cloud` `{type: SANDBOX, data: {template, name?, cpu?, memoryGiB?, timeoutSeconds?, gpu?, env?, metadata?, network?}}` | Create. A create that names no service goes to the project's first enabled sandbox provider. 200 with the row; the sandbox is `PENDING` until its pod is Ready |
 | `POST /resource?type=SANDBOX` | List, read through the cluster (a sandbox goes `RUNNING` in seconds and ends at its time limit) |
 | `DELETE /cloud/{id}` | Delete the Sandbox CR (its pod goes with it); the row ends now (`DELETED` with its end) and the next read archives it |
-| `POST /cloud/{id}/action` `EXEC {cmd \| command[], stdin?, timeoutSeconds?}` | Run one command and wait: `{stdout, stderr, exitCode, truncated}` |
+| `POST /cloud/{id}/action` `EXEC {cmd \| command[], stdin?, timeoutSeconds?}` | Run one command and wait: `{stdout, stderr, exitCode, truncated}`. At the timeout (default 60 s, at most 600) the call answers 504; on a sandbox runtime that has `sandbox-init -exec` the command and everything it started are killed first, and `errors.details` holds what it wrote until then (below) |
 | `GET_LOGS {tailLines?}` | The newest lines of its output (default 200, at most 2000) |
 | `GET_ACCESS` | How to reach its ports (SB4): `{domain, host: "{port}-<id>.<domain>", trafficAccessToken?}`, read from the live sandbox; 409 when the provider publishes no ports (`config.sandbox.domain` unset) |
 | `SET_TIMEOUT {timeoutSeconds}` | The end moves to now plus that (keepalive or shorten), within the provider's maximum |
@@ -748,6 +748,30 @@ Errors: 409 for a DISABLED or deleting project, 403 for a SUSPENDED billing prof
 `DISABLED` (what runs may finish: logs, delete), while a release gate does not hold or the cluster is unreachable, 429 over the project quota or the cluster ResourceQuota, 400 for a bad request,
 404 for a sandbox of another project (every action and delete needs a row the project owns, and the service checks
 the sandbox's project labels again).
+
+**A command that reaches its timeout is killed, on a sandbox runtime that has `sandbox-init -exec`.** The exec API
+of Kubernetes ends a call without ending its process, so on such a runtime `EXEC` runs the command under
+`sandbox-init -exec <timeout>` (the helper every sandbox mounts at `/.proxcloud`): at the timeout it kills the
+command's process group, which is the command and everything it started that did not leave the group on purpose
+(`setsid`), and the call answers 504 with `errors.details: {stdout, stderr, truncated}`. A process the command
+started in the background lives on only when the command itself ends in time. A command that itself exits 124 at the
+very limit reads as killed.
+
+Whether the runtime (`proxcloud-sandbox-runtime`, section 5.3) on the sandbox's node has the mode, the portal asks
+once per sandbox, before its first command, with `sandbox-init -ready -exec`: a question that carries nothing of the
+caller and that every runtime answers without side effects (an older one with its ready check or with "unknown
+arguments"). The answer is kept on the Sandbox (`proxcloud.io/exec-kill`). Where the runtime is older, the command
+runs as before this mode existed, once: the call answers 504 at the timeout without output and the command is not
+killed. A sandbox keeps its answer until it ends, so a node that gets the newer runtime kills for the sandboxes that
+start their first command after that. A question that gets no answer in 5 s is a 503 (nothing ran; retry); one that
+fails otherwise, or ends with an exit code that is no answer, is not kept: that command runs as on an older runtime
+and the next one asks again.
+
+A runtime put back to one without the mode under a running sandbox answers the wrapped command with "unknown
+arguments" and runs nothing. That `EXEC` is a 503 (retry), the kept answer is dropped, and the next one asks the
+runtime again and runs as on an older runtime. A command that itself writes that line and exits 2 gets the same 503
+once. A runtime from before 2026-11-08 has no such answer (it starts a second init for any mode it does not know):
+do not put one back under sandboxes that run.
 
 ### 3.2 Billing
 
