@@ -45,6 +45,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -686,18 +687,60 @@ func sameSnapshot(a, b function.Snapshot) bool {
 var errBadFunctionBody = httpx.BadRequest("invalid request body")
 
 // badFunctionBody is errBadFunctionBody, or what can be said without quoting anything of the body: that it is empty,
-// or which of the route's own fields holds a value of the wrong type.
+// or which of the route's own fields holds a value of the wrong type, in the route's spelling of it.
 func badFunctionBody(body []byte, err error) error {
 	var typ *json.UnmarshalTypeError
 	switch {
 	case len(bytes.TrimSpace(body)) == 0:
 		return httpx.BadRequest("the request body is empty: send a JSON object")
-	case errors.As(err, &typ) && typ.Field != "":
-		field, _, _ := strings.Cut(typ.Field, ".") // past the dot it is the caller's: an env or secret name
-		return httpx.BadRequest(field + ": invalid value")
+	case errors.As(err, &typ):
+		for seg := range strings.SplitSeq(typ.Field, ".") {
+			if slices.Contains(pathEmbeds, seg) {
+				continue
+			}
+			// The key as the caller wrote it on Go 1.27, in any case. Past it the path is an env or secret name.
+			if i := slices.IndexFunc(bodyKeys, func(key string) bool { return strings.EqualFold(key, seg) }); i >= 0 {
+				return httpx.BadRequest(bodyKeys[i] + ": invalid value")
+			}
+			break
+		}
 	}
 	return errBadFunctionBody
 }
+
+// jsonKeys are the keys a struct type is decoded from, those of its embedded structs included.
+func jsonKeys(typ reflect.Type) (keys []string) {
+	for i := range typ.NumField() {
+		f := typ.Field(i)
+		if key, _, _ := strings.Cut(f.Tag.Get("json"), ","); f.Anonymous {
+			keys = append(keys, jsonKeys(f.Type)...)
+		} else if key != "-" {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+// embeddedNames are the names of the structs a struct type embeds, at any depth.
+func embeddedNames(typ reflect.Type) (names []string) {
+	for i := range typ.NumField() {
+		if f := typ.Field(i); f.Anonymous {
+			names = append(append(names, f.Name), embeddedNames(f.Type)...)
+		}
+	}
+	return names
+}
+
+// bodyKeys are the keys the function bodies are decoded from: those of function.Spec (registryAuth among them),
+// secrets, and a rollback's deploymentId. pathEmbeds are the names of embedded structs that Go 1.26's decoder puts at
+// the start of a type error's path, before the key.
+//
+// ponytail: read off a stand-in struct{ function.Spec }, the handlers' request structs being anonymous: a struct one
+// of them embeds later is not followed and gets the fixed words on Go 1.26.
+var (
+	bodyKeys   = append(jsonKeys(reflect.TypeFor[function.Spec]()), "secrets", "deploymentId")
+	pathEmbeds = embeddedNames(reflect.TypeFor[struct{ function.Spec }]())
+)
 
 // maxFunctionBody caps a function request: env and secrets (128 KiB each at most), a registry password, the rest.
 const maxFunctionBody = 1 << 20

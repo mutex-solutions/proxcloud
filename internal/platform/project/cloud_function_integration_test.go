@@ -1922,9 +1922,21 @@ func TestFunctionRefusesWhatIsNotOffered(t *testing.T) {
 			}
 		}
 	}
-	// An update with nothing in it, which is what a tool call with no field to change sends, is told so.
-	if code, body := e.raw("owner-p", "PATCH", base+"/"+id, ``); code != 400 || !strings.Contains(body, "the request body is empty") {
-		t.Errorf("PATCH with no body: %d %s, want 400 the request body is empty", code, body)
+	// An update with nothing in it, which is what a tool call with no field to change sends, is told so. A value of
+	// the wrong type: the route's key that holds it is named, and nothing of the body. An update decodes the spec
+	// without the wrapper a create has, and a rollback has its own two keys.
+	for _, c := range [][4]string{
+		{"PATCH", base + "/" + id, ``, `"message":"the request body is empty: send a JSON object"`},
+		{"PATCH", base + "/" + id, `{"port":"x"}`, `"message":"port: invalid value"`},
+		{"PATCH", base + "/" + id, `{"env":{"S3CRET":5}}`, `"message":"env: invalid value"`},
+		{"PATCH", base + "/" + id, `{"secrets":{"S3CRET":5}}`, `"message":"secrets: invalid value"`},
+		{"POST", base + "/" + id + "/rollback", ``, `"message":"the request body is empty: send a JSON object"`},
+		{"POST", base + "/" + id + "/rollback", `{"deploymentId":5}`, `"message":"deploymentId: invalid value"`},
+		{"POST", base + "/" + id + "/rollback", `{"deploymentId":"d1","registryAuth":{"password":5}}`, `"message":"registryAuth: invalid value"`},
+	} {
+		if code, body := e.raw("owner-p", c[0], c[1], c[2]); code != 400 || !strings.Contains(body, c[3]) {
+			t.Errorf("%s %s: %d %s, want 400 %s", c[0], c[2], code, body, c[3])
+		}
 	}
 	if fn := e.fn(id); len(e.records()) != 1 || len(e.deployments(id)) != 1 || fn.IdleSeconds != 300 || fn.Exposure != function.ExposurePrivate {
 		t.Fatalf("a refused request changed something: %+v", e.records())
