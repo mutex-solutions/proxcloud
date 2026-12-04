@@ -226,7 +226,7 @@ var clientComputeTools = []toolDef{
 	action("delete_server_snapshot", "Delete one snapshot of a server. Irreversible.", "DELETE_SNAPSHOT", "Server resource id.",
 		dataParam("{\"name\": string} (from list_server_snapshots).", true)),
 	// Protection: the billed "Protected" add-on (high availability across two nodes).
-	action("enable_server_protection", "Turn on the Protected add-on for a server: it fails over to another node when its node dies (billed while on). Returns {result: {available, reason, protection}}; refused with 409 and the reason when the provider cannot protect servers (it needs at least two nodes).", "ENABLE_PROTECTION", "Server resource id."),
+	action("enable_server_protection", "Turn on the Protected add-on for a server: it fails over to another node when its node dies (billed while on). Returns {result: {available, reason, protection}}; refused with 409 and the reason when the provider cannot protect servers (for example, it needs at least two nodes).", "ENABLE_PROTECTION", "Server resource id."),
 	destructive(action("disable_server_protection", "Turn off the Protected add-on for a server: it no longer fails over to another node. Returns {result: {available, reason, protection}}.", "DISABLE_PROTECTION",
 		"Server resource id.")),
 }
