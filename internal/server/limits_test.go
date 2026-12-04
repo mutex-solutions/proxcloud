@@ -113,8 +113,8 @@ func TestWriteRateLimit(t *testing.T) {
 		}
 	}
 	w := post("alice")
-	if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != "1" {
-		t.Fatalf("the request past the burst: %d, Retry-After %q", w.Code, w.Header().Get("Retry-After"))
+	if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != "1" || !strings.Contains(w.Body.String(), "try again in 1 s") {
+		t.Fatalf("the request past the burst: %d, Retry-After %q, %s", w.Code, w.Header().Get("Retry-After"), w.Body)
 	}
 	if w := post("bob"); w.Code != 200 {
 		t.Fatalf("another principal shares the bucket: %d", w.Code)
