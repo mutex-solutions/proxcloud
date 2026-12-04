@@ -1158,6 +1158,21 @@ would add usage with a 409: every create, an object upload, new or rotated S3 ke
 snapshots, backups and objects. S3 keys already issued keep working against the object store itself until the project is
 deleted.
 
+**A negative balance alone refuses nothing.** No create reads the balance. What refuses a create is the project's status
+(`refuseNewUsage`, on every cloud create: servers, Kubernetes clusters, managed databases, sandboxes and functions alike), and
+billing holds a project `DISABLED` only while the profile that pays for it is not `ACTIVE`: suspended, or not active yet (a
+project created under a `NEW` profile, or moved to one or to an organization with none, see below). Under an `ACTIVE` profile
+the only way there is a suspension. The payment mode changes nothing here: a `PREPAID` profile whose usage has run past its
+credit keeps creating, and keeps being charged, until the policy above suspends it. With automatic suspension off, which is
+how an installation starts (no seed sets `suspensionConfiguration`), that is never. With it on, it is the first
+`autoSuspensionJob` pass after the `suspendedAt` limit is crossed, so up to 30 minutes later, and it is a suspension: what runs
+is paused as well, there is no state that only refuses creates. To stop a profile at zero, give it a `BALANCE` policy with a
+`suspendedAt` balance of 0 (eligible at `balance ≤ 0`), in the operator console's billing configuration or on the profile itself
+with `overwriteSuspension`; a profile's own policy is read only while the global one is enabled. The policy does not read the
+payment mode either: a global `BALANCE` limit also covers `POSTPAID` profiles, whose balance goes below zero as soon as their
+open bill holds more than their credit. Sandboxes and functions also read the paying profile's status on the request itself
+(`sandboxBillingGate`), so they are refused from the moment the profile is `SUSPENDED`, before the walk has disabled the project.
+
 **What lifts `DISABLED`** — an operator's enable, a resume of the profile that paid for it, its activation, or opening the
 project when nothing holds it any more: billing is unconfigured or the paying profile is `ACTIVE`. A project an operator disabled
 (`disabledByOperator`) comes back only through an operator, whatever billing does. Disabling a project billing already holds
