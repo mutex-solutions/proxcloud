@@ -52,9 +52,6 @@
   "not given": the sandbox started with the template's size and the default timeout of an hour, while `SET_TIMEOUT`
   refused the same 0. They now answer 400; a field left out takes the default as before. The E2B-compatible create is
   unchanged.
-- **Sandboxes: `GET_LOGS` refuses more than 2000 `tailLines`** (#674, refs #665,
-  `internal/platform/project/cloud_sandbox.go`). A larger number was silently cut to the documented maximum; it now
-  answers 400.
 - **Sandboxes: the docs say what `nproc` shows in a sandbox** (#674, refs #665, `docs/managed-sandbox.md`). A sandbox's
   `cpu` is a limit on CPU time and `node-setup` sets no CPU count for runsc, so `nproc` inside shows runsc's default,
   which need not equal `cpu` (2 for `cpu: 1` by the default of the pinned runsc 20261116.0). No product code. Read from

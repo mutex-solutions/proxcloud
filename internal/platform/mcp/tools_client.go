@@ -328,7 +328,7 @@ var clientSandboxTools = []toolDef{
 		"Sandbox resource id (the id field from list_sandboxes or create_sandbox).",
 		dataParam("{\"cmd\": string} or {\"command\": [string]}, plus optional \"stdin\": string and \"timeoutSeconds\": integer.", true)),
 	action("get_sandbox_logs", "The newest lines of a sandbox's output (its start command and what it wrote to stdout/stderr).", "GET_LOGS", "Sandbox resource id.",
-		dataParam("{\"tailLines\": integer} (default 200, at most 2000).", false)),
+		dataParam("{\"tailLines\": integer} (default 200; at most 2000, larger values are capped).", false)),
 	action("get_sandbox_access", "How to reach a sandbox's ports: {result: {domain, host, trafficAccessToken?, envdAccessToken?}}. The tokens are credentials for this sandbox: they land in this conversation.", "GET_ACCESS",
 		"Sandbox resource id."),
 	action("set_sandbox_timeout", "Keep a sandbox alive longer (or end it sooner): its shutdown moves to now + timeoutSeconds.", "SET_TIMEOUT", "Sandbox resource id.",
