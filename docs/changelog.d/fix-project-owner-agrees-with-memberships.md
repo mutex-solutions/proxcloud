@@ -5,14 +5,15 @@
   `owner` is the deprecated creator field: it is written once at create, and nothing that changes memberships updates it
   (a role change, removing a member from the project or from its organization, moving the project to another
   organization). `GET /project/{id}` and the other customer routes that answer a project therefore named an `owner` that
-  was a plain `MEMBER`, or no longer in `memberships` at all, next to an `OWNER` membership of somebody else. An answer
-  now carries the first `OWNER` membership as `owner`, and the stored value only when the project has no `OWNER`
-  membership. This is the rule the operator side already used to find a project's owner (`GET
-  /admin/user/project/{projectId}`); both now call the same function (`Project.OwnerSub`). **For API clients the value
-  of `owner` can change**: a project whose creator is not its first `OWNER` member answers that member, and a project
-  created by an operator, which stores no `owner` and answered none, now answers its `OWNER` member. The stored field is
-  not rewritten: it stays the creator. `TestAnswerProject_ownerFollowsMemberships` checks the answer (four of its six
-  cases fail when the answer carries the stored value, as on the previous `main`) and
+  was a plain `MEMBER`, or no longer in `memberships` at all, next to an `OWNER` membership of somebody else. A customer
+  API answer (`/api/v1/project/...`) now carries the first `OWNER` membership as `owner`, and the stored value only when
+  the project has no `OWNER` membership. This is the rule the operator side already used to find a project's owner
+  (`GET /admin/user/project/{projectId}`); both now call the same function (`Project.OwnerSub`). The operator routes
+  (`GET /admin/project/{id}`, the operator's project lists) answer the stored row, so their `owner` stays the creator.
+  **For API clients the value of `owner` can change**: a project whose creator is not its first `OWNER` member answers
+  that member, and a project created by an operator, which stores no `owner` and answered none, now answers its `OWNER`
+  member. The stored field is not rewritten: it stays the creator. `TestAnswerProject_ownerFollowsMemberships` checks
+  the answer (four of its six cases fail when the answer carries the stored value, as on the previous `main`) and
   `TestProjectStoredOwnerStaysTheCreator` the stored document. Not verified on a lab.
 
 ### Changed
