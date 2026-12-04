@@ -504,6 +504,48 @@ func TestFunctionBodyKeys(t *testing.T) {
 	}
 }
 
+// An empty body is told what it is, and a value of the wrong type which of the route's fields holds it, without the
+// value and without the name the caller gave it under; any other body that does not decode gets the fixed words.
+func TestBadFunctionBody(t *testing.T) {
+	for body, want := range map[string]string{
+		"":                                "the request body is empty: send a JSON object",
+		" \n":                             "the request body is empty: send a JSON object",
+		`{"env":{"S3CRET":5}}`:            "env: invalid value",
+		`{"secrets":{"TOKEN":{"v":1}}}`:   "secrets: invalid value",
+		`{"port":"s3cret"}`:               "port: invalid value",
+		`{"port":99999999999999999999}`:   "port: invalid value",
+		`{"registryAuth":{"password":5}}`: "registryAuth: invalid value",
+		`{"port":"x"`:                     errBadFunctionBody.Msg,
+		`[]`:                              errBadFunctionBody.Msg,
+		`s3cret`:                          errBadFunctionBody.Msg,
+	} {
+		var req struct {
+			function.Spec
+			Secrets      map[string]*string `json:"secrets"`
+			RegistryAuth *registryAuthReq   `json:"registryAuth"`
+		}
+		err := json.Unmarshal([]byte(body), &req)
+		if err == nil {
+			t.Fatalf("%q decodes", body)
+		}
+		var herr *httpx.HTTPError
+		if got := badFunctionBody([]byte(body), err); !errors.As(got, &herr) || herr.Status != http.StatusBadRequest || herr.Msg != want {
+			t.Errorf("%q: %v, want %q", body, got, want)
+		}
+	}
+}
+
+// A suspended function shows no instance, whatever the cluster still counts while they stop.
+func TestSuspendedFunctionShowsNoInstance(t *testing.T) {
+	c := &fnCaller{}
+	if v := c.view(&functionDoc{Suspended: true, CurrentDeploymentID: "d1"}, 1); v.Instances != 0 || v.Status != fnSuspended {
+		t.Errorf("suspended: %d instances, %s", v.Instances, v.Status)
+	}
+	if v := c.view(&functionDoc{CurrentDeploymentID: "d1"}, 1); v.Instances != 1 || v.Status != fnReady {
+		t.Errorf("serving: %d instances, %s", v.Instances, v.Status)
+	}
+}
+
 // What a function holds of its project's quota is reserved: every instance it may run, at its size.
 func TestFunctionHold(t *testing.T) {
 	for _, tc := range []struct {

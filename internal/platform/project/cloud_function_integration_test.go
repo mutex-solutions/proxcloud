@@ -1167,10 +1167,16 @@ func TestFunctionSecrets(t *testing.T) {
 		t.Errorf("create by a reader: %d, want 403", code)
 	}
 	// A body that does not decode is answered in the same fixed words whatever is wrong with it: the decoder's own
-	// say where in the body it stopped and what it found there.
-	for _, body := range []string{`{"name":"api","secrets":{"TOKEN":"` + mark + `-a"}`, `{"name":"api","port":"` + mark + `-a"}`, mark, `{"secrets":{"TOKEN":` + mark + `}}`} {
+	// say where in the body it stopped and what it found there. Only a value of the wrong type is told more, and
+	// then the route's own field and nothing of the body: not the value, not the name of a secret.
+	for _, body := range []string{`{"name":"api","secrets":{"TOKEN":"` + mark + `-a"}`, mark, `{"secrets":{"TOKEN":` + mark + `}}`} {
 		if code, out := e.raw("owner-p", "POST", base, body); code != 400 || !strings.Contains(out, `"message":"invalid request body"`) {
 			t.Errorf("create with the undecodable body %s: %d %s, want the fixed words", body, code, out)
+		}
+	}
+	for body, field := range map[string]string{`{"name":"api","port":"` + mark + `-a"}`: "port", `{"name":"api","secrets":{"` + mark + `":5}}`: "secrets", `{"name":"api","env":{"A":5}}`: "env"} {
+		if code, out := e.raw("owner-p", "POST", base, body); code != 400 || !strings.Contains(out, `"message":"`+field+`: invalid value"`) || strings.Contains(out, mark) {
+			t.Errorf("create with a value of the wrong type %s: %d %s, want the field %s named and nothing else", body, code, out, field)
 		}
 	}
 	if len(e.records()) != 0 {
@@ -1929,6 +1935,7 @@ func TestFunctionRefusesWhatIsNotOffered(t *testing.T) {
 		{"POST", base + "/" + id + "/rollback", `{"deploymentId":"` + e.fn(id).CurrentDeploymentID + `","image":"nginx:2"}`, "image: unknown field"},
 		{"PATCH", base + "/" + id, `{"port":0,"port":null}`, "port: field written twice"},
 		{"PATCH", base + "/" + id, `{"idleSeconds":120,"` + strings.Repeat("x", 41) + `":1}`, `"message":"unknown field"`},
+		{"PATCH", base + "/" + id, ``, "the request body is empty"},
 	} {
 		if code, body := e.raw("owner-p", c[0], c[1], c[2]); code != 400 || !strings.Contains(body, c[3]) {
 			t.Errorf("%s %s: %d %s, want 400 %s", c[0], c[2], code, body, c[3])
