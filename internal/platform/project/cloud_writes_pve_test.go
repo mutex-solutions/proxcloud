@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -124,6 +125,17 @@ func TestVMNameErr(t *testing.T) {
 	for _, name := range []string{"", "my server", "my_server", "-web", "pc-build-1764554400-0123456789ab", "pc-img-build-web", "pc-img-build-rebuild-1764554400-101", "rebuild-1764554400-web"} {
 		if herr := vmNameErr(name); herr == nil || herr.Status != http.StatusBadRequest {
 			t.Errorf("%q: %v", name, herr)
+		}
+	}
+}
+
+// A sizeGiB of 0 or below was sent, so "is required" alone misled: the answer says what it has to be.
+func TestPVECreateVolumeSaysWhatSizeGiBHasToBe(t *testing.T) {
+	for _, data := range []map[string]any{{"sizeGiB": float64(0)}, {"sizeGiB": float64(-1)}, {}} {
+		w := httptest.NewRecorder()
+		(&Handler{}).pveCreateVolume(w, httptest.NewRequest(http.MethodPost, "/", nil), nil, &Project{ID: "p1"}, &externalservice.ExternalService{ID: "svc"}, data)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "sizeGiB is required: a whole number of at least 1") {
+			t.Errorf("%v: %d %s", data, w.Code, w.Body.String())
 		}
 	}
 }
