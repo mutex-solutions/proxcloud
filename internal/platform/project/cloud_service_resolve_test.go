@@ -58,6 +58,23 @@ func TestResolveServiceIDExplicit(t *testing.T) {
 	}
 }
 
+// `?serviceId=` without a value is refused: taken for "no service named" it defaulted to Proxmox, which then answered
+// that it cannot create a database (#661). Decided before any provider lookup, also next to an attached header.
+func TestResolveServiceIDEmptyQuery(t *testing.T) {
+	p := &Project{Services: []any{map[string]any{"serviceId": "pve", "provider": "proxmox"}}}
+	for _, header := range []string{"", "pve"} {
+		r := httptest.NewRequest(http.MethodPost, "/project/p1/cloud?serviceId=", nil)
+		if header != "" {
+			r.Header.Set("x-service-id", header)
+		}
+		got, err := (&Handler{}).resolveServiceID(r, p)
+		var he *httpx.HTTPError
+		if !errors.As(err, &he) || he.Status != http.StatusBadRequest || he.Msg != "serviceId must not be empty" || got != "" {
+			t.Fatalf("header %q: got %q, %v; want 400", header, got, err)
+		}
+	}
+}
+
 // A project on no provider has nothing to default to and nothing to look up: ("", nil), the callers' no-service guard.
 // Naming a service then is still a refusal, not that guard.
 func TestResolveServiceIDNoServices(t *testing.T) {
