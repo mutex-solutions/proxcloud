@@ -9,10 +9,11 @@
   the read-through finds gone from the management cluster answers `404`, as a read of a missing resource does.
   `cluster.status` is unchanged: it stays what ArgoCD reports, so a scale-up can read `READY` while its nodes join,
   and `docs/managed-k8s.md` ("While a change of a node group runs") says what a caller reads meanwhile (`count`,
-  `ready_replicas`, `progress`). A removed group leaves the row at once; what removes its workers, and when, stays
-  open in #667. Not verified on a lab.
+  `ready_replicas`, `progress`). A removed group leaves the row at once; whether and when its workers are removed is
+  not verified. Not verified on a lab.
 - **MCP: `create_kubernetes_cluster` and `list_project_services` say where the Kubernetes catalog is** (#671, refs
-  #667, `internal/platform/mcp/tools_client.go`). Both descriptions promised flavors, and the first one image
-  variants, on the Kubernetes service of `list_project_services`. That service carries `kubernetesVersions`, and
-  `kubernetesImageVariants` and `kubernetesFlavorIds` only when the provider sets them; the flavors themselves are
-  those of `list_flavors`. Both descriptions now say so.
+  #667, `internal/platform/mcp/tools_client.go`, `web/admin/src/docs/content/reference/mcp-server.md`). Both
+  descriptions promised flavors, and the first one image variants, on the Kubernetes service of
+  `list_project_services`. That service carries `kubernetesVersions`, and `kubernetesImageVariants` and
+  `kubernetesFlavorIds` only when the provider sets them; the flavors themselves are those of `list_flavors`. Both
+  descriptions now say so, and the MCP reference page with them.
