@@ -315,7 +315,7 @@ var clientSandboxTools = []toolDef{
 	},
 	{
 		name:   "create_sandbox",
-		desc:   "Start an isolated sandbox (gVisor) to run code in. It is RUNNING within seconds; poll list_sandboxes until it is. At its timeout it is deleted. Managed pause/resume/fork and autoPause/autoResume are currently held with a fixed 403; named snapshot capture and ordinary CREATE are separate capabilities. Billed per minute while running. The templates (sandboxTemplates) and limits (sandboxLimits) are on the sandbox service in list_project_services; the project's own templates are in list_sandbox_templates.",
+		desc:   "Start an isolated sandbox (gVisor) to run code in. It is RUNNING within seconds; poll list_sandboxes until it is. At its timeout it is deleted. Managed pause/resume/fork and autoPause/autoResume are currently held with a fixed 403, or 400 for autoPause where the location stores no snapshots; named snapshot capture and ordinary CREATE are separate capabilities. Billed per minute while running. The templates (sandboxTemplates) and limits (sandboxLimits) are on the sandbox service in list_project_services; the project's own templates are in list_sandbox_templates.",
 		method: "POST",
 		path:   "/api/v1/project/{id}/cloud",
 		params: []param{
