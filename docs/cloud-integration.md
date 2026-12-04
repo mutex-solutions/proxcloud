@@ -1097,7 +1097,9 @@ killed, Proxmox stops answering) from leaving a server behind (`internal/cloud/p
   A tenant cannot give a server such a name: create and rename answer 400.
 - **While a VM has a build name it is nobody's server.** The sync writes no `SERVER` and no `VOLUME` row for it
   (`skipVM`), so it is not billed and not listed, and `ResolveVM`, which every tenant operation on a VM goes through
-  (power, console, attach, a load balancer member), refuses it as a server that does not exist (`ErrBuilding`). The
+  (power, console, attach, a load balancer member), refuses it (`ErrBuilding`). The API answers that refusal with
+  `409` `The server is still being created. Try again in a moment` and `Retry-After: 10`, so a caller tries again
+  instead of taking the server for gone, and a VM in another project's pool stays `404` `Server not found`. The
   delete guards of networks and security groups still see it: they read the pool, not the rows.
 - **The sweep.** `RemoveStaleBuilds`, at the start of each project's services sync, destroys a VM of the pool that
   has a build name, no lock, and is older than `BuildingGrace()`: the create's 15 minutes, the 5 of its rollback, and

@@ -725,6 +725,11 @@ func profileValidForChanging(ctx context.Context, bal *billing.BalanceService, b
 }
 
 func (h *Handler) fail(w http.ResponseWriter, err error) {
+	// Matched by its answer, not by identity: a wrapped error or a copy (WithCause) is still "being created".
+	var he *httpx.HTTPError
+	if errors.As(err, &he) && he.Status == errServerBuilding.Status && he.Msg == errServerBuilding.Msg {
+		w.Header().Set("Retry-After", "10") // when to ask again; a build can take longer than one wait
+	}
 	httpx.WriteError(w, err)
 }
 

@@ -448,7 +448,7 @@ func (h *Handler) pvePublicNetworkAction(w http.ResponseWriter, r *http.Request,
 	}
 	vm, verr := ps.ResolveVM(ctx, proj.ID, cr.ExternalID)
 	if verr != nil || vm == nil {
-		h.fail(w, httpx.NotFound("Server not found"))
+		h.fail(w, serverLookupErr(verr))
 		return true
 	}
 	if action == "DETACH_PUBLIC_NETWORK" {
