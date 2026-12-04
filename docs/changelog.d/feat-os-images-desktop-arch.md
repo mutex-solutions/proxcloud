@@ -11,7 +11,9 @@
   unless the display manager runs and the kernel has a driver for the display. The login user of a CachyOS server
   is `cachyos`, so Set password changes that account (`internal/cloud/pve/write.go`). All three are opt-in: the
   workflow builds one only when it is chosen by name, `all` stays the four server images, and the scheduled build
-  and the installer defaults are unchanged. **Source-supported only: none of the three has been built, their first
+  and the installer defaults are unchanged. The Debian desktop installs `ssl-cert` (through `cups`), which makes a
+  self-signed TLS key in the build VM; the template cleanup removes that key, its certificate and the hash link, so
+  no two servers share one. **Source-supported only: none of the three has been built, their first
   builds and the checks by hand are owed** ([template-os-baseline.md](docs/template-os-baseline.md)). They are not
   exported as public images.
 

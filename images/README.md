@@ -45,7 +45,7 @@ build.py build --os debian-13 --node pve1 --storage nas-templates --import-stora
 - `qemu-guest-agent` installed and enabled (the sync reads VM addresses from it)
 - a cloud-init drive, and an image that logs in with `sshkeys` or `cipassword` alone
 - a scsi boot disk that can be resized; **new native OS templates have a 5 GiB virtual disk** (`ubuntu-2604` 6 GiB, the desktop slugs 20 GiB) and **new Kubernetes node templates 8 GiB** (virtual capacity, not guaranteed guest free space). Templates built before 2026-11 have 20 GiB and stay valid; a server or node gets the size its user asks for
-- clean state: cloud-init, machine-id, SSH host keys, logs and SSH keys all cleared
+- clean state: cloud-init, machine-id, SSH host keys, logs and SSH keys all cleared, and no self-signed TLS key from the build (`ssl-cert-snakeoil`)
 - no build NIC on published OS/Kubernetes templates: server creation and CAPMOX's `NetworkDevices` configuration create the tenant's `net0` before first boot
 
 ### Native OS build disk and admission

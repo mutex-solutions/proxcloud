@@ -97,6 +97,10 @@ class TemplateDiskSizeTests(unittest.TestCase):
                                   r"  rm -rf /var/cache/pacman/pkg/\* /etc/pacman\.d/gnupg\nfi\nrm -rf /tmp/\* /var/tmp/\*$")
         # pacman's own "clean all" removes nothing under --noconfirm (the question defaults to No).
         self.assertNotIn("pacman -S", cleanup)
+        # A key made in the build VM (SSH host keys, the ssl-cert package's self-signed key) never reaches a template.
+        self.assertRegex(cleanup, r"(?m)^rm -f /etc/ssh/ssh_host_\*\n(?:#.*\n)*"
+                                  r"rm -f /etc/ssl/private/ssl-cert-snakeoil\.key /etc/ssl/certs/ssl-cert-snakeoil\.pem\n"
+                                  r"find /etc/ssl/certs -lname ssl-cert-snakeoil\.pem -delete$")
         self.assert_free_space_guard(cleanup, before="fstrim")
 
     def test_a_nearly_full_kubernetes_node_image_is_refused(self):

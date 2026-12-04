@@ -13,6 +13,10 @@ fi
 rm -rf /tmp/* /var/tmp/*
 cloud-init clean --logs --seed
 rm -f /etc/ssh/ssh_host_*
+# Debian's ssl-cert package (a desktop brings it in with cups) makes a self-signed key when it is installed. No
+# two servers may share that key: the key, its certificate and the hash link to it go. Elsewhere this removes nothing.
+rm -f /etc/ssl/private/ssl-cert-snakeoil.key /etc/ssl/certs/ssl-cert-snakeoil.pem
+find /etc/ssl/certs -lname ssl-cert-snakeoil.pem -delete
 truncate -s 0 /etc/machine-id
 rm -f /var/lib/dbus/machine-id
 find /var/log -type f -exec truncate -s 0 {} +
