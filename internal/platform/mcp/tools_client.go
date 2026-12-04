@@ -96,7 +96,7 @@ var clientCoreTools = []toolDef{
 	},
 	{
 		name:   "get_project_cost",
-		desc:   "Get the project's cost overview: current/last month costs, cost by resource type, top cost generators, balance, due amount and credits, plus an estimated month-end cost (forecastedMonthEndCosts; forecastApproximate says when part of it is held at its current cost).",
+		desc:   "Get the project's cost overview: current/last month costs, cost by resource type, top cost generators, balance, due amount and credits, plus an estimated month-end cost (forecastedMonthEndCosts; forecastApproximate says when part of it is held at its current cost). A negative balance does not by itself refuse a create: the operator's suspension policy does, by suspending the billing profile.",
 		method: "GET",
 		path:   "/api/v1/project/{id}/cost-info",
 		params: []param{projectID},

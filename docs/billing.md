@@ -1173,6 +1173,13 @@ payment mode either: a global `BALANCE` limit also covers `POSTPAID` profiles, w
 open bill holds more than their credit. Sandboxes and functions also read the paying profile's status on the request itself
 (`sandboxBillingGate`), so they are refused from the moment the profile is `SUSPENDED`, before the walk has disabled the project.
 
+**A negative balance is not by itself a debt past due.** The balance counts the running month's `OPEN` bill
+([Balance and due](#balance-and-due)), so a profile with no deposit, one that settles its bills by card or was activated by
+validation, reads below zero as soon as that bill holds a charge. A rule that refused creates below zero would refuse every such
+profile, which is why the limit is the operator's policy and not a fixed one. The customer page
+`web/client/src/docs/content/concepts/billing-and-metering.md` says the same in the customer's words, and
+[auth.md](auth.md#organization-roles-and-what-follows-them) says who in an organization reads the balance.
+
 **What lifts `DISABLED`** — an operator's enable, a resume of the profile that paid for it, its activation, or opening the
 project when nothing holds it any more: billing is unconfigured or the paying profile is `ACTIVE`. A project an operator disabled
 (`disabledByOperator`) comes back only through an operator, whatever billing does. Disabling a project billing already holds

@@ -26,6 +26,16 @@ Your account carries a few different pots of value, all visible at the top of **
 
 A saved card, meanwhile, isn't stored value — it's a way for the platform to charge you directly when that's how your account settles.
 
+## What a negative balance means
+
+The balance shown at the top of **Billing** is your credit minus what your unpaid bills still ask for, the running month's bill included. It reads below zero as soon as your usage runs past your credit. For an account that settles its bills by card and holds no deposit, that is the normal state between two payments, not an overdue debt.
+
+A negative balance does not by itself stop you from creating resources, and what you create keeps being billed. What stops you is a **suspension** of the billing profile, and when that happens is your operator's policy: at a balance they chose (zero, or an amount below it), a number of days after an unpaid bill's due date, or not at all where they have not turned automatic suspension on. The check runs every 30 minutes, so a suspension can follow the limit by that long. Ask your operator which policy applies to you.
+
+A suspension does more than refuse a create: the projects the profile pays for are suspended, their running servers are paused, and whatever would add usage is refused until the balance is paid. You can still read, stop and delete resources, and your data is kept. Once a payment takes the account back inside the operator's limit, the profile and its projects resume; a project the operator disabled by hand waits for the operator.
+
+In an organization, every member with the built-in **Member** role can read the billing profile, its balance, its bills and its payment history, also for projects they are not a member of. That role cannot add funds, manage cards or pay a bill; owners and admins can.
+
 ## Why activation gates everything
 
 Because every resource meters into a bill, the platform won't let you create billable resources until it knows who to bill and how you'll pay — that's what [account activation](/docs/getting-started/account-setup) establishes. Some operators activate accounts by manual identity or business validation instead of a deposit or card; either way, the account stays inactive, and resource creation locked, until billing is squared away.
