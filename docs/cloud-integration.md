@@ -428,7 +428,12 @@ active / total / avail. A node outside the storage's `nodes` list is ignored and
   volid; its VOLUME row follows it and keeps its id, the name the tenant gave it, its creation date and its
   bill item (before v0.8.1 the row was archived and a new one made: the volume lost its name and its charge
   was split). An attach that answers an error after the disk moved (a task wait that ran out) is followed
-  too and is a success. An attach during a retype's copy is 409. A cross-node attach that fails halfway can
+  too and is a success. The follow lists the project's disks, which fails while the VM inventory cannot be proved.
+  For about 10 seconds after a server create in the project that is so because `/cluster/resources` still shows
+  the build name: then the request waits while the list catches up, asking again every 2 seconds, 12 seconds at
+  most. For any other reason (a locked server, a node that is down) it does not wait. A follow that gives up
+  leaves the row to the next sync, which replaces it. An attach during a retype's copy is 409.
+  A cross-node attach that fails halfway can
   leave the disk on its carrier under a new name; that row is a new one. `RETYPE` moves the disk with `move_disk ... delete=1`
   to another profile's storage on the same node (409 if same storage, inactive, no
   `images`, no room, or a boot disk onto a profile that refuses boot disks).
@@ -1107,10 +1112,12 @@ killed, Proxmox stops answering) from leaving a server behind (`internal/cloud/p
   create has answered is not refused for it. The list's name decides only when the node cannot be asked: it is
   down, its status read fails, or its answer has no name. The pool is checked before any name. The sync and the
   proof of the project's VM inventory still go by the list's name: while it differs from the name in the VM's
-  config the inventory cannot be proved. A sync pass in those seconds fails that proof at
+  config the inventory cannot be proved (`pve.ErrListNameLags`). A sync pass in those seconds fails that proof at
   the project's `SERVER` rows, the first type it reconciles, and that stops every type of the project that follows
   in the pass (volumes, images, networks, security groups, floating IPs) and its isolation and cleanup. The rows
-  stay as they are, the new server's as the create wrote it, and the next pass does them.
+  stay as they are, the new server's as the create wrote it, and the next pass does them. A disk the portal moved
+  in those seconds (an attach to another server, a retype) waits for the list before its row follows
+  (`pveFollowVolume`, 12 seconds at most).
 - **The sweep.** `RemoveStaleBuilds`, at the start of each project's services sync, destroys a VM of the pool that
   has a build name, no lock, and is older than `BuildingGrace()`: the create's 15 minutes, the 5 of its rollback, and
   5 more for the clocks of two pods (25 minutes). Right after each destroy, before the sweep goes on, it frees the

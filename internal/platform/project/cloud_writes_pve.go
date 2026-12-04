@@ -1584,7 +1584,15 @@ func (h *Handler) RetypeVolumeRow(ctx context.Context, ps *pve.Service, es *exte
 // holds a new volid on storage. A failure only costs what the move cost before: the sync finds a new disk, and the
 // bill shows two.
 func (h *Handler) pveFollowVolume(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, vmid int, slot, storage string) (moved bool) {
-	rows, err := ps.VolumeSyncProvider(h.pveRegion(proj, es), proj.ID, es.PVEVolumeProfileFunc()).ListReadable(ctx)
+	prov := ps.VolumeSyncProvider(h.pveRegion(proj, es), proj.ID, es.PVEVolumeProfileFunc())
+	rows, err := prov.ListReadable(ctx)
+	// The disks cannot be listed while /cluster/resources lags a VM's name, as it does for about 10 s after a
+	// server's create. A disk that moved loses its row if the follow gives up, so it waits for the list, and for
+	// nothing else: a lock or a node that is down can last.
+	for attempt := 0; attempt < 6 && errors.Is(err, pve.ErrListNameLags); attempt++ {
+		time.Sleep(2 * time.Second)
+		rows, err = prov.ListReadable(ctx)
+	}
 	if err == nil {
 		err = fmt.Errorf("no disk in slot %s of server %d", slot, vmid)
 		for i := range rows {
