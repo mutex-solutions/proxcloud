@@ -226,7 +226,8 @@ provider's Test connection warn on such a site; see
 Backups are optional per provider: `config.database.backup` names **any S3 endpoint** (RustFS
 on the Standard tier, Ceph RGW on the Full tier; plain `http://` works) and the credentials
 ride in the provider secret (`secret.backupAccessKey` / `secret.backupSecretKey`). Without an
-endpoint and bucket the whole backup surface (capability, UI, CRs) is off. The location is the
+endpoint and bucket the whole backup surface (capability, UI, CRs) is off: `LIST_BACKUPS` answers
+an empty list, `SET_BACKUP` and `CREATE_BACKUP` a `400`. The location is the
 operator's choice; customers only pick a schedule and a retention.
 
 At create, every backup-capable engine (postgresql, mysql, mariadb, ferretdb) is wired to the

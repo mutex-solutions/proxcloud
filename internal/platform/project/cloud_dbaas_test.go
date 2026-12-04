@@ -8,11 +8,13 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
 )
 
 func TestDbaasSpecFromData(t *testing.T) {
@@ -92,6 +94,19 @@ func TestDbaasNameTaken(t *testing.T) {
 	}
 	if dbaasNameTaken(nil, "orders db") {
 		t.Error("a project without databases takes no name")
+	}
+}
+
+// A provider without a backup object store has no backups: the list is empty, and taking one is still refused.
+func TestDbaasListBackupsWithoutStore(t *testing.T) {
+	h, a, p, es, cr := readInvariantFixture(dbaas.EnginePostgreSQL, 1, false)
+	w := callReadInvariantAction(t, h, p, es, cr, "LIST_BACKUPS", map[string]any{})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"result":[]`) {
+		t.Fatalf("LIST_BACKUPS: %d %s, want 200 with an empty list", w.Code, w.Body.String())
+	}
+	w = callReadInvariantAction(t, h, p, es, cr, "CREATE_BACKUP", map[string]any{})
+	if w.Code != http.StatusBadRequest || a.applies != 0 {
+		t.Fatalf("CREATE_BACKUP: %d %s, want 400 and nothing applied", w.Code, w.Body.String())
 	}
 }
 
