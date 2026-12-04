@@ -75,7 +75,7 @@ var clientCoreTools = []toolDef{
 	},
 	{
 		name:   "list_project_services",
-		desc:   "List the project's cloud services (one per provider: compute, object storage, Kubernetes, databases, DNS, shares, sandboxes) with their id, kind and the catalog the create forms use: sandboxTemplates and sandboxLimits on a sandbox service, the engines on a database service, versions and flavors on a Kubernetes service. A service id is the serviceId of create_kubernetes_cluster and create_database.",
+		desc:   "List the project's cloud services (one per provider: compute, object storage, Kubernetes, databases, DNS, shares, sandboxes) with their id, kind and the catalog the create forms use: sandboxTemplates and sandboxLimits on a sandbox service, the engines on a database service, the versions on a Kubernetes service (kubernetesVersions) with, only when the provider sets them, the image variants per version (kubernetesImageVariants) and the flavors a node group may use (kubernetesFlavorIds; without that list, any id of list_flavors). A service id is the serviceId of create_kubernetes_cluster and create_database.",
 		method: "GET",
 		path:   "/api/v1/project/{id}/service",
 		params: []param{projectID},
