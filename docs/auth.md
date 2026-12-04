@@ -210,6 +210,21 @@ read zero without it; in search, bills need `billing_profile:read_invoices`. The
 list of a project needs `project:cloud_resource:read` or `project:manage_members`.
 Redeeming a promotion code needs `billing_profile:update` on the profile's organization.
 
+**What a `MEMBER` reads of billing.** The built-in `MEMBER` role holds `billing_profile:read`,
+`read_invoices`, `download_invoices` and `read_transactions`, and none of the patterns that change
+something: `update`, `add_funds`, `manage_payment_methods`, `create`, `delete`
+(`internal/platform/rbac/roles.go`; `TestFinancialMutationPermsRestrictMember` holds both sides).
+The permission is the organization's, not a project's, and so is the billing profile: a `MEMBER`
+reads the organization's profile, its balance, its bills and its payment history, also where a
+bill covers a project they are not a member of, and changes none of it. An organization that
+wants members without those reads gives them a custom role without the `billing_profile:*`
+patterns: the billing routes then refuse them (`403`), `cost-info` reads zeros and search returns
+no bill. Two reads stay open under such a role. A project `OWNER` holds ADMIN-level permissions on
+that project, so `cost-info` and search there still show them the balance and the bills of the
+profile that pays for it. And the project's billing summary (`GET /project/{id}/billing`, the MCP
+tool `get_project_billing`) asks only that the caller can open the project, so it answers the
+paying profile and its balance to every member of the project, whatever their role.
+
 Joining an organization takes the person's consent (`internal/platform/org/invite.go`).
 `POST /organizations/{id}/member` stores an invitation bound to the email address, with the
 role and projects asked for, and answers the same whether or not an account has the address.
@@ -304,7 +319,7 @@ vary by auth), but no credential is required.
 
 | Prefix | Why |
 |--------|-----|
-| `/openapi.json` | OpenAPI document |
+| `/openapi.json` | OpenAPI stub (no paths); liveness target |
 | `/mcp` | MCP endpoint (the MCP handler runs its own dual-scheme gate) |
 | `/api/v1/auth/` | Login / auth callbacks (owned by the IdP flow, not bearer-protected) |
 | `/api/v1/download/` | Signed download links (the token in the URL is the auth) |
