@@ -223,9 +223,10 @@ late under load, or skip it: the first slot, 2026-12-03 19:41 UTC, never started
 v0.14.0-rc.1 waited for it. The same run can be started by hand
 ([Starting the nightly run by hand](#starting-the-nightly-run-by-hand)). It runs every job, as a
 push to `main` does, and `go-guest` runs each test of its three shards 20 times in one `go test`
-(`-count=20`): about 140 runs of every guest test a week. That loop adds a sized loop to what the guest tests on every pull request round do by chance (the
-stop/start race of v0.11.1 failed one run in 20). Its limits are its own: 320 minutes for the tests and 330
-for the job (GitHub stops a job at 6 hours); the longest shard takes about 3.5 to 4 hours today.
+(`-count=20`): about 140 runs of every guest test a week. That loop adds a sized loop to what the
+guest tests on every pull request round do by chance (the stop/start race of v0.11.1 failed one
+run in 20). Its limits are its own: 320 minutes for the tests and 330 for the job (GitHub stops a
+job at 6 hours); the longest shard takes about 3.5 to 4 hours today.
 A nightly shard that no longer fits fails, and is split like a daytime one, never shortened.
 
 - **A red night opens one issue.** When `test-gate` of a nightly run is not green, the job
@@ -235,15 +236,21 @@ A nightly shard that no longer fits fails, and is split like a daytime one, neve
   hand on another branch opens no issue.
 - **A red night refuses the next tag until a triage verdict.** `release_policy.py nightly`, a step
   of the job `bom-verify` of `docker.yml` (which every image build and the GitHub Release wait
-  for) and of the job `publish` of `helm.yml` (before the registry login), reads the newest
-  completed nightly run of `test.yml` on `main`: the newer, by its start, of the newest completed
-  scheduled run and the newest completed run started by hand (`workflow_dispatch`). A run started
-  by hand on another branch never counts. The tag goes on when that run is green on its
-  first attempt. Otherwise it needs a triage verdict that names the run: a comment, on the issue
-  or on the pull request of the fix, by an owner, member or collaborator of the repository (not a
-  bot), with a line that starts `triage-verdict: <run id> ` followed by what it was and why the tag
-  may go on. Without one the step fails and nothing is published; with no completed nightly run
-  yet, it fails too.
+  for) and of the job `publish` of `helm.yml` (before the registry login), judges the completed
+  nightly runs of `test.yml` on `main` since the newest scheduled one: the newest completed
+  scheduled run and every completed run started by hand (`workflow_dispatch`) created at or after
+  it, or every run started by hand while no scheduled run has completed. A run started by hand on
+  another branch never counts. The tag goes on when that set is not empty and every run in it is
+  green on its first attempt or named by a triage verdict: a comment, on the issue or on the pull
+  request of the fix, by an owner, member or collaborator of the repository (not a bot), with a
+  line that starts `triage-verdict: <run id> ` followed by what it was and why the tag may go on.
+  Without one for each red run the step fails and nothing is published; with no completed nightly
+  run yet, it fails too, and with more runs by hand to judge than one page of the API (100) it
+  fails and asks for a look by hand.
+- **Only a newer scheduled run clears a red run.** A red run leaves the set when a newer
+  scheduled run completes; until then it needs its verdict. A run started by hand never clears a
+  red one, green or not: it only adds a run that must be green or triaged. Starting runs by hand
+  until one is green is a rerun by another name.
 - **A rerun is not a verdict.** A nightly run made green by re-running its jobs (attempt 2 or
   later) still needs a verdict. A failed test is a finding, never a rerun: the triage names the
   cause with evidence (a product defect whose fix is in the tagged commit, a test defect with its
@@ -252,7 +259,8 @@ A nightly shard that no longer fits fails, and is split like a daytime one, neve
 #### Starting the nightly run by hand
 
 When a scheduled slot was skipped or is late, or the newest nightly run is older than a change it
-should have looped before a tag, a maintainer starts the same run on `main`:
+should have looped before a tag, a maintainer starts the same run on `main` (a red run before it
+still needs its verdict: a run started by hand never clears a red one):
 
 ```sh
 gh workflow run test.yml --ref main
@@ -261,10 +269,10 @@ gh run list --workflow test.yml --event workflow_dispatch --branch main --limit 
 
 It takes no inputs and runs exactly as the scheduled run: every job, `go-guest` 20 times with
 the limits of 320 and 330 minutes, and `nightly-issue` when it is red. Once it has completed it
-counts for a tag as a scheduled run does (the newer of the two wins); a red one needs a triage
-verdict that names its id. A run still in progress does not count. Started on
-another branch (`--ref <branch>`), it runs the same loop for that branch, opens no issue and
-does not count for a tag.
+is judged for every tag until the next scheduled run completes; a red one needs a triage verdict
+that names its id, and a later green run by hand does not replace that verdict. A run still in
+progress does not count. Started on another branch (`--ref <branch>`), it runs the same loop for
+that branch, opens no issue and does not count for a tag.
 
 ### The guest images of the load balancer tests
 

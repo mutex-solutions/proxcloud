@@ -20,7 +20,8 @@ on:
   # The nightly run: every job, and every real-guest test 20 times (job go-guest). A red night of main opens an issue
   # (job nightly-issue) and refuses the next tag until a triage verdict names the run (release_policy.py nightly).
   # GitHub may start a scheduled run late or skip it; `gh workflow run test.yml --ref main` starts the same run by hand
-  # (workflow_dispatch), and release_policy.py nightly counts the newest of both on main.
+  # (workflow_dispatch). release_policy.py nightly judges such a run too, but only a newer scheduled run clears a red
+  # run: a run started by hand never does.
   schedule:
     - cron: "41 19 * * *"
   workflow_dispatch:
@@ -435,9 +436,9 @@ jobs:
         run: python3 .github/scripts/ci_changes.py gate
 
   # A red nightly run of main opens one issue, or comments on it while it is open; a person closes it (a run started
-  # by hand on another branch opens none). While the newest nightly run is red, a v* tag is refused until a triage
-  # verdict names that run (release_policy.py nightly, in docker.yml and helm.yml; docs/ci-release.md, "The nightly
-  # run").
+  # by hand on another branch opens none). A red nightly run refuses a v* tag until a triage verdict names it or a
+  # newer scheduled run clears it; a run started by hand never clears it (release_policy.py nightly, in docker.yml and
+  # helm.yml; docs/ci-release.md, "The nightly run").
   nightly-issue:
     name: nightly-issue
     if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && needs.test-gate.result != 'success'
@@ -460,7 +461,7 @@ jobs:
           set -euo pipefail
           body="The nightly run ${RUN_ID} of \`main\` failed: ${RUN_URL} (commit ${GITHUB_SHA}). The job summary of \`test-gate\` names the failed job.
 
-          A \`v*\` tag is refused while the newest nightly run is red, until a maintainer has triaged it and written, here or on the pull request of the fix, a comment with a line \`triage-verdict: ${RUN_ID} <what it was and why the tag may go on>\`. A failed test is a finding, never a rerun (docs/ci-release.md, \"The nightly run\")."
+          A \`v*\` tag is refused until a maintainer has triaged this run and written, here or on the pull request of the fix, a comment with a line \`triage-verdict: ${RUN_ID} <what it was and why the tag may go on>\`, or until a newer scheduled nightly run is green. A run started by hand never clears a red one: a failed test is a finding, never a rerun (docs/ci-release.md, \"The nightly run\")."
           number="$(gh issue list --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number // empty')"
           if [ -n "$number" ]; then
             gh issue comment "$number" --body "$body"

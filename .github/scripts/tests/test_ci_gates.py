@@ -176,6 +176,7 @@ class MergeQueueTests(unittest.TestCase):
         step = workflow("test.yml")["jobs"]["nightly-issue"]["steps"][0]
         self.assertNotIn("uses", step)
         self.assertIn("triage-verdict: ${RUN_ID} <", step["run"])  # the line release_policy.py nightly reads
+        self.assertIn("A run started by hand never clears a red one", step["run"])
         self.assertIn('gh issue comment "$number"', step["run"])
         self.assertNotIn("${{", step["run"])
 

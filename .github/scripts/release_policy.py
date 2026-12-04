@@ -6,11 +6,15 @@ are release tags here. In particular, SemVer build metadata is not a Docker tag.
 No input is stripped, evaluated as shell text, or used before full validation.
 
   release_policy.py          the outputs tag, version and flags for GITHUB_REF_NAME
-  release_policy.py nightly  exit 1 unless the newest completed nightly run of test.yml on main (event schedule, or
-                             workflow_dispatch: started by hand) is green on its first attempt, or a triage verdict
-                             names it: a comment on an issue or a pull request by an owner, member or collaborator
-                             with a line `triage-verdict: <run id> <why the tag may go on>` (docs/ci-release.md, "The
-                             nightly run"). A run started by hand on another branch never counts. Reads the GitHub API with GH_TOKEN (actions, issues and pull requests: read).
+  release_policy.py nightly  exit 1 unless every nightly run of test.yml on main it judges is green on its first
+                             attempt, or a triage verdict names it: a comment on an issue or a pull request by an
+                             owner, member or collaborator with a line `triage-verdict: <run id> <why the tag may go
+                             on>`. It judges the newest completed scheduled run and every completed run started by
+                             hand (workflow_dispatch) created at or after it, or every run started by hand when no
+                             scheduled run has completed, and exits 1 when there is none. Only a newer scheduled run
+                             clears a red run; a run started by hand never does, and one on another branch never
+                             counts (docs/ci-release.md, "The nightly run"). Reads the GitHub API with GH_TOKEN
+                             (actions, issues and pull requests: read).
 """
 import json
 import os
@@ -33,10 +37,13 @@ def release_policy(tag):
             "flags": ["--prerelease", "--latest=false"] if prerelease else ["--latest"]}
 
 
-NIGHTLY_EVENTS = ("schedule", "workflow_dispatch")
-NIGHTLY_RUNS = "/repos/{repo}/actions/workflows/test.yml/runs?branch=main&event={event}&status=completed&per_page=1"
+NIGHTLY_RUNS = "/repos/{repo}/actions/workflows/test.yml/runs?branch=main&event={event}&status=completed&per_page={n}"
 _VERDICT = re.compile(r"(?m)^[ \t]*triage-verdict:[ \t]*([0-9]+)[ \t]+\S")
 _TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
+
+
+def _green(run):
+    return run.get("conclusion") == "success" and run.get("run_attempt") == 1
 
 
 def nightly_verdict(run, comments):
@@ -45,28 +52,39 @@ def nightly_verdict(run, comments):
     if run is None:
         return ("no nightly run of test.yml on main has completed yet: start one with 'gh workflow run test.yml "
                 "--ref main', or wait for the scheduled one (19:41 UTC, which GitHub may start late or skip)")
-    if run.get("conclusion") == "success" and run.get("run_attempt") == 1:
+    if _green(run):
         return None
     for comment in comments:
         user = comment.get("user") or {}
         if (user.get("type") != "Bot" and comment.get("author_association") in _TRUSTED
                 and str(run.get("id")) in _VERDICT.findall(comment.get("body") or "")):
             return None
-    return ("the newest nightly run %s is %s (attempt %s) and no triage verdict names it: write a comment with the "
-            "line 'triage-verdict: %s <what it was and why the tag may go on>'"
+    return ("the nightly run %s is %s (attempt %s) and no triage verdict names it (a newer run started by hand never "
+            "clears it): write a comment with the line 'triage-verdict: %s <what it was and why the tag may go on>'"
             % (run.get("html_url"), run.get("conclusion"), run.get("run_attempt"), run.get("id")))
 
 
 def check_nightly(repo, get):
-    """nightly_verdict for the newest nightly run, with get(path) -> the decoded JSON of a GitHub API GET: the newer
-    by created_at of the newest completed scheduled run and the newest completed run started by hand, both on main."""
-    runs = [run for event in NIGHTLY_EVENTS
-            for run in get(NIGHTLY_RUNS.format(repo=repo, event=event))["workflow_runs"]
-            if run.get("event") == event and run.get("head_branch") == "main"]  # the query's filters, checked again
-    run = max(runs, key=lambda run: run["created_at"], default=None)
+    """None when a tag may go on, else why not, with get(path) -> the decoded JSON of a GitHub API GET. It judges the
+    newest completed scheduled run of test.yml on main and every completed run started by hand on main created at or
+    after it (every one when no scheduled run has completed): only a newer scheduled run clears a red run."""
+    scheduled = [run for run in get(NIGHTLY_RUNS.format(repo=repo, event="schedule", n=1))["workflow_runs"]
+                 if run.get("event") == "schedule" and run.get("head_branch") == "main"]  # the query's filters again
+    path = NIGHTLY_RUNS.format(repo=repo, event="workflow_dispatch", n=100)
+    if scheduled:
+        path += "&created=" + urllib.parse.quote(">=" + scheduled[0]["created_at"])
+    answer = get(path)
+    if answer["total_count"] > len(answer["workflow_runs"]):
+        return ("%d completed runs of test.yml on main started by hand to judge, more than one page of the API "
+                "(100): judge them by hand" % answer["total_count"])
+    runs = scheduled + [run for run in answer["workflow_runs"]
+                        if run.get("event") == "workflow_dispatch" and run.get("head_branch") == "main"]
+    if not runs:
+        return nightly_verdict(None, [])
+    red = [run for run in runs if not _green(run)]
     comments = []
-    if run is not None and not (run.get("conclusion") == "success" and run.get("run_attempt") == 1):
-        since = urllib.parse.quote(run["created_at"])
+    if red:
+        since = urllib.parse.quote(min(run["created_at"] for run in red))
         for page in range(1, 51):
             batch = get("/repos/%s/issues/comments?since=%s&per_page=100&page=%d" % (repo, since, page))
             comments += batch
@@ -74,7 +92,7 @@ def check_nightly(repo, get):
                 break
         else:
             raise ValueError("more than 5000 comments since the nightly run: read them by hand")
-    return nightly_verdict(run, comments)
+    return "; ".join(why for why in (nightly_verdict(run, comments) for run in red) if why) or None
 
 
 def github_get(path):
@@ -95,7 +113,7 @@ def main():
         if why:
             print("::error::%s" % why, file=sys.stderr)
             return 1
-        print("the newest nightly run is green, or a triage verdict names it")
+        print("every nightly run judged is green on its first attempt, or a triage verdict names it")
         return 0
     try:
         policy = release_policy(os.environ.get("GITHUB_REF_NAME", ""))
