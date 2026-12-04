@@ -1206,9 +1206,20 @@ func TestValidateParameters(t *testing.T) {
 		"out of range":                 {"max_connections": "1"},
 		"injection":                    {"work_mem": "4MB\n[mysqld]\nlog_bin=OFF"},
 		"not a size":                   {"shared_buffers": "lots"},
+		"not a fraction":               {"random_page_cost": "fast"},
+		"fraction out of range":        {"autovacuum_vacuum_scale_factor": "1.5"},
 	} {
 		if err := ValidateParameters(EnginePostgreSQL, params); err == nil {
 			t.Errorf("%s: expected rejection", name)
+		}
+	}
+	// The two fractional settings are offered as "float", so a client that types by kind sends 1.1 and not 1.
+	if err := ValidateParameters(EnginePostgreSQL, map[string]string{"random_page_cost": "1.1", "autovacuum_vacuum_scale_factor": "0.05"}); err != nil {
+		t.Fatalf("fractions rejected: %v", err)
+	}
+	for _, p := range ParamsFor(EnginePostgreSQL) {
+		if (p.Name == "random_page_cost" || p.Name == "autovacuum_vacuum_scale_factor") && p.Kind != "float" {
+			t.Errorf("%s is offered as %q, want float", p.Name, p.Kind)
 		}
 	}
 	if err := ValidateParameters(EngineFerretDB, map[string]string{"max_connections": "200"}); err == nil {
