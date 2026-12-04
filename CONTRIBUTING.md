@@ -1,7 +1,8 @@
 # Contributing to ProxCloud
 
 Thanks for your interest in improving ProxCloud. This guide covers local setup,
-the build/test commands, and how changes flow from a branch to `main`.
+the build/test commands, and how changes flow from a branch to `main` or, for a
+fix of the current release, to its release branch.
 
 By participating you agree to abide by our [Code of Conduct](CODE_OF_CONDUCT.md).
 
@@ -176,6 +177,9 @@ in `web/`.
 ## Branch & PR flow
 
 1. Branch off `main` (e.g. `feat/savings-plan-rollover`, `fix/invoice-rounding`).
+   The one exception: a fix that is to ship in a patch of the current release is
+   branched from its release branch, never from `main`
+   ([Release branches](#release-branches)).
 2. Keep commits focused. Commit subjects follow a
    [Conventional Commits](https://www.conventionalcommits.org/) style
    (`feat:`, `fix:`, `chore:`, `docs:`, …).
@@ -191,7 +195,8 @@ in `web/`.
    `python3 .github/scripts/assemble_changelog.py check`
    lints the fragments locally. Format and rules:
    [change log fragments](docs/ci-release.md#change-log-fragments).
-5. Open a pull request against `main` and fill in the
+5. Open a pull request against `main` (a fix for the current release: against its
+   release branch) and fill in the
    [PR template](.github/pull_request_template.md). Chart-path PRs run Helm checks;
    version bumps are a review requirement, not an enforced universal CI gate.
    Releases are cut by tags, not commit prefixes: a `v*` tag publishes five images
@@ -206,6 +211,46 @@ in `web/`.
    queue merges it once the required checks (`security-gate`, `test-gate`, `docker-gate`) are
    green on the tree that lands. A new commit takes the arm off. Until the queue is switched on,
    a maintainer merges once CI is green. See [the merge flow](docs/ci-release.md#the-merge-flow).
+   Into a release branch the author never merges
+   ([Release branches](#release-branches)).
+
+### Release branches
+
+Each minor release has a branch, `release/vX.Y`. Every tag of that minor
+(`vX.Y.0-rc.N`, `vX.Y.0`, `vX.Y.1`, ...) is on it. The current one is `release/v0.14`;
+`main` holds the next minor.
+
+- **Which branch.** A bug or security fix that is to ship in a patch of the current
+  release goes into its release branch first. What ships in a patch is the owner's
+  decision. Everything else goes to `main`.
+- **Which releases get fixes.** The newest minor only. A release branch ends when the
+  final of the next minor is tagged; between the cut of the next branch and that final
+  it takes only an emergency fix the owner names.
+- **How to branch.** From the release branch, with the pull request against it:
+
+  ```sh
+  git fetch origin
+  git switch -c fix/<name> origin/release/v0.14
+  gh pr create --base release/v0.14
+  ```
+
+  Never from `main`, and never with `main` merged in: one squash would carry `main`'s
+  commits into the release. CI refuses a pull request into a release branch whose head
+  holds commits of `main` that the branch lacks. A fix already written on `main`'s
+  base is moved with `git rebase --onto origin/release/v0.14 <its base> <its branch>`.
+- **Who merges.** A squash merge, after an independent review and with the checks green
+  against the release branch. Nobody merges their own pull request into a release
+  branch: the reviewer or another maintainer does.
+- **Issues are closed by hand.** A merge into a branch that is not the default branch
+  closes no issue, whatever the pull request says. Whoever merges closes each issue the
+  fix names:
+  `gh issue close <n> --comment "Fixed on release/v0.14 by <squash sha>; ships in v0.14.1."`
+- **How the fix reaches `main`.** By the forward merge, not by a second pull request:
+  the release chain (the procedure that also cuts the tags) merges the release branch
+  into `main` as a real merge commit, never a squash, the same day a fix lands and
+  before every release pull request. Until then `main` lacks the fix.
+- **Never** open a pull request whose head is a release branch, and never push to a
+  release branch or to `main`: the forward merge is the only direct push.
 
 ## Reporting bugs & requesting features
 
