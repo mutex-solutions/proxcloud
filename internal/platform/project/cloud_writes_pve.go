@@ -447,6 +447,9 @@ func (h *Handler) pveBuildServer(ctx context.Context, u *user.User, proj *Projec
 	}
 	cr.ServiceID = es.ID
 	h.pveArchiveStaleRow(ctx, cr, started)
+	if egressVMID == 0 { // a deny create already replaced any older record with its own
+		h.forgetStaleEgress(ctx, es.ID, cr.ExternalID, started)
+	}
 	saved, ierr := h.cloud.Insert(ctx, cr)
 	if ierr != nil {
 		// The VM exists cloud-side; a 500 would invite a duplicate-create retry.
