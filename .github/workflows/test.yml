@@ -1,10 +1,10 @@
 name: test
 
 # Go unit tests + the build-tagged integration tests (testcontainers spins
-# up a throwaway PostgreSQL; ubuntu-latest runners ship Docker). Runs on push to main,
-# on PRs and in the merge queue, so a regression gates before it lands and before the
-# image/chart release tags are cut.
-# A push to main and the nightly run (schedule, or started by hand: workflow_dispatch) run every job. A pull request
+# up a throwaway PostgreSQL; ubuntu-latest runners ship Docker). Runs on push to main and to a
+# release line (release/vX.Y), on PRs into them and in the merge queue, so a regression gates
+# before it lands and before the image/chart release tags are cut.
+# Such a push and the nightly run (schedule, or started by hand: workflow_dispatch) run every job. A pull request
 # runs the jobs its changed files can affect (job `changes`, .github/scripts/ci_changes.py; docs/ci-release.md, "What
 # runs when"); a merge queue run runs every Go test and the other jobs its group's changes can affect. The required
 # check is test-gate.
@@ -12,16 +12,19 @@ on:
   push:
     branches:
       - main
+      - "release/**"
   pull_request:
     branches:
       - main
+      - "release/**"
   merge_group:
     types: [checks_requested]
-  # The nightly run: every job, and every real-guest test 20 times (job go-guest). A red night of main opens an issue
-  # (job nightly-issue) and refuses the next tag until a triage verdict names the run (release_policy.py nightly).
-  # GitHub may start a scheduled run late or skip it; `gh workflow run test.yml --ref main` starts the same run by hand
-  # (workflow_dispatch). release_policy.py nightly judges such a run too, but only a newer scheduled run clears a red
-  # run: a run started by hand never does.
+  # The nightly run: every job, and every real-guest test 20 times (job go-guest). A red one of main or of a release
+  # line opens an issue (job nightly-issue). GitHub runs a schedule on the default branch only, and may start it late
+  # or skip it; `gh workflow run test.yml --ref <branch>` starts the same run by hand (workflow_dispatch).
+  # A v* tag is judged by the runs started by hand on its release line while the tagged commit was the head: at
+  # least one, each green on its first attempt or named by a triage verdict (release_policy.py nightly). A run of
+  # main never counts for a tag, and a second run never clears a red one.
   schedule:
     - cron: "41 19 * * *"
   workflow_dispatch:
@@ -48,6 +51,7 @@ jobs:
       installer: ${{ steps.classify.outputs.installer }}
       spa_smoke: ${{ steps.classify.outputs.spa_smoke }}
       rebrand_gate: 'true'
+      base_check: 'true'
       reason: ${{ steps.classify.outputs.reason }}
     steps:
       - uses: actions/checkout@v7
@@ -206,7 +210,7 @@ jobs:
           push: false
           provenance: false
           cache-from: type=gha,scope=lb-test-debian-trixie
-          cache-to: ${{ github.event_name == 'push' && matrix.shard == 'other' && 'type=gha,mode=max,scope=lb-test-debian-trixie' || '' }}
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 'other' && 'type=gha,mode=max,scope=lb-test-debian-trixie' || '' }}
       - name: Appliance test image (Ubuntu 26.04)
         id: lb-image-ubuntu
         uses: docker/build-push-action@v7
@@ -222,7 +226,7 @@ jobs:
           push: false
           provenance: false
           cache-from: type=gha,scope=lb-test-ubuntu-26.04
-          cache-to: ${{ github.event_name == 'push' && matrix.shard == 'other' && 'type=gha,mode=max,scope=lb-test-ubuntu-26.04' || '' }}
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 'other' && 'type=gha,mode=max,scope=lb-test-ubuntu-26.04' || '' }}
       - name: Install test image (Debian 13)
         id: lb-install-image-debian
         uses: docker/build-push-action@v7
@@ -239,7 +243,7 @@ jobs:
           push: false
           provenance: false
           cache-from: type=gha,scope=lb-test-install-debian-trixie
-          cache-to: ${{ github.event_name == 'push' && matrix.shard == 'other' && 'type=gha,mode=max,scope=lb-test-install-debian-trixie' || '' }}
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 'other' && 'type=gha,mode=max,scope=lb-test-install-debian-trixie' || '' }}
       - name: Install test image (Ubuntu 26.04)
         id: lb-install-image-ubuntu
         uses: docker/build-push-action@v7
@@ -256,7 +260,7 @@ jobs:
           push: false
           provenance: false
           cache-from: type=gha,scope=lb-test-install-ubuntu-26.04
-          cache-to: ${{ github.event_name == 'push' && matrix.shard == 'other' && 'type=gha,mode=max,scope=lb-test-install-ubuntu-26.04' || '' }}
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 'other' && 'type=gha,mode=max,scope=lb-test-install-ubuntu-26.04' || '' }}
       - name: Appliance test images not built
         if: ${{ failure() && (steps.lb-image-debian.outcome == 'failure' || steps.lb-image-ubuntu.outcome == 'failure' || steps.lb-install-image-debian.outcome == 'failure' || steps.lb-install-image-ubuntu.outcome == 'failure') }}
         run: echo "::error title=Appliance test images not built::The guest images of the load balancer tests did not build, and no integration test has run. A build log that says 'mirror' means the distribution's package mirror did not answer in three tries, which is the mirror and not a test. Run the job again."
@@ -417,13 +421,31 @@ jobs:
             echo "::error::previous-backend file names found"; exit 1
           fi
 
+  # A pull request into a release line must not bring commits of main that the line lacks (a branch made from main
+  # after the cut, or one with main merged in: one squash would carry them all into the line). Every merge base of
+  # its head with origin/main has to be on the line. Any other event passes: the job always runs (seconds).
+  base-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The head of a pull request into a release line holds no commit of main the line lacks
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 .github/scripts/release_policy.py base
+
   # The required check. `needs` is every other job of this file but nightly-issue, which reports on this one
   # (test_ci_gates.py fails when a job is missing): a failed or cancelled job blocks; a skipped job passes only as
   # "not applicable", when `changes` succeeded and did not ask for it (ci_changes.py gate).
   test-gate:
     name: test-gate
     if: always()
-    needs: [changes, go-test, go-guest, go-platform, spa-smoke, installer, rebrand-gate]
+    needs: [changes, go-test, go-guest, go-platform, spa-smoke, installer, rebrand-gate, base-check]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -435,13 +457,13 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: python3 .github/scripts/ci_changes.py gate
 
-  # A red nightly run of main opens one issue, or comments on it while it is open; a person closes it (a run started
-  # by hand on another branch opens none). A red nightly run refuses a v* tag until a triage verdict names it or a
-  # newer scheduled run clears it; a run started by hand never clears it (release_policy.py nightly, in docker.yml and
-  # helm.yml; docs/ci-release.md, "The nightly run").
+  # A red nightly run of main or of a release line opens one issue per branch, or comments on it while it is open; a
+  # person closes it (a run started by hand on another branch opens none). A red nightly run of a release line
+  # refuses a v* tag on its commit until a triage verdict names it; another run started by hand never clears it
+  # (release_policy.py nightly, in docker.yml and helm.yml).
   nightly-issue:
     name: nightly-issue
-    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && needs.test-gate.result != 'success'
+    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) && needs.test-gate.result != 'success'
     needs: test-gate
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -453,15 +475,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TITLE: "test: the nightly run of main fails"
+          TITLE: "test: the nightly run of ${{ github.ref_name }} fails"
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           RUN_ID: ${{ github.run_id }}
         shell: bash
         run: |
           set -euo pipefail
-          body="The nightly run ${RUN_ID} of \`main\` failed: ${RUN_URL} (commit ${GITHUB_SHA}). The job summary of \`test-gate\` names the failed job.
+          body="The nightly run ${RUN_ID} of \`${GITHUB_REF_NAME}\` failed: ${RUN_URL} (commit ${GITHUB_SHA}). The job summary of \`test-gate\` names the failed job.
 
-          A \`v*\` tag is refused until a maintainer has triaged this run and written, here or on the pull request of the fix, a comment with a line \`triage-verdict: ${RUN_ID} <what it was and why the tag may go on>\`, or until a newer scheduled nightly run is green. A run started by hand never clears a red one: a failed test is a finding, never a rerun (docs/ci-release.md, \"The nightly run\")."
+          A maintainer triages this run and writes, here or on the pull request of the fix, a comment with a line \`triage-verdict: ${RUN_ID} <what it was and why the tag may go on>\`. On a release line a \`v*\` tag on this commit is refused until that comment exists. A run started by hand never clears a red one: a failed test is a finding, never a rerun (docs/ci-release.md, \"The nightly run\")."
           number="$(gh issue list --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number // empty')"
           if [ -n "$number" ]; then
             gh issue comment "$number" --body "$body"

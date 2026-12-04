@@ -19,7 +19,7 @@ on:
   push:
     tags: ["charts-mirror-v*"]
   pull_request:
-    branches: [main]
+    branches: [main, "release/**"]
     paths:
       - "deploy/platform/charts-mirror.yaml"
       - "deploy/platform/platform-bom.yaml"

@@ -1,8 +1,9 @@
 name: docker
 
 # Publishes the ProxCloud images (api, web, admin, sandbox-proxy, sandbox-runtime) to GitHub Container Registry (ghcr.io):
-#   push to main   -> tag `dev-<short-sha>` (only when image sources changed; a
-#                     docs/README/CHANGELOG/chart-only push is skipped)
+#   push to main or to a release line (release/vX.Y)
+#                  -> tag `dev-<short-sha>` (only when image sources changed; a
+#                     docs/README/CHANGELOG/chart-only push is skipped; the first push of a new branch builds)
 #   push a git tag -> that tag name (e.g. v1.2.3) — always builds
 #   pull request   -> build only, no push — only the images whose sources the pull request
 #                     changes (.github/scripts/ci_changes.py; docs/ci-release.md, "What runs when")
@@ -23,11 +24,14 @@ name: docker
 # GitHub's auto-generated commit list. Stable vX.Y.Z releases become latest;
 # vX.Y.Z-rc.N releases are explicitly prerelease/non-latest. Other tags fail closed.
 #
-# On a `v*` tag the `bom-verify` job first runs .github/scripts/bom_verify.py --release: no image is built or
+# On a `v*` tag the `bom-verify` job first asks where the tag sits (release_policy.py line): vX.Y.Z and vX.Y.Z-rc.N
+# are tagged on release/vX.Y, and the BOM of the tagged commit names the tag's version; a tag anywhere else builds
+# and publishes nothing. Then it runs .github/scripts/bom_verify.py --release: no image is built or
 # pushed, and no GitHub Release is created, when the platform BOM is still `-dev`, holds a `pending` digest or a
 # `0.0.0+` version, or pins a digest the registry no longer serves. The previous BOMs the images embed
-# (deploy/platform/previous/) are compared the same way. The same job refuses the tag while the newest nightly run
-# of test.yml is red and no triage verdict names it (release_policy.py nightly).
+# (deploy/platform/previous/) are compared the same way. The same job refuses the tag unless a nightly run of
+# test.yml was started by hand on the release line at the tagged commit, and while one of them is red and no triage
+# verdict names it (release_policy.py nightly).
 #
 # The required check is docker-gate: every job of this file, judged by ci_changes.py gate.
 #
@@ -37,11 +41,13 @@ on:
   push:
     branches:
       - main
+      - "release/**"
     tags:
       - "v*"
   pull_request:
     branches:
       - main
+      - "release/**"
   merge_group:
     types: [checks_requested]
   # Manual: build + PUSH an on-demand image from any branch (e.g. a PR branch) so it can be
@@ -118,11 +124,18 @@ jobs:
       issues: read
       pull-requests: read
     steps:
+      # Full history: the tag gate below asks whether the tagged commit is on origin/release/vX.Y.
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Unit tests (no network)
         run: python3 -m unittest discover -s .github/scripts/tests -p test_bom_verify.py -v
+      # Before any build: a release is tagged on the release line of its version (vX.Y.Z and vX.Y.Z-rc.N on
+      # release/vX.Y), and the BOM of the tagged commit names the tag's version.
+      - name: Release gate - the tag is on its release line and names the BOM's release
+        if: github.ref_type == 'tag'
+        run: python3 .github/scripts/release_policy.py line
       - name: Release gate - the BOM is pinned and every pin matches the registries
         if: github.ref_type == 'tag'
         run: python3 .github/scripts/bom_verify.py --release
@@ -133,7 +146,7 @@ jobs:
             echo "== $bom"
             python3 .github/scripts/bom_verify.py --release --bom "$bom"
           done
-      - name: Release gate - the newest nightly run is green or has a triage verdict
+      - name: Release gate - the nightly runs of the release line at the tagged commit are green or have a triage verdict
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
