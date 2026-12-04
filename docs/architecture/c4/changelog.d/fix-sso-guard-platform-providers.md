@@ -8,8 +8,8 @@
 - Per-org SSO component (`internal/platform/sso/guard.go`): behaviour change. `Guard` asks the realm about an alias
   that is no organization's (`realmProvider`: `GET identity-provider/instances/{alias}` through the existing Keycloak
   Admin API client and service account, one answer kept a minute, three seconds at most). It is the guard's first
-  call to Keycloak on the request path; the relation API to Keycloak Admin API already existed. Turned off in
-  Keycloak, or no answer: refused.
+  call to Keycloak on the request path; the relation API to Keycloak Admin API already existed. Turned off or
+  deleted in Keycloak, or no answer: refused.
 - `internal/platform/user/user.go`: `users.ssoAlias` holds only an alias in the product's `org-` namespace
   (`OrgIdPPrefix`, `OrgAlias`); a stored alias of another kind reads as no binding.
 

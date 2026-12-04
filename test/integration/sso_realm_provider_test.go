@@ -33,8 +33,8 @@ func (e *ssoEnv) realmProvider(alias string, on bool) {
 // A session through a provider the operator added to the realm is a session of nobody's
 // organization. Next to organization SSO it is judged like a password session: it passes unless an
 // enforcing organization covers the person, it never opens an account an organization's provider
-// made, and it never becomes a binding. A provider the operator turned off is refused with and
-// without organization providers; an alias the realm does not hold stays refused next to one.
+// made, and it never becomes a binding. A provider the operator turned off, and an alias the realm
+// does not hold (a provider the operator deleted), are refused with and without organization providers.
 func TestSSOGuardRealmLevelProviders(t *testing.T) {
 	e := newSSOEnv(t)
 	ctx := context.Background()
@@ -55,7 +55,7 @@ func TestSSOGuardRealmLevelProviders(t *testing.T) {
 	// No organization has SSO yet.
 	check("no organization provider: realm-level provider", brokered("g0", "google", "g0@mail.test"), "")
 	check("no organization provider: turned-off realm-level provider", brokered("m0", "microsoft", "m0@mail.test"), sso.RefusedIdPDisabled)
-	check("no organization provider: alias the realm does not hold (unchanged)", brokered("x0", "gitlab", "x0@mail.test"), "")
+	check("no organization provider: alias the realm does not hold", brokered("x0", "gitlab", "x0@mail.test"), sso.RefusedIdPDisabled)
 
 	open, strict := e.org(t, "Open", "open-owner"), e.org(t, "Strict", "strict-owner")
 	e.verified(t, open, "open.test")

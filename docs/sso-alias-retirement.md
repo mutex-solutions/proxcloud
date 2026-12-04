@@ -25,7 +25,7 @@ Organization role manager -> DELETE organization SSO
 
 Retained brokered session -> API authentication -> SSO Guard
   -> primary-backed rule snapshot -> exact retired alias? refuse sso_idp_disabled
-  -> alias of no organization: ask the realm; a provider the operator turned off? refuse sso_idp_disabled
+  -> alias of no organization: ask the realm; a provider the operator turned off or deleted? refuse sso_idp_disabled
   -> only then consider no-org-providers fast path and existing domain/binding policy
 ```
 

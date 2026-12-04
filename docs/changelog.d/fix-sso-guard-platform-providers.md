@@ -6,11 +6,17 @@
   installation that already has such providers:
   - **An organization has SSO:** their sessions were refused (`sso_idp_disabled`, "Your organization's single sign-on
     is turned off") and are now accepted. A person refused before gets their ProxCloud user at the next sign-in.
-  - **No organization has SSO:** their sessions were accepted unchecked and still are, with two differences. A
+  - **No organization has SSO:** their sessions were accepted unchecked and still are, with three differences. A
     provider you turn off in Keycloak now loses its signed-in sessions within a minute, where they lasted until they
-    ran out. And when the API cannot read the Keycloak Admin API (a wrong `auth.sso.clientSecret`, an Admin API the API
-    cannot reach), these sessions are answered `sso_unavailable`: after the upgrade, sign in once through such a
-    provider, and look for `sso: reading the realm's identity provider` in the API log if it is refused.
+    ran out. So does a provider you delete: a session that names an alias the realm does not hold is refused
+    (`sso_idp_disabled`), where it was accepted. That includes an Admin API path that answers 404 to the API (a proxy
+    that hides `/admin`): every such session is then refused. And when the API cannot read the Keycloak Admin API (a
+    wrong `auth.sso.clientSecret`, an Admin API the API cannot reach), these sessions are answered `sso_unavailable`:
+    after the upgrade, sign in once through such a provider, and look for
+    `sso: reading the realm's identity provider` in the API log if it is refused.
+  - **What turning off or deleting a provider does not end:** API tokens its accounts made (they work until their
+    owner deletes them or they expire), and, while no organization has SSO, an MCP client's token without the
+    `proxcloud-sso` scope on `/mcp` (sign those people out in Keycloak).
   - **Enforcement reaches these sessions:** a person whose address is in a verified domain of an organization that
     enforces SSO is refused (`sso_required`), as with a password. A session on an account that an organization's
     provider created is refused (`sso_idp_mismatch`), whether that organization enforces or not.
@@ -34,8 +40,8 @@
   Keycloak Admin API, kept a minute) and judges an enabled provider's session like a password session: no domain
   gate, enforcement as for a password (`sso_required` for a person an enforcing organization covers, break-glass
   owners exempt), and `sso_idp_mismatch` on an account bound to an organization's provider, enforcing or not. A
-  provider turned off in Keycloak is refused with and without organization providers; an alias the realm does not
-  hold stays refused next to one; an alias in the product's `org-` namespace is never looked up and never accepted
+  provider turned off in Keycloak, and an alias the realm does not hold (a deleted provider), are refused with and
+  without organization providers; an alias in the product's `org-` namespace is never looked up and never accepted
   this way, so an organization's provider that a replica does not know yet cannot escape the verified-domain rule.
   Such a session binds no account (`users.ssoAlias` holds only an organization's alias) and joins nothing at first
   sign-in, also with an address in the verified domain of an organization that adds people on first sign-in. Whether

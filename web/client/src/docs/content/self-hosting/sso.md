@@ -129,7 +129,10 @@ An identity provider you add to the customer realm yourself (Google, Microsoft, 
 
 The button is on Keycloak's sign-in page. The portal's page leads there with **Sign in with a password**, and with **Continue** for an address whose domain has no organization SSO.
 
-To stop a provider, turn it off or delete it in Keycloak. ProxCloud refuses its sessions within a minute, the ones already signed in included.
+To stop a provider, turn it off or delete it in Keycloak. ProxCloud refuses its sessions within a minute, the ones already signed in included, with and without organization SSO. That ends sessions, and only those that name the provider. It does not end:
+
+- **API tokens these accounts made.** A token acts as its owner and names no provider. It works until its owner deletes it on the account page or it expires.
+- **On an installation where no organization has SSO: an MCP client's token without the `proxcloud-sso` scope.** Such a token does not say which provider the session came through, and with no organization SSO it is accepted on `/mcp` as long as Keycloak renews it. Sign these people out in Keycloak (the user's **Sessions** tab) to end it. Next to organization SSO such a token is refused (`sso_scope_missing`).
 
 ### What such a session may and may not do
 
@@ -140,8 +143,8 @@ ProxCloud treats it like a password sign-in, on every request:
 - **It never opens an account an organization's provider created.** Such an account is bound to that provider. A session through a provider for everybody that was linked to it later is refused (`sso_idp_mismatch`), whether the organization enforces SSO or not. Otherwise a person removed at the organization's provider would keep a way in.
 - **It joins nothing.** The first sign-in creates the ProxCloud user and nothing else: no organization and no project, also when the address is in a domain an organization verified and that organization adds people on first sign-in. Membership comes from an invitation the person accepts, from you, or from a first sign-in through the organization's own provider.
 - **It binds nothing.** The account is not tied to this provider. The organization that owns the domain of the account's address can still take the account over with a first sign-in through its own provider, and from then on rule three applies.
-- **Turned off means refused**, with `sso_idp_disabled`, also on an installation where no organization has SSO.
-- **An alias the realm does not hold is refused** as soon as one organization has SSO. So is any alias that starts with `org-` and is not an organization's.
+- **Turned off or deleted means refused**, with `sso_idp_disabled`, also on an installation where no organization has SSO. An alias the realm does not hold is a deleted provider.
+- **An alias that starts with `org-` and is not an organization's is refused** as soon as one organization has SSO.
 
 If the API cannot reach the Keycloak Admin API, it cannot tell these providers from unknown ones. Their sessions are then refused with `sso_unavailable` until it can. Password sessions, organization SSO and API tokens do not depend on that call.
 
