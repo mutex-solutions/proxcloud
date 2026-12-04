@@ -460,6 +460,50 @@ func TestFunctionNotOfferedKeys(t *testing.T) {
 	}
 }
 
+// A key the route does not take is refused by its name, in whatever case the decoder would have taken it, and so is
+// a key written twice; the later-phase keys stay notOffered's. A key that is no short identifier is refused without
+// being repeated. functionKeys is read off function.Spec.
+func TestFunctionBodyKeys(t *testing.T) {
+	long := strings.Repeat("x", 41)
+	for body, want := range map[string]string{
+		`{"name":"api","image":"nginx:1","hostname":"shop.example.com"}`: "hostname: unknown field",
+		`{"name":"api","image":"nginx:1","repository":"acme/api"}`:       "repository: unknown field",
+		`{"name":"api","image":"nginx:1","publicEndpoint":true}`:         "publicEndpoint: unknown field",
+		`{"name":"api","image":"nginx:1","gpus":1}`:                      "gpus: unknown field",
+		`{"hostname":null}`:                            "hostname: unknown field",
+		`{"Port":0}`:                                   "Port: unknown field",
+		`{"deploymentId":"d1"}`:                        "deploymentId: unknown field",
+		`{"projectId":"p2"}`:                           "projectId: unknown field",
+		`{"` + long + `":1}`:                           "unknown field",
+		`{"a key, \"quoted\"":1}`:                      "unknown field",
+		`{"port":0,"port":null}`:                       "port: field written twice",
+		`{"env":{"A":"1"},"image":"nginx:1","env":{}}`: "env: field written twice",
+		`{"` + long + `":1,"` + long + `":2}`:          "field written twice",
+		`{"name":"api","image":"nginx:1","secrets":{"hostname":"x","A":"1"},"env":{"A":"1","A":"2"},"registryAuth":null,"exposure":"private","gpu":null}`:                                      "",
+		`{"secretNames":["A"],"secretsVersion":"v","command":["a"],"args":[],"minInstances":0,"idleSeconds":60,"maxInstances":1,"concurrency":1,"cpuMillis":250,"memoryMi":256,"source":null}`: "",
+		`{"domains":null,"publicRateLimit":null}`: "",
+		` {} `: "",
+		`null`: "",
+	} {
+		var given map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(body), &given); err != nil {
+			t.Fatal(err)
+		}
+		err := checkKeys([]byte(body), given, functionKeys)
+		var herr *httpx.HTTPError
+		if want == "" && err != nil || want != "" && !(errors.As(err, &herr) && herr.Status == http.StatusBadRequest && herr.Msg == want) {
+			t.Errorf("%s: %v, want %q", body, err, want)
+		}
+	}
+	for body, refused := range map[string]bool{`{"deploymentId":"d1","registryAuth":null}`: false, `{"deploymentId":"d1","image":"nginx:2"}`: true} {
+		var given map[string]json.RawMessage
+		_ = json.Unmarshal([]byte(body), &given)
+		if err := checkKeys([]byte(body), given, rollbackKeys); (err != nil) != refused {
+			t.Errorf("rollback %s: %v", body, err)
+		}
+	}
+}
+
 // What a function holds of its project's quota is reserved: every instance it may run, at its size.
 func TestFunctionHold(t *testing.T) {
 	for _, tc := range []struct {
