@@ -1008,6 +1008,12 @@ is, with what its drill found.
 - A managed database has no maximum CPU, memory or storage unless the operator sets one (#661). Set
   `config.database.limits` (`maxCpu`, `maxMemoryGiB`, `maxStorageGiB`) on the database provider. Default maximums come
   in v0.15.0.
+- A server created with `egressPolicy: deny` can read `egressPolicy: allow`, without `egressEnforced`, when a sync ran
+  while it was being built (#690). Its outbound traffic stays filtered on Proxmox, but the sync no longer checks or
+  repairs that server's filter, and an outbound rule's "enforced on N servers" does not count it. After a create with
+  deny, read the server: if it says `allow`, send `SET_EGRESS_POLICY` with `deny` once more and check `egressEnforced:
+  true`. Read from the code of this release, not seen on a lab: the drill created one server with deny and it kept
+  reading deny. Fixed in v0.14.1.
 - **One failed upload of a server's seed disk blocks server creation.**
   - The VM id that create used keeps an "unknown" seed record. Every later create that needs a seed and gets that id
     answers `502`, and Proxmox hands out the lowest free id, so that means every such create.
