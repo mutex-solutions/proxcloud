@@ -1,6 +1,6 @@
 ### Added
 
-- **OS templates: Omarchy, experimental** (`images/build.py`, `images/packer/iso/`,
+- **OS templates: Omarchy, experimental** (#676; `images/build.py`, `images/packer/iso/`,
   `.github/workflows/vm-templates.yml`, [images/README.md](images/README.md)). The catalog slug `omarchy` is a
   desktop: Omarchy has no server edition and no cloud image. It is built in a second mode of the same builder: the
   official 4.5.0 release ISO, with its SHA256 pinned, installs itself from a `cidata` drive (upstream's unattended

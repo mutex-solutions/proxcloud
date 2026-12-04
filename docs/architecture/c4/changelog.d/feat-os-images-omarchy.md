@@ -1,4 +1,4 @@
-## 2026-12-04: the VM template pipeline can install an OS from its release ISO (Omarchy, no new element)
+## 2026-12-04: the VM template pipeline can install an OS from its release ISO (#676, Omarchy, no new element)
 
 **What changed:** no container or relation. The container "VM template pipeline" (`images/build.py`) gained a
 second way to make the template VM, selected by one key of a catalog entry (`"iso": True`):
