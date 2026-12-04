@@ -1158,7 +1158,12 @@ would add usage with a 409: every create, an object upload, new or rotated S3 ke
 snapshots, backups and objects. S3 keys already issued keep working against the object store itself until the project is
 deleted.
 
-**A negative balance alone refuses nothing.** No create reads the balance. What refuses a create is the project's status
+**A negative balance alone refuses no create.** No create reads the balance. Three requests do read it, and are refused below
+zero with the profile `ACTIVE` and nothing suspended: the owner's delete of the profile (409, the paragraph on the delete above),
+and the two that change who pays for a project, `POST /api/v1/project/{id}/billing/{billingProfileId}` and
+`PUT /api/v1/project/{id}/organization` (400 "The billing profile is not valid for changing." when the profile the project
+leaves or the one it would move to reads below zero; `profileValidForChanging`, `internal/platform/project/handler.go`). A
+project cannot leave a profile in debt this way. What refuses a create is the project's status
 (`refuseNewUsage`, on every cloud create: servers, Kubernetes clusters, managed databases, sandboxes and functions alike), and
 billing holds a project `DISABLED` only while the profile that pays for it is not `ACTIVE`: suspended, or not active yet (a
 project created under a `NEW` profile, or moved to one or to an organization with none, see below). Under an `ACTIVE` profile

@@ -5,7 +5,9 @@
   `internal/platform/mcp/tools_client.go`; texts only, no API change). No create reads the balance: a create is refused
   through a suspension of the billing profile, which is the operator's policy and is off until the operator turns
   automatic suspension on. `docs/billing.md` (section 10) says so, with the `BALANCE` policy that stops a profile at
-  zero and the 30 minutes a pass can take; the customer docs page on billing gains "What a negative balance means";
+  zero and the 30 minutes a pass can take, and names the three requests that do read the balance and are refused
+  below zero (the owner's delete of the profile, and a project's change of billing profile or of organization); the
+  customer docs page on billing gains "What a negative balance means";
   the MCP tool `get_project_cost` says it in one sentence. `docs/auth.md` now lists what the built-in `MEMBER` role
   reads of billing (the organization's profile, balance, bills and payment history, also for projects they are not a
   member of, and no change of any), that under a custom role without the `billing_profile:*` patterns the bill,
