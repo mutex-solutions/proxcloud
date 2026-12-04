@@ -1,0 +1,14 @@
+### Changed
+
+- **Billing: the docs and the cost tool say what a negative balance does, and what a `MEMBER` reads** (#685, refs #660,
+  `docs/billing.md`, `docs/auth.md`, `web/client/src/docs/content/concepts/billing-and-metering.md`,
+  `internal/platform/mcp/tools_client.go`; texts only, no API change). No create reads the balance: a create is refused
+  through a suspension of the billing profile, which is the operator's policy and is off until the operator turns
+  automatic suspension on. `docs/billing.md` (section 10) says so, with the `BALANCE` policy that stops a profile at
+  zero and the 30 minutes a pass can take; the customer docs page on billing gains "What a negative balance means";
+  the MCP tool `get_project_cost` says it in one sentence. `docs/auth.md` now lists what the built-in `MEMBER` role
+  reads of billing (the organization's profile, balance, bills and payment history, also for projects they are not a
+  member of, and no change of any), that a custom role without the `billing_profile:*` patterns withholds it, and the
+  two reads such a role does not withhold: `cost-info` and search for a project `OWNER`, and the project's billing
+  summary (`GET /project/{id}/billing`), which every member of the project can read. The same file now calls
+  `/openapi.json` what it is: a stub with no paths, and the liveness target.
