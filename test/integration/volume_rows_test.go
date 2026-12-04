@@ -39,6 +39,7 @@ import (
 type rowsPVE struct {
 	mu        sync.Mutex
 	vms       map[int]map[string]string
+	foreign   int               // a VM of another project's pool (pc-p2) in the cluster's list; 0: none
 	snap      map[string]string // the config a rollback of VM 101 brings back
 	moveTo    string
 	moveFails bool
@@ -71,6 +72,9 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 			data([]map[string]any{{"type": "storage", "storage": "local-zfs", "node": "pve1", "status": "available", "maxdisk": 1 << 40, "disk": 0}})
 		case path == "/cluster/resources":
 			out := []map[string]any{}
+			if f.foreign != 0 {
+				out = append(out, map[string]any{"id": "qemu/" + strconv.Itoa(f.foreign), "type": "qemu", "vmid": f.foreign, "node": "pve1", "pool": "pc-p2", "status": "stopped"})
+			}
 			for _, id := range ids {
 				out = append(out, map[string]any{"id": "qemu/" + strconv.Itoa(id), "type": "qemu", "vmid": id, "name": "srv" + strconv.Itoa(id), "node": "pve1",
 					"pool": "pc-p1", "status": "stopped", "maxcpu": 1, "maxmem": 1 << 30, "maxdisk": 10 << 30, "tags": f.vms[id]["tags"]})

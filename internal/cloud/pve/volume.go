@@ -379,8 +379,8 @@ func (s *Service) AttachVolume(ctx context.Context, projectID string, vmid int, 
 	if err != nil {
 		return "", err
 	}
-	if target == nil {
-		return "", conflictf("Server %s not found", targetServerExtID)
+	if target == nil { // no VM has that vmid: the answer of a VM in another pool
+		return "", fmt.Errorf("%w: server %s", ErrNotInProject, targetServerExtID)
 	}
 	if err := refuseAppliance(target); err != nil {
 		return "", err

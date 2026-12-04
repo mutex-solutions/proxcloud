@@ -427,7 +427,10 @@ active / total / avail. A node outside the storage's `nodes` list is ignored and
 - **Volumes.** Add-volume checks free space on the server's node (409, nothing
   written). A detached disk attaches only to a server on its VM's node: PVE's disk
   reassign requires both VMs on one node, even on shared storage (else 409);
-  `LIST_ATTACH_TARGETS` returns the eligible servers. An attach to another server gives the disk a new
+  `LIST_ATTACH_TARGETS` returns the eligible servers. An attach that names a server of another project, or one
+  that does not exist, gets one answer, 404 "Server not found", as a volume created on such a server does; a
+  server of the project that cannot be used for another reason keeps its own answer. An attach to another server
+  gives the disk a new
   volid; its VOLUME row follows it and keeps its id, the name the tenant gave it, its creation date and its
   bill item (before v0.8.1 the row was archived and a new one made: the volume lost its name and its charge
   was split). An attach that answers an error after the disk moved (a task wait that ran out) is followed
