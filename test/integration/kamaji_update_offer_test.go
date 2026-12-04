@@ -300,4 +300,13 @@ func TestClusterUpdateOfferedForTheControllerImage(t *testing.T) {
 	if _, offered = tenant(); len(offered) != 0 {
 		t.Errorf("offered after bump all: %v", offered)
 	}
+
+	// 4. A cluster gone from the management cluster: the read's refresh archives its row, and the read answers 404
+	// like a read of any missing resource. It used to answer 200 with the row it had just archived.
+	kube.mu.Lock()
+	delete(kube.apps, "pc-c-plain")
+	kube.mu.Unlock()
+	if code, body = call(owner, http.MethodGet, "/project/p1/cloud/"+rows["pc-c-plain"].id, ""); code != http.StatusNotFound {
+		t.Errorf("the read of a cluster gone from the management cluster: %d %s", code, body)
+	}
 }

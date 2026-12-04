@@ -313,7 +313,12 @@ func (h *Handler) cloudGet(w http.ResponseWriter, r *http.Request) {
 			// The list's read-through: without it the row is as old as the last services sync, and a node group
 			// change shows up to 15 minutes late.
 			h.refreshKamajiClusters(r.Context(), proj)
-			if fresh, ferr := h.cloud.FindByID(r.Context(), cr.ID); ferr == nil && fresh != nil {
+			if fresh, ferr := h.cloud.FindByID(r.Context(), cr.ID); ferr == nil {
+				// No row: the refresh found the cluster gone and archived it. A failed re-read keeps the cached row.
+				if fresh == nil {
+					h.fail(w, httpx.NotFound("Resource not found"))
+					return
+				}
 				cr = fresh
 			}
 		}
