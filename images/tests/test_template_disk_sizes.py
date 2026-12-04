@@ -36,9 +36,14 @@ class TemplateDiskSizeTests(unittest.TestCase):
     def test_one_size_per_variant_plus_the_legacy_20_gib(self):
         self.assertEqual(vm_sanitize.VIRTUAL_BYTES, {"os": (5 << 30, 6 << 30, LEGACY), "kubernetes": (8 << 30, LEGACY)})
         self.assertEqual(build.DEFAULT_BUILD_DISK_GIB << 30, vm_sanitize.VIRTUAL_BYTES["os"][0])
-        # A per-OS build size the sanitizer does not accept would build templates that can never be exported.
-        self.assertEqual({build.build_disk_gib(o) << 30 for o in build.IMAGES} | {LEGACY},
+        # A per-OS build size the sanitizer does not accept would build templates that can never be exported. Of the
+        # slugs with no export at all, the desktop ones use the legacy size; the ISO-installed one has a size of its own.
+        self.assertEqual({build.build_disk_gib(o) << 30 for o in vm_sanitize.OS} | {LEGACY},
                          set(vm_sanitize.VIRTUAL_BYTES["os"]))
+        self.assertTrue(set(vm_sanitize.OS) <= set(build.IMAGES))
+        self.assertEqual({o: build.build_disk_gib(o) for o in build.IMAGES
+                          if build.build_disk_gib(o) << 30 not in vm_sanitize.VIRTUAL_BYTES["os"]}, {"omarchy": 40})
+        self.assertNotIn("omarchy", vm_sanitize.OS)
         self.assertTrue(set(build.BUILD_DISK_GIB_BY_OS) <= set(build.IMAGES))
         self.assertEqual(k8s_config.K8S_BUILD_DISK_GIB << 30, vm_sanitize.VIRTUAL_BYTES["kubernetes"][0])
         self.assertEqual(k8s_copy_policy.VIRTUAL_BYTES, vm_sanitize.VIRTUAL_BYTES["kubernetes"])
@@ -91,6 +96,12 @@ class TemplateDiskSizeTests(unittest.TestCase):
         self.assertRegex(arch, r"(?m)^df -Pk /\npacman -Syu --noconfirm\npacman -S .*\ndf -Pk /$")
         # `cipassword` alone must log in: the build stops when password SSH is still off, whatever turned it off.
         self.assertRegex(arch, r"(?m)^sshd -T \| grep -qix 'passwordauthentication yes'$")
+        # Omarchy: the three contract packages and nothing else from pacman (a direct system upgrade is refused by
+        # the system itself), and the same password-login gate.
+        omarchy = scripts["base-omarchy.sh"]
+        self.assertRegex(omarchy, r"(?m)^df -Pk /\npacman -S --noconfirm --needed qemu-guest-agent cloud-init cloud-guest-utils\ndf -Pk /$")
+        self.assertEqual(re.findall(r"(?m)^pacman -S\S*", omarchy), ["pacman -S"])
+        self.assertRegex(omarchy, r"(?m)^sshd -T \| grep -qix 'passwordauthentication yes'$")
         cleanup = scripts["cleanup.sh"]
         self.assertRegex(cleanup, r"(?m)^if command -v apt-get >/dev/null; then\n  apt-get -y -qq autoremove --purge\n"
                                   r"  apt-get clean\n  rm -rf /var/lib/apt/lists/\*\nelse\n(?:  #.*\n)*"

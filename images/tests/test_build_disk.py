@@ -152,8 +152,12 @@ class DiskFloorTests(unittest.TestCase):
     def test_every_os_floor_readback_precedes_template_and_packer(self):
         self.assertEqual(build.DEFAULT_BUILD_DISK_GIB, 5)  # Owner decision 2026-11-14; it was 20.
         self.assertEqual(set(build.IMAGES), {"debian-12", "debian-13", "ubuntu-2404", "ubuntu-2604",
-                                             "debian-13-desktop", "cachyos", "cachyos-desktop"})
+                                             "debian-13-desktop", "cachyos", "cachyos-desktop", "omarchy"})
+        # An OS installed from its ISO has no vendor-image base to grow: Packer makes its disk (test_build_network.py).
+        self.assertEqual({o for o, image in build.IMAGES.items() if image.get("iso")}, {"omarchy"})
         for os_slug in build.IMAGES:
+            if build.IMAGES[os_slug].get("iso"):
+                continue
             with self.subTest(os=os_slug):
                 pve = FakePVE(floor="%dG" % build.build_disk_gib(os_slug))
                 self.run_build(pve, os_slug)
@@ -217,10 +221,10 @@ class DiskFloorTests(unittest.TestCase):
     def test_ubuntu_2604_gets_six_gib_a_desktop_twenty_and_the_other_os_five(self):
         """Ubuntu 26.04 has a separate /boot: at 5 GiB its first lab build had under 1 GiB free after the upgrade.
         A desktop slug gets 20 GiB: room for the desktop, and no server from it on a 10 GiB flavor."""
-        self.assertEqual(build.BUILD_DISK_GIB_BY_OS, {"ubuntu-2604": 6, "debian-13-desktop": 20, "cachyos-desktop": 20})
+        self.assertEqual(build.BUILD_DISK_GIB_BY_OS, {"ubuntu-2604": 6, "debian-13-desktop": 20, "cachyos-desktop": 20, "omarchy": 40})
         self.assertEqual({o: build.build_disk_gib(o) for o in build.IMAGES},
                          {"debian-12": 5, "debian-13": 5, "ubuntu-2404": 5, "ubuntu-2604": 6,
-                          "debian-13-desktop": 20, "cachyos": 5, "cachyos-desktop": 20})
+                          "debian-13-desktop": 20, "cachyos": 5, "cachyos-desktop": 20, "omarchy": 40})
         for size, resized in (("3584M", True), ("5G", True), ("6143M", True), ("6G", False), ("20G", False)):
             with self.subTest(size=size):
                 pve = FakePVE(size=size, floor="6G")
