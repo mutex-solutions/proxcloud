@@ -8,12 +8,13 @@
   and pool capacity`; the reasons never carry a Kubernetes message. A 503 after about 120 s is the default budget for
   finding a node (`config.sandbox.startup.schedulingSeconds`): the sandbox machines had no room for the size asked.
   The status is unchanged, the failed sandbox is removed as before and was never billed, and a sandbox that disappears
-  while it starts still answers 404. The SDK-compatible create already named the phase; the other SDK-compatible calls
-  that wait for a sandbox to start share the mapping and name it too, with the same 503. Unit test
+  while it starts still answers 404. The SDK-compatible create already named the phase and is unchanged. Unit test
   `TestSandboxHTTPError`; not run on a lab.
 - **Sandboxes: a create that names no template says so** (#683, refs #665,
   `internal/platform/project/registry_runtime_pins.go`). It answered 400 "template not usable"; the message now adds
-  that a template name of 1 to 128 characters is required. Both creates, same status.
+  that a template name of 1 to 128 characters is required. Same status. The SDK-compatible create answers
+  `templateID is required` for an empty name as before, and gets the new sentence for a name longer than 128
+  characters.
 - **The MCP sandbox tools and the guide say what the API does** (#683, refs #665,
   `internal/platform/mcp/tools_client.go`, `docs/managed-sandbox.md`,
   `web/client/src/docs/content/api/sandboxes.md`). No behaviour changes.
