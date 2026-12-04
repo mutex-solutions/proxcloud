@@ -2,6 +2,11 @@ package sso
 
 import (
 	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -9,7 +14,8 @@ import (
 )
 
 // A cached snapshot is sufficient for these boundary decisions: no repository or user lookup is
-// needed for a retired alias or for the no-org-providers fast path.
+// needed for a retired alias, for a realm-level provider the operator turned off, or for the
+// no-org-providers fast path.
 func TestGuardRetiredAliasBeforeEmptyProviderShortcut(t *testing.T) {
 	const issuer = "https://id.test/realms/customers"
 	const retired = "org-0123456789ab"
@@ -27,13 +33,19 @@ func TestGuardRetiredAliasBeforeEmptyProviderShortcut(t *testing.T) {
 		{"native local with no providers", false, request(""), ""},
 		{"native local with another provider", true, request(""), ""},
 		{"operator-added social with no providers", false, request("github"), ""},
+		{"operator-added social turned off, no providers", false, request("gitlab"), RefusedIdPDisabled},
+		{"operator-added social turned off, another provider", true, request("gitlab"), RefusedIdPDisabled},
+		// No answer is seeded for these and there is no Keycloak here: the realm is never asked
+		// about a name in the product's namespace.
 		{"unknown org-shaped alias with no providers", false, request("org-fedcba987654"), ""},
 		{"not an alias prefix denylist", false, request(retired + "-social"), ""},
 		{"unauthenticated", false, nil, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &Service{opt: Options{MainIssuer: issuer}, seen: newTTLCache[bool](time.Hour)}
+			s := &Service{opt: Options{MainIssuer: issuer}, seen: newTTLCache[bool](time.Hour), realm: newTTLCache[int](time.Hour)}
+			s.realm.put("github", realmOn)
+			s.realm.put("gitlab", realmOff)
 			s.snap.cur = &snapshot{byAlias: map[string]*Provider{}, retired: map[string]struct{}{retired: {}}}
 			s.snap.load = time.Now()
 			if tc.other {
@@ -76,5 +88,70 @@ func TestGuardRetirementKeepsExistingExemptions(t *testing.T) {
 				t.Fatalf("Guard = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// The realm is the list of the providers for everybody: on, turned off, or not there. One answer
+// is kept for a minute, and an Admin API that does not answer refuses the session instead of
+// letting it through, with and without organization providers.
+func TestGuardAsksTheRealmAboutAnAliasThatIsNoOrganizations(t *testing.T) {
+	const issuer = "https://id.test/realms/r"
+	asked := map[string]int{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /realms/r/protocol/openid-connect/token", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"access_token":"tok","expires_in":300}`)
+	})
+	mux.HandleFunc("GET /admin/realms/r/identity-provider/instances/{alias}", func(w http.ResponseWriter, r *http.Request) {
+		alias := r.PathValue("alias")
+		asked[alias]++
+		switch alias {
+		case "google":
+			fmt.Fprint(w, `{"alias":"google","enabled":true}`)
+		case "microsoft":
+			fmt.Fprint(w, `{"alias":"microsoft","enabled":false}`)
+		case "broken":
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	kc, err := NewKCAdmin(issuer, srv.URL+"/realms/r", "c", "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{kc: kc, opt: Options{MainIssuer: issuer}, log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		seen: newTTLCache[bool](time.Hour), realm: newTTLCache[int](time.Minute)}
+	s.snap.cur = &snapshot{byAlias: map[string]*Provider{}}
+	s.snap.load = time.Now()
+	s.seen.put("person||"+actionLoginRefused+"|"+RefusedIdPDisabled, true)
+	guard := func(alias string) string {
+		return s.Guard(context.Background(), &httpx.RequestContext{Sub: "person", Issuer: issuer, Azp: "proxcloud-ui", IdP: alias, SSOScope: true})
+	}
+	for alias, want := range map[string]string{"google": "", "microsoft": RefusedIdPDisabled, "deleted": "", "org-222222222222": "", "broken": RefusedUnavailable} {
+		for range 2 {
+			if got := guard(alias); got != want {
+				t.Errorf("%s: Guard = %q, want %q", alias, got, want)
+			}
+		}
+	}
+	if asked["google"] != 1 || asked["microsoft"] != 1 || asked["deleted"] != 1 {
+		t.Errorf("an answer is asked for once a minute: %v", asked)
+	}
+	if asked["org-222222222222"] != 0 {
+		t.Errorf("the realm was asked about a name in the product's namespace: %v", asked)
+	}
+	if asked["broken"] != 2 {
+		t.Errorf("a failed read must not be kept as an answer: %v", asked)
+	}
+	// Next to an organization provider the Admin API's silence and a turned-off provider are refused
+	// alike, before any account is read (there is no database here).
+	s.snap.cur.byAlias["org-111111111111"] = &Provider{Alias: "org-111111111111", Protocol: protoOIDC, Enabled: true}
+	if got := guard("broken"); got != RefusedUnavailable {
+		t.Errorf("broken next to an organization provider: %q", got)
+	}
+	if got := guard("microsoft"); got != RefusedIdPDisabled {
+		t.Errorf("turned off next to an organization provider: %q", got)
 	}
 }
