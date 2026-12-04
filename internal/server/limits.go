@@ -167,9 +167,11 @@ func writeRateLimit(l *writeLimiter) func(http.Handler) http.Handler {
 			case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
 				if key := principalKey(r); key != "" {
 					if ok, wait := l.allow(key); !ok {
-						w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+						// Also in the message: an MCP tool call passes on the text of an answer, not its headers.
+						secs := strconv.Itoa(int(math.Ceil(wait.Seconds())))
+						w.Header().Set("Retry-After", secs)
 						httpx.Err(w, http.StatusTooManyRequests, http.StatusTooManyRequests,
-							"Too many requests: slow down and try again in a moment")
+							"Too many requests: slow down and try again in "+secs+" s")
 						return
 					}
 				}
