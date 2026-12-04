@@ -375,6 +375,32 @@ func TestSnapshotGuards(t *testing.T) {
 	}
 }
 
+// A delete that names no snapshot of the server is not found, and no DELETE reaches PVE: the task PVE starts for it
+// fails, which the API answered as a failing backend (502). The empty name and ".." are not validated on this action
+// and went into the request's path.
+func TestDeleteServerSnapshotMissingIsNotFound(t *testing.T) {
+	var writes []url.Values
+	var stopped []string
+	routes := rebuildRoutes(t, "running", `{"name":"current","parent":"s1"},{"name":"s1","snaptime":1}`, false, &writes, &stopped)
+	deletes := 0
+	for _, name := range []string{"gone", "", ".."} {
+		routes["DELETE /api2/json/nodes/pve1/qemu/101/snapshot/"+name] = func(w http.ResponseWriter, _ *http.Request) {
+			deletes++
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"errors":{"snapname":"snapshot does not exist"}}`)
+		}
+	}
+	_, c := fakePVE(t, routes)
+	s := &Service{C: c, PoolPrefix: "tp-"}
+	for _, name := range []string{"gone", "", ".."} {
+		var nf *NotFoundError
+		deletes = 0
+		if err := s.DeleteServerSnapshot(context.Background(), "p1", "101", name); !errors.As(err, &nf) || deletes != 0 {
+			t.Errorf("deleting the missing snapshot %q: want not found and no DELETE at PVE, got %v after %d", name, err, deletes)
+		}
+	}
+}
+
 func TestSubnetHolds(t *testing.T) {
 	for _, c := range []struct {
 		cidr, within string
