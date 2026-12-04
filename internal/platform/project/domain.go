@@ -136,9 +136,9 @@ func (p Project) MarshalJSON() ([]byte, error) {
 	})
 }
 
-// OwnerSub is who owns the project, for the customer's answers and the operator side alike: the first OWNER membership, else
-// the stored `owner`. That field is the creator, written once at create: no membership change updates it, so the fallback
-// can name somebody who is no longer a member (answerProject leaves such an owner out; the operator side keeps it).
+// OwnerSub is who owns the project: the first OWNER membership, else the stored `owner`, member or not. That field is the
+// creator, written once at create: no membership change updates it, so the fallback can name somebody who is no longer a
+// member. The caller decides whether that counts: answerProject leaves such an owner out, the operator side keeps it.
 func (p *Project) OwnerSub() string {
 	for _, m := range p.Memberships {
 		if m.Role == RoleOwner && m.Sub != "" {
