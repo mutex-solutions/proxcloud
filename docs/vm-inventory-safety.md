@@ -103,7 +103,9 @@ A held VMID keeps the row, and the warning says which:
 - `VM exists outside the expected pool`: the token sees the guest in another
   pool, and it has the row's SMBIOS UUID (the VM itself, moved), or the UUID of
   one of the two is unknown (a row from before UUIDs were stored, a container,
-  a locked config). Move the VM back, or reconcile its owner by hand.
+  a locked config). Move the VM back, or reconcile its owner by hand. A `VOLUME`
+  row with this warning whose VM nobody moved is a row written before v0.14.1
+  onto a reused VM number: see [billing.md](billing.md#volume-rows-that-hold-another-projects-disk-from-older-releases).
 - `a guest this token cannot see holds the VMID`, with the path: `/pool/<pool>`
   when the token cannot show propagated VM.Audit on the project pool (repair
   that grant), else `/vms/<id>`: the VM was moved out of the token's pools or

@@ -187,9 +187,20 @@ func externalIDLock(serviceID, externalID string) string {
 	return "cloudResource:" + serviceID + ":" + externalID
 }
 
+// ExternalIDHeldError: ChangeExternalID found the new id on a row of another project and changed nothing. Its text
+// names neither that project nor its row: the fields are for the operator's log, not for an answer.
+type ExternalIDHeldError struct{ ExternalID, ProjectID, RowID string }
+
+func (e *ExternalIDHeldError) Error() string {
+	return "cloud: a row of another project holds external id " + e.ExternalID
+}
+
 // ChangeExternalID follows a resource whose provider id changed, keeping the row and so its id. A row
 // a sync already made for the new id goes: it is the same resource seen too early. When the row itself
-// is gone (ErrRowGone) nothing changes, so the sync's row stays the one resource left.
+// is gone (ErrRowGone) nothing changes, so the sync's row stays the one resource left. A row of another
+// project under the new id is not this resource (on Proxmox a volid names a VM number, and a freed number
+// goes to the next VM of any project: it is the stale row of a destroyed disk). It stays, and so does res
+// (ExternalIDHeldError): two rows under one id would make every read by id take either.
 func (r *Repo) ChangeExternalID(ctx context.Context, res *CloudResource, externalID string) error {
 	return r.db.WithTx(ctx, func(tc context.Context) error {
 		// Without the lock an upsert of externalID running now does not see this row under it yet, and adds a second.
@@ -202,7 +213,17 @@ func (r *Repo) ChangeExternalID(ctx context.Context, res *CloudResource, externa
 		} else if !found {
 			return ErrRowGone
 		}
-		if _, err := r.resources.DeleteMany(tc, pgdoc.M{"externalId": externalID, "serviceId": res.ServiceID, "_id": pgdoc.M{"$ne": res.ID}}); err != nil {
+		under := pgdoc.M{"externalId": externalID, "serviceId": res.ServiceID, "_id": pgdoc.M{"$ne": res.ID}}
+		var held []CloudResource
+		if err := r.resources.Find(tc, under, &held); err != nil {
+			return err
+		}
+		for i := range held {
+			if held[i].ProjectID != cur.ProjectID {
+				return &ExternalIDHeldError{ExternalID: externalID, ProjectID: held[i].ProjectID, RowID: held[i].ID}
+			}
+		}
+		if _, err := r.resources.DeleteMany(tc, under); err != nil {
 			return err
 		}
 		now := time.Now().UTC()

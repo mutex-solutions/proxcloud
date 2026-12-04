@@ -86,6 +86,8 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 				members = append(members, map[string]any{"id": "qemu/" + strconv.Itoa(id), "type": "qemu", "vmid": id, "node": "pve1"})
 			}
 			data(map[string]any{"poolid": "pc-p1", "members": members})
+		case len(parts) == 2 && parts[0] == "pools": // the pool of another project: no VM
+			data(map[string]any{"poolid": parts[1], "members": []any{}})
 		case path == "/access/permissions":
 			data(map[string]any{r.URL.Query().Get("path"): map[string]int{"VM.Audit": 1, "Sys.Audit": 1}})
 		case path == "/storage":

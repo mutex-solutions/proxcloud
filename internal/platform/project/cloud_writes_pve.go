@@ -1607,7 +1607,13 @@ func (h *Handler) pveFollowVolume(ctx context.Context, ps *pve.Service, es *exte
 			break
 		}
 	}
-	if err != nil {
+	var held *cloud.ExternalIDHeldError
+	if errors.As(err, &held) {
+		// Expected on a reused VM number, and no failure of the move: the row stays on the old volid, the caller's
+		// reconcile archives it, and the volume gets a new row (no label, a new date) once the stale one is retired.
+		slog.Warn("volume move: the new id is held by a row of another project, the volume's row does not follow", "service", es.ID,
+			"project", proj.ID, "volume", cr.ExternalID, "externalId", held.ExternalID, "heldBy", held.ProjectID, "row", held.RowID)
+	} else if err != nil {
 		slog.Error("volume move: keep the volume's row", "project", proj.ID, "volume", cr.ExternalID, "err", err)
 	}
 	if cerr := h.cloud.MarkMoving(ctx, cr, nil); cerr != nil {
@@ -2383,12 +2389,22 @@ func pveCarryRowOnly(cached, fresh map[string]any) {
 }
 
 // pveUpsertRows saves freshly listed rows: a new one is billed from now, an existing one only
-// gets its data refreshed.
+// gets its data refreshed. A row another project holds under the id is not this project's to refresh: a volid names
+// a VM number, a freed number goes to the next VM of any project, and the row of the destroyed disk can still be on
+// record (a cluster worker scaled away is retired by its project's sync, not at once). That row stays as it is and
+// the fresh one is not written: the disk gets its row from this project's sync once the other project's sync has
+// retired the stale one. Writing onto it gave the other project this disk to read and to pay for.
 func (h *Handler) pveUpsertRows(ctx context.Context, es *externalservice.ExternalService, rows []cloud.CloudResource) {
 	now := time.Now().UTC()
 	for i := range rows {
 		rows[i].ServiceID = es.ID
-		if existing, _ := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, rows[i].ExternalID); existing == nil {
+		existing, _ := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, rows[i].ExternalID)
+		if existing != nil && rows[i].ProjectID != "" && existing.ProjectID != rows[i].ProjectID {
+			slog.Warn("cloud rows: the id is held by a row of another project, nothing is written", "service", es.ID, "type", rows[i].Type,
+				"externalId", rows[i].ExternalID, "project", rows[i].ProjectID, "heldBy", existing.ProjectID, "row", existing.ID)
+			continue
+		}
+		if existing == nil {
 			rows[i].CreatedAt, rows[i].UpdatedAt = &now, &now
 			_, _ = h.cloud.Upsert(ctx, &rows[i], pveCarryRowOnly)
 		} else {
