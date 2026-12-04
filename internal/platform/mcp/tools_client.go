@@ -255,7 +255,7 @@ var clientManagedTools = []toolDef{
 	listOf("list_databases", "List the project's managed databases with their status (refreshed on read).", "DATABASE_CLUSTER"),
 	{
 		name:   "create_database",
-		desc:   "Create a managed database. Engines, versions, replica choices and storage classes are on the database service in list_project_services. Use list_backups and create_backup on it afterwards.",
+		desc:   "Create a managed database. Engines, versions, replica choices and storage classes are on the database service in list_project_services. The name must be free in the project: a name another of its databases has, whatever its case and the spaces around it, is refused (409). Use list_backups and create_backup on it afterwards.",
 		method: "POST",
 		path:   "/api/v1/project/{id}/cloud",
 		params: []param{
