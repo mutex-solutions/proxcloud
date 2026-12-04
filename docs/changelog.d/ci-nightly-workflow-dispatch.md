@@ -1,6 +1,6 @@
 ### Changed
 
-- **The nightly run of `test.yml` can be started by hand** (#PRNUM, `.github/workflows/test.yml`,
+- **The nightly run of `test.yml` can be started by hand** (#652, `.github/workflows/test.yml`,
   `.github/scripts/release_policy.py`, `docs/ci-release.md`; no product code). GitHub never started the first scheduled
   slot (2026-12-03 19:41 UTC), so `release_policy.py nightly` refused every tag, v0.14.0-rc.1 included. `test.yml` now
   has a `workflow_dispatch` trigger without inputs, and such a run is the nightly run everywhere: every job,

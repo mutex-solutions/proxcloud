@@ -1,4 +1,4 @@
-## 2026-12-04: the nightly run can be started by hand (#PRNUM, CI only, no new element)
+## 2026-12-04: the nightly run can be started by hand (#652, CI only, no new element)
 
 **What changed:** no container, component, relation or behaviour of the product.
 
