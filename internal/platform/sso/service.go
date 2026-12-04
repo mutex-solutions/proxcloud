@@ -79,6 +79,7 @@ type Service struct {
 
 	snap     snapshotCache
 	seen     *ttlCache[bool] // de-duplicates audit events written from the request path
+	realm    *ttlCache[int]  // what the realm holds under an alias that is no organization's (realmProvider)
 	reserved []string
 }
 
@@ -101,6 +102,7 @@ func NewService(repo *Repo, kc *KCAdmin, crypt *textcrypt.Encryptor, orgs *org.R
 		projects: projects, log: log, opt: opt, fetch: newFetcher(opt.AllowInternal),
 		lookup:   lookup,
 		seen:     newTTLCache[bool](time.Hour),
+		realm:    newTTLCache[int](snapshotTTL),
 		reserved: reserved,
 	}
 }
@@ -131,7 +133,7 @@ func ReservedFromURLs(urls ...string) []string {
 func newAlias() string {
 	b := make([]byte, 6)
 	_, _ = rand.Read(b)
-	return "org-" + hex.EncodeToString(b)
+	return user.OrgIdPPrefix + hex.EncodeToString(b)
 }
 
 func newToken() string {

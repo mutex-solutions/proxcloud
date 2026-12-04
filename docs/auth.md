@@ -229,6 +229,36 @@ address who never signed in through the IdP therefore keeps password sign-in and
 tokens; an organization that wants every member behind its IdP gives them addresses in
 a verified domain or has them sign in through the IdP once.
 
+**Providers of the realm** (`realmProvider` in `guard.go`). The `idp` claim names
+whatever provider the Keycloak session came through, and the operator may add
+providers to the customer realm for everybody (Google, Microsoft, GitHub). An alias
+that is no organization's is looked up in the realm itself, with the service account
+that manages the organizations' providers (`GET identity-provider/instances/{alias}`,
+one answer kept a minute), so the operator configures nothing in ProxCloud. The guard
+then decides, on every request:
+
+- the realm holds it and it is enabled: the session is judged like a password
+  session. No domain gate, the enforcement loop as above (`sso_required` for a
+  covered person, break-glass exempt), and `sso_idp_mismatch` when the account is
+  bound to an organization's provider, enforcing or not;
+- the realm holds it and it is turned off: `sso_idp_disabled`, also when no
+  organization has a provider;
+- the realm does not hold it: as before, `sso_idp_disabled` next to an organization
+  provider and accepted when there is none;
+- the lookup fails: `sso_unavailable`.
+
+An alias that starts with `org-` (`user.OrgIdPPrefix`, the prefix of every alias
+ProxCloud issues) is never looked up and never one of these: it is an organization's
+provider this replica's rules do not know yet, and must stay under the
+verified-domain rule. Only an alias with that prefix is written to `users.ssoAlias`
+(`user.OrgAlias` in `FromClaims`) and read back as a binding, so a provider of the
+realm never binds an account and never counts in `covered`. A row where an older
+version stored such an alias reads as not bound. First sign-in through a provider of
+the realm joins nothing: `Service.Provision` acts only on an organization's alias.
+Whether the address counts as verified comes from the token's `email_verified`
+alone, never from the provider's name. The operator's steps are in the self-hosting
+page [Single Sign-On](../web/client/src/docs/content/self-hosting/sso.md#sign-in-providers-for-everybody).
+
 ## The Admin API gate
 
 `/admin-api/v1` sits behind an extra authorization gate on top of `Enforce`
