@@ -1,7 +1,7 @@
 ### Changed
 
 - **The platform BOM on `main` is `0.15.0-dev`, and the build carries the BOM of `0.14.0`**
-  (`deploy/platform/platform-bom.yaml`, `deploy/platform/previous/0.14.0.yaml`, sha256
+  (#698, `deploy/platform/platform-bom.yaml`, `deploy/platform/previous/0.14.0.yaml`, sha256
   `1c63049c158fb370ff9a2312b6c3d75e3d585ae45c79406a5f7237b49fae1e75`, the file of the tag byte for byte). The
   `v0.14.0` release commit left the BOM at `0.14.0`, and the release gate refuses only `-dev`. For an upgrade: a
   platform installed by `v0.14.0` or moved to its BOM is not refused (`bom_unsupported`) under a later build while
