@@ -213,13 +213,14 @@ Redeeming a promotion code needs `billing_profile:update` on the profile's organ
 **What a `MEMBER` reads of billing.** The built-in `MEMBER` role holds `billing_profile:read`,
 `read_invoices`, `download_invoices` and `read_transactions`, and none of the patterns that change
 something: `update`, `add_funds`, `manage_payment_methods`, `create`, `delete`
-(`internal/platform/rbac/roles.go`; `TestFinancialMutationPermsRestrictMember` holds both sides).
+(`internal/platform/rbac/roles.go`; `TestFinancialMutationPermsRestrictMember` holds `read` and the
+absence of `update`, `add_funds` and `manage_payment_methods`).
 The permission is the organization's, not a project's, and so is the billing profile: a `MEMBER`
 reads the organization's profile, its balance, its bills and its payment history, also where a
 bill covers a project they are not a member of, and changes none of it. An organization that
 wants members without those reads gives them a custom role without the `billing_profile:*`
-patterns: the bill, transaction, card, credit and savings routes then refuse them (`403`), the
-profile list (`GET /billing-profile`) answers empty, `cost-info` reads zeros and search returns no
+patterns: the organization's billing routes that read a profile's bills, transactions, cards,
+credits or savings then refuse them (`403`), the profile list (`GET /billing-profile`) answers empty, `cost-info` reads zeros and search returns no
 bill. Four reads stay open under such a role. The read of one profile
 (`GET /billing-profile/{billingProfileId}`) asks only that the caller is a member of the
 organization that holds the profile, so it answers the profile's summary with its balance and
