@@ -177,9 +177,9 @@ in `web/`.
 ## Branch & PR flow
 
 1. Branch off `main` (e.g. `feat/savings-plan-rollover`, `fix/invoice-rounding`).
-   The one exception: a fix that is to ship in a patch of the current release is
-   branched from its release branch, never from `main`
-   ([Release branches](#release-branches)).
+   The one exception: a change that goes into the release branch of the current
+   release is branched from that branch, never from `main`
+   ([Release branches](#release-branches) says which changes).
 2. Keep commits focused. Commit subjects follow a
    [Conventional Commits](https://www.conventionalcommits.org/) style
    (`feat:`, `fix:`, `chore:`, `docs:`, …).
@@ -216,13 +216,15 @@ in `web/`.
 
 ### Release branches
 
-Each minor release has a branch, `release/vX.Y`. Every tag of that minor
-(`vX.Y.0-rc.N`, `vX.Y.0`, `vX.Y.1`, ...) is on it. The current one is `release/v0.14`;
-`main` holds the next minor.
+From `v0.14` on, each minor release has a branch, `release/vX.Y`. Every tag of that
+minor (`vX.Y.0-rc.N`, `vX.Y.0`, `vX.Y.1`, ...) is on it. The current one is
+`release/v0.14`; `main` holds the next minor.
 
 - **Which branch.** A bug or security fix that is to ship in a patch of the current
-  release goes into its release branch first. What ships in a patch is the owner's
-  decision. Everything else goes to `main`.
+  release goes into its release branch first. So does a change of what a tag of that
+  release runs or reads: a release gate, the scan policy, a tool pin (a tag runs the
+  workflow files of its own commit). What ships in a patch is the owner's decision.
+  Everything else goes to `main`.
 - **Which releases get fixes.** The newest minor only. A release branch ends when the
   final of the next minor is tagged; between the cut of the next branch and that final
   it takes only an emergency fix the owner names.
