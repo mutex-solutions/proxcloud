@@ -6,9 +6,7 @@
   `409 a database named <name> already exists in this project`. Two names that differ only in case or in the spaces
   around them are one name. A deleted database's name is free again, and databases made before keep their names. The
   name itself stays free text, as before: it is what people read, the id names the objects, and no character rule is put
-  on it. Two creates of one name sent at the same moment can still both pass: the check takes no lock. The
-  `create_database` MCP tool and the MCP server page say that the name must be free in the project
-  (`internal/platform/mcp/tools_client.go`, `web/admin/src/docs/content/reference/mcp-server.md`). Not verified on a
+  on it. Two creates of one name sent at the same moment can still both pass: the check takes no lock. Not verified on a
   lab.
 - **Project cloud routes: `?serviceId=` without a value is refused** (#670, refs #661,
   `internal/platform/project/cloud_writes.go`). An empty `serviceId` was read as no service named, so the call went to
