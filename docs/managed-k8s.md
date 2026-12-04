@@ -380,12 +380,16 @@ does); the admin cluster list has no attention badge.
 **While a change of a node group runs.** `SET_NODE_GROUPS` writes the new groups to the cluster's Application before
 it answers, and `node_groups` is read from there: the next list of the clusters, or read of the one cluster, shows the
 new `count` and a new group at once, with `ready_replicas` behind it and, where the Machines can be read, a
-`progress`. `cluster.status` does not say that the change runs: it is ArgoCD's, and ArgoCD calls a MachineDeployment
-healthy as soon as it has its Machines, so a scale-up or a new group can read READY while its nodes are still
-joining. A caller that waits for the change compares `ready_replicas` with `count` and waits for `progress` to go.
-A scale-down and a removed group read READY with the lower `count`, or without the group, at once, while Cluster API
-still drains and deletes the machines: nothing in the cluster's row says they are still there, and their server rows
-go at a later sync of the Proxmox provider, once the VMs are gone.
+`progress`. That refresh is best effort: when the management cluster cannot be read, the cached row answers, as old
+as the last refresh or services sync, and the API log has the warning `kamaji: live cluster list refresh` (a provider
+whose configuration or kubeconfig does not load is skipped without that line). `cluster.status` does not say that
+the change runs: it is ArgoCD's, and ArgoCD calls a MachineDeployment healthy as soon as it has its Machines, so a
+scale-up or a new group can read READY while its nodes are still joining. A caller that waits for the change
+compares `ready_replicas` with `count` and waits for `progress` to go. A scale-down reads READY with the lower
+`count` at once, while Cluster API still drains and deletes the machines: nothing in the cluster's row says they are
+still there, and their server rows go at a later sync of the Proxmox provider, once the VMs are gone. A removed
+group leaves the row at once as well. What removes its workers, and when, is not established here: that is item 4
+of #667 ("a removed group's worker may outlive it"), which is open.
 
 **READY after a change of a node group.** On a production site (2026-11-18) the row read PROGRESSING for 1 min 46 s
 to 2 min 21 s after a node group had settled (ready = count, no `progress`), three times out of three. The portal
