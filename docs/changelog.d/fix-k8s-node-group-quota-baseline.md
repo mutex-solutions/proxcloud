@@ -1,0 +1,12 @@
+### Fixed
+
+- **Kubernetes: two node group edits shortly after each other could pass the project's quota** (#679, refs #667,
+  `internal/platform/project/cloud_kamaji_create.go`). A node group edit asked the quota for the new groups less the
+  replicas on the cluster's row. Those are the Machines that exist, while the usage counts the project's servers and
+  disks: after a scale-down the row is up to 15 minutes old, and after a scale-up the Machines exist before their
+  VMs do, so the next edit subtracted workers the usage did not hold. With a limit of 5 servers, 5 workers scaled
+  down to 1 and then up to 9 passed. The edit now asks for the new groups less the workers the cluster holds as
+  servers at that moment (the servers named after the cluster's id and their root disks, from the same read as the
+  usage), and never for less than before, so a server a tenant names like a worker makes no room. The answer is the
+  same `409 Quota exceeded for <key>`; a scale-down still asks for nothing. The GPU limit is not concerned: a node
+  group cannot hold a GPU flavor.
