@@ -67,11 +67,23 @@ func (h *Handler) dbaasCreate(w http.ResponseWriter, r *http.Request, u *user.Us
 		h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, msg))
 		return
 	}
+	// The project's databases, read once for the name and for a restore's source. ponytail: no lock is held from
+	// here to the insert, so two creates of one name at the same moment both pass (their ids differ either way); a
+	// lock per project around the two is the upgrade path.
+	rows, err := h.cloud.FindByProjectAndType(r.Context(), proj.ID, cloud.TypeDatabaseCluster)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	if dbaasNameTaken(rows, spec.DisplayName) {
+		h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "a database named "+spec.DisplayName+" already exists in this project"))
+		return
+	}
 	// Restore reads another database's backups, so PROVE the source is one of this project's
 	// databases and shares the engine. Without this check a customer could name any database id
 	// on the platform and recover someone else's data into their own instance.
 	if spec.RestoreFrom != nil {
-		src, err := h.dbaasSourceForRestore(r.Context(), proj, spec)
+		src, err := dbaasSourceForRestore(rows, spec)
 		if err != nil {
 			h.fail(w, httpx.BadRequest(err.Error()))
 			return
@@ -109,6 +121,20 @@ func (h *Handler) dbaasCreate(w http.ResponseWriter, r *http.Request, u *user.Us
 	}
 	h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_CREATE", "", saved)
 	httpx.OK(w, *saved)
+}
+
+// dbaasNameTaken reports whether one of the project's databases has the name already. A name is free text that a
+// person reads (the create stores it as sent), so two that differ only in case or in the spaces around them are one
+// name. A name of spaces alone matches none: a row without a name must not take it.
+func dbaasNameTaken(rows []cloud.CloudResource, name string) bool {
+	name = strings.TrimSpace(name)
+	for i := range rows {
+		d, _ := rows[i].Data["database"].(map[string]any)
+		if name != "" && strings.EqualFold(strings.TrimSpace(strAny(d["name"])), name) {
+			return true
+		}
+	}
+	return false
 }
 
 // dbaasStorageRefusal refuses a database on a storage class that is a Proxmox storage profile

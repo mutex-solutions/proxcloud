@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 )
 
 func TestDbaasSpecFromData(t *testing.T) {
@@ -67,6 +69,29 @@ func TestDbaasSpecFromData(t *testing.T) {
 	d["beta"] = true
 	if spec, err := dbaasSpecFromData("p1", d); err != nil || !spec.BetaAck {
 		t.Error("bool beta must decode")
+	}
+}
+
+// A name is free text: it is taken by a database of the project whatever its case and the spaces around it. A row
+// that carries no database is not a match, also not for a name of spaces alone.
+func TestDbaasNameTaken(t *testing.T) {
+	rows := []cloud.CloudResource{
+		{Data: map[string]any{}},
+		{Data: map[string]any{"database": map[string]any{"name": "Orders DB "}}},
+		{Data: map[string]any{"database": map[string]any{"name": "Größe Élan"}}},
+	}
+	for _, name := range []string{"Orders DB ", "orders db", "  ORDERS DB", "GRÖßE élan"} {
+		if !dbaasNameTaken(rows, name) {
+			t.Errorf("%q must be taken", name)
+		}
+	}
+	for _, name := range []string{"orders", "Orders  DB", "Grosse Elan", "   "} {
+		if dbaasNameTaken(rows, name) {
+			t.Errorf("%q must be free", name)
+		}
+	}
+	if dbaasNameTaken(nil, "orders db") {
+		t.Error("a project without databases takes no name")
 	}
 }
 

@@ -7,21 +7,16 @@ package project
 // applied.
 
 import (
-	"context"
 	"fmt"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
 )
 
-// dbaasSourceForRestore proves the restore source belongs to THIS project and matches the
-// engine being created. Cross-project recovery would be a data breach with a friendly UI, and
-// a cross-engine one is a corrupt datadir.
-func (h *Handler) dbaasSourceForRestore(ctx context.Context, proj *Project, spec dbaas.DatabaseSpec) (*cloud.CloudResource, error) {
-	rows, err := h.cloud.FindByProjectAndType(ctx, proj.ID, cloud.TypeDatabaseCluster)
-	if err != nil {
-		return nil, fmt.Errorf("could not verify the source database")
-	}
+// dbaasSourceForRestore proves the restore source belongs to THIS project (rows: its databases)
+// and matches the engine being created. Cross-project recovery would be a data breach with a
+// friendly UI, and a cross-engine one is a corrupt datadir.
+func dbaasSourceForRestore(rows []cloud.CloudResource, spec dbaas.DatabaseSpec) (*cloud.CloudResource, error) {
 	for i := range rows {
 		cr := &rows[i]
 		if cr.ExternalID != spec.RestoreFrom.SourceID {
