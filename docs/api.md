@@ -773,9 +773,9 @@ bounded time or an error that is not retried; it clears by itself. `status` is u
 `cluster.attention` carries control-plane and provider codes only. A worker that stalls is reported on
 `node_groups[].progress.attention` and leaves `cluster.attention` absent, so a client that asks "does this cluster
 need attention" reads both: `cluster.attention` is present, or any `node_groups[].progress.attention` is true.
-Both are evaluated at a provider sync, not when the resource is read: with the default 15-minute sync a flag can
-show up to one interval after its bound has passed. The codes, their
-texts and the bounds: [managed-k8s.md](managed-k8s.md#provisioning-status-reason-and-needs-attention).
+Both are evaluated at a provider sync, which a list of the project's clusters and a read of one cluster also run:
+with neither, and the default 15-minute sync, a flag can show up to one interval after its bound has passed. The
+codes, their texts and the bounds: [managed-k8s.md](managed-k8s.md#provisioning-status-reason-and-needs-attention).
 
 Managed Kubernetes placement: on a cluster whose chart is 0.1.13 or later, `node_groups[i].placement` (`{"pve1": 2,
 "pve3": 1}`) says how many replicas of the group each Proxmox node runs. It is decided by the server at create,

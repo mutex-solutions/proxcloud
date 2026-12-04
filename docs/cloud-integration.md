@@ -27,7 +27,9 @@ cache. Three paths keep the cache honest:
   pool on the cluster and makes the cache match it. A change made directly in
   Proxmox appears after the next sync.
 - **Live refresh** — a server GET does a best-effort refresh of that one row
-  (`pveRefreshServerRow` in `cloud_writes.go`).
+  (`pveRefreshServerRow` in `cloud_writes.go`). A GET of a Kubernetes cluster runs
+  the read-through of the cluster list (`refreshKamajiClusters`), which reconciles
+  the project's clusters, best effort as well.
 
 A fourth path, **metrics** (`internal/cloud/metrics`, `internal/cloud/metricsjob`),
 reads traffic counters from a Prometheus-compatible source into per-server monthly
@@ -987,7 +989,7 @@ deletedAt`. History backs the recreate guard above.
 
 There is no event-driven ingestion: Proxmox has no notification webhook in this
 design. Freshness between syncs comes from the write paths and the live refresh
-on a server GET.
+on a GET of a server or a Kubernetes cluster (a list of clusters refreshes too).
 
 ---
 
