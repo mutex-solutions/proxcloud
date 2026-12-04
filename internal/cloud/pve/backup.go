@@ -450,7 +450,7 @@ func (s *Service) ownBackup(ctx context.Context, projectID, externalID, store, v
 	}
 	i := slices.IndexFunc(backups, func(b ServerBackup) bool { return b.ID == volid })
 	if i < 0 {
-		return ServerBackup{}, conflictf("This server has no backup %s", volid)
+		return ServerBackup{}, notFoundf("This server has no backup %s", volid)
 	}
 	return backups[i], nil
 }

@@ -195,9 +195,11 @@ func TestBackupOwnership(t *testing.T) {
 		t.Fatalf("only this project's archives, newest first: %+v %v", got, err)
 	}
 	for _, id := range []string{"nas-backup:backup/theirs", "nas-backup:backup/manual", "nas-backup:backup/none", ""} {
-		wantConflict(t, b.s.DeleteServerBackup(ctx, "p1", "101", "nas-backup", id), "no backup")
+		var del, res *NotFoundError
 		_, err := b.s.RestoreServerBackup(ctx, "p1", "101", "nas-backup", id, heldVolumes)
-		wantConflict(t, err, "no backup")
+		if derr := b.s.DeleteServerBackup(ctx, "p1", "101", "nas-backup", id); !errors.As(derr, &del) || !errors.As(err, &res) {
+			t.Fatalf("backup %q is not this server's: want not found, got delete %v, restore %v", id, derr, err)
+		}
 	}
 	if b.stopped != 0 || b.restored != nil || len(b.deleted) != 0 {
 		t.Fatalf("a foreign archive must touch nothing: %+v", b)

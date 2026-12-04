@@ -132,6 +132,9 @@ func TestPVEVolumeErr(t *testing.T) {
 	if he := pveVolumeErr(&pve.ConflictError{Msg: "Detach the volume before deleting it"}); he.Status != http.StatusConflict || he.Msg != "Detach the volume before deleting it" {
 		t.Fatalf("conflict mapped to %d %q", he.Status, he.Msg)
 	}
+	if he := pveVolumeErr(&pve.NotFoundError{Msg: "Server web has no snapshot named s1"}); he.Status != http.StatusNotFound || he.Msg != "Server web has no snapshot named s1" {
+		t.Fatalf("a missing snapshot must be 404 with its message, got %d %q", he.Status, he.Msg)
+	}
 	if he := pveVolumeErr(errors.New("pve: task failed")); he.Status != http.StatusBadGateway {
 		t.Fatalf("PVE failure mapped to %d", he.Status)
 	}

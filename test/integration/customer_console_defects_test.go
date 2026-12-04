@@ -227,6 +227,11 @@ func TestCustomerConsoleAcceptanceDefects(t *testing.T) {
 	// The delete asks again, three times in all, and only for that failure: any other one is answered at once.
 	t.Run("D8 a snapshot delete waits for the config lock", func(t *testing.T) {
 		const lockTimeout = "can't lock file '/var/lock/qemu-server/lock-101.conf' - got timeout"
+		// The server has the snapshot: the delete looks it up before it asks Proxmox to delete it.
+		const snapshots = "GET /nodes/pve1/qemu/101/snapshot"
+		listed := func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(w, `{"data":[{"name":"t-snap1","snaptime":1},{"name":"current","parent":"t-snap1"}]}`)
+		}
 		for _, tt := range []struct {
 			name   string
 			failed int    // how many delete tasks end on exit
@@ -242,6 +247,7 @@ func TestCustomerConsoleAcceptanceDefects(t *testing.T) {
 				f := &consolePVE{}
 				deletes := 0
 				f.routes = map[string]func(http.ResponseWriter, *http.Request){
+					snapshots: listed,
 					"DELETE /nodes/pve1/qemu/101/snapshot/t-snap1": func(w http.ResponseWriter, _ *http.Request) {
 						deletes++
 						fmt.Fprintf(w, `{"data":"UPID:pve1:0:0:0:qmdelsnapshot:101:u:%d:"}`, deletes)
@@ -262,6 +268,23 @@ func TestCustomerConsoleAcceptanceDefects(t *testing.T) {
 				}
 			})
 		}
+		// A snapshot the server does not have is not found, and Proxmox is not asked to delete it: its task failed
+		// there, which the API answered as 502 (#663).
+		t.Run("a snapshot that is not there", func(t *testing.T) {
+			deletes := 0
+			f := &consolePVE{routes: map[string]func(http.ResponseWriter, *http.Request){
+				snapshots: listed,
+				"DELETE /nodes/pve1/qemu/101/snapshot/t-gone": func(w http.ResponseWriter, _ *http.Request) {
+					deletes++
+					fmt.Fprint(w, `{"data":"UPID:pve1:0:0:0:qmdelsnapshot:101:u:1:"}`)
+				},
+			}}
+			_, ids, call := consoleSite(t, f, pgdoc.M{})
+			code, data := call("/cloud/"+ids["101"]+"/action", `{"action":"DELETE_SNAPSHOT","data":{"name":"t-gone"}}`)
+			if code != http.StatusNotFound || deletes != 0 {
+				t.Fatalf("delete: %d %v after %d tries, want 404 and none", code, data, deletes)
+			}
+		})
 	})
 
 	// D12: CREATE_BACKUP answered {"id":""}. The answer names the archive vzdump just wrote: the newest of this server

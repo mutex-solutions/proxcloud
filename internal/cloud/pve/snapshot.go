@@ -109,7 +109,7 @@ func (s *Service) RollbackServerSnapshot(ctx context.Context, projectID, externa
 	}
 	idx := slices.IndexFunc(snaps, func(x ServerSnapshot) bool { return x.Name == name })
 	if idx < 0 {
-		return conflictf("Server %s has no snapshot named %s", vm.Name, name)
+		return notFoundf("Server %s has no snapshot named %s", vm.Name, name)
 	}
 	cfg, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
 	if err != nil {
@@ -161,6 +161,14 @@ func (s *Service) DeleteServerSnapshot(ctx context.Context, projectID, externalI
 	}
 	if isPlatformSnapshot(name) {
 		return conflictf("Snapshot %s belongs to the platform", name)
+	}
+	// PVE starts the delete of a snapshot that is not there and fails the task, which reads as a failing backend.
+	rows, err := s.C.ListSnapshots(ctx, vm.Node, vm.VMID)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(rows, func(r Snapshot) bool { return r.Name == name }) {
+		return notFoundf("Server %s has no snapshot named %s", vm.Name, name)
 	}
 	// PVE waits 10 s for the VM's config lock and then fails the task with "can't lock file ... got timeout", before
 	// it changed anything. Right after a rollback the lock is still held for longer than that (production, PVE 9:

@@ -547,6 +547,9 @@ the same key. `network-config` is rendered from `ipconfigN` and is absent for pl
   `qm disk rescan --vmid <id>` on the node, which lists it as an unused disk of the server; the next sync
   then makes a new row for it, without the name the tenant gave it. Not tried on a lab.
   Replication's `__*` snapshots are hidden and refused.
+  A rollback or a delete that names a snapshot the server does not have answers 404, without asking Proxmox (a
+  delete used to start the task, which failed, and answered 502). A restore or a delete of a backup that is not this
+  server's answers 404 as well.
   `DELETE_SNAPSHOT` asks Proxmox up to three times when the delete task ends on `can't lock file ... got timeout`
   (v0.8.2). On the production acceptance of v0.8.0 a delete sent 4 s after a rollback had answered failed that way:
   Proxmox waits 10 s for the VM's config lock and something still held it. The rollback request already waits for the
@@ -567,7 +570,7 @@ the same key. `network-config` is rendered from `ipconfigN` and is absent for pl
 - **Backups** (`LIST_/CREATE_/RESTORE_/DELETE_BACKUP {id}`, offered when `config.backupStorage` names a shared store
   with `backup` content: NFS, CephFS or PBS): vzdump in snapshot mode, zstd, with the store's retention left out so it
   cannot remove a tenant's archive. `notes-template` stamps each archive with the project, and every action lists the
-  store and goes on only with an archive carrying this project's stamp, so a volid from elsewhere is 409. At most 7
+  store and goes on only with an archive carrying this project's stamp, so a volid from elsewhere is 404. At most 7
   per server; 409 when the store lacks room for the server's provisioned disks plus `storageHeadroomPct`. Restore runs
   in place: PVE destroys the VM's disks and rebuilds them and the config from the archive, and a running server comes
   back running. 409 up front, with nothing stopped, on a protected server, when the token lacks the privilege, when a
