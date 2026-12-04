@@ -93,10 +93,12 @@ func TestGuardRetirementKeepsExistingExemptions(t *testing.T) {
 
 // The realm is the list of the providers for everybody: on, turned off, or not there. One answer
 // is kept for a minute, and an Admin API that does not answer refuses the session instead of
-// letting it through, with and without organization providers.
+// letting it through, with and without organization providers. Not there is refused like turned
+// off, also with no organization provider: deleting a turned-off provider must not lift the refusal.
 func TestGuardAsksTheRealmAboutAnAliasThatIsNoOrganizations(t *testing.T) {
 	const issuer = "https://id.test/realms/r"
 	asked := map[string]int{}
+	microsoftDeleted := false
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /realms/r/protocol/openid-connect/token", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"access_token":"tok","expires_in":300}`)
@@ -108,6 +110,10 @@ func TestGuardAsksTheRealmAboutAnAliasThatIsNoOrganizations(t *testing.T) {
 		case "google":
 			fmt.Fprint(w, `{"alias":"google","enabled":true}`)
 		case "microsoft":
+			if microsoftDeleted {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
 			fmt.Fprint(w, `{"alias":"microsoft","enabled":false}`)
 		case "broken":
 			w.WriteHeader(http.StatusInternalServerError)
@@ -129,7 +135,7 @@ func TestGuardAsksTheRealmAboutAnAliasThatIsNoOrganizations(t *testing.T) {
 	guard := func(alias string) string {
 		return s.Guard(context.Background(), &httpx.RequestContext{Sub: "person", Issuer: issuer, Azp: "proxcloud-ui", IdP: alias, SSOScope: true})
 	}
-	for alias, want := range map[string]string{"google": "", "microsoft": RefusedIdPDisabled, "deleted": "", "org-222222222222": "", "broken": RefusedUnavailable} {
+	for alias, want := range map[string]string{"google": "", "microsoft": RefusedIdPDisabled, "deleted": RefusedIdPDisabled, "org-222222222222": "", "broken": RefusedUnavailable} {
 		for range 2 {
 			if got := guard(alias); got != want {
 				t.Errorf("%s: Guard = %q, want %q", alias, got, want)
@@ -144,6 +150,13 @@ func TestGuardAsksTheRealmAboutAnAliasThatIsNoOrganizations(t *testing.T) {
 	}
 	if asked["broken"] != 2 {
 		t.Errorf("a failed read must not be kept as an answer: %v", asked)
+	}
+	// The operator deletes the provider that was turned off, and the kept answer runs out: its
+	// sessions stay refused, still with no organization provider.
+	microsoftDeleted = true
+	s.realm = newTTLCache[int](time.Minute)
+	if got := guard("microsoft"); got != RefusedIdPDisabled || asked["microsoft"] != 2 {
+		t.Errorf("turned off, then deleted, no organization provider: Guard = %q after %d reads, want %q after 2", got, asked["microsoft"], RefusedIdPDisabled)
 	}
 	// Next to an organization provider the Admin API's silence and a turned-off provider are refused
 	// alike, before any account is read (there is no database here).

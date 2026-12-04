@@ -52,9 +52,14 @@ func requireSSORetiredRow(t *testing.T, e *ssoEnv, alias string) {
 	}
 }
 
-func requireSSOEmptyProviderPositives(t *testing.T, svc *sso.Service) {
+// With no organization provider a password session, a provider the operator added to the realm and
+// an unknown name in the product's namespace pass. The realm holds the operator's providers: an
+// alias outside the namespace that it does not hold is a deleted provider, and that is refused.
+func requireSSOEmptyProviderPositives(t *testing.T, e *ssoEnv, svc *sso.Service) {
 	t.Helper()
 	ctx := context.Background()
+	e.realmProvider("github", true)
+	e.realmProvider("operator-directory", true)
 	for _, alias := range []string{"", "github", "operator-directory", "org-fedcba987654"} {
 		rc := brokered("unrelated", alias, "person@plain.test")
 		if got := svc.Guard(ctx, rc); got != "" {
@@ -98,7 +103,7 @@ func TestSSORetiredAliasSurvivesLastProviderDeletionAndRestart(t *testing.T) {
 		if got := svc.Guard(ctx, rc); got != sso.RefusedIdPDisabled {
 			t.Fatalf("retired alias allowed with zero providers: %q", got)
 		}
-		requireSSOEmptyProviderPositives(t, svc)
+		requireSSOEmptyProviderPositives(t, e, svc)
 	}
 
 	// Other replicas retain the existing lazy snapshot contract, but JIT must not grant membership
@@ -236,7 +241,7 @@ func TestSSORetirementPersistsBeforeExternalDeleteAndSurvivesCleanupFailures(t *
 			if got := e.svc.Guard(ctx, rc); got != sso.RefusedIdPDisabled {
 				t.Fatalf("successful retry resurrected alias: %q", got)
 			}
-			requireSSOEmptyProviderPositives(t, e.svc)
+			requireSSOEmptyProviderPositives(t, e, e.svc)
 		})
 	}
 }

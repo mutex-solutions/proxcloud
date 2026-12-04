@@ -109,8 +109,8 @@ func (s *Service) Guard(ctx context.Context, rc *httpx.RequestContext) string {
 		return s.refuse(rc, "", RefusedIdPDisabled)
 	}
 	// An alias that is no organization's may be a provider the operator added to the realm for
-	// everybody. One the operator turned off is refused here, before the shortcut below: Keycloak
-	// starts no new session through it, but the ones it already gave out keep refreshing.
+	// everybody. One the operator turned off or deleted is refused here, before the shortcut below:
+	// Keycloak starts no new session through it, but the ones it already gave out keep refreshing.
 	platform := false
 	if rc.IdP != "" && snap.byAlias[rc.IdP] == nil {
 		state, err := s.realmProvider(ctx, rc.IdP)
@@ -205,14 +205,18 @@ func (s *Service) Guard(ctx context.Context, rc *httpx.RequestContext) string {
 
 // What the customer realm holds under an alias that is not an organization's.
 const (
-	realmUnknown = iota // nothing, or a name in the product's own namespace
+	realmUnknown = iota // a name in the product's own namespace: the realm is not asked
 	realmOn             // a provider the operator added for everybody
-	realmOff            // such a provider, turned off
+	realmOff            // such a provider turned off, or no provider at all (deleted)
 )
 
 // realmProvider asks the realm itself, through the service account that manages the organizations'
 // providers, so the operator lists nothing twice: adding a provider in Keycloak is enough, and
-// turning it off or deleting it there ends its sessions here within a minute.
+// turning it off or deleting it there ends its sessions here within a minute, with and without
+// organization providers. "Not there" is refused like "turned off": were it accepted while no
+// organization has a provider, deleting a turned-off provider would let its sessions back in.
+// This ends sessions only. An API token of such an account names no provider and lives on, and
+// so does, while no organization has a provider, a token without the proxcloud-sso scope on /mcp.
 //
 // An alias in the product's namespace is never one of these, whatever the realm holds: it is an
 // organization's provider (or was, or is about to be) that this replica's rules do not know yet,
@@ -234,12 +238,9 @@ func (s *Service) realmProvider(ctx context.Context, alias string) (int, error) 
 	if err != nil {
 		return realmUnknown, err
 	}
-	state := realmUnknown
-	if found {
-		state = realmOff
-		if rep["enabled"] == true {
-			state = realmOn
-		}
+	state := realmOff
+	if found && rep["enabled"] == true {
+		state = realmOn
 	}
 	s.realm.put(alias, state)
 	return state, nil

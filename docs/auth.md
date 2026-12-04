@@ -241,16 +241,24 @@ then decides, on every request:
   session. No domain gate, the enforcement loop as above (`sso_required` for a
   covered person, break-glass exempt), and `sso_idp_mismatch` when the account is
   bound to an organization's provider, enforcing or not;
-- the realm holds it and it is turned off: `sso_idp_disabled`, also when no
-  organization has a provider;
-- the realm does not hold it: as before, `sso_idp_disabled` next to an organization
-  provider and accepted when there is none;
+- the realm holds it and it is turned off, or the realm does not hold it (the
+  operator deleted it): `sso_idp_disabled`, also when no organization has a provider.
+  Were "not there" accepted with none, deleting a turned-off provider would let its
+  sessions back in;
 - the lookup fails: `sso_unavailable`.
+
+This ends sessions whose `idp` claim names the provider, nothing else. An API token
+of such an account carries no `idp` and keeps working until its owner deletes it or
+it expires. While no organization has a provider, a `/mcp` token of a client without
+the `proxcloud-sso` scope has no `idp` claim either and passes the shortcut for as
+long as Keycloak renews it; next to an organization provider it is
+`sso_scope_missing`.
 
 An alias that starts with `org-` (`user.OrgIdPPrefix`, the prefix of every alias
 ProxCloud issues) is never looked up and never one of these: it is an organization's
 provider this replica's rules do not know yet, and must stay under the
-verified-domain rule. Only an alias with that prefix is written to `users.ssoAlias`
+verified-domain rule (refused next to an organization provider, and as before
+accepted while there is none). Only an alias with that prefix is written to `users.ssoAlias`
 (`user.OrgAlias` in `FromClaims`) and read back as a binding, so a provider of the
 realm never binds an account and never counts in `covered`. A row where an older
 version stored such an alias reads as not bound. First sign-in through a provider of
