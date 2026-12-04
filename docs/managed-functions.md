@@ -156,9 +156,9 @@ menu entry and the routes hide together.
   records, the cloud row, audit events (which carry the function's id, name, image, deployment number and the
   NAMES of its secrets) and log lines hold no value. A request body that does not decode is answered "invalid
   request body" and never quoted. Two things are said without quoting it: an empty body is answered "the request
-  body is empty: send a JSON object", and a value of the wrong type names the route's own field that holds it
-  ("`env`: invalid value"), never the value or the name of a variable or secret. `env` values are shown to those
-  who may change the function; others see the names.
+  body is empty: send a JSON object", and a value of the wrong type names the route's own key that holds it, as
+  the route spells it ("`env`: invalid value"), never the value or the name of a variable or secret. `env` values
+  are shown to those who may change the function; others see the names.
 - **On the cluster** the values are in two plain Secrets per function (`<id>` and `<id>-registry`), owned by the
   Deployment. A Secret is not encrypted at rest by anything this product configures, and in a platform with its
   own sandbox cluster that cluster's datastore is on the platform cluster. A kubelet reads the Secrets of the pods

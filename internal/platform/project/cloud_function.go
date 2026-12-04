@@ -689,15 +689,23 @@ func sameSnapshot(a, b function.Snapshot) bool {
 var errBadFunctionBody = httpx.BadRequest("invalid request body")
 
 // badFunctionBody is errBadFunctionBody, or what can be said without quoting anything of the body: that it is empty,
-// or which of the route's own fields holds a value of the wrong type.
+// or which of the route's own fields holds a value of the wrong type, in the route's spelling of it.
 func badFunctionBody(body []byte, err error) error {
 	var typ *json.UnmarshalTypeError
 	switch {
 	case len(bytes.TrimSpace(body)) == 0:
 		return httpx.BadRequest("the request body is empty: send a JSON object")
-	case errors.As(err, &typ) && typ.Field != "":
-		field, _, _ := strings.Cut(typ.Field, ".") // past the dot it is the caller's: an env or secret name
-		return keyError(field, "invalid value")
+	case errors.As(err, &typ):
+		for seg := range strings.SplitSeq(typ.Field, ".") {
+			if slices.Contains(pathEmbeds, seg) {
+				continue
+			}
+			// The key as the caller wrote it on Go 1.27, in any case. Past it the path is an env or secret name.
+			if i := slices.IndexFunc(bodyKeys, func(key string) bool { return strings.EqualFold(key, seg) }); i >= 0 {
+				return keyError(bodyKeys[i], "invalid value")
+			}
+			break
+		}
 	}
 	return errBadFunctionBody
 }
@@ -736,11 +744,27 @@ func jsonKeys(typ reflect.Type) (keys []string) {
 	return keys
 }
 
+// embeddedNames are the names of the structs a struct type embeds, at any depth.
+func embeddedNames(typ reflect.Type) (names []string) {
+	for i := range typ.NumField() {
+		if f := typ.Field(i); f.Anonymous {
+			names = append(append(names, f.Name), embeddedNames(f.Type)...)
+		}
+	}
+	return names
+}
+
 // functionKeys are the keys a create and an update take: those of function.Spec (registryAuth among them) and
-// secrets. rollbackKeys are a rollback's.
+// secrets. rollbackKeys are a rollback's, bodyKeys those of either, each once. pathEmbeds are the names of embedded
+// structs that Go 1.26's decoder puts at the start of a type error's path, before the key.
+//
+// ponytail: read off a stand-in struct{ function.Spec }, the handlers' request structs being anonymous: a struct one
+// of them embeds later is not followed and gets the fixed words on Go 1.26.
 var (
 	functionKeys = append(jsonKeys(reflect.TypeFor[function.Spec]()), "secrets")
 	rollbackKeys = []string{"deploymentId", "registryAuth"}
+	bodyKeys     = slices.Compact(slices.Sorted(slices.Values(slices.Concat(functionKeys, rollbackKeys))))
+	pathEmbeds   = embeddedNames(reflect.TypeFor[struct{ function.Spec }]())
 )
 
 // keyNameRe is a key that an answer may repeat: a short identifier, as every key of these routes is.

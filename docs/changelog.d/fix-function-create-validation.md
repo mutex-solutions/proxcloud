@@ -26,9 +26,9 @@
   the count the cluster keeps while it stops them. Not verified on a lab.
 - **Functions: an empty body and a value of the wrong type are told what is wrong** (#672, refs #662,
   `internal/platform/project/cloud_function.go`). Both were answered "invalid request body". An empty body now answers
-  "the request body is empty: send a JSON object", and a value of the wrong type names the route's field that holds it
-  ("`env`: invalid value"), never the value or the name of a variable or secret. Every other body that does not decode
-  keeps the fixed words, because it may hold a secret.
+  "the request body is empty: send a JSON object", and a value of the wrong type names the route's own key that holds
+  it, as the route spells it ("`env`: invalid value"), never the value or the name of a variable or secret. Every other
+  body that does not decode keeps the fixed words, because it may hold a secret.
 - **The write limit's `429` says how long to wait** (#672, refs #662, `internal/server/limits.go`,
   `internal/platform/mcp/tools_client.go`, `docs/managed-functions.md`). The seconds of `Retry-After` are now in the
   message too ("try again in 3 s"): an MCP tool call passes on the text of an answer and not its headers. Every MCP

@@ -504,8 +504,9 @@ func TestFunctionBodyKeys(t *testing.T) {
 	}
 }
 
-// An empty body is told what it is, and a value of the wrong type which of the route's fields holds it, without the
-// value and without the name the caller gave it under; any other body that does not decode gets the fixed words.
+// An empty body is told what it is, and a value of the wrong type which of the route's fields holds it, in the
+// route's spelling, without the value and without the name the caller gave it under; any other body that does not
+// decode gets the fixed words.
 func TestBadFunctionBody(t *testing.T) {
 	for body, want := range map[string]string{
 		"":                                "the request body is empty: send a JSON object",
@@ -515,6 +516,8 @@ func TestBadFunctionBody(t *testing.T) {
 		`{"port":"s3cret"}`:               "port: invalid value",
 		`{"port":99999999999999999999}`:   "port: invalid value",
 		`{"registryAuth":{"password":5}}`: "registryAuth: invalid value",
+		`{"Port":"x"}`:                    "port: invalid value",
+		`{"ENV":{"image":5}}`:             "env: invalid value",
 		`{"port":"x"`:                     errBadFunctionBody.Msg,
 		`[]`:                              errBadFunctionBody.Msg,
 		`s3cret`:                          errBadFunctionBody.Msg,
@@ -531,6 +534,25 @@ func TestBadFunctionBody(t *testing.T) {
 		var herr *httpx.HTTPError
 		if got := badFunctionBody([]byte(body), err); !errors.As(got, &herr) || herr.Status != http.StatusBadRequest || herr.Msg != want {
 			t.Errorf("%q: %v, want %q", body, got, want)
+		}
+	}
+	// The path is the decoder's: Go 1.26 starts it with the embedded structs' names, Go 1.27 with the key as the
+	// caller wrote it. Past that key it is the caller's, whatever it says.
+	for field, want := range map[string]string{
+		"Spec.Snapshot.env": "env: invalid value",
+		"Snapshot.port":     "port: invalid value",
+		"Spec.maxInstances": "maxInstances: invalid value",
+		"env.S3CRET":        "env: invalid value",
+		"secrets.TOKEN":     "secrets: invalid value",
+		"ENV.image":         "env: invalid value",
+		"SECRETS.port":      "secrets: invalid value",
+		"Env.x.image.y":     "env: invalid value",
+		"ENV.deploymentId":  "env: invalid value",
+		"hostname.port":     errBadFunctionBody.Msg,
+	} {
+		var herr *httpx.HTTPError
+		if got := badFunctionBody([]byte(`{}`), &json.UnmarshalTypeError{Field: field}); !errors.As(got, &herr) || herr.Status != http.StatusBadRequest || herr.Msg != want {
+			t.Errorf("path %s: %v, want %q", field, got, want)
 		}
 	}
 }

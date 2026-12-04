@@ -93,7 +93,7 @@ Secrets are write-only. A request carries `secrets`, an object merged into what 
 
 No route returns a value: the function object lists `secretNames` and `secretsSetAt` only. A secret is given to the function as an environment variable; a name cannot be both in `env` and a secret, and `PORT` cannot be a secret. A change of secrets rolls out a new deployment. Secrets are not versioned: a rollback runs with the current ones.
 
-A request body that cannot be read is refused without being echoed, because it may hold a secret. A value of the wrong type is answered with the name of the field that holds it, such as `env: invalid value`, and never with the value. Audit records carry secret names, never values.
+A request body that cannot be read is refused without being echoed, because it may hold a secret. A value of the wrong type is answered with the route's own name of the field that holds it, such as `env: invalid value`, and never with the value or with the name of a variable or secret. Audit records carry secret names, never values.
 
 ### Private registry
 
