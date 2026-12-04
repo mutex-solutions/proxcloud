@@ -372,7 +372,7 @@ var clientFunctionTools = []toolDef{
 	},
 	{
 		name:   "create_function",
-		desc:   "Deploy a container image as a serverless function. It gets a stable internal HTTPS URL (https://<name>-<6 hex>.<the location's sandbox domain>), starts on the first request, scales out to maxInstances on load and to zero when idle, and is billed per minute only while instances run. The container must listen for HTTP on the port (also given to it as PORT). It returns at once with status DEPLOYING; poll get_function until READY, or FAILED with lastError. The URL has no caller authentication and no rate limit: whoever reaches the platform network's proxy address and knows the host name can call the function, each call keeps it running, and its owner pays for that. A GPU, a build from a repository, a public endpoint and a hostname of its own are not offered: a request that names one is refused.",
+		desc:   "Deploy a container image as a serverless function. It gets a stable internal HTTPS URL (https://<name>-<6 hex>.<the location's sandbox domain>), starts on the first request, scales out to maxInstances on load and to zero when idle, and is billed per minute only while instances run. The container must listen for HTTP on the port (also given to it as PORT). It returns at once with status DEPLOYING; poll get_function every few seconds until READY, or FAILED with lastError: a deployment whose instance does not become ready fails after about two minutes, and until then reason says what it is waiting for. The URL has no caller authentication and no rate limit: whoever reaches the platform network's proxy address and knows the host name can call the function, each call keeps it running, and its owner pays for that. A GPU, a build from a repository, a public endpoint and a hostname of its own are not offered: a request that names one is refused.",
 		method: "POST",
 		path:   "/api/v1/project/{id}/functions",
 		params: []param{
@@ -395,7 +395,7 @@ var clientFunctionTools = []toolDef{
 	},
 	{
 		name:   "update_function",
-		desc:   "Change a function. Pass only what changes. A new image, port, size, env, command or args, a secret set or removed, or registry credentials set, replaced or removed, is rolled out as a new deployment (status DEPLOYING; a failed rollout, for instance one that cannot pull the image with new credentials, goes back to the previous deployment with its secrets and registry credentials, and sets lastError); minInstances, idleSeconds, maxInstances and concurrency apply without one. env, command and args replace the stored value as a whole; secrets are merged. Answers 409 while a deployment is in progress.",
+		desc:   "Change a function. Pass only what changes. A new image, port, size, env, command or args, a secret set or removed, or registry credentials set, replaced or removed, is rolled out as a new deployment (status DEPLOYING; a failed rollout, for instance one that cannot pull the image with new credentials, goes back to the previous deployment with its secrets and registry credentials, and sets lastError); minInstances, idleSeconds, maxInstances and concurrency apply without one. env, command and args replace the stored value as a whole; secrets are merged. While the status is DEPLOYING the function still shows the image and configuration that serve: the ones being rolled out are the newest entry of list_function_deployments. Answers 409 while a deployment is in progress.",
 		method: "PATCH",
 		path:   "/api/v1/project/{id}/functions/{fn}",
 		params: []param{
@@ -431,7 +431,7 @@ var clientFunctionTools = []toolDef{
 	},
 	{
 		name:   "rollback_function",
-		desc:   "Roll a function back to an earlier deployment (state SUPERSEDED, from list_function_deployments). Its image, config and env are rolled out again as a new deployment; one that ran a tag is deployed by the digest it ran then, whatever the tag points at since. Secrets and private registry credentials are not versioned: the rollback runs with the function's current ones. When that deployment's image is in another registry than the current credentials are for, the rollback is refused unless registryAuth or removeRegistryAuth is sent with it.",
+		desc:   "Roll a function back to an earlier deployment (state SUPERSEDED, from list_function_deployments). Its image, config and env are rolled out again as a new deployment; one that ran a tag is deployed by the digest it ran then, whatever the tag points at since. Secrets and private registry credentials are not versioned: the rollback runs with the function's current ones. When that deployment's image is in another registry than the current credentials are for, the rollback is refused unless registryAuth or removeRegistryAuth is sent with it. The answer is the function as get_function shows it: while the status is DEPLOYING its image and configuration are still the ones that serve, and the deployment being rolled out is the newest entry of list_function_deployments.",
 		method: "POST",
 		path:   "/api/v1/project/{id}/functions/{fn}/rollback",
 		params: []param{
