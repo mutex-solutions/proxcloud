@@ -1680,8 +1680,10 @@ toolset:
 Each tool maps to a real REST endpoint and is dispatched in-process through the
 full router, so authorization, DTO shapes, and audit are identical to a direct
 API call; `TestMCPToolRoutesExist` (`internal/server`) checks every tool's route
-against the router. The tool catalog is documented at `/docs/reference/mcp-server`
-in the admin console.
+against the router. The write rate limit counts that dispatched request and not the
+call of `/mcp`, so a tool call is limited as the same request sent to the API would
+be (`TestMCPToolCallsPassTheWriteLimit`). The tool catalog is documented at
+`/docs/reference/mcp-server` in the admin console.
 
 ## Error model
 
@@ -1694,7 +1696,7 @@ in the admin console.
 | `409` | Conflict — e.g. creating a resource that already exists, or a project `/init` cannot bring up. |
 | `413` | The request body is larger than the route accepts (1 MiB unless the route has its own bound, see [configuration.md](configuration.md#server)). |
 | `422` | An `Idempotency-Key` was sent again with a different request body. |
-| `429` | Too many mutating requests from this principal; `Retry-After` says when to try again ([configuration.md](configuration.md#server)). |
+| `429` | Too many mutating requests from this principal; `Retry-After` and the message say how many seconds to wait. The resource list (`POST /api/v1/project/{id}/resource`) and a call of `/mcp` itself are not counted; an MCP tool call is counted as the request it runs, and its `429` is the tool's error text ([configuration.md](configuration.md#server)). |
 | `501` | The endpoint exists but the capability is **not enabled / not configured in this deployment** — the code path drives a subsystem (cloud orchestration, an external provider) that this deployment has not wired up. It is a deliberate "not implemented here" response, not a runtime error. |
 
 The customer API error envelope is `{"errors": {"code", "message"}}`; an error a

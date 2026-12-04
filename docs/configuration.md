@@ -55,7 +55,11 @@ later that reads more than the cap has to be added to `bodyLimits` in `internal/
 The write rate is per principal (the authenticated user, personal access token owner or admin key), per API pod
 and in memory: with N pods a principal gets up to N times the rate. Requests the gate identifies nobody on (a
 payment callback, an invite link) are not limited here, and neither is the sandbox API (`/e2b`), which has its
-own quotas. It stops one runaway script from taking the API and the
+own quotas. Two requests are a `POST` and no write, and take nothing: a call of the MCP endpoint (`/mcp`), and the
+resource list (`POST /api/v1/project/{id}/resource`). The tool call inside an MCP call is counted as the API
+request it runs: a tool that reads with a `GET` or the resource list takes nothing, a tool that writes takes one
+request of the bucket. A read that is an action (`POST .../cloud/{resourceId}/action`: a list of backups, a
+kubeconfig) is counted like every other `POST`. It stops one runaway script from taking the API and the
 Proxmox cluster behind it away from everyone else; it is not a meter. The defaults are far above what a console
 session or the SDKs send.
 
