@@ -236,7 +236,7 @@ var clientManagedTools = []toolDef{
 	listOf("list_kubernetes_clusters", "List the project's managed Kubernetes clusters with their status (refreshed on read).", "KUBERNETES_CLUSTER"),
 	{
 		name:   "create_kubernetes_cluster",
-		desc:   "Create a managed Kubernetes cluster. Versions, flavors and image variants are on the Kubernetes service in list_project_services. Its worker nodes are billed as servers; quota and GPU quota apply.",
+		desc:   "Create a managed Kubernetes cluster. The versions are on the Kubernetes service in list_project_services (kubernetesVersions), with, only when the provider sets them, the image variants per version (kubernetesImageVariants) and the flavors a node group may use (kubernetesFlavorIds); without that list a flavorId is any id of list_flavors. Its worker nodes are billed as servers; quota and GPU quota apply.",
 		method: "POST",
 		path:   "/api/v1/project/{id}/cloud",
 		params: []param{
