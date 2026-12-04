@@ -87,14 +87,23 @@ type ssoEnv struct {
 	repo  *sso.Repo
 	kc    *fakeKeycloak
 	txt   map[string][]string
+	added map[string][]string // the project ids Provision asked for, by sub
 	mu    sync.Mutex
+}
+
+// AddMemberToOrgProjects stands in for the project service: it records what Provision asks for.
+func (e *ssoEnv) AddMemberToOrgProjects(_ context.Context, _, sub string, ids []string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.added[sub] = ids
+	return nil
 }
 
 func newSSOEnv(t *testing.T) *ssoEnv {
 	t.Helper()
 	ctx := context.Background()
 	db := freshPG(t)
-	e := &ssoEnv{db: db, orgs: org.NewRepo(db), users: user.NewRepo(db), repo: sso.NewRepo(db), kc: newFakeKeycloak(t), txt: map[string][]string{}}
+	e := &ssoEnv{db: db, orgs: org.NewRepo(db), users: user.NewRepo(db), repo: sso.NewRepo(db), kc: newFakeKeycloak(t), txt: map[string][]string{}, added: map[string][]string{}}
 	for _, ensure := range []func(context.Context) error{e.orgs.EnsureIndexes, e.users.EnsureIndexes, e.repo.EnsureIndexes} {
 		if err := ensure(ctx); err != nil {
 			t.Fatal(err)
@@ -109,7 +118,7 @@ func newSSOEnv(t *testing.T) *ssoEnv {
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	e.svc = sso.NewService(e.repo, kc, textcrypt.New("test-key"), e.orgs, org.NewPolicy(e.orgs), e.users,
-		audit.NewService(audit.NewRepo(db), log), db.C("client_api_keys"), nil, log, sso.Options{
+		audit.NewService(audit.NewRepo(db), log), db.C("client_api_keys"), e, log, sso.Options{
 			MainIssuer:      ssoIssuer,
 			OperatorClients: []string{"proxcloud-admin"},
 			ReservedDomains: []string{"ops.test"},

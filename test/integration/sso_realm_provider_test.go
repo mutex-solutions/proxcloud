@@ -164,7 +164,7 @@ func TestSSORealmLevelSessionJoinsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	ids := []string{"p1"}
-	p := e.configure(t, id, func(r *sso.PutRequest) { r.DefaultProjectIDs = &ids })
+	p := e.configure(t, id, func(r *sso.PutRequest) { r.DefaultProjectIDs = ids })
 	if !p.AutoProvision {
 		t.Fatal("the organization must add people on first sign-in for this test to mean anything")
 	}
