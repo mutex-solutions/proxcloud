@@ -339,8 +339,8 @@ func (h *Handler) userImpersonate(w http.ResponseWriter, r *http.Request) {
 		"impersonation token generation not implemented"))
 }
 
-// projectOwnerSub returns the project owner sub of a raw project doc, by the rule the customer's answers use
-// (project.OwnerSub): the OWNER membership's sub, else the project's `owner` field.
+// projectOwnerSub returns the project owner sub of a raw project doc, by the rule the customer's answers start from
+// (project.OwnerSub): the OWNER membership's sub, else the project's `owner` field, member or not.
 func projectOwnerSub(proj pgdoc.M) string {
 	var p project.Project
 	if raw, err := json.Marshal(pgdoc.M{"owner": proj["owner"], "memberships": proj["memberships"]}); err == nil {

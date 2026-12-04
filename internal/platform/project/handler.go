@@ -728,11 +728,15 @@ func (h *Handler) fail(w http.ResponseWriter, err error) {
 	httpx.WriteError(w, err)
 }
 
-// answerProject writes the project as an API answer: the document, with `owner` as OwnerSub reads it. It is set on a copy
-// here and not in MarshalJSON, which also encodes the project for the store, where `owner` has to stay the creator.
+// answerProject writes the project as an API answer: the document, with `owner` as OwnerSub reads it, and no `owner` when
+// that is not a member (a creator who left a project with no OWNER member). It is set on a copy here and not in
+// MarshalJSON, which also encodes the project for the store, where `owner` has to stay the creator.
 func answerProject(w http.ResponseWriter, p *Project) {
 	out := *p
 	out.Owner = p.OwnerSub()
+	if !p.IsMember(out.Owner) {
+		out.Owner = ""
+	}
 	httpx.OK(w, out)
 }
 

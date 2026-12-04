@@ -79,19 +79,21 @@ func TestProjectMarshalJSON_members(t *testing.T) {
 	}
 }
 
-// The stored owner is the creator and no membership change updates it: an answer names an OWNER member when there is one.
+// The stored owner is the creator and no membership change updates it: an answer names an OWNER member when there is one,
+// and never somebody who is not in the memberships.
 func TestAnswerProject_ownerFollowsMemberships(t *testing.T) {
 	members := []Membership{{Sub: "subB", Role: RoleMember}, {Sub: "subC", Role: RoleOwner}, {Sub: "subD", Role: RoleOwner}}
 	for name, tc := range map[string]struct {
 		p    Project
 		want any
 	}{
-		"creator is a plain member": {Project{Owner: "subB", Memberships: members}, "subC"},
-		"creator is a later OWNER":  {Project{Owner: "subD", Memberships: members}, "subC"},
-		"creator left":              {Project{Owner: "subA", Memberships: members}, "subC"},
-		"no stored owner":           {Project{Memberships: members}, "subC"},
-		"no OWNER membership":       {Project{Owner: "subA", Memberships: members[:1]}, "subA"},
-		"no owner and no members":   {Project{}, nil},
+		"creator is a plain member":           {Project{Owner: "subB", Memberships: members}, "subC"},
+		"creator is a later OWNER":            {Project{Owner: "subD", Memberships: members}, "subC"},
+		"creator left":                        {Project{Owner: "subA", Memberships: members}, "subC"},
+		"no stored owner":                     {Project{Memberships: members}, "subC"},
+		"no OWNER membership":                 {Project{Owner: "subA", Memberships: members[:1]}, nil},
+		"no OWNER, creator is still a MEMBER": {Project{Owner: "subB", Memberships: members[:1]}, "subB"},
+		"no owner and no members":             {Project{}, nil},
 	} {
 		stored := tc.p.Owner
 		rec := httptest.NewRecorder()
