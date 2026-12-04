@@ -1,0 +1,25 @@
+### Added
+
+- **OS templates: Debian with a desktop, CachyOS, and CachyOS with a desktop** (#673; `images/build.py`,
+  `images/packer/`, `.github/workflows/vm-templates.yml`, [images/README.md](images/README.md)). Three catalog slugs
+  join the four server images. `debian-13-desktop` is the Debian `generic` cloud image (the `genericcloud` kernel
+  has no display or pointer driver) with Xfce and LightDM. `cachyos` is the official CachyOS Server Edition image,
+  tag 2026.11.30, generic x86-64, with its SHA256 pinned in the builder: a build stops when upstream's sums file
+  no longer names the reviewed digest. `cachyos-desktop` is that image with KDE Plasma and SDDM. A desktop is used
+  through the graphical tab of the server console and needs a password at the greeter. The desktop templates have a
+  20 GiB disk, which also keeps them off the flavors with a 10 GiB disk and 1 GiB of memory; a desktop build stops
+  unless the display manager runs and the kernel has a driver for the display. The login user of a CachyOS server
+  is `cachyos`, so Set password changes that account (`internal/cloud/pve/write.go`). All three are opt-in: the
+  workflow builds one only when it is chosen by name, `all` stays the four server images, and the scheduled build
+  and the installer defaults are unchanged. **Source-supported only: none of the three has been built, their first
+  builds and the checks by hand are owed** ([template-os-baseline.md](docs/template-os-baseline.md)). They are not
+  exported as public images.
+
+### Fixed
+
+- **OS templates: a build of one slug removed the downloads and unpublished templates of a slug that starts with
+  its name** (#673, `images/build.py`). The builder removed every import named `pc-<slug>-…` and destroyed every
+  unpublished VM named `pc-<slug>-…`. No two of the four slugs so far began alike; with `debian-13-desktop` beside
+  `debian-13`, a `debian-13` build would have deleted the desktop slug's download and destroyed its half-built
+  template. Both now match the exact names a build of the slug makes (`pc-<slug>-<12 hex>.qcow2`,
+  `pc-<slug>-<12 digits>`). Checked against a fake Proxmox API; the test fails with the previous matching.

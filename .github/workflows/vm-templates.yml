@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       os:
-        description: "One OS canary; all explicitly builds four (legacy blank keeps the old two)"
+        description: "One OS canary; all builds the four server images, never a desktop or CachyOS one (legacy blank keeps the old two)"
         type: choice
-        options: [debian-13, debian-12, ubuntu-2404, ubuntu-2604, all]
+        options: [debian-13, debian-12, ubuntu-2404, ubuntu-2604, debian-13-desktop, cachyos, cachyos-desktop, all]
         required: false
         default: debian-13
   schedule:
@@ -91,7 +91,7 @@ jobs:
           case "$OS_CHOICE" in
             '') OS_LIST='debian-13 ubuntu-2404' ;;
             all) OS_LIST='debian-13 debian-12 ubuntu-2404 ubuntu-2604' ;;
-            debian-13|debian-12|ubuntu-2404|ubuntu-2604) OS_LIST="$OS_CHOICE" ;;
+            debian-13|debian-12|ubuntu-2404|ubuntu-2604|debian-13-desktop|cachyos|cachyos-desktop) OS_LIST="$OS_CHOICE" ;;
             *) echo '::error::Unsupported OS choice'; exit 1 ;;
           esac
           for os in $OS_LIST; do

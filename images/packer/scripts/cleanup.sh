@@ -1,8 +1,16 @@
 #!/bin/sh
 # Clean state: a clone must boot as a new machine and run cloud-init from scratch.
-apt-get -y -qq autoremove --purge
-apt-get clean
-rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
+if command -v apt-get >/dev/null; then
+  apt-get -y -qq autoremove --purge
+  apt-get clean
+  rm -rf /var/lib/apt/lists/*
+else
+  # The pacman family. The package cache is removed by hand: pacman's own "clean all" asks a question whose
+  # default answer is No, so with --noconfirm it removes nothing. Without the keyring, each clone makes its own
+  # at first boot.
+  rm -rf /var/cache/pacman/pkg/* /etc/pacman.d/gnupg
+fi
+rm -rf /tmp/* /var/tmp/*
 cloud-init clean --logs --seed
 rm -f /etc/ssh/ssh_host_*
 truncate -s 0 /etc/machine-id

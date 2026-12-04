@@ -960,7 +960,7 @@ func (s *Service) SetPassword(ctx context.Context, projectID, externalID, userna
 func DefaultUserOf(imageSlug string) string {
 	first, _, _ := strings.Cut(imageSlug, "-")
 	switch first {
-	case "debian", "ubuntu", "fedora", "centos", "rocky", "almalinux", "alpine", "arch":
+	case "debian", "ubuntu", "fedora", "centos", "rocky", "almalinux", "alpine", "arch", "cachyos":
 		return first
 	case "rhel":
 		return "cloud-user"

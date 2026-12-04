@@ -45,7 +45,7 @@ class FakePVE:
     base, auth, ctx = "https://pve.invalid/api2/json", "fake", None
 
     def __init__(self, fail_cleanup=False, fail_smoke=False, stale_cleanup=False):
-        self.rows, self.events = {}, []
+        self.rows, self.events, self.imports = {}, [], []
         self.fail_cleanup, self.fail_smoke, self.stale_cleanup = fail_cleanup, fail_smoke, stale_cleanup
 
     def vms(self):
@@ -66,7 +66,11 @@ class FakePVE:
         vmid = int(vm[1]) if vm else params.get("vmid")
         if path == "/pools/" + build.POOL:
             return {"members": [dict(value, vmid=key, type="qemu") for key, value in self.rows.items() if value.get("pool") == build.POOL]}
-        if path.endswith("/qemu"):
+        if path.endswith("/content?content=import"):
+            return [{"volid": volid} for volid in self.imports]
+        if method == "DELETE" and "/content/" in path:
+            self.imports.remove(build.urllib.parse.unquote(path.rsplit("/", 1)[1]))
+        elif path.endswith("/qemu"):
             self.rows[vmid] = {"node": "test-node", "pool": build.POOL}
         elif path.endswith("/status/current"):
             return {"status": "stopped"}
@@ -110,15 +114,77 @@ class BuildTests(unittest.TestCase):
             "ubuntu-2404": ("https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img", "sha256", "ubuntu"),
             "ubuntu-2604": ("https://cloud-images.ubuntu.com/releases/resolute/release-20261016/ubuntu-26.04-server-cloudimg-amd64.img", "sha256", "ubuntu"),
         }
-        self.assertEqual(set(build.IMAGES), set(expected))
-        for os_slug, (url, algorithm, user) in expected.items():
+        cachyos = "https://github.com/CachyOS/Server-Edition/releases/download/2026.11.30/cachyos-server-x86-64.qcow2"
+        added = {
+            "debian-13-desktop": ("https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2", "sha512", "debian"),
+            "cachyos": (cachyos, "sha256", "cachyos"),
+            "cachyos-desktop": (cachyos, "sha256", "cachyos"),
+        }
+        self.assertEqual(set(build.IMAGES), set(expected) | set(added))
+        for os_slug, (url, algorithm, user) in (expected | added).items():
             image = build.IMAGES[os_slug]
             self.assertEqual((image["url"], image["algorithm"], image["user"]), (url, algorithm, user))
             self.assertEqual(image["sums"], url.rsplit("/", 1)[0] + "/" + algorithm.upper() + "SUMS")
-            variables = ROOT / ("images/packer/os/" + os_slug + ".pkrvars.hcl")
-            self.assertEqual(variables.read_text(), 'ssh_username = "' + user + '"\n')
+            variables = (ROOT / ("images/packer/os/" + os_slug + ".pkrvars.hcl")).read_text()
+            if os_slug in expected:  # The apt family without a desktop keeps the template's default scripts.
+                self.assertEqual(variables, 'ssh_username = "' + user + '"\n')
+                continue
+            self.assertIn('ssh_username = "' + user + '"\n', variables)
+            scripts = re.findall(r'"(scripts/[^"]+)"', re.search(r"(?m)^scripts += \[(.*)\]$", variables)[1])
+            self.assertRegex(scripts[0], r"^scripts/base(-arch)?\.sh$")
+            self.assertEqual(scripts[-1], "scripts/cleanup.sh")
+            self.assertEqual("scripts/desktop-check.sh" in scripts, os_slug.endswith("-desktop"))
+            for script in scripts:
+                self.assertTrue((ROOT / "images/packer" / script).is_file(), script)
+        # Only the release-asset source is pinned, and both CachyOS slugs build from the same reviewed image.
+        self.assertEqual({o for o, image in build.IMAGES.items() if "checksum" in image}, {"cachyos", "cachyos-desktop"})
+        self.assertRegex(build.IMAGES["cachyos"]["checksum"], r"^[0-9a-f]{64}$")
+        self.assertEqual(build.IMAGES["cachyos"]["checksum"], build.IMAGES["cachyos-desktop"]["checksum"])
         defaults = (ROOT / "installer/playbooks/group_vars/all/defaults.yml").read_text()
         self.assertIn("os: [debian-13, ubuntu-2404]", defaults)
+
+    def test_pinned_image_replaced_upstream_stops_before_any_pve_call(self):
+        image = build.IMAGES["cachyos"]
+
+        def sums(digest):
+            return contextlib.closing(io.BytesIO(("%s  %s\n" % (digest, image["url"].rsplit("/", 1)[1])).encode()))
+
+        with patch.object(build.urllib.request, "urlopen", return_value=sums(image["checksum"])):
+            self.assertEqual(build.checksum_of(image), image["checksum"])
+        pve, a = FakePVE(), arguments()
+        a.os = "cachyos"
+        with patch.object(build.urllib.request, "urlopen", return_value=sums("0" * 64)), \
+             self.assertRaisesRegex(SystemExit, "upstream replaced a pinned image"):
+            build.ensure_cloud_image(pve, a, image)
+        self.assertEqual(pve.events, [])
+
+    def test_build_leaves_the_downloads_and_half_built_templates_of_a_longer_slug(self):
+        """`pc-debian-13-` is also how the names of `debian-13-desktop` start: a build of the short slug removes its
+        own superseded download and its own unpublished template, never those of the longer slug."""
+        for os_slug in ("debian-13", "cachyos"):
+            with self.subTest(os=os_slug):
+                pve, a = FakePVE(), arguments()
+                a.os = os_slug
+                own_old = "import-store:import/pc-%s-000000000000.qcow2" % os_slug
+                other = "import-store:import/pc-%s-desktop-111111111111.qcow2" % os_slug
+                pve.imports = [own_old, other]
+                building = {"node": "test-node", "pool": build.POOL, "template": 1, "tags": "proxcloud;pc-building"}
+                pve.rows[9300] = dict(building, name="pc-%s-desktop-202612010000" % os_slug)
+                pve.rows[9301] = dict(building, name="pc-%s-202612010000" % os_slug)
+
+                def packer_stub(args, base, vmid, name, version):
+                    pve.rows[vmid] = dict(pve.rows[base], name=name, tags="pc-building", template=1)
+                response = contextlib.closing(io.BytesIO(json.dumps({"data": {"ip": "192.0.2.40"}}).encode()))
+                with patch.object(build, "checksum_of", return_value="a" * 64), \
+                     patch.object(build, "packer", side_effect=packer_stub), \
+                     patch.object(build.urllib.request, "urlopen", return_value=response), \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    build.cmd_build(pve, a, build.IMAGES[a.os])
+                self.assertEqual(pve.imports, [other])
+                downloads = [e[2]["filename"] for e in pve.events if e[0] == "POST" and e[1].endswith("/download-url")]
+                self.assertEqual(downloads, ["pc-%s-aaaaaaaaaaaa.qcow2" % os_slug])
+                self.assertIn(9300, pve.rows, "the unpublished template of the longer slug was destroyed")
+                self.assertNotIn(9301, pve.rows, "this slug's own half-built template was left behind")
 
     def run_build(self, pve):
         a = arguments()
@@ -257,13 +323,16 @@ class WorkflowTests(unittest.TestCase):
 
     def test_os_workflow_choice_defaults_and_bounded_serial_selection(self):
         workflow = (ROOT / ".github/workflows/vm-templates.yml").read_text()
-        self.assertIn("options: [debian-13, debian-12, ubuntu-2404, ubuntu-2604, all]", workflow)
+        self.assertIn("options: [debian-13, debian-12, ubuntu-2404, ubuntu-2604, debian-13-desktop, cachyos, cachyos-desktop, all]", workflow)
         self.assertIn("default: debian-13", workflow)
         with tempfile.TemporaryDirectory() as tmp:
             stub = Path(tmp) / "python3"
             stub.write_text('#!/bin/bash\nprintf "%s\\n" "$4" >> "$CAPTURE"\nprintf "{}\\n"\n')
             stub.chmod(0o755)
-            for choice, expected in (("", ["debian-13", "ubuntu-2404"]), ("all", ["debian-13", "debian-12", "ubuntu-2404", "ubuntu-2604"]), ("debian-12", ["debian-12"]), ("ubuntu-2604", ["ubuntu-2604"]), ("ubuntu-2604\n", []), ("debian-12 ubuntu-2604", [])):
+            for choice, expected in (("", ["debian-13", "ubuntu-2404"]), ("all", ["debian-13", "debian-12", "ubuntu-2404", "ubuntu-2604"]), ("debian-12", ["debian-12"]), ("ubuntu-2604", ["ubuntu-2604"]), ("ubuntu-2604\n", []), ("debian-12 ubuntu-2604", []),
+                                     # A desktop or CachyOS slug builds only when chosen by name: never with `all`, never on a schedule.
+                                     ("debian-13-desktop", ["debian-13-desktop"]), ("cachyos", ["cachyos"]), ("cachyos-desktop", ["cachyos-desktop"]),
+                                     ("cachyos cachyos-desktop", []), ("omarchy", [])):
                 capture = Path(tmp) / "captured"
                 capture.write_text("")
                 env = self.env() | dict(PATH=tmp + ":" + os.environ["PATH"], CAPTURE=str(capture), OS_CHOICE=choice)

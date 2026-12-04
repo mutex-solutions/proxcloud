@@ -2,7 +2,7 @@
 
 `images/build.py` turns a vendor cloud image into a template the portal can clone. The installer runs it from the first management host (`installer/playbooks/20-templates.yml`), and `.github/workflows/vm-templates.yml` runs it on a self-hosted runner on a schedule. Both use the dedicated `images@pve!packer` token; the installer grants `ProxCloudImages`, or an operator can provision equivalent scoped rights ([docs/proxmox-permissions.md](../docs/proxmox-permissions.md)). Installer inventory settings and Actions Secrets are separate configuration paths, not automatically synchronized.
 
-**Validation boundary:** Debian 13 and Ubuntu 24.04 OS cloud-image canaries completed build, guest-agent smoke and cleanup on a development PVE 9.2 host on 2026-11-10 with static IP/public DNS and no DHCP. Debian 12 and Ubuntu 26.04 are additional source-supported OS options; their canaries and both Kubernetes OS/static ISO build/reboot/Goss paths still require runtime acceptance. These changes do not publish portable QCOW2 downloads or prove a clean platform install from released image/chart artifacts. See the [OS baseline and acceptance gates](<../docs/template-os-baseline.md>).
+**Validation boundary:** Debian 13 and Ubuntu 24.04 OS cloud-image canaries completed build, guest-agent smoke and cleanup on a development PVE 9.2 host on 2026-11-10 with static IP/public DNS and no DHCP. Debian 12 and Ubuntu 26.04 are additional source-supported OS options; their canaries and both Kubernetes OS/static ISO build/reboot/Goss paths still require runtime acceptance. `debian-13-desktop`, `cachyos` and `cachyos-desktop` are source-supported only: none of them has been built, so their runtime acceptance is owed. These changes do not publish portable QCOW2 downloads or prove a clean platform install from released image/chart artifacts. See the [OS baseline and acceptance gates](<../docs/template-os-baseline.md>).
 
 ## OS choices and safe defaults
 
@@ -12,10 +12,20 @@
 | `debian-12` | [Debian bookworm latest genericcloud amd64](<https://cloud.debian.org/images/cloud/bookworm/latest/>), SHA512SUMS | `debian` |
 | `ubuntu-2404` | [Ubuntu noble current amd64 cloudimg](<https://cloud-images.ubuntu.com/noble/current/>), SHA256SUMS | `ubuntu` |
 | `ubuntu-2604` | [Ubuntu resolute release-20261016 amd64 cloudimg](<https://cloud-images.ubuntu.com/releases/resolute/release-20261016/>), SHA256SUMS | `ubuntu` |
+| `debian-13-desktop` | [Debian trixie latest generic amd64](<https://cloud.debian.org/images/cloud/trixie/latest/>), SHA512SUMS; Xfce and LightDM are installed by the build | `debian` |
+| `cachyos` | [CachyOS Server Edition 2026.11.30, generic x86-64](<https://github.com/CachyOS/Server-Edition/releases/tag/2026.11.30>), SHA256SUMS and a digest pinned in the builder | `cachyos` |
+| `cachyos-desktop` | The same CachyOS image and pin; KDE Plasma and SDDM are installed by the build | `cachyos` |
+
+`debian-13` and `debian-12` are the Debian server images; `debian-13-desktop` is Debian with a desktop, and `cachyos` / `cachyos-desktop` are the same pair for CachyOS. What is specific to the three added slugs:
+
+- **Debian desktop uses the `generic` image, not `genericcloud`.** The `genericcloud` kernel has no display, USB or HID driver, so a desktop on it would have no screen and no pointer.
+- **The CachyOS source is pinned.** It is a release asset, which upstream can replace, so the builder carries the reviewed SHA256 beside the URL and stops when the release's `SHA256SUMS` says something else. A new CachyOS tag is one reviewed change of tag and digest, after `gpg --verify SHA256SUMS.sig SHA256SUMS` against the key `882D CFE4 8E20 51D4 8E25 62AB F3B6 0748 8DB3 5A47`. The image is the generic x86-64 build: a server has the CPU of the node it runs on, and the x86-64-v3 build does not boot on a node without AVX2. The Proxmox node downloads it and must reach `github.com` and `release-assets.githubusercontent.com`.
+- **CachyOS is a rolling distribution, and upstream still calls its server edition experimental.** The build upgrades every package, so two builds of the same pinned image differ; the build log records the kernel and the package count. Where Proxmox generates a server's cloud-init data, it asks for a package upgrade on the first boot, which on a rolling distribution is a full upgrade; the first canary measures how long that takes.
+- **A desktop is used through the graphical tab of the server console.** There is no remote-desktop service in the image. The greeter asks for a password and an SSH key cannot pass it, so create the server with a password (or set one afterwards); nothing logs in automatically. Rendering is on the CPU, without audio, and the guest picks one fixed resolution. Expect Xfce to need 2 vCPU and 2 GiB, and Plasma 2 vCPU and 4 GiB; the catalog has no minimum-memory field, so nothing enforces this beyond the 20 GiB disk below.
 
 Ubuntu 26.04 uses the reviewed dated official cloud-image release, **not an invented rolling `resolute/current` URL**. A new source date needs review. Vendor checksum files are read at build time; a checksum change changes the cached import name. The native [OS builder](<build.py>) is independent of Kubernetes image-builder: Debian OS support does not imply a Debian Kubernetes target.
 
-The manual [OS workflow](<../.github/workflows/vm-templates.yml>) offers one of these four slugs or explicit `all`, defaulting to **`debian-13` only** for a bounded canary. Schedule/push events and legacy blank manual input retain **only `debian-13 ubuntu-2404`**. Only `all` selects all four; OS/node loops are serial, sharing one build IP and the cross-workflow concurrency group. Prefer one OS dispatch at a time for canaries. The [installer defaults](<../installer/playbooks/group_vars/all/defaults.yml>) remain `[debian-13, ubuntu-2404]`; adding catalog choices does not expand an existing installation's build list.
+The manual [OS workflow](<../.github/workflows/vm-templates.yml>) offers one of these seven slugs or explicit `all`, defaulting to **`debian-13` only** for a bounded canary. Schedule/push events and legacy blank manual input retain **only `debian-13 ubuntu-2404`**. `all` selects the four server images of Debian and Ubuntu and nothing else: `debian-13-desktop`, `cachyos` and `cachyos-desktop` build only when chosen by name. OS/node loops are serial, sharing one build IP and the cross-workflow concurrency group. Prefer one OS dispatch at a time for canaries. The [installer defaults](<../installer/playbooks/group_vars/all/defaults.yml>) remain `[debian-13, ubuntu-2404]`; adding catalog choices does not expand an existing installation's build list.
 
 ```text
 build.py build --os debian-13 --node pve1 --storage nas-templates --import-storage nas-templates \
@@ -25,7 +35,7 @@ build.py build --os debian-13 --node pve1 --storage nas-templates --import-stora
 | Step | What happens |
 |---|---|
 | Base | The vendor image is downloaded to the store with `import` content, once per upstream checksum. A fresh, stopped base VM is created with a cloud-init drive, a graphical display (`vga: std`), a serial port (`serial0`) and the agent flag. Its imported `scsi0` is grown to at least **5 GiB** and read back before template conversion or first boot; larger vendor disks are not shrunk. |
-| Packer | `packer/template.pkr.hcl` clones the base, runs `scripts/base.sh` and `scripts/cleanup.sh`, and converts the clone to a template. |
+| Packer | `packer/template.pkr.hcl` clones the base, runs the scripts of the OS (`scripts` in `packer/os/<slug>.pkrvars.hcl`; by default `scripts/base.sh` and `scripts/cleanup.sh`), and converts the clone to a template. CachyOS starts with `scripts/base-arch.sh` instead. A desktop slug adds its desktop script and `scripts/desktop-check.sh`, which stops the build unless the display manager runs and the kernel has a driver for the display. |
 | Smoke test | A clone boots on the same bridge/access VLAN as the build, and the guest agent must report the address cloud-init configured. The clone is then destroyed. |
 | Publish | Only after smoke success is the build NIC (`net0`) removed, then public tags applied. Failed cleanup cannot publish; tenant/server create supplies its own NIC. |
 | Prune | Versions past `--keep` (default 2) on that node are destroyed. Customer VMs are full clones, so nothing references them. A template without a `pc-v-*` tag is never pruned. |
@@ -34,7 +44,7 @@ build.py build --os debian-13 --node pve1 --storage nas-templates --import-stora
 
 - `qemu-guest-agent` installed and enabled (the sync reads VM addresses from it)
 - a cloud-init drive, and an image that logs in with `sshkeys` or `cipassword` alone
-- a scsi boot disk that can be resized; **new native OS templates have a 5 GiB virtual disk** across all four OS slugs and **new Kubernetes node templates 8 GiB** (virtual capacity, not guaranteed guest free space). Templates built before 2026-11 have 20 GiB and stay valid; a server or node gets the size its user asks for
+- a scsi boot disk that can be resized; **new native OS templates have a 5 GiB virtual disk** (`ubuntu-2604` 6 GiB, the desktop slugs 20 GiB) and **new Kubernetes node templates 8 GiB** (virtual capacity, not guaranteed guest free space). Templates built before 2026-11 have 20 GiB and stay valid; a server or node gets the size its user asks for
 - clean state: cloud-init, machine-id, SSH host keys, logs and SSH keys all cleared
 - no build NIC on published OS/Kubernetes templates: server creation and CAPMOX's `NetworkDevices` configuration create the tenant's `net0` before first boot
 
@@ -73,7 +83,7 @@ Proxmox clones to another node only from shared to shared storage. A site whose 
 
 ## Build network
 
-The OS cloud-image path does not rely on DHCP or guest-agent address discovery. `--build-ip` is a reserved unused host CIDR on the build bridge/access VLAN, used by one build at a time; exclude it from DHCP and other allocators and recheck before use. The machine running `build.py` must reach that guest over SSH. Packer needs internet access for plugins, and the guest needs working DNS and package-repository access for `apt`. A DNS response from the runner's network does not prove the guest VLAN is allowed to use the same resolver.
+The OS cloud-image path does not rely on DHCP or guest-agent address discovery. `--build-ip` is a reserved unused host CIDR on the build bridge/access VLAN, used by one build at a time; exclude it from DHCP and other allocators and recheck before use. The machine running `build.py` must reach that guest over SSH. Packer needs internet access for plugins, and the guest needs working DNS and package-repository access for `apt` (`pacman` on CachyOS). A DNS response from the runner's network does not prove the guest VLAN is allowed to use the same resolver.
 
 `PVE_BUILD_VLAN` is an optional Actions secret for the **build guest's** access VLAN: omitted/empty means `0` (untagged); decimal `1..4094` tags the build NIC. It does not reconfigure the runner's network. The bridge/uplink must carry the chosen VLAN, and the build VM's address/gateway/DNS (or Kubernetes DHCP) must work on it. Direct OS builds use the matching `--vlan` flag. Both provisioning and the OS smoke clone retain the build VLAN; only after successful tests is `net0` deleted before public tags or Kubernetes per-node cloning. No untagged replacement NIC is attached, so the build token need not be granted access to unrelated native networks.
 
