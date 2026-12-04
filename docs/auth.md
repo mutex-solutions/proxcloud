@@ -220,15 +220,17 @@ bill covers a project they are not a member of, and changes none of it. An organ
 wants members without those reads gives them a custom role without the `billing_profile:*`
 patterns: the bill, transaction, card, credit and savings routes then refuse them (`403`), the
 profile list (`GET /billing-profile`) answers empty, `cost-info` reads zeros and search returns no
-bill. Three reads stay open under such a role. The read of one profile
+bill. Four reads stay open under such a role. The read of one profile
 (`GET /billing-profile/{billingProfileId}`) asks only that the caller is a member of the
 organization that holds the profile, so it answers the profile's summary with its balance and
 credits to every member of the organization, whatever their role. The project's billing summary
 (`GET /project/{id}/billing`, the MCP tool `get_project_billing`) asks only that the caller can
 open the project, so it answers the paying profile and its balance to every member of the project,
-whatever their role. And a project `OWNER` holds ADMIN-level permissions on that project, so
-`cost-info` and search there still show them the balance and the bills of the profile that pays
-for it.
+whatever their role. The project's resource statistics (`GET /project/{id}/resource/count`) ask
+only for `project:cloud_resource:read`, and their `unpaidBills` field is the number of `SENT`
+bills of the paying profile: such a member reads how many bills are unpaid, not the bills. And a
+project `OWNER` holds ADMIN-level permissions on that project, so `cost-info` and search there
+still show them the balance and the bills of the profile that pays for it.
 
 Joining an organization takes the person's consent (`internal/platform/org/invite.go`).
 `POST /organizations/{id}/member` stores an invitation bound to the email address, with the

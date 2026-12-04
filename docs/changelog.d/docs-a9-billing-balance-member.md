@@ -9,8 +9,10 @@
   the MCP tool `get_project_cost` says it in one sentence. `docs/auth.md` now lists what the built-in `MEMBER` role
   reads of billing (the organization's profile, balance, bills and payment history, also for projects they are not a
   member of, and no change of any), that under a custom role without the `billing_profile:*` patterns the bill,
-  transaction, card, credit and savings routes refuse (`403`) and the profile list answers empty, and the three reads
+  transaction, card, credit and savings routes refuse (`403`) and the profile list answers empty, and the four reads
   such a role does not withhold: the read of one profile (`GET /billing-profile/{billingProfileId}`), which answers
   the summary with its balance to every member of the organization; the project's billing summary
-  (`GET /project/{id}/billing`), which every member of the project can read; and `cost-info` and search for a project
-  `OWNER`. The same file now calls `/openapi.json` what it is: a stub with no paths, and the liveness target.
+  (`GET /project/{id}/billing`), which every member of the project can read; the `unpaidBills` count of the project's
+  resource statistics (`GET /project/{id}/resource/count`), which asks only for `project:cloud_resource:read`; and
+  `cost-info` and search for a project `OWNER`. The same file now calls `/openapi.json` what it is: a stub with no
+  paths, and the liveness target.
