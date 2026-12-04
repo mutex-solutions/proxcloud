@@ -547,6 +547,8 @@ the same key. `network-config` is rendered from `ipconfigN` and is absent for pl
   `qm disk rescan --vmid <id>` on the node, which lists it as an unused disk of the server; the next sync
   then makes a new row for it, without the name the tenant gave it. Not tried on a lab.
   Replication's `__*` snapshots are hidden and refused.
+  A delete that names a snapshot the server does not have answers 404, without asking Proxmox (it used to start the
+  task, which failed, and answered 502). A rollback to such a name answers 409.
   `DELETE_SNAPSHOT` asks Proxmox up to three times when the delete task ends on `can't lock file ... got timeout`
   (v0.8.2). On the production acceptance of v0.8.0 a delete sent 4 s after a rollback had answered failed that way:
   Proxmox waits 10 s for the VM's config lock and something still held it. The rollback request already waits for the

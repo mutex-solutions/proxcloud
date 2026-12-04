@@ -359,6 +359,12 @@ func TestSnapshotGuards(t *testing.T) {
 	if err := s.DeleteServerSnapshot(ctx, "p1", "101", "__replicate_x"); !errors.As(err, &ce) {
 		t.Fatalf("a replication snapshot must be refused, got %v", err)
 	}
+	// A snapshot the server does not have is not found, before PVE is asked: its delete task would fail, and that
+	// reads as a failing backend (no delete route in this fake).
+	var nf *NotFoundError
+	if err := s.DeleteServerSnapshot(ctx, "p1", "101", "gone"); !errors.As(err, &nf) {
+		t.Fatalf("deleting a missing snapshot: want not found, got %v", err)
+	}
 	for _, bad := range []string{"", "1a", "a", "current", "__x", "vzdump", "has space"} {
 		if ValidSnapshotName(bad) {
 			t.Fatalf("%q must be invalid", bad)
