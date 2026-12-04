@@ -215,8 +215,10 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.fail(w, err)
 			return true
 		}
-		// GPU gate on the DELTA vs the cluster's current groups (their workers are already in
-		// the usage count once synced as servers).
+		// GPU gate on the DELTA vs the cluster's current groups. It asks for nothing today: KamajiCheckNodeGroups has
+		// just refused every GPU flavor (kamajiHydrateGroups).
+		// ponytail: the baseline is the row's replicas, which kamajiEnforceQuota no longer trusts alone. Take it from the
+		// worker rows as there when a node group can hold a GPU flavor.
 		if err := h.enforceGPUQuotaForNodeGroups(r.Context(), proj, es.ID, groups, nodeGroupsFromCache(cr)); err != nil {
 			h.fail(w, err)
 			return true
