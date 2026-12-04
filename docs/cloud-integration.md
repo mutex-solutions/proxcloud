@@ -352,7 +352,10 @@ by sync and the charge loop.
   `project.ReconcileServerEgress` per project: each recorded server is read
   (`ReadEgress`) and written back when it does not read as filtered, under the
   same advisory lock as the action; an unread VM is left alone, a vmid that
-  holds another VM (uuid) or sits in another pool drops the record. Refused on a
+  holds another VM (uuid) or sits in another pool drops the record. A project
+  whose inventory is not trusted in that pass (a VM id with an unknown seed
+  record, [server-seed-safety.md](server-seed-safety.md)) returns from the pass
+  before this check, so its recorded servers are neither read nor repaired. Refused on a
   worker node and a load balancer's VM (`EgressTarget`), and `deny` while
   `firewallEnforced` is not ok.
 - **Scheduler** (`scheduler.go`, `PickNode`) — capacity-ranked node choice with

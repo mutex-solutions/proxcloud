@@ -376,7 +376,12 @@ the outbound rules of its security groups name leaves it, plus DNS.
   same pass and shows `egressEnforced: false` until the next pass reads it
   filtered. A snapshot rollback does not change the filter (a snapshot holds the
   VM's config, not its firewall file). A server set to `allow` is never read or
-  written by the check.
+  written by the check. The check is skipped for a project whose server
+  inventory is not trusted in that pass, which is the case while one of its
+  servers holds a VM id with an unknown seed record
+  ([server-seed-safety.md](server-seed-safety.md#operator-status-and-recovery)):
+  its filtered servers are then neither read nor repaired, and keep the
+  `egressEnforced` of their last check.
 - A flip is an audit row `SERVER_EGRESS_POLICY` (verb `deny` or `allow`); the
   sync's repair is `SERVER_EGRESS_NOT_ENFORCED`, a rewritten DNS rule
   `SERVER_EGRESS_DNS_RULE_REWRITTEN`.

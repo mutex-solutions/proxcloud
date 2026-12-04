@@ -25,7 +25,7 @@ release a fix before any public disclosure.
 
 ## Supported versions
 
-ProxCloud is under active development. `v0.13.0` is the current stable release;
+ProxCloud is under active development. `v0.14.0` is the current stable release;
 its tag publishes the app images and chart. Fixes land on `main` first. There is no
 support SLA, and live installer and split/managed-service acceptance have not been
 performed for this release. Evaluate the exact tagged commit or a reviewed commit
@@ -34,13 +34,12 @@ published artifacts are pullable before relying on them.
 
 | Version / source | Status |
 |------------------|--------|
-| `v0.13.0` | Current stable release; report issues against it; fixes land on `main` for a later release; no SLA |
+| `v0.14.0` | Current stable release; report issues against it; fixes land on `main` for a later release; no SLA |
 | Current `main` | Development fixes; no stable support/SLA promise |
-| `v0.14.0-rc.1` | Release candidate of `v0.14.0`, for a lab; not for production and not supported; use `v0.13.0` |
-| `v0.12.0` | Previous stable release; no stated backport support; upgrade to `v0.13.0` (see the changelog) |
-| `v0.5.0`, `v0.5.1`, `v0.5.2`, `v0.6.0`, `v0.7.0`, `v0.8.0`, `v0.8.1`, `v0.8.2`, `v0.9.0`, `v0.9.1`, `v0.10.0`, `v0.10.1`, `v0.10.2`, `v0.11.0`, `v0.11.1` | Older stable releases; no stated backport support; upgrade to `v0.13.0` |
-| `v0.4.0` | Older stable release; no stated backport support; upgrade to `v0.13.0` (breaking API changes since `v0.4.0`, see the changelog) |
-| `v0.4.0-rc.1`, `v0.7.0-rc.1`, `v0.9.0-rc.1`, `v0.9.0-rc.2`, `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2` | Superseded prereleases; upgrade to `v0.13.0` (`v0.13.0-rc.1` bills a start of a function that never served, which `v0.13.0-rc.2` corrects: see the release notes of `v0.13.0`; `v0.13.0-rc.2` has the code of `v0.13.0`) |
+| `v0.13.0` | Previous stable release; no stated backport support; upgrade to `v0.14.0` (see the changelog) |
+| `v0.5.0`, `v0.5.1`, `v0.5.2`, `v0.6.0`, `v0.7.0`, `v0.8.0`, `v0.8.1`, `v0.8.2`, `v0.9.0`, `v0.9.1`, `v0.10.0`, `v0.10.1`, `v0.10.2`, `v0.11.0`, `v0.11.1`, `v0.12.0` | Older stable releases; no stated backport support; upgrade to `v0.14.0` |
+| `v0.4.0` | Older stable release; no stated backport support; upgrade to `v0.14.0` (breaking API changes since `v0.4.0`, see the changelog) |
+| `v0.4.0-rc.1`, `v0.7.0-rc.1`, `v0.9.0-rc.1`, `v0.9.0-rc.2`, `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2`, `v0.14.0-rc.1` | Superseded prereleases; upgrade to `v0.14.0` (`v0.14.0-rc.1` has the code of `v0.14.0`) |
 | Older / untagged downstream builds | No stated backport support; report the exact commit |
 
 Every tag from `v0.4.0-rc.1` to `v0.6.0` mounts the unauthenticated job triggers
