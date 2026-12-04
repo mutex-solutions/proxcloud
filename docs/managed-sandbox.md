@@ -749,6 +749,12 @@ Errors: 409 for a DISABLED or deleting project, 403 for a SUSPENDED billing prof
 404 for a sandbox of another project (every action and delete needs a row the project owns, and the service checks
 the sandbox's project labels again).
 
+A create that does not become ready within the provider's startup budget (`config.sandbox.startup`: 120 s to find a
+node, 720 s to pull the image, 600 s to become ready, 900 s in all by default) removes the sandbox, which was never
+billed (billing starts at Ready, section 3.2), and answers 503 with the phase it stopped in and a fixed reason for
+it, for example `sandbox startup scheduling: waiting for a schedulable node; check size, GPU and pool capacity`. The
+reasons never carry a Kubernetes message.
+
 ### 3.2 Billing
 
 `sandbox` is billed per minute from the moment the sandbox was Ready (`runningSince`, never the create: an image pull
