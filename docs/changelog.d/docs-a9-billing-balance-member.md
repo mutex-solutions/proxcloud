@@ -8,7 +8,9 @@
   zero and the 30 minutes a pass can take; the customer docs page on billing gains "What a negative balance means";
   the MCP tool `get_project_cost` says it in one sentence. `docs/auth.md` now lists what the built-in `MEMBER` role
   reads of billing (the organization's profile, balance, bills and payment history, also for projects they are not a
-  member of, and no change of any), that a custom role without the `billing_profile:*` patterns withholds it, and the
-  two reads such a role does not withhold: `cost-info` and search for a project `OWNER`, and the project's billing
-  summary (`GET /project/{id}/billing`), which every member of the project can read. The same file now calls
-  `/openapi.json` what it is: a stub with no paths, and the liveness target.
+  member of, and no change of any), that under a custom role without the `billing_profile:*` patterns the bill,
+  transaction, card, credit and savings routes refuse (`403`) and the profile list answers empty, and the three reads
+  such a role does not withhold: the read of one profile (`GET /billing-profile/{billingProfileId}`), which answers
+  the summary with its balance to every member of the organization; the project's billing summary
+  (`GET /project/{id}/billing`), which every member of the project can read; and `cost-info` and search for a project
+  `OWNER`. The same file now calls `/openapi.json` what it is: a stub with no paths, and the liveness target.
