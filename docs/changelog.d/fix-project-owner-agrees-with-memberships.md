@@ -19,12 +19,3 @@
   rewritten: it stays the creator. `TestAnswerProject_ownerFollowsMemberships` checks the answer (five of its seven
   cases fail when the answer carries the stored value, as on the previous `main`) and
   `TestProjectStoredOwnerStaysTheCreator` the stored document. Not verified on a lab.
-
-### Changed
-
-- **The billing guide says what a negative balance does to creates** (#669, refs #660, `docs/billing.md`, "Suspension
-  lifecycle"; no product code). No create reads the balance: a create is refused by the project's status, and under an
-  `ACTIVE` profile billing changes that status only through a suspension, whatever the payment mode. A `PREPAID` profile
-  below zero keeps creating until the suspension policy suspends it, which is never while automatic suspension is off
-  (the state an installation starts in). The section now says so, with the policy that stops a profile at zero and what
-  it means for `POSTPAID` profiles.
