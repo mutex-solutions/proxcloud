@@ -196,6 +196,7 @@ func armStartup(cr map[string]any, cfg Config, runtimeSeconds int, now time.Time
 	delete(ann, AnnotationRunningSince)
 	delete(ann, AnnotationReadyCandidate)
 	delete(ann, AnnotationReadyCandidateUID)
+	delete(ann, AnnotationExecKill) // a sandbox started from a saved CR may land on a node with another runtime
 	ann[AnnotationStartupPending] = "true"
 	ann[AnnotationRuntimeSeconds] = strconv.Itoa(runtimeSeconds)
 	end := now.Add(cfg.Startup.Duration() + time.Duration(runtimeSeconds)*time.Second).UTC().Truncate(time.Second)

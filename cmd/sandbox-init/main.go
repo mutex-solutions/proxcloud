@@ -6,6 +6,8 @@
 //	sandbox-init -native <argv...> mark boot then replace PID 1 with native command
 //	sandbox-init -ready     startup probe: exit 0 iff the ready marker exists
 //	sandbox-init -snapshot  gzip tar of everything changed since boot, to stdout (pause/snapshot)
+//	sandbox-init -exec <limit> <argv...> run a command, kill it and its process group at the limit
+//	sandbox-init -ready -exec  exit sandboxenv.ExecSupported: this runtime has -exec
 package main
 
 import (
@@ -20,6 +22,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/sandboxenv"
 )
 
 const (
@@ -40,6 +44,11 @@ func main() {
 		os.Exit(runSnapshot())
 	case m == "-ready":
 		os.Exit(readyCheck(readyPath))
+	case m == "-ready -exec":
+		os.Exit(sandboxenv.ExecSupported)
+	case m == "-exec":
+		limit, _ := time.ParseDuration(os.Args[2]) // runMode checked it
+		os.Exit(runExec(limit, os.Args[3:]))
 	case m == "-native":
 		if err := nativeExec(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "sandbox-init:", err)
@@ -297,6 +306,21 @@ func runMode(args []string, pid int) (string, error) {
 		if args[0] == "-native" {
 			if pid != 1 || len(args) < 2 {
 				return "", fmt.Errorf("-native requires PID 1 and a command")
+			}
+			return args[0], nil
+		}
+		// The portal asks this once per sandbox before it uses -exec. -ready leads because it is the one argument
+		// every sandbox-init ever shipped answers without side effects: the first ones ran a second init on any
+		// other argument, and all of them answer this with the ready check (0, 1) or "unknown arguments" (2).
+		if len(args) == 2 && args[0] == "-ready" && args[1] == "-exec" && pid != 1 {
+			return "-ready -exec", nil
+		}
+		if args[0] == "-exec" {
+			if pid == 1 || len(args) < 3 {
+				return "", fmt.Errorf("-exec requires a time limit and a command, and cannot run as PID 1")
+			}
+			if d, err := time.ParseDuration(args[1]); err != nil || d <= 0 {
+				return "", fmt.Errorf("-exec: invalid time limit %q", args[1])
 			}
 			return args[0], nil
 		}

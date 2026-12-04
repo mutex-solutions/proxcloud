@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
+	"github.com/mutex-solutions/proxcloud/internal/sandboxenv"
 )
 
 // K8sAPI is the sandbox-cluster surface Service consumes: implemented by *kamajik8s.Client,
@@ -85,6 +86,9 @@ func New(cfg Config, serviceID string) (*Service, error) {
 func NewWithAPI(api K8sAPI, cfg Config, serviceID string) *Service {
 	return &Service{api: api, cfg: cfg.WithDefaults(), serviceID: serviceID, now: time.Now}
 }
+
+// SetNowForTest replaces the service's clock, so a test decides how long an exec took. Never set outside tests.
+func (s *Service) SetNowForTest(now func() time.Time) { s.now = now }
 
 // Config exposes the defaulted provider config (catalog, limits).
 func (s *Service) Config() Config { return s.cfg }
@@ -701,13 +705,29 @@ const (
 	MaxExecTimeout     = 10 * time.Minute
 	MaxExecOutput      = 1 << 20 // per stream
 	maxExecStdin       = 1 << 20
+	// execKillGrace is how much longer than its command a call under `sandbox-init -exec` may take, so that the answer
+	// of a command killed at its timeout, with what it wrote until then, still arrives.
+	execKillGrace = 5 * time.Second
 )
+
+// AnnotationExecKill keeps whether the sandbox's sandbox-init has -exec ("true" or "false"): Exec asks once.
+const AnnotationExecKill = "proxcloud.io/exec-kill"
 
 // ErrNotRunning: exec on a sandbox that is not Ready yet.
 var ErrNotRunning = errors.New("sandbox is not running yet")
 
 // Exec runs one command in the sandbox and waits for it (bounded by timeout). stdin may be nil.
 // The command runs inside gVisor as the image's user; nothing here reaches the node.
+//
+// The exec API of Kubernetes ends a call without ending its process, so the command runs under `sandbox-init -exec`
+// (cmd/sandbox-init/exec.go), which kills it and its process group at the timeout. That answer is
+// context.DeadlineExceeded together with the result: what the command wrote until then.
+//
+// A node's runtime may be older than -exec. Whether this sandbox's has it is asked once, with `sandbox-init -ready
+// -exec`, which carries nothing of the caller and which every runtime answers without side effects, and the answer is
+// kept on the CR (AnnotationExecKill). Without -exec the command runs as it is, and nothing ends it at the timeout.
+// A question that got no answer is ErrExecNotRun or, when it only failed, counts as "without -exec" for this call;
+// neither is kept.
 func (s *Service) Exec(ctx context.Context, projectID, id string, cmd []string, stdin []byte, timeout time.Duration) (*kamajik8s.ExecResult, error) {
 	if len(cmd) == 0 {
 		return nil, fmt.Errorf("%w: command is required", ErrBadExec)
@@ -728,23 +748,76 @@ func (s *Service) Exec(ctx context.Context, projectID, id string, cmd []string, 
 	if !conditionTrue(obj, "Ready") {
 		return nil, ErrNotRunning
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	// agent-sandbox names the pod after the Sandbox; "main" is the container BuildCR renders.
+	ns, helper := NamespaceFor(projectID), RuntimeMountPath+"/sandbox-init"
+	ann := map[string]any{}
+	kill := digStr(obj, "metadata", "annotations", AnnotationExecKill)
+	if kill == "" {
+		pctx, pcancel := context.WithTimeout(ctx, execKillGrace)
+		probe, err := s.api.Exec(pctx, ns, id, "main", []string{helper, "-ready", "-exec"}, nil, 0)
+		pcancel()
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			return nil, fmt.Errorf("%w: the sandbox did not answer in time; try again", ErrExecNotRun)
+		case err != nil:
+			// No helper in the pod, or the question did not get through: as without -exec, and the next exec asks again.
+		case probe.ExitCode == sandboxenv.ExecSupported:
+			kill = "true"
+		case probe.ExitCode >= 0 && probe.ExitCode <= 2: // the ready check, or arguments it does not know
+			kill = "false"
+		}
+		if kill != "" { // any other exit says nothing about the runtime and is not kept
+			ann[AnnotationExecKill] = kill
+		}
+	}
+	deadline, argv := timeout, cmd
+	if kill == "true" {
+		deadline, argv = timeout+execKillGrace, append([]string{helper, "-exec", timeout.String()}, cmd...)
+	}
+	ctx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
 	// Record trusted native exec activity before and after the call (never its command/output).
 	mark := func(at time.Time) error {
-		_, err := s.api.MergePatchCR(context.WithoutCancel(ctx), CRGroup, CRVersion, CRPlural, NamespaceFor(projectID), id, map[string]any{"metadata": map[string]any{"annotations": map[string]any{AnnotationLastExec: at.UTC().Format(time.RFC3339Nano)}}})
+		ann[AnnotationLastExec] = at.UTC().Format(time.RFC3339Nano)
+		_, err := s.api.MergePatchCR(context.WithoutCancel(ctx), CRGroup, CRVersion, CRPlural, ns, id, map[string]any{"metadata": map[string]any{"annotations": ann}})
 		return err
 	}
 	if err := mark(s.now().Add(timeout)); err != nil {
 		return nil, err
 	}
 	defer func() { _ = mark(s.now()) }()
-	// agent-sandbox names the pod after the Sandbox; "main" is the container BuildCR renders.
-	return s.api.Exec(ctx, NamespaceFor(projectID), id, "main", cmd, stdin, MaxExecOutput)
+	start := s.now()
+	res, err := s.api.Exec(ctx, ns, id, "main", argv, stdin, MaxExecOutput)
+	if err != nil || kill != "true" {
+		return res, err
+	}
+	// sandbox-init has only the command's own streams and exit code to answer on, so a command can imitate these
+	// answers, and then gets them for itself and nothing more.
+	switch {
+	case res.ExitCode == 2 && strings.HasPrefix(res.Stderr, sandboxenv.ExecUnknownPrefix):
+		// The runtime under this sandbox was replaced by one without -exec after it had answered: nothing ran. The
+		// answer is dropped with the patch that records the exec, and the command is not run again here.
+		// ponytail: a command that prints this prefix and exits 2 gets this 503 for itself, once, and one more
+		// question to the runtime on its next exec; nothing more.
+		ann[AnnotationExecKill] = nil
+		return nil, fmt.Errorf("%w: the sandbox's runtime changed; try again", ErrExecNotRun)
+	case res.ExitCode == sandboxenv.ExecFailed && strings.HasPrefix(res.Stderr, sandboxenv.ExecFailedPrefix):
+		// The 400 the API server gave for a command that cannot be started, before -exec stood in between. Fixed
+		// words: nothing of the stream is passed on as the error.
+		return nil, &kamajik8s.APIError{Status: http.StatusBadRequest, Message: "exec failed: the command could not be started (is its executable in the image?)"}
+	case res.ExitCode == sandboxenv.ExecTimedOut && s.now().Sub(start) >= timeout:
+		// ponytail: a command that itself exits 124 at the very limit reads as killed; before the limit 124 is its own
+		// exit code. A status file written by sandbox-init if the two must ever be told apart.
+		return res, fmt.Errorf("exec: %w", context.DeadlineExceeded)
+	}
+	return res, nil
 }
 
 // ErrBadExec: an invalid exec request (400).
 var ErrBadExec = errors.New("invalid exec request")
+
+// ErrExecNotRun: the sandbox could not be asked or its runtime changed, and nothing of the caller's ran (503, retry).
+var ErrExecNotRun = errors.New("the command was not run")
 
 // ListSandboxes returns the project's live sandboxes as cache payloads keyed by id.
 func (s *Service) ListSandboxes(ctx context.Context, projectID string) (map[string]map[string]any, error) {

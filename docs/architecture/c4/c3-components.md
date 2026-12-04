@@ -331,7 +331,7 @@ flowchart LR
   e2b["E2B API /e2b<br/>e2b.go, e2b_keys.go, OpenAPI"]:::impl
   tpl["custom templates<br/>e2b_templates.go, e2b_registry.go"]:::impl
   bld["build pod in sbx-build<br/>fetch, base, kaniko, push"]:::impl
-  envd["sandbox-init native wrapper or envd<br/>read-only snapshot helper in every pod"]:::impl
+  envd["sandbox-init native wrapper or envd<br/>read-only snapshot and exec helper in every pod"]:::impl
   mcpg["mcp-gateway<br/>in mcp-gateway sandboxes"]:::impl
   csync["cert-sync<br/>services cluster"]:::impl
   zot["sandbox registry (Zot)<br/>+ registry-users sync"]:::impl
