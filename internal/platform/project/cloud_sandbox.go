@@ -609,7 +609,11 @@ func (h *Handler) sandboxLogs(w http.ResponseWriter, r *http.Request, proj *Proj
 	if n <= 0 {
 		n = 200
 	}
-	logs, err := ss.Logs(r.Context(), proj.ID, cr.ExternalID, min(n, maxLogLines))
+	if n > maxLogLines {
+		h.fail(w, httpx.BadRequest(fmt.Sprintf("tailLines must be at most %d", maxLogLines)))
+		return
+	}
+	logs, err := ss.Logs(r.Context(), proj.ID, cr.ExternalID, n)
 	if err != nil {
 		h.sandboxFail(w, err)
 		return

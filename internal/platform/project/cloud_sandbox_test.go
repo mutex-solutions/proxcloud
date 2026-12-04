@@ -5,10 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
 
 // The sandbox error contract (sandboxHTTPError; docs/managed-sandbox.md §3.1).
@@ -51,5 +55,18 @@ func TestCreateWithoutATemplateSaysWhatIsMissing(t *testing.T) {
 	_, _, _, err := (&Handler{}).resolveRuntimeCreateTemplate(context.Background(), "p1", "")
 	if !errors.Is(err, sandbox.ErrBadTemplate) || err.Error() != "template not usable: a template name of 1 to 128 characters is required" {
 		t.Fatalf("no template: %v", err)
+	}
+}
+
+// GET_LOGS above the documented maximum is refused before the cluster is asked (a nil cluster would panic).
+func TestSandboxLogsRefusesMoreThanTheMaximum(t *testing.T) {
+	h := &Handler{sandboxFor: func(*externalservice.ExternalService) (*sandbox.Service, error) {
+		return sandbox.NewWithAPI(nil, sandbox.Config{}, "svc"), nil
+	}}
+	w := httptest.NewRecorder()
+	h.sandboxLogs(w, httptest.NewRequest(http.MethodPost, "/", nil), &Project{ID: "p1"}, &externalservice.ExternalService{ID: "svc"},
+		&cloud.CloudResource{ExternalID: "sbx-0123456789abcdef"}, map[string]any{"tailLines": float64(maxLogLines + 1)})
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "tailLines must be at most 2000") {
+		t.Fatalf("got %d %s", w.Code, w.Body)
 	}
 }

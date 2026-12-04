@@ -700,11 +700,11 @@ On the project cloud routes (`/api/v1/project/{id}/...`), for a project attached
 
 | Call | What |
 |---|---|
-| `POST /cloud` `{type: SANDBOX, data: {template, name?, cpu?, memoryGiB?, timeoutSeconds?, gpu?, env?, metadata?, network?}}` | Create. A create that names no service goes to the project's first enabled sandbox provider. 200 with the row; the sandbox is `PENDING` until its pod is Ready |
+| `POST /cloud` `{type: SANDBOX, data: {template, name?, cpu?, memoryGiB?, timeoutSeconds?, gpu?, env?, metadata?, network?}}` | Create. A create that names no service goes to the project's first enabled sandbox provider. 200 with the row; the sandbox is `PENDING` until its pod is Ready. `cpu`, `memoryGiB` and `timeoutSeconds` left out take the template's size and the provider's default timeout; an explicit 0 is refused (400) |
 | `POST /resource?type=SANDBOX` | List, read through the cluster (a sandbox goes `RUNNING` in seconds and ends at its time limit) |
 | `DELETE /cloud/{id}` | Delete the Sandbox CR (its pod goes with it); the row ends now (`DELETED` with its end) and the next read archives it |
 | `POST /cloud/{id}/action` `EXEC {cmd \| command[], stdin?, timeoutSeconds?}` | Run one command and wait: `{stdout, stderr, exitCode, truncated}`. At the timeout (default 60 s, at most 600) the call answers 504; on a sandbox runtime that has `sandbox-init -exec` the command and everything it started are killed first, and `errors.details` holds what it wrote until then (below) |
-| `GET_LOGS {tailLines?}` | The newest lines of its output (default 200, at most 2000) |
+| `GET_LOGS {tailLines?}` | The newest lines of its output (default 200, at most 2000; more is refused with 400) |
 | `GET_ACCESS` | How to reach its ports (SB4): `{domain, host: "{port}-<id>.<domain>", trafficAccessToken?}`, read from the live sandbox; 409 when the provider publishes no ports (`config.sandbox.domain` unset) |
 | `SET_TIMEOUT {timeoutSeconds}` | The end moves to now plus that (keepalive or shorten), within the provider's maximum |
 | `SET_NETWORK {network: {allowInternet?, allowOut?, denyOut?}}` | Replaces the outbound rules of a running sandbox (below). `network` must be an object; `{}` is the open internet. 400 without it: a call that names no rules never opens anything |

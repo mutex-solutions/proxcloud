@@ -267,6 +267,19 @@ func TestSpecValidate(t *testing.T) {
 	}
 }
 
+// A 0 the caller wrote is not "left out": it is refused, where Validate would fill in the default.
+func TestSpecFromDataRefusesAnExplicitZero(t *testing.T) {
+	for _, key := range []string{"cpu", "memoryGiB", "timeoutSeconds"} {
+		if _, err := SpecFromData("p1", map[string]any{"template": "python", key: float64(0)}); err == nil || !strings.Contains(err.Error(), key+" must be at least 1") {
+			t.Errorf("%s 0: err = %v", key, err)
+		}
+	}
+	s, err := SpecFromData("p1", map[string]any{"template": "python", "cpu": nil, "timeoutSeconds": float64(60)})
+	if err != nil || s.CPU != 0 || s.MemoryGiB != 0 || s.TimeoutSeconds != 60 {
+		t.Errorf("left out or null: %+v %v", s, err)
+	}
+}
+
 func TestBuildCRSecurityPosture(t *testing.T) {
 	s := Spec{ID: "sbx-1", ProjectID: "p1", Template: "pytorch", CPU: 2, MemoryGiB: 8, GPU: &GPURequest{Model: "nvidia-3090", Count: 1}, Env: map[string]string{"TOKEN": "secret"}}
 	cr := BuildCR(testConfig(), "svc-sbx", s, time.Date(2026, 11, 5, 11, 0, 0, 0, time.UTC))
