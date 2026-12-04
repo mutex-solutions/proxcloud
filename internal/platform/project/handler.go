@@ -560,7 +560,7 @@ func (h *Handler) changeBillingProfile(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	httpx.OK(w, *proj)
+	answerProject(w, proj)
 }
 
 // holdForProfile disables the project when what it is moving to cannot pay: a profile not active yet, or none at all (nil).
@@ -728,6 +728,14 @@ func (h *Handler) fail(w http.ResponseWriter, err error) {
 	httpx.WriteError(w, err)
 }
 
+// answerProject writes the project as an API answer: the document, with `owner` as OwnerSub reads it. It is set on a copy
+// here and not in MarshalJSON, which also encodes the project for the store, where `owner` has to stay the creator.
+func answerProject(w http.ResponseWriter, p *Project) {
+	out := *p
+	out.Owner = p.OwnerSub()
+	httpx.OK(w, out)
+}
+
 // principal loads the initialized User (400 if not).
 func (h *Handler) principal(w http.ResponseWriter, r *http.Request) (*user.User, bool) {
 	u, err := h.users.Require(r.Context(), httpx.RC(r.Context()).Sub)
@@ -777,7 +785,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.projectAudit(u, p, audit.ActionCreate)
-	httpx.OK(w, *p)
+	answerProject(w, p)
 }
 
 func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
@@ -790,7 +798,7 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	httpx.OK(w, *p)
+	answerProject(w, p)
 }
 
 // project loads a project the user is a member of and enforces a project-level
@@ -830,7 +838,7 @@ func (h *Handler) scheduleDeletion(w http.ResponseWriter, r *http.Request) {
 	}
 	h.projectAudit(u, p, audit.ActionDelete)
 	_, _ = h.users.DeleteCustomInfo(r.Context(), u.Sub, "lastProject")
-	httpx.OK(w, *p)
+	answerProject(w, p)
 }
 
 func (h *Handler) deleteNow(w http.ResponseWriter, r *http.Request) {
@@ -848,7 +856,7 @@ func (h *Handler) deleteNow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = h.users.DeleteCustomInfo(r.Context(), u.Sub, "lastProject")
-	httpx.OK(w, *p)
+	answerProject(w, p)
 }
 
 func (h *Handler) cancelDeletion(w http.ResponseWriter, r *http.Request) {
@@ -866,7 +874,7 @@ func (h *Handler) cancelDeletion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = h.users.DeleteCustomInfo(r.Context(), u.Sub, "lastProject")
-	httpx.OK(w, *p)
+	answerProject(w, p)
 }
 
 func (h *Handler) rename(w http.ResponseWriter, r *http.Request) {
@@ -888,7 +896,7 @@ func (h *Handler) rename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.projectAudit(u, p, audit.ActionUpdate)
-	httpx.OK(w, *p)
+	answerProject(w, p)
 }
 
 func (h *Handler) updateOrganization(w http.ResponseWriter, r *http.Request) {
@@ -974,7 +982,7 @@ func (h *Handler) updateOrganization(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	httpx.OK(w, *proj)
+	answerProject(w, proj)
 }
 
 func (h *Handler) getMembers(w http.ResponseWriter, r *http.Request) {
@@ -1022,7 +1030,7 @@ func (h *Handler) addUserToProject(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	httpx.OK(w, *p)
+	answerProject(w, p)
 }
 
 func (h *Handler) removeUserFromProject(w http.ResponseWriter, r *http.Request) {
@@ -1039,7 +1047,7 @@ func (h *Handler) removeUserFromProject(w http.ResponseWriter, r *http.Request) 
 		h.fail(w, err)
 		return
 	}
-	httpx.OK(w, *p)
+	answerProject(w, p)
 }
 
 func (h *Handler) updateProjectMemberRole(w http.ResponseWriter, r *http.Request) {
@@ -1060,5 +1068,5 @@ func (h *Handler) updateProjectMemberRole(w http.ResponseWriter, r *http.Request
 		h.fail(w, err)
 		return
 	}
-	httpx.OK(w, *p)
+	answerProject(w, p)
 }
