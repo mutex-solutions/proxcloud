@@ -788,6 +788,10 @@ A node group of `SET_NODE_GROUPS` has the shape of a node group at create: `root
 Kubernetes provider has a default root disk size (`config.cluster.rootVolumeGiB`), and a new group then gets the
 larger of that default and the flavor's disk. A group that already runs keeps the root disk size it has when the
 field is left out. Without a provider default a group without it answers `400`, at create too.
+A group that `SET_NODE_GROUPS` leaves out is removed: from v0.14.1 the portal deletes its MachineDeployments after
+the values change, and those of a node that an edit or an `UPGRADE` takes out of a kept group's image. The answer
+does not wait for it, and is the same when the delete fails; a worker is a server of the project, and billed, until
+its VM is gone ([managed-k8s.md](managed-k8s.md#a-node-group-that-is-removed)).
 
 `/api/v1/admin/service/{id}/k8s-clusters/{clusterId}/worker-firewall` is the Proxmox VM firewall of one cluster's
 workers ([managed-k8s.md](managed-k8s.md#worker-firewall); not verified on a lab). `GET` (`admin:service:read`) reports

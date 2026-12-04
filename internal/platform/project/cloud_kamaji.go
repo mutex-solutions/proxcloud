@@ -133,6 +133,22 @@ func (h *Handler) kamajiDelete(ctx context.Context, es *externalservice.External
 	return h.cloud.DeleteAndArchive(ctx, cr, time.Now().UTC())
 }
 
+// kamajiPruneMachineDeployments runs after the values patch of SET_NODE_GROUPS and of UPGRADE: the MachineDeployments
+// the new values no longer render are deleted here, because nothing else deletes them (kamaji.PruneMachineDeployments).
+// It never fails the action: the values are changed already, and the next node group change or upgrade of the cluster
+// deletes what this one could not. A management cluster whose ClusterRole is older than this delete answers 403.
+func kamajiPruneMachineDeployments(ctx context.Context, ks *kamaji.Service, projectID, clusterID string) {
+	gone, err := ks.PruneMachineDeployments(context.WithoutCancel(ctx), projectID, clusterID)
+	if err != nil {
+		slog.Warn("kamaji: a MachineDeployment the cluster's values no longer render was not deleted, its workers stay until the next node group change or upgrade of the cluster; on a 403 apply deploy/mgmt-cluster/rbac.yaml again or move the managed-services platform to proxcloud-platform chart 0.1.4 or later",
+			"cluster", clusterID, "deleted", gone, "err", err)
+		return
+	}
+	if len(gone) > 0 {
+		slog.Info("kamaji: deleted the MachineDeployments the cluster's values no longer render", "cluster", clusterID, "deleted", gone)
+	}
+}
+
 // kamajiAction serves the per-cluster actions; reports whether it handled the request
 // (bucketSettingsAction precedent). Actions:
 //   - GET_KUBECONFIG          → {result:{kubeconfig}} — fetched on demand, never stored (plan D5)
@@ -192,6 +208,7 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.fail(w, err)
 			return true
 		}
+		kamajiPruneMachineDeployments(r.Context(), ks, proj.ID, cr.ExternalID)
 		httpx.OK(w, map[string]any{"result": "UPGRADING"})
 		return true
 
@@ -237,6 +254,7 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.fail(w, err)
 			return true
 		}
+		kamajiPruneMachineDeployments(r.Context(), ks, proj.ID, cr.ExternalID)
 		httpx.OK(w, map[string]any{"result": "UPDATING"})
 		return true
 

@@ -540,7 +540,8 @@ platform installed from this release has both. **A platform on an earlier BOM (0
 upgraded to this release's BOM ([managed-services.md](managed-services.md#upgrade-between-boms)): it has neither, the
 replace action answers `502` there, and the
 Machines view shows no health check (the rest of the view works). An installer-built site gets them by applying
-`deploy/mgmt-cluster/rbac.yaml` again. `delete` on Machines is the portal's one write on Cluster API objects.
+`deploy/mgmt-cluster/rbac.yaml` again. `delete` on Machines is one of the portal's two writes on Cluster API objects
+(the other: [a node group that is removed](#a-node-group-that-is-removed)).
 **The grant is cluster-wide**: the ClusterRole lets the portal's service account delete any Machine in any
 namespace of the management cluster, also a control-plane Machine of a kubeadm cluster whose Cluster API objects
 are on that cluster (whether the platform cluster's own objects are within its reach was not checked). Only the
@@ -548,6 +549,39 @@ portal's code confines it: it deletes a Machine only in the namespace of a proje
 carries this provider's label, with that cluster's name label and a node group label, which control-plane Machines
 do not have. A deleted worker Machine is made again by its MachineSet, so the action does not lower a node group's
 count; it does take a node away until the new one is Ready.
+
+### A node group that is removed
+
+The chart renders one MachineDeployment per node group and per node of the group's image,
+`<cluster id>-<group>-<node>`. When a node group edit (`SET_NODE_GROUPS`) leaves a group out, or an edit or an upgrade
+(`UPGRADE`) moves a group to an image that is on fewer nodes, a MachineDeployment is no longer rendered. ArgoCD does
+not delete it: Cluster API puts an owner reference (the Cluster) on every MachineDeployment, and ArgoCD does not prune
+an owned object that left the manifests. Up to v0.14.0 the workers of a removed group therefore stayed, as servers of
+the project and on its bill, until the cluster was deleted (#667; seen on one cluster on 2026-12-04).
+
+From v0.14.1 the portal deletes these objects itself, after the values change of `SET_NODE_GROUPS` and of `UPGRADE`
+(`kamaji.Service.PruneMachineDeployments`): every MachineDeployment of the cluster whose name the cluster's values,
+as they are then, do not render. Cluster API drains and deletes its machines; a worker stays in the server list, and
+is billed, until its VM is gone. The sweep also takes what an earlier removal left behind, so the first node group
+edit or upgrade of a cluster after the upgrade removes the workers of the groups removed before it. Where an upgrade
+moves a group off a node, the workers on that node are drained as soon as the request is answered, while the ones
+that replace them on the other nodes are still being made: for a short time the group has fewer nodes.
+
+The action's answer does not wait for the delete and does not depend on it: when the delete fails, the answer is the
+same, the API log has a warning with the cluster's id, and the next node group edit or upgrade of that cluster tries
+again. Not deleted with the MachineDeployment: the removed group's machine and bootstrap templates and its
+MachineHealthCheck, which select nothing and go with the cluster.
+
+**RBAC.** The delete needs `delete` on `machinedeployments.cluster.x-k8s.io`. `deploy/mgmt-cluster/rbac.yaml` and
+chart `proxcloud-platform` 0.1.4 grant it; apply the file again on an installer-built site. On a management cluster
+whose ClusterRole is older, the delete answers 403 and a removed group keeps its workers, as before v0.14.1. **The
+grant is cluster-wide**, like the one on Machines: the ClusterRole lets the portal's service account delete any
+MachineDeployment in any namespace of the management cluster. Only the portal's code confines it: the Application
+must carry this provider's label and the project's, and is not being deleted; the object is in the project's
+namespace and carries that cluster's name label and a node group label; its name is one the values do not render;
+and nothing is deleted when the values render no MachineDeployment or hold a group whose image names no node.
+`TestPruneMachineDeployments` holds these against the chart's own render, and
+`TestNodeGroupEditDeletesTheMachineDeploymentsItNoLongerRenders` through the route. Not run on a lab yet.
 
 ## 4. Billing
 

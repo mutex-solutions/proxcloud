@@ -248,7 +248,7 @@ var clientManagedTools = []toolDef{
 	},
 	action("get_kubeconfig", "Get a cluster's admin kubeconfig. It is a cluster-admin credential: it lands in this conversation, so handle it like a password.", "GET_KUBECONFIG",
 		"Kubernetes cluster resource id."),
-	destructive(action("set_kubernetes_node_groups", "Replace a cluster's node groups (add, remove, resize). The list is the whole new set: a group left out is deleted with its nodes.", "SET_NODE_GROUPS",
+	destructive(action("set_kubernetes_node_groups", "Replace a cluster's node groups (add, remove, resize). The list is the whole new set: a group left out is deleted with its nodes. Its workers are drained and deleted after the answer: until a worker's VM is gone it stays in list_servers and is billed.", "SET_NODE_GROUPS",
 		"Kubernetes cluster resource id.", dataParam("{\"nodeGroups\": [ ...same shape as create_kubernetes_cluster... ]}.", true))),
 	action("upgrade_kubernetes_cluster", "Upgrade a cluster to the next Kubernetes minor version (one minor at a time, never backwards). The control plane rolls first, then the node groups.", "UPGRADE",
 		"Kubernetes cluster resource id.", dataParam("{\"version\": string} (offered by the Kubernetes service).", true)),

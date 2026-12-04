@@ -167,7 +167,9 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
 the matching tag. The current source versions are database `0.5.2`, Kubernetes `0.1.20`, platform
-`0.1.3` and sandbox `0.2.2`. All four are published and pinned by the platform BOM (sandbox: see above;
+`0.1.4` and sandbox `0.2.2`. Platform `0.1.4` (`delete` on MachineDeployments for the provider's service account:
+a removed node group) is not tagged yet, and the platform BOM pins `0.1.3` until it is. The other three, and platform
+`0.1.3`, are published and pinned by the platform BOM (sandbox: see above;
 database `0.5.2`: no disruption budget for a PostgreSQL of one instance;
 Kubernetes `0.1.20` for new tenant clusters and `pc-sandbox`: where Cilium's operator and MetalLB's controller may
 run, on top of the load balancer controller's watch of `0.1.19`, and `0.1.19` for the platform cluster, on top of

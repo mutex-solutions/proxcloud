@@ -15,6 +15,7 @@
 #                                    (infrastructure.cluster.x-k8s.io): get/list
 #   ListCRs (operator machines view) machinehealthchecks.cluster.x-k8s.io: get/list
 #   DeleteCR (replace a worker)      machines.cluster.x-k8s.io: delete
+#   DeleteCR (a removed node group)  machinedeployments.cluster.x-k8s.io: delete
 #   ListCRs (cluster add-on status)  helmchartproxies, clusterresourcesets
 #                                    (addons.cluster.x-k8s.io): get/list
 #   ListPersistentVolumes            persistentvolumes: list (CSI gateway migration)
@@ -77,6 +78,16 @@ rules:
   # project, the provider's label on the Application, the cluster-name and node-group labels on the Machine).
   - apiGroups: ["cluster.x-k8s.io"]
     resources: ["machines"]
+    verbs: ["delete"]
+  # The other write on Cluster API: a MachineDeployment that a cluster's values no longer render (a removed node group,
+  # or a node that left a kept group's image) is deleted by the portal, and Cluster API then drains and deletes its
+  # machines. ArgoCD does not: Cluster API puts an owner reference on every MachineDeployment, and an owned object that
+  # left the manifests is not pruned. Cluster-wide like the rule above: this lets the account delete ANY
+  # MachineDeployment in any namespace. Only the portal's code confines it (kamaji.PruneMachineDeployments): the
+  # namespace of the cluster's project, the cluster-name and node-group labels on the object, a name the cluster's
+  # values do not render, and nothing at all when the values render none.
+  - apiGroups: ["cluster.x-k8s.io"]
+    resources: ["machinedeployments"]
     verbs: ["delete"]
   - apiGroups: ["infrastructure.cluster.x-k8s.io"]
     resources: ["proxmoxmachines", "proxmoxclusters"]

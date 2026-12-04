@@ -711,6 +711,60 @@ func (s *Service) UnreadyReplicas(ctx context.Context, projectID, clusterID stri
 	return out, nil
 }
 
+// PruneMachineDeployments deletes the MachineDeployments of a cluster that its values no longer render, and returns
+// their names. Cluster API puts an owner reference (the Cluster) on every MachineDeployment, and ArgoCD does not prune
+// an owned object that left the manifests: a node group taken out of the values kept its workers until the cluster
+// was deleted. The chart renders one MachineDeployment per group and per image pin, <cluster>-<group>-<node>, so the
+// pin that leaves a kept group goes as well. Cluster API drains and deletes the machines of a deleted one.
+//
+// The ClusterRole lets the account delete any MachineDeployment; what this may delete is held here: the namespace of
+// the cluster's project, the cluster-name and node-group labels compared again on each object, and only a name that
+// the Application's values, as they are now, do not render. Values that render none, or a group whose names cannot be
+// told, delete nothing.
+func (s *Service) PruneMachineDeployments(ctx context.Context, projectID, clusterID string) ([]string, error) {
+	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, clusterID)
+	if err != nil {
+		return nil, err
+	}
+	if app == nil || !managedBy(app) || digStr(app, "metadata", "labels", LabelService) != s.serviceID ||
+		digStr(app, "metadata", "labels", LabelProject) != projectID || dig(app, "metadata", "deletionTimestamp") != nil {
+		return nil, nil
+	}
+	values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
+	rendered := map[string]bool{}
+	for _, g := range GroupPlacements(values) {
+		nodes := g.Nodes()
+		if g.Name == "" || len(nodes) == 0 {
+			return nil, nil
+		}
+		for _, node := range nodes {
+			rendered[clusterID+"-"+g.Name+"-"+node] = true
+		}
+	}
+	if len(rendered) == 0 {
+		return nil, nil
+	}
+	ns := NamespaceFor(projectID)
+	mds, err := s.api.ListMachineDeployments(ctx, ns, labelClusterName+"="+clusterID)
+	if err != nil {
+		return nil, err
+	}
+	var gone []string
+	for _, md := range mds {
+		name := digStr(md, "metadata", "name")
+		// The labels are compared again: the selector is the API server's word, the delete below is ours.
+		if name == "" || rendered[name] || digStr(md, "metadata", "labels", labelClusterName) != clusterID ||
+			digStr(md, "metadata", "labels", labelNodeGroup) == "" || dig(md, "metadata", "deletionTimestamp") != nil {
+			continue
+		}
+		if err := s.api.DeleteCR(ctx, capiGroup, capiVersion, "machinedeployments", ns, name); err != nil {
+			return gone, err
+		}
+		gone = append(gone, name)
+	}
+	return gone, nil
+}
+
 // SetChartVersion re-pins the cluster's Application onto a chart version (the "platform
 // update"). ArgoCD re-renders the SAME desired state with the new chart — which may roll the
 // CCM or, when the machine-template output changes between chart versions, the nodes
