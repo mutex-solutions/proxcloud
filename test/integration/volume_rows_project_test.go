@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,16 +56,13 @@ func TestVolumeRowWritesStayInTheirProject(t *testing.T) {
 	}
 	// setup seeds pA's stale row under staleID (the disk of a VM pA had on vmid, with another SMBIOS UUID than the VM
 	// that has the number now), then p1's rows as a sync leaves them.
-	setup := func(t *testing.T, staleID string, vmid int, vms map[int]map[string]string) *rig {
+	setup := func(t *testing.T, staleID string, vmid int, ps *pve.Service, servers ...int) *rig {
 		t.Helper()
 		db := freshPG(t)
 		orgRepo, billingRepo, users, repo := org.NewRepo(db), billing.NewRepo(db), user.NewRepo(db), cloud.NewRepo(db)
 		esSvc := externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key"))
 		h := project.NewHandler(project.NewService(project.NewRepo(db), orgRepo, billingRepo, users, nil), project.NewPolicy(org.NewPolicy(orgRepo)),
 			org.NewService(orgRepo, billingRepo, nil), users, audit.NewService(audit.NewRepo(db), slog.Default()), billingRepo, repo, esSvc, nil, nil, "r")
-		f := &rowsPVE{}
-		ps := f.service(t)
-		f.set(vms)
 		h.SetProxmox(func(*externalservice.ExternalService) (*pve.Service, error) { return ps, nil })
 		router := chi.NewRouter()
 		h.Routes(router)
@@ -72,7 +70,8 @@ func TestVolumeRowWritesStayInTheirProject(t *testing.T) {
 			"users":                {"sub": sub, "email": "o@example.org"},
 			"organization":         {"_id": "o1", "name": "o"},
 			"organization_members": {"organizationId": "o1", "sub": sub, "roles": []string{"OWNER"}},
-			"externalService":      {"_id": "svc", "name": "pve", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic, "config": pgdoc.M{"provider": "proxmox"}},
+			"externalService": {"_id": "svc", "name": "pve", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,
+				"config": pgdoc.M{"provider": "proxmox", "storageProfiles": pgdoc.M{"capacity": pgdoc.M{"storages": pgdoc.M{"*": "nas"}}}}},
 			"project": {"_id": "p1", "name": "p", "status": project.StatusEnabled, "organizationId": "o1",
 				"memberships": []pgdoc.M{{"sub": sub, "role": project.RoleOwner}},
 				"services":    []any{pgdoc.M{"serviceId": "svc", "provider": "proxmox", "region": "r", "pool": "pc-p1"}}},
@@ -93,7 +92,7 @@ func TestVolumeRowWritesStayInTheirProject(t *testing.T) {
 			t.Fatal("p1's reconcile did not run")
 		}
 		ids := map[string]string{}
-		for id := range vms {
+		for _, id := range servers {
 			row, err := repo.Insert(ctx, &cloud.CloudResource{ServiceID: "svc", ProjectID: "p1", Region: "r", Type: cloud.TypeServer,
 				ExternalID: strconv.Itoa(id), Data: map[string]any{"server": map[string]any{"name": "srv" + strconv.Itoa(id)}, "pveUUID": fmt.Sprintf("11111111-1111-4111-8111-%012d", id)}})
 			if err != nil {
@@ -155,7 +154,15 @@ func TestVolumeRowWritesStayInTheirProject(t *testing.T) {
 		}
 		return out
 	}
-	// A tenant of p1 reads nothing of pA: not in the answer, and the log line for the operator names the row.
+	// rowsFake is the fake Proxmox of the volume row tests with these VMs in p1's pool.
+	rowsFake := func(t *testing.T, vms map[int]map[string]string) *pve.Service {
+		f := &rowsPVE{}
+		ps := f.service(t)
+		f.set(vms)
+		return ps
+	}
+	// A tenant of p1 reads nothing of pA: not in the answer, and the log line for the operator names the row, with
+	// the one text the documents give for it.
 	answered := func(t *testing.T, r *rig, w *httptest.ResponseRecorder, volID string) {
 		t.Helper()
 		if w.Code != http.StatusOK {
@@ -164,8 +171,9 @@ func TestVolumeRowWritesStayInTheirProject(t *testing.T) {
 		if body := w.Body.String(); strings.Contains(body, "pA") || strings.Contains(body, "tenant-a") {
 			t.Fatalf("the answer to p1 names pA's row: %s", body)
 		}
-		if log := r.logs.String(); !strings.Contains(log, "level=WARN") || !strings.Contains(log, volID) || !strings.Contains(log, "pA") {
-			t.Fatalf("want a warning that names %s and the project that holds its row, got:\n%s", volID, log)
+		if log := r.logs.String(); !strings.Contains(log, "level=WARN") || !strings.Contains(log, "the id is held by a row of another project") ||
+			!strings.Contains(log, volID) || !strings.Contains(log, "pA") {
+			t.Fatalf("want the warning 'the id is held by a row of another project' that names %s and the project that holds its row, got:\n%s", volID, log)
 		}
 	}
 	// What ends the wait: pA's own sync proves its VM gone (another VM has the number) and retires the row, and p1's
@@ -188,7 +196,7 @@ func TestVolumeRowWritesStayInTheirProject(t *testing.T) {
 
 	// DETACH ends with the inline write of every disk of the project (pveSyncVolumes), the boot disk among them.
 	t.Run("the write after an action", func(t *testing.T) {
-		r := setup(t, boot, 101, map[int]map[string]string{101: {"scsi0": boot + ",size=10G", "scsi1": vol + ",size=5G"}})
+		r := setup(t, boot, 101, rowsFake(t, map[int]map[string]string{101: {"scsi0": boot + ",size=10G", "scsi1": vol + ",size=5G"}}), 101)
 		w := r.act(r.ids[vol], `{"action":"DETACH","data":{}}`)
 		untouched(t, r)
 		answered(t, r, w, boot)
@@ -206,10 +214,10 @@ func TestVolumeRowWritesStayInTheirProject(t *testing.T) {
 	// ATTACH to another server gives the disk a new volid there, and the volume's row is renamed onto it.
 	t.Run("the rename after an attach to another server", func(t *testing.T) {
 		const moved = "local-zfs:vm-102-disk-1"
-		r := setup(t, moved, 102, map[int]map[string]string{
+		r := setup(t, moved, 102, rowsFake(t, map[int]map[string]string{
 			101: {"scsi0": boot + ",size=10G", "unused0": vol + ",size=5G"},
 			102: {"scsi0": "local-zfs:vm-102-disk-0,size=10G"},
-		})
+		}), 101, 102)
 		w := r.act(r.ids[vol], `{"action":"ATTACH","data":{"serverId":"`+r.ids["102"]+`"}}`)
 		untouched(t, r)
 		answered(t, r, w, moved)
@@ -226,10 +234,82 @@ func TestVolumeRowWritesStayInTheirProject(t *testing.T) {
 		}
 	})
 
+	// The project is compared where the row is written. pA's row is committed while p1's write is on its way: the
+	// write waits for the id lock that the insert of pA's row holds, and finds the row when it gets the lock. A compare
+	// on a read made before the lock saw no row, and the write then put p1's project and disk on pA's row, with pA's
+	// label, row id and creation date.
+	t.Run("a row committed while the write waits for its id", func(t *testing.T) {
+		r := setup(t, boot, 101, rowsFake(t, map[int]map[string]string{101: {"scsi0": boot + ",size=10G", "scsi1": vol + ",size=5G"}}), 101)
+		if _, err := r.db.C("cloudResource").DeleteByID(ctx, r.stale.ID); err != nil {
+			t.Fatal(err)
+		}
+		answer := make(chan *httptest.ResponseRecorder, 1)
+		err := r.db.WithTx(ctx, func(tc context.Context) error {
+			if err := r.db.LockXact(tc, "cloudResource:svc:"+boot); err != nil {
+				return err
+			}
+			id, err := r.db.C("cloudResource").InsertOne(tc, pgdoc.M{"serviceId": "svc", "externalId": boot, "type": cloud.TypeVolume, "region": "r",
+				"projectId": "pA", "createdAt": *r.stale.CreatedAt, "updatedAt": *r.stale.UpdatedAt, "data": r.stale.Data})
+			if err != nil {
+				return err
+			}
+			r.stale.ID = id
+			go func() { answer <- r.act(r.ids[vol], `{"action":"DETACH","data":{}}`) }()
+			// Commit only once p1's write waits for the id lock: it has read all it reads before the lock by then.
+			for end := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+				var waiting int
+				if err := r.db.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database
+					WHERE d.datname = current_database() AND l.locktype = 'advisory' AND NOT l.granted`).Scan(&waiting); err != nil {
+					return err
+				}
+				if waiting > 0 {
+					return nil
+				}
+				if time.Now().After(end) {
+					return fmt.Errorf("p1's write never waited for the lock of %s", boot)
+				}
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := <-answer
+		untouched(t, r)
+		answered(t, r, w, boot)
+		if n, err := r.db.C("cloudResourceHistory").Count(ctx, pgdoc.M{"cloudResourceId": r.stale.ID}); err != nil || n != 0 {
+			t.Fatalf("history records of pA's row: %d, %v, want none", n, err)
+		}
+		if got := volumes(t, r); len(got) != 1 || got[vol]["status"] != "available" || got[vol][pve.VolumeLabel] != nil {
+			t.Fatalf("p1's rows %v: want the detached volume alone, available, with no label", got)
+		}
+	})
+
+	// RETYPE moves the disk to another storage, which gives it a new volid too. The row cannot follow onto an id
+	// another project's row holds, and the action's reconcile archives it, as after an attach: left on the old volid
+	// it named a disk that is not there, until the next scheduled sync.
+	t.Run("the rename after a retype", func(t *testing.T) {
+		var done atomic.Bool
+		done.Store(true)
+		r := setup(t, cutNewVol, 101, cutPVE(t, &done, false, make(chan struct{}, 1)), 101)
+		w := r.act(r.ids[cutOldVol], `{"action":"RETYPE","data":{"newType":"capacity"}}`)
+		untouched(t, r)
+		answered(t, r, w, cutNewVol)
+		if got := volumes(t, r); len(got) != 1 || got[boot] == nil {
+			t.Fatalf("p1's rows %v: want the boot disk alone, the volume has no row until pA's is retired", got)
+		}
+		if n, err := r.db.C("cloudResourceHistory").Count(ctx, pgdoc.M{"cloudResourceId": r.ids[cutOldVol], "projectId": "p1"}); err != nil || n != 1 {
+			t.Fatalf("the row the volume had on its old volid must be archived once: %d, %v", n, err)
+		}
+		settle(t, r)
+		if got := volumes(t, r); len(got) != 2 || asFloat(got[cutNewVol]["size"]) != 20 || asFloat(got[cutNewVol]["vmid"]) != 101 {
+			t.Fatalf("p1's rows after both syncs %v: want the volume (20 GB on 101, on its new storage) and the boot disk", got)
+		}
+	})
+
 	// A row an older release already wrote onto: pA's row holds p1's disk and the SMBIOS UUID of p1's VM. No sync
 	// repairs it (pA's cannot prove the disk gone), so the operator's queries of docs/billing.md do.
 	t.Run("a row written onto before, and the documented queries", func(t *testing.T) {
-		r := setup(t, boot, 101, map[int]map[string]string{101: {"scsi0": boot + ",size=10G"}, 102: {"scsi0": "local-zfs:vm-102-disk-0,size=10G"}})
+		r := setup(t, boot, 101, rowsFake(t, map[int]map[string]string{101: {"scsi0": boot + ",size=10G"}, 102: {"scsi0": "local-zfs:vm-102-disk-0,size=10G"}}), 101, 102)
 		r.stale.Data = map[string]any{"volume": map[string]any{"name": "srv101-scsi0", "size": 10, "status": "in-use", "storage": "local-zfs",
 			"availability_zone": "pve1", "vmid": 101, "slot": "scsi0", "pveUUID": "11111111-1111-4111-8111-000000000101"}}
 		if _, err := r.repo.Insert(ctx, r.stale); err != nil {

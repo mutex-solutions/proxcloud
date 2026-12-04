@@ -104,6 +104,20 @@ func (r *Repo) Insert(ctx context.Context, res *CloudResource) (*CloudResource, 
 // Upsert is Insert for a caller that read no row for res: should one be there by now (a retype just moved its row
 // onto this id), merge(stored, res) first carries over what res does not know (CacheMerger).
 func (r *Repo) Upsert(ctx context.Context, res *CloudResource, merge func(cached, fresh map[string]any)) (*CloudResource, error) {
+	return r.upsert(ctx, res, merge, false)
+}
+
+// UpsertOwn is Upsert for a writer that may only write rows of res.ProjectID (an inline write of a Proxmox project's
+// disks: a volid names a VM number, and a freed number goes to the next VM of any project). The project is compared
+// here, on the row found for update under the id lock: a compare on an earlier read let a row committed in between,
+// or one the read failed to return, be written after all. A row of another project gives ExternalIDHeldError before
+// the merge and before any write, so nothing of that row reaches res either. A row of the project keeps everything
+// but its data and updatedAt.
+func (r *Repo) UpsertOwn(ctx context.Context, res *CloudResource, merge func(cached, fresh map[string]any)) (*CloudResource, error) {
+	return r.upsert(ctx, res, merge, true)
+}
+
+func (r *Repo) upsert(ctx context.Context, res *CloudResource, merge func(cached, fresh map[string]any), own bool) (*CloudResource, error) {
 	if err := r.ensure(ctx); err != nil {
 		return nil, err
 	}
@@ -118,10 +132,18 @@ func (r *Repo) Upsert(ctx context.Context, res *CloudResource, merge func(cached
 			return err
 		}
 		if found {
+			if own && res.ProjectID != "" && cur.ProjectID != res.ProjectID {
+				return &ExternalIDHeldError{ExternalID: res.ExternalID, ProjectID: cur.ProjectID, RowID: id}
+			}
 			if merge != nil && res.Data != nil {
 				merge(cur.Data, res.Data)
 			}
-			if _, err := r.resources.SetByID(tc, id, toDbRecord(res), nil); err != nil {
+			rec := toDbRecord(res)
+			if own {
+				cur.Data, cur.UpdatedAt = res.Data, res.UpdatedAt
+				rec = toDbRecord(&cur)
+			}
+			if _, err := r.resources.SetByID(tc, id, rec, nil); err != nil {
 				return err
 			}
 		} else {
@@ -187,8 +209,8 @@ func externalIDLock(serviceID, externalID string) string {
 	return "cloudResource:" + serviceID + ":" + externalID
 }
 
-// ExternalIDHeldError: ChangeExternalID found the new id on a row of another project and changed nothing. Its text
-// names neither that project nor its row: the fields are for the operator's log, not for an answer.
+// ExternalIDHeldError: ChangeExternalID or UpsertOwn found the id on a row of another project and changed nothing.
+// Its text names neither that project nor its row: the fields are for the operator's log, not for an answer.
 type ExternalIDHeldError struct{ ExternalID, ProjectID, RowID string }
 
 func (e *ExternalIDHeldError) Error() string {
