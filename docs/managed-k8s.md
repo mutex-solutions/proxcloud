@@ -388,8 +388,8 @@ scale-up or a new group can read READY while its nodes are still joining. A call
 compares `ready_replicas` with `count` and waits for `progress` to go. A scale-down reads READY with the lower
 `count` at once, while Cluster API still drains and deletes the machines: nothing in the cluster's row says they are
 still there, and their server rows go at a later sync of the Proxmox provider, once the VMs are gone. A removed
-group leaves the row at once as well. What removes its workers, and when, is not established here: that is item 4
-of #667 ("a removed group's worker may outlive it"), which is open.
+group leaves the row at once as well. The Application's sync policy prunes what the chart no longer renders; not
+verified: that the group's MachineDeployments and their workers are then removed, and when.
 
 **READY after a change of a node group.** On a production site (2026-11-18) the row read PROGRESSING for 1 min 46 s
 to 2 min 21 s after a node group had settled (ready = count, no `progress`), three times out of three. The portal
@@ -710,10 +710,12 @@ What it does not do:
 - **Local volumes at scale-down.** Removing a group's last replica on a node leaves the PersistentVolumes on that
   node's storage behind: their pods cannot start elsewhere. The order above empties a node last, the console warns
   when a group is scaled below the number of hosts it runs on, and PersistentVolumes are not read.
-- **A node dropped from the image string is pruned at once.** The Application prunes, so that node's
-  MachineDeployment and its workers are deleted when the edit syncs, not surge-first; their replacements are being
-  built on other nodes at the same time. Room for them is checked before the edit is written. Publishing a version
-  on fewer nodes than the current one therefore moves workers at each cluster's next upgrade or node group edit.
+- **A node dropped from the image string gets no surge.** The chart no longer renders that node's MachineDeployment,
+  and the Application's sync policy prunes: the MachineDeployment and its workers are to be deleted when the edit
+  syncs, not surge-first, while their replacements are being built on other nodes. Not verified: that a
+  MachineDeployment the chart no longer renders, and its workers, are removed then. Room for the replacements is
+  checked before the edit is written. Publishing a version on fewer nodes than the current one therefore asks for
+  that move at each cluster's next upgrade or node group edit.
 - **Nodes whose storage has another name.** One storage name per cluster: a node where it is not active gets no
   replica.
 - **No capacity check** for a flavor changed in place (every worker of the group is replaced where it is) or for the

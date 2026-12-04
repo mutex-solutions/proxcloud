@@ -29,7 +29,8 @@ cache. Three paths keep the cache honest:
 - **Live refresh** — a server GET does a best-effort refresh of that one row
   (`pveRefreshServerRow` in `cloud_writes.go`). A GET of a Kubernetes cluster runs
   the read-through of the cluster list (`refreshKamajiClusters`), which reconciles
-  the project's clusters, best effort as well.
+  the project's clusters, best effort as well. A cluster that is gone from the
+  management cluster is archived by that read, which then answers `404`.
 
 A fourth path, **metrics** (`internal/cloud/metrics`, `internal/cloud/metricsjob`),
 reads traffic counters from a Prometheus-compatible source into per-server monthly
