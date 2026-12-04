@@ -1936,6 +1936,12 @@ func TestFunctionRefusesWhatIsNotOffered(t *testing.T) {
 		{"PATCH", base + "/" + id, `{"port":0,"port":null}`, "port: field written twice"},
 		{"PATCH", base + "/" + id, `{"idleSeconds":120,"` + strings.Repeat("x", 41) + `":1}`, `"message":"unknown field"`},
 		{"PATCH", base + "/" + id, ``, "the request body is empty"},
+		// A value of the wrong type: the route's key that holds it is named, and nothing of the body.
+		{"PATCH", base + "/" + id, `{"port":"x"}`, `"message":"port: invalid value"`},
+		{"PATCH", base + "/" + id, `{"env":{"S3CRET":5}}`, `"message":"env: invalid value"`},
+		{"PATCH", base + "/" + id, `{"secrets":{"S3CRET":5}}`, `"message":"secrets: invalid value"`},
+		{"POST", base + "/" + id + "/rollback", `{"deploymentId":5}`, `"message":"deploymentId: invalid value"`},
+		{"POST", base + "/" + id + "/rollback", `{"deploymentId":"d1","registryAuth":{"password":5}}`, `"message":"registryAuth: invalid value"`},
 	} {
 		if code, body := e.raw("owner-p", c[0], c[1], c[2]); code != 400 || !strings.Contains(body, c[3]) {
 			t.Errorf("%s %s: %d %s, want 400 %s", c[0], c[2], code, body, c[3])
