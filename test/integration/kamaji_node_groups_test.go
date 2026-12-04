@@ -104,17 +104,24 @@ func TestNodeGroupEditWithARetiredFlavor(t *testing.T) {
 }
 
 // seedWorkers stores n workers of a cluster as the provider sync does: a SERVER row named after the cluster's id, and
-// its root disk as a VOLUME row of its own, tied to the server by vmid. The quota's usage reads these rows.
+// its root disk as a VOLUME row of its own, tied to the server by vmid. The quota's usage reads these rows. A worker is
+// a clone Cluster API made: its identity is the creation time it shares with its node template, not a stamp.
 func seedWorkers(t *testing.T, rows *cloud.Repo, projectID, namePrefix string, firstVMID, n, rootGiB int) {
+	t.Helper()
+	seedServers(t, rows, projectID, namePrefix, "m-1793988485", firstVMID, n, rootGiB)
+}
+
+// seedServers is seedWorkers for any server: identity is "c-<unix>" on one the portal created.
+func seedServers(t *testing.T, rows *cloud.Repo, projectID, namePrefix, identity string, firstVMID, n, rootGiB int) {
 	t.Helper()
 	for i := range n {
 		vmid := firstVMID + i
 		name := fmt.Sprintf("%s-n1-%d", namePrefix, i)
 		for _, cr := range []*cloud.CloudResource{
-			{Type: cloud.TypeServer, ExternalID: strconv.Itoa(vmid), Data: map[string]any{"server": map[string]any{
+			{Type: cloud.TypeServer, ExternalID: strconv.Itoa(vmid), Data: map[string]any{"identity": identity, "server": map[string]any{
 				"name": name, "status": "ACTIVE", "flavor": map[string]any{"vcpus": 2, "ram": 2048}}}},
 			{Type: cloud.TypeVolume, ExternalID: fmt.Sprintf("local:vm-%d-disk-0", vmid), Data: map[string]any{"volume": map[string]any{
-				"name": name + "-scsi0", "size": rootGiB, "bootable": true, "vmid": vmid}}},
+				"name": name + "-scsi0", "size": rootGiB, "bootable": true, "vmid": vmid, "identity": identity}}},
 		} {
 			cr.ProjectID, cr.ServiceID = projectID, "svc"
 			if _, err := rows.Insert(context.Background(), cr); err != nil {
@@ -184,13 +191,49 @@ func TestNodeGroupEditQuotaCountsFromTheWorkerRows(t *testing.T) {
 				seedWorkers(t, rows, p, "pc-c-2-w", 200, 3, 30)
 			},
 			row: cluster(1, 1), quota: map[string]any{"servers": 5}, to: 3, wantLimit: "servers"},
-		// A tenant may name a server after a cluster's id. Such a server is no worker and must not make room.
-		{name: "a tenant's servers named like workers make no room: 1 worker + 4 servers in use, 4 more workers asked",
+		// A tenant may name a server after a cluster's id. One the portal created carries its creation stamp and is no
+		// worker: with the row still at 5 after a scale-down to 1, four of them must not stand in for the four workers
+		// that are gone (9 servers at a limit of 5).
+		{name: "a tenant's servers named like workers are no workers: stale row of 5, 1 worker + 4 such servers, 4 more workers asked",
+			seed: func(p string) {
+				seedWorkers(t, rows, p, "pc-c-1-w", 100, 1, 30)
+				seedServers(t, rows, p, "pc-c-1-mine", "c-1793990000", 300, 4, 30)
+			},
+			row: cluster(5, 5), quota: map[string]any{"servers": 5}, to: 5, wantLimit: "servers"},
+		{name: "and their root disks are not the cluster's: 5 x 30 GiB in use, 4 x 30 more asked, limit 150",
+			seed: func(p string) {
+				seedWorkers(t, rows, p, "pc-c-1-w", 100, 1, 30)
+				seedServers(t, rows, p, "pc-c-1-mine", "c-1793990000", 300, 4, 30)
+			},
+			row: cluster(5, 5), quota: map[string]any{"diskGb": 150}, to: 5, wantLimit: "diskGb"},
+		{name: "with such servers an edit that changes nothing still passes at the limit",
+			seed: func(p string) {
+				seedWorkers(t, rows, p, "pc-c-1-w", 100, 3, 30)
+				seedServers(t, rows, p, "pc-c-1-mine", "c-1793990000", 300, 2, 30)
+			},
+			row: cluster(3, 3), quota: map[string]any{"servers": 5, "vcpus": 10, "ramMb": 10240, "diskGb": 150}, to: 3},
+		// A server with no stamp on its row cannot be told from a worker. The difference from the row's replicas stays
+		// the least an edit asks for, so with a fresh row it makes no room.
+		{name: "servers with no stamp named like workers make no room while the row is fresh: 1 worker + 4 servers, 4 more workers asked",
 			seed: func(p string) {
 				seedWorkers(t, rows, p, "pc-c-1-w", 100, 1, 30)
 				seedWorkers(t, rows, p, "pc-c-1-mine", 300, 4, 30)
 			},
 			row: cluster(1, 1), quota: map[string]any{"servers": 5}, to: 5, wantLimit: "servers"},
+		// While a scale-up is cloning, the workers with no row yet are asked for again: a scale-down to more workers than
+		// have a row is counted as its final total, and is refused when that is over the limit.
+		{name: "a scale-down while a scale-up is cloning counts its final total: 1 worker row + 2 other servers, 5 to 4 is 7",
+			seed: func(p string) {
+				seedWorkers(t, rows, p, "pc-c-1-w", 100, 1, 30)
+				seedServers(t, rows, p, "web", "c-1793990000", 300, 2, 30)
+			},
+			row: cluster(5, 5), quota: map[string]any{"servers": 5}, to: 4, wantLimit: "servers"},
+		{name: "and 5 to 3 fits: 3 in use, 2 more",
+			seed: func(p string) {
+				seedWorkers(t, rows, p, "pc-c-1-w", 100, 1, 30)
+				seedServers(t, rows, p, "web", "c-1793990000", 300, 2, 30)
+			},
+			row: cluster(5, 5), quota: map[string]any{"servers": 5}, to: 3},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			projectID := fmt.Sprintf("p-%x", md5.Sum([]byte(c.name)))

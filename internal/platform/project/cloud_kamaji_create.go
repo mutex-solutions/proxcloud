@@ -126,8 +126,13 @@ func (h *Handler) kamajiHydrateGroups(ctx context.Context, compute *externalserv
 // An edit asks for the new groups less the workers the cluster holds, and those are the ones the usage counts: its
 // worker rows, from the same read as the usage. prev (the row's `replicas`, the Machines that exist) is more than the
 // rows after a scale-down (the row is up to 15 minutes old) and after a scale-up (the Machines exist, their VMs not
-// yet), and subtracting it alone let the next edit pass the limit. It stays as the least an edit asks for, because a
-// worker row is known by its name, which a tenant can give to a server of its own: such a server must make no room.
+// yet), and subtracting it alone let the next edit pass the limit. So while a scale-up is cloning, the workers with no
+// row yet are asked for again, and only an edit to no more workers than have a row asks for nothing.
+//
+// prev stays as the least an edit asks for. A worker row is known by its name and by what it lacks, the portal's
+// creation stamp (kamajiWorkerRows); a tenant can give the name to a server of its own. One the portal created is told
+// by its stamp and makes no room. One with no stamp on its row is taken for a worker, and makes the room the old
+// difference alone gave: with a fresh row none, with a stale row that of the workers that are gone.
 func (h *Handler) kamajiEnforceQuota(ctx context.Context, proj *Project, compute *externalservice.ExternalService, d kamaji.ClusterDefaults, clusterID string, groups, prev []kamaji.NodeGroup) error {
 	if d.Shared != nil {
 		return nil
@@ -167,14 +172,16 @@ func (h *Handler) kamajiEnforceQuota(ctx context.Context, proj *Project, compute
 }
 
 // kamajiWorkerRows are the rows the usage counts for a cluster's workers: the SERVER rows named after the cluster's id
-// (<cluster id>-<group>-<node>-<hash>), and each one's root disk, which is a VOLUME row of its own tied to the server
-// by vmid. A SERVER row adds no disk to the usage; a worker's other disks are not what a node group asks for.
+// (<cluster id>-<group>-<node>-<hash>) that the portal did not create, and each one's root disk, which is a VOLUME row
+// of its own tied to the server by vmid. A SERVER row adds no disk to the usage; a worker's other disks are not what a
+// node group asks for. The row keeps no tag of the VM, so the cluster's own tag cannot be asked here: Cluster API
+// clones a worker off the node template, which carries no creation stamp, while every server the portal creates does.
 func kamajiWorkerRows(rows []cloud.CloudResource, svcID, clusterID string) []cloud.CloudResource {
 	var out []cloud.CloudResource
 	vmids := map[string]bool{}
 	for _, r := range rows {
 		srv, _ := r.Data["server"].(map[string]any)
-		if r.Type == cloud.TypeServer && r.ServiceID == svcID && strings.HasPrefix(strAny(srv["name"]), clusterID+"-") {
+		if r.Type == cloud.TypeServer && r.ServiceID == svcID && strings.HasPrefix(strAny(srv["name"]), clusterID+"-") && !pve.PortalCreated(r.Data) {
 			vmids[r.ExternalID] = true
 			out = append(out, r)
 		}
