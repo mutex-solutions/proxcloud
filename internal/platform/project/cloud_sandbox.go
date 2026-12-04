@@ -196,9 +196,11 @@ func (h *Handler) sandboxFail(w http.ResponseWriter, err error) {
 //   - ResourceQuota rejections ("exceeded quota", the backstop behind the create-time limits) → 429
 //   - Kubernetes validation (400/422) and exec start failures (e.g. executable not found) → 400
 //   - an unreachable cluster or any other Kubernetes error → 503 (operator problem, logged)
+//   - a sandbox that did not start in time → 503 naming the phase it stopped in (scheduling, image-pull, runtime)
 func sandboxHTTPError(err error) (status int, msg string, ok bool) {
 	var forbidden sandboxForbidden
 	var kerr *kamajik8s.APIError
+	var startup *sandbox.StartupError
 	switch {
 	case errors.Is(err, sandbox.ErrManagedSavedStartHeld):
 		return http.StatusForbidden, sandbox.ErrManagedSavedStartHeld.Error(), true
@@ -207,6 +209,10 @@ func sandboxHTTPError(err error) (status int, msg string, ok bool) {
 	case errors.As(err, &forbidden):
 		return http.StatusForbidden, "Cannot start a sandbox: " + err.Error(), true
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		// A startup that ran out of time says where it stood: its reasons are public ones (sandbox.StartupProgress).
+		if errors.As(err, &startup) {
+			return http.StatusServiceUnavailable, startup.Error(), true
+		}
 		return http.StatusServiceUnavailable, "sandbox operation did not finish before its deadline", true
 	case errors.Is(err, sandbox.ErrQuotaExceeded):
 		return http.StatusTooManyRequests, err.Error(), true
