@@ -59,10 +59,17 @@ func TestCreateWithoutATemplateSaysWhatIsMissing(t *testing.T) {
 	}
 }
 
-// GET_LOGS above the documented maximum is refused before the cluster is asked (a nil cluster would panic).
+// logsCluster is execCluster's sandbox with logs to give.
+type logsCluster struct{ execCluster }
+
+func (logsCluster) PodLogs(context.Context, string, string, string, int) (string, error) {
+	return "line\n", nil
+}
+
+// GET_LOGS above the documented maximum is refused, on a sandbox whose logs the cluster would give.
 func TestSandboxLogsRefusesMoreThanTheMaximum(t *testing.T) {
 	h := &Handler{sandboxFor: func(*externalservice.ExternalService) (*sandbox.Service, error) {
-		return sandbox.NewWithAPI(nil, sandbox.Config{}, "svc"), nil
+		return sandbox.NewWithAPI(logsCluster{}, sandbox.Config{}, "svc"), nil
 	}}
 	w := httptest.NewRecorder()
 	h.sandboxLogs(w, httptest.NewRequest(http.MethodPost, "/", nil), &Project{ID: "p1"}, &externalservice.ExternalService{ID: "svc"},
