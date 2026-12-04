@@ -1,13 +1,5 @@
 ### Changed
 
-- **Managed databases: a project has one database of a name** (#670, refs #661,
-  `internal/platform/project/cloud_dbaas.go`). A create took any number of databases under one name, so a project could
-  hold two `orders` and tell them apart by id only. A name that another database of the project has is now refused with
-  `409 a database named <name> already exists in this project`. Two names that differ only in case or in the spaces
-  around them are one name. A deleted database's name is free again, and databases made before keep their names. The
-  name itself stays free text, as before: it is what people read, the id names the objects, and no character rule is put
-  on it. Two creates of one name sent at the same moment can still both pass: the check takes no lock. Not verified on a
-  lab.
 - **Project cloud routes: `?serviceId=` without a value is refused** (#670, refs #661,
   `internal/platform/project/cloud_writes.go`). An empty `serviceId` was read as no service named, so the call went to
   the project's Proxmox service: a database create sent that way answered `resource type "DATABASE_CLUSTER" is not
