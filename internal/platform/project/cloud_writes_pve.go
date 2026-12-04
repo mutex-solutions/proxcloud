@@ -1414,7 +1414,7 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 		sizeGiB = intAny(data["size"])
 	}
 	if sizeGiB <= 0 {
-		h.fail(w, httpx.BadRequest("sizeGiB is required"))
+		h.fail(w, httpx.BadRequest("sizeGiB is required: a whole number of at least 1"))
 		return
 	}
 	name, nerr := pveVolumeName(data)
