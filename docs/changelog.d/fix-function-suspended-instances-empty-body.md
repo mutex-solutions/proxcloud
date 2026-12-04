@@ -1,7 +1,7 @@
 ### Fixed
 
-- **Functions: a suspended function shows no instance** (#684, refs #662, `internal/platform/project/cloud_function.go`).
-  Right after a suspend the answer was `SUSPENDED` with `instances: 1`, the count the cluster keeps while it stops
+- **Functions: a suspended function shows no instance** (#684, refs #662,
+  `internal/platform/project/cloud_function.go`). Right after a suspend the answer was `SUSPENDED` with `instances: 1`, the count the cluster keeps while it stops
   them. The function object now shows `0` from the moment it is suspended, in every answer that carries it. Billing
   is not changed: it never read this number. Not verified on a lab.
 - **Functions: an empty body and a value of the wrong type are told what is wrong** (#684, refs #662,
