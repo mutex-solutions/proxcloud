@@ -700,10 +700,10 @@ On the project cloud routes (`/api/v1/project/{id}/...`), for a project attached
 
 | Call | What |
 |---|---|
-| `POST /cloud` `{type: SANDBOX, data: {template, name?, cpu?, memoryGiB?, timeoutSeconds?, gpu?, env?, metadata?, network?, allowPublicTraffic?}}` | Create. A create that names no service goes to the project's first enabled sandbox provider. 200 with the row; the sandbox is `PENDING` until its pod is Ready. `allowPublicTraffic` defaults to true: whoever knows the host name `<port>-<id>.<domain>` reaches the sandbox's ports (the id is 64 random bits); with `false` every application port asks for the traffic token of `GET_ACCESS` (section 4.1) |
+| `POST /cloud` `{type: SANDBOX, data: {template, name?, cpu?, memoryGiB?, timeoutSeconds?, gpu?, env?, metadata?, network?, allowPublicTraffic?}}` | Create. A create that names no service goes to the project's first enabled sandbox provider. The call waits until the sandbox is Ready and answers 200 with the row (`RUNNING`); one that does not become ready in time is a 503 (below). `allowPublicTraffic` defaults to true: whoever knows the host name `<port>-<id>.<domain>` reaches the sandbox's ports (the id is 64 random bits); with `false` every application port asks for the traffic token of `GET_ACCESS` (section 4.1) |
 | `POST /resource?type=SANDBOX` | List, read through the cluster (a sandbox goes `RUNNING` in seconds and ends at its time limit) |
 | `DELETE /cloud/{id}` | Delete the Sandbox CR (its pod goes with it); the row ends now (`DELETED` with its end) and the next read archives it |
-| `POST /cloud/{id}/action` `EXEC {cmd \| command[], stdin?, timeoutSeconds?}` | Run one command and wait: `{stdout, stderr, exitCode, truncated}` |
+| `POST /cloud/{id}/action` `EXEC {cmd \| command[], stdin?, timeoutSeconds?}` | Run one command and wait: `{stdout, stderr, exitCode, truncated}`. At the timeout (default 60 s, at most 600) the call answers 504: the command is not stopped at the timeout, and output read so far is not returned |
 | `GET_LOGS {tailLines?}` | The newest lines of its output (default 200, at most 2000) |
 | `GET_ACCESS` | How to reach its ports (SB4): `{domain, host: "{port}-<id>.<domain>", trafficAccessToken?}`, read from the live sandbox; 409 when the provider publishes no ports (`config.sandbox.domain` unset) |
 | `SET_TIMEOUT {timeoutSeconds}` | The end moves to now plus that (keepalive or shorten), within the provider's maximum |
@@ -754,6 +754,10 @@ node, 720 s to pull the image, 600 s to become ready, 900 s in all by default) r
 billed (billing starts at Ready, section 3.2), and answers 503 with the phase it stopped in and a fixed reason for
 it, for example `sandbox startup scheduling: waiting for a schedulable node; check size, GPU and pool capacity`. The
 reasons never carry a Kubernetes message.
+
+`cpu` is a limit on CPU time (the CPU request and limit of the sandbox's container), not a number of processors:
+what `nproc` shows inside a sandbox is the count the gVisor runtime presents, which need not equal `cpu` (a sandbox
+created with `cpu: 1` showed 2 on a test site).
 
 ### 3.2 Billing
 
