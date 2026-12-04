@@ -3,15 +3,18 @@
 package integration
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -40,6 +43,9 @@ type consolePVE struct {
 	nasMountHost string
 	// projectPublicNetworks is the project's allow-list of public networks; nil: every one the provider has.
 	projectPublicNetworks []string
+	// listName is the name /cluster/resources still shows for VM 101 while it lags the node's (PVE refreshes it with
+	// its status broadcast, about every 10 s); empty: web.
+	listName string
 }
 
 func (f *consolePVE) service(t *testing.T) *pve.Service {
@@ -62,7 +68,7 @@ func (f *consolePVE) service(t *testing.T) *pve.Service {
 			data(w, []map[string]any{{"type": "storage", "storage": "nas-backup", "node": "pve1", "status": "available", "maxdisk": 1 << 40, "disk": 0}})
 		case path == "/cluster/resources":
 			data(w, []map[string]any{
-				{"id": "qemu/101", "type": "qemu", "vmid": 101, "name": "web", "node": "pve1", "pool": "pc-p1", "status": "running"},
+				{"id": "qemu/101", "type": "qemu", "vmid": 101, "name": cmp.Or(f.listName, "web"), "node": "pve1", "pool": "pc-p1", "status": "running"},
 				{"id": "qemu/102", "type": "qemu", "vmid": 102, "name": "db", "node": "pve1", "pool": "pc-p1", "status": "running"},
 			})
 		case path == "/cluster/status":
@@ -100,7 +106,8 @@ func (f *consolePVE) service(t *testing.T) *pve.Service {
 }
 
 // consoleSite is a project p1 of one owner on the Proxmox provider svc (config pveConfig) behind the real router, with
-// the SERVER rows of VM 101 and 102 and the NETWORK row of vnet v1. call sends a POST as the owner.
+// the SERVER rows of VM 101 and 102 and the NETWORK row of vnet v1. call sends a POST as the owner, or the method the
+// path starts with ("DELETE /cloud/...").
 func consoleSite(t *testing.T, f *consolePVE, pveConfig pgdoc.M) (repo *cloud.Repo, ids map[string]string, call func(path, body string, header ...string) (int, map[string]any)) {
 	t.Helper()
 	ctx := context.Background()
@@ -156,7 +163,11 @@ func consoleSite(t *testing.T, f *consolePVE, pveConfig pgdoc.M) (repo *cloud.Re
 	}
 	return repo, ids, func(path, body string, header ...string) (int, map[string]any) {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, "/project/p1"+path, strings.NewReader(body))
+		method := http.MethodPost
+		if m, p, ok := strings.Cut(path, " "); ok {
+			method, path = m, p
+		}
+		req := httptest.NewRequest(method, "/project/p1"+path, strings.NewReader(body))
 		req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: sub}))
 		for i := 0; i+1 < len(header); i += 2 {
 			req.Header.Set(header[i], header[i+1])
@@ -167,7 +178,8 @@ func consoleSite(t *testing.T, f *consolePVE, pveConfig pgdoc.M) (repo *cloud.Re
 			Data   map[string]any `json:"data"`
 			Errors map[string]any `json:"errors"`
 		}
-		if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+		accepted := w.Code == http.StatusAccepted && w.Body.Len() == 0 // a 202 has no body
+		if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil && !accepted {
 			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
 		}
 		if env.Data == nil {
@@ -363,6 +375,55 @@ func TestCustomerConsoleAcceptanceDefects(t *testing.T) {
 			if code != http.StatusOK || result["serialDisplay"] != serial || result["status"] != "running" || result["uptime"] != float64(30) {
 				t.Fatalf("GET_CONSOLE_STATE of %s: %d %v", vmid, code, data)
 			}
+		}
+	})
+}
+
+// Proxmox refreshes the name in /cluster/resources only with its status broadcast, so for seconds after a create has
+// answered the list still shows the server's build name while the node has the tenant's. The create has answered: an
+// operation on the server works.
+func TestServerUsableWhileTheListShowsItsBuildName(t *testing.T) {
+	lagging := func() *consolePVE { return &consolePVE{listName: "pc-build-1764554400-0123456789ab"} }
+
+	t.Run("a snapshot list", func(t *testing.T) {
+		_, ids, call := consoleSite(t, lagging(), pgdoc.M{})
+		code, data := call("/cloud/"+ids["101"]+"/action", `{"action":"LIST_SNAPSHOTS"}`)
+		if _, listed := data["result"].([]any); code != http.StatusOK || !listed {
+			t.Fatalf("LIST_SNAPSHOTS: %d %v, want 200 and the list", code, data)
+		}
+	})
+
+	t.Run("a snapshot create", func(t *testing.T) {
+		f := lagging()
+		// The server's disk is on storage z: one that has snapshots.
+		f.routes = map[string]func(http.ResponseWriter, *http.Request){
+			"GET /storage": func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprint(w, `{"data":[{"storage":"z","type":"zfspool","content":"images"}]}`)
+			},
+		}
+		_, ids, call := consoleSite(t, f, pgdoc.M{})
+		code, data := call("/cloud/"+ids["101"]+"/action", `{"action":"CREATE_SNAPSHOT","data":{"name":"t-snap1"}}`)
+		result, _ := data["result"].(map[string]any)
+		if code != http.StatusOK || result["name"] != "t-snap1" {
+			t.Fatalf("CREATE_SNAPSHOT: %d %v, want 200 and the snapshot's name (writes %v)", code, data, f.writes)
+		}
+	})
+
+	// HolderOperations is unset here; production's retire is pve's TestFencedRetirementWhileTheListShowsTheBuildName.
+	t.Run("a delete, which archives the server's row", func(t *testing.T) {
+		ctx := context.Background()
+		f := lagging()
+		repo, ids, call := consoleSite(t, f, pgdoc.M{})
+		code, data := call("DELETE /cloud/"+ids["101"]+"?deleteVolumes=true", "")
+		if code != http.StatusAccepted || !slices.Contains(f.writes, "DELETE /nodes/pve1/qemu/101") {
+			t.Fatalf("delete: %d %v, want 202 and the VM destroyed (writes %v)", code, data, f.writes)
+		}
+		if row, err := repo.FindByID(ctx, ids["101"]); err != nil || row != nil {
+			t.Fatalf("the server's row after the delete: %v, %v", row, err)
+		}
+		archived, err := repo.FindArchivedSince(ctx, "p1", "svc", time.Time{})
+		if err != nil || len(archived) != 1 || archived[0].CloudResourceID != ids["101"] {
+			t.Fatalf("archived rows: %+v, %v; want the server's", archived, err)
 		}
 	})
 }

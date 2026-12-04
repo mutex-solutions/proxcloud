@@ -1092,13 +1092,25 @@ killed, Proxmox stops answering) from leaving a server behind (`internal/cloud/p
 
 - **The build name.** The clone is made as `pc-build-<unix>-<nonce>` and gets the name the tenant chose in the
   create's last config write, after the firewall and the seed and before the start. The clone call itself sets the
-  name, so there is no moment in which the clone is in the pool without it, and `/cluster/resources` shows it. (The
+  name, so there is no moment in which the clone is in the pool without it, and `/cluster/resources` shows it,
+  which is where the sync and the sweep read it (`ResolveVM` asks the node, see below). (The
   clone call takes no tags and a clone copies its source's, so a tag could not say it for the minutes the copy takes.)
   A tenant cannot give a server such a name: create and rename answer 400.
 - **While a VM has a build name it is nobody's server.** The sync writes no `SERVER` and no `VOLUME` row for it
   (`skipVM`), so it is not billed and not listed, and `ResolveVM`, which every tenant operation on a VM goes through
   (power, console, attach, a load balancer member), refuses it as a server that does not exist (`ErrBuilding`). The
   delete guards of networks and security groups still see it: they read the pool, not the rows.
+- **The node's name decides.** `ResolveVM` takes the pool and the node from `/cluster/resources` and the name from
+  the node itself (`status/current`). Proxmox refreshes the name in that list only with its status broadcast, about
+  every 10 seconds, while pool, lock and tags are current at once (read in Proxmox's source, not measured on a
+  cluster). So for some seconds after the create's rename the list still shows the build name, and a server whose
+  create has answered is not refused for it. The list's name decides only when the node cannot be asked: it is
+  down, its status read fails, or its answer has no name. The pool is checked before any name. The sync and the
+  proof of the project's VM inventory still go by the list's name: while it differs from the name in the VM's
+  config the inventory cannot be proved. A sync pass in those seconds fails that proof at
+  the project's `SERVER` rows, the first type it reconciles, and that stops every type of the project that follows
+  in the pass (volumes, images, networks, security groups, floating IPs) and its isolation and cleanup. The rows
+  stay as they are, the new server's as the create wrote it, and the next pass does them.
 - **The sweep.** `RemoveStaleBuilds`, at the start of each project's services sync, destroys a VM of the pool that
   has a build name, no lock, and is older than `BuildingGrace()`: the create's 15 minutes, the 5 of its rollback, and
   5 more for the clocks of two pods (25 minutes). Right after each destroy, before the sweep goes on, it frees the
