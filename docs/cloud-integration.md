@@ -354,12 +354,23 @@ by sync and the charge loop.
   same advisory lock as the action; an unread VM is left alone, and so is a
   vmid whose VM is still being built (a create writes the record before the
   build gets its name); a vmid that sits in another pool, or that holds another
-  VM (uuid) which has its name, drops the record. A project whose inventory is
-  not trusted in that pass (a VM id with an unknown seed record,
-  [server-seed-safety.md](server-seed-safety.md)) returns from the pass before
-  this check, so its recorded servers are neither read nor repaired. Refused on
-  a worker node and a load balancer's VM (`EgressTarget`), and `deny` while
-  `firewallEnforced` is not ok.
+  VM (uuid) which has its name, drops the record. The record of a create that
+  died after writing it therefore outlives the build; nothing reads it while no
+  server holds the vmid. A server create that gets the vmid forgets a record
+  older than itself before it writes its row (`forgetStaleEgress`), so an
+  `allow` server does not read `deny` from it once its create has answered; a
+  `deny` create replaced any older record with its own and forgets nothing.
+  Not covered: a list read in the seconds between the build getting its name
+  and the create writing its row can still show `deny`; until that create
+  ends, the answer of an
+  outbound rule of a group the new server uses can count it as enforced, and a
+  VM that takes the vmid without a server create (an image, a worker of a
+  Kubernetes cluster) keeps the record until a pass sees the other uuid.
+  A project whose inventory is not trusted in that pass (a VM id with an
+  unknown seed record, [server-seed-safety.md](server-seed-safety.md)) returns
+  from the pass before this check, so its recorded servers are neither read nor
+  repaired. Refused on a worker node and a load balancer's VM (`EgressTarget`),
+  and `deny` while `firewallEnforced` is not ok.
 - **Scheduler** (`scheduler.go`, `PickNode`) — capacity-ranked node choice with
   CPU overcommit, storage-profile node restriction, free space on the profile's
   storage (minus headroom) and free GPU slots. Memory taken on a node is the

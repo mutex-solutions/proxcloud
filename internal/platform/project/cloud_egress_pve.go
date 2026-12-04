@@ -167,6 +167,16 @@ func (h *Handler) forgetEgress(ctx context.Context, serviceID, serverID string) 
 	}
 }
 
+// forgetStaleEgress drops a record still sitting on a vmid PVE just handed out to a new server. The vmid was free when
+// the create started, so a record written before that is an earlier VM's (a create that died after writing it, or
+// whose VM was left) and the new server's row would read deny from it. The create's own record is younger and stays.
+func (h *Handler) forgetStaleEgress(ctx context.Context, serviceID, serverID string, started time.Time) {
+	filter := pgdoc.M{"_id": egressID(serviceID, serverID), "at": pgdoc.M{"$lt": started}}
+	if _, err := egressStore(h.cloud.DB()).DeleteMany(ctx, filter); err != nil {
+		slog.Error("pve create: drop the outbound policy record of an earlier VM", "service", serviceID, "server", serverID, "err", err)
+	}
+}
+
 // stampServerEgress puts egressPolicy (what was asked) and, on a filtered server, egressEnforced (whether the last
 // read found it so) on server rows about to be answered. Never stored. A failed read stamps nothing.
 func (h *Handler) stampServerEgress(ctx context.Context, projectID string, rows []*cloud.CloudResource) {
