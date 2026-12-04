@@ -101,7 +101,7 @@ func TestPausedVMNeedsStoppingBeforeItsConfigChanges(t *testing.T) {
 		return fmt.Sprint(calls)
 	}
 	t.Run("keeping its data volume on delete", func(t *testing.T) {
-		got := run(t, func(s *Service) error { return s.KeepServerVolumes(context.Background(), "p1", "101") })
+		got := run(t, func(s *Service) error { _, e := s.KeepServerVolumes(context.Background(), "p1", "101"); return e })
 		if got != "[stop config move]" {
 			t.Fatalf("calls %s", got)
 		}

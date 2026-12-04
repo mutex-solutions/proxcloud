@@ -473,6 +473,9 @@ func TestVolumeActionsKeepRowsEqualDisks(t *testing.T) {
 		}
 		return repo, ids, func(rowID, body string) *httptest.ResponseRecorder {
 			req := httptest.NewRequest(http.MethodPost, "/project/p1/cloud/"+rowID+"/action", strings.NewReader(body))
+			if body == "" { // no action: the resource's delete
+				req = httptest.NewRequest(http.MethodDelete, "/project/p1/cloud/"+rowID, nil)
+			}
 			req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: sub}))
 			w := httptest.NewRecorder()
 			router.ServeHTTP(w, req)
@@ -505,6 +508,28 @@ func TestVolumeActionsKeepRowsEqualDisks(t *testing.T) {
 		got := volumes(t, repo)
 		if len(got) != 3 || got["local-zfs:vm-102-disk-1"] != ids[vol] {
 			t.Fatalf("rows %v: want the volume's row %s on the disk's new volid", got, ids[vol])
+		}
+	})
+
+	// A server's delete keeps its data volumes unless told otherwise: each moves to the project's holder and gets a
+	// new volid there. Its row was archived and the sync inserted one for the new volid, so the tenant found a new,
+	// unnamed volume under a new id after the delete (#663). The row follows the disk, as after an attach.
+	t.Run("DELETE of a server keeps its data volume's row", func(t *testing.T) {
+		f := &rowsPVE{}
+		repo, ids, act := setup(t, f, map[int]map[string]string{
+			101: {"scsi0": boot + ",size=10G", "scsi1": vol + ",size=5G"},
+			200: {"tags": "pc-holder;proxcloud"},
+		})
+		if w := act(ids["101"], ""); w.Code != http.StatusAccepted {
+			t.Fatalf("delete: %d %s", w.Code, w.Body.String())
+		}
+		got := volumes(t, repo)
+		if len(got) != 1 || got["local-zfs:vm-200-disk-0"] != ids[vol] {
+			t.Fatalf("rows %v: want only the data volume's row %s, on the disk's new volid", got, ids[vol])
+		}
+		row, err := repo.FindByID(ctx, ids[vol])
+		if err != nil || row == nil || row.MovingSince != nil {
+			t.Fatalf("the kept volume's row must be unmarked: %+v, %v", row, err)
 		}
 	})
 

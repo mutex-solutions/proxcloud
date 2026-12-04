@@ -74,7 +74,7 @@ func TestProtectionConfigUnknownStopsRetirementBeforeHAAndDelete(t *testing.T) {
 	s := volCluster(t, cfgAttached, map[string][]url.Values{}, routes)
 	s.HolderOperations = m
 	s.HolderBudgets = smallHolderBudgets()
-	if e := s.RetireServer(context.Background(), "p1", "101", "", true); e == nil {
+	if _, e := s.RetireServer(context.Background(), "p1", "101", "", true); e == nil {
 		t.Fatal("uncertain protection tag succeeded")
 	}
 	if m.pending == nil || destructive != 0 {
@@ -118,7 +118,7 @@ func TestFencedRetirementWithAlreadyAbsentHA(t *testing.T) {
 	s := volCluster(t, cfgAttached, map[string][]url.Values{}, routes)
 	s.HolderOperations = m
 	s.HolderBudgets = smallHolderBudgets()
-	if e := s.RetireServer(context.Background(), "p1", "101", "", false); e != nil {
+	if _, e := s.RetireServer(context.Background(), "p1", "101", "", false); e != nil {
 		t.Fatal(e)
 	}
 	if !deleted || deletes != 1 || m.pending != nil {

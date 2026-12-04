@@ -344,6 +344,16 @@ and the node of a server left naming it stops applying firewall changes. The
 check and the delete hold the lock that `ADD_SECURITY_GROUP` and a server's
 create take, so an attach and a delete at the same moment never both succeed.
 
+Deleting a server on a Proxmox provider (`DELETE /project/{id}/cloud/{resourceId}`
+on its row) destroys the VM, its boot disk and its backups, and **keeps its data
+volumes**, attached and detached alike: each stays in the project as a detached
+volume (`available`, with a new `externalId`), still billed and still counted in
+the disk quota until it is deleted itself. It keeps its resource id on a best
+effort: when a sync runs between the disk's move and the update of its row, or
+the project's disks cannot be listed then, the volume gets a new resource id, as
+it always did before. `?deleteVolumes=true` destroys the data volumes with the
+server. If a volume cannot be kept the server is not deleted.
+
 **Outbound filter of a server (`egressPolicy`).** A server is `allow` (outbound
 traffic open, what every server is unless set otherwise) or `deny`: only what
 the outbound rules of its security groups name leaves it, plus DNS.

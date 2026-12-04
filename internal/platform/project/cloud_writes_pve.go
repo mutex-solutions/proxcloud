@@ -740,8 +740,10 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 		if err != nil {
 			return err
 		}
+		var kept []pve.KeptVolume
 		retire := func(ctx context.Context) error {
-			if err := ps.RetireServer(ctx, proj.ID, cr.ExternalID, es.PVEBackupStorage(), !deleteVolumes); err != nil {
+			var err error
+			if kept, err = ps.RetireServer(ctx, proj.ID, cr.ExternalID, es.PVEBackupStorage(), !deleteVolumes); err != nil {
 				return err
 			}
 			h.pveReleaseSeed(ctx, ps, es.ID, cr.ExternalID)
@@ -753,6 +755,7 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 		} else {
 			err = retire(ctx)
 		}
+		h.pveFollowKept(ctx, ps, es, proj, cr.ExternalID, kept) // also after a failure: what was moved is on the holder
 		if err != nil {
 			return err
 		}
@@ -765,7 +768,7 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 			}
 		}
 		h.pveArchiveServerVolumes(ctx, es, proj, cr.ExternalID)
-		h.pveSyncVolumes(ctx, es, proj) // kept volumes have new ids on the holder
+		h.pveSyncVolumes(ctx, es, proj) // a kept volume whose row could not follow it gets a new one
 		return nil
 	case cloud.TypeImage:
 		// A project template is a qemu template VM in the pool — same destroy path.
@@ -845,8 +848,88 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 	}
 }
 
-// pveArchiveServerVolumes drops the VOLUME rows of a destroyed server: its disks either went with it or moved to a
-// holder under a new volid, and billing of the old rows must stop now rather than at the next sync.
+// pveFollowKept has the row of each volume a server's delete kept follow its disk onto the holder. A kept volume is
+// still the tenant's volume: archiving its row and letting the sync insert one for the new volid showed a new volume
+// after the delete, under a new id, without the name it had been given, with a new creation date and bill item (see
+// AttachVolumeRow).
+// ponytail: best effort, with no move mark (a mark left by a restart mid-delete would hold back the project's volume
+// reconcile, and nothing here could end it). A sync that runs between the move and this call archives the row or
+// makes the disk's new one first, and a failure here leaves the row as it was: the volume then gets a new row, as
+// before. Follow under the project's lease if that ever loses too often.
+func (h *Handler) pveFollowKept(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, serverExtID string, kept []pve.KeptVolume) {
+	if len(kept) == 0 {
+		return
+	}
+	prov := ps.VolumeSyncProvider(h.pveRegion(proj, es), proj.ID, es.PVEVolumeProfileFunc())
+	var rows []cloud.CloudResource
+	at := func(k pve.KeptVolume) int {
+		return slices.IndexFunc(rows, func(r cloud.CloudResource) bool {
+			vol, _ := r.Data["volume"].(map[string]any)
+			return intAny(vol["vmid"]) == k.Holder && strAny(vol["slot"]) == k.Slot
+		})
+	}
+	// The holder can be seconds old, and until /cluster/resources lists it the project's disks cannot be listed, or
+	// are listed without its own: asked again as often as for a volume just created (pveCreatedVolume).
+	var err error
+	for attempt := 0; attempt < 6; attempt++ {
+		if attempt > 0 {
+			time.Sleep(2 * time.Second)
+		}
+		if rows, err = prov.ListReadable(ctx); err == nil && !slices.ContainsFunc(kept, func(k pve.KeptVolume) bool { return at(k) < 0 }) {
+			break
+		}
+	}
+	for _, k := range kept {
+		// A volume that is not followed gets a new row, as before. How often that happens is read off this line.
+		skip := func(reason string, err error) {
+			slog.Warn("pve delete: the kept volume's row does not follow it", "project", proj.ID, "server", serverExtID, "volume", k.VolID, "reason", reason, "err", err)
+		}
+		if err != nil {
+			skip("the project's disks cannot be listed", err)
+			continue
+		}
+		i := at(k)
+		if i < 0 {
+			skip("no disk in its slot on the holder", nil)
+			continue
+		}
+		cr, ferr := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, k.VolID)
+		if ferr != nil || cr == nil {
+			skip("its row is gone", ferr)
+			continue
+		}
+		if cr.ProjectID != proj.ID {
+			skip("its row is not this project's", nil)
+			continue
+		}
+		if cr.Moving(time.Now().UTC()) {
+			skip("its row is marked as moving", nil)
+			continue
+		}
+		// The slot alone does not say the disk there is the one this delete moved: a reassign keeps storage and size.
+		was, _ := cr.Data["volume"].(map[string]any)
+		is, _ := rows[i].Data["volume"].(map[string]any)
+		if strAny(was["storage"]) != strAny(is["storage"]) || intAny(was["size"]) != intAny(is["size"]) {
+			skip("the disk on the holder has another storage or size", nil)
+			continue
+		}
+		// ChangeExternalID would replace a row the disk already has under its new volid: that one is a sync's, and stays.
+		if taken, ferr := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, rows[i].ExternalID); ferr != nil || taken != nil {
+			skip("the disk already has a row under its new volid", ferr)
+			continue
+		}
+		if cerr := h.cloud.ChangeExternalID(ctx, cr, rows[i].ExternalID); cerr != nil {
+			skip("the row could not be moved", cerr)
+			continue
+		}
+		// What the row says of the disk follows at once: a reconcile that found the server's identity on it would
+		// take the disk for a new one and replace the row (see pveFollowVolume).
+		h.pveUpsertRows(ctx, es, rows[i:i+1])
+	}
+}
+
+// pveArchiveServerVolumes drops the VOLUME rows of a destroyed server: its disks went with it, and billing of their
+// rows must stop now rather than at the next sync. The row of a kept volume has followed it to the holder by now.
 func (h *Handler) pveArchiveServerVolumes(ctx context.Context, es *externalservice.ExternalService, proj *Project, serverExtID string) {
 	rows, err := h.cloud.FindByServiceProjectAndType(ctx, es.ID, proj.ID, cloud.TypeVolume)
 	if err != nil {

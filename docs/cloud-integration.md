@@ -1252,7 +1252,15 @@ node), never started, tagged `pc-holder`, in the project pool, created on demand
 - `POST /project/{id}/cloud` with type `VOLUME` and no `serverId` creates one, placed on the node with most free space
   on the profile's storage (or `availabilityZone`).
 - Deleting a server moves its data volumes to the holder, attached and detached alike; `?deleteVolumes=true` destroys
-  them with the server. If a move fails the server is not deleted.
+  them with the server. If a move fails the server is not deleted. A kept volume gets a new volid, named after the
+  holder (`vm-<holder vmid>-disk-N`), and its `VOLUME` row follows it: same id, creation date and bill item, now
+  `available`. It keeps the name the tenant gave it; one that was never named shows the derived name, which was
+  `<server>-<slot>` and is now the disk's file name, `vm-<holder vmid>-disk-N`. A holder takes the lowest free vmid,
+  so that volid can be one a volume deleted earlier had. The follow is best effort and sets no move mark: when a
+  sync runs between the move and the follow, when the project's disks cannot be listed then (asked up to six times,
+  2 s apart: a new holder is listed late), or when the disk in the holder's slot has another storage or size than
+  the row, the row is archived and the volume gets a new one (new id, derived name), as it always did before. Each
+  such case is logged as `pve delete: the kept volume's row does not follow it`, with the reason.
 - Holders have no SERVER row, so no compute bill, no quota and no attach target. Their disks are normal `VOLUME` rows,
   billed and counted against `diskGb`. The scheduler ignores holders.
 - PVE reassigns a disk only within a node. A local disk therefore only attaches to a server on its node. A disk on
