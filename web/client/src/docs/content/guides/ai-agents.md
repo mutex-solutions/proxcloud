@@ -58,7 +58,7 @@ A couple of prompts to try once you're connected:
 ## Things to keep in mind
 
 - Destructive tools (deleting, restoring, rolling back, replacing DNS records) act on whatever resource id you hand them — the assistant shows you the id before it acts, so read it.
-- The delete tools for servers, Kubernetes clusters, databases and DNS zones refuse an id of another kind of resource. The delete tools for volumes and sandboxes do not: they delete whatever the id names.
+- The delete tools for servers, volumes, Kubernetes clusters, databases, DNS zones and sandboxes refuse an id of another kind of resource, so a resource with no delete tool of its own (a network, a security group or a floating IP, for example) can no longer be deleted with these tools: delete it in the portal.
 - A kubeconfig or a sandbox's access tokens fetched by the assistant end up in your conversation with it. Treat that conversation like the credentials it holds.
 - Creates are billed and count against your project's quota exactly as in the portal.
 - Sessions track your login token's lifetime; the client refreshes or re-prompts on its own.

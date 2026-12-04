@@ -112,9 +112,9 @@ func TestClientComputeTools(t *testing.T) {
 // The type a typed delete names to the route is the tool's, whatever the arguments say: delete_server given a
 // type argument still asks for a server, and the route refuses the id of anything else.
 func TestTypedDeleteTools(t *testing.T) {
-	for tool, typ := range map[string]string{"delete_server": "SERVER", "delete_kubernetes_cluster": "KUBERNETES_CLUSTER",
-		"delete_database": "DATABASE_CLUSTER", "delete_dns_zone": "DNS_ZONE"} {
-		runToolCases(t, clientTools, []toolCase{{tool, with(pr, "type", "VOLUME"), sent{"DELETE", resourceURI + "?type=" + typ, nil}}})
+	for tool, typ := range map[string]string{"delete_server": "SERVER", "delete_volume": "VOLUME", "delete_kubernetes_cluster": "KUBERNETES_CLUSTER",
+		"delete_database": "DATABASE_CLUSTER", "delete_dns_zone": "DNS_ZONE", "delete_sandbox": "SANDBOX"} {
+		runToolCases(t, clientTools, []toolCase{{tool, with(pr, "type", "NETWORK"), sent{"DELETE", resourceURI + "?type=" + typ, nil}}})
 	}
 }
 

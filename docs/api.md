@@ -1691,10 +1691,10 @@ API call; `TestMCPToolRoutesExist` (`internal/server`) checks every tool's route
 against the router. The tool catalog is documented at `/docs/reference/mcp-server`
 in the admin console.
 
-The tools `delete_server`, `delete_kubernetes_cluster`, `delete_database` and
-`delete_dns_zone` send `?type=` with their delete, so a wrong id cannot delete a
-resource of another type (see "Deleting a resource of one type" under
-[Route groups](#route-groups)).
+The tools `delete_server`, `delete_volume`, `delete_kubernetes_cluster`,
+`delete_database`, `delete_dns_zone` and `delete_sandbox` send `?type=` with their
+delete, so a wrong id cannot delete a resource of another type (see "Deleting a
+resource of one type" under [Route groups](#route-groups)).
 
 ## Error model
 

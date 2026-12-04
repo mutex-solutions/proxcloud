@@ -211,13 +211,8 @@ var clientComputeTools = []toolDef{
 			dataParam("Volume spec: {\"sizeGiB\": integer (required), \"serverId\": string (server resource id; omit for a standalone volume), \"availabilityZone\": string (node of a standalone volume, optional), \"type\": string (storage-profile slug, optional)}.", true),
 		},
 	},
-	{
-		name:   "delete_volume",
-		desc:   "Delete a volume by its resource id. Irreversible: the id decides what is deleted, so pass a volume id from list_volumes. A volume still attached to a server is refused (409); detach it first (detach_volume).",
-		method: "DELETE",
-		path:   "/api/v1/project/{id}/cloud/{resourceId}",
-		params: []param{projectID, resourceID("Volume resource id (from list_volumes).")},
-	},
+	deleteOf("delete_volume", "Delete a volume. Irreversible: the data on it is destroyed. A volume still attached to a server is refused (409); detach it first (detach_volume). An id that is not a volume is refused (409).", "VOLUME",
+		"Volume resource id (from list_volumes)."),
 	// Destructive: the server loses the disk at once, and no tool attaches it again (the console does).
 	destructive(action("detach_volume", "Detach a volume from its server, so that delete_volume can delete it. The server loses the disk at once; the data stays on the volume, which is kept and still billed (status available in list_volumes). A boot disk is refused (409). No tool attaches a volume again: that is done in the console.", "DETACH",
 		"Volume resource id (from list_volumes).")),
@@ -352,13 +347,8 @@ var clientSandboxTools = []toolDef{
 		"Sandbox resource id."),
 	action("set_sandbox_timeout", "Keep a sandbox alive longer (or end it sooner): its shutdown moves to now + timeoutSeconds.", "SET_TIMEOUT", "Sandbox resource id.",
 		dataParam("{\"timeoutSeconds\": integer}.", true)),
-	{
-		name:   "delete_sandbox",
-		desc:   "Delete a sandbox now (its files are lost). Billing stops at once.",
-		method: "DELETE",
-		path:   "/api/v1/project/{id}/cloud/{resourceId}",
-		params: []param{projectID, resourceID("Sandbox resource id (from list_sandboxes).")},
-	},
+	deleteOf("delete_sandbox", "Delete a sandbox now (its files are lost). Billing stops at once. An id that is not a sandbox is refused (409).", "SANDBOX",
+		"Sandbox resource id (from list_sandboxes)."),
 }
 
 // functionID is the function a per-function tool targets.
