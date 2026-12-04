@@ -802,6 +802,7 @@ func (h *Handler) functionCreate(w http.ResponseWriter, r *http.Request) {
 	fn := &functionDoc{ID: function.NewID(), ProjectID: c.proj.ID, ServiceID: c.es.ID, Region: region, CreatedAt: &now, UpdatedAt: &now}
 	spec := req.Spec
 	spec.ProjectID = c.proj.ID
+	spec.RefuseZeros(given)
 	secrets, _ := mergeSecrets(nil, req.Secrets)
 	describeSecrets(&spec.Snapshot, secrets) // never what the body says
 	spec.RegistryAuth = nil                  // nor of the credentials
@@ -965,6 +966,7 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, errBadFunctionBody)
 		return
 	}
+	spec.RefuseZeros(given)
 	spec.SecretNames, spec.SecretsVersion = fn.SecretNames, fn.SecretsVersion // never what the body says
 	spec.RegistryAuth = fn.RegistryAuth
 	if spec.Name != fn.Name {
