@@ -1,0 +1,14 @@
+# Review requests for the paths that decide what CI runs and what the self-hosted image builds execute.
+# GitHub asks these maintainers for a review of every pull request that touches one of them.
+# This file requests the review; it is a rule only where a branch ruleset requires a code owner's review.
+# docs/ci-release.md, "Pull requests from outside the organisation".
+
+# Workflows, the scripts they run, their tests, Dependabot's configuration.
+/.github/ @hiento09 @dinhlongviolin1 @Minh141120
+
+# What vm-templates.yml, k8s-node-templates.yml and vm-artifact-export.yml run on the self-hosted runners:
+# the Packer templates, the build and export scripts, and their tests.
+/images/ @hiento09 @dinhlongviolin1 @Minh141120
+
+# This file: a change of the owners is reviewed by the owners.
+/.github/CODEOWNERS @hiento09 @dinhlongviolin1 @Minh141120

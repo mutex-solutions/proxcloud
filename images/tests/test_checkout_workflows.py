@@ -20,7 +20,7 @@ HELPERS = ("images/vm_artifact.py", "images/vm_publish_stage.py")
 
 def preflights(text):
     return [textwrap.dedent(block) for block in re.findall(
-        r"      - uses: actions/checkout@v7\n      - name: Require full source checkout\n"
+        r"      - uses: actions/checkout@[0-9a-f]{40} # v[0-9.]+\n      - name: Require full source checkout\n"
         r"        shell: bash\n        run: \|\n((?:          .+\n)+)", text)]
 
 

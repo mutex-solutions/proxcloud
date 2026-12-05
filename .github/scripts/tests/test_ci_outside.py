@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+"""Pull requests from outside the organisation: what the workflow files must keep true.
+
+A pull request from a fork gets GitHub-hosted runners, a read-only token and no secret. Part of that is GitHub's
+rule; the rest holds only while our own files do not open a way around it. This test reads every file under
+.github/workflows and fails when:
+
+1. a workflow starts on an event outside EVENTS. The events left out (pull_request_target, workflow_run,
+   issue_comment, issues, discussion, discussion_comment, repository_dispatch and the like) run with the rights of
+   this repository on input that anyone can write;
+2. a workflow that runs for a pull request or in the merge queue names a runner that is not one of the hosted
+   labels in HOSTED, takes the runner from an expression, calls another workflow, or holds a label of the
+   self-hosted runners anywhere;
+3. such a workflow declares an environment or reads a secret other than GITHUB_TOKEN, or one of its jobs has a
+   write token and is not in the two lists below, which say job by job why a pull request from a fork cannot use it;
+4. a workflow with a self-hosted runner is not one of the three in SELF_HOSTED, or starts on anything but
+   workflow_dispatch, schedule and the one push filter in SELF_HOSTED_PUSH.
+
+What this test is not: a pull request runs the workflow files and this test as the pull request has them, so a
+pull request from a fork can change its own copy of both. The test protects against OUR mistakes. A change made in
+a fork is stopped by the maintainer who reads the diff before approving the run (docs/ci-release.md, "Pull requests
+from outside the organisation").
+
+A new exception is added here, with its reason in a comment. Uses the installer lane's Python/PyYAML; no network.
+"""
+import json
+from pathlib import Path
+import re
+import unittest
+
+import yaml
+
+WORKFLOWS = Path(__file__).resolve().parents[2] / "workflows"
+
+# Every event a workflow may start on. None of them hands this repository's rights to outside input: a pull_request
+# run from a fork has a read-only token and no secret, the others are started by a maintainer or by merged code.
+EVENTS = {"push", "pull_request", "merge_group", "schedule", "workflow_dispatch", "workflow_call"}
+# The hosted labels in use. Another hosted label is added here when a workflow starts to use it.
+HOSTED = {"ubuntu-latest", "ubuntu-24.04"}
+# The labels that route a job to the self-hosted runners.
+RUNNER_LABELS = ("self-hosted", "proxcloud-pve", "proxcloud-vm-artifact-export")
+# The image builds: the only workflows with a self-hosted runner, and the only push filter that starts one.
+SELF_HOSTED = {"k8s-node-templates.yml", "vm-artifact-export.yml", "vm-templates.yml"}
+SELF_HOSTED_EVENTS = {"workflow_dispatch", "schedule", "push"}
+SELF_HOSTED_PUSH = {"vm-templates.yml": {"branches": ["main"], "paths": ["images/packer/**", "images/build.py"]}}
+
+# Jobs with a write token in a workflow that also runs for a pull request, and the condition that keeps each one
+# away from a pull request (from a fork, for the comment job). The condition must be one of the parts of the
+# job's `if` that are joined by && at the top level.
+KEPT_OFF = {
+    ("charts-mirror.yml", "publish"): "github.event_name == 'push'",
+    ("clusterctl.yml", "publish"): "github.event_name == 'push'",
+    # The output is "a push of a tag": test_ci_gates.py holds it to the letter.
+    ("docker.yml", "release"): "needs.changes.outputs.release == 'true'",
+    ("helm.yml", "publish"): "github.event_name == 'push'",
+    ("helm.yml", "publish-k8s-chart"): "github.event_name == 'push'",
+    ("helm.yml", "publish-db-chart"): "github.event_name == 'push'",
+    ("helm.yml", "publish-platform-chart"): "github.event_name == 'push'",
+    ("helm.yml", "publish-sandbox-chart"): "github.event_name == 'push'",
+    ("sandbox-templates.yml", "build"): "github.event_name != 'pull_request'",
+    ("security-scan.yml", "full-scan-issue"): "github.event_name != 'pull_request'",
+    # Runs for a pull request of this repository only: on a fork it is skipped, and the summary is on the run's page.
+    ("security-scan.yml", "comment"): "github.event.pull_request.head.repo.full_name == github.repository",
+    ("test.yml", "nightly-issue"): "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')",
+    ("vm-export-tools.yml", "publish"): "github.event_name != 'pull_request'",
+}
+# Jobs that declare a write token and do run for a pull request. For a fork GitHub lowers the token to read.
+ON_A_PULL_REQUEST = {
+    # No checkout and no action: nothing of the pull request runs in it (DisarmTests in test_ci_gates.py).
+    ("disarm.yml", "disarm"),
+    # Builds and scans; the registry login and the push run on push and workflow_dispatch only (test_ci_gates.py).
+    ("docker.yml", "build"),
+}
+
+
+def load(text):
+    """(events, workflow) of a workflow file's text."""
+    flow = yaml.safe_load(text)
+    on = flow.pop(True)  # YAML 1.1 reads the key `on` as True
+    return (on if isinstance(on, dict) else dict.fromkeys([on] if isinstance(on, str) else on)), flow
+
+
+def for_pull_requests(events):
+    """True when the workflow runs a pull request's code: for the pull request, or for it in the merge queue."""
+    return bool({"pull_request", "merge_group"} & set(events))
+
+
+def hosted(job):
+    return isinstance(job.get("runs-on"), str) and job["runs-on"] in HOSTED
+
+
+def writes(job, flow):
+    """True when the job's token may write. None: no `permissions` at either level, so the default decides."""
+    permissions = job.get("permissions", flow.get("permissions"))
+    if permissions is None:
+        return None
+    return "write" in (permissions if isinstance(permissions, str) else " ".join(map(str, permissions.values())))
+
+
+def expressions(node, key=None):
+    """Every ${{ }} of the workflow and every `if`, which is an expression without the braces."""
+    if isinstance(node, dict):
+        for name, value in node.items():
+            yield from expressions(value, name)
+    elif isinstance(node, list):
+        for value in node:
+            yield from expressions(value, key)
+    elif isinstance(node, str):
+        yield from re.findall(r"\$\{\{(.*?)\}\}", node, re.S)
+        if key == "if":
+            yield node
+
+
+def conjuncts(condition):
+    """The parts of an `if` joined by && at the top level. An || at the top level leaves it in one part."""
+    text = re.sub(r"^\$\{\{(.*)\}\}$", r"\1", str(condition).strip(), flags=re.S).strip()
+    parts, depth, last = [], 0, 0
+    for at, char in enumerate(text):
+        depth += (char == "(") - (char == ")")
+        if depth == 0 and text.startswith("||", at):
+            return [text]
+        if depth == 0 and text.startswith("&&", at):
+            parts.append(text[last:at].strip())
+            last = at + 2
+    return parts + [text[last:].strip()]
+
+
+def problems(name, text):
+    """What the workflow file `name` with this text breaks: a list of sentences, empty when it keeps the rules."""
+    events, flow = load(text)
+    jobs = flow["jobs"]
+    found = [f"{name}: the trigger {event} is not allowed" for event in sorted(set(events) - EVENTS)]
+    if for_pull_requests(events):
+        for job_name, job in jobs.items():
+            where = f"{name}, job {job_name}"
+            if "runs-on" not in job:
+                found.append(f"{where}: calls another workflow, whose runner this test does not see")
+            elif not hosted(job):
+                found.append(f"{where}: runs-on {job['runs-on']!r} is not a hosted label of {sorted(HOSTED)}")
+            if "environment" in job:
+                found.append(f"{where}: declares an environment in a workflow that runs for a pull request")
+            write = writes(job, flow)
+            if write is None:
+                found.append(f"{where}: declares no permissions")
+            elif write and (name, job_name) in KEPT_OFF:
+                if KEPT_OFF[name, job_name] not in conjuncts(job.get("if", "")):
+                    found.append(f"{where}: has a write token and lost its condition {KEPT_OFF[name, job_name]}")
+            elif write and (name, job_name) not in ON_A_PULL_REQUEST:
+                found.append(f"{where}: has a write token; say in this test why a pull request cannot use it")
+        whole = json.dumps(flow, default=str)
+        found += [f"{name}: names the self-hosted runner label {label}" for label in RUNNER_LABELS if label in whole]
+        for expression in expressions(flow):
+            for secret in re.findall(r"\bsecrets\b\s*(?:\.\s*(\w+))?", expression, re.I):
+                if secret.upper() != "GITHUB_TOKEN":
+                    found.append(f"{name}: reads the secret {secret or '(all of them)'} in a workflow that runs "
+                                 "for a pull request")
+    elif not all(hosted(job) for job in jobs.values() if "runs-on" in job):
+        if name not in SELF_HOSTED:
+            found.append(f"{name}: has a self-hosted runner and is not one of {sorted(SELF_HOSTED)}")
+        found += [f"{name}: has a self-hosted runner and the trigger {event}"
+                  for event in sorted(set(events) & EVENTS - SELF_HOSTED_EVENTS)]
+        if "push" in events and events["push"] != SELF_HOSTED_PUSH.get(name):
+            found.append(f"{name}: has a self-hosted runner and a push filter other than {SELF_HOSTED_PUSH.get(name)}")
+    return found
+
+
+def real(name):
+    return (WORKFLOWS / name).read_text(encoding="utf-8")
+
+
+class WorkflowFilesTests(unittest.TestCase):
+    def test_every_workflow_file_keeps_the_rules(self):
+        files = sorted(WORKFLOWS.glob("*.y*ml"))
+        self.assertEqual(len(files), len(list(WORKFLOWS.iterdir())), "a file that is not a workflow")
+        self.assertEqual([found for path in files for found in problems(path.name, real(path.name))], [])
+
+    def test_the_lists_of_this_test_name_what_is_there(self):
+        # An entry for a job that is gone, or that no longer writes, would let a later job of that name pass unseen.
+        self_hosted, writers, labels = set(), set(), set()
+        for path in sorted(WORKFLOWS.glob("*.y*ml")):
+            events, flow = load(real(path.name))
+            runners = [job for job in flow["jobs"].values() if "runs-on" in job]
+            labels |= {job["runs-on"] for job in runners if hosted(job)}
+            if not all(hosted(job) for job in runners):
+                self_hosted.add(path.name)
+            if for_pull_requests(events):
+                writers |= {(path.name, job) for job, body in flow["jobs"].items() if writes(body, flow)}
+        self.assertEqual(self_hosted, SELF_HOSTED)
+        self.assertEqual(writers, set(KEPT_OFF) | ON_A_PULL_REQUEST)
+        self.assertEqual(labels, HOSTED)
+        self.assertLessEqual(set(SELF_HOSTED_PUSH), SELF_HOSTED)
+
+
+# A workflow as an outside contributor's pull request runs it: each test below changes one thing in it, or in the
+# text of a real file, and the rule must name the change. Nothing here is written to .github/workflows.
+FIXTURE = """\
+name: fixture
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: make test
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+"""
+
+
+class RuleTests(unittest.TestCase):
+    def refused(self, name, text, old, new, said):
+        self.assertIn(old, text, "the text this test changes is gone")
+        found = problems(name, text.replace(old, new, 1))
+        self.assertTrue(any(said in sentence for sentence in found), f"{new!r} was not refused with {said!r}: {found}")
+
+    def test_the_fixture_itself_passes(self):
+        self.assertEqual(problems("fixture.yml", FIXTURE), [])
+        # Python's `secrets` module in a script is not the secrets context.
+        self.assertEqual(problems("fixture.yml", FIXTURE.replace("make test", "python3 -c 'secrets.token_hex(8)'")), [])
+
+    def test_a_trigger_that_runs_with_our_rights_on_outside_input_is_refused(self):
+        for event in ("pull_request_target", "workflow_run", "issue_comment", "issues", "discussion",
+                      "discussion_comment", "repository_dispatch", "pull_request_review", "release"):
+            with self.subTest(event=event):
+                self.refused("fixture.yml", FIXTURE, "  pull_request:\n", f"  {event}:\n  pull_request:\n",
+                             f"the trigger {event} is not allowed")
+        whole = "on:\n  pull_request:\n    branches: [main]\n"
+        self.refused("fixture.yml", FIXTURE, whole, "on: [push, issue_comment]\n", "the trigger issue_comment")
+        self.refused("fixture.yml", FIXTURE, whole, "on: workflow_run\n", "the trigger workflow_run")
+        # Also in a workflow that has a self-hosted runner.
+        self.refused("vm-templates.yml", real("vm-templates.yml"), "  workflow_dispatch:\n",
+                     "  workflow_run:\n    workflows: [test]\n  workflow_dispatch:\n", "the trigger workflow_run")
+
+    def test_a_pull_request_job_on_anything_but_a_hosted_runner_is_refused(self):
+        runner = "    runs-on: ubuntu-latest\n"
+        for new in ("    runs-on: self-hosted\n", "    runs-on: [self-hosted, proxcloud-pve]\n",
+                    "    runs-on: [ubuntu-latest]\n", "    runs-on: ubuntu-22.04\n", "    runs-on: proxcloud-pve\n",
+                    "    runs-on:\n      group: builders\n", "    runs-on: ${{ matrix.runner }}\n",
+                    "    runs-on: ${{ github.event_name == 'push' && 'self-hosted' || 'ubuntu-latest' }}\n"):
+            with self.subTest(runner=new):
+                self.refused("fixture.yml", FIXTURE, runner, new, "is not a hosted label")
+        # The merge queue runs a pull request's code too.
+        queued = FIXTURE.replace("  pull_request:\n    branches: [main]\n", "  merge_group:\n")
+        self.refused("fixture.yml", queued, runner, "    runs-on: self-hosted\n", "is not a hosted label")
+        # A label that reaches no runs-on yet: in a matrix, in an environment variable, in a script.
+        for new in (runner + "    strategy:\n      matrix:\n        runner: [ubuntu-latest, proxcloud-pve]\n",
+                    runner + "    env:\n      RUNNER: proxcloud-vm-artifact-export\n",
+                    runner + "    name: ${{ 'self-hosted' }}\n"):
+            with self.subTest(text=new):
+                self.refused("fixture.yml", FIXTURE, runner, new, "names the self-hosted runner label")
+        # A called workflow brings its own runner.
+        self.refused("fixture.yml", FIXTURE, FIXTURE[FIXTURE.index(runner):],
+                     "    uses: ./.github/workflows/vm-artifacts.yml\n", "calls another workflow")
+        # The image builds never start on a pull request.
+        for name in sorted(SELF_HOSTED):
+            with self.subTest(workflow=name):
+                self.refused(name, real(name), "  workflow_dispatch:\n", "  pull_request:\n  workflow_dispatch:\n",
+                             "is not a hosted label")
+
+    def test_an_environment_or_a_secret_in_a_pull_request_workflow_is_refused(self):
+        runner = "    runs-on: ubuntu-latest\n"
+        for new in (runner + "    environment: pve-build-2\n", runner + "    environment: ${{ inputs.environment }}\n",
+                    runner + "    environment:\n      name: vm-artifact-export\n"):
+            with self.subTest(text=new):
+                self.refused("fixture.yml", FIXTURE, runner, new, "declares an environment")
+        token = "${{ secrets.GITHUB_TOKEN }}"
+        for new, said in (("${{ secrets.PVE_TOKEN_SECRET }}", "reads the secret PVE_TOKEN_SECRET"),
+                          ("${{ secrets.GITHUB_TOKEN || secrets.BUILD_IP }}", "reads the secret BUILD_IP"),
+                          ("${{ secrets['PVE_URL'] }}", "reads the secret (all of them)"),
+                          ("${{ toJSON(secrets) }}", "reads the secret (all of them)"),
+                          ("${{ SECRETS.pve_url }}", "reads the secret pve_url")):
+            with self.subTest(text=new):
+                self.refused("fixture.yml", FIXTURE, token, new, said)
+        self.refused("fixture.yml", FIXTURE, "      - run: make test\n",
+                     "      - run: make test\n        if: secrets.PVE_URL != ''\n", "reads the secret PVE_URL")
+        self.assertEqual(problems("fixture.yml", FIXTURE.replace(token, "${{ secrets.github_token }}")), [])
+
+    def test_a_write_token_in_a_pull_request_workflow_needs_its_condition(self):
+        read = "permissions:\n  contents: read\n"
+        self.refused("fixture.yml", FIXTURE, read, "permissions:\n  contents: write\n", "has a write token")
+        self.refused("fixture.yml", FIXTURE, read, "permissions: write-all\n", "has a write token")
+        self.refused("fixture.yml", FIXTURE, read, "", "declares no permissions")
+        self.refused("fixture.yml", FIXTURE, "    runs-on: ubuntu-latest\n",
+                     "    runs-on: ubuntu-latest\n    permissions:\n      id-token: write\n", "has a write token")
+        # A job of KEPT_OFF whose condition is gone, widened by an ||, or moved inside a parenthesis.
+        scan, fork = real("security-scan.yml"), " && github.event.pull_request.head.repo.full_name == github.repository"
+        self.refused("security-scan.yml", scan, fork, "", "lost its condition")
+        self.refused("security-scan.yml", scan, fork, fork + " || true", "lost its condition")
+        templates, event = real("sandbox-templates.yml"), "    if: github.event_name != 'pull_request'\n"
+        self.refused("sandbox-templates.yml", templates, event, "", "lost its condition")
+        self.refused("sandbox-templates.yml", templates, event,
+                     "    if: (github.event_name != 'pull_request' || github.actor == 'x')\n", "lost its condition")
+        self.assertEqual(conjuncts("${{ a && (b || c) && d == 'x' }}"), ["a", "(b || c)", "d == 'x'"])
+        self.assertEqual(conjuncts("a && b || c"), ["a && b || c"])
+
+    def test_a_self_hosted_workflow_keeps_its_triggers(self):
+        build = real("vm-templates.yml")
+        self.refused("vm-templates.yml", build, "    branches: [main]\n", '    branches: [main, "release/**"]\n',
+                     "a push filter other than")
+        self.refused("vm-templates.yml", build, '      - "images/build.py"\n', '      - "images/**"\n',
+                     "a push filter other than")
+        self.refused("vm-templates.yml", build, "  push:\n    branches: [main]\n", "  push:\n    tags: ['v*']\n",
+                     "a push filter other than")
+        self.refused("vm-templates.yml", build, "  workflow_dispatch:\n", "  workflow_call:\n  workflow_dispatch:\n",
+                     "a self-hosted runner and the trigger workflow_call")
+        # Only vm-templates.yml starts on a push, and no fourth workflow gets a self-hosted runner.
+        self.refused("k8s-node-templates.yml", real("k8s-node-templates.yml"), "  workflow_dispatch:\n",
+                     "  push:\n    branches: [main]\n  workflow_dispatch:\n", "a push filter other than")
+        other = FIXTURE.replace("  pull_request:\n    branches: [main]\n", "  workflow_dispatch:\n")
+        self.assertEqual(problems("fixture.yml", other), [])
+        self.refused("fixture.yml", other, "    runs-on: ubuntu-latest\n",
+                     "    runs-on: [self-hosted, proxcloud-pve]\n", "is not one of")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -214,6 +214,32 @@ in `web/`.
    Into a release branch the author never merges
    ([Release branches](#release-branches)).
 
+### Pull requests from a fork
+
+If you are not a member of the organisation, work in a fork: fork the repository, make a
+branch from `main`, push it to your fork and open the pull request against `main` here.
+The steps above apply as they are. What is different:
+
+- **A maintainer starts the checks.** No workflow runs until a maintainer has read the
+  diff and approved the run, and that is asked again after every push. Expect a wait,
+  not a failure. A run that waits more than 30 days expires.
+- **The checks run without rights.** GitHub gives a pull request from a fork a read-only
+  token and no secret, on GitHub-hosted runners. That is enough: the required checks
+  (`security-gate`, and `test-gate` and `docker-gate` where they are required) can be
+  green for you. Images are built and scanned, never pushed.
+- **Not held against you:** there is no security-scan comment on your pull request (the
+  comment needs a token that can write); the same summary is on the run's page, job
+  `security-summary`. The `disarm` check may turn red after a new commit if a maintainer
+  had already armed the merge; the maintainer arms it again. A registry or download that
+  refuses an anonymous request is ours to look at, not yours to fix.
+- **Still yours:** the change log fragment of step 4, and the tests.
+- **Leave `.github/` alone** unless the change is about CI. A pull request from a fork
+  that changes a workflow's runner, triggers, permissions or environment is not run; a
+  maintainer carries such a change in a pull request of his own.
+
+The maintainers' side, with the reasons:
+[Pull requests from outside the organisation](docs/ci-release.md#pull-requests-from-outside-the-organisation).
+
 ### Release branches
 
 From `v0.14` on, each minor release has a branch, `release/vX.Y`. Every tag of that

@@ -543,6 +543,8 @@ in an environment limited to `main`) are listed under "Trust model" in
 [VM artifact export and publishing](vm-artifact-publishing.md#trust-model). A
 compromised export or template runner can publish a bad image with a valid
 attestation, so these settings are part of the release process, not optional hardening.
+What a maintainer checks before the workflows of an outside pull request run is in
+[Pull requests from outside the organisation](#pull-requests-from-outside-the-organisation).
 
 Both PVE template workflows and the `export` job of `vm-artifact-export.yml` share
 concurrency group `vm-templates`, intentionally serializing their shared
@@ -557,6 +559,100 @@ not imply two concurrent template builds are safe. Before enabling final routing
 labels, review/cancel stale queued runs: assigning a matching runner can start an
 old workflow immediately. Runner registration must not accidentally execute an
 all-OS scheduled run when only one canary was approved.
+
+## Pull requests from outside the organisation
+
+A pull request from a fork whose author is not a member of the organisation is welcome, and its checks
+can be green: no job that `security-gate`, `test-gate` or `docker-gate` judges needs a write token or a
+secret on a pull request. This section says what such a pull request runs with, and what a maintainer
+does before its checks start. The contributor's side is in
+[CONTRIBUTING.md](../CONTRIBUTING.md#pull-requests-from-a-fork).
+
+### What runs, and with what rights
+
+- **The workflow files of the pull request.** A `pull_request` run uses the files under
+  `.github/workflows` as the pull request has them, merged onto the base branch. Nothing on `main`
+  binds that copy: not a trigger list, not an `if:`, not a runner label.
+- **A read-only token and no secret.** This is GitHub's rule, not ours: "With the exception of
+  `GITHUB_TOKEN`, secrets are not passed to the runner when a workflow is triggered from a forked
+  repository. The `GITHUB_TOKEN` has read-only permissions in pull requests from forked repositories."
+  ([Events that trigger workflows](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflows-in-forked-repositories)).
+  A job that declares `packages: write` gets a read token all the same.
+- **GitHub-hosted runners**, because every workflow that runs for a pull request names `ubuntu-latest` or
+  `ubuntu-24.04` and nothing else. This is the one part GitHub does not enforce: see the checklist.
+- **No environment, no deployment, nothing published.** Images are built and scanned, never pushed; no
+  cache of `main` is written.
+
+What differs from a pull request of a branch of this repository:
+
+| Step | On a fork |
+|---|---|
+| `security-scan.yml`, job `security-comment` | Skipped: it needs a token that can write a comment. The same text is on the run's summary page (job `security-summary`) |
+| `docker.yml`, registry login and push | Skipped, as on every pull request |
+| `disarm.yml` | Passes while the merge is not armed. If a maintainer armed it and a new commit arrives, the job cannot take the arm off and turns red; GitHub takes auto-merge off by itself on a push by a user without write access. It is not a required check. Arm a fork's pull request only after its last push |
+| Caches | A run saves into the pull request's own scope or not at all; a failed save is a warning |
+| The test environment | A fork's branch cannot be dispatched to it (`docker.yml`, `workflow_dispatch`). Never push a contributor's head to a branch of this repository to try it: it would run as our own push, with our secrets and any runner |
+
+### Every run waits for a maintainer
+
+The repository setting **Approval for running fork pull request workflows from contributors** is
+**Require approval for all external contributors**: "All users that are not a member or owner of this
+repository and not a member of the organization will require approval to run workflows"
+([GitHub's page on the setting](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository#controlling-changes-from-forks-to-workflows-in-public-repositories)).
+Until a maintainer with write access approves, no job of the pull request starts
+([Approving workflow runs from forks](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/approve-runs-from-forks));
+a run that waits more than 30 days expires and is marked failed.
+
+A later push to the same pull request waits again. GitHub checks the rule for every pull request event,
+against the author and against the user who caused the event, and a push is a new event; an approval
+covers the runs that were waiting when it was given. GitHub's pages state the rule and not this
+consequence in so many words, so do not rely on a banner: if a run of an outside pull request started
+without an approval, stop it and tell the owner.
+
+The approval is the only wall between an outside pull request and the self-hosted runners. Those two
+runners are registered at this repository for the maintainers' image builds (`vm-templates.yml`,
+`k8s-node-templates.yml`, `vm-artifact-export.yml`) and for nothing else. They must never run the code of
+a pull request: they sit inside the build network, their jobs hold a build token for the Proxmox cluster,
+and they are not cleaned between jobs, so whatever one job leaves behind is there for the next image
+build. GitHub's page on the setting says the same: with self-hosted runners, the code of a pull request
+runs on them once the run is approved. A runner label is a routing hint, not a permission.
+
+### The checklist before "Approve workflows to run"
+
+Every time, also for the second and the tenth push of a pull request you approved before. Read
+**Files changed** at the head you are about to approve.
+
+1. **Does the diff touch what the run executes?** `.github/` (workflows, scripts, `CODEOWNERS`,
+   `dependabot.yml`), a Dockerfile or build script that a workflow runs (`deploy/`, `images/`,
+   `test/integration/images/`), a test or build entry point (`Makefile`, `package.json` scripts, a `go
+   generate` line, a test helper that starts a process). If yes, read those parts line by line: the run
+   executes them on a hosted runner as they are.
+2. **Does a workflow file in the diff name a runner that is not `ubuntu-latest` or `ubuntu-24.04`, take
+   `runs-on` from an expression or a matrix, add a trigger, an `environment:`, a `permissions:` entry
+   with `write`, a `concurrency:` group of the image builds, or a call of another workflow?** If yes,
+   **do not approve.** Ask the author to drop that
+   part, or a maintainer carries the change in a pull request of his own. The same answer when you are
+   not sure what a change under `.github/` does.
+3. **Nothing of the kind:** approve, and look at the list of jobs that started. Every job of an outside
+   pull request shows a hosted runner.
+
+A pull request that aims at the self-hosted runners on purpose is closed, and the owner blocks its author.
+
+### What keeps our own files honest
+
+`.github/scripts/tests/test_ci_outside.py` (job `installer`) reads every workflow file and fails when a
+workflow gets a trigger that runs with our rights on outside input (`pull_request_target`,
+`workflow_run`, `issue_comment` and the like), when a workflow that runs for a pull request names a
+runner that is not hosted, declares an environment, reads a secret other than `GITHUB_TOKEN` or has a
+job with a write token that no condition keeps away from a pull request, and when one of the three image
+build workflows gets a trigger other than a dispatch, the schedule and its one push filter. It runs from
+the pull request's own tree, so it catches our mistakes. It does not stop a fork that changes its copy:
+the approval does.
+
+[`.github/CODEOWNERS`](../.github/CODEOWNERS) asks the maintainers for a review of every pull request
+that touches `.github/` or `images/`. It requests the review; no rule requires it today.
+
+A weakness in any of this is reported privately: [SECURITY.md](../SECURITY.md#reporting-a-vulnerability).
 
 ## Platform BOM verification and release gate
 

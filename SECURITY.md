@@ -19,6 +19,10 @@ steps, affected versions and suggested remediation there. If you already exposed
 a credential, revoke/rotate it immediately; deleting an issue does not revoke a
 secret or erase copies.
 
+A weakness in the CI, the workflows or the build runners (for example a way for a pull
+request to reach a self-hosted runner or a secret) is a security report and goes the
+same private way.
+
 We will acknowledge your report, keep you updated on our assessment, and
 coordinate a disclosure timeline with you. Please give us a reasonable window to
 release a fix before any public disclosure.
