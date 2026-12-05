@@ -211,6 +211,41 @@ change reports, and that run fails for a branch of `main`.
 - A pull request whose head conflicts with its new base gets no run at all (GitHub starts no
   `pull_request` run without a merge commit): the check stays missing, and GitHub refuses the merge.
 
+### Older release branches and the forward merge
+
+A fix made on a release branch reaches `main`, and with it the next minor, by a merge of that
+branch into `main`: one merge commit, never a squash, so that the branch's commits become
+ancestors of `main`. A rule, a notice and a script keep that merge from being forgotten.
+
+- **The rule.** `release_policy.py line`, the first step of the tag gate in `docker.yml` and
+  `helm.yml`, refuses a tag `vX.Y.Z` or `vX.Y.Z-rc.N` while a branch `release/vA.B` of an older
+  minor on `origin` holds commits that are not ancestors of the tagged commit, and names the
+  branch and the count: "origin/release/v0.14 holds 2 commits that v0.15.0-rc.1 lacks: merge it
+  forward first". A tag on `release/v0.14` is not asked about its own branch or about a newer
+  one. A pick of the fix does not satisfy the rule; a shallow checkout is refused. The push run
+  of `test.yml` that creates a release branch runs the same rule (`release_policy.py older`, a
+  step of `base-check`): a cut that lacks a fix is red on the day of the cut. Once a newer
+  release branch exists, a fix on the older one has to be merged into the newer one too before
+  its next tag; the script below does not make that merge.
+- **The notice.** Job `forward-notice` of `test.yml`, on a pull request into `main` and on a push
+  of `main`, says "release/vX.Y holds N commits main does not" as a notice and in its job
+  summary. On a pull request it counts against `main` with the pull request merged, so the pull
+  request of a forward merge shows none. It is not a check: it runs after `test-gate`, no job
+  needs it, the script exits 0 whatever it finds, and the job may fail without failing the run.
+  After a forward that was squashed the notice stays; one more forward merge repairs it.
+- **The script.** `.github/scripts/forward_merge.sh release/vX.Y <number>`, in a clean checkout
+  with Go and Helm. It makes the branch `forward/vX.Y-<number>` from `origin/main`, merges the
+  release branch with `--no-ff`, keeps `main`'s `release:` value in the BOM and merges the rest
+  of the BOM three ways, takes `main`'s goldens where they conflict and regenerates them
+  (`go test ./internal/platformlife -update`), and commits `chore(release): merge release/vX.Y
+  into main`. Then it checks that the merge commit lacks no commit of the release branch, that
+  `main`'s release value did not move, and that the previous BOMs equal those of the release
+  branch. It stops with a message on a real conflict (a pin both branches moved, or any other
+  file) and on a fragment a release already listed; after the resolution by hand and `git add`,
+  `--continue` goes on. `--pr` also pushes the branch and opens the draft pull request. It never
+  pushes to `main` and uses no force flag: the landing is the command it prints, a fast-forward
+  push of the reviewed merge commit after green checks, never the merge button, which squashes.
+
 ### What still scans everything
 
 Before this split, every pull request rescanned all 32 targets with that hour's vulnerability
@@ -2997,6 +3032,12 @@ runs `.github/scripts/assemble_changelog.py check` and the script's tests. It fa
 - a fragment does not parse: an unknown section (`### Fixes`), text before the first
   section, an empty section, a section twice, a C4 fragment that does not start with its
   dated title or holds two entries, a file name that is not a slug;
+- a fragment holds an entry that a release already listed: a section of it stands, line for
+  line, in the section of a final in `CHANGELOG.md`, or its C4 entry stands in the C4 change
+  log. That is a fix of `main` picked into a release branch and released there: the forward
+  merge brings the release's section while `main` still holds the fragment, and the next
+  release would list the fix twice. Delete the fragment in the forward merge. `[Unreleased]`
+  and the section of a candidate are not compared: a candidate keeps the fragments;
 - a pull request edits `CHANGELOG.md` or the C4 change log and is not a release pull
   request (one that adds or changes a file under `docs/releases/`);
 - a pull request changes the product and adds or changes no file under

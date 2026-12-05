@@ -440,10 +440,17 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 .github/scripts/release_policy.py base
+      # The push that creates a release branch (its cut): red while a release branch of an older minor holds commits
+      # the new one lacks. It is the rule that refuses every tag of the new branch (release_policy.py line), said
+      # at the cut; the branch exists by then, so the cut is repaired by merging the older branch forward.
+      - name: A new release branch lacks no commit of an older release branch
+        if: github.event_name == 'push' && github.event.created && startsWith(github.ref, 'refs/heads/release/')
+        run: python3 .github/scripts/release_policy.py older
 
-  # The required check. `needs` is every other job of this file but nightly-issue, which reports on this one
-  # (test_ci_gates.py fails when a job is missing): a failed or cancelled job blocks; a skipped job passes only as
-  # "not applicable", when `changes` succeeded and did not ask for it (ci_changes.py gate).
+  # The required check. `needs` is every other job of this file but nightly-issue, which reports on this one, and
+  # forward-notice, which judges nothing (test_ci_gates.py fails when a job is missing): a failed or cancelled job
+  # blocks; a skipped job passes only as "not applicable", when `changes` succeeded and did not ask for it
+  # (ci_changes.py gate).
   test-gate:
     name: test-gate
     if: always()
@@ -458,6 +465,26 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: python3 .github/scripts/ci_changes.py gate
+
+  # A notice, never a check: on a pull request into main and on a push of main it says which release branches hold
+  # commits main does not ("release/vX.Y holds N commits main does not"), as a notice and in the job summary. Such
+  # commits wait for a forward merge (.github/scripts/forward_merge.sh); until then every tag of a newer minor is
+  # refused (release_policy.py line). It comes after test-gate and is in no `needs`, the script always exits 0 and
+  # the job may fail without failing the run: no required check can turn red by it. Read token, no secret.
+  forward-notice:
+    name: forward-notice
+    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
+    needs: test-gate
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Release branches that hold commits main does not
+        run: python3 .github/scripts/release_policy.py notice
 
   # A red nightly run of main or of a release line opens one issue per branch, or comments on it while it is open; a
   # person closes it (a run started by hand on another branch opens none). A red nightly run of a release line

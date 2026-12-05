@@ -178,6 +178,60 @@ class Lint(unittest.TestCase):
                 self.assertIn(message, problems[0])
 
 
+class ListedTwice(unittest.TestCase):
+    """A fragment whose entry a release already listed: a fix picked from main into a release branch and joined
+    there, back on main with the forward merge while main still holds the fragment."""
+    ENTRY = "- **A fix** (#1, `internal/x.go`). What it was,\n  on two lines.\n\n  *Test.* How it was shown."
+    C4 = "## 2026-02-01: a fix (#1)\n\n**What changed:** x.\n\n### Review fixes (same PR)\n\n- y"
+
+    def problems(self, changelog=HEAD + OLD, c4_log=C4_HEAD + C4_OLD, notes=None, c4=None):
+        notes = {"fix-a.md": "### Fixed\n\n" + self.ENTRY + "\n"} if notes is None else notes
+        return ac.lint(Tree(self, notes=notes, c4=c4 or {}, changelog=changelog, c4_log=c4_log).root)
+
+    def test_an_entry_of_a_released_section_is_refused_in_both_change_logs(self):
+        released = HEAD + "## [0.2.0] - 2026-02-02\n\n### Fixed\n\n- another\n\n" + self.ENTRY + "\n\n" + OLD
+        problems = self.problems(changelog=released)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("docs/changelog.d/fix-a.md: a released section of CHANGELOG.md already holds its entry under "
+                      "### Fixed", problems[0])
+        # Each section of a fragment is one entry of the join: the one released is named, the new one is not.
+        both = {"fix-a.md": "### Security\n\n- new\n\n### Fixed\n\n" + self.ENTRY + "\n"}
+        self.assertEqual([p.split("under ")[1][:9] for p in self.problems(changelog=released, notes=both)], ["### Fixed"])
+        problems = self.problems(c4_log=C4_HEAD + self.C4 + "\n\n" + C4_OLD, notes={}, c4={"fix-a.md": self.C4 + "\n"})
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("docs/architecture/c4/changelog.d/fix-a.md: docs/architecture/c4/CHANGELOG.md already holds "
+                      "this entry", problems[0])
+
+    def test_a_new_entry_passes_and_so_does_the_same_text_where_nothing_is_released(self):
+        self.assertEqual(self.problems(c4={"fix-a.md": self.C4 + "\n"}), [])
+        # [Unreleased] holds entries written by hand that the join puts first; a candidate's section is written
+        # from the fragments, which stay until the final.
+        for section in ("## [Unreleased]\n\n### Fixed\n\n%s\n\n" + OLD,
+                        "## [Unreleased]\n\n## [0.2.0-rc.1] - 2026-02-02\n\n### Fixed\n\n%s\n\n" + OLD):
+            with self.subTest(section=section[:24]):
+                self.assertEqual(self.problems(changelog="# Changelog\n\n" + section % self.ENTRY), [])
+        # An entry is its whole text, on whole lines: a part of a released entry, or a longer one, is another entry.
+        released = HEAD + "## [0.2.0] - 2026-02-02\n\n### Fixed\n\n" + self.ENTRY + " More.\n\n- old entry two\n"
+        self.assertEqual(self.problems(changelog=released), [])
+        short = {"fix-a.md": "### Fixed\n\n- old entry\n"}
+        self.assertEqual(self.problems(changelog=released, notes=short), [])
+        self.assertEqual(len(self.problems(changelog=released + "\n" + OLD, notes=short)), 1)
+
+    def test_what_a_join_wrote_is_refused_when_its_fragments_come_back(self):
+        notes = {"fix-a.md": "### Fixed\n\n" + self.ENTRY + "\n", "feat-b.md": "### Added\n\n- b\n\n### Fixed\n\n- c\n"}
+        c4 = {"fix-a.md": self.C4 + "\n"}
+        tree = Tree(self, notes=notes, c4=c4)
+        self.assertEqual(ac.join(tree.root, "0.2.0", "2026-02-02"), (2, 1))
+        self.assertEqual(ac.lint(tree.root), [])
+        for name, text in notes.items():
+            tree.write(f"{ac.FRAGMENTS}/{name}", text)
+        tree.write(f"{ac.C4_FRAGMENTS}/fix-a.md", c4["fix-a.md"])
+        problems = ac.lint(tree.root)
+        self.assertEqual(len(problems), 4, problems)  # one per section of each fragment, and the C4 entry
+        with self.assertRaises(ValueError):  # and no second join lists them again
+            ac.join(tree.root, "0.2.1", "2026-02-03")
+
+
 class PullRequest(unittest.TestCase):
     def problems(self, paths, author="someone", notes=None):
         return ac.pr_problems(paths, author, Tree(self, notes=notes).root)
