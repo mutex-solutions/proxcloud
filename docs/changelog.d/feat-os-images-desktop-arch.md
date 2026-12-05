@@ -21,6 +21,9 @@
 - **OS templates: a dispatch can build on a second Proxmox cluster** (#673, `.github/workflows/vm-templates.yml`).
   The optional `environment` input names a GitHub environment whose secrets replace the repository's for that
   build; blank, scheduled and push runs are unchanged ([images/README.md](images/README.md), "A second build target").
+  A named target runs in its own concurrency group, `vm-templates-<name>`, so its build does not wait behind one on
+  the repository's cluster; with no name the group stays `vm-templates`. Both jobs still ask for the one runner
+  label `proxcloud-pve`, so with one such runner the builds still run one after the other.
 
 ### Fixed
 

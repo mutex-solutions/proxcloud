@@ -546,7 +546,12 @@ attestation, so these settings are part of the release process, not optional har
 
 Both PVE template workflows and the `export` job of `vm-artifact-export.yml` share
 concurrency group `vm-templates`, intentionally serializing their shared
-network/build resource use. Two registered runners do
+network/build resource use. The one exception is a `vm-templates.yml` build that names a
+second build target (its `environment` input, another Proxmox cluster with its own build
+address): it runs in that target's group, `vm-templates-<name>`. The group is all that
+separates the two: both jobs ask for the runner label `proxcloud-pve`, so while one runner
+carries it a named build still waits for that runner behind a build on the repository's
+cluster ([images/README.md](../images/README.md#runner)). Two registered runners do
 not imply two concurrent template builds are safe. Before enabling final routing
 labels, review/cancel stale queued runs: assigning a matching runner can start an
 old workflow immediately. Runner registration must not accidentally execute an

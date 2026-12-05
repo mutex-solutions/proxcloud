@@ -354,7 +354,10 @@ class WorkflowTests(unittest.TestCase):
                          "    if: github.repository == 'mutex-solutions/proxcloud' && inputs.environment != ''\n"
                          "    timeout-minutes: 240\n    environment: ${{ inputs.environment }}\n"
                          "    env: *build-env\n    steps: *build-steps\n")
-        self.assertEqual(workflow.count("inputs.environment"), 4)  # two job conditions, the key, the first step's variable
+        # Two job conditions, the key, the first step's variable, and the group name twice: never inside a script.
+        self.assertEqual(workflow.count("inputs.environment"), 6)
+        for script in re.findall(r"(?m)^ +run: (?:\|\n((?:(?: {10}.*)?\n)+)|(.+)\n)", workflow):
+            self.assertNotIn("inputs.", "".join(script))
         self.assertLess(default.index("- name: Select build target\n"), default.index("- name: Validate required configuration\n"))
         self.assertEqual(default.split("    steps: &build-steps\n", 1)[1].split("\n", 1)[0], "      - name: Select build target")
         script = workflow_run("vm-templates.yml", "Select build target")
@@ -372,6 +375,22 @@ class WorkflowTests(unittest.TestCase):
                     self.assertEqual(summary.read_text(), "Build target: %s\n" % target if target else "")
                     self.assertEqual(result.stdout, summary.read_text() if target else
                                      "::error::The environment input must be 1 to 64 letters, digits, dashes or underscores\n")
+
+    def test_os_workflow_named_target_has_its_own_concurrency_group(self):
+        workflow = (ROOT / ".github/workflows/vm-templates.yml").read_text()
+        # No target named (schedule and push runs have no input at all: null == '' holds in an Actions expression):
+        # the group shared with the node-template workflow and the export job. A named target: the group named
+        # after it, so an OS build and a node build on one second cluster are never in two groups.
+        self.assertIn("\nconcurrency:\n  group: ${{ inputs.environment == '' && 'vm-templates' || format('vm-templates-{0}', inputs.environment) }}\n"
+                      "  cancel-in-progress: false\n", workflow)
+        self.assertEqual(workflow.count("concurrency:"), 1)
+        self.assertEqual(workflow.count("cancel-in-progress: false"), 1)
+        # The group does not give two builds at once: each document that names it names the one runner label beside it.
+        for doc in ("docs/ci-release.md", "images/README.md"):
+            paragraphs = [" ".join(p.split()) for p in (ROOT / doc).read_text().split("\n\n") if "`vm-templates-<name>`" in p]
+            self.assertTrue(paragraphs, doc)
+            for paragraph in paragraphs:
+                self.assertRegex(paragraph, r"`vm-templates-<name>`.*runner label `proxcloud-pve`.*one (such )?runner", doc)
 
     def test_os_workflow_triggers_are_dispatch_schedule_and_main_push_only(self):
         workflow = (ROOT / ".github/workflows/vm-templates.yml").read_text()
