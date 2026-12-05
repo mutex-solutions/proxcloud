@@ -477,8 +477,10 @@ func digAnyStr(m map[string]any, keys ...string) string {
 }
 
 // nodeGroupsFromCache rebuilds the cluster's current node groups off the sync cache — the
-// baseline the GPU-quota delta subtracts. It deliberately reports each group at its LIVE
-// replica count when the sync has one (falling back to the declared count / autoscale min):
+// baseline the GPU-quota delta subtracts. It deliberately reports each group at the replica
+// count the sync last saw when it has one (falling back to the declared count / autoscale min).
+// That count is the Machines that existed then, up to 15 minutes ago, not the workers the usage
+// counts now, so kamajiEnforceQuota does not trust it alone:
 // gpuUsage counts actual worker VMs, so subtracting an autoscale group at max would credit
 // headroom the project never held and let an edit slip past the limit.
 func nodeGroupsFromCache(cr *cloud.CloudResource) []kamaji.NodeGroup {

@@ -243,6 +243,49 @@ address who never signed in through the IdP therefore keeps password sign-in and
 tokens; an organization that wants every member behind its IdP gives them addresses in
 a verified domain or has them sign in through the IdP once.
 
+**Providers of the realm** (`realmProvider` in `guard.go`). The `idp` claim names
+whatever provider the Keycloak session came through, and the operator may add
+providers to the customer realm for everybody (Google, Microsoft, GitHub). An alias
+that is no organization's is looked up in the realm itself, with the service account
+that manages the organizations' providers (`GET identity-provider/instances/{alias}`,
+one answer kept a minute), so the operator configures nothing in ProxCloud. The guard
+then decides, on every request:
+
+- the realm holds it and it is enabled (the answer names the alias asked about and
+  says `enabled: true`; any other answer reads as turned off): the session is judged
+  like a password session. No domain gate, the enforcement loop as above (`sso_required` for a
+  covered person, break-glass exempt), and `sso_idp_mismatch` when the account is
+  bound to an organization's provider, enforcing or not;
+- the realm holds it and it is turned off, or the realm does not hold it (the
+  operator deleted it): `sso_idp_disabled`, also when no organization has a provider.
+  Were "not there" accepted with none, deleting a turned-off provider would let its
+  sessions back in;
+- the lookup fails: `sso_unavailable`.
+
+This ends sessions whose `idp` claim names the provider, nothing else. An API token
+of such an account carries no `idp` and keeps working until its owner deletes it or
+it expires. While no organization has a provider, a `/mcp` token of a client without
+the `proxcloud-sso` scope has no `idp` claim either and passes the shortcut for as
+long as Keycloak renews it; next to an organization provider it is
+`sso_scope_missing`.
+
+An alias that starts with `org-` (`user.OrgIdPPrefix`, the prefix of every alias
+ProxCloud issues) is never looked up and never one of these: it is an organization's
+provider this replica's rules do not know yet, and must stay under the
+verified-domain rule (refused next to an organization provider, and as before
+accepted while there is none). Only an alias with that prefix is written to `users.ssoAlias`
+(`user.OrgAlias` in `FromClaims`) and read back as a binding, so a provider of the
+realm never binds an account and never counts in `covered`. A row where an older
+version stored such an alias reads as not bound. A provider the operator named in
+the `org-` prefix is the exception: with no organization provider its sessions pass
+the shortcut and bind their accounts to that alias, and under any other alias these
+accounts are then `sso_idp_mismatch` (the self-hosting page says what to do). First
+sign-in through a provider of the realm joins nothing: `Service.Provision` acts only
+on an organization's alias.
+Whether the address counts as verified comes from the token's `email_verified`
+alone, never from the provider's name. The operator's steps are in the self-hosting
+page [Single Sign-On](../web/client/src/docs/content/self-hosting/sso.md#sign-in-providers-for-everybody).
+
 **Provisioning** (`Service.Provision` in `internal/platform/sso/service.go`). With
 `autoProvision` on, the first sign-in through an organization's IdP of someone not yet in
 the organization adds them with the role the groups pick (never one that can manage

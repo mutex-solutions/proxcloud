@@ -13,15 +13,17 @@ name: security-scan
 # scan, and passes over a skipped one only when `changes` succeeded and said its inputs are unchanged.
 # The daily run is what finds a new CVE in a target that no pull request touches. A full scan of main
 # that fails blocks no pull request and no tag: job full-scan-issue opens (or comments on) one issue.
+# A release line (release/vX.Y) is scanned as main is, on its pull requests and its pushes; its full scan is
+# started by hand (GitHub runs a schedule on the default branch only), and a failed one has its own issue.
 # A merge queue run (merge_group) scans what its group's changes can affect, as a pull request does; it
-# opens no issue (full-scan-issue needs refs/heads/main) and writes no comment (pull_request only).
+# opens no issue (full-scan-issue needs main or a release line) and writes no comment (pull_request only).
 on:
   pull_request:
-    branches: [main]
+    branches: [main, "release/**"]
   merge_group:
     types: [checks_requested]
   push:
-    branches: [main]
+    branches: [main, "release/**"]
   schedule:
     - cron: "23 2 * * *" # daily, main, everything, with a fresh vulnerability database
   workflow_dispatch:
@@ -378,11 +380,11 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: python3 .github/scripts/ci_changes.py gate
 
-  # A full scan of main (push, schedule, manual run) that fails is not on any pull request: say so in an
-  # issue. One open issue at a time; later failures comment on it. A person closes it.
+  # A full scan of main or of a release line (push, schedule, manual run) that fails is not on any pull request:
+  # say so in an issue. One open issue per branch at a time; later failures comment on it. A person closes it.
   full-scan-issue:
     name: full-scan-issue
-    if: always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.security-gate.result == 'failure'
+    if: always() && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) && needs.security-gate.result == 'failure'
     needs: security-gate
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -394,19 +396,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TITLE: "security-scan: the full scan of main fails"
+          TITLE: "security-scan: the full scan of ${{ github.ref_name }} fails"
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         shell: bash
         run: |
           set -euo pipefail
-          body="The full scan of \`main\` failed: ${RUN_URL} (event \`${GITHUB_EVENT_NAME}\`, commit ${GITHUB_SHA})."
+          body="The full scan of \`${GITHUB_REF_NAME}\` failed: ${RUN_URL} (event \`${GITHUB_EVENT_NAME}\`, commit ${GITHUB_SHA})."
           number="$(gh issue list --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number // empty')"
           if [ -n "$number" ]; then
             gh issue comment "$number" --body "$body"
           else
             gh issue create --title "$TITLE" --body "$body
 
-          Pull requests scan only the targets they change (docs/ci-release.md, \"What runs when\"), so this failure is on no pull request and blocks none. The job summary of \`security-gate\` in that run names the failed scan. Close this issue when a full scan of \`main\` is green again; later failures are added here as comments."
+          Pull requests scan only the targets they change (docs/ci-release.md, \"What runs when\"), so this failure is on no pull request and blocks none. The job summary of \`security-gate\` in that run names the failed scan. Close this issue when a full scan of \`${GITHUB_REF_NAME}\` is green again; later failures are added here as comments."
           fi
 
   render-comment:

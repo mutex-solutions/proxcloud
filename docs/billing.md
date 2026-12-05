@@ -978,6 +978,66 @@ refund it if it has been paid. Until then the charge keeps writing to the oldest
 pair. An item only on the newer bill is re-billed on the oldest at the next pass, so clear such a pair
 soon: waiting raises the amount to refund.
 
+### Volume rows that hold another project's disk, from older releases
+
+On the Proxmox provider a volume's id names its VM's number (`<storage>:vm-<vmid>-disk-<n>`), and
+Proxmox gives a freed number to the next VM of any project. Until v0.14.1 a write made for the new
+VM's project could land on the row the old VM's project still had under that id (#692): the old
+project then reads, and is billed for, a volume with the new project's server name and size, and the
+new project's disk has no row (not listed, not billed, not in its quota). The usual way there is a
+Kubernetes worker scaled away in one project and a server created in another within the same 15
+minutes.
+
+From v0.14.1 no such row is written. A row written before is not repaired by the sync: it carries
+the SMBIOS UUID of the other project's VM, so its own project's sync cannot prove the disk gone, logs
+`VM exists outside the expected pool` for `VOLUME` at every run, and stops there, before that
+project's networks, isolation and security group checks. It ends by itself only when the other
+project's server is deleted. Look for such rows on a site that ran an older release with more than
+one project on one Proxmox provider:
+
+<!-- foreign-volume-rows-list -->
+```sql
+SELECT v.id, v.doc->>'externalId' AS volume, v.doc->>'projectId' AS billed_project,
+       s.doc->>'projectId' AS server_project, s.doc->>'externalId' AS vmid
+FROM "cloudResource" v JOIN "cloudResource" s
+  ON s.doc->>'type' = 'SERVER' AND s.doc->>'serviceId' = v.doc->>'serviceId'
+ AND s.doc->>'externalId' = v.doc#>>'{data,volume,vmid}'
+ AND s.doc#>>'{data,pveUUID}' = v.doc#>>'{data,volume,pveUUID}'
+WHERE v.doc->>'type' = 'VOLUME' AND s.doc->>'projectId' <> v.doc->>'projectId'
+  AND v.doc#>>'{data,volume,pveUUID}' <> '';
+```
+
+Each line is a volume row of one project on the server of another: the disk is the server's
+project's. Removing the row is safe on a running site. The next sync of `server_project` gives the
+disk its row there, billed from then on, and the sync of `billed_project` runs to its end again:
+
+<!-- foreign-volume-rows-delete -->
+```sql
+DELETE FROM "cloudResource" v USING "cloudResource" s
+WHERE v.doc->>'type' = 'VOLUME' AND s.doc->>'type' = 'SERVER' AND s.doc->>'serviceId' = v.doc->>'serviceId'
+  AND s.doc->>'externalId' = v.doc#>>'{data,volume,vmid}'
+  AND s.doc#>>'{data,pveUUID}' = v.doc#>>'{data,volume,pveUUID}'
+  AND s.doc->>'projectId' <> v.doc->>'projectId'
+  AND v.doc#>>'{data,volume,pveUUID}' <> ''
+RETURNING v.id, v.doc->>'externalId' AS volume, v.doc->>'projectId' AS billed_project;
+```
+
+Keep what it returns: `billed_project` paid for that volume, at the other disk's size, from the day
+the server was created, and no history record says so; correct its bills by hand. The queries find a
+server's or a worker's disk. A detached volume (its disk is on a holder VM, which has no server row)
+that took a reused number is not found by them: there the sign is the sync's warning above for a
+volume no one moved between pools by hand, and the row to delete is that project's row under that
+volume id. A pair with no stored UUID (a row from before UUIDs were stored, or a row that holds an
+empty value) is not matched either: an unknown UUID does not prove whose disk it is, and
+[VM inventory safety](vm-inventory-safety.md) says how its owner is settled by hand.
+
+From v0.14.1 a write that finds another project's row under the id it was about to write changes
+nothing and logs `the id is held by a row of another project` with both projects, the id and the
+row. The stale row is retired by its own project's sync (every 15 minutes, when it can prove the VM
+gone), and the disk gets its row at the next sync of its project. A warning that comes back for the
+same id for longer than that names a row its project's sync cannot retire: the lines above, or
+[VM inventory safety](vm-inventory-safety.md).
+
 ---
 
 ## 8. Savings plans

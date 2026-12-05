@@ -166,6 +166,11 @@ func TestNodeGroupEditQuotaCountsFromTheWorkerRows(t *testing.T) {
 		return &cloud.CloudResource{ExternalID: "pc-c-1", Data: map[string]any{"cluster": map[string]any{"node_groups": []any{map[string]any{
 			"name": "w", "flavor_id": "f", "count": float64(count), "replicas": float64(replicas), "root_volume_gib": float64(30)}}}}}
 	}
+	// One worker, and four servers named like workers whose rows have no stamp.
+	namedAlike := func(p string) {
+		seedWorkers(t, rows, p, "pc-c-1-w", 100, 1, 30)
+		seedWorkers(t, rows, p, "pc-c-1-mine", 300, 4, 30)
+	}
 	for _, c := range []struct {
 		name      string
 		seed      func(projectID string)
@@ -247,6 +252,34 @@ func TestNodeGroupEditQuotaCountsFromTheWorkerRows(t *testing.T) {
 				seedServers(t, rows, p, "web", "c-1793990000", 300, 2, 30)
 			},
 			row: cluster(5, 5), quota: map[string]any{"servers": 5}, to: 3},
+		// Each row below holds one part of the check that the rows above pass without.
+		{name: "memory counts from the worker rows too: stale row of 5, 1 worker row, 2048 MiB in use, 8 x 2048 more asked, limit 10240",
+			seed: func(p string) { seedWorkers(t, rows, p, "pc-c-1-w", 100, 1, 30) },
+			row:  cluster(5, 5), quota: map[string]any{"ramMb": 10240}, to: 9, wantLimit: "ramMb"},
+		{name: "the row's replicas stay the least an edit asks for in vcpus: fresh row of 1, 1 worker + 4 servers with no stamp, 4 more workers asked",
+			seed: namedAlike,
+			row:  cluster(1, 1), quota: map[string]any{"vcpus": 10}, to: 5, wantLimit: "vcpus"},
+		{name: "and in memory",
+			seed: namedAlike,
+			row:  cluster(1, 1), quota: map[string]any{"ramMb": 10240}, to: 5, wantLimit: "ramMb"},
+		{name: "and in disk",
+			seed: namedAlike,
+			row:  cluster(1, 1), quota: map[string]any{"diskGb": 150}, to: 5, wantLimit: "diskGb"},
+		{name: "only a worker's root disk is the cluster's: stale row of 5, 1 worker with a 30 and a 120 GiB disk, 4 x 30 more asked, limit 150",
+			seed: func(p string) {
+				seedWorkers(t, rows, p, "pc-c-1-w", 100, 1, 30)
+				if _, err := rows.Insert(ctx, &cloud.CloudResource{ProjectID: p, ServiceID: "svc", Type: cloud.TypeVolume, ExternalID: "local:vm-100-disk-1",
+					Data: map[string]any{"volume": map[string]any{"name": "data", "size": 120, "bootable": false, "vmid": 100}}}); err != nil {
+					t.Fatal(err)
+				}
+			},
+			row: cluster(5, 5), quota: map[string]any{"diskGb": 150}, to: 5, wantLimit: "diskGb"},
+		{name: "a cluster whose id starts alike is another cluster: stale row of 4, 1 worker + 3 of pc-c-10, 3 more workers asked, limit 5",
+			seed: func(p string) {
+				seedWorkers(t, rows, p, "pc-c-1-w", 100, 1, 30)
+				seedWorkers(t, rows, p, "pc-c-10-w", 200, 3, 30)
+			},
+			row: cluster(4, 4), quota: map[string]any{"servers": 5}, to: 4, wantLimit: "servers"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			projectID := fmt.Sprintf("p-%x", md5.Sum([]byte(c.name)))

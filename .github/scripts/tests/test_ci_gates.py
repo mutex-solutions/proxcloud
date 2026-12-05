@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The required checks and the merge queue: each gate judges every job of its workflow, a merge queue run publishes
 nothing and opens no issue, the disarm workflow checks nothing out, and bom-verify.yml runs --release on
-a release pull request without becoming a check the queue could wait for.
+a release pull request without becoming a check the queue could wait for. A release line (release/vX.Y) is checked
+as main is, and writes no cache.
 
 Uses the installer lane's Python/PyYAML; no network, no GitHub API.
 """
@@ -32,6 +33,9 @@ def needs_of(job):
 
 
 # workflow -> (its required check, the jobs that report on the gate after it and judge nothing of a change).
+# The branches whose red nightly run or failed full scan opens an issue: main and the release lines.
+ISSUE_BRANCHES = "(github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))"
+
 GATES = {
     "test.yml": ("test-gate", {"nightly-issue"}),
     "docker.yml": ("docker-gate", set()),
@@ -147,24 +151,26 @@ class MergeQueueTests(unittest.TestCase):
             if "cache-to" in step.get("with", {}):
                 self.assertTrue(step["with"]["cache-to"].startswith("${{ github.ref == 'refs/heads/main' && "))
         self.assertEqual(docker["changes"]["outputs"]["release"], "${{ github.event_name == 'push' && github.ref_type == 'tag' }}")
-        # security-scan.yml: the issue needs refs/heads/main (a queue run's ref is refs/heads/gh-readonly-queue/...),
-        # the comments a pull_request event.
+        # security-scan.yml: the issue needs main or a release line (a queue run's ref is
+        # refs/heads/gh-readonly-queue/...), the comments a pull_request event.
         scan = workflow("security-scan.yml")["jobs"]
-        self.assertIn("github.ref == 'refs/heads/main'", scan["full-scan-issue"]["if"])
+        self.assertEqual(scan["full-scan-issue"]["if"], "always() && github.event_name != 'pull_request' && "
+                         + ISSUE_BRANCHES + " && needs.security-gate.result == 'failure'")
         for job in ("render-comment", "comment"):
             self.assertIn("github.event_name == 'pull_request'", scan[job]["if"])
-        # test.yml: the only job with a write token is the nightly issue, on a nightly run of main only (schedule, or
-        # started by hand); the guest image cache is written on push only.
+        # test.yml: the only job with a write token is the nightly issue, on a nightly run of main or of a release
+        # line only (schedule, or started by hand); the guest image cache is written on a push to main only.
         test = workflow("test.yml")["jobs"]
         self.assertEqual(test["nightly-issue"]["if"], "always() && (github.event_name == 'schedule' || "
-                         "github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && "
+                         "github.event_name == 'workflow_dispatch') && " + ISSUE_BRANCHES + " && "
                          "needs.test-gate.result != 'success'")
         writers = {name for name, job in test.items() if "write" in str(job.get("permissions", {}))}
         self.assertEqual(writers, {"nightly-issue"})
         self.assertEqual(workflow("test.yml")["permissions"], {"contents": "read"})
         for step in test["go-guest"]["steps"]:
             if "cache-to" in step.get("with", {}):
-                self.assertTrue(step["with"]["cache-to"].startswith("${{ github.event_name == 'push' && "))
+                self.assertTrue(step["with"]["cache-to"].startswith(
+                    "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && "))
         # Any other job with a write permission in the three workflows would need a look here.
         for name in GATES:
             for job_name, job in workflow(name)["jobs"].items():
@@ -179,6 +185,57 @@ class MergeQueueTests(unittest.TestCase):
         self.assertIn("A run started by hand never clears a red one", step["run"])
         self.assertIn('gh issue comment "$number"', step["run"])
         self.assertNotIn("${{", step["run"])
+
+
+class ReleaseLineTests(unittest.TestCase):
+    def test_every_workflow_that_checks_pull_requests_into_main_checks_them_into_a_release_line(self):
+        # A workflow whose pull_request filter names main only reports nothing on a pull request into release/vX.Y:
+        # it would merge unchecked, or wait for ever for a required check.
+        checked = []
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            on = workflow(path.name)["on"]
+            branches = (on.get("pull_request") or {}).get("branches") if isinstance(on, dict) else None
+            if branches:
+                self.assertEqual(branches, ["main", "release/**"], path.name)
+                checked.append(path.name)
+        self.assertEqual(len(checked), 11, checked)
+        self.assertLessEqual(set(GATES) | {"bom-verify.yml", "helm.yml"}, set(checked))
+
+    def test_a_merge_into_a_release_line_is_tested_built_and_scanned_and_writes_no_cache(self):
+        for name in GATES:
+            self.assertEqual(workflow(name)["on"]["push"]["branches"], ["main", "release/**"], name)
+        # The template and export images are built from main only; a line pins their digests.
+        for name in ("sandbox-templates.yml", "vm-templates.yml", "vm-export-tools.yml"):
+            self.assertEqual(workflow(name)["on"]["push"]["branches"], ["main"], name)
+        # A cache entry written by a line is read by that line only and counts against the 10 GB of main's.
+        seen = 0
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if "cache-to:" in line and not line.lstrip().startswith("#"):
+                    seen += 1
+                    self.assertIn("github.ref == 'refs/heads/main' && ", line, path.name)
+        self.assertEqual(seen, 5)
+
+    def test_the_issues_of_a_red_run_name_their_branch(self):
+        for name, job, title in (("test.yml", "nightly-issue", "test: the nightly run of ${{ github.ref_name }} fails"),
+                                 ("security-scan.yml", "full-scan-issue",
+                                  "security-scan: the full scan of ${{ github.ref_name }} fails")):
+            step = workflow(name)["jobs"][job]["steps"][0]
+            self.assertEqual(step["env"]["TITLE"], title)  # one open issue per branch; main's title is unchanged
+            self.assertIn("\\`${GITHUB_REF_NAME}\\` failed", step["run"])
+            self.assertNotIn("${{", step["run"])
+            self.assertNotIn("main", step["run"].replace("maintainer", ""))
+
+    def test_a_pull_request_into_a_line_is_refused_when_its_head_carries_commits_of_main(self):
+        # The job of test-gate's `needs` (GateWiringTests) that runs release_policy.py base on every event, with the
+        # full history; the script passes whatever is not a pull request into a line.
+        job = workflow("test.yml")["jobs"]["base-check"]
+        self.assertNotIn("if", job)
+        self.assertEqual(job["steps"][0]["with"], {"fetch-depth": 0, "persist-credentials": False})
+        self.assertEqual(job["steps"][1]["run"], "python3 .github/scripts/release_policy.py base")
+        self.assertEqual(job["steps"][1]["env"], {"BASE_REF": "${{ github.base_ref }}",
+                                                  "BASE_SHA": "${{ github.event.pull_request.base.sha }}",
+                                                  "HEAD_SHA": "${{ github.event.pull_request.head.sha }}"})
 
 
 class DisarmTests(unittest.TestCase):

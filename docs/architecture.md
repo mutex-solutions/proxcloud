@@ -176,7 +176,9 @@ flowchart LR
   anything reads it; it sits before auth because a signed request's body is read to verify it. 1 MiB by default,
   with the routes that take more listed in `bodyLimits` (uploads, the operator surfaces).
 - **Write rate limit** — after auth, a token bucket per principal for `POST`/`PUT`/`PATCH`/`DELETE`, per pod and in
-  memory; `429` with `Retry-After`. Reads and unidentified callers are not limited
+  memory; `429` with `Retry-After`. A `GET` and unidentified callers are not limited. Two requests are not counted:
+  the resource list (a `POST`), and a call of `/mcp`, whose tool call comes through this chain again as the REST
+  request it is and is counted there. Every other `POST` is counted, also one that only reads
   ([configuration.md](configuration.md#server)).
 - **auth.Enforce** — the gate. Public paths pass through (a valid token is still
   parsed if present, since some public DTOs vary by auth); every other request
@@ -476,7 +478,7 @@ flowchart LR
   `KUBERNETES_CLUSTER` / `DATABASE_CLUSTER` (ArgoCD) and `SANDBOX` / `SANDBOX_SNAPSHOT` (the sandbox cluster).
 - **`syncjob`** — every 15 minutes walks every `ENABLED` project and, per attached
   provider and enabled service, reconciles the cache. Write paths update the cache
-  directly, and a server GET does a best-effort live refresh.
+  directly, and a GET of a server or a Kubernetes cluster does a best-effort live refresh.
 - **`client`** — the Ceph RGW (S3 and Admin Ops) client, built with
   `client.NewCephS3`; with `cephcred` it holds the per-project RGW user and keys.
 - **`metrics` / `metricsjob`** — opt-in traffic ingestion from a

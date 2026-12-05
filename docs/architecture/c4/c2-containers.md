@@ -214,7 +214,9 @@ marked moving for the copy, so a sync that sees the new volid first keeps the ro
 the row then follows the disk and keeps its id. The wait and the follow outlive the
 request, and a sync leaves a row alone that took its new volid after the sync listed. A retype of a row still marked moving answers 409.
 An attach to another server follows the same way: the reassign gives the disk a new volid, and the row
-keeps its id, its name and its bill item (an attach of a row still marked moving answers 409). A rebuild,
+keeps its id, its name and its bill item (an attach of a row still marked moving answers 409). In both, a new
+volid that a row of another project still holds (a reused VM number) is not taken: that row stays, the action
+archives the volume's own row, and the sync gives the volume a new one once the stale row is retired. A rebuild,
 a snapshot rollback and a restore end with a reconcile of the project's volume rows, which
 archives the row of a disk that is gone; when it cannot run (a VM of the project locked or unreadable), a
 rebuild still archives the row of the boot disk it destroyed. A detached volume can be deleted on its
@@ -398,3 +400,4 @@ boundaries rather than an unqualified `Implemented` component label.
 | Public NIC to management network | Public networks on the management bridge are refused at test connection and at attach. What the uplink itself routes is filtered at the operator's edge | Implemented |
 | Identity matching by email | Only IdP-verified emails resolve to a user for add-member and invites | Implemented |
 | Tenant IdP to customer realm | Keycloak brokering; a guard on every API request holds the IdP to its verified domains and its own accounts; enforced SSO | Implemented |
+| Operator's realm-level IdP to customer realm | A provider the operator added to the realm for everybody. The same guard asks the realm about the alias (Keycloak Admin API, the SSO service account, one answer a minute) and judges the session like a password one: enforced SSO applies, an account bound to an organization's provider stays closed to it, first sign-in joins nothing. Turned off or deleted in Keycloak, or the Admin API not answering: refused. An alias in the product's `org-` namespace is never one | Implemented |
