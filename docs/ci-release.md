@@ -495,9 +495,10 @@ registry or cluster; they are not CI verification steps.
 
 Normal test/container/chart CI does not need a manually created GHCR PAT, PVE
 credential or kubeconfig. GitHub supplies `GITHUB_TOKEN`; publish jobs request
-`packages: write`, and release creation requests `contents: write`. One job requests
-`issues: write`: `release-issues` of `docker.yml`, which runs after the Release of a tag
-([What a release does to issues](#what-a-release-does-to-issues)). Keep the
+`packages: write`, and release creation requests `contents: write`. Three jobs request
+`issues: write` and nothing else to write: `nightly-issue` of `test.yml`, `full-scan-issue`
+of `security-scan.yml`, and `release-issues` of `docker.yml`, which runs after the Release
+of a tag ([What a release does to issues](#what-a-release-does-to-issues)). Keep the
 repository token default read-only and grant only necessary job permissions.
 Existing packages must grant the workflow repository access. A public repository
 does not automatically make every newly created GHCR package public: verify each
@@ -3082,7 +3083,9 @@ Each comment links the Release page and lists the pull requests.
 How to write a pull request so that the release picks it up:
 
 - Name the issue in the pull request body: `Closes #n` when the change fixes it, `Refs #n`
-  when it fixes a part of it or only belongs to it. The squash commit message is read too.
+  when it fixes a part of it. An issue that the change only belongs to is named without a
+  keyword (`see #n`), or the release announces it as partly fixed. The squash commit
+  message is read too.
   Text that GitHub shows as code is not read, as GitHub links no issue in it: a fenced
   block, an indented block, a code span, `<pre>` and `<code>`. Neither is an HTML comment
   or the text of a link. Where the script cannot tell text from code, it does not read:

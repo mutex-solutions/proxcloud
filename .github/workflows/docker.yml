@@ -26,8 +26,8 @@ name: docker
 #
 # After the Release exists, the `release-issues` job comments on the issues the release fixes and, on a stable
 # release, closes them (.github/scripts/release_issue_comments.py; docs/ci-release.md, "What a release does to
-# issues"). It is the only job with `issues: write`, and it comes after everything else: when it fails, the run is
-# red and the images, the chart and the Release stay as they are.
+# issues"). It is the only job of this file with `issues: write`, and it comes after everything else: when it
+# fails, the run is red and the images, the chart and the Release stay as they are.
 #
 # On a `v*` tag the `bom-verify` job first asks where the tag sits (release_policy.py line): vX.Y.Z and vX.Y.Z-rc.N
 # are tagged on release/vX.Y, and the BOM of the tagged commit names the tag's version; a tag anywhere else builds
