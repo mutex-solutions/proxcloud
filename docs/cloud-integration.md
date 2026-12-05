@@ -27,7 +27,10 @@ cache. Three paths keep the cache honest:
   pool on the cluster and makes the cache match it. A change made directly in
   Proxmox appears after the next sync.
 - **Live refresh** — a server GET does a best-effort refresh of that one row
-  (`pveRefreshServerRow` in `cloud_writes.go`).
+  (`pveRefreshServerRow` in `cloud_writes.go`). A GET of a Kubernetes cluster runs
+  the read-through of the cluster list (`refreshKamajiClusters`), which reconciles
+  the project's clusters, best effort as well. A cluster that is gone from the
+  management cluster is archived by that read, which then answers `404`.
 
 A fourth path, **metrics** (`internal/cloud/metrics`, `internal/cloud/metricsjob`),
 reads traffic counters from a Prometheus-compatible source into per-server monthly
@@ -431,10 +434,19 @@ active / total / avail. A node outside the storage's `nodes` list is ignored and
   volid; its VOLUME row follows it and keeps its id, the name the tenant gave it, its creation date and its
   bill item (before v0.8.1 the row was archived and a new one made: the volume lost its name and its charge
   was split). An attach that answers an error after the disk moved (a task wait that ran out) is followed
-  too and is a success. An attach during a retype's copy is 409. A cross-node attach that fails halfway can
+  too and is a success. The follow lists the project's disks, which fails while the VM inventory cannot be proved.
+  For about 10 seconds after a server create in the project that is so because `/cluster/resources` still shows
+  the build name: then the request waits while the list catches up, asking again every 2 seconds, 12 seconds at
+  most. For any other reason (a locked server, a node that is down) it does not wait. A follow that gives up
+  leaves the row to the next sync, which replaces it. An attach during a retype's copy is 409.
+  A cross-node attach that fails halfway can
   leave the disk on its carrier under a new name; that row is a new one. `RETYPE` moves the disk with `move_disk ... delete=1`
   to another profile's storage on the same node (409 if same storage, inactive, no
   `images`, no room, or a boot disk onto a profile that refuses boot disks).
+  One case where the row does not follow, after an attach to another server or a retype: the new volid is still
+  held by a row of another project (a reused VM number). That row is left as it is, the action archives the
+  volume's own row, and the sync gives the volume a new row once the stale one is retired
+  ([billing.md](billing.md#volume-rows-that-hold-another-projects-disk-from-older-releases)).
   `DELETE` destroys a detached disk and is 409 for an attached one. A server
   snapshot (image) is 409 while an attached disk sits on capacity storage. Typed
   refusals are `pve.ConflictError`, mapped to 409 by `pveVolumeErr`.
@@ -550,6 +562,9 @@ the same key. `network-config` is rendered from `ipconfigN` and is absent for pl
   `qm disk rescan --vmid <id>` on the node, which lists it as an unused disk of the server; the next sync
   then makes a new row for it, without the name the tenant gave it. Not tried on a lab.
   Replication's `__*` snapshots are hidden and refused.
+  A delete that names a snapshot the server does not have answers 404 after one read of the server's snapshots;
+  Proxmox is not asked to delete it (before v0.14.1 the task was started, failed, and the answer was 502). A failure
+  of that read fails the delete, also for a snapshot the server has. A rollback to such a name answers 409.
   `DELETE_SNAPSHOT` asks Proxmox up to three times when the delete task ends on `can't lock file ... got timeout`
   (v0.8.2). On the production acceptance of v0.8.0 a delete sent 4 s after a rollback had answered failed that way:
   Proxmox waits 10 s for the VM's config lock and something still held it. The rollback request already waits for the
@@ -990,7 +1005,7 @@ deletedAt`. History backs the recreate guard above.
 
 There is no event-driven ingestion: Proxmox has no notification webhook in this
 design. Freshness between syncs comes from the write paths and the live refresh
-on a server GET.
+on a GET of a server or a Kubernetes cluster (a list of clusters refreshes too).
 
 ---
 
@@ -1095,13 +1110,27 @@ killed, Proxmox stops answering) from leaving a server behind (`internal/cloud/p
 
 - **The build name.** The clone is made as `pc-build-<unix>-<nonce>` and gets the name the tenant chose in the
   create's last config write, after the firewall and the seed and before the start. The clone call itself sets the
-  name, so there is no moment in which the clone is in the pool without it, and `/cluster/resources` shows it. (The
+  name, so there is no moment in which the clone is in the pool without it, and `/cluster/resources` shows it,
+  which is where the sync and the sweep read it (`ResolveVM` asks the node, see below). (The
   clone call takes no tags and a clone copies its source's, so a tag could not say it for the minutes the copy takes.)
   A tenant cannot give a server such a name: create and rename answer 400.
 - **While a VM has a build name it is nobody's server.** The sync writes no `SERVER` and no `VOLUME` row for it
   (`skipVM`), so it is not billed and not listed, and `ResolveVM`, which every tenant operation on a VM goes through
   (power, console, attach, a load balancer member), refuses it as a server that does not exist (`ErrBuilding`). The
   delete guards of networks and security groups still see it: they read the pool, not the rows.
+- **The node's name decides.** `ResolveVM` takes the pool and the node from `/cluster/resources` and the name from
+  the node itself (`status/current`). Proxmox refreshes the name in that list only with its status broadcast, about
+  every 10 seconds, while pool, lock and tags are current at once (read in Proxmox's source, not measured on a
+  cluster). So for some seconds after the create's rename the list still shows the build name, and a server whose
+  create has answered is not refused for it. The list's name decides only when the node cannot be asked: it is
+  down, its status read fails, or its answer has no name. The pool is checked before any name. The sync and the
+  proof of the project's VM inventory still go by the list's name: while it differs from the name in the VM's
+  config the inventory cannot be proved (`pve.ErrListNameLags`). A sync pass in those seconds fails that proof at
+  the project's `SERVER` rows, the first type it reconciles, and that stops every type of the project that follows
+  in the pass (volumes, images, networks, security groups, floating IPs) and its isolation and cleanup. The rows
+  stay as they are, the new server's as the create wrote it, and the next pass does them. A disk the portal moved
+  in those seconds (an attach to another server, a retype) waits for the list before its row follows
+  (`pveFollowVolume`, 12 seconds at most).
 - **The sweep.** `RemoveStaleBuilds`, at the start of each project's services sync, destroys a VM of the pool that
   has a build name, no lock, and is older than `BuildingGrace()`: the create's 15 minutes, the 5 of its rollback, and
   5 more for the clocks of two pods (25 minutes). Right after each destroy, before the sweep goes on, it frees the

@@ -182,7 +182,7 @@ var adminTools = []toolDef{
 	},
 	{
 		name:   "suspend_billing_profile",
-		desc:   "Suspend a billing profile (pauses its cloud resources and disables its projects).",
+		desc:   "Suspend a billing profile (disables its projects, pauses their running servers and deletes their running sandboxes; a resume brings back the servers and no sandbox).",
 		method: "POST",
 		path:   "/admin-api/v1/billing_profiles/{id}/suspend",
 		params: []param{

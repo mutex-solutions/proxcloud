@@ -210,6 +210,36 @@ read zero without it; in search, bills need `billing_profile:read_invoices`. The
 list of a project needs `project:cloud_resource:read` or `project:manage_members`.
 Redeeming a promotion code needs `billing_profile:update` on the profile's organization.
 
+**What a `MEMBER` reads of billing.** The built-in `MEMBER` role holds `billing_profile:read`,
+`read_invoices`, `download_invoices` and `read_transactions`, and none of the patterns that change
+something: `update`, `add_funds`, `manage_payment_methods`, `create`, `delete`
+(`internal/platform/rbac/roles.go`; `TestFinancialMutationPermsRestrictMember` holds `read` and the
+absence of `update`, `add_funds` and `manage_payment_methods`).
+The permission is the organization's, not a project's, and so is the billing profile: a `MEMBER`
+reads the organization's profile, its balance, its bills and its payment history, also where a
+bill covers a project they are not a member of, and changes none of it. That is one profile
+paying for one organization, the normal case. For a profile an operator has attached to a second
+organization the code has no single rule, and the routes name the organization in two ways: the
+read of the profile and the bill and transaction routes take any organization on the profile
+that the caller is a member of, under the role held there (`GetOrganizationForBillingProfile`),
+and the bills cover the projects of both organizations; the profile's `cost-info`, promotional
+credits, card list, bank transfers and savings ask for `billing_profile:read` on the profile's
+own organization (`requireBillingProfileRead`). An organization that
+wants members without those reads gives them a custom role without the `billing_profile:*`
+patterns: the organization's billing routes that read a profile's bills, transactions, cards,
+credits or savings then refuse them (`403`), the profile list (`GET /billing-profile`) answers empty, `cost-info` reads zeros and search returns no
+bill. Four reads stay open under such a role. The read of one profile
+(`GET /billing-profile/{billingProfileId}`) asks only that the caller is a member of the
+organization that holds the profile, so it answers the profile's summary with its balance and
+credits to every member of the organization, whatever their role. The project's billing summary
+(`GET /project/{id}/billing`, the MCP tool `get_project_billing`) asks only that the caller can
+open the project, so it answers the paying profile and its balance to every member of the project,
+whatever their role. The project's resource statistics (`GET /project/{id}/resource/count`) ask
+only for `project:cloud_resource:read`, and their `unpaidBills` field is the number of `SENT`
+bills of the paying profile: such a member reads how many bills are unpaid, not the bills. And a
+project `OWNER` holds ADMIN-level permissions on that project, so `cost-info` and search there
+still show them the balance and the bills of the profile that pays for it.
+
 Joining an organization takes the person's consent (`internal/platform/org/invite.go`).
 `POST /organizations/{id}/member` stores an invitation bound to the email address, with the
 role and projects asked for, and answers the same whether or not an account has the address.
@@ -242,6 +272,49 @@ and when a member is removed from an enforcing organization. A member with an ou
 address who never signed in through the IdP therefore keeps password sign-in and their
 tokens; an organization that wants every member behind its IdP gives them addresses in
 a verified domain or has them sign in through the IdP once.
+
+**Providers of the realm** (`realmProvider` in `guard.go`). The `idp` claim names
+whatever provider the Keycloak session came through, and the operator may add
+providers to the customer realm for everybody (Google, Microsoft, GitHub). An alias
+that is no organization's is looked up in the realm itself, with the service account
+that manages the organizations' providers (`GET identity-provider/instances/{alias}`,
+one answer kept a minute), so the operator configures nothing in ProxCloud. The guard
+then decides, on every request:
+
+- the realm holds it and it is enabled (the answer names the alias asked about and
+  says `enabled: true`; any other answer reads as turned off): the session is judged
+  like a password session. No domain gate, the enforcement loop as above (`sso_required` for a
+  covered person, break-glass exempt), and `sso_idp_mismatch` when the account is
+  bound to an organization's provider, enforcing or not;
+- the realm holds it and it is turned off, or the realm does not hold it (the
+  operator deleted it): `sso_idp_disabled`, also when no organization has a provider.
+  Were "not there" accepted with none, deleting a turned-off provider would let its
+  sessions back in;
+- the lookup fails: `sso_unavailable`.
+
+This ends sessions whose `idp` claim names the provider, nothing else. An API token
+of such an account carries no `idp` and keeps working until its owner deletes it or
+it expires. While no organization has a provider, a `/mcp` token of a client without
+the `proxcloud-sso` scope has no `idp` claim either and passes the shortcut for as
+long as Keycloak renews it; next to an organization provider it is
+`sso_scope_missing`.
+
+An alias that starts with `org-` (`user.OrgIdPPrefix`, the prefix of every alias
+ProxCloud issues) is never looked up and never one of these: it is an organization's
+provider this replica's rules do not know yet, and must stay under the
+verified-domain rule (refused next to an organization provider, and as before
+accepted while there is none). Only an alias with that prefix is written to `users.ssoAlias`
+(`user.OrgAlias` in `FromClaims`) and read back as a binding, so a provider of the
+realm never binds an account and never counts in `covered`. A row where an older
+version stored such an alias reads as not bound. A provider the operator named in
+the `org-` prefix is the exception: with no organization provider its sessions pass
+the shortcut and bind their accounts to that alias, and under any other alias these
+accounts are then `sso_idp_mismatch` (the self-hosting page says what to do). First
+sign-in through a provider of the realm joins nothing: `Service.Provision` acts only
+on an organization's alias.
+Whether the address counts as verified comes from the token's `email_verified`
+alone, never from the provider's name. The operator's steps are in the self-hosting
+page [Single Sign-On](../web/client/src/docs/content/self-hosting/sso.md#sign-in-providers-for-everybody).
 
 **Provisioning** (`Service.Provision` in `internal/platform/sso/service.go`). With
 `autoProvision` on, the first sign-in through an organization's IdP of someone not yet in
@@ -304,7 +377,7 @@ vary by auth), but no credential is required.
 
 | Prefix | Why |
 |--------|-----|
-| `/openapi.json` | OpenAPI document |
+| `/openapi.json` | OpenAPI stub (no paths); liveness target |
 | `/mcp` | MCP endpoint (the MCP handler runs its own dual-scheme gate) |
 | `/api/v1/auth/` | Login / auth callbacks (owned by the IdP flow, not bearer-protected) |
 | `/api/v1/download/` | Signed download links (the token in the URL is the auth) |

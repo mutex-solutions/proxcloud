@@ -359,6 +359,12 @@ func TestSnapshotGuards(t *testing.T) {
 	if err := s.DeleteServerSnapshot(ctx, "p1", "101", "__replicate_x"); !errors.As(err, &ce) {
 		t.Fatalf("a replication snapshot must be refused, got %v", err)
 	}
+	// A snapshot the server does not have is not found, before PVE is asked: its delete task would fail, and that
+	// reads as a failing backend (no delete route in this fake).
+	var nf *NotFoundError
+	if err := s.DeleteServerSnapshot(ctx, "p1", "101", "gone"); !errors.As(err, &nf) {
+		t.Fatalf("deleting a missing snapshot: want not found, got %v", err)
+	}
 	for _, bad := range []string{"", "1a", "a", "current", "__x", "vzdump", "has space"} {
 		if ValidSnapshotName(bad) {
 			t.Fatalf("%q must be invalid", bad)
@@ -366,6 +372,32 @@ func TestSnapshotGuards(t *testing.T) {
 	}
 	if !ValidSnapshotName("before-upgrade_1") {
 		t.Fatal("a plain name must be valid")
+	}
+}
+
+// A delete that names no snapshot of the server is not found, and no DELETE reaches PVE: the task PVE starts for it
+// fails, which the API answered as a failing backend (502). The empty name and ".." are not validated on this action
+// and went into the request's path.
+func TestDeleteServerSnapshotMissingIsNotFound(t *testing.T) {
+	var writes []url.Values
+	var stopped []string
+	routes := rebuildRoutes(t, "running", `{"name":"current","parent":"s1"},{"name":"s1","snaptime":1}`, false, &writes, &stopped)
+	deletes := 0
+	for _, name := range []string{"gone", "", ".."} {
+		routes["DELETE /api2/json/nodes/pve1/qemu/101/snapshot/"+name] = func(w http.ResponseWriter, _ *http.Request) {
+			deletes++
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"errors":{"snapname":"snapshot does not exist"}}`)
+		}
+	}
+	_, c := fakePVE(t, routes)
+	s := &Service{C: c, PoolPrefix: "tp-"}
+	for _, name := range []string{"gone", "", ".."} {
+		var nf *NotFoundError
+		deletes = 0
+		if err := s.DeleteServerSnapshot(context.Background(), "p1", "101", name); !errors.As(err, &nf) || deletes != 0 {
+			t.Errorf("deleting the missing snapshot %q: want not found and no DELETE at PVE, got %v after %d", name, err, deletes)
+		}
 	}
 }
 

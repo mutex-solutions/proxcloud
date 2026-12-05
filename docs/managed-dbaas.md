@@ -130,6 +130,12 @@ Admin UI → System → Cloud providers → Add provider → **Database (DBaaS)*
 - `config.database.lbAddressPool`, `config.database.scheduling.zoneKey`,
   `config.database.storageClasses` — the MetalLB pool, the replica spread key and the storage
   allowlist (see Networking on Proxmox).
+- `config.database.limits` (`maxCpu`, `maxMemoryGiB`, `maxStorageGiB`) — optional, API only (a form
+  save keeps it): the largest size of one instance that a create, `RESIZE`, `RESIZE_STORAGE` and the
+  `SET_AUTOSCALE` ceilings accept. A key that is absent or 0 sets **no maximum**, and the installer
+  registers the provider without the block: a tenant can then ask for any number of CPUs and any
+  volume size. The project quota does not count databases (they run on ops-owned nodes), so on a
+  cluster tenants share these limits are the only bound. Set all three.
 - `config.database.backup` + `secret.backupAccessKey` / `secret.backupSecretKey` — the S3 store
   (see Backups and restore).
 - `config.namespacePlacement` (`nodeSelector`, `tolerations`) — optional, API only (a form save keeps
@@ -185,7 +191,11 @@ sequenceDiagram
   there is no network id to send. `cpu`, `memoryGiB` and `storageGiB` are whole numbers from 1 up
   to the provider's limit, when it sets one; outside that the answer is `400`, for example
   `database: cpu must be a whole number, at least 1` (no limit) or `… from 1 to 16`. `restoreFrom` recovers another database of the project into
-  the new one (see Backups and restore).
+  the new one (see Backups and restore). `name` is a free label for people: it must not be
+  empty, it is kept as sent, and it need not be unique, so a project can hold two databases
+  of one name. The identity is the resource `id` of the answer, which every action and the
+  delete take; `restoreFrom` names its source by that row's `externalId` (`pc-d-…`). Nothing
+  looks a database up by its name.
 - **Sync** — `syncjob.syncDbaasService` (every 15 minutes, gated on the `database` toggle)
   reconciles the project's `DATABASE_CLUSTER` rows from Applications labeled with the project
   id, plus the LB Service address.
@@ -198,7 +208,9 @@ sequenceDiagram
   (declarative logical databases and users for postgresql / mariadb / valkey (users only) /
   opensearch; new passwords are returned once), `RESET_USER_PASSWORD {username}`,
   `GET_LOGS {lines?}` (tail of every pod's engine log), `SET_PARAMETERS {parameters}` (the
-  whole desired runtime-settings set, allowlisted per engine in `parameters.go`),
+  whole desired runtime-settings set, allowlisted per engine in `parameters.go`; every value is
+  a string, also for a numeric kind: `{"random_page_cost": "1.1"}` is taken and the JSON number
+  `1.1` answers `400`; the `kind` of a setting says how the string is read),
   `SET_READ_ENDPOINT {enabled}` (postgresql: a second LB `<id>-ro-lb` serving replicas;
   mysql/mariadb: port 3307 of the existing proxy), `SET_BACKUP`, `CREATE_BACKUP`,
   `LIST_BACKUPS` (below), `SET_INDEX_POLICIES {policies}` (opensearch retention) and
@@ -225,7 +237,10 @@ Backups are optional per provider: `config.database.backup` names **any S3 endpo
 on the Standard tier, Ceph RGW on the Full tier; plain `http://` works) and the credentials
 ride in the provider secret (`secret.backupAccessKey` / `secret.backupSecretKey`). Without an
 endpoint and bucket the whole backup surface (capability, UI, CRs) is off. The location is the
-operator's choice; customers only pick a schedule and a retention.
+operator's choice; customers only pick a schedule and a retention. A project reads which it is
+on the database service of `GET /api/v1/project/{id}/service`: `databaseBackupConfigured`. Where
+that is `false`, `SET_BACKUP`, `CREATE_BACKUP` and `LIST_BACKUPS` answer `400 this location has
+no backup object store configured`: a database there has no backups to list.
 
 At create, every backup-capable engine (postgresql, mysql, mariadb, ferretdb) is wired to the
 store with a weekly schedule (`0 2 * * 0`) and 30 days of retention, because a WAL/binlog archive

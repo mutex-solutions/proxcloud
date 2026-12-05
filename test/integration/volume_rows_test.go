@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -44,6 +45,12 @@ type rowsPVE struct {
 	moveFails bool
 	taskFails bool   // a task that ran is reported as failed: what a wait that ran out looks like to the caller
 	afterMove func() // runs once a reassign is done, before its answer
+	// listName is the name /cluster/resources still shows for a VM while it lags the node's (PVE refreshes it with its
+	// status broadcast, about every 10 s); unset: srv<vmid>. With lagReads set, that many more reads of the VM list
+	// show it, and the list has caught up from the read after them.
+	listName  map[int]string
+	lagReads  int
+	listReads int // how often the VM list was read
 }
 
 func (f *rowsPVE) set(vms map[int]map[string]string) {
@@ -72,8 +79,16 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 		case path == "/cluster/resources":
 			out := []map[string]any{}
 			for _, id := range ids {
-				out = append(out, map[string]any{"id": "qemu/" + strconv.Itoa(id), "type": "qemu", "vmid": id, "name": "srv" + strconv.Itoa(id), "node": "pve1",
+				out = append(out, map[string]any{"id": "qemu/" + strconv.Itoa(id), "type": "qemu", "vmid": id, "name": cmp.Or(f.listName[id], "srv"+strconv.Itoa(id)), "node": "pve1",
 					"pool": "pc-p1", "status": "stopped", "maxcpu": 1, "maxmem": 1 << 30, "maxdisk": 10 << 30, "tags": f.vms[id]["tags"]})
+			}
+			if r.URL.Query().Get("type") == "vm" {
+				f.listReads++
+				if f.lagReads > 0 {
+					if f.lagReads--; f.lagReads == 0 {
+						f.listName = nil
+					}
+				}
 			}
 			data(out)
 		case path == "/cluster/status":
@@ -86,12 +101,14 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 				members = append(members, map[string]any{"id": "qemu/" + strconv.Itoa(id), "type": "qemu", "vmid": id, "node": "pve1"})
 			}
 			data(map[string]any{"poolid": "pc-p1", "members": members})
+		case len(parts) == 2 && parts[0] == "pools": // the pool of another project: no VM
+			data(map[string]any{"poolid": parts[1], "members": []any{}})
 		case path == "/access/permissions":
 			data(map[string]any{r.URL.Query().Get("path"): map[string]int{"VM.Audit": 1, "Sys.Audit": 1}})
 		case path == "/storage":
 			data([]map[string]any{{"storage": "local-zfs", "type": "zfspool", "content": "images"}})
 		case r.Method == http.MethodGet && len(parts) == 6 && parts[2] == "qemu" && parts[4] == "status":
-			data(map[string]any{"status": "stopped"})
+			data(map[string]any{"status": "stopped", "name": "srv" + parts[3]})
 		case r.Method == http.MethodPost && len(parts) == 6 && parts[2] == "qemu" && parts[4] == "status":
 			data(upid)
 		case path == "/cluster/replication":
@@ -407,6 +424,22 @@ func TestAttachKeepsTheVolumeRow(t *testing.T) {
 		}
 	})
 
+	// The follow waits only for the cluster's list to catch up with a VM's name. Anything else that keeps the
+	// project's disks from being listed can last (here a backup that locks a server once the disk has moved), so the
+	// follow reads the list once and gives up, as it always did.
+	t.Run("the disks cannot be listed for another reason than the list's lag", func(t *testing.T) {
+		f := &rowsPVE{moveTo: newVol}
+		ps, row := seed(t, f)
+		f.afterMove = func() {
+			f.mu.Lock()
+			f.vms[102]["lock"], f.listReads = "backup", 0
+			f.mu.Unlock()
+		}
+		if err := h.AttachVolumeRow(ctx, ps, es, proj, row, 101, "102"); err != nil || f.listReads != 1 {
+			t.Fatalf("attach: %v after %d reads of the VM list since the move, want it done after one", err, f.listReads)
+		}
+	})
+
 	// A refused attach leaves the disk where it was: the row stays on its volid, and the mark is off.
 	t.Run("attach failed", func(t *testing.T) {
 		f := &rowsPVE{moveTo: newVol, moveFails: true}
@@ -505,6 +538,35 @@ func TestVolumeActionsKeepRowsEqualDisks(t *testing.T) {
 		got := volumes(t, repo)
 		if len(got) != 3 || got["local-zfs:vm-102-disk-1"] != ids[vol] {
 			t.Fatalf("rows %v: want the volume's row %s on the disk's new volid", got, ids[vol])
+		}
+	})
+
+	// For seconds after a server's create the cluster's list still shows its build name, and while the list and a
+	// VM's config disagree on the name the project's disks cannot be listed. The attach moved the disk all the same.
+	// Its follow gave up at the first list it could not read, so the row did not get the disk's new volid, and the
+	// next reconcile that could list the disks took the volume for gone: the row archived, a new one for the new
+	// volid, as in D4. The follow asks again. Here the list catches up after one more read once the disk has moved:
+	// without the retry that read is the follow's, and the action's own reconcile, which reads next, replaces the row.
+	t.Run("ATTACH to a server the list still shows under its build name keeps the row", func(t *testing.T) {
+		f := &rowsPVE{}
+		repo, ids, act := setup(t, f, map[int]map[string]string{
+			101: {"scsi0": boot + ",size=10G", "unused0": vol + ",size=5G"},
+			102: {"scsi0": "local-zfs:vm-102-disk-0,size=10G"},
+		})
+		f.mu.Lock()
+		f.listName = map[int]string{102: "pc-build-1764554400-0123456789ab"}
+		f.mu.Unlock()
+		f.afterMove = func() {
+			f.mu.Lock()
+			f.lagReads = 1
+			f.mu.Unlock()
+		}
+		if w := act(ids[vol], `{"action":"ATTACH","data":{"serverId":"`+ids["102"]+`"}}`); w.Code != http.StatusOK {
+			t.Fatalf("attach: %d %s", w.Code, w.Body.String())
+		}
+		const moved = "local-zfs:vm-102-disk-1"
+		if got := volumes(t, repo); len(got) != 3 || got[moved] != ids[vol] {
+			t.Fatalf("rows %v: the disk is %s now, and the volume's row %s did not follow it there (another id on it: the row was replaced)", got, moved, ids[vol])
 		}
 	})
 

@@ -23,19 +23,37 @@ We will acknowledge your report, keep you updated on our assessment, and
 coordinate a disclosure timeline with you. Please give us a reasonable window to
 release a fix before any public disclosure.
 
+## How a security fix is handled
+
+- Report it as described above, against the current stable release.
+- The fix for the current release is a pull request into its release branch
+  (`release/v0.14`), not into `main`. Someone other than its author reviews and merges
+  it, with the checks green against that branch.
+- It ships in the next patch release, which is tagged on that branch. The branch is
+  merged into `main`, so the next minor holds the fix too.
+- Only the newest minor gets fixes. For an older release the fix is the upgrade to the
+  current one.
+- The fix is an ordinary public pull request: it is visible before the patch release
+  that ships it is tagged.
+
+The branch rules are in [CONTRIBUTING.md](CONTRIBUTING.md#release-branches).
+
 ## Supported versions
 
 ProxCloud is under active development. `v0.14.0` is the current stable release;
-its tag publishes the app images and chart. Fixes land on `main` first. There is no
-support SLA, and live installer and split/managed-service acceptance have not been
-performed for this release. Evaluate the exact tagged commit or a reviewed commit
-with successful checks, not an assumed `latest` image tag, and verify that the
-published artifacts are pullable before relying on them.
+its tag publishes the app images and chart. Fixes for it land on its release branch,
+`release/v0.14`, ship in a patch release and reach `main` by a merge of that branch;
+only the newest minor gets fixes. There is no support SLA, and live installer and
+split/managed-service acceptance have not been performed for this release. Evaluate
+the exact tagged commit or a reviewed commit with successful checks, not an assumed
+`latest` image tag, and verify that the published artifacts are pullable before
+relying on them.
 
 | Version / source | Status |
 |------------------|--------|
-| `v0.14.0` | Current stable release; report issues against it; fixes land on `main` for a later release; no SLA |
-| Current `main` | Development fixes; no stable support/SLA promise |
+| `v0.14.0` | Current stable release; report issues against it; fixes land on `release/v0.14` and ship in a patch release; no SLA |
+| `release/v0.14` | The branch of the current release: `v0.14.0` plus the fixes for its next patch; not a release until tagged; no SLA |
+| Current `main` | Development of the next minor; a fix of the current release arrives by the merge of its branch; no stable support/SLA promise |
 | `v0.13.0` | Previous stable release; no stated backport support; upgrade to `v0.14.0` (see the changelog) |
 | `v0.5.0`, `v0.5.1`, `v0.5.2`, `v0.6.0`, `v0.7.0`, `v0.8.0`, `v0.8.1`, `v0.8.2`, `v0.9.0`, `v0.9.1`, `v0.10.0`, `v0.10.1`, `v0.10.2`, `v0.11.0`, `v0.11.1`, `v0.12.0` | Older stable releases; no stated backport support; upgrade to `v0.14.0` |
 | `v0.4.0` | Older stable release; no stated backport support; upgrade to `v0.14.0` (breaking API changes since `v0.4.0`, see the changelog) |
