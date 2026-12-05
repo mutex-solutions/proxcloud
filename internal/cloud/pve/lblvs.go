@@ -271,6 +271,14 @@ func lvsFiles(tenantIface string) [][2]string {
 		// ponytail: the appliance itself hears no UDP that was not asked for (nothing on it listens for any: DNS
 		// and NTP are answers, VRRP is no UDP), and a client gets no "port unreachable" for a port without a
 		// listener. Give the chain a set of ports to let through if an appliance ever runs a UDP service of its own.
+		//
+		// lb-forward: the drop is the chain's last rule, and its policy as well. The file makes the chain anew at
+		// every load, and the kernel gives a new base chain its drop policy as the last step of the transaction
+		// (nf_tables_api.c: "We defer the drop policy until the transaction has been finalized"), after the hook
+		// of the chain before it is gone; the rules of the new chain are in force before both. With the policy
+		// alone, between those two steps of a reload the chain accepted what no rule had judged: a new flow from
+		// one NIC to the other. A rule has no such moment. The policy stays: it is what "up" and lvsserving() read,
+		// and what holds if the last rule is ever lost from the file.
 		{lvsNft, "table " + lvsTable + "\ndelete table " + lvsTable + "\ntable " + lvsTable + ` {
   chain lb-prerouting {
     type filter hook prerouting priority -300;
@@ -291,7 +299,7 @@ func lvsFiles(tenantIface string) [][2]string {
   chain ` + lvsForward + ` {
     type filter hook forward priority 0; policy drop;
     ct state established,related counter accept
-    counter comment "dropped"
+    counter drop comment "dropped"
   }
 }
 `},

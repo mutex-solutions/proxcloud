@@ -62,11 +62,39 @@ use Socket; use IO::Socket::INET;
 my $s = IO::Socket::INET->new(LocalPort => 5000, Proto => "udp") or die $!;
 while (my $peer = $s->recv(my $d, 2048)) { my ($port, $ip) = sockaddr_in($peer); $s->send("$ARGV[0] " . inet_ntoa($ip) . "\n", 0, $peer); }
 EOF
-chmod 0755 /usr/local/bin/lb-echo /usr/local/bin/lb-udp-echo
+cat > /usr/local/bin/lb-new-flows <<'EOF'
+#!/usr/bin/perl
+# lb-new-flows FIRST N SECONDS: N sockets bound to 203.0.113.1, ports FIRST and up, each connected to the member
+# 10.77.0.11:5000, so each is a flow of its own and takes an answer from the member only. Datagrams "zq" from them
+# in turn, as fast as they go, for SECONDS; then how many datagrams were sent and how many sockets got an answer.
+use Socket; use Time::HiRes qw(time);
+my ($first, $n, $secs) = @ARGV; my @s; my $sent = 0;
+for my $i (0 .. $n - 1) {
+  socket(my $s, PF_INET, SOCK_DGRAM, 17) or die "socket: $!";
+  bind($s, pack_sockaddr_in($first + $i, inet_aton("203.0.113.1"))) or die "bind: $!";
+  connect($s, pack_sockaddr_in(5000, inet_aton("10.77.0.11"))) or die "connect: $!";
+  push @s, $s;
+}
+my $end = time + $secs;
+while (time < $end) { for my $s (@s) { $sent++ if defined send($s, "zq", MSG_DONTWAIT); } }
+select(undef, undef, undef, 1.0);
+my $answered = 0;
+for my $s (@s) { my $b; $answered++ if defined recv($s, $b, 100, MSG_DONTWAIT); }
+print "$sent $answered\n";
+EOF
+chmod 0755 /usr/local/bin/lb-echo /usr/local/bin/lb-udp-echo /usr/local/bin/lb-new-flows
 for n in m1 m2; do
   systemd-run -q --unit=lb-udp-$n ip netns exec $n /usr/local/bin/lb-udp-echo $n
   systemd-run -q --unit=lb-tcp-$n ip netns exec $n socat TCP4-LISTEN:5000,fork,reuseaddr SYSTEM:"/usr/local/bin/lb-echo $n"
 done`
+
+// The step of TestLBApplianceUDP that reloads the unit under new flows: how long it sends, and the least it must
+// have done to count (a sender that did not send shows nothing).
+const (
+	lbNewFlowsSeconds  = 15
+	lbNewFlowsMinLoads = 30
+	lbNewFlowsMinSent  = 200000
+)
 
 // lbSum is the sha256 of a config, as the appliance sums its file.
 func lbSum(s string) string {
@@ -235,6 +263,7 @@ table ip t {
     icmp type redirect counter comment "redirects"
     ip saddr { 203.0.113.0/24, 198.51.100.0/24 } counter comment "from-public"
     ip daddr { 203.0.113.0/24, 198.51.100.0/24 } counter comment "to-public"
+    udp dport 5000 @th,64,16 0x7a71 counter comment "new-flows"
   }
 }
 EOF
@@ -257,7 +286,7 @@ done`)
 				t.Helper()
 				out := g.run(ctx, "nft list chain ip proxcloud-lb lb-forward")
 				a := regexp.MustCompile(`established,related counter packets (\d+)`).FindStringSubmatch(out)
-				d := regexp.MustCompile(`counter packets (\d+) bytes \d+ comment "dropped"`).FindStringSubmatch(out)
+				d := regexp.MustCompile(`counter packets (\d+) bytes \d+ drop comment "dropped"`).FindStringSubmatch(out)
 				if a == nil || d == nil {
 					t.Fatalf("the forward chain:\n%s", out)
 				}
@@ -512,8 +541,8 @@ systemd-run -q --unit=lb-hc-m2 ip netns exec m2 socat TCP4-LISTEN:32000,fork,reu
 			waitHealth("back on the reply check", reply, "101 UP, 102 UP", 30*time.Second)
 
 			// 8. The appliance is no router. From the public side, a datagram and a TCP connection for a member's own
-			// address, handed to the appliance: dropped, counted, never seen by the member. The control, with the
-			// chain's policy set to accept, serves the datagram.
+			// address, handed to the appliance: dropped, counted, never seen by the member; and so is every new flow
+			// sent while the unit is reloaded. The control, with the chain opened by hand, serves the datagram.
 			g.run(ctx, "ip -n pub route add 10.77.0.0/24 via "+vip)
 			_, droppedBefore := forward()
 			if got := ask("203.0.113.1", "10.77.0.11:5000"); got != "" {
@@ -526,9 +555,50 @@ systemd-run -q --unit=lb-hc-m2 ip netns exec m2 socat TCP4-LISTEN:32000,fork,reu
 				t.Fatalf("the forward chain dropped %d packets (before: %d) and the member saw %d packets with a public source: want both attempts dropped and none seen",
 					dropped, droppedBefore, counter("m1", "ip t", "c", "from-public"))
 			}
-			g.run(ctx, "nft 'add chain ip proxcloud-lb lb-forward { policy accept; }'")
-			if got := ask("203.0.113.1", "10.77.0.11:5000"); got != "m1 10.77.0.5" {
-				t.Fatalf("control: with the forward chain's policy set to accept the datagram was not served (%q): the step proves nothing\n%s", got, diag())
+			// A reload makes the forward chain anew, and a drop that is the new chain's policy alone is not in force
+			// for an instant of that load (lvsFiles). So new flows are sent to the member's address from the public
+			// side, as fast as they go, while the unit is reloaded again and again: no socket gets an answer and the
+			// member sees no datagram. (m1's table counts them by their payload: forwarded, they would carry the
+			// appliance's tenant address.) Too few reloads or datagrams fail the step too.
+			newFlows := func(first, seconds int, meanwhile string) (loads, sent, answered, reached int) {
+				t.Helper()
+				before := counter("m1", "ip t", "c", "new-flows")
+				out := g.run(ctx, fmt.Sprintf(`ulimit -n 4096; ip netns exec pub /usr/local/bin/lb-new-flows %d 2000 %d > /tmp/new-flows & p=$!
+n=0; while kill -0 $p 2>/dev/null; do %s || exit 1; n=$((n+1)); done; wait $p || exit 1; echo $n $(cat /tmp/new-flows)`, first, seconds, meanwhile))
+				if _, err := fmt.Sscan(out, &loads, &sent, &answered); err != nil {
+					t.Fatalf("the sender of new flows: %q: %v", out, err)
+				}
+				return loads, sent, answered, counter("m1", "ip t", "c", "new-flows") - before
+			}
+			loads, sent, answered, reached := newFlows(20000, lbNewFlowsSeconds, "systemctl reload proxcloud-lvs")
+			if answered != 0 || reached != 0 {
+				t.Fatalf("while the unit was reloaded %d times, %d of 2000 new flows from the public side to a tenant address were answered and the member saw %d of %d datagrams: want none\n%s",
+					loads, answered, reached, sent, diag())
+			}
+			if loads < lbNewFlowsMinLoads || sent < lbNewFlowsMinSent {
+				t.Fatalf("%d reloads and %d datagrams in %d s: too few to show that a reload lets no new flow through (want %d and %d)",
+					loads, sent, lbNewFlowsSeconds, lbNewFlowsMinLoads, lbNewFlowsMinSent)
+			}
+			// Its control: the product's file with the drop as the chain's policy alone, loaded the same way under the
+			// same sender, lets new flows through. Where it lets none, the kernel has no such instant or the sender
+			// does not meet it, and the step above has shown nothing.
+			g.run(ctx, `sed 's/counter drop comment "dropped"/counter comment "dropped"/' /etc/proxcloud-lb/lvs.nft > /tmp/lvs-policy-alone.nft
+! grep -q 'counter drop comment' /tmp/lvs-policy-alone.nft && grep -q 'policy drop' /tmp/lvs-policy-alone.nft`)
+			controlLoads, _, controlAnswered, controlReached := newFlows(30000, 5, "nft -f /tmp/lvs-policy-alone.nft")
+			if controlAnswered == 0 || controlReached == 0 {
+				t.Fatalf("control: with the drop as the forward chain's policy alone, %d loads of the table let no new flow through (%d answered, the member saw %d datagrams): the step before proves nothing\n%s",
+					controlLoads, controlAnswered, controlReached, diag())
+			}
+			t.Logf("no new flow to a tenant address in %d reloads of the unit under %d datagrams (%d s); control, the drop as the policy alone: %d new flows answered in %d loads (5 s)",
+				loads, sent, lbNewFlowsSeconds, controlAnswered, controlLoads)
+			// The control of the chain itself opens it by hand: no rule, and the policy accept (the drop is a rule, so
+			// the policy alone opens nothing). Its datagram and the check after the push come from two ports of the
+			// test's own choice, never the kernel's: the push keeps the connection entries, the chain accepts what is
+			// established, and a check that got the control's port from the kernel (1 in 28232) was the control's
+			// flow and was answered.
+			g.run(ctx, "nft flush chain ip proxcloud-lb lb-forward && nft 'add chain ip proxcloud-lb lb-forward { policy accept; }'")
+			if got := ask("203.0.113.1:40000", "10.77.0.11:5000"); got != "m1 10.77.0.5" {
+				t.Fatalf("control: with the forward chain opened by hand the datagram was not served (%q): the step proves nothing\n%s", got, diag())
 			}
 			if st := state(); st.LVS {
 				t.Fatalf("control: the state read calls an appliance whose forward chain accepts serving: %+v", st)
@@ -536,7 +606,7 @@ systemd-run -q --unit=lb-hc-m2 ip netns exec m2 socat TCP4-LISTEN:32000,fork,reu
 			if err := ps.PushLVS(ctx, "n1", 100, pve.RenderLVS(reply, vips), "ten0"); err != nil {
 				t.Fatalf("push again: %v", err)
 			}
-			if got := ask("203.0.113.1", "10.77.0.11:5000"); got != "" {
+			if got := ask("203.0.113.1:40001", "10.77.0.11:5000"); got != "" {
 				t.Fatalf("after the push that loaded the table again, a datagram to a tenant address was answered: %q", got)
 			}
 			g.run(ctx, "ip -n pub route del 10.77.0.0/24")

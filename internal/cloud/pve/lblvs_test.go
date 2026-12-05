@@ -2,6 +2,7 @@ package pve
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -321,7 +322,8 @@ func TestLVSFiles(t *testing.T) {
 	for _, want := range []string{
 		"table ip proxcloud-lb\ndelete table ip proxcloud-lb\ntable ip proxcloud-lb {\n", // one transaction replaces the table
 		"    oifname \"ens18\" meta l4proto udp counter masquerade\n",                    // the guest's own name of the tenant NIC
-		"    type filter hook forward priority 0; policy drop;\n    ct state established,related counter accept\n",
+		// The drop is the chain's last rule, not its policy alone (lvsFiles).
+		"    type filter hook forward priority 0; policy drop;\n    ct state established,related counter accept\n    counter drop comment \"dropped\"\n  }\n",
 		"    type filter hook prerouting priority -300;\n    meta l4proto tcp notrack\n",
 		"    type filter hook output priority -300;\n    meta l4proto tcp notrack\n",
 		// After IPVS (98, 99) and before the entry is confirmed: no connection entry for a datagram IPVS did not take.
@@ -329,6 +331,14 @@ func TestLVSFiles(t *testing.T) {
 	} {
 		if !strings.Contains(nft, want) {
 			t.Errorf("lvs.nft lacks %q:\n%s", want, nft)
+		}
+	}
+	// No chain denies by its policy alone: a load makes every chain anew, and a new base chain has its drop policy
+	// only once the load is through, after its rules are in force. Whatever chain has the policy ends with a drop.
+	for _, chain := range strings.Split(nft, "  chain ")[1:] {
+		rules := strings.Split(strings.TrimRight(strings.SplitN(chain, "\n  }\n", 2)[0], "\n"), "\n")
+		if last := strings.Fields(rules[len(rules)-1]); strings.Contains(chain, "policy drop") && (len(rules) < 3 || !slices.Contains(last, "drop")) {
+			t.Errorf("chain %s drops by its policy alone, its last rule is %q", strings.Fields(chain)[0], rules[len(rules)-1])
 		}
 	}
 	// One statement a line, and no chain named by a word nft reads as a keyword (spike: "fwd").
