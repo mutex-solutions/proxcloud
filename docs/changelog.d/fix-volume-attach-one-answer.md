@@ -1,3 +1,10 @@
+### Upgrade notes
+
+- **A volume attach that names a server id no server has answers `404`, where it answered `409`** (#704, refs #693,
+  `internal/cloud/pve/volume.go`). The message is `Server not found`; it was `Server <id> not found`. A client that
+  told a missing target from another refusal by the `409` now reads the `404`. No request that was accepted is refused,
+  no stored data changes, and nothing is to be done at the upgrade.
+
 ### Security
 
 - **Volumes: an attach that names a server the project cannot use gets one answer** (#704, refs #693,
