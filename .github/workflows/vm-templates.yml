@@ -34,10 +34,10 @@ permissions:
 # and push run, and a dispatch that leaves it blank): the group "vm-templates", shared as before with
 # k8s-node-templates.yml and the export job of vm-artifact-export.yml, which use the same cluster. A named target
 # is another cluster with its own build address: it gets its own group, so its build does not wait behind one on
-# the repository's cluster. Any other workflow that builds on a named target must use this same group expression,
-# or two builds could share that target's build address. The group follows the NAME, not the cluster: two names
-# for one cluster, or a name whose environment lacks a secret (it then comes from the repository), are not kept
-# apart from that cluster's other builds.
+# the repository's cluster. k8s-node-templates.yml has this same group expression, so an OS build and a node
+# build on one named target never run together. The group follows the NAME, not the cluster: two names for one
+# cluster, or a name whose environment lacks a secret (it then comes from the repository), are not kept apart
+# from that cluster's other builds.
 concurrency:
   group: ${{ inputs.environment == '' && 'vm-templates' || format('vm-templates-{0}', inputs.environment) }}
   cancel-in-progress: false
