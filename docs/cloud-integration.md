@@ -30,7 +30,10 @@ cache. Three paths keep the cache honest:
   (`pveRefreshServerRow` in `cloud_writes.go`). A GET of a Kubernetes cluster runs
   the read-through of the cluster list (`refreshKamajiClusters`), which reconciles
   the project's clusters, best effort as well. A cluster that is gone from the
-  management cluster is archived by that read, which then answers `404`.
+  management cluster is archived by that read, which then answers `404`. The same
+  read deletes the MachineDeployment a kept node group no longer needs, once its
+  workers on the other nodes are ready
+  ([managed-k8s.md](managed-k8s.md#a-node-group-that-is-removed)).
 
 A fourth path, **metrics** (`internal/cloud/metrics`, `internal/cloud/metricsjob`),
 reads traffic counters from a Prometheus-compatible source into per-server monthly

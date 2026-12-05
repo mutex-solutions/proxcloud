@@ -804,9 +804,11 @@ Kubernetes provider has a default root disk size (`config.cluster.rootVolumeGiB`
 larger of that default and the flavor's disk. A group that already runs keeps the root disk size it has when the
 field is left out. Without a provider default a group without it answers `400`, at create too.
 A group that `SET_NODE_GROUPS` leaves out is removed: from v0.14.1 the portal deletes its MachineDeployments after
-the values change, and those of a node that an edit or an `UPGRADE` takes out of a kept group's image. The delete
-runs before the answer and does not change it: the answer is the same when the delete fails. A worker is a server of
-the project, and billed, until its VM is gone ([managed-k8s.md](managed-k8s.md#a-node-group-that-is-removed)).
+the values change. The delete runs before the answer and does not change it: the answer is the same when the delete
+fails. The MachineDeployment of a node that an edit or an `UPGRADE` takes out of a kept group's image is deleted
+later, with no further request: at the next services sync or read of the cluster after the group has its `count` of
+ready workers on its other nodes. Until then the old workers stay and serve, with no time limit. A worker is a server
+of the project, and billed, until its VM is gone ([managed-k8s.md](managed-k8s.md#a-node-group-that-is-removed)).
 
 `/api/v1/admin/service/{id}/k8s-clusters/{clusterId}/worker-firewall` is the Proxmox VM firewall of one cluster's
 workers ([managed-k8s.md](managed-k8s.md#worker-firewall); not verified on a lab). `GET` (`admin:service:read`) reports

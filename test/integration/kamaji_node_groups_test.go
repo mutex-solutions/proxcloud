@@ -21,6 +21,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/syncjob"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
@@ -322,11 +323,25 @@ func (k *pruneKube) GetApplication(_ context.Context, _, name string) (map[strin
 	}
 	return k.app, nil
 }
+func (k *pruneKube) ListApplications(context.Context, string, string) ([]map[string]any, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return []map[string]any{k.app}, nil
+}
 func (k *pruneKube) ApplyApplication(_ context.Context, app map[string]any) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.app = app
 	return nil
+}
+func (k *pruneKube) GetTenantControlPlane(context.Context, string, string) (map[string]any, error) {
+	return nil, nil
+}
+func (k *pruneKube) ListTenantControlPlanes(context.Context, string, string) ([]map[string]any, error) {
+	return nil, nil
+}
+func (k *pruneKube) ListCRs(context.Context, string, string, string, string, string) ([]map[string]any, error) {
+	return nil, nil
 }
 func (k *pruneKube) ListMachineDeployments(_ context.Context, ns, _ string) ([]map[string]any, error) {
 	k.mu.Lock()
@@ -352,12 +367,28 @@ func (k *pruneKube) gone() string {
 	return strings.Join(k.deleted, ",")
 }
 
+// set is the sync controller and Cluster API at work: md, made when it is not there, asks for replicas workers and
+// has ready of them ready (JSON numbers, as the API server answers them).
+func (k *pruneKube) set(md map[string]any, replicas, ready int) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	md["spec"] = map[string]any{"replicas": float64(replicas)}
+	md["status"] = map[string]any{"replicas": float64(replicas), "readyReplicas": float64(ready)}
+	name := md["metadata"].(map[string]any)["name"]
+	k.mds = append(slices.DeleteFunc(k.mds, func(o map[string]any) bool { return o["metadata"].(map[string]any)["name"] == name }), md)
+}
+
 // A node group that leaves the cluster's values must lose its MachineDeployment, and the portal has to delete it:
 // Cluster API puts an owner reference (the Cluster) on every MachineDeployment, and the sync controller does not prune
 // an owned object that left the manifests. Until the cluster was deleted the removed group's workers stayed, and were
 // billed (#667). Through the route: SET_NODE_GROUPS and UPGRADE delete every MachineDeployment of the cluster that the
 // new values do not render (one per group and per image pin, <cluster>-<group>-<node>), nothing else, and answer as
 // before when the delete is refused.
+//
+// A group the values still hold keeps the object the values no longer render until its workers on the other nodes are
+// ready: an upgrade to a version whose image is on another node deleted the group's only MachineDeployment with the
+// answer, and the group had no worker until the new ones had joined. The object goes with no request of the tenant,
+// at the services sync or at a read of the cluster, once the replacements are ready.
 func TestNodeGroupEditDeletesTheMachineDeploymentsItNoLongerRenders(t *testing.T) {
 	ctx := context.Background()
 	db := freshPG(t)
@@ -389,23 +420,25 @@ func TestNodeGroupEditDeletesTheMachineDeploymentsItNoLongerRenders(t *testing.T
 			}}}},
 		},
 		mds: []map[string]any{
-			md("pc-c-a-workers-pve1", of("pc-c-a", "workers")),
-			md("pc-c-a-workers-pve2", of("pc-c-a", "workers")),
-			md("pc-c-a-batch-pve1", of("pc-c-a", "batch")),
 			md("pc-c-b-batch-pve1", of("pc-c-b", "batch")),                                      // another cluster of the namespace
 			md("pc-c-a-byhand-pve1", map[string]any{"cluster.x-k8s.io/cluster-name": "pc-c-a"}), // no node-group label: not the chart's
 			md("pc-c-a-nolabels-pve1", map[string]any{}),
 		},
 	}
+	// One ready worker on each node of "workers", one of "batch".
+	kube.set(md("pc-c-a-workers-pve1", of("pc-c-a", "workers")), 1, 1)
+	kube.set(md("pc-c-a-workers-pve2", of("pc-c-a", "workers")), 1, 1)
+	kube.set(md("pc-c-a-batch-pve1", of("pc-c-a", "batch")), 1, 1)
 
 	orgRepo, billingRepo, users, cloudRepo := org.NewRepo(db), billing.NewRepo(db), user.NewRepo(db), cloud.NewRepo(db)
 	esSvc := externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key"))
 	ph := project.NewHandler(project.NewService(project.NewRepo(db), orgRepo, billingRepo, users, nil), project.NewPolicy(org.NewPolicy(orgRepo)),
 		org.NewService(orgRepo, billingRepo, nil), users, audit.NewService(audit.NewRepo(db), slog.Default()), billingRepo, cloudRepo, esSvc, nil, nil, "r1")
 	ph.SetPVEFlavors(flavors)
-	ph.SetKamaji(func(es *externalservice.ExternalService) (*kamaji.Service, error) {
+	kamajiFor := func(es *externalservice.ExternalService) (*kamaji.Service, error) {
 		return kamaji.NewWithAPI(kube, es.KamajiConfig(), es.ID), nil
-	})
+	}
+	ph.SetKamaji(kamajiFor)
 	router := chi.NewRouter()
 	ph.Routes(router)
 
@@ -431,8 +464,8 @@ func TestNodeGroupEditDeletesTheMachineDeploymentsItNoLongerRenders(t *testing.T
 			mustInsert(t, db, coll, d)
 		}
 	}
-	act := func(body string) (int, string) {
-		req := httptest.NewRequest(http.MethodPost, "/project/p1/cloud/row-a/action", strings.NewReader(body))
+	send := func(method, path, body string) (int, string) {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req.Header.Set("x-service-id", "k8s")
 		req.Header.Set("x-region-id", "r1")
 		req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: owner}))
@@ -440,42 +473,97 @@ func TestNodeGroupEditDeletesTheMachineDeploymentsItNoLongerRenders(t *testing.T
 		router.ServeHTTP(w, req)
 		return w.Code, w.Body.String()
 	}
-	const onlyWorkers = `{"action":"SET_NODE_GROUPS","data":{"nodeGroups":[{"name":"workers","flavorId":"f","count":2,"rootVolumeGiB":30}]}}`
+	act := func(body string) (int, string) { return send(http.MethodPost, "/project/p1/cloud/row-a/action", body) }
+	// The later passes, neither a change of the cluster: the services sync, and a tenant's read of the cluster.
+	job := syncjob.New(project.NewRepo(db), esSvc, cloudRepo, nil).WithKamajiFactory(kamajiFor)
+	runSync := func(what string) {
+		t.Helper()
+		if err := job.SyncOne(ctx, "p1", "k8s"); err != nil {
+			t.Fatalf("%s: the services sync: %v", what, err)
+		}
+	}
+	read := func(what string) {
+		t.Helper()
+		if code, body := send(http.MethodGet, "/project/p1/cloud/row-a", ""); code != http.StatusOK {
+			t.Fatalf("%s: the read of the cluster: %d %s", what, code, body)
+		}
+	}
+	workers := func(count int) string {
+		return fmt.Sprintf(`{"action":"SET_NODE_GROUPS","data":{"nodeGroups":[{"name":"workers","flavorId":"f","count":%d,"rootVolumeGiB":30}]}}`, count)
+	}
 	const p = "machinedeployments:pc-p1/"
+	gone := func(what, deleted string) {
+		t.Helper()
+		if kube.gone() != deleted {
+			t.Fatalf("%s: the management cluster was asked to delete %q, want %q", what, kube.gone(), deleted)
+		}
+	}
 	want := func(what string, code int, body, result, deleted string) {
 		t.Helper()
 		if code != http.StatusOK || !strings.Contains(body, `"`+result+`"`) {
 			t.Fatalf("%s: %d %s, want 200 %s", what, code, body, result)
 		}
-		if kube.gone() != deleted {
-			t.Fatalf("%s: the management cluster was asked to delete %q, want %q", what, kube.gone(), deleted)
-		}
+		gone(what, deleted)
 	}
 
-	// The removed group, and the pin on pve2 that the kept group no longer has. The kept group's MachineDeployment on
-	// pve1, another cluster's and the two that do not carry both labels are not touched.
-	code, body := act(onlyWorkers)
-	want("a group removed and a pin dropped", code, body, "UPDATING", p+"pc-c-a-workers-pve2,"+p+"pc-c-a-batch-pve1")
-
-	// An install whose ClusterRole is older than this delete: the upgrade is answered as before, nothing is deleted.
+	// An install whose ClusterRole is older than this delete: the edit that removes "batch" is answered as before,
+	// nothing is deleted.
 	kube.forbid = true
-	code, body = act(`{"action":"UPGRADE","data":{"version":"1.36.6"}}`)
-	want("an upgrade whose delete is refused", code, body, "UPGRADING", p+"pc-c-a-workers-pve2,"+p+"pc-c-a-batch-pve1")
-
-	// The next edit sweeps what the refused one left: the upgrade moved the group to pve2, its object on pve1 goes.
+	code, body := act(workers(2))
+	want("an edit whose delete is refused", code, body, "UPDATING", "")
+	// The ClusterRole is brought up to date. What a removed group left is the edits' to delete, not a later pass's.
 	kube.forbid = false
-	code, body = act(onlyWorkers)
-	want("the edit after a refused delete", code, body, "UPDATING", p+"pc-c-a-workers-pve2,"+p+"pc-c-a-batch-pve1,"+p+"pc-c-a-workers-pve1")
+	runSync("after a refused delete")
+	read("after a refused delete")
+	gone("a removed group's leftover and a later pass", "")
 
-	// An upgrade deletes by itself, with no edit after it: the sync controller has made the group's object on pve2
-	// since, and 1.37.2 has its image on pve1 only. The cluster's chart places nothing, so nothing checks room on
-	// pve1: the group's only MachineDeployment goes with the answer, before the one on pve1 has a worker.
-	kube.mu.Lock()
-	kube.mds = append(kube.mds, md("pc-c-a-workers-pve2", of("pc-c-a", "workers")))
-	kube.mu.Unlock()
+	// The removed group goes at once, at the next edit. The kept group lost its pin on pve2 with the same edits, and
+	// its object there stays: pve1 has one ready worker of the two the group asks for. Neither later pass takes it.
+	// The second worker on pve1 is cloned and joins: then the sync deletes the object on pve2, with no request.
+	code, body = act(workers(2))
+	want("a group removed and a pin dropped", code, body, "UPDATING", p+"pc-c-a-batch-pve1")
+	runSync("the pin's replacement is not ready")
+	read("the pin's replacement is not ready")
+	gone("the pin's replacement is not ready", p+"pc-c-a-batch-pve1")
+
+	kube.set(md("pc-c-a-workers-pve1", of("pc-c-a", "workers")), 2, 1)
+	runSync("one of two ready")
+	gone("one of two ready", p+"pc-c-a-batch-pve1")
+	kube.set(md("pc-c-a-workers-pve1", of("pc-c-a", "workers")), 2, 2)
+	runSync("the pin's replacement is ready")
+	gone("the pin's replacement is ready", p+"pc-c-a-batch-pve1,"+p+"pc-c-a-workers-pve2")
+
+	// An upgrade to a version whose image is on pve2 only. The cluster's chart places nothing, so nothing checks room
+	// on pve2. The group's only MachineDeployment stays, with its two workers: the answer is the same.
+	code, body = act(`{"action":"UPGRADE","data":{"version":"1.36.6"}}`)
+	want("an upgrade that moves a group to another node", code, body, "UPGRADING", p+"pc-c-a-batch-pve1,"+p+"pc-c-a-workers-pve2")
+	// The sync controller makes the object on pve2; its workers are cloned, then join one after the other.
+	for _, ready := range []int{0, 1} {
+		kube.set(md("pc-c-a-workers-pve2", of("pc-c-a", "workers")), 2, ready)
+		runSync("the new node is not ready")
+		read("the new node is not ready")
+		gone(fmt.Sprintf("%d of 2 new workers ready", ready), p+"pc-c-a-batch-pve1,"+p+"pc-c-a-workers-pve2")
+	}
+	// Both are ready: a read of the cluster deletes the old object. The tenant sent no change.
+	kube.set(md("pc-c-a-workers-pve2", of("pc-c-a", "workers")), 2, 2)
+	read("the new node is ready")
+	gone("the new node is ready", p+"pc-c-a-batch-pve1,"+p+"pc-c-a-workers-pve2,"+p+"pc-c-a-workers-pve1")
+
+	// One request that removes a group's leftover and moves another group: an earlier removal left "batch" behind,
+	// and 1.37.2 has its image on pve1 only. The leftover goes with the answer, the moved group's object stays.
+	kube.set(md("pc-c-a-batch-pve1", of("pc-c-a", "batch")), 1, 1)
 	code, body = act(`{"action":"UPGRADE","data":{"version":"1.37.2"}}`)
-	want("an upgrade that moves a pin", code, body, "UPGRADING", p+"pc-c-a-workers-pve2,"+p+"pc-c-a-batch-pve1,"+p+"pc-c-a-workers-pve1,"+p+"pc-c-a-workers-pve2")
-	if left := len(kube.mds); left != 3 {
-		t.Errorf("%d MachineDeployments left, want the 3 that are not this cluster's node groups", left)
+	const upTo = p + "pc-c-a-batch-pve1," + p + "pc-c-a-workers-pve2," + p + "pc-c-a-workers-pve1," + p + "pc-c-a-batch-pve1"
+	want("an upgrade that moves one group, with another group's leftover", code, body, "UPGRADING", upTo)
+
+	// A scale-down on the node the group is on changes no name: nothing to delete, and the old object still waits.
+	code, body = act(workers(1))
+	want("a scale-down", code, body, "UPDATING", upTo)
+	// One ready worker on pve1 is all the group asks for now: the sync deletes the object on pve2.
+	kube.set(md("pc-c-a-workers-pve1", of("pc-c-a", "workers")), 1, 1)
+	runSync("the smaller group is ready")
+	gone("the smaller group is ready", upTo+","+p+"pc-c-a-workers-pve2")
+	if left := len(kube.mds); left != 4 {
+		t.Errorf("%d MachineDeployments left, want the 3 that are not this cluster's node groups and the group's one", left)
 	}
 }
