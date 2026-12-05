@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""Tell the issues which release holds their fix, and close them at a stable release (stdlib only).
+
+  release_issue_comments.py [--dry-run] [vX.Y.Z | vX.Y.Z-rc.N]
+
+The tag is the argument, else GITHUB_REF_NAME; the repository is GITHUB_REPOSITORY; the token is GH_TOKEN (issues:
+write, and only reads with --dry-run). Needs the full history and the tags (fetch-depth: 0). docker.yml runs it in
+the job `release-issues`, after the GitHub Release of a tag exists (docs/ci-release.md, "What a release does to
+issues").
+
+Which issues: the commits of the tag that the previous release did not hold, merged-in commits included (a fix
+reaches main through the merge commit of a release line). The previous release of a candidate vX.Y.Z-rc.N is the
+newest earlier candidate of the same X.Y.Z, and for the first one the newest stable release that is an ancestor; of a
+stable vX.Y.Z it is the newest stable release that is an ancestor, so a final names its candidates' fixes too. Each
+such commit names its pull request at the end of its subject, "(#n)". An issue of this repository is FIXED when the
+pull request closes it (GitHub's closing references, or a closing keyword in the pull request body or in the commit
+message: "Closes #n", "Fixes #n", "Resolves #n") and PARTLY fixed when one of the two texts says "Refs #n" or
+"Part of #n". Code and HTML comments in those texts are not read. A number that is a pull request is never commented.
+
+What it writes: one comment per issue and release, found again by a hidden marker that names the tag and the pull
+requests. A candidate only comments. A stable release comments, and closes a FIXED issue that is open. Pull requests
+that an earlier stable release already announced on the issue (a fix of v0.14.1 that reaches v0.15.0 through the
+forward merge) are not announced again. Everything is read before anything is written, and an issue is commented
+before it is closed: a failed call ends the run with exit 1, and a second run finishes what is left.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import release_policy  # noqa: E402
+
+ROOT = release_policy.ROOT
+_REPO = re.compile(r"[\w.-]+/[\w.-]+")
+_SUBJECT = re.compile(r"\(#([0-9]+)\)$")
+# One reference: #n, owner/name#n or the URL of an issue. A reference to another repository is read, to be dropped.
+_ONE = r"(?:(?:[\w.-]+/[\w.-]+)?#|https://github\.com/[\w.-]+/[\w.-]+/issues/)[0-9]+\b"
+_PARTS = re.compile(r"(?:([\w.-]+/[\w.-]+)?#|https://github\.com/([\w.-]+/[\w.-]+)/issues/)([0-9]+)")
+# GitHub's closing keywords, one reference each, as GitHub reads them. "Refs" takes a list: "Refs #1, #2 and #3".
+_CLOSING = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[ \t]+(%s)" % _ONE, re.IGNORECASE)
+_PARTLY = re.compile(r"\b(?:refs?|part[ \t]+of):?[ \t]+(%s(?:(?:,|,?[ \t]+and)?[ \t]*%s)*)" % (_ONE, _ONE),
+                     re.IGNORECASE)
+# What GitHub does not read either: an HTML comment (the pull request template's "e.g. Closes #123"), a code block
+# and inline code. One left open hides the rest of the text.
+_QUOTED = re.compile(r"<!--.*?(?:-->|\Z)|```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)|`[^`\n]*`", re.DOTALL)
+_MARKER = re.compile(r"<!-- release-issue-comment: (\S+)((?: #[0-9]+)+) -->")
+# Whose marker counts: the workflow's own comments, and those of a person who may run the script by hand.
+_TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
+_QUERY = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){%s}}"
+_PULL = ("p%d:issueOrPullRequest(number:%d){__typename ... on PullRequest{body "
+         "closingIssuesReferences(first:100){nodes{number repository{nameWithOwner}}}}}")
+
+
+def _git(root, *args):
+    return subprocess.run(("git",) + args, cwd=root, check=True, capture_output=True, text=True,
+                          errors="replace").stdout
+
+
+def stable(tag):
+    return "-rc." not in tag
+
+
+def order(tag):
+    """The sort key of a release tag: by version, a candidate before its final."""
+    numbers = [int(number) for number in re.findall(r"[0-9]+", tag)]
+    return numbers[:3], len(numbers) == 3, numbers[3:]
+
+
+def previous_tag(tag, root=ROOT):
+    """The release before `tag` (see the module text), or None for the first release."""
+    def older(*args):
+        return [name for name in _git(root, "tag", "--list", "v*", *args).split()
+                if release_policy._TAG.fullmatch(name) and order(name) < order(tag)]
+    candidates = [] if stable(tag) else [name for name in older() if order(name)[0] == order(tag)[0]]
+    found = candidates or [name for name in older("--merged", "refs/tags/" + tag) if stable(name)]
+    return max(found, key=order, default=None)
+
+
+def pull_requests(tag, previous, root=ROOT):
+    """{pull request number: [commit messages]} for the commits of `tag` that `previous` does not hold."""
+    commits = "refs/tags/" + tag if previous is None else "refs/tags/%s..refs/tags/%s" % (previous, tag)
+    found = {}
+    for message in _git(root, "log", "-z", "--format=%B", commits).split("\0"):
+        named = _SUBJECT.search(message.strip().split("\n", 1)[0].strip())
+        if named:
+            found.setdefault(int(named.group(1)), []).append(message)
+    return found
+
+
+def references(text, repo):
+    """(issues the text closes, issues it only refers to), issues of `repo` only."""
+    text = _QUOTED.sub(" ", text or "")
+
+    def numbers(pattern):
+        return {int(number) for listed in pattern.findall(text) for other, url, number in _PARTS.findall(listed)
+                if (other or url or repo).lower() == repo.lower()}
+    closing = numbers(_CLOSING)
+    return closing, numbers(_PARTLY) - closing
+
+
+def linked_issues(repo, pulls, api):
+    """{issue number: {"fixed": pull requests that close it, "partly": pull requests that refer to it}}."""
+    owner, name = repo.split("/")
+    issues, numbers = {}, sorted(pulls)
+    for start in range(0, len(numbers), 40):
+        batch = numbers[start:start + 40]
+        answer = api("POST", "/graphql", {"query": _QUERY % " ".join(_PULL % (number, number) for number in batch),
+                                          "variables": {"owner": owner, "name": name}})
+        # NOT_FOUND: a "(#n)" that names nothing. Anything else is a failed read.
+        if ([error for error in answer.get("errors") or [] if error.get("type") != "NOT_FOUND"]
+                or not (answer.get("data") or {}).get("repository")):
+            raise RuntimeError("the pull requests could not be read")
+        for number in batch:
+            pull = answer["data"]["repository"].get("p%d" % number) or {}
+            if pull.get("__typename") != "PullRequest":
+                continue  # the subject named an issue
+            closing = {node["number"] for node in pull["closingIssuesReferences"]["nodes"]
+                       if node["repository"]["nameWithOwner"].lower() == repo.lower()}
+            partly = set()
+            for text in [pull.get("body")] + pulls[number]:
+                closes, refers = references(text, repo)
+                closing |= closes
+                partly |= refers
+            for issue in closing | partly:
+                entry = issues.setdefault(issue, {"fixed": set(), "partly": set()})
+                entry["fixed" if issue in closing else "partly"].add(number)
+    return issues
+
+
+def announced(repo, issue, api):
+    """{tag: pull requests} of the release comments the issue already carries."""
+    found = {}
+    for page in range(1, 51):
+        batch = api("GET", "/repos/%s/issues/%d/comments?per_page=100&page=%d" % (repo, issue, page))
+        for comment in batch:
+            if ((comment.get("user") or {}).get("login") == "github-actions[bot]"
+                    or comment.get("author_association") in _TRUSTED):
+                for tag, pulls in _MARKER.findall(comment.get("body") or ""):
+                    found.setdefault(tag, set()).update(int(number) for number in re.findall(r"[0-9]+", pulls))
+        if len(batch) < 100:
+            return found
+    raise RuntimeError("issue #%d has more than 5000 comments" % issue)
+
+
+def _listed(pulls):
+    return ", ".join("#%d" % number for number in sorted(pulls))
+
+
+def comment_body(repo, tag, fixed, partly):
+    pulls = fixed | partly
+    if not stable(tag):
+        says = "The fix for this issue is" if fixed else "A part of the fix for this issue is"
+        says += " in release candidate [%s](%s): %s."
+    else:
+        says = ("Fixed" if fixed else "Partly fixed") + " in release [%s](%s): %s."
+    return "%s\n\n<!-- release-issue-comment: %s %s -->" % (
+        says % (tag, "https://github.com/%s/releases/tag/%s" % (repo, tag), _listed(pulls)),
+        tag, " ".join("#%d" % number for number in sorted(pulls)))
+
+
+def plan(repo, tag, api, root=ROOT):
+    """(lines that say what happens to each issue, [(issue, comment body or None, close it)]). Reads only."""
+    previous = previous_tag(tag, root)
+    pulls = pull_requests(tag, previous, root)
+    issues = linked_issues(repo, pulls, api)
+    lines = ["%s (%s), after %s: %d pull requests, %d issues named" % (
+        tag, "stable release" if stable(tag) else "release candidate", previous or "no release", len(pulls),
+        len(issues))]
+    actions = []
+    for number in sorted(issues):
+        issue = api("GET", "/repos/%s/issues/%d" % (repo, number))
+        if issue is None or "pull_request" in issue:
+            lines.append("#%d: %s, skipped" % (number, "a pull request" if issue else "no such issue"))
+            continue
+        before = announced(repo, number, api)
+        earlier = set().union(*(done for name, done in before.items() if stable(name) and order(name) < order(tag)))
+        fixed, partly = issues[number]["fixed"] - earlier, issues[number]["partly"] - earlier
+        if not fixed and not partly:
+            lines.append("#%d: an earlier stable release announced %s, nothing to do" % (
+                number, _listed(issues[number]["fixed"] | issues[number]["partly"])))
+            continue
+        body = None if tag in before else comment_body(repo, tag, fixed, partly)
+        close = bool(stable(tag) and fixed and issue.get("state") == "open")
+        if body or close:
+            actions.append((number, body, close))
+        lines.append("#%d (%s): %s by %s: %s" % (
+            number, issue.get("state"), "fixed" if fixed else "partly fixed", _listed(fixed | partly),
+            " and ".join(filter(None, ("comment" if body else "", "close" if close else ""))) or
+            "already commented, nothing to do"))
+    return lines, actions
+
+
+def apply(repo, actions, api):
+    """Comment, then close: an issue is never closed without the comment that says why."""
+    for number, body, close in actions:
+        if body:
+            api("POST", "/repos/%s/issues/%d/comments" % (repo, number), {"body": body})
+        if close:
+            api("PATCH", "/repos/%s/issues/%d" % (repo, number), {"state": "closed", "state_reason": "completed"})
+
+
+def github(method, path, body=None):
+    """One call of the GitHub API. A GET of something that does not exist answers None."""
+    request = urllib.request.Request(
+        os.environ.get("GITHUB_API_URL", "https://api.github.com") + path, method=method,
+        data=None if body is None else json.dumps(body).encode("utf-8"),
+        headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
+                 "Authorization": "Bearer " + os.environ["GH_TOKEN"]})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            answer = json.load(response)
+    except urllib.error.HTTPError as error:
+        if method == "GET" and error.code in (404, 410):
+            return None
+        raise RuntimeError("%s %s answered HTTP %d" % (method, path, error.code)) from None
+    if method != "GET" and path != "/graphql":
+        time.sleep(1)  # GitHub asks for a second between two requests that create content
+    return answer
+
+
+def main(argv=None, api=github, root=ROOT):
+    parser = argparse.ArgumentParser(description="Comment on the issues a release fixes; close them at a stable one.")
+    parser.add_argument("tag", nargs="?", default=os.environ.get("GITHUB_REF_NAME", ""))
+    parser.add_argument("--dry-run", action="store_true", help="print what would be done and write nothing")
+    args = parser.parse_args(argv)
+    try:
+        release_policy.release_policy(args.tag)  # fails closed on anything but vX.Y.Z and vX.Y.Z-rc.N
+        repo = os.environ.get("GITHUB_REPOSITORY", "")
+        if not _REPO.fullmatch(repo):
+            raise ValueError("GITHUB_REPOSITORY must be owner/name")
+        lines, actions = plan(repo, args.tag, api, root)
+        print("\n".join(lines))
+        if args.dry_run:
+            print("dry run: nothing was written")
+        else:
+            apply(repo, actions, api)
+    except Exception as error:  # visible, and the release that is already published stays as it is
+        print("::error::release issue comments: %s: %s" % (type(error).__name__, " ".join(str(error).split())),
+              file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

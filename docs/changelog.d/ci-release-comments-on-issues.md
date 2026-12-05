@@ -1,0 +1,20 @@
+### Added
+
+- **A release tells its issues, and a stable release closes them** (#705; `.github/workflows/docker.yml`, job
+  `release-issues`; `.github/scripts/release_issue_comments.py`;
+  [ci-release.md](docs/ci-release.md#what-a-release-does-to-issues); no product code). A merge into a release
+  branch closes no issue on GitHub, so somebody closed them by hand. Now, after the GitHub Release of a tag exists,
+  each issue that a pull request of the release names gets one comment with the release and the pull requests:
+  "The fix for this issue is in release candidate vX.Y.Z-rc.N" at a candidate, "Fixed in release vX.Y.Z" at a
+  stable release, which also closes the issue. `Closes #n` (or `Fixes`, `Resolves`, or the link on GitHub) marks an
+  issue as fixed; `Refs #n` or `Part of #n` gets "Partly fixed in release vX.Y.Z" and leaves it open. A fix that
+  reaches the next minor through the forward merge is not announced a second time, a number that is a pull request
+  or an issue of another repository is skipped, and a second run writes nothing twice. The job is the only one with
+  `issues: write`, runs after `docker-gate`, and cannot change what the tag published: when it fails the run is
+  red, and the script run by hand finishes the work (`--dry-run` prints what it would do).
+
+  *Test.* `test_release_issue_comments.py` (temporary repositories and a fake API, no network): the previous
+  release of a candidate, of a first candidate and of a final; a fix that came through a merge commit; closing
+  against plain reference; a second run; a forward-merged fix; a pull request number; a failed read and a failed
+  write. `test_ci_gates.py` pins the job's condition, order and token. A dry run for `v0.14.0` against this
+  repository named the four issues its pull requests close.

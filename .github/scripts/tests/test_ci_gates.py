@@ -32,13 +32,14 @@ def needs_of(job):
     return [needs] if isinstance(needs, str) else needs
 
 
-# workflow -> (its required check, the jobs that report on the gate after it and judge nothing of a change).
+# workflow -> (its required check, the jobs that come after the gate and judge nothing of a change: they report on
+# it, or on the release the tag published).
 # The branches whose red nightly run or failed full scan opens an issue: main and the release lines.
 ISSUE_BRANCHES = "(github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))"
 
 GATES = {
     "test.yml": ("test-gate", {"nightly-issue"}),
-    "docker.yml": ("docker-gate", set()),
+    "docker.yml": ("docker-gate", {"release-issues"}),
     "security-scan.yml": ("security-gate", {"full-scan-issue", "render-comment", "comment"}),
 }
 
@@ -175,7 +176,8 @@ class MergeQueueTests(unittest.TestCase):
         for name in GATES:
             for job_name, job in workflow(name)["jobs"].items():
                 if "write" in str(job.get("permissions", {})):
-                    self.assertIn(job_name, {"nightly-issue", "build", "release", "full-scan-issue", "comment"},
+                    self.assertIn(job_name, {"nightly-issue", "build", "release", "release-issues",
+                                             "full-scan-issue", "comment"},
                                   f"{name}: {job_name} writes; show here that a merge queue run cannot reach it")
 
     def test_the_nightly_issue_names_the_verdict_the_tag_gate_reads(self):
@@ -185,6 +187,34 @@ class MergeQueueTests(unittest.TestCase):
         self.assertIn("A run started by hand never clears a red one", step["run"])
         self.assertIn('gh issue comment "$number"', step["run"])
         self.assertNotIn("${{", step["run"])
+
+
+class ReleaseIssuesTests(unittest.TestCase):
+    def test_the_issues_are_written_after_the_release_and_block_nothing(self):
+        jobs = workflow("docker.yml")["jobs"]
+        job = jobs["release-issues"]
+        # Only when this run published the Release (a tag push: `release` runs on nothing else, so a pull request
+        # and a merge queue run never reach it), and after the gate: no job waits for it.
+        self.assertEqual(job["if"], "${{ !cancelled() && needs.release.result == 'success' }}")
+        self.assertEqual(set(needs_of(job)), {"release", "docker-gate"})
+        self.assertEqual(jobs["release"]["if"], "needs.changes.outputs.release == 'true'")
+        for name, other in jobs.items():
+            self.assertNotIn("release-issues", needs_of(other), name)
+        # The one token of the workflow that writes issues, and it writes nothing else.
+        self.assertEqual(job["permissions"], {"contents": "read", "issues": "write"})
+        for name, other in jobs.items():
+            if name != "release-issues":
+                self.assertNotIn("issues", [key for key, value in other.get("permissions", {}).items()
+                                            if value == "write"], name)
+        checkout, comment = job["steps"]
+        self.assertEqual(checkout["with"], {"fetch-depth": 0, "persist-credentials": False})  # history and tags
+        self.assertEqual(comment["run"], "python3 .github/scripts/release_issue_comments.py")
+        self.assertEqual(comment["env"], {"GH_TOKEN": "${{ github.token }}"})
+        self.assertNotIn("continue-on-error", str(job))  # a failure is a red run
+        # The script's tests run where the other script tests run.
+        installer = next(step for step in workflow("test.yml")["jobs"]["installer"]["steps"]
+                         if step.get("name") == "Check the installer")
+        self.assertIn(".venv/bin/python ../.github/scripts/tests/test_release_issue_comments.py", installer["run"])
 
 
 class ReleaseLineTests(unittest.TestCase):

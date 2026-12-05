@@ -356,6 +356,7 @@ jobs:
           .venv/bin/python ../web/tests/test_runtime_baseline.py
           .venv/bin/python ../.github/scripts/tests/test_release_policy.py
           .venv/bin/python ../.github/scripts/tests/test_release_notes.py
+          .venv/bin/python ../.github/scripts/tests/test_release_issue_comments.py
           .venv/bin/python ../.github/scripts/tests/test_ci_changes.py
           .venv/bin/python ../.github/scripts/tests/test_go_test_split.py
           .venv/bin/python ../.github/scripts/tests/test_ci_gates.py
