@@ -644,13 +644,17 @@ A pull request that aims at the self-hosted runners on purpose is closed, and th
 workflow gets a trigger that runs with our rights on outside input (`pull_request_target`,
 `workflow_run`, `issue_comment` and the like), when a workflow that runs for a pull request names a
 runner that is not hosted, declares an environment, reads a secret other than `GITHUB_TOKEN` or has a
-job with a write token that no condition keeps away from a pull request, and when one of the three image
-build workflows gets a trigger other than a dispatch, the schedule and its one push filter. It runs from
+job with a write token that no condition keeps away from a pull request (and from the merge queue, where
+the workflow runs there), and when one of the three image build workflows gets a trigger other than a
+dispatch, the schedule and its one push filter. It runs from
 the pull request's own tree, so it catches our mistakes. It does not stop a fork that changes its copy:
 the approval does.
 
-[`.github/CODEOWNERS`](../.github/CODEOWNERS) asks the maintainers for a review of every pull request
-that touches `.github/` or `images/`. It requests the review; no rule requires it today.
+[`.github/CODEOWNERS`](../.github/CODEOWNERS) asks the maintainers for a review when a pull request
+touches `.github/` or `images/`. It requests the review; no rule requires it today. GitHub sends no
+request for a draft until it is marked ready, and it reads the file from the base branch: a pull request
+to a branch without the file (`release/v0.14` has none) gets no request. So a missing review request
+does not mean `.github/` is untouched. The checklist above is done from **Files changed** every time.
 
 A weakness in any of this is reported privately: [SECURITY.md](../SECURITY.md#reporting-a-vulnerability).
 
