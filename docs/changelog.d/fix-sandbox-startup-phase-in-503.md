@@ -7,9 +7,12 @@
   phase and its fixed reason, for example `sandbox startup scheduling: waiting for a schedulable node; check size, GPU
   and pool capacity`; the reasons never carry a Kubernetes message. A 503 after about 120 s is the default budget for
   finding a node (`config.sandbox.startup.schedulingSeconds`): the sandbox machines had no room for the size asked.
-  The status is unchanged, the failed sandbox is removed as before and was never billed, and a sandbox that disappears
-  while it starts still answers 404. The SDK-compatible create already named the phase and is unchanged. Unit test
-  `TestSandboxHTTPError`; not run on a lab.
+  A start that cannot succeed (a container that exits, for example) gets the same 503 at once. The status is
+  unchanged, and a sandbox that disappears while it starts still answers 404 on the native create. The failed sandbox
+  is deleted before the answer, as before, so the logs some reasons point at cannot be read. That delete is one
+  attempt, as before: when it cannot reach the cluster the sandbox stays in the list until it is deleted or ends, and
+  it is billed if it becomes ready. A sandbox that never became ready is not billed. The SDK-compatible create already
+  named the phase and is unchanged. Unit test `TestSandboxHTTPError`; not run on a lab.
 - **Sandboxes: a create that names no template says so** (#683, refs #665,
   `internal/platform/project/registry_runtime_pins.go`). It answered 400 "template not usable"; the message now adds
   that a template name of 1 to 128 characters is required. Same status. The SDK-compatible create answers
