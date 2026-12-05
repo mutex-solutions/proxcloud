@@ -20,7 +20,8 @@ message: "Closes #n", "Fixes #n", "Resolves #n") and PARTLY fixed when one of th
 request is never commented.
 
 What it writes: one comment per issue and release, found again by a hidden marker that names the tag and the pull
-requests. A candidate only comments. A stable release comments, and closes a FIXED issue that is open. Pull requests
+requests. A candidate only comments. A stable release comments, and closes a FIXED issue that is open, unless
+somebody reopened it: GitHub closed it once and a person said the fix does not hold. Pull requests
 that an earlier stable release already announced on the issue (a fix of v0.14.1 that reaches v0.15.0 through the
 forward merge) are not announced again. Everything is read before anything is written, and an issue is commented
 before it is closed: a failed call ends the run with exit 1, and a second run finishes what is left.
@@ -232,13 +233,16 @@ def plan(repo, tag, api, root=ROOT):
                 number, _listed(issues[number]["fixed"] | issues[number]["partly"])))
             continue
         body = None if tag in before else comment_body(repo, tag, fixed, partly)
-        close = bool(stable(tag) and fixed and issue.get("state") == "open")
+        closes = bool(stable(tag) and fixed and issue.get("state") == "open")
+        # An issue is "reopened" from the day somebody reopens it until it is closed again: this run does not
+        # close it a second time, whether a merge into main or an earlier run of this release closed it first.
+        close = closes and issue.get("state_reason") != "reopened"
         if body or close:
             actions.append((number, body, close))
-        lines.append("#%d (%s): %s by %s: %s" % (
+        lines.append("#%d (%s): %s by %s: %s%s" % (
             number, issue.get("state"), "fixed" if fixed else "partly fixed", _listed(fixed | partly),
             " and ".join(filter(None, ("comment" if body else "", "close" if close else ""))) or
-            "already commented, nothing to do"))
+            "already commented, nothing to do", "; it was reopened and stays open" if closes and not close else ""))
     return lines, actions
 
 

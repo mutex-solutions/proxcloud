@@ -34,7 +34,7 @@ def git(root, *args):
 
 class FakeGitHub:
     """api(method, path, body) over the repository at `root`, `pulls` {number: {"body", "closes": [number or
-    (repository, number)]}} and `issues` {number: {"state", "comments": [{"body", "user", "author_association"}],
+    (repository, number)]}} and `issues` {number: {"state", "state_reason", "comments": [{"body", "user", "author_association"}],
     "pull_request"}}. A commit is in the pull request its subject ends with, "(#n)", and in each one whose "subject"
     is its subject; that pull request is merged with the commit as its merge commit unless "merged" or
     "merge_commit" say otherwise. `unlisted` more pull requests hold each commit and are not in the answer. A call
@@ -74,6 +74,7 @@ class FakeGitHub:
             if issue is None:
                 return None
             return {"number": int(number), "state": issue.get("state", "open"),
+                    "state_reason": issue.get("state_reason"),
                     **({"pull_request": {}} if issue.get("pull_request") else {})}
         self.writes.append((method, int(number), body))
         if method == "POST" and comments:
@@ -81,7 +82,7 @@ class FakeGitHub:
                 {"body": body["body"], "user": {"login": "github-actions[bot]"}, "author_association": "NONE"})
         elif method == "PATCH" and not comments:
             assert body == {"state": "closed", "state_reason": "completed"}, body
-            issue["state"] = body["state"]
+            issue.update(body)
         else:
             raise AssertionError((method, path))
         return {}
@@ -311,6 +312,31 @@ class CommentTests(Repository):
         code, _, err = self.run_for("v0.14.2", api)
         self.assertEqual((code, api.writes), (1, []))
         self.assertIn("commit %s is in more pull requests than were read" % elsewhere[:12], err)
+
+    def test_a_reopened_issue_is_commented_and_not_closed_again(self):
+        # A merge into main closed #101 and its reporter reopened it, because the candidate still failed: the
+        # stable release comments and leaves it open, and says so.
+        self.issues[101]["state_reason"] = "reopened"
+        code, out, _ = self.run_for("v0.14.1", self.api)
+        self.assertEqual(code, 0)
+        self.assertEqual([(method, number) for method, number, _ in self.api.writes if number in (101, 102)],
+                         [("POST", 101), ("POST", 102), ("PATCH", 102)])
+        self.assertIn("#101 (open): fixed by #11: comment; it was reopened and stays open", out)
+        self.assertEqual((self.issues[101]["state"], self.issues[102]["state"]), ("open", "closed"))
+        # #102 was closed by that run and is reopened after it: a second run for the release leaves it open.
+        self.assertEqual(self.issues[102]["state_reason"], "completed")
+        self.issues[102].update(state="open", state_reason="reopened")
+        done = list(self.api.writes)
+        code, out, _ = self.run_for("v0.14.1", self.api)
+        self.assertEqual((code, self.api.writes), (0, done))
+        self.assertIn("#102 (open): fixed by #12: already commented, nothing to do; it was reopened and stays open",
+                      out)
+        # A candidate closes nothing and says nothing about it; an issue that is only partly fixed neither.
+        self.issues[103]["state_reason"] = "reopened"
+        _, out, _ = self.run_for("v0.14.1", self.api, "--dry-run")
+        self.assertIn("#103 (open): partly fixed by #13: already commented, nothing to do\n", out)
+        _, out, _ = self.run_for("v0.14.1-rc.1", FakeGitHub(self.root, self.pulls, self.issues), "--dry-run")
+        self.assertIn("#101 (open): fixed by #11: comment\n", out)
 
     def test_a_second_run_writes_nothing(self):
         for tag in ("v0.14.1-rc.1", "v0.14.1"):

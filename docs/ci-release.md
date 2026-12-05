@@ -3112,6 +3112,11 @@ The rules of the script:
   issue, a later release does not announce it again.
 - **Only issues of this repository.** A number that is a pull request, or an issue of
   another repository, is skipped.
+- **A reopened issue is not closed again.** When somebody reopened the issue, after a
+  merge into `main` closed it or after a run for this release did, a stable release
+  writes its comment and leaves the issue open, and the job log says "it was reopened and
+  stays open". GitHub keeps an issue as reopened until it is closed again, so this also
+  holds for an issue that was reopened long before the fix: close it by hand.
 - **Reads first, writes after.** Every issue is read before the first comment is written,
   and an issue is commented before it is closed.
 
@@ -3128,8 +3133,7 @@ python3 .github/scripts/release_issue_comments.py vX.Y.Z             # comments 
 ```
 
 A run closes an open issue that already has the "Fixed in" comment of its release: it
-takes it for work a failed run left. So do not run it again for a release after one of its
-issues was reopened on purpose. `v0.14.0` and the releases before it were published
+takes it for work a failed run left. `v0.14.0` and the releases before it were published
 without this job, and their issues have no such comment.
 
 ## Current release-gate limitations
