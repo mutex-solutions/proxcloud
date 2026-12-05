@@ -3094,6 +3094,10 @@ How to write a pull request so that the release picks it up:
   not read. A commit that has none, pushed or picked onto the branch by hand, is listed in
   the job log (`commit <id>: no merged pull request, not read`) and what it names is not
   read.
+- Write the keyword before the merge. When the pull request was edited after its merge
+  and its author is not an owner, a member or a collaborator of the repository, the body
+  and the issues GitHub links to it are not read: the commit message alone is, and the
+  job log names the pull request.
 - A pull request into `main` with `Closes #n` still closes its issue at the merge, as
   GitHub always did. The issue gets the comments of the releases all the same.
 

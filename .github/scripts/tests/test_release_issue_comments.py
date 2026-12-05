@@ -37,7 +37,8 @@ class FakeGitHub:
     (repository, number)]}} and `issues` {number: {"state", "state_reason", "comments": [{"body", "user", "author_association"}],
     "pull_request"}}. A commit is in the pull request its subject ends with, "(#n)", and in each one whose "subject"
     is its subject; that pull request is merged with the commit as its merge commit unless "merged" or
-    "merge_commit" say otherwise. `unlisted` more pull requests hold each commit and are not in the answer. A call
+    "merge_commit" say otherwise; it was merged on 2026-12-01 at 10:00, last edited at "edited" (never, when missing), and
+    its author is "author" (a contributor, when missing). `unlisted` more pull requests hold each commit and are not in the answer. A call
     whose method and path match `fail` raises, as a refused or broken call does. `writes` records every write."""
 
     def __init__(self, root, pulls=None, issues=None, fail=None):
@@ -60,6 +61,9 @@ class FakeGitHub:
                                   {"number": n[1], "repository": {"nameWithOwner": n[0]}}
                                   for n in pull.get("closes", ())]
                         nodes.append({"number": number, "merged": merged, "body": pull.get("body"),
+                                      "mergedAt": "2026-12-01T10:00:00Z" if merged else None,
+                                      "lastEditedAt": pull.get("edited"),
+                                      "authorAssociation": pull.get("author", "CONTRIBUTOR"),
                                       "mergeCommit": {"oid": pull.get("merge_commit", commit)} if merged else None,
                                       "closingIssuesReferences": {"nodes": closes}})
                 answer[alias] = {"associatedPullRequests": {"totalCount": len(nodes) + self.unlisted,
@@ -312,6 +316,28 @@ class CommentTests(Repository):
         code, _, err = self.run_for("v0.14.2", api)
         self.assertEqual((code, api.writes), (1, []))
         self.assertIn("commit %s is in more pull requests than were read" % elsewhere[:12], err)
+
+    def test_a_pull_request_edited_after_its_merge_is_read_only_from_a_maintainer(self):
+        # After the candidate, the author of #11 writes two closing keywords into its body, and GitHub takes one
+        # as a closing reference: neither counts, and the reference GitHub had before (#101) goes with them. The
+        # commit message of #12 still counts. An edit before the merge, and a maintainer's edit after it, count.
+        self.assertEqual(self.run_for("v0.14.1-rc.1", self.api)[0], 0)
+        self.pulls[11].update(body="Closes #105\n\nFixes #106", closes=[101, 105], edited="2026-12-01T10:00:01Z")
+        self.pulls[12].update(body="Closes #107", edited="2026-12-02T00:00:00Z", author="NONE")
+        self.pulls[14].update(body="Closes #108", edited="2026-12-01T09:59:59Z", author="NONE")
+        self.pulls[15].update(body="Closes #110", edited="2026-12-03T00:00:00Z", author="COLLABORATOR")
+        before = len(self.api.writes)
+        code, out, _ = self.run_for("v0.14.1", self.api)
+        self.assertEqual(code, 0)
+        self.assertEqual({number for method, number, _ in self.api.writes[before:] if method == "PATCH"},
+                         {102, 108, 109, 110})
+        for number in (11, 12):
+            self.assertIn("#%d: edited after its merge by an author who is no maintainer; only its commit message "
+                          "is read\n" % number, out)
+        self.assertEqual(out.count("edited after its merge"), 2)
+        self.assertEqual({number: self.issues[number]["state"] for number in (101, 105, 106, 107)},
+                         {101: "open", 105: "open", 106: "open", 107: "open"})
+        self.assertEqual(len(self.bodies(101)), 1)  # the candidate's comment, and none of the stable release
 
     def test_a_reopened_issue_is_commented_and_not_closed_again(self):
         # A merge into main closed #101 and its reporter reopened it, because the candidate still failed: the

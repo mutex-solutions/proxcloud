@@ -13,11 +13,11 @@ reaches main through the merge commit of a release line). The previous release o
 newest earlier candidate of the same X.Y.Z, and for the first one the newest stable release that is an ancestor; of a
 stable vX.Y.Z it is the newest stable release that is an ancestor, so a final names its candidates' fixes too. GitHub
 is asked for the pull request of each such commit: the merged one whose merge commit it is. A commit that has none is
-printed and not read. An issue of this repository is FIXED when the
-pull request closes it (GitHub's closing references, or a closing keyword in the pull request body or in the commit
+printed and not read. An issue of this repository is FIXED when the pull request closes it (GitHub's closing references, or a closing keyword in the pull request body or in the commit
 message: "Closes #n", "Fixes #n", "Resolves #n") and PARTLY fixed when one of the two texts says "Refs #n" or
-"Part of #n". Code, HTML comments and the text of links in those texts are not read (prose). A number that is a pull
-request is never commented.
+"Part of #n". Code, HTML comments and the text of links in those texts are not read (prose). The body and GitHub's
+references of a pull request that was edited after its merge are read only when its author is an owner, a member or a
+collaborator; its commit message always is. A number that is a pull request is never commented.
 
 What it writes: one comment per issue and release, found again by a hidden marker that names the tag and the pull
 requests. A candidate only comments. A stable release comments, and closes a FIXED issue that is open, unless
@@ -64,7 +64,8 @@ _TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
 _QUERY = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){%s}}"
 # The pull requests of one commit. GitHub lists every pull request that holds the commit, open ones too.
 _COMMIT = ('c%d:object(oid:"%s"){... on Commit{associatedPullRequests(first:20){totalCount nodes{number merged '
-           "mergeCommit{oid} body closingIssuesReferences(first:100){nodes{number repository{nameWithOwner}}}}}}}")
+           "mergeCommit{oid} mergedAt lastEditedAt authorAssociation body "
+           "closingIssuesReferences(first:100){nodes{number repository{nameWithOwner}}}}}}}")
 
 
 def _git(root, *args):
@@ -168,10 +169,17 @@ def linked_issues(repo, messages, api):
             pull = merged[0]
             number = pull["number"]
             pulls.add(number)
-            closing = {node["number"] for node in pull["closingIssuesReferences"]["nodes"]
-                       if node["repository"]["nameWithOwner"].lower() == repo.lower()}
-            partly = set()
-            for text in (pull.get("body"), messages[commit]):
+            closing, partly, texts = set(), set(), [messages[commit]]
+            # What was reviewed is what counts. After the merge the author can still edit the body, and GitHub
+            # takes its closing references from it: both are read only when a maintainer wrote them.
+            if (pull.get("lastEditedAt") or "") > pull["mergedAt"] and pull.get("authorAssociation") not in _TRUSTED:
+                notes.append("#%d: edited after its merge by an author who is no maintainer; only its commit "
+                             "message is read" % number)
+            else:
+                texts.append(pull.get("body"))
+                closing = {node["number"] for node in pull["closingIssuesReferences"]["nodes"]
+                           if node["repository"]["nameWithOwner"].lower() == repo.lower()}
+            for text in texts:
                 closes, refers = references(text, repo)
                 closing |= closes
                 partly |= refers
