@@ -344,6 +344,14 @@ and the node of a server left naming it stops applying firewall changes. The
 check and the delete hold the lock that `ADD_SECURITY_GROUP` and a server's
 create take, so an attach and a delete at the same moment never both succeed.
 
+**Deleting a resource of one type (`?type=`).**
+`DELETE /api/v1/project/{id}/cloud/{resourceId}` deletes whatever resource the id
+names. With the optional query parameter `type` (a resource type, such as `SERVER`
+or `DNS_ZONE`) it deletes only a row of that type: a row of another type answers
+`409` (`This resource is a DATABASE_CLUSTER, not a SERVER. Nothing was deleted`)
+before anything is deleted. A `type` that is empty or not a type name in capitals
+answers `400`. Without the parameter the route is unchanged.
+
 **Outbound filter of a server (`egressPolicy`).** A server is `allow` (outbound
 traffic open, what every server is unless set otherwise) or `deny`: only what
 the outbound rules of its security groups name leaves it, plus DNS.
@@ -1676,7 +1684,7 @@ toolset:
 
 - **client tools** (`clients` realm, or a client personal access token) — read/act
   on the caller's own projects and billing: resources and costs, servers (create,
-  power actions, backups, snapshots, protection), volumes, Kubernetes clusters,
+  power actions, backups, snapshots, protection, delete), volumes, Kubernetes clusters,
   databases, DNS records, load balancers (list), floating IPs, sandboxes, invites.
   See `tools_client.go`.
 - **admin tools** (`master` realm or an Admin API `pk.sk` key) — the operator
@@ -1687,6 +1695,11 @@ full router, so authorization, DTO shapes, and audit are identical to a direct
 API call; `TestMCPToolRoutesExist` (`internal/server`) checks every tool's route
 against the router. The tool catalog is documented at `/docs/reference/mcp-server`
 in the admin console.
+
+The tools `delete_server`, `delete_volume`, `delete_kubernetes_cluster`,
+`delete_database`, `delete_dns_zone` and `delete_sandbox` send `?type=` with their
+delete, so a wrong id cannot delete a resource of another type (see "Deleting a
+resource of one type" under [Route groups](#route-groups)).
 
 ## Error model
 

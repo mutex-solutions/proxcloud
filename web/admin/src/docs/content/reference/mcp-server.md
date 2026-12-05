@@ -58,13 +58,13 @@ Both kinds of key are a pair joined with a dot, sent as a static bearer header:
 | Account and projects | `get_current_user`, `list_projects`, `get_project`, `list_project_services`, `list_organizations`, `list_org_members`, `invite_user_to_project` |
 | Billing | `get_project_billing`, `get_project_cost`, `list_billing_profiles`, `list_bills` |
 | Resources | `list_servers`, `list_volumes`, `list_networks`, `list_floating_ips`, `list_security_groups`, `list_images`, `list_load_balancers`, `get_cloud_resource` |
-| Servers | `list_flavors`, `list_public_images`, `create_server`, `server_action` (reboot, start, stop) |
-| Volumes | `create_volume` (on a server, or standalone), `delete_volume` (a detached volume) |
+| Servers | `list_flavors`, `list_public_images`, `create_server`, `server_action` (reboot, start, stop), `delete_server` (keeps its data volumes unless `deleteVolumes`) |
+| Volumes | `create_volume` (on a server, or standalone), `detach_volume`, `delete_volume` (a detached volume) |
 | Backups and snapshots | `list_backups`, `create_backup` (server or database), `restore_server_backup`, `delete_server_backup`, `list_server_snapshots`, `create_server_snapshot`, `rollback_server_snapshot`, `delete_server_snapshot` |
 | Protection | `enable_server_protection`, `disable_server_protection` |
-| Kubernetes | `list_kubernetes_clusters`, `create_kubernetes_cluster`, `get_kubeconfig`, `set_kubernetes_node_groups`, `upgrade_kubernetes_cluster` |
-| Databases | `list_databases`, `create_database` (backups through `list_backups` / `create_backup`) |
-| DNS | `list_dns_zones`, `create_dns_ownership_challenge`, `get_dns_ownership`, `verify_dns_ownership`, `cancel_dns_ownership`, `create_dns_zone`, `list_dns_records`, `set_dns_record`, `delete_dns_record` |
+| Kubernetes | `list_kubernetes_clusters`, `create_kubernetes_cluster`, `get_kubeconfig`, `set_kubernetes_node_groups`, `upgrade_kubernetes_cluster`, `delete_kubernetes_cluster` |
+| Databases | `list_databases`, `create_database` (backups through `list_backups` / `create_backup`), `delete_database` |
+| DNS | `list_dns_zones`, `create_dns_ownership_challenge`, `get_dns_ownership`, `verify_dns_ownership`, `cancel_dns_ownership`, `create_dns_zone`, `list_dns_records`, `set_dns_record`, `delete_dns_record`, `delete_dns_zone` |
 | Sandboxes | `list_sandboxes`, `list_sandbox_templates`, `create_sandbox`, `exec_in_sandbox`, `get_sandbox_logs`, `get_sandbox_access`, `set_sandbox_timeout`, `delete_sandbox` |
 | Functions | `list_functions`, `get_function`, `create_function`, `update_function`, `delete_function`, `list_function_deployments`, `rollback_function`, `function_action` (suspend, resume), `get_function_logs` |
 
@@ -74,7 +74,9 @@ For a new DNS zone, run `create_dns_ownership_challenge` with its attached provi
 
 The function tools answer only where the project's sandbox provider offers functions; elsewhere they are refused like the routes behind them. `create_function`, `update_function` and `rollback_function` take secret values and a registry password as arguments: those are write-only in the portal and never returned, but they pass through the agent's conversation. No function tool takes a GPU, a repository to build from, a public endpoint or a hostname of its own.
 
-Two tools return credentials into the agent's conversation: `get_kubeconfig` (a cluster-admin kubeconfig) and `get_sandbox_access` (the sandbox's access tokens). Sandbox API keys, deleting a project and the Kubernetes maintenance actions stay in the portal.
+`delete_server`, `delete_volume`, `delete_kubernetes_cluster`, `delete_database`, `delete_dns_zone` and `delete_sandbox` name their type to the API (`DELETE /api/v1/project/{id}/cloud/{resourceId}?type=...`), which answers `409` and deletes nothing when the id is a resource of another type. `delete_dns_zone` deletes the zone with every record left in it; creating it again needs a new ownership challenge. `detach_volume` is the `DETACH` action of a volume; no tool attaches a volume again, that is done in the portal.
+
+Two tools return credentials into the agent's conversation: `get_kubeconfig` (a cluster-admin kubeconfig) and `get_sandbox_access` (the sandbox's access tokens). Sandbox API keys, deleting a project and the Kubernetes maintenance actions stay in the portal. A resource of a type with no delete tool of its own, such as a network, a security group or a floating IP, can no longer be deleted through MCP (`delete_volume` used to take any id): delete it in the portal or through the REST route.
 
 ## The admin toolset
 
