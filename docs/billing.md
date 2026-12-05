@@ -1027,8 +1027,8 @@ the server was created, and no history record says so; correct its bills by hand
 server's or a worker's disk. A detached volume (its disk is on a holder VM, which has no server row)
 that took a reused number is not found by them: there the sign is the sync's warning above for a
 volume no one moved between pools by hand, and the row to delete is that project's row under that
-volume id. A pair with no stored UUID (a container, a config that was locked, a row from before UUIDs
-were stored) is not matched either: an unknown UUID does not prove whose disk it is, and
+volume id. A pair with no stored UUID (a row from before UUIDs were stored, or a row that holds an
+empty value) is not matched either: an unknown UUID does not prove whose disk it is, and
 [VM inventory safety](vm-inventory-safety.md) says how its owner is settled by hand.
 
 From v0.14.1 a write that finds another project's row under the id it was about to write changes

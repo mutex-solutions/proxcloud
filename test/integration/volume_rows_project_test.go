@@ -354,9 +354,9 @@ func TestVolumeRowWritesStayInTheirProject(t *testing.T) {
 }
 
 // The two queries of docs/billing.md tell a row that was written onto by the SMBIOS UUID it shares with the server
-// row of the other project. A UUID that is not stored is unknown, not shared: the sync stores "" for a config without
-// one (a container, a locked config), and "" equals "". Neither query may match such a pair, nor one whose UUIDs
-// differ (the stale row of the VM that had the number before).
+// row of the other project. A UUID that is not stored is unknown, not shared: a row can hold "" or no key at all, and
+// "" equals "". Neither query may match such a pair, nor one whose UUIDs differ (the stale row of the VM that had the
+// number before).
 func TestForeignVolumeRowQueriesNeedAKnownUUID(t *testing.T) {
 	ctx := context.Background()
 	db := freshPG(t)
