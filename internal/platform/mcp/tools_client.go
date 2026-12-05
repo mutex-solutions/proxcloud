@@ -198,7 +198,7 @@ var clientComputeTools = []toolDef{
 		params: []param{
 			projectID,
 			{name: "type", in: "body", fixed: "VOLUME"},
-			dataParam("Volume spec: {\"sizeGiB\": integer (required), \"serverId\": string (server resource id; omit for a standalone volume), \"availabilityZone\": string (node of a standalone volume, optional), \"type\": string (storage-profile slug, optional)}.", true),
+			dataParam("Volume spec: {\"sizeGiB\": integer (required, at least 1), \"name\": string (optional, at most 64 characters; a name is derived when omitted), \"serverId\": string (server resource id; omit for a standalone volume), \"availabilityZone\": string (node of a standalone volume, optional), \"type\": string (storage-profile slug, optional)}.", true),
 		},
 	},
 	{
@@ -220,13 +220,13 @@ var clientComputeTools = []toolDef{
 	// Snapshots: point-in-time states of a server's disks, kept on the server.
 	action("list_server_snapshots", "List a server's snapshots (name, description, createdAt, latest).", "LIST_SNAPSHOTS", "Server resource id."),
 	action("create_server_snapshot", "Take a snapshot of a server.", "CREATE_SNAPSHOT", "Server resource id.",
-		dataParam("{\"name\": string (required: a letter, then 2 to 40 letters, digits, dashes, underscores), \"description\": string}.", true)),
+		dataParam("{\"name\": string (required: 2 to 40 characters, a letter first, then letters, digits, dashes, underscores), \"description\": string}.", true)),
 	destructive(action("rollback_server_snapshot", "Roll a server back to one of its snapshots. Anything written since the snapshot is lost.", "ROLLBACK_SNAPSHOT",
 		"Server resource id.", dataParam("{\"name\": string} (from list_server_snapshots).", true))),
 	action("delete_server_snapshot", "Delete one snapshot of a server. Irreversible.", "DELETE_SNAPSHOT", "Server resource id.",
 		dataParam("{\"name\": string} (from list_server_snapshots).", true)),
 	// Protection: the billed "Protected" add-on (high availability across two nodes).
-	action("enable_server_protection", "Turn on the Protected add-on for a server: it fails over to another node when its node dies (billed while on). Returns {result: {available, reason, protection}}.", "ENABLE_PROTECTION", "Server resource id."),
+	action("enable_server_protection", "Turn on the Protected add-on for a server: it fails over to another node when its node dies (billed while on). Returns {result: {available, reason, protection}}; refused with 409 and the reason when the provider cannot protect servers (for example, it needs at least two nodes).", "ENABLE_PROTECTION", "Server resource id."),
 	destructive(action("disable_server_protection", "Turn off the Protected add-on for a server: it no longer fails over to another node. Returns {result: {available, reason, protection}}.", "DISABLE_PROTECTION",
 		"Server resource id.")),
 }

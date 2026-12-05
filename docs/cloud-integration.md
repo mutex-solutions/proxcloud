@@ -550,6 +550,9 @@ the same key. `network-config` is rendered from `ipconfigN` and is absent for pl
   `qm disk rescan --vmid <id>` on the node, which lists it as an unused disk of the server; the next sync
   then makes a new row for it, without the name the tenant gave it. Not tried on a lab.
   Replication's `__*` snapshots are hidden and refused.
+  A rollback or a delete that names a snapshot the server does not have answers 404, without asking Proxmox (a
+  delete used to start the task, which failed, and answered 502). A restore or a delete of a backup that is not this
+  server's answers 404 as well.
   `DELETE_SNAPSHOT` asks Proxmox up to three times when the delete task ends on `can't lock file ... got timeout`
   (v0.8.2). On the production acceptance of v0.8.0 a delete sent 4 s after a rollback had answered failed that way:
   Proxmox waits 10 s for the VM's config lock and something still held it. The rollback request already waits for the
@@ -570,7 +573,7 @@ the same key. `network-config` is rendered from `ipconfigN` and is absent for pl
 - **Backups** (`LIST_/CREATE_/RESTORE_/DELETE_BACKUP {id}`, offered when `config.backupStorage` names a shared store
   with `backup` content: NFS, CephFS or PBS): vzdump in snapshot mode, zstd, with the store's retention left out so it
   cannot remove a tenant's archive. `notes-template` stamps each archive with the project, and every action lists the
-  store and goes on only with an archive carrying this project's stamp, so a volid from elsewhere is 409. At most 7
+  store and goes on only with an archive carrying this project's stamp, so a volid from elsewhere is 404. At most 7
   per server; 409 when the store lacks room for the server's provisioned disks plus `storageHeadroomPct`. Restore runs
   in place: PVE destroys the VM's disks and rebuilds them and the config from the archive, and a running server comes
   back running. 409 up front, with nothing stopped, on a protected server, when the token lacks the privilege, when a
@@ -1255,7 +1258,49 @@ node), never started, tagged `pc-holder`, in the project pool, created on demand
 - `POST /project/{id}/cloud` with type `VOLUME` and no `serverId` creates one, placed on the node with most free space
   on the profile's storage (or `availabilityZone`).
 - Deleting a server moves its data volumes to the holder, attached and detached alike; `?deleteVolumes=true` destroys
-  them with the server. If a move fails the server is not deleted.
+  them with the server. If a move fails the server is not deleted. A kept volume gets a new volid, named after the
+  holder (`vm-<holder vmid>-disk-N`), and its `VOLUME` row follows it: same id, creation date and bill item, now
+  `available`. It keeps the name the tenant gave it; one that was never named shows the derived name, which was
+  `<server>-<slot>` and is now the disk's file name, `vm-<holder vmid>-disk-N`. A holder takes the lowest free vmid,
+  so that volid can be one a volume deleted earlier had. Before the retire, the delete marks the rows of the server's
+  data volumes as moving (see Move marks below), so a sync that runs during the delete keeps them: the task poller
+  runs one after the tasks the delete itself makes, and without the mark that sync archived the row before it could
+  follow. The row is archived and the volume gets a new one (new id, derived name), as it always did before, when
+  another move's mark is on the row (a retype or an attach of that volume is under way), when the project's disks
+  cannot be listed after the delete (asked up to six times, 2 s apart, for the volumes that can follow: a new holder
+  is listed late), or when the disk in the holder's slot has another storage or size than the row. The row does not
+  follow either when the new volid already has a row that no sync made during this delete; that row stays. Each such
+  case is logged as `pve delete: the kept volume's row does not follow it`, with the reason.
+- **Move marks.** A retype, an attach to another server and a server's delete that keeps volumes mark a `VOLUME` row
+  (`movingSince`) while its disk changes volid, so that a sync which finds the old volid gone keeps the row. None of
+  the three holds a lock the others hold when it marks.
+  - A retype and an attach answer 409 for a volume marked less than 3 hours ago (`MoveKeepFor`) and take an older
+    mark for a dead one. They mark without a condition, from the row as their request read it, and clear whatever
+    mark the row has when they end.
+  - The delete marks with the provider's seed lock held, just before the retire, and holds its marks until its
+    follow is over: through the wait for the project's holder lease, the removal of protection, the move, the stop,
+    the backup deletes, the destroy and up to 10 s of listing. It marks only a row that still has the mark it read,
+    none or one older than the 3 hours (`Repo.MarkMovingIfUnchanged`), and its clear, on every way out, a panic
+    included, removes only the mark it set.
+  - A row that follows its disk loses whatever mark it has: the rename (`ChangeExternalID`) clears it, for all three.
+  - So a retype or an attach that read the row before the delete marked it can write its own mark over the delete's
+    and clear it before the delete follows. A sync can then archive the row, and the volume gets a new row, as
+    before. No mark is left by that.
+  - The delete's follow removes a row the new volid already has only when that is this project's `VOLUME` row made
+    since the delete marked: a sync's early sighting of the same disk. Any other row there (a stale one, another
+    project's on a reused vmid) stays, and the row does not follow.
+
+  While one row of a project is marked the project is unproved at every sync: its VOLUME reconcile is refused with
+  the reason `resource move is unresolved`, and with it everything [vm-inventory-safety.md](vm-inventory-safety.md)
+  lists under "What an unproved inventory holds back", the provider's seed sweep included. The requests' own syncs
+  still add and update rows. An API process that dies between a mark and its clear leaves the mark. So does a
+  delete whose clear fails after the follow and again when the delete returns (the database refuses or cannot be
+  reached), with the process alive: each failure is logged as `pve delete: clear the move mark`. Nothing ends such a
+  mark by itself, at any age: the 3 hours end the 409, not the refusal. What ends it, and what to check before a
+  mark is removed by hand, is in
+  [vm-inventory-safety.md](vm-inventory-safety.md#a-volume-row-left-marked-as-moving).
+
+  Read from the code and run against a fake Proxmox API with PostgreSQL. Not verified on a lab.
 - Holders have no SERVER row, so no compute bill, no quota and no attach target. Their disks are normal `VOLUME` rows,
   billed and counted against `diskGb`. The scheduler ignores holders.
 - PVE reassigns a disk only within a node. A local disk therefore only attaches to a server on its node. A disk on

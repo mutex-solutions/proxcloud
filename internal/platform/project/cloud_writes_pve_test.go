@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -128,9 +129,23 @@ func TestVMNameErr(t *testing.T) {
 	}
 }
 
+// A sizeGiB of 0 or below was sent, so "is required" alone misled: the answer says what it has to be.
+func TestPVECreateVolumeSaysWhatSizeGiBHasToBe(t *testing.T) {
+	for _, data := range []map[string]any{{"sizeGiB": float64(0)}, {"sizeGiB": float64(-1)}, {}} {
+		w := httptest.NewRecorder()
+		(&Handler{}).pveCreateVolume(w, httptest.NewRequest(http.MethodPost, "/", nil), nil, &Project{ID: "p1"}, &externalservice.ExternalService{ID: "svc"}, data)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "sizeGiB is required: a whole number of at least 1") {
+			t.Errorf("%v: %d %s", data, w.Code, w.Body.String())
+		}
+	}
+}
+
 func TestPVEVolumeErr(t *testing.T) {
 	if he := pveVolumeErr(&pve.ConflictError{Msg: "Detach the volume before deleting it"}); he.Status != http.StatusConflict || he.Msg != "Detach the volume before deleting it" {
 		t.Fatalf("conflict mapped to %d %q", he.Status, he.Msg)
+	}
+	if he := pveVolumeErr(&pve.NotFoundError{Msg: "Server web has no snapshot named s1"}); he.Status != http.StatusNotFound || he.Msg != "Server web has no snapshot named s1" {
+		t.Fatalf("a missing snapshot must be 404 with its message, got %d %q", he.Status, he.Msg)
 	}
 	if he := pveVolumeErr(errors.New("pve: task failed")); he.Status != http.StatusBadGateway {
 		t.Fatalf("PVE failure mapped to %d", he.Status)
