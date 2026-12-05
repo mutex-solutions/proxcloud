@@ -501,6 +501,10 @@ func TestPruneKeepsAKeptGroupsMachineDeploymentUntilItsWorkersAreReplaced(t *tes
 			[]string{id + "-workers-pve1"}, []string{id + "-workers-pve1"}},
 		// A rolling replacement holds one worker more than the object asks for: it is not the worker pve3 still lacks.
 		{"moved, one node holds two ready workers and asks for one", []any{moved}, []map[string]any{old, md("workers", "pve2", 1, 2), md("workers", "pve3", 1, 0)}, nil, nil},
+		// The same where the values place both workers on that node: its share is 2, so only its spec.replicas says that
+		// one of its two ready workers is the old machine of the rollout, which goes when the new one has joined.
+		{"a pin dropped, the kept node is mid rollout and still asks for one", []any{group("workers", "pve2=9302", 2)},
+			[]map[string]any{md("workers", "pve1", 1, 1), md("workers", "pve2", 1, 2)}, nil, nil},
 		{"moved, a ready new object is being deleted", []any{moved}, []map[string]any{old, md("workers", "pve2", 1, 1), deleting(md("workers", "pve3", 1, 1))}, nil, nil},
 		{"moved to fewer nodes that hold the count already", []any{group("workers", "pve2=9302", 2)}, []map[string]any{md("workers", "pve1", 0, 0), md("workers", "pve2", 2, 2)},
 			[]string{id + "-workers-pve1"}, []string{id + "-workers-pve1"}},
