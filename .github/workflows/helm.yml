@@ -31,6 +31,7 @@ on:
   pull_request:
     branches:
       - main
+      - "release/**"
     paths:
       - 'deploy/charts/**'
 
@@ -124,19 +125,26 @@ jobs:
       issues: read           # issue comments
       pull-requests: read    # and pull request comments
     steps:
+      # Full history: the tag gate below asks whether the tagged commit is on origin/release/vX.Y.
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - name: Validate app release tag and compute policy
         id: policy
         env:
           GITHUB_REF_NAME: ${{ github.ref_name }}
         run: python3 .github/scripts/release_policy.py >> "$GITHUB_OUTPUT"
+      # The same gate as docker.yml's bom-verify job: a release is tagged on the release line of its version, and
+      # the BOM of the tagged commit names the tag's version.
+      - name: Release gate - the tag is on its release line and names the BOM's release
+        run: python3 .github/scripts/release_policy.py line
       # The same gate as docker.yml's bom-verify job (docs/ci-release.md). A published chart version is never
       # replaced, so a tag whose BOM fails the gate must not publish one. Anonymous pulls, before any login.
       - name: Release gate - the BOM is pinned and every pin matches the registries
         run: python3 .github/scripts/bom_verify.py --release
-      # The same gate as docker.yml's bom-verify job: no chart while the newest nightly run of test.yml is red and no
-      # triage verdict names it (docs/ci-release.md, "The nightly run").
-      - name: Release gate - the newest nightly run is green or has a triage verdict
+      # The same gate as docker.yml's bom-verify job: no chart unless a nightly run of test.yml was started by hand on
+      # the release line at the tagged commit, and while one of them is red and no triage verdict names it.
+      - name: Release gate - the nightly runs of the release line at the tagged commit are green or have a triage verdict
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/release_policy.py nightly

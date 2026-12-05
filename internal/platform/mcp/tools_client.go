@@ -75,7 +75,7 @@ var clientCoreTools = []toolDef{
 	},
 	{
 		name:   "list_project_services",
-		desc:   "List the project's cloud services (one per provider: compute, object storage, Kubernetes, databases, DNS, shares, sandboxes) with their id, kind and the catalog the create forms use: sandboxTemplates and sandboxLimits on a sandbox service, the engines on a database service, versions and flavors on a Kubernetes service. A service id is the serviceId of create_kubernetes_cluster and create_database.",
+		desc:   "List the project's cloud services (one per provider: compute, object storage, Kubernetes, databases, DNS, shares, sandboxes) with their id, kind and the catalog the create forms use: sandboxTemplates and sandboxLimits on a sandbox service, the engines on a database service, the versions on a Kubernetes service (kubernetesVersions) with, only when the provider sets them, the image variants per version (kubernetesImageVariants) and the flavors a node group may use (kubernetesFlavorIds; without that list, any id of list_flavors). A service id is the serviceId of create_kubernetes_cluster and create_database.",
 		method: "GET",
 		path:   "/api/v1/project/{id}/service",
 		params: []param{projectID},
@@ -236,7 +236,7 @@ var clientManagedTools = []toolDef{
 	listOf("list_kubernetes_clusters", "List the project's managed Kubernetes clusters with their status (refreshed on read).", "KUBERNETES_CLUSTER"),
 	{
 		name:   "create_kubernetes_cluster",
-		desc:   "Create a managed Kubernetes cluster. Versions, flavors and image variants are on the Kubernetes service in list_project_services. Its worker nodes are billed as servers; quota and GPU quota apply.",
+		desc:   "Create a managed Kubernetes cluster. The versions are on the Kubernetes service in list_project_services (kubernetesVersions), with, only when the provider sets them, the image variants per version (kubernetesImageVariants) and the flavors a node group may use (kubernetesFlavorIds); without that list a flavorId is any id of list_flavors. Its worker nodes are billed as servers; quota and GPU quota apply.",
 		method: "POST",
 		path:   "/api/v1/project/{id}/cloud",
 		params: []param{

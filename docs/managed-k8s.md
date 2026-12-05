@@ -336,8 +336,9 @@ its node group's `progress.attention`, never on `cluster.attention`**, so a clie
 attention" reads both (seen on a lab: a worker that could not join set `node_groups[0].progress.attention` after
 its 15 minutes, and the cluster had no `attention` key). Both fields are absent on a settled cluster. Attention is
 not a terminal state: it is computed again at every sync and goes away when the cluster recovers. It is evaluated
-only at a provider sync, so with the scheduler's 15-minute sync it can show up to one interval after the bound has
-passed, and on an install without the scheduler only when an operator starts a sync. The consoles show an amber **Needs attention**
+only at a provider sync, which a list of the project's clusters and a read of one cluster also run: with neither,
+and the scheduler's 15-minute sync, it can show up to one interval after the bound has passed, and on an install
+without the scheduler only when an operator starts a sync. The consoles show an amber **Needs attention**
 chip on the list and the cluster page, and read a cluster that needs attention once a minute instead of every 15 s.
 
 The source is what Cluster API and CAPMOX report on the management cluster: `Machine`
@@ -375,6 +376,20 @@ A machine that is being deleted (a scale-down, the old half of a rollout, a repl
 nor as a stall. Not covered: a control plane stuck in a later upgrade and a machine stuck in Deleting have no clock;
 ArgoCD sync errors are not read; the status sync does not read the MachineHealthChecks (the operator's Machines view
 does); the admin cluster list has no attention badge.
+
+**While a change of a node group runs.** `SET_NODE_GROUPS` writes the new groups to the cluster's Application before
+it answers, and `node_groups` is read from there: the next list of the clusters, or read of the one cluster, shows the
+new `count` and a new group at once, with `ready_replicas` behind it and, where the Machines can be read, a
+`progress`. That refresh is best effort: when the management cluster cannot be read, the cached row answers, as old
+as the last refresh or services sync, and the API log has the warning `kamaji: live cluster list refresh` (a provider
+whose configuration or kubeconfig does not load is skipped without that line). `cluster.status` does not say that
+the change runs: it is ArgoCD's, and ArgoCD calls a MachineDeployment healthy as soon as it has its Machines, so a
+scale-up or a new group can read READY while its nodes are still joining. A caller that waits for the change
+compares `ready_replicas` with `count` and waits for `progress` to go. A scale-down reads READY with the lower
+`count` at once, while Cluster API still drains and deletes the machines: nothing in the cluster's row says they are
+still there, and their server rows go at a later sync of the Proxmox provider, once the VMs are gone. A removed
+group leaves the row at once as well. The Application's sync policy prunes what the chart no longer renders; not
+verified: that the group's MachineDeployments and their workers are then removed, and when.
 
 **READY after a change of a node group.** On a production site (2026-11-18) the row read PROGRESSING for 1 min 46 s
 to 2 min 21 s after a node group had settled (ready = count, no `progress`), three times out of three. The portal
@@ -695,10 +710,12 @@ What it does not do:
 - **Local volumes at scale-down.** Removing a group's last replica on a node leaves the PersistentVolumes on that
   node's storage behind: their pods cannot start elsewhere. The order above empties a node last, the console warns
   when a group is scaled below the number of hosts it runs on, and PersistentVolumes are not read.
-- **A node dropped from the image string is pruned at once.** The Application prunes, so that node's
-  MachineDeployment and its workers are deleted when the edit syncs, not surge-first; their replacements are being
-  built on other nodes at the same time. Room for them is checked before the edit is written. Publishing a version
-  on fewer nodes than the current one therefore moves workers at each cluster's next upgrade or node group edit.
+- **A node dropped from the image string gets no surge.** The chart no longer renders that node's MachineDeployment,
+  and the Application's sync policy prunes: the MachineDeployment and its workers are to be deleted when the edit
+  syncs, not surge-first, while their replacements are being built on other nodes. Not verified: that a
+  MachineDeployment the chart no longer renders, and its workers, are removed then. Room for the replacements is
+  checked before the edit is written. Publishing a version on fewer nodes than the current one therefore asks for
+  that move at each cluster's next upgrade or node group edit.
 - **Nodes whose storage has another name.** One storage name per cluster: a node where it is not active gets no
   replica.
 - **No capacity check** for a flavor changed in place (every worker of the group is replaced where it is) or for the

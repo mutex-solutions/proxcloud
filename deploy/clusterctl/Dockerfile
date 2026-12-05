@@ -61,10 +61,12 @@ RUN set -eu; mkdir /src/kubernetes; cd /src/kubernetes; \
     grep -q "golang.org/x/net[[:space:]]$X_NET[[:space:]]" /out/kubectl.modules; \
     grep -q "golang.org/x/text[[:space:]]$X_TEXT[[:space:]]" /out/kubectl.modules
 
-# alpine:3.24.4 (the runtime base of deploy/Dockerfile), multi-platform index digest. The downloads land in a stage of
-# their own: ADD writes a downloaded file with mode 600 (and --chmod would apply to the directories it creates too),
-# so the modes are set once there and the final stage copies a readable tree in one layer.
-FROM alpine@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS fetch
+# alpine:3.25.0, multi-platform index digest. This image installs no package, so its busybox and OpenSSL are the
+# base's: 3.24.4, the newest image of 3.24, still holds busybox 1.37.0-r31 and OpenSSL 3.5.9-r0, which the Trivy gate
+# refuses. A new base is a new image version below. The downloads land in a stage of their own: ADD writes a
+# downloaded file with mode 600 (and --chmod would apply to the directories it creates too), so the modes are set
+# once there and the final stage copies a readable tree in one layer.
+FROM alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS fetch
 
 COPY --from=clusterctl /out/clusterctl /out/usr/local/bin/clusterctl
 COPY --from=kubectl /out/kubectl /out/usr/local/bin/kubectl
@@ -104,7 +106,7 @@ COPY clusterctl.yaml /out/opt/clusterctl/clusterctl.yaml
 COPY clusterctl-init.sh /out/usr/local/bin/clusterctl-init
 RUN chmod -R u=rwX,go=rX /out && chmod 755 /out/usr/local/bin/*
 
-FROM alpine@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 COPY --from=fetch /out/ /
 
 # Any non-root uid works: clusterctl and kubectl write only below HOME, and the version check would call GitHub.
@@ -125,5 +127,5 @@ ENTRYPOINT ["/usr/local/bin/clusterctl-init"]
 ARG REVISION=unknown
 LABEL org.opencontainers.image.source="https://github.com/mutex-solutions/proxcloud" \
       org.opencontainers.image.description="ProxCloud clusterctl: Cluster API providers of the platform BOM, installed from a baked local repository" \
-      org.opencontainers.image.version="v1.14.4-1" \
+      org.opencontainers.image.version="v1.14.4-2" \
       org.opencontainers.image.revision="$REVISION"

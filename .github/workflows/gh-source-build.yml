@@ -4,7 +4,7 @@ name: gh-source-build
 # CVE ignore/VEX, default template change or security-gate relaxation.
 on:
   pull_request:
-    branches: [main]
+    branches: [main, "release/**"]
     paths:
       - 'deploy/security/gh/**'
       - 'images/tests/test_gh_source_build.py'
