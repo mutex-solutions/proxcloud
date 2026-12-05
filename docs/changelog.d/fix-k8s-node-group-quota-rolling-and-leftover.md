@@ -10,11 +10,13 @@
   once. **A refusal that is new:** an edit to more workers than the count its node groups hold, and no more than the
   cluster holds as servers and reports as replicas, answers `409 Quota exceeded for <key>` when the project would
   end over a limit; `in use` in that answer leaves out the workers that are leaving. The same edit within the limits
-  passes as before, and so does an edit to no more than the node groups' count, over a limit too. One case to know:
-  the count is read from the cluster's row, which is up to 15 minutes old. While the row is older than a scale-up and
-  was read while the group held more replicas than its count, an edit to more workers than that old count, one that
-  changes nothing too, is taken for one that adds workers, and is refused if the project is over a limit by then (a
-  limit lowered since); a list of the project's clusters refreshes the row. Not changed: the workers a removed node
-  group left behind still count as the cluster's own while they exist. The server rows do not say which workers are
-  leaving, and counting those out would refuse an edit that changes nothing in the minutes after one node group took
-  the place of another.
+  passes as before, and so does an edit to no more workers than the node groups' count, than the cluster holds as
+  servers and than the replicas it last reported, over a limit too. An edit that was refused before is refused with
+  the same answer. One case to know: the count is read from the cluster's row, which is up to 15 minutes old. While
+  the row is older than a scale-up and was read while the group held more replicas than its count, an edit to more
+  workers than that old count, one that changes nothing too, is taken for one that adds workers, and is refused if
+  the project is over a limit by then (for example after a limit was lowered, or after a server was created while the
+  cluster's new workers were no servers yet); a list of the project's clusters refreshes the row. Not changed: the
+  workers a removed node group left behind still count as the cluster's own while they exist. The server rows do not
+  say which workers are leaving, and counting those out would refuse an edit that changes nothing in the minutes
+  after one node group took the place of another.

@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"cmp"
 	"context"
 	"crypto/md5"
 	"errors"
@@ -152,8 +153,10 @@ func TestNodeGroupEditQuotaCountsFromTheWorkerRows(t *testing.T) {
 	ctx := context.Background()
 	db := freshPG(t)
 	flavors := pveflavor.New(db)
-	if err := flavors.Save(ctx, &pveflavor.Flavor{Slug: "f", VCPUs: 2, RAMMb: 2048, DiskGb: 20, Active: true}); err != nil {
-		t.Fatal(err)
+	for _, f := range []*pveflavor.Flavor{{Slug: "f", VCPUs: 2, RAMMb: 2048, DiskGb: 20, Active: true}, {Slug: "g", VCPUs: 4, RAMMb: 4096, DiskGb: 20, Active: true}} {
+		if err := flavors.Save(ctx, f); err != nil {
+			t.Fatal(err)
+		}
 	}
 	rows := cloud.NewRepo(db)
 	h := project.NewHandler(project.NewService(project.NewRepo(db), nil, nil, nil, nil), nil, nil, nil, nil, nil, rows, externalservice.NewService(externalservice.NewRepo(db), nil), nil, nil, "")
@@ -180,6 +183,7 @@ func TestNodeGroupEditQuotaCountsFromTheWorkerRows(t *testing.T) {
 		row       *cloud.CloudResource
 		quota     map[string]any
 		to        int
+		flavor    string // the flavor the edit puts w on; "" = f, the one it is on
 		wantLimit string // the key the refusal names; "" = the edit passes
 	}{
 		{name: "the row still says 5 after a scale-down to 1 (5 Machines seen, 1 worker row): 1 + 8 more is over 5 servers",
@@ -317,6 +321,24 @@ func TestNodeGroupEditQuotaCountsFromTheWorkerRows(t *testing.T) {
 			seed: workers(5), row: cluster(3, 4), quota: map[string]any{"servers": 4, "diskGb": 120}, to: 4},
 		{name: "and not 3",
 			seed: workers(5), row: cluster(3, 4), quota: map[string]any{"servers": 3}, to: 4, wantLimit: "servers"},
+		// The count is read from the cluster's row. A row read during a replacement and older than a scale-up to 4 takes
+		// the same edit to 4, which changes nothing by then, for one that adds a worker: it is refused when the project
+		// is over a limit, here by a server created while the fourth worker was no server yet.
+		{name: "a count older than a scale-up: count 3, 4 Machines, 4 worker rows and 1 other server, the edit to 4 is refused at a limit of 4",
+			seed: func(p string) {
+				seedWorkers(t, rows, p, "pc-c-1-w", 100, 4, 30)
+				seedServers(t, rows, p, "web", "c-1793990000", 300, 1, 30)
+			},
+			row: cluster(3, 4), quota: map[string]any{"servers": 4}, to: 4, wantLimit: "servers"},
+		// No more than the count is not enough to ask for nothing: the workers that are no servers yet are asked for.
+		{name: "an edit to the count while a scale-up is cloning is counted as its total: count 5, 5 Machines, 3 worker rows, limit 4",
+			seed: workers(3), row: cluster(5, 5), quota: map[string]any{"servers": 4}, to: 5, wantLimit: "servers"},
+		// The check by the worker rows and the replicas runs first: an edit it refuses keeps its answer where the new
+		// rule would refuse it for an earlier key (4 servers at a limit of 3 here).
+		{name: "an edit refused for vcpus before is still refused for vcpus: 4 workers on a 4-vCPU flavor, 8 in use and 8 more, limit 10",
+			seed: workers(4), row: cluster(3, 4), quota: map[string]any{"servers": 3, "vcpus": 10}, to: 4, flavor: "g", wantLimit: "vcpus"},
+		{name: "and one refused for memory, for memory: 8192 in use and 8192 more, limit 9000",
+			seed: workers(4), row: cluster(3, 4), quota: map[string]any{"servers": 3, "ramMb": 9000}, to: 4, flavor: "g", wantLimit: "ramMb"},
 		// Not changed, and not right in every case: the workers a removed node group left behind count as the cluster's.
 		// These rows are two states that this check cannot tell apart. One: the cluster's row is older than a scale-down
 		// of w to 1, and the four others are leftovers that stand in for the workers that are gone. The other: the row is
@@ -339,7 +361,7 @@ func TestNodeGroupEditQuotaCountsFromTheWorkerRows(t *testing.T) {
 			projectID := fmt.Sprintf("p-%x", md5.Sum([]byte(c.name)))
 			c.seed(projectID)
 			err := h.KamajiCheckNodeGroups(ctx, &project.Project{ID: projectID, Quota: c.quota}, compute, d, c.row,
-				[]kamaji.NodeGroup{{Name: "w", FlavorID: "f", Count: c.to}})
+				[]kamaji.NodeGroup{{Name: "w", FlavorID: cmp.Or(c.flavor, "f"), Count: c.to}})
 			if c.wantLimit == "" {
 				if err != nil {
 					t.Errorf("the edit to %d workers was refused: %v", c.to, err)

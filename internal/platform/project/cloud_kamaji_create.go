@@ -145,7 +145,10 @@ func (h *Handler) kamajiHydrateGroups(ctx context.Context, compute *externalserv
 // nothing by the rows and prev, and still holds more than kept, asks for that difference, and the worker rows over
 // kept are taken out of the usage, since they leave: the edit is counted as what the project holds once it has
 // settled (the usage less the cluster's worker rows, plus the new groups), each worker once. An edit to no more than
-// kept asks for nothing, over a limit too.
+// kept, than the rows and than prev asks for nothing, over a limit too.
+//
+// The check by the rows and prev runs first, as it was, so what it refuses keeps its answer. The keys it asked nothing
+// for are checked after it.
 func (h *Handler) kamajiEnforceQuota(ctx context.Context, proj *Project, compute *externalservice.ExternalService, d kamaji.ClusterDefaults, clusterID string, groups, prev, kept []kamaji.NodeGroup) error {
 	if d.Shared != nil {
 		return nil
@@ -176,26 +179,45 @@ func (h *Handler) kamajiEnforceQuota(ctx context.Context, proj *Project, compute
 		return err
 	}
 	own := pveUsageOf(kamajiWorkerRows(rows, compute.ID, clusterID), compute.ID)
-	// Per key. fromRows is the new groups less the worker rows, grow the new groups less kept: their difference is the
-	// worker rows over kept.
-	var leaving pveQuotaDemand
-	ask := func(want, leaving *int, fromRows, grow int) {
-		*want = max(*want, fromRows)
-		if *want <= 0 && grow > 0 {
-			*want, *leaving = grow, grow-fromRows
+	fromRows := pveQuotaDemand{Servers: total.Servers - own.Servers, VCPUs: total.VCPUs - own.VCPUs, RAMMb: total.RAMMb - own.RAMMb, DiskGb: total.DiskGb - own.DiskGb}
+	want.Servers = max(want.Servers, fromRows.Servers)
+	want.VCPUs = max(want.VCPUs, fromRows.VCPUs)
+	want.RAMMb = max(want.RAMMb, fromRows.RAMMb)
+	want.DiskGb = max(want.DiskGb, fromRows.DiskGb)
+	// One read of the usage for both checks.
+	var used *pveQuotaDemand
+	usage := func() (pveQuotaDemand, error) {
+		if used == nil {
+			u, err := h.pveQuotaUsageOf(ctx, proj.ID, compute.ID, rows)
+			if err != nil {
+				return u, err
+			}
+			used = &u
+		}
+		return *used, nil
+	}
+	noFloating := func() (int, error) { return 0, nil }
+	if herr := checkPVEQuota(limits, want, usage, noFloating); herr != nil {
+		return herr
+	}
+	// Per key that asked for nothing. fromRows is the new groups less the worker rows, grow the new groups less kept:
+	// their difference is the worker rows over kept.
+	var more, leaving pveQuotaDemand
+	ask := func(more, leaving *int, want, fromRows, grow int) {
+		if want <= 0 && grow > 0 {
+			*more, *leaving = grow, grow-fromRows
 		}
 	}
-	ask(&want.Servers, &leaving.Servers, total.Servers-own.Servers, grow.Servers)
-	ask(&want.VCPUs, &leaving.VCPUs, total.VCPUs-own.VCPUs, grow.VCPUs)
-	ask(&want.RAMMb, &leaving.RAMMb, total.RAMMb-own.RAMMb, grow.RAMMb)
-	ask(&want.DiskGb, &leaving.DiskGb, total.DiskGb-own.DiskGb, grow.DiskGb)
-	if herr := checkPVEQuota(limits, want,
+	ask(&more.Servers, &leaving.Servers, want.Servers, fromRows.Servers, grow.Servers)
+	ask(&more.VCPUs, &leaving.VCPUs, want.VCPUs, fromRows.VCPUs, grow.VCPUs)
+	ask(&more.RAMMb, &leaving.RAMMb, want.RAMMb, fromRows.RAMMb, grow.RAMMb)
+	ask(&more.DiskGb, &leaving.DiskGb, want.DiskGb, fromRows.DiskGb, grow.DiskGb)
+	if herr := checkPVEQuota(limits, more,
 		func() (pveQuotaDemand, error) {
-			u, err := h.pveQuotaUsageOf(ctx, proj.ID, compute.ID, rows)
+			u, err := usage()
 			u.Servers, u.VCPUs, u.RAMMb, u.DiskGb = u.Servers-leaving.Servers, u.VCPUs-leaving.VCPUs, u.RAMMb-leaving.RAMMb, u.DiskGb-leaving.DiskGb
 			return u, err
-		},
-		func() (int, error) { return 0, nil }); herr != nil {
+		}, noFloating); herr != nil {
 		return herr
 	}
 	return nil
