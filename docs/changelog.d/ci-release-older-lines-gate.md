@@ -25,8 +25,9 @@
     too before its next tag, and the script does not make that merge.
 
   *Test.* Temporary Git repositories: an older branch that is not an ancestor refuses the tag and the cut, an
-  ancestor passes, a pick does not count, a tag on the older branch itself passes, no older branch passes, a shallow
-  checkout is refused. The script keeps `main`'s release value, stops on a pin both branches moved and on a
+  ancestor passes, a pick does not count, a tag on the older branch itself passes, also after the branch got more
+  commits, no older branch passes, a shallow checkout is refused.
+  The script keeps `main`'s release value, stops on a pin both branches moved and on a
   fragment already released, makes a commit with two parents after which `git log main..release/vX.Y` prints
   nothing, and pushes nothing without the flag; a squashed forward leaves the notice at N > 0. Fixtures for the
   duplicate entry in both change logs. The script was also run once on this repository without pushing: the seven

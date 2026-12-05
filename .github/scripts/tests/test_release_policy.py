@@ -484,6 +484,15 @@ class OlderLinesTests(LineRepository):
         self.publish()
         self.assertIn("origin/release/v0.13 holds 1 commit", policy.check_line("v0.14.1", self.root))
 
+    def test_a_tag_is_not_asked_about_what_its_own_branch_got_after_it(self):
+        self.switch("release/v0.14")
+        tagged = self.commit("0.14.1-rc.1")
+        self.commit(name="fix.txt")  # the branch moves on after the candidate
+        self.publish()
+        git(self.root, "checkout", "--quiet", "--detach", tagged)  # the tag's gate, run again later
+        self.assertEqual(policy.lines_ahead(self.root), [("release/v0.14", 1)])
+        self.assertIsNone(policy.check_line("v0.14.1-rc.1", self.root))
+
     def test_no_older_branch_passes_and_only_release_branches_of_origin_count(self):
         self.switch("release/v0.14")
         self.commit("0.14.1")
