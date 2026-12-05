@@ -3086,10 +3086,12 @@ How to write a pull request so that the release picks it up:
   when it fixes a part of it. An issue that the change only belongs to is named without a
   keyword (`see #n`), or the release announces it as partly fixed. The squash commit
   message is read too.
-  Text that GitHub shows as code is not read, as GitHub links no issue in it: a fenced
-  block, an indented block, a code span, `<pre>` and `<code>`. Neither is an HTML comment
-  or the text of a link. Where the script cannot tell text from code, it does not read:
-  in a list item, a line indented by four spaces after an empty line counts as code.
+  The script does not read Markdown itself: it reads both texts as GitHub renders them.
+  An issue counts where GitHub shows the number as the link of an issue of this
+  repository and the keyword is plain text directly before it, on the same line. So
+  nothing is read in code, in an HTML comment or in the text of a link, and a number that
+  is a pull request or names nothing is not read. `**Closes** #n` and `Closes **#n**` are
+  not read either: write the keyword and the number plain.
 - One closing keyword for each issue, as GitHub wants it: `Closes #1, closes #2`. `Refs`
   takes a list: `Refs #1, #2 and #3`.
 - Merge it as a pull request. The script asks GitHub for the pull request of each commit
@@ -3131,7 +3133,8 @@ The job is not part of `docker-gate` and comes after it. When it fails, the run 
 is red, and the images, the chart and the Release stay as they are. The token of the job
 can write issues and nothing else. To see what a release would write, or to finish the
 work after a failed job, run the script from a clone that has every tag
-(`git fetch origin --tags`):
+(`git fetch origin --tags`). A run takes about a second for each pull request of the
+release, because GitHub renders each commit message:
 
 ```sh
 export GITHUB_REPOSITORY=mutex-solutions/proxcloud GH_TOKEN="$(gh auth token)"

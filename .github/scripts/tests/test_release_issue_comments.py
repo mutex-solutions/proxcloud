@@ -2,17 +2,22 @@
 """release_issue_comments.py: which release is the previous one, which issues a release names, what is written to
 them, and that a failed call leaves no issue closed without its comment.
 
-Temporary git repositories and a fake GitHub API; no network. Standard library only.
+Temporary git repositories and a fake GitHub API; no network but one server on the loopback address. What the fake
+renders for a text of release_issue_comments_rendered.json is what GitHub rendered for it. Standard library only.
 """
 import contextlib
+import html
+import http.server
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -24,6 +29,8 @@ ric = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ric)
 
 REPO = "o/r"
+RENDERED = json.loads(Path(__file__).with_name("release_issue_comments_rendered.json").read_text(encoding="utf-8"))
+_REFERENCE = re.compile(r"(?:([\w.-]+/[\w.-]+)?#|https://github\.com/([\w.-]+/[\w.-]+)/issues/)([0-9]+)")
 
 
 def git(root, *args):
@@ -39,18 +46,37 @@ class FakeGitHub:
     one whose "subject" is its subject; that pull request is merged with the commit as its merge commit unless
     "merged" or "merge_commit" say otherwise; it was merged on 2026-12-01 at 10:00, last edited at "edited" (never,
     when missing), and its author is "author" (a contributor, when missing). `unlisted` more pull requests hold
-    each commit and are not in the answer. A call whose method and path match `fail` raises, as a refused or broken
-    call does. `writes` records every write."""
+    each commit and are not in the answer. A text is rendered by `render`. A call whose method and path match
+    `fail` raises, as a refused or broken call does. `writes` records every write."""
 
-    def __init__(self, root, pulls=None, issues=None, fail=None):
+    def __init__(self, root, pulls=None, issues=None, fail=None, rendered=None):
         self.root, self.pulls, self.issues, self.fail, self.writes = root, pulls or {}, issues or {}, fail, []
-        self.unlisted = 0
+        self.unlisted, self.rendered = 0, rendered or {}
+
+    def render(self, text):
+        """For a text of `rendered` {text: HTML}, alone or after the subject of a commit, that HTML. For any other
+        text its paragraphs, with the link GitHub writes for a reference to an issue or a pull request that exists."""
+        subject, _, rest = (text or "").partition("\n\n")
+        if rest in self.rendered:
+            return self.render(subject) + self.rendered[rest]
+        return self.rendered.get(text) or "".join(
+            '<p dir="auto">%s</p>\n' % _REFERENCE.sub(self.link, html.escape(part, quote=False)).replace("\n", "<br>\n")
+            for part in (text or "").split("\n\n"))
+
+    def link(self, found):
+        repo, number = found[1] or found[2] or REPO, int(found[3])
+        known = self.issues.get(number) or {}
+        if repo == REPO and not known and number not in self.pulls:
+            return found[0]  # nothing has that number: no link
+        kind = "pull" if repo == REPO and (number in self.pulls or known.get("pull_request")) else "issues"
+        return '<a class="issue-link js-issue-link" href="https://github.com/%s/%s/%d">%s</a>' % (
+            repo, kind, number, found[0])
 
     def __call__(self, method, path, body=None):
         if self.fail and self.fail[0] == method and path.endswith(self.fail[1]):
             raise RuntimeError("%s %s answered HTTP 502" % (method, path))
         if (method, path) == ("POST", "/graphql"):
-            assert body["variables"] == {"owner": "o", "name": "r"}, body
+            assert body["variables"] == {"owner": "o", "name": "r"} and " bodyHTML " in body["query"], body
             answer = {}
             for alias, commit in re.findall(r'(c[0-9]+):object\(oid:"([0-9a-f]{40})"\)', body["query"]):
                 subject = git(self.root, "log", "-1", "--format=%s", commit)
@@ -61,7 +87,7 @@ class FakeGitHub:
                         closes = [{"number": n, "repository": {"nameWithOwner": REPO}} if isinstance(n, int) else
                                   {"number": n[1], "repository": {"nameWithOwner": n[0]}}
                                   for n in pull.get("closes", ())]
-                        nodes.append({"number": number, "merged": merged, "body": pull.get("body"),
+                        nodes.append({"number": number, "merged": merged, "bodyHTML": self.render(pull.get("body")),
                                       "mergedAt": "2026-12-01T10:00:00Z" if merged else None,
                                       "lastEditedAt": pull.get("edited"),
                                       "authorAssociation": pull.get("author", "CONTRIBUTOR"),
@@ -70,6 +96,9 @@ class FakeGitHub:
                 answer[alias] = {"associatedPullRequests": {"totalCount": len(nodes) + self.unlisted,
                                                             "nodes": nodes}}
             return {"data": {"repository": answer}}
+        if (method, path) == ("POST", "/markdown"):
+            assert body == {"text": body["text"], "mode": "gfm", "context": REPO}, body
+            return self.render(body["text"])
         number, comments = re.fullmatch(r"/repos/o/r/issues/([0-9]+)(/comments(?:\?per_page=100&page=1)?)?",
                                         path).groups()
         issue = self.issues.get(int(number))
@@ -225,8 +254,10 @@ class CommentTests(Repository):
         self.pulls = {
             11: {"closes": [101, ("other/repo", 107)]},
             12: {"body": "No keyword here."},
-            # #12 is a pull request, #105 an issue of another repository, #999 does not exist.
-            13: {"body": "Refs #103, #104 and other/repo#105\n\nPart of #12. Refs #999. It did not prefix #101."},
+            # #12 is a pull request, #105 an issue of another repository, #999 does not exist: GitHub renders none
+            # of them as the link of an issue of this repository. Its closing references are still checked.
+            13: {"body": "Refs #103, #104 and other/repo#105\n\nPart of #12. Refs #999. It did not prefix #101.",
+                 "closes": [12, 999]},
             14: {}, 15: {"body": None}, 16: {},
         }
         self.issues = {number: issue() for number in (101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111)}
@@ -279,7 +310,7 @@ class CommentTests(Repository):
         self.assertEqual(self.run_for("v0.14.1", self.api)[0], 0)
         touched = {number for _, number, _ in self.api.writes}
         self.assertEqual(touched, {101, 102, 103, 104, 109})
-        # #12 is a pull request ("Part of #12"), and so is every "(#n)" of a subject; #105, #106 and #107 are
+        # #12 is a pull request, and so is every "(#n)" of a subject; #105, #106 and #107 are
         # issues of another repository; #108 is named by a commit that has no pull request; #110 is an issue named
         # as if it were a pull request: GitHub knows no pull request of that commit, so its "Closes #111" is not
         # read; #999 is nothing.
@@ -399,7 +430,8 @@ class CommentTests(Repository):
             "dry run: nothing was written"])
 
     def test_a_failed_read_ends_non_zero_before_anything_is_written(self):
-        for fail in (("POST", "/graphql"), ("GET", "/issues/109"), ("GET", "/issues/103/comments?per_page=100&page=1")):
+        for fail in (("POST", "/graphql"), ("POST", "/markdown"), ("GET", "/issues/109"),
+                     ("GET", "/issues/103/comments?per_page=100&page=1")):
             with self.subTest(fail=fail):
                 api = FakeGitHub(self.root, self.pulls, self.issues, fail)
                 code, _, err = self.run_for("v0.14.1", api)
@@ -439,56 +471,95 @@ class CommentTests(Repository):
         api.assert_not_called()
 
 
+class RenderedTests(Repository):
+    def test_code_and_the_text_of_a_link_close_nothing_at_a_stable_release(self):
+        # One pull request for each text that names #592 in code or in the text of a link, the text in its
+        # description and in its commit message. The fixture was rendered for another repository.
+        shapes = RENDERED["not_read"]
+        self.commit("chore(release): prepare v0.14.0 (#1)")
+        self.tag("v0.14.0")
+        for number, shape in enumerate(shapes, 21):
+            self.commit("fix: one text (#%d)" % number, shape["text"])
+        self.tag("v0.14.1")
+        theirs, ours = "https://github.com/%s/" % RENDERED["repository"], "https://github.com/%s/" % REPO
+        api = FakeGitHub(self.root, {number: {"body": shape["text"]} for number, shape in enumerate(shapes, 21)},
+                         {592: issue(), 593: issue(), 594: issue()},
+                         rendered={shape["text"]: shape["html"].replace(theirs, ours) for shape in shapes})
+        code, out, _ = self.run_for("v0.14.1", api)
+        self.assertEqual(code, 0)
+        self.assertIn("v0.14.1 (stable release), after v0.14.0: 30 pull requests, 2 issues named\n", out)
+        self.assertEqual([(method, number) for method, number, _ in api.writes],
+                         [("POST", 593), ("PATCH", 593), ("POST", 594)])
+        self.assertEqual(api.issues[592], issue())
+
+
 class ReferenceTests(unittest.TestCase):
-    def test_closing_keywords_are_read_as_github_reads_them_and_refs_takes_a_list(self):
-        closing, partly = ric.references(
-            "Closes #1, #2. fixes: #3 Resolved https://github.com/O/R/issues/4 closes o/r#5 fixed x/y#6\n"
-            "Refs #7, #8 and #9. Part of #10; ref #1; refs x/y#11, #12. See #13. bugfix #14. Closes 15.", REPO)
-        self.assertEqual(closing, {1, 3, 4, 5})   # "#2" follows no keyword of its own: GitHub would not close it
-        self.assertEqual(partly, {7, 8, 9, 10, 12})  # #1 is closed, x/y#11 is elsewhere, #13 and #14 name no keyword
+    def test_a_text_is_read_as_github_rendered_it(self):
+        # Closing keywords with one reference each, "Refs" with a list, and no number that GitHub shows as code, as
+        # the text of a link, as a pull request or as plain text: see the names of the fixture.
+        self.assertEqual((len(RENDERED["read"]), len(RENDERED["not_read"])), (10, 30))
+        for entry in RENDERED["read"] + RENDERED["not_read"]:
+            with self.subTest(entry["name"]):
+                self.assertEqual(ric.references(entry["html"], RENDERED["repository"]),
+                                 (set(entry["closing"]), set(entry["partly"])))
         self.assertEqual(ric.references(None, REPO), (set(), set()))
 
-    def test_code_and_html_comments_are_not_read(self):
-        # The pull request template holds "<!-- ... Link issues, e.g. Closes #123. -->": left in a body, it must
-        # close nothing. Neither does an example in code.
-        text = ("## Why\n\n<!-- The problem behind it. Link issues,\ne.g. Closes #123. -->\nCloses #1\n\n"
-                "Write `Closes #2` or `Refs #3`.\n\n```sh\ngh issue close 4  # Fixes #4\n```\n\nRefs #5\n\n"
-                "~~~\nResolves #6\n~~~\nPart of #7 <!-- Refs #8")
-        self.assertEqual(ric.references(text, REPO), ({1}, {5, 7}))
-        self.assertEqual(ric.references("Fixes #1\n```\nFixes #2\n", REPO), ({1}, set()))
-        # Every shape of code that GitHub renders without a link, and the text after it is read again.
-        shapes = {
-            "a span of two backticks": "Write ``Closes #2`` or ``` Closes #2 ``` here.",
-            "a fence of four that holds a fence of three": "````md\n```\nCloses #2\n```\nCloses #2\n````",
-            "a longer fence closes, a shorter one or another mark does not": "~~~~\n~~~\n```\nCloses #2\n~~~~~",
-            "an indented block": "Text.\n\n    Closes #2\n\n    Closes #2\n\tCloses #2",
-            "an indented block after a heading": "## How\n    Closes #2",
-            "an indented block after a table": "| a |\n|---|\n| b |\n    Closes #2",
-            "the text of a link": "[Closes #2](https://example.invalid) and ![fixes #2][image]",
-            "an indented block that holds a mark": "Text.\n\n    echo `date ``` <!-- <pre>\n    Closes #2",
-            "a pre element": "<pre>\nCloses #2\n</pre>",
-            "a pre element with a class": '<PRE lang="sh">Closes #2\n\nCloses #2</Pre >',
-            "a code element": "A <code>Closes #2</code> B",
-            "a span that holds a longer run": "` a `` Closes #2 `` b `",
-            "a fence in a quote": "> ```\n> Closes #2\n> ```",
-            "a fence with an empty line in a list": "- item\n  ```\n  Closes #2\n\n  Closes #2\n  ```",
-            "a fence in a list": "- item\n  ```sh\n  Closes #2\n  ```\n   - deeper\n     ```\n     Closes #2\n     ```",
-            "a mark inside another piece": "`<!--` and `<pre>` and <!-- ` --> and\n```\n<!--\n`\n```",
-        }
-        for name, shape in shapes.items():
-            self.assertEqual(ric.references("Closes #1\n\n%s\n\nRefs #3" % shape, REPO), ({1}, {3}), name)
-        # What is no code is read: a continuation line of a paragraph, backticks that nothing closes, a fence
-        # line indented too far to close the fence it is in (so the fence stays open and hides the rest).
-        self.assertEqual(ric.references("Text\n    closes #1 and `this\n\nFixes #2 `` and ` that", REPO),
-                         ({1, 2}, set()))
-        self.assertEqual(ric.references("```\n    ```\nCloses #1\n```\nCloses #2", REPO), ({2}, set()))
-        # A removed piece joins no keyword to a number.
-        self.assertEqual(ric.references("Closes `the issue` #1, refs <!-- x --> #2", REPO), (set(), set()))
+    def test_a_link_counts_only_where_github_writes_one(self):
+        def link(number, path="o/r/issues"):
+            return '<a class="issue-link js-issue-link" href="https://github.com/%s/%d">#%d</a>' % (
+                path, number, number)
+        for name, rendered, expected in (
+                ("the repository in other letters", "<p>Closes %s</p>" % link(1, "O/R/issues"), ({1}, set())),
+                ("another repository, a pull request, a comment of an issue",
+                 "<p>Closes %s closes %s closes %s</p>" % (
+                     link(1, "xo/r/issues"), link(2, "o/r/pull"), link(3).replace('3"', '3#issuecomment-1"')),
+                 (set(), set())),
+                ("a keyword earlier in the sentence, and one inside a word",
+                 "<p>Fixes the build and names %s, refs to %s, the href %s</p>" % (link(1), link(2), link(3)),
+                 (set(), set())),
+                ("in code", "<p><code>Closes %s</code></p>" % link(1), (set(), set())),
+                ("in a block of code", "<pre>Closes %s</pre>" % link(1), (set(), set())),
+                ("in another link", '<p><a href="https://example.invalid">Closes %s</a></p>' % link(1), (set(), set())),
+                ("after code, a block and a link, text is read again",
+                 '<p><code>x</code> Closes %s</p><pre>y</pre><p>Refs %s <a href="https://example.invalid">z</a> '
+                 'fixes %s'
+                 % (link(1), link(2), link(3)), ({1, 3}, {2})),
+                ("a tag ends a list", "<p>Refs %s<br>, %s and %s</p>" % (link(1), link(2), link(3)), (set(), {1})),
+                ("a pull request has its place in a list", "<p>Refs %s, %s</p>" % (link(1, "o/r/pull"), link(2)),
+                 (set(), {2})),
+        ):
+            self.assertEqual(ric.references(rendered, REPO), expected, name)
 
     def test_releases_sort_by_version_with_a_candidate_before_its_final(self):
         tags = ["v0.14.0", "v0.9.0", "v0.14.0-rc.2", "v0.14.0-rc.10", "v0.14.1-rc.1", "v0.13.12"]
         self.assertEqual(sorted(tags, key=ric.order),
                          ["v0.9.0", "v0.13.12", "v0.14.0-rc.2", "v0.14.0-rc.10", "v0.14.0", "v0.14.1-rc.1"])
+
+
+class GitHubCallTests(unittest.TestCase):
+    def test_the_renderer_answers_html_and_every_other_call_json(self):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                answer = ("<p>%s</p>" % asked["text"] if self.path == "/markdown" else '{"data": 1}').encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(answer)))
+                self.end_headers()
+                self.wfile.write(answer)
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        with mock.patch.dict(os.environ, {"GITHUB_API_URL": "http://127.0.0.1:%d" % server.server_port,
+                                          "GH_TOKEN": "t"}), mock.patch.object(ric.time, "sleep") as sleep:
+            self.assertEqual(ric.github("POST", "/markdown", {"text": "Closes #1 \u2013 {"}),
+                             "<p>Closes #1 \u2013 {</p>")
+            self.assertEqual(sleep.call_count, 1)  # a rendering waits like a write
+            self.assertEqual(ric.github("POST", "/graphql", {}), {"data": 1})
+            self.assertEqual(sleep.call_count, 1)
 
 
 if __name__ == "__main__":

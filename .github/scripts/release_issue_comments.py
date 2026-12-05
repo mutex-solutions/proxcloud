@@ -15,10 +15,11 @@ stable vX.Y.Z it is the newest stable release that is an ancestor, so a final na
 is asked for the pull request of each such commit: the merged one whose merge commit it is. A commit that has none is
 printed and not read. An issue of this repository is FIXED when the pull request closes it (GitHub's closing
 references, or a closing keyword in the pull request body or in the commit message: "Closes #n", "Fixes #n",
-"Resolves #n") and PARTLY fixed when one of the two texts says "Refs #n" or "Part of #n". Code, HTML comments and the
-text of links in those texts are not read (prose). The body and GitHub's references of a pull request that was edited
-after its merge are read only when its author is an owner, a member or a collaborator; its commit message always is.
-A number that is a pull request is never commented.
+"Resolves #n") and PARTLY fixed when one of the two texts says "Refs #n" or "Part of #n". Both texts are read as
+GitHub renders them, the commit message through POST /markdown, which writes nothing: a number counts where GitHub
+made it the link of an issue and the keyword is the plain text directly before it (_Rendered). The body and GitHub's
+references of a pull request that was edited after its merge are read only when its author is an owner, a member or
+a collaborator; its commit message always is. A number that is a pull request is never commented.
 
 What it writes: one comment per issue and release, found again by a hidden marker that names the tag and the pull
 requests. A candidate only comments. A stable release comments, and closes a FIXED issue that is open, unless
@@ -28,6 +29,7 @@ not announced again. Everything is read before anything is written, and an issue
 a failed call ends the run with exit 1, and a second run finishes what is left.
 """
 import argparse
+from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
@@ -43,29 +45,19 @@ import release_policy  # noqa: E402
 
 ROOT = release_policy.ROOT
 _REPO = re.compile(r"[\w.-]+/[\w.-]+")
-# One reference: #n, owner/name#n or the URL of an issue. A reference to another repository is read, to be dropped.
-_ONE = r"(?:(?:[\w.-]+/[\w.-]+)?#|https://github\.com/[\w.-]+/[\w.-]+/issues/)[0-9]+\b"
-_PARTS = re.compile(r"(?:([\w.-]+/[\w.-]+)?#|https://github\.com/([\w.-]+/[\w.-]+)/issues/)([0-9]+)")
-# GitHub's closing keywords, one reference each, as GitHub reads them. "Refs" takes a list: "Refs #1, #2 and #3".
-_CLOSING = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[ \t]+(%s)" % _ONE, re.IGNORECASE)
-_PARTLY = re.compile(r"\b(?:refs?|part[ \t]+of):?[ \t]+(%s(?:(?:,|,?[ \t]+and)?[ \t]*%s)*)" % (_ONE, _ONE),
-                     re.IGNORECASE)
-# What GitHub shows as code, or does not show, and so does not read: an HTML comment (the pull request template's
-# "e.g. Closes #123"), <pre> and <code>, the text of a link, a fenced block, an indented block (marked with a NUL by
-# prose) and a code span. These are the marks that open one.
-_OPENS = re.compile(r"""(?P<comment><!--) | <(?P<tag>pre|code)\b | (?P<link>\[[^][\n]*\](?=[(\[])) | ^\x00
-    | ^(?P<lead>[ >]*(?:(?:[-*+]|[0-9]+[.)])[ ]+)*)(?P<fence>`{3,}(?=[^`\n]*$)|~{3,})
-    | (?<!`)(?P<span>`+)""", re.MULTILINE | re.IGNORECASE | re.VERBOSE)
-# A line that is no paragraph text, so that an indented line after it is code and not its continuation: a heading, a
-# rule, a fence, a table row, the end of an HTML block.
-_BLOCK = re.compile(r" {0,3}(?:#{1,6}(?: |$)|(?:[-*_=] *){3,}$|`{3,}|~{3,}|\|)|.*(?:-->|</pre>)$", re.IGNORECASE)
+# GitHub's closing keywords, one reference each, as GitHub reads them: the text that ends directly before the link.
+# "Refs" takes a list, "Refs #1, #2 and #3": _MORE is what stands between two links of it.
+_CLOSING = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[ \t]+$", re.IGNORECASE)
+_PARTLY = re.compile(r"\b(?:refs?|part[ \t]+of):?[ \t]+$", re.IGNORECASE)
+_MORE = re.compile(r"(?:,|,?[ \t]+and)?[ \t]*")
+_HIDES = ("pre", "code", "a")
 _MARKER = re.compile(r"<!-- release-issue-comment: (\S+)((?: #[0-9]+)+) -->")
 # Whose marker counts: the workflow's own comments, and those of a person who may run the script by hand.
 _TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
 _QUERY = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){%s}}"
 # The pull requests of one commit. GitHub lists every pull request that holds the commit, open ones too.
 _COMMIT = ('c%d:object(oid:"%s"){... on Commit{associatedPullRequests(first:20){totalCount nodes{number merged '
-           "mergeCommit{oid} mergedAt lastEditedAt authorAssociation body "
+           "mergeCommit{oid} mergedAt lastEditedAt authorAssociation bodyHTML "
            "closingIssuesReferences(first:100){nodes{number repository{nameWithOwner}}}}}}}")
 
 
@@ -101,48 +93,47 @@ def commits(tag, previous, root=ROOT):
                 _git(root, "log", "-z", "--format=%H%n%B", span).split("\0") if entry.strip())
 
 
-def prose(text):
-    """`text` without what GitHub does not read (see _OPENS), in one scan from the left as GitHub reads it: a mark
-    inside another piece opens nothing. A piece left open hides the rest of the text; backticks that nothing closes
-    in their paragraph are plain text. Limit: where text and code differ only by the list they are in, it is taken
-    for code (in a list item, a line indented by four spaces after an empty line)."""
-    lines, code = [], False
-    for line in (text or "").replace("\0", "").expandtabs(4).splitlines():
-        line = line.rstrip()
-        code = line.startswith("    ") and (code or not lines or not lines[-1] or bool(_BLOCK.match(lines[-1])))
-        lines.append("\0" * code + line)
-    text, kept, at = "\n".join(lines), [], 0
-    while True:
-        found = _OPENS.search(text, at)
-        if not found:
-            return "\n".join(kept + [text[at:]])  # a new line each: a removed piece joins no keyword to a number
-        kept.append(text[at:found.start()])
-        if found["comment"]:
-            ends = "-->"
-        elif found["tag"]:
-            ends = r"</%s\s*>" % found["tag"]
-        elif found["fence"]:  # closed by the same mark, as long or longer, indented no more than three further
-            ends = r"^\x00?[ >]{0,%d}%s%s*$" % (len(found["lead"]) + 3, found["fence"], found["fence"][0])
-        elif found["span"]:   # closed by as many backticks, before the paragraph ends
-            ends = r"(?<!`)%s(?!`)|\n\n" % found["span"]
-        else:
-            ends = "" if found["link"] else "$"  # the text of a link is one piece; an indented line ends with it
-        closed = re.compile(ends, re.MULTILINE | re.IGNORECASE).search(text, found.end())
-        if found["span"] and (closed is None or closed.group() == "\n\n"):
-            at = found.end()
-        else:
-            at = closed.end() if closed else len(text)
+class _Rendered(HTMLParser):
+    """The issues of `repo` that a text names, read from GitHub's rendering of it: GitHub decides what is text. A
+    number that it took for a reference is a link of class "issue-link", to /issues/n for an issue and to /pull/n
+    for a pull request. In code, in the text of a link and for a number that names nothing it writes no such link,
+    an HTML comment is not in the rendering, and an author cannot write the link by hand (GitHub drops the class).
+    The link counts when the keyword is the text directly before it, with no tag between them but the end of a
+    <span>: GitHub puts the closing keyword of a pull request body in one."""
+
+    def __init__(self, repo):
+        super().__init__()
+        self.issue = re.compile(r"https://github\.com/%s/issues/([0-9]+)" % re.escape(repo), re.IGNORECASE)
+        self.before, self.listed, self.hidden, self.closing, self.partly = "", False, 0, set(), set()
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        link = tag == "a" and self.hidden == 0 and "issue-link" in (attrs.get("class") or "").split()
+        closes = link and _CLOSING.search(self.before)
+        refers = link and (_PARTLY.search(self.before) or self.listed and _MORE.fullmatch(self.before))
+        number = self.issue.fullmatch(attrs.get("href") or "") if closes or refers else None
+        if number:
+            (self.closing if closes else self.partly).add(int(number[1]))
+        # A link to anything else (a pull request, another repository) keeps its place in a list and is dropped.
+        self.before, self.listed = "", bool(refers)
+        if tag in _HIDES:
+            self.hidden += 1
+
+    def handle_endtag(self, tag):
+        if tag != "span":
+            self.before = ""
+        if tag in _HIDES:
+            self.hidden -= 1  # an end tag too many leaves it below 0, and the rest is not read
+
+    def handle_data(self, data):
+        self.before += data
 
 
-def references(text, repo):
-    """(issues the text closes, issues it only refers to), issues of `repo` only."""
-    text = prose(text)
-
-    def numbers(pattern):
-        return {int(number) for listed in pattern.findall(text) for other, url, number in _PARTS.findall(listed)
-                if (other or url or repo).lower() == repo.lower()}
-    closing = numbers(_CLOSING)
-    return closing, numbers(_PARTLY) - closing
+def references(rendered, repo):
+    """(issues the rendered text closes, issues it only refers to), issues of `repo` only."""
+    reader = _Rendered(repo)
+    reader.feed(rendered or "")
+    return reader.closing, reader.partly - reader.closing
 
 
 def linked_issues(repo, messages, api):
@@ -170,7 +161,8 @@ def linked_issues(repo, messages, api):
             pull = merged[0]
             number = pull["number"]
             pulls.add(number)
-            closing, partly, texts = set(), set(), [messages[commit]]
+            closing, partly = set(), set()
+            texts = [api("POST", "/markdown", {"text": messages[commit], "mode": "gfm", "context": repo})]
             # What was reviewed is what counts. After the merge the author can still edit the body, and GitHub
             # takes its closing references from it: both are read only when a maintainer wrote them.
             if (pull.get("lastEditedAt") or "") > (pull.get("mergedAt") or "") and (
@@ -178,7 +170,7 @@ def linked_issues(repo, messages, api):
                 notes.append("#%d: edited after its merge by an author who is no maintainer; only its commit "
                              "message is read" % number)
             else:
-                texts.append(pull.get("body"))
+                texts.append(pull.get("bodyHTML"))
                 closing = {node["number"] for node in pull["closingIssuesReferences"]["nodes"]
                            if node["repository"]["nameWithOwner"].lower() == repo.lower()}
             for text in texts:
@@ -274,14 +266,16 @@ def github(method, path, body=None):
                  "Authorization": "Bearer " + os.environ["GH_TOKEN"]})
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
-            answer = json.load(response)
+            answer = response.read().decode("utf-8")
     except urllib.error.HTTPError as error:
         if method == "GET" and error.code in (404, 410):
             return None
         raise RuntimeError("%s %s answered HTTP %d" % (method, path, error.code)) from None
     if method != "GET" and path != "/graphql":
-        time.sleep(1)  # GitHub asks for a second between two requests that create content
-    return answer
+        # GitHub asks for a second between two requests that create content. A rendering creates none and waits
+        # all the same: every POST counts alike against the limit of a minute.
+        time.sleep(1)
+    return answer if path == "/markdown" else json.loads(answer)  # the renderer answers the HTML itself
 
 
 def main(argv=None, api=github, root=ROOT):
