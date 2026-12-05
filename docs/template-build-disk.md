@@ -28,10 +28,10 @@ The native builder still only grows: a vendor disk larger than the size of its O
 
 ### Desktop templates: 20 GiB
 
-`debian-13-desktop` and `cachyos-desktop` are built on a 20 GiB disk, for two reasons:
+`debian-13-desktop` and `cachyos-desktop` are built on a 20 GiB disk, for the room. What the size means for a server made from them is the second point:
 
 - **Room.** The desktop packages come on top of the server image: an estimated 2.5 to 3.5 GiB for Xfce on Debian, and more for KDE Plasma. Neither slug has been built, so these are estimates; the build log prints `df -Pk /` after the desktop install, and the floor is lowered only with that number.
-- **The smallest server.** The image catalog has no minimum-memory field. Its only minimum is the disk, taken from the template, and a server is never smaller than its template. A 20 GiB template therefore keeps a desktop off the seeded `s1-small` flavor (1 GiB of memory, 10 GiB disk); `s2-medium` (2 vCPU, 2 GiB, 20 GiB) is the smallest that fits. A real minimum-memory rule would be a product change and is not part of this.
+- **The smallest disk, not the smallest server.** The image catalog has no minimum-memory field. Its only minimum is the disk, taken from the template: a create that names a root disk below 20 GiB is refused, and a server is never smaller than its template. The disk does not limit the flavor. A desktop server on the seeded `s1-small` flavor (1 vCPU, 1 GiB of memory, 10 GiB disk) is accepted: it gets the template's 20 GiB disk, 20 GiB counts against the project quota, and it runs with 1 vCPU and 1 GiB, less than a desktop is expected to need. The server create page sets the root disk to the larger of the two sizes and hides no flavor. `s2-medium` (2 vCPU, 2 GiB, 20 GiB) is the smallest seeded flavor with the memory Xfce is expected to need. A minimum memory or a flavor check per image would be a product change and is not part of this.
 
 20 GiB is the size of the templates built before 2026-11, so it is already on the sanitizer's allowlist and no export table changes. The three slugs added in 2026-12 are in no export table: they cannot be exported as public images.
 
