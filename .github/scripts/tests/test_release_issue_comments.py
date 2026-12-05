@@ -34,12 +34,13 @@ def git(root, *args):
 
 class FakeGitHub:
     """api(method, path, body) over the repository at `root`, `pulls` {number: {"body", "closes": [number or
-    (repository, number)]}} and `issues` {number: {"state", "state_reason", "comments": [{"body", "user", "author_association"}],
-    "pull_request"}}. A commit is in the pull request its subject ends with, "(#n)", and in each one whose "subject"
-    is its subject; that pull request is merged with the commit as its merge commit unless "merged" or
-    "merge_commit" say otherwise; it was merged on 2026-12-01 at 10:00, last edited at "edited" (never, when missing), and
-    its author is "author" (a contributor, when missing). `unlisted` more pull requests hold each commit and are not in the answer. A call
-    whose method and path match `fail` raises, as a refused or broken call does. `writes` records every write."""
+    (repository, number)]}} and `issues` {number: {"state", "state_reason", "pull_request", "comments": [{"body",
+    "user", "author_association"}]}}. A commit is in the pull request its subject ends with, "(#n)", and in each
+    one whose "subject" is its subject; that pull request is merged with the commit as its merge commit unless
+    "merged" or "merge_commit" say otherwise; it was merged on 2026-12-01 at 10:00, last edited at "edited" (never,
+    when missing), and its author is "author" (a contributor, when missing). `unlisted` more pull requests hold
+    each commit and are not in the answer. A call whose method and path match `fail` raises, as a refused or broken
+    call does. `writes` records every write."""
 
     def __init__(self, root, pulls=None, issues=None, fail=None):
         self.root, self.pulls, self.issues, self.fail, self.writes = root, pulls or {}, issues or {}, fail, []
@@ -478,7 +479,8 @@ class ReferenceTests(unittest.TestCase):
             self.assertEqual(ric.references("Closes #1\n\n%s\n\nRefs #3" % shape, REPO), ({1}, {3}), name)
         # What is no code is read: a continuation line of a paragraph, backticks that nothing closes, a fence
         # line indented too far to close the fence it is in (so the fence stays open and hides the rest).
-        self.assertEqual(ric.references("Text\n    closes #1 and `this\n\nFixes #2 `` and ` that", REPO), ({1, 2}, set()))
+        self.assertEqual(ric.references("Text\n    closes #1 and `this\n\nFixes #2 `` and ` that", REPO),
+                         ({1, 2}, set()))
         self.assertEqual(ric.references("```\n    ```\nCloses #1\n```\nCloses #2", REPO), ({2}, set()))
         # A removed piece joins no keyword to a number.
         self.assertEqual(ric.references("Closes `the issue` #1, refs <!-- x --> #2", REPO), (set(), set()))

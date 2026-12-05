@@ -13,18 +13,19 @@ reaches main through the merge commit of a release line). The previous release o
 newest earlier candidate of the same X.Y.Z, and for the first one the newest stable release that is an ancestor; of a
 stable vX.Y.Z it is the newest stable release that is an ancestor, so a final names its candidates' fixes too. GitHub
 is asked for the pull request of each such commit: the merged one whose merge commit it is. A commit that has none is
-printed and not read. An issue of this repository is FIXED when the pull request closes it (GitHub's closing references, or a closing keyword in the pull request body or in the commit
-message: "Closes #n", "Fixes #n", "Resolves #n") and PARTLY fixed when one of the two texts says "Refs #n" or
-"Part of #n". Code, HTML comments and the text of links in those texts are not read (prose). The body and GitHub's
-references of a pull request that was edited after its merge are read only when its author is an owner, a member or a
-collaborator; its commit message always is. A number that is a pull request is never commented.
+printed and not read. An issue of this repository is FIXED when the pull request closes it (GitHub's closing
+references, or a closing keyword in the pull request body or in the commit message: "Closes #n", "Fixes #n",
+"Resolves #n") and PARTLY fixed when one of the two texts says "Refs #n" or "Part of #n". Code, HTML comments and the
+text of links in those texts are not read (prose). The body and GitHub's references of a pull request that was edited
+after its merge are read only when its author is an owner, a member or a collaborator; its commit message always is.
+A number that is a pull request is never commented.
 
 What it writes: one comment per issue and release, found again by a hidden marker that names the tag and the pull
 requests. A candidate only comments. A stable release comments, and closes a FIXED issue that is open, unless
-somebody reopened it: GitHub closed it once and a person said the fix does not hold. Pull requests
-that an earlier stable release already announced on the issue (a fix of v0.14.1 that reaches v0.15.0 through the
-forward merge) are not announced again. Everything is read before anything is written, and an issue is commented
-before it is closed: a failed call ends the run with exit 1, and a second run finishes what is left.
+somebody reopened it: it was closed once and a person said the fix does not hold. Pull requests that an earlier
+stable release already announced on the issue (a fix of v0.14.1 that reaches v0.15.0 through the forward merge) are
+not announced again. Everything is read before anything is written, and an issue is commented before it is closed:
+a failed call ends the run with exit 1, and a second run finishes what is left.
 """
 import argparse
 import json
@@ -52,7 +53,7 @@ _PARTLY = re.compile(r"\b(?:refs?|part[ \t]+of):?[ \t]+(%s(?:(?:,|,?[ \t]+and)?[
 # What GitHub shows as code, or does not show, and so does not read: an HTML comment (the pull request template's
 # "e.g. Closes #123"), <pre> and <code>, the text of a link, a fenced block, an indented block (marked with a NUL by
 # prose) and a code span. These are the marks that open one.
-_OPENS = re.compile(r"""(?P<comment><!--) | <(?P<tag>pre|code)\b | (?P<link>\[[^]\n]*\](?=[(\[])) | ^\x00
+_OPENS = re.compile(r"""(?P<comment><!--) | <(?P<tag>pre|code)\b | (?P<link>\[[^][\n]*\](?=[(\[])) | ^\x00
     | ^(?P<lead>[ >]*(?:(?:[-*+]|[0-9]+[.)])[ ]+)*)(?P<fence>`{3,}(?=[^`\n]*$)|~{3,})
     | (?<!`)(?P<span>`+)""", re.MULTILINE | re.IGNORECASE | re.VERBOSE)
 # A line that is no paragraph text, so that an indented line after it is code and not its continuation: a heading, a
@@ -172,7 +173,8 @@ def linked_issues(repo, messages, api):
             closing, partly, texts = set(), set(), [messages[commit]]
             # What was reviewed is what counts. After the merge the author can still edit the body, and GitHub
             # takes its closing references from it: both are read only when a maintainer wrote them.
-            if (pull.get("lastEditedAt") or "") > pull["mergedAt"] and pull.get("authorAssociation") not in _TRUSTED:
+            if (pull.get("lastEditedAt") or "") > (pull.get("mergedAt") or "") and (
+                    pull.get("authorAssociation") not in _TRUSTED):
                 notes.append("#%d: edited after its merge by an author who is no maintainer; only its commit "
                              "message is read" % number)
             else:
