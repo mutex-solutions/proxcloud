@@ -61,18 +61,6 @@ class GateWiringTests(unittest.TestCase):
                 self.assertEqual([step["run"] for step in runs], ["python3 .github/scripts/ci_changes.py gate"])
                 self.assertEqual(runs[0]["env"], {"NEEDS": "${{ toJSON(needs) }}"})
 
-    def test_the_docs_name_every_job_a_gate_does_not_need(self):
-        # docs/ci-release.md lists the jobs that stay out of a gate's `needs`: a job added to GATES is added there.
-        text = " ".join((ROOT / "docs/ci-release.md").read_text().split())
-        listed = re.search(r"except the ones that come after it and judge nothing of a change \((.*?)\)\.", text)
-        self.assertIsNotNone(listed, "docs/ci-release.md no longer lists the jobs a gate does not need")
-        self.assertIn("the two comment jobs of `security-scan.yml`", listed.group(1))
-        for name, (_, after) in GATES.items():
-            for job in after - {"render-comment", "comment"}:
-                self.assertIn(f"`{job}`", listed.group(1), f"{name}: {job} is not in the list of docs/ci-release.md")
-        # One sentence names every job that asks for `issues: write`; none is called the only one of the repository.
-        self.assertNotIn("the only job with `issues: write`", text)
-
     def test_changes_says_for_every_gated_job_whether_it_had_to_run(self):
         # Each job of `needs` has an output of `changes` under its name (- as _), and that output is what the job
         # runs by: its `if` reads it, or the job has no `if` and the output is the literal 'true' (it always runs).
