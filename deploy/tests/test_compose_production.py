@@ -458,6 +458,9 @@ class ScriptDryRunTests(unittest.TestCase):
             self.assertNotIn("labels", traefik)
         for name in ("api", "web", "admin", "seed"):
             self.assertTrue(services[name]["image"].endswith(":" + values["PROXCLOUD_VERSION"]))
+        # The API starts when Keycloak answers its health check, as the realm import does.
+        for name in ("api", "keycloak-config"):
+            self.assertEqual(services[name]["depends_on"]["keycloak"]["condition"], "service_healthy")
         api = services["api"]["environment"]
         self.assertEqual(api["PROXCLOUD_SELF_UI_BASE_URL"], "https://app.cloud.example.com")
         self.assertEqual(api["AUTH_MAIN_OAUTH2_ISSUER_URI"], "https://id.cloud.example.com/realms/clients")

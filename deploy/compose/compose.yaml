@@ -220,11 +220,13 @@ services:
     # takes up to 15). Docker's default of 10 s would kill a create half way.
     stop_grace_period: 17m
     logging: *logging
-    # The API reads the realms' OIDC metadata when it starts and retries every 30 seconds until
-    # it has them. proxcloud-up.sh applies the realms first, so the first attempt succeeds.
+    # The API reads the realms' OIDC metadata when it starts and, until it has them, asks again
+    # every few seconds for two minutes and every 30 seconds after that. proxcloud-up.sh applies the
+    # realms first, so the first attempt succeeds; a plain "docker compose up -d" waits here for a
+    # healthy Keycloak. Docker does not order a restart of its own (a reboot): the retries cover it.
     depends_on:
       postgres: {condition: service_healthy}
-      keycloak: {condition: service_started}
+      keycloak: {condition: service_healthy}
     environment:
       PROXCLOUD_DB_URL: postgres://proxcloud:${PG_PASSWORD}@postgres:5432/proxcloud?sslmode=disable
       PROXCLOUD_ENCRYPTION_DEFAULT_KEY: ${ENCRYPTION_KEY:?run ./proxcloud-up.sh}

@@ -498,28 +498,13 @@ func run() error {
 	// boots, and a realm that failed discovery once would otherwise reject its
 	// tokens until a restart.
 	authn := auth.New(log)
-	go func() {
-		for {
-			realms := oidc.Discover(ctx, cfg, log)
-			ar := make([]auth.Realm, 0, len(realms))
-			missing := false
-			for _, r := range realms {
-				if r.Verifier == nil {
-					missing = true
-				}
-				ar = append(ar, auth.Realm{Name: r.Name, ClientID: r.ClientID, IssuerURI: r.IssuerURI, Verifier: r.Verifier})
-			}
-			authn.SetRealms(ar)
-			if !missing {
-				return
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(30 * time.Second):
-			}
+	go oidc.DiscoverUntilFound(ctx, cfg, log, func(realms []oidc.Realm) {
+		ar := make([]auth.Realm, 0, len(realms))
+		for _, r := range realms {
+			ar = append(ar, auth.Realm{Name: r.Name, ClientID: r.ClientID, IssuerURI: r.IssuerURI, Verifier: r.Verifier})
 		}
-	}()
+		authn.SetRealms(ar)
+	})
 	// Admin-API SigV4 verification: resolve access keys from hmac_keys. The hmac_keys
 	// collection also holds provider keys (erpCreate) that must NOT grant Admin-API / MCP access, so
 	// the lookup is a POSITIVE allowlist: purpose:"admin-api" only. Every admin-api key writer stamps

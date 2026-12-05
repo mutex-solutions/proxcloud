@@ -107,7 +107,7 @@ sequenceDiagram
     M->>PG: pgdoc.Connect (dial + ping, fatal on failure)
     M->>PG: ensure durable-job schema on writable primary
     M->>BG: start bounded durable workers (always, even scheduler off)
-    M->>BG: oidc.Discover → authn.SetRealms (per-realm verifiers)
+    M->>BG: oidc.DiscoverUntilFound → authn.SetRealms (per-realm verifiers)
     M->>Wire: build repos, services, handlers per domain
     Note over Wire: message.SeedSystemTemplates (idempotent)
     M->>Sched: registerJobs (crons + ShedLock)
@@ -128,7 +128,7 @@ Key properties of the boot, all visible in `run()`:
 - **Indexes are ensured in the background.** User/org/project/invite repos kick
   off `EnsureIndexes` on goroutines so a slow index build never blocks listen.
 - **The authenticator starts empty and fills in.** `auth.New` is wired into the
-  router immediately; realms arrive later from `oidc.Discover`. Until then,
+  router immediately; realms arrive later from `oidc.DiscoverUntilFound`. Until then,
   bearer tokens fail closed (401) — the service is always safe, never open.
 - **Cloud clients are built per provider.** The project handler receives
   factories: `projectH.SetProxmox` (`pve.NewService` from the provider's
@@ -505,7 +505,7 @@ flowchart LR
 ### Authentication & authorization (`pkg/auth`, `internal/oidc`)
 
 Three OIDC realms are configured (`Auth.Main`, `Auth.Admin`, `Auth.AdminAPI`);
-`oidc.Discover` builds a verifier per realm in the background. `auth.Enforce`
+`oidc.DiscoverUntilFound` builds a verifier per realm in the background. `auth.Enforce`
 validates the bearer JWT against each realm's verifier and populates a
 `RequestContext{sub, email, givenName, familyName, issuer, azp}`. The public
 `/admin-api/v1` surface additionally accepts **AWS SigV4** signatures verified

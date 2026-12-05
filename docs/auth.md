@@ -14,7 +14,13 @@ that provider).
 At startup the API discovers each configured realm's OIDC metadata in the
 background, so the service never blocks on an unreachable issuer. Until discovery
 succeeds a realm's verifier is `nil` and tokens for that realm are rejected `401`.
-See `internal/oidc/oidc.go` (`Discover`) and `pkg/auth/auth.go` (`SetRealms`).
+A realm that did not answer is asked again after 1, 2 and 4 seconds, then every 4
+seconds for two minutes, then after 8 and 16 seconds and every 30 seconds from
+there on (each wait up to a fifth shorter, so that replicas do not ask together).
+A realm found starts the short waits again for the ones still missing, and is not
+asked again itself. The log has one `oidc issuer discovery failed` line per realm
+and cause, not one per try, and one `oidc realm discovered` line per realm.
+See `internal/oidc/oidc.go` (`DiscoverUntilFound`) and `pkg/auth/auth.go` (`SetRealms`).
 
 Token validation enforces **issuer + signature + expiry**. The client-ID check is
 intentionally relaxed (`SkipClientIDCheck`) because public-client tokens carry
