@@ -20,7 +20,7 @@
   with no further request, by the next services sync (every 15 minutes) or list or read of the project's clusters.
   A group that left the values loses its MachineDeployments at once, as before, and only at a node group edit or an
   upgrade. No answer changes (`UPDATING`, `UPGRADING`). Nothing bounds the wait: while the replacements are not
-  ready the old workers stay, serve and are billed, and the group's `progress` says what the new ones wait for. Old
+  ready the old workers stay, serve and are billed, and the group's `progress` says what a new one waits for. Old
   and new workers are servers of the project together for that time: the usage counts them all, no request is
   refused for it at the move, and the group's `replicas` and `ready_replicas` read up to twice its `count`. The MCP
   tool `upgrade_kubernetes_cluster` and `docs/managed-k8s.md` ("A node group that is removed") say so. Checked by

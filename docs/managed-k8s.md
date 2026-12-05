@@ -398,8 +398,8 @@ group leaves the row at once as well. From v0.14.1 the portal deletes its Machin
 ([a node group that is removed](#a-node-group-that-is-removed)); up to v0.14.0 nothing deleted them, and the group's
 workers stayed. While a group moves to other Proxmox nodes (an upgrade or an edit that puts it on an image those
 nodes hold), its old workers stay until the new ones are ready, and the group's `replicas` and `ready_replicas`
-count both: they can read up to twice the `count`, and `ready_replicas` equals `count` again once the old workers
-are gone.
+count both: they can read up to twice the `count`, and `replicas` equals `count` again once the old workers are
+gone.
 
 **READY after a change of a node group.** On a production site (2026-11-18) the row read PROGRESSING for 1 min 46 s
 to 2 min 21 s after a node group had settled (ready = count, no `progress`), three times out of three. The portal
@@ -615,8 +615,11 @@ What follows from keeping the old workers:
 
 - **Nothing bounds the wait.** When the replacements never become ready (no room on the new nodes, an image that
   does not boot, a worker that does not join), the old workers stay, serve and are billed until someone acts: the
-  group's `progress` names what its new machines wait for, and [a worker that does not
-  join](#a-worker-that-does-not-join) or one more edit is the way on. The portal does not give up for the tenant.
+  group's `progress` names what a new machine waits for once that machine exists, and [a worker that does not
+  join](#a-worker-that-does-not-join) or one more edit is the way on. While no new machine exists at all (the sync
+  controller has not applied the values), the group has no `progress`: every machine it has is ready. Then only
+  `replicas` above `count`, or a look at the MachineDeployments, shows that the move is not done. The portal does
+  not give up for the tenant.
 - **Old and new workers exist together for a time**, and each is a server of the project and billed while its VM
   exists: a group of `count` workers holds up to twice that until the old ones are drained. The project's usage
   counts them all ([quota](#4-billing)): no request is refused for it at the move, another create in the project can
