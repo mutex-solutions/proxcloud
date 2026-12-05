@@ -124,9 +124,9 @@ Three checks are meant to be required on `main`, one per workflow: `security-gat
 settings of [The merge flow](#the-merge-flow) are applied, the ruleset `require-security-gate`
 requires `security-gate` alone. Each gate job runs on every pull request and merge queue run
 (`if: always()`), so its check is never left waiting, and `needs` every other job of its workflow
-except the ones that come after it and judge nothing of a change (`nightly-issue`;
-`full-scan-issue` and the two comment jobs of `security-scan.yml`; `release-issues` of
-`docker.yml`). `.github/scripts/tests/test_ci_gates.py` (job `installer`) fails
+except the ones that come after it and judge nothing of a change (`nightly-issue` and
+`forward-notice` of `test.yml`; `full-scan-issue` and the two comment jobs of `security-scan.yml`;
+`release-issues` of `docker.yml`). `.github/scripts/tests/test_ci_gates.py` (job `installer`) fails
 when a job is missing from its gate's `needs`, and when `changes` has no output under a needed
 job's name (`-` as `_`) that the job's `if` reads, or the literal `'true'` for a job that always
 runs (`rebrand-gate`, `bom-verify`). A shard of a matrix is never a required check: the gate
