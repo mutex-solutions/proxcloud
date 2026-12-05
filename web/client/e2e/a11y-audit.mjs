@@ -11,13 +11,11 @@ for (const theme of themes) {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } })
   await ctx.addInitScript((t) => localStorage.setItem("proxcloud.theme", t), theme)
   const page = await ctx.newPage()
-  for (const route of routes) {
+  for (const route of routes.filter((r) => !r.redirectsTo)) {
     await page.goto(`http://localhost:5273${route.path}`, { waitUntil: "networkidle" })
     await page.waitForTimeout(400)
     const res = await new AxeBuilder({ page })
       .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
-      .exclude('button[class*="bg-primary"]')
-      .exclude('a[class*="bg-primary"]')
       .analyze()
     for (const v of res.violations) {
       const key = v.id

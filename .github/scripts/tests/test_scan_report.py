@@ -356,7 +356,9 @@ class VexTests(unittest.TestCase):
         return db, scan
 
 
-TAR_IDS = ["CVE-2026-1402" + str(n) for n in range(34, 53) if n != 43]  # 140243 is not a tar advisory.
+NEW_TAR_IDS = ["CVE-2026-140230", "CVE-2026-140231"]  # Approved by the owner on 2026-12-03.
+# 140243 is not a tar advisory; 140232 and 140233 were never approved.
+TAR_IDS = NEW_TAR_IDS + ["CVE-2026-1402" + str(n) for n in range(34, 53) if n != 43]
 NPM_TAR = "usr/local/lib/node_modules/npm/node_modules/tar/package.json"
 NODESOURCE_NPM_TAR = "usr/lib/node_modules/npm/node_modules/tar/package.json"
 TAR_TARGETS = ["controlled-base-prototype"] + ["template/" + name for name in (
@@ -387,13 +389,47 @@ class NpmTarVexTests(unittest.TestCase):
     def test_entry_is_scoped_as_the_owner_approved_it(self):
         vex = GATE.NPM_TAR_VEX
         self.assertEqual(list(vex.vulnerabilities), TAR_IDS)
-        self.assertEqual(len(TAR_IDS), 18)
+        self.assertEqual(len(TAR_IDS), 20)
         self.assertEqual((vex.package, vex.installed, vex.purl), ("tar", "7.5.22", "pkg:npm/tar@7.5.22"))
         self.assertEqual(vex.pkg_paths, (NPM_TAR, NODESOURCE_NPM_TAR))
         self.assertEqual(list(vex.targets), TAR_TARGETS)
         self.assertEqual(vex.expires, date(2026, 12, 31))
         self.assertIn("approved by the owner on 2026-12-02", vex.summary)
+        self.assertIn("CVE-2026-140230 and CVE-2026-140231 on 2026-12-03", vex.summary)
         self.assertIn("issues/611", SCRIPT.read_text(encoding="utf-8"))
+
+    def test_ids_outside_the_list_still_block(self):
+        for identifier in ("CVE-2026-140229", "CVE-2026-140232", "CVE-2026-140233", "CVE-2026-140243",
+                           "CVE-2026-140253", "cve-2026-140230", "CVE-2026-140230 "):
+            for target in ("template/base", "controlled-base-prototype"):
+                with self.subTest(identifier=identifier, target=target):
+                    data = tar_report()
+                    data["Results"][1]["Vulnerabilities"][0]["VulnerabilityID"] = identifier
+                    self.assertBlocked(data, target)
+
+    def test_new_ids_covered_only_at_npms_path_in_a_target_image(self):
+        for target in TAR_TARGETS:
+            for path in (NPM_TAR, NODESOURCE_NPM_TAR):
+                with self.subTest(target=target, path=path):
+                    gate = self.gate(tar_report(path, NEW_TAR_IDS), target)
+                    self.assertEqual((gate.blocking, gate.tracked), ([], []))
+                    self.assertEqual([f["id"] for f in gate.vex], NEW_TAR_IDS)
+        for path in ("usr/local/lib/node_modules/npm/node_modules/pacote/node_modules/tar/package.json",
+                     "usr/local/lib/node_modules/yarn/node_modules/tar/package.json",
+                     "opt/app/node_modules/tar/package.json"):
+            with self.subTest(path=path):
+                self.assertBlocked(tar_report(path, NEW_TAR_IDS))
+        for target in ("api", "web-client", "web-admin", "sandbox-proxy", "sandbox-runtime", "sandbox-import",
+                       "template/browser", "template/desktop", None):
+            with self.subTest(target=target):
+                self.assertBlocked(tar_report(NPM_TAR, NEW_TAR_IDS), target)
+        # Not an identified image (a lockfile/filesystem report): never covered.
+        data = report()
+        data["Results"] = tar_report(NPM_TAR, NEW_TAR_IDS)["Results"][1:]
+        gate = GATE.validate_report(data, None, NOW, "template/base")
+        self.assertEqual((len(gate.blocking), gate.vex), (2, []))
+        # On the expiry day they block again.
+        self.assertBlocked(tar_report(NPM_TAR, NEW_TAR_IDS), "template/base", EXPIRY)
 
     def test_clears_exactly_npms_own_tar_in_template_and_base_targets(self):
         for target in TAR_TARGETS:

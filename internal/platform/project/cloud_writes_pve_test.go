@@ -117,7 +117,11 @@ func TestVMNameErr(t *testing.T) {
 	if herr := vmNameErr("web-1.example.org"); herr != nil {
 		t.Fatal(herr)
 	}
-	for _, name := range []string{"", "my server", "my_server", "-web"} {
+	if herr := vmNameErr("rebuild-123"); herr != nil {
+		t.Fatal(herr)
+	}
+	// The last three would put the VM where the stale build sweep destroys it (a server, or an image while it is made).
+	for _, name := range []string{"", "my server", "my_server", "-web", "pc-build-1764554400-0123456789ab", "pc-img-build-web", "pc-img-build-rebuild-1764554400-101", "rebuild-1764554400-web"} {
 		if herr := vmNameErr(name); herr == nil || herr.Status != http.StatusBadRequest {
 			t.Errorf("%q: %v", name, herr)
 		}

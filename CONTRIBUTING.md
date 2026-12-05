@@ -181,7 +181,17 @@ in `web/`.
    (`feat:`, `fix:`, `chore:`, `docs:`, …).
 3. Ensure `gofmt`, `go vet`, `go test`, and (for UI changes) `npm run lint` and
    `npm run build` all pass.
-4. Open a pull request against `main` and fill in the
+4. Write the change log entry as a file of its own, `docs/changelog.d/<slug>.md`
+   (sections `### Upgrade notes`, `### Added`, `### Changed`, `### Fixed`,
+   `### Security`, entries as they will read in `CHANGELOG.md`), and for an
+   architecture change the C4 entry as `docs/architecture/c4/changelog.d/<slug>.md`.
+   Do not edit `CHANGELOG.md` or the C4 change log: the release joins the fragments.
+   CI fails a pull request that changes the product without a fragment; tests,
+   documentation and CI (`.github/`) alone need none.
+   `python3 .github/scripts/assemble_changelog.py check`
+   lints the fragments locally. Format and rules:
+   [change log fragments](docs/ci-release.md#change-log-fragments).
+5. Open a pull request against `main` and fill in the
    [PR template](.github/pull_request_template.md). Chart-path PRs run Helm checks;
    version bumps are a review requirement, not an enforced universal CI gate.
    Releases are cut by tags, not commit prefixes: a `v*` tag publishes five images
@@ -191,7 +201,7 @@ in `web/`.
    See [CI/release operations](docs/ci-release.md) and
    [chart publishing](deploy/charts/README.md). Do not create a tag as part of a
    routine documentation or code PR.
-5. Address review feedback. A reviewer, never the author, arms the merge after the review
+6. Address review feedback. A reviewer, never the author, arms the merge after the review
    (`gh pr merge <number> --auto --squash --match-head-commit <reviewed sha>`); GitHub's merge
    queue merges it once the required checks (`security-gate`, `test-gate`, `docker-gate`) are
    green on the tree that lands. A new commit takes the arm off. Until the queue is switched on,

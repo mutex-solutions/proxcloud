@@ -135,6 +135,12 @@ func TestPVEQuotaLimits(t *testing.T) {
 	if got := pveQuotaLimits(&Project{Quota: map[string]any{"sandboxes": float64(2)}}, withDefault); got["vcpus"] != 16 {
 		t.Fatalf("sandbox-only quota must keep the provider default, got %v", got)
 	}
+	// The same trap for the security group limits: a project given only those would otherwise run with every other
+	// Proxmox key unlimited.
+	onlyGroups := map[string]any{"securityGroups": float64(20), "securityGroupRules": float64(200), "sandboxes": float64(2)}
+	if got := pveQuotaLimits(&Project{Quota: onlyGroups}, withDefault); got["vcpus"] != 16 {
+		t.Fatalf("a quota of security group limits only must keep the provider default, got %v", got)
+	}
 }
 
 // TestPVEResizeDemand: a resize charges the flavor delta INCLUDING the boot-disk

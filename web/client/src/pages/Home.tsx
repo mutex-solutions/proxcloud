@@ -5,7 +5,7 @@ import { toast } from "sonner"
 import { BookOpen, Mail, RefreshCw } from "lucide-react"
 import { apiFetch } from "@/lib/api"
 import { useAuth } from "@/lib/auth"
-import { fmtDateTime } from "@/lib/format"
+import { fmtDateTime, roleLabel } from "@/lib/format"
 import { useProjects } from "@/lib/hooks"
 import type { Organization, Project } from "@/lib/types"
 import { Button } from "@/components/ui/button"
@@ -18,6 +18,8 @@ import { Skeleton } from "@/components/ui/skeleton"
 // project yet (e.g. added to an org, awaiting a project assignment), show a waiting
 // state; otherwise walk a brand-new user through organization + project creation.
 type Invite = { token: string; projectId: string; projectName?: string; expiresAt?: string }
+// GET /organization-invites/mine: an invitation into an organization with a role.
+type OrgInvite = { token: string; organizationId: string; organizationName?: string; role?: string; expiresAt?: string }
 
 // Brand frame shared by every "/" state. This page lives outside AppShell (it is
 // the landing that decides where to send you), so it opens like Login: design-system
@@ -109,16 +111,20 @@ export function HomePage() {
     queryKey: ["my-invites"],
     queryFn: () => apiFetch<Invite[]>("/project-invites/mine"),
   })
+  const { data: orgInvites, isLoading: orgInvLoading } = useQuery({
+    queryKey: ["my-org-invites"],
+    queryFn: () => apiFetch<OrgInvite[]>("/organization-invites/mine"),
+  })
   const navigate = useNavigate()
 
   useEffect(() => {
     if (projects && projects.length > 0) navigate(`/p/${projects[0].id}/dashboard`, { replace: true })
   }, [projects, navigate])
 
-  if (isLoading || orgsLoading || invLoading) return <LoadingCard />
+  if (isLoading || orgsLoading || invLoading || orgInvLoading) return <LoadingCard />
   if (projects && projects.length > 0) return null
   // Pending invitations (logged in directly without the email link) → let them accept here.
-  if (invites && invites.length > 0) return <PendingInvites invites={invites} />
+  if (invites?.length || orgInvites?.length) return <PendingInvites invites={invites ?? []} orgInvites={orgInvites ?? []} />
   // Member of an organization but no project yet → NOT the create-org onboarding.
   if (orgs && orgs.length > 0) return <NoProjectYet orgs={orgs} />
   return <Onboarding />
@@ -126,41 +132,71 @@ export function HomePage() {
 
 // Accept a pending project invitation here (no email link needed). Accepting adds the user to
 // the project + its organization, after which the projects query repopulates and routes them in.
-function PendingInvites({ invites }: { invites: Invite[] }) {
+function PendingInvites({ invites, orgInvites }: { invites: Invite[]; orgInvites: OrgInvite[] }) {
   const qc = useQueryClient()
   const accept = useMutation({
-    mutationFn: (token: string) => apiFetch(`/project-invites/accept/${token}`, { method: "POST" }),
+    // An organization invitation goes to its own route; both add the user to the organization.
+    mutationFn: ({ token, kind }: { token: string; kind: "project" | "organization" }) =>
+      apiFetch(`/${kind}-invites/accept/${token}`, { method: "POST" }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["projects"] })
       void qc.invalidateQueries({ queryKey: ["organizations"] })
       void qc.invalidateQueries({ queryKey: ["my-invites"] })
+      void qc.invalidateQueries({ queryKey: ["my-org-invites"] })
       toast.success("Invitation accepted")
     },
     onError: (e: Error) => toast.error(e.message),
   })
+  // Nobody has to join to get past this page: an unwanted invitation, or one that can no longer be
+  // accepted, is declined here.
+  const decline = useMutation({
+    mutationFn: ({ token, kind }: { token: string; kind: "project" | "organization" }) =>
+      apiFetch(`/${kind}-invites/decline/${token}`, { method: "POST" }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["my-invites"] })
+      void qc.invalidateQueries({ queryKey: ["my-org-invites"] })
+      toast.success("Invitation declined")
+    },
+    onError: (e: Error) => toast.error(e.message),
+  })
+  const busy = accept.isPending || decline.isPending
+  const rows = [
+    ...invites.map((i) => ({ token: i.token, kind: "project" as const, name: i.projectName ?? "Project", expiresAt: i.expiresAt })),
+    ...orgInvites.map((i) => ({
+      token: i.token,
+      kind: "organization" as const,
+      name: `${i.organizationName ?? "Organization"} (organization${i.role ? `, ${roleLabel(i.role)}` : ""})`,
+      expiresAt: i.expiresAt,
+    })),
+  ]
   return (
     <BrandShell>
       <Card>
         <BrandCardHeader
           eyebrow="Invitations"
           title="Pending invitations"
-          description="You've been invited to join the following projects. Accepting adds you to the project and its organization."
+          description="You've been invited to join the following projects and organizations. Accepting a project adds you to the project and its organization."
         />
         <CardContent className="space-y-3">
-          {invites.map((inv) => (
+          {rows.map((inv) => (
             <div key={inv.token} className="flex items-center justify-between gap-3 border p-3">
               <div className="flex min-w-0 items-center gap-3">
                 <Mail className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} />
                 <div className="min-w-0">
-                  <div className="truncate text-sm font-medium">{inv.projectName ?? "Project"}</div>
+                  <div className="truncate text-sm font-medium">{inv.name}</div>
                   {inv.expiresAt ? (
                     <div className="text-xs text-muted-foreground">Expires {fmtDateTime(inv.expiresAt)}</div>
                   ) : null}
                 </div>
               </div>
-              <Button size="sm" disabled={accept.isPending} onClick={() => accept.mutate(inv.token)}>
-                {accept.isPending ? "Accepting…" : "Accept"}
-              </Button>
+              <div className="flex shrink-0 gap-2">
+                <Button size="sm" variant="outline" disabled={busy} onClick={() => decline.mutate(inv)}>
+                  Decline
+                </Button>
+                <Button size="sm" disabled={busy} onClick={() => accept.mutate(inv)}>
+                  {accept.isPending ? "Accepting…" : "Accept"}
+                </Button>
+              </div>
             </div>
           ))}
         </CardContent>

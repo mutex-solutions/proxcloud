@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-
-	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"time"
 )
 
@@ -57,12 +55,11 @@ func ChargeBillingResources(
 		if err := repo.db.LockXact(ctx, ProfileLockKey(billingProfileID)); err != nil {
 			return err
 		}
-		var issued Bill
-		found, err := repo.bills.FindOne(ctx, pgdoc.M{"billingProfileId": billingProfileID, "status": pgdoc.M{"$in": []string{string(BillStatusSent), string(BillStatusPaid)}}, "billingCycle.startDate": pgdoc.M{"$gte": cycleStart, "$lt": cycleEnd}}, &issued)
+		issued, err := repo.IssuedBill(ctx, billingProfileID, cycleStart, cycleEnd)
 		if err != nil {
 			return err
 		}
-		if found {
+		if issued != nil {
 			return ErrChargeReconciliation
 		}
 		bill, err := repo.openBill(ctx, billingProfileID, cycleStart, cycleEnd)

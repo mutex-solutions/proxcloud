@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 )
+
+var donorName = regexp.MustCompile(`^pc-img-build-rebuild-[0-9]{9,12}-101$`)
 
 // rebuildCluster fakes VM 101 on pve1 (pool tp-p1) with the given snapshots, a donor clone that gets
 // vmid 200, and records every config write. moveFails makes the disk move fail.
@@ -65,7 +68,8 @@ func rebuildRoutes(t *testing.T, qmp, snapshots string, moveFails bool, writes *
 		"GET /api2/json/cluster/nextid": func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"data":"200"}`) },
 		"POST /api2/json/nodes/pve1/qemu/9000/clone": func(w http.ResponseWriter, r *http.Request) {
 			_ = r.ParseForm()
-			if !strings.HasPrefix(r.PostForm.Get("name"), imageBuildPrefix) || r.PostForm.Get("storage") != "local-zfs" {
+			// The donor's name says when its rebuild began, so the stale sweep can take one that is left.
+			if !donorName.MatchString(r.PostForm.Get("name")) || r.PostForm.Get("storage") != "local-zfs" {
 				t.Errorf("clone form %v", r.PostForm)
 			}
 			task(w, r)
@@ -163,6 +167,32 @@ func TestRebuildServer(t *testing.T) {
 }
 
 var rebuildReq = RebuildReq{ProjectID: "p1", ServerID: "101", TemplateVMID: 9000, TemplateNode: "pve1", ImageSlug: "new"}
+
+// The donor clone of a rebuild queues on the template's clone lock as a create does: five refusals, then the rebuild
+// goes on.
+func TestRebuildWaitsForTheCloneLock(t *testing.T) {
+	shortCloneBackoff(t)
+	var writes []url.Values
+	var stopped []string
+	routes := rebuildRoutes(t, "running", `{"name":"current"}`, false, &writes, &stopped)
+	const path = "POST /api2/json/nodes/pve1/qemu/9000/clone"
+	clone := routes[path]
+	var calls atomic.Int32
+	routes[path] = func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) <= 5 {
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"errors":{"lock":"can't lock file '/var/lock/qemu-server/lock-9000.conf' - got timeout"}}`)
+			return
+		}
+		clone(w, r)
+	}
+	_, c := fakePVE(t, routes)
+	s := &Service{C: c, PoolPrefix: "tp-"}
+	gone, err := s.RebuildServer(context.Background(), rebuildReq)
+	if err != nil || gone != "local-zfs:vm-101-disk-0" || calls.Load() != 6 {
+		t.Fatalf("destroyed %q, err %v after %d clone calls: want the rebuild done once the lock frees", gone, err, calls.Load())
+	}
+}
 
 // A delete of the server, then a create that PVE gives the freed vmid, land while the donor is cloned (minutes for a
 // large image). The new VM may be another project's: the rebuild must not stop it, write its config or move a disk in.

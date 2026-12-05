@@ -17,7 +17,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
@@ -48,8 +48,8 @@ type PVEReservation struct {
 func pveReservationTTL() time.Duration { return pve.BuildingGrace() }
 
 type PVEReservationRepo struct {
-	col    *pgdoc.Store
-	ensure sync.Once
+	col   *pgdoc.Store
+	ready atomic.Bool // the tables below exist: set by the first create that made sure of them
 }
 
 func NewPVEReservationRepo(db *pgdoc.DB) *PVEReservationRepo {
@@ -131,13 +131,20 @@ func (h *Handler) reservePVEServer(ctx context.Context, proj *Project, es *exter
 		res.GPUModel, res.GPUCount = cloud.NormalizeGPUAlias(gpuModel), gpuCount
 	}
 	// The tables have to exist before the transaction: a statement that meets a missing one aborts it, where the
-	// same statement outside a transaction creates it. Once per process: the reservations, and one read of the rows.
-	h.pveReservations.ensure.Do(func() {
-		if err := h.pveReservations.col.Ensure(ctx); err != nil {
-			slog.Warn("pve quota: create the reservation table", "err", err)
+	// same statement outside a transaction creates it: the reservations, and one read of the rows. Until that has
+	// worked once in this process, every create tries it: one that failed (the database away for a moment, a create
+	// whose client left) must not leave the tables missing and every later create of the pod answering 503.
+	if !h.pveReservations.ready.Load() {
+		err := h.pveReservations.col.Ensure(ctx)
+		if err == nil {
+			_, err = h.cloud.FindAllByProjectID(ctx, proj.ID)
 		}
-		_, _ = h.cloud.FindAllByProjectID(ctx, proj.ID)
-	})
+		if err != nil {
+			slog.Warn("pve quota: create the reservation table", "err", err)
+		} else {
+			h.pveReservations.ready.Store(true)
+		}
+	}
 	db := h.pveReservations.col.DB()
 	err := db.WithTx(ctx, func(tc context.Context) error {
 		if err := db.LockXact(tc, pveQuotaLock(es.ID, proj.ID)); err != nil {

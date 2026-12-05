@@ -1,12 +1,12 @@
 # CI, template builds and release operations
 
 This page describes the checked-in workflows, not a guarantee that a release has
-already been published. As of **2026-12-03**, GHCR has public development images,
+already been published. As of **2026-12-04**, GHCR has public development images,
 the `v0.4.0-rc.1` prerelease (tag 2026-11-11, images and app chart `0.4.0-rc.1`)
 and the first stable release `v0.4.0` (tag 2026-11-12, images and app chart
 `0.4.0`), then the stable `v0.5.0` (tag 2026-11-13), the patches `v0.5.1` and `v0.5.2` and the stable `v0.6.0` (tags 2026-11-14),
 the `v0.7.0-rc.1` prerelease and the stable `v0.7.0` (tags 2026-11-15), the stable `v0.8.0` (tag 2026-11-17) and the patches `v0.8.1` and `v0.8.2` (tags 2026-11-18), and the release candidates
-`v0.9.0-rc.1` and `v0.9.0-rc.2`, prereleases, the stable `v0.9.0` and the patch `v0.9.1` (tags 2026-11-19; [Release candidates](#release-candidates)), and the first candidate of `v0.10.0`, `v0.10.0-rc.1`, a prerelease, the stable `v0.10.0` and the two candidates of `v0.10.1`, `v0.10.1-rc.1` and `v0.10.1-rc.2`, prereleases (tags 2026-11-20), and the stable `v0.10.1`, the first candidate of `v0.10.2`, `v0.10.2-rc.1`, a prerelease, the stable `v0.10.2` and the first candidate of `v0.11.0`, `v0.11.0-rc.1`, a prerelease (tags 2026-11-21), and its second candidate, `v0.11.0-rc.2`, a prerelease, and the stable `v0.11.0` (tags 2026-11-22), and the first candidate of `v0.11.1`, `v0.11.1-rc.1`, a prerelease (tag 2026-11-23), and its second and third candidates, `v0.11.1-rc.2` and `v0.11.1-rc.3`, prereleases (tags 2026-11-24), and its fourth and fifth candidates, `v0.11.1-rc.4` and `v0.11.1-rc.5`, prereleases (tags 2026-11-25), and the stable `v0.11.1` and the first candidate of `v0.12.0`, `v0.12.0-rc.1`, a prerelease (tags 2026-11-26), and its second candidate, `v0.12.0-rc.2`, a prerelease (tag 2026-11-27), and its third candidate, `v0.12.0-rc.3`, a prerelease, and the stable `v0.12.0` (tags 2026-11-29), and the first candidate of `v0.13.0`, `v0.13.0-rc.1`, a prerelease (tag 2026-11-30), and its second candidate, `v0.13.0-rc.2`, a prerelease (tag 2026-12-02), and the stable `v0.13.0` (tag 2026-12-03). Pushing the next tag runs the app image/chart publication and GitHub Release
+`v0.9.0-rc.1` and `v0.9.0-rc.2`, prereleases, the stable `v0.9.0` and the patch `v0.9.1` (tags 2026-11-19; [Release candidates](#release-candidates)), and the first candidate of `v0.10.0`, `v0.10.0-rc.1`, a prerelease, the stable `v0.10.0` and the two candidates of `v0.10.1`, `v0.10.1-rc.1` and `v0.10.1-rc.2`, prereleases (tags 2026-11-20), and the stable `v0.10.1`, the first candidate of `v0.10.2`, `v0.10.2-rc.1`, a prerelease, the stable `v0.10.2` and the first candidate of `v0.11.0`, `v0.11.0-rc.1`, a prerelease (tags 2026-11-21), and its second candidate, `v0.11.0-rc.2`, a prerelease, and the stable `v0.11.0` (tags 2026-11-22), and the first candidate of `v0.11.1`, `v0.11.1-rc.1`, a prerelease (tag 2026-11-23), and its second and third candidates, `v0.11.1-rc.2` and `v0.11.1-rc.3`, prereleases (tags 2026-11-24), and its fourth and fifth candidates, `v0.11.1-rc.4` and `v0.11.1-rc.5`, prereleases (tags 2026-11-25), and the stable `v0.11.1` and the first candidate of `v0.12.0`, `v0.12.0-rc.1`, a prerelease (tags 2026-11-26), and its second candidate, `v0.12.0-rc.2`, a prerelease (tag 2026-11-27), and its third candidate, `v0.12.0-rc.3`, a prerelease, and the stable `v0.12.0` (tags 2026-11-29), and the first candidate of `v0.13.0`, `v0.13.0-rc.1`, a prerelease (tag 2026-11-30), and its second candidate, `v0.13.0-rc.2`, a prerelease (tag 2026-12-02), and the stable `v0.13.0` (tag 2026-12-03), and the first candidate of `v0.14.0`, `v0.14.0-rc.1`, a prerelease, and the stable `v0.14.0` (tags 2026-12-04). Pushing the next tag runs the app image/chart publication and GitHub Release
 creation.
 This source change does none of those operations, and installation from released
 artifacts and later controlled PVE template canaries remain separate steps. Read
@@ -16,13 +16,13 @@ artifacts and later controlled PVE template canaries remain separate steps. Read
 
 | Workflow | Triggers | Effect / runner |
 |---|---|---|
-| `test.yml` | PRs targeting `main` (only the jobs the changed files can affect: [What runs when](#what-runs-when)); the merge queue (`merge_group`); pushes to `main`; nightly schedule | Hosted Go unit/integration tests, both SPA build/smoke tests, installer syntax/tests, credential-free Packer validation and offline image-pipeline tests, naming gates; required check `test-gate`. The nightly run loops every real-guest test 20 times ([The nightly run](#the-nightly-run)). Not triggered by release tags. |
+| `test.yml` | PRs targeting `main` (only the jobs the changed files can affect: [What runs when](#what-runs-when)); the merge queue (`merge_group`); pushes to `main`; nightly schedule, or the same nightly run started by hand (`workflow_dispatch`) | Hosted Go unit/integration tests, both SPA build/smoke tests, installer syntax/tests, credential-free Packer validation and offline image-pipeline tests, naming gates; required check `test-gate`. The nightly run loops every real-guest test 20 times ([The nightly run](#the-nightly-run)). Not triggered by release tags. |
 | `security-scan.yml` | PRs targeting `main` (only the scans the changed files can affect: [What runs when](#what-runs-when)); the merge queue (the same, for the group's changes); pushes to `main`; daily schedule; manual dispatch | Exact-head Trivy 0.76.2 scans of lockfiles, six local product images, eleven non-GPU template outputs, thirteen raw upstream bases (report-only) and a nondefault controlled-base prototype; required `security-gate` job and a PR summary comment. Nothing is pushed. Not triggered by release tags. |
 | `docker.yml` | PRs to `main`, the merge queue, `main` pushes, `v*` tags, manual dispatch | Job `bom-verify` runs first; on a tag it is the [platform BOM release gate](#platform-bom-verification-and-release-gate) and [the nightly gate](#the-nightly-run), and the builds wait for it. Required check `docker-gate`; a merge queue run builds like a PR and pushes nothing. PRs build, without pushing, those of the five images whose sources they change ([What runs when](#what-runs-when)). Image-relevant `main` pushes publish `dev-<7-char-sha>`; docs/chart-only changes can skip. Tags publish exact image tags; manual dispatch pushes `dev-<sha>` or `dev-<suffix>`. Every image is scanned with the gate of `security-scan.yml` before it is pushed ([the build cache](#the-build-cache-of-the-product-images)). Hosted runner. |
 | `helm.yml` | Chart-path PRs to `main`; app or managed-chart tags | PR lint/render only. App `v*` publishes `proxcloud`; `database-cluster-v*`, `proxmox-kamaji-cluster-v*`, `proxcloud-platform-v*` and `proxcloud-sandbox-v*` publish their independent charts. Hosted runner; no publication on ordinary merge. |
 | `charts-mirror.yml` | PRs to `main` that touch the mirror manifest, the BOM, the script or its tests; `charts-mirror-v*` tags | PR runs the script's tests and a dry run with a read-only token: every third-party chart of the BOM is fetched, verified against its pin and packaged, nothing is pushed. A tag on a commit of `main` pushes each chart version that [the chart mirror](#chart-mirror) definitely does not serve yet to `ghcr.io/mutex-solutions/charts-mirror`, does not push over a served version, and records the digests. That is a rule of the script, not of the registry; see [limits of the gate](#limits-of-the-gate). Hosted runner. |
 | `bom-verify.yml` | PRs to `main` that touch `deploy/platform/**` or the script; weekly schedule; manual dispatch | Compares every pin of the platform BOM, and of each [previous BOM](#previous-boms), with its registry by anonymous pull; on a release PR (the BOM's `release` is not `-dev`) with `--release`, the tag's gate before the tag. Never a required check (it has a `paths` filter). Read-only token, no secret, nothing is pushed. Hosted runner. |
-| `disarm.yml` | `pull_request_target` on `synchronize` (a new head of any PR) | When the PR's merge is armed (auto-merge on, or in the merge queue), disables auto-merge, takes it out of the queue and leaves one comment ([The merge flow](#the-merge-flow)). No checkout, no file of the PR runs, token `pull-requests: write` only. Hosted runner. |
+| `disarm.yml` | `pull_request` on `synchronize` (a new head of any PR) | When the PR's merge is armed (auto-merge on, or in the merge queue), disables auto-merge, takes it out of the queue and leaves one comment ([The merge flow](#the-merge-flow)). No checkout, no file of the PR runs, token `pull-requests: write` only (read-only on a fork's PR). Hosted runner. |
 | `sandbox-templates.yml` | Selected source pushes/PRs, schedule, manual dispatch | PR read-only build; trusted runs push built-in images, then `main` opens a digest-pin PR. Not cluster deployment. Hosted runner. |
 | `vm-export-tools.yml` | Tool-image recipe pushes/PRs, manual dispatch on `main` | PR builds, smokes and scans the VM export tool image with a read-only token. `main` then pushes it to GHCR under one tag it never replaces and records the digest; `capsule.py` pins one reviewed digest and the export job pulls it. Hosted runner. |
 | `clusterctl.yml` | Image-recipe PRs to `main`; `proxcloud-clusterctl-v*` tags | PR builds and scans `proxcloud-clusterctl` (clusterctl and kubectl built from the upstream source of their release tags with patched `golang.org/x/net` and `golang.org/x/text`, baked provider manifests) with a read-only token. A tag that equals the image's version label and points at a commit of `main` pushes it once to GHCR under that version, refusing an existing tag, and records the digest. Hosted runner. |
@@ -52,14 +52,12 @@ counts under both names and a deleted file under its own) and matches them again
 | Area (changed files) | `test.yml` | `docker.yml` (build, no push) | `security-scan.yml` |
 |---|---|---|---|
 | Documentation: `docs/**/*.md`, root `*.md`, `LICENSE` | `rebrand-gate` | none | none |
-| Documentation a test reads: `CHANGELOG.md` | `go-test`, `installer`, `rebrand-gate` | none | none |
+| Documentation a test reads: `CHANGELOG.md` | `installer`, `rebrand-gate` | none | none |
 | `docs/releases/**` (a release pull request) | `installer`, `go-guest`, `rebrand-gate` | none | none |
 | `docs/proxmox-permissions.md`, `docs/vm-artifact-publishing.md`, `docs/billing.md` | `go-test`, `rebrand-gate` | none | none |
 | Go: `cmd/**`, `internal/**`, `pkg/**` | `go-test`, `installer` | api, sandbox-proxy, sandbox-runtime | filesystem, api, sandbox-proxy, sandbox-runtime (and sandbox-import for `cmd/sandbox-import/**`, `internal/sandboximport/**`; `template-images` for `cmd/mcp-gateway/**`) |
-| `go.mod`, `go.sum` | `go-test`, `go-guest`, `installer` | api, sandbox-proxy, sandbox-runtime | filesystem, the four Go images, `template-images` |
-| of the Go code, the load balancer appliance: `internal/cloud/pve/lb*` (with `lbcerttest/`, `lbguesttest/`), `internal/cloud/pve/agent.go` | also `go-guest` | the same | the same |
+| `go.mod`, `go.sum` | `go-test`, `installer` | api, sandbox-proxy, sandbox-runtime | filesystem, the four Go images, `template-images` |
 | `test/**` | `go-test`, `installer` | none | filesystem |
-| of which `test/integration/lb_*`, `test/integration/images/**` | also `go-guest` | none | the same |
 | `deploy/**` (charts, Compose, cluster manifests, clusterctl, ...) | `go-test`, `installer` | none | filesystem |
 | of which `deploy/seed/**`, `deploy/platform/**`, `deploy/embed.go`, the two `argocd-health.yaml`, `deploy/Dockerfile` (and a `deploy/Dockerfile.dockerignore`) | the same | api | also api (`base-images` for the Dockerfile) |
 | of which `deploy/sandbox-*.Dockerfile` | the same | that image | also that image and `base-images` |
@@ -94,15 +92,21 @@ Rules behind the table:
   tests of the `installer` job read Go sources, Dockerfiles, workflows, `CHANGELOG.md` and
   `docs/releases/`. A test that starts reading another document must add it to `RULES`:
   `test_ci_changes.py` finds such a read in the Go tests and fails until the row exists.
-- **`go-test` in the table stands for the two Go jobs** `go-test` and `go-platform`: one output of
-  `changes` (`go_test`) selects both ([The Go test jobs](#the-go-test-jobs)).
-- **`go-guest` (the nine real-guest load balancer tests, three shards of about 13 minutes) has its
-  own output, `go_guest`.** On a pull request it runs only when the change reaches what those tests
-  drive: the appliance code (`internal/cloud/pve/lb*` and the guest agent calls of `agent.go`), the
-  tests' own files and guest images, the Go modules, or a file under `docs/releases/` (every release
-  pull request adds one). It always runs in the merge queue, on `main`, in a full run and every night
-  (20 times, [The nightly run](#the-nightly-run)). A change elsewhere that breaks a guest test is
-  therefore seen in the merge queue, before it lands, not on the pull request.
+  One exception: `TestEveryReleaseHasItsPreviousBOM` reads the release headings of
+  `CHANGELOG.md`, yet the file alone does not run `go-test`. Only a release pull request
+  edits it ([Change log fragments](#change-log-fragments)), and a release sets the BOM's
+  `release` line, which runs `go-test`.
+- **`go-test` in the table stands for the three Go jobs** `go-test`, `go-platform` and `go-guest`:
+  one output of `changes` (`go_test`) selects the first two, and on a pull request `go_guest` is set
+  whenever `go_test` is ([The Go test jobs](#the-go-test-jobs)).
+- **`go-guest` (the nine real-guest load balancer tests, three shards of about 13 minutes) runs on
+  every pull request that runs `go-test`**, and on a release pull request (a file under
+  `docs/releases/`). It always runs in the merge queue, on `main`, in a full run and every night
+  (20 times, [The nightly run](#the-nightly-run)). Running it on a pull request only for the files
+  those tests drive (the appliance code `internal/cloud/pve/lb*` and `agent.go`, the tests' own files
+  and guest images, the Go modules) waits for the owner's condition: the merge queue on, which then
+  runs every guest test before a change lands. The list stays in `ci_changes.py`
+  (`LB_GUEST_PATHS`), unused until then.
 - **`rebrand-gate` always runs**: it reads every file, documentation included, in about 10 seconds.
   `bom-verify` of `docker.yml` always runs too (off a tag: its unit tests, 5 seconds).
 - **`template-images`** builds and scans the eleven sandbox templates in about 15 minutes. On a
@@ -214,31 +218,61 @@ about 41 minutes, 30 of them the nine real-guest load balancer tests):
 
 ### The nightly run
 
-`test.yml` runs every night on `main` (`schedule`, 19:41 UTC; GitHub may start a scheduled run
-late under load). It runs every job, as a push to `main` does, and `go-guest` runs each test of its
-three shards 20 times in one `go test` (`-count=20`): about 140 runs of every guest test a week.
-That loop replaces what the guest tests on every pull request round did by chance (the stop/start
-race of v0.11.1 failed one run in 20). Its limits are its own: 320 minutes for the tests and 330
-for the job (GitHub stops a job at 6 hours); the longest shard takes about 3.5 to 4 hours today.
+`test.yml` runs every night on `main` (`schedule`, 19:41 UTC). GitHub may start a scheduled run
+late under load, or skip it: the first slot, 2026-12-03 19:41 UTC, never started, and the tag of
+v0.14.0-rc.1 waited for it. The same run can be started by hand
+([Starting the nightly run by hand](#starting-the-nightly-run-by-hand)). It runs every job, as a
+push to `main` does, and `go-guest` runs each test of its three shards 20 times in one `go test`
+(`-count=20`): about 140 runs of every guest test a week. That loop adds a sized loop to what the
+guest tests on every pull request round do by chance (the stop/start race of v0.11.1 failed one
+run in 20). Its limits are its own: 320 minutes for the tests and 330 for the job (GitHub stops a
+job at 6 hours); the longest shard takes about 3.5 to 4 hours today.
 A nightly shard that no longer fits fails, and is split like a daytime one, never shortened.
 
 - **A red night opens one issue.** When `test-gate` of a nightly run is not green, the job
   `nightly-issue` (the only job of `test.yml` with a write token, `issues: write`, no checkout)
   opens the issue `test: the nightly run of main fails` with the run's link and id, or comments
-  on it while it is open. A person closes it when the nights are green again.
+  on it while it is open. A person closes it when the nights are green again. A run started by
+  hand on another branch opens no issue.
 - **A red night refuses the next tag until a triage verdict.** `release_policy.py nightly`, a step
   of the job `bom-verify` of `docker.yml` (which every image build and the GitHub Release wait
-  for) and of the job `publish` of `helm.yml` (before the registry login), reads the newest
-  completed scheduled run of `test.yml` on `main`. The tag goes on when that run is green on its
-  first attempt. Otherwise it needs a triage verdict that names the run: a comment, on the issue
-  or on the pull request of the fix, by an owner, member or collaborator of the repository (not a
-  bot), with a line that starts `triage-verdict: <run id> ` followed by what it was and why the tag
-  may go on. Without one the step fails and nothing is published; with no completed nightly run
-  yet, it fails too.
+  for) and of the job `publish` of `helm.yml` (before the registry login), judges the completed
+  nightly runs of `test.yml` on `main` since the newest scheduled one: the newest completed
+  scheduled run and every completed run started by hand (`workflow_dispatch`) created at or after
+  it, or every run started by hand while no scheduled run has completed. A run started by hand on
+  another branch never counts. The tag goes on when that set is not empty and every run in it is
+  green on its first attempt or named by a triage verdict: a comment, on the issue or on the pull
+  request of the fix, by an owner, member or collaborator of the repository (not a bot), with a
+  line that starts `triage-verdict: <run id> ` followed by what it was and why the tag may go on.
+  Without one for each red run the step fails and nothing is published; with no completed nightly
+  run yet, it fails too, and with more runs by hand to judge than one page of the API (100) it
+  fails and asks for a look by hand.
+- **Only a newer scheduled run clears a red run.** A red run leaves the set when a newer
+  scheduled run completes; until then it needs its verdict. A run started by hand never clears a
+  red one, green or not: it only adds a run that must be green or triaged. Starting runs by hand
+  until one is green is a rerun by another name.
 - **A rerun is not a verdict.** A nightly run made green by re-running its jobs (attempt 2 or
   later) still needs a verdict. A failed test is a finding, never a rerun: the triage names the
   cause with evidence (a product defect whose fix is in the tagged commit, a test defect with its
   fix, a package mirror that did not answer and ran no test).
+
+#### Starting the nightly run by hand
+
+When a scheduled slot was skipped or is late, or the newest nightly run is older than a change it
+should have looped before a tag, a maintainer starts the same run on `main` (a red run before it
+still needs its verdict: a run started by hand never clears a red one):
+
+```sh
+gh workflow run test.yml --ref main
+gh run list --workflow test.yml --event workflow_dispatch --branch main --limit 1   # its id and state
+```
+
+It takes no inputs and runs exactly as the scheduled run: every job, `go-guest` 20 times with
+the limits of 320 and 330 minutes, and `nightly-issue` when it is red. Once it has completed it
+is judged for every tag until the next scheduled run completes; a red one needs a triage verdict
+that names its id, and a later green run by hand does not replace that verdict. A run still in
+progress does not count. Started on another branch (`--ref <branch>`), it runs the same loop for
+that branch, opens no issue and does not count for a tag.
 
 ### The guest images of the load balancer tests
 
@@ -364,26 +398,42 @@ GitHub's merge queue lands it once every required check is green on the tree tha
   otherwise turns on auto-merge, which adds it when they turn green. The writer of a change never
   arms it; nobody merges with `--admin` or bypasses the queue.
 - **A new commit takes the arm off.** `disarm.yml` runs on every new head of a pull request
-  (`pull_request_target`, `synchronize`): when the merge is armed it disables auto-merge, takes the
+  (`pull_request`, `synchronize`): when the merge is armed it disables auto-merge, takes the
   pull request out of the queue and leaves one comment. GitHub itself keeps auto-merge on after a
-  push by anyone with write access, and every agent and Dependabot has it, so without this a fix
-  pushed after the review would merge unreviewed. The reviewer arms again only after reviewing
-  the new commits. The workflow checks nothing out and runs no file of the pull request; it runs
-  as it is on `main`, so a change to it takes effect only once merged.
+  push by anyone with write access, so without this a fix pushed after the review would merge
+  unreviewed. The reviewer arms again only after reviewing the new commits. The workflow checks
+  nothing out and runs no file of the pull request. Who it covers:
+  - A pull request from a branch of this repository: its run gets the write token, so pushes by
+    maintainers and agents, the users with write access whom GitHub does not disarm, are covered.
+  - A pull request from a fork: its run gets a read-only token and cannot disarm. GitHub itself
+    disables auto-merge when a user without write access pushes. A maintainer's push to a fork's
+    branch is not covered (the run fails red if it finds the pull request armed), so a fork's pull
+    request is armed only after its last push.
+  - Dependabot: a run that Dependabot starts gets the write token too. GitHub gives it a
+    read-only token by default, and the workflow's `permissions` key raises it, as it does for the
+    security comment of `security-scan.yml` on Dependabot's pull requests. Dependabot pull requests
+    are still never armed (below).
+  - It is `pull_request`, not `pull_request_target`, because GitHub restricts
+    `pull_request_target` on public repositories by default. So a run uses `disarm.yml` as the
+    pull request has it: a pull request that changes the file is reviewed for that. A push that
+    leaves a pull request conflicting starts no `pull_request` run, but it cannot merge either, and
+    the push that resolves the conflict starts one.
 - **A red check or a removal from the queue is a finding.** When a required check fails on an
   armed pull request, or the queue removes it (a failed check on the group, a timeout, a
   conflict), it is re-armed or re-queued only after a triage verdict, as for any failed test. A
   failure of a package mirror or a registry keeps its two reruns.
 - **A held pull request** ("nothing merges before the tag" of a release in progress) is armed only
-  when its hold ends, by the step that ends it. Dependabot pull requests are never armed by
-  automation.
+  when its hold ends, by the step that ends it.
+- **Dependabot pull requests are never armed**, by anyone: their updates land through a batch
+  pull request that a maintainer or an agent opens, reviewed and armed like any other.
 - **The queue tests what lands.** Its run (`merge_group`) has every required check: `test.yml`
   runs every Go test, the guest tests included, and the other jobs the group's changes can
   affect; `security-scan.yml` scans what they can affect; `docker.yml` builds those images. A
   queue run pushes no image (the login and push steps of `docker.yml` run on `push` and
   `workflow_dispatch` only), writes no build cache (`main` only), creates no Release (tag pushes
   only), opens no issue (`full-scan-issue` needs `refs/heads/main`, a queue run's ref is
-  `refs/heads/gh-readonly-queue/main/...`; `nightly-issue` needs `schedule`) and writes no pull
+  `refs/heads/gh-readonly-queue/main/...`; `nightly-issue` needs a nightly run of
+  `refs/heads/main`) and writes no pull
   request comment (`pull_request` only). `test_ci_gates.py` reads those conditions.
 - **No merging step waits for `main`'s run any more.** `main`'s head is a tree the queue tested
   before it landed. The tag step still waits for `main`'s own runs of `test.yml`, `docker.yml`
@@ -415,7 +465,7 @@ The configured destination for app Helm publication is
 `0.4.0` stable charts).
 On an app release tag, the workflow sets chart version to the tag without `v` and
 appVersion to the full tag, matching the image tags. The release contract is app
-chart `0.13.0`, appVersion/image tag and installer BOM `v0.13.0`, platform BOM `release: 0.13.0`, and the same tag as
+chart `0.14.0`, appVersion/image tag and installer BOM `v0.14.0`, platform BOM `release: 0.14.0`, and the same tag as
 `DEFAULT_VERSION` of the Docker Compose install (`deploy/compose/proxcloud-up.sh`).
 Keep `images.build: true` until the exact chart and images are published and
 verified; use `false` explicitly for released-artifact evaluation after that.
@@ -672,6 +722,14 @@ so `main` could not be tagged until the next release commit dropped `-dev`: the 
 `v0.13.0` sets the release to `0.13.0` (checked on 2026-12-03 on that commit: `--release` prints
 `all pins match`, on the BOM and on the twenty-nine previous BOMs). The pull request after that tag
 set the BOM on `main` to `0.14.0-dev` and added `deploy/platform/previous/0.13.0.yaml`, so `main`
+could not be tagged until the next release commit dropped `-dev`: the commit of the candidate
+`v0.14.0-rc.1` sets the release to `0.14.0-rc.1` (checked on 2026-12-04 on that commit: `--release`
+prints `all pins match`, on the BOM and on the thirty previous BOMs). The pull request after that
+tag set the BOM on `main` to `0.14.0-dev` again and added `deploy/platform/previous/0.14.0-rc.1.yaml`,
+so `main` could not be tagged until the next release commit dropped `-dev`: the release commit of
+`v0.14.0` sets the release to `0.14.0` (checked on 2026-12-04 on that commit: `--release` prints
+`all pins match`, on the BOM and on the thirty-one previous BOMs). The pull request after that tag
+set the BOM on `main` to `0.15.0-dev` and added `deploy/platform/previous/0.14.0.yaml`, so `main`
 cannot be tagged until the next release commit drops `-dev`. The gate does not
 compare the BOM's release with the tag
 (below): a commit whose BOM has no `-dev` passes this part for any tag.
@@ -705,7 +763,7 @@ changes, and what it leaves:
 | Renderer goldens | Regenerated (`-update`) | They carry the release label. The goldens of the previous BOMs do not change |
 | App chart `version` and `appVersion`, `pc_versions.proxcloud`, `DEFAULT_VERSION` | Stay on the stable release | `test_chart_images_and_installer_pin_exact_same_stable_release` wants a pin whose policy is `--latest`. The workflows take the image tag, the chart version and the appVersion from the tag, not from these files |
 | "Current stable release" in README, SECURITY and the guides | Unchanged | A candidate is not the stable release |
-| `CHANGELOG.md` | `[Unreleased]` stays; a short `## [X.Y.Z-rc.N]` section is added | The release turns `[Unreleased]` into its section. `test_release_notes.py` wants a changelog section for every file under `docs/releases/` |
+| `CHANGELOG.md` | `[Unreleased]` stays; a short `## [X.Y.Z-rc.N]` section is added, written from the fragments; the fragments stay | The final's release pull request joins the fragments into its section ([Change log fragments](#change-log-fragments)). `test_release_notes.py` wants a changelog section for every file under `docs/releases/` |
 | `docs/releases/vX.Y.Z-rc.N.md` | Added, short | It is the body of the prerelease. Without it the body is the changelog section |
 
 The tag publishes the five images as `vX.Y.Z-rc.N` and the app chart as `X.Y.Z-rc.N`, and
@@ -1240,6 +1298,66 @@ the drill asked for. Its tag is on the commit `4171804d`; the `docker` and `helm
 first attempt, and the GitHub Release is the latest (read on 2026-12-03). The pull request after it added
 `deploy/platform/previous/0.13.0.yaml` and set the BOM on `main` to `0.14.0-dev`, with the pins of the release.
 
+`v0.14.0-rc.1` is the first candidate of `v0.14.0`, the firewall: limits on a project's security groups and rules,
+ICMP types, more protocols and descriptions, rules by group on networks whose addresses the platform assigns (refused
+on a network with DHCP), a site's firewall enforcement report, one writer per provider for the cluster's firewall file
+with the site's total on the provider page, an outbound filter per server, and a sandbox's outbound rules from the
+console and the native API. It is cut from `main` as the candidates of `v0.13.0` were: its commit takes the BOM from
+`0.14.0-dev` to `0.14.0-rc.1`, with the pins of `main`, which are those of `0.13.0` (no pull request since that tag
+moved a pin), so against `main` the release line alone differs. No chart of the product differs from its newest tag
+(`git diff` against `proxmox-kamaji-cluster-v0.1.20`, `database-cluster-v0.5.2`, `proxcloud-platform-v0.1.3` and
+`proxcloud-sandbox-v0.2.2` prints nothing on its commit), and nothing the sandbox chart's pinned builds come from
+(`cmd/sandbox-proxy`, `internal/sandboxproxy`, `deploy/sandbox-runtime.Dockerfile`) changed since `v0.13.0`, so no
+chart tag is owed. Since `v0.13.0` `main` took thirty-seven pull requests up to `a5752d9d`, where the notes were
+closed: the firewall (#566, #567, #569, #570, #572, #577, #578), the sandbox outbound rules (#568), the two fixes a
+site's check found (#598, #599), the reviewed fixes that waited for `v0.13.0` (#620, #622, #627, #628, #630, #633,
+#634, #635, #636, #637, #639, #640, #644), the Compose option for DNS-01 behind a refusing resolver (#647), the default
+projects of single sign-on (#648), the dependency batch (#626), test changes (#617, #619, #624, #646), CI (#623,
+#625, #629, #643, #645), the README (#621) and the kept BOM of `0.13.0` (#638). It is the first candidate cut with
+change log fragments ([Change log fragments](#change-log-fragments)): its `## [0.14.0-rc.1]` section of
+`CHANGELOG.md` and `docs/releases/v0.14.0-rc.1.md` are written from them, and the fragments stay for the release. The
+app chart, the installer's ProxCloud pin and `DEFAULT_VERSION` stay on `v0.13.0`. Its tag is on the commit
+`ea92e2df`, the newest `main` then, two pull requests after the candidate's commit `24919de5`: the onboarding guides
+(#649, docs) and the nightly run started by hand (#652, CI); neither changes the product, the BOM, a chart or an image
+(`git diff 24919de5 ea92e2df` touches `docs/` and `.github/` alone). The `docker` and `helm` runs of the tag
+succeeded on the first attempt, and the GitHub Release is a prerelease, with `v0.13.0` still the latest (read on
+2026-12-04). The pull request after it added `deploy/platform/previous/0.14.0-rc.1.yaml` and set the BOM on `main`
+back to `0.14.0-dev`, with the pins of the candidate. Of the firewall only a spike ran on a lab (2026-11-30, the
+Proxmox objects made by hand on the lab's `v0.12.0` portal); nothing of the candidate had run there when that pull
+request was opened, and the candidate exists for the drill.
+
+The drill of `v0.14.0-rc.1` ran on 2026-12-04 on one lab of three Proxmox VE 9.2.26 nodes, all on the nftables
+firewall, with both bridge kinds (`bridge-nf-call-iptables` 0 and 1), through the product's APIs and consoles, and a
+read-only audit recomputed its figures from the records and found no defect that had to be fixed before the release. The portal upgrade from `v0.13.0` took 35.8 s with its backup first and recreated
+neither the database, Keycloak nor Traefik; the API was unavailable for 7.2 s. The platform upgrade was the one
+record-only row (41.6 s), and all 20 firewall files of the cluster were byte-equal before it and after the first two
+services syncs. The limits refused the 11th group and the 101st rule with nothing written; a member added to or
+removed from a group was let in or shut out within 6.4 s, 20 of 20 times each way on each node; the outbound filter cut
+an unlisted target within 5.2 s of the call and held across attaches, detaches, resizes, snapshot rollbacks and
+rebuilds; ports no rule names stayed closed (0 of 215,345 tries); and a sandbox's outbound rules behaved as documented
+from the console and the native API. Not run there: a restore from a backup, the outbound switch on a Kubernetes
+worker, the enforcement report turning red, concurrent writers, an EVPN zone, a portal rollback and the installer path.
+The drill found that one failed upload of a server's seed disk blocks server creation and stops the provider's billing
+(in `v0.13.0` too), and that the services sync skips the outbound-filter check of a project in that state: known issues
+of the release. The audit's verdict was that the candidate can become `v0.14.0` unchanged, with the release line and
+the notes changed.
+
+`v0.14.0` is the release that candidate prepared, cut from `main`: its release commit takes the BOM from `0.14.0-dev`
+to `0.14.0`, with the pins of `0.14.0-rc.1` and the `release` line alone different. Between the tag `v0.14.0-rc.1` and
+`main` before that commit no product file changed: `git log v0.14.0-rc.1..origin/main` shows one commit, the pull
+request after the candidate's tag (#680), and `git diff v0.14.0-rc.1..origin/main -- .
+':!deploy/platform/previous' ':!internal/platformlife/testdata/previous' ':!docs' ':!CHANGELOG.md'` shows the BOM's
+release line set back to `0.14.0-dev`, the two goldens that carry it, and the five test files that name the kept BOM
+of `0.14.0-rc.1`. The release commit adds the version lines a final moves and nothing of the product, and joins the
+change log fragments into `CHANGELOG.md` and the C4 change log ([Change log fragments](#change-log-fragments)). No
+chart of the product differs from its newest tag (`git diff` against `proxmox-kamaji-cluster-v0.1.20`,
+`database-cluster-v0.5.2`, `proxcloud-platform-v0.1.3` and `proxcloud-sandbox-v0.2.2` prints nothing on the release
+commit), so the BOM needs no new chart version. The app chart, the installer's ProxCloud pin and `DEFAULT_VERSION`
+move to `0.14.0` / `v0.14.0`; the installer's k3s and Kubernetes pins stay at 1.35.10. Its tag is on the commit
+`efe21fdc`; the `docker` and `helm` runs of the tag succeeded on the first attempt, and the GitHub Release is the latest
+(read on 2026-12-04). The pull request after it added `deploy/platform/previous/0.14.0.yaml` and set the BOM on `main`
+to `0.15.0-dev`, with the pins of the release.
+
 Not verified on a lab: anything on the published images of `v0.9.0` or `v0.9.1`, the move
 of a platform from a candidate's BOM to that of `0.9.0`, and any move to that of `0.9.1`.
 One production site moved its platform from the BOM of 0.8.0 to that of `0.9.0` on the
@@ -1256,7 +1374,9 @@ candidate to the next up to `0.11.1-rc.5`, which have its pins); anything on the
 and any move to the BOM `0.12.0` (the lab moved to `0.12.0-rc.1` and from each candidate to the next up to
 `0.12.0-rc.3`, which has its pins), and `separate` beyond `register`; anything on the published images of
 `v0.13.0`, and any move to the BOM `0.13.0` (the lab moved from `0.12.0` to `0.13.0-rc.1` and from it to
-`0.13.0-rc.2`, which has its pins), and the upgrade from `v0.12.0` to the code of `v0.13.0-rc.2` on a lab.
+`0.13.0-rc.2`, which has its pins), and the upgrade from `v0.12.0` to the code of `v0.13.0-rc.2` on a lab; anything
+on the published images of `v0.14.0`, and any move to the BOM `0.14.0` (the lab moved from `0.13.0` to `0.14.0-rc.1`,
+which has its pins).
 
 ## Previous BOMs
 
@@ -1311,7 +1431,7 @@ that no later build carries, so its platform is refused after an upgrade
 been removed yet; when one is, the platforms of that release are refused again,
 so it needs a release note.
 
-The previous BOMs are `0.8.0`, `0.8.1`, `0.8.2`, `0.9.0-rc.1`, `0.9.0-rc.2`, `0.9.0`, `0.9.1`, `0.10.0-rc.1`, `0.10.0`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.1`, `0.10.2-rc.1`, `0.10.2`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.0`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.11.1`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.12.0`, `0.13.0-rc.1`, `0.13.0-rc.2` and `0.13.0`. `0.8.0` was added by hand from its tag
+The previous BOMs are `0.8.0`, `0.8.1`, `0.8.2`, `0.9.0-rc.1`, `0.9.0-rc.2`, `0.9.0`, `0.9.1`, `0.10.0-rc.1`, `0.10.0`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.1`, `0.10.2-rc.1`, `0.10.2`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.0`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.11.1`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.12.0`, `0.13.0-rc.1`, `0.13.0-rc.2`, `0.13.0`, `0.14.0-rc.1` and `0.14.0`. `0.8.0` was added by hand from its tag
 (sha256 `8eb874987d3bbaf55f309295ee241ec320c0cf9e0805b3bd1812ef908b6600c6`, the
 value a platform installed by v0.8.0 records). `0.8.1` is the first one the
 procedure above added (sha256
@@ -1681,9 +1801,45 @@ platform. `spec.sandbox` is taken on it in both placements, as on `0.13.0-rc.2`
 kept BOMs under which `spec.sandbox.functions` is taken (placement `shared`;
 `TestFunctionsNeedTheChartThisBuildPins`).
 
+`0.14.0-rc.1` has the pins of `0.13.0` (sha256
+`9c4f1deed8d39da732cb6e1a519de633bd4fd3102d8c67bcd1622b86459e16bc`). The two
+files differ in the `release` line alone. It was copied from the tag
+`v0.14.0-rc.1` (`ea92e2df`; the BOM there is the blob of the candidate's commit
+`24919de5`), after the tag existed:
+`git show v0.14.0-rc.1:deploy/platform/platform-bom.yaml | sha256sum` gives that
+hash. Its goldens equal the current goldens at the tag, file for file (`cmp`),
+and differ from the 0.13.0 ones in the release alone: its label and, in the
+seed golden, the one description that names it. They are the render of an
+installation without sandboxes, as those are, so no sandbox chart is in them.
+`bom_verify.py --release` printed `all pins match` on the thirty-one previous
+BOMs on 2026-12-04. It sorts before `0.8.0` too. A platform moved to it (the
+candidate's drill) records it, so a later build needs this file to go on with
+that platform. `spec.sandbox` is taken on it in both placements, as on `0.13.0`
+(`TestSandboxIsOffered`), and it, `0.13.0`, `0.13.0-rc.2` and `0.13.0-rc.1` are
+the four kept BOMs under which `spec.sandbox.functions` is taken (placement
+`shared`; `TestFunctionsNeedTheChartThisBuildPins`).
+
+`0.14.0` has the pins of `0.14.0-rc.1` (sha256
+`1c63049c158fb370ff9a2312b6c3d75e3d585ae45c79406a5f7237b49fae1e75`). The two
+files differ in the `release` line alone. It was copied from the tag `v0.14.0`
+(`efe21fdc`), after the tag existed:
+`git show v0.14.0:deploy/platform/platform-bom.yaml | sha256sum` gives that
+hash. Its goldens equal the current goldens at the tag, file for file (`cmp`),
+and differ from the 0.14.0-rc.1 ones in the release alone: its label and, in the
+seed golden, the one description that names it. They are the render of an
+installation without sandboxes, as those are, so no sandbox chart is in them.
+`bom_verify.py --release` printed `all pins match` on it on 2026-12-04, as on the
+thirty-one previous BOMs before it on the release commit. It sorts before `0.8.0`
+too. A platform installed by `v0.14.0` or moved to its BOM records it, so a later
+build needs this file to go on with that platform. `spec.sandbox` is taken on it
+in both placements, as on `0.14.0-rc.1` (`TestSandboxIsOffered`), and it,
+`0.14.0-rc.1`, `0.13.0`, `0.13.0-rc.2` and `0.13.0-rc.1` are the five kept BOMs
+under which `spec.sandbox.functions` is taken (placement `shared`;
+`TestFunctionsNeedTheChartThisBuildPins`).
+
 Not verified: an apply on a platform that `v0.8.1` or `v0.8.2`
 installed, an install by `v0.8.1` or `v0.8.2`, and an apply on a platform that
-is on the BOM `0.9.0-rc.1`, `0.9.0-rc.2`, `0.9.0`, `0.9.1`, `0.10.0-rc.1`, `0.10.0`, `0.10.1-rc.2`, `0.10.1`, `0.10.2-rc.1`, `0.10.2`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.0`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.11.1`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.12.0`, `0.13.0-rc.1`, `0.13.0-rc.2` or `0.13.0`, installed by that build or moved to it, and a whole move to `0.10.1-rc.1` (its drill on one lab, 2026-11-20, did part "seed" and stopped in part "platform").
+is on the BOM `0.9.0-rc.1`, `0.9.0-rc.2`, `0.9.0`, `0.9.1`, `0.10.0-rc.1`, `0.10.0`, `0.10.1-rc.2`, `0.10.1`, `0.10.2-rc.1`, `0.10.2`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.0`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.11.1`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.12.0`, `0.13.0-rc.1`, `0.13.0-rc.2`, `0.13.0`, `0.14.0-rc.1` or `0.14.0`, installed by that build or moved to it, and a whole move to `0.10.1-rc.1` (its drill on one lab, 2026-11-20, did part "seed" and stopped in part "platform").
 One apply with a
 previous BOM was run on a lab (2026-11-18, a platform installed by the released
 `v0.8.0`, on the build `dev-751a190` of `main`): it succeeded and `status.bom`
@@ -1826,14 +1982,43 @@ What a release must do when it changes a pin, before its tag:
    build of the release commit, `GET …/plan` of such an installation, or
    `PlanFor` in a test.
 
-The pairs of the BOM on `main` today (the twenty-nine below and 0.13.0 to it). `main` has the pins of the release
-`v0.13.0`, so the pair from 0.13.0 differs in the release line alone, and so does the pair from 0.13.0-rc.2:
+The pairs of the BOM on `main` today (the thirty-one below and 0.14.0 to it). `main` has the pins of the release
+`v0.14.0`, which are those of `v0.14.0-rc.1` and `v0.13.0`, so the pair from 0.14.0 differs in the release line alone,
+and so do the pairs from 0.14.0-rc.1, 0.13.0 and 0.13.0-rc.2: `Classify` gives one change, the release, record only,
+with no `workload/sandbox` row, no `/tenantCharts.kubernetes` row, no seed part and no machine replaced, whether or not
+a run built sandboxes. The twenty-eight older pairs are the ones the release had, below. `TestUpgradeRollsNoMachine`
+compares twenty-three of the thirty-two and passes, none of them at step 0 of a roll, and
+`TestPreviousBOMsMoveAsTheirPinsDiffer` and `TestPreviousBOMsMoveCertManager` hold each pair to its answer
+(2026-12-04). A development BOM carries nothing, as before the candidates (below), and on `main` the release gate
+refuses `-dev` alone.
+
+The pairs of the BOM of the release `v0.14.0` (the thirty below and 0.14.0-rc.1 to it). It has the pins of its
+candidate, which are those of `v0.13.0`, so the pair from 0.14.0-rc.1 differs in the release line alone, and so do
+the pairs from 0.13.0 and 0.13.0-rc.2: `Classify` gives one change, the release, record only, with no
+`workload/sandbox` row, no `/tenantCharts.kubernetes` row, no seed part and no machine replaced, whether or not a run
+built sandboxes, phrase `upgrade <name> to 0.14.0`. The twenty-eight older pairs are the ones the candidate had,
+below, with the release `0.14.0` in place of the candidate's (`PlanFor` on the thirty-one embedded BOMs, four cases
+each, 2026-12-04, on the release commit). `TestUpgradeRollsNoMachine` compares twenty-two of the thirty-one and
+passes, none of them at step 0 of a roll, and `TestPreviousBOMsMoveAsTheirPinsDiffer` and
+`TestPreviousBOMsMoveCertManager` hold each pair to its answer. The move from 0.13.0 to the pins of 0.14.0-rc.1 ran on
+a lab (one record-only row, 41.6 s); no move to 0.14.0 itself was run.
+
+The pairs of the BOM on `main` after the candidate (the thirty below and 0.14.0-rc.1 to it). `main` had the pins of
+the candidate `v0.14.0-rc.1`, so the pair from 0.14.0-rc.1 differed in the release line alone, and so did the pairs
+from 0.13.0 and 0.13.0-rc.2: `Classify` gave one change, the release, record only, with no `workload/sandbox` row, no
+`/tenantCharts.kubernetes` row, no seed part and no machine replaced, whether or not a run built sandboxes. A
+development BOM carries nothing, as before the candidates (below), and on `main` the release gate refuses `-dev` alone.
+
+The pairs of the BOM of the candidate `v0.14.0-rc.1` (the twenty-nine below and 0.13.0 to it). It has the pins of
+the release `v0.13.0`, so the pair from 0.13.0 differs in the release line alone, and so does the pair from 0.13.0-rc.2:
 `Classify` gives one change, the release, record only, with no `workload/sandbox` row, no `/tenantCharts.kubernetes`
 row, no seed part and no machine replaced, whether or not a run built sandboxes. The twenty-eight older pairs are the
 ones the release had, below. `TestUpgradeRollsNoMachine` compares twenty-one of the thirty and passes, none of them at
 step 0 of a roll, and `TestPreviousBOMsMoveAsTheirPinsDiffer` and `TestPreviousBOMsMoveCertManager` hold each pair to
-its answer (2026-12-03). A development BOM carries nothing, as before the candidates (below), and on `main` the
-release gate refuses `-dev` alone.
+its answer (2026-12-04, on the candidate's commit; phrase `upgrade <name> to 0.14.0-rc.1`). The move from 0.13.0 to
+0.14.0-rc.1 ran on one lab (2026-12-04: one record-only row, 41.6 s, nothing replaced or restarted); the others were
+read, not run. A development BOM carries nothing, as before the candidates (below), and on `main` the release gate
+refuses `-dev` alone.
 
 The pairs of the BOM of the release `v0.13.0` (the twenty-eight below and 0.13.0-rc.2 to it). It has the pins of
 its second candidate, so the pair from 0.13.0-rc.2 differs in the release line alone: `Classify` gives one change,
@@ -2715,6 +2900,150 @@ Not verified:
 - The Helm download itself beyond its size and sha256, which were taken from
   `get.helm.sh` on 2026-11-16.
 
+## Change log fragments
+
+A pull request does not edit `CHANGELOG.md` or `docs/architecture/c4/CHANGELOG.md`.
+It adds its entries as files of its own, and the release pull request of a final
+joins them into the two change logs and deletes them. Two open pull requests then
+never touch the same lines, so merging `main` into a branch no longer stops at a
+change log conflict (78 rounds of CI in 13 days had nothing else to merge).
+
+| File | Holds | Format |
+|---|---|---|
+| `docs/changelog.d/<slug>.md` | The entries of this change for `CHANGELOG.md` | One or more sections `### Upgrade notes`, `### Added`, `### Changed`, `### Fixed`, `### Security` (each at most once, in any order), each followed by its entries exactly as they will read in the change log: the usual bullets, hard-wrapped at 120 characters, with the pull request number and the files. Nothing before the first section, no other heading |
+| `docs/architecture/c4/changelog.d/<slug>.md` | The entry of this change for the C4 change log | One entry in the format of [the C4 README](architecture/c4/README.md#changelog-entry-format): it starts with `## YYYY-MM-DD: <title>`, and holds no second `#` or `##` heading (`###` inside it is fine) |
+
+The slug is lower-case letters, digits and `-`, for example the branch name with `/`
+replaced by `-`: `fix-invoice-rounding.md`. One file per pull request in
+`docs/changelog.d/`, and one file per entry in the C4 folder: a pull request with
+several C4 entries names them in the order they read, top first, for example
+`<slug>-a.md` and `<slug>-b.md` (within one merge and one date the join keeps the order
+of the file names). A pull request that changes the architecture writes both kinds. An
+entry not released yet is corrected in its fragment, by any later pull request. A
+released section is corrected in the next release pull request.
+
+### The check
+
+`test.yml`, job `rebrand-gate` (it always runs), step "Check the change log fragments",
+runs `.github/scripts/assemble_changelog.py check` and the script's tests. It fails when:
+
+- a fragment does not parse: an unknown section (`### Fixes`), text before the first
+  section, an empty section, a section twice, a C4 fragment that does not start with its
+  dated title or holds two entries, a file name that is not a slug;
+- a pull request edits `CHANGELOG.md` or the C4 change log and is not a release pull
+  request (one that adds or changes a file under `docs/releases/`);
+- a pull request changes the product and adds or changes no file under
+  `docs/changelog.d/`. The product is every path that is not documentation (the `docs`
+  rows of [What runs when](#what-runs-when)), not a test (`*_test.go`, `test/`, `tests/`,
+  `testdata/`, `e2e*/`, `*.test.ts`, `*.spec.ts`) and not CI (`.github/`); a change to
+  CI alone may still add one. A release pull request needs no fragment, and neither
+  does a pull request opened by Dependabot: the pull request that batches the bumps
+  writes the entry.
+
+The C4 fragment is not required by the check: the [maintenance
+rule](architecture/c4/README.md#maintenance-rule) says when a change needs one, and
+review checks it, as before.
+
+### The release step
+
+In the release pull request of a final, before the release notes, from a checkout of
+`main` (the order below reads the Git history):
+
+```sh
+python3 .github/scripts/assemble_changelog.py join X.Y.Z YYYY-MM-DD
+```
+
+It refuses to run while a fragment fails the check, for a candidate's version, and when
+`CHANGELOG.md` already has a section `X.Y.Z`. Otherwise it:
+
+1. writes `## [X.Y.Z] - YYYY-MM-DD` under `## [Unreleased]` (which stays, empty), and
+   under it the sections in the order Upgrade notes, Added, Changed, Fixed, Security;
+   each holds the entries of every fragment that has it, in the order the fragments
+   were merged (the commit that added each file; one not committed yet comes last;
+   then by file name), separated by a blank line. Entries that were written into
+   `[Unreleased]` by hand before the fragments came stay first in their section;
+2. puts the C4 fragments on top of the C4 change log, newest date first, and within a
+   date the newest merge first;
+3. deletes the fragments it joined.
+
+Every entry is copied byte for byte; only blank lines at the ends of a fragment are
+dropped. Both change logs only gain lines, so the release pull request's diff of
+`CHANGELOG.md` reads as it did when the entries were written by hand. With no fragment
+and an empty `[Unreleased]` it changes nothing. Then, as before: write the summary of
+the release under its heading, the sections the drills give (Verified on a lab, Not
+verified, Known issues), and `docs/releases/vX.Y.Z.md`; `test_release_notes.py` runs on
+the joined file in the `installer` job.
+
+A candidate keeps the fragments: its release pull request adds the short
+`## [X.Y.Z-rc.N]` section ([Release candidates](#release-candidates)) and writes it,
+and `docs/releases/vX.Y.Z-rc.N.md`, from the fragments. To read them as the final will
+show them, run the join on a scratch copy in a folder of its own:
+`d=$(mktemp -d) && git worktree add --detach "$d/cl" origin/main`, then
+`python3 "$d/cl/.github/scripts/assemble_changelog.py" join 9.9.9 2099-01-01` and read
+`"$d/cl/CHANGELOG.md"`; remove the worktree after (`git worktree remove --force "$d/cl"`).
+
+### A pull request opened before the fragments
+
+A branch that still adds entries to `CHANGELOG.md` or the C4 change log fails the check
+once `main` with this change is merged into it. Worse, a merge can be clean and put the
+entry in the wrong place: when a release turned `[Unreleased]` into its section in
+between, Git leaves an entry added at the end of `### Fixed` in the released section.
+Convert it while merging `main`:
+
+```sh
+git fetch origin
+# 1. What this branch added to the two change logs, and its CHANGELOG.md, before the merge,
+#    in a folder of this run (two branches converted at once do not share it).
+t=$(mktemp -d)
+git diff origin/main...HEAD -- CHANGELOG.md docs/architecture/c4/CHANGELOG.md > "$t/entries.diff"
+git show HEAD:CHANGELOG.md > "$t/CHANGELOG.branch.md"
+# 2. Merge without committing, so a clean and a conflicted merge end the same way;
+#    resolve conflicts in other files as usual.
+git merge --no-commit origin/main
+# 3. Take main's change logs, whether the merge conflicted on them or not.
+git checkout origin/main -- CHANGELOG.md docs/architecture/c4/CHANGELOG.md
+```
+
+4. Move the `+` lines of `$t/entries.diff` into fragments: those of `CHANGELOG.md`
+   into `docs/changelog.d/<slug>.md` under the `###` section they were added to (the
+   nearest `###` line above them in `$t/CHANGELOG.branch.md`), those of the C4
+   change log into `docs/architecture/c4/changelog.d/<slug>.md`, one whole
+   `## YYYY-MM-DD: ...` entry per file: a branch that added several names them in their
+   order in the log, top first (`<slug>-a.md`, `<slug>-b.md`, ...). Drop the leading `+`,
+   keep everything else.
+5. A `-` line is an edit of an entry that is already on `main`. If that entry is still
+   unreleased, it is in a fragment now or in `[Unreleased]`: make the same edit in the
+   fragment, or leave it to the next release pull request and say so in the pull request.
+6. Check and conclude the merge:
+
+```sh
+git diff origin/main -- CHANGELOG.md docs/architecture/c4/CHANGELOG.md   # prints nothing
+python3 .github/scripts/assemble_changelog.py check                      # change log fragments: ok
+git add docs/changelog.d docs/architecture/c4/changelog.d CHANGELOG.md docs/architecture/c4/CHANGELOG.md
+git commit   # one merge commit: main merged in, the entries moved to fragments
+```
+
+The check run locally lints only; in CI it also reads the pull request's diff.
+
+### Why not `merge=union`
+
+A `merge=union` attribute on the two change logs looks like the same fix and is not:
+
+1. **GitHub does not apply it.** The mergeability check, the merge button, "Update
+   branch" and the merge queue ignore `merge=` attributes. The rule was never committed
+   (it lived in one clone's `.git/info/attributes`), which is why a merge was clean in
+   that clone while the pull request conflicted on GitHub: 88 of the 93 merges where
+   both sides touched the C4 change log.
+2. **Where it works it is unsafe.** It keeps the lines of both sides without a marker
+   and without a red check. An entry added under `[Unreleased]` lands inside a released
+   section when a release pull request renamed the heading in between; a line edited on
+   both sides is kept twice; a line deleted on one side and edited on the other comes
+   back; two entries of several lines can interleave. The release notes are built from
+   that file, so a bad union is a wrong public release note that no test sees.
+
+A fragment is a new file, so two pull requests never change the same lines, and the
+join is one reviewed step in one pull request, whose diff shows every entry it moved.
+
 ## Release notes
 
 The body of a GitHub Release is `docs/releases/vX.Y.Z.md` when the tag has that
@@ -2722,14 +3051,15 @@ file (`docker.yml`, job `release`, step "Assemble release notes"). Without the
 file the step prints a warning and falls back to the `## [X.Y.Z]` section of
 `CHANGELOG.md`, as every release up to `v0.8.2` did; the script test below fails
 when a changelog section of a release from `0.8.0` on has no file, so only an rc tag
-without a file takes that path (`v0.9.0-rc.1`, `v0.9.0-rc.2`, `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1` and `v0.13.0-rc.2` have one). An empty file, or one over 120000 characters, fails
+without a file takes that path (`v0.9.0-rc.1`, `v0.9.0-rc.2`, `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2` and `v0.14.0-rc.1` have one). An empty file, or one over 120000 characters, fails
 the step, and no Release is created. GitHub's generated commit and pull request
 list (`--generate-notes`) follows the body either way.
 
 `CHANGELOG.md` stays the complete record: every entry, with its detail, its
 file names and what was and was not verified. The release notes are the page a
 person reads in five minutes, and must say nothing the changelog section does
-not. Write the file in the release pull request, with the changelog section:
+not. Write the file in the release pull request, after the changelog section
+([Change log fragments](#change-log-fragments)):
 
 1. Start with one or two sentences that say what the release is. No `#` title: the Release page has one.
 2. Then `##` sections, in this order, each only when it has content: Highlights, Upgrade, What changed, Verified on a lab, Not verified, Known issues. Highlights and Upgrade are required.

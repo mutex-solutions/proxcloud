@@ -369,6 +369,8 @@ func TestChargeFromWithoutAWatermark(t *testing.T) {
 func TestProjectedAccrualVariableRate(t *testing.T) {
 	limits := BillingContext{TimeUnitLimits: map[string]int{TimeUnitMinute: 100}}
 	item := &BillItem{NetAmount: mustDec("800"), TimeUnits: &BillItemTimeUnits{Minute: ptr64(20), Hour: ptr64(0), Month: ptr64(0)}}
+	// The month cases: an item no other time unit has charged, so all of its net is the month's (#596).
+	monthItem := &BillItem{NetAmount: mustDec("800"), TimeUnits: &BillItemTimeUnits{Minute: ptr64(0), Hour: ptr64(0), Month: ptr64(0)}}
 	for _, tc := range []struct {
 		unit     string
 		variable bool
@@ -377,16 +379,20 @@ func TestProjectedAccrualVariableRate(t *testing.T) {
 		{TimeUnitMinute, false, "0"}, {TimeUnitMinute, true, "30"},
 		{TimeUnitMonth, false, "0"}, {TimeUnitMonth, true, "0"},
 	} {
-		add, _ := ProjectedAccrual(limits, tc.unit, perUnit("1"), item, item.NetAmount, 30, tc.variable)
+		it := item
+		if tc.unit == TimeUnitMonth {
+			it = monthItem
+		}
+		add, _ := ProjectedAccrual(limits, tc.unit, perUnit("1"), it, 30, tc.variable)
 		if !add.Equal(mustDec(tc.want)) {
 			t.Errorf("%s, variable %v: %s, want %s", tc.unit, tc.variable, add, tc.want)
 		}
 	}
-	if add, _ := ProjectedAccrual(limits, TimeUnitMinute, perUnit("1"), item, item.NetAmount, 500, true); !add.Equal(mustDec("80")) {
+	if add, _ := ProjectedAccrual(limits, TimeUnitMinute, perUnit("1"), item, 500, true); !add.Equal(mustDec("80")) {
 		t.Errorf("past the unit limit: %s, want 80", add)
 	}
 	// A charge that rates to nothing or less is skipped for every resource, so nothing is projected.
-	if add, _ := ProjectedAccrual(limits, TimeUnitMinute, perUnit("-1"), item, item.NetAmount, 30, true); !add.IsZero() {
+	if add, _ := ProjectedAccrual(limits, TimeUnitMinute, perUnit("-1"), item, 30, true); !add.IsZero() {
 		t.Errorf("a negative rate: %s, want 0", add)
 	}
 }

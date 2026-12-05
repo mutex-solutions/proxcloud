@@ -15,8 +15,6 @@ const statusWith = (states: Record<string, string>, items: Record<string, unknow
 async function expectAccessible(page: Page) {
   const results = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
-    .exclude('button[class*="bg-primary"]')
-    .exclude('a[class*="bg-primary"]')
     .analyze()
   expect(results.violations.map((v) => ({ id: v.id, nodes: v.nodes.slice(0, 5).map((n) => n.target.join(" ")) }))).toEqual([])
 }
