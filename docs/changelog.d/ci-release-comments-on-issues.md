@@ -3,7 +3,7 @@
 - **A release tells its issues, and a stable release closes them** (#705; `.github/workflows/docker.yml`, job
   `release-issues`; `.github/scripts/release_issue_comments.py`;
   [ci-release.md](docs/ci-release.md#what-a-release-does-to-issues); no product code). A merge into a release
-  branch closes no issue on GitHub, so somebody closed them by hand. Now, after the GitHub Release of a tag exists,
+  branch closes no issue on GitHub, so an issue stayed open after its fix was released. Now, after the GitHub Release of a tag exists,
   each issue that a pull request of the release names gets one comment with the release and the pull requests:
   "The fix for this issue is in release candidate vX.Y.Z-rc.N" at a candidate, "Fixed in release vX.Y.Z" at a
   stable release, which also closes the issue. `Closes #n` (or `Fixes`, `Resolves`, or the link on GitHub) marks an

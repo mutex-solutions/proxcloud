@@ -274,8 +274,9 @@ minor (`vX.Y.0-rc.N`, `vX.Y.0`, `vX.Y.1`, ...) is on it. The current one is
   request into a release branch: the reviewer or another maintainer does.
 - **Issues stay open at the merge.** A merge into a branch that is not the default
   branch closes no issue, whatever the pull request says, and nobody closes one by hand
-  at the merge: an issue is closed by the release that ships its fix, with a comment
-  that names that release.
+  at the merge: an issue is closed by the stable release that ships its fix, with a
+  comment that names that release. A release candidate that holds the fix only comments
+  ([what a release does to issues](docs/ci-release.md#what-a-release-does-to-issues)).
 - **How the fix reaches `main`.** By the forward merge, not by a second pull request:
   the release chain (the procedure that also cuts the tags) merges the release branch
   into `main` as a real merge commit, never a squash, the same day a fix lands and
