@@ -55,11 +55,21 @@ later that reads more than the cap has to be added to `bodyLimits` in `internal/
 The write rate is per principal (the authenticated user, personal access token owner or admin key), per API pod
 and in memory: with N pods a principal gets up to N times the rate. Requests the gate identifies nobody on (a
 payment callback, an invite link) are not limited here, and neither is the sandbox API (`/e2b`), which has its
-own quotas. Two requests are a `POST` and no write, and take nothing: a call of the MCP endpoint (`/mcp`), and the
-resource list (`POST /api/v1/project/{id}/resource`). The tool call inside an MCP call is counted as the API
-request it runs: a tool that reads with a `GET` or the resource list takes nothing, a tool that writes takes one
-request of the bucket. A read that is an action (`POST .../cloud/{resourceId}/action`: a list of backups, a
-kubeconfig) is counted like every other `POST`. It stops one runaway script from taking the API and the
+own quotas. Two requests are a `POST` and take nothing: a call of the MCP endpoint (`/mcp`), and the resource list
+(`POST /api/v1/project/{id}/resource`). The tool call inside an MCP call is counted as the API request it runs: a
+tool that reads with a `GET` or the resource list takes nothing, a tool that writes takes one request of the
+bucket.
+
+- The resource list changes nothing of the caller's, but it is not free for every type: a list of
+  `KUBERNETES_CLUSTER`, `DATABASE_CLUSTER` or `SANDBOX` reads the cluster and brings the project's cached rows up
+  to date on each call, before it answers. This limit does not bound that refresh, and nothing else does yet.
+- Every other `POST` is counted, also one that only reads. Twelve tools that `tools/list` marks read-only take a
+  request of the bucket. Eight are on an action route (`POST .../cloud/{resourceId}/action` or
+  `POST .../cloud/action`): `get_kubeconfig`, `get_sandbox_access`, `get_sandbox_logs`, `list_backups`,
+  `list_dns_records`, `list_server_snapshots`, `list_flavors` and `list_public_images`. Four are an operator's:
+  `get_sandbox_release_gates`, `test_metrics_config`, `test_object_store` and `test_proxmox_connection`.
+
+The limit stops one runaway script from taking the API and the
 Proxmox cluster behind it away from everyone else; it is not a meter. The defaults are far above what a console
 session or the SDKs send.
 
