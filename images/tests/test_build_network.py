@@ -329,6 +329,11 @@ class WorkflowTests(unittest.TestCase):
                       "  cancel-in-progress: false\n", workflow)
         self.assertEqual(workflow.count("concurrency:"), 1)
         self.assertEqual(workflow.count("cancel-in-progress: false"), 1)
+        # The group does not give two builds at once: each document that names it names the one runner label beside it.
+        for doc in ("docs/ci-release.md", "images/README.md"):
+            paragraphs = [p for p in (ROOT / doc).read_text().split("\n\n") if "`vm-templates-<name>`" in p]
+            self.assertEqual(len(paragraphs), 1, doc)
+            self.assertRegex(" ".join(paragraphs[0].split()), r"`vm-templates-<name>`.*runner label `proxcloud-pve`.*one (such )?runner", doc)
 
     def test_k8s_workflow_trigger_is_dispatch_only(self):
         workflow = (ROOT / ".github/workflows/k8s-node-templates.yml").read_text()

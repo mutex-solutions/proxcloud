@@ -548,7 +548,9 @@ Both PVE template workflows and the `export` job of `vm-artifact-export.yml` sha
 concurrency group `vm-templates`, intentionally serializing their shared
 network/build resource use. The one exception is a `k8s-node-templates.yml` build that names
 a second build target (its `environment` input, another Proxmox cluster with its own build
-address): it runs in `vm-templates-<name>` and does not wait behind the repository's cluster
+address): it runs in its own group, `vm-templates-<name>`. The group is all that separates the
+two: both jobs ask for the runner label `proxcloud-pve`, so while one runner carries it a named
+build still waits for that runner behind a build on the repository's cluster
 ([images/README.md](../images/README.md#kubernetes-node-templates)). Two registered runners do
 not imply two concurrent template builds are safe. Before enabling final routing
 labels, review/cancel stale queued runs: assigning a matching runner can start an

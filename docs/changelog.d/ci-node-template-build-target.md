@@ -7,7 +7,7 @@
   group, `vm-templates-<name>`, so it does not wait behind a build on the repository's cluster; with no name the
   group stays `vm-templates`, shared with the OS template workflow and the image export. Both jobs still ask for the
   one runner label `proxcloud-pve`: the two builds run at the same time only once a second runner carries it
-  ([images/README.md](images/README.md), "A second build target"). No build was run with the input by this change.
+  ([images/README.md](images/README.md), "A second build target").
 
 ### Fixed
 
