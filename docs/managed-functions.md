@@ -415,7 +415,9 @@ conversation. The tool dispatch writes no log line of a call; the request it mak
 request (method and path), never its body.
 
 A rollout is followed with `get_function` every few seconds. `update_function` called with nothing to change
-sends no body and is answered `400` "the request body is empty: send a JSON object".
+sends no body and is answered `400` "the request body is empty: send a JSON object": the tool dispatch sends a
+body only when a body argument is given, for every tool. A `PATCH` with `{}` through REST, which is what the
+console sends when nothing changed, answers `200` and changes nothing.
 
 ## The record, the cloud row, and what billing reads
 

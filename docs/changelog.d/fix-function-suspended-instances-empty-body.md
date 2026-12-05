@@ -17,5 +17,5 @@
   `web/client/src/docs/content/api/functions.md`). `create_function` names an interval for polling `get_function`
   (every few seconds) and says that a deployment that cannot start is `FAILED` after about two minutes.
   `update_function` and `rollback_function` say what their answer shows while the status is `DEPLOYING`: the image and
-  configuration that serve, with the ones being rolled out in the newest deployment. No behaviour is changed by these
-  texts.
+  configuration that serve, with the ones being rolled out in the newest deployment. `update_function` also says that
+  a call with nothing to change is refused with `400`. No behaviour is changed by these texts.
