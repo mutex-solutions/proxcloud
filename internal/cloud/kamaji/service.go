@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 
@@ -720,7 +721,8 @@ func (s *Service) UnreadyReplicas(ctx context.Context, projectID, clusterID stri
 // The ClusterRole lets the account delete any MachineDeployment; what this may delete is held here: the namespace of
 // the cluster's project, the cluster-name and node-group labels compared again on each object, and only a name that
 // the Application's values, as they are now, do not render. Values that render none, or a group whose names cannot be
-// told, delete nothing.
+// told, delete nothing: the chart fails the whole render for an image entry that is not <node>=<vmid>, and makes no
+// replacement then.
 func (s *Service) PruneMachineDeployments(ctx context.Context, projectID, clusterID string) ([]string, error) {
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, clusterID)
 	if err != nil {
@@ -733,8 +735,8 @@ func (s *Service) PruneMachineDeployments(ctx context.Context, projectID, cluste
 	values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
 	rendered := map[string]bool{}
 	for _, g := range GroupPlacements(values) {
-		nodes := g.Nodes()
-		if g.Name == "" || len(nodes) == 0 {
+		nodes, ok := chartImageNodes(g.Image)
+		if g.Name == "" || !ok {
 			return nil, nil
 		}
 		for _, node := range nodes {
@@ -763,6 +765,21 @@ func (s *Service) PruneMachineDeployments(ctx context.Context, projectID, cluste
 		gone = append(gone, name)
 	}
 	return gone, nil
+}
+
+// chartImageNodes lists the nodes of an image string as the chart reads it, and reports whether the chart renders it:
+// every comma-separated entry must be <node>=<vmid> (node-groups.yaml fails the render otherwise). ImageNodes skips
+// an entry it cannot read, which is right for placing and wrong for telling what is rendered.
+func chartImageNodes(image string) ([]string, bool) {
+	var nodes []string
+	for _, pin := range strings.Split(image, ",") {
+		kv := strings.Split(pin, "=")
+		if len(kv) != 2 || kv[0] == "" || kv[1] == "" || strings.ContainsFunc(pin, unicode.IsSpace) {
+			return nil, false
+		}
+		nodes = append(nodes, kv[0])
+	}
+	return nodes, true
 }
 
 // SetChartVersion re-pins the cluster's Application onto a chart version (the "platform

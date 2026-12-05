@@ -311,7 +311,9 @@ func TestChartMachineHealthCheck(t *testing.T) {
 // others. Its names must be the chart's own, or it would delete one that is still rendered: here the objects on the
 // management cluster are the chart's render of the values, and nothing of it may go. Then what may never go: an object
 // of another cluster or without the node-group label, anything when the values render no MachineDeployment or name a
-// group it cannot read, and anything of an Application that is not this provider's cluster of this project.
+// group it cannot read, and anything of an Application that is not this provider's cluster of this project. A group it
+// cannot read is also one whose image has a single entry the chart refuses: the chart then renders nothing at all, so
+// the object on the node of that entry has no replacement.
 func TestPruneMachineDeployments(t *testing.T) {
 	ctx := context.Background()
 	const id, project = "pc-c-1", "p1"
@@ -369,12 +371,13 @@ func TestPruneMachineDeployments(t *testing.T) {
 		slices.Sort(gone)
 		return gone
 	}
-	for _, c := range []struct {
+	type row struct {
 		name               string
 		app                map[string]any
 		service, projectID string
 		want               []string
-	}{
+	}
+	cases := []row{
 		{"the values the chart rendered: nothing goes", app(values(workers + batch)), "svc-1", project, nil},
 		{"a group left the values", app(values(workers)), "svc-1", project, []string{id + "-batch-pve1", id + "-batch-pve3"}},
 		{"a pin left a kept group", app(values(fmt.Sprintf(placementGroup, "workers", "pve2=9202", 3) + batch)), "svc-1", project, []string{id + "-workers-pve1"}},
@@ -389,7 +392,22 @@ func TestPruneMachineDeployments(t *testing.T) {
 			a["metadata"].(map[string]any)["deletionTimestamp"] = "2026-12-04T00:00:00Z"
 			return a
 		}(), "svc-1", project, nil},
-	} {
+		// The chart renders this one, under a name with the space in it: the object on pve2 is not that name's.
+		{"an image entry with a space", app(values(fmt.Sprintf(placementGroup, "workers", "pve1=9201, pve2=9202", 3) + batch)), "svc-1", project, nil},
+	}
+	// One entry of one group's image that is not <node>=<vmid>: the chart fails the render of the whole cluster.
+	for _, image := range []string{"pve1=9201,pve2", "pve1=9201,", "pve1=9201;pve2=9202"} {
+		groups := fmt.Sprintf(placementGroup, "workers", image, 3) + batch
+		f := filepath.Join(t.TempDir(), "values.yaml")
+		if err := os.WriteFile(f, []byte(placementValues(groups)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command("helm", "template", id, "../../../deploy/charts/proxmox-kamaji-cluster", "-f", f).CombinedOutput(); err == nil || !strings.Contains(string(out), "is not <node>=<vmid>") {
+			t.Errorf("image %q rendered: %v\n%.300s", image, err, out)
+		}
+		cases = append(cases, row{"an image entry the chart refuses: " + image, app(values(groups)), "svc-1", project, nil})
+	}
+	for _, c := range cases {
 		if got := prune(c.app, c.service, c.projectID); !slices.Equal(got, c.want) {
 			t.Errorf("%s: deleted %v, want %v", c.name, got, c.want)
 		}
