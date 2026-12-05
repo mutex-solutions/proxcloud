@@ -1197,6 +1197,24 @@ func TestFinalizeReapsDatabaseSecrets(t *testing.T) {
 	}
 }
 
+// The settings of mysql and mariadb that are read as a fraction of a second are offered as "float" too.
+func TestFractionalSecondsAreOfferedAsFloat(t *testing.T) {
+	for _, c := range []struct{ engine, name, fraction string }{
+		{EngineMySQL, "long_query_time", "0.5"},
+		{EngineMariaDB, "long_query_time", "0.5"},
+		{EngineMariaDB, "max_statement_time", "0.25"},
+	} {
+		if err := ValidateParameters(c.engine, map[string]string{c.name: c.fraction}); err != nil {
+			t.Errorf("%s %s=%s rejected: %v", c.engine, c.name, c.fraction, err)
+		}
+		for _, p := range ParamsFor(c.engine) {
+			if p.Name == c.name && p.Kind != "float" {
+				t.Errorf("%s %s is offered as %q, want float", c.engine, c.name, p.Kind)
+			}
+		}
+	}
+}
+
 func TestValidateParameters(t *testing.T) {
 	if err := ValidateParameters(EnginePostgreSQL, map[string]string{"max_connections": "200", "shared_buffers": "1GB"}); err != nil {
 		t.Fatalf("valid set rejected: %v", err)
