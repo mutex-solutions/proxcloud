@@ -1,11 +1,13 @@
 ### Upgrade notes
 
 - **Project cloud routes: a request that sends `?serviceId=` without a value is refused after the upgrade** (#670, refs
-  #661, `internal/platform/project/cloud_writes.go`). It was served by the project's default service and now answers
-  `400 serviceId must not be empty`, on the create, the delete, the action and the bulk action of `/project/{id}/cloud`
-  and on `quota-usage`, `gpu-capacity` and `public-networks`. A client that sends the parameter empty must name the
-  service in it or leave the parameter out: without the parameter the default is taken as before. The consoles are not
-  concerned, they name the service in the `x-service-id` header. Not verified on a lab.
+  #661, `internal/platform/project/cloud_writes.go`). It was read as a request that names no service in the parameter:
+  the service of the `x-service-id` header served it where one was sent, else the project's default service. It now
+  answers `400 serviceId must not be empty`, with or without the header, on the create, the delete, the action and the
+  bulk action of `/project/{id}/cloud` and on `quota-usage`, `gpu-capacity` and `public-networks`. A client that sends
+  the parameter empty must name the service in it or leave the parameter out: without the parameter the header, else
+  the default, decides as before. The consoles are not concerned, they name the service in the `x-service-id` header
+  and send no empty parameter. Not verified on a lab.
 
 ### Changed
 
@@ -14,9 +16,9 @@
   the project's Proxmox service: a database create sent that way answered `resource type "DATABASE_CLUSTER" is not
   supported on a Proxmox provider`. It now answers `400 serviceId must not be empty` before any provider is looked up,
   on the create, the delete, the action and the bulk action of `/project/{id}/cloud`, and on `quota-usage`,
-  `gpu-capacity` and `public-networks`: a request that sent the parameter empty and was served by the default service is
-  now refused. A request that sends no `serviceId` at all defaults as before, and the consoles name the service in the
-  `x-service-id` header. Not verified on a lab.
+  `gpu-capacity` and `public-networks`: a request that sent the parameter empty and was served by the service of its
+  `x-service-id` header, or by the default service, is now refused. A request that sends no `serviceId` at all is
+  resolved as before, and the consoles name the service in the `x-service-id` header. Not verified on a lab.
 - **Docs: `config.database.limits` is described** (#670, refs #661, `docs/managed-dbaas.md`). The per-instance maximums
   of a database provider were in no guide, the installer registers the provider without them, and absent they set no
   maximum: a create with 64 CPUs or 100000 GiB of storage is accepted. The guide now names the key, what it bounds and
