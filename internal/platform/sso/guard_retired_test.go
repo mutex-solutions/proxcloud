@@ -7,7 +7,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -117,6 +119,10 @@ func TestGuardAsksTheRealmAboutAnAliasThatIsNoOrganizations(t *testing.T) {
 			fmt.Fprint(w, `{"alias":"microsoft","enabled":false}`)
 		case "broken":
 			w.WriteHeader(http.StatusInternalServerError)
+		case "noflag": // an answer that does not say the provider is on
+			fmt.Fprint(w, `{"alias":"noflag"}`)
+		case "ghost": // an answer about another provider than the one asked about
+			fmt.Fprint(w, `{"alias":"google","enabled":true}`)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -135,7 +141,8 @@ func TestGuardAsksTheRealmAboutAnAliasThatIsNoOrganizations(t *testing.T) {
 	guard := func(alias string) string {
 		return s.Guard(context.Background(), &httpx.RequestContext{Sub: "person", Issuer: issuer, Azp: "proxcloud-ui", IdP: alias, SSOScope: true})
 	}
-	for alias, want := range map[string]string{"google": "", "microsoft": RefusedIdPDisabled, "deleted": RefusedIdPDisabled, "org-222222222222": "", "broken": RefusedUnavailable} {
+	for alias, want := range map[string]string{"google": "", "microsoft": RefusedIdPDisabled, "deleted": RefusedIdPDisabled, "org-222222222222": "", "broken": RefusedUnavailable,
+		"noflag": RefusedIdPDisabled, "ghost": RefusedIdPDisabled} {
 		for range 2 {
 			if got := guard(alias); got != want {
 				t.Errorf("%s: Guard = %q, want %q", alias, got, want)
@@ -143,7 +150,7 @@ func TestGuardAsksTheRealmAboutAnAliasThatIsNoOrganizations(t *testing.T) {
 		}
 	}
 	if asked["google"] != 1 || asked["microsoft"] != 1 || asked["deleted"] != 1 {
-		t.Errorf("an answer is asked for once a minute: %v", asked)
+		t.Errorf("a kept answer is not asked for again: %v", asked)
 	}
 	if asked["org-222222222222"] != 0 {
 		t.Errorf("the realm was asked about a name in the product's namespace: %v", asked)
@@ -167,4 +174,49 @@ func TestGuardAsksTheRealmAboutAnAliasThatIsNoOrganizations(t *testing.T) {
 	if got := guard("microsoft"); got != RefusedIdPDisabled {
 		t.Errorf("turned off next to an organization provider: %q", got)
 	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// The Service the API builds keeps the realm's answer one minute, by the clock: a provider the
+// operator turns off is accepted on the kept answer until the minute is over, and refused after it.
+func TestGuardKeepsTheRealmsAnswerOneMinute(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const issuer = "https://id.test/realms/r"
+		enabled, reads := true, 0
+		kc, err := NewKCAdmin(issuer, "", "c", "s")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// No listener: a goroutine waiting on the network would stop the test's clock.
+		kc.http = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+			body := `{"access_token":"tok","expires_in":300}`
+			if r.Method == http.MethodGet {
+				reads++
+				body = fmt.Sprintf(`{"alias":"google","enabled":%t}`, enabled)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})}
+		s := NewService(nil, kc, nil, nil, nil, nil, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), Options{MainIssuer: issuer})
+		s.snap.cur = &snapshot{byAlias: map[string]*Provider{}}
+		s.seen.put("person||"+actionLoginRefused+"|"+RefusedIdPDisabled, true)
+		guard := func() string {
+			s.snap.load = time.Now() // the rules stay fresh: there is no database here
+			return s.Guard(context.Background(), &httpx.RequestContext{Sub: "person", Issuer: issuer, Azp: "proxcloud-ui", IdP: "google", SSOScope: true})
+		}
+		if got := guard(); got != "" || reads != 1 {
+			t.Fatalf("enabled: Guard = %q after %d reads", got, reads)
+		}
+		enabled = false
+		time.Sleep(59 * time.Second)
+		if got := guard(); got != "" || reads != 1 {
+			t.Errorf("59 s after the turn-off: Guard = %q after %d reads, want the kept answer", got, reads)
+		}
+		time.Sleep(2 * time.Second)
+		if got := guard(); got != RefusedIdPDisabled || reads != 2 {
+			t.Errorf("61 s after the turn-off: Guard = %q after %d reads, want %q after 2", got, reads, RefusedIdPDisabled)
+		}
+	})
 }

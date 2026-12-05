@@ -217,6 +217,7 @@ const (
 // organization has a provider, deleting a turned-off provider would let its sessions back in.
 // This ends sessions only. An API token of such an account names no provider and lives on, and
 // so does, while no organization has a provider, a token without the proxcloud-sso scope on /mcp.
+// "On" needs an answer that names the alias asked about and says enabled: anything else is "off".
 //
 // An alias in the product's namespace is never one of these, whatever the realm holds: it is an
 // organization's provider (or was, or is about to be) that this replica's rules do not know yet,
@@ -239,7 +240,7 @@ func (s *Service) realmProvider(ctx context.Context, alias string) (int, error) 
 		return realmUnknown, err
 	}
 	state := realmOff
-	if found && rep["enabled"] == true {
+	if found && rep["alias"] == alias && rep["enabled"] == true {
 		state = realmOn
 	}
 	s.realm.put(alias, state)
