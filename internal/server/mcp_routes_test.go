@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -63,16 +64,130 @@ func TestMCPToolRoutesExist(t *testing.T) {
 // appRoutes is the real app router with zero-value handlers: only route registration runs.
 func appRoutes(t *testing.T) chi.Routes {
 	t.Helper()
-	mcpH := mcp.New(slog.Default(), nil, "", "", "")
-	r := AppRouter(slog.Default(), nil, &auth.Authenticator{}, &account.Handler{}, &org.Handler{}, &org.RoleHandler{},
-		&org.AuditHandler{}, &org.BillingHandler{}, &billing.ConfigHandler{}, &project.Handler{}, &platformconfig.Handler{},
-		&feature.Handler{}, &promotion.Handler{}, &affiliate.Handler{}, &catalog.Handler{}, &order.Handler{},
-		&projectinvite.Handler{}, &admin.Handler{}, &adminapi.Handler{}, &sse.Handler{}, &job.Handler{}, mcpH, &sso.Handler{})
+	r := appRouter(&auth.Authenticator{}, mcp.New(slog.Default(), nil, "", "", ""))
 	routes, ok := r.(chi.Routes)
 	if !ok {
 		t.Fatal("AppRouter is not a chi router")
 	}
 	return routes
+}
+
+// appRouter is AppRouter with every middleware it mounts and zero-value REST handlers.
+func appRouter(authn *auth.Authenticator, mcpH *mcp.Handler) http.Handler {
+	return AppRouter(slog.Default(), nil, authn, &account.Handler{}, &org.Handler{}, &org.RoleHandler{},
+		&org.AuditHandler{}, &org.BillingHandler{}, &billing.ConfigHandler{}, &project.Handler{}, &platformconfig.Handler{},
+		&feature.Handler{}, &promotion.Handler{}, &affiliate.Handler{}, &catalog.Handler{}, &order.Handler{},
+		&projectinvite.Handler{}, &admin.Handler{}, &adminapi.Handler{}, &sse.Handler{}, &job.Handler{}, mcpH, &sso.Handler{})
+}
+
+// TestMCPAnswersAreNotHeldByAProxy sends the requests of a connect to the real app router on a real listener. Every
+// answer of /mcp must tell a proxy not to buffer it, and the first event of a subscriptions/listen stream (protocol
+// 2026-07-28) must reach the client while the handler still holds the stream open: the server sends nothing after
+// it, so an event that waits in a buffer, a proxy's or a middleware's that hides http.Flusher, is an event the client
+// waits its whole connect limit for (60 s measured behind nginx with buffering on and HTTP/1.0 to the API).
+func TestMCPAnswersAreNotHeldByAProxy(t *testing.T) {
+	adminPK, adminSK := "pk"+strings.Repeat("c", 32), "sk"+strings.Repeat("d", 40)
+	hmacKeys := func(_ context.Context, id string) (string, bool) { return adminSK, id == adminPK }
+	authn := auth.New(slog.Default())
+	authn.SetHmacLookup(hmacKeys)
+	router := appRouter(authn, mcp.New(slog.Default(), hmacKeys, "", "", "https://api.example.com"))
+	listenReturned := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		router.ServeHTTP(w, r)
+		if r.Header.Get("Mcp-Method") == "subscriptions/listen" {
+			close(listenReturned)
+		}
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	post := func(bearer, protocol, method, params string) *http.Response {
+		t.Helper()
+		body := `{"jsonrpc":"2.0","id":1,"method":"` + method + `","params":` + params + `}`
+		req, _ := http.NewRequestWithContext(ctx, "POST", srv.URL+"/mcp", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Mcp-Protocol-Version", protocol)
+		req.Header.Set("Mcp-Method", method)
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("POST /mcp %s: %v", method, err)
+		}
+		t.Cleanup(func() { res.Body.Close() })
+		if got := res.Header.Values("X-Accel-Buffering"); !slices.Equal(got, []string{"no"}) {
+			t.Errorf("%s (%d): X-Accel-Buffering = %q, want one \"no\"", method, res.StatusCode, got)
+		}
+		if got := res.Header.Values("Cache-Control"); !slices.Equal(got, []string{"no-cache, no-transform"}) {
+			t.Errorf("%s (%d): Cache-Control = %q, want one \"no-cache, no-transform\"", method, res.StatusCode, got)
+		}
+		return res
+	}
+	const meta = `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",` +
+		`"io.modelcontextprotocol/clientInfo":{"name":"t","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}`
+	key := adminPK + "." + adminSK
+	for _, c := range []struct {
+		bearer, protocol, method, params string
+		status                           int
+	}{
+		{"", "2025-06-18", "initialize", `{}`, 401}, // a refused request is an answer of the route too
+		{key, "2025-06-18", "initialize", `{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}`, 200},
+		{key, "2025-06-18", "tools/list", `{}`, 200},
+		{key, "2026-07-28", "tools/list", `{` + meta + `}`, 200},
+	} {
+		if res := post(c.bearer, c.protocol, c.method, c.params); res.StatusCode != c.status {
+			t.Errorf("%s with protocol %s: status %d, want %d", c.method, c.protocol, res.StatusCode, c.status)
+		}
+	}
+
+	res := post(key, "2026-07-28", "subscriptions/listen", `{`+meta+`,"notifications":{"toolsListChanged":true}}`)
+	if ct := res.Header.Get("Content-Type"); res.StatusCode != 200 || ct != "text/event-stream" {
+		t.Fatalf("subscriptions/listen: status %d, content type %q", res.StatusCode, ct)
+	}
+	// The read ends with the request's 10 s when the event stays in a buffer on the server.
+	event, err := bufio.NewReader(res.Body).ReadString('}')
+	if err != nil || !strings.Contains(event, "notifications/subscriptions/acknowledged") {
+		t.Fatalf("first event of the listen stream: %q, %v", event, err)
+	}
+	select {
+	case <-listenReturned:
+		t.Fatal("the listen stream ended after its first event: the test did not read from an open stream")
+	default:
+	}
+	cancel() // the client goes away: the handler must return
+	select {
+	case <-listenReturned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the listen handler did not return after the client left")
+	}
+}
+
+// TestMCPResourceMetadataInBothForms asks for the RFC 9728 document without a credential, through the gate: the form
+// with the resource's path (/mcp) after the well-known name answers what the root form answers.
+func TestMCPResourceMetadataInBothForms(t *testing.T) {
+	router := appRouter(auth.New(slog.Default()), mcp.New(slog.Default(), nil, "https://auth.example.com/realms/main",
+		"https://auth.example.com/realms/admin", "https://api.example.com"))
+	get := func(path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		return w
+	}
+	root, withPath := get("/.well-known/oauth-protected-resource"), get("/.well-known/oauth-protected-resource/mcp")
+	if root.Code != 200 || !strings.Contains(root.Body.String(), `"resource":"https://api.example.com/mcp"`) {
+		t.Fatalf("root form: %d %s", root.Code, root.Body)
+	}
+	if withPath.Code != 200 || withPath.Body.String() != root.Body.String() ||
+		withPath.Header().Get("Content-Type") != root.Header().Get("Content-Type") {
+		t.Errorf("path form: %d %q %s\nwant the root form's: %s", withPath.Code, withPath.Header().Get("Content-Type"),
+			withPath.Body, root.Body)
+	}
+	// No other path under the name is opened by it.
+	if w := get("/.well-known/oauth-protected-resource/other"); w.Code != 401 {
+		t.Errorf("another path under the well-known name: %d, want 401", w.Code)
+	}
 }
 
 // TestWritesTheLimitDoesNotCount walks the real app router: of all its routes for a mutating method, the write limit

@@ -370,6 +370,7 @@ vary by auth), but no credential is required.
 | `/error` | Error rendering |
 | `/api/v1/platform-configuration/default` | Bootstrap config for the login page |
 | `/.well-known/oauth-protected-resource` | RFC 9728 resource metadata for MCP |
+| `/.well-known/oauth-protected-resource/mcp` | The same document, at the RFC 9728 form with the resource's path |
 | `/api/v1/admin/billing/configuration/countries` | Public reference data |
 | `/api/v1/admin/billing/configuration/currencies` | Public reference data |
 
@@ -435,8 +436,10 @@ An unauthenticated `/mcp` request returns:
 WWW-Authenticate: Bearer resource_metadata="<api-base-url>/.well-known/oauth-protected-resource"
 ```
 
-That metadata document (served publicly) advertises the authorization servers a
-client should use:
+That metadata document (served publicly, also at
+`/.well-known/oauth-protected-resource/mcp`, where a client that builds the URL
+from the resource's path asks) advertises the authorization servers a client
+should use:
 
 ```json
 {

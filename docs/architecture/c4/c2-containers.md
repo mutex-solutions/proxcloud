@@ -75,7 +75,7 @@ router in `internal/server/server.go`).
 |---|---|---|---|---|
 | `/api/v1/**` | 8080 | OIDC bearer (customer or admin realm) or personal access key `pk.sk` | Customer API, plus the operator routes under `/api/v1/admin/**` (admin realm, permission-gated) | Implemented |
 | `/admin-api/v1/**` | 8080 | AWS SigV4 (`hmac_keys`) or the admin-api realm (its client has no flow on the realms the chart and Compose derive, so there it is SigV4) | Public admin API for automation | Implemented |
-| `/mcp` + `/.well-known/oauth-protected-resource` | 8080 | OIDC bearer (RFC 9728 discovery) or a `pk.sk` API key | MCP server; tools dispatch in-process through the app router | Implemented |
+| `/mcp` + `/.well-known/oauth-protected-resource` (also as `/.well-known/oauth-protected-resource/mcp`) | 8080 | OIDC bearer (RFC 9728 discovery) or a `pk.sk` API key | MCP server; tools dispatch in-process through the app router. Every answer of `/mcp` carries `X-Accel-Buffering: no`: a `subscriptions/listen` stream stays open after its first event, and a proxy must not hold it | Implemented |
 | `/api/v1/events/{projectId}` | 8080 | OIDC bearer (a short-lived stream token is not built yet) | Server-sent events per project | Implemented |
 | `/openapi.json` | 8080 | public | Stub document | Implemented |
 | `/actuator/health*`, `/__build` | 8081 | none; not routed by the chart's gateway or ingress | Liveness, readiness, build info | Implemented |

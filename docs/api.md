@@ -1700,6 +1700,13 @@ call of `/mcp`, so a tool call is limited as the same request sent to the API wo
 be (`TestMCPToolCallsPassTheWriteLimit`). The tool catalog is documented at
 `/docs/reference/mcp-server` in the admin console.
 
+Every answer of `/mcp` carries `X-Accel-Buffering: no` and
+`Cache-Control: no-cache, no-transform`. A client of protocol version 2026-07-28
+may open a `subscriptions/listen` stream: it gets one event at once and then
+stays open and silent, so a proxy that buffered the answer would hold that event
+until the client gives up waiting (`TestMCPAnswersAreNotHeldByAProxy`). No
+keep-alive is sent on the stream, so an edge with an idle timeout ends it.
+
 ## Error model
 
 | Status | Meaning |

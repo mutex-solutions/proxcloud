@@ -2,7 +2,7 @@
 
 ProxCloud bundles a [Model Context Protocol](https://modelcontextprotocol.io) server, so AI agents — Claude Code, Claude Desktop, or any MCP-capable client — can drive the platform through curated tools rather than raw HTTP.
 
-- **Endpoint:** `https://<api-host>/mcp` (Streamable HTTP, stateless — safe behind multiple API replicas)
+- **Endpoint:** `https://<api-host>/mcp` (Streamable HTTP, stateless — safe behind multiple API replicas). `<api-host>` is the API's hostname, never a console's: a console answers `404` for `/mcp`.
 - **Toolsets:** the tools you're offered depend on who you are. Operators (an admin-realm sign-in or an Admin API key) get the **admin toolset**: users, organizations, projects, billing, pricing and provider configuration. Customers (a portal sign-in or a personal access token) get the **client toolset**: their own projects, cloud resources and billing.
 
 Every tool call runs against the very same REST endpoints documented in this reference — same permissions, same validation, same suspension and quota checks, same audit trail. MCP opens no privileged side door.
@@ -50,6 +50,35 @@ Both kinds of key are a pair joined with a dot, sent as a static bearer header:
 
 - **Admin API key → admin toolset.** Create one under **System → API keys** in the admin console (the secret is shown once), or from a shell in the API pod: `proxcloud-api admin-key create -description "mcp agent"` prints `{id, secretKey}` once (it writes to PostgreSQL through `PROXCLOUD_DB_URL`, so it needs no admin login). Join them as `<id>.<secretKey>`. Mutations made with the key are audited with the key id as the actor. Treat the pair like any admin credential: HTTPS only, and delete it under System → API keys when it is no longer needed.
 - **Personal access token → client toolset.** A customer mints one on their account page; tool calls act as that user. A token with **read** scope is refused on `/mcp` (`401`), because MCP tools can write; use a full-scope token.
+
+## Connecting an agent
+
+- **Direct HTTP with a static header is the recommended configuration:** the client's own Streamable HTTP transport, the URL above and `Authorization: Bearer <key>`, as in the example under Keys.
+- **A bridge command is not needed.** A stdio program that speaks HTTP for the client (such as `mcp-remote`) adds its own start-up time to every connect. If you use one, the identity provider's hostname must answer from the machine that runs the agent, also when you give it a key: `mcp-remote` 0.17.4 was measured reading the identity provider's metadata before it sends the key, and it waits 5 s on each of four URLs that do not answer (about 20 s, then it connects).
+- **A site on a private address needs the agent on that network.** When the API hostname resolves to a private address, an agent that runs elsewhere (a hosted one, or a laptop off the network or its VPN) cannot reach it.
+
+### If connecting is slow
+
+The server's part of a connect is a few requests of some milliseconds each: the tool list is fixed and needs no call to a backend. A wait of 10, 20 or 60 s is a client's own limit running out on something that does not answer. Run these from the machine that runs the agent:
+
+```bash
+# 1. The API. Expected: 401 in well under a second.
+curl -s -o /dev/null -m 30 -w '%{http_code} %{time_total}s\n' -X POST -H 'Content-Type: application/json' -d '{}' https://<api-host>/mcp
+# 2. The metadata document. Expected: 200 and JSON whose authorization_servers are the identity provider's realms.
+curl -s -m 30 -w '\n%{http_code} %{time_total}s\n' https://<api-host>/.well-known/oauth-protected-resource
+# 3. The identity provider, once for each URL under authorization_servers. Expected: 200.
+curl -s -o /dev/null -m 30 -w '%{http_code} %{time_total}s\n' <authorization-server>/.well-known/openid-configuration
+# 4. The key. Expected: 200.
+curl -s -o /dev/null -m 30 -w '%{http_code} %{time_total}s\n' -X POST -H 'Authorization: Bearer <key>' -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' https://<api-host>/mcp
+```
+
+| Result | What it means |
+|---|---|
+| 1 times out or cannot connect | The machine does not reach the API hostname: DNS, a private address, a VPN that is down. A client waits its connect limit here and then fails. |
+| 1 answers `404` (`405` from a console older than v0.14.1) | The URL names a console. Use the API hostname. |
+| 1 is fast, 3 times out | Only the OAuth sign-in and bridge commands ask the identity provider. With a key and direct HTTP nothing waits for it. |
+| 4 answers `401` | The key is refused: a read-scope token, a deleted or mistyped key, a key of another site. The answer does not say which, and it carries the same pointer to the sign-in as a request without a key, so a client may open a browser. |
+| 1 to 4 are fast, and the connect still takes a round 15 to 60 s and then works | A proxy in front of the API holds `text/event-stream` answers. A client that speaks protocol version 2026-07-28 may open a notification stream when it connects (`subscriptions/listen`) and wait for its first event; the server sends that event at once and then keeps the stream open. Every answer of `/mcp` carries `X-Accel-Buffering: no`, which nginx obeys; a proxy or CDN that ignores the header must have response buffering turned off for the API hostname. |
 
 ## The client toolset
 
