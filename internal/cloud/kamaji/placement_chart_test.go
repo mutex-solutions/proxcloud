@@ -2,6 +2,7 @@ package kamaji
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -411,5 +412,33 @@ func TestPruneMachineDeployments(t *testing.T) {
 		if got := prune(c.app, c.service, c.projectID); !slices.Equal(got, c.want) {
 			t.Errorf("%s: deleted %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// One delete that fails for its own reason must not keep the others: their workers would stay, and be billed, until
+// the cluster's next node group edit or upgrade. The names that went come back with the error of the one that did not.
+func TestPruneGoesOnPastADeleteThatFailed(t *testing.T) {
+	const id, project = "pc-c-1", "p1"
+	var values map[string]any
+	if err := yaml.Unmarshal([]byte(placementValues(fmt.Sprintf(placementGroup, "workers", "pve1=9201", 1))), &values); err != nil {
+		t.Fatal(err)
+	}
+	api := newFakeAPI()
+	api.apps["argocd/"+id] = map[string]any{
+		"metadata": map[string]any{"name": id, "labels": map[string]any{LabelManagedBy: ManagedByValue, LabelService: "svc-1", LabelProject: project}},
+		"spec":     map[string]any{"source": map[string]any{"helm": map[string]any{"valuesObject": values}}},
+	}
+	for _, group := range []string{"batch", "gpu", "spot", "workers"} {
+		api.mds = append(api.mds, map[string]any{"metadata": map[string]any{"name": id + "-" + group + "-pve1",
+			"labels": map[string]any{labelClusterName: id, labelNodeGroup: group}}})
+	}
+	refused := errors.New("its own reason")
+	api.deleteErr = map[string]error{id + "-batch-pve1": refused}
+	gone, err := NewWithAPI(api, testCfg(), "svc-1").PruneMachineDeployments(context.Background(), project, id)
+	if want := []string{id + "-gpu-pve1", id + "-spot-pve1"}; !slices.Equal(gone, want) {
+		t.Errorf("deleted %v, want %v", gone, want)
+	}
+	if !errors.Is(err, refused) || !strings.Contains(fmt.Sprint(err), id+"-batch-pve1") {
+		t.Errorf("error %v, want the refused delete with the object's name", err)
 	}
 }

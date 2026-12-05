@@ -723,6 +723,8 @@ func (s *Service) UnreadyReplicas(ctx context.Context, projectID, clusterID stri
 // the Application's values, as they are now, do not render. Values that render none, or a group whose names cannot be
 // told, delete nothing: the chart fails the whole render for an image entry that is not <node>=<vmid>, and makes no
 // replacement then.
+//
+// A delete that fails does not stop the others: the names that went are returned with the errors of the rest, joined.
 func (s *Service) PruneMachineDeployments(ctx context.Context, projectID, clusterID string) ([]string, error) {
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, clusterID)
 	if err != nil {
@@ -752,6 +754,7 @@ func (s *Service) PruneMachineDeployments(ctx context.Context, projectID, cluste
 		return nil, err
 	}
 	var gone []string
+	var errs []error
 	for _, md := range mds {
 		name := digStr(md, "metadata", "name")
 		// The labels are compared again: the selector is the API server's word, the delete below is ours.
@@ -760,11 +763,12 @@ func (s *Service) PruneMachineDeployments(ctx context.Context, projectID, cluste
 			continue
 		}
 		if err := s.api.DeleteCR(ctx, capiGroup, capiVersion, "machinedeployments", ns, name); err != nil {
-			return gone, err
+			errs = append(errs, fmt.Errorf("%s: %w", name, err))
+			continue
 		}
 		gone = append(gone, name)
 	}
-	return gone, nil
+	return gone, errors.Join(errs...)
 }
 
 // chartImageNodes lists the nodes of an image string as the chart reads it, and reports whether the chart renders it:

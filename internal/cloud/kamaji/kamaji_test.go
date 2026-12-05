@@ -451,6 +451,7 @@ type fakeAPI struct {
 	crsErrFor  map[string]error // plural → error of that kind only
 	listed     []string         // plurals ListCRs was asked for, in order
 	deleted    []string
+	deleteErr  map[string]error             // name → what DeleteCR answers for that object alone
 	annotated  map[string]map[string]string // ns/name → annotations
 }
 
@@ -463,6 +464,9 @@ func (f *fakeAPI) ListCRs(_ context.Context, _, _, plural, _, _ string) ([]map[s
 }
 
 func (f *fakeAPI) DeleteCR(_ context.Context, _, _, plural, ns, name string) error {
+	if err := f.deleteErr[name]; err != nil {
+		return err
+	}
 	f.deleted = append(f.deleted, plural+":"+ns+"/"+name)
 	return nil
 }
