@@ -546,7 +546,7 @@ machine that did not join, and **Replace** per machine ([A worker that does not 
 
 **RBAC.** The sync needs `get` and `list` on `machines.cluster.x-k8s.io` and on `proxmoxmachines` and
 `proxmoxclusters.infrastructure.cluster.x-k8s.io`. `deploy/mgmt-cluster/rbac.yaml` and chart `proxcloud-platform`
-0.1.2 and later grant them (the platform BOM pins 0.1.3, so a new managed-services install has them). On an install with the older ClusterRole nothing breaks: the sync leaves `progress` and `attention`
+0.1.2 and later grant them (the platform BOM pins 0.1.4, so a new managed-services install has them). On an install with the older ClusterRole nothing breaks: the sync leaves `progress` and `attention`
 out (a 403 or 404 on the read), and the Machines dialog answers "The ProxCloud service account cannot read Machines:
 re-apply deploy/mgmt-cluster/rbac.yaml". That advice holds on an installer-built site; on a managed-services platform
 installed from an earlier BOM the `platform` Application reverts a hand-applied ClusterRole (self-heal), and the access
@@ -555,7 +555,7 @@ keeps its last state instead of losing the flag.
 
 Replacing a machine needs `delete` on `machines.cluster.x-k8s.io`, and the Machines view reads
 `machinehealthchecks.cluster.x-k8s.io` (`get`, `list`). `deploy/mgmt-cluster/rbac.yaml` and chart
-`proxcloud-platform` 0.1.3 grant both. Chart 0.1.3 is published and the platform BOM pins it: a managed-services
+`proxcloud-platform` 0.1.3 and later grant both. The platform BOM pins 0.1.4: a managed-services
 platform installed from this release has both. **A platform on an earlier BOM (0.8.x) keeps chart 0.1.2** until it is
 upgraded to this release's BOM ([managed-services.md](managed-services.md#upgrade-between-boms)): it has neither, the
 replace action answers `502` there, and the
@@ -608,7 +608,10 @@ window is the time between the other change's read and its write. The crossing w
 held; what follows it was not run on a lab. Not fixed in v0.14.1.
 
 **RBAC.** The delete needs `delete` on `machinedeployments.cluster.x-k8s.io`. `deploy/mgmt-cluster/rbac.yaml` and
-chart `proxcloud-platform` 0.1.4 grant it; apply the file again on an installer-built site. On a management cluster
+chart `proxcloud-platform` 0.1.4 grant it; apply the file again on an installer-built site. The platform BOM pins
+0.1.4 from v0.14.1: a managed-services platform installed from that release has the rule, and one installed earlier
+gets it with the upgrade to that release's BOM ([managed-services.md](managed-services.md#upgrade-between-boms)), whose
+plan has the chart's three rows (`capi`, `capi-tenant`, `platform`) and replaces no machine. On a management cluster
 whose ClusterRole is older, the delete answers 403 and a removed group keeps its workers, as before v0.14.1. **The
 grant is cluster-wide**, like the one on Machines: the ClusterRole lets the portal's service account delete any
 MachineDeployment in any namespace of the management cluster. Only the portal's code confines it: the Application

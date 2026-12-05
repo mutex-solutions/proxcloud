@@ -918,11 +918,13 @@ func TestFunctionsPlanRows(t *testing.T) {
 }
 
 // The upgrade a site makes to this release, on the real pairs: from the BOM of 0.12.0 and from that of the candidate
-// 0.13.0-rc.1 to this build's. Each pair differs in the release line and in the sandbox chart, 0.1.0 or 0.2.1 to 0.2.2,
-// for every installation; what the move does differs, and the three plans of each pair are files to review
+// 0.13.0-rc.1 to this build's. Each pair differs in the release line, in the platform chart (0.1.3 to 0.1.4: three
+// rows of class chart in every plan) and in the sandbox chart, 0.1.0 or 0.2.1 to 0.2.2, for every installation; what
+// the move does with the sandbox chart differs, and the three plans of each pair are files to review
 // (testdata/upgrade/<release>-to-0.13.0-sandbox-*):
 //
-//   - none: no sandboxes. The release row alone, record only: nothing of the chart runs there, so it has no row.
+//   - none: no sandboxes. The release row and the platform chart's rows: nothing of the sandbox chart runs there, so
+//     it has no row.
 //   - shared: the Application pc-platform-sandbox moves. The new chart renders sandbox-proxy differently (from 0.1.0
 //     its image and its drain, TestSandboxChartMoveReplacesOnlyTheProxy; from 0.2.1 its image alone,
 //     TestSandboxChartMoveFromTheCandidateChangesOnlyTheProxyImage) and nothing else, so the proxy's replicas are
@@ -985,14 +987,16 @@ func sandboxChartMovePlans(t *testing.T, old Embedded) {
 		}
 		return chart, rows
 	}
-	if c, rows := row("none", func(*Installation) {}); c != nil || !slices.Equal(rows, []string{"release (" + ClassRecordOnly + ")"}) {
+	// The three rows of the platform chart (0.1.3 to 0.1.4 from both BOMs) are in every plan of the pair.
+	platform := []string{"release (" + ClassRecordOnly + ")", "seed/capi (" + ClassChart + ")", "workload/capi-tenant (" + ClassChart + ")", "workload/platform (" + ClassChart + ")"}
+	if c, rows := row("none", func(*Installation) {}); c != nil || !slices.Equal(rows, platform) {
 		t.Errorf("no sandboxes: %v, with a row for a chart nothing renders: %+v", rows, c)
 	}
 	// Asked for and not built: this apply installs the chart; nothing is moved.
 	if c, _ := row("", func(in *Installation) { in.Spec.Sandbox = sharedSandbox() }); c != nil {
 		t.Errorf("sandboxes not built yet: %+v", c)
 	}
-	moved := []string{"release (" + ClassRecordOnly + ")", "workload/sandbox (" + ClassChart + ")"}
+	moved := append(slices.Clone(platform), "workload/sandbox ("+ClassChart+")")
 	c, rows := row("shared", func(in *Installation) { in.Spec.Sandbox, in.Status.Sandbox = sharedSandbox(), shared })
 	if c == nil || !slices.Equal(rows, moved) || c.From != was || c.To != to || c.Stage != stageWorkloadPlatform || c.Wave == nil ||
 		!strings.Contains(c.Impact, "The Application pc-platform-sandbox moves") || !strings.Contains(c.Impact, "its replicas are replaced one at a time") ||

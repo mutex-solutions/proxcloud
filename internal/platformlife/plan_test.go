@@ -130,7 +130,11 @@ func TestPreviousBOMsMoveAsTheirPinsDiffer(t *testing.T) {
 // only) and that row; 0.12.0-rc.3 and 0.12.0, which have every other pin of this build's BOM, the release and that
 // row. 0.13.0-rc.1 has every other pin of this build's BOM and sandbox chart 0.2.1: the release and that row, class
 // chart from 0.2.1 (TestSandboxChartMoveFromTheCandidateChangesOnlyTheProxyImage). 0.13.0-rc.2, 0.13.0, 0.14.0-rc.1
-// and 0.14.0 have every pin of this build's BOM, sandbox chart 0.2.2 among them: the release alone.
+// and 0.14.0 have every other pin of this build's BOM, sandbox chart 0.2.2 among them.
+// Every one of them, 0.14.0 included, also has the three rows of the platform chart, which this build's BOM moves from
+// 0.1.3 to 0.1.4 (`delete` on MachineDeployments in the provider's ClusterRole, the only difference of the chart):
+// seed/capi, workload/capi-tenant and workload/platform, class chart. From 0.13.0-rc.2, 0.13.0, 0.14.0-rc.1 and 0.14.0
+// the plan is the release and those three rows.
 // Every BOM on Kubernetes 1.35.10 is refused by the pair gate on both cert-manager rows, because that
 // pair also moves k3s, Kubernetes and the node image. A newly kept BOM needs its line.
 func TestPreviousBOMsMoveCertManager(t *testing.T) {
@@ -139,16 +143,17 @@ func TestPreviousBOMsMoveCertManager(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	charts, tenant := []string{"/release", "/tenantCharts.kubernetes", "seed/cert-manager", "seed/pc-platform", "workload/cert-manager", "workload/sandbox"},
-		[]string{"/release", "/tenantCharts.kubernetes", "seed/pc-platform", "workload/sandbox"}
-	candidate, final := []string{"/release", "/tenantCharts.kubernetes", "workload/sandbox"}, []string{"/release", "workload/sandbox"}
+	charts := []string{"/release", "/tenantCharts.kubernetes", "seed/cert-manager", "seed/capi", "seed/pc-platform", "workload/cert-manager", "workload/capi-tenant", "workload/platform", "workload/sandbox"}
+	tenant := []string{"/release", "/tenantCharts.kubernetes", "seed/capi", "seed/pc-platform", "workload/capi-tenant", "workload/platform", "workload/sandbox"}
+	candidate := []string{"/release", "/tenantCharts.kubernetes", "seed/capi", "workload/capi-tenant", "workload/platform", "workload/sandbox"}
+	final, own := []string{"/release", "seed/capi", "workload/capi-tenant", "workload/platform", "workload/sandbox"}, []string{"/release", "seed/capi", "workload/capi-tenant", "workload/platform"}
 	allowed := map[string][]string{
 		"0.10.1-rc.1": charts, "0.10.1-rc.2": charts, "0.10.1": charts,
 		"0.10.2-rc.1": tenant, "0.10.2": tenant, "0.11.0-rc.1": tenant, "0.11.0-rc.2": tenant, "0.11.0": tenant,
 		"0.11.1-rc.1": tenant, "0.11.1-rc.2": tenant, "0.11.1-rc.3": tenant, "0.11.1-rc.4": tenant, "0.11.1-rc.5": tenant, "0.11.1": tenant,
 		"0.12.0-rc.1": candidate, "0.12.0-rc.2": candidate, "0.12.0-rc.3": final, "0.12.0": final,
-		"0.13.0-rc.1": final, "0.13.0-rc.2": {"/release"}, "0.13.0": {"/release"}, "0.14.0-rc.1": {"/release"},
-		"0.14.0": {"/release"},
+		"0.13.0-rc.1": final, "0.13.0-rc.2": own, "0.13.0": own, "0.14.0-rc.1": own,
+		"0.14.0": own,
 	}
 	gate := "not supported by this release: a third-party chart moves only in an upgrade that changes no k3s, Kubernetes " +
 		"version or node image, and this one also changes kubernetes.version, kubernetes.nodeImage, seed.k3s. First finish an " +
@@ -174,6 +179,11 @@ func TestPreviousBOMsMoveCertManager(t *testing.T) {
 			}
 			if from := comp(t, b.BOM, ClusterSeed, ClusterName).Chart.Version; row == "seed/pc-platform" && (c.Class != ClassChart || c.From != from || c.To != "0.1.19" || c.Blocking != "") {
 				t.Errorf("%s: %s is class %s and moves %s to %s (%q), want chart from %s to 0.1.19", b.Release, row, c.Class, c.From, c.To, c.Blocking, from)
+			}
+			if slices.Contains(own[1:], row) {
+				if from := comp(t, b.BOM, c.Cluster, c.Name).Chart.Version; c.Class != ClassChart || c.From != from || c.To != "0.1.4" || c.Blocking != "" {
+					t.Errorf("%s: %s is class %s and moves %s to %s (%q), want chart from %s to 0.1.4", b.Release, row, c.Class, c.From, c.To, c.Blocking, from)
+				}
 			}
 			if had := b.Feature(FeatureSandbox); row == "workload/sandbox" && (c.To != "0.2.2" || c.Blocking != "" ||
 				(had == nil && (c.Class != ClassAdded || c.From != "" || !strings.Contains(c.Impact, "only when the settings ask for it"))) ||

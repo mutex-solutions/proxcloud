@@ -167,16 +167,14 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
 the matching tag. The current source versions are database `0.5.2`, Kubernetes `0.1.20`, platform
-`0.1.4` and sandbox `0.2.2`. Platform `0.1.4` (`delete` on MachineDeployments for the provider's service account:
-a removed node group) is not tagged yet, and the platform BOM pins `0.1.3` until it is. The other three, and platform
-`0.1.3`, are published and pinned by the platform BOM (sandbox: see above;
+`0.1.4` and sandbox `0.2.2`. All four are published and pinned by the platform BOM (sandbox: see above;
 database `0.5.2`: no disruption budget for a PostgreSQL of one instance;
 Kubernetes `0.1.20` for new tenant clusters and `pc-sandbox`: where Cilium's operator and MetalLB's controller may
 run, on top of the load balancer controller's watch of `0.1.19`, and `0.1.19` for the platform cluster, on top of
 the node deletion timeout of `0.1.16`, the version and the delete-first rollout per node of a node group of
 `0.1.15`, and the node groups' MachineHealthCheck, the VLAN tag and the control plane count of the platform
-cluster of `0.1.14`; platform `0.1.3`: `delete` on Machines and read access to MachineHealthChecks for the
-provider's service account);
+cluster of `0.1.14`; platform `0.1.4`: `delete` on MachineDeployments for the provider's service account (a removed
+node group), on top of `delete` on Machines and read access to MachineHealthChecks of `0.1.3`);
 they are independent of the app's `0.14.0`. Publishing is idempotent — an
 already-published version is skipped, so a reused version does not update an old
 artifact. These are release operations, not commands to run during normal setup.
