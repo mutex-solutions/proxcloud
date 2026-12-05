@@ -4,6 +4,661 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-12-04: the nightly run can be started by hand (#652, CI only, no new element)
+
+**What changed:** no container, component, relation or behaviour of the product.
+
+- `.github/workflows/test.yml`: trigger `workflow_dispatch` (no inputs); every condition on `schedule` also holds for
+  it (`-count` 20, limits of 320 and 330 minutes); `nightly-issue` (`issues: write`, no checkout) runs on a red
+  nightly run of `refs/heads/main` only.
+- `.github/scripts/release_policy.py`: command `nightly` judges the newest completed `schedule` run of `test.yml`
+  on `main` and every completed `workflow_dispatch` run on `main` created at or after it (all of them while no
+  scheduled run has completed); each red one needs a triage verdict naming it, so only a newer scheduled run clears
+  a red run and a run started by hand never does; a run on another branch never counts.
+- Tests: `test_release_policy.py`, `test_go_test_split.py`, `test_ci_gates.py`. Docs: `docs/ci-release.md`.
+
+**Why:** GitHub never started the first scheduled slot, and the tag gate refused every tag while no nightly run had
+completed. Anyone who can start a workflow can already push to the repository, so a run started by hand adds no
+new trust.
+
+**Diagrams updated:** none (no element changed).
+
+## 2026-12-03: the axe helpers of the console e2e specs no longer skip primary buttons (refs #575, tests only, no new element)
+
+**What changed:** no container, component, relation or behaviour of the product.
+
+- `web/admin/e2e/{platform,platform-sandboxes,platform-functions,setup}.spec.ts`, `web/client/e2e/functions.spec.ts`,
+  `web/client/e2e/a11y-audit.mjs`: the `.exclude('button[class*="bg-primary"]')` and
+  `.exclude('a[class*="bg-primary"]')` calls are removed from their axe checks.
+
+**Why:** #575 made primary buttons near-black on Blaze Orange (5.9:1) and removed the white-on-orange exception
+from both `e2e/a11y.spec.ts`. These six helpers kept it, so a primary button whose contrast regressed would still
+pass on the Managed services, Platform setup and Functions pages.
+
+## 2026-12-03: clone lock backoff, the create's gate asked again, liveness asks the API port (#644, closes #595, no new element)
+
+**What changed:** no container or relation; two behaviour changes in components.
+
+- Proxmox servers (`internal/cloud/pve/write.go`): `CreateServer` and `cloneRetry` retry a refused clone (`can't
+  lock`, `already exists`) through `retryClone`: a jittered wait doubling from 0.5 s to 15 s, until the caller's
+  context ends (was three tries within about 3 s). `CreateServerReq.StillWanted`, asked just before the build gets
+  its name; an error goes through `undoCreate`.
+- Project handlers (`internal/platform/project/cloud_writes_pve.go`): `stillWanted` reads the project again and runs
+  `refuseNewUsage` on it, passed to every Proxmox server create (`pveBuildServer`, tenant servers and load balancer
+  appliances).
+- Health (`internal/health/health.go`, `cmd/api/main.go`): `Handler.Live` and `Answers`; liveness on the management
+  port asks the API port (`127.0.0.1:<server.port>/openapi.json`, a new connection each time) and stays `UP` while
+  draining.
+- Diagrams: `c4-code.md` sequence (a) (the retry, the recheck and its undo), `c3-components.md` (Health row).
+- Tests: `building_test.go`, `rebuild_test.go`, `drain_test.go`, `cloud_create_gate_integration_test.go` (in the
+  project integration list of `test.yml`). Docs: `docs/cloud-integration.md`, `docs/architecture.md`, `CHANGELOG.md`.
+
+**Why:** the post-merge triage of #583 and #585 on #595 left three items for after v0.13.0. A burst of creates on
+one template failed on the template's clone lock while the first clone still copied its disk. A create that finished
+after the project's teardown had read its pool left a server in a project on its way out, since the gate ran only at
+the request. The probes reach the management port only, so an API port that stopped answering was never restarted.
+
+## 2026-12-03: the stale build sweep takes rebuild donors and reports locked leftovers (#640, refs #583, no new element)
+
+**What changed:** no container, component or relation. `pve.Service.RebuildServer` (`internal/cloud/pve/write.go`)
+names its disk donor `pc-img-build-rebuild-<unix>-<server>` (`newRebuildDonorName`), the time the rebuild began, in
+place of `pc-img-build-rebuild-<server>`. `pve.Service.RemoveStaleBuilds` (`internal/cloud/pve/building.go`) destroys
+an unlocked donor of the project's pool older than `BuildingGrace()` as it does a build-named VM, without answering
+its vmid (a donor holds no address, so the sync frees nothing and writes no audit event for it), and logs a WARN for
+a build or donor past the grace that is still locked, which it leaves as before. `pve.ReservedName` is the name rule
+of server create, rename and image create (`vmNameErr`) and of image import (`validateImageImport`): a name under
+`pc-img-build-`, or one that would read as a donor's under it, answers 400 like a build name.
+
+**Why:** `dropLostClone` leaves the donor when it cannot confirm the clone task stopped, and nothing swept the
+`pc-img-build-` prefix, so the donor and its full disk stayed in the pool for good. A stale build whose lock outlived
+its task was skipped without a line, so nobody learned that it needed `qm unlock`. A sweep that destroys by name needs
+names no tenant can give: create and rename took any DNS name but a build name, so a server named like a donor would
+have been destroyed with its addresses left held, and one under `pc-img-build-` was already left out of the sync and
+the bill.
+
+**Diagrams updated:** `c4-code.md`, sequence (a): the sweep's step.
+
+## 2026-12-03: an Idempotency-Key is the caller's, and the body is kept as an HMAC (#639, refs #585, no new element)
+
+**What changed:** no container, component or relation. `project.Handler.idempotentCreate`
+(`internal/platform/project/cloud_idempotency.go`) remembers a key per project and caller: the record's id is the hash
+of the project, the token's issuer and subject and the key, and a request without a caller in its context ignores
+the header. The request hash is an HMAC-SHA256 of the body under a key derived from the encryption key
+(`proxcloud.encryption.default.key`, label `proxcloud/cloud-idempotency/v1/request`); `SetIdempotency` takes that key
+and `cmd/api/main.go` passes it.
+
+**Why:** two members of a project who sent the same key and body shared one record. For a keypair, a user's resource
+with no project, the replay's project check let the row through, and the second member was answered with the first
+member's keypair row and got no keypair of their own. The plain SHA-256 of a server create's body, which carries its
+`adminPass`, let whoever reads the `cloudIdempotency` table test guesses of that password for 24 hours; the seed keeps
+only a bcrypt hash. The label keeps the HMAC from ever equalling a key the strict-blob scheme derives from the same
+secret. The integration test now covers both, and the replay's project check, whose removal left it green.
+
+**Diagrams updated:** `c3-components.md`, the Request limits row.
+
+## 2026-12-03: a server create makes the quota reservation table until it exists (#637, refs #583, no new element)
+
+**What changed:** no container, component or relation. `Handler.reservePVEServer`
+(`internal/platform/project/cloud_quota_reserve_pve.go`) creates the `pveQuotaReservation` table (and reads the
+project's rows, which creates theirs) before its transaction until that has worked once in the process; it was a
+`sync.Once`, so a first attempt that failed was never repeated. `cloud.Repo.ensure` (`internal/cloud/repo.go`), the
+same step for the cloud resource tables before a row write, kept its first error for good; it now tries again too.
+
+**Why:** one failed first attempt (a short database outage) left the table missing, so the reservation inside the
+transaction failed and every server create on that API pod answered 503 until the pod restarted.
+
+**Diagrams updated:** none (the create-server sequence in `c4-code.md` is unchanged).
+
+## 2026-12-03: a server create compares the root disk in bytes before growing it (#636, refs #583, no new element)
+
+**What changed:** no container, component or relation. `pve.Service.growRootDisk` (`internal/cloud/pve/write.go`),
+the root disk step of `CreateServer`, reads the boot disk's size with `diskSizeBytes` and skips the grow only when
+it is at least the requested GiB in bytes, as `ResizeServer` does. It used `ParseDisks`' `SizeGiB`, which rounds up.
+
+**Why:** a template disk of `3584M` counted as 4 GiB, so a 4 GiB request was not grown and the server got 3.5 GiB
+while it was reported and billed as 4 GiB. Before #583 the grow always ran.
+
+**Diagrams updated:** none (the create-server sequence in `c4-code.md` is unchanged).
+
+## 2026-12-03: a swept build's addresses are freed right after its destroy (#635, refs #583, no new element)
+
+**What changed:** no container, component or relation. `pve.Service.RemoveStaleBuilds`
+(`internal/cloud/pve/building.go`) takes a callback, called right after each destroy it confirmed with the vmid and
+the time the destroy began, instead of answering the vmids at the end of the sweep. The services sync
+(`syncjob.removeStaleBuilds`) frees the VM's addresses in that callback with the new
+`PublicIPRepo.ReleaseServerBefore` (`internal/platform/project/publicip_pve.go`): the project's allocations of that
+vmid made before the destroy began, on a context of its own (30 s, not ended with the sync's).
+
+**Why:** the release ran after the whole sweep on the project's sync context, by service and vmid only. A context
+that ended after a destroy (the 5-minute project bound, the run limit, the scheduler's drain at shutdown) left the
+allocation held for good, flagged by the state sampler's orphan pass every minute, which then skipped the project's
+floating IP rows. A vmid freed early in a long sweep could also be a new create's by the time of the release.
+
+**Diagrams updated:** `c4-code.md`, sequence (a): the sweep's release step.
+
+## 2026-12-03: each time unit of a bill item is capped on its own rules (Closes #596, no new element)
+
+**What changed:** no container, component or relation. In `internal/platform/pricing/bill_build.go`,
+`updateBillItems` and `ProjectedAccrual` measure a pass's cap against this time unit's share of the item
+(`ownApplied`, `capAt`): once another time unit has charged the item, the applied amounts of the rules tagged
+with this time unit, capped at the pass's cap; the rest of the net stays the other time units' share. The item's
+net is that rest plus this time unit's capped amount. Each applied rule records the time unit of the pass that
+charged it (`BillItemAppliedPricePlanRule.TimeUnit`, set at creation and by `tagTimeUnit` before the gate), so a
+rule replaced mid-month still counts as its time unit's. An untagged entry whose rule no longer rates the item
+(written by an older build before a replacement) keeps the item on the old cap for the month. `billing.ProjectMonthEnd` no longer passes a running net:
+`ProjectedAccrual` lost its `net` parameter.
+
+**Why:** the cap is one time unit's (limit × this pass's rules), and it was compared with the net of every time
+unit on the item, then the whole net was clamped to it. A type priced by an hour rule of 0.064 and a month rule
+of 10 stopped its hours at 564 and billed 46.08 instead of 56.08; with a month rule of 100 the hours never
+charged. The forecast had the same gate. Counting only the rules of the pass's results would charge a month rule
+replaced mid-month a second time; the tag keeps it. An item only one time unit has charged keeps the old cap, so
+the seed's plans (one time unit per type) bill as before.
+
+**Diagrams updated:** `c4-code.md`, the billing row of `SaveChargingToBill` (`ownApplied`, new line numbers).
+
+## 2026-12-03: a deleted project's final charge alerts only when something is left to charge (#633, no new element)
+
+**What changed:** no container, component or relation. `billingjob.Service.chargeProjectAt`
+(`internal/platform/billingjob/stopped.go`), on the side that charges (`ChargeStoppedProject`, the profile a project
+leaves in `settleMove`), reads the cycle's issued bill (`pricing.Repo.IssuedBill`, `internal/platform/pricing/billrepo.go`,
+also used by `ChargeBillingResources` now) and skips the charge when `pricing.ChargedUpTo`
+(`internal/platform/pricing/bill_build.go`) finds every item of the project with its minute or hour watermark at or past
+the end of what it ran. Anything left still goes to `ChargeBillingResources`, which answers `ErrChargeReconciliation`.
+
+**Why:** a project stopped in the last half hour of a month, with a deletion cascade failing past the bill send at
+00:30, got `ErrChargeReconciliation` at every sweep (once a minute), each logged as
+`alert=project_final_charge_unbilled`, although the held passes at 00:00 had billed the unit it stopped in.
+
+**Diagrams updated:** `c4-code.md`, the billing rating table: a row for `ChargeStoppedProject` and `ChargedUpTo`, and the
+line references of `ChargeBillingResources`, `MoveProject`, `MoveOrganization` and `settleMove` refreshed.
+
+## 2026-12-03: the billing configuration's writes validate `settings.timeUnitLimits` (#630, refs #588, no new element)
+
+**What changed:** no container, component or relation. `admin.billingConfigCreate` and `billingConfigUpdate`
+(`internal/platform/admin/billingconfigmut.go`, the operator's `POST` and `PUT /api/v1/admin/billing/configuration`)
+run `validateTimeUnitLimits` before they store: `400` unless the keys of `settings.timeUnitLimits` are `minute`,
+`hour` or `month` and the values whole numbers with `month` 1, `hour` at most 744 and `minute` at most 44640. Absent,
+`null` or 0 keeps the default, in the charge and now also in the price display
+(`project.timeUnitSizeInMonth`, which multiplied by a stored 0).
+
+**Why:** since #588 `billingjob.Service.billingContext` reads the setting into the charge, as whole numbers, and caps
+each cadence at it. The writes stored it unchecked: `hour: 730.5` made every charge pass and the forecast fail on the
+read, and `month: 2` charged a month rule twice.
+
+**Diagrams updated:** none (a check inside the admin component).
+
+## 2026-12-03: the operator realm takes no password grant, the seed signs with an Admin API key (#628, refs #593)
+
+**What changed:** a trust boundary, no container or component. The realms `keycloakConfigCli` derives (chart
+`templates/keycloak/config-cli.yaml`) and the Compose realm generated from it (`deploy/compose/keycloak-config/master.json`)
+set `directAccessGrantsEnabled` false on `proxcloud-admin` and on `proxcloud-admin-api`, which has no flow left on
+them. `deploy/seed/seed-operator.py` signs its calls to `/api/v1/admin/**` with an Admin API key (SigV4, the signer
+of `installer/library/proxcloud_api.py`) from `PROXCLOUD_ADMIN_KEY` instead of a password-grant token, and installer
+stage 60 (`installer/playbooks/60-register.yml`) hands it the key it already mints.
+
+**Why:** the seed was the only reason the operator client kept the password grant, and with it the operator's name
+and password gave a token for the operator routes without the browser flow, so without WebAuthn or an identity
+provider's sign-in. `proxcloud-admin-api` had the same grant as its only flow, and its tokens open the Admin API.
+Keycloak's `admin-cli` keeps the grant; its `azp` is refused by both gates.
+
+**Diagrams updated:** `c1-context.md` (the platform operator row) and `c2-containers.md` (the `/admin-api/v1/**`
+row): the admin-api realm's bearer path needs a client with a flow, which the derived realms do not give.
+
+## 2026-12-03: Compose TLS mode `acme-dns-cloudflare` may skip the authoritative name server look-up (#647, deployment, no new element)
+
+**What changed:** no container, component or relation. In the one-host Compose install (`deploy/compose`),
+`traefik-acme-dns-cloudflare` runs with
+`--certificatesresolvers.le.acme.dnschallenge.propagation.disableanschecks=${ACME_DNS_DISABLE_ANS_CHECKS:-false}`
+and `--certificatesresolvers.le.acme.dnschallenge.propagation.delaybeforechecks=${ACME_DNS_DELAY_BEFORE_CHECKS:-0s}`.
+`proxcloud-up.sh install --acme-dns-disable-ans-checks` writes `true` and `60s` to `.env` (kept by a re-run and by
+`upgrade`, `--no-acme-dns-disable-ans-checks` writes `false` and `0s`). The README lists the zone's authoritative
+name servers (port 53) among the outbound needs of the mode, beside `1.1.1.1` and `1.0.0.1`. Tests:
+`deploy/tests/test_compose_production.py`.
+
+**Why:** with the look-up on, the host must reach the zone's authoritative name servers directly, with queries that
+ask for no recursion. A network that answers every DNS query with a resolver of its own refuses those queries, and
+no certificate was issued ("NS … returned REFUSED", the fresh install of 2026-12-03). With the option, the host needs
+the recursive resolvers only; Let's Encrypt still reads the record from Cloudflare over the internet. Skipping the
+look-up alone made Traefik ask Let's Encrypt 2 s after the record was made ("NXDOMAIN"), hence the 60 s wait.
+
+**Diagrams updated:** none (no element of C1 to C3 moves; the sentence on the Compose install in `c2-containers.md`
+stays true).
+
+## 2026-12-03: organization members join by invitation (refs #592, no new element)
+
+**What changed:** no container or relation; the Organization component gains `invite.go` and the collection
+`organizationInvite`. `POST /organizations/{id}/member` stores an invitation (email, role, projects, token, sender,
+expiry of 7 days) and mails it with `send_invite_to_organization` through the mail service the project invitations
+already use; it no longer writes `organization_members`. `/organization-invites/*` lets the invitee list, accept and
+decline. Accept writes the membership through `Repo.AddMember` and the projects through the project service, as the
+direct add did. The operator console's add (`admin.organizationAddMember`) is unchanged.
+
+**Why:** the direct add put any verified account into an organization without its consent, and its `400` for an
+unknown address told any account that can create an organization whether an address is registered.
+
+**Diagrams updated:** `c3-components.md`, the Organization row.
+
+## 2026-12-03: CI runs the console entrypoint with hostile values (refs #580, test harness, no new element)
+
+**What changed:** no container, component, relation or behaviour of the product. `web/tests/test_runtime_baseline.py`
+gained `EntrypointTests`: it runs `web/docker-entrypoint.sh` with its two output folders moved to a scratch folder
+and `nginx` a no-op on `PATH`, for `PROXCLOUD_APP=client` and `admin`, with a quote, a backslash, `<` and a newline in
+the API URL, the issuer and the client id. It reads `config.js` back as JSON and checks `security-headers.conf`:
+`nosniff`, `X-Frame-Options: DENY`, the policy's `script-src` with no `'unsafe-inline'` or `'unsafe-eval'`, and nothing
+of a hostile issuer or of a refused `PROXCLOUD_CSP_CONNECT_SRC` source in the file. The installer job already runs this
+file.
+
+**Why:** nothing in CI exercised #580's browser hardening. Removing the policy's `add_header` line or the escaping in
+`js_string` left every check green, and `web/test-public-file-modes.sh` needs the built images and is not in CI.
+
+**Diagrams updated:** none.
+
+## 2026-12-03: the operator realm `master` keeps one-minute access tokens (#622, refs #580, no new element)
+
+**What changed:** no container, component or relation. The keycloak-config-cli import the chart derives
+(`deploy/charts/proxcloud/templates/keycloak/config-cli.yaml`) sets `accessTokenLifespan` to 60 s on the realm
+`master` and 300 s on the other derived realms; it was 300 s on all of them. The Compose install's copy,
+`deploy/compose/keycloak-config/master.json`, is regenerated from it.
+
+**Why:** #580 set 300 s everywhere to cap a stolen access token at five minutes, but Keycloak's default on `master`
+is 60 s, so the operator's tokens, the Keycloak admin console's and `admin-cli`'s included, lived five times longer.
+The import sets 60 s rather than leaving the field out, since keycloak-config-cli keeps a value its import does not
+name and a site on 0.13.0-rc.2 would keep 300 s.
+
+**Diagrams updated:** none; the Keycloak row of `c2-containers.md` stays as it is.
+
+## 2026-12-03: operator membership writes go through the organization's rules (#620, refs #586, no new element)
+
+**What changed:** no container or component. Admin → Organization is now a relation: the operator's
+`PUT /admin/organizations/{id}/member/{sub}/role` and `POST /admin/organizations/{id}/member`
+(`internal/platform/admin/organization.go`) call `org.Repo.ChangeMemberRole` and `org.Repo.AddMember`
+(`internal/platform/org/membership.go`) through a field of `admin.Repo`, in place of their own writes to
+`organization_members`. `POST /admin/project` (`admin/projectmut.go`) refuses a `userIds` entry who is not a member of
+the organization, with the check `POST /admin/projects/manage` already makes.
+
+**Why:** the operator writes skipped the rules #586 put on the customer console. An operator could demote the only
+owner, after which nobody could grant `OWNER` again; a re-added former member got their old project `OWNER` rows back;
+and the project create wrote memberships for people outside the organization, which open nothing since #586.
+
+**Diagrams updated:** `c3-components.md`, the Organization row names `membership.go` and its writers.
+
+## 2026-12-03: change log entries are fragments, joined at the release (#625, process, no new element)
+
+**What changed:** no container, component, relation or behaviour of the product. An entry of this change log is now a
+file of its own, `docs/architecture/c4/changelog.d/<slug>.md`, in the format of
+[README.md](README.md#changelog-entry-format); the release pull request of a final puts the fragments on top of this
+file, newest date first, with
+`.github/scripts/assemble_changelog.py join`, and deletes them. The same holds for `CHANGELOG.md` with
+`docs/changelog.d/`. `test.yml`, job `rebrand-gate`, fails a pull request that edits this file without being a
+release pull request, and a C4 fragment that does not start with `## YYYY-MM-DD: <title>` or holds two entries. The
+previous-backend term check skips the fragments as it skips this file.
+
+**Why:** almost every pull request added an entry on top of this file, so two open pull requests always conflicted
+here, and a `merge=union` rule kept in one clone hid that locally while GitHub, which ignores `merge=` attributes,
+showed the conflict (88 of the 93 merges where both sides touched it). A fragment is a new file: no two pull requests
+change the same lines.
+
+**Diagrams updated:** none; the maintenance rule in `README.md` names the fragment.
+
+## 2026-12-02: tests for the password mask, the billing strip and unrated prices of the customer console (#619, tests only, no new element)
+
+**What changed:** no container, component, relation or behaviour of the product. `web/client/e2e/server-create-preview.spec.ts`
+(new) and `web/client/e2e/billing.spec.ts` test three guards of `web/client`: the masked password in Create server's
+request preview and its Copy button (`CreateServerPage.tsx`), the postpaid case and the days of credit left of the
+billing summary strip (`BillingLayout.tsx`: `creditLeft`, `dailyBurn`), and a zero price shown as no price
+(`serverFields.ts`: `monthlyPrice`). The mock API (`src/mocks/handlers/billing.ts`, `cloud.ts`) takes the hooks
+`__mockBillingSummary`, `__mockCostInfo` and `__mockPrices` for them.
+
+**Why:** each guard could be removed with every client suite still passing; a password in the preview is one a
+screen share or a pasted request shows.
+
+**Diagrams updated:** none.
+
+## 2026-12-02: the consoles' route manifests match their routers (#617, no new element)
+
+**What changed:** no container, component, relation or key flow. Test and mock code of `web/client` and `web/admin`:
+the route manifests `e2e/routes.ts` list exactly the routes of `src/App.tsx`, a new `e2e/route-manifest.spec.ts` in
+each console checks that, and the client mock (`src/mocks/handlers/people.ts`) answers
+`GET /organizations/{id}/sso`. One layout class in the client's `SsoPage.tsx`, and a text color on the
+connection-failed overlays of `ServerConsolePage.tsx`.
+
+**Why:** eight client entries named routes that no longer exist and fell to the catch-all (the dashboard), and ten
+pages of the two consoles had no entry, so the screenshot and accessibility suites checked the dashboard nine times
+and never opened those pages.
+
+**Diagrams updated:** none.
+
+## 2026-12-01: the client console's firewall pages (no new element)
+
+**What changed:** no container, route or relation; the client console (container `web/client SPA`) reads and sends
+what the API of v0.14.0 already has:
+
+- `web/client/src/pages/network/SecurityGroupDetailPage.tsx`: the rule form (direction, the API's protocols, ICMP
+  type and code, a remote group, the project's networks that qualify for it), the rule list as the firewall holds
+  it (`action`, `enabled`, `macro`, `source_port`, `local_ip_prefix`, `icmp_type_name`, `remote_group_id`), the
+  answer's "Enforced on N of M". `ruleData` builds `ADD_RULE` and `UPDATE_RULE` from the whole form, so an edit
+  sends the rule's ICMP type, code and group back (`UPDATE_RULE` replaces the whole rule).
+- `SecurityGroupsPage.tsx`: the group's description at create, refusals in the dialog.
+- `ServerDetailPage.tsx`: the outbound switch (`SET_EGRESS_POLICY`, the row's `egressPolicy` / `egressEnforced`).
+- `components/firewall-banner.tsx`, `lib/hooks.ts` `useFirewallNotEnforcing`: the banner from `firewallEnforced`
+  on the compute service of `GET /project/{id}/service`.
+- Mocks and `e2e/security-group-firewall.spec.ts` (axe, light and dark).
+
+**Why:** the "later" group's console PR (plan v0.14.0, FW8): the API's rules by group, ICMP types, protocols,
+descriptions, limits, the server's outbound filter and the enforcement state reach a tenant who does not use the
+API.
+
+**Diagrams updated:** none (pages inside the existing client container).
+
+## 2026-12-01: an outbound filter per server (no new element)
+
+**What changed:** no container, route or relation; one collection and one sync step. Inside "Project API to
+Proxmox VE":
+
+- `internal/cloud/pve/egress.go`: `DenyEgress` (the platform's DNS rules on the VM, comment `proxcloud:egress`, UDP
+  and TCP 53 to `EgressResolvers`; then `firewall=1` on every NIC; then `policy_out=DROP`), `AllowEgress`
+  (`ACCEPT` first, then the rules), `ReadEgress` (the sync's check), `EgressTarget` (refuses a worker and a load
+  balancer's VM inside the service), `GroupServers` (the "N of M" of an outbound rule's answer; N counts only a
+  record whose last read found the server filtered). `setEgressRules` also removes a second copy of a platform
+  rule, so a duplicate (a create and the sync's repair adding one at once) cannot keep the sync writing and auditing
+  the server on every pass.
+  `vmFirewallOptions` lost `policy_out`, so `SecureVM` (every NIC change) keeps it; `CreateServer` writes it from the
+  request before the first boot.
+- `internal/platform/project/cloud_egress_pve.go`: `SET_EGRESS_POLICY`, the create's `egressPolicy`, the collection
+  `server_egress_policies` (what was asked: provider, vmid, the VM's uuid, who, when, the last check), the row's
+  `egressPolicy` / `egressEnforced` stamped on read, and `ReconcileServerEgress`, which the provider sync
+  (`syncjob.syncProxmoxService`) runs per project: read, and write back a server that does not read as filtered,
+  with an audit row.
+- Tests: unit `pve/egress_test.go` (both zone kinds, the order of writes, a failed step, the refusals, every other
+  write path keeping `DROP`, a create from an image of a filtered server, and a scan that only `egress.go` and the
+  platform's own VMs name `policy_out`); integration `TestServerEgressPolicy`, `TestServerEgressSyncRepairs`,
+  `TestSecurityGroupEgressRuleSaysWhereItIsEnforced`.
+
+**Why:** the "later" group's egress filtering for servers (plan v0.14.0, FW6). Proxmox holds what is enforced and the
+record what was asked; the cache row is neither, because three paths replace its data with a fresh read and a missed
+carry would reopen a server. The spike (V4, V6) measured the DNS opening each zone kind needs and that a rebuild, a
+resize, a move and a snapshot rollback keep the filter, so the check repairs a restore from a backup and hand edits.
+
+**Diagrams updated:** none (behaviour inside existing components; `c4-code.md` C4.2 table rows).
+
+## 2026-12-01: no VM ever names a security group that does not exist (no new element)
+
+**What changed:** no component, container, route or relation. Inside "Project API to Proxmox VE"
+(`internal/cloud/pve`):
+
+- A lock per provider, held in the API process (`groupLocks`, `Service.lockGroups`, `firewallsvc.go`), taken by
+  every path that makes a VM reference a group (`AttachSecurityGroup`; `CreateServer` and the worker firewall pass
+  through `addGroupRefs`, which checks the group is there first) and by every group delete (`DeleteSecurityGroup`,
+  `DeleteProjectSecurityGroups`, `DeleteWorkerGroup`, `UnsecureClusterWorkers`).
+- `DeleteSecurityGroup` reads the users itself (`groupUsers` over `poolFirewallVMs`: every VM of the pool, image
+  builds and holders included; an unread one refuses) and refuses with a `ConflictError` naming all of them. The
+  handler's own read (`SecurityGroupInUse`) is gone.
+- `DeleteProjectSecurityGroups` follows rule A4: every VM's `GROUP` rule naming a project group, then the groups'
+  rules, then the groups.
+- Tests: unit `groupdelete_test.go` (the refusal, two concurrent loops, the teardown order, a create, a release);
+  integration `TestSecurityGroupDeleteNamesEveryServerThatUsesIt`.
+
+**Why:** the firewall spike of v0.14.0 (V9) found that Proxmox deletes a referenced group with a 200 and the node of
+a VM that still names it stops applying firewall changes. The check before a delete was in the handler, apart from
+the delete, and attach took no lock, so the two could interleave.
+
+**Diagrams updated:** none (behaviour inside existing components).
+
+## 2026-12-01: the Proxmox state sampler reads each VM once a pass (one table row)
+
+**What changed:** no container, component or relation. `samplePVE` (`internal/cloud/syncjob/pve_meter.go`) runs its
+pass under `pve.WithPassReads`: within the pass, `inventoryRead` (`internal/cloud/pve/vm_inventory.go`) answers a VM's
+config, its pending list and an `/access/permissions` path from the first read. The census reads (VM page, pool,
+`/nodes`, `/cluster/status`, the ACL tree, `/cluster/nextid`) are not kept, so every proof still reads them.
+`ProveVMAndAddressUnused`, which frees an address, drops the pass's answers and reads every config before and after.
+The 15-minute sync does not use it.
+
+**Why:** a site's check of 2026-12-01 (finding 2): about 80 GETs a minute for three tenant VMs, because the SERVER and
+IMAGE inventories and the incident observation of one pass each read and re-proved every VM (six times each).
+
+**Diagrams updated:** `c3-components.md`, the row "Proxmox state sampler". No element or relation is added.
+
+## 2026-12-01: node visibility of the PVE incident observer on the documented grants (one table row)
+
+**What changed:** no container, component or relation. `pve.ObserveNodes` (through `nodeAuthority`) no longer
+reads `Sys.Audit` on `/access` and the ACL list; it proves the token's own `Sys.Audit` on `/` and on
+`/nodes/<node>` for every member of `/cluster/status`, before and after the census as before. A privilege the
+token's own permissions do not show is a typed error (`missingPrivilegeError` in `vm_inventory.go`) that the
+observer maps to `VISIBILITY_UNTRUSTED`; unreadable permission data stays `MALFORMED`.
+
+**Why:** the documented grants (docs/proxmox-permissions.md) give nothing on `/access`, so on a site set up as
+documented the observer opened a permanent `VISIBILITY_WARNING` with evidence `MALFORMED` (site check of
+2026-12-01, finding 1).
+
+**Diagrams updated:** `c4-code.md`, "Operator PVE incident observations": the row `pve.ObserveNodes`. No element
+or relation is added.
+
+## 2026-11-30: a security group rule can allow the members of a group; group deletes and attaches share one lock (no new element)
+
+**What changed:** no component, container or route. One relation gains a kind of object: "Project API to Proxmox VE"
+now also writes cluster IP sets for security groups (until now only the sandbox firewall wrote cluster IP sets).
+
+- New file `internal/cloud/pve/memberset.go`. A rule's remote can be a group of the same project: the members are
+  kept in the cluster IP set `<group id>-m` (comment `st:<project>:members:<group name>`), the rule's remote is
+  `+dc/<set>`. `RemoteGroupRef` and `RemoteGroupOf` are the only two places that form or read that name.
+  `ensureRuleRemote` (called by `SGAddRule` and `SGReplaceRule` before the write) resolves the group against
+  Proxmox, refuses a member without an assigned address, and makes and fills the set. `ReconcileMemberSets` is the
+  provider sync's pass; `RemoveMemberAddresses` takes addresses out of every set of a project.
+- Two new fields on `pve.Service`, both wired in `cmd/api`: `FirewallLock` (`lock.ShedLock.Wait`, one name per
+  provider, `pve-firewall-<service id>`) and `MemberAddrs` (`project.MemberAddrs`: the allocation rows of table
+  `pvePublicIp`, `net0` rows per vmid and the worker addresses of a cluster's reservation). Without `MemberAddrs` a
+  rule by group is refused; without `FirewallLock` (tools, tests) the lock is a slot in the API process
+  (`groupLocks`).
+- Under that lock now: `AttachSecurityGroup`, `DetachSecurityGroup`, `DeleteSecurityGroup`, `SGAddRule`,
+  `SGReplaceRule`, `SGDeleteRule`, `DeleteProjectSecurityGroups`, `DeleteWorkerGroup`, `UnsecureClusterWorkers`,
+  the create-and-fill of the default group and of a cluster's group, the group attach of `CreateServer`
+  (`attachNewServer`, which looks the groups up again after the clone), `ReconcileMemberSets`.
+- `DeleteSecurityGroup` reads every VM of the pool itself (`groupUsers`, all named in the refusal) and refuses a
+  group a rule of another group names (`refuseNamedGroup`); `SecurityGroupInUse` and the handler's call of it before
+  the delete are gone.
+  `DeleteProjectSecurityGroups` is: every VM's references, all rules, the groups, the sets.
+  `DeleteWorkerGroup` (a cluster's release, in the background) deletes the rules that name the cluster's group
+  first.
+- `project.PublicIPRepo` has a second hook, `leave`, beside `guard`: `release` and `ReleaseIfUnchanged` call it for
+  `net0` and reserved rows before a row is deleted, and an error keeps the row.
+- `sgRuleFromPayload` takes `remoteGroupId`; `listedGroupRule` lists `remote_group_id` for a set of one of the
+  project's own groups; `SecurityGroupSyncProvider.NamesMembers` tells the sync whether a project has such a rule.
+- `Client.DeleteClusterIPSetEntry` (`firewall.go`).
+- Tests: unit `internal/cloud/pve/memberset_test.go` (thirteen tests, one of them a whole tenant life run once per
+  Proxmox call with that call failing), `TestKamajiWorkerAddresses`; integration
+  `test/integration/security_group_remote_test.go` (three tests).
+- `docs/api.md`, `docs/cloud-integration.md`.
+
+**Why:** the fourth change of the firewall work of v0.14.0, built the way the lab run of 2026-11-30 decided. A
+rule that names a missing set is dropped and everything else goes on working, so member sets are cluster sets and
+the order is set before rule, rule before set. A server that names a missing group stops every firewall update on
+its node, silently, so the look at the servers and the delete became one step under a lock that every attach
+takes. On a DHCP zone a guest sent from a member's address in 40 of 40 tries, so membership there is refused, not
+approximated.
+
+**Diagrams updated:** no element of C1 to C3 moves. `c2-containers.md`: the proxmox-firewall row of the Proxmox
+table names the member sets.
+
+## 2026-11-30: a security group rule can name an ICMP type, more protocols, and a group has a description (no new element)
+
+**What changed:** no component, container, route or relation. Inside "Project API to Proxmox VE":
+
+- New file `internal/cloud/pve/icmp.go`: the table of ICMP type names (`ICMPTypeName`, `ICMPTypeOf`), six entries,
+  each a name the lab wrote into a group and read back as a rendered rule.
+- `Client.AddFirewallRule` (`internal/cloud/pve/firewall.go`) sends `icmp-type` when the rule has one. `ruleForm`,
+  the shared body of group, cluster and VM rules, does not: `rebuildIsolation` posts cluster rules it read from
+  Proxmox back, and their body must stay what it was. The plan asked for the key in `ruleForm` "only when set";
+  one level up holds the same for a rule that was read with a type on it.
+- `SecurityGroupRuleID` (`firewallsvc.go`) fingerprints the ICMP type when set; the id of a rule without one is
+  unchanged. `madeOutsideAPI` counts an ICMP type only when the API cannot write it (`foreignICMPType`).
+  `listedGroupRule` adds `icmp_type`, `icmp_code`, `icmp_type_name`, each only on a rule that has it.
+- `sgRuleFromPayload` (`internal/platform/project/cloud_writes_pve.go`): `icmpType`, `icmpCode` (`sgICMPType`), and
+  `sgProtocol`: ten protocols by name or number, stored by name; `vrrp`, `icmpv6` and `ipip` refused by name.
+- A group's `description`: checked and stored on the cache row by `pveCreateSecurityGroup`; carried over a fresh
+  read by `SecurityGroupSyncProvider.MergeCached` (periodic sync) and `pveCarryRowOnly` (the handler's inline sync,
+  beside the volume label). Never sent to Proxmox.
+- Tests: unit `TestICMPTypeNames`, `TestOnlyAGroupRuleIsWrittenWithAnICMPType`,
+  `TestSecurityGroupRuleIDFingerprintsTheICMPType`, `TestListedGroupRuleICMPType`,
+  `TestCarrySecurityGroupDescription`; integration `TestSecurityGroupRuleProtocolsAndICMPTypes`,
+  `TestSecurityGroupICMPRuleIsListedAndEdited`, `TestSecurityGroupDescriptionSurvivesASync`, three cases in
+  `TestSecurityGroupUpdateRuleRefusesARuleMadeOutside`.
+- `docs/api.md`, `docs/cloud-integration.md`.
+
+**Why:** the third change of the firewall work of v0.14.0. "Allow ping and nothing else" could not be said, tunnels
+between a project's own servers needed protocols the list did not have, and a group had no text of its own. The
+tables are as narrow as the lab run: a tenant's rule lands in the one firewall file every project shares, so a
+form whose rendering nobody has seen is refused, not tried.
+
+**Diagrams updated:** none; no element of C1 to C3 moves.
+
+## 2026-11-30: security groups refuse what cannot be enforced and list rules as they are (no new element)
+
+**What changed:** no component, container, route or relation. Four behaviours inside "Project API to Proxmox VE":
+
+- `pve.Service.AttachSecurityGroup` (`internal/cloud/pve/firewallsvc.go`) refuses a load balancer's VM itself
+  (`refuseAppliance`). Until now only the handler's `pveApplianceGuard` did.
+- `pve.Service.DetachSecurityGroup` deletes the VM's rule with the digest of the list the position was read from,
+  reads the list again before each further delete, and turns Proxmox's "detected modified configuration" into a
+  `ConflictError` (`409`). At most 8 passes.
+- `listedGroupRule`: the rule rows of `SecurityGroupSyncProvider.List` carry `action` (not ACCEPT), `enabled: false`,
+  `macro`, `source_port`, `local_ip_prefix` and Proxmox's own direction word, each only when it applies. A rule
+  made with `ADD_RULE` keeps its seven keys, and so do the platform's own rules but one: the rule for LoadBalancer
+  Services in a Kubernetes cluster's group (`WorkerFirewall.rules`) names the MetalLB addresses as its destination,
+  so that group's cache row gains `local_ip_prefix` on it at the first sync (`TestListedGroupRuleOfThePlatformGroups`).
+  `madeOutsideAPI` counts a rule that is switched off, so `UPDATE_RULE` refuses to edit one.
+- `sgRuleFromPayload` (`internal/platform/project/cloud_writes_pve.go`) refuses an IPv6 `remoteIpPrefix`,
+  IPv4-mapped forms included, with a `400` of its own.
+- Tests: unit `TestAttachSecurityGroupRefusesAnAppliance`, `TestListedGroupRule`; integration
+  `TestSecurityGroupDetachSendsTheListDigest`, `TestSecurityGroupListsARuleMadeOutsideAsItIs`,
+  `TestSecurityGroupRefusesAnIPv6Remote`, one more case in `TestSecurityGroupUpdateRuleRefusesARuleMadeOutside`.
+- `docs/api.md`, `docs/cloud-integration.md`.
+
+**Why:** the second change of the firewall work of v0.14.0, ahead of rules that name a group and of the outbound
+switch per server. Each of the four was a place where the product's answer and Proxmox's state could differ: a
+group on a VM whose rules the platform rewrites, a delete that hit the wrong rule, a DROP shown as an opening, a
+stored rule for an address family no network has.
+
+## 2026-11-30: the services sync reports a site whose firewall is not enforcing (sync job, no new element)
+
+**What changed:** no component, container, route or relation. Component "Sync job" gains one pass per Proxmox
+provider and cycle.
+
+- `pve.Client.FirewallNotEnforcing` (`internal/cloud/pve/firewall.go`) joins the two reads Test connection already
+  makes (`DatacenterFirewallEnabled`, `NodesWithoutNFTables`) into one answer: why the site does not enforce, or "".
+- `syncjob.checkFirewallEnforced` (`internal/cloud/syncjob/job.go`, called from `detectProxmoxCapabilities`) stores
+  it as `config.firewallEnforced {ok, reason, at}` (`externalservice.PVEFirewallEnforced`,
+  `Service.SetPVEFirewallEnforced`: a partial update, as the capabilities). A change is one `ERROR` line
+  (`alert=pve_firewall_not_enforced`) and one audit event (`FIREWALL_NOT_ENFORCED`, `FIREWALL_ENFORCED`); a failed
+  read keeps the last state. It writes nothing to Proxmox.
+- `externalServiceDto` (`internal/platform/project/clientcloud.go`) adds `firewallEnforced {ok, at}` to a Proxmox
+  entry of the service list a project's console reads, without the reason.
+- After the firewall spike (V9), `FirewallNotEnforcing` also reads every VM's rule list and the rules of the
+  product's groups (`missingFirewallRefs`): a VM that names a group the cluster does not hold is a reason (its node
+  applies no firewall change at all), a product rule that names a missing IP set is `config.firewallEnforced.warning`
+  (one `WARN` line), a foreign one changes nothing. A name missing from the first list counts only if a list read
+  after the rules misses it too, so a group or set made while the check reads is not reported.
+- The admin console's provider page (`CloudProviderDetailPage.tsx`) shows the reason in a red row and the warning as
+  a note.
+- Tests: `TestFirewallNotEnforcing`, `TestFirewallMissingReferences`, `TestFirewallStateInTheServiceDTO`, integration
+  `TestSyncReportsASiteWhoseFirewallIsNotEnforcing`, admin e2e `provider-connection.spec.ts`.
+- `docs/api.md`, `docs/cloud-integration.md`, `docs/proxmox-permissions.md`, the admin guide "Connect a cloud".
+
+**Why:** v0.14.0, FW2 (rule A9, the site part). The two conditions were checked once, at Test connection. With the
+datacenter firewall switched off afterwards Proxmox applies no group, no address filter and no isolation rule, and
+neither the operator nor a tenant was told. The state is also what a later change reads before it lets a server's
+outbound traffic be filtered.
+
+**Diagrams updated:** none; no element of C1 to C3 moves (the row "Sync job" of `c3-components.md` names the pass).
+
+## 2026-11-30: one writer at a time for the cluster's firewall file, and its size for the operator (no new element)
+
+**What changed:** no component or container. The relation "API to Proxmox VE" gains a rule for the cluster's firewall
+file, and the admin API gains one read.
+
+- `pve.Client.do` (`internal/cloud/pve/client.go`): every write under `/cluster/firewall/` (groups, their rules, the
+  cluster's rules, IP sets, aliases, options) waits for the provider's one writer slot (`clusterFirewallLocks`, per
+  endpoint list, per API process), whoever sends it: the tenant handlers, the isolation and sandbox writers, the
+  worker firewall, and later the member sets. A `500` whose reason is Proxmox's own lock timeout is sent again (three
+  tries, a second apart); then `pve.ErrFirewallBusy`, a `ConflictError` ("try again", `409` for a tenant). The
+  security group create maps it like the other group writes (it answered `502`).
+- `pve.Service.FirewallFileLines` and `GET /api/v1/admin/service/{id}/firewall-size` (`admin:service:read`): the rules
+  and set entries of the whole file, read live; the admin provider page's Quota tab shows it with a warning above
+  `pve.FirewallFileWarnLines` (5,000).
+- `SecurityGroupSyncProvider.Group`: after a rule add, edit or delete the handler reads back that group alone.
+- Tests: unit `TestClusterFirewallWritesGoOneAtATime`, `TestClusterFirewallLockTimeoutIsTriedAgain`,
+  `TestFirewallFileLinesCountsTheWholeFile`; integration `TestSecurityGroupWriteMeetsAFirewallLockTimeout`,
+  `TestSecurityGroupRuleWriteRereadsOnlyItsGroup`, `TestAdminFirewallFileSize`; admin mock e2e (two Quota tab tests
+  in `provider-connection.spec.ts`).
+
+**Why:** the firewall spike of v0.14.0 (V8) measured that every write and every node's cycle costs in proportion to
+the file's size, and that four writers at once make Proxmox time out its lock. The per-project lock of the limits
+does not keep two projects apart. The limits stay at 10 and 100.
+
+**Diagrams updated:** none; no element of C1 to C3 moves.
+
+## 2026-11-30: a project's security groups and rules are limited (project API, no new element)
+
+**What changed:** no component, container or route. One relation gains a step: "Project API to Proxmox VE" for a
+tenant's security group create, `ADD_RULE` and `UPDATE_RULE` now reads the project's groups and their rule lists
+before the write.
+
+- `Handler.securityGroupLimited` (`internal/platform/project/cloud_quota_pve.go`): the count
+  (`pve.Service.SecurityGroupUsage`, read from Proxmox, not from the cache rows) and the write run under a PostgreSQL
+  advisory lock per project and provider (`cloud.Repo.DB`, `pgdoc.WithAdvisoryLock`). Over the limit: `409`, nothing
+  written. Count or lock not to be had: `503`. An edit (`UPDATE_RULE`) is allowed at the limit and refused above it.
+- `ExternalService.SecurityGroupLimit` and `SecurityGroupQuotaKeys` (`internal/platform/externalservice/proxmox.go`):
+  `securityGroups` and `securityGroupRules` in the project's quota and the provider's default quota, each key by
+  itself, built-in 10 and 100, never unlimited. `hasPVEQuota` ignores the two keys, so a project holding only them
+  keeps the provider's default for the rest. The admin quota route validates them; both admin quota forms and the
+  two MCP tools name them.
+- Not counted and never refused: what the platform makes through `pve.Service` (a project's `default` group, a
+  cluster's `k8s-<id>` group, and their rules). A rule a tenant adds to one of those groups is counted with that
+  group's rules.
+- `sgText`: a group's name (64 characters) and a rule's description (255) are one line without control characters
+  before they become a comment in Proxmox.
+- `SecurityGroupSyncProvider.List` returns the error of a rule list it could not read. It stored the group with no
+  rules.
+- Tests: integration `TestSecurityGroupLimit*`, `TestSecurityGroupTextCannotBreakTheSharedFile`,
+  `TestSecurityGroupSyncKeepsRulesOnAFailedRead` (PostgreSQL and a fake Proxmox); unit `TestSecurityGroupLimit`,
+  `TestPVEQuotaLimits`, `TestValidateProjectQuota`.
+- `docs/api.md`, `docs/cloud-integration.md`, the admin guide "Connecting a Proxmox VE Cluster".
+
+**Why:** every project's groups and rules are kept in the one firewall file of the Proxmox cluster, and nothing
+bounded what one project wrote into it. This is the first change of the firewall work of v0.14.0, ahead of rules that
+name a group, which add more to that file. The limits are on by default because a limit that is off protects nobody.
+The size test on the lab kept the numbers (entry above).
+
+**Diagrams updated:** none; no element of C1 to C3 moves.
+
+## 2026-11-30: a sandbox's outbound rules in the native API and the console (sandbox runtime, no new element)
+
+**What changed:** no component, container or relation. One action more on an existing route, one field more on a
+row, and one narrower rule in the policy the portal already writes.
+
+- `sandbox.Network` (`internal/cloud/sandbox/network.go`) takes the native switch `allowInternet`; `NetworkFromData`
+  decodes the block of a native create and of the action strictly (an unknown field is refused, and so is a rule
+  `BuildEgressPolicy` would store and not render: a deny beside the allow-list mode, a domain beside a deny list);
+  the stored form
+  (the `proxcloud.io/network` annotation) is the SDK's, so every reader sees one shape; `View` is the row's read.
+- `BuildEgressPolicy`: the rule that opens `dnsServers` for an allow list with a domain carries `toPorts` 53, UDP
+  and TCP (`testdata/egress-allowlist-domain.golden.json` moved by that alone).
+- Action `SET_NETWORK` on `POST /project/{id}/cloud/{resourceId}/action` (`sandboxAction`,
+  `internal/platform/project/cloud_sandbox.go`), on the existing relation "Portal API to the sandbox cluster"
+  (`Service.SetNetwork`, which the E2B route already used). Same permission, same refusal for a DISABLED project.
+- Console: the **Outbound traffic** block, the **Outbound** column and the **Outbound rules** dialog of
+  `web/client/src/pages/platform/SandboxesPage.tsx`. MCP: the `network` field of `create_sandbox`.
+- Tests: `TestAllowListResolversArePort53Only`, `TestEgressPolicyGolden`, `TestNativeNetworkBlock`,
+  `TestNativeNetworkOnCreateAndReplace`, `TestNativeAndSDKCreateRenderTheSamePolicy`, integration
+  `TestSandboxSetNetworkAction`, `web/client/e2e/sandbox-outbound.spec.ts`.
+- `docs/managed-sandbox.md` section 3.1, the console's Sandboxes guide and Sandbox API page.
+
+**Why:** #568, plan v0.14.0, FW7 (egress filtering, the sandbox form). The rules could be set by SDK callers only; a
+console user could neither ask for "no internet" nor see what a sandbox may reach. The port limit closes a door the
+independent check found: an allow list that names one domain also opened the resolver's address on every port.
+
+**Diagrams updated:** none; no element of C1 to C3 moves.
+
 ## 2026-12-03: guest tests on every pull request, disarm on `pull_request` (#643, CI only, no new element)
 
 **What changed:** no container, component, relation or behaviour of the product.

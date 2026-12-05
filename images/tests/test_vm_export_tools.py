@@ -139,7 +139,7 @@ class WorkflowTests(unittest.TestCase):
         triggers = WORKFLOW.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
         paths = '    paths: ["images/vm_export/tools/**", ".github/workflows/vm-export-tools.yml"]\n'
         self.assertEqual(triggers, "  push:\n    branches: [main]\n" + paths
-                         + "  pull_request:\n    branches: [main]\n" + paths + "  workflow_dispatch:\n")
+                         + "  pull_request:\n    branches: [main, \"release/**\"]\n" + paths + "  workflow_dispatch:\n")
         self.assertIn("\npermissions:\n  contents: read\n", WORKFLOW)
         self.assertEqual(WORKFLOW.count("permissions:"), 2)
         self.assertEqual(re.findall(r"^\s+[a-z-]+: write$", WORKFLOW, flags=re.M), ["      packages: write"])

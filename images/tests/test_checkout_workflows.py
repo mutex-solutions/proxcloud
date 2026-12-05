@@ -46,11 +46,10 @@ class WorkflowSourceTests(unittest.TestCase):
                 if name != "sandbox-templates.yml":
                     self.assertNotIn("pull_request:", triggers)
                     self.assertIn("runs-on: [self-hosted, proxcloud-pve]", text)
-                    # A build with no build target named is in the shared group; the OS workflow gives a named
-                    # target its own (test_build_network.py holds that expression to the letter).
-                    group = "${{ inputs.environment == '' && 'vm-templates' || " if name == "vm-templates.yml" else "vm-templates\n"
-                    self.assertIn("\nconcurrency:\n  group: " + group, text)
-                    self.assertIn("}}\n  cancel-in-progress: false\n" if "$" in group else group + "  cancel-in-progress: false\n", text)
+                    # Both template workflows keep this group for the repository's cluster and give a named
+                    # build target its own (test_build_network.py holds that expression to the letter).
+                    self.assertIn("\nconcurrency:\n  group: ${{ inputs.environment == '' && 'vm-templates' || ", text)
+                    self.assertIn("}}\n  cancel-in-progress: false\n", text)
                 else:
                     self.assertIn("  pull_request:\n", triggers)
                     self.assertEqual(text.count("runs-on: ubuntu-latest"), 2)
