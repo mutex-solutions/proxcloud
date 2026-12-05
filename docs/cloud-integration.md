@@ -435,6 +435,10 @@ active / total / avail. A node outside the storage's `nodes` list is ignored and
   leave the disk on its carrier under a new name; that row is a new one. `RETYPE` moves the disk with `move_disk ... delete=1`
   to another profile's storage on the same node (409 if same storage, inactive, no
   `images`, no room, or a boot disk onto a profile that refuses boot disks).
+  One case where the row does not follow, after an attach to another server or a retype: the new volid is still
+  held by a row of another project (a reused VM number). That row is left as it is, the action archives the
+  volume's own row, and the sync gives the volume a new row once the stale one is retired
+  ([billing.md](billing.md#volume-rows-that-hold-another-projects-disk-from-older-releases)).
   `DELETE` destroys a detached disk and is 409 for an attached one. A server
   snapshot (image) is 409 while an attached disk sits on capacity storage. Typed
   refusals are `pve.ConflictError`, mapped to 409 by `pveVolumeErr`.

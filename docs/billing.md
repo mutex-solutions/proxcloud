@@ -1003,7 +1003,8 @@ FROM "cloudResource" v JOIN "cloudResource" s
   ON s.doc->>'type' = 'SERVER' AND s.doc->>'serviceId' = v.doc->>'serviceId'
  AND s.doc->>'externalId' = v.doc#>>'{data,volume,vmid}'
  AND s.doc#>>'{data,pveUUID}' = v.doc#>>'{data,volume,pveUUID}'
-WHERE v.doc->>'type' = 'VOLUME' AND s.doc->>'projectId' <> v.doc->>'projectId';
+WHERE v.doc->>'type' = 'VOLUME' AND s.doc->>'projectId' <> v.doc->>'projectId'
+  AND v.doc#>>'{data,volume,pveUUID}' <> '';
 ```
 
 Each line is a volume row of one project on the server of another: the disk is the server's
@@ -1017,6 +1018,7 @@ WHERE v.doc->>'type' = 'VOLUME' AND s.doc->>'type' = 'SERVER' AND s.doc->>'servi
   AND s.doc->>'externalId' = v.doc#>>'{data,volume,vmid}'
   AND s.doc#>>'{data,pveUUID}' = v.doc#>>'{data,volume,pveUUID}'
   AND s.doc->>'projectId' <> v.doc->>'projectId'
+  AND v.doc#>>'{data,volume,pveUUID}' <> ''
 RETURNING v.id, v.doc->>'externalId' AS volume, v.doc->>'projectId' AS billed_project;
 ```
 
@@ -1025,7 +1027,9 @@ the server was created, and no history record says so; correct its bills by hand
 server's or a worker's disk. A detached volume (its disk is on a holder VM, which has no server row)
 that took a reused number is not found by them: there the sign is the sync's warning above for a
 volume no one moved between pools by hand, and the row to delete is that project's row under that
-volume id.
+volume id. A pair with no stored UUID (a container, a config that was locked, a row from before UUIDs
+were stored) is not matched either: an unknown UUID does not prove whose disk it is, and
+[VM inventory safety](vm-inventory-safety.md) says how its owner is settled by hand.
 
 From v0.14.1 a write that finds another project's row under the id it was about to write changes
 nothing and logs `the id is held by a row of another project` with both projects, the id and the

@@ -37,6 +37,8 @@
   and dates through a `DETACH` and through an `ATTACH` to another server, both answer 200, and after the two syncs the
   writer has its row. Without the fix the first case reads the writer's disk on the other project's row and the second
   finds that row deleted. Two more cases: the other project's row is committed while the write waits for the lock of its
-  id (a compare on an earlier read let the write through, with the other project's label in the writer's row), and a
-  `RETYPE` whose row cannot follow (its old row is archived once in that request, where it stayed on the old volume id
-  until the next scheduled sync). A last case runs the two queries of `docs/billing.md` on a row written onto before.
+  id (that row is left as it was, and the writer's row carries no label of it), and a `RETYPE` whose row cannot follow
+  (the other project's row is left, and the volume's old row is archived once in that request). Without the fix they
+  fail as the first and the second do. A last case runs the two queries of `docs/billing.md` on a row written onto
+  before, and `TestForeignVolumeRowQueriesNeedAKnownUUID` holds that neither query matches a pair of rows whose UUID
+  is not stored or differs.

@@ -352,3 +352,55 @@ func TestVolumeRowWritesStayInTheirProject(t *testing.T) {
 		}
 	})
 }
+
+// The two queries of docs/billing.md tell a row that was written onto by the SMBIOS UUID it shares with the server
+// row of the other project. A UUID that is not stored is unknown, not shared: the sync stores "" for a config without
+// one (a container, a locked config), and "" equals "". Neither query may match such a pair, nor one whose UUIDs
+// differ (the stale row of the VM that had the number before).
+func TestForeignVolumeRowQueriesNeedAKnownUUID(t *testing.T) {
+	ctx := context.Background()
+	db := freshPG(t)
+	repo := cloud.NewRepo(db)
+	past := time.Now().UTC().Add(-48 * time.Hour)
+	for vmid, uuids := range map[int][2]any{
+		101: {"", ""}, // unknown on both sides
+		102: {"11111111-1111-4111-8111-000000000102", "22222222-2222-4222-8222-000000000102"},
+		103: {nil, nil}, // rows from before UUIDs were stored
+	} {
+		n := strconv.Itoa(vmid)
+		server := map[string]any{"server": map[string]any{"name": "srv" + n}}
+		volume := map[string]any{"name": "tenant-a-worker-scsi0", "size": 40, "vmid": vmid, "slot": "scsi0"}
+		if uuids[0] != nil {
+			server["pveUUID"], volume["pveUUID"] = uuids[0], uuids[1]
+		}
+		for _, row := range []*cloud.CloudResource{
+			{ProjectID: "p1", Type: cloud.TypeServer, ExternalID: n, Data: server},
+			{ProjectID: "pA", Type: cloud.TypeVolume, ExternalID: "local-zfs:vm-" + n + "-disk-0", Data: map[string]any{"volume": volume}},
+		} {
+			row.ServiceID, row.Region, row.CreatedAt, row.UpdatedAt = "svc", "r", &past, &past
+			if _, err := repo.Insert(ctx, row); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var listed []string
+	rows, err := db.Pool.Query(ctx, docQuery(t, "foreign-volume-rows-list"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id, volID, billed, serverProject, vmid string
+		if err := rows.Scan(&id, &volID, &billed, &serverProject, &vmid); err != nil {
+			t.Fatal(err)
+		}
+		listed = append(listed, volID)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil || len(listed) != 0 {
+		t.Fatalf("the list query returned %v (err %v), want no row: no pair shares a known UUID", listed, err)
+	}
+	tag, err := db.Pool.Exec(ctx, docQuery(t, "foreign-volume-rows-delete"))
+	if err != nil || tag.RowsAffected() != 0 {
+		t.Fatalf("the delete query removed %d rows (err %v), want 0: no pair shares a known UUID", tag.RowsAffected(), err)
+	}
+}
