@@ -250,8 +250,8 @@ var clientManagedTools = []toolDef{
 		"Kubernetes cluster resource id."),
 	destructive(action("set_kubernetes_node_groups", "Replace a cluster's node groups (add, remove, resize). The list is the whole new set: a group left out is deleted with its nodes. Its workers are drained and deleted after the answer: until a worker's VM is gone it stays in list_servers and is billed.", "SET_NODE_GROUPS",
 		"Kubernetes cluster resource id.", dataParam("{\"nodeGroups\": [ ...same shape as create_kubernetes_cluster... ]}.", true))),
-	action("upgrade_kubernetes_cluster", "Upgrade a cluster to the next Kubernetes minor version (one minor at a time, never backwards). The control plane rolls first, then the node groups.", "UPGRADE",
-		"Kubernetes cluster resource id.", dataParam("{\"version\": string} (offered by the Kubernetes service).", true)),
+	destructive(action("upgrade_kubernetes_cluster", "Upgrade a cluster to the next Kubernetes minor version (one minor at a time, never backwards). The control plane rolls first, then the node groups. It also deletes workers: those on a node that the new version's image is not on, at once and before their replacements are ready, and those that an earlier node group removal left behind.", "UPGRADE",
+		"Kubernetes cluster resource id.", dataParam("{\"version\": string} (offered by the Kubernetes service).", true))),
 	listOf("list_databases", "List the project's managed databases with their status (refreshed on read).", "DATABASE_CLUSTER"),
 	{
 		name:   "create_database",
