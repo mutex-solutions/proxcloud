@@ -32,7 +32,7 @@ import (
 // Param is one tunable setting offered to customers.
 type Param struct {
 	Name string
-	// Kind drives client-side validation and the input widget: int | bytes | duration | enum | bool | string.
+	// Kind drives client-side validation and the input widget: int | float | bytes | duration | enum | bool | string.
 	Kind string
 	// Min/Max bound numeric kinds ("" = unbounded). Bytes accept a unit suffix.
 	Min, Max string
@@ -91,7 +91,7 @@ func ValidateParameters(engine string, params map[string]string) error {
 			if !contains([]string{"on", "off", "ON", "OFF", "true", "false", "0", "1"}, v) {
 				return fmt.Errorf("parameters: %q must be a boolean", name)
 			}
-		case "int", "duration":
+		case "int", "float", "duration":
 			n, err := strconv.ParseFloat(v, 64)
 			if err != nil {
 				return fmt.Errorf("parameters: %q must be a number", name)
@@ -177,9 +177,9 @@ var engineParams = map[string][]Param{
 		{Name: "statement_timeout", Kind: "duration", Min: "0", Max: "3600000", Help: "Abort a statement after this many milliseconds. 0 disables."},
 		{Name: "idle_in_transaction_session_timeout", Kind: "duration", Min: "0", Max: "86400000", Help: "Kill sessions idle inside a transaction (ms). The usual cause of bloat and blocked DDL."},
 		{Name: "log_min_duration_statement", Kind: "duration", Min: "-1", Max: "86400000", Help: "Log statements slower than this (ms). -1 off, 0 logs everything."},
-		{Name: "random_page_cost", Kind: "int", Min: "1", Max: "10", Help: "Planner's cost for random I/O. 1.1 suits SSD-backed storage."},
+		{Name: "random_page_cost", Kind: "float", Min: "1", Max: "10", Help: "Planner's cost for random I/O. 1.1 suits SSD-backed storage."},
 		{Name: "max_wal_size", Kind: "bytes", Min: "128MB", Max: "64GB", Help: "WAL allowed between checkpoints. Higher trades disk for fewer checkpoints."},
-		{Name: "autovacuum_vacuum_scale_factor", Kind: "int", Min: "0", Max: "1", Help: "Fraction of a table that must change before autovacuum runs."},
+		{Name: "autovacuum_vacuum_scale_factor", Kind: "float", Min: "0", Max: "1", Help: "Fraction of a table that must change before autovacuum runs."},
 		{Name: "autovacuum_max_workers", Kind: "int", Min: "1", Max: "16", Restart: true, Help: "Concurrent autovacuum workers."},
 	},
 	EngineMySQL: {

@@ -130,6 +130,12 @@ Admin UI → System → Cloud providers → Add provider → **Database (DBaaS)*
 - `config.database.lbAddressPool`, `config.database.scheduling.zoneKey`,
   `config.database.storageClasses` — the MetalLB pool, the replica spread key and the storage
   allowlist (see Networking on Proxmox).
+- `config.database.limits` (`maxCpu`, `maxMemoryGiB`, `maxStorageGiB`) — optional, API only (a form
+  save keeps it): the largest size of one instance that a create, `RESIZE`, `RESIZE_STORAGE` and the
+  `SET_AUTOSCALE` ceilings accept. A key that is absent or 0 sets **no maximum**, and the installer
+  registers the provider without the block: a tenant can then ask for any number of CPUs and any
+  volume size. The project quota does not count databases (they run on ops-owned nodes), so on a
+  cluster tenants share these limits are the only bound. Set all three.
 - `config.database.backup` + `secret.backupAccessKey` / `secret.backupSecretKey` — the S3 store
   (see Backups and restore).
 - `config.namespacePlacement` (`nodeSelector`, `tolerations`) — optional, API only (a form save keeps
@@ -224,7 +230,8 @@ provider's Test connection warn on such a site; see
 Backups are optional per provider: `config.database.backup` names **any S3 endpoint** (RustFS
 on the Standard tier, Ceph RGW on the Full tier; plain `http://` works) and the credentials
 ride in the provider secret (`secret.backupAccessKey` / `secret.backupSecretKey`). Without an
-endpoint and bucket the whole backup surface (capability, UI, CRs) is off. The location is the
+endpoint and bucket the whole backup surface (capability, UI, CRs) is off: `LIST_BACKUPS` answers
+an empty list, `SET_BACKUP` and `CREATE_BACKUP` a `400`. The location is the
 operator's choice; customers only pick a schedule and a retention.
 
 At create, every backup-capable engine (postgresql, mysql, mariadb, ferretdb) is wired to the

@@ -735,7 +735,13 @@ to is refused with `400 Project is not attached to service <id>` before any
 provider is called. A provider registered after a project was created is not
 attached to it until an operator attaches it (admin project page → Cloud
 services → Attach provider). Without a named service the call goes to the
-project's Proxmox service, else its first attached one.
+project's Proxmox service, else its first attached one. A `serviceId` parameter
+that is sent without a value is not "no named service": it is refused with
+`400 serviceId must not be empty`, a DNS zone's create, delete and actions
+included. Two groups of routes pick their service themselves: the S3 key routes
+still take an empty `serviceId` for none and use the project's object store, and
+the `dns-ownership` routes, which always need a named service, answer
+`404 DNS service not found on this project`.
 
 Opening a project: `POST /api/v1/project/{id}/init` provisions an ENABLED
 project on its services, and enables a DISABLED one nothing holds any more.
