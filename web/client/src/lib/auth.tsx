@@ -113,7 +113,7 @@ const SSO_REFUSALS: Record<string, string> = {
   sso_domain_not_allowed: "Your identity provider cannot sign in this email address. Ask your administrator to verify the domain.",
   sso_idp_mismatch: "This account belongs to a different identity provider. Sign in through your organization's provider.",
   sso_idp_disabled: "The identity provider you signed in with is turned off. Contact your administrator.",
-  sso_unavailable: "The sign-in rules could not be checked just now. Try again in a minute.",
+  sso_unavailable: "The sign-in rules could not be checked just now. Reload this page in a minute.",
   sso_operator_refused: "Single sign-on accounts cannot use this console.",
 }
 
