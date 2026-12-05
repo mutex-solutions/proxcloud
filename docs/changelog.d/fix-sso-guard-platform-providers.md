@@ -26,7 +26,12 @@
     migrate.
   - **An alias that starts with `org-` is never one of these.** The prefix is the product's, for the providers of
     organizations. A provider of yours with such an alias stays refused next to an organization provider: add it again
-    under another alias.
+    under another alias. That alone does not bring back the people who used it. While no organization had SSO, its
+    sessions were accepted and each account was bound to the old alias (`ssoAlias`), so through the new alias these
+    accounts are refused (`sso_idp_mismatch`), and nothing clears that binding by itself. They can sign in with a
+    password you set for them in Keycloak. To open the new alias to them, remove the binding in the database, for the
+    alias of your own provider only, never for an organization's:
+    `UPDATE users SET doc = doc - 'ssoAlias' WHERE doc->>'ssoAlias' = '<old alias>';`
   - During a rolling upgrade a replica of the earlier version still refuses what the new one accepts. Finish the
     rollout before you judge it.
 
@@ -37,7 +42,8 @@
   everybody is realm configuration. The guard accepted an alias that is no organization's only while no organization
   had a provider; with one, every request of such a session was refused with `sso_idp_disabled`, after Keycloak had
   signed the person in and created the account. The guard now asks the realm about the alias (one read through the
-  Keycloak Admin API, kept a minute) and judges an enabled provider's session like a password session: no domain
+  Keycloak Admin API, kept a minute; the answer counts only when it names the alias asked about) and judges an
+  enabled provider's session like a password session: no domain
   gate, enforcement as for a password (`sso_required` for a person an enforcing organization covers, break-glass
   owners exempt), and `sso_idp_mismatch` on an account bound to an organization's provider, enforcing or not. A
   provider turned off in Keycloak, and an alias the realm does not hold (a deleted provider), are refused with and
