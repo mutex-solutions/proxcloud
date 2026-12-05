@@ -105,10 +105,6 @@ func (h *Handler) pveSetEgressPolicy(ctx context.Context, w http.ResponseWriter,
 		return
 	}
 	srv, err := ps.EgressTarget(ctx, proj.ID, cr.ExternalID)
-	if errors.Is(err, pve.ErrNotInProject) {
-		h.fail(w, httpx.NotFound("Server not found"))
-		return
-	}
 	if err != nil {
 		h.fail(w, pveVolumeErr(err))
 		return

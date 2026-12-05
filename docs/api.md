@@ -1696,7 +1696,7 @@ in the admin console.
 | `401` | Not authenticated — missing/invalid token (empty body, `WWW-Authenticate: Bearer`). |
 | `403` | Authenticated but not authorized — e.g. wrong realm at the Admin API gate, or an MCP principal whose realm has no toolset. |
 | `404` | Resource not found. |
-| `409` | Conflict — e.g. creating a resource that already exists, or a project `/init` cannot bring up. |
+| `409` | Conflict — e.g. creating a resource that already exists, or a project `/init` cannot bring up. An operation on a server of the caller's project that is still being built answers `409` with the message `The server is still being created. Try again in a moment` and `Retry-After: 10`: send the same request again after that many seconds, and again while the answer stays this one (a build can take minutes). A server in another project, and an unknown resource id, answer `404` as before. |
 | `413` | The request body is larger than the route accepts (1 MiB unless the route has its own bound, see [configuration.md](configuration.md#server)). |
 | `422` | An `Idempotency-Key` was sent again with a different request body. |
 | `429` | Too many mutating requests from this principal; `Retry-After` says when to try again ([configuration.md](configuration.md#server)). |

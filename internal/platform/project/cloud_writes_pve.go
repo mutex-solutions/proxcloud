@@ -1002,7 +1002,7 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 		}
 		vm, verr := ps.ResolveVM(ctx, proj.ID, cr.ExternalID)
 		if verr != nil || vm == nil {
-			h.fail(w, httpx.NotFound("Server not found"))
+			h.fail(w, serverLookupErr(verr))
 			return true
 		}
 		if tpl.MinDiskGb > 0 && int64(tpl.MinDiskGb) > vm.MaxDisk>>30 {
@@ -1096,6 +1096,10 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 		// status and uptime: a session opened before the VM was stopped or started again is dead, and on production the
 		// socket of such a session stayed open (D13 of the acceptance).
 		vm, verr := ps.ResolveVM(ctx, proj.ID, cr.ExternalID)
+		if errors.Is(verr, pve.ErrBuilding) {
+			h.fail(w, errServerBuilding)
+			return true
+		}
 		if verr != nil || vm == nil || vm.NodeDown || vm.StatusErr != nil {
 			h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "The server cannot be read right now"))
 			return true
@@ -1387,7 +1391,7 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 	}
 	vm, verr := ps.ResolveVM(ctx, proj.ID, serverExt)
 	if verr != nil || vm == nil {
-		h.fail(w, httpx.NotFound("Server not found"))
+		h.fail(w, serverLookupErr(verr))
 		return
 	}
 	storage := profile.StorageFor(vm.Node)
@@ -1655,6 +1659,14 @@ func pveVolumeErr(err error) *httpx.HTTPError {
 	return upstreamErr(computeBackend, err)
 }
 
+// serverLookupErr answers a ResolveVM that gave no server: one still being built says so, any other is missing.
+func serverLookupErr(err error) *httpx.HTTPError {
+	if errors.Is(err, pve.ErrBuilding) {
+		return errServerBuilding
+	}
+	return httpx.NotFound("Server not found")
+}
+
 // sgRuleErr: the rule's fields come from the tenant; sgRuleFromPayload checks them first, and what only PVE refuses
 // comes back as its 400, which names what to fix and holds no address.
 func sgRuleErr(err error) *httpx.HTTPError {
@@ -1770,7 +1782,7 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 		}
 		vm, verr := ps.ResolveVM(ctx, proj.ID, strconv.Itoa(vmid))
 		if verr != nil || vm == nil {
-			h.fail(w, httpx.NotFound("Server not found"))
+			h.fail(w, serverLookupErr(verr))
 			return true
 		}
 		storage := profile.StorageFor(vm.Node)
@@ -1915,7 +1927,7 @@ func (h *Handler) pveCreateImage(w http.ResponseWriter, r *http.Request, u *user
 	}
 	vm, verr := ps.ResolveVM(ctx, proj.ID, serverExt)
 	if verr != nil || vm == nil {
-		h.fail(w, httpx.NotFound("Server not found"))
+		h.fail(w, serverLookupErr(verr))
 		return
 	}
 	cfg, gerr := ps.C.GetVMConfig(ctx, vm.Node, vm.VMID)
