@@ -247,9 +247,9 @@ class ReleaseBaseTests(unittest.TestCase):
         self.job = self.flow["jobs"]["release-base-check"]
 
     def test_it_starts_on_a_change_of_the_base_and_only_for_a_pull_request_into_a_line(self):
-        # `edited` is the event of a base change. A pull request against main gets no result under this name, so the
-        # required check holds a pull request moved to a line until this run reports. pull_request only: a read
-        # token, no secret, and no pull_request_target.
+        # `edited` is the event of a base change. A run against main gives no result under this name, so the
+        # required check holds a pull request moved to a line until a run against a line reports. pull_request
+        # only: a read token, no secret, and no pull_request_target.
         self.assertEqual(self.flow["on"], {"pull_request": {"branches": ["release/**"],
                                                             "types": ["opened", "synchronize", "reopened", "edited"]}})
         self.assertEqual(self.flow["permissions"], {"contents": "read"})

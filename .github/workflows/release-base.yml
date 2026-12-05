@@ -8,19 +8,32 @@ name: release-base
 #
 # This workflow is the same check with a result of its own, `release-base-check`:
 # - It starts on `edited` too, so a change of the base starts it, and it judges the base the pull request has then.
-# - It runs for a pull request into a release line only, so a pull request against main never gets a result under
-#   this name. Once the ruleset of the release lines requires `release-base-check`, a pull request moved to a line
-#   cannot merge on the results of its runs against main: this check has to run against the line, and pass.
+# - It runs for a pull request into a release line only, so a run against main gives no result under this name.
+#   Once the ruleset of the release lines requires `release-base-check`, a pull request moved to a line cannot
+#   merge on the results of its runs against main: this check has to run against a line, and pass.
 #
 # `edited` is NOT added to test.yml, docker.yml or security-scan.yml. There every edit of a title or of a body would
 # start the whole run again and cancel the one in progress; and jobs skipped for an edit that changed no base would
 # put a gate with skipped jobs, which passes, over a red gate of the same head. Here an edit of the title or of the
-# body runs the whole check again (seconds): the job has no `if`, so it is never skipped, and the answer for one
-# base and one head is always the same.
+# body runs the whole check again (seconds): the job has no `if`, so it is never skipped.
 #
-# What this does not do: after a change of the base, security-gate, test-gate and docker-gate are still those of the
-# runs against the old base. A push, or a close and a reopen about a minute later, starts them against the new one
-# (CONTRIBUTING.md, "Release branches").
+# What a run judges: the head, origin/main as it is when the run starts, and BASE_SHA, the base commit GitHub keeps
+# on the pull request. That is the tip of the base branch when the pull request was opened or got this base: a push
+# does not move it, and neither do later commits of the line. So a later run of the same head can answer otherwise.
+#
+# What this does not do (docs/ci-release.md, "The base of a pull request into a release branch"):
+# - After a change of the base, security-gate, test-gate and docker-gate are still those of the runs against the old
+#   base. A push, or a close and a reopen about a minute later, starts them against the new one (CONTRIBUTING.md,
+#   "Release branches").
+# - A wrong refusal, the same in base-check of test.yml: a head that holds commits of the line newer than BASE_SHA
+#   (the line merged in, or a rebase onto its newer tip) passes until the line is merged into main, and is refused
+#   after it: those commits are then on main and not on BASE_SHA. To judge against the tip of the line
+#   (origin/$BASE_REF) is a follow-up.
+# - The result is named by the head commit, not by the base. A branch of main rightly passes against another release
+#   line that holds main's commits (the next line, on the day of its cut). With that head in two pull requests, one
+#   into each line, a green result and a red one are on the same commit under the same name. It needs a second
+#   branch release/**. Whoever merges reads the log of the run behind the result: the pull request
+#   (pull/<number>/merge) and BASE_REF.
 #
 # pull_request, not pull_request_target: the token is read-only, and no secret is used. Like base-check of test.yml,
 # the job runs release_policy.py as the pull request has it, so a pull request that changes that script, its tests
@@ -34,8 +47,8 @@ on:
 permissions:
   contents: read
 
-# The newest event of a pull request wins: an older run, which may hold the base from before an edit, is cancelled
-# and cannot report after it.
+# The newest event of a pull request wins: an older run in progress, which may hold the base from before an edit, is
+# cancelled. A finished run that is run again keeps its event, with the base it had, and reports after the edit's.
 concurrency:
   group: release-base-${{ github.event.pull_request.number }}
   cancel-in-progress: true

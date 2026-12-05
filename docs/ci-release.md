@@ -164,9 +164,9 @@ The second exists because a change of the base is the event `edited`, which star
 `test.yml`, `docker.yml` and `security-scan.yml`. A pull request opened against `main` from a
 branch of `main`, green there and then moved to a release branch, kept three green required
 checks from runs that never saw the release branch, and the ruleset looks for a check by its
-name on the head commit. `release-base-check` never runs for a pull request against `main`, so
-such a pull request has no result under that name until the run of the base change reports,
-and that run fails for a branch of `main`.
+name on the head commit. `release-base-check` never runs against `main`, so a head whose only
+pull request is the one against `main` has no result under that name until the run of the base
+change reports, and that run fails for a branch of `main`.
 
 - **The setting** (repository owner, not in this repository): the ruleset `release-lines` requires
   the check context `release-base-check` of GitHub Actions, next to `security-gate`, `test-gate`
@@ -174,13 +174,39 @@ and that run fails for a branch of `main`.
 - **`edited` is not added to the three gate workflows.** An edit of a title or of a body would
   start their whole runs again, and jobs skipped for an edit that changed no base would put a
   passing gate over a red one of the same head. `release-base-check` has no `if`: every edit
-  runs the whole check, in seconds, and one base and one head always give one answer.
+  runs the whole check, in seconds.
   `test_ci_gates.py` fails when a gate workflow names `types`, when the job is renamed or can be
   skipped, and when its step is not the check of `test.yml`.
+- **What a run judges:** the head, `origin/main` as it is when the run starts, and the base commit
+  GitHub keeps on the pull request. That commit is the tip of the base branch when the pull request
+  was opened or got this base; a push does not move it, and neither do later commits of the release
+  branch. So a later run of the same head can give another answer.
+- **Known, a wrong refusal** (the same in `base-check`): a head that holds commits of the release
+  branch newer than the kept base commit (the release branch merged in, or a rebase onto its newer
+  tip) passes. Once the release branch is merged into `main`, those commits are on `main` and not
+  on the kept base commit, and the next run refuses the same head: an edit of the title is enough.
+  A pull request opened anew from the same branch is judged against the tip of that day. To judge
+  against the tip of the release branch (`origin/$BASE_REF`) in both jobs is a follow-up.
 - **Not closed by it:** after a change of the base, `security-gate`, `test-gate` and `docker-gate`
   are still those of the runs against the old base, also for a branch with a right lineage. A push,
   or a close and a reopen about a minute later, starts them against the new base, and whoever merges
   reads their start times ([CONTRIBUTING.md](../CONTRIBUTING.md#release-branches)).
+- **Not closed by it: the result is named by the head commit, not by the base.** The check rightly
+  passes a branch of `main` against a release branch that holds `main`'s commits: the next release
+  branch, on the day of its cut. With that head in two pull requests, one into the new release
+  branch and one into an older one, the first gives a green `release-base-check` and the second a
+  red one, on the same commit under the same name. An edit of the first pull request, or its run
+  started again (it keeps its event, with the base it had), puts a green result after the red one.
+  - It needs a second branch `release/**`; with one release branch it cannot happen. Not tried on
+    GitHub.
+  - What the owner can set: a rule of `release-lines` that restricts the creation of `release/**`.
+    It holds an account with write access; it does not hold an admin with a bypass, and it ends
+    nothing once two release branches are maintained.
+  - What whoever merges reads, from the second release branch on: the log of the run behind the
+    result (`gh pr checks <number> --json name,link`, then `gh run view <run> --log`). It names
+    the pull request (`pull/<number>/merge`) and `BASE_REF`; both have to be this pull request and
+    its base. Closing it takes the base in the check's name and one required context per release
+    branch.
 - A pull request whose head conflicts with its new base gets no run at all (GitHub starts no
   `pull_request` run without a merge commit): the check stays missing, and GitHub refuses the merge.
 

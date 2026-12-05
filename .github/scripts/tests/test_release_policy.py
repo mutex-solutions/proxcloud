@@ -347,8 +347,9 @@ class ReleaseBaseWorkflowTests(LineRepository):
         with open(self.root / ".git/info/exclude", "a", encoding="utf-8") as handle:
             handle.write(".github/\n")
 
-    def judged(self, branch, base="release/v0.14"):
-        env = {"PATH": os.environ["PATH"], "BASE_REF": base, "BASE_SHA": git(self.root, "rev-parse", base),
+    def judged(self, branch, base="release/v0.14", kept=None):
+        """The step for the head `branch`; `kept` is the base commit when it is not the tip of `base`."""
+        env = {"PATH": os.environ["PATH"], "BASE_REF": base, "BASE_SHA": kept or git(self.root, "rev-parse", base),
                "HEAD_SHA": git(self.root, "rev-parse", branch)}
         return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", self.step["run"]], cwd=self.root, env=env,
                               capture_output=True, text=True)
@@ -370,6 +371,39 @@ class ReleaseBaseWorkflowTests(LineRepository):
         git(self.root, "cherry-pick", "-x", late)
         pick = self.judged("pick/late")                         # 3. a commit of main picked onto a branch of the line
         self.assertEqual((pick.returncode, pick.stderr), (0, ""))
+
+    def test_a_pass_is_for_the_base_of_its_own_pull_request_only(self):
+        # KNOWN LIMIT (docs/ci-release.md): the result is named by the head commit, not by the base. The next line,
+        # cut from main, rightly passes the branch of main that release/v0.14 refuses.
+        git(self.root, "branch", "release/v0.15", "main")
+        self.switch("fix/from-main", "main")
+        self.commit()
+        self.assertEqual(self.judged("fix/from-main", base="release/v0.15").returncode, 0)
+        self.assertEqual(self.judged("fix/from-main").returncode, 1)
+
+    def test_the_answer_depends_on_main_and_on_the_base_commit_the_pull_request_keeps(self):
+        # KNOWN LIMIT (docs/ci-release.md), written down so that its fix shows here: BASE_SHA is the tip of the
+        # line on the day the pull request got its base. A head with newer commits of the line passes until the
+        # line is merged into main, and the same base commit and the same head are refused after it.
+        kept = git(self.root, "rev-parse", "release/v0.14")
+        for branch in ("fix/merged", "fix/rebased"):
+            self.switch(branch, "release/v0.14")
+            self.commit(name=branch.replace("/", "-"))
+        self.switch("release/v0.14")
+        self.commit(name="line.txt")                                    # the line goes on
+        self.switch("fix/merged")
+        git(self.root, "merge", "--quiet", "--no-edit", "release/v0.14")
+        git(self.root, "rebase", "--quiet", "release/v0.14", "fix/rebased")
+        for branch in ("fix/merged", "fix/rebased"):
+            self.assertEqual(self.judged(branch, kept=kept).returncode, 0, branch)
+        self.switch("main")
+        git(self.root, "merge", "--quiet", "--no-edit", "release/v0.14")  # the line merged into main
+        self.publish()
+        for branch in ("fix/merged", "fix/rebased"):
+            refused = self.judged(branch, kept=kept)                    # a wrong refusal: the lineage is right
+            self.assertEqual(refused.returncode, 1, branch)
+            self.assertIn("::error::the head holds commits of main that the release line lacks", refused.stderr)
+            self.assertEqual(self.judged(branch).returncode, 0, branch)  # the tip of the line would pass it
 
     def test_a_base_that_is_no_line_or_a_missing_commit_is_refused(self):
         self.switch("fix/from-main", "main")

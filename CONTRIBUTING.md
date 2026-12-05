@@ -263,10 +263,10 @@ minor (`vX.Y.0-rc.N`, `vX.Y.0`, `vX.Y.1`, ...) is on it. The current one is
   is reopened or gets a new commit. A change of the base starts none of them: the green
   results of the runs against `main` stay on the head. `release-base-check` runs then
   too (a change of the base, of the title or of the body starts it), and it never runs
-  for a pull request against `main`. So a pull request moved from `main` to a release
-  branch has no `release-base-check` until that run reports, and a red one when its
-  branch was made from `main`. The check holds the merge once the ruleset of the release
-  branches requires it (a repository setting); until then whoever merges reads it.
+  against `main`. So a head whose only pull request was the one against `main` has no
+  `release-base-check` until that run reports, and a red one when its branch was made
+  from `main`. The check holds the merge once the ruleset of the release branches
+  requires it (a repository setting); until then whoever merges reads it.
 
   So a fix already written on `main`'s base, with a pull request against `main`: move
   it with `git rebase --onto origin/release/v0.14 <its base> <its branch>`, change the
@@ -278,8 +278,12 @@ minor (`vX.Y.0-rc.N`, `vX.Y.0`, `vX.Y.1`, ...) is on it. The current one is
 - **Who merges.** A squash merge, after an independent review and with the checks green
   against the release branch, `release-base-check` among them: a check that started
   before the pull request got this base ran against the old one and does not count
-  (`gh pr checks <number> --json name,state,startedAt`). Nobody merges their own pull
-  request into a release branch: the reviewer or another maintainer does.
+  (`gh pr checks <number> --json name,state,startedAt`). A result of `release-base-check`
+  is kept on the head commit, whichever pull request gave it: once a second release
+  branch exists, read in the log of its run that it judged this pull request and this
+  base ([what the check does not close](docs/ci-release.md#the-base-of-a-pull-request-into-a-release-branch)).
+  Nobody merges their own pull request into a release branch: the reviewer or another
+  maintainer does.
 - **Issues stay open at the merge.** A merge into a branch that is not the default
   branch closes no issue, whatever the pull request says, and nobody closes one by hand
   at the merge: an issue is closed by the release that ships its fix, with a comment
