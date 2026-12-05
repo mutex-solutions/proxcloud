@@ -392,8 +392,9 @@ scale-up or a new group can read READY while its nodes are still joining. A call
 compares `ready_replicas` with `count` and waits for `progress` to go. A scale-down reads READY with the lower
 `count` at once, while Cluster API still drains and deletes the machines: nothing in the cluster's row says they are
 still there, and their server rows go at a later sync of the Proxmox provider, once the VMs are gone. A removed
-group leaves the row at once as well. The Application's sync policy prunes what the chart no longer renders; not
-verified: that the group's MachineDeployments and their workers are then removed, and when.
+group leaves the row at once as well. From v0.14.1 the portal deletes its MachineDeployments after the values change
+([a node group that is removed](#a-node-group-that-is-removed)); up to v0.14.0 nothing deleted them, and the group's
+workers stayed.
 
 **READY after a change of a node group.** On a production site (2026-11-18) the row read PROGRESSING for 1 min 46 s
 to 2 min 21 s after a node group had settled (ready = count, no `progress`), three times out of three. The portal
