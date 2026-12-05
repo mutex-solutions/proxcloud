@@ -1174,10 +1174,16 @@ how an installation starts (no seed sets `suspensionConfiguration`), that is nev
 no state that only refuses creates. The walk disables each project, deletes its running sandboxes
 (`Handler.DeleteProjectSandboxes`) and pauses its running servers (`billingCloudSuspender.pauseProjectServers`, `cmd/api/main.go`);
 a resume brings back the servers the walk paused and no sandbox. Paused sandboxes and sandbox snapshots are kept, and none is
-resumed or woken while the project or the profile is held (`sandboxBillingGate`). Functions are kept, and the reaper
+resumed or woken while the project or the profile is held (`sandboxBillingGate`). The end of the suspension does not open that
+resume: the saved lifecycle is held everywhere today (`SavedLifecycleAvailable`, `internal/cloud/sandbox/runtime_saved.go`), so
+the resume of a paused sandbox is refused with or without a suspension. Functions are kept, and the reaper
 (`ReapFunctions`) takes them to zero instances while the project cannot be billed.
 To stop a profile at zero, give it a `BALANCE` policy with a `suspendedAt` balance of 0 (eligible at `balance ≤ 0`), in the
-operator console's billing configuration or on the profile itself with `overwriteSuspension`; a profile's own policy is read only while the global one is enabled. The policy does not read the
+operator console's billing configuration or on the profile itself with `overwriteSuspension`; a profile's own policy is read only while the global one is enabled.
+The comparison includes the limit. At 0 an `ACTIVE` profile with no credit and no bill is suspended at the first pass, and a
+suspended profile that pays every bill lands on exactly 0 and stays suspended: it resumes only with a balance above the limit
+(above the highest warning limit where the policy has warnings, `StartAtSuspensionLimit`). A `suspendedAt` just below zero
+(-0.01) stops only a profile that owes. The policy does not read the
 payment mode either: a global `BALANCE` limit also covers `POSTPAID` profiles, whose balance goes below zero as soon as their
 open bill holds more than their credit. Sandboxes and functions also read the paying profile's status on the request itself
 (`sandboxBillingGate`), so they are refused from the moment the profile is `SUSPENDED`, before the walk has disabled the project.
