@@ -27,7 +27,8 @@ OTHER_KEY = os.environ.get("E2B_OTHER_API_KEY", "")
 RUN = str(int(time.time()))
 started = []
 
-# Outbound allow lists (docs/e2b-compat.md, "What does not work", item 9). Every address below listens on 443.
+# Outbound allow lists (docs/e2b-compat.md, "What does not work", item 9). Every address below listens on 443,
+# and RESOLVER on TCP 53 too.
 ALL = "0.0.0.0/0"
 LISTED, UNLISTED = "1.1.1.1", "1.0.0.1"
 NAME = "example.com"
@@ -70,22 +71,31 @@ def probe(sbx, host, port=443):
     return (out + ["", ""])[:2]
 
 
+def restricted(allow_out):
+    """A sandbox in allow-list mode: everything denied, then allow_out."""
+    s = Sandbox.create(TEMPLATE, timeout=120, network={"allow_out": allow_out, "deny_out": [ALL]})
+    started.append(s)
+    return s
+
+
 def egress_allow_lists(create, open_sbx):
     """Allow lists by address, by name and by wildcard. create(allow_out) starts a sandbox in allow-list mode.
 
     open_sbx has the default policy and is the control: a target counts as blocked only when the open sandbox
-    reaches it, so a dead target or a name that does not resolve fails the check instead of passing it.
+    reaches it, so a dead target or a name that does not resolve fails the check instead of passing it. The
+    restricted sandbox must resolve the name too ("blocked", not "noname"): DNS answers for every name, and the
+    connection is what the policy stops.
     """
 
-    def opens(name, sbx, host):
-        got, addr = probe(sbx, host)
-        check(name, got == "open", f"{host}:443 {got} {addr}")
+    def opens(name, sbx, host, port=443):
+        got, addr = probe(sbx, host, port)
+        check(name, got == "open", f"{host}:{port} {got} {addr}")
 
     def blocks(name, sbx, host):
         got, addr = probe(open_sbx, host)
         check(f"control: the open sandbox reaches {host}", got == "open", f"{got} {addr}")
         got, addr = probe(sbx, host)
-        check(name, got != "open", f"{host}:443 {got} {addr}")
+        check(name, got == "blocked", f"{host}:443 {got} {addr}")
 
     by_addr = create([LISTED])
     opens("allow list by address opens the listed address", by_addr, LISTED)
@@ -96,6 +106,7 @@ def egress_allow_lists(create, open_sbx):
     opens("allow list by domain opens the listed name", by_name, NAME)
     blocks("allow list by domain blocks an address nobody looked up", by_name, LISTED)
     blocks("allow list by domain blocks a name that is not listed", by_name, OTHER_NAME)
+    opens("a domain rule reaches its resolver on port 53", by_name, RESOLVER, 53)
     blocks("a domain rule opens its resolver on port 53 only", by_name, RESOLVER)
     got, addr = probe(by_name, PRIVATE_NAME)
     private = got != "noname" and ipaddress.ip_address(addr).is_private
@@ -170,11 +181,6 @@ def main():
     check("default sandbox reaches the internet", not ok, out)
     ok, out = blocked(sbx, "169.254.169.254", 80)
     check("metadata service stays unreachable", ok, out)
-
-    def restricted(allow_out):
-        s = Sandbox.create(TEMPLATE, timeout=120, network={"allow_out": allow_out, "deny_out": [ALL]})
-        started.append(s)
-        return s
 
     egress_allow_lists(restricted, sbx)
 

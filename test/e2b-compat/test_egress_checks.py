@@ -1,8 +1,12 @@
-"""No-network check of compat.py's outbound allow-list checks: each one fails when its rule is taken out.
+"""Self-test of compat.py's outbound allow-list checks, without a network: each one fails when its rule is taken out.
 
-    python3 -m unittest discover -s test/e2b-compat -p 'test_*.py'
+    python3 -m unittest discover -s test/e2b-compat -p 'test_*.py'    # the installer job of test.yml runs it
 
-The fake sandbox below is a small model of the egress policy. `bug` takes one rule out of it.
+The fake sandbox below is a small model of the egress policy, written here. `bug` takes one rule out of it. This
+shows that each check line notices its rule missing. It reads no product code, so no change to the product can fail
+it: the policy the product renders is held by the Go tests (TestEgressPolicy, TestEgressPolicyGolden,
+TestNativeNetworkOnCreateAndReplace, TestNativeAndSDKCreateRenderTheSamePolicy), and what a cluster enforces by a
+run of compat.py against a location.
 """
 import contextlib
 import importlib.util
@@ -12,6 +16,7 @@ from pathlib import Path
 import sys
 import types
 import unittest
+from unittest import mock
 
 sys.modules.setdefault("e2b", types.SimpleNamespace(Sandbox=object, SandboxQuery=object))
 spec = importlib.util.spec_from_file_location("compat", Path(__file__).with_name("compat.py"))
@@ -61,12 +66,15 @@ class FakeSandbox:
         domains = any(not rule[0].isdigit() for rule in self.allow)
         if domains and self.bug == "a domain rule opens every address":
             return True
-        return addr == compat.RESOLVER and domains and (port == 53 or self.bug == "resolver on every port")
+        if addr != compat.RESOLVER or not domains or self.bug == "resolver closed":
+            return False
+        return port == 53 or self.bug == "resolver on every port"
 
     def run(self, cmd):
         host, port = cmd.split()[2], int(cmd.split()[3])
         addr = host if host[0].isdigit() and host[-1].isdigit() else NAMES.get(host)
-        if addr is None:
+        unlisted = self.allow is not None and addr != host and not self.listed(host)
+        if addr is None or (unlisted and self.bug == "DNS answers listed names only"):
             return types.SimpleNamespace(stdout="noname\n")
         if self.allow is not None and addr != host and self.listed(host):
             self.learned.add(addr)
@@ -96,6 +104,10 @@ class EgressChecks(unittest.TestCase):
             "wildcard matches nothing": "wildcard opens a name one label deep",
             "a domain rule opens every address": "allow list by domain blocks an address nobody looked up",
             "every lookup opens": "allow list by domain blocks a name that is not listed",
+            # The guide: DNS answers for every name. A name that does not resolve is not a blocked connection.
+            "DNS answers listed names only": "allow list by domain blocks a name that is not listed",
+            # Without it a policy that never opens the resolver passes "on port 53 only".
+            "resolver closed": "a domain rule reaches its resolver on port 53",
             "resolver on every port": "a domain rule opens its resolver on port 53 only",
             "no guardrail": "a listed name that resolves to a private address stays blocked",
             "wildcard matches the apex": "wildcard does not open the apex",
@@ -118,6 +130,14 @@ class EgressChecks(unittest.TestCase):
         fails = run(dead=("93.184.215.99",))
         self.assertEqual(len(fails), 1, fails)
         self.assertIn(compat.PRIVATE_NAME + " resolves to a private address", fails[0])
+
+    def test_the_live_run_starts_its_sandboxes_in_allow_list_mode(self):
+        # Without deny_out the sandbox has the default policy; main() is covered by a live run only.
+        self.addCleanup(compat.started.clear)
+        with mock.patch.object(compat, "Sandbox") as sandbox:
+            compat.restricted([compat.LISTED])
+        self.assertEqual(sandbox.create.call_args.kwargs["network"], {"allow_out": [compat.LISTED], "deny_out": ["0.0.0.0/0"]})
+        self.assertLessEqual({"egress_allow_lists", "restricted"}, set(compat.main.__code__.co_names))
 
 
 if __name__ == "__main__":
