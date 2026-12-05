@@ -771,10 +771,13 @@ func (s *Service) pruneMachineDeployments(ctx context.Context, projectID, cluste
 // One of a group that left the values is due at once (not for replacedOnly). One of a group the values still hold is
 // due only when the group's rendered MachineDeployments have as many ready replicas as the group's machineCount: the
 // group then has its count without this object's workers. A rendered object counts its status.readyReplicas up to
-// its spec.replicas, so the one worker more of a rolling replacement does not stand in for a node that has none yet;
-// one that does not exist yet, has no status or is being deleted counts 0.
+// its spec.replicas, so the one worker more of a rolling replacement does not stand in for a node that has none yet,
+// and up to what the values place on its node (GroupPlacement.Baseline): right after an edit the object's spec is
+// still the older render, and a ready worker that the same edit takes away does not stand in for one that is not
+// made yet. One that does not exist yet, has no status or is being deleted counts 0.
 func dueMachineDeployments(clusterID string, values map[string]any, mds []map[string]any, replacedOnly bool) []string {
 	rendered := map[string]bool{}
+	share := map[string]int{} // a rendered name: the replicas the values place on its node
 	want := map[string]int{}
 	for _, g := range GroupPlacements(values) {
 		nodes, ok := chartImageNodes(g.Image)
@@ -782,8 +785,10 @@ func dueMachineDeployments(clusterID string, values map[string]any, mds []map[st
 			return nil
 		}
 		want[g.Name] = g.Count
+		placed := g.Baseline()
 		for _, node := range nodes {
 			rendered[clusterID+"-"+g.Name+"-"+node] = true
+			share[clusterID+"-"+g.Name+"-"+node] = placed[node]
 		}
 	}
 	if len(rendered) == 0 {
@@ -800,7 +805,7 @@ func dueMachineDeployments(clusterID string, values map[string]any, mds []map[st
 		if name, group, ok := ours(md); ok && rendered[name] {
 			asked, _ := intAt(md, "spec", "replicas")
 			have, _ := intAt(md, "status", "readyReplicas")
-			ready[group] += min(have, asked)
+			ready[group] += min(have, asked, share[name])
 		}
 	}
 	var due []string

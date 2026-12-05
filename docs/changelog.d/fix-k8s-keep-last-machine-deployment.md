@@ -16,7 +16,8 @@
   drained at once, and the group had none until the replacements had joined; on a cluster whose chart is older than
   0.1.13 nothing had checked that the new nodes have room. A MachineDeployment the values no longer render, of a
   group the values still hold, is now deleted only when the group's rendered MachineDeployments together have the
-  group's `count` of ready replicas (`status.readyReplicas`, each counted up to its `spec.replicas`). It is deleted
+  group's `count` of ready replicas (`status.readyReplicas`, each counted up to its `spec.replicas` and up to what
+  the values place on its node, so a worker that a scale-down in the same edit takes away is not counted). It is deleted
   with no further request, by the next services sync (every 15 minutes) or list or read of the project's clusters.
   A group that left the values loses its MachineDeployments at once, as before, and only at a node group edit or an
   upgrade. No answer changes (`UPDATING`, `UPGRADING`). Nothing bounds the wait: while the replacements are not

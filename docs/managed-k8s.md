@@ -596,12 +596,15 @@ edit or upgrade of a cluster after the upgrade removes the workers of the groups
 **A group that stays and moves to other nodes keeps its old workers until the new ones are ready.** When an upgrade
 or an edit takes a node out of a kept group's image, the MachineDeployment on that node is no longer rendered either,
 but the group is still in the values. It is deleted only when the group's rendered MachineDeployments together have
-as many ready replicas as the group's `count` (`status.readyReplicas`, each object counted up to its own
+as many ready replicas as the group's `count`. That is `status.readyReplicas`, each object counted up to its own
 `spec.replicas`, so the one worker more of a rolling replacement on one node does not stand in for a node that has
-none yet; an object that is not made yet, has no status or is being deleted counts 0). Until then the old workers
-stay Ready and serve, on the version they had. So the group never has fewer ready workers than its `count` because
-of this delete, also when the new image is on none of the nodes the group was on, and also on a cluster whose chart
-does not check room for the replacements (before 0.1.13, [placement](#9-how-a-cluster-lands-on-proxmox)).
+none yet, and up to what the values place on its node (the group's `machinePlacement`, else the chart's even split):
+right after an edit an object still asks for what the older values gave it, and a ready worker that the same edit
+takes away (a scale-down together with the move) does not stand in for one that is not made yet. An object that is
+not made yet, has no status or is being deleted counts 0. Until then the old workers stay Ready and serve, on the
+version they had. So the group never has fewer ready workers than its `count` because of this delete, also when the
+new image is on none of the nodes the group was on, and also on a cluster whose chart does not check room for the
+replacements (before 0.1.13, [placement](#9-how-a-cluster-lands-on-proxmox)).
 
 The object is then deleted with no request of the tenant, by the next pass that reads the cluster: the services sync
 (every 15 minutes), or any list of the project's clusters or read of one cluster, which run the same read

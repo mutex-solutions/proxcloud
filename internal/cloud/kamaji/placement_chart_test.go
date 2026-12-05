@@ -454,7 +454,8 @@ func TestPruneGoesOnPastADeleteThatFailed(t *testing.T) {
 // A node group the values still hold must not lose its workers before it has them elsewhere: an upgrade or an edit
 // that moves the group to an image on other nodes leaves its old MachineDeployments unrendered, and deleting them with
 // the answer drained every worker of the group at once. An unrendered object of a kept group goes only when the
-// group's rendered objects have machineCount ready replicas, each counted up to its own spec.replicas. A group that
+// group's rendered objects have machineCount ready replicas, each counted up to its own spec.replicas and up to what
+// the values place on its node. A group that
 // left the values goes at once, as before. The later pass (the sync, a read of the clusters) deletes the kept object
 // once the replacements are ready, with no request, and leaves a removed group's objects to the edits.
 func TestPruneKeepsAKeptGroupsMachineDeploymentUntilItsWorkersAreReplaced(t *testing.T) {
@@ -477,6 +478,10 @@ func TestPruneKeepsAKeptGroupsMachineDeploymentUntilItsWorkersAreReplaced(t *tes
 	deleting := func(o map[string]any) map[string]any {
 		o["metadata"].(map[string]any)["deletionTimestamp"] = "2026-12-05T00:00:00Z"
 		return o
+	}
+	placed := func(g, placement map[string]any) map[string]any {
+		g["machinePlacement"] = placement
+		return g
 	}
 	// The group "workers" (2) ran on pve1 and has moved to an image on pve2 and pve3; "batch" ran on pve1.
 	moved := group("workers", "pve2=9302,pve3=9303", 2)
@@ -512,6 +517,20 @@ func TestPruneKeepsAKeptGroupsMachineDeploymentUntilItsWorkersAreReplaced(t *tes
 		// Another kept group's ready workers are not this group's.
 		{"moved, another group is ready", []any{moved, group("batch", "pve2=9302", 2)}, []map[string]any{old, md("batch", "pve2", 2, 2), md("workers", "pve2", 1, 0)}, nil, nil},
 		{"scaled down on the same nodes: every object is rendered", []any{group("workers", "pve1=9201,pve2=9202", 1)}, []map[string]any{md("workers", "pve1", 1, 1), md("workers", "pve2", 1, 1)}, nil, nil},
+		// One edit scales the group from 2 (pve2, pve3) to 1 and moves it to pve1 and pve3. The values place the one
+		// worker on pve1 (the even split), and the object on pve3 still asks for the 1 of the older render: its ready
+		// worker is about to be scaled away, and with the object on pve2 deleted the group would have none.
+		{"scaled down and moved in one edit, the kept node's spec is the older render", []any{group("workers", "pve1=9201,pve3=9203", 1)},
+			[]map[string]any{md("workers", "pve2", 1, 1), md("workers", "pve3", 1, 1)}, nil, nil},
+		{"scaled down and moved in one edit, the new worker is not ready", []any{group("workers", "pve1=9201,pve3=9203", 1)},
+			[]map[string]any{md("workers", "pve2", 1, 1), md("workers", "pve3", 0, 0), md("workers", "pve1", 1, 0)}, nil, nil},
+		{"scaled down and moved in one edit, the new worker is ready", []any{group("workers", "pve1=9201,pve3=9203", 1)},
+			[]map[string]any{md("workers", "pve2", 1, 1), md("workers", "pve3", 0, 0), md("workers", "pve1", 1, 1)},
+			[]string{id + "-workers-pve2"}, []string{id + "-workers-pve2"}},
+		// A stored placement is what the values place, not the even split: it keeps the worker on pve3.
+		{"scaled down and moved in one edit, the placement keeps the ready worker", []any{placed(group("workers", "pve1=9201,pve3=9203", 1), map[string]any{"pve1": 0, "pve3": 1})},
+			[]map[string]any{md("workers", "pve2", 1, 1), md("workers", "pve3", 1, 1)},
+			[]string{id + "-workers-pve2"}, []string{id + "-workers-pve2"}},
 	}
 	for _, c := range cases {
 		api := newFakeAPI()
