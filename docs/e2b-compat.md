@@ -186,9 +186,11 @@ dashboard APIs. They answer 404 with E2B's error body.
      Another site served from the same address (a shared CDN or load balancer) is reachable too.
    - **`*.example.com` is one label deep.** It opens `a.example.com`; it opens neither `example.com` nor
      `a.b.example.com`. List the apex beside the wildcard when both are wanted.
-   - **Only a lookup through the cluster DNS opens a name.** A connection to an address the sandbox did not look up
+   - **Only a lookup through the cluster DNS opens a name.** A connection to an address that no such lookup returned
      stays blocked, also when a listed name would resolve to it; so does a name resolved another way (DNS over HTTPS,
-     a resolver of the sandbox's own).
+     a resolver of the sandbox's own). The lookup need not be the sandbox's own: a listed name opens every address it
+     resolved to in any lookup through the cluster DNS on the sandbox's machine, another sandbox's lookups included,
+     while that answer is cached (a known issue of 0.14.0).
    - **IPv4 only.** An IPv6 address or CIDR is refused with 400. The sandbox cluster runs single-stack IPv4 (a
      release gate, [managed-sandbox.md](managed-sandbox.md)), so a listed name's IPv6 address leads nowhere.
    - **`dnsServers`** (default `8.8.8.8`) are opened on port 53, UDP and TCP, and on no other port. They count only
@@ -271,12 +273,18 @@ see [saved-runtime admission](saved-runtime-admission.md) and
 
 The allow-list checks start three more sandboxes in allow-list mode, one after another. A target counts as blocked
 only when the suite's open sandbox reaches it at that moment, so a dead target fails the run instead of passing it.
-They need from the location: outbound 443 to `1.1.1.1`, `1.0.0.1`, `8.8.8.8` and `example.com`; a resolver that
-answers the names of `sslip.io` (a name there carries its address, which gives the wildcard check three names on three
-known addresses); and the cluster's own name `kubernetes.default.svc.cluster.local` for the check that a listed name
-on a private address stays blocked. The names are constants at the top of `compat.py`. The checks themselves are
-tested without a network by `test_egress_checks.py`, against a small model of the policy with one rule taken out at a
-time: `python3 -m unittest discover -s test/e2b-compat -p 'test_*.py'`.
+They need from the location: outbound 443 to `1.1.1.1`, `1.0.0.1`, `8.8.8.8`, `example.com` and `sslip.io` itself;
+outbound TCP 53 to `8.8.8.8`; a resolver that answers `one.one.one.one` and the names of `sslip.io` (a name there
+carries its address, which gives the wildcard check three names on three known addresses); and the cluster's own name
+`kubernetes.default.svc.cluster.local` for the check that a listed name on a private address stays blocked. The names
+are constants at the top of `compat.py`.
+
+`test_egress_checks.py` is a self-test of these checks, without a network: it runs them against a small model of the
+policy, written in the test, with one rule taken out at a time, and each check must fail for its rule
+(`python3 -m unittest discover -s test/e2b-compat -p 'test_*.py'`; the `installer` job of `test.yml` runs it). It reads
+no product code, so it cannot show that the product enforces an allow list. The policy the product renders is held by
+the Go tests `TestEgressPolicy`, `TestEgressPolicyGolden`, `TestNativeNetworkOnCreateAndReplace` and
+`TestNativeAndSDKCreateRenderTheSamePolicy`; what a cluster enforces, by a run of `compat.py` against a location.
 
 ## Immutable digest import and session console
 
