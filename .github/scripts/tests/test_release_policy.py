@@ -8,8 +8,10 @@ import contextlib
 import copy
 import importlib.util
 import io
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -327,6 +329,59 @@ class BaseCheckTests(LineRepository):
                     mock.patch.dict(policy.os.environ, env, clear=True), \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(policy.main(), code)
+
+
+class ReleaseBaseWorkflowTests(LineRepository):
+    """The step of release-base.yml, run as the workflow runs it: its script, in a checkout that holds the two
+    scripts, with the base and the head in the environment."""
+
+    def setUp(self):
+        super().setUp()
+        self.step = read_yaml(".github/workflows/release-base.yml")["jobs"]["release-base-check"]["steps"][1]
+        self.assertEqual(sorted(self.step["env"]), ["BASE_REF", "BASE_SHA", "HEAD_SHA"])
+        scripts = self.root / ".github/scripts"
+        scripts.mkdir(parents=True)
+        for name in ("release_policy.py", "bom_verify.py"):
+            shutil.copy(ROOT / ".github/scripts" / name, scripts / name)
+        # Outside the commits and the branch switches of the test, as a checkout's own files are.
+        with open(self.root / ".git/info/exclude", "a", encoding="utf-8") as handle:
+            handle.write(".github/\n")
+
+    def judged(self, branch, base="release/v0.14"):
+        env = {"PATH": os.environ["PATH"], "BASE_REF": base, "BASE_SHA": git(self.root, "rev-parse", base),
+               "HEAD_SHA": git(self.root, "rev-parse", branch)}
+        return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", self.step["run"]], cwd=self.root, env=env,
+                              capture_output=True, text=True)
+
+    def test_the_three_lineages_of_a_pull_request_into_a_line(self):
+        self.switch("fix/from-line", "release/v0.14")
+        self.commit()
+        clean = self.judged("fix/from-line")                    # 1. a branch made from the line
+        self.assertEqual((clean.returncode, clean.stderr), (0, ""))
+        self.switch("fix/from-main", "main")
+        self.commit()
+        moved = self.judged("fix/from-main")                    # 2. made from main after the cut, base then changed
+        self.assertEqual(moved.returncode, 1)
+        self.assertIn("::error::the head holds commits of main that the release line lacks", moved.stderr)
+        git(self.root, "switch", "--quiet", "main")
+        late = self.commit(name="late.txt")
+        self.publish()
+        self.switch("pick/late", "release/v0.14")
+        git(self.root, "cherry-pick", "-x", late)
+        pick = self.judged("pick/late")                         # 3. a commit of main picked onto a branch of the line
+        self.assertEqual((pick.returncode, pick.stderr), (0, ""))
+
+    def test_a_base_that_is_no_line_or_a_missing_commit_is_refused(self):
+        self.switch("fix/from-main", "main")
+        self.commit()
+        against_main = self.judged("fix/from-main", base="main")  # release_policy.py alone passes this one
+        self.assertEqual(against_main.returncode, 1)
+        self.assertIn("a release line only", against_main.stdout)
+        self.switch("fix/from-line", "release/v0.14")
+        self.commit()
+        env = {"PATH": os.environ["PATH"], "BASE_REF": "release/v0.14", "BASE_SHA": "", "HEAD_SHA": ""}
+        self.assertEqual(subprocess.run(["bash", "-e", "-c", self.step["run"]], cwd=self.root, env=env,
+                                        capture_output=True).returncode, 1)
 
 
 class ReleasePolicyTests(unittest.TestCase):

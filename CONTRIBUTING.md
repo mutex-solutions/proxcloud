@@ -254,22 +254,30 @@ minor (`vX.Y.0-rc.N`, `vX.Y.0`, `vX.Y.1`, ...) is on it. The current one is
   then puts the fix branch on the fork.
 
   Never from `main`, and never with `main` merged in: one squash would carry `main`'s
-  commits into the release. The job `base-check` of the required check `test-gate`
-  refuses a pull request into a release branch whose head holds commits of `main` that
-  the branch lacks. It judges the base the pull request has when a run starts, and a
-  run starts when the pull request is opened, is reopened or gets a new commit. A
-  change of the base starts no run: the green checks of the runs against `main` stay
-  on the head, and nothing has judged it against the release branch.
+  commits into the release. Two checks refuse a pull request into a release branch
+  whose head holds commits of `main` that the branch lacks: the job `base-check` of the
+  required check `test-gate`, and the check `release-base-check` (`release-base.yml`).
+  Each judges the base the pull request has when its run starts.
+
+  `test-gate`, `docker-gate` and `security-gate` run when the pull request is opened,
+  is reopened or gets a new commit. A change of the base starts none of them: the green
+  results of the runs against `main` stay on the head. `release-base-check` runs then
+  too (a change of the base, of the title or of the body starts it), and it never runs
+  for a pull request against `main`. So a pull request moved from `main` to a release
+  branch has no `release-base-check` until that run reports, and a red one when its
+  branch was made from `main`. The check holds the merge once the ruleset of the release
+  branches requires it (a repository setting); until then whoever merges reads it.
 
   So a fix already written on `main`'s base, with a pull request against `main`: move
   it with `git rebase --onto origin/release/v0.14 <its base> <its branch>`, change the
   base (`gh pr edit <number> --base release/v0.14`), then push the moved branch: that
-  push starts the checks against the release branch. When the head does not change
-  after the change of the base, close the pull request and reopen it about a minute
-  later (a reopen within seconds of the close started no run).
+  push starts every check against the release branch. When the head does not change
+  after the change of the base, `release-base-check` alone has run against the release
+  branch: close the pull request and reopen it about a minute later for the three
+  others (a reopen within seconds of the close started no run).
 - **Who merges.** A squash merge, after an independent review and with the checks green
-  against the release branch: a check that started before the pull request got this
-  base ran against the old one and does not count
+  against the release branch, `release-base-check` among them: a check that started
+  before the pull request got this base ran against the old one and does not count
   (`gh pr checks <number> --json name,state,startedAt`). Nobody merges their own pull
   request into a release branch: the reviewer or another maintainer does.
 - **Issues stay open at the merge.** A merge into a branch that is not the default

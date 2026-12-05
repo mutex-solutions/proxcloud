@@ -22,6 +22,7 @@ artifacts and later controlled PVE template canaries remain separate steps. Read
 | `helm.yml` | Chart-path PRs to `main`; app or managed-chart tags | PR lint/render only. App `v*` publishes `proxcloud`; `database-cluster-v*`, `proxmox-kamaji-cluster-v*`, `proxcloud-platform-v*` and `proxcloud-sandbox-v*` publish their independent charts. Hosted runner; no publication on ordinary merge. |
 | `charts-mirror.yml` | PRs to `main` that touch the mirror manifest, the BOM, the script or its tests; `charts-mirror-v*` tags | PR runs the script's tests and a dry run with a read-only token: every third-party chart of the BOM is fetched, verified against its pin and packaged, nothing is pushed. A tag on a commit of `main` pushes each chart version that [the chart mirror](#chart-mirror) definitely does not serve yet to `ghcr.io/mutex-solutions/charts-mirror`, does not push over a served version, and records the digests. That is a rule of the script, not of the registry; see [limits of the gate](#limits-of-the-gate). Hosted runner. |
 | `bom-verify.yml` | PRs to `main` that touch `deploy/platform/**` or the script; weekly schedule; manual dispatch | Compares every pin of the platform BOM, and of each [previous BOM](#previous-boms), with its registry by anonymous pull; on a release PR (the BOM's `release` is not `-dev`) with `--release`, the tag's gate before the tag. Never a required check (it has a `paths` filter). Read-only token, no secret, nothing is pushed. Hosted runner. |
+| `release-base.yml` | PRs targeting a release branch (`release/**`) only: opened, a new head, reopened, and `edited` (a change of the base, of the title or of the body) | Check `release-base-check`: `release_policy.py base`, with the full history, fails when the head holds commits of `main` that the release branch lacks. It is the check of job `base-check` of `test.yml`, under a name of its own and started by a change of the base too ([The base of a pull request into a release branch](#the-base-of-a-pull-request-into-a-release-branch)). Read-only token, no secret, nothing is pushed. Hosted runner. |
 | `disarm.yml` | `pull_request` on `synchronize` (a new head of any PR) | When the PR's merge is armed (auto-merge on, or in the merge queue), disables auto-merge, takes it out of the queue and leaves one comment ([The merge flow](#the-merge-flow)). No checkout, no file of the PR runs, token `pull-requests: write` only (read-only on a fork's PR). Hosted runner. |
 | `sandbox-templates.yml` | Selected source pushes/PRs, schedule, manual dispatch | PR read-only build; trusted runs push built-in images, then `main` opens a digest-pin PR. Not cluster deployment. Hosted runner. |
 | `vm-export-tools.yml` | Tool-image recipe pushes/PRs, manual dispatch on `main` | PR builds, smokes and scans the VM export tool image with a read-only token. `main` then pushes it to GHCR under one tag it never replaces and records the digest; `capsule.py` pins one reviewed digest and the export job pulls it. Hosted runner. |
@@ -146,6 +147,42 @@ nothing was scanned, and the comment `security-summary` writes shows `Coverage: 
 has no image to build (and, on `main`, when the image-source filter saw no change), a skipped
 `release` off a tag. When the `changes` job of `test.yml` fails, its gated jobs still run, and
 `test-gate` blocks.
+
+### The base of a pull request into a release branch
+
+A pull request into a release branch (`release/vX.Y`) must not bring commits of `main` that the
+branch lacks: a branch made from `main` after the cut, squashed into the release branch, would
+carry them all. `release_policy.py base` refuses such a head (every merge base of the head with
+`origin/main` has to be on the release branch), and two jobs run it:
+
+| Job | Runs on | What it is for |
+|---|---|---|
+| `base-check` of `test.yml`, in the `needs` of `test-gate` | opened, a new head, reopened | A wrong branch turns `test-gate` red with the other tests |
+| `release-base-check` of `release-base.yml` | the same, and `edited`; pull requests into `release/**` only | A change of the base (`gh pr edit --base`) |
+
+The second exists because a change of the base is the event `edited`, which starts none of
+`test.yml`, `docker.yml` and `security-scan.yml`. A pull request opened against `main` from a
+branch of `main`, green there and then moved to a release branch, kept three green required
+checks from runs that never saw the release branch, and the ruleset looks for a check by its
+name on the head commit. `release-base-check` never runs for a pull request against `main`, so
+such a pull request has no result under that name until the run of the base change reports,
+and that run fails for a branch of `main`.
+
+- **The setting** (repository owner, not in this repository): the ruleset `release-lines` requires
+  the check context `release-base-check` of GitHub Actions, next to `security-gate`, `test-gate`
+  and `docker-gate`. Until then the check reports and holds no merge.
+- **`edited` is not added to the three gate workflows.** An edit of a title or of a body would
+  start their whole runs again, and jobs skipped for an edit that changed no base would put a
+  passing gate over a red one of the same head. `release-base-check` has no `if`: every edit
+  runs the whole check, in seconds, and one base and one head always give one answer.
+  `test_ci_gates.py` fails when a gate workflow names `types`, when the job is renamed or can be
+  skipped, and when its step is not the check of `test.yml`.
+- **Not closed by it:** after a change of the base, `security-gate`, `test-gate` and `docker-gate`
+  are still those of the runs against the old base, also for a branch with a right lineage. A push,
+  or a close and a reopen about a minute later, starts them against the new base, and whoever merges
+  reads their start times ([CONTRIBUTING.md](../CONTRIBUTING.md#release-branches)).
+- A pull request whose head conflicts with its new base gets no run at all (GitHub starts no
+  `pull_request` run without a merge commit): the check stays missing, and GitHub refuses the merge.
 
 ### What still scans everything
 

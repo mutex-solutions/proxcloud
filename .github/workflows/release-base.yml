@@ -1,0 +1,65 @@
+name: release-base
+
+# A pull request into a release line (release/vX.Y) must not bring commits of main that the line lacks: one squash
+# would carry them all into the line. test.yml has that check as its job base-check, but test.yml starts on opened,
+# synchronize and reopened only, and a change of the base is the event `edited`: a pull request opened against main
+# from a branch of main, green there, then moved to a release line (`gh pr edit --base`), kept the green checks of
+# the runs against main, and none of them had judged it against the line.
+#
+# This workflow is the same check with a result of its own, `release-base-check`:
+# - It starts on `edited` too, so a change of the base starts it, and it judges the base the pull request has then.
+# - It runs for a pull request into a release line only, so a pull request against main never gets a result under
+#   this name. Once the ruleset of the release lines requires `release-base-check`, a pull request moved to a line
+#   cannot merge on the results of its runs against main: this check has to run against the line, and pass.
+#
+# `edited` is NOT added to test.yml, docker.yml or security-scan.yml. There every edit of a title or of a body would
+# start the whole run again and cancel the one in progress; and jobs skipped for an edit that changed no base would
+# put a gate with skipped jobs, which passes, over a red gate of the same head. Here an edit of the title or of the
+# body runs the whole check again (seconds): the job has no `if`, so it is never skipped, and the answer for one
+# base and one head is always the same.
+#
+# What this does not do: after a change of the base, security-gate, test-gate and docker-gate are still those of the
+# runs against the old base. A push, or a close and a reopen about a minute later, starts them against the new one
+# (CONTRIBUTING.md, "Release branches").
+#
+# pull_request, not pull_request_target: the token is read-only, and no secret is used. Like base-check of test.yml,
+# the job runs release_policy.py as the pull request has it, so a pull request that changes that script, its tests
+# or this file is reviewed for that. No merge_group trigger: a release line has no merge queue; add one with it.
+on:
+  pull_request:
+    branches:
+      - "release/**"
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+# The newest event of a pull request wins: an older run, which may hold the base from before an edit, is cancelled
+# and cannot report after it.
+concurrency:
+  group: release-base-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  release-base-check:
+    name: release-base-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The head of a pull request into a release line holds no commit of main the line lacks
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        # release_policy.py passes a base that is no release line (test.yml runs it on every event). Under this
+        # name such a pass would read as "judged against the line", so it is refused here.
+        run: |
+          case "$BASE_REF" in
+            release/*) ;;
+            *) echo "::error::release-base-check judges a pull request into a release line only"; exit 1 ;;
+          esac
+          python3 .github/scripts/release_policy.py base

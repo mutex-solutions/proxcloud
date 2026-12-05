@@ -2,7 +2,8 @@
 """The required checks and the merge queue: each gate judges every job of its workflow, a merge queue run publishes
 nothing and opens no issue, the disarm workflow checks nothing out, and bom-verify.yml runs --release on
 a release pull request without becoming a check the queue could wait for. A release line (release/vX.Y) is checked
-as main is, and writes no cache.
+as main is, and writes no cache; release-base.yml judges the base of a pull request into a line, after a change of
+the base too.
 
 Uses the installer lane's Python/PyYAML; no network, no GitHub API.
 """
@@ -195,7 +196,7 @@ class ReleaseLineTests(unittest.TestCase):
         for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
             on = workflow(path.name)["on"]
             branches = (on.get("pull_request") or {}).get("branches") if isinstance(on, dict) else None
-            if branches:
+            if branches and path.name != "release-base.yml":  # it judges pull requests into a line only (below)
                 self.assertEqual(branches, ["main", "release/**"], path.name)
                 checked.append(path.name)
         self.assertEqual(len(checked), 11, checked)
@@ -236,6 +237,53 @@ class ReleaseLineTests(unittest.TestCase):
         self.assertEqual(job["steps"][1]["env"], {"BASE_REF": "${{ github.base_ref }}",
                                                   "BASE_SHA": "${{ github.event.pull_request.base.sha }}",
                                                   "HEAD_SHA": "${{ github.event.pull_request.head.sha }}"})
+
+
+class ReleaseBaseTests(unittest.TestCase):
+    """release-base.yml: the base check under a check name of its own, started by a change of the base too."""
+
+    def setUp(self):
+        self.flow = workflow("release-base.yml")
+        self.job = self.flow["jobs"]["release-base-check"]
+
+    def test_it_starts_on_a_change_of_the_base_and_only_for_a_pull_request_into_a_line(self):
+        # `edited` is the event of a base change. A pull request against main gets no result under this name, so the
+        # required check holds a pull request moved to a line until this run reports. pull_request only: a read
+        # token, no secret, and no pull_request_target.
+        self.assertEqual(self.flow["on"], {"pull_request": {"branches": ["release/**"],
+                                                            "types": ["opened", "synchronize", "reopened", "edited"]}})
+        self.assertEqual(self.flow["permissions"], {"contents": "read"})
+        self.assertEqual(self.flow["concurrency"], {"group": "release-base-${{ github.event.pull_request.number }}",
+                                                    "cancel-in-progress": True})
+
+    def test_its_one_job_has_the_required_name_and_is_never_skipped(self):
+        # The ruleset of the release lines names the check `release-base-check`: a renamed job would leave every
+        # pull request into a line waiting. A skipped job passes a required check, so nothing may skip this one.
+        self.assertEqual(list(self.flow["jobs"]), ["release-base-check"])
+        self.assertEqual(self.job["name"], "release-base-check")
+        for key in ("if", "needs", "permissions", "continue-on-error", "strategy"):
+            self.assertNotIn(key, self.job)
+        for step in self.job["steps"]:
+            self.assertNotIn("if", step)
+            self.assertNotIn("continue-on-error", step)
+
+    def test_it_runs_the_check_of_test_yml_and_refuses_a_base_that_is_no_line(self):
+        ours, theirs = self.job["steps"], workflow("test.yml")["jobs"]["base-check"]["steps"]
+        self.assertEqual(len(ours), 2)
+        self.assertEqual(ours[0], theirs[0])  # the same checkout: full history, no credentials kept
+        self.assertEqual(ours[1]["env"], theirs[1]["env"])
+        self.assertNotIn("${{", ours[1]["run"], "event values go through env, never into the script")
+        lines = [line.strip() for line in ours[1]["run"].strip().splitlines()]
+        self.assertEqual(lines[-1], theirs[1]["run"])
+        # release_policy.py passes a base that is no release line; under this name that would read as judged.
+        self.assertEqual(lines[:2], ['case "$BASE_REF" in', "release/*) ;;"])
+        self.assertRegex(lines[2], r"^\*\) echo \"::error::.*\"; exit 1 ;;$")
+        self.assertEqual(lines[3], "esac")
+
+    def test_no_gate_workflow_starts_on_edited(self):
+        # With `edited` there, a title edit would start the whole run again, or put skipped jobs over a red gate.
+        for name in GATES:
+            self.assertNotIn("types", workflow(name)["on"]["pull_request"], name)
 
 
 class DisarmTests(unittest.TestCase):
