@@ -12,9 +12,11 @@ rule; the rest holds only while our own files do not open a way around it. This 
    labels in HOSTED, takes the runner from an expression, calls another workflow, or holds a label of the
    self-hosted runners anywhere;
 3. such a workflow declares an environment or reads a secret other than GITHUB_TOKEN, or one of its jobs has a
-   write token and is not in the two lists below, which say job by job why a pull request from a fork cannot use it;
+   write token and is not in the two lists below, which say job by job why a pull request from a fork cannot use it.
+   Where the workflow also runs in the merge queue, the condition must be false there too;
 4. a workflow with a self-hosted runner is not one of the three in SELF_HOSTED, or starts on anything but
-   workflow_dispatch, schedule and the one push filter in SELF_HOSTED_PUSH.
+   workflow_dispatch, schedule and the one push filter in SELF_HOSTED_PUSH (a push in any form for the two
+   workflows that have no filter there).
 
 What this test is not: a pull request runs the workflow files and this test as the pull request has them, so a
 pull request from a fork can change its own copy of both. The test protects against OUR mistakes. A change made in
@@ -46,7 +48,9 @@ SELF_HOSTED_PUSH = {"vm-templates.yml": {"branches": ["main"], "paths": ["images
 
 # Jobs with a write token in a workflow that also runs for a pull request, and the condition that keeps each one
 # away from a pull request (from a fork, for the comment job). The condition must be one of the parts of the
-# job's `if` that are joined by && at the top level.
+# job's `if` that are joined by && at the top level. A run in the merge queue is not a pull_request event, so a
+# condition with != is true there: it is refused in a workflow that starts on merge_group, and the condition named
+# for such a workflow must be false in the queue as well.
 KEPT_OFF = {
     ("charts-mirror.yml", "publish"): "github.event_name == 'push'",
     ("clusterctl.yml", "publish"): "github.event_name == 'push'",
@@ -58,7 +62,9 @@ KEPT_OFF = {
     ("helm.yml", "publish-platform-chart"): "github.event_name == 'push'",
     ("helm.yml", "publish-sandbox-chart"): "github.event_name == 'push'",
     ("sandbox-templates.yml", "build"): "github.event_name != 'pull_request'",
-    ("security-scan.yml", "full-scan-issue"): "github.event_name != 'pull_request'",
+    # The ref of a pull request is refs/pull/..., that of a queue run refs/heads/gh-readonly-queue/...: neither.
+    ("security-scan.yml", "full-scan-issue"):
+        "(github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))",
     # Runs for a pull request of this repository only: on a fork it is skipped, and the summary is on the run's page.
     ("security-scan.yml", "comment"): "github.event.pull_request.head.repo.full_name == github.repository",
     ("test.yml", "nightly-issue"): "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')",
@@ -145,6 +151,9 @@ def problems(name, text):
             elif write and (name, job_name) in KEPT_OFF:
                 if KEPT_OFF[name, job_name] not in conjuncts(job.get("if", "")):
                     found.append(f"{where}: has a write token and lost its condition {KEPT_OFF[name, job_name]}")
+                if "merge_group" in events and "!=" in KEPT_OFF[name, job_name]:
+                    found.append(f"{where}: has a write token and its condition {KEPT_OFF[name, job_name]} is true "
+                                 "in the merge queue")
             elif write and (name, job_name) not in ON_A_PULL_REQUEST:
                 found.append(f"{where}: has a write token; say in this test why a pull request cannot use it")
         whole = json.dumps(flow, default=str)
@@ -159,7 +168,7 @@ def problems(name, text):
             found.append(f"{name}: has a self-hosted runner and is not one of {sorted(SELF_HOSTED)}")
         found += [f"{name}: has a self-hosted runner and the trigger {event}"
                   for event in sorted(set(events) & EVENTS - SELF_HOSTED_EVENTS)]
-        if "push" in events and events["push"] != SELF_HOSTED_PUSH.get(name):
+        if "push" in events and (name not in SELF_HOSTED_PUSH or events["push"] != SELF_HOSTED_PUSH[name]):
             found.append(f"{name}: has a self-hosted runner and a push filter other than {SELF_HOSTED_PUSH.get(name)}")
     return found
 
@@ -294,6 +303,14 @@ class RuleTests(unittest.TestCase):
         self.refused("sandbox-templates.yml", templates, event, "", "lost its condition")
         self.refused("sandbox-templates.yml", templates, event,
                      "    if: (github.event_name != 'pull_request' || github.actor == 'x')\n", "lost its condition")
+        # The merge queue: a condition that only says "not a pull request" is true there.
+        for name in ("sandbox-templates.yml", "vm-export-tools.yml"):
+            with self.subTest(workflow=name):
+                self.refused(name, real(name), "  pull_request:\n", "  merge_group:\n  pull_request:\n",
+                             "is true in the merge queue")
+        # security-scan.yml runs in the queue today: the branch part of the condition keeps its issue job out.
+        self.refused("security-scan.yml", scan, " && " + KEPT_OFF["security-scan.yml", "full-scan-issue"], "",
+                     "lost its condition")
         self.assertEqual(conjuncts("${{ a && (b || c) && d == 'x' }}"), ["a", "(b || c)", "d == 'x'"])
         self.assertEqual(conjuncts("a && b || c"), ["a && b || c"])
 
@@ -310,6 +327,13 @@ class RuleTests(unittest.TestCase):
         # Only vm-templates.yml starts on a push, and no fourth workflow gets a self-hosted runner.
         self.refused("k8s-node-templates.yml", real("k8s-node-templates.yml"), "  workflow_dispatch:\n",
                      "  push:\n    branches: [main]\n  workflow_dispatch:\n", "a push filter other than")
+        # A push with no filter at all, in each form YAML has for it.
+        for name in sorted(SELF_HOSTED - set(SELF_HOSTED_PUSH)):
+            text = real(name)
+            block = re.search(r"^on:\n.*?(?=^\S)", text, re.M | re.S).group()
+            for new in (block + "  push:\n", "on: push\n", "on: [push, workflow_dispatch]\n"):
+                with self.subTest(workflow=name, trigger=new[-30:]):
+                    self.refused(name, text, block, new, "a push filter other than")
         other = FIXTURE.replace("  pull_request:\n    branches: [main]\n", "  workflow_dispatch:\n")
         self.assertEqual(problems("fixture.yml", other), [])
         self.refused("fixture.yml", other, "    runs-on: ubuntu-latest\n",
