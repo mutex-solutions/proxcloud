@@ -33,32 +33,38 @@ def git(root, *args):
 
 
 class FakeGitHub:
-    """api(method, path, body) over `pulls` {number: {"body", "closes": [number or (repository, number)]}} and
-    `issues` {number: {"state", "comments": [{"body", "user", "author_association"}], "pull_request"}}. A call
+    """api(method, path, body) over the repository at `root`, `pulls` {number: {"body", "closes": [number or
+    (repository, number)]}} and `issues` {number: {"state", "comments": [{"body", "user", "author_association"}],
+    "pull_request"}}. A commit is in the pull request its subject ends with, "(#n)", and in each one whose "subject"
+    is its subject; that pull request is merged with the commit as its merge commit unless "merged" or
+    "merge_commit" say otherwise. `unlisted` more pull requests hold each commit and are not in the answer. A call
     whose method and path match `fail` raises, as a refused or broken call does. `writes` records every write."""
 
-    def __init__(self, pulls=None, issues=None, fail=None):
-        self.pulls, self.issues, self.fail, self.writes = pulls or {}, issues or {}, fail, []
+    def __init__(self, root, pulls=None, issues=None, fail=None):
+        self.root, self.pulls, self.issues, self.fail, self.writes = root, pulls or {}, issues or {}, fail, []
+        self.unlisted = 0
 
     def __call__(self, method, path, body=None):
         if self.fail and self.fail[0] == method and path.endswith(self.fail[1]):
             raise RuntimeError("%s %s answered HTTP 502" % (method, path))
         if (method, path) == ("POST", "/graphql"):
             assert body["variables"] == {"owner": "o", "name": "r"}, body
-            answer, errors = {}, []
-            for number in map(int, re.findall(r"p([0-9]+):issueOrPullRequest", body["query"])):
-                if number in self.pulls:
-                    nodes = [{"number": n, "repository": {"nameWithOwner": REPO}} if isinstance(n, int) else
-                             {"number": n[1], "repository": {"nameWithOwner": n[0]}}
-                             for n in self.pulls[number].get("closes", ())]
-                    answer["p%d" % number] = {"__typename": "PullRequest", "body": self.pulls[number].get("body"),
-                                              "closingIssuesReferences": {"nodes": nodes}}
-                elif number in self.issues:
-                    answer["p%d" % number] = {"__typename": "Issue"}
-                else:
-                    answer["p%d" % number] = None
-                    errors.append({"type": "NOT_FOUND", "path": ["repository", "p%d" % number]})
-            return {"data": {"repository": answer}, **({"errors": errors} if errors else {})}
+            answer = {}
+            for alias, commit in re.findall(r'(c[0-9]+):object\(oid:"([0-9a-f]{40})"\)', body["query"]):
+                subject = git(self.root, "log", "-1", "--format=%s", commit)
+                nodes = []
+                for number, pull in sorted(self.pulls.items()):
+                    if subject.endswith("(#%d)" % number) or pull.get("subject") == subject:
+                        merged = pull.get("merged", True)
+                        closes = [{"number": n, "repository": {"nameWithOwner": REPO}} if isinstance(n, int) else
+                                  {"number": n[1], "repository": {"nameWithOwner": n[0]}}
+                                  for n in pull.get("closes", ())]
+                        nodes.append({"number": number, "merged": merged, "body": pull.get("body"),
+                                      "mergeCommit": {"oid": pull.get("merge_commit", commit)} if merged else None,
+                                      "closingIssuesReferences": {"nodes": closes}})
+                answer[alias] = {"associatedPullRequests": {"totalCount": len(nodes) + self.unlisted,
+                                                            "nodes": nodes}}
+            return {"data": {"repository": answer}}
         number, comments = re.fullmatch(r"/repos/o/r/issues/([0-9]+)(/comments(?:\?per_page=100&page=1)?)?",
                                         path).groups()
         issue = self.issues.get(int(number))
@@ -94,6 +100,7 @@ class Repository(unittest.TestCase):
 
     def commit(self, subject, body=""):
         git(self.root, "commit", "--quiet", "--allow-empty", "-m", subject + ("\n\n" + body if body else ""))
+        return git(self.root, "rev-parse", "HEAD")
 
     def tag(self, name, annotated=False):
         git(self.root, "tag", *(("-a", "-m", name) if annotated else ()), name)
@@ -109,7 +116,10 @@ class Repository(unittest.TestCase):
         return code, out.getvalue(), err.getvalue()
 
     def pulls_of(self, tag):
-        return sorted(ric.pull_requests(tag, ric.previous_tag(tag, self.root), self.root))
+        """The "(#n)" of the commits of `tag` that its previous release does not hold."""
+        messages = ric.commits(tag, ric.previous_tag(tag, self.root), self.root).values()
+        return sorted(int(number) for message in messages
+                      for number in re.findall(r"\(#([0-9]+)\)$", message.split("\n")[0]))
 
 
 class PreviousReleaseTests(Repository):
@@ -169,7 +179,7 @@ class PreviousReleaseTests(Repository):
         self.assertEqual(self.pulls_of("v0.15.0"), [6, 8, 10])
 
     def test_a_forward_merged_fix_is_not_announced_twice(self):
-        api = FakeGitHub({8: {"closes": [100]}, 6: {"closes": [101]}, 9: {}, 10: {"body": "Closes #100"}},
+        api = FakeGitHub(self.root, {8: {"closes": [100]}, 6: {"closes": [101]}, 9: {}, 10: {"body": "Closes #100"}},
                          {100: issue(), 101: issue()})
         self.assertEqual(self.run_for("v0.14.2", api)[0], 0)
         self.assertEqual([(method, number) for method, number, _ in api.writes], [("POST", 100), ("PATCH", 100)])
@@ -182,7 +192,7 @@ class PreviousReleaseTests(Repository):
         self.assertIn("Fixed in release [v0.15.0](https://github.com/o/r/releases/tag/v0.15.0): #10.", bodies[100])
         self.assertNotIn("#8", bodies[100])
         # With nothing new, nothing is said: the same range without #10's reference.
-        again = FakeGitHub({8: {"closes": [100]}, 6: {}, 9: {}, 10: {}}, {100: issue("closed", comments=[
+        again = FakeGitHub(self.root, {8: {"closes": [100]}, 6: {}, 9: {}, 10: {}}, {100: issue("closed", comments=[
             {"body": "<!-- release-issue-comment: v0.14.2 #8 -->", "user": {"login": "github-actions[bot]"}}])})
         code, out, _ = self.run_for("v0.15.0", again)
         self.assertEqual((code, again.writes), (0, []))
@@ -201,8 +211,8 @@ class CommentTests(Repository):
         self.commit("fix: a part of two issues (#13)")
         self.commit("fix: an issue of another repository (#14)", "Fixes other/repo#106")
         self.commit("docs: names no issue (#15)")
-        self.commit("chore: pushed without a pull request", "Closes #108")
-        self.commit("fix: the subject names an issue (#110)", "Closes #111")
+        self.direct = self.commit("chore: pushed without a pull request", "Closes #108")
+        self.misnamed = self.commit("fix: the subject names an issue (#110)", "Closes #111")
         self.tag("v0.14.1-rc.1")
         self.commit("fix: after the candidate (#16)", "Fixes: https://github.com/o/r/issues/109")
         self.tag("v0.14.1")
@@ -216,7 +226,7 @@ class CommentTests(Repository):
         self.issues = {number: issue() for number in (101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111)}
         self.issues[12] = issue(pull_request=True)
         self.issues[104]["state"] = "closed"
-        self.api = FakeGitHub(self.pulls, self.issues)
+        self.api = FakeGitHub(self.root, self.pulls, self.issues)
 
     def bodies(self, number):
         return [comment["body"] for comment in self.issues[number]["comments"]]
@@ -235,7 +245,7 @@ class CommentTests(Repository):
                          "A part of the fix for this issue is in release candidate %s: #13." % link)
         self.assertEqual({number: self.issues[number]["state"] for number in (101, 102, 103, 104)},
                          {101: "open", 102: "open", 103: "open", 104: "closed"})
-        self.assertIn("v0.14.1-rc.1 (release candidate), after v0.14.0: 6 pull requests, 6 issues named", out)
+        self.assertIn("v0.14.1-rc.1 (release candidate), after v0.14.0: 5 pull requests, 6 issues named", out)
 
     def test_a_stable_release_closes_what_is_fixed_and_leaves_what_is_partly_fixed(self):
         self.assertEqual(self.run_for("v0.14.1-rc.1", self.api)[0], 0)
@@ -265,12 +275,42 @@ class CommentTests(Repository):
         self.assertEqual(touched, {101, 102, 103, 104, 109})
         # #12 is a pull request ("Part of #12"), and so is every "(#n)" of a subject; #105, #106 and #107 are
         # issues of another repository; #108 is named by a commit that has no pull request; #110 is an issue named
-        # as if it were a pull request, so its commit's "Closes #111" belongs to no pull request; #999 is nothing.
+        # as if it were a pull request: GitHub knows no pull request of that commit, so its "Closes #111" is not
+        # read; #999 is nothing.
         for number in (11, 12, 13, 14, 15, 16, 105, 106, 107, 108, 110, 111, 999):
             self.assertNotIn(number, touched)
-        _, out, _ = self.run_for("v0.14.1", FakeGitHub(self.pulls, self.issues), "--dry-run")
+        _, out, _ = self.run_for("v0.14.1", FakeGitHub(self.root, self.pulls, self.issues), "--dry-run")
         self.assertIn("#12: a pull request, skipped", out)
         self.assertIn("#999: no such issue, skipped", out)
+
+    def test_the_pull_request_of_a_commit_is_asked_from_github_and_not_read_from_its_subject(self):
+        # A squash commit whose subject lost its "(#n)" is still the merge commit of its pull request. A subject
+        # that names an open pull request, or one that was merged as another commit, makes no body count; nor
+        # does an open pull request that holds a merged commit (GitHub lists it with that commit).
+        unnumbered = "feat: squashed without a number at the end"
+        self.commit(unnumbered)
+        opened = self.commit("fix: the subject names an open pull request (#18)")
+        elsewhere = self.commit("fix: the subject names a pull request merged as another commit (#19)")
+        self.tag("v0.14.2")
+        self.pulls.update({17: {"subject": unnumbered, "closes": [120]},
+                           18: {"merged": False, "body": "Closes #121"},
+                           19: {"merge_commit": "0" * 40, "body": "Closes #122"},
+                           20: {"subject": unnumbered, "merged": False, "body": "Closes #123"}})
+        self.issues.update({number: issue() for number in (120, 121, 122, 123)})
+        code, out, _ = self.run_for("v0.14.2", self.api)
+        self.assertEqual(code, 0)
+        self.assertEqual([(method, number) for method, number, _ in self.api.writes], [("POST", 120), ("PATCH", 120)])
+        self.assertEqual(out.splitlines(), [
+            "v0.14.2 (stable release), after v0.14.1: 1 pull requests, 1 issues named",
+            "commit %s: no merged pull request, not read" % elsewhere[:12],
+            "commit %s: no merged pull request, not read" % opened[:12],
+            "#120 (open): fixed by #17: comment and close"])
+        # GitHub answers a part of the pull requests of a commit and the merged one is not in it: a failed read.
+        api = FakeGitHub(self.root, self.pulls, self.issues)
+        api.unlisted = 1
+        code, _, err = self.run_for("v0.14.2", api)
+        self.assertEqual((code, api.writes), (1, []))
+        self.assertIn("commit %s is in more pull requests than were read" % elsewhere[:12], err)
 
     def test_a_second_run_writes_nothing(self):
         for tag in ("v0.14.1-rc.1", "v0.14.1"):
@@ -293,7 +333,9 @@ class CommentTests(Repository):
         code, out, _ = self.run_for("v0.14.1", self.api, "--dry-run")
         self.assertEqual((code, self.api.writes), (0, []))
         self.assertEqual(out.splitlines(), [
-            "v0.14.1 (stable release), after v0.14.0: 7 pull requests, 7 issues named",
+            "v0.14.1 (stable release), after v0.14.0: 6 pull requests, 7 issues named",
+            "commit %s: no merged pull request, not read" % self.misnamed[:12],
+            "commit %s: no merged pull request, not read" % self.direct[:12],
             "#12: a pull request, skipped",
             "#101 (open): fixed by #11: comment and close",
             "#102 (open): fixed by #12: comment and close",
@@ -306,22 +348,30 @@ class CommentTests(Repository):
     def test_a_failed_read_ends_non_zero_before_anything_is_written(self):
         for fail in (("POST", "/graphql"), ("GET", "/issues/109"), ("GET", "/issues/103/comments?per_page=100&page=1")):
             with self.subTest(fail=fail):
-                api = FakeGitHub(self.pulls, self.issues, fail)
+                api = FakeGitHub(self.root, self.pulls, self.issues, fail)
                 code, _, err = self.run_for("v0.14.1", api)
                 self.assertEqual((code, api.writes), (1, []))  # #101 and #102 come first and are not touched
                 self.assertIn("::error::release issue comments: RuntimeError", err)
+        # An answer with errors beside its data, or without the repository, is a failed read too.
+        for broken in ({"errors": [{"type": "FORBIDDEN"}]}, {"data": {"repository": None}}):
+            api = FakeGitHub(self.root, self.pulls, self.issues)
+
+            def partly(method, path, body=None, api=api, broken=broken):
+                answer = api(method, path, body)
+                return {**answer, **broken} if path == "/graphql" else answer
+            self.assertEqual((self.run_for("v0.14.1", partly)[0], api.writes), (1, []), broken)
 
     def test_a_failed_write_never_leaves_an_issue_closed_without_its_comment(self):
-        api = FakeGitHub(self.pulls, self.issues, ("POST", "/issues/102/comments"))
+        api = FakeGitHub(self.root, self.pulls, self.issues, ("POST", "/issues/102/comments"))
         self.assertEqual(self.run_for("v0.14.1", api)[0], 1)
         # #101 is done, #102 is neither commented nor closed, and nothing after it is touched.
         self.assertEqual([(method, number) for method, number, _ in api.writes], [("POST", 101), ("PATCH", 101)])
         self.assertEqual((self.issues[102]["state"], self.bodies(102)), ("open", []))
         # The close fails after the comment: the next run closes it and comments nothing twice.
-        api = FakeGitHub(self.pulls, self.issues, ("PATCH", "/issues/102"))
+        api = FakeGitHub(self.root, self.pulls, self.issues, ("PATCH", "/issues/102"))
         self.assertEqual(self.run_for("v0.14.1", api)[0], 1)
         self.assertEqual([(method, number) for method, number, _ in api.writes], [("POST", 102)])
-        api = FakeGitHub(self.pulls, self.issues)
+        api = FakeGitHub(self.root, self.pulls, self.issues)
         self.assertEqual(self.run_for("v0.14.1", api)[0], 0)
         self.assertEqual([(method, number) for method, number, _ in api.writes],
                          [("PATCH", 102), ("POST", 103), ("POST", 104), ("POST", 109), ("PATCH", 109)])

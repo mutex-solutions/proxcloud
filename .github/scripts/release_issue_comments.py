@@ -11,8 +11,9 @@ issues").
 Which issues: the commits of the tag that the previous release did not hold, merged-in commits included (a fix
 reaches main through the merge commit of a release line). The previous release of a candidate vX.Y.Z-rc.N is the
 newest earlier candidate of the same X.Y.Z, and for the first one the newest stable release that is an ancestor; of a
-stable vX.Y.Z it is the newest stable release that is an ancestor, so a final names its candidates' fixes too. Each
-such commit names its pull request at the end of its subject, "(#n)". An issue of this repository is FIXED when the
+stable vX.Y.Z it is the newest stable release that is an ancestor, so a final names its candidates' fixes too. GitHub
+is asked for the pull request of each such commit: the merged one whose merge commit it is. A commit that has none is
+printed and not read. An issue of this repository is FIXED when the
 pull request closes it (GitHub's closing references, or a closing keyword in the pull request body or in the commit
 message: "Closes #n", "Fixes #n", "Resolves #n") and PARTLY fixed when one of the two texts says "Refs #n" or
 "Part of #n". Code, HTML comments and the text of links in those texts are not read (prose). A number that is a pull
@@ -40,7 +41,6 @@ import release_policy  # noqa: E402
 
 ROOT = release_policy.ROOT
 _REPO = re.compile(r"[\w.-]+/[\w.-]+")
-_SUBJECT = re.compile(r"\(#([0-9]+)\)$")
 # One reference: #n, owner/name#n or the URL of an issue. A reference to another repository is read, to be dropped.
 _ONE = r"(?:(?:[\w.-]+/[\w.-]+)?#|https://github\.com/[\w.-]+/[\w.-]+/issues/)[0-9]+\b"
 _PARTS = re.compile(r"(?:([\w.-]+/[\w.-]+)?#|https://github\.com/([\w.-]+/[\w.-]+)/issues/)([0-9]+)")
@@ -61,8 +61,9 @@ _MARKER = re.compile(r"<!-- release-issue-comment: (\S+)((?: #[0-9]+)+) -->")
 # Whose marker counts: the workflow's own comments, and those of a person who may run the script by hand.
 _TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
 _QUERY = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){%s}}"
-_PULL = ("p%d:issueOrPullRequest(number:%d){__typename ... on PullRequest{body "
-         "closingIssuesReferences(first:100){nodes{number repository{nameWithOwner}}}}}")
+# The pull requests of one commit. GitHub lists every pull request that holds the commit, open ones too.
+_COMMIT = ('c%d:object(oid:"%s"){... on Commit{associatedPullRequests(first:20){totalCount nodes{number merged '
+           "mergeCommit{oid} body closingIssuesReferences(first:100){nodes{number repository{nameWithOwner}}}}}}}")
 
 
 def _git(root, *args):
@@ -90,15 +91,11 @@ def previous_tag(tag, root=ROOT):
     return max(found, key=order, default=None)
 
 
-def pull_requests(tag, previous, root=ROOT):
-    """{pull request number: [commit messages]} for the commits of `tag` that `previous` does not hold."""
-    commits = "refs/tags/" + tag if previous is None else "refs/tags/%s..refs/tags/%s" % (previous, tag)
-    found = {}
-    for message in _git(root, "log", "-z", "--format=%B", commits).split("\0"):
-        named = _SUBJECT.search(message.strip().split("\n", 1)[0].strip())
-        if named:
-            found.setdefault(int(named.group(1)), []).append(message)
-    return found
+def commits(tag, previous, root=ROOT):
+    """{commit id: message} for the commits of `tag` that `previous` does not hold, newest first."""
+    span = "refs/tags/" + tag if previous is None else "refs/tags/%s..refs/tags/%s" % (previous, tag)
+    return dict(entry.strip("\n").split("\n", 1) for entry in
+                _git(root, "log", "-z", "--format=%H%n%B", span).split("\0") if entry.strip())
 
 
 def prose(text):
@@ -145,33 +142,42 @@ def references(text, repo):
     return closing, numbers(_PARTLY) - closing
 
 
-def linked_issues(repo, pulls, api):
-    """{issue number: {"fixed": pull requests that close it, "partly": pull requests that refer to it}}."""
+def linked_issues(repo, messages, api):
+    """({issue number: {"fixed": pull requests that close it, "partly": pull requests that refer to it}},
+    the pull requests that were read, lines about what was not read)."""
     owner, name = repo.split("/")
-    issues, numbers = {}, sorted(pulls)
-    for start in range(0, len(numbers), 40):
-        batch = numbers[start:start + 40]
-        answer = api("POST", "/graphql", {"query": _QUERY % " ".join(_PULL % (number, number) for number in batch),
+    issues, pulls, notes, ids = {}, set(), [], list(messages)
+    for start in range(0, len(ids), 40):
+        batch = ids[start:start + 40]
+        answer = api("POST", "/graphql", {"query": _QUERY % " ".join(_COMMIT % item for item in enumerate(batch)),
                                           "variables": {"owner": owner, "name": name}})
-        # NOT_FOUND: a "(#n)" that names nothing. Anything else is a failed read.
-        if ([error for error in answer.get("errors") or [] if error.get("type") != "NOT_FOUND"]
-                or not (answer.get("data") or {}).get("repository")):
+        if answer.get("errors") or not (answer.get("data") or {}).get("repository"):
             raise RuntimeError("the pull requests could not be read")
-        for number in batch:
-            pull = answer["data"]["repository"].get("p%d" % number) or {}
-            if pull.get("__typename") != "PullRequest":
-                continue  # the subject named an issue
+        for index, commit in enumerate(batch):
+            listed = (answer["data"]["repository"].get("c%d" % index) or {}).get("associatedPullRequests") or {}
+            nodes = listed.get("nodes") or []
+            # The subject is not asked: "(#n)" may be missing, or name a pull request that never merged this commit.
+            merged = [pull for pull in nodes
+                      if pull.get("merged") and (pull.get("mergeCommit") or {}).get("oid") == commit]
+            if not merged:
+                if listed.get("totalCount", 0) > len(nodes):
+                    raise RuntimeError("commit %s is in more pull requests than were read" % commit[:12])
+                notes.append("commit %s: no merged pull request, not read" % commit[:12])
+                continue
+            pull = merged[0]
+            number = pull["number"]
+            pulls.add(number)
             closing = {node["number"] for node in pull["closingIssuesReferences"]["nodes"]
                        if node["repository"]["nameWithOwner"].lower() == repo.lower()}
             partly = set()
-            for text in [pull.get("body")] + pulls[number]:
+            for text in (pull.get("body"), messages[commit]):
                 closes, refers = references(text, repo)
                 closing |= closes
                 partly |= refers
             for issue in closing | partly:
                 entry = issues.setdefault(issue, {"fixed": set(), "partly": set()})
                 entry["fixed" if issue in closing else "partly"].add(number)
-    return issues
+    return issues, pulls, notes
 
 
 def announced(repo, issue, api):
@@ -208,11 +214,10 @@ def comment_body(repo, tag, fixed, partly):
 def plan(repo, tag, api, root=ROOT):
     """(lines that say what happens to each issue, [(issue, comment body or None, close it)]). Reads only."""
     previous = previous_tag(tag, root)
-    pulls = pull_requests(tag, previous, root)
-    issues = linked_issues(repo, pulls, api)
+    issues, pulls, notes = linked_issues(repo, commits(tag, previous, root), api)
     lines = ["%s (%s), after %s: %d pull requests, %d issues named" % (
         tag, "stable release" if stable(tag) else "release candidate", previous or "no release", len(pulls),
-        len(issues))]
+        len(issues))] + notes
     actions = []
     for number in sorted(issues):
         issue = api("GET", "/repos/%s/issues/%d" % (repo, number))

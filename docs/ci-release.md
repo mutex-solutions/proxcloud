@@ -3089,8 +3089,11 @@ How to write a pull request so that the release picks it up:
   in a list item, a line indented by four spaces after an empty line counts as code.
 - One closing keyword for each issue, as GitHub wants it: `Closes #1, closes #2`. `Refs`
   takes a list: `Refs #1, #2 and #3`.
-- Keep the pull request number at the end of the squash subject, `(#n)`, where GitHub
-  puts it. A commit without it belongs to no pull request, and what it names is not read.
+- Merge it as a pull request. The script asks GitHub for the pull request of each commit
+  of the release and keeps the merged one whose merge commit it is; the commit subject is
+  not read. A commit that has none, pushed or picked onto the branch by hand, is listed in
+  the job log (`commit <id>: no merged pull request, not read`) and what it names is not
+  read.
 - A pull request into `main` with `Closes #n` still closes its issue at the merge, as
   GitHub always did. The issue gets the comments of the releases all the same.
 
