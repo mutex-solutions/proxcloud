@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -246,4 +247,25 @@ func TestClientFunctionTools(t *testing.T) {
 	if _, _, err := h.dispatch(ctx, byName["function_action"], with(fn, "action", "delete")); err == nil {
 		t.Error("function_action took an action that is neither suspend nor resume")
 	}
+
+	// The three tools with a body refuse an argument they do not declare, by name and before anything is sent: the
+	// API refuses a GPU or a hostname, and an argument that is dropped never reaches it. A null is no argument, and
+	// a tool that is not strict drops what it does not declare, as every other tool does.
+	for _, c := range []struct {
+		tool, stray string
+		args        map[string]any
+	}{
+		{"create_function", "gpu", map[string]any{"id": "p1", "name": "api", "image": "nginx:1", "gpu": float64(1)}},
+		{"create_function", "exposure", map[string]any{"id": "p1", "name": "api", "image": "nginx:1", "exposure": "public"}},
+		{"update_function", "hostname", with(fn, "hostname", "shop.example.com")},
+		{"rollback_function", "image", with(fn, "deploymentId", "d1", "image", "nginx:2")},
+	} {
+		if _, _, err := h.dispatch(ctx, byName[c.tool], c.args); err == nil || !strings.Contains(err.Error(), `unknown argument "`+c.stray+`"`) {
+			t.Errorf("%s with %s: %v, want the argument refused by name", c.tool, c.stray, err)
+		}
+	}
+	runToolCases(t, clientTools, []toolCase{
+		{"update_function", with(fn, "port", float64(9000), "hostname", nil), sent{"PATCH", fnURI, map[string]any{"port": float64(9000)}}},
+		{"get_function", with(fn, "gpu", float64(1)), sent{"GET", fnURI, nil}},
+	})
 }

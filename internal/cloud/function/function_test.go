@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -143,6 +144,55 @@ func TestSpecValidate(t *testing.T) {
 	s.CPUMillis = 3000
 	if err := s.Validate(large); err != nil {
 		t.Errorf("whole vCPUs above two under a provider maximum of four: %v", err)
+	}
+}
+
+// A number the request wrote as 0 is refused with its range, on a create (a zero spec) and on an update (the stored
+// spec) alike. Left out or null it is the default, or the stored value: a record from before maxInstances has none.
+func TestSpecRefusesAWrittenZero(t *testing.T) {
+	fc := sandbox.FunctionsConfig{Enabled: true}
+	decode := func(s Spec, body string) (Spec, error) {
+		var keys map[string]json.RawMessage
+		if err := errors.Join(json.Unmarshal([]byte(body), &keys), json.Unmarshal([]byte(body), &s)); err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
+		s.RefuseZeros(keys)
+		return s, s.Validate(fc)
+	}
+	stored := Spec{Name: "api", Snapshot: Snapshot{Image: "nginx:1", Port: 9000, CPUMillis: 500, MemoryMi: 512}, IdleSeconds: 120}
+	// Every number of the spec, read off the struct: one that is added is refused at 0 too, or named here beside
+	// minInstances as a number whose 0 is a value.
+	var numbers func(reflect.Type) []string
+	numbers = func(typ reflect.Type) (keys []string) {
+		for i := range typ.NumField() {
+			if f := typ.Field(i); f.Anonymous {
+				keys = append(keys, numbers(f.Type)...)
+			} else if key, _, _ := strings.Cut(f.Tag.Get("json"), ","); f.Type.Kind() == reflect.Int && key != "minInstances" {
+				keys = append(keys, key)
+			}
+		}
+		return keys
+	}
+	keys := numbers(reflect.TypeFor[Spec]())
+	if len(keys) != 6 {
+		t.Fatalf("the numbers of a spec: %v", keys)
+	}
+	for _, key := range keys {
+		for _, zero := range []string{"0", "-0"} {
+			for _, from := range []Spec{{}, stored} {
+				body := `{"name":"api","image":"nginx:1","` + key + `":` + zero + `}`
+				if _, err := decode(from, body); err == nil || !strings.HasPrefix(err.Error(), key+" must be ") {
+					t.Errorf("%s: got %v, want the range of %s", body, err, key)
+				}
+			}
+		}
+	}
+	body := `{"name":"api","image":"nginx:1","port":null,"maxInstances":null,"minInstances":0}`
+	if s, err := decode(Spec{}, body); err != nil || s.Port != 8080 || s.MaxInstances != 1 || s.Concurrency != 50 {
+		t.Errorf("create %s: %v, %+v", body, err, s)
+	}
+	if s, err := decode(stored, body); err != nil || s.Port != 9000 || s.IdleSeconds != 120 || s.MaxInstances != 1 || s.Concurrency != 50 {
+		t.Errorf("update %s: %v, %+v", body, err, s)
 	}
 }
 

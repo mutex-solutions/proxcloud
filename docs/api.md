@@ -702,7 +702,7 @@ Functions: `/api/v1/project/{id}/functions` (list, create), `/functions/{fn}` (g
 functions switched on in this release** (the gate below cannot hold), so a read answers an empty list and every
 other route but `DELETE` answers `403 functions are not offered here` (`503 functions are not configured` in a
 portal without a function service; `503` for whatever starts usage while the job scheduler is off). The bodies, the statuses, what is refused as not offered (`gpu`, `source`, `exposure: public`,
-`publicRateLimit`, `domains`: `400`), the write-only `secrets` and `registryAuth` (`503` and nothing stored without
+`publicRateLimit`, `domains`: `400`), a key the route does not take and a number written as `0` (`400` both), the write-only `secrets` and `registryAuth` (`503` and nothing stored without
 the portal's encryption key), the quota (`429`) and the off states are in
 [managed-functions.md](managed-functions.md). The operator sets a project's function quota with
 `PUT /api/v1/admin/project/{id}/function-quota` (`{functions, vcpus, ramMb}`, each a non-negative integer and

@@ -296,9 +296,26 @@ func CheckSize(fc sandbox.FunctionsConfig, cpuMillis, memoryMi int) error {
 	return nil
 }
 
+// writtenZero stands in for a 0 the request wrote. It is below every range Validate checks, so Validate refuses it
+// with the field's own range, where a 0 would pass for a field that was left out.
+const writtenZero = -1
+
+// RefuseZeros replaces by writtenZero every number Validate defaults at 0 that the request itself wrote as 0 (body:
+// the request's top-level keys); the Validate that follows refuses it. A 0 that was written was not left out: taken
+// as the default, a function asked to listen on port 0 would be deployed on 8080.
+func (s *Spec) RefuseZeros(body map[string]json.RawMessage) {
+	for key, n := range map[string]*int{"port": &s.Port, "cpuMillis": &s.CPUMillis, "memoryMi": &s.MemoryMi,
+		"idleSeconds": &s.IdleSeconds, "maxInstances": &s.MaxInstances, "concurrency": &s.Concurrency} {
+		if *n == 0 && given(body[key]) {
+			*n = writtenZero
+		}
+	}
+}
+
 // Validate checks the spec against the provider's functions config and fills defaults in place
 // (port 8080, the smallest size, the platform idle time, one instance at most and a concurrency of
-// 50, a private exposure, the registry the credentials are for).
+// 50, a private exposure, the registry the credentials are for). A 0 is a field that was left out: a request that
+// wrote one goes through RefuseZeros first.
 func (s *Spec) Validate(fc sandbox.FunctionsConfig) error {
 	fc = fc.WithDefaults()
 	switch {

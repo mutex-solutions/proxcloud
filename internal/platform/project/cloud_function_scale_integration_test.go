@@ -70,7 +70,7 @@ func TestFunctionScaleOnLoad(t *testing.T) {
 	}
 	for body, want := range map[string]int{
 		`{"maxInstances":6}`:                 400, // the location's cap is 5
-		`{"concurrency":0,"maxInstances":0}`: 200, // 0 is the default
+		`{"concurrency":0,"maxInstances":0}`: 400, // a 0 that is written is not the default
 		`{"concurrency":1001}`:               400,
 	} {
 		if code, _ := e.call("owner-p", "PATCH", "/project/p/functions/"+old, body); code != want {

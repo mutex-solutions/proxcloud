@@ -1167,10 +1167,16 @@ func TestFunctionSecrets(t *testing.T) {
 		t.Errorf("create by a reader: %d, want 403", code)
 	}
 	// A body that does not decode is answered in the same fixed words whatever is wrong with it: the decoder's own
-	// say where in the body it stopped and what it found there.
-	for _, body := range []string{`{"name":"api","secrets":{"TOKEN":"` + mark + `-a"}`, `{"name":"api","port":"` + mark + `-a"}`, mark, `{"secrets":{"TOKEN":` + mark + `}}`} {
+	// say where in the body it stopped and what it found there. Only a value of the wrong type is told more, and
+	// then the route's own field and nothing of the body: not the value, not the name of a secret.
+	for _, body := range []string{`{"name":"api","secrets":{"TOKEN":"` + mark + `-a"}`, mark, `{"secrets":{"TOKEN":` + mark + `}}`} {
 		if code, out := e.raw("owner-p", "POST", base, body); code != 400 || !strings.Contains(out, `"message":"invalid request body"`) {
 			t.Errorf("create with the undecodable body %s: %d %s, want the fixed words", body, code, out)
+		}
+	}
+	for body, field := range map[string]string{`{"name":"api","port":"` + mark + `-a"}`: "port", `{"name":"api","secrets":{"` + mark + `":5}}`: "secrets", `{"name":"api","env":{"A":5}}`: "env"} {
+		if code, out := e.raw("owner-p", "POST", base, body); code != 400 || !strings.Contains(out, `"message":"`+field+`: invalid value"`) || strings.Contains(out, mark) {
+			t.Errorf("create with a value of the wrong type %s: %d %s, want the field %s named and nothing else", body, code, out, field)
 		}
 	}
 	if len(e.records()) != 0 {
@@ -1914,6 +1920,31 @@ func TestFunctionRefusesWhatIsNotOffered(t *testing.T) {
 			if code != 400 || !strings.Contains(body, "not offered") {
 				t.Errorf("%s %s: %d %s, want 400 not offered", c[0], c[2], code, body)
 			}
+		}
+	}
+	// Nor is a key the routes do not know taken and ignored, in any case, nor a number written as 0 taken as its
+	// default.
+	for _, c := range [][4]string{
+		{"POST", base, `{"name":"later","image":"nginx:1","hostname":"shop.example.com"}`, "hostname: unknown field"},
+		{"POST", base, `{"name":"later","image":"nginx:1","repository":"acme/api"}`, "repository: unknown field"},
+		{"POST", base, `{"name":"later","image":"nginx:1","port":0}`, "port must be between 1 and 65535"},
+		{"POST", base, `{"name":"later","image":"nginx:1","maxInstances":0}`, "maxInstances must be between 1 and"},
+		{"PATCH", base + "/" + id, `{"idleSeconds":120,"publicEndpoint":true}`, "publicEndpoint: unknown field"},
+		{"PATCH", base + "/" + id, `{"idleSeconds":120,"Port":9000}`, "Port: unknown field"},
+		{"PATCH", base + "/" + id, `{"idleSeconds":120,"concurrency":0}`, "concurrency must be between 1 and 1000"},
+		{"POST", base + "/" + id + "/rollback", `{"deploymentId":"` + e.fn(id).CurrentDeploymentID + `","image":"nginx:2"}`, "image: unknown field"},
+		{"PATCH", base + "/" + id, `{"port":0,"port":null}`, "port: field written twice"},
+		{"PATCH", base + "/" + id, `{"idleSeconds":120,"` + strings.Repeat("x", 41) + `":1}`, `"message":"unknown field"`},
+		{"PATCH", base + "/" + id, ``, "the request body is empty"},
+		// A value of the wrong type: the route's key that holds it is named, and nothing of the body.
+		{"PATCH", base + "/" + id, `{"port":"x"}`, `"message":"port: invalid value"`},
+		{"PATCH", base + "/" + id, `{"env":{"S3CRET":5}}`, `"message":"env: invalid value"`},
+		{"PATCH", base + "/" + id, `{"secrets":{"S3CRET":5}}`, `"message":"secrets: invalid value"`},
+		{"POST", base + "/" + id + "/rollback", `{"deploymentId":5}`, `"message":"deploymentId: invalid value"`},
+		{"POST", base + "/" + id + "/rollback", `{"deploymentId":"d1","registryAuth":{"password":5}}`, `"message":"registryAuth: invalid value"`},
+	} {
+		if code, body := e.raw("owner-p", c[0], c[1], c[2]); code != 400 || !strings.Contains(body, c[3]) {
+			t.Errorf("%s %s: %d %s, want 400 %s", c[0], c[2], code, body, c[3])
 		}
 	}
 	if fn := e.fn(id); len(e.records()) != 1 || len(e.deployments(id)) != 1 || fn.IdleSeconds != 300 || fn.Exposure != function.ExposurePrivate {
