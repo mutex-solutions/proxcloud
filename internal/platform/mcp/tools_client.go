@@ -211,7 +211,7 @@ var clientComputeTools = []toolDef{
 	// Backups: a server's backups (Proxmox vzdump archives) or a managed database's.
 	action("list_backups", "List the backups of a server or a managed database. A server backup's id is what restore_server_backup and delete_server_backup take. A database has backups only where its database service reports databaseBackupConfigured: true in list_project_services; on another service this call answers 400.", "LIST_BACKUPS",
 		"Server or database resource id."),
-	action("create_backup", "Back up a server or a managed database now. Needs a provider with backup storage; a database engine must support backups. For a database that is a service with databaseBackupConfigured: true in list_project_services; on another service this call answers 400.", "CREATE_BACKUP",
+	action("create_backup", "Back up a server or a managed database now. Needs a provider with backup storage; a database engine must support backups. For a database, its database service must report databaseBackupConfigured: true in list_project_services; otherwise this call answers 400.", "CREATE_BACKUP",
 		"Server or database resource id."),
 	destructive(action("restore_server_backup", "Restore a server from one of its backups. Replaces the server's current disks with the archive's; anything written since is lost. Refused when the result would exceed the project's quota.", "RESTORE_BACKUP",
 		"Server resource id.", dataParam("{\"id\": string} (a backup id from list_backups).", true))),
