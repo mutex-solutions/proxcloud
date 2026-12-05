@@ -464,8 +464,10 @@ func (c *fnCaller) env(env map[string]string) map[string]string {
 }
 
 func (c *fnCaller) view(fn *functionDoc, ready int) functionView {
-	if fn.Suspended {
-		ready = 0 // the cluster still counts its instances ready while they stop: they serve nothing
+	if fn.Suspended && fn.Instances == 0 {
+		// Stopped on record: the cluster still counts its instances ready while they stop. A suspend that failed
+		// before the stop keeps its count on record, and an instance that runs and is billed is shown.
+		ready = 0
 	}
 	v := functionView{
 		ID: fn.ID, Spec: fn.Spec, Host: fn.Host, URL: "https://" + fn.Host,

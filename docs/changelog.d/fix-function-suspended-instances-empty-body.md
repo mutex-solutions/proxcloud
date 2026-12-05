@@ -3,8 +3,9 @@
 - **Functions: a suspended function shows no instance** (#684, refs #662,
   `internal/platform/project/cloud_function.go`). Right after a suspend the answer was `SUSPENDED` with
   `instances: 1`, the count the cluster keeps while it stops them. The function object now shows `0` from the moment
-  it is suspended, in every answer that carries it. Billing is not changed: it never read this number. Not verified
-  on a lab.
+  the suspend has stopped its instances on record, in every answer that carries it. After a suspend that failed before
+  the stop it goes on showing the instances that run, as before. Billing is not changed: it never read this number.
+  Not verified on a lab.
 - **Functions: an empty body and a value of the wrong type are told what is wrong** (#684, refs #662,
   `internal/platform/project/cloud_function.go`). Both were answered `400` "invalid request body", which is also what
   `update_function` got when it was called with nothing to change. The status stays `400`. An empty body now answers

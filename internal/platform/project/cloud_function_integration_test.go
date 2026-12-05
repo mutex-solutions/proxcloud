@@ -918,6 +918,57 @@ func TestFunctionSuspendedDeploysNothing(t *testing.T) {
 	}
 }
 
+// What a suspended function shows of its instances follows the record, through the routes. Stopped on record it
+// shows none, also while the cluster goes on counting one (here: a stop the cluster did not take). A suspend that
+// failed at the proxy's mark stopped nothing: the instance runs, is billed, and is shown until the reaper stops it.
+func TestFunctionSuspendedShowsWhatRuns(t *testing.T) {
+	e := newFnEnv(t)
+	base := "/project/p/functions/"
+	down := &kamajik8s.APIError{Status: http.StatusServiceUnavailable}
+	suspend := func(id, method string) {
+		t.Helper()
+		e.cluster.fail = map[string]error{method: down}
+		code, body := e.raw("owner-p", "POST", base+id+"/action", `{"action":"suspend"}`)
+		if e.cluster.fail = nil; code != 503 || !e.fn(id).Suspended {
+			t.Fatalf("a suspend with %s failing: %d %s, suspended %v", method, code, body, e.fn(id).Suspended)
+		}
+	}
+	shown := func(id string) (status, instances any) {
+		t.Helper()
+		_, one := e.call("owner-p", "GET", base+id, "")
+		_, list := e.raw("owner-p", "GET", "/project/p/functions", "")
+		var all struct{ Data []map[string]any }
+		if err := json.Unmarshal([]byte(list), &all); err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(all.Data, func(f map[string]any) bool { return f["id"] == id })
+		if i < 0 || all.Data[i]["status"] != one["status"] || all.Data[i]["instances"] != one["instances"] {
+			t.Errorf("the list and the read of %s differ: %s, %v", id, list, one)
+		}
+		return one["status"], one["instances"]
+	}
+
+	stopped := e.ready(`{"name":"stopped","image":"nginx:1"}`)
+	suspend(stopped, "SetScale")
+	if st, n := shown(stopped); st != fnSuspended || n != float64(0) || e.fn(stopped).Instances != 0 || e.cluster.replicas("fn-p", stopped) != 1 {
+		t.Errorf("stopped on record, counted by the cluster: %v, %v instances shown; record %d, cluster %d",
+			st, n, e.fn(stopped).Instances, e.cluster.replicas("fn-p", stopped))
+	}
+
+	running := e.ready(`{"name":"running","image":"nginx:1"}`)
+	suspend(running, "MergePatchCR")
+	row := e.row(running).Data // an interval that is open is what billing charges
+	if st, n := shown(running); st != fnSuspended || n != float64(1) || e.fn(running).Instances != 1 || row["runningSince"] == nil || row["stoppedAt"] != nil {
+		t.Errorf("a suspend that failed at the mark: %v, %v instances shown; record %d, row %v",
+			st, n, e.fn(running).Instances, row)
+	}
+	e.reap()
+	if st, n := shown(running); st != fnSuspended || n != float64(0) || e.fn(running).Instances != 0 || e.cluster.replicas("fn-p", running) != 0 {
+		t.Errorf("after the reaper: %v, %v instances shown; record %d, cluster %d",
+			st, n, e.fn(running).Instances, e.cluster.replicas("fn-p", running))
+	}
+}
+
 // A rollback is held to the provider's per-function limits of today, as an update is: after the operator lowers
 // maxCpuMillis, neither an update nor a rollback deploys the old size. A rollback to a size within them still runs.
 func TestFunctionRollbackHeldToTodaysLimits(t *testing.T) {

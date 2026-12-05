@@ -87,8 +87,9 @@ every read while the status is `DEPLOYING`, carry the image and configuration of
 one being rolled out is the newest of `GET /functions/{fn}/deployments`. A function that has never served has no
 such deployment: it shows the configuration its create asked for. The portal looks at a rollout every 2 seconds,
 so a read every few seconds follows it, and a deployment whose instance is not ready within 120 seconds fails. A
-suspended function shows `instances: 0` from the moment it is suspended, also while the cluster still counts the
-instances it is stopping.
+suspended function shows `instances: 0` from the moment its record says they are stopped, also while the cluster
+still counts the instances it is stopping. A suspend that answers an error before that has stopped nothing: the
+function shows the instances that still run, and are billed, until the reaper's next run stops them.
 
 **Defaults of a create:** port 8080, 250m CPU, 256 MiB, `maxInstances` 1, `minInstances` 0, the provider's idle
 time (300 s), `concurrency` 50. `maxInstances` is 1 unless the customer raises it, on purpose: whoever reaches a
@@ -496,6 +497,8 @@ switched the provider's block on.
 
 **Before a portal is rolled back to a release without functions, once functions exist:** switch the functions
 block of every sandbox provider off and wait until no function runs (one run of the reaper, 15 seconds; `GET`
-of a function shows `instances: 0`). The older portal has no reaper and no deploy sync: an instance left running
-would run without end, unbilled and unstopped, and a project that holds a `FUNCTION` row could not finish its
-deletion there. Roll forward again, switch the block on, and the functions run as before.
+of a function shows `instances: 0`). For a suspended function that `0` is its record, not the cluster's count:
+read its Deployment in the namespace `fn-<project>`, which is at 0 replicas when nothing runs. The older portal
+has no reaper and no deploy sync: an instance left running would run without end, unbilled and unstopped, and a
+project that holds a `FUNCTION` row could not finish its deletion there. Roll forward again, switch the block on,
+and the functions run as before.

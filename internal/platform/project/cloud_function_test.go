@@ -515,11 +515,15 @@ func TestBadFunctionBody(t *testing.T) {
 	}
 }
 
-// A suspended function shows no instance, whatever the cluster still counts while they stop.
+// A suspended function shows no instance, whatever the cluster still counts while they stop. One whose suspend
+// failed before the stop still has its instance on record: that one runs, and is shown.
 func TestSuspendedFunctionShowsNoInstance(t *testing.T) {
 	c := &fnCaller{}
 	if v := c.view(&functionDoc{Suspended: true, CurrentDeploymentID: "d1"}, 1); v.Instances != 0 || v.Status != fnSuspended {
 		t.Errorf("suspended: %d instances, %s", v.Instances, v.Status)
+	}
+	if v := c.view(&functionDoc{Suspended: true, Instances: 1, CurrentDeploymentID: "d1"}, 1); v.Instances != 1 || v.Status != fnSuspended {
+		t.Errorf("suspended, not stopped: %d instances, %s", v.Instances, v.Status)
 	}
 	if v := c.view(&functionDoc{CurrentDeploymentID: "d1"}, 1); v.Instances != 1 || v.Status != fnReady {
 		t.Errorf("serving: %d instances, %s", v.Instances, v.Status)
