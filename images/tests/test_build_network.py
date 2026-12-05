@@ -282,6 +282,62 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0 if value in ("ubuntu-2604", "ubuntu-2404") else 1)
             self.assertNotIn("BAD", result.stdout + result.stderr)
 
+    def test_k8s_workflow_build_target_is_an_environment_only_when_named(self):
+        workflow = (ROOT / ".github/workflows/k8s-node-templates.yml").read_text()
+        self.assertIn('      environment:\n        description: "Build target: ', workflow)
+        self.assertIn('        type: string\n        required: false\n        default: ""\n\npermissions:\n', workflow)
+        default, named = workflow.split("\njobs:\n", 1)[1].split("\n  build-environment:\n")
+        # No name: the job as it always was, with no environment key at all (repository secrets, no deployment).
+        self.assertTrue(default.startswith("  build:\n    runs-on: [self-hosted, proxcloud-pve]\n"))
+        self.assertIn("    if: github.repository == 'mutex-solutions/proxcloud' && inputs.environment == ''\n", default)
+        self.assertNotRegex(default, r"(?m)^\s*environment:")
+        # A name: the same settings and steps, read inside that environment. Fails if the key is removed.
+        self.assertEqual(named, "    runs-on: [self-hosted, proxcloud-pve]\n"
+                         "    if: github.repository == 'mutex-solutions/proxcloud' && inputs.environment != ''\n"
+                         "    timeout-minutes: 240\n    environment: ${{ inputs.environment }}\n"
+                         "    env: *build-env\n    steps: *build-steps\n")
+        # Every setting the build script reads is in the shared block, so a named target supplies each of them.
+        settings = default.split("    env: &build-env\n", 1)[1].split("    steps: &build-steps\n", 1)[0]
+        self.assertEqual(re.findall(r"secrets\.([A-Z_]+)", settings),
+                         ["PVE_URL", "PVE_TOKEN_ID", "PVE_TOKEN_SECRET", "PVE_NODES", "PVE_TEMPLATE_STORAGE", "PVE_ISO_STORAGE", "PVE_BRIDGE",
+                          "PVE_BUILD_VLAN", "BUILD_IP", "BUILD_GATEWAY", "BUILD_NAMESERVER", "BUILD_DHCP_RANGE", "BUILD_GATEWAY"])
+        self.assertNotIn("secrets.", workflow.replace(settings, ""))
+        # The name is used as a value four times and as a group name twice, never inside a script.
+        self.assertEqual(workflow.count("inputs.environment"), 6)
+        for script in re.findall(r"(?m)^ +run: (?:\|\n((?:(?: {10}.*)?\n)+)|(.+)\n)", workflow):
+            self.assertNotIn("${{", "".join(script))
+        self.assertEqual(default.split("    steps: &build-steps\n", 1)[1].split("\n", 1)[0], "      - name: Select build target")
+        script = workflow_run("k8s-node-templates.yml", "Select build target")
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, target in (("", "repository secrets"), ("site-b", "environment site-b"), ("Site_2", "environment Site_2"),
+                                 ("a" * 64, "environment " + "a" * 64), ("a" * 65, None), ("site b", None), ("site-b\n", None), (" ", None),
+                                 ("a/b", None), ("a.b", None), ("$(id)", None), ("${{ secrets.PVE_URL }}", None), ("sité", None)):
+                with self.subTest(environment=name):
+                    summary = Path(tmp) / "summary"
+                    summary.write_text("")
+                    result = subprocess.run(["bash", "-c", script], env=self.env() | dict(BUILD_ENVIRONMENT=name, GITHUB_STEP_SUMMARY=str(summary)),
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0 if target else 1, result.stderr)
+                    self.assertEqual(summary.read_text(), "Build target: %s\n" % target if target else "")
+                    self.assertEqual(result.stdout, summary.read_text() if target else
+                                     "::error::The environment input must be 1 to 64 letters, digits, dashes or underscores\n")
+
+    def test_k8s_workflow_named_target_has_its_own_concurrency_group(self):
+        workflow = (ROOT / ".github/workflows/k8s-node-templates.yml").read_text()
+        # No target named: the group shared with the OS template workflow and the export job. A named target: its own.
+        self.assertIn("\nconcurrency:\n  group: ${{ inputs.environment == '' && 'vm-templates' || format('vm-templates-{0}', inputs.environment) }}\n"
+                      "  cancel-in-progress: false\n", workflow)
+        self.assertEqual(workflow.count("concurrency:"), 1)
+        self.assertEqual(workflow.count("cancel-in-progress: false"), 1)
+
+    def test_k8s_workflow_trigger_is_dispatch_only(self):
+        workflow = (ROOT / ".github/workflows/k8s-node-templates.yml").read_text()
+        triggers = workflow.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+        # A pull request (or any other new trigger) would run its code on the runner inside the Proxmox network.
+        self.assertEqual(re.findall(r"^  (\S+):", triggers, re.M), ["workflow_dispatch"])
+        self.assertNotRegex(workflow, r"(?m)^[^#\n]*\bpull_request")
+        self.assertEqual(workflow.count("\non:"), 1)
+
     def test_vm_workflow_passes_vlan_to_build_command(self):
         with tempfile.TemporaryDirectory() as tmp:
             binpath = Path(tmp) / "python3"
@@ -380,9 +436,15 @@ elif url.endswith('/status/current'):
 elif url.endswith('/cluster/nextid'):
     data = s['nextid']; s['nextid'] += 1
 elif '/tasks/' in url:
-    data = {'status': 'stopped', 'exitstatus': 'OK'}
+    data = {'status': 'stopped', 'exitstatus': 'download failed' if 'download-task' in url and os.environ.get('FAIL') == 'iso' else 'OK'}
 elif '/download-url' in url:
-    data = 'download-task'
+    data = None if os.environ.get('FAIL') == 'iso-refused' else 'download-task'
+elif '/content?content=iso' in url:
+    # The file is on the store once its download task was read to its end, unless the download failed.
+    waited = any('/tasks/download-task/' in e.get('url', '') for e in s['events'])
+    names = [e['params']['filename'] for e in s['events'] if '/download-url' in e.get('url', '')]
+    present = os.environ.get('FAIL') == 'iso-refused' or (waited and os.environ.get('FAIL') != 'iso')
+    data = [{'volid': url.split('/storage/')[1].split('/')[0] + ':iso/' + name} for name in names] if present else []
 elif url.endswith('/clone'):
     assert 'net0' not in s['vms'][match[2]], 'clone inherited build NIC'
     s['vms'][params['newid']] = dict(s['vms'][match[2]], name=params['name'], node=params['target'])
@@ -530,6 +592,27 @@ else:
         self.assertLess(cleaned, published)
         for vm in state['vms'].values():
             self.assertNotIn('net0', vm)
+
+    def test_build_waits_for_the_installer_iso_and_stops_without_it(self):
+        """A cluster that never built this OS has no installer ISO: the download is a task, and image-builder
+        must not start before the task has ended and the file is on the store."""
+        result, state = self.run_pipeline(iso="iso-store")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        urls = [e.get("url", "make" if "make" in e else "") for e in state["events"]]
+        order = [next(i for i, url in enumerate(urls) if part in url) for part in
+                 ("/storage/iso-store/download-url", "/tasks/download-task/status", "/storage/iso-store/content?content=iso", "make")]
+        self.assertEqual(order, sorted(order))
+        # The download failed: no file, no image-builder, nothing made on Proxmox.
+        result, state = self.run_pipeline(iso="iso-store", fail="iso")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Installer ISO is not on the ISO store", result.stderr)
+        self.assertFalse(any("make" in e for e in state["events"]))
+        self.assertEqual(state["vms"], {})
+        # Proxmox started no task and the file is there: the build goes on, as it did.
+        result, state = self.run_pipeline(iso="iso-store", fail="iso-refused")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any("/tasks/download-task/" in e.get("url", "") for e in state["events"]))
+        self.assertTrue(any("make" in e for e in state["events"]))
 
     def test_untagged_default_and_iso_storage_fallback(self):
         result, state = self.run_pipeline(vlan="")

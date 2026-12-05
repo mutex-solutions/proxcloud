@@ -165,8 +165,10 @@ class PermissionTests(unittest.TestCase):
     def test_export_shares_the_template_builders_concurrency_group(self):
         group = "    concurrency:\n      group: vm-templates\n      cancel-in-progress: false\n"
         self.assertIn(group, EXPORT)
-        for name in ("vm-templates.yml", "k8s-node-templates.yml"):
-            self.assertIn("concurrency:\n  group: vm-templates\n  cancel-in-progress: false\n", (WORKFLOWS / name).read_text())
+        self.assertIn("concurrency:\n  group: vm-templates\n  cancel-in-progress: false\n", (WORKFLOWS / "vm-templates.yml").read_text())
+        # A node-template build with no build target named is in the same group; a named target, another cluster, is not.
+        self.assertIn("concurrency:\n  group: ${{ inputs.environment == '' && 'vm-templates' || format('vm-templates-{0}', inputs.environment) }}\n"
+                      "  cancel-in-progress: false\n", (WORKFLOWS / "k8s-node-templates.yml").read_text())
         self.assertEqual(TEXT.count("concurrency:"), 1)
 
     def test_anonymous_job_has_no_token_no_login_and_no_packages_permission(self):

@@ -46,7 +46,11 @@ class WorkflowSourceTests(unittest.TestCase):
                 if name != "sandbox-templates.yml":
                     self.assertNotIn("pull_request:", triggers)
                     self.assertIn("runs-on: [self-hosted, proxcloud-pve]", text)
-                    self.assertIn("group: vm-templates\n  cancel-in-progress: false", text)
+                    # The node-template workflow keeps this group for the repository's cluster and gives a
+                    # named build target its own (test_build_network.py holds that expression to the letter).
+                    group = "vm-templates" if name == "vm-templates.yml" else "${{ inputs.environment == '' && 'vm-templates' || "
+                    self.assertIn("\nconcurrency:\n  group: " + group, text)
+                    self.assertIn("}}\n  cancel-in-progress: false\n" if "$" in group else group + "\n  cancel-in-progress: false\n", text)
                 else:
                     self.assertIn("  pull_request:\n", triggers)
                     self.assertEqual(text.count("runs-on: ubuntu-latest"), 2)
