@@ -393,6 +393,11 @@ func TestPruneMachineDeployments(t *testing.T) {
 			a["metadata"].(map[string]any)["deletionTimestamp"] = "2026-12-04T00:00:00Z"
 			return a
 		}(), "svc-1", project, nil},
+		{"an Application without the managed-by label", func() map[string]any {
+			a := app(values(workers))
+			delete(a["metadata"].(map[string]any)["labels"].(map[string]any), LabelManagedBy)
+			return a
+		}(), "svc-1", project, nil},
 		// The chart renders this one, under a name with the space in it: the object on pve2 is not that name's.
 		{"an image entry with a space", app(values(fmt.Sprintf(placementGroup, "workers", "pve1=9201, pve2=9202", 3) + batch)), "svc-1", project, nil},
 	}

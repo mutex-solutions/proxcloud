@@ -384,9 +384,9 @@ func TestNodeGroupEditDeletesTheMachineDeploymentsItNoLongerRenders(t *testing.T
 		"externalService": {
 			{"_id": "pve", "name": "pve", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,
 				"config": pgdoc.M{"provider": "proxmox", "regions": pgdoc.M{"r1": pgdoc.M{}}}},
-			// 1.36.6 has its image on pve2 only: the upgrade moves the group's pin off pve1.
+			// 1.36.6 has its image on pve2 only: the upgrade moves the group's pin off pve1. 1.37.2 moves it back.
 			{"_id": "k8s", "name": "k8s", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic, "config": pgdoc.M{
-				"provider": "kamaji", "region": "r1", "cluster": pgdoc.M{"versions": pgdoc.M{"1.35.10": "pve1=9200", "1.36.6": "pve2=9300"}}}},
+				"provider": "kamaji", "region": "r1", "cluster": pgdoc.M{"versions": pgdoc.M{"1.35.10": "pve1=9200", "1.36.6": "pve2=9300", "1.37.2": "pve1=9400"}}}},
 		},
 		"project": {{"_id": "p1", "name": "p", "status": project.StatusEnabled, "organizationId": "o1",
 			"memberships": []pgdoc.M{{"sub": owner, "role": project.RoleOwner}},
@@ -433,6 +433,15 @@ func TestNodeGroupEditDeletesTheMachineDeploymentsItNoLongerRenders(t *testing.T
 	kube.forbid = false
 	code, body = act(onlyWorkers)
 	want("the edit after a refused delete", code, body, "UPDATING", p+"pc-c-a-workers-pve2,"+p+"pc-c-a-batch-pve1,"+p+"pc-c-a-workers-pve1")
+
+	// An upgrade deletes by itself, with no edit after it: the sync controller has made the group's object on pve2
+	// since, and 1.37.2 has its image on pve1 only. The cluster's chart places nothing, so nothing checks room on
+	// pve1: the group's only MachineDeployment goes with the answer, before the one on pve1 has a worker.
+	kube.mu.Lock()
+	kube.mds = append(kube.mds, md("pc-c-a-workers-pve2", of("pc-c-a", "workers")))
+	kube.mu.Unlock()
+	code, body = act(`{"action":"UPGRADE","data":{"version":"1.37.2"}}`)
+	want("an upgrade that moves a pin", code, body, "UPGRADING", p+"pc-c-a-workers-pve2,"+p+"pc-c-a-batch-pve1,"+p+"pc-c-a-workers-pve1,"+p+"pc-c-a-workers-pve2")
 	if left := len(kube.mds); left != 3 {
 		t.Errorf("%d MachineDeployments left, want the 3 that are not this cluster's node groups", left)
 	}
