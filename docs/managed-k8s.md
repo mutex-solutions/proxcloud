@@ -620,9 +620,10 @@ What follows from keeping the old workers:
   does not boot, a worker that does not join), the old workers stay, serve and are billed until someone acts: the
   group's `progress` names what a new machine waits for once that machine exists, and [a worker that does not
   join](#a-worker-that-does-not-join) or one more edit is the way on. While no new machine exists at all (the sync
-  controller has not applied the values), the group has no `progress`: every machine it has is ready. Then only
-  `replicas` above `count`, or a look at the MachineDeployments, shows that the move is not done. The portal does
-  not give up for the tenant.
+  controller has not applied the values), the group has no `progress`: every machine it has is ready, and its
+  `replicas` equals `count`, because only the old MachineDeployments exist. The cluster's row shows nothing then:
+  only a look at the MachineDeployments shows that the move is not done. `replicas` above `count` comes later, when
+  new workers exist beside the old ones. The portal does not give up for the tenant.
 - **Old and new workers exist together for a time**, and each is a server of the project and billed while its VM
   exists: a group of `count` workers holds up to twice that until the old ones are drained. The project's usage
   counts them all ([quota](#4-billing)): no request is refused for it at the move, another create in the project can
