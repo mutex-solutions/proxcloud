@@ -171,6 +171,9 @@ func TestNodeGroupEditQuotaCountsFromTheWorkerRows(t *testing.T) {
 		seedWorkers(t, rows, p, "pc-c-1-w", 100, 1, 30)
 		seedWorkers(t, rows, p, "pc-c-1-mine", 300, 4, 30)
 	}
+	workers := func(n int) func(string) {
+		return func(p string) { seedWorkers(t, rows, p, "pc-c-1-w", 100, n, 30) }
+	}
 	for _, c := range []struct {
 		name      string
 		seed      func(projectID string)
@@ -280,6 +283,57 @@ func TestNodeGroupEditQuotaCountsFromTheWorkerRows(t *testing.T) {
 				seedWorkers(t, rows, p, "pc-c-10-w", 200, 3, 30)
 			},
 			row: cluster(4, 4), quota: map[string]any{"servers": 5}, to: 4, wantLimit: "servers"},
+		// A group holds more workers than its count for a time: one more while it replaces its workers one by one, the
+		// old ones next to the new ones while it moves to another Proxmox node, those of a scale-down that are not gone
+		// yet. The cluster's row has them in `replicas`, and they have rows. They leave, so they make no room: an edit to
+		// more than the group's count is counted as what the project holds once it has settled, each worker once.
+		{name: "the one more worker of a rolling replacement makes no room: count 3, 4 Machines, 4 worker rows, an edit to 4 settles at 4 servers, limit 3",
+			seed: workers(4), row: cluster(3, 4), quota: map[string]any{"servers": 3}, to: 4, wantLimit: "servers"},
+		{name: "and none in vcpus: 4 x 2 at a limit of 6",
+			seed: workers(4), row: cluster(3, 4), quota: map[string]any{"vcpus": 6}, to: 4, wantLimit: "vcpus"},
+		{name: "and none in memory: 4 x 2048 at a limit of 6144",
+			seed: workers(4), row: cluster(3, 4), quota: map[string]any{"ramMb": 6144}, to: 4, wantLimit: "ramMb"},
+		{name: "and none in disk: 4 x 30 at a limit of 90",
+			seed: workers(4), row: cluster(3, 4), quota: map[string]any{"diskGb": 90}, to: 4, wantLimit: "diskGb"},
+		{name: "the worker that leaves is not counted next to the one asked for: the same edit fits limits of 4 workers",
+			seed: workers(4), row: cluster(3, 4), quota: map[string]any{"servers": 4, "vcpus": 8, "ramMb": 8192, "diskGb": 120}, to: 4},
+		{name: "an edit that changes nothing during a rolling replacement passes at the limit, with 4 servers in use",
+			seed: workers(4), row: cluster(3, 4), quota: map[string]any{"servers": 3, "vcpus": 6, "ramMb": 6144, "diskGb": 90}, to: 3},
+		{name: "old and new workers of a group that moves to another node: count 3, 6 Machines, 6 worker rows, an edit that changes nothing passes at 3",
+			seed: workers(6), row: cluster(3, 6), quota: map[string]any{"servers": 3, "diskGb": 90}, to: 3},
+		{name: "and an edit to 4 is one more, not four: it fits a limit of 4",
+			seed: workers(6), row: cluster(3, 6), quota: map[string]any{"servers": 4, "vcpus": 8, "ramMb": 8192, "diskGb": 120}, to: 4},
+		{name: "and not a limit of 3",
+			seed: workers(6), row: cluster(3, 6), quota: map[string]any{"servers": 3}, to: 4, wantLimit: "servers"},
+		{name: "with one new worker not a server yet (5 worker rows of 6 Machines) the edit to 4 still fits 4",
+			seed: workers(5), row: cluster(3, 6), quota: map[string]any{"servers": 4, "diskGb": 120}, to: 4},
+		{name: "and still not 3",
+			seed: workers(5), row: cluster(3, 6), quota: map[string]any{"diskGb": 90}, to: 4, wantLimit: "diskGb"},
+		{name: "a scale-down from 5 to 1 whose workers are not gone yet (count 1, 5 Machines, 5 worker rows): back to 4 fits a limit of 5",
+			seed: workers(5), row: cluster(1, 5), quota: map[string]any{"servers": 5}, to: 4},
+		{name: "and not a limit of 3, which the scale-down itself passed",
+			seed: workers(5), row: cluster(1, 5), quota: map[string]any{"servers": 3}, to: 4, wantLimit: "servers"},
+		{name: "what leaves is counted from the worker rows, not from the Machines: count 3, 4 Machines, 5 worker rows, an edit to 4 settles at 4 and fits 4",
+			seed: workers(5), row: cluster(3, 4), quota: map[string]any{"servers": 4, "diskGb": 120}, to: 4},
+		{name: "and not 3",
+			seed: workers(5), row: cluster(3, 4), quota: map[string]any{"servers": 3}, to: 4, wantLimit: "servers"},
+		// Not changed, and not right in every case: the workers a removed node group left behind count as the cluster's.
+		// These rows are two states that this check cannot tell apart. One: the cluster's row is older than a scale-down
+		// of w to 1, and the four others are leftovers that stand in for the workers that are gone. The other: the row is
+		// fresh, the edit before replaced the other group by four more of w, its workers are being deleted and the four
+		// new ones are not servers yet. In the second, any other answer refuses an edit that changes nothing.
+		{name: "1 worker of w and 4 of a removed group next to a row of 5: an edit of w to 5 asks for nothing",
+			seed: func(p string) {
+				seedWorkers(t, rows, p, "pc-c-1-w", 100, 1, 30)
+				seedWorkers(t, rows, p, "pc-c-1-gone", 300, 4, 30)
+			},
+			row: cluster(5, 5), quota: map[string]any{"servers": 5, "diskGb": 150}, to: 5},
+		{name: "and a scale-down of w to 4 passes",
+			seed: func(p string) {
+				seedWorkers(t, rows, p, "pc-c-1-w", 100, 1, 30)
+				seedWorkers(t, rows, p, "pc-c-1-gone", 300, 4, 30)
+			},
+			row: cluster(5, 5), quota: map[string]any{"servers": 5, "diskGb": 150}, to: 4},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			projectID := fmt.Sprintf("p-%x", md5.Sum([]byte(c.name)))

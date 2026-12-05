@@ -1,0 +1,20 @@
+### Fixed
+
+- **Kubernetes: a node group edit made while a group replaces its workers could leave the project over its quota**
+  (refs #667, `internal/platform/project/cloud_kamaji_create.go`). A group holds more workers than its count for a
+  time: one more while it replaces its workers one by one (after an upgrade, for example), the old ones next to the
+  new ones while it moves to another Proxmox node, and those of a scale-down that are not gone yet. They are servers
+  and are in the replicas the cluster reports, so an edit to that many workers asked the quota for nothing: with a
+  limit of 3 servers, a group of 3 that was replacing a worker could be edited to 4. Such an edit is now counted as
+  what the project holds once it has settled, the usage less the cluster's workers plus the new groups, each worker
+  once. **A refusal that is new:** an edit to more workers than the count its node groups hold, and no more than the
+  cluster holds as servers and reports as replicas, answers `409 Quota exceeded for <key>` when the project would
+  end over a limit; `in use` in that answer leaves out the workers that are leaving. The same edit within the limits
+  passes as before, and so does an edit to no more than the node groups' count, over a limit too. One case to know:
+  the count is read from the cluster's row, which is up to 15 minutes old. While the row is older than a scale-up and
+  was read while the group held more replicas than its count, an edit to more workers than that old count, one that
+  changes nothing too, is taken for one that adds workers, and is refused if the project is over a limit by then (a
+  limit lowered since); a list of the project's clusters refreshes the row. Not changed: the workers a removed node
+  group left behind still count as the cluster's own while they exist. The server rows do not say which workers are
+  leaving, and counting those out would refuse an edit that changes nothing in the minutes after one node group took
+  the place of another.

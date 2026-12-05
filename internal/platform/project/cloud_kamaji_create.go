@@ -128,8 +128,7 @@ func (h *Handler) kamajiHydrateGroups(ctx context.Context, compute *externalserv
 // rows after a scale-down (the row is up to 15 minutes old) and after a scale-up (the Machines exist, their VMs not
 // yet), and subtracting it alone let the next edit pass the limit. So while a scale-up is cloning, the workers with no
 // row yet are asked for again, and only an edit to no more workers than have a row, and no more than prev holds, asks
-// for nothing. Both hold the one worker more of a rolling replacement once it has its row and the sync has seen it: an
-// edit to one more worker made then asks for nothing, as it did before.
+// for nothing by these two.
 //
 // prev stays as the least an edit asks for: a row older than a scale-up holds fewer replicas than the cluster has
 // worker rows, and an edit then asks for the new groups less prev, as it did before. A worker row is known by its name
@@ -138,7 +137,16 @@ func (h *Handler) kamajiHydrateGroups(ctx context.Context, compute *externalserv
 // worker, and makes the room the old difference alone gave: with a fresh row none, with a stale row that of the
 // workers that are gone. The same goes for the workers a removed node group left behind: they carry the cluster's
 // name and no stamp.
-func (h *Handler) kamajiEnforceQuota(ctx context.Context, proj *Project, compute *externalservice.ExternalService, d kamaji.ClusterDefaults, clusterID string, groups, prev []kamaji.NodeGroup) error {
+//
+// The rows and prev both hold workers that are leaving: the one more of a rolling replacement, the old workers of a
+// group next to the new ones while it moves to another Proxmox node, the workers of a scale-down that are not gone
+// yet. They made room: during a replacement an edit to one more worker asked for nothing, and the project ended one
+// worker over its limit. kept is the groups at the count their values hold (the row's `count`). An edit that asks for
+// nothing by the rows and prev, and still holds more than kept, asks for that difference, and the worker rows over
+// kept are taken out of the usage, since they leave: the edit is counted as what the project holds once it has
+// settled (the usage less the cluster's worker rows, plus the new groups), each worker once. An edit to no more than
+// kept asks for nothing, over a limit too.
+func (h *Handler) kamajiEnforceQuota(ctx context.Context, proj *Project, compute *externalservice.ExternalService, d kamaji.ClusterDefaults, clusterID string, groups, prev, kept []kamaji.NodeGroup) error {
 	if d.Shared != nil {
 		return nil
 	}
@@ -163,13 +171,30 @@ func (h *Handler) kamajiEnforceQuota(ctx context.Context, proj *Project, compute
 	if err != nil {
 		return err
 	}
+	grow, err := kamajiWorkerDemand(groups, kept, d.RootVolumeGiB, flavor)
+	if err != nil {
+		return err
+	}
 	own := pveUsageOf(kamajiWorkerRows(rows, compute.ID, clusterID), compute.ID)
-	want.Servers = max(want.Servers, total.Servers-own.Servers)
-	want.VCPUs = max(want.VCPUs, total.VCPUs-own.VCPUs)
-	want.RAMMb = max(want.RAMMb, total.RAMMb-own.RAMMb)
-	want.DiskGb = max(want.DiskGb, total.DiskGb-own.DiskGb)
+	// Per key. fromRows is the new groups less the worker rows, grow the new groups less kept: their difference is the
+	// worker rows over kept.
+	var leaving pveQuotaDemand
+	ask := func(want, leaving *int, fromRows, grow int) {
+		*want = max(*want, fromRows)
+		if *want <= 0 && grow > 0 {
+			*want, *leaving = grow, grow-fromRows
+		}
+	}
+	ask(&want.Servers, &leaving.Servers, total.Servers-own.Servers, grow.Servers)
+	ask(&want.VCPUs, &leaving.VCPUs, total.VCPUs-own.VCPUs, grow.VCPUs)
+	ask(&want.RAMMb, &leaving.RAMMb, total.RAMMb-own.RAMMb, grow.RAMMb)
+	ask(&want.DiskGb, &leaving.DiskGb, total.DiskGb-own.DiskGb, grow.DiskGb)
 	if herr := checkPVEQuota(limits, want,
-		func() (pveQuotaDemand, error) { return h.pveQuotaUsageOf(ctx, proj.ID, compute.ID, rows) },
+		func() (pveQuotaDemand, error) {
+			u, err := h.pveQuotaUsageOf(ctx, proj.ID, compute.ID, rows)
+			u.Servers, u.VCPUs, u.RAMMb, u.DiskGb = u.Servers-leaving.Servers, u.VCPUs-leaving.VCPUs, u.RAMMb-leaving.RAMMb, u.DiskGb-leaving.DiskGb
+			return u, err
+		},
 		func() (int, error) { return 0, nil }); herr != nil {
 		return herr
 	}
@@ -207,7 +232,7 @@ func (h *Handler) KamajiCheckNodeGroups(ctx context.Context, proj *Project, comp
 	if err := h.kamajiHydrateGroups(ctx, compute, d, cr.ExternalID, groups, prev); err != nil {
 		return err
 	}
-	return h.kamajiEnforceQuota(ctx, proj, compute, d, cr.ExternalID, groups, prev)
+	return h.kamajiEnforceQuota(ctx, proj, compute, d, cr.ExternalID, groups, prev, nodeGroupsWanted(cr))
 }
 
 // kamajiWorkerDemand is what groups add on top of prev. A flavor deleted from the catalog (nil) has no known size, so its
@@ -273,7 +298,7 @@ func (h *Handler) kamajiProvisionCluster(ctx context.Context, proj *Project, ks 
 	if err := h.kamajiHydrateGroups(ctx, compute, d, spec.ID, spec.NodeGroups, nil); err != nil {
 		return sec, err
 	}
-	if err := h.kamajiEnforceQuota(ctx, proj, compute, d, "", spec.NodeGroups, nil); err != nil {
+	if err := h.kamajiEnforceQuota(ctx, proj, compute, d, "", spec.NodeGroups, nil, nil); err != nil {
 		return sec, err
 	}
 	if h.publicIPs == nil {

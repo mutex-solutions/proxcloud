@@ -16,6 +16,6 @@
   servers too, is counted as its final total. While the cluster's row is older than a scale-up, an edit asks for the
   new groups less the replicas on that row, as before this fix. Not changed: the edits of two clusters of one project
   are still not counted against each other, because the workers one cluster has asked for are in no usage until they
-  are servers. The Quota row of `docs/managed-k8s.md` names the other cases an edit still counts short (the extra
-  worker of a rolling replacement, the workers a removed node group left behind). The GPU limit is not concerned: a
-  node group cannot hold a GPU flavor.
+  are servers. The Quota row of `docs/managed-k8s.md` names the other case an edit still counts short (the workers a
+  removed node group left behind); the extra worker of a rolling replacement is the next entry. The GPU limit is not
+  concerned: a node group cannot hold a GPU flavor.
