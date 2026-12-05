@@ -353,6 +353,33 @@ class ReferenceTests(unittest.TestCase):
                 "~~~\nResolves #6\n~~~\nPart of #7 <!-- Refs #8")
         self.assertEqual(ric.references(text, REPO), ({1}, {5, 7}))
         self.assertEqual(ric.references("Fixes #1\n```\nFixes #2\n", REPO), ({1}, set()))
+        # Every shape of code that GitHub renders without a link, and the text after it is read again.
+        shapes = {
+            "a span of two backticks": "Write ``Closes #2`` or ``` Closes #2 ``` here.",
+            "a fence of four that holds a fence of three": "````md\n```\nCloses #2\n```\nCloses #2\n````",
+            "a longer fence closes, a shorter one or another mark does not": "~~~~\n~~~\n```\nCloses #2\n~~~~~",
+            "an indented block": "Text.\n\n    Closes #2\n\n    Closes #2\n\tCloses #2",
+            "an indented block after a heading": "## How\n    Closes #2",
+            "an indented block after a table": "| a |\n|---|\n| b |\n    Closes #2",
+            "the text of a link": "[Closes #2](https://example.invalid) and ![fixes #2][image]",
+            "an indented block that holds a mark": "Text.\n\n    echo `date ``` <!-- <pre>\n    Closes #2",
+            "a pre element": "<pre>\nCloses #2\n</pre>",
+            "a pre element with a class": '<PRE lang="sh">Closes #2\n\nCloses #2</Pre >',
+            "a code element": "A <code>Closes #2</code> B",
+            "a span that holds a longer run": "` a `` Closes #2 `` b `",
+            "a fence in a quote": "> ```\n> Closes #2\n> ```",
+            "a fence with an empty line in a list": "- item\n  ```\n  Closes #2\n\n  Closes #2\n  ```",
+            "a fence in a list": "- item\n  ```sh\n  Closes #2\n  ```\n   - deeper\n     ```\n     Closes #2\n     ```",
+            "a mark inside another piece": "`<!--` and `<pre>` and <!-- ` --> and\n```\n<!--\n`\n```",
+        }
+        for name, shape in shapes.items():
+            self.assertEqual(ric.references("Closes #1\n\n%s\n\nRefs #3" % shape, REPO), ({1}, {3}), name)
+        # What is no code is read: a continuation line of a paragraph, backticks that nothing closes, a fence
+        # line indented too far to close the fence it is in (so the fence stays open and hides the rest).
+        self.assertEqual(ric.references("Text\n    closes #1 and `this\n\nFixes #2 `` and ` that", REPO), ({1, 2}, set()))
+        self.assertEqual(ric.references("```\n    ```\nCloses #1\n```\nCloses #2", REPO), ({2}, set()))
+        # A removed piece joins no keyword to a number.
+        self.assertEqual(ric.references("Closes `the issue` #1, refs <!-- x --> #2", REPO), (set(), set()))
 
     def test_releases_sort_by_version_with_a_candidate_before_its_final(self):
         tags = ["v0.14.0", "v0.9.0", "v0.14.0-rc.2", "v0.14.0-rc.10", "v0.14.1-rc.1", "v0.13.12"]

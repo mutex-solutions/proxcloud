@@ -15,7 +15,8 @@ stable vX.Y.Z it is the newest stable release that is an ancestor, so a final na
 such commit names its pull request at the end of its subject, "(#n)". An issue of this repository is FIXED when the
 pull request closes it (GitHub's closing references, or a closing keyword in the pull request body or in the commit
 message: "Closes #n", "Fixes #n", "Resolves #n") and PARTLY fixed when one of the two texts says "Refs #n" or
-"Part of #n". Code and HTML comments in those texts are not read. A number that is a pull request is never commented.
+"Part of #n". Code, HTML comments and the text of links in those texts are not read (prose). A number that is a pull
+request is never commented.
 
 What it writes: one comment per issue and release, found again by a hidden marker that names the tag and the pull
 requests. A candidate only comments. A stable release comments, and closes a FIXED issue that is open. Pull requests
@@ -47,9 +48,15 @@ _PARTS = re.compile(r"(?:([\w.-]+/[\w.-]+)?#|https://github\.com/([\w.-]+/[\w.-]
 _CLOSING = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[ \t]+(%s)" % _ONE, re.IGNORECASE)
 _PARTLY = re.compile(r"\b(?:refs?|part[ \t]+of):?[ \t]+(%s(?:(?:,|,?[ \t]+and)?[ \t]*%s)*)" % (_ONE, _ONE),
                      re.IGNORECASE)
-# What GitHub does not read either: an HTML comment (the pull request template's "e.g. Closes #123"), a code block
-# and inline code. One left open hides the rest of the text.
-_QUOTED = re.compile(r"<!--.*?(?:-->|\Z)|```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)|`[^`\n]*`", re.DOTALL)
+# What GitHub shows as code, or does not show, and so does not read: an HTML comment (the pull request template's
+# "e.g. Closes #123"), <pre> and <code>, the text of a link, a fenced block, an indented block (marked with a NUL by
+# prose) and a code span. These are the marks that open one.
+_OPENS = re.compile(r"""(?P<comment><!--) | <(?P<tag>pre|code)\b | (?P<link>\[[^]\n]*\](?=[(\[])) | ^\x00
+    | ^(?P<lead>[ >]*(?:(?:[-*+]|[0-9]+[.)])[ ]+)*)(?P<fence>`{3,}(?=[^`\n]*$)|~{3,})
+    | (?<!`)(?P<span>`+)""", re.MULTILINE | re.IGNORECASE | re.VERBOSE)
+# A line that is no paragraph text, so that an indented line after it is code and not its continuation: a heading, a
+# rule, a fence, a table row, the end of an HTML block.
+_BLOCK = re.compile(r" {0,3}(?:#{1,6}(?: |$)|(?:[-*_=] *){3,}$|`{3,}|~{3,}|\|)|.*(?:-->|</pre>)$", re.IGNORECASE)
 _MARKER = re.compile(r"<!-- release-issue-comment: (\S+)((?: #[0-9]+)+) -->")
 # Whose marker counts: the workflow's own comments, and those of a person who may run the script by hand.
 _TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
@@ -94,9 +101,42 @@ def pull_requests(tag, previous, root=ROOT):
     return found
 
 
+def prose(text):
+    """`text` without what GitHub does not read (see _OPENS), in one scan from the left as GitHub reads it: a mark
+    inside another piece opens nothing. A piece left open hides the rest of the text; backticks that nothing closes
+    in their paragraph are plain text. Limit: where text and code differ only by the list they are in, it is taken
+    for code (in a list item, a line indented by four spaces after an empty line)."""
+    lines, code = [], False
+    for line in (text or "").replace("\0", "").expandtabs(4).splitlines():
+        line = line.rstrip()
+        code = line.startswith("    ") and (code or not lines or not lines[-1] or bool(_BLOCK.match(lines[-1])))
+        lines.append("\0" * code + line)
+    text, kept, at = "\n".join(lines), [], 0
+    while True:
+        found = _OPENS.search(text, at)
+        if not found:
+            return "\n".join(kept + [text[at:]])  # a new line each: a removed piece joins no keyword to a number
+        kept.append(text[at:found.start()])
+        if found["comment"]:
+            ends = "-->"
+        elif found["tag"]:
+            ends = r"</%s\s*>" % found["tag"]
+        elif found["fence"]:  # closed by the same mark, as long or longer, indented no more than three further
+            ends = r"^\x00?[ >]{0,%d}%s%s*$" % (len(found["lead"]) + 3, found["fence"], found["fence"][0])
+        elif found["span"]:   # closed by as many backticks, before the paragraph ends
+            ends = r"(?<!`)%s(?!`)|\n\n" % found["span"]
+        else:
+            ends = "" if found["link"] else "$"  # the text of a link is one piece; an indented line ends with it
+        closed = re.compile(ends, re.MULTILINE | re.IGNORECASE).search(text, found.end())
+        if found["span"] and (closed is None or closed.group() == "\n\n"):
+            at = found.end()
+        else:
+            at = closed.end() if closed else len(text)
+
+
 def references(text, repo):
     """(issues the text closes, issues it only refers to), issues of `repo` only."""
-    text = _QUOTED.sub(" ", text or "")
+    text = prose(text)
 
     def numbers(pattern):
         return {int(number) for listed in pattern.findall(text) for other, url, number in _PARTS.findall(listed)

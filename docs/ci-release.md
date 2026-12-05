@@ -3083,7 +3083,10 @@ How to write a pull request so that the release picks it up:
 
 - Name the issue in the pull request body: `Closes #n` when the change fixes it, `Refs #n`
   when it fixes a part of it or only belongs to it. The squash commit message is read too.
-  Text in code or in an HTML comment is not read, as on GitHub.
+  Text that GitHub shows as code is not read, as GitHub links no issue in it: a fenced
+  block, an indented block, a code span, `<pre>` and `<code>`. Neither is an HTML comment
+  or the text of a link. Where the script cannot tell text from code, it does not read:
+  in a list item, a line indented by four spaces after an empty line counts as code.
 - One closing keyword for each issue, as GitHub wants it: `Closes #1, closes #2`. `Refs`
   takes a list: `Refs #1, #2 and #3`.
 - Keep the pull request number at the end of the squash subject, `(#n)`, where GitHub
