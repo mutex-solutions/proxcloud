@@ -123,8 +123,9 @@ Three checks are meant to be required on `main`, one per workflow: `security-gat
 settings of [The merge flow](#the-merge-flow) are applied, the ruleset `require-security-gate`
 requires `security-gate` alone. Each gate job runs on every pull request and merge queue run
 (`if: always()`), so its check is never left waiting, and `needs` every other job of its workflow
-except the ones that only report on it (`nightly-issue`; `full-scan-issue` and the two comment
-jobs of `security-scan.yml`). `.github/scripts/tests/test_ci_gates.py` (job `installer`) fails
+except the ones that come after it and judge nothing of a change (`nightly-issue`;
+`full-scan-issue` and the two comment jobs of `security-scan.yml`; `release-issues` of
+`docker.yml`). `.github/scripts/tests/test_ci_gates.py` (job `installer`) fails
 when a job is missing from its gate's `needs`, and when `changes` has no output under a needed
 job's name (`-` as `_`) that the job's `if` reads, or the literal `'true'` for a job that always
 runs (`rebrand-gate`, `bom-verify`). A shard of a matrix is never a required check: the gate
@@ -158,8 +159,8 @@ database, so a new CVE in a sandbox template showed up on the next pull request 
   touched.
 - a full scan of `main` (push, schedule or manual run) that fails opens the issue
   `security-scan: the full scan of main fails` with a link to the run, or adds a comment to it
-  while it is open (job `full-scan-issue`, the only job with `issues: write`; it runs no
-  repository file). A person closes the issue. **It blocks nothing**: no pull request and no
+  while it is open (job `full-scan-issue`, the only job of `security-scan.yml` with
+  `issues: write`; it runs no repository file). A person closes the issue. **It blocks nothing**: no pull request and no
   `v*` tag waits for a green full scan. `docker.yml` does not read the scan result on a tag,
   and `security-scan.yml` has never run on tags; `docker.yml` scans each image it is about to
   push itself, with the same Trivy release and gate (below).
