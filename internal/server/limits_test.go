@@ -153,8 +153,8 @@ func TestWriteRateLimit(t *testing.T) {
 }
 
 // A call of the MCP endpoint is no write of its own: the tool call it carries goes through the router again and is
-// counted there as the request it is. The resource list is a POST that only reads. Neither takes a token; a write
-// still does, and its 429 names the seconds.
+// counted there as the request it is. The resource list is a POST that is a read for its caller. Neither takes a
+// token; a write still does, and its 429 names the seconds.
 func TestMCPCallsAreNotCountedAsWrites(t *testing.T) {
 	now := time.Unix(1764554400, 0)
 	l := newWriteLimiter(60, 1) // one a second, one at once

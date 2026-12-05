@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -39,15 +40,7 @@ import (
 // tool whose route was renamed or removed would otherwise only fail when an agent calls it. The
 // handlers are zero values; only route registration runs.
 func TestMCPToolRoutesExist(t *testing.T) {
-	mcpH := mcp.New(slog.Default(), nil, "", "", "")
-	r := AppRouter(slog.Default(), nil, &auth.Authenticator{}, &account.Handler{}, &org.Handler{}, &org.RoleHandler{},
-		&org.AuditHandler{}, &org.BillingHandler{}, &billing.ConfigHandler{}, &project.Handler{}, &platformconfig.Handler{},
-		&feature.Handler{}, &promotion.Handler{}, &affiliate.Handler{}, &catalog.Handler{}, &order.Handler{},
-		&projectinvite.Handler{}, &admin.Handler{}, &adminapi.Handler{}, &sse.Handler{}, &job.Handler{}, mcpH, &sso.Handler{})
-	routes, ok := r.(chi.Routes)
-	if !ok {
-		t.Fatal("AppRouter is not a chi router")
-	}
+	routes := appRoutes(t)
 	// The matcher must be able to say no, or the loop below proves nothing.
 	if routes.Match(chi.NewRouteContext(), "GET", "/api/v1/project/x1/no-such-route") ||
 		routes.Match(chi.NewRouteContext(), "DELETE", "/api/v1/project/x1/service") {
@@ -67,11 +60,61 @@ func TestMCPToolRoutesExist(t *testing.T) {
 	}
 }
 
+// appRoutes is the real app router with zero-value handlers: only route registration runs.
+func appRoutes(t *testing.T) chi.Routes {
+	t.Helper()
+	mcpH := mcp.New(slog.Default(), nil, "", "", "")
+	r := AppRouter(slog.Default(), nil, &auth.Authenticator{}, &account.Handler{}, &org.Handler{}, &org.RoleHandler{},
+		&org.AuditHandler{}, &org.BillingHandler{}, &billing.ConfigHandler{}, &project.Handler{}, &platformconfig.Handler{},
+		&feature.Handler{}, &promotion.Handler{}, &affiliate.Handler{}, &catalog.Handler{}, &order.Handler{},
+		&projectinvite.Handler{}, &admin.Handler{}, &adminapi.Handler{}, &sse.Handler{}, &job.Handler{}, mcpH, &sso.Handler{})
+	routes, ok := r.(chi.Routes)
+	if !ok {
+		t.Fatal("AppRouter is not a chi router")
+	}
+	return routes
+}
+
+// TestWritesTheLimitDoesNotCount walks the real app router: of all its routes for a mutating method, the write limit
+// leaves out the MCP endpoint and the resource list, and no other. The list is matched by the token gate's pattern
+// (auth.ReadOnlyPost), so a route added there for a read-only token leaves the limit too: this test then fails
+// until the route is named here, by somebody who looked at what it costs.
+func TestWritesTheLimitDoesNotCount(t *testing.T) {
+	placeholder := regexp.MustCompile(`\{[^}]+\}|\*`)
+	var uncounted []string
+	counted := 0
+	err := chi.Walk(appRoutes(t), func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		switch method {
+		case "POST", "PUT", "PATCH", "DELETE":
+			if countedWrite(httptest.NewRequest(method, placeholder.ReplaceAllString(route, "x1"), nil)) {
+				counted++
+			} else {
+				uncounted = append(uncounted, method+" "+route)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(uncounted)
+	want := []string{"DELETE /mcp", "DELETE /mcp/*", "PATCH /mcp", "PATCH /mcp/*",
+		"POST /api/v1/project/{id}/resource", "POST /mcp", "POST /mcp/*", "PUT /mcp", "PUT /mcp/*"}
+	if !slices.Equal(uncounted, want) {
+		t.Errorf("mutating routes the write limit does not count:\n got %q\nwant %q", uncounted, want)
+	}
+	if counted < 300 {
+		t.Errorf("only %d mutating routes walked: the walk proves too little", counted)
+	}
+}
+
 // TestMCPToolCallsPassTheWriteLimit calls every tool of both toolsets twice through POST /mcp with a bucket of one
 // token. The chain is the one AppRouter builds (the gate, then the write limiter, then the MCP endpoint with the
 // router as its dispatch root); a stub stands for the REST handlers, which need a database. A tool that runs a
 // mutating request must take the token of the principal the REST API would count, so its second call answers 429;
 // a tool that reads must never be limited. The MCP call itself takes no token, or nothing here would pass twice.
+// A tool that tools/list marks read-only and that runs a POST other than the resource list is counted like a write:
+// countedReads names them, and docs/configuration.md (the write rate) names the same tools.
 func TestMCPToolCallsPassTheWriteLimit(t *testing.T) {
 	const mainIssuer, adminIssuer = "https://auth.example.com/realms/main", "https://auth.example.com/realms/admin"
 	userPK, userSK := "pk"+strings.Repeat("a", 32), "sk"+strings.Repeat("b", 40)   // a customer's personal access token
@@ -121,14 +164,17 @@ func TestMCPToolCallsPassTheWriteLimit(t *testing.T) {
 	listRoute := regexp.MustCompile(`^/api/v1/project/[^/]+/resource$`)
 	sample := map[string]any{"string": "x1", "integer": 1, "boolean": true, "object": map[string]any{}, "array": []any{}}
 	total := 0
-	for _, c := range []struct{ name, bearer, principal string }{
-		{"a customer's token", userPK + "." + userSK, "u:" + mainIssuer + "|user-1"},
-		{"an admin key", adminPK + "." + adminSK, "k:" + adminPK},
+	for _, c := range []struct{ name, bearer, principal, countedReads string }{
+		{"a customer's token", userPK + "." + userSK, "u:" + mainIssuer + "|user-1", "get_kubeconfig get_sandbox_access " +
+			"get_sandbox_logs list_backups list_dns_records list_flavors list_public_images list_server_snapshots"},
+		{"an admin key", adminPK + "." + adminSK, "k:" + adminPK,
+			"get_sandbox_release_gates test_metrics_config test_object_store test_proxmox_connection"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var list struct {
 				Tools []struct {
 					Name        string
+					Annotations struct{ ReadOnlyHint bool }
 					InputSchema struct {
 						Required   []string
 						Properties map[string]struct {
@@ -141,6 +187,7 @@ func TestMCPToolCallsPassTheWriteLimit(t *testing.T) {
 			rpc(t, c.bearer, "tools/list", map[string]any{}, &list)
 			total += len(list.Tools)
 			reads, writes := 0, 0
+			var countedReads []string
 			for _, tool := range list.Tools {
 				args := map[string]any{}
 				for _, name := range tool.InputSchema.Required {
@@ -172,7 +219,13 @@ func TestMCPToolCallsPassTheWriteLimit(t *testing.T) {
 					}
 				} else if writes++; len(reached) != 1 || !strings.Contains(second, "HTTP 429") || !strings.Contains(second, "try again in 1 s") {
 					t.Errorf("%s (%s %s): a second write got past the limit: %v, %s", tool.Name, req.method, req.path, reached, second)
+				} else if tool.Annotations.ReadOnlyHint {
+					countedReads = append(countedReads, tool.Name)
 				}
+			}
+			slices.Sort(countedReads)
+			if got := strings.Join(countedReads, " "); got != c.countedReads {
+				t.Errorf("read-only tools that take a request of the bucket:\n got %s\nwant %s", got, c.countedReads)
 			}
 			if reads < 20 || writes < 20 {
 				t.Errorf("%d tools that read and %d that write: the loop proves too little", reads, writes)
