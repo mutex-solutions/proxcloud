@@ -82,6 +82,15 @@ A function's `status` is derived: `DEPLOYING` (a rollout is in progress), `READY
 `IDLE` (none is), `SUSPENDED`, `FAILED` (nothing healthy was ever deployed). A later deployment that fails
 leaves the function on the one that served, with `lastError` set.
 
+**While a rollout is in progress the function shows what serves.** The answer of an update or a rollback, and
+every read while the status is `DEPLOYING`, carry the image and configuration of the deployment that serves; the
+one being rolled out is the newest of `GET /functions/{fn}/deployments`. A function that has never served has no
+such deployment: it shows the configuration its create asked for. The portal looks at a rollout every 2 seconds,
+so a read every few seconds follows it, and a deployment whose instance is not ready within 120 seconds fails. A
+suspended function shows `instances: 0` from the moment its record says they are stopped, also while the cluster
+still counts the instances it is stopping. A suspend that answers an error before that has stopped nothing: the
+function shows the instances that still run, and are billed, until the reaper's next run stops them.
+
 **Defaults of a create:** port 8080, 250m CPU, 256 MiB, `maxInstances` 1, `minInstances` 0, the provider's idle
 time (300 s), `concurrency` 50. `maxInstances` is 1 unless the customer raises it, on purpose: whoever reaches a
 function's address keeps it awake, and with more instances allowed drives it to that many, and the project pays.
@@ -142,8 +151,10 @@ menu entry and the routes hide together.
   (`secretsSetAt`) and, of the credentials, the server, the user and when the password was set. Deployment
   records, the cloud row, audit events (which carry the function's id, name, image, deployment number and the
   NAMES of its secrets) and log lines hold no value. A request body that does not decode is answered "invalid
-  request body" and never quoted. `env` values are shown to those who may change the function; others see the
-  names.
+  request body" and never quoted. Two things are said without quoting it: an empty body is answered "the request
+  body is empty: send a JSON object", and a value of the wrong type names the route's own key that holds it, as
+  the route spells it ("`env`: invalid value"), never the value or the name of a variable or secret. `env` values
+  are shown to those who may change the function; others see the names.
 - **On the cluster** the values are in two plain Secrets per function (`<id>` and `<id>-registry`), owned by the
   Deployment. A Secret is not encrypted at rest by anything this product configures, and in a platform with its
   own sandbox cluster that cluster's datastore is on the platform cluster. A kubelet reads the Secrets of the pods
@@ -403,6 +414,11 @@ public endpoint or a hostname. A secret value and a registry password given to a
 conversation. The tool dispatch writes no log line of a call; the request it makes is logged like any API
 request (method and path), never its body.
 
+A rollout is followed with `get_function` every few seconds. `update_function` called with nothing to change
+sends no body and is answered `400` "the request body is empty: send a JSON object": the tool dispatch sends a
+body only when a body argument is given, for every tool. A `PATCH` with `{}` through REST, which is what the
+console sends when nothing changed, answers `200` and changes nothing.
+
 ## The record, the cloud row, and what billing reads
 
 - `functions`: one record per function (configuration, host, the sealed values, the deployment that serves and
@@ -483,6 +499,8 @@ switched the provider's block on.
 
 **Before a portal is rolled back to a release without functions, once functions exist:** switch the functions
 block of every sandbox provider off and wait until no function runs (one run of the reaper, 15 seconds; `GET`
-of a function shows `instances: 0`). The older portal has no reaper and no deploy sync: an instance left running
-would run without end, unbilled and unstopped, and a project that holds a `FUNCTION` row could not finish its
-deletion there. Roll forward again, switch the block on, and the functions run as before.
+of a function shows `instances: 0`). For a suspended function that `0` is its record, not the cluster's count:
+read its Deployment in the namespace `fn-<project>`, which is at 0 replicas when nothing runs. The older portal
+has no reaper and no deploy sync: an instance left running would run without end, unbilled and unstopped, and a
+project that holds a `FUNCTION` row could not finish its deletion there. Roll forward again, switch the block on,
+and the functions run as before.

@@ -336,8 +336,9 @@ its node group's `progress.attention`, never on `cluster.attention`**, so a clie
 attention" reads both (seen on a lab: a worker that could not join set `node_groups[0].progress.attention` after
 its 15 minutes, and the cluster had no `attention` key). Both fields are absent on a settled cluster. Attention is
 not a terminal state: it is computed again at every sync and goes away when the cluster recovers. It is evaluated
-only at a provider sync, so with the scheduler's 15-minute sync it can show up to one interval after the bound has
-passed, and on an install without the scheduler only when an operator starts a sync. The consoles show an amber **Needs attention**
+only at a provider sync, which a list of the project's clusters and a read of one cluster also run: with neither,
+and the scheduler's 15-minute sync, it can show up to one interval after the bound has passed, and on an install
+without the scheduler only when an operator starts a sync. The consoles show an amber **Needs attention**
 chip on the list and the cluster page, and read a cluster that needs attention once a minute instead of every 15 s.
 
 The source is what Cluster API and CAPMOX report on the management cluster: `Machine`
@@ -375,6 +376,20 @@ A machine that is being deleted (a scale-down, the old half of a rollout, a repl
 nor as a stall. Not covered: a control plane stuck in a later upgrade and a machine stuck in Deleting have no clock;
 ArgoCD sync errors are not read; the status sync does not read the MachineHealthChecks (the operator's Machines view
 does); the admin cluster list has no attention badge.
+
+**While a change of a node group runs.** `SET_NODE_GROUPS` writes the new groups to the cluster's Application before
+it answers, and `node_groups` is read from there: the next list of the clusters, or read of the one cluster, shows the
+new `count` and a new group at once, with `ready_replicas` behind it and, where the Machines can be read, a
+`progress`. That refresh is best effort: when the management cluster cannot be read, the cached row answers, as old
+as the last refresh or services sync, and the API log has the warning `kamaji: live cluster list refresh` (a provider
+whose configuration or kubeconfig does not load is skipped without that line). `cluster.status` does not say that
+the change runs: it is ArgoCD's, and ArgoCD calls a MachineDeployment healthy as soon as it has its Machines, so a
+scale-up or a new group can read READY while its nodes are still joining. A caller that waits for the change
+compares `ready_replicas` with `count` and waits for `progress` to go. A scale-down reads READY with the lower
+`count` at once, while Cluster API still drains and deletes the machines: nothing in the cluster's row says they are
+still there, and their server rows go at a later sync of the Proxmox provider, once the VMs are gone. A removed
+group leaves the row at once as well. The Application's sync policy prunes what the chart no longer renders; not
+verified: that the group's MachineDeployments and their workers are then removed, and when.
 
 **READY after a change of a node group.** On a production site (2026-11-18) the row read PROGRESSING for 1 min 46 s
 to 2 min 21 s after a node group had settled (ready = count, no `progress`), three times out of three. The portal
@@ -593,7 +608,7 @@ What the create path resolves (`internal/platform/project/cloud_kamaji_create.go
 | Workers' pool | the project's pool | they sync and bill as servers of their flavor (`fl-`, `sp-` tags) |
 | Version | the customer's pick, a key of `config.cluster.versions` | a provider with no version (how managed services registers it, before a node image is published) refuses every create: `400 cluster: this provider offers no Kubernetes version yet…`, before addresses are reserved or tokens minted. An `UPGRADE` to a version that is not a key of `config.cluster.versions` answers `400 version is not offered by this provider`, on a provider with no version too, and changes nothing |
 | Network | the customer's pick, one of the project's networks | the zone must have no DHCP server (EVPN, VLAN, or a `simple` zone without one). ProxCloud creates a `simple` zone with DHCP unless its config says `"dhcp": false` ([managed-services.md](managed-services.md#2-prerequisites)), so on a Proxmox provider whose default zone is a zone with DHCP a create answers `400 Worker nodes need a network without DHCP (an EVPN or VLAN zone, or a simple zone without a DHCP server)`; the managed-services Check reads the zone in Proxmox and warns about it (`tenant-network`). With shared workers (`cluster.shared`) no tenant network is used and this row does not apply |
-| Quota | the project's limits, like servers | every worker counts against `servers`, `vcpus`, `ramMb` and `diskGb`; a create or node group edit over them answers 409 and takes nothing |
+| Quota | the project's limits, like servers | every worker counts against `servers`, `vcpus`, `ramMb` and `diskGb`; a create or node group edit over them answers 409 and takes nothing. A node group edit asks for the new groups less the workers the cluster holds as servers at that moment (the servers named `<cluster id>-…` that do not carry the portal's creation stamp `pc-c-<unix>`, and their root disks, as the project's usage counts them), and never for less than the new groups less the replicas the cluster last reported. An edit to no more workers than the cluster holds as servers, and no more than the replicas the cluster last reported, asks for nothing. Both numbers hold the extra worker of a rolling replacement: while a node group replaces its workers (after an upgrade, for example) Cluster API holds one worker more than the group's count, and once that worker is a server and is in the replicas the cluster last reported, an edit to one more worker asks for nothing and can leave the project one worker over a limit. While the cluster's row is older than a scale-up it reports fewer replicas than the cluster holds as servers, and an edit then asks for the new groups less those replicas, an edit that changes nothing too, until the row is refreshed (up to 15 minutes). While a scale-up is still cloning, the workers that are no servers yet are asked for again: an edit then counts as its final total, a scale-down to more workers than are servers too, and it answers 409 when that total is over a limit. A server of the tenant's named like a worker makes no room when the portal created it; one whose row has no creation stamp is taken for a worker, and after a scale-down it can stand in for a worker that is gone until the cluster's row is refreshed (up to 15 minutes). The workers a removed node group left behind are named after the cluster's id too, and stand in the same way while they exist. The edits of two clusters of one project are not counted against each other: the workers one cluster has asked for are in no usage until they are servers. A node template must carry no `pc-c-` tag, or its workers do not count as the cluster's and an edit asks for them again; the templates of `images/k8s-node-template.sh` and of the template updates carry none |
 | Addresses | 16 for workers, 8 for tenant LoadBalancers, reserved from the top of the subnet | hence at most 15 workers: a rolling replacement needs a spare |
 | Credentials | `capmox@pve!<id>` (management side); no CSI token, block volumes use the CSI gateway's | minted at create, revoked after the delete cascade (with a `csi@pve!<id>` an older cluster may still hold) |
 | Bootstrap ISO store | the Proxmox provider's `config.isoStorage`, default `local` | must be node-local, see "Bootstrap ISOs" below |
@@ -695,10 +710,12 @@ What it does not do:
 - **Local volumes at scale-down.** Removing a group's last replica on a node leaves the PersistentVolumes on that
   node's storage behind: their pods cannot start elsewhere. The order above empties a node last, the console warns
   when a group is scaled below the number of hosts it runs on, and PersistentVolumes are not read.
-- **A node dropped from the image string is pruned at once.** The Application prunes, so that node's
-  MachineDeployment and its workers are deleted when the edit syncs, not surge-first; their replacements are being
-  built on other nodes at the same time. Room for them is checked before the edit is written. Publishing a version
-  on fewer nodes than the current one therefore moves workers at each cluster's next upgrade or node group edit.
+- **A node dropped from the image string gets no surge.** The chart no longer renders that node's MachineDeployment,
+  and the Application's sync policy prunes: the MachineDeployment and its workers are to be deleted when the edit
+  syncs, not surge-first, while their replacements are being built on other nodes. Not verified: that a
+  MachineDeployment the chart no longer renders, and its workers, are removed then. Room for the replacements is
+  checked before the edit is written. Publishing a version on fewer nodes than the current one therefore asks for
+  that move at each cluster's next upgrade or node group edit.
 - **Nodes whose storage has another name.** One storage name per cluster: a node where it is not active gets no
   replica.
 - **No capacity check** for a flavor changed in place (every worker of the group is replaced where it is) or for the

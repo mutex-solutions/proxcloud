@@ -38,7 +38,7 @@ Legend: **env** = environment variable, **file** = `application.yml` key, **helm
 | Log level | — | `logging.level.root` | through `api.applicationYml` | `INFO` | Root log level. |
 | CORS origins | `PROXCLOUD_CORS_ALLOWED_ORIGINS` | — | `api.corsAllowedOrigins` | the origins of the UI and admin self URLs | Extra browser origins allowed to call the API (comma list), on top of the two consoles. |
 | Request body cap | `PROXCLOUD_SERVER_MAX_BODY_BYTES` | — (env only) | through `api.extraEnv` | `1048576` (1 MiB) | The most a request body may hold on every route that has no cap of its own; `0` = no cap. A larger body is answered `413`. The routes with their own bound are listed below. |
-| Write rate | `PROXCLOUD_SERVER_WRITE_RATE_PER_MINUTE`, `PROXCLOUD_SERVER_WRITE_BURST` | — (env only) | through `api.extraEnv` | `600`, `300` | One principal's mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`) on one API pod: a bucket of `BURST` requests that refills at `RATE` a minute. Past it the answer is `429` with `Retry-After`. `RATE=0` = no limit. |
+| Write rate | `PROXCLOUD_SERVER_WRITE_RATE_PER_MINUTE`, `PROXCLOUD_SERVER_WRITE_BURST` | — (env only) | through `api.extraEnv` | `600`, `300` | One principal's mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`) on one API pod: a bucket of `BURST` requests that refills at `RATE` a minute. Past it the answer is `429` with `Retry-After`, and its message names the same seconds. `RATE=0` = no limit. |
 | Shutdown delay | `PROXCLOUD_SERVER_SHUTDOWN_DELAY` | — (env only) | `api.shutdown.delaySeconds` | `5s` | How long a stopping pod stays up, already not ready, before it stops taking connections. |
 | Shutdown grace | `PROXCLOUD_SERVER_SHUTDOWN_GRACE` | — (env only) | `api.shutdown.graceSeconds` | `16m` | How long a stopping pod lets the requests that run finish. A server create runs inside one request for up to 15 minutes. |
 
@@ -55,7 +55,21 @@ later that reads more than the cap has to be added to `bodyLimits` in `internal/
 The write rate is per principal (the authenticated user, personal access token owner or admin key), per API pod
 and in memory: with N pods a principal gets up to N times the rate. Requests the gate identifies nobody on (a
 payment callback, an invite link) are not limited here, and neither is the sandbox API (`/e2b`), which has its
-own quotas. It stops one runaway script from taking the API and the
+own quotas. Two requests are a `POST` and take nothing: a call of the MCP endpoint (`/mcp`), and the resource list
+(`POST /api/v1/project/{id}/resource`). The tool call inside an MCP call is counted as the API request it runs: a
+tool that reads with a `GET` or the resource list takes nothing, a tool that writes takes one request of the
+bucket.
+
+- The resource list changes nothing of the caller's, but it is not free for every type: a list of
+  `KUBERNETES_CLUSTER`, `DATABASE_CLUSTER` or `SANDBOX` reads the cluster and brings the project's cached rows up
+  to date on each call, before it answers. This limit does not bound that refresh, and nothing else does yet.
+- Every other `POST` is counted, also one that only reads. Twelve tools that `tools/list` marks read-only take a
+  request of the bucket. Eight are on an action route (`POST .../cloud/{resourceId}/action` or
+  `POST .../cloud/action`): `get_kubeconfig`, `get_sandbox_access`, `get_sandbox_logs`, `list_backups`,
+  `list_dns_records`, `list_server_snapshots`, `list_flavors` and `list_public_images`. Four are an operator's:
+  `get_sandbox_release_gates`, `test_metrics_config`, `test_object_store` and `test_proxmox_connection`.
+
+The limit stops one runaway script from taking the API and the
 Proxmox cluster behind it away from everyone else; it is not a meter. The defaults are far above what a console
 session or the SDKs send.
 

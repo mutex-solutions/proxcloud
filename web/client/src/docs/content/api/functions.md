@@ -80,6 +80,8 @@ Where functions are not offered, every route that creates or changes something a
 - `maxInstances`: `1` unless the request sets it. `concurrency` is the number of requests in flight one instance is meant to take: a scaling target, not a limit.
 - `status`: `DEPLOYING`, `READY`, `IDLE`, `SUSPENDED` or `FAILED`. `reason`, on a single-function read, says what an unfinished rollout is waiting for.
 - `lastError`: why the newest deployment failed. It is one of a fixed set of sentences, never the registry's or the cluster's own text.
+- While `status` is `DEPLOYING` after an update or a rollback, the object still shows the image and configuration that are serving. The deployment being rolled out is the first entry of `GET …/deployments`. A function that has never served shows what its create asked for.
+- `instances`: the instances that are ready now. A suspended function shows `0`, also while its instances are shutting down. A suspend that answered an error may have stopped nothing: the function then shows the instances that still run, until the platform stops them.
 
 ### Secrets
 
@@ -91,7 +93,7 @@ Secrets are write-only. A request carries `secrets`, an object merged into what 
 
 No route returns a value: the function object lists `secretNames` and `secretsSetAt` only. A secret is given to the function as an environment variable; a name cannot be both in `env` and a secret, and `PORT` cannot be a secret. A change of secrets rolls out a new deployment. Secrets are not versioned: a rollback runs with the current ones.
 
-A request body that cannot be read is refused without being echoed, because it may hold a secret. Audit records carry secret names, never values.
+A request body that cannot be read is refused without being echoed, because it may hold a secret. A value of the wrong type is answered with the route's own name of the field that holds it, such as `env: invalid value`, and never with the value or with the name of a variable or secret. Audit records carry secret names, never values.
 
 ### Private registry
 
@@ -101,7 +103,7 @@ The credentials must be for the registry of the image. A request that changes th
 
 ## Create
 
-`POST /project/{id}/functions` takes `name` and `image`, and optionally `port` (8080), `cpuMillis` (250), `memoryMi` (256), `env`, `secrets`, `registryAuth`, `idleSeconds`, `minInstances` (0), `maxInstances` (1) and `concurrency`. It answers the function object with `status` `DEPLOYING`; poll the function until the status changes.
+`POST /project/{id}/functions` takes `name` and `image`, and optionally `port` (8080), `cpuMillis` (250), `memoryMi` (256), `env`, `secrets`, `registryAuth`, `idleSeconds`, `minInstances` (0), `maxInstances` (1) and `concurrency`. It answers the function object with `status` `DEPLOYING`; poll the function until the status changes. Every few seconds is often enough: the platform looks at a rollout every 2 seconds. A deployment that cannot start is `FAILED` after about two minutes; until then `reason` says what it is waiting for.
 
 ## Update
 
@@ -152,7 +154,7 @@ All functions of all projects share one parent domain. Do not set cookies with t
 
 | HTTP | When |
 |---|---|
-| 400 | An invalid field, a renamed function, a rollback target that is not `SUPERSEDED`, an unknown action, a name that is both an environment variable and a secret, registry credentials for another registry than the image |
+| 400 | An invalid field, a value of the wrong type (`<field>: invalid value`), an empty body, a renamed function, a rollback target that is not `SUPERSEDED`, an unknown action, a name that is both an environment variable and a secret, registry credentials for another registry than the image |
 | 400 | `exposure: "public"`, `gpu`, a hostname of your own or a source to build from: not offered |
 | 403 | No permission on the project; functions are not offered here (create, update, rollback and the actions); the project or its billing profile cannot be billed |
 | 404 | An unknown function or deployment, or another project's |

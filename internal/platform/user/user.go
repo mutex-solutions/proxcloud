@@ -31,7 +31,7 @@ type User struct {
 	LastName         string         `json:"lastName,omitempty"`
 	Email            string         `json:"email,omitempty"`
 	EmailConfirmedAt *time.Time     `json:"emailConfirmedAt,omitempty"`
-	SSOAlias         string         `json:"ssoAlias,omitempty"` // the org IdP this person belongs to; no other IdP may reach this account
+	SSOAlias         string         `json:"ssoAlias,omitempty"` // the org IdP this person belongs to; no other IdP may reach this account. Read it through OrgAlias
 	Tags             []string       `json:"tags,omitempty"`
 	Identities       []Identity     `json:"identities,omitempty"`
 	Metadata         map[string]any `json:"metadata,omitempty"`
@@ -83,7 +83,22 @@ type Claims struct {
 	GivenName     string
 	FamilyName    string
 	Issuer        string
-	IdP           string // alias of the org IdP the session came through
+	IdP           string // alias of the identity provider the session came through, an organization's or the realm's
+}
+
+// OrgIdPPrefix starts every alias ProxCloud issues for an organization's identity provider
+// (internal/platform/sso). The namespace is the product's: an identity provider the operator adds
+// to the realm for everybody must not use it, and is never taken for one that does.
+const OrgIdPPrefix = "org-"
+
+// OrgAlias returns the alias when it is an organization's, else "". Only an organization's provider
+// binds an account (SSOAlias): a provider of the realm belongs to nobody, so its alias is never
+// stored, and a row where an older version stored one reads as not bound.
+func OrgAlias(alias string) string {
+	if strings.HasPrefix(alias, OrgIdPPrefix) {
+		return alias
+	}
+	return ""
 }
 
 // Repo provides persistence operations for User documents in the `users` collection.
@@ -179,6 +194,7 @@ func (r *Repo) FromClaims(ctx context.Context, c Claims) (*User, error) {
 		return nil, err
 	}
 	now := time.Now().UTC()
+	bind := OrgAlias(c.IdP)
 	if existing == nil {
 		u := &User{
 			Sub:          c.Sub,
@@ -187,7 +203,7 @@ func (r *Repo) FromClaims(ctx context.Context, c Claims) (*User, error) {
 			LastName:     c.FamilyName,
 			ModelVersion: 1,
 			Identities:   []Identity{{Sub: c.Sub, Issuer: c.Issuer}},
-			SSOAlias:     c.IdP,
+			SSOAlias:     bind,
 			CreatedAt:    &now,
 			UpdatedAt:    &now,
 		}
@@ -228,9 +244,9 @@ func (r *Repo) FromClaims(ctx context.Context, c Claims) (*User, error) {
 			existing.EmailConfirmedAt = nil
 		}
 	}
-	if c.IdP != "" && existing.SSOAlias == "" {
-		set["ssoAlias"] = c.IdP
-		existing.SSOAlias = c.IdP
+	if bind != "" && OrgAlias(existing.SSOAlias) == "" {
+		set["ssoAlias"] = bind
+		existing.SSOAlias = bind
 	}
 	if c.GivenName != "" && c.GivenName != existing.FirstName {
 		set["firstName"] = c.GivenName

@@ -38,7 +38,7 @@ Once your billing details are saved and either a deposit or a card is on file, y
 
 The strip at the top of **Billing** is always your source of truth for where you stand, whichever tab is open:
 
-- **Balance** — money you've deposited, waiting to cover bills.
+- **Balance** — your credit minus what your unpaid bills still ask for. It can read below zero: [How metering and billing work](/docs/concepts/billing-and-metering) says what a negative balance means.
 - **Account credit** and **Promotional credit** — credits the operator granted you or that you redeemed with a promo code, shown under the balance. The **Funds** tab has a **Promo code** box for redeeming one.
 - The **month so far**, the **month-end estimate** and **days of credit left** — what every project on the billing profile has cost this month, where the month is heading if nothing changes, and roughly how long the balance lasts at today's rate.
 

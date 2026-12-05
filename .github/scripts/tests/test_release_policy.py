@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Data-only release policy, installer version floor and app release contract tests.
+"""Release policy, release line, installer version floor and app release contract tests.
 
-Uses the installer lane's existing Python/PyYAML; no subprocesses, publication,
-package installation, registry probes, Ansible execution or cluster access.
+Uses the installer lane's existing Python/PyYAML; no publication, package installation, registry probes, Ansible
+execution or cluster access. The release line checks run git in temporary repositories.
 """
 import contextlib
 import copy
@@ -10,9 +10,10 @@ import importlib.util
 import io
 from pathlib import Path
 import re
+import subprocess
+import tempfile
 import unittest
 from unittest import mock
-import urllib.parse
 
 import yaml
 
@@ -35,31 +36,29 @@ def read_yaml(relative_path):
     return yaml.safe_load((ROOT / relative_path).read_text(encoding="utf-8"))
 
 
-def nightly_run(conclusion="failure", attempt=1, run_id=4711, event="schedule", created="2026-12-04T19:41:00Z",
-                branch="main"):
+LINE, SHA = "release/v0.14", "a" * 40
+BY_HAND = ("/repos/o/r/actions/workflows/test.yml/runs?branch=release%2Fv0.14&event=workflow_dispatch"
+           "&status=completed&head_sha=" + SHA + "&per_page=100")
+
+
+def nightly_run(conclusion="failure", attempt=1, run_id=4711, event="workflow_dispatch",
+                created="2026-12-04T19:41:00Z", branch=LINE, sha=SHA):
     return {"id": run_id, "conclusion": conclusion, "run_attempt": attempt, "created_at": created, "event": event,
-            "head_branch": branch, "html_url": "https://github.com/o/r/actions/runs/%d" % run_id}
+            "head_branch": branch, "head_sha": sha, "html_url": "https://github.com/o/r/actions/runs/%d" % run_id}
 
 
-RUNS = "/repos/o/r/actions/workflows/test.yml/runs?branch=main&event=%s&status=completed&per_page=%d"
-SCHEDULED, BY_HAND = RUNS % ("schedule", 1), RUNS % ("workflow_dispatch", 100)
-SINCE = "&created=%3E%3D"  # created>=, URL-encoded
-
-
-def runs_by_event(schedule=(), dispatch=(), comments=(), total=None):
-    """get(path) as the API answers: the newest of `schedule`, the runs of `dispatch` created at or after the bound
-    of the query (every one without a bound), total_count (`total` when given), and the comments on other paths."""
+def answers(runs=(), comments=(), total=None):
+    """get(path) as the API answers: `runs` for the one query of the gate, the comments on the other paths."""
     def get(path):
-        if path == SCHEDULED:
-            return {"workflow_runs": list(schedule)[:1]}
-        if path.startswith(BY_HAND):
-            bound = path[len(BY_HAND):]
-            assert bound == "" or bound.startswith(SINCE), path
-            bound = urllib.parse.unquote(bound[len(SINCE):])
-            runs = [run for run in dispatch if run["created_at"] >= bound]
-            return {"total_count": len(runs) if total is None else total, "workflow_runs": runs}
+        if path == BY_HAND:
+            return {"total_count": len(runs) if total is None else total, "workflow_runs": list(runs)}
+        assert path.startswith("/repos/o/r/issues/comments?"), path
         return list(comments)
     return get
+
+
+def judge(runs=(), comments=(), total=None):
+    return policy.check_nightly("o/r", answers(runs, comments, total), LINE, SHA)
 
 
 def comment(body, association="MEMBER", user_type="User"):
@@ -67,78 +66,60 @@ def comment(body, association="MEMBER", user_type="User"):
 
 
 class NightlyGateTests(unittest.TestCase):
-    def test_a_green_first_attempt_passes_without_reading_comments(self):
-        for runs, by_hand in (({"schedule": [nightly_run("success")]}, BY_HAND + SINCE + "2026-12-04T19%3A41%3A00Z"),
-                              ({"dispatch": [nightly_run("success", event="workflow_dispatch")]}, BY_HAND)):
-            with self.subTest(runs=runs):
-                get = mock.Mock(side_effect=runs_by_event(**runs))
-                self.assertIsNone(policy.check_nightly("o/r", get))
-                # The runs by hand since the newest scheduled run (all without one), on one page of 100.
-                self.assertEqual([call.args[0] for call in get.call_args_list], [SCHEDULED, by_hand])
+    def test_a_green_first_attempt_at_the_tagged_commit_passes_without_reading_comments(self):
+        get = mock.Mock(side_effect=answers([nightly_run("success")]))
+        self.assertIsNone(policy.check_nightly("o/r", get, LINE, SHA))
+        # One query: the runs started by hand on the line of the tag, at the tagged commit, on one page of 100.
+        self.assertEqual([call.args[0] for call in get.call_args_list], [BY_HAND])
+        self.assertEqual([policy.release_line(tag) for tag in ("v0.14.0", "v0.14.1-rc.1", "v0.14.12", "v1.2.3")],
+                         [LINE, LINE, LINE, "release/v1.2"])
 
-    def test_a_run_by_hand_never_clears_a_red_run(self):
-        red_night = nightly_run("failure", created="2026-12-03T19:41:07Z")
-        green_by_hand = nightly_run("success", run_id=4800, event="workflow_dispatch", created="2026-12-04T01:02:03Z")
-        why = policy.check_nightly("o/r", runs_by_event([red_night], [green_by_hand]))
-        self.assertIn("runs/4711 is failure", why)
-        self.assertIn("triage-verdict: 4711 ", why)
-        night_verdict = comment("triage-verdict: 4711 test defect, fixed in #700")
-        self.assertIsNone(policy.check_nightly("o/r", runs_by_event([red_night], [green_by_hand], [night_verdict])))
-        # With no scheduled run, every run by hand counts: a green one after a red one does not clear it.
-        red_by_hand = nightly_run("failure", run_id=4800, event="workflow_dispatch", created="2026-12-04T01:02:03Z")
-        green_later = nightly_run("success", run_id=4900, event="workflow_dispatch", created="2026-12-04T06:00:00Z")
-        why = policy.check_nightly("o/r", runs_by_event(dispatch=[green_later, red_by_hand]))
+    def test_no_run_at_the_tagged_commit_refuses(self):
+        why = judge()
+        self.assertIn("no nightly run", why)
+        self.assertIn("gh workflow run test.yml --ref release/v0.14", why)
+        with self.assertRaises(ValueError):  # no commit read from the checkout: nothing is asked, nothing passes
+            policy.check_nightly("o/r", answers([nightly_run("success", sha="")]), LINE, "")
+
+    def test_a_run_of_main_of_another_commit_or_of_another_event_never_counts(self):
+        # The query asks for the line, the event and the commit; a run the API returns anyway is not read. A green
+        # run of main does not clear a tag of a line, whatever started it.
+        red = nightly_run("failure")
+        for branch, event, sha in (("main", "workflow_dispatch", SHA), ("main", "schedule", SHA),
+                                   ("release/v0.13", "workflow_dispatch", SHA), ("v0.14.1", "workflow_dispatch", SHA),
+                                   (LINE, "workflow_dispatch", "b" * 40), (LINE, "push", SHA),
+                                   (LINE, "schedule", SHA), (LINE, "pull_request", SHA)):
+            stray = nightly_run("success", run_id=4800, event=event, branch=branch, sha=sha)
+            with self.subTest(branch=branch, event=event, sha=sha[:1]):
+                self.assertIn("no nightly run", judge([stray]))
+                self.assertIn("runs/4711 is failure", judge([stray, red]))
+
+    def test_another_run_at_the_same_commit_never_clears_a_red_one(self):
+        red = nightly_run("failure", run_id=4800, created="2026-12-04T01:02:03Z")
+        green_later = nightly_run("success", run_id=4900, created="2026-12-04T06:00:00Z")
+        why = judge([green_later, red])
         self.assertIn("runs/4800 is failure", why)
+        self.assertIn("triage-verdict: 4800 ", why)
         verdict = comment("triage-verdict: 4800 mirror: the package step failed three times, no test ran")
-        self.assertIsNone(policy.check_nightly("o/r", runs_by_event(dispatch=[green_later, red_by_hand],
-                                                                    comments=[verdict])))
-
-    def test_a_newer_scheduled_run_clears_a_red_run(self):
-        green_night = nightly_run("success", created="2026-12-04T19:41:07Z")
-        red_by_hand = nightly_run("failure", run_id=4800, event="workflow_dispatch", created="2026-12-04T01:02:03Z")
-        self.assertIsNone(policy.check_nightly("o/r", runs_by_event([green_night], [red_by_hand])))
-        # A red run by hand after the night refuses the tag, as a red night does, until a verdict names it.
-        red_later = nightly_run("failure", run_id=4900, event="workflow_dispatch", created="2026-12-04T21:00:00Z")
-        why = policy.check_nightly("o/r", runs_by_event([green_night], [red_by_hand, red_later]))
-        self.assertIn("runs/4900 is failure", why)
-        self.assertNotIn("4800", why)
-        verdict = comment("triage-verdict: 4900 mirror: the package step failed three times, no test ran")
-        self.assertIsNone(policy.check_nightly("o/r", runs_by_event([green_night], [red_later], [verdict])))
+        self.assertIsNone(judge([green_later, red], [verdict]))
 
     def test_every_red_run_judged_needs_its_own_verdict(self):
-        red_night = nightly_run("failure", created="2026-12-03T19:41:07Z")
-        red_by_hand = nightly_run("failure", run_id=4800, event="workflow_dispatch", created="2026-12-04T01:02:03Z")
-        night_verdict = comment("triage-verdict: 4711 test defect, fixed in #700")
-        get = mock.Mock(side_effect=runs_by_event([red_night], [red_by_hand], [night_verdict]))
-        why = policy.check_nightly("o/r", get)
+        older = nightly_run("failure", created="2026-12-03T19:41:07Z")
+        newer = nightly_run("failure", run_id=4800, created="2026-12-04T01:02:03Z")
+        first = comment("triage-verdict: 4711 test defect, fixed in #700")
+        get = mock.Mock(side_effect=answers([newer, older], [first]))
+        why = policy.check_nightly("o/r", get, LINE, SHA)
         self.assertIn("runs/4800 is failure", why)
         self.assertNotIn("runs/4711", why)
         # The comments are read since the oldest red run.
-        self.assertEqual(get.call_args_list[2].args[0],
+        self.assertEqual(get.call_args_list[1].args[0],
                          "/repos/o/r/issues/comments?since=2026-12-03T19%3A41%3A07Z&per_page=100&page=1")
-        both = [night_verdict, comment("triage-verdict: 4800 the same test defect")]
-        self.assertIsNone(policy.check_nightly("o/r", runs_by_event([red_night], [red_by_hand], both)))
+        self.assertIsNone(judge([newer, older], [first, comment("triage-verdict: 4800 the same test defect")]))
 
-    def test_more_runs_by_hand_than_one_page_refuses(self):
-        green_night = nightly_run("success", created="2026-12-04T19:41:07Z")
-        green_by_hand = nightly_run("success", run_id=4800, event="workflow_dispatch", created="2026-12-04T21:00:00Z")
-        for schedule in ([green_night], []):
-            with self.subTest(scheduled=bool(schedule)):
-                why = policy.check_nightly("o/r", runs_by_event(schedule, [green_by_hand], total=101))
-                self.assertIn("101 completed runs", why)
-                self.assertIsNone(policy.check_nightly("o/r", runs_by_event(schedule, [green_by_hand], total=1)))
-
-    def test_a_run_of_another_branch_or_event_never_counts(self):
-        # The queries ask for main and the event; a run the API returns anyway is not read.
-        red_night = nightly_run("failure", created="2026-12-03T19:41:07Z")
-        for branch, event in (("fix/nightly", "workflow_dispatch"), ("v0.14.0-rc.1", "workflow_dispatch"),
-                              ("main", "push"), ("main", "pull_request"), ("main", "schedule")):
-            stray = nightly_run("success", run_id=4800, event=event, branch=branch, created="2026-12-04T01:00:00Z")
-            with self.subTest(branch=branch, event=event):
-                if event != "schedule":  # a schedule run in the answer of the workflow_dispatch query
-                    self.assertIn("no nightly run", policy.check_nightly("o/r", runs_by_event([stray])))
-                self.assertIn("no nightly run", policy.check_nightly("o/r", runs_by_event(dispatch=[stray])))
-                self.assertIn("runs/4711 is failure", policy.check_nightly("o/r", runs_by_event([red_night], [stray])))
+    def test_more_runs_than_one_page_refuses(self):
+        green = nightly_run("success")
+        self.assertIn("101 completed runs", judge([green], total=101))
+        self.assertIsNone(judge([green], total=1))
 
     def test_a_red_or_rerun_night_needs_a_verdict_that_names_it(self):
         verdict = "triage-verdict: 4711 mirror: the package step failed three times, no test ran"
@@ -146,6 +127,7 @@ class NightlyGateTests(unittest.TestCase):
                     nightly_run("success", attempt=2)):  # a rerun that turned green is not a verdict
             with self.subTest(conclusion=run["conclusion"], attempt=run["run_attempt"]):
                 self.assertIn("no triage verdict names it", policy.nightly_verdict(run, []))
+                self.assertIn("no triage verdict names it", judge([run]))
                 self.assertIsNone(policy.nightly_verdict(run, [comment("Looked at it.\n" + verdict)]))
         run = nightly_run()
         for refused in (comment(verdict, association="CONTRIBUTOR"), comment(verdict, association="NONE"),
@@ -157,7 +139,6 @@ class NightlyGateTests(unittest.TestCase):
                         comment("triage-verdict: 47110 a longer id")):
             with self.subTest(body=refused["body"], who=refused["author_association"]):
                 self.assertIsNotNone(policy.nightly_verdict(run, [refused]))
-        self.assertIn("gh workflow run test.yml --ref main", policy.nightly_verdict(None, []))
 
     def test_comments_are_read_since_the_run_on_every_page(self):
         pages = {1: [comment("x")] * 100, 2: [comment("triage-verdict: 4711 test defect, fixed in #700")]}
@@ -166,27 +147,186 @@ class NightlyGateTests(unittest.TestCase):
         def get(path):
             calls.append(path)
             if "/actions/" in path:
-                return runs_by_event([nightly_run()])(path)
+                return answers([nightly_run()])(path)
             return pages[int(path.rsplit("page=", 1)[1])]
 
-        self.assertIsNone(policy.check_nightly("o/r", get))
-        self.assertEqual(calls[2:], ["/repos/o/r/issues/comments?since=2026-12-04T19%3A41%3A00Z&per_page=100&page=1",
+        self.assertIsNone(policy.check_nightly("o/r", get, LINE, SHA))
+        self.assertEqual(calls[1:], ["/repos/o/r/issues/comments?since=2026-12-04T19%3A41%3A00Z&per_page=100&page=1",
                                      "/repos/o/r/issues/comments?since=2026-12-04T19%3A41%3A00Z&per_page=100&page=2"])
-        self.assertIn("no nightly run", policy.check_nightly("o/r", runs_by_event()))
 
-    def test_main_fails_closed(self):
+    def test_main_takes_the_line_from_the_tag_and_the_commit_from_the_checkout_and_fails_closed(self):
+        def run(env, **patches):
+            with contextlib.ExitStack() as stack:
+                for name, value in patches.items():
+                    stack.enter_context(mock.patch.object(policy, name, value))
+                stack.enter_context(mock.patch.object(policy.sys, "argv", ["release_policy.py", "nightly"]))
+                stack.enter_context(mock.patch.dict(policy.os.environ, env, clear=True))
+                stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                err = stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+                return policy.main(), err.getvalue()
+
+        env = {"GITHUB_REPOSITORY": "o/r", "GITHUB_REF_NAME": "v0.14.1-rc.1", "GH_TOKEN": "t"}
         for result, code in ((None, 0), ("red", 1)):
-            with mock.patch.object(policy, "check_nightly", return_value=result), \
-                    mock.patch.object(policy.sys, "argv", ["release_policy.py", "nightly"]), \
-                    mock.patch.dict(policy.os.environ, {"GITHUB_REPOSITORY": "o/r"}), \
+            check = mock.Mock(return_value=result)
+            self.assertEqual(run(env, check_nightly=check, head_commit=lambda: SHA)[0], code)
+            self.assertEqual(check.call_args.args, ("o/r", policy.github_get, LINE, SHA))
+        code, err = run(env, github_get=mock.Mock(side_effect=OSError("network")), head_commit=lambda: SHA)
+        self.assertEqual(code, 1)
+        self.assertIn("could not run (OSError)", err)
+        # No tag, a tag that is no release tag, a branch name: no line to judge, and nothing of the name is echoed.
+        for ref in ("", "main", "release/v0.14", "v0.14.1\n::notice::injected"):
+            get = mock.Mock()
+            code, err = run({**env, "GITHUB_REF_NAME": ref}, github_get=get, head_commit=lambda: SHA)
+            self.assertEqual((code, get.called), (1, False), ref)
+            self.assertNotIn("::notice::", err)
+
+
+def git(root, *args):
+    return subprocess.run(("git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c",
+                           "commit.gpgsign=false") + args, cwd=root, check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+class LineRepository(unittest.TestCase):
+    """A temporary repository: v0.14.0 on main, release/v0.14 cut at it, then one commit on main (0.15.0-dev).
+    `origin/*` are the local branches, as a checkout with the full history has them."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        git(self.root, "init", "--quiet", "-b", "main")
+        self.commit("0.14.0")
+        git(self.root, "branch", "release/v0.14")
+        self.commit("0.15.0-dev")
+        self.publish()
+
+    def commit(self, release=None, name="code.txt"):
+        """One commit on the current branch: the BOM at `release`, or one more line in the file `name`."""
+        if release:
+            bom = self.root / policy.BOM
+            bom.parent.mkdir(parents=True, exist_ok=True)
+            text = (ROOT / policy.BOM).read_text(encoding="utf-8")  # the real BOM with another release line
+            bom.write_text(re.sub(r"(?m)^release:\s*\S+", "release: " + release, text, count=1), encoding="utf-8")
+        else:
+            with open(self.root / name, "a", encoding="utf-8") as handle:
+                handle.write("line\n")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "--quiet", "-m", release or name)
+        return git(self.root, "rev-parse", "HEAD")
+
+    def switch(self, branch, start=None):
+        git(self.root, "switch", "--quiet", *(("-c", branch, start) if start else (branch,)))
+
+    def publish(self):
+        git(self.root, "fetch", "--quiet", ".", "+refs/heads/*:refs/remotes/origin/*")
+
+
+class TagOnItsLineTests(LineRepository):
+    def test_a_tag_on_its_line_that_names_the_boms_release_passes(self):
+        self.switch("release/v0.14")
+        self.assertIsNone(policy.check_line("v0.14.0", self.root))  # the cut: the commit is on main too
+        self.commit("0.14.1-rc.1")
+        self.publish()
+        self.assertIsNone(policy.check_line("v0.14.1-rc.1", self.root))
+        self.commit("0.14.1")
+        self.publish()
+        self.assertIsNone(policy.check_line("v0.14.1", self.root))
+
+    def test_a_tag_on_a_commit_that_is_not_on_its_line_is_refused(self):
+        self.commit("0.14.1")  # on main, with the BOM a v0.14.1 would need
+        self.publish()
+        self.assertIn("is not on origin/release/v0.14", policy.check_line("v0.14.1", self.root))
+        # A branch made from the line that was never merged into it, and a commit the line's remote does not hold.
+        self.switch("fix/x", "release/v0.14")
+        self.commit("0.14.1")
+        self.publish()
+        self.assertIn("is not on origin/release/v0.14", policy.check_line("v0.14.1", self.root))
+        self.switch("release/v0.14")
+        self.commit("0.14.1")
+        self.assertIn("is not on origin/release/v0.14", policy.check_line("v0.14.1", self.root))  # not pushed
+        self.publish()
+        self.assertIsNone(policy.check_line("v0.14.1", self.root))
+        # The line of another minor: a v0.15.0 on release/v0.14 has no line, and main is not one.
+        git(self.root, "switch", "--quiet", "main")
+        self.assertIn("is not on origin/release/v0.15", policy.check_line("v0.15.0", self.root))
+
+    def test_a_tag_whose_version_is_not_the_boms_is_refused(self):
+        self.switch("release/v0.14")
+        self.commit("0.14.1-rc.1")
+        self.publish()
+        for tag in ("v0.14.1", "v0.14.1-rc.2", "v0.14.0", "v0.14.2"):
+            with self.subTest(tag=tag):
+                self.assertIn("the BOM of the tagged commit is release 0.14.1-rc.1", policy.check_line(tag, self.root))
+        self.commit("0.14.1-dev")
+        self.publish()
+        self.assertIn("is release 0.14.1-dev", policy.check_line("v0.14.1", self.root))
+        with self.assertRaises(ValueError):
+            policy.check_line("release/v0.14", self.root)
+
+    def test_main_refuses_and_fails_closed(self):
+        for result, error, code in ((None, None, 0), ("not on its line", None, 1), (None, OSError("git"), 1)):
+            with mock.patch.object(policy, "check_line", return_value=result, side_effect=error) as check, \
+                    mock.patch.object(policy.sys, "argv", ["release_policy.py", "line"]), \
+                    mock.patch.dict(policy.os.environ, {"GITHUB_REF_NAME": "v0.14.1"}, clear=True), \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(policy.main(), code)
-        with mock.patch.object(policy, "github_get", side_effect=OSError("network")), \
-                mock.patch.object(policy.sys, "argv", ["release_policy.py", "nightly"]), \
-                mock.patch.dict(policy.os.environ, {"GITHUB_REPOSITORY": "o/r", "GH_TOKEN": "t"}), \
-                contextlib.redirect_stderr(io.StringIO()) as err:
-            self.assertEqual(policy.main(), 1)
-        self.assertIn("could not be read", err.getvalue())
+                check.assert_called_once_with("v0.14.1")
+
+
+class BaseCheckTests(LineRepository):
+    def check(self, branch, base="release/v0.14"):
+        return policy.check_base(base, git(self.root, "rev-parse", base), git(self.root, "rev-parse", branch),
+                                 self.root)
+
+    def test_the_five_cases_of_a_pull_request_into_a_line(self):
+        self.switch("fix/from-line", "release/v0.14")
+        self.commit()
+        self.assertIsNone(self.check("fix/from-line"))                       # 1. a branch made from the line
+        self.switch("fix/from-main", "main")
+        self.commit()
+        self.assertIn("commits of main", self.check("fix/from-main"))        # 2. made from main after the cut
+        self.switch("fix/merged-main", "fix/from-line")
+        git(self.root, "merge", "--quiet", "--no-edit", "main")
+        self.assertIn("commits of main", self.check("fix/merged-main"))      # 3. from the line, main merged in
+        git(self.root, "switch", "--quiet", "main")
+        late = self.commit(name="late.txt")
+        self.publish()
+        self.switch("pick/late", "release/v0.14")
+        git(self.root, "cherry-pick", "-x", late)
+        self.assertIsNone(self.check("pick/late"))                           # 4. a pick, on a branch from the line
+        git(self.root, "rebase", "--quiet", "--onto", "release/v0.14", "main", "fix/from-main")
+        self.assertIsNone(self.check("fix/from-main"))                       # 5. case 2 after git rebase --onto
+
+    def test_after_a_forward_merge_the_line_still_takes_its_own_branches_only(self):
+        self.switch("release/v0.14")
+        self.commit(name="fix.txt")
+        git(self.root, "switch", "--quiet", "main")
+        git(self.root, "merge", "--quiet", "--no-ff", "--no-edit", "release/v0.14")
+        self.publish()
+        self.switch("fix/next", "release/v0.14")
+        self.commit(name="fix.txt")
+        self.assertIsNone(self.check("fix/next"))
+        self.switch("fix/from-main", "main")
+        self.commit()
+        self.assertIn("commits of main", self.check("fix/from-main"))
+
+    def test_only_a_pull_request_into_a_line_is_judged_and_a_missing_commit_fails_closed(self):
+        self.switch("feat/x", "main")
+        self.commit()
+        self.assertIsNone(self.check("feat/x", base="main"))
+        self.assertIsNone(policy.check_base("", "", "", self.root))  # a push, a nightly run, a merge queue run
+        for base, head in (("", "a" * 40), ("a" * 40, ""), ("--all", "a" * 40)):
+            with self.assertRaises(ValueError):
+                policy.check_base("release/v0.14", base, head, self.root)
+        line = git(self.root, "rev-parse", "release/v0.14")
+        self.assertIn("no merge base", policy.check_base("release/v0.14", line, "a" * 40, self.root))  # unknown head
+        env = {"BASE_REF": "release/v0.14", "BASE_SHA": line, "HEAD_SHA": ""}
+        for env, code in ((env, 1), ({}, 0), ({"BASE_REF": "main"}, 0)):
+            with mock.patch.object(policy.sys, "argv", ["release_policy.py", "base"]), \
+                    mock.patch.dict(policy.os.environ, env, clear=True), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(policy.main(), code)
 
 
 class ReleasePolicyTests(unittest.TestCase):
@@ -420,6 +560,23 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertLess(steps.index(chart_step), steps.index(next(s for s in steps if s.get("name") == "ghcr login")))
         for name in ("actions", "issues", "pull-requests"):
             self.assertEqual(publish["publish"]["permissions"][name], "read")
+
+    def test_a_tag_is_judged_on_its_release_line_before_any_build(self):
+        # The same two jobs first ask whether the tagged commit is on release/vX.Y and the BOM names the tag's
+        # version: with the full history (origin's branches), before a registry is asked and before any login.
+        line = "python3 .github/scripts/release_policy.py line"
+        gate = read_yaml(".github/workflows/docker.yml")["jobs"]["bom-verify"]["steps"]
+        step = next(s for s in gate if s.get("run") == line)
+        self.assertEqual(step["if"], "github.ref_type == 'tag'")
+        publish = read_yaml(".github/workflows/helm.yml")["jobs"]["publish"]["steps"]
+        chart_step = next(s for s in publish if s.get("run") == line)
+        self.assertNotIn("if", chart_step)
+        for steps, mine in ((gate, step), (publish, chart_step)):
+            self.assertEqual(steps[0]["uses"].split("@")[0], "actions/checkout")
+            self.assertEqual(steps[0]["with"]["fetch-depth"], 0)
+            for later in steps:
+                if "bom_verify.py --release" in later.get("run", "") or "login" in str(later):
+                    self.assertLess(steps.index(mine), steps.index(later))
 
     def test_release_job_uses_validated_environment_and_array_flags(self):
         workflow = read_yaml(".github/workflows/docker.yml")

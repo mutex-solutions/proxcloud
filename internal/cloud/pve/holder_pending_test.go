@@ -81,7 +81,18 @@ func TestProtectionConfigUnknownStopsRetirementBeforeHAAndDelete(t *testing.T) {
 		t.Fatalf("pending=%v later destructive=%d", m.pending, destructive)
 	}
 }
-func TestFencedRetirementWithAlreadyAbsentHA(t *testing.T) {
+func TestFencedRetirementWithAlreadyAbsentHA(t *testing.T) { fencedRetirement(t, nil) }
+
+// The retire production runs (it sets HolderOperations) for a server whose create has answered: the cluster's list
+// still shows the build name, the node has the tenant's.
+func TestFencedRetirementWhileTheListShowsTheBuildName(t *testing.T) {
+	fencedRetirement(t, fakeRoutes{
+		"GET /api2/json/cluster/resources":                  say(`{"data":[{"id":"qemu/101","type":"qemu","vmid":101,"name":"pc-build-1764554400-0123456789ab","node":"pve1","pool":"tp-p1"}]}`),
+		"GET /api2/json/nodes/pve1/qemu/101/status/current": say(`{"data":{"status":"stopped","name":"web-1"}}`),
+	})
+}
+
+func fencedRetirement(t *testing.T, lagging fakeRoutes) {
 	m := newMemHolder()
 	deleted := false
 	deletes := 0
@@ -115,7 +126,7 @@ func TestFencedRetirementWithAlreadyAbsentHA(t *testing.T) {
 		},
 		"GET /api2/json/nodes/pve1/tasks/" + up + "/status": say(`{"data":{"status":"stopped","exitstatus":"OK"}}`),
 	}
-	s := volCluster(t, cfgAttached, map[string][]url.Values{}, routes)
+	s := volCluster(t, cfgAttached, map[string][]url.Values{}, routes, lagging)
 	s.HolderOperations = m
 	s.HolderBudgets = smallHolderBudgets()
 	if e := s.RetireServer(context.Background(), "p1", "101", "", false); e != nil {
