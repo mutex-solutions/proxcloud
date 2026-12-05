@@ -12,11 +12,14 @@
   end over a limit; `in use` in that answer leaves out the workers that are leaving. The same edit within the limits
   passes as before, and so does an edit to no more workers than the node groups' count, than the cluster holds as
   servers and than the replicas it last reported, over a limit too. An edit that was refused before is refused with
-  the same answer. One case to know: the count is read from the cluster's row, which is up to 15 minutes old. While
+  the same answer. The new check reads the project's usage: while that cannot be read, an edit it checks answers
+  `503 Quota usage is temporarily unavailable`, like every edit that asks for something; before, it passed.
+  One case to know: the count is read from the cluster's row, which is up to 15 minutes old. While
   the row is older than a scale-up and was read while the group held more replicas than its count, an edit to more
-  workers than that old count, one that changes nothing too, is taken for one that adds workers, and is refused if
-  the project is over a limit by then (for example after a limit was lowered, or after a server was created while the
-  cluster's new workers were no servers yet); a list of the project's clusters refreshes the row. Not changed: the
-  workers a removed node group left behind still count as the cluster's own while they exist. The server rows do not
-  say which workers are leaving, and counting those out would refuse an edit that changes nothing in the minutes
-  after one node group took the place of another.
+  workers than that old count, one that changes nothing or scales down too, is taken for one that adds workers, and
+  is refused if the project would end over a limit (for example after a limit was lowered, or after a server was
+  created while the cluster's new workers were no servers yet): with a row of count 3 and 4 replicas, a group scaled
+  to 5 since and a limit lowered to 3, an edit down to 4 answers 409, and passes once the row is refreshed; a list of
+  the project's clusters refreshes the row. Not changed: the workers a removed node group left behind still count as
+  the cluster's own while they exist. The server rows do not say which workers are leaving, and counting those out
+  would refuse an edit that changes nothing in the minutes after one node group took the place of another.
