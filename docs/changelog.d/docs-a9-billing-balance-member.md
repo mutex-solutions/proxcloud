@@ -8,7 +8,11 @@
   zero and the 30 minutes a pass can take, and names the three requests that do read the balance and are refused
   below zero (the owner's delete of the profile, and a project's change of billing profile or of organization); the
   customer docs page on billing gains "What a negative balance means"; both say what a suspension does to what runs
-  (servers are paused and come back on the resume, running sandboxes are deleted and do not);
+  (servers are paused and come back on the resume, running sandboxes are deleted and do not), and so do the
+  operator's texts that said a suspension keeps the data (the suspension page and the billing-profile reference of
+  the operator docs, the MCP tool `suspend_billing_profile`); the "Balance" bullets of the customer docs say what the
+  balance counts; `docs/billing.md` adds that a limit of 0 also suspends a profile at exactly 0 and that the resume
+  of a paused sandbox is not offered today, suspension or not;
   the MCP tool `get_project_cost` says it in one sentence. `docs/auth.md` now lists what the built-in `MEMBER` role
   reads of billing (the organization's profile, balance, bills and payment history, also for projects they are not a
   member of, and no change of any), that under a custom role without the `billing_profile:*` patterns the organization's
