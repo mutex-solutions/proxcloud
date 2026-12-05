@@ -196,7 +196,7 @@ in `web/`.
    lints the fragments locally. Format and rules:
    [change log fragments](docs/ci-release.md#change-log-fragments).
 5. Open a pull request against `main` (a fix for the current release: against its
-   release branch) and fill in the
+   release branch, from the start) and fill in the
    [PR template](.github/pull_request_template.md). Chart-path PRs run Helm checks;
    version bumps are a review requirement, not an enforced universal CI gate.
    Releases are cut by tags, not commit prefixes: a `v*` tag publishes five images
@@ -225,34 +225,69 @@ minor (`vX.Y.0-rc.N`, `vX.Y.0`, `vX.Y.1`, ...) is on it. The current one is
   release runs or reads: a release gate, the scan policy, a tool pin (a tag runs the
   workflow files of its own commit). What ships in a patch is the owner's decision.
   Everything else goes to `main`.
+- **Images that only `main` publishes.** A merge into a release branch publishes none
+  of these: the VM, node and sandbox template images and the VM export tools image
+  (their workflows publish from `main`), the `proxcloud-clusterctl` image and the
+  chart mirror (their tags must be on a commit of `main`). So such a fix is two pull
+  requests, in this order: the change of the recipe goes to `main` and is published
+  there; then a pull request into the release branch pins the published version and
+  digest, if the patch is to ship it. A recipe changed on the release branch is
+  published only after the forward merge has brought it to `main`.
 - **Which releases get fixes.** The newest minor only. A release branch ends when the
   final of the next minor is tagged; between the cut of the next branch and that final
   it takes only an emergency fix the owner names.
-- **How to branch.** From the release branch, with the pull request against it:
+- **How to branch.** From the release branch, with the pull request against it from
+  the start:
 
   ```sh
   git fetch origin
-  git switch -c fix/<name> origin/release/v0.14
+  git switch -c fix/<name> --no-track origin/release/v0.14
+  # commit the fix, then:
+  git push -u origin fix/<name>
   gh pr create --base release/v0.14
   ```
 
+  Here `origin` is this repository. `--no-track` matters: without it the release
+  branch is the upstream of the fix branch, and a plain `git push` aims at the release
+  branch. In a clone of a fork, `origin` is the fork and may hold `main` only: fetch
+  this repository's remote and branch from its `release/v0.14`; `git push -u origin`
+  then puts the fix branch on the fork.
+
   Never from `main`, and never with `main` merged in: one squash would carry `main`'s
-  commits into the release. CI refuses a pull request into a release branch whose head
-  holds commits of `main` that the branch lacks. A fix already written on `main`'s
-  base is moved with `git rebase --onto origin/release/v0.14 <its base> <its branch>`.
+  commits into the release. The job `base-check` of the required check `test-gate`
+  refuses a pull request into a release branch whose head holds commits of `main` that
+  the branch lacks. It judges the base the pull request has when a run starts, and a
+  run starts when the pull request is opened, is reopened or gets a new commit. A
+  change of the base starts no run: the green checks of the runs against `main` stay
+  on the head, and nothing has judged it against the release branch.
+
+  So a fix already written on `main`'s base, with a pull request against `main`: move
+  it with `git rebase --onto origin/release/v0.14 <its base> <its branch>`, change the
+  base (`gh pr edit <number> --base release/v0.14`), then push the moved branch: that
+  push starts the checks against the release branch. When the head does not change
+  after the change of the base, close the pull request and reopen it about a minute
+  later (a reopen within seconds of the close started no run).
 - **Who merges.** A squash merge, after an independent review and with the checks green
-  against the release branch. Nobody merges their own pull request into a release
-  branch: the reviewer or another maintainer does.
-- **Issues are closed by hand.** A merge into a branch that is not the default branch
-  closes no issue, whatever the pull request says. Whoever merges closes each issue the
-  fix names:
-  `gh issue close <n> --comment "Fixed on release/v0.14 by <squash sha>; ships in v0.14.1."`
+  against the release branch: a check that started before the pull request got this
+  base ran against the old one and does not count
+  (`gh pr checks <number> --json name,state,startedAt`). Nobody merges their own pull
+  request into a release branch: the reviewer or another maintainer does.
+- **Issues stay open at the merge.** A merge into a branch that is not the default
+  branch closes no issue, whatever the pull request says, and nobody closes one by hand
+  at the merge: an issue is closed by the release that ships its fix, with a comment
+  that names that release.
 - **How the fix reaches `main`.** By the forward merge, not by a second pull request:
   the release chain (the procedure that also cuts the tags) merges the release branch
   into `main` as a real merge commit, never a squash, the same day a fix lands and
-  before every release pull request. Until then `main` lacks the fix.
+  before every release pull request. Until then `main` lacks the fix. Before every
+  release pull request, because that pull request joins the change log fragments: a
+  fix picked from `main` would otherwise keep its fragment on `main` and be listed
+  under the next minor too.
 - **Never** open a pull request whose head is a release branch, and never push to a
-  release branch or to `main`: the forward merge is the only direct push.
+  release branch or to `main`: the forward merge is the only direct push. The release
+  chain makes it after `security-gate`, `test-gate` and `docker-gate` are green on
+  that merge commit in a draft pull request against `main`, and after an independent
+  review of what the merge resolved.
 
 ## Reporting bugs & requesting features
 
