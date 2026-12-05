@@ -54,6 +54,7 @@ relying on them.
 | `v0.14.0` | Current stable release; report issues against it; fixes land on `release/v0.14` and ship in a patch release; no SLA |
 | `release/v0.14` | The branch of the current release: `v0.14.0` plus the fixes for its next patch; not a release until tagged; no SLA |
 | Current `main` | Development of the next minor; a fix of the current release arrives by the merge of its branch; no stable support/SLA promise |
+| `v0.14.1-rc.1` | Release candidate of `v0.14.1`, for a lab; not for production and not supported; use `v0.14.0` |
 | `v0.13.0` | Previous stable release; no stated backport support; upgrade to `v0.14.0` (see the changelog) |
 | `v0.5.0`, `v0.5.1`, `v0.5.2`, `v0.6.0`, `v0.7.0`, `v0.8.0`, `v0.8.1`, `v0.8.2`, `v0.9.0`, `v0.9.1`, `v0.10.0`, `v0.10.1`, `v0.10.2`, `v0.11.0`, `v0.11.1`, `v0.12.0` | Older stable releases; no stated backport support; upgrade to `v0.14.0` |
 | `v0.4.0` | Older stable release; no stated backport support; upgrade to `v0.14.0` (breaking API changes since `v0.4.0`, see the changelog) |

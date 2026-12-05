@@ -6,7 +6,7 @@ the `v0.4.0-rc.1` prerelease (tag 2026-11-11, images and app chart `0.4.0-rc.1`)
 and the first stable release `v0.4.0` (tag 2026-11-12, images and app chart
 `0.4.0`), then the stable `v0.5.0` (tag 2026-11-13), the patches `v0.5.1` and `v0.5.2` and the stable `v0.6.0` (tags 2026-11-14),
 the `v0.7.0-rc.1` prerelease and the stable `v0.7.0` (tags 2026-11-15), the stable `v0.8.0` (tag 2026-11-17) and the patches `v0.8.1` and `v0.8.2` (tags 2026-11-18), and the release candidates
-`v0.9.0-rc.1` and `v0.9.0-rc.2`, prereleases, the stable `v0.9.0` and the patch `v0.9.1` (tags 2026-11-19; [Release candidates](#release-candidates)), and the first candidate of `v0.10.0`, `v0.10.0-rc.1`, a prerelease, the stable `v0.10.0` and the two candidates of `v0.10.1`, `v0.10.1-rc.1` and `v0.10.1-rc.2`, prereleases (tags 2026-11-20), and the stable `v0.10.1`, the first candidate of `v0.10.2`, `v0.10.2-rc.1`, a prerelease, the stable `v0.10.2` and the first candidate of `v0.11.0`, `v0.11.0-rc.1`, a prerelease (tags 2026-11-21), and its second candidate, `v0.11.0-rc.2`, a prerelease, and the stable `v0.11.0` (tags 2026-11-22), and the first candidate of `v0.11.1`, `v0.11.1-rc.1`, a prerelease (tag 2026-11-23), and its second and third candidates, `v0.11.1-rc.2` and `v0.11.1-rc.3`, prereleases (tags 2026-11-24), and its fourth and fifth candidates, `v0.11.1-rc.4` and `v0.11.1-rc.5`, prereleases (tags 2026-11-25), and the stable `v0.11.1` and the first candidate of `v0.12.0`, `v0.12.0-rc.1`, a prerelease (tags 2026-11-26), and its second candidate, `v0.12.0-rc.2`, a prerelease (tag 2026-11-27), and its third candidate, `v0.12.0-rc.3`, a prerelease, and the stable `v0.12.0` (tags 2026-11-29), and the first candidate of `v0.13.0`, `v0.13.0-rc.1`, a prerelease (tag 2026-11-30), and its second candidate, `v0.13.0-rc.2`, a prerelease (tag 2026-12-02), and the stable `v0.13.0` (tag 2026-12-03), and the first candidate of `v0.14.0`, `v0.14.0-rc.1`, a prerelease, and the stable `v0.14.0` (tags 2026-12-04). Pushing the next tag runs the app image/chart publication and GitHub Release
+`v0.9.0-rc.1` and `v0.9.0-rc.2`, prereleases, the stable `v0.9.0` and the patch `v0.9.1` (tags 2026-11-19; [Release candidates](#release-candidates)), and the first candidate of `v0.10.0`, `v0.10.0-rc.1`, a prerelease, the stable `v0.10.0` and the two candidates of `v0.10.1`, `v0.10.1-rc.1` and `v0.10.1-rc.2`, prereleases (tags 2026-11-20), and the stable `v0.10.1`, the first candidate of `v0.10.2`, `v0.10.2-rc.1`, a prerelease, the stable `v0.10.2` and the first candidate of `v0.11.0`, `v0.11.0-rc.1`, a prerelease (tags 2026-11-21), and its second candidate, `v0.11.0-rc.2`, a prerelease, and the stable `v0.11.0` (tags 2026-11-22), and the first candidate of `v0.11.1`, `v0.11.1-rc.1`, a prerelease (tag 2026-11-23), and its second and third candidates, `v0.11.1-rc.2` and `v0.11.1-rc.3`, prereleases (tags 2026-11-24), and its fourth and fifth candidates, `v0.11.1-rc.4` and `v0.11.1-rc.5`, prereleases (tags 2026-11-25), and the stable `v0.11.1` and the first candidate of `v0.12.0`, `v0.12.0-rc.1`, a prerelease (tags 2026-11-26), and its second candidate, `v0.12.0-rc.2`, a prerelease (tag 2026-11-27), and its third candidate, `v0.12.0-rc.3`, a prerelease, and the stable `v0.12.0` (tags 2026-11-29), and the first candidate of `v0.13.0`, `v0.13.0-rc.1`, a prerelease (tag 2026-11-30), and its second candidate, `v0.13.0-rc.2`, a prerelease (tag 2026-12-02), and the stable `v0.13.0` (tag 2026-12-03), and the first candidate of `v0.14.0`, `v0.14.0-rc.1`, a prerelease, and the stable `v0.14.0` (tags 2026-12-04). The next tag is the first candidate of `v0.14.1`, `v0.14.1-rc.1`, on the release branch `release/v0.14`; pushing it runs the app image/chart publication and GitHub Release
 creation.
 This source change does none of those operations, and installation from released
 artifacts and later controlled PVE template canaries remain separate steps. Read
@@ -832,7 +832,11 @@ so `main` could not be tagged until the next release commit dropped `-dev`: the 
 `v0.14.0` sets the release to `0.14.0` (checked on 2026-12-04 on that commit: `--release` prints
 `all pins match`, on the BOM and on the thirty-one previous BOMs). The pull request after that tag
 set the BOM on `main` to `0.15.0-dev` and added `deploy/platform/previous/0.14.0.yaml`, so `main`
-cannot be tagged until the next release commit drops `-dev`. The gate does not
+cannot be tagged until the next release commit drops `-dev`. The release branch `release/v0.14`, cut at
+the tag `v0.14.0`, was set to `0.14.1-dev` with the same kept BOM (#702), so it could not be tagged
+either: the commit of the candidate `v0.14.1-rc.1` sets its release to `0.14.1-rc.1` (checked on
+2026-12-05 on that commit: `--release` prints `all pins match`, on the BOM and on the thirty-two
+previous BOMs). The gate does not
 compare the BOM's release with the tag
 (below): a commit whose BOM has no `-dev` passes this part for any tag.
 
@@ -1460,6 +1464,27 @@ move to `0.14.0` / `v0.14.0`; the installer's k3s and Kubernetes pins stay at 1.
 (read on 2026-12-04). The pull request after it added `deploy/platform/previous/0.14.0.yaml` and set the BOM on `main`
 to `0.15.0-dev`, with the pins of the release.
 
+`v0.14.1-rc.1` is the first candidate of `v0.14.1`, a patch release of fixes on top of `v0.14.0`, and the first
+candidate cut on a release branch: `release/v0.14` was made at the tag `v0.14.0` and set to `0.14.1-dev` (#702), and
+`main` is not part of it. Its commit takes the BOM of the branch from `0.14.1-dev` to `0.14.1-rc.1`, with the pins of
+the branch, so against the branch the release line alone differs. Against `0.14.0` one pin differs: the platform chart
+`proxcloud-platform` 0.1.4 on `capi`, `capi-tenant` and `platform` (#713; `delete` on MachineDeployments in the
+provider's ClusterRole, which #686 needs), tagged `proxcloud-platform-v0.1.4` on the branch before its pin. No chart of
+the product differs from its newest tag (`git diff` against `proxmox-kamaji-cluster-v0.1.20`,
+`database-cluster-v0.5.2`, `proxcloud-platform-v0.1.4` and `proxcloud-sandbox-v0.2.2` prints nothing on its commit),
+and nothing the sandbox chart's pinned builds come from changed since `v0.14.0`, so no chart tag is owed. Since
+`v0.14.0` the branch took twenty-four pull requests up to `222a51aa`, where the notes were closed: Kubernetes node
+groups and the cluster read (#671, #679, #686, #714) with the chart's pin (#713), servers and volumes on Proxmox (#694,
+#709, #677, #697), the load balancer appliance's forward chain (#718), sign-in (#682, #711), the MCP endpoint and the
+write limit (#678, #712), sandboxes (#683), functions (#684), databases (#681), the billing texts (#685), and the
+release branch itself (#699, #700, #702, #705, #708, #716). Its `## [0.14.1-rc.1]` section of `CHANGELOG.md` and
+`docs/releases/v0.14.1-rc.1.md` are written from the fragments, and the fragments stay for the release. The app chart,
+the installer's ProxCloud pin and `DEFAULT_VERSION` stay on `v0.14.0`. Nothing of the candidate had run on a lab when
+its pull request was opened: the lab rounds (the upgrade from `v0.14.0`, node groups, the cluster read, the load
+balancer reload, one scenario per fix) run on a build of its commit before the tag is pushed, and the tag is pushed
+only if they pass. The pull request after its tag adds `deploy/platform/previous/0.14.1-rc.1.yaml` and sets the BOM of
+the branch back to `0.14.1-dev`.
+
 Not verified on a lab: anything on the published images of `v0.9.0` or `v0.9.1`, the move
 of a platform from a candidate's BOM to that of `0.9.0`, and any move to that of `0.9.1`.
 One production site moved its platform from the BOM of 0.8.0 to that of `0.9.0` on the
@@ -2083,6 +2108,18 @@ What a release must do when it changes a pin, before its tag:
 5. Read the plan the release gives a platform of each earlier release: on a
    build of the release commit, `GET …/plan` of such an installation, or
    `PlanFor` in a test.
+
+The pairs of the BOM of the candidate `v0.14.1-rc.1`, on `release/v0.14` (the thirty-one below and 0.14.0 to it). It
+has the pins of `v0.14.0` but the platform chart, 0.1.4 where every BOM from 0.9.0 to 0.14.0 pins 0.1.3 and those of
+0.8.0 to 0.8.2 pin 0.1.2 (`upgradeFrom` lists both). So every allowed pair has the three rows of that chart,
+`seed/capi`, `workload/capi-tenant` and `workload/platform`, class chart, next to the rows the pair had to `0.14.0`:
+from 0.14.0, 0.14.0-rc.1, 0.13.0 and 0.13.0-rc.2 `Classify` gives four changes, the release, record only, and those
+three, with no `workload/sandbox` row, no `/tenantCharts.kubernetes` row, no seed part and no machine replaced, whether
+or not a run built sandboxes. The chart differs from 0.1.3 in one rule of a ClusterRole that only `platform` renders,
+so ArgoCD has an object to sync for that Application alone. `TestUpgradeRollsNoMachine` passes, and
+`TestPreviousBOMsMoveAsTheirPinsDiffer` and `TestPreviousBOMsMoveCertManager` hold each pair to its answer (2026-12-05,
+on the candidate's commit; phrase `upgrade <name> to 0.14.1-rc.1`). No move to 0.14.1-rc.1 had run anywhere when its
+pull request was opened.
 
 The pairs of the BOM on `main` today (the thirty-one below and 0.14.0 to it). `main` has the pins of the release
 `v0.14.0`, which are those of `v0.14.0-rc.1` and `v0.13.0`, so the pair from 0.14.0 differs in the release line alone,
@@ -3159,7 +3196,7 @@ file (`docker.yml`, job `release`, step "Assemble release notes"). Without the
 file the step prints a warning and falls back to the `## [X.Y.Z]` section of
 `CHANGELOG.md`, as every release up to `v0.8.2` did; the script test below fails
 when a changelog section of a release from `0.8.0` on has no file, so only an rc tag
-without a file takes that path (`v0.9.0-rc.1`, `v0.9.0-rc.2`, `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2` and `v0.14.0-rc.1` have one). An empty file, or one over 120000 characters, fails
+without a file takes that path (`v0.9.0-rc.1`, `v0.9.0-rc.2`, `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2`, `v0.14.0-rc.1` and `v0.14.1-rc.1` have one). An empty file, or one over 120000 characters, fails
 the step, and no Release is created. GitHub's generated commit and pull request
 list (`--generate-notes`) follows the body either way.
 
