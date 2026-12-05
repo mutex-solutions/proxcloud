@@ -217,7 +217,14 @@ something: `update`, `add_funds`, `manage_payment_methods`, `create`, `delete`
 absence of `update`, `add_funds` and `manage_payment_methods`).
 The permission is the organization's, not a project's, and so is the billing profile: a `MEMBER`
 reads the organization's profile, its balance, its bills and its payment history, also where a
-bill covers a project they are not a member of, and changes none of it. An organization that
+bill covers a project they are not a member of, and changes none of it. That is one profile
+paying for one organization, the normal case. For a profile an operator has attached to a second
+organization the code has no single rule, and the routes name the organization in two ways: the
+read of the profile and the bill and transaction routes take any organization on the profile
+that the caller is a member of, under the role held there (`GetOrganizationForBillingProfile`),
+and the bills cover the projects of both organizations; the profile's `cost-info`, promotional
+credits, card list, bank transfers and savings ask for `billing_profile:read` on the profile's
+own organization (`requireBillingProfileRead`). An organization that
 wants members without those reads gives them a custom role without the `billing_profile:*`
 patterns: the organization's billing routes that read a profile's bills, transactions, cards,
 credits or savings then refuse them (`403`), the profile list (`GET /billing-profile`) answers empty, `cost-info` reads zeros and search returns no
