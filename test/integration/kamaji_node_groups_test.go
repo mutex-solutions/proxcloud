@@ -323,7 +323,9 @@ func TestNodeGroupEditQuotaCountsFromTheWorkerRows(t *testing.T) {
 			seed: workers(5), row: cluster(3, 4), quota: map[string]any{"servers": 3}, to: 4, wantLimit: "servers"},
 		// The count is read from the cluster's row. A row read during a replacement and older than a scale-up to 4 takes
 		// the same edit to 4, which changes nothing by then, for one that adds a worker: it is refused when the project
-		// is over a limit, here by a server created while the fourth worker was no server yet.
+		// would end over a limit, here by a server created while the fourth worker was no server yet. The two rows above
+		// are that row after a scale-up to 5: the edit down to 4 fits 4 with 5 servers in use, and not 3. With a fresh
+		// row of 5 it passes ("a scale-down passes over the limit").
 		{name: "a count older than a scale-up: count 3, 4 Machines, 4 worker rows and 1 other server, the edit to 4 is refused at a limit of 4",
 			seed: func(p string) {
 				seedWorkers(t, rows, p, "pc-c-1-w", 100, 4, 30)
@@ -373,6 +375,42 @@ func TestNodeGroupEditQuotaCountsFromTheWorkerRows(t *testing.T) {
 				t.Errorf("the edit to %d workers answered %v, want 409 Quota exceeded for %s", c.to, err, c.wantLimit)
 			}
 		})
+	}
+}
+
+// An edit to more workers than the node groups' count reads the usage, the held reservations with it, where it asked
+// for nothing before. When that read fails the edit is refused like every edit that asks for something: 503, not a
+// pass. An edit to the count reads nothing and passes.
+func TestNodeGroupEditOverTheCountFailsClosedWithoutTheUsage(t *testing.T) {
+	ctx := context.Background()
+	db := freshPG(t)
+	flavors := pveflavor.New(db)
+	if err := flavors.Save(ctx, &pveflavor.Flavor{Slug: "f", VCPUs: 2, RAMMb: 2048, DiskGb: 20, Active: true}); err != nil {
+		t.Fatal(err)
+	}
+	rows := cloud.NewRepo(db)
+	h := project.NewHandler(project.NewService(project.NewRepo(db), nil, nil, nil, nil), nil, nil, nil, nil, nil, rows, externalservice.NewService(externalservice.NewRepo(db), nil), nil, nil, "")
+	h.SetPVEFlavors(flavors)
+	closed, err := pgdoc.Connect(ctx, pgBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.SetPVEReservations(project.NewPVEReservationRepo(closed))
+	closed.Close(ctx)
+	seedWorkers(t, rows, "p1", "pc-c-1-w", 100, 4, 30)
+	row := &cloud.CloudResource{ExternalID: "pc-c-1", Data: map[string]any{"cluster": map[string]any{"node_groups": []any{map[string]any{
+		"name": "w", "flavor_id": "f", "count": float64(3), "replicas": float64(4), "root_volume_gib": float64(30)}}}}}
+	edit := func(to int) error {
+		return h.KamajiCheckNodeGroups(ctx, &project.Project{ID: "p1", Quota: map[string]any{"servers": 10}},
+			&externalservice.ExternalService{ID: "svc", Config: map[string]any{"provider": "proxmox"}}, kamaji.ClusterDefaults{RootVolumeGiB: 30}, row,
+			[]kamaji.NodeGroup{{Name: "w", FlavorID: "f", Count: to}})
+	}
+	if err := edit(3); err != nil {
+		t.Errorf("the edit to the count of 3 was refused: %v", err)
+	}
+	var he *httpx.HTTPError
+	if err := edit(4); !errors.As(err, &he) || he.Status != http.StatusServiceUnavailable {
+		t.Errorf("the edit to 4 answered %v, want 503 Quota usage is temporarily unavailable", err)
 	}
 }
 
