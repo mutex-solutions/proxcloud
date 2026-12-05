@@ -128,14 +128,16 @@ func (h *Handler) kamajiHydrateGroups(ctx context.Context, compute *externalserv
 // rows after a scale-down (the row is up to 15 minutes old) and after a scale-up (the Machines exist, their VMs not
 // yet), and subtracting it alone let the next edit pass the limit. So while a scale-up is cloning, the workers with no
 // row yet are asked for again, and only an edit to no more workers than have a row, and no more than prev holds, asks
-// for nothing.
+// for nothing. Both hold the one worker more of a rolling replacement once it has its row and the sync has seen it: an
+// edit to one more worker made then asks for nothing, as it did before.
 //
 // prev stays as the least an edit asks for: a row older than a scale-up holds fewer replicas than the cluster has
 // worker rows, and an edit then asks for the new groups less prev, as it did before. A worker row is known by its name
 // and by what it lacks, the portal's creation stamp (kamajiWorkerRows); a tenant can give the name to a server of its
 // own. One the portal created is told by its stamp and makes no room. One with no stamp on its row is taken for a
 // worker, and makes the room the old difference alone gave: with a fresh row none, with a stale row that of the
-// workers that are gone.
+// workers that are gone. The same goes for the workers a removed node group left behind: they carry the cluster's
+// name and no stamp.
 func (h *Handler) kamajiEnforceQuota(ctx context.Context, proj *Project, compute *externalservice.ExternalService, d kamaji.ClusterDefaults, clusterID string, groups, prev []kamaji.NodeGroup) error {
 	if d.Shared != nil {
 		return nil
