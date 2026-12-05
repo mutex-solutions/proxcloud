@@ -208,7 +208,9 @@ sequenceDiagram
   (declarative logical databases and users for postgresql / mariadb / valkey (users only) /
   opensearch; new passwords are returned once), `RESET_USER_PASSWORD {username}`,
   `GET_LOGS {lines?}` (tail of every pod's engine log), `SET_PARAMETERS {parameters}` (the
-  whole desired runtime-settings set, allowlisted per engine in `parameters.go`),
+  whole desired runtime-settings set, allowlisted per engine in `parameters.go`; every value is
+  a string, also for a numeric kind: `{"random_page_cost": "1.1"}` is taken and the JSON number
+  `1.1` answers `400`; the `kind` of a setting says how the string is read),
   `SET_READ_ENDPOINT {enabled}` (postgresql: a second LB `<id>-ro-lb` serving replicas;
   mysql/mariadb: port 3307 of the existing proxy), `SET_BACKUP`, `CREATE_BACKUP`,
   `LIST_BACKUPS` (below), `SET_INDEX_POLICIES {policies}` (opensearch retention) and

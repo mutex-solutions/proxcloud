@@ -1,12 +1,15 @@
 ### Changed
 
-- **Managed databases: `random_page_cost` and `autovacuum_vacuum_scale_factor` are offered as `float`** (#681, refs
-  #661, `internal/cloud/dbaas/parameters.go`). The parameter catalog of a database service
-  (`databaseParameters` in `GET /api/v1/project/{id}/service`) gave both the kind `int`, while their help text asks for
-  `1.1` and for a fraction of a table, so a client that types its input by the kind could not send the values the
-  settings are for. Their kind is now `float`: a client that reads `kind` sees a new value for these two entries. What
-  `SET_PARAMETERS` accepts is unchanged: it took a fraction for both before, within the same range. The consoles do not
-  read the kind. Checked by `TestValidateParameters`. Not verified on a lab.
+- **Managed databases: the settings that take a fraction are offered as `float`** (#681, refs #661,
+  `internal/cloud/dbaas/parameters.go`). The parameter catalog of a database service (`databaseParameters` in
+  `GET /api/v1/project/{id}/service`) gave five settings the kind `int`, though each takes a fraction:
+  `random_page_cost` and `autovacuum_vacuum_scale_factor` (postgresql), `long_query_time` (mysql and mariadb) and
+  `max_statement_time` (mariadb). A client that types its input by the kind could not send `1.1` or half a second.
+  Their kind is now `float`: a client that reads `kind` sees a new value for these entries. What `SET_PARAMETERS`
+  accepts is unchanged: it took a fraction for all five before, within the same range, and every value is still sent
+  as a string (`"1.1"`; the JSON number answers `400`, as before), which the guide now says. The consoles do not read
+  the kind. Checked by `TestValidateParameters`, `TestFractionalSecondsAreOfferedAsFloat` and
+  `TestDbaasSetParametersValuesAreStrings`. Not verified on a lab.
 - **Managed databases: three texts say what the API does** (#681, refs #661, `internal/platform/mcp/tools_client.go`,
   `web/admin/src/docs/content/reference/mcp-server.md`, `docs/managed-dbaas.md`). No behaviour changes.
   - A database's name is a free label. A create checks only that it is not empty, it need not be unique in the

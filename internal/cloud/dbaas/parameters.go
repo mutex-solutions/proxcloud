@@ -32,7 +32,9 @@ import (
 // Param is one tunable setting offered to customers.
 type Param struct {
 	Name string
-	// Kind drives client-side validation and the input widget: int | float | bytes | duration | enum | bool | string.
+	// Kind says how the value is read and checked: int | float | bytes | duration | enum | bool | string.
+	// Every value is sent as a string, also for a numeric kind ("1.1", never the JSON number 1.1); a client may
+	// use the kind to type its input.
 	Kind string
 	// Min/Max bound numeric kinds ("" = unbounded). Bytes accept a unit suffix.
 	Min, Max string
