@@ -203,7 +203,7 @@ var clientComputeTools = []toolDef{
 	},
 	{
 		name:   "delete_volume",
-		desc:   "Delete a cloud resource (e.g. a volume) by its resource id. Irreversible: the id decides what is deleted, so pass a volume id from list_volumes. A volume still attached to a server is refused (409); detach it first. With a server's id the server is deleted, and its data volumes are kept: each stays in the project as a detached volume under a new id, still billed, until it is deleted itself (the REST query deleteVolumes=true destroys them with the server).",
+		desc:   "Delete a cloud resource (e.g. a volume) by its resource id. Irreversible: the id decides what is deleted, so pass a volume id from list_volumes. A volume still attached to a server is refused (409); detach it first. With a server's id the server is deleted with its boot disk and its backups, and its data volumes are kept: each stays in the project as a detached volume (find it with list_volumes), still billed, until it is deleted itself (the REST query deleteVolumes=true destroys them with the server).",
 		method: "DELETE",
 		path:   "/api/v1/project/{id}/cloud/{resourceId}",
 		params: []param{projectID, resourceID("Volume resource id (from list_volumes).")},

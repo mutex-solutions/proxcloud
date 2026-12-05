@@ -17,6 +17,7 @@
   least 1". A create of a resource type the Proxmox provider does not offer (a database or a Kubernetes cluster sent
   with no `serviceId`, for example) answered `400` "resource type ... is not supported on a Proxmox provider"; the
   message now ends with "name the service that offers it with serviceId". The statuses are unchanged.
+  `TestPVECreateUnsupportedTypeNamesServiceID` holds the new ending (integration step of the CI job `go-test`).
 - **MCP and API reference: six descriptions say what the API does** (#677, refs #663,
   `internal/platform/mcp/tools_client.go`, `docs/api.md`). No behaviour changes.
   - `create_server_snapshot` gave the name as a letter and then 2 to 40 characters, where the API takes 2 to 40 in
@@ -26,8 +27,8 @@
     reason, or that a server's `data.server.protection` is absent while protection is off;
     `disable_server_protection` did not say that it changes nothing on a server that is not protected.
   - `delete_volume` and `docs/api.md` now say what a server's delete does with its data volumes: a plain delete keeps
-    them as detached volumes under new ids, still billed and counted in the disk quota, and `?deleteVolumes=true`
-    destroys them with the server. `docs/api.md` did not name `deleteVolumes` before.
+    them as detached volumes, still billed and counted in the disk quota, and `?deleteVolumes=true` destroys them
+    with the server. `docs/api.md` adds that a kept volume has a new id, and did not name `deleteVolumes` before.
   - `server_action` now says that the call answers when the action is over: a STOP waits up to 60 seconds for the
     guest and then powers it off, and a soft REBOOT answers `409` after about 60 seconds when the guest does not
     react.
