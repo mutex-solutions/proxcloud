@@ -81,7 +81,7 @@ Where functions are not offered, every route that creates or changes something a
 - `status`: `DEPLOYING`, `READY`, `IDLE`, `SUSPENDED` or `FAILED`. `reason`, on a single-function read, says what an unfinished rollout is waiting for.
 - `lastError`: why the newest deployment failed. It is one of a fixed set of sentences, never the registry's or the cluster's own text.
 - While `status` is `DEPLOYING` after an update or a rollback, the object still shows the image and configuration that are serving. The deployment being rolled out is the first entry of `GET …/deployments`. A function that has never served shows what its create asked for.
-- `instances`: the instances that are ready now. A suspended function shows `0`, also while its instances are shutting down. After a suspend that answered an error it shows the instances that still run, until the platform stops them.
+- `instances`: the instances that are ready now. A suspended function shows `0`, also while its instances are shutting down. A suspend that answered an error may have stopped nothing: the function then shows the instances that still run, until the platform stops them.
 
 ### Secrets
 
