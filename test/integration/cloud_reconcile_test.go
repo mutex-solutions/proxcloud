@@ -220,7 +220,10 @@ func TestReconcileWritesNoRowOfAnotherProject(t *testing.T) {
 
 	t.Run("held when read", func(t *testing.T) {
 		repo := cloud.NewRepo(freshPG(t))
-		seed(t, repo, row("X", "projB", "b"))
+		// projB's row has no createdAt: the sync heals a missing createdAt on a row it reads, and must not on this one.
+		b := row("X", "projB", "b")
+		b.CreatedAt = nil
+		seed(t, repo, b)
 		seed(t, repo, row("E", "projA", "old"))
 		st, err := providers.Reconcile(ctx, prov(row("X", "projA", "a"), row("E", "projA", "a")), repo, "svc1", now)
 		if err != nil {
@@ -230,6 +233,9 @@ func TestReconcileWritesNoRowOfAnotherProject(t *testing.T) {
 			t.Fatalf("stats %+v, want only E updated", st)
 		}
 		untouched(t, repo, "X")
+		if got, _ := repo.FindByServiceIDAndExternalID(ctx, "svc1", "X"); got.CreatedAt != nil {
+			t.Fatalf("X: projB's row got createdAt %v", got.CreatedAt)
+		}
 		mine(t, repo, "E")
 	})
 
