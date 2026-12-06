@@ -33,8 +33,9 @@ import (
 type Param struct {
 	Name string
 	// Kind says how the value is read and checked: int | float | bytes | duration | enum | bool | string.
-	// A value is a string; SET_PARAMETERS also takes a JSON number for int, float and duration. A number is a
-	// plain decimal (no exponent, sign "+", underscore or NaN), and an int or a duration a whole one.
+	// A value is a string; SET_PARAMETERS also takes a JSON number for int, float and duration, read by its value.
+	// A number string is a plain decimal (no leading zero, exponent, sign "+", underscore or NaN), and an int or a
+	// duration a whole one.
 	Kind string
 	// Min/Max bound numeric kinds ("" = unbounded). Bytes accept a unit suffix.
 	Min, Max string
@@ -64,9 +65,10 @@ func ParamsFor(engine string) []Param { return engineParams[engine] }
 var paramValueRE = regexp.MustCompile(`^[A-Za-z0-9_.:,%/+-]{1,128}$`)
 
 // decimalRE is the one number form every engine reads alike. strconv.ParseFloat alone also takes
-// NaN, Inf, 1_0 (as 10), hex, exponents and 1e-400 (as 0): an operator refuses some of them and
-// reads others as another number.
-var decimalRE = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?$`)
+// NaN, Inf, 1_0 (as 10), hex, exponents and 1e-400 (as 0), and a leading zero (postgres reads
+// 010 as octal 8 and refuses 0999): an operator refuses some of them and reads others as another
+// number.
+var decimalRE = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?$`)
 
 func parseDecimal(s string) (float64, error) {
 	if !decimalRE.MatchString(s) {

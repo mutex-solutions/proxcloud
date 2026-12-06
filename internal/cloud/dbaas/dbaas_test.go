@@ -1226,6 +1226,7 @@ func TestValidateParametersNumbers(t *testing.T) {
 		{pg, "max_connections", "200", true},
 		{pg, "log_min_duration_statement", "-1", true},
 		{pg, "statement_timeout", "0", true},
+		{pg, "statement_timeout", "100", true},
 		{pg, "random_page_cost", "1.1", true},
 		{pg, "random_page_cost", "4", true},
 		{pg, "autovacuum_vacuum_scale_factor", "0.05", true},
@@ -1254,6 +1255,10 @@ func TestValidateParametersNumbers(t *testing.T) {
 		{pg, "work_mem", "NaNMB", false},
 		{pg, "work_mem", "1_0MB", false},
 		{pg, "work_mem", "1e1MB", false},
+		{pg, "max_connections", "0100", false},
+		{pg, "max_connections", "0999", false},
+		{pg, "random_page_cost", "01.5", false},
+		{pg, "work_mem", "010MB", false},
 	} {
 		err := ValidateParameters(c.engine, map[string]string{c.name: c.value})
 		if (err == nil) != c.ok {

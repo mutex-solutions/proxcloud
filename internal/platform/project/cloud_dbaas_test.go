@@ -104,7 +104,7 @@ func TestDbaasSetParametersData(t *testing.T) {
 		{"int as number", map[string]any{"parameters": map[string]any{"max_connections": float64(200)}}, map[string]any{"max_connections": "200"}},
 		{"duration as number", map[string]any{"parameters": map[string]any{"log_min_duration_statement": float64(-1)}}, map[string]any{"log_min_duration_statement": "-1"}},
 		{"fraction for an int", map[string]any{"parameters": map[string]any{"max_connections": 200.5}}, nil},
-		{"number for a size", map[string]any{"parameters": map[string]any{"shared_buffers": float64(1024)}}, nil},
+		{"number for a size", map[string]any{"parameters": map[string]any{"shared_buffers": float64(17000000)}}, nil},
 		{"number not tunable", map[string]any{"parameters": map[string]any{"wal_level": float64(1)}}, nil},
 		{"boolean", map[string]any{"parameters": map[string]any{"max_connections": true}}, nil},
 	} {

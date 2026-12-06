@@ -211,9 +211,11 @@ sequenceDiagram
   whole desired runtime-settings set, allowlisted per engine in `parameters.go`; a request
   without `parameters` answers `400`, `{}` clears every setting; a value is a string, and an
   `int`, `float` or `duration` setting also takes a JSON number: `{"random_page_cost": 1.1}` is
-  read as `"1.1"`; a number is a plain decimal, `-` the only sign, no exponent, underscore,
-  `NaN` or `Inf`, and whole for an `int` or a `duration`; a `bytes` size is such a number with an
-  optional `kB`, `MB` or `GB`; the `kind` of a setting says how the value is read),
+  read as `"1.1"`; a JSON number is taken by its value (`1e3` as `1000`, `200.0` as `200`,
+  `1e-400` as `0`) and must be whole for an `int` or a `duration`; a number in a string is a plain
+  decimal, `-` the only sign, no leading zero, exponent, underscore, `NaN` or `Inf`, and whole for
+  an `int` or a `duration`; a `bytes` size is such a string with an optional `kB`, `MB` or `GB`;
+  the `kind` of a setting says how the value is read),
   `SET_READ_ENDPOINT {enabled}` (postgresql: a second LB `<id>-ro-lb` serving replicas;
   mysql/mariadb: port 3307 of the existing proxy), `SET_BACKUP`, `CREATE_BACKUP`,
   `LIST_BACKUPS` (below), `SET_INDEX_POLICIES {policies}` (opensearch retention) and
