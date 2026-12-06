@@ -93,6 +93,10 @@ jobs:
           version: v3.21.4
       - name: gofmt
         run: test -z "$(gofmt -l . | tee /dev/stderr)"
+      # Known vulnerabilities of the standard library and of the modules the code calls, read with the
+      # release toolchain (the setup-go version above, go.mod's toolchain line and the images' golang tag).
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
       # The published charts the platform tests render (internal/platformlife/chartcache_test.go): files named by
       # their sha256, hashed against the BOM's digest at every use, so a restored file is trusted no more than a
       # pulled one. The key is the BOMs; a changed BOM restores the newest cache and pulls only what it added.
