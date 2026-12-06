@@ -202,14 +202,13 @@ jobs:
             "security-scan:${SOURCE_SHA}"
 
       # Owner policy: fixed HIGH/CRITICAL and EOL block; unfixed are tracked until
-      # UNFIXED_REVIEW_BY in check_scan_report.py; owner-approved, expiring VEX entries
-      # (OWNER_VEX; the npm tar entry applies only to the targets it names, see --target).
+      # UNFIXED_REVIEW_BY in check_scan_report.py; one owner-approved, expiring VEX (OWNER_VEX).
       - name: Fail closed on malformed reports, stale DB, EOL, or fixable HIGH/CRITICAL
         run: |
           set -euo pipefail
           args=()
           if [ "$IMAGE_NAME" != filesystem ]; then
-            args+=(--expected-image-id "$(<result/image-id.txt)" --target "$IMAGE_NAME")
+            args+=(--expected-image-id "$(<result/image-id.txt)")
           fi
           python3 .github/scripts/check_scan_report.py \
             --db-metadata result/db-metadata.json "${args[@]}" result/scan.json

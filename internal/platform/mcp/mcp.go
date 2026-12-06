@@ -1,5 +1,6 @@
 // Package mcp serves the Model Context Protocol endpoint at /mcp (streamable
-// HTTP, stateless — safe behind multiple api replicas).
+// HTTP, stateless — safe behind multiple api replicas; a request answers
+// application/json, only subscriptions/listen answers an event stream).
 //
 // Auth (dual scheme):
 //   - OIDC JWT (Keycloak) — the platform Enforce middleware already validates
@@ -73,8 +74,10 @@ func New(log *slog.Logger, lookup auth.HmacKeyLookup, mainIssuer, adminIssuer, b
 		for _, d := range defs {
 			h.register(srv, d)
 		}
+		// JSONResponse: a request answers with one application/json body, which no edge can hold back as it can an
+		// event stream. subscriptions/listen keeps its stream: the library always answers it as text/event-stream.
 		return sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return srv },
-			&sdk.StreamableHTTPOptions{Stateless: true, Logger: log})
+			&sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true, Logger: log})
 	}
 	h.clientH = mk("proxcloud", clientTools)
 	h.adminH = mk("proxcloud-admin", adminAllTools())
@@ -170,12 +173,54 @@ func (h *Handler) gate() http.Handler {
 			}
 		}
 
-		// RFC 9728 challenge → MCP clients start the OAuth flow from this.
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		// A credential was sent and refused: say why, and do not point to the sign-in. A sign-in does not mend a
+		// wrong key, and a client that follows the pointer opens a browser instead of showing the reason.
+		if why := refusedCredential(r); why != "" {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			httpx.Err(w, http.StatusUnauthorized, http.StatusUnauthorized, why)
+			return
+		}
+		// No credential: the RFC 9728 challenge → MCP clients start the OAuth flow from this.
 		w.Header().Set("WWW-Authenticate",
 			fmt.Sprintf(`Bearer resource_metadata=%q`, h.baseURL+"/.well-known/oauth-protected-resource"))
-		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.WriteHeader(http.StatusUnauthorized)
 	})
+}
+
+// Why a credential that was sent is refused. The gate sees only its shape: Enforce makes a refused credential
+// anonymous and does not say why, so a reason names every cause of its kind. No character JSON escapes (< > &).
+const (
+	refusedKey = "The key is not accepted: it is mistyped, deleted, expired or from another site, it is a " +
+		"personal access token with read scope, which /mcp refuses because its tools can write, an organization's " +
+		"sign-in rules refuse it, or the API has not reached the identity provider yet."
+	refusedToken = "The token is not accepted: it has expired, it was issued for another site or realm, an " +
+		"organization's sign-in rules refuse it, or the API has not reached the identity provider yet."
+	refusedHeader = "Send the credential in the Authorization header, as Bearer followed by the key or token."
+)
+
+var keyInHeader = regexp.MustCompile(`pk[0-9a-f]{32}\.sk[0-9a-f]{40}`)
+
+// refusedCredential says why the credential of a refused request is not accepted; "" when it sent none.
+func refusedCredential(r *http.Request) string {
+	authz := r.Header.Get("Authorization")
+	bearer, isBearer := strings.CutPrefix(authz, "Bearer ")
+	switch {
+	case isBearer && strings.HasPrefix(bearer, "pk"): // also a mistyped key, which no longer has the pk.sk shape
+		return refusedKey
+	case isBearer:
+		return refusedToken
+	case authz != "":
+		return refusedHeader
+	}
+	for _, values := range r.Header { // a key in another header
+		for _, v := range values {
+			if keyInHeader.MatchString(v) {
+				return refusedHeader
+			}
+		}
+	}
+	return ""
 }
 
 func httpForbidden(w http.ResponseWriter) {

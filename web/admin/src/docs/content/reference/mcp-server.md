@@ -17,7 +17,7 @@ Add the server with no credentials and let your MCP client run the standard OAut
 claude mcp add --transport http proxcloud https://<api-host>/mcp
 ```
 
-On first use the server replies `401` with an RFC 9728 resource-metadata document naming the ProxCloud identity provider (Keycloak). Your MCP client discovers it, opens a browser window and returns to a local port with an authorization code (PKCE).
+On first use the server replies `401` with an RFC 9728 resource-metadata document naming the ProxCloud identity provider (Keycloak). Your MCP client discovers it, opens a browser window and returns to a local port with an authorization code (PKCE). Only a request without a credential gets this pointer. A key or token the server refuses gets `401` with the reason in the answer's body: a client that sends a key and runs no sign-in of its own shows that reason; a client that runs the OAuth sign-in still finds the metadata at the well-known URLs and may start it.
 
 The MCP client needs an OAuth client in that realm. ProxCloud does not create one for you:
 
@@ -77,7 +77,7 @@ curl -s -o /dev/null -m 30 -w '%{http_code} %{time_total}s\n' -X POST -H 'Author
 | 1 times out or cannot connect | The machine does not reach the API hostname: DNS, a private address, a VPN that is down. A client waits its connect limit here and then fails. |
 | 1 answers `404` (`405` from a console older than v0.14.1) | The URL names a console. Use the API hostname. |
 | 1 is fast, 3 times out | Only the OAuth sign-in and bridge commands ask the identity provider. With a key and direct HTTP nothing waits for it. |
-| 4 answers `401` | The key is refused: a read-scope token, a deleted or mistyped key, a key of another site. The answer does not say which, and it carries the same pointer to the sign-in as a request without a key, so a client may open a browser. |
+| 4 answers `401` | The key is refused. The body's `errors.message` says why: a read-scope token, a deleted, expired or mistyped key, a key of another site, an organization's sign-in rules, an API that has just started and not yet reached the identity provider (try again in a minute), or a key sent outside `Authorization: Bearer`. Drop `-o /dev/null` to read it. |
 | 1 to 4 are fast, and the connect still takes a round 15 to 60 s and then works | A proxy in front of the API holds `text/event-stream` answers. A client that speaks protocol version 2026-07-28 may open a notification stream when it connects (`subscriptions/listen`) and wait for its first event; the server sends that event at once and then keeps the stream open. Every answer of `/mcp` carries `X-Accel-Buffering: no`, which nginx obeys; a proxy or CDN that ignores the header must have response buffering turned off for the API hostname. |
 
 ## The client toolset

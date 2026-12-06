@@ -619,11 +619,18 @@ var vmFirewallOptions = map[string]string{
 	"policy_in": "DROP",
 }
 
+// applianceFirewallOptions are vmFirewallOptions for a load balancer's appliance (tag pc-lb-<id>): both its NICs have
+// addresses the platform assigns (pveBuildServer refuses it a network with DHCP), so it takes no DHCP at all.
+var applianceFirewallOptions = map[string]string{
+	"enable": "1", "ipfilter": "1", "macfilter": "1", "dhcp": "0",
+	"policy_in": "DROP",
+}
+
 // SecureVM switches the VM firewall on with anti-spoofing. Every NIC on an SDN
 // vnet gets ipfilter-netN = that vnet's subnets. A NIC anywhere else (a template
 // or public bridge) gets no set, and PVE treats ipfilter=1 as an EMPTY set per
 // NIC, so its IPv4 egress is dropped (lab-verified): fail-closed until the public-IP
-// IPAM feeds SetIPFilter the allocated address.
+// IPAM feeds SetIPFilter the allocated address. An appliance gets no 0.0.0.0 and dhcp=0.
 // ponytail: on a DHCP zone the set is the vnet subnet, not the exact lease (PVE's IPAM
 // assigns it, not us), so a VM can still spoof a sibling inside its own project subnet;
 // a zone without DHCP pins the allocated /32 instead (CreateServer).
@@ -631,6 +638,10 @@ func (s *Service) SecureVM(ctx context.Context, node string, vmid int) error {
 	cfg, err := s.C.GetVMConfig(ctx, node, vmid)
 	if err != nil {
 		return err
+	}
+	opts := vmFirewallOptions
+	if LBOfTags(cfg.Str("tags")) != "" {
+		opts = applianceFirewallOptions
 	}
 	vnets, err := s.C.ListSDNVnets(ctx)
 	if err != nil {
@@ -664,14 +675,14 @@ func (s *Service) SecureVM(ctx context.Context, node string, vmid int) error {
 				cidrs = append(cidrs, sub.CIDR)
 			}
 		}
-		if dhcpZone[zone] {
+		if dhcpZone[zone] && opts["dhcp"] == "1" {
 			cidrs = append(cidrs, "0.0.0.0")
 		}
 		if err := s.SetIPFilter(ctx, node, vmid, key, cidrs); err != nil {
 			return err
 		}
 	}
-	return s.C.SetVMFirewallOptions(ctx, node, vmid, vmFirewallOptions)
+	return s.C.SetVMFirewallOptions(ctx, node, vmid, opts)
 }
 
 // SetIPFilter makes the VM's ipfilter-<nic> set hold exactly cidrs (no-op when
