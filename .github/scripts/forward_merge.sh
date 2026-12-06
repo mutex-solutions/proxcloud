@@ -83,7 +83,7 @@ main() {
 
   cd "$(git rev-parse --show-toplevel)"
   if [ -z "$resume" ]; then
-    test -z "$(git status --porcelain --untracked-files=no)" || stop "this checkout has changes: run it in a clean one"
+    test -z "$(git status --porcelain)" || stop "this checkout has changes or untracked files: run it in a clean one"
     git fetch origin
     git rev-parse --verify --quiet "origin/$line^{commit}" > /dev/null || stop "origin/$line does not exist"
     if [ -z "$(git rev-list -1 "origin/main..origin/$line")" ]; then
@@ -145,8 +145,11 @@ main() {
   python3 .github/scripts/assemble_changelog.py check ||
     stop "the change log fragments of the merged tree fail the check: 'git rm' a fragment that a release already lists, then run: $again"
   # 4. A conflict of meaning: the text merged, but a test of one branch fails with the change of the other. The tests
-  #    read the work tree, so it has to be what the commit takes.
-  git diff --quiet || stop "changes that are not staged: 'git add' them or undo them, then run: $again"
+  #    read the work tree, so it has to be what the commit takes: no change that is not staged, no untracked file.
+  local loose
+  loose=$(git diff --name-only && git ls-files --others --exclude-standard)
+  test -z "$loose" ||
+    stop "changes that are not staged or untracked files: 'git add' them or remove them, then run: $again"$'\n'"$loose"
   python3 -m unittest discover -q -s .github/scripts/tests ||
     stop "the tests under .github/scripts/tests fail on the merged tree: resolve it by hand, 'git add' it, then run: $again"
   if [ -n "$hold" ]; then

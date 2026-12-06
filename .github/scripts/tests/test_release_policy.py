@@ -625,7 +625,8 @@ import unittest
 class Words(unittest.TestCase):
     def test_no_note_is_unpinned(self):
         root = pathlib.Path(__file__).resolve().parents[3]
-        self.assertEqual([p.name for p in root.glob("*.txt") if "unpinned" in p.read_text()], [])
+        self.assertEqual([p.name for p in root.glob("*.txt")
+                          if "unpinned" in p.read_text() and not p.with_suffix(".pin").exists()], [])
 """
 
 
@@ -652,6 +653,7 @@ class ForwardMergeTests(unittest.TestCase):
             self.write(seed, ".github/scripts/" + name, (ROOT / ".github/scripts" / name).read_text(encoding="utf-8"))
         self.write(seed, "CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n\n## [0.14.0] - 2026-12-04\n\n- old\n")
         self.write(seed, ".github/scripts/tests/test_passing.py", PASSING_TEST)
+        self.write(seed, ".gitignore", "__pycache__/\n")  # as in this repository: the tests leave it behind
         self.bom(seed, "0.14.0")
         git(seed, "branch", "release/v0.14")
         self.bom(seed, "0.15.0-dev")
@@ -798,14 +800,18 @@ class ForwardMergeTests(unittest.TestCase):
             self.assertEqual(subprocess.run(["bash", str(ROOT / ".github/scripts/forward_merge.sh"), *bad],
                                             cwd=self.root, env=self.env, capture_output=True).returncode, 2, bad)
 
-    def test_a_test_of_one_branch_that_the_other_breaks_stops_before_the_commit(self):
+    def break_a_test_of_main(self):
+        """main gets WORDS_TEST, the release branch an unpinned note: returns origin's main and release branch."""
         git(self.seed, "switch", "--quiet", "main")
         self.write(self.seed, ".github/scripts/tests/test_words.py", WORDS_TEST)
         git(self.seed, "push", "--quiet", str(self.tmp / "origin.git"), "main")
         git(self.seed, "switch", "--quiet", "release/v0.14")
         self.write(self.seed, "note.txt", "unpinned\n")
         git(self.seed, "push", "--quiet", str(self.tmp / "origin.git"), "release/v0.14")
-        main, line = self.origin("main"), self.origin("release/v0.14")
+        return self.origin("main"), self.origin("release/v0.14")
+
+    def test_a_test_of_one_branch_that_the_other_breaks_stops_before_the_commit(self):
+        main, line = self.break_a_test_of_main()
         for attempt in (self.forward, lambda: self.forward("--continue")):  # nothing resolved: the same stop
             stopped = attempt()
             self.assertEqual(stopped.returncode, 1, stopped.stderr)
@@ -825,6 +831,28 @@ class ForwardMergeTests(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(git(self.root, "log", "-1", "--format=%P"), "%s %s" % (main, line))
         self.assertEqual(git(self.root, "show", "HEAD:note.txt"), "pinned")
+
+    def test_an_untracked_file_stops_at_the_start_and_before_the_commit(self):
+        main, line = self.break_a_test_of_main()
+        (self.root / "stray.txt").write_text("stray\n", encoding="utf-8")
+        dirty = self.forward()
+        self.assertEqual(dirty.returncode, 1)
+        self.assertIn("this checkout has changes or untracked files", dirty.stderr)
+        (self.root / "stray.txt").unlink()
+        self.assertEqual(self.forward().returncode, 1)  # the test of main fails on the merged tree
+        # The fix in a new file that is not added: the tests would pass on the work tree, the commit would lack it.
+        (self.root / "note.pin").write_text("pinned\n", encoding="utf-8")
+        untracked = self.forward("--continue")
+        self.assertEqual(untracked.returncode, 1, untracked.stderr)
+        self.assertTrue(untracked.stderr.rstrip().endswith(
+            "changes that are not staged or untracked files: 'git add' them or remove them, "
+            "then run: forward_merge.sh release/v0.14 3 --continue\nnote.pin"), untracked.stderr)
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), main)
+        git(self.root, "add", "note.pin")
+        done = self.forward("--continue")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(git(self.root, "log", "-1", "--format=%P"), "%s %s" % (main, line))
+        self.assertEqual(git(self.root, "show", "HEAD:note.pin"), "pinned")
 
     def test_the_flag_stops_before_the_commit_with_the_merged_tree_staged(self):
         main, line = self.origin("main"), self.origin("release/v0.14")

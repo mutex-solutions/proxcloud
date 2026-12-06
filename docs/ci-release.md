@@ -248,10 +248,11 @@ ancestors of `main`. A rule, a notice and a script keep that merge from being fo
   has a closing word before an issue number: GitHub would close the issue when the commit reaches
   `main`.
   - **Stops.** On a real conflict (a pin both branches moved, or any other file), a fragment a
-    release already listed, a failing test, and changes that are not staged. After the resolution by
-    hand and `git add`, `--continue` goes on. `--no-commit` stops before the commit with the merged
-    tree staged, also when Git reports no conflict, so that a resolution by hand goes into the merge
-    commit and never needs an amend.
+    release already listed, a failing test, and changes that are not staged or untracked files that
+    are not ignored: the tests read the work tree, so it must be what the commit takes. After the
+    resolution by hand and `git add`, `--continue` goes on. `--no-commit` stops before the commit
+    with the merged tree staged, also when Git reports no conflict, so that a resolution by hand goes
+    into the merge commit and never needs an amend.
   - **A new attempt takes the next number.** A pushed branch is never rewritten: on a number whose
     branch exists here or on `origin`, the script stops and names the next free number.
   - **The pull request.** `--pr` also pushes the branch and opens the draft pull request. Its body
