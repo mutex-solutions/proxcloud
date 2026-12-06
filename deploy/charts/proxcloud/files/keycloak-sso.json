@@ -93,23 +93,185 @@
   ],
   "users": [
     {
-      "username": "service-account-proxcloud-idp-admin",
-      "enabled": true,
-      "serviceAccountClientId": "proxcloud-idp-admin",
       "clientRoles": {
         "realm-management": [
           "manage-identity-providers",
           "view-identity-providers",
           "query-users",
           "view-users",
-          "manage-users"
+          "manage-users",
+          "view-realm"
         ]
-      }
+      },
+      "enabled": true,
+      "serviceAccountClientId": "proxcloud-idp-admin",
+      "username": "service-account-proxcloud-idp-admin"
     }
   ],
+  "roles": {
+    "client": {
+      "account": [
+        {
+          "composite": true,
+          "composites": {
+            "client": {
+              "account": []
+            }
+          },
+          "description": "${role_manage-account}",
+          "name": "manage-account"
+        }
+      ]
+    }
+  },
   "attributes": {
     "userProfileEnabled": "true"
   },
+  "editUsernameAllowed": false,
+  "requiredActions": [
+    {
+      "alias": "UPDATE_EMAIL",
+      "config": {},
+      "defaultAction": false,
+      "enabled": false,
+      "name": "Update Email",
+      "priority": 70,
+      "providerId": "UPDATE_EMAIL"
+    }
+  ],
+  "authenticationFlows": [
+    {
+      "alias": "proxcloud first login",
+      "authenticationExecutions": [
+        {
+          "authenticatorFlow": true,
+          "flowAlias": "proxcloud first login - create or link",
+          "priority": 10,
+          "requirement": "REQUIRED",
+          "userSetupAllowed": false
+        }
+      ],
+      "builtIn": false,
+      "description": "ProxCloud: first sign-in through a provider. No automatic link, no mail link, no review profile.",
+      "providerId": "basic-flow",
+      "topLevel": true
+    },
+    {
+      "alias": "proxcloud first login - create or link",
+      "authenticationExecutions": [
+        {
+          "authenticator": "idp-create-user-if-unique",
+          "authenticatorFlow": false,
+          "priority": 10,
+          "requirement": "ALTERNATIVE",
+          "userSetupAllowed": false
+        },
+        {
+          "authenticatorFlow": true,
+          "flowAlias": "proxcloud first login - existing account",
+          "priority": 20,
+          "requirement": "ALTERNATIVE",
+          "userSetupAllowed": false
+        }
+      ],
+      "builtIn": false,
+      "description": "New account, or link after signing in to the existing one",
+      "providerId": "basic-flow",
+      "topLevel": false
+    },
+    {
+      "alias": "proxcloud first login - existing account",
+      "authenticationExecutions": [
+        {
+          "authenticator": "idp-username-password-form",
+          "authenticatorFlow": false,
+          "priority": 10,
+          "requirement": "REQUIRED",
+          "userSetupAllowed": false
+        },
+        {
+          "authenticatorFlow": true,
+          "flowAlias": "proxcloud first login - otp",
+          "priority": 20,
+          "requirement": "CONDITIONAL",
+          "userSetupAllowed": false
+        }
+      ],
+      "builtIn": false,
+      "description": "Sign in once with a method the account already has",
+      "providerId": "basic-flow",
+      "topLevel": false
+    },
+    {
+      "alias": "proxcloud first login - otp",
+      "authenticationExecutions": [
+        {
+          "authenticator": "conditional-user-configured",
+          "authenticatorFlow": false,
+          "priority": 10,
+          "requirement": "REQUIRED",
+          "userSetupAllowed": false
+        },
+        {
+          "authenticator": "auth-otp-form",
+          "authenticatorFlow": false,
+          "priority": 20,
+          "requirement": "REQUIRED",
+          "userSetupAllowed": false
+        }
+      ],
+      "builtIn": false,
+      "description": "OTP when the account has one",
+      "providerId": "basic-flow",
+      "topLevel": false
+    },
+    {
+      "alias": "proxcloud post login",
+      "authenticationExecutions": [
+        {
+          "authenticator": "allow-access-authenticator",
+          "authenticatorFlow": false,
+          "priority": 5,
+          "requirement": "REQUIRED",
+          "userSetupAllowed": false
+        },
+        {
+          "authenticatorFlow": true,
+          "flowAlias": "proxcloud post login - otp",
+          "priority": 10,
+          "requirement": "CONDITIONAL",
+          "userSetupAllowed": false
+        }
+      ],
+      "builtIn": false,
+      "description": "ProxCloud: after every sign-in through a provider (allow, then OTP when the account has one)",
+      "providerId": "basic-flow",
+      "topLevel": true
+    },
+    {
+      "alias": "proxcloud post login - otp",
+      "authenticationExecutions": [
+        {
+          "authenticator": "conditional-user-configured",
+          "authenticatorFlow": false,
+          "priority": 10,
+          "requirement": "REQUIRED",
+          "userSetupAllowed": false
+        },
+        {
+          "authenticator": "auth-otp-form",
+          "authenticatorFlow": false,
+          "priority": 20,
+          "requirement": "REQUIRED",
+          "userSetupAllowed": false
+        }
+      ],
+      "builtIn": false,
+      "description": "OTP when the account has one",
+      "providerId": "basic-flow",
+      "topLevel": false
+    }
+  ],
   "userProfile": {
     "attributes": [
       {
@@ -170,11 +332,6 @@
           },
           "person-name-prohibited-characters": {}
         },
-        "required": {
-          "roles": [
-            "user"
-          ]
-        },
         "permissions": {
           "view": [
             "admin",
@@ -195,11 +352,6 @@
             "max": 255
           },
           "person-name-prohibited-characters": {}
-        },
-        "required": {
-          "roles": [
-            "user"
-          ]
         },
         "permissions": {
           "view": [

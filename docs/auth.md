@@ -368,7 +368,13 @@ accounts are then `sso_idp_mismatch` (the self-hosting page says what to do). Fi
 sign-in through a provider of the realm joins nothing: `Service.Provision` acts only
 on an organization's alias.
 Whether the address counts as verified comes from the token's `email_verified`
-alone, never from the provider's name. The operator's steps are in the self-hosting
+alone, never from the provider's name. The realm job (`files/keycloak-sso.json`) adds
+two flows for these providers: `proxcloud first login` links an address that already
+has an account only after a sign-in to that account (no automatic link, no mail link,
+no profile page), and `proxcloud post login` asks for the account's one-time code. It
+also keeps the address fixed (username editing off, **Update Email** disabled) and gives
+the service account `view-realm`, read only. The operator selects the two flows on each
+provider. The operator's steps are in the self-hosting
 page [Single Sign-On](../web/client/src/docs/content/self-hosting/sso.md#sign-in-providers-for-everybody).
 
 **Provisioning** (`Service.Provision` in `internal/platform/sso/service.go`). With

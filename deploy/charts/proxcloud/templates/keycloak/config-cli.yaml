@@ -53,7 +53,7 @@ on master, Keycloak's own default there.
       "clients" (list $client)) }}
 {{- if .Values.auth.sso.enabled }}
 {{- $def := index $realms $name }}
-{{- range $key := list "defaultDefaultClientScopes" "clientScopes" "users" "attributes" "userProfile" }}
+{{- range $key := list "defaultDefaultClientScopes" "clientScopes" "users" "roles" "attributes" "editUsernameAllowed" "requiredActions" "authenticationFlows" "userProfile" }}
 {{- $_ := set $def $key (index $sso $key) }}
 {{- end }}
 {{- range $sso.clients }}
@@ -170,6 +170,9 @@ spec:
             - name: IMPORT_MANAGED_IDENTITY_PROVIDER
               value: no-delete
             - name: IMPORT_MANAGED_IDENTITY_PROVIDER_MAPPER
+              value: no-delete
+            # The realm file names the product's sign-in flows; a flow made by hand is never removed.
+            - name: IMPORT_MANAGED_AUTHENTICATION_FLOW
               value: no-delete
             {{- if .Values.auth.sso.enabled }}
             - name: IMPORT_VARSUBSTITUTION_ENABLED

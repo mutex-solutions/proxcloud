@@ -222,6 +222,97 @@ class GeneratedFromChartTests(unittest.TestCase):
             self.assertRegex(compose, r"(?m)^      %s: " % name)
 
 
+SSO_FILE = CHART / "files/keycloak-sso.json"
+
+
+class SignInFlowTests(unittest.TestCase):
+    """The customer realm's sign-in rules, from files/keycloak-sso.json (the chart and Compose render it into
+    keycloak-config/clients.json, which GeneratedFromChartTests keeps equal; docker-compose.yml mounts the file)."""
+
+    def setUp(self):
+        self.realms = {"keycloak-sso.json": json.loads(SSO_FILE.read_text()),
+                       "clients.json": json.loads((COMPOSE / "keycloak-config/clients.json").read_text())}
+
+    def flows(self, realm):
+        return {flow["alias"]: flow for flow in realm["authenticationFlows"]}
+
+    def steps(self, flows, alias):
+        """Every authenticator a flow runs, subflows included."""
+        found = []
+        for execution in sorted(flows[alias]["authenticationExecutions"], key=lambda e: e["priority"]):
+            if execution["authenticatorFlow"]:
+                found += self.steps(flows, execution["flowAlias"])
+            else:
+                found.append(execution["authenticator"])
+        return found
+
+    def test_first_login_links_only_after_a_sign_in_to_the_account(self):
+        for name, realm in self.realms.items():
+            with self.subTest(realm=name):
+                flows = self.flows(realm)
+                steps = self.steps(flows, "proxcloud first login")
+                # No automatic link, no link by mail, no Review Profile, no "confirm link" page.
+                for forbidden in ("idp-auto-link", "idp-email-verification", "idp-review-profile", "idp-confirm-link"):
+                    self.assertNotIn(forbidden, steps)
+                self.assertEqual(steps, ["idp-create-user-if-unique", "idp-username-password-form",
+                                         "conditional-user-configured", "auth-otp-form"])
+                self.assertTrue(flows["proxcloud first login"]["topLevel"])
+
+    def test_post_login_asks_the_accounts_otp_and_lets_an_account_without_one_in(self):
+        for name, realm in self.realms.items():
+            with self.subTest(realm=name):
+                flows = self.flows(realm)
+                top = flows["proxcloud post login"]
+                self.assertTrue(top["topLevel"])
+                # A conditional subflow alone fails every sign-in of an account without OTP: the flow needs one
+                # step that succeeds first (lab, Keycloak 26.8.2).
+                first, otp = sorted(top["authenticationExecutions"], key=lambda e: e["priority"])
+                self.assertEqual((first["authenticator"], first["requirement"]), ("allow-access-authenticator", "REQUIRED"))
+                self.assertEqual(otp["requirement"], "CONDITIONAL")
+                self.assertEqual(self.steps(flows, otp["flowAlias"]), ["conditional-user-configured", "auth-otp-form"])
+
+    def test_the_address_stays_fixed_and_names_are_optional(self):
+        for name, realm in self.realms.items():
+            with self.subTest(realm=name):
+                self.assertIs(realm["editUsernameAllowed"], False)
+                # Never an empty list: keycloak-config-cli would delete the action it imported before.
+                self.assertEqual([(a["alias"], a["enabled"]) for a in realm["requiredActions"]], [("UPDATE_EMAIL", False)])
+                attributes = {a["name"]: a for a in realm["userProfile"]["attributes"]}
+                self.assertNotIn("required", attributes["firstName"])
+                self.assertNotIn("required", attributes["lastName"])
+                self.assertIn("required", attributes["email"])
+
+    def test_roles_mail_and_providers(self):
+        for name, realm in self.realms.items():
+            with self.subTest(realm=name):
+                service = next(u for u in realm["users"] if u.get("serviceAccountClientId") == "proxcloud-idp-admin")
+                self.assertIn("view-realm", service["clientRoles"]["realm-management"])
+                self.assertNotIn("manage-realm", service["clientRoles"]["realm-management"])
+                manage = next(r for r in realm["roles"]["client"]["account"] if r["name"] == "manage-account")
+                self.assertEqual(manage["composites"], {"client": {"account": []}})
+                self.assertNotIn("manage-account-links", json.dumps(realm))
+                # No realm mail (it would turn on mail links in every organization's stock flow) and no provider:
+                # the job neither creates nor removes one.
+                for key in ("smtpServer", "identityProviders", "identityProviderMappers"):
+                    self.assertNotIn(key, realm)
+                idp_admin = next(c for c in realm["clients"] if c["clientId"] == "proxcloud-idp-admin")
+                self.assertIs(idp_admin["directAccessGrantsEnabled"], False)
+
+    def test_every_install_path_keeps_flows_and_providers_made_by_hand(self):
+        managed = ("IMPORT_MANAGED_AUTHENTICATION_FLOW", "IMPORT_MANAGED_IDENTITY_PROVIDER")
+        for path in (COMPOSE / "compose.yaml", ROOT / "docker-compose.yml"):
+            with self.subTest(path=path.name):
+                job = path.read_text().split("\n  keycloak-config:\n", 1)[1].split("\n\n", 1)[0]
+                for name in managed:
+                    self.assertIn("\n      %s: no-delete\n" % name, job)
+        dev = (ROOT / "docker-compose.yml").read_text()
+        self.assertIn("- ./deploy/charts/proxcloud/files/keycloak-sso.json:/config/sso.json:ro", dev)
+        need_helm(self)
+        job = render_templates(CHART_VALUES, ["templates/keycloak/config-cli.yaml"])["templates/keycloak/config-cli.yaml"]
+        for name in managed:
+            self.assertRegex(job, r"- name: %s\n\s+value: no-delete\n" % name)
+
+
 THEME = CHART / "files/keycloak-theme/proxcloud"
 
 

@@ -276,7 +276,11 @@ Issuers are never derived: tokens carry the URL the browser used, so set
 `keycloakConfigCli.enabled` runs a post-install/post-upgrade Job that creates the
 customer realm (registration and email-as-username on) and the PKCE clients with
 the right redirect URIs, and adds clients to an existing realm such as `master`.
-It never deletes clients it does not manage. `realmImport.json` is the
+It never deletes clients it does not manage. With `auth.sso.enabled` it also
+writes the customer realm's sign-in rules from `files/keycloak-sso.json` (the
+flows `proxcloud first login` and `proxcloud post login`, a fixed address,
+optional names) and never deletes an identity provider or an authentication
+flow. `realmImport.json` is the
 alternative: your own realm export in a ConfigMap.
 
 With `keycloakx.enabled`, the chart mounts the `proxcloud` login theme

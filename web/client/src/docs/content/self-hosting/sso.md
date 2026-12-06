@@ -42,8 +42,14 @@ The installer turns this on and generates the secret.
 `keycloakConfigCli` adds these to the customer realm, from `files/keycloak-sso.json` in the chart. Apply the same file yourself if you run Keycloak separately:
 
 - the client scope `proxcloud-sso`, which puts `idp` and `idp_groups` in tokens;
-- the confidential client `proxcloud-idp-admin` with a service account, limited to `manage-identity-providers`, `view-identity-providers`, `query-users`, `view-users` and `manage-users`, plus the `kc-admin-api` scope Keycloak 26.8 requires for Admin API tokens;
-- the read-only user attribute `idp_groups`.
+- the confidential client `proxcloud-idp-admin` with a service account, limited to `manage-identity-providers`, `view-identity-providers`, `query-users`, `view-users`, `manage-users` and `view-realm` (read only: it reads the sign-in flows and whether "Verify email" is on), plus the `kc-admin-api` scope Keycloak 26.8 requires for Admin API tokens;
+- the read-only user attribute `idp_groups`;
+- the sign-in flows `proxcloud first login` and `proxcloud post login` ([Sign-in providers for everybody](#sign-in-providers-for-everybody));
+- a fixed address: username editing off and the **Update Email** required action disabled, so a person cannot change the address of their account in Keycloak;
+- first and last name optional, so a provider that sends no name shows no Keycloak page;
+- `manage-account-links` taken out of the account role `manage-account`.
+
+The file sets no mail server and names no identity provider.
 
 Pin Keycloak to 26.8.0 or newer, which fixes CVE-2026-14781, CVE-2026-12388 and CVE-2026-19608 in identity brokering. The chart's bundled Keycloak follows the keycloakx subchart default (26.6.2) unless you set `keycloakx.image.tag: "26.8.2"`, as `values-quickstart.yaml` and the installer do.
 
@@ -125,7 +131,8 @@ An identity provider you add to the customer realm yourself (Google, Microsoft, 
 1. In the Keycloak admin console, open the customer realm, **Identity providers**, and add the provider with the client ID and secret you created at that provider. Register the redirect URI Keycloak shows there: `<customer issuer>/broker/<alias>/endpoint`.
 2. Give it an alias that does **not** start with `org-`. That prefix is ProxCloud's own, for the providers of organizations. An alias in it is never looked up in the realm, so it never counts as a provider for everybody. Do not use one even while no organization has SSO: its sessions are then accepted without any check, and the accounts stay bound to that alias after you add the provider again under another one (the last rule under "What such a session may and may not do" says what to do then).
 3. Set **Sync mode** to `Import`, so the provider sets the account's address once and cannot change it at a later sign-in. Turn **Trust Email** on only for a provider that checks the addresses it sends (see [What an address proves](#what-an-address-proves)).
-4. Leave it enabled. There is nothing to configure in ProxCloud and nothing to restart: the API asks the realm about the alias, through the `proxcloud-idp-admin` service account of [per-organization SSO](#enabling-per-organization-sso), and accepts the provider's sessions from the first one.
+4. Under **Advanced settings**, set **First login flow override** to `proxcloud first login` and **Post login flow** to `proxcloud post login`. `keycloakConfigCli` adds both to the realm.
+5. Leave it enabled. There is nothing to configure in ProxCloud and nothing to restart: the API asks the realm about the alias, through the `proxcloud-idp-admin` service account of [per-organization SSO](#enabling-per-organization-sso), and accepts the provider's sessions from the first one.
 
 The button is on Keycloak's sign-in page. The portal's page leads there with **Sign in with a password**, and with **Continue** for an address whose domain has no organization SSO.
 
@@ -133,6 +140,22 @@ To stop a provider, turn it off or delete it in Keycloak. ProxCloud refuses its 
 
 - **API tokens these accounts made.** A token acts as its owner and names no provider. It works until its owner deletes it on the account page or it expires.
 - **On an installation where no organization has SSO: an MCP client's token without the `proxcloud-sso` scope.** Such a token does not say which provider the session came through, and with no organization SSO it is accepted on `/mcp` as long as Keycloak renews it. Sign these people out in Keycloak (the user's **Sessions** tab) to end it. Next to organization SSO such a token is refused (`sso_scope_missing`).
+
+### The two sign-in flows
+
+`proxcloud first login` runs the first time a person signs in through the provider:
+
+- No account holds the address: Keycloak creates one and links the provider. No Keycloak page.
+- An account holds it: the person signs in to that account once, with its password or a provider already linked to it, and its one-time code if it has one. Then the provider is linked.
+- The provider sends no address: an error page, and no account.
+
+It never links on its own, sends no link by mail and shows no profile page. Keycloak's stock `first broker login` flow shows a profile page and, once the realm has a mail server, links by a mail link.
+
+`proxcloud post login` runs after every sign-in through the provider and asks for the account's one-time code when it has one. Without it Keycloak does not ask. On the sign-in that links a provider, an account with a code is asked for it twice.
+
+Keycloak's account console still shows **Linked accounts** and can link another provider to the account that is signed in: in Keycloak 26.8 the role `manage-account`, which every account holds, allows that with or without `manage-account-links`. With sync mode `Import` such a link changes neither the address nor whether it counts as proven, and an account an organization's provider created stays closed to it (below).
+
+The job writes both flows again when it applies a changed realm file: to change one, copy it under another name.
 
 ### What such a session may and may not do
 
@@ -164,7 +187,7 @@ Since Keycloak sits in front of everything, these are realm configuration, not P
 - **Corporate directories for your own staff**: federate the operator realm with LDAP, Active Directory or a SAML2 provider.
 - **2FA and passkeys**: enable TOTP or WebAuthn policies per realm.
 
-The `keycloakConfigCli` job runs at every install and upgrade and applies a realm file only when it changed since its last import: keycloak-config-cli skips a file it has already imported unchanged. It never deletes identity providers (`IMPORT_MANAGED_IDENTITY_PROVIDER=no-delete`), so organization providers survive upgrades. Set `keycloakConfigCli.enabled: false` once you own the rest of the realm configuration by hand.
+The `keycloakConfigCli` job runs at every install and upgrade and applies a realm file only when it changed since its last import: keycloak-config-cli skips a file it has already imported unchanged. It never deletes identity providers (`IMPORT_MANAGED_IDENTITY_PROVIDER=no-delete`), so organization providers survive upgrades, nor authentication flows (`IMPORT_MANAGED_AUTHENTICATION_FLOW=no-delete`), so a flow made by hand stays. Set `keycloakConfigCli.enabled: false` once you own the rest of the realm configuration by hand.
 
 ## The look of Keycloak's pages
 
