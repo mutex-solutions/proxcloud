@@ -2,7 +2,7 @@
 
 This reference covers the project routes behind **Platform → Functions**, under the configured ProxCloud API prefix (normally `/api/v1`). The [Functions guide](/docs/guides/functions) describes the controls.
 
-Functions are offered only where the operator has enabled them. A function runs a container image that you name, behind an internal HTTPS URL. Builds from source, public URLs, hostnames of your own and GPUs are not offered: a request that names one is refused with **400**, not ignored. So is a request with any other field these routes do not take, such as `hostname` or `repository`. Field names are matched in their exact letter case: `Port` or `Image` is refused.
+Functions are offered only where the operator has enabled them. A function runs a container image that you name, behind an internal HTTPS URL. Builds from source, hostnames of your own and GPUs are not offered: a request that names one is refused with **400**, not ignored. So is `exposure: "public"` or `publicRateLimit` where the operator offers no public endpoint to the project; where one is offered, this release serves the function on no public address yet. A request with any other field these routes do not take, such as `hostname` or `repository`, is refused too. Field names are matched in their exact letter case: `Port` or `Image` is refused.
 
 ## Basics
 
