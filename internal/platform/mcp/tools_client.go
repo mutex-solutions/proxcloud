@@ -209,7 +209,7 @@ var clientComputeTools = []toolDef{
 		params: []param{projectID, resourceID("Volume resource id (from list_volumes).")},
 	},
 	// Backups: a server's backups (Proxmox vzdump archives) or a managed database's.
-	action("list_backups", "List the backups of a server or a managed database. A server backup's id is what restore_server_backup and delete_server_backup take. A database has backups only where its database service reports databaseBackupConfigured: true in list_project_services; on another service this call answers 400.", "LIST_BACKUPS",
+	action("list_backups", "List the backups of a server or a managed database. A server backup's id is what restore_server_backup and delete_server_backup take. A database has backups only where its database service reports databaseBackupConfigured: true in list_project_services; on another service the list is empty.", "LIST_BACKUPS",
 		"Server or database resource id."),
 	action("create_backup", "Back up a server or a managed database now. Needs a provider with backup storage; a database engine must support backups. For a database, its database service must report databaseBackupConfigured: true in list_project_services; otherwise this call answers 400.", "CREATE_BACKUP",
 		"Server or database resource id."),

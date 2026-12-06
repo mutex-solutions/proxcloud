@@ -25,5 +25,5 @@
 - **Managed databases: `LIST_BACKUPS` answers an empty list on a provider without a backup object store** (#670, refs
   #661, `internal/platform/project/cloud_dbaas.go`). It answered `400 this location has no backup object store
   configured`, so a caller that lists before it decides (the MCP tool `list_backups`) read a failure where there is
-  nothing to list. `SET_BACKUP` and `CREATE_BACKUP` keep the `400`, and an engine without backups keeps its own. Not
-  verified on a lab.
+  nothing to list. `SET_BACKUP` and `CREATE_BACKUP` keep the `400`, and an engine without backups keeps its own. The
+  `list_backups` tool and the MCP server page say so. Not verified on a lab.

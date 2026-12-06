@@ -92,7 +92,7 @@ curl -s -o /dev/null -m 30 -w '%{http_code} %{time_total}s\n' -X POST -H 'Author
 | Backups and snapshots | `list_backups`, `create_backup` (server or database), `restore_server_backup`, `delete_server_backup`, `list_server_snapshots`, `create_server_snapshot`, `rollback_server_snapshot`, `delete_server_snapshot` |
 | Protection | `enable_server_protection`, `disable_server_protection` |
 | Kubernetes | `list_kubernetes_clusters`, `create_kubernetes_cluster`, `get_kubeconfig`, `set_kubernetes_node_groups`, `upgrade_kubernetes_cluster` |
-| Databases | `list_databases`, `create_database` (the name is a free label and need not be unique: the resource id identifies a database; backups through `list_backups` / `create_backup`, which answer `400` unless the database service reports `databaseBackupConfigured: true`) |
+| Databases | `list_databases`, `create_database` (the name is a free label and need not be unique: the resource id identifies a database; backups through `list_backups` / `create_backup`; unless the database service reports `databaseBackupConfigured: true`, `list_backups` answers an empty list and `create_backup` a `400`) |
 | DNS | `list_dns_zones`, `create_dns_ownership_challenge`, `get_dns_ownership`, `verify_dns_ownership`, `cancel_dns_ownership`, `create_dns_zone`, `list_dns_records`, `set_dns_record`, `delete_dns_record` |
 | Sandboxes | `list_sandboxes`, `list_sandbox_templates`, `create_sandbox`, `exec_in_sandbox`, `get_sandbox_logs`, `get_sandbox_access`, `set_sandbox_timeout`, `delete_sandbox` |
 | Functions | `list_functions`, `get_function`, `create_function`, `update_function`, `delete_function`, `list_function_deployments`, `rollback_function`, `function_action` (suspend, resume), `get_function_logs` |
