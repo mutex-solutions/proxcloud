@@ -1,7 +1,7 @@
 ### Fixed
 
-- **A project's sync no longer writes a row of another project** (refs #721, `internal/cloud/providers/providers.go`,
-  `internal/cloud/repo.go`). The scheduled sync found the row of a listed id by the service and the id alone, and its
+- **A project's sync no longer writes a row of another project** (#737, refs #721,
+  `internal/cloud/providers/providers.go`, `internal/cloud/repo.go`). The scheduled sync found the row of a listed id by the service and the id alone, and its
   update or insert wrote whatever row held that id, with the lister's project. The Proxmox servers, volumes, images and
   networks prove their inventory and so only ever wrote rows of the project; the other syncs of a project did not
   compare: the disks of tenant clusters, Kubernetes clusters, databases, sandboxes, security groups, floating
