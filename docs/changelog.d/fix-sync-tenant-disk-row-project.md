@@ -11,8 +11,10 @@
   holds). Every sync of a project now leaves a row of another project as it is, with the warning `the id is held by a
   row of another project` in the log, the same text as the writes of #697. It compares on the read, and the update and
   the insert compare again on the row they find in their own transaction, so a row committed while the sync is on its
-  way is left too. The listed resource gets its row once the other project's sync has retired the stale one. No API
-  answer changes. *Test.* `TestReconcileWritesNoRowOfAnotherProject` (`test/integration/cloud_reconcile_test.go`,
-  PostgreSQL): a row of another project under a listed id, one committed between the read and the update, and one
-  committed between the read and the insert keep their project, data and date, and the project's own row is updated.
-  Without the fix all three are written.
+  way is left too. The listed resource gets its row once the other project's sync has retired the stale one. Until
+  then the lister's reads do not show the resource, and the other project's reads still show the stale row; before,
+  the sync moved that row into the lister's project. *Test.* `TestReconcileWritesNoRowOfAnotherProject`
+  (`test/integration/cloud_reconcile_test.go`, PostgreSQL): a row of another project under a listed id, one committed
+  between the read and the update, and one committed between the read and the insert keep their project, data and
+  date (the first, seeded without `createdAt`, also gets none), and the project's own row is updated. Without the fix
+  all three are written.
