@@ -1,6 +1,6 @@
 ### Changed
 
-- **The forward merge script stops where a reviewer needs it and checks what it could not** (#754;
+- **The forward merge script stops where a reviewer needs it and checks what it could not** (#755;
   `.github/scripts/forward_merge.sh`, `.github/scripts/tests/test_release_policy.py`,
   [ci-release.md](docs/ci-release.md#older-release-branches-and-the-forward-merge); no product code). In the merge of
   `release/v0.14` into `main` (#720) the text merged in silence, a test of `main` failed on the merged tree only after
