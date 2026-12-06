@@ -125,6 +125,11 @@ RUN ln -sfn ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && test "$(npm --version)" = 11.21.2 \
  && test "$(corepack --version)" = 0.36.0 \
  && test "$(yarn --version)" = 1.22.22
+# npm 11.21.2 bundles tar 7.5.22 (CVE-2026-140229 and twenty more advisories, fixed only in tar 8), and no npm
+# release bundles tar 8 yet: put tar 8.1.3 (pinned sha512) into npm and port npm's tar calls to it. Remove when
+# an npm release bundles tar >= 8.0.2 (#611; common/npm-tar8/npm-tar8.sh). The kit stays in the image as a record.
+COPY common/npm-tar8/ /opt/proxcloud-npm-tar8/
+RUN /opt/proxcloud-npm-tar8/npm-tar8.sh && /opt/proxcloud-npm-tar8/smoke.sh
 COPY common/setup-user.sh /usr/local/sbin/proxcloud-setup-user
 RUN proxcloud-setup-user
 COPY base/smoke-controlled.py /tmp/proxcloud-smoke-controlled.py

@@ -1,8 +1,6 @@
 # MicroK8s Quickstart
 
-A single-node MicroK8s cluster on one VM is one evaluation option for ProxCloud's API, customer/admin consoles and PostgreSQL-backed durable jobs. **No RabbitMQ is required.** This is not a production or all-feature acceptance recipe. Identity is configured separately: enable the bundled Keycloak or point at your own IdP — see [How Identity Works](/docs/concepts/identity).
-
-Verify an exact compatible app/chart version is published before using OCI commands below. If it is not, build images from the current broker-free checkout and install its local chart with matching tags. Do not substitute an older broker-dependent image for the planned source-tree version.
+A single-node MicroK8s cluster on one VM is one evaluation option for ProxCloud's API, customer/admin consoles and PostgreSQL-backed durable jobs. It is not for production. Identity is configured separately: enable the bundled Keycloak or point at your own IdP — see [How Identity Works](/docs/concepts/identity).
 
 ## What you'll need
 
@@ -115,7 +113,7 @@ microk8s helm upgrade --install cnpg cnpg/cloudnative-pg --version 0.29.1 \
   --namespace cnpg-system --create-namespace --wait
 ```
 
-Without an operator, use the PostgreSQL development subchart from a checkout (`values-dev.yaml`, replacing its insecure secrets), or the repository's `values-quickstart.yaml` path that also provisions evaluation Keycloak realms. No broker operator is necessary.
+Without an operator, use the PostgreSQL development subchart from a checkout (`values-dev.yaml`, replacing its insecure secrets), or the repository's `values-quickstart.yaml` path that also provisions evaluation Keycloak realms.
 
 Then install straight from the OCI registry:
 

@@ -142,10 +142,7 @@ class CommentTests(unittest.TestCase):
         self.assertNotIn("including unfixed findings", body)
         for text in ("block on any HIGH/CRITICAL with a fixed version", "tracked", "until 2027-03-12 (UTC)",
                      "raw upstream/builder/donor bases are report-only", "missing, stale or incomplete base scan does",
-                     "Two owner-approved VEX entries, each dated", "CVE-2025-47273 for setuptools 70.3.0",
-                     "20 tar advisories for tar 7.5.22 only as npm's own bundled copy",
-                     "approved by the owner on 2026-12-02 and 2026-12-03",
-                     "expires 2026-12-31",
+                     "Exactly one owner-approved VEX: CVE-2025-47273", "expires 2026-12-31",
                      "No other ignore", "Missing/invalid reports, stale DB and scanner failures block"):
             self.assertIn(text, body)
         # 2026-12-31 to 2027-03-11: the VEX has expired, unfixed findings are still tracked.
@@ -204,42 +201,6 @@ class CommentTests(unittest.TestCase):
         self.assertIn("| template/base | 0 | 1 | 1 / 0 | 0 | 🔴 Blocking findings |", body)
         self.assertIn("No finding matched the owner-approved VEX.", body)
         self.assertIn("| template/base | HIGH | ⛔ blocks (fix available) | <code>setuptools</code> |", body)
-
-    def tar_fixture(self, target, ids=("CVE-2026-140252",)):
-        """npm's own bundled tar, shaped as in the real template reports of 2026-12-02."""
-        folder, data = self.fixture(target)
-        data["Results"].append({"Target": "Node.js", "Class": "lang-pkgs", "Type": "node-pkg", "Vulnerabilities": [
-            {"VulnerabilityID": i, "PkgName": "tar", "InstalledVersion": "7.5.22", "FixedVersion": "8.0.0", "Severity": "HIGH",
-             "PkgPath": "usr/local/lib/node_modules/npm/node_modules/tar/package.json",
-             "PkgIdentifier": {"PURL": "pkg:npm/tar@7.5.22", "UID": "6f7608956607843"},
-             "PrimaryURL": "https://avd.aquasec.com/nvd/" + i.lower()} for i in ids]})
-        (folder / "scan.json").write_text(json.dumps(data))
-
-    def test_npm_tar_vex_only_in_the_targets_it_names(self):
-        self.tar_fixture("template/node")
-        self.tar_fixture("controlled-base-prototype")
-        self.tar_fixture("api")
-        self.tar_fixture("template/browser")
-        body = self.render()
-        for target in ("template/node", "controlled-base-prototype"):
-            self.assertIn(f"| {target} | 0 | 1 | 1 / 0 | 1 | ✅ Owner-approved VEX only |", body)
-            self.assertIn(f"| {target} | HIGH | <code>tar</code> | [CVE-2026-140252]", body)
-        for target in ("api", "template/browser"):
-            self.assertIn(f"| {target} | 0 | 1 | 1 / 0 | 0 | 🔴 Blocking findings |", body)
-            self.assertIn(f"| {target} | HIGH | ⛔ blocks (fix available) | <code>tar</code> |", body)
-        self.assertIn("✅ Owner-approved VEX (expires 2026-12-31): 2", body)
-        after = R.render(self.root, SHA, URL, "failure", "failure", "failure", now=datetime(2026, 12, 31, tzinfo=timezone.utc))
-        self.assertIn("approved by the owner on 2026-12-02 and 2026-12-03: expired on 2026-12-31 and is no longer applied", after)
-
-    def test_worst_case_npm_tar_vex_rows_fit_the_comment(self):
-        ids = R.OWNER_VEX[1].vulnerabilities
-        for target in R.OWNER_VEX[1].targets:
-            self.tar_fixture(target, ids)
-        self.fixture(vulns=[self.vuln(f"CVE-2026-{1000 + i}") for i in range(200)])
-        body = self.render()
-        self.assertEqual(body.count("| <code>tar</code> | [CVE-2026-1402"), 200)
-        self.assertIn("✅ Owner-approved VEX (expires 2026-12-31): 200", body)
-        self.assertLessEqual(len(body), 55000)
 
     def test_raw_base_findings_are_report_only(self):
         unfixed = dict(self.vuln("CVE-2026-3001", "CRITICAL"), FixedVersion="")

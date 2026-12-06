@@ -1,12 +1,12 @@
 # Signing In and Activating Billing
 
-New resources stay locked until your account is activated. Activation comes down to answering two questions: **who do we bill**, and **how do you pay**. Settle both and your billing profile flips to active, opening up every resource type in the portal.
+New resources stay locked until your account is activated. Activation needs your billing details and, where your operator asks for one, a way to pay. Once that is settled your billing profile flips to active, opening up every resource type in the portal.
 
 ## Create your account
 
 The sign-in screen has a **Register** link — use it to open an account with your email address. That email doubles as your username and is where invoices and notifications will land, so choose the address that belongs on your records. Confirm the email, and you can sign in.
 
-The first time you sign in, ProxCloud quietly sets up your customer profile and hands you a default project to work in.
+The first time you sign in, ProxCloud sets up your account. If you are not in an organization yet, the start page asks you to create your organization and its first project, or, where the operator creates organizations, to wait for an invitation.
 
 ## Tell us who to bill
 
@@ -19,8 +19,6 @@ Open **Billing** in the sidebar; it opens on the **Funds** tab. If your billing 
 
 Submit the form and the portal acknowledges with "Billing details saved". These values print on every invoice, so keep them aligned with your company or personal records.
 
-*No billing-form screenshot is published in this capture set: the page loads third-party payment SDKs, while documentation capture deliberately permits localhost only. Follow the current form labels above; a screenshot is not payment acceptance evidence.*
-
 ## Set up a way to pay
 
 Do either one of these:
@@ -32,14 +30,14 @@ Some operators activate accounts a different way — by manually checking your i
 
 ## Confirmation
 
-Once your billing details are saved and either a deposit or a card is on file, your billing profile goes active. From that point the full sidebar is yours: servers, volumes, networks, and everything else.
+Once your billing details are saved, and a deposit or a card is on file where your operator asks for one, your billing profile goes active. From that point the full sidebar is yours: servers, volumes, networks, and everything else.
 
 ## Reading your balance
 
 The strip at the top of **Billing** is always your source of truth for where you stand, whichever tab is open:
 
 - **Balance** — your credit minus what your unpaid bills still ask for. It can read below zero: [How metering and billing work](/docs/concepts/billing-and-metering) says what a negative balance means.
-- **Account credit** and **Promotional credit** — credits the operator granted you or that you redeemed with a promo code, shown under the balance. The **Funds** tab has a **Promo code** box for redeeming one.
+- **Account credit** and **Promotional credit** — what you deposited or the operator granted you, and credit you redeemed with a promo code, shown under the balance. The **Funds** tab has a **Promo code** box for redeeming one.
 - The **month so far**, the **month-end estimate** and **days of credit left** — what every project on the billing profile has cost this month, where the month is heading if nothing changes, and roughly how long the balance lasts at today's rate.
 
 Older invoices and payments are filed under **Billing → History**. For the bigger picture of how those charges are calculated, see [How Metering and Billing Work](/docs/concepts/billing-and-metering).
