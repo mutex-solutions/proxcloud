@@ -655,6 +655,38 @@ func TestFnPublicEndsWhatIsOpenWhenTheMarkGoes(t *testing.T) {
 	}
 }
 
+// A request held for an instance that never becomes ready is answered 404 within 5 s of its function losing the mark,
+// not at the end of the 50 s hold, and nothing of it stays in flight: a report of the replica no longer names it.
+func TestFnPublicHeldRequestEndsWhenTheMarkGoes(t *testing.T) {
+	api, _, _ := wakeAPI(t, 200, 0, nil)
+	c := &fnPublicLister{deployments: []map[string]any{fnPublicDeployment(fnB, fnHostB, 1)}}
+	starting := func(context.Context, Fn) ([]string, error) { return nil, ErrNotReady } // never ready
+	s, act := fnPublicServer(t, K8sFnPublicLookup(c), starting, NewWaker(api.URL, "tok"), NewFnPublic())
+
+	held := make(chan int, 1)
+	go func() {
+		code, _ := get(t, s, fnHostB+"."+fnPub, "/", nil)
+		held <- code
+	}()
+	time.Sleep(300 * time.Millisecond) // the request is held
+	c.set(nil, nil)
+	start := time.Now()
+	select {
+	case code := <-held:
+		if code != 404 {
+			t.Fatalf("a held request whose function lost the mark: %d, want 404", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a held request whose function lost the mark was still held after 5 s")
+	}
+	t.Logf("answered after %s", time.Since(start))
+	act.mu.Lock()
+	defer act.mu.Unlock()
+	if n := act.inflight[fnB]; n != 0 {
+		t.Fatalf("%d requests of a function that lost the mark are still in flight", n)
+	}
+}
+
 // An instance that does not start its answer within the public proxy's bound is given up on.
 func TestFnPublicResponseHeaderTimeout(t *testing.T) {
 	release := make(chan struct{})

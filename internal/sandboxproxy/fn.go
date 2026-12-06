@@ -435,7 +435,7 @@ func fnHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, act *A
 		var sent atomic.Bool
 		// served is the request as an instance gets it. On the public proxy it ends when the function loses the mark:
 		// a stream or a WebSocket opened before does not go on. A request still held for an instance then is
-		// answered 404 when its turn comes (the ErrorHandler).
+		// answered 404 at once (the waits below, and the ErrorHandler should it be on its way to one).
 		served := ctx
 		if pub != nil {
 			var stop context.CancelFunc
@@ -520,7 +520,10 @@ func fnHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, act *A
 				}
 				select {
 				case <-time.After(fnPoll):
-				case <-ctx.Done():
+				case <-served.Done():
+					if ctx.Err() == nil { // it lost the public mark while held
+						fail(w, http.StatusNotFound, "", "The function was not found")
+					}
 					return
 				}
 			}
@@ -542,7 +545,10 @@ func fnHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, act *A
 					}
 					select {
 					case <-time.After(fnPoll):
-					case <-ctx.Done():
+					case <-served.Done():
+						if ctx.Err() == nil { // it lost the public mark while held
+							fail(w, http.StatusNotFound, "", "The function was not found")
+						}
 						return
 					}
 					waited = true
