@@ -1057,8 +1057,8 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	spec := fn.Spec
 	spec.ProjectID = c.proj.ID
-	// A given map or list replaces the stored one; decoding onto it would merge into (and write through to) the
-	// function's own.
+	// A given map, list or rate limit replaces the stored one; decoding onto it would merge into (and write through
+	// to) the function's own.
 	if _, ok := given["env"]; ok {
 		spec.Env = nil
 	}
@@ -1067,6 +1067,9 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, ok := given["args"]; ok {
 		spec.Args = nil
+	}
+	if _, ok := given["publicRateLimit"]; ok {
+		spec.PublicRateLimit = nil
 	}
 	spec.SecretNames, spec.RegistryAuth = nil, nil // what the body says of them is dropped below: not into the function's own
 	var req struct {

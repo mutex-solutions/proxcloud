@@ -6,11 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
@@ -118,7 +120,14 @@ func TestFunctionPublicEndpoint(t *testing.T) {
 	if code, _ := scan.call("owner-p", "PATCH", base+"/"+id, `{"publicRateLimit":{"rps":50,"burst":10}}`); code != 400 {
 		t.Errorf("a limit above the location's: %d, want 400", code)
 	}
-	if code, data := scan.call("owner-p", "GET", base+"/"+id, ""); code != 200 || data["tokenSetAt"] == nil {
+	// A second change of the limit is recorded and marked too, not only answered.
+	if code, data := scan.call("owner-p", "PATCH", base+"/"+id, `{"publicRateLimit":{"rps":1,"burst":2}}`); code != 200 || e.mark(id).rate != "1/2" {
+		t.Errorf("a second limit: %d %v, mark %+v", code, data, e.mark(id))
+	}
+	if l := e.fn(id).PublicRateLimit; l == nil || *l != (sandbox.RateLimit{RPS: 1, Burst: 2}) {
+		t.Errorf("the record after a second limit: %+v", l)
+	}
+	if code, data := scan.call("owner-p", "GET", base+"/"+id, ""); code != 200 || data["tokenSetAt"] == nil || !reflect.DeepEqual(data["publicRateLimit"], map[string]any{"rps": 1.0, "burst": 2.0}) {
 		t.Errorf("get: %d %v", code, data)
 	}
 	for _, c := range [][3]string{{"GET", base, ""}, {"GET", base + "/" + id + "/deployments", ""}, {"PATCH", base + "/" + id, `{"env":{"A":"1"}}`}} {
@@ -129,7 +138,7 @@ func TestFunctionPublicEndpoint(t *testing.T) {
 	if !e.settle(id, false) {
 		t.Fatal("the rollout of the new env")
 	}
-	if m := e.mark(id); m != (fnMark{label: "public", pod: "public", rate: "5/10", auth: sum}) {
+	if m := e.mark(id); m != (fnMark{label: "public", pod: "public", rate: "1/2", auth: sum}) {
 		t.Errorf("the mark after a deployment: %+v", m)
 	}
 	// B12: with the function public, the public proxy's token wakes it and reports it.
