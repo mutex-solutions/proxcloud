@@ -1819,6 +1819,10 @@ func vmNameErr(name string) *httpx.HTTPError {
 }
 
 func pveVolumeErr(err error) *httpx.HTTPError {
+	// First: its message holds what the tenant sent (a server id that is not a number), which can read as a lock phrase.
+	if errors.Is(err, pve.ErrNotInProject) {
+		return upstreamErr(computeBackend, err)
+	}
 	var ce *pve.ConflictError
 	if errors.As(err, &ce) {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, ce.Msg)
