@@ -282,8 +282,11 @@ alternative: your own realm export in a ConfigMap.
 With `keycloakx.enabled`, the chart mounts the `proxcloud` login theme
 (`files/keycloak-theme`, ConfigMap `<release>-keycloak-theme`) into Keycloak and
 the Job selects it on every realm it writes. It is Keycloak's `keycloak.v2` pages
-with one stylesheet, a logo and two texts; no page template is copied. Keep its
-entries if you set your own `keycloakx.extraVolumes` or `extraVolumeMounts`.
+with one stylesheet, a logo and two texts; no page template is copied. Your own
+`keycloakx.extraVolumes` or `extraVolumeMounts` replace the chart's: copy the
+theme's entries into them, or mount your own theme at
+`/opt/keycloak/themes/proxcloud` in their place (admin docs, Login branding).
+Not both: Kubernetes refuses two mounts on one path.
 
 ## First-run seed
 

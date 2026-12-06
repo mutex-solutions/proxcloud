@@ -470,8 +470,10 @@ keycloakx:
     - name: KC_BOOTSTRAP_ADMIN_PASSWORD
       value: ""
   # The ProxCloud login theme (files/keycloak-theme), from the chart's ConfigMap
-  # <release>-keycloak-theme; keycloakConfigCli selects it on the realms it writes. If you set your
-  # own extraVolumes / extraVolumeMounts, keep these entries, or Keycloak falls back to its own look.
+  # <release>-keycloak-theme; keycloakConfigCli selects it on the realms it writes. Your own
+  # extraVolumes / extraVolumeMounts replace these: copy these entries into them, or Keycloak falls
+  # back to its own look. A theme of your own mounted at /opt/keycloak/themes/proxcloud (admin docs,
+  # Login branding) takes their place instead: one mount per path, Kubernetes refuses two.
   extraVolumes: |
     - name: proxcloud-theme
       configMap:

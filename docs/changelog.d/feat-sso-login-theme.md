@@ -4,8 +4,10 @@
   Docker Compose install and the installer, the realm job sets the login theme of the realms it writes to `proxcloud`
   at every install and upgrade: a login theme chosen there by hand is replaced. An external Keycloak is not touched; to
   use the theme there, copy `deploy/charts/proxcloud/files/keycloak-theme/proxcloud` to `/opt/keycloak/themes/` and
-  choose it. A chart install that sets its own `keycloakx.extraVolumes` or `extraVolumeMounts` keeps the theme's
-  entries from the chart's `values.yaml`, or Keycloak falls back to its own look.
+  choose it. A chart install's own `keycloakx.extraVolumes` and `extraVolumeMounts` replace the chart's: copy the
+  theme's entries from the chart's `values.yaml` into them, or Keycloak falls back to its own look. A theme of your own
+  mounted at `/opt/keycloak/themes/proxcloud` (admin docs, Login branding) takes their place instead, not a place
+  beside them: Kubernetes refuses two mounts on one path.
 
 ### Added
 

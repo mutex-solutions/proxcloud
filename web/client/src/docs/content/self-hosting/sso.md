@@ -170,7 +170,7 @@ Since Keycloak sits in front of everything, these are realm configuration, not P
 
 Some sign-in steps stay on Keycloak's pages: typing a password, the one-time code, "this address already has an account", errors and expired links. They use the `proxcloud` login theme: Keycloak's own `keycloak.v2` pages with the console's colours, logo and title on top. The theme copies no page template, so a Keycloak upgrade brings its pages, and the fixes in them, unchanged.
 
-The chart, the Docker Compose install and the installer mount the theme into the bundled Keycloak, and `keycloakConfigCli` selects it on the realms it writes, again at every install and upgrade. If you set your own `keycloakx.extraVolumes` or `extraVolumeMounts`, keep the theme's entries from the chart's `values.yaml`.
+The chart, the Docker Compose install and the installer mount the theme into the bundled Keycloak, and `keycloakConfigCli` selects it on the realms it writes, again at every install and upgrade. Your own `keycloakx.extraVolumes` or `extraVolumeMounts` replace the chart's: copy the theme's entries from the chart's `values.yaml` into them, or Keycloak falls back to its own look. A theme of your own mounted at `/opt/keycloak/themes/proxcloud` (admin docs, Login branding) takes their place instead, not a place beside them: Kubernetes refuses two mounts on one path.
 
 With your own Keycloak, copy `deploy/charts/proxcloud/files/keycloak-theme/proxcloud` to `/opt/keycloak/themes/proxcloud` and choose `proxcloud` as the realm's login theme (Realm settings, Themes).
 

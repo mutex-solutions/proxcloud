@@ -257,6 +257,23 @@ class LoginThemeTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "could not find template"):
             render_templates({"keycloakx": {"enabled": False}}, ["templates/keycloak/theme-configmap.yaml"])
 
+    def test_the_branding_guide_mounts_its_theme_in_the_charts_place(self):
+        # Helm replaces a string value whole: the guide's extraVolumes/extraVolumeMounts take the place of the
+        # chart's. Its theme must sit alone at the path of the theme the job selects: Kubernetes refuses two
+        # mounts on one path, and a theme under another name is reset to proxcloud at every upgrade.
+        guide = (ROOT / "web/admin/src/docs/content/platform-admin/settings/login-branding.md").read_text()
+        values = re.search(r"(?ms)^```yaml\n(keycloakx:\n.*?)^```", guide).group(1)
+        self.assertRegex(values, r"(?m)^  extraVolumes: \|$")
+        mounts = re.search(r"(?ms)^  extraVolumeMounts: \|\n(.*?)(?=^  \S)", values).group(1)
+        chart = re.search(r"(?ms)^  extraVolumeMounts: \|\n(.*?)(?=^  \S)", (CHART / "values.yaml").read_text()).group(1)
+        self.assertEqual(re.findall(r"mountPath: (\S+)", mounts), re.findall(r"mountPath: (\S+)", chart))
+        self.assertEqual(re.findall(r"mountPath: (\S+)", chart), ["/opt/keycloak/themes/proxcloud"])
+        # "Keep the theme's entries" beside your own theme was two mounts on one path.
+        for doc in ("deploy/charts/proxcloud/values.yaml", "deploy/charts/proxcloud/README.md",
+                    "web/client/src/docs/content/self-hosting/sso.md", "docs/changelog.d/feat-sso-login-theme.md"):
+            with self.subTest(doc=doc):
+                self.assertNotRegex((ROOT / doc).read_text(), r"(?i)\bkeeps?\s+(these|its|the theme's)\s+entries")
+
     def test_compose_mounts_the_charts_copy_read_only(self):
         compose = (COMPOSE / "compose.yaml").read_text()
         keycloak = compose.split("\n  keycloak:\n", 1)[1].split("\n\n", 1)[0]
