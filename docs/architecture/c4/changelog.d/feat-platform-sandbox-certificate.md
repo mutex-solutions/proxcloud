@@ -1,4 +1,4 @@
-## 2026-12-06: PR #733 the operator's certificate for sandbox-proxy (behaviour change, no new element)
+## 2026-12-06: PR #734 the operator's certificate for sandbox-proxy (behaviour change, no new element)
 
 **What changed**
 - Platform runs (`internal/platformlife/sandbox_run.go`): with `spec.sandbox.tls.mode: secret` stage `workload-platform`

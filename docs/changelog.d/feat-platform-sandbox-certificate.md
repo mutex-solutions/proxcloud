@@ -1,6 +1,6 @@
 ### Added
 
-- **Managed services: sandbox-proxy can serve the operator's own certificate** (#733,
+- **Managed services: sandbox-proxy can serve the operator's own certificate** (#734,
   `internal/platformlife/certificate.go`, `internal/platformlife/sandbox_run.go`,
   `internal/platform/admin/platform_cert.go`, `web/admin`). `spec.sandbox.tls.mode: secret` is no longer refused at the
   save once a certificate is stored: `PUT /api/v1/admin/platform/installations/{id}/certificates/sandbox` takes the
