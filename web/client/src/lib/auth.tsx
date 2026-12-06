@@ -117,13 +117,19 @@ const SSO_REFUSALS: Record<string, string> = {
   sso_operator_refused: "Single sign-on accounts cannot use this console.",
 }
 
-// Wires the bearer token into the API client + runs the one-time user init. The first render waits
+// The user init runs once per sign-in: the key holds the Keycloak session (sid, else auth_time), so a
+// new sign-in in the same tab posts /user again, while a reload or a token renewal does not.
+function userInitKey(profile?: { sub?: string; sid?: string; auth_time?: number }) {
+  return profile?.sub ? `${profile.sub}:${profile.sid ?? profile.auth_time ?? ""}` : undefined
+}
+
+// Wires the bearer token into the API client + runs the user init of each sign-in. The first render waits
 // for the init: on a first SSO sign-in it is what adds the person to their organization.
 export function AuthBridge({ children }: { children: React.ReactNode }) {
   const auth = useAuth()
   const started = useRef(false)
-  const sub = auth.user?.profile?.sub
-  const [initDone, setInitDone] = useState(() => MOCK_ENABLED || sessionStorage.getItem("proxcloud.userInit") === sub)
+  const initKey = userInitKey(auth.user?.profile)
+  const [initDone, setInitDone] = useState(() => MOCK_ENABLED || sessionStorage.getItem("proxcloud.userInit") === initKey)
   const [refusal, setRefusal] = useState("")
 
   setTokenProvider(() => auth.user?.access_token)
@@ -133,16 +139,16 @@ export function AuthBridge({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!auth.isAuthenticated || started.current) return
     const idToken = auth.user?.id_token
-    if (!idToken || sessionStorage.getItem("proxcloud.userInit") === auth.user?.profile?.sub) {
+    if (!idToken || sessionStorage.getItem("proxcloud.userInit") === initKey) {
       setInitDone(true)
       return
     }
     started.current = true
     apiFetchEnvelope("/user", { method: "POST", form: { id_token: idToken } })
-      .then(() => sessionStorage.setItem("proxcloud.userInit", auth.user?.profile?.sub ?? ""))
+      .then(() => sessionStorage.setItem("proxcloud.userInit", initKey ?? ""))
       .catch((e) => console.warn("user init failed", e))
       .finally(() => setInitDone(true))
-  }, [auth.isAuthenticated, auth.user])
+  }, [auth.isAuthenticated, auth.user, initKey])
 
   if (refusal) {
     return (

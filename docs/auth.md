@@ -153,12 +153,12 @@ provider alias, the account's name at that provider, and when it was added. The 
 account (`proxcloud-idp-admin`, Admin API `federated-identity`); without that account configured the route answers
 `501`. A method is known by the provider and the provider's fixed id, never by the email address.
 
-The API keeps the links it last saw per account (table `accountSignInMethods`). The first read only records them. A
-link that was not there at the previous read is answered with `attachedAt` and writes a `CREATE` `SIGN_IN_METHOD` line
-in the person's security log, once; the page shows a notice for such a link for 30 days. The read runs on the account
-page and at the console's sign-in (`POST /api/v1/user`), so the line of a link attached during a sign-in is written at
-that sign-in. A removed link is forgotten, and attached again it counts as new. The page only shows the methods:
-removing one is not offered yet.
+The API keeps the links it last saw per account (table `accountSignInMethods`). The first read only records them. A link
+that was not there at the previous read is answered with `attachedAt` and writes a `CREATE` `SIGN_IN_METHOD` line in the
+person's security log, once; the page shows a notice for such a link for 30 days. The read runs on the account page and
+at each sign-in to the console (`POST /api/v1/user`, posted once per Keycloak session), so the line of a link attached
+during a sign-in is written at that sign-in. A removed link is forgotten, and attached again it counts as new. The page
+only shows the methods: removing one is not offered yet.
 
 ## Sandbox API keys (E2B)
 
