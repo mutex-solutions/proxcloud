@@ -903,6 +903,22 @@ class ForwardMergeTests(unittest.TestCase):
         added = git(self.root, "log", "--oneline", "-1", "origin/release/v0.14")
         self.assertIn("the merge commit lacks commits of release/v0.14:\n%s" % added, late.stderr)
 
+    def test_the_check_mode_refuses_a_merge_whose_first_parent_is_not_on_main(self):
+        # main merged into the release branch, the branch's BOM kept: landing it would move main's release value.
+        into_line = git(self.root, "commit-tree", "-p", "origin/release/v0.14", "-p", "origin/main", "-m", "merge main",
+                        "origin/release/v0.14^{tree}")
+        # origin/main merged into the forward branch after main moved on: <m>^1..<m> would be main's new commits.
+        self.assertEqual(self.forward().returncode, 0)
+        git(self.seed, "switch", "--quiet", "main")
+        self.write(self.seed, "later.txt", "later\n")
+        git(self.seed, "push", "--quiet", str(self.tmp / "origin.git"), "main")
+        git(self.root, "fetch", "--quiet", "origin")
+        git(self.root, "merge", "--quiet", "--no-edit", "origin/main")
+        for merge in (into_line, git(self.root, "rev-parse", "HEAD")):
+            refused = self.check(merge)
+            self.assertEqual(refused.returncode, 1, refused.stdout)
+            self.assertIn("the first parent of %s is not on origin/main" % merge, refused.stderr)
+
     def test_a_closing_word_before_an_issue_number_in_a_message_main_would_take_stops(self):
         git(self.seed, "switch", "--quiet", "release/v0.14")
         messages = ("fix(api): one fix\n\nRefs #12", "fix: another\n\nFixes #13", "docs: the prefix #14 stays",

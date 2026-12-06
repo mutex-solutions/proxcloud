@@ -11,7 +11,7 @@
     the commit with the merged tree staged, also when Git reports no conflict.
   - A fourth check: no message `main` would take holds a closing word before an issue number.
   - `forward_merge.sh release/vX.Y --check <merge commit>` runs the four checks alone on an existing merge commit,
-    against the release branch as it is then.
+    against the release branch as it is then; it stops unless the commit's first parent is on `origin/main`.
   - The draft's body lists the files where the commit differs from Git's own merge and holds the remerge-diff;
     `--body=<file>` puts the hand resolutions and their reasons first.
   - A number whose branch exists here or on `origin` stops and names the next free number, since a pushed branch is
@@ -22,7 +22,8 @@
   commit, also on `--continue` until the fix is staged, whether the fix changes a file or is a new file not added
   yet, and an untracked file stops the start; `--no-commit` leaves the merged tree staged and a change by hand lands
   in the merge commit; the check mode passes on the script's commit and refuses a moved release value, a commit that
-  is not a merge and a release branch that moved on; closing words in three forms stop, `Refs` and other words do
+  is not a merge, a release branch that moved on, and a first parent not on `main` (`main` merged into the release
+  branch, `origin/main` merged into the forward branch); closing words in three forms stop, `Refs` and other words do
   not; the body holds the notes, the files and the remerge-diff; a taken number names the next free one. The
   script was also run on this repository without pushing: the merge of `release/v0.14` stopped on the one real
   conflict, ran the 304 tests on the merged tree, stopped before the commit with `--no-commit`, and `--check` passed.

@@ -261,6 +261,8 @@ ancestors of `main`. A rule, a notice and a script keep that merge from being fo
     resolved by hand and why.
   - **The review.** `forward_merge.sh release/vX.Y --check <merge commit>` runs the four checks alone
     on an existing merge commit, against `origin/release/vX.Y` as it is then, and changes nothing.
+    It stops unless the first parent of that commit is on `origin/main`, since the checks read it
+    as `main`: a merge of `main` into the release branch would pass them otherwise.
   - It never pushes to `main` and uses no force flag: the landing is the command it prints, a
     fast-forward push of the reviewed merge commit after green checks, never the merge button, which
     squashes.

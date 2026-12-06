@@ -59,6 +59,8 @@ main() {
     git fetch origin
     m=$(git rev-parse --verify --quiet "$3^{commit}") || stop "$3 is not a commit"
     git rev-parse --verify --quiet "$m^2" > /dev/null || stop "$m is not a merge commit"
+    # The checks read the first parent as main.
+    git merge-base --is-ancestor "$m^1" origin/main || stop "the first parent of $m is not on origin/main"
     their=$(git rev-parse --verify --quiet "origin/$line^{commit}") || stop "origin/$line does not exist"
     checks "$m" "$their"
     echo "forward_merge: the checks of $m pass against origin/$line at $their"
