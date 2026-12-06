@@ -1171,8 +1171,9 @@ are several, `errors.details.problems`.
   is taken from v0.12.0 on and refused while the installation's BOM names no sandbox chart: a platform that an
   earlier release installed, until its upgrade (`400 invalid_installation`, "has no sandbox chart", with the release
   to upgrade to); `placement: off` and no block are always taken.
-  `tls.mode: secret` (an operator's own certificate) is refused at the save too: no route stores one yet. On an
-  installed platform a PUT without the block keeps the stored one. `nodeRange` is one aligned IPv4 CIDR inside the
+  `tls.mode: secret` (an operator's own certificate) is refused at the save (`400 invalid_installation`) until a
+  certificate for `*.<domain>` is stored (`PUT …/certificates/sandbox` below), and while the stored one has expired or
+  names another domain. On an installed platform a PUT without the block keeps the stored one. `nodeRange` is one aligned IPv4 CIDR inside the
   platform network, apart from every other range, `cidrPool`, the blocked, management and public networks. Once a run
   built sandboxes (`status.sandbox {placement, nodeRange, proxyAddress, count, nodes, systemCount, systemNodes, chartVersion, certificate,
   builtAt}`), `placement` changes only to `off` and `nodeRange` and `proxyAddress` not at all (`409 fixed_fields`).
@@ -1249,6 +1250,18 @@ are several, `errors.details.problems`.
   enrollment_clock_ahead`; a line stored before, or
   printed no later than the one stored last, is a `409 enrollment_replayed` and
   changes nothing. No answer quotes the line.
+- `PUT /installations/{id}/certificates/sandbox`: `{certificate, privateKey}`, PEM text: the server's certificate
+  for `*.<spec.sandbox.domain>` first, then its intermediates, and its key without a passphrase. Checked as a load
+  balancer certificate is (size, chain order and signatures, an RSA 2048 to 8192 or ECDSA P-256 or P-384 key that
+  belongs to the first certificate), and refused too when it has expired or is not valid yet, when the first
+  certificate is a certificate authority's, or when it does not name the hosts under the domain: `400
+  invalid_certificate` with the reason, and the stored certificate stays. The installation must have saved sandbox
+  settings with a placement and a domain (`409 no_sandbox_domain`). Taken, it replaces the stored one, sealed with the
+  data key (`409 no_encryption_key` when `PROXCLOUD_ENCRYPTION_DEFAULT_KEY` is missing or shorter than 32
+  characters); the answer is the installation, whose `certificates.sandbox` says what it holds (`subject`, `issuer`,
+  `dnsNames`, `notBefore`, `notAfter`, `fingerprint`, `keyType`, `chainLength`). No route returns the key; the audit
+  entry holds the fingerprints. With `tls.mode: secret` the next apply writes it into sandbox-proxy's Secret; any
+  other use than `sandbox` is a `404`.
 - `POST /installations/{id}/preflight`: read-only, not audited; `{ok, checks}`
   with rows `flags`, `scheduler` (a `warn` that says what tenants miss and the command that turns the job scheduler
   on; `ok` while it runs), `spec`, `network`, `bridge`, `isolation`, `tenant-network`, `tenant-path`, `csi-vmid`, `sandbox` (present while `spec.sandbox` asks for sandboxes: whether the portal token can make pool `proxcloud-sbx` and open it for the sandbox machines, and whether the pool is free; a warning when the ACL row of a built shared group is gone), `functions-portal` (present while `spec.sandbox.functions` is enabled: `fail` while the certificate the portal serves at `portalURL` does not verify for the URL's host with the system's roots and `portalCA`, as sandbox-proxy would verify it, as on a compose portal in TLS mode `internal` that still serves Traefik's default certificate; `warn` when the API got no certificate from there; the route opens that one TLS connection), `credentials`, `machines`, `nodes`, `certificates`, `capacity`,

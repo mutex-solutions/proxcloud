@@ -1068,6 +1068,9 @@ func run() error {
 	// 409 platform_disabled.
 	if cfg.Jobs.PlatformEnabled {
 		platformStore := platformlife.NewStore(pg, enc)
+		// The operator's certificates (sandbox-proxy's with tls.mode secret), sealed with the portal's blob key; nil
+		// when the key is missing or short: an upload answers 409 no_encryption_key.
+		platformStore.Keys = blobKeys
 		if err := platformStore.Ensure(ctx); err != nil {
 			return fmt.Errorf("platform store: %w", err)
 		}
@@ -1090,7 +1093,7 @@ func run() error {
 		if cfg.Jobs.TemplateUpdatesVM {
 			adminH.SetPlatformRuns(jobStore)
 			prRunner := &platformlife.Runner{
-				Jobs: jobStore, State: platformStore, Log: log, Preflight: adminH.PlatformPreflight, SkipRolloutGate: cfg.Jobs.PlatformSkipRolloutGate,
+				Jobs: jobStore, State: platformStore, CertificateKeys: blobKeys, Log: log, Preflight: adminH.PlatformPreflight, SkipRolloutGate: cfg.Jobs.PlatformSkipRolloutGate,
 				Imports:  platformlife.TemplateUpdates{Service: tuSvc},
 				Register: adminH.PlatformRegister, Disable: adminH.PlatformDisable, Attach: adminH.PlatformAttach,
 				SandboxSite: adminH.PlatformSandboxSite,

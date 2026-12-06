@@ -97,7 +97,8 @@ type SandboxSpec struct {
 }
 
 // SandboxTLS says where sandbox-proxy's wildcard certificate comes from: selfsigned (the run makes one; also what an
-// absent block means) or secret (the operator's, kept in the installation's sealed secrets).
+// absent block means) or secret (the operator's, uploaded with PUT …/certificates/sandbox and kept sealed in the
+// installation's secrets: certificate.go).
 type SandboxTLS struct {
 	Mode string `json:"mode"`
 }
@@ -387,10 +388,6 @@ func (in *Installation) SandboxProblems() []string {
 	if why := functionsChartProblem(in.Spec, bom); why != "" {
 		return []string{why}
 	}
-	// Refused here and not by the run: a run would have built the machines before it met the missing certificate.
-	if t := in.Spec.Sandbox.TLS; t != nil && t.Mode == TLSSecret {
-		return []string{"spec.sandbox.tls.mode secret: this release has no route that stores an operator's certificate. Set tls.mode selfsigned: the run makes a certificate for *." + in.Spec.Sandbox.Domain}
-	}
 	return nil
 }
 
@@ -547,10 +544,11 @@ func (in *Installation) sandboxChanges() []PlanChange {
 
 // sandboxCertificateChange is the plan row sandbox-certificate: the next apply makes a new certificate for
 // sandbox-proxy in place of the one a run made (status.sandbox.certificate), for the reason applySandboxTLS will find
-// (certificateProblem). None before a run made one: a first certificate changes nothing a client holds.
+// (certificateProblem). None before a run made one: a first certificate changes nothing a client holds. None with
+// tls.mode secret either: the run serves the operator's certificate then, and makes none.
 func (in *Installation) sandboxCertificateChange() []PlanChange {
 	built, sb := in.Status.Sandbox, in.Spec.Sandbox
-	if built == nil || built.Certificate == "" || in.Spec.sandboxMode() != built.Placement {
+	if built == nil || built.Certificate == "" || in.Spec.sandboxMode() != built.Placement || sb.TLS != nil && sb.TLS.Mode == TLSSecret {
 		return nil
 	}
 	why := sandboxCertificateProblem(built.Certificate, sb.Domain)

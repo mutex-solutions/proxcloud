@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
@@ -207,13 +208,14 @@ func TestSandboxIsOffered(t *testing.T) {
 			}
 		}
 	}
-	// An operator's certificate has no route that stores it: refused at the save, before a run builds a machine.
+	// An operator's certificate is not the BOM's matter: refused at the save only while none is stored for the domain
+	// (SandboxTLSProblems, certificate_test.go), before a run builds a machine.
 	in := validInstallation(t)
 	for _, sb := range []*SandboxSpec{sharedSandbox(), separateSandbox()} {
 		sb.TLS = &SandboxTLS{Mode: TLSSecret}
 		in.Spec.Sandbox = sb
-		if p := in.SandboxProblems(); len(p) != 1 || !strings.Contains(p[0], "tls.mode secret") {
-			t.Errorf("tls.mode secret, placement %s: %v", sb.Placement, p)
+		if p, tls := in.SandboxProblems(), in.SandboxTLSProblems(nil, time.Now()); p != nil || len(tls) != 1 || !strings.Contains(tls[0], "tls.mode secret") {
+			t.Errorf("tls.mode secret, placement %s: %v %v", sb.Placement, p, tls)
 		}
 	}
 	// A cluster chart that cannot give a group a pool is named, for the chart each placement is built with.

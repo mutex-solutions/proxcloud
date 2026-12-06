@@ -354,6 +354,7 @@ func (x *acq) removeSandboxAccess(ctx context.Context) error {
 	}
 	return x.save(ctx, func(_ *Run, in *Installation, sec *Secrets) {
 		in.Status.Sandbox, sec.Sandbox, sec.SandboxTLSCert, sec.SandboxTLSKey, sec.FunctionWake = nil, nil, "", "", nil
+		delete(sec.Certificates, CertSandbox)
 	})
 }
 
@@ -362,9 +363,8 @@ func (x *acq) removeSandboxAccess(ctx context.Context) error {
 // (separate: sandboxCluster writes it inside pc-sandbox). The run makes a self-signed one, and a new one when it does
 // not keep the stored one (certificateProblem: another domain, 30 days before it ends, or the shape 0.12.0-rc.1 and
 // rc.2 made, which strict clients refuse); its key is sealed, the certificate is in the status for clients to trust.
-// Nothing but a run renews it: a platform that is never applied keeps its certificate until it ends. An operator's
-// certificate (tls.mode secret) has no route that stores it yet: the save refuses it (SandboxProblems), and a record
-// that names it all the same stops in applySandboxTLS.
+// Nothing but a run renews it: a platform that is never applied keeps its certificate until it ends. With tls.mode
+// secret the run writes the operator's stored certificate instead (operatorSandboxTLS).
 func (x *acq) sandboxCertificate(ctx context.Context, wl *kamajik8s.Client) error {
 	if x.in.Spec.sandboxMode() != SandboxShared {
 		return nil
@@ -377,7 +377,7 @@ func (x *acq) sandboxCertificate(ctx context.Context, wl *kamajik8s.Client) erro
 func (x *acq) applySandboxTLS(ctx context.Context, wl *kamajik8s.Client) error {
 	sb := x.in.Spec.Sandbox
 	if sb.TLS != nil && sb.TLS.Mode == TLSSecret {
-		return permanent(CodeSandboxRefused, "spec.sandbox.tls.mode is secret and no certificate of the operator's is stored: this release has no route that stores one. Set tls.mode selfsigned, then apply again.")
+		return x.operatorSandboxTLS(ctx, wl)
 	}
 	cert, key := x.sec.SandboxTLSCert, x.sec.SandboxTLSKey
 	if why := sandboxCertificateProblem(cert, sb.Domain); why != "" || key == "" {
@@ -400,6 +400,40 @@ func (x *acq) applySandboxTLS(ctx context.Context, wl *kamajik8s.Client) error {
 	} else if err := x.check(ctx); err != nil {
 		return err
 	}
+	return writeSandboxTLS(ctx, wl, cert, key)
+}
+
+// operatorSandboxTLS writes the operator's stored certificate (CertSandbox) into sandbox-proxy's Secret, after the
+// checks of the save once more: one that expired or no longer names the domain stops the run, and the Secret keeps
+// the certificate it holds. The self-signed one a run made leaves the record and the status: clients trust the
+// operator's issuer, and a switch back to selfsigned makes a new one. Only the Secret changes, never a pod template:
+// sandbox-proxy reads the files again (pkg/certfile).
+func (x *acq) operatorSandboxTLS(ctx context.Context, wl *kamajik8s.Client) error {
+	if why := x.in.SandboxTLSProblems(x.sec.Certificates, time.Now()); len(why) > 0 {
+		return permanent(CodeSandboxRefused, "%s. Nothing was written to sandbox-proxy's Secret. Upload a certificate, then Retry.", why[0])
+	}
+	cert, key, err := x.sec.Certificates[CertSandbox].Open(x.r.CertificateKeys, x.in.ID, CertSandbox)
+	if err != nil {
+		return permanent(CodeSandboxRefused, "The stored certificate of the sandboxes does not open with the portal's encryption key (was the key changed?). Upload it again, then Retry.")
+	}
+	x.hide(key)
+	if x.sec.SandboxTLSKey != "" || x.in.Status.Sandbox != nil && x.in.Status.Sandbox.Certificate != "" {
+		if err := x.save(ctx, func(_ *Run, in *Installation, sec *Secrets) {
+			sec.SandboxTLSCert, sec.SandboxTLSKey = "", ""
+			if in.Status.Sandbox != nil {
+				in.Status.Sandbox.Certificate = ""
+			}
+		}); err != nil {
+			return err
+		}
+	} else if err := x.check(ctx); err != nil {
+		return err
+	}
+	return writeSandboxTLS(ctx, wl, cert, key)
+}
+
+// writeSandboxTLS writes sandbox-proxy's Secret into the sandbox chart's namespace on wl.
+func writeSandboxTLS(ctx context.Context, wl *kamajik8s.Client, cert, key string) error {
 	if err := wl.EnsureNamespace(ctx, sandboxNamespace, map[string]string{"app.kubernetes.io/managed-by": ManagedBy}, nil); err != nil {
 		return classify(CodeWorkloadUnreachable, err)
 	}

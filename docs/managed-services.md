@@ -1026,7 +1026,7 @@ warns until the next apply writes it again.
 | `dns` | Up to three resolvers of the sandbox machines; none takes the platform network's. |
 | `proxyAddress` | Where sandbox-proxy answers. `shared`: an address of `metallbRange` (not ArgoCD's). `separate`: a host address of the platform network outside every range, which the sandbox cluster's own MetalLB announces. |
 | `domain` | A sandbox answers at `https://<port>-<id>.<domain>`. |
-| `tls.mode` | `selfsigned` (also what an absent block means): the run makes one server certificate for `*.<domain>` (five years; replaced by an apply in its last 30 days, see "The certificate" below), keeps its key sealed and shows the certificate in `status.sandbox.certificate`. `secret` (the operator's certificate) is refused at the save: no route stores one yet. |
+| `tls.mode` | `selfsigned` (also what an absent block means): the run makes one server certificate for `*.<domain>` (five years; replaced by an apply in its last 30 days, see "The certificate" below), keeps its key sealed and shows the certificate in `status.sandbox.certificate`. `secret`: the operator's certificate, stored first on the installation's page (or `PUT …/certificates/sandbox`); the save refuses `secret` while none is stored for `*.<domain>`, see "Your own certificate" below. |
 | `system` | `separate` only, and required there: the machines for sandbox-proxy and the sandbox controller, which never share a machine with a sandbox. |
 
 **How many sandboxes a machine holds.** By CPU a machine of n cores holds about n-1 sandboxes of
@@ -1501,11 +1501,29 @@ card, and its calls to a sandbox fail at the TLS handshake until it has. A file 
 rc.2 must leave the client's trust store then: it is an authority's certificate, and a client
 that still trusts it accepts whatever its key signed.
 
-**Not in this release's code:** an operator's own certificate (`tls.mode secret` is refused at the
-save); waking a paused sandbox through sandbox-proxy (no wake URL is set); a sandbox registry,
-custom template builds and template updates on the managed platform; a Check that an address of
-the platform network outside the MetalLB range is free (the `sandbox` row reads the platform
-cluster's Services only); the scheduler split into sandbox jobs and charging.
+**Your own certificate** (`tls.mode secret`). Store it on the Managed services page, under
+Sandboxes, or with `PUT /api/v1/admin/platform/installations/{id}/certificates/sandbox`
+([API](api.md)): the server's certificate for `*.<domain>`, its intermediates, and its key
+without a passphrase. The upload is refused, and the stored certificate stays, when the
+certificate has expired or is not valid yet, when the first certificate is an authority's, when
+it does not name the hosts under the domain, or when the key does not belong to it. The key is
+sealed with the data key in the installation's record and leaves it only into the Secret
+`sandbox-system/sandbox-proxy-tls`, which only sandbox-proxy mounts, on the system machines. Then
+choose "Yours" (or save `tls.mode: secret`): the save is refused while no certificate for the
+domain is stored. The next apply checks it again (one that has expired since stops the run, and
+the proxy keeps the certificate it serves), writes it into the Secret, and takes the self-signed
+certificate out of the record and `status.sandbox.certificate`: clients trust your issuer, and
+the Ready card offers no file. To replace it, store the new one and apply: only the Secret
+changes, sandbox-proxy reads it within a few minutes without a restart, and sandboxes keep
+running. Nothing renews it: store the next one before it ends. Switching sandboxes off removes it
+from the record, and so does a Remove. Back to `selfsigned`, the next apply makes a new
+self-signed certificate. Tested in CI against PostgreSQL and fake clusters; not verified on a lab.
+
+**Not in this release's code:** waking a paused sandbox through sandbox-proxy (no wake URL is
+set); a sandbox registry, custom template builds and template updates on the managed platform; a
+Check that an address of the platform network outside the MetalLB range is free (the `sandbox`
+row reads the platform cluster's Services only); the scheduler split into sandbox jobs and
+charging.
 
 **Lab tests owed** (nothing of this section was run on a lab):
 

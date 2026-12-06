@@ -14,12 +14,13 @@ import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Textarea } from "@/components/ui/textarea"
 import { apiFetch } from "@/lib/api"
+import { fmtDate } from "@/lib/format"
 import { useAdminList } from "@/lib/hooks"
 import { cn } from "@/lib/utils"
 import { CheckRows, CopyBlock, ErrorNote, LINK, StepCard, errMsg, fetchText, useClusterInfo } from "@/pages/setup/common"
 import {
   CAPI_TOKEN, CSI_TOKEN, ENROLL_PREFIX, GROUPS, PLATFORM_KEY, GROUP_USE, PRESETS, SHARED_GIVES_UP, TOKEN_SECRET, applyPreset, attachDefault, bomBuildsThree, bomOffersFunctions, bomOffersSandboxes, checkAction, enrollProblem, emptyForm, errCode, errProblems, formToSpec, FUNCTIONS_GIVE_UP, SEPARATE_FUNCTIONS_REFUSED, gib, isConflict, plannedMemory, sandboxRoom, specToForm, validate,
-  type BOM, type Check, type Form, type Installation, type MachineForm, type Plan, type Preset, type Problem, type SandboxForm, type SiteNode, type TenantProbe, type Upgrade, type UpgradePart,
+  type BOM, type Check, type Form, type Installation, type MachineForm, type OperatorCertificate, type Plan, type Preset, type Problem, type SandboxForm, type SiteNode, type TenantProbe, type Upgrade, type UpgradePart,
 } from "./model"
 import { AttachChoice } from "./Tenants"
 
@@ -110,14 +111,62 @@ function useSiteNodes(serviceId: string): SiteNode[] {
 
 const H3 = ({ children }: { children: React.ReactNode }) => <h3 className="border-b pb-1 text-sm font-semibold">{children}</h3>
 
+// The operator's certificate of sandbox-proxy (PUT …/certificates/sandbox): what the stored one says, and an upload
+// that replaces it. The API checks it against *.<the saved domain> and keeps the served one when it refuses; the key
+// is sent once and not kept on this page.
+function SandboxCertificate({ installationId, stored, canManage }: { installationId: string; stored?: OperatorCertificate; canManage: boolean }) {
+  const qc = useQueryClient()
+  const [chain, setChain] = useState("")
+  const [key, setKey] = useState("")
+  const upload = useMutation({
+    mutationFn: () => apiFetch(`${base(installationId)}/certificates/sandbox`, { method: "PUT", body: { certificate: chain, privateKey: key } }),
+    onSuccess: () => {
+      setChain("")
+      setKey("")
+      toast.success("Certificate stored. The next apply serves it.")
+      return qc.invalidateQueries({ queryKey: PLATFORM_KEY })
+    },
+  })
+  return (
+    <div className="grid gap-3 border p-3" role="group" aria-label="Your certificate">
+      <p className="text-sm" aria-label="Stored certificate">
+        {stored
+          ? <>Stored: <span className="font-mono">{stored.dnsNames.join(", ")}</span>, issued by {stored.issuer}, valid until {fmtDate(stored.notAfter)}. Fingerprint <span className="font-mono">{stored.fingerprint.slice(0, 16)}</span>.</>
+          : "No certificate of yours is stored."}
+      </p>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid content-start gap-1.5">
+          <Label htmlFor="sbxCertChain">Certificate chain (PEM)</Label>
+          <Textarea id="sbxCertChain" className="font-mono text-xs" rows={5} spellCheck={false} value={chain} onChange={(e) => setChain(e.target.value)} disabled={!canManage}
+            placeholder="-----BEGIN CERTIFICATE-----" aria-describedby="sbxCertChain-hint" />
+          <p id="sbxCertChain-hint" className="text-xs text-muted-foreground">The server&apos;s certificate for *.&lt;domain&gt; first, then its intermediates.</p>
+        </div>
+        <div className="grid content-start gap-1.5">
+          <Label htmlFor="sbxCertKey">Private key (PEM, no passphrase)</Label>
+          <Textarea id="sbxCertKey" className="font-mono text-xs" rows={5} spellCheck={false} autoComplete="off" data-1p-ignore data-lpignore="true" value={key}
+            onChange={(e) => setKey(e.target.value)} disabled={!canManage} placeholder="-----BEGIN PRIVATE KEY-----" aria-describedby="sbxCertKey-hint" />
+          <p id="sbxCertKey-hint" className="text-xs text-muted-foreground">Sent once and stored sealed. It reaches only the Secret sandbox-proxy mounts on the system machines.</p>
+        </div>
+      </div>
+      <ErrorNote title="The certificate was not stored" error={upload.error} />
+      <div>
+        <Button variant="outline" disabled={!canManage || upload.isPending || !chain.trim() || !key.trim()} onClick={() => upload.mutate()}>
+          {upload.isPending ? "Storing…" : stored ? "Replace the certificate" : "Store the certificate"}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 // The Sandboxes block of the settings: off, a node group of the platform cluster, or a cluster of its own. built is
 // what a run made (status.sandbox): from then on the placement only goes to Off, and the range and the proxy address
 // stay. Shown only for a release whose BOM has the sandbox chart, or when the stored settings already hold a block.
 // functionsOffered: the BOM pins a sandbox chart with the function objects, or the stored block already names
 // functions; without it nothing of functions is on the page and nothing of them is sent.
-function SandboxSettings({ value, onChange, nodes, problems, canManage, built, schedulerOff, functionsOffered }: {
+function SandboxSettings({ value, onChange, nodes, problems, canManage, built, schedulerOff, functionsOffered, installationId, certificate }: {
   value: SandboxForm; onChange: (v: SandboxForm) => void; nodes: string[]; problems: Problem[]; canManage: boolean
   built?: NonNullable<Installation["status"]["sandbox"]>; schedulerOff: boolean; functionsOffered: boolean
+  installationId?: string; certificate?: OperatorCertificate
 }) {
   const on = value.placement === "shared" || value.placement === "separate"
   const set = (next: Partial<SandboxForm>) => onChange({ ...value, ...next })
@@ -183,10 +232,22 @@ function SandboxSettings({ value, onChange, nodes, problems, canManage, built, s
             <Field id="sbxDns" label="DNS servers of the sandbox machines (optional)" value={value.dns} onChange={text("dns")} disabled={!canManage} problems={problems}
               hint="Empty: the platform network's. Up to three." />
           </div>
-          <p className="text-sm text-muted-foreground">
-            Certificate: the install makes a self-signed certificate for *.{value.domain.trim() || "<domain>"} and keeps its key sealed. Clients add the certificate to their trust store; it is offered for download once the platform is ready.
-            A certificate of your own is not stored by this release.
-          </p>
+          <fieldset className="grid content-start gap-1.5">
+            <legend className="mb-1.5 text-sm font-medium">Certificate of sandbox-proxy</legend>
+            {([
+              ["selfsigned", "Self-signed", `the run makes a certificate for *.${value.domain.trim() || "<domain>"} and keeps its key sealed. Clients add it to their trust store; it is offered for download once the platform is ready.`],
+              ["secret", "Yours", "a certificate for *.<domain> you store below, from an issuer your clients trust. The save is refused until one is stored, and each apply checks it again. Replacing it needs an apply and no restart: sandboxes keep running."],
+            ] as const).map(([mode, title, body]) => (
+              <label key={mode} className="flex items-start gap-2 text-sm">
+                <input type="radio" name="pf-sandbox-tls" className="mt-1" checked={value.tlsMode === mode} onChange={() => set({ tlsMode: mode })}
+                  disabled={!canManage || (mode === "secret" && !certificate && value.tlsMode !== "secret")} />
+                <span><span className="font-medium">{title}:</span> {body}</span>
+              </label>
+            ))}
+          </fieldset>
+          {installationId
+            ? <SandboxCertificate installationId={installationId} stored={certificate} canManage={canManage} />
+            : <p className="text-xs text-muted-foreground">Save the settings first: a certificate of yours is stored for a saved installation and checked against its sandbox domain.</p>}
           <p className="text-sm text-muted-foreground" aria-label="Sandboxes and the job scheduler">
             Sandboxes need the job scheduler: it fences each sandbox machine, keeps watching its firewall and ends sandboxes that are gone, and the provider cannot be set live without it.
             Switching the scheduler on also starts charging usage. The Platform setup defaults add no price rule for sandbox minutes: add one to the price plan (or one at 0), the provider is refused live without it.
@@ -493,7 +554,8 @@ export function SettingsStep({ installation, serviceId, canManage, locked, confl
 
       {bomOffersSandboxes(bom.data) || form.sandbox.placement !== "" ? (
         <SandboxSettings value={form.sandbox} onChange={(sandbox) => setForm({ ...form, sandbox })} nodes={nodes} problems={problems} canManage={canManage}
-          built={installation?.status.sandbox} schedulerOff={!!installation?.schedulerNote} functionsOffered={bomOffersFunctions(bom.data) || form.sandbox.functions.stored} />
+          built={installation?.status.sandbox} schedulerOff={!!installation?.schedulerNote} functionsOffered={bomOffersFunctions(bom.data) || form.sandbox.functions.stored}
+          installationId={installation?.id} certificate={installation?.certificates?.sandbox} />
       ) : null}
 
       <H3>Storage</H3>

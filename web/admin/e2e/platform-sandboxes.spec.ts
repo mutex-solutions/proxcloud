@@ -216,3 +216,35 @@ test("off is refused while the sandbox provider is live, and saved once it is di
   const puts = await calls(page, "PUT", /\/admin\/platform\/installations\/pi-/)
   expect(puts.at(-1)!.body.spec.sandbox).toEqual({ placement: "off" })
 })
+
+test("ready: the operator's certificate is stored first, then chosen; the key is sent once and never shown", async ({ page }) => {
+  await open(page, "sandboxready")
+  await recordCalls(page)
+  const self = page.getByRole("radio", { name: /^Self-signed:/ })
+  const yours = page.getByRole("radio", { name: /^Yours:/ })
+  const block = page.getByRole("group", { name: "Your certificate" })
+  await expect(self).toBeChecked()
+  await expect(yours).toBeDisabled() // nothing stored yet
+  await expect(block.getByLabel("Stored certificate")).toHaveText("No certificate of yours is stored.")
+  const store = block.getByRole("button", { name: "Store the certificate" })
+  await expect(store).toBeDisabled()
+  const chain = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+  const key = "-----BEGIN PRIVATE KEY-----\nc2VjcmV0LWtleS1ieXRlcw==\n-----END PRIVATE KEY-----\n"
+  await block.getByLabel("Certificate chain (PEM)").fill(chain)
+  await block.getByLabel("Private key (PEM, no passphrase)").fill(key)
+  await store.click()
+  await expect(page.getByText("Certificate stored. The next apply serves it.")).toBeVisible()
+  await expect(block.getByLabel("Stored certificate")).toContainText("*.sbx.example.org")
+  await expect(block.getByLabel("Private key (PEM, no passphrase)")).toHaveValue("")
+  await expect(page.getByText("c2VjcmV0LWtleS1ieXRlcw")).toHaveCount(0)
+  const [put] = await calls(page, "PUT", /\/admin\/platform\/installations\/pi-[0-9a-f]+\/certificates\/sandbox$/)
+  expect(put.body).toEqual({ certificate: chain, privateKey: key })
+  await expect(block.getByRole("button", { name: "Replace the certificate" })).toBeVisible()
+
+  await yours.check()
+  await save(page)
+  await expect(page.getByText("Settings saved")).toBeVisible()
+  const saves = await calls(page, "PUT", /\/admin\/platform\/installations\/pi-[0-9a-f]+$/)
+  expect(saves.at(-1)?.body.spec.sandbox.tls).toEqual({ mode: "secret" })
+  await expectAccessible(page)
+})

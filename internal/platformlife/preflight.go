@@ -59,6 +59,8 @@ type Preflight struct {
 	Seed, Workload *kamajik8s.Client
 	// Blocked reports a digest on the template update blocklist (templateupdates.Receipts.Blocked).
 	Blocked func(ctx context.Context, digest string) (bool, error)
+	// Certificates are the operator's stored certificates (Secrets.Certificates), for the spec row.
+	Certificates map[string]*OperatorCertificate
 }
 
 // providerDisabled is what the isolation row adds for a disabled provider: its messages send the operator to a
@@ -210,6 +212,7 @@ func (p Preflight) Run(ctx context.Context) []Check {
 	}
 	spec = append(spec, in.ControlPlaneCountProblems()...)
 	spec = append(spec, in.SandboxProblems()...)
+	spec = append(spec, in.SandboxTLSProblems(p.Certificates, time.Now())...)
 	row("spec", spec, "The installation is complete and consistent.")
 
 	mgmt, complete, err := p.Portal.C.ManagementCIDRs(ctx)
