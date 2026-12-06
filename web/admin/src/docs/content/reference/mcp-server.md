@@ -59,7 +59,9 @@ Both kinds of key are a pair joined with a dot, sent as a static bearer header:
 
 ### If connecting is slow
 
-The server's part of a connect is a few requests of some milliseconds each: the tool list is fixed and needs no call to a backend. A wait of 10, 20 or 60 s is a client's own limit running out on something that does not answer. Run these from the machine that runs the agent:
+The server's part of a connect is a few requests of some milliseconds each: the tool list is fixed and needs no call to a backend. A wait of 10, 20 or 60 s is a client's own limit running out on something that does not answer.
+
+The console checks the API's side: **System > API keys > MCP endpoint > Check**. The API asks its own public URL as a client does, through the edge in front of it: the metadata document, each metadata URL of the identity provider, `/mcp` without a key (`401`) and the first byte of the notification stream. A failed row names what a client waits on; a failed `mcp-stream` row means a proxy or CDN in front of the API holds `text/event-stream` answers. It runs from the API's network, so it does not see a private address or a VPN on the agent's side. For that, run these from the machine that runs the agent:
 
 ```bash
 # 1. The API. Expected: 401 in well under a second.

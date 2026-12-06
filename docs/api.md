@@ -1765,6 +1765,22 @@ stays open and silent, so a proxy that buffered the answer would hold that event
 until the client gives up waiting (`TestMCPAnswersAreNotHeldByAProxy`). No
 keep-alive is sent on the stream, so an edge with an idle timeout ends it.
 
+`GET /api/v1/admin/mcp/reach` (`admin:hmac_key:manage`; the console's API keys
+page, "MCP endpoint") checks whether `/mcp` is usable from outside. The API asks
+its own public URL (`PROXCLOUD_SELF_API_BASE_URL`) as a client does, so every
+request passes the edge in front of it, and answers `{ok, checks}` with one row
+`{id, status, message}` (`ok`, `warn` or `fail`) per request: `resource-metadata`
+(the RFC 9728 document and the identity provider it names), one row per
+metadata URL of that identity provider (id = the URL; the four a discovering
+client tries; any answer passes, silence fails), `mcp-401` (`POST /mcp` without a
+credential answers `401` with the `resource_metadata` pointer) and `mcp-stream`
+(the time to the first byte of a `subscriptions/listen` stream, opened with the
+caller's own bearer token, which goes only to that URL; a hop that buffers the
+stream fails it). Each request waits at most 5 s; an answer slower than 1 s is a
+warning. A caller without a bearer token (a signed request) gets `mcp-stream` as
+a warning, not measured. It runs from the API's network, not from the agent's
+machine (`TestMCPReach`).
+
 The tools `delete_server`, `delete_volume`, `delete_kubernetes_cluster`,
 `delete_database`, `delete_dns_zone` and `delete_sandbox` send `?type=` with their
 delete, so a wrong id cannot delete a resource of another type (see "Deleting a
