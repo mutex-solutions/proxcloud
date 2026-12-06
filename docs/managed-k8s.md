@@ -610,9 +610,11 @@ The object is then deleted with no request of the tenant, by the next pass that 
 (every 15 minutes), or any list of the project's clusters or read of one cluster, which run the same read
 (`kamaji.ClusterSyncProvider.List`). Such a pass deletes only the object of a group that is still in the values;
 what a removed group left behind stays the node group edits' and the upgrades' to delete. It reads the cluster's
-MachineDeployments and then its values again before it deletes, so a node group edit that crosses it is not undone
-by an older read. A delete that fails there is logged (`kamaji: a MachineDeployment of a node group that has its
-workers on other nodes now was not deleted`) and tried again by the next pass.
+MachineDeployments and then its values again before it deletes, under the cluster's lock ([two changes of one
+cluster](#a-node-group-that-is-removed)), so no change of the cluster falls between that read and the delete; while a
+change of the cluster runs, the pass leaves the cluster to the next one. A delete that fails there is logged
+(`kamaji: a MachineDeployment of a node group that has its workers on other nodes now was not deleted`) and tried
+again by the next pass.
 
 What follows from keeping the old workers:
 
@@ -638,16 +640,19 @@ are due are still deleted, the API log has a warning with the cluster's id, and 
 of that cluster tries again. Not deleted with the MachineDeployment: the removed group's machine and bootstrap
 templates and its MachineHealthCheck, which select nothing and go with the cluster.
 
-**Two changes of one cluster that cross.** Every change of a cluster reads its Application and writes all of it back,
-without checking that it changed in between; only node group edits and upgrades wait for each other. A change that
-read the values before a node group was removed, and writes after the delete, puts the group back into the values.
-Up to v0.14.0 that lost the removal and touched no worker. From v0.14.1 the group's MachineDeployment is deleted by
-then: its workers are drained, and the values render the group again, so new workers are due in their place. The
-window is the time between the other change's read and its write. The crossing was seen in a test with the write
-held; what follows it was not run on a lab. Not fixed in v0.14.1. The sync's and the read's delete of a kept group's
-old object takes no lock either: an edit that puts the group back on the old node between that pass's read of the
-values and its delete (one call to the management cluster apart) loses the old node's workers, and the sync
-controller makes the object again.
+**Two changes of one cluster.** Every change of a cluster reads its Application and writes all of it back. From
+v0.15.0 the read and the write are one step under a lock of the cluster (`k8s-app-<provider id>-<cluster id>`, a row of
+the `shedLock` table, so it holds across API replicas): `UPGRADE`, `SET_NODE_GROUPS`, `SET_OIDC`, `SET_ADDONS`,
+`APPLY_PLATFORM_UPDATE`, the operator's bump of the chart, the switch to the CSI gateway and the load balancer
+controller's enable of one cluster run one after the other, and none writes back values that another one changed after its read. A change waits up to 30 s
+for the one that runs, then answers `409 Another change of this cluster is running. Try again in a moment.` and
+changes nothing. The deletes of MachineDeployments take the same lock: those after `SET_NODE_GROUPS` and `UPGRADE`
+wait as a change does, and those of the later pass (the sync, a read of the clusters) do not wait. Up to v0.14.1 two
+changes that crossed lost one of them: one that read the values before a node group was removed, and wrote after the
+delete, put the group back, and new workers were made in place of the drained ones; and an edit that put a moved group
+back on its old node between the later pass's read of the values and its delete lost the old node's workers. Proven
+by tests that run both crossings 50 times, and 50 times without the lock as the control; not run on a lab. The
+lock covers the portal's writes only: an Application edited by hand meanwhile is still overwritten by the next change.
 
 **RBAC.** The delete needs `delete` on `machinedeployments.cluster.x-k8s.io`. `deploy/mgmt-cluster/rbac.yaml` and
 chart `proxcloud-platform` 0.1.4 grant it; apply the file again on an installer-built site. The platform BOM pins

@@ -831,6 +831,9 @@ fails. The MachineDeployment of a node that an edit or an `UPGRADE` takes out of
 later, with no further request: at the next services sync or read of the cluster after the group has its `count` of
 ready workers on its other nodes. Until then the old workers stay and serve, with no time limit. A worker is a server
 of the project, and billed, until its VM is gone ([managed-k8s.md](managed-k8s.md#a-node-group-that-is-removed)).
+From v0.15.0 the changes of one cluster (`UPGRADE`, `SET_NODE_GROUPS`, `SET_OIDC`, `SET_ADDONS`, `APPLY_PLATFORM_UPDATE`
+and the operator's) run one at a time: a change waits up to 30 s for another change of the same cluster, then answers
+`409 Another change of this cluster is running. Try again in a moment.` and changes nothing.
 
 `/api/v1/admin/service/{id}/k8s-clusters/{clusterId}/worker-firewall` is the Proxmox VM firewall of one cluster's
 workers ([managed-k8s.md](managed-k8s.md#worker-firewall); not verified on a lab). `GET` (`admin:service:read`) reports
