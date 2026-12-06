@@ -279,22 +279,19 @@ func (r RateLimit) Check() error {
 	return nil
 }
 
-// WithDefaults fills an unset rate limit.
+// WithDefaults fills an unset (0) rate limit. A negative number stays, for Validate to refuse.
 func (p FunctionsPublic) WithDefaults() FunctionsPublic {
-	if p.RateLimit.RPS <= 0 {
+	if p.RateLimit.RPS == 0 {
 		p.RateLimit.RPS = DefaultPublicRateLimit.RPS
 	}
-	if p.RateLimit.Burst <= 0 {
+	if p.RateLimit.Burst == 0 {
 		p.RateLimit.Burst = DefaultPublicRateLimit.Burst
 	}
 	return p
 }
 
-// Validate checks the block (after defaults); a disabled one is not checked.
+// Validate checks the block (after defaults), on or off: a block saved off is the one an operator switches on later.
 func (p FunctionsPublic) Validate() error {
-	if !p.Enabled {
-		return nil
-	}
 	for _, id := range p.AllowedProjects {
 		if strings.TrimSpace(id) == "" || id == "*" || strings.EqualFold(id, "all") {
 			return errors.New("sandbox provider: functions.public.allowedProjects takes project ids, one by one: there is no entry for every project")

@@ -103,8 +103,10 @@ func TestProviderSaveHandsOverTheFunctionFloors(t *testing.T) {
 	if code := put("sbx", `{"config":{"sandbox":{"domain":"fn.example","functions":{"enabled":false,"public":{"enabled":true,"allowedProjects":["p1"]}}}}}`); code != 200 {
 		t.Fatalf("a save with a public block: %d", code)
 	}
-	// A public block with no project list but "every project", or a rate limit out of bounds, is refused at the save.
-	for _, public := range []string{`{"enabled":true,"allowedProjects":["*"]}`, `{"enabled":true,"allowedProjects":["all"]}`, `{"enabled":true,"allowedProjects":["p1"],"rateLimit":{"rps":100001}}`} {
+	// A public block with no project list but "every project", or a rate limit out of bounds, is refused at the save,
+	// on or off.
+	for _, public := range []string{`{"enabled":true,"allowedProjects":["*"]}`, `{"enabled":true,"allowedProjects":["all"]}`, `{"enabled":true,"allowedProjects":["p1"],"rateLimit":{"rps":100001}}`,
+		`{"enabled":true,"allowedProjects":["p1"],"rateLimit":{"rps":-1,"burst":5}}`, `{"enabled":false,"allowedProjects":["*"]}`, `{"enabled":false,"allowedProjects":["p1"],"rateLimit":{"burst":-1}}`} {
 		if code := put("sbx", `{"config":{"sandbox":{"domain":"fn.example","functions":{"enabled":false,"public":`+public+`}}}}`); code != 400 {
 			t.Errorf("public %s: %d, want 400", public, code)
 		}

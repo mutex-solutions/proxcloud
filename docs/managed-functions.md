@@ -148,9 +148,9 @@ zone>` (the label of its internal host under the public zone), only while two sw
 
 - **The operator's**: the sandbox provider's block `config.sandbox.functions.public`
   `{enabled, allowedProjects, rateLimit: {rps, burst}}`. `allowedProjects` names project ids one by one; there is no
-  entry for every project, and a save with `*`, `all` or a blank entry is refused (`400`), as is a rate limit
-  outside 1 to 100000. `rateLimit` is the limit of every public function of the provider (default 20 requests a
-  second, a burst of 40).
+  entry for every project, and a save with `*`, `all` or a blank entry is refused (`400`), as is a negative `rps` or
+  `burst` or one above 100000, with the block on or off. `rateLimit` is the limit of every public function of the
+  provider; a number that is 0 or absent is the default (20 requests a second, a burst of 40).
 - **The member's**, per function: `exposure: "public"` (default `"private"`), `auth: "token"` (default) or
   `"none"`, and `publicRateLimit: {rps, burst}`, which lowers the provider's limit and cannot raise it (`400`
   above it). A request that asks for `exposure: "public"` or a `publicRateLimit` where the provider's block is off

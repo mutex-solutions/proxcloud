@@ -157,7 +157,8 @@ func TestSandboxListsNeverReadAFunctionNamespace(t *testing.T) {
 }
 
 // The public block: off allows nothing; on, a project is allowed only by its id (there is no entry for every
-// project), and a block that is not valid allows nothing either. An unset rate limit is the default one.
+// project), and a block that is not valid allows nothing either. An unset rate limit is the default one; a negative
+// one is refused, and so is a block that is not valid while it is off.
 func TestFunctionsPublic(t *testing.T) {
 	var doc FunctionsConfig
 	if err := json.Unmarshal([]byte(`{"enabled":true,"public":{"enabled":true,"allowedProjects":["p1"],"rateLimit":{"rps":5}}}`), &doc); err != nil {
@@ -173,13 +174,17 @@ func TestFunctionsPublic(t *testing.T) {
 	off := p
 	off.Enabled = false
 	if off.Allows("p1") || off.Validate() != nil {
-		t.Error("a block that is off allows a project, or is checked")
+		t.Error("a valid block that is off allows a project, or is refused")
 	}
 	for _, bad := range []FunctionsPublic{
 		{Enabled: true, AllowedProjects: []string{"p1", "*"}},
 		{Enabled: true, AllowedProjects: []string{"all", "p1"}},
 		{Enabled: true, AllowedProjects: []string{"p1", " "}},
 		{Enabled: true, AllowedProjects: []string{"p1"}, RateLimit: RateLimit{RPS: MaxPublicRate + 1}},
+		{Enabled: true, AllowedProjects: []string{"p1"}, RateLimit: RateLimit{RPS: -1, Burst: 5}},
+		{Enabled: true, AllowedProjects: []string{"p1"}, RateLimit: RateLimit{Burst: -1}},
+		{AllowedProjects: []string{"*"}},
+		{AllowedProjects: []string{"p1"}, RateLimit: RateLimit{RPS: -1}},
 	} {
 		if bad.Validate() == nil || bad.Allows("p1") {
 			t.Errorf("%+v: valid, or allows p1", bad)

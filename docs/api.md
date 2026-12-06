@@ -740,8 +740,9 @@ carries `functionWakeToken`, with any value, and store nothing; an apply started
 replaces it. The same holds for `functionPublicWakeToken`, the public `sandbox-proxy`'s bearer on both routes,
 which they take for functions served on the public address only (`403` "the function is not public" otherwise,
 also for a report that names another function). A provider save with a `config.sandbox.functions.public` block
-that names `*`, `all` or a blank project, or a rate limit outside 1 to 100000, answers `400`; a save that takes a
-public endpoint away strips the mark of the functions concerned at once.
+that names `*`, `all` or a blank project, or a negative rate limit or one above 100000 (0 is the default), answers
+`400`, with the block on or off; a save that takes a public endpoint away strips the mark of the functions concerned
+at once.
 
 Cloud service selection: the project cloud routes (`/project/{id}/cloud`, its
 actions and deletes, `quota-usage`, `gpu-capacity`, `public-networks`, the S3
