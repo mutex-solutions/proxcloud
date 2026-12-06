@@ -1758,8 +1758,12 @@ be (`TestMCPToolCallsPassTheWriteLimit`). The tool catalog is documented at
 
 A request to `/mcp` is answered with one `application/json` body, which no proxy
 can hold back as it can an event stream; only `subscriptions/listen` answers
-`text/event-stream`. Every answer of `/mcp` carries `X-Accel-Buffering: no` and
-`Cache-Control: no-cache, no-transform`. A client of protocol version 2026-07-28
+`text/event-stream`. A client that sends `Accept-Encoding: gzip` gets its
+`application/json` answers gzip-compressed (the tool list: about 60 KB, about 12 KB
+compressed); the event stream is never compressed, because a compressor would hold
+its events back (`TestMCPToolListIsCompressedNotTheStream`). Every answer of `/mcp`
+carries `X-Accel-Buffering: no`, `Cache-Control: no-cache, no-transform` and, once
+the credential is accepted, `Vary: Accept-Encoding`. A client of protocol version 2026-07-28
 may open a `subscriptions/listen` stream: it gets one event at once and then
 stays open and silent, so a proxy that buffered the answer would hold that event
 until the client gives up waiting (`TestMCPAnswersAreNotHeldByAProxy`). No
