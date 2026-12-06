@@ -165,8 +165,10 @@ Operator console, **System**, **Platform setup** (`/setup`): one tab per step, e
    and Server seeds: **On an ISO**. Where those ISOs go has no field in the wizard: it is the key `isoStorage` in the
    JSON block **Server seeds (user-data delivery)** of the Proxmox provider's page, tab **Connection**
    (`config.metadata.isoStorage`; the wizard's save keeps it). A server created with a password, user-data or
-   metadata gets them on a seed CD there when its network has no DHCP, as our zone `pc`, or seeds are on an ISO: a
-   plain file (the password as a bcrypt hash) for the server's lifetime. Left empty, each CD goes on the first
+   metadata, or any server when the provider sets `config.metadata.vendorData`, gets a seed CD there when its network
+   has no DHCP, as our zone `pc`, when seeds are on an ISO, or when there is no seed URL (neither
+   `config.metadata.url` nor `PROXCLOUD_SELF_API_BASE_URL` is set): a plain file (the password as a bcrypt hash) for
+   the server's lifetime. Left empty, each CD goes on the first
    active store of the server's node that takes `iso` content, a shared one before any node-local one (PVE does not
    migrate a VM whose CD is on a node-local store). Set it before the first server: a node-local store on a one-node
    site (ours: `local`), or a shared store exported to the node addresses only on a cluster whose servers migrate
