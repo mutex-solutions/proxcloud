@@ -193,8 +193,8 @@ func TestMCPResourceMetadataInBothForms(t *testing.T) {
 
 // TestMCPRefusedCredentialSaysWhy sends initialize through the real app router (Enforce, then the MCP gate) with
 // credentials the server refuses. Each gets 401 with a reason in the error body and no resource_metadata pointer, so
-// a client shows the reason instead of starting a sign-in, and none reaches a toolset. Only a request without a
-// credential gets the RFC 9728 challenge.
+// a client that sends a key and runs no sign-in of its own shows the reason, and none reaches a toolset. Only a
+// request without a credential gets the RFC 9728 challenge.
 func TestMCPRefusedCredentialSaysWhy(t *testing.T) {
 	const mainIssuer = "https://auth.example.com/realms/main"
 	readPK, fullPK, sk := "pk"+strings.Repeat("a", 32), "pk"+strings.Repeat("e", 32), "sk"+strings.Repeat("b", 40)

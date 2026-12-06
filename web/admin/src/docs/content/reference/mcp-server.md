@@ -17,7 +17,7 @@ Add the server with no credentials and let your MCP client run the standard OAut
 claude mcp add --transport http proxcloud https://<api-host>/mcp
 ```
 
-On first use the server replies `401` with an RFC 9728 resource-metadata document naming the ProxCloud identity provider (Keycloak). Your MCP client discovers it, opens a browser window and returns to a local port with an authorization code (PKCE). Only a request without a credential gets this pointer: a key or token the server refuses gets `401` with the reason in the answer's body, so the client shows the reason instead of starting a sign-in.
+On first use the server replies `401` with an RFC 9728 resource-metadata document naming the ProxCloud identity provider (Keycloak). Your MCP client discovers it, opens a browser window and returns to a local port with an authorization code (PKCE). Only a request without a credential gets this pointer. A key or token the server refuses gets `401` with the reason in the answer's body: a client that sends a key and runs no sign-in of its own shows that reason; a client that runs the OAuth sign-in still finds the metadata at the well-known URLs and may start it.
 
 The MCP client needs an OAuth client in that realm. ProxCloud does not create one for you:
 
