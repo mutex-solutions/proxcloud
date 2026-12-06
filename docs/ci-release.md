@@ -748,7 +748,10 @@ workflow gets a trigger that runs with our rights on outside input (`pull_reques
 runner that is not hosted, declares an environment, reads a secret other than `GITHUB_TOKEN` or has a
 job with a write token that no condition keeps away from a pull request (and from the merge queue, where
 the workflow runs there), and when one of the three image build workflows gets a trigger other than a
-dispatch, the schedule and its one push filter. It runs from
+dispatch, the schedule and its one push filter. In every workflow, a job whose token may write (a `write`
+permission, or no `permissions` at all) names each action and each called workflow by a full commit hash,
+not by a tag or a branch that its owner can move; a local one (`./`) and a job with a read-only token may
+keep a tag. It runs from
 the pull request's own tree, so it catches our mistakes. It does not stop a fork that changes its copy:
 the approval does.
 
