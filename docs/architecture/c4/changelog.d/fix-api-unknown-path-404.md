@@ -1,4 +1,4 @@
-## 2026-12-06: PR #PR the API answers 404 for a path no route serves, without a credential too (no new element)
+## 2026-12-06: PR #744 the API answers 404 for a path no route serves, without a credential too (no new element)
 
 **What changed**
 - Authenticator (`pkg/auth/auth.go`, `Enforce`): behaviour change. Without a valid credential, a path the API router

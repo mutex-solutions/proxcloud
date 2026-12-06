@@ -1,6 +1,6 @@
 ### Fixed
 
-- **API: a path no route serves answers 404 without a credential too** (#PR, refs #721, `pkg/auth/auth.go`,
+- **API: a path no route serves answers 404 without a credential too** (#744, refs #721, `pkg/auth/auth.go`,
   `docs/auth.md`, `docs/api.md`). Without a valid credential, every path outside the public list answered `401`
   with `WWW-Authenticate: Bearer`, also a path the API has no route for, which answered `404` once a credential was
   sent. An MCP client that probes `/.well-known/oauth-authorization-server`, `/.well-known/openid-configuration`,
