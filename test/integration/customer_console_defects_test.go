@@ -39,8 +39,8 @@ type consolePVE struct {
 	mu     sync.Mutex
 	routes map[string]func(w http.ResponseWriter, r *http.Request)
 	writes []string
-	// site is the router consoleSite built on this fake, for a request call cannot send: another method, or one whose
-	// response headers are read.
+	// site is the router consoleSite built on this fake, for a request whose response headers are read (call answers
+	// only the status and the body).
 	site http.Handler
 	// nasMountHost is the address the project's file server is mounted from; empty: its API host, 192.0.2.100.
 	nasMountHost string
