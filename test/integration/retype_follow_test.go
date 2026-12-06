@@ -121,3 +121,44 @@ func TestRetypeKeepsOneRowWhenASyncRunsFirst(t *testing.T) {
 		}
 	})
 }
+
+// A retype, an attach and a server's delete share no lock when they mark. The conditional mark writes only over the
+// mark its caller read: a mover that marked in between keeps its mark, against a set and against a clear.
+func TestMarkMovingIfUnchanged(t *testing.T) {
+	ctx := context.Background()
+	repo := cloud.NewRepo(freshPG(t))
+	row, err := repo.Insert(ctx, &cloud.CloudResource{ServiceID: "svc", ProjectID: "p", Type: cloud.TypeVolume, ExternalID: "fast:vm-101-disk-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine := time.Now().UTC()
+	theirs := mine.Add(time.Second)
+	stored := func() *time.Time {
+		got, err := repo.FindByID(ctx, row.ID)
+		if err != nil || got == nil {
+			t.Fatalf("the row: %+v, %v", got, err)
+		}
+		return got.MovingSince
+	}
+	read, other := *row, *row // both read the row unmarked
+	if err := repo.MarkMoving(ctx, &other, &theirs); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := repo.MarkMovingIfUnchanged(ctx, &read, &mine); err != nil || ok || read.MovingSince != nil {
+		t.Fatalf("set over a mark made since the read: %v, %v", ok, err)
+	}
+	read.MovingSince = &mine // as if its set had been the first, and the other's came over it
+	if ok, err := repo.MarkMovingIfUnchanged(ctx, &read, nil); err != nil || ok {
+		t.Fatalf("clear of a mark that is another's now: %v, %v", ok, err)
+	}
+	if got := stored(); got == nil || !got.Equal(theirs) {
+		t.Fatalf("the other mover's mark: %v, want %s", got, theirs)
+	}
+	// The mark as read is the condition: over it the set and the clear write.
+	if ok, err := repo.MarkMovingIfUnchanged(ctx, &other, &mine); err != nil || !ok || !stored().Equal(mine) {
+		t.Fatalf("set over the mark that was read: %v, %v", ok, err)
+	}
+	if ok, err := repo.MarkMovingIfUnchanged(ctx, &other, nil); err != nil || !ok || stored() != nil || other.MovingSince != nil {
+		t.Fatalf("clear of the own mark: %v, %v", ok, err)
+	}
+}

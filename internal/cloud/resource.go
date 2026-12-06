@@ -95,9 +95,10 @@ type CloudResource struct {
 	// ExternalIDSince is when the resource took its current external id, on a row that followed a rename (a retyped disk).
 	// Only ChangeExternalID writes it, so a sync's update leaves it alone.
 	ExternalIDSince *time.Time `json:"externalIdSince,omitempty"`
-	// MovingSince is set while the portal moves the resource to a new external id (a retype). A sync that meanwhile
-	// finds the old id gone keeps the row, so the move can carry it over (ChangeExternalID). Only MarkMoving and
-	// ChangeExternalID write it; past MoveKeepFor a sync treats the row as usual.
+	// MovingSince is set while the portal moves the resource to a new external id (a retype, an attach to another
+	// server, a server's delete that keeps the volume). A sync that meanwhile finds the old id gone keeps the row, so
+	// the move can carry it over (ChangeExternalID). Only MarkMoving, MarkMovingIfUnchanged and ChangeExternalID
+	// write it; past MoveKeepFor a sync treats the row as usual.
 	MovingSince *time.Time `json:"movingSince,omitempty"`
 }
 

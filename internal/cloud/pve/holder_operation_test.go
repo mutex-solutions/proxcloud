@@ -294,14 +294,17 @@ func TestFencedEntrypointsRefusePending(t *testing.T) {
 			_, err := s.AttachVolume(context.Background(), "p1", 101, "disk", "102")
 			return err
 		},
-		"delete volume":   func(s *Service) error { return s.DeleteVolume(context.Background(), "p1", 101, "disk") },
-		"retype":          func(s *Service) error { return s.RetypeVolume(context.Background(), "p1", 101, "disk", "nas", 0) },
-		"delete server":   func(s *Service) error { return s.DeleteServer(context.Background(), "p1", "101") },
-		"retire server":   func(s *Service) error { return s.RetireServer(context.Background(), "p1", "101", "pbs", true) },
+		"delete volume": func(s *Service) error { return s.DeleteVolume(context.Background(), "p1", 101, "disk") },
+		"retype":        func(s *Service) error { return s.RetypeVolume(context.Background(), "p1", 101, "disk", "nas", 0) },
+		"delete server": func(s *Service) error { return s.DeleteServer(context.Background(), "p1", "101") },
+		"retire server": func(s *Service) error {
+			_, e := s.RetireServer(context.Background(), "p1", "101", "pbs", true)
+			return e
+		},
 		"project backups": func(s *Service) error { return s.DeleteProjectBackups(context.Background(), "p1", "pbs") },
 		"teardown":        func(s *Service) error { return s.TeardownProjectPool(context.Background(), "tp-p1") },
 		"blank":           func(s *Service) error { _, e := s.RemoveBlankVMs(context.Background(), "p1"); return e },
-		"keep":            func(s *Service) error { return s.KeepServerVolumes(context.Background(), "p1", "101") },
+		"keep":            func(s *Service) error { _, e := s.KeepServerVolumes(context.Background(), "p1", "101"); return e },
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := newMemHolder()

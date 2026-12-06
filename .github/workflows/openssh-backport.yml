@@ -4,7 +4,7 @@ name: openssh-backport
 # publication, selected-runtime change, vulnerability ignore/VEX or merge clearance.
 on:
   pull_request:
-    branches: [main]
+    branches: [main, "release/**"]
     paths:
       - 'deploy/security/openssh/**'
       - 'images/tests/test_openssh_backport_source.py'

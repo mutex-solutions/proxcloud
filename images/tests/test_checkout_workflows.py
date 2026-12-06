@@ -20,7 +20,7 @@ HELPERS = ("images/vm_artifact.py", "images/vm_publish_stage.py")
 
 def preflights(text):
     return [textwrap.dedent(block) for block in re.findall(
-        r"      - uses: actions/checkout@v7\n      - name: Require full source checkout\n"
+        r"      - uses: actions/checkout@[0-9a-f]{40} # v[0-9.]+\n      - name: Require full source checkout\n"
         r"        shell: bash\n        run: \|\n((?:          .+\n)+)", text)]
 
 
@@ -46,7 +46,10 @@ class WorkflowSourceTests(unittest.TestCase):
                 if name != "sandbox-templates.yml":
                     self.assertNotIn("pull_request:", triggers)
                     self.assertIn("runs-on: [self-hosted, proxcloud-pve]", text)
-                    self.assertIn("group: vm-templates\n  cancel-in-progress: false", text)
+                    # Both template workflows keep this group for the repository's cluster and give a named
+                    # build target its own (test_build_network.py holds that expression to the letter).
+                    self.assertIn("\nconcurrency:\n  group: ${{ inputs.environment == '' && 'vm-templates' || ", text)
+                    self.assertIn("}}\n  cancel-in-progress: false\n", text)
                 else:
                     self.assertIn("  pull_request:\n", triggers)
                     self.assertEqual(text.count("runs-on: ubuntu-latest"), 2)

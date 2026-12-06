@@ -198,6 +198,13 @@ api:
     # refuses everyone. Never a tenant network.
     allowedCIDRs: []
 
+  # Whatever stands in front of the API host (this Ingress, a Gateway, a load balancer, a CDN) must not buffer
+  # `text/event-stream` answers (the MCP endpoint /mcp and the event stream /api/v1/events/...): such an answer
+  # stays open and events are written into it as they happen, so a client waits for an event that sits in a buffer
+  # (an MCP connect: 60 s measured behind nginx with buffering on and HTTP/1.0 to the API). The API marks these
+  # answers `X-Accel-Buffering: no`, which nginx obeys, so the template sets no buffering annotation. Where a proxy
+  # ignores the header, turn response buffering off for this host (ingress-nginx:
+  # `nginx.ingress.kubernetes.io/proxy-buffering: "off"` under annotations).
   ingress:
     enabled: false
     className: ""
@@ -583,4 +590,6 @@ gateway:
   #       backendRequest: 3600s
   # The Ingress path (ingress.enabled) gets the equivalent nginx-ingress proxy-read/send
   # timeout annotations automatically — see templates/api/ingress.yaml.
+  # Next to the timeouts: the Gateway must not buffer `text/event-stream` answers of the api
+  # route (/mcp, /api/v1/events/...), see the note at api.ingress.
   timeouts: {}

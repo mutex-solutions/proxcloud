@@ -82,6 +82,7 @@ var publicExact = map[string]bool{
 	// dual-scheme gate (JWT realm or `Bearer pk.sk` api key) and emits the
 	// RFC 9728 401 challenge itself.
 	"/.well-known/oauth-protected-resource":          true,
+	"/.well-known/oauth-protected-resource/mcp":      true, // the same document, RFC 9728 path form
 	"/api/v1/admin/billing/configuration/countries":  true,
 	"/api/v1/admin/billing/configuration/currencies": true,
 }

@@ -1,6 +1,7 @@
 package project
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -21,6 +22,7 @@ func TestSandboxHTTPError(t *testing.T) {
 		{"billing gate", errSandboxForbidden("the billing profile is suspended"), http.StatusForbidden, true},
 		{"live quota", fmt.Errorf("%w: at most 10 sandboxes", sandbox.ErrQuotaExceeded), http.StatusTooManyRequests, true},
 		{"not found", sandbox.ErrNotFound, http.StatusNotFound, true},
+		{"gone during startup", &sandbox.StartupError{Progress: sandbox.StartupProgress{Phase: "control-plane", Reason: "sandbox disappeared during startup", Terminal: true}, Cause: sandbox.ErrNotFound}, http.StatusNotFound, true},
 		{"resourcequota backstop", fmt.Errorf("sandbox: create: %w", &kamajik8s.APIError{Status: 403, Message: `sandboxes "sbx-1" is forbidden: exceeded quota: proxcloud-sandbox`}), http.StatusTooManyRequests, true},
 		{"exec start failure", &kamajik8s.APIError{Status: 400, Message: "exec failed: executable file not found in $PATH"}, http.StatusBadRequest, true},
 		{"k8s validation", &kamajik8s.APIError{Status: 422, Message: "spec.podTemplate: Invalid value"}, http.StatusBadRequest, true},
@@ -34,8 +36,21 @@ func TestSandboxHTTPError(t *testing.T) {
 			t.Errorf("%s: got (%d, %q, %v), want (%d, _, %v)", c.name, status, msg, ok, c.status, c.ok)
 		}
 	}
+	// A create that ran out of time names the phase it stopped in, not only "deadline".
+	startup := &sandbox.StartupError{Progress: sandbox.StartupProgress{Phase: "scheduling", Reason: "waiting for a schedulable node"}, Cause: context.DeadlineExceeded}
+	if status, msg, _ := sandboxHTTPError(startup); status != http.StatusServiceUnavailable || msg != "sandbox startup scheduling: waiting for a schedulable node" {
+		t.Errorf("startup deadline: got (%d, %q)", status, msg)
+	}
 	// An RBAC/internal message must not leak to the customer.
 	if _, msg, _ := sandboxHTTPError(&kamajik8s.APIError{Status: 403, Message: "forbidden: User system:serviceaccount:x"}); msg != "sandboxes are not available" {
 		t.Errorf("internal 403 leaked: %q", msg)
+	}
+}
+
+// A create that names no template says so: the bare "template not usable" named no cause.
+func TestCreateWithoutATemplateSaysWhatIsMissing(t *testing.T) {
+	_, _, _, err := (&Handler{}).resolveRuntimeCreateTemplate(context.Background(), "p1", "")
+	if !errors.Is(err, sandbox.ErrBadTemplate) || err.Error() != "template not usable: a template name of 1 to 128 characters is required" {
+		t.Fatalf("no template: %v", err)
 	}
 }

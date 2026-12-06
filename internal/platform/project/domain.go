@@ -2,7 +2,8 @@
 // RBAC. Unlike the org slice (computed OrganizationDto), the single-project
 // endpoints return the RAW Project domain JSON, so the on-the-wire shape is the
 // Project document exactly (memberships are embedded in the project doc, not a
-// side collection). Cloud/billing-usage endpoints are deferred.
+// side collection), except `owner`, which an answer reads from the memberships
+// (answerProject). Cloud/billing-usage endpoints are deferred.
 package project
 
 import (
@@ -133,6 +134,18 @@ func (p Project) MarshalJSON() ([]byte, error) {
 		ScheduledForDeletionAt: p.ScheduledForDeletionAt,
 		CreatedAt:              p.CreatedAt, UpdatedAt: p.UpdatedAt,
 	})
+}
+
+// OwnerSub is who owns the project: the first OWNER membership, else the stored `owner`, member or not. That field is the
+// creator, written once at create: no membership change updates it, so the fallback can name somebody who is no longer a
+// member. The caller decides whether that counts: answerProject leaves such an owner out, the operator side keeps it.
+func (p *Project) OwnerSub() string {
+	for _, m := range p.Memberships {
+		if m.Role == RoleOwner && m.Sub != "" {
+			return m.Sub
+		}
+	}
+	return p.Owner
 }
 
 // IsUserOwner reports whether sub is a member with the OWNER role.

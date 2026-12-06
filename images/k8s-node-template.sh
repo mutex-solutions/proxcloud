@@ -55,8 +55,8 @@ api="${PVE_URL%/}/api2/json"
 
 pve() { curl -fsSk -H "Authorization: PVEAPIToken=$PVE_TOKEN_ID=$PVE_TOKEN_SECRET" "$@"; }
 
-wait_task() { # node upid; explicit checks also apply when caller handles failure.
-  local up st status deadline=$((SECONDS + 600))
+wait_task() { # node upid [seconds]; explicit checks also apply when caller handles failure.
+  local up st status deadline=$((SECONDS + ${3:-600}))
   up="$(printf %s "$2" | jq -sRr @uri)" || return 1
   while (( SECONDS < deadline )); do
     st="$(pve "$api/nodes/$1/tasks/$up/status")" || return 1
@@ -203,9 +203,16 @@ if [ -z "$existing" ]; then
   # Reverify origin/pin/cache, then export only pinned object bytes. Do not copy
   # hidden working-tree changes or the cached .git config/hooks into the build.
   python3 "$SCRIPT_DIR/k8s-build-config.py" export-checkout --checkout "$checkout" --run "$RUN_DIR"
-  pve -X POST "$api/nodes/$first/storage/$PVE_ISO_STORAGE/download-url" \
+  # A cluster that has not built this OS yet has no installer ISO, and image-builder needs the whole file when
+  # it makes the VM: wait for the download task to end, then require the file on the store. A request that
+  # starts no task, and a task that ends badly, are both left to that listing.
+  upid="$(pve -X POST "$api/nodes/$first/storage/$PVE_ISO_STORAGE/download-url" \
     --data-urlencode "url=$ISO_URL" -d content=iso -d "filename=$ISO_NAME" -d checksum-algorithm=sha256 -d "checksum=$ISO_SHA256" \
-    >/dev/null 2>&1 || true # already there, or the build will say so
+    2>/dev/null | jq -er '.data | strings' 2>/dev/null)" || upid=""
+  if [ -n "$upid" ]; then wait_task "$first" "$upid" 3600 || true; fi
+  content="$(pve "$api/nodes/$first/storage/$PVE_ISO_STORAGE/content?content=iso")"
+  jq -e --arg vol "$PVE_ISO_STORAGE:iso/$ISO_NAME" '.data | type=="array" and any(.[]; .volid==$vol)' <<<"$content" >/dev/null ||
+    { echo 'Installer ISO is not on the ISO store; build refused before image-builder' >&2; exit 1; }
 
   cd "$RUN_DIR/image-builder/images/capi"
   [ -d "$WORK/venv" ] || python3 -m venv "$WORK/venv"

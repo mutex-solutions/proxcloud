@@ -18,7 +18,7 @@ name: bom-verify
 # Anonymous pulls only: no login, no secret, read-only token. Hosted runner.
 on:
   pull_request:
-    branches: [main]
+    branches: [main, "release/**"]
     paths:
       - "deploy/platform/**"
       - ".github/scripts/bom_verify.py"

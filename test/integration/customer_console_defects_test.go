@@ -3,15 +3,18 @@
 package integration
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -36,10 +39,16 @@ type consolePVE struct {
 	mu     sync.Mutex
 	routes map[string]func(w http.ResponseWriter, r *http.Request)
 	writes []string
+	// site is the router consoleSite built on this fake, for a request whose response headers are read (call answers
+	// only the status and the body).
+	site http.Handler
 	// nasMountHost is the address the project's file server is mounted from; empty: its API host, 192.0.2.100.
 	nasMountHost string
 	// projectPublicNetworks is the project's allow-list of public networks; nil: every one the provider has.
 	projectPublicNetworks []string
+	// listName is the name /cluster/resources still shows for VM 101 while it lags the node's (PVE refreshes it with
+	// its status broadcast, about every 10 s); empty: web.
+	listName string
 }
 
 func (f *consolePVE) service(t *testing.T) *pve.Service {
@@ -62,7 +71,7 @@ func (f *consolePVE) service(t *testing.T) *pve.Service {
 			data(w, []map[string]any{{"type": "storage", "storage": "nas-backup", "node": "pve1", "status": "available", "maxdisk": 1 << 40, "disk": 0}})
 		case path == "/cluster/resources":
 			data(w, []map[string]any{
-				{"id": "qemu/101", "type": "qemu", "vmid": 101, "name": "web", "node": "pve1", "pool": "pc-p1", "status": "running"},
+				{"id": "qemu/101", "type": "qemu", "vmid": 101, "name": cmp.Or(f.listName, "web"), "node": "pve1", "pool": "pc-p1", "status": "running"},
 				{"id": "qemu/102", "type": "qemu", "vmid": 102, "name": "db", "node": "pve1", "pool": "pc-p1", "status": "running"},
 			})
 		case path == "/cluster/status":
@@ -100,7 +109,8 @@ func (f *consolePVE) service(t *testing.T) *pve.Service {
 }
 
 // consoleSite is a project p1 of one owner on the Proxmox provider svc (config pveConfig) behind the real router, with
-// the SERVER rows of VM 101 and 102 and the NETWORK row of vnet v1. call sends a POST as the owner.
+// the SERVER rows of VM 101 and 102 and the NETWORK row of vnet v1. call sends a POST as the owner, or the method the
+// path starts with ("DELETE /cloud/...").
 func consoleSite(t *testing.T, f *consolePVE, pveConfig pgdoc.M) (repo *cloud.Repo, ids map[string]string, call func(path, body string, header ...string) (int, map[string]any)) {
 	t.Helper()
 	ctx := context.Background()
@@ -116,6 +126,7 @@ func consoleSite(t *testing.T, f *consolePVE, pveConfig pgdoc.M) (repo *cloud.Re
 	h.SetSDNLock(lock.New(db))
 	router := chi.NewRouter()
 	h.Routes(router)
+	f.site = router
 	pveConfig["provider"] = "proxmox"
 	projectDoc := pgdoc.M{"_id": "p1", "name": "p", "status": project.StatusEnabled, "organizationId": "o1",
 		"memberships": []pgdoc.M{{"sub": sub, "role": project.RoleOwner}},
@@ -156,7 +167,11 @@ func consoleSite(t *testing.T, f *consolePVE, pveConfig pgdoc.M) (repo *cloud.Re
 	}
 	return repo, ids, func(path, body string, header ...string) (int, map[string]any) {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, "/project/p1"+path, strings.NewReader(body))
+		method := http.MethodPost
+		if m, p, ok := strings.Cut(path, " "); ok {
+			method, path = m, p
+		}
+		req := httptest.NewRequest(method, "/project/p1"+path, strings.NewReader(body))
 		req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: sub}))
 		for i := 0; i+1 < len(header); i += 2 {
 			req.Header.Set(header[i], header[i+1])
@@ -167,7 +182,8 @@ func consoleSite(t *testing.T, f *consolePVE, pveConfig pgdoc.M) (repo *cloud.Re
 			Data   map[string]any `json:"data"`
 			Errors map[string]any `json:"errors"`
 		}
-		if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+		accepted := w.Code == http.StatusAccepted && w.Body.Len() == 0 // a 202 has no body
+		if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil && !accepted {
 			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
 		}
 		if env.Data == nil {
@@ -227,6 +243,11 @@ func TestCustomerConsoleAcceptanceDefects(t *testing.T) {
 	// The delete asks again, three times in all, and only for that failure: any other one is answered at once.
 	t.Run("D8 a snapshot delete waits for the config lock", func(t *testing.T) {
 		const lockTimeout = "can't lock file '/var/lock/qemu-server/lock-101.conf' - got timeout"
+		// The server has the snapshot: the delete looks it up before it asks Proxmox to delete it.
+		const snapshots = "GET /nodes/pve1/qemu/101/snapshot"
+		listed := func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(w, `{"data":[{"name":"t-snap1","snaptime":1},{"name":"current","parent":"t-snap1"}]}`)
+		}
 		for _, tt := range []struct {
 			name   string
 			failed int    // how many delete tasks end on exit
@@ -242,6 +263,7 @@ func TestCustomerConsoleAcceptanceDefects(t *testing.T) {
 				f := &consolePVE{}
 				deletes := 0
 				f.routes = map[string]func(http.ResponseWriter, *http.Request){
+					snapshots: listed,
 					"DELETE /nodes/pve1/qemu/101/snapshot/t-snap1": func(w http.ResponseWriter, _ *http.Request) {
 						deletes++
 						fmt.Fprintf(w, `{"data":"UPID:pve1:0:0:0:qmdelsnapshot:101:u:%d:"}`, deletes)
@@ -262,6 +284,23 @@ func TestCustomerConsoleAcceptanceDefects(t *testing.T) {
 				}
 			})
 		}
+		// A snapshot the server does not have is not found, and Proxmox is not asked to delete it: its task failed
+		// there, which the API answered as 502 (#663).
+		t.Run("a snapshot that is not there", func(t *testing.T) {
+			deletes := 0
+			f := &consolePVE{routes: map[string]func(http.ResponseWriter, *http.Request){
+				snapshots: listed,
+				"DELETE /nodes/pve1/qemu/101/snapshot/t-gone": func(w http.ResponseWriter, _ *http.Request) {
+					deletes++
+					fmt.Fprint(w, `{"data":"UPID:pve1:0:0:0:qmdelsnapshot:101:u:1:"}`)
+				},
+			}}
+			_, ids, call := consoleSite(t, f, pgdoc.M{})
+			code, data := call("/cloud/"+ids["101"]+"/action", `{"action":"DELETE_SNAPSHOT","data":{"name":"t-gone"}}`)
+			if code != http.StatusNotFound || deletes != 0 {
+				t.Fatalf("delete: %d %v after %d tries, want 404 and none", code, data, deletes)
+			}
+		})
 	})
 
 	// D12: CREATE_BACKUP answered {"id":""}. The answer names the archive vzdump just wrote: the newest of this server
@@ -363,6 +402,199 @@ func TestCustomerConsoleAcceptanceDefects(t *testing.T) {
 			if code != http.StatusOK || result["serialDisplay"] != serial || result["status"] != "running" || result["uptime"] != float64(30) {
 				t.Fatalf("GET_CONSOLE_STATE of %s: %d %v", vmid, code, data)
 			}
+		}
+	})
+}
+
+// Proxmox refreshes the name in /cluster/resources only with its status broadcast, so for seconds after a create has
+// answered the list still shows the server's build name while the node has the tenant's. The create has answered: an
+// operation on the server works.
+func TestServerUsableWhileTheListShowsItsBuildName(t *testing.T) {
+	lagging := func() *consolePVE { return &consolePVE{listName: "pc-build-1764554400-0123456789ab"} }
+
+	t.Run("a snapshot list", func(t *testing.T) {
+		_, ids, call := consoleSite(t, lagging(), pgdoc.M{})
+		code, data := call("/cloud/"+ids["101"]+"/action", `{"action":"LIST_SNAPSHOTS"}`)
+		if _, listed := data["result"].([]any); code != http.StatusOK || !listed {
+			t.Fatalf("LIST_SNAPSHOTS: %d %v, want 200 and the list", code, data)
+		}
+	})
+
+	t.Run("a snapshot create", func(t *testing.T) {
+		f := lagging()
+		// The server's disk is on storage z: one that has snapshots.
+		f.routes = map[string]func(http.ResponseWriter, *http.Request){
+			"GET /storage": func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprint(w, `{"data":[{"storage":"z","type":"zfspool","content":"images"}]}`)
+			},
+		}
+		_, ids, call := consoleSite(t, f, pgdoc.M{})
+		code, data := call("/cloud/"+ids["101"]+"/action", `{"action":"CREATE_SNAPSHOT","data":{"name":"t-snap1"}}`)
+		result, _ := data["result"].(map[string]any)
+		if code != http.StatusOK || result["name"] != "t-snap1" {
+			t.Fatalf("CREATE_SNAPSHOT: %d %v, want 200 and the snapshot's name (writes %v)", code, data, f.writes)
+		}
+	})
+
+	// HolderOperations is unset here; production's retire is pve's TestFencedRetirementWhileTheListShowsTheBuildName.
+	t.Run("a delete, which archives the server's row", func(t *testing.T) {
+		ctx := context.Background()
+		f := lagging()
+		repo, ids, call := consoleSite(t, f, pgdoc.M{})
+		code, data := call("DELETE /cloud/"+ids["101"]+"?deleteVolumes=true", "")
+		if code != http.StatusAccepted || !slices.Contains(f.writes, "DELETE /nodes/pve1/qemu/101") {
+			t.Fatalf("delete: %d %v, want 202 and the VM destroyed (writes %v)", code, data, f.writes)
+		}
+		if row, err := repo.FindByID(ctx, ids["101"]); err != nil || row != nil {
+			t.Fatalf("the server's row after the delete: %v, %v", row, err)
+		}
+		archived, err := repo.FindArchivedSince(ctx, "p1", "svc", time.Time{})
+		if err != nil || len(archived) != 1 || archived[0].CloudResourceID != ids["101"] {
+			t.Fatalf("archived rows: %+v, %v; want the server's", archived, err)
+		}
+	})
+}
+
+// A create of a type the Proxmox provider does not offer, sent with no serviceId or an empty one, lands on that
+// provider: the 400 has to say how to reach the service that offers the type (#661).
+func TestPVECreateUnsupportedTypeNamesServiceID(t *testing.T) {
+	_, _, call := consoleSite(t, &consolePVE{}, pgdoc.M{})
+	for _, path := range []string{"/cloud", "/cloud?serviceId="} {
+		code, data := call(path, `{"type":"DATABASE_CLUSTER","data":{"name":"d"}}`)
+		if msg := fmt.Sprint(data["message"]); code != http.StatusBadRequest || !strings.HasSuffix(msg, "name the service that offers it with serviceId") {
+			t.Errorf("%s: %d %q", path, code, msg)
+		}
+	}
+}
+
+// buildingRoutes answers VM 101 as a create leaves it before its rename: the cluster's list, which has it in pool, and
+// the node (status and config) all report a build name.
+func buildingRoutes(pool string) map[string]func(http.ResponseWriter, *http.Request) {
+	const name = "pc-build-1764554400-0123456789ab"
+	data := func(v any) func(http.ResponseWriter, *http.Request) {
+		return func(w http.ResponseWriter, _ *http.Request) { _ = json.NewEncoder(w).Encode(map[string]any{"data": v}) }
+	}
+	return map[string]func(http.ResponseWriter, *http.Request){
+		"GET /cluster/resources": func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("type") == "storage" {
+				data([]map[string]any{{"type": "storage", "storage": "nas-backup", "node": "pve1", "status": "available", "maxdisk": 1 << 40, "disk": 0}})(w, r)
+				return
+			}
+			data([]map[string]any{
+				{"id": "qemu/101", "type": "qemu", "vmid": 101, "name": name, "node": "pve1", "pool": pool, "status": "stopped"},
+				{"id": "qemu/102", "type": "qemu", "vmid": 102, "name": "db", "node": "pve1", "pool": "pc-p1", "status": "running"},
+			})(w, r)
+		},
+		"GET /nodes/pve1/qemu/101/status/current": data(map[string]any{"status": "stopped", "qmpstatus": "stopped", "name": name}),
+		"GET /nodes/pve1/qemu/101/config":         data(map[string]any{"name": name, "scsi0": "z:vm-101-disk-0,size=8G", "net0": "virtio=AA:BB:CC:00:00:01,bridge=v1,firewall=1"}),
+	}
+}
+
+// A server that is still being built is not a missing one (#689): an operation that looks it up answers 409 "still
+// being created" with a Retry-After header and changes nothing, where it used to answer 404 "Server not found".
+func TestServerStillBeingBuiltAnswersRetry(t *testing.T) {
+	ctx := context.Background()
+	const stillBuilding = "The server is still being created. Try again in a moment"
+	// do sends one request as the owner and answers the status, the error's message and the Retry-After header.
+	do := func(t *testing.T, f *consolePVE, method, path, body string) (int, string, string) {
+		t.Helper()
+		req := httptest.NewRequest(method, "/project/p1"+path, strings.NewReader(body))
+		req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: "owner-sub"}))
+		w := httptest.NewRecorder()
+		f.site.ServeHTTP(w, req)
+		var env struct {
+			Errors struct {
+				Message string `json:"message"`
+			} `json:"errors"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &env)
+		return w.Code, env.Errors.Message, w.Header().Get("Retry-After")
+	}
+
+	t.Run("an operation on it answers 409 with Retry-After and changes nothing", func(t *testing.T) {
+		f := &consolePVE{routes: buildingRoutes("pc-p1")}
+		// The project's security group web-sg, which the attach resolves before it looks the server up.
+		f.routes["GET /cluster/firewall/groups"] = func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(w, `{"data":[{"group":"sg1","comment":"st:p1:web-sg"}]}`)
+		}
+		// The image a rebuild names and the volume type a new volume takes: both are checked before the server is looked up.
+		repo, ids, _ := consoleSite(t, f, pgdoc.M{
+			"templates":       pgdoc.M{"debian-13": pgdoc.M{"vmid": 9000, "node": "pve1"}},
+			"storageProfiles": pgdoc.M{"std": pgdoc.M{"storages": pgdoc.M{"*": "z"}}}, "defaultStorageProfile": "std",
+		})
+		server := "/cloud/" + ids["101"]
+		volume, err := repo.Insert(ctx, &cloud.CloudResource{ServiceID: "svc", ProjectID: "p1", Region: "r", Type: cloud.TypeVolume,
+			ExternalID: "z:vm-101-disk-1", Data: map[string]any{"volume": map[string]any{"vmid": 101, "size": 1}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tt := range []struct{ name, method, path, body string }{
+			{"snapshot list", http.MethodPost, server + "/action", `{"action":"LIST_SNAPSHOTS"}`},
+			{"snapshot create", http.MethodPost, server + "/action", `{"action":"CREATE_SNAPSHOT","data":{"name":"t-snap1"}}`},
+			{"server delete", http.MethodDelete, server + "?deleteVolumes=true", ""},
+			// Handlers that look the server up themselves and answered 404 for any failure of the lookup.
+			{"protection read", http.MethodPost, server + "/action", `{"action":"GET_PROTECTION"}`},
+			{"egress policy", http.MethodPost, server + "/action", `{"action":"SET_EGRESS_POLICY","data":{"egressPolicy":"allow"}}`},
+			{"rebuild", http.MethodPost, server + "/action", `{"action":"REBUILD","data":{"imageId":"debian-13"}}`},
+			{"image from the server", http.MethodPost, "/cloud", `{"type":"IMAGE","data":{"name":"img1","serverId":"` + ids["101"] + `"}}`},
+			{"volume on the server", http.MethodPost, "/cloud", `{"type":"VOLUME","data":{"sizeGiB":1,"serverId":"` + ids["101"] + `"}}`},
+			{"retype of a volume on the server", http.MethodPost, "/cloud/" + volume.ID + "/action", `{"action":"RETYPE","data":{"newType":"std"}}`},
+			{"console state", http.MethodPost, server + "/action", `{"action":"GET_CONSOLE_STATE"}`},
+			{"security group attach", http.MethodPost, server + "/action", `{"action":"ADD_SECURITY_GROUP","data":{"securityGroup":"sg1"}}`},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				if code, msg, retry := do(t, f, tt.method, tt.path, tt.body); code != http.StatusConflict || msg != stillBuilding || retry != "10" {
+					t.Fatalf("%d %q, Retry-After %q; want 409 %q and Retry-After 10", code, msg, retry, stillBuilding)
+				}
+			})
+		}
+		if row, err := repo.FindByID(ctx, ids["101"]); err != nil || row == nil {
+			t.Fatalf("the server's row after the refusals: %v, %v; want it kept", row, err)
+		}
+		if len(f.writes) != 0 {
+			t.Fatalf("writes to Proxmox: %v, want none", f.writes)
+		}
+	})
+
+	// The console's own refusal is for a server that cannot be read, and stays: here the node does not answer for it.
+	t.Run("a server that cannot be read keeps the console state's answer", func(t *testing.T) {
+		f := &consolePVE{routes: map[string]func(http.ResponseWriter, *http.Request){
+			"GET /nodes/pve1/qemu/101/status/current": func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, "no answer", http.StatusInternalServerError)
+			},
+		}}
+		_, ids, _ := consoleSite(t, f, pgdoc.M{})
+		code, msg, retry := do(t, f, http.MethodPost, "/cloud/"+ids["101"]+"/action", `{"action":"GET_CONSOLE_STATE"}`)
+		if code != http.StatusConflict || msg != "The server cannot be read right now" || retry != "" {
+			t.Fatalf("%d %q, Retry-After %q; want 409 %q and no Retry-After", code, msg, retry, "The server cannot be read right now")
+		}
+	})
+
+	// The pool is checked first: of a VM in another project's pool a tenant learns nothing, not even that it is being
+	// built. And a resource id that names no row never reaches the lookup.
+	t.Run("a server of another project and an unknown resource stay 404", func(t *testing.T) {
+		f := &consolePVE{routes: buildingRoutes("pc-p2")}
+		repo, ids, _ := consoleSite(t, f, pgdoc.M{})
+		server := "/cloud/" + ids["101"]
+		for _, tt := range []struct{ name, method, path, body, want string }{
+			{"snapshot list", http.MethodPost, server + "/action", `{"action":"LIST_SNAPSHOTS"}`, "Server not found"},
+			{"server delete", http.MethodDelete, server + "?deleteVolumes=true", "", "Server not found"},
+			{"protection read", http.MethodPost, server + "/action", `{"action":"GET_PROTECTION"}`, "Server not found"},
+			{"egress policy", http.MethodPost, server + "/action", `{"action":"SET_EGRESS_POLICY","data":{"egressPolicy":"allow"}}`, "Server not found"},
+			{"unknown id, snapshot list", http.MethodPost, "/cloud/no-such-resource/action", `{"action":"LIST_SNAPSHOTS"}`, "Resource not found"},
+			{"unknown id, delete", http.MethodDelete, "/cloud/no-such-resource", "", "Resource not found"},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				if code, msg, retry := do(t, f, tt.method, tt.path, tt.body); code != http.StatusNotFound || msg != tt.want || retry != "" {
+					t.Fatalf("%d %q, Retry-After %q; want 404 %q and no Retry-After", code, msg, retry, tt.want)
+				}
+			})
+		}
+		if row, err := repo.FindByID(ctx, ids["101"]); err != nil || row == nil {
+			t.Fatalf("the server's row after the refusals: %v, %v; want it kept", row, err)
+		}
+		if len(f.writes) != 0 {
+			t.Fatalf("writes to Proxmox: %v, want none", f.writes)
 		}
 	})
 }

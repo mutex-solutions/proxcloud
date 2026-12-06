@@ -32,7 +32,9 @@ import (
 // Param is one tunable setting offered to customers.
 type Param struct {
 	Name string
-	// Kind drives client-side validation and the input widget: int | float | bytes | duration | enum | bool | string.
+	// Kind says how the value is read and checked: int | float | bytes | duration | enum | bool | string.
+	// Every value is sent as a string, also for a numeric kind ("1.1", never the JSON number 1.1); a client may
+	// use the kind to type its input.
 	Kind string
 	// Min/Max bound numeric kinds ("" = unbounded). Bytes accept a unit suffix.
 	Min, Max string
@@ -188,7 +190,7 @@ var engineParams = map[string][]Param{
 		{Name: "interactive_timeout", Kind: "int", Min: "10", Max: "31536000", Help: "Seconds an idle interactive connection is kept."},
 		{Name: "max_allowed_packet", Kind: "bytes", Min: "1MB", Max: "1GB", Help: "Largest single packet or row."},
 		{Name: "slow_query_log", Kind: "bool", Help: "Record queries slower than long_query_time."},
-		{Name: "long_query_time", Kind: "int", Min: "0", Max: "3600", Help: "Slow-query threshold in seconds."},
+		{Name: "long_query_time", Kind: "float", Min: "0", Max: "3600", Help: "Slow-query threshold in seconds."},
 		{Name: "sort_buffer_size", Kind: "bytes", Min: "32kB", Max: "64MB", Help: "Per-connection sort buffer."},
 		{Name: "join_buffer_size", Kind: "bytes", Min: "128kB", Max: "64MB", Help: "Per-connection buffer for joins without indexes."},
 		{Name: "tmp_table_size", Kind: "bytes", Min: "1MB", Max: "1GB", Help: "Largest in-memory temporary table before it spills to disk."},
@@ -201,9 +203,9 @@ var engineParams = map[string][]Param{
 		{Name: "max_connections", Kind: "int", Min: "10", Max: "5000", Help: "Connection slots."},
 		{Name: "wait_timeout", Kind: "int", Min: "10", Max: "31536000", Help: "Seconds an idle connection is kept."},
 		{Name: "max_allowed_packet", Kind: "bytes", Min: "1MB", Max: "1GB", Help: "Largest single packet or row."},
-		{Name: "max_statement_time", Kind: "int", Min: "0", Max: "86400", Help: "Abort a statement after this many seconds. 0 disables."},
+		{Name: "max_statement_time", Kind: "float", Min: "0", Max: "86400", Help: "Abort a statement after this many seconds. 0 disables."},
 		{Name: "slow_query_log", Kind: "bool", Help: "Record queries slower than long_query_time."},
-		{Name: "long_query_time", Kind: "int", Min: "0", Max: "3600", Help: "Slow-query threshold in seconds."},
+		{Name: "long_query_time", Kind: "float", Min: "0", Max: "3600", Help: "Slow-query threshold in seconds."},
 		{Name: "innodb_lock_wait_timeout", Kind: "int", Min: "1", Max: "3600", Help: "Seconds a transaction waits for a row lock."},
 		{Name: "innodb_io_capacity", Kind: "int", Min: "100", Max: "100000", Help: "Expected IOPS of the storage, used to pace background flushing."},
 		{Name: "tmp_table_size", Kind: "bytes", Min: "1MB", Max: "1GB", Help: "Largest in-memory temporary table."},

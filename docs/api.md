@@ -344,6 +344,19 @@ and the node of a server left naming it stops applying firewall changes. The
 check and the delete hold the lock that `ADD_SECURITY_GROUP` and a server's
 create take, so an attach and a delete at the same moment never both succeed.
 
+Deleting a server on a Proxmox provider (`DELETE /project/{id}/cloud/{resourceId}`
+on its row) destroys the VM, its boot disk and its backups, and **keeps its data
+volumes**, attached and detached alike: each stays in the project as a detached
+volume (`available`, with a new `externalId`), still billed and still counted in
+the disk quota until it is deleted itself. It keeps its resource id and the
+name it was given. It gets a new resource id, as it always did before, and is
+named after its disk (`vm-<vmid>-disk-N`, where `<vmid>` is the VM that holds
+the project's detached volumes on that node, not the deleted server), when its
+row cannot follow the disk: for example a type change or an attach of that
+volume is under way, or the project's disks cannot be listed after the delete.
+`?deleteVolumes=true` destroys the data volumes with the server. If a volume
+cannot be kept the server is not deleted.
+
 **Outbound filter of a server (`egressPolicy`).** A server is `allow` (outbound
 traffic open, what every server is unless set otherwise) or `deny`: only what
 the outbound rules of its security groups name leaves it, plus DNS.
@@ -376,7 +389,12 @@ the outbound rules of its security groups name leaves it, plus DNS.
   same pass and shows `egressEnforced: false` until the next pass reads it
   filtered. A snapshot rollback does not change the filter (a snapshot holds the
   VM's config, not its firewall file). A server set to `allow` is never read or
-  written by the check.
+  written by the check. The check is skipped for a project whose server
+  inventory is not trusted in that pass, which is the case while one of its
+  servers holds a VM id with an unknown seed record
+  ([server-seed-safety.md](server-seed-safety.md#operator-status-and-recovery)):
+  its filtered servers are then neither read nor repaired, and keep the
+  `egressEnforced` of their last check.
 - A flip is an audit row `SERVER_EGRESS_POLICY` (verb `deny` or `allow`); the
   sync's repair is `SERVER_EGRESS_NOT_ENFORCED`, a rewritten DNS rule
   `SERVER_EGRESS_DNS_RULE_REWRITTEN`.
@@ -779,9 +797,9 @@ bounded time or an error that is not retried; it clears by itself. `status` is u
 `cluster.attention` carries control-plane and provider codes only. A worker that stalls is reported on
 `node_groups[].progress.attention` and leaves `cluster.attention` absent, so a client that asks "does this cluster
 need attention" reads both: `cluster.attention` is present, or any `node_groups[].progress.attention` is true.
-Both are evaluated at a provider sync, not when the resource is read: with the default 15-minute sync a flag can
-show up to one interval after its bound has passed. The codes, their
-texts and the bounds: [managed-k8s.md](managed-k8s.md#provisioning-status-reason-and-needs-attention).
+Both are evaluated at a provider sync, which a list of the project's clusters and a read of one cluster also run:
+with neither, and the default 15-minute sync, a flag can show up to one interval after its bound has passed. The
+codes, their texts and the bounds: [managed-k8s.md](managed-k8s.md#provisioning-status-reason-and-needs-attention).
 
 Managed Kubernetes placement: on a cluster whose chart is 0.1.13 or later, `node_groups[i].placement` (`{"pve1": 2,
 "pve3": 1}`) says how many replicas of the group each Proxmox node runs. It is decided by the server at create,
@@ -794,6 +812,12 @@ A node group of `SET_NODE_GROUPS` has the shape of a node group at create: `root
 Kubernetes provider has a default root disk size (`config.cluster.rootVolumeGiB`), and a new group then gets the
 larger of that default and the flavor's disk. A group that already runs keeps the root disk size it has when the
 field is left out. Without a provider default a group without it answers `400`, at create too.
+A group that `SET_NODE_GROUPS` leaves out is removed: from v0.14.1 the portal deletes its MachineDeployments after
+the values change. The delete runs before the answer and does not change it: the answer is the same when the delete
+fails. The MachineDeployment of a node that an edit or an `UPGRADE` takes out of a kept group's image is deleted
+later, with no further request: at the next services sync or read of the cluster after the group has its `count` of
+ready workers on its other nodes. Until then the old workers stay and serve, with no time limit. A worker is a server
+of the project, and billed, until its VM is gone ([managed-k8s.md](managed-k8s.md#a-node-group-that-is-removed)).
 
 `/api/v1/admin/service/{id}/k8s-clusters/{clusterId}/worker-firewall` is the Proxmox VM firewall of one cluster's
 workers ([managed-k8s.md](managed-k8s.md#worker-firewall); not verified on a lab). `GET` (`admin:service:read`) reports
@@ -1686,8 +1710,17 @@ toolset:
 Each tool maps to a real REST endpoint and is dispatched in-process through the
 full router, so authorization, DTO shapes, and audit are identical to a direct
 API call; `TestMCPToolRoutesExist` (`internal/server`) checks every tool's route
-against the router. The tool catalog is documented at `/docs/reference/mcp-server`
-in the admin console.
+against the router. The write rate limit counts that dispatched request and not the
+call of `/mcp`, so a tool call is limited as the same request sent to the API would
+be (`TestMCPToolCallsPassTheWriteLimit`). The tool catalog is documented at
+`/docs/reference/mcp-server` in the admin console.
+
+Every answer of `/mcp` carries `X-Accel-Buffering: no` and
+`Cache-Control: no-cache, no-transform`. A client of protocol version 2026-07-28
+may open a `subscriptions/listen` stream: it gets one event at once and then
+stays open and silent, so a proxy that buffered the answer would hold that event
+until the client gives up waiting (`TestMCPAnswersAreNotHeldByAProxy`). No
+keep-alive is sent on the stream, so an edge with an idle timeout ends it.
 
 ## Error model
 
@@ -1697,10 +1730,10 @@ in the admin console.
 | `401` | Not authenticated — missing/invalid token (empty body, `WWW-Authenticate: Bearer`). |
 | `403` | Authenticated but not authorized — e.g. wrong realm at the Admin API gate, or an MCP principal whose realm has no toolset. |
 | `404` | Resource not found. |
-| `409` | Conflict — e.g. creating a resource that already exists, or a project `/init` cannot bring up. |
+| `409` | Conflict — e.g. creating a resource that already exists, or a project `/init` cannot bring up. An operation on a server of the caller's project that is still being built answers `409` with the message `The server is still being created. Try again in a moment` and `Retry-After: 10`: send the same request again after that many seconds, and again while the answer stays this one (a build can take minutes). A server in another project, and an unknown resource id, answer `404` as before. |
 | `413` | The request body is larger than the route accepts (1 MiB unless the route has its own bound, see [configuration.md](configuration.md#server)). |
 | `422` | An `Idempotency-Key` was sent again with a different request body. |
-| `429` | Too many mutating requests from this principal; `Retry-After` says when to try again ([configuration.md](configuration.md#server)). |
+| `429` | Too many mutating requests from this principal; `Retry-After` and the message say how many seconds to wait. The resource list (`POST /api/v1/project/{id}/resource`) and a call of `/mcp` itself are not counted; an MCP tool call is counted as the request it runs, and its `429` is the tool's error text ([configuration.md](configuration.md#server)). |
 | `501` | The endpoint exists but the capability is **not enabled / not configured in this deployment** — the code path drives a subsystem (cloud orchestration, an external provider) that this deployment has not wired up. It is a deliberate "not implemented here" response, not a runtime error. |
 
 The customer API error envelope is `{"errors": {"code", "message"}}`; an error a
