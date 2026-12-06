@@ -197,7 +197,7 @@ var clientComputeTools = []toolDef{
 			{name: "action", typ: "string", desc: "One of REBOOT, HARDREBOOT, START, STOP.", required: true, in: "body", enum: []string{"REBOOT", "HARDREBOOT", "START", "STOP"}},
 		},
 	},
-	deleteOf("delete_server", "Delete a server. Irreversible: the server, its boot disk, its snapshots and its backups are destroyed. Its data volumes are kept in the project, detached and still billed, unless deleteVolumes is true. A load balancer's own VM is refused (409), and so is an id that is not a server.", "SERVER",
+	deleteOf("delete_server", "Delete a server. Irreversible: the server, its boot disk, its snapshots and its backups are destroyed. Its data volumes are kept unless deleteVolumes is true: each stays in the project as a detached volume (find it with list_volumes), still billed, until it is deleted itself. A load balancer's own VM is refused (409), and so is an id that is not a server.", "SERVER",
 		"Server resource id (from list_servers).",
 		param{name: "deleteVolumes", typ: "boolean", desc: "true also destroys the server's data volumes. Irreversible. Default false: they are kept.", in: "query"}),
 	{
