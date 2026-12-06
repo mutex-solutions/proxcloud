@@ -226,6 +226,83 @@ func (h *Handler) invite(w http.ResponseWriter, r *http.Request, u *user.User, o
 	httpx.Raw(w, http.StatusAccepted, httpx.Response[map[string]any]{Data: &view})
 }
 
+// inviteManager is the organization of the list and revoke routes when the caller holds
+// organization:manage_members there. Otherwise it writes the refusal: 400 for an organization the
+// caller is not in, as the other organization routes answer, else 403.
+func (h *Handler) inviteManager(w http.ResponseWriter, r *http.Request, u *user.User) (string, bool) {
+	orgID := chi.URLParam(r, "id")
+	if _, err := h.svc.GetOrganizationForUser(r.Context(), orgID, u.Sub); err != nil {
+		h.fail(w, err)
+		return "", false
+	}
+	if err := h.policy.RequirePermission(r.Context(), u.Sub, orgID, rbac.OrganizationManageMembers); err != nil {
+		h.fail(w, err)
+		return "", false
+	}
+	return orgID, true
+}
+
+// listInvites is GET /organizations/{id}/invites: the organization's pending invitations, each with
+// its link, since a mail that was sent has not always arrived. projectIds null: every project.
+func (h *Handler) listInvites(w http.ResponseWriter, r *http.Request) {
+	u, ok := h.principal(w, r)
+	if !ok {
+		return
+	}
+	orgID, ok := h.inviteManager(w, r, u)
+	if !ok {
+		return
+	}
+	invs := []Invite{}
+	if err := h.repo.invites.Find(r.Context(), pendingInvites(pgdoc.M{"organizationId": orgID}), &invs,
+		pgdoc.Sort(pgdoc.Asc("_id"))); err != nil {
+		h.fail(w, err)
+		return
+	}
+	mail := h.mailDelivers(r.Context())
+	out := make([]map[string]any, 0, len(invs))
+	for i := range invs {
+		inv := &invs[i]
+		out = append(out, map[string]any{"id": inv.ID, "email": inv.Email, "role": inv.Role, "projectIds": inv.ProjectIDs,
+			"invitedBy": inv.InvitedBy, "expiresAt": inv.ExpiresAt, "mailConfigured": mail, "inviteUrl": h.inviteURL(inv)})
+	}
+	httpx.List(w, out)
+}
+
+// revokeInvite is DELETE /organizations/{id}/invites/{inviteId}: the invitation is deleted and its
+// token admits nobody. Revoking takes what removing a member with its role takes
+// (Policy.RequireRoleWithinOwn): an invitation to OWNER is revoked by an OWNER only. An id that is
+// not a pending invitation of this organization answers 404.
+func (h *Handler) revokeInvite(w http.ResponseWriter, r *http.Request) {
+	u, ok := h.principal(w, r)
+	if !ok {
+		return
+	}
+	orgID, ok := h.inviteManager(w, r, u)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	var inv Invite
+	found, err := h.repo.invites.FindOne(ctx, pendingInvites(pgdoc.M{"_id": chi.URLParam(r, "inviteId"), "organizationId": orgID}), &inv)
+	if err == nil && !found {
+		err = httpx.NotFound("Organization invite not found")
+	}
+	if err == nil {
+		err = h.policy.RequireRoleWithinOwn(ctx, u.Sub, orgID, inv.Role)
+	}
+	if err == nil {
+		_, err = h.repo.invites.DeleteByID(ctx, inv.ID)
+	}
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	o, _ := h.svc.GetOrganization(ctx, orgID)
+	h.memberAudit(u, o, orgID, audit.ActionRevokeInvite, map[string]any{"invitedEmail": inv.Email, "role": inv.Role})
+	httpx.Empty(w)
+}
+
 // inviteeView is an invitation as the invitee sees it.
 func (h *Handler) inviteeView(ctx context.Context, inv *Invite) map[string]any {
 	out := map[string]any{"token": inv.Token, "organizationId": inv.OrganizationID, "email": inv.Email,

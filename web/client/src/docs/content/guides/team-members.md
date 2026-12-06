@@ -22,7 +22,9 @@ If the person is already part of your organization, skip the email round-trip: u
 
 ## Inviting someone to the organization
 
-To give someone a place in the organization itself, with an organization role and every project, use **Invite to organization** on the Members page: type their email address, pick a role, and click **Send invite**. They become a member only when they accept, signed in with that address, which their account must have verified. The invitation is valid for 7 days, and on a site without mail the dialog shows its link to copy, as above. The answer is the same whether or not someone already has an account with the address, and the person is not in the member list until they accept.
+To give someone a place in the organization itself, with an organization role, use **Invite to organization** on the Members page: type their email address, pick a role, tick the projects they should join (the project you are in is ticked; none ticked means the organization only), and click **Send invite**. They become a member only when they accept, signed in with that address, which their account must have verified. The invitation is valid for 7 days, and on a site without mail the dialog shows its link to copy, as above. The answer is the same whether or not someone already has an account with the address, and the person is not in the member list until they accept.
+
+Whoever may manage the organization's members also sees **Pending organization invitations** on the Members page: address, role, projects and expiry of each, with **Copy link** and **Revoke**. A revoked invitation's link stops working; you can invite the person again. Revoking follows the rule of removing a member: an invitation to the owner role is revoked by an owner only.
 
 Giving a role other than member needs the right to manage roles, and nobody can give a role with more rights than their own. If the person who sent an invitation loses that right before it is accepted, accepting it fails: ask for a new invitation. The same holds for a project invitation: its sender must still be allowed to invite to the project when it is accepted.
 
@@ -54,4 +56,4 @@ New invitees arrive as a regular member. That lets them create and manage cloud 
 
 Owners and admins can remove someone from the project whenever needed, via **Remove from project** on the Members page. Removal cuts off project access at once; it does not delete the person's account or touch their membership in other projects.
 
-Every membership change — invites sent, invites accepted, members removed, roles changed — is written to **Organization → Audit log**.
+Every membership change — invites sent, accepted or revoked, members removed, roles changed — is written to **Organization → Audit log**.
