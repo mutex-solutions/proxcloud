@@ -407,8 +407,8 @@ func TestMCPToolCallsPassTheWriteLimit(t *testing.T) {
 	sample := map[string]any{"string": "x1", "integer": 1, "boolean": true, "object": map[string]any{}, "array": []any{}}
 	total := 0
 	for _, c := range []struct{ name, bearer, principal, countedReads string }{
-		{"a customer's token", userPK + "." + userSK, "u:" + mainIssuer + "|user-1", "get_kubeconfig get_sandbox_access " +
-			"get_sandbox_logs list_backups list_dns_records list_flavors list_public_images list_server_snapshots"},
+		{"a customer's token", userPK + "." + userSK, "u:" + mainIssuer + "|user-1", "get_database_connection get_kubeconfig get_sandbox_access " +
+			"get_sandbox_logs get_server_protection list_backups list_dns_records list_flavors list_public_images list_server_snapshots"},
 		{"an admin key", adminPK + "." + adminSK, "k:" + adminPK,
 			"get_sandbox_release_gates test_metrics_config test_object_store test_proxmox_connection"},
 	} {

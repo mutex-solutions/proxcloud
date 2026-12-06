@@ -99,12 +99,16 @@ func TestClientComputeTools(t *testing.T) {
 		{"rollback_server_snapshot", with(pr, "data", map[string]any{"name": "s1"}), sent{"POST", actionURI, map[string]any{"action": "ROLLBACK_SNAPSHOT", "data": map[string]any{"name": "s1"}}}},
 		{"enable_server_protection", pr, sent{"POST", actionURI, map[string]any{"action": "ENABLE_PROTECTION"}}},
 		{"disable_server_protection", pr, sent{"POST", actionURI, map[string]any{"action": "DISABLE_PROTECTION"}}},
+		{"get_server_protection", pr, sent{"POST", actionURI, map[string]any{"action": "GET_PROTECTION"}}},
 		{"delete_server", pr, sent{"DELETE", resourceURI + "?type=SERVER", nil}},
 		{"delete_server", with(pr, "deleteVolumes", true), sent{"DELETE", resourceURI + "?deleteVolumes=true&type=SERVER", nil}},
 		{"detach_volume", pr, sent{"POST", actionURI, map[string]any{"action": "DETACH"}}},
+		// Without a server the disk goes back to the server it was detached from.
+		{"attach_volume", pr, sent{"POST", actionURI, map[string]any{"action": "ATTACH"}}},
+		{"attach_volume", with(pr, "data", map[string]any{"serverId": "s1"}), sent{"POST", actionURI, map[string]any{"action": "ATTACH", "data": map[string]any{"serverId": "s1"}}}},
 	})
 	for _, d := range clientTools {
-		// Its name does not say it: no tool attaches the volume again.
+		// Its name does not say it: the server loses the disk at once.
 		if d.name == "detach_volume" && !*toolAnnotations(d).DestructiveHint {
 			t.Error("detach_volume must be annotated destructive")
 		}
@@ -123,6 +127,8 @@ func TestTypedDeleteTools(t *testing.T) {
 func TestClientManagedTools(t *testing.T) {
 	groups := map[string]any{"nodeGroups": []any{map[string]any{"name": "workers", "flavorId": "f1", "count": float64(2)}}}
 	record := map[string]any{"name": "www", "type": "A", "records": []any{"192.0.2.10"}}
+	access := map[string]any{"databases": []any{map[string]any{"name": "app", "owner": "app"}}, "users": []any{map[string]any{"name": "app"}}}
+	params := map[string]any{"parameters": map[string]any{"max_connections": "200"}}
 	runToolCases(t, clientTools, []toolCase{
 		{"list_kubernetes_clusters", map[string]any{"id": "p1"}, sent{"POST", "/api/v1/project/p1/resource?type=KUBERNETES_CLUSTER", nil}},
 		// The create names its provider, or the API would pick the project's Proxmox service.
@@ -136,6 +142,9 @@ func TestClientManagedTools(t *testing.T) {
 		// An empty serviceId is sent as it is, not left out: the API refuses `?serviceId=` (400), it does not default.
 		{"create_database", map[string]any{"id": "p1", "serviceId": "", "data": map[string]any{"name": "d", "engine": "postgres"}}, sent{"POST", "/api/v1/project/p1/cloud?serviceId=", map[string]any{"type": "DATABASE_CLUSTER", "data": map[string]any{"name": "d", "engine": "postgres"}}}},
 		{"delete_database", pr, sent{"DELETE", resourceURI + "?type=DATABASE_CLUSTER", nil}},
+		{"get_database_connection", pr, sent{"POST", actionURI, map[string]any{"action": "GET_CONNECTION_INFO"}}},
+		{"set_database_access", with(pr, "data", access), sent{"POST", actionURI, map[string]any{"action": "MANAGE_ACCESS", "data": access}}},
+		{"set_database_parameters", with(pr, "data", params), sent{"POST", actionURI, map[string]any{"action": "SET_PARAMETERS", "data": params}}},
 		{"list_dns_zones", map[string]any{"id": "p1"}, sent{"POST", "/api/v1/project/p1/resource?type=DNS_ZONE", nil}},
 		{"create_dns_ownership_challenge", map[string]any{"id": "p1", "serviceId": "dns", "name": "example.org"}, sent{"POST", "/api/v1/project/p1/dns-ownership", map[string]any{"serviceId": "dns", "name": "example.org"}}},
 		{"get_dns_ownership", map[string]any{"id": "p1", "serviceId": "dns", "ownershipId": "d1"}, sent{"GET", "/api/v1/project/p1/dns-ownership/d1?serviceId=dns", nil}},
@@ -150,6 +159,10 @@ func TestClientManagedTools(t *testing.T) {
 	for _, d := range clientTools {
 		if (d.name == "create_kubernetes_cluster" || d.name == "create_database") && !d.params[1].required {
 			t.Errorf("%s: serviceId must be required", d.name)
+		}
+		// Its name does not say it: a database or user left out of the list is dropped.
+		if d.name == "set_database_access" && !*toolAnnotations(d).DestructiveHint {
+			t.Error("set_database_access must be annotated destructive")
 		}
 	}
 }

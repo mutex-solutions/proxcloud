@@ -213,9 +213,11 @@ var clientComputeTools = []toolDef{
 	},
 	deleteOf("delete_volume", "Delete a volume. Irreversible: the data on it is destroyed. A volume still attached to a server is refused (409); detach it first (detach_volume). An id that is not a volume is refused (409).", "VOLUME",
 		"Volume resource id (from list_volumes)."),
-	// Destructive: the server loses the disk at once, and no tool attaches it again (the console does).
-	destructive(action("detach_volume", "Detach a volume from its server, so that delete_volume can delete it. The server loses the disk at once; the data stays on the volume, which is kept and still billed (status available in list_volumes). A boot disk is refused (409). No tool attaches a volume again: that is done in the console.", "DETACH",
+	// Destructive: the server loses the disk at once (attach_volume gives it back).
+	destructive(action("detach_volume", "Detach a volume from its server, so that delete_volume can delete it. The server loses the disk at once; the data stays on the volume, which is kept and still billed (status available in list_volumes). A boot disk is refused (409). attach_volume attaches it again.", "DETACH",
 		"Volume resource id (from list_volumes).")),
+	action("attach_volume", "Attach a detached volume to a server. Without data.serverId it goes back to the server it was detached from; a standalone volume needs one. To another server the disk moves and keeps its volume id and name. A volume on local storage attaches only to a server on its own node, and a volume that is still attached is refused (409 for both).", "ATTACH",
+		"Volume resource id (from list_volumes).", dataParam("{\"serverId\": string} (a server resource id from list_servers; omit it to attach the volume back to the server it was detached from).", false)),
 	// Backups: a server's backups (Proxmox vzdump archives) or a managed database's.
 	action("list_backups", "List the backups of a server or a managed database. A server backup's id is what restore_server_backup and delete_server_backup take. A database has backups only where its database service reports databaseBackupConfigured: true in list_project_services; on another service the list is empty.", "LIST_BACKUPS",
 		"Server or database resource id."),
@@ -234,6 +236,7 @@ var clientComputeTools = []toolDef{
 	action("delete_server_snapshot", "Delete one snapshot of a server. Irreversible.", "DELETE_SNAPSHOT", "Server resource id.",
 		dataParam("{\"name\": string} (from list_server_snapshots).", true)),
 	// Protection: the billed "Protected" add-on (high availability across two nodes).
+	action("get_server_protection", "Get a server's Protected add-on: {result: {available, reason, protection}}. available says whether the provider can protect servers, and reason why not; protection is the state, null while protection is off.", "GET_PROTECTION", "Server resource id."),
 	action("enable_server_protection", "Turn on the Protected add-on for a server: it fails over to another node when its node dies (billed while on). Returns {result: {available, reason, protection}}; refused with 409 and the reason when the provider cannot protect servers (for example, it needs at least two nodes). A server's data.server.protection (get_cloud_resource) is absent while protection is off.", "ENABLE_PROTECTION", "Server resource id."),
 	destructive(action("disable_server_protection", "Turn off the Protected add-on for a server: it no longer fails over to another node. Returns {result: {available, reason, protection}}; on a server that is not protected it changes nothing and answers the same shape, with protection null.", "DISABLE_PROTECTION",
 		"Server resource id.")),
@@ -265,7 +268,7 @@ var clientManagedTools = []toolDef{
 	listOf("list_databases", "List the project's managed databases with their status (refreshed on read).", "DATABASE_CLUSTER"),
 	{
 		name:   "create_database",
-		desc:   "Create a managed database. Engines, versions, replica choices and storage classes are on the database service in list_project_services. The name is a free label: it need not be unique in the project, and the resource id of the answer is what identifies the database in every later call. Use list_backups and create_backup on it afterwards.",
+		desc:   "Create a managed database. Engines, versions, replica choices and storage classes are on the database service in list_project_services. The name is a free label: it need not be unique in the project, and the resource id of the answer is what identifies the database in every later call. Use get_database_connection to connect to it, and list_backups and create_backup on it afterwards.",
 		method: "POST",
 		path:   "/api/v1/project/{id}/cloud",
 		params: []param{
@@ -277,6 +280,13 @@ var clientManagedTools = []toolDef{
 	},
 	deleteOf("delete_database", "Delete a managed database. Irreversible: the instance and all data stored in it are destroyed. An id that is not a database is refused (409).", "DATABASE_CLUSTER",
 		"Database resource id (from list_databases)."),
+	action("get_database_connection", "Get how to connect to a managed database as its built-in user: {result: {engine, host, port, dbname, username, password, uri}}. It is a credential: the password lands in this conversation, so handle it like a password. Answers an error while the database's credentials or address are not ready yet, as soon after create_database.", "GET_CONNECTION_INFO",
+		"Database resource id (from list_databases)."),
+	// Destructive: the lists are the whole set, and a database left out is dropped with its data.
+	destructive(action("set_database_access", "Set the logical databases and users of a managed database (postgresql, mariadb and opensearch; valkey takes users only). The lists are the whole new set: a database left out is dropped with its data, a user left out is removed. Read the current names first: data.database.databases and data.database.users of get_cloud_resource. The answer's credentials {user: password} holds the password of each newly listed user, once: it lands in this conversation. With backupFirst true a backup starts before the change where the database's backups are on (backupStarted in the answer).", "MANAGE_ACCESS",
+		"Database resource id.", dataParam("{\"databases\": [{\"name\": string, \"owner\": string (a listed user)}], \"users\": [{\"name\": string, \"databases\": [string] (listed databases it may use), \"roles\": [string] (opensearch only)}], \"roles\": [{\"name\": string, \"indexPatterns\": [string], \"actions\": [string]}] (opensearch only), \"backupFirst\": boolean}. A name is lower-case letters, digits and underscores, a letter first, at most 31 characters.", true))),
+	action("set_database_parameters", "Set a managed database's runtime settings. The list is the whole set: a setting left out returns to the engine's default, so read the current ones first (data.database.parameters of get_cloud_resource). The settings an engine takes, with their kind and bounds, are databaseParameters on the database service in list_project_services. Every value is a string, a number too (\"1.1\", not 1.1). Answers {result: \"UPDATING\", restarts}: restarts true means the change restarts the database, which drops its connections.", "SET_PARAMETERS",
+		"Database resource id.", dataParam("{\"parameters\": {string: string}} (the whole set).", true)),
 	listOf("list_dns_zones", "List the project's DNS zones (existing legacy zones remain manageable without a new proof).", "DNS_ZONE"),
 	{
 		name:   "create_dns_ownership_challenge",
