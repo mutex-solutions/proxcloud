@@ -1,4 +1,4 @@
-## 2026-12-07: PR #PR list and revoke pending organization invitations
+## 2026-12-07: PR #771 list and revoke pending organization invitations
 
 **What changed**
 - Organization (component): `GET /organizations/{id}/invites` lists the pending invitations and `DELETE

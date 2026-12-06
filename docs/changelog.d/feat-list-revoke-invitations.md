@@ -1,6 +1,6 @@
 ### Added
 
-- **Organization invitations: list and revoke the pending ones, and pick the projects in the invite dialog** (#PR,
+- **Organization invitations: list and revoke the pending ones, and pick the projects in the invite dialog** (#771,
   `internal/platform/org/invite.go`, `web/client/src/pages/org/MembersPage.tsx`). `GET /organizations/{id}/invites`
   answers the organization's pending invitations with their links, and `DELETE /organizations/{id}/invites/{inviteId}`
   revokes one: its token then admits nobody. Both need `organization:manage_members`; revoking also takes what
