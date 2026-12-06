@@ -151,6 +151,6 @@ func PromotionRedeemTarget(svc *Service, policy *Policy) func(ctx context.Contex
 		if err := policy.RequirePermission(ctx, userSub, o.ID, rbac.BillingProfileUpdate); err != nil {
 			return "", "", err
 		}
-		return o.ID, o.BillingProfileID, nil
+		return o.ID, billingProfileID, nil
 	}
 }
