@@ -1,7 +1,7 @@
 ### Changed
 
 - **The daily security scan covers the newest release branch, and a chart version is never published twice with
-  other content** (`.github/workflows/security-scan.yml`, `.github/workflows/helm.yml`,
+  other content** (#754; `.github/workflows/security-scan.yml`, `.github/workflows/helm.yml`,
   `.github/scripts/publish_chart.sh`; CI only, no product code). GitHub runs a schedule on the default branch only,
   so until now a release branch was scanned in full only when someone started the scan by hand. The daily run of
   `main` now starts the same scan on the newest `release/vX.Y`; when it fails, it opens the issue of that branch.
