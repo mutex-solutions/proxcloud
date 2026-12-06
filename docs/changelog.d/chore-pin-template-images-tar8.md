@@ -1,6 +1,6 @@
 ### Security
 
-- **The sandbox template images that sites run now have npm with `tar` 8.1.3** (#611; `deploy/templates/images.yaml`).
+- **The sandbox template images that sites run now have npm with `tar` 8.1.3** (#757, #611; `deploy/templates/images.yaml`).
   The twelve `sandbox-*` pins move from `20261123-57e85c5` to `20261206-217e316`: the images that the
   `sandbox-templates` workflow built and pushed from `main` at `217e3165` (run 47687315703), which holds #732 and the
   same recipes as this release (`deploy/templates`, `cmd/mcp-gateway`, `go.mod` and `go.sum` are equal). These are the
