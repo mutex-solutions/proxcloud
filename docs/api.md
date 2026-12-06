@@ -1754,7 +1754,9 @@ call of `/mcp`, so a tool call is limited as the same request sent to the API wo
 be (`TestMCPToolCallsPassTheWriteLimit`). The tool catalog is documented at
 `/docs/reference/mcp-server` in the admin console.
 
-Every answer of `/mcp` carries `X-Accel-Buffering: no` and
+A request to `/mcp` is answered with one `application/json` body, which no proxy
+can hold back as it can an event stream; only `subscriptions/listen` answers
+`text/event-stream`. Every answer of `/mcp` carries `X-Accel-Buffering: no` and
 `Cache-Control: no-cache, no-transform`. A client of protocol version 2026-07-28
 may open a `subscriptions/listen` stream: it gets one event at once and then
 stays open and silent, so a proxy that buffered the answer would hold that event

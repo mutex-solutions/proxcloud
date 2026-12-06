@@ -1,5 +1,6 @@
 // Package mcp serves the Model Context Protocol endpoint at /mcp (streamable
-// HTTP, stateless — safe behind multiple api replicas).
+// HTTP, stateless — safe behind multiple api replicas; a request answers
+// application/json, only subscriptions/listen answers an event stream).
 //
 // Auth (dual scheme):
 //   - OIDC JWT (Keycloak) — the platform Enforce middleware already validates
@@ -73,8 +74,10 @@ func New(log *slog.Logger, lookup auth.HmacKeyLookup, mainIssuer, adminIssuer, b
 		for _, d := range defs {
 			h.register(srv, d)
 		}
+		// JSONResponse: a request answers with one application/json body, which no edge can hold back as it can an
+		// event stream. subscriptions/listen keeps its stream: the library always answers it as text/event-stream.
 		return sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return srv },
-			&sdk.StreamableHTTPOptions{Stateless: true, Logger: log})
+			&sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true, Logger: log})
 	}
 	h.clientH = mk("proxcloud", clientTools)
 	h.adminH = mk("proxcloud-admin", adminAllTools())
