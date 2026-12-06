@@ -28,8 +28,10 @@ type signInMethod struct {
 }
 
 // seenMethods is the account's row of the accountSignInMethods table (id = sub): the links last seen.
+// Rev goes up at each write.
 type seenMethods struct {
 	Methods []signInMethod `json:"methods"`
+	Rev     int            `json:"rev"`
 }
 
 // SetKeycloak wires the read of the account's provider links; seen keeps the links last seen and must
@@ -58,16 +60,22 @@ func (h *Handler) listSignInMethods(w http.ResponseWriter, r *http.Request) {
 // not have gets its attach time and an audit line; the first read of an account only records what is
 // there. A removed link is forgotten, so attaching it again counts as new.
 func (h *Handler) signInMethods(ctx context.Context, u *user.User) ([]signInMethod, error) {
+	// Keycloak is asked outside the transaction, so a slow answer holds no connection or lock. The row is read
+	// before it: a read records its answer only over the row it saw, so an older answer is never recorded after
+	// a newer one and a new link is announced once. A read that lost that race records nothing.
+	var before seenMethods
+	if _, err := h.seen.Get(ctx, u.Sub, &before); err != nil {
+		return nil, err
+	}
+	links, err := h.kc.FederatedIdentities(ctx, u.Sub)
+	if err != nil {
+		return nil, err
+	}
 	var out, attached []signInMethod
 	db := h.seen.DB()
-	err := db.WithTx(ctx, func(ctx context.Context) error {
-		// One reader at a time per account, and Keycloak is asked under the lock: an older answer is never
-		// recorded after a newer one, so a new link is announced once.
+	err = db.WithTx(ctx, func(ctx context.Context) error {
+		// One writer at a time per account; the transaction holds only database work.
 		if err := db.LockXact(ctx, "accountSignInMethods:"+u.Sub); err != nil {
-			return err
-		}
-		links, err := h.kc.FederatedIdentities(ctx, u.Sub)
-		if err != nil {
 			return err
 		}
 		var prev seenMethods
@@ -75,6 +83,7 @@ func (h *Handler) signInMethods(ctx context.Context, u *user.User) ([]signInMeth
 		if err != nil {
 			return err
 		}
+		stale := prev.Rev != before.Rev
 		known := make(map[[2]string]*time.Time, len(prev.Methods))
 		for _, m := range prev.Methods {
 			known[[2]string{m.Provider, m.UserID}] = m.AttachedAt
@@ -85,16 +94,16 @@ func (h *Handler) signInMethods(ctx context.Context, u *user.User) ([]signInMeth
 			m := signInMethod{Provider: l.IdentityProvider, UserID: l.UserID, UserName: l.UserName}
 			if at, ok := known[[2]string{m.Provider, m.UserID}]; ok {
 				m.AttachedAt = at
-			} else if found {
+			} else if found && !stale {
 				m.AttachedAt = &now
 				attached = append(attached, m)
 			}
 			out = append(out, m)
 		}
-		if found && len(attached) == 0 && len(prev.Methods) == len(out) {
+		if stale || found && len(attached) == 0 && len(prev.Methods) == len(out) {
 			return nil
 		}
-		return h.seen.Upsert(ctx, u.Sub, seenMethods{Methods: out})
+		return h.seen.Upsert(ctx, u.Sub, seenMethods{Methods: out, Rev: prev.Rev + 1})
 	})
 	if err != nil {
 		return nil, err

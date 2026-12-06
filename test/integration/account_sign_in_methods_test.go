@@ -164,7 +164,10 @@ func TestAccountSignInMethodsFollowKeycloak(t *testing.T) {
 	}
 
 	// A read held at Keycloak with the old answer, a read that sees a new link, then one more read: one line.
-	// Keycloak is asked under the account's lock, so the held read cannot record its old answer last.
+	// While a read waits for Keycloak it holds no transaction, so no pool connection and no lock: the second
+	// read ends meanwhile. The held read then answers its old links and does not record them over the newer row.
+	unhold := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unhold)
 	mu.Lock()
 	holdNext = true
 	mu.Unlock()
@@ -174,23 +177,29 @@ func TestAccountSignInMethodsFollowKeycloak(t *testing.T) {
 	a, b := make(chan int, 1), make(chan int, 1)
 	go listCode(a)
 	<-held
+	var inTx int
+	if err := db.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+		WHERE datname = current_database() AND state LIKE 'idle in transaction%'`).Scan(&inTx); err != nil {
+		t.Fatal(err)
+	}
+	if inTx != 0 {
+		t.Fatalf("%d sessions in a transaction while a read waits for Keycloak", inTx)
+	}
 	setLinks(`[{"identityProvider":"google","userId":"g-1","userName":"a@b.c"},
 		{"identityProvider":"github","userId":"gh-7","userName":"octo"},
 		{"identityProvider":"gitlab","userId":"gl-1","userName":"octo"}]`)
 	go listCode(b)
-	// Let the held read answer once the second one is done or waits for the lock.
-	for waiting, end := 0, time.Now().Add(30*time.Second); waiting == 0 && len(b) == 0; time.Sleep(20 * time.Millisecond) {
-		if err := db.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database
-			WHERE d.datname = current_database() AND l.locktype = 'advisory' AND NOT l.granted`).Scan(&waiting); err != nil {
-			t.Fatal(err)
+	select {
+	case cb := <-b:
+		if cb != http.StatusOK {
+			t.Fatalf("second read = %d", cb)
 		}
-		if time.Now().After(end) {
-			t.Fatal("the second read neither ended nor waited for the lock")
-		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the second read waited for the read held at Keycloak")
 	}
-	close(release)
-	if ca, cb := <-a, <-b; ca != http.StatusOK || cb != http.StatusOK {
-		t.Fatalf("held read = %d, second read = %d", ca, cb)
+	unhold()
+	if ca := <-a; ca != http.StatusOK {
+		t.Fatalf("held read = %d", ca)
 	}
 	if got = list(); got["gitlab/gl-1"].AttachedAt == nil || len(lines()) != 4 {
 		t.Fatalf("after a held read = %+v, %d lines", got, len(lines()))
