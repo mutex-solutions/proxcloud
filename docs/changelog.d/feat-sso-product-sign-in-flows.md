@@ -20,7 +20,7 @@
   only after a sign-in to that account with a method it has, its one-time code included. It has no automatic link,
   no link by mail and no profile page; a provider that sends no address ends on an error page, with no account.
   `proxcloud post login` asks for the account's one-time code after every sign-in through the provider, which
-  Keycloak's stock setup skips. A person can no longer change the address of their account in Keycloak, and a
-  provider that sends no name shows no Keycloak page. The realm file sets no mail server and names no provider; the
+  Keycloak's stock setup skips. The two settings that keep a person from changing the address of their account in
+  Keycloak are pinned, and a provider that sends no name shows no Keycloak page. The realm file sets no mail server and names no provider; the
   password grant stays off. Checked by `deploy/tests/test_compose_production.py` (realm render). The same realm
   file was imported and its flows run on Keycloak 26.8.2 with keycloak-config-cli 6.5.1-26.5.5 on a lab.
