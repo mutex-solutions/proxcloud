@@ -828,7 +828,9 @@ class ScriptDryRunTests(unittest.TestCase):
         install = Install(self)
         result = install.install(*BASE, "--tls", "internal", "--version", "dev-f6a9a11", "--managed-services")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("warning: dev-f6a9a11 is a pre-release build of main", result.stderr)
+        # The script cannot tell main from a release branch by the tag: the warning names neither.
+        self.assertIn("warning: dev-f6a9a11 is a development build, not a release", result.stderr)
+        self.assertNotIn("of main", result.stderr)
         self.assertIn("not for production", result.stderr)
         values = read_env(install.dir)
         self.assertEqual((values["PROXCLOUD_VERSION"], values["PLATFORM_ENABLED"]), ("dev-f6a9a11", "true"))

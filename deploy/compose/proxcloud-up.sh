@@ -40,7 +40,7 @@ install (default) is idempotent: it asks only for what is missing, keeps the sec
   --operator-email <e>         first operator, created in Keycloak realm master
   --version <vX.Y.Z>           ProxCloud release of a first install (default: the pinned release).
                                Afterwards the release changes with: upgrade <version>.
-                               dev-<sha> names a pre-release build of main: for testing only
+                               dev-<sha> names a development build, not a release: for testing only
   --http-port <n> --https-port <n>   host ports (default 80 and 443)
   --project-name <n>           Compose project name (default proxcloud-prod; fixed after the first install)
   --template-updates           turn on VM template updates (import, smoke test, publish); off by default
@@ -124,13 +124,14 @@ lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 is_host() { [[ "$1" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]]; }
 is_email() { [[ "$1" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; }
 is_port() { [[ "$1" =~ ^[0-9]{1,5}$ ]] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]; }
-# A release, or a pre-release build of main as CI publishes it on every push (dev-<short sha>): for testing only.
+# A release, or a development build as CI publishes it on a push to main or a release branch (dev-<short sha>): for
+# testing only.
 is_dev_version() { [[ "$1" =~ ^dev-[0-9a-f]{7,40}$ ]]; }
 is_version() { [[ "$1" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.(0|[1-9][0-9]*))?$ ]] || is_dev_version "$1"; }
 BAD_VERSION="(vX.Y.Z or vX.Y.Z-rc.N; dev-<sha> for a pre-release test)"
 warn_dev_version() { # VERSION
   if is_dev_version "$1"; then
-    warn "$1 is a pre-release build of main, not a release: for testing only, not for production. It has no release notes and no upgrade path is tested from it"
+    warn "$1 is a development build, not a release: for testing only, not for production. It has no release notes and no upgrade path is tested from it"
   fi
 }
 is_project() { [[ "$1" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; }
