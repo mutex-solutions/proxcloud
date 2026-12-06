@@ -759,8 +759,9 @@ answers, the create deletes the sandbox and its row, and the 503 carries no id.
 
 The delete is tried up to three times (1 s, then 2 s apart, within 30 s). When none reaches the cluster, the sandbox
 stays in the list (`PENDING`) until it is deleted or ends, and it is billed like any other from the moment it becomes
-ready. Billing starts at Ready (section 3.2): a sandbox that the create did not see ready is not billed, also when it
-turns ready in the moment the create gives up. One that the create saw ready before a later step failed (for example
+ready. Billing starts at Ready (section 3.2): a sandbox whose Ready the create did not store is not billed, also when
+it turns ready in the moment the create gives up, or when a check after Ready fails first (for example the runtime pin
+check of a template built in the project). One whose Ready the create stored before a later step failed (for example
 the read of its access on the SDK-compatible create) is billed one minute.
 
 A sandbox that is deleted while its create still waits answers 503 `sandbox startup control-plane: sandbox

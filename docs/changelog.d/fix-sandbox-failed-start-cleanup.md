@@ -16,8 +16,9 @@
 - **Sandboxes: a failed create is not billed when its pod turns ready just as the create gives up** (#765, refs #721,
   `internal/platform/project/cloud_sandbox.go`). The cleanup read the sandbox before it ended the row, and a pod Ready
   by then left the row `DELETED` with `runningSince`: one billed minute. The cleanup no longer reads it; only a Ready
-  the start itself saw is billed. Integration test `TestFailedCreateIsNotBilledWhenItsPodTurnsReadyAtTheCleanup`, on
-  PostgreSQL.
+  the start itself stored is billed, also when a check after Ready (the runtime pin of a template built in the project)
+  fails first. Integration test `TestFailedCreateIsNotBilledWhenItsPodTurnsReadyAtTheCleanup`, on PostgreSQL;
+  `TestRuntimeCreatePostgresPinFailureAfterReadyIsNotBilled` with `RUNTIME_CREATE_TEST_POSTGRES`.
 - **Sandboxes: no startup reason points at the sandbox's logs, and a container in `CrashLoopBackOff` fails the start
   at once** (#765, refs #721, `internal/cloud/sandbox/startup.go`). The failed sandbox is deleted before the 503, so
   "inspect sandbox logs" sent the caller to logs that no longer exist; the reasons now name the template's start and
