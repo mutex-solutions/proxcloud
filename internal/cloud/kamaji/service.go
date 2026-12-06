@@ -74,12 +74,32 @@ const (
 // lockApp takes the lock of one cluster's Application: the read of the Application, what is decided from it, and the
 // write or the deletes that follow are one step. Without it two changes that cross each write back what they read,
 // and the later one undoes the other; and the later pass of the prune deletes a MachineDeployment that an edit between
-// its read and its delete renders again. wait 0 does not wait for a lock that is held.
+// its read and its delete renders again. wait 0 does not wait for a lock that is held. Under a context of HoldApp for
+// the same cluster it takes nothing: the lock is held already.
 func (s *Service) lockApp(ctx context.Context, clusterID string, wait time.Duration) (release func(), acquired bool, err error) {
-	if s.AppLock == nil {
+	name := "k8s-app-" + s.serviceID + "-" + clusterID
+	if s.AppLock == nil || ctx.Value(heldApp{}) == name {
 		return func() {}, true, nil
 	}
-	return s.AppLock(ctx, "k8s-app-"+s.serviceID+"-"+clusterID, appLockLease, wait)
+	return s.AppLock(ctx, name, appLockLease, wait)
+}
+
+// heldApp is the context key of the cluster lock HoldApp holds (its name).
+type heldApp struct{}
+
+// HoldApp takes the cluster's lock as a change does (waits appLockWait, then 409) and returns a context under which
+// PatchClusterApp and the prune of that cluster do not take it again. For an action that writes before its change of
+// the Application (a credential, a Secret, registry rows): taken before the first write, a busy cluster refuses the
+// action with nothing written.
+func (s *Service) HoldApp(ctx context.Context, clusterID string) (context.Context, func(), error) {
+	release, acquired, err := s.lockApp(ctx, clusterID, appLockWait)
+	if err != nil {
+		return ctx, nil, err
+	}
+	if !acquired {
+		return ctx, nil, errAppBusy()
+	}
+	return context.WithValue(ctx, heldApp{}, "k8s-app-"+s.serviceID+"-"+clusterID), release, nil
 }
 
 // errAppBusy is the answer of a change that waited appLockWait for another change of the same cluster.
@@ -615,12 +635,9 @@ func adminKubeconfigSecret(tcp map[string]any, clusterID string) string {
 // re-apply). The one reconcile path every post-create change goes through (plan §9). The read and the write are under
 // the cluster's lock (lockApp): a change that finds another one running waits for it, and answers 409 after appLockWait.
 func (s *Service) PatchClusterApp(ctx context.Context, clusterID string, mutate func(app map[string]any) error) error {
-	release, acquired, err := s.lockApp(ctx, clusterID, appLockWait)
+	ctx, release, err := s.HoldApp(ctx, clusterID)
 	if err != nil {
 		return err
-	}
-	if !acquired {
-		return errAppBusy()
 	}
 	defer release()
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, clusterID)

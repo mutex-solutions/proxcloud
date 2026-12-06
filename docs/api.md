@@ -833,7 +833,8 @@ ready workers on its other nodes. Until then the old workers stay and serve, wit
 of the project, and billed, until its VM is gone ([managed-k8s.md](managed-k8s.md#a-node-group-that-is-removed)).
 From v0.15.0 the changes of one cluster (`UPGRADE`, `SET_NODE_GROUPS`, `SET_OIDC`, `SET_ADDONS`, `APPLY_PLATFORM_UPDATE`
 and the operator's) run one at a time: a change waits up to 30 s for another change of the same cluster, then answers
-`409 Another change of this cluster is running. Try again in a moment.` and changes nothing.
+`409 Another change of this cluster is running. Try again in a moment.` and changes nothing (the load balancer
+controller enable and the CSI gateway switch below take the lock before their first write).
 
 `/api/v1/admin/service/{id}/k8s-clusters/{clusterId}/worker-firewall` is the Proxmox VM firewall of one cluster's
 workers ([managed-k8s.md](managed-k8s.md#worker-firewall); not verified on a lab). `GET` (`admin:service:read`) reports

@@ -646,8 +646,11 @@ the `shedLock` table, so it holds across API replicas): `UPGRADE`, `SET_NODE_GRO
 `APPLY_PLATFORM_UPDATE`, the operator's bump of the chart, the switch to the CSI gateway and the load balancer
 controller's enable of one cluster run one after the other, and none writes back values that another one changed after its read. A change waits up to 30 s
 for the one that runs, then answers `409 Another change of this cluster is running. Try again in a moment.` and
-changes nothing. The deletes of MachineDeployments take the same lock: those after `SET_NODE_GROUPS` and `UPGRADE`
-wait as a change does, and those of the later pass (the sync, a read of the clusters) do not wait. Up to v0.14.1 two
+changes nothing. The switch to the CSI gateway (not its dry run) and the load balancer controller's enable take the
+lock before their first write (the adopted disk rows and the gateway's Secrets; the new credential, which stops the
+old one at once, and its Secret), so their 409 too leaves everything as it was. The deletes of MachineDeployments take
+the same lock: those after `SET_NODE_GROUPS` and `UPGRADE` wait as a change does, and those of the later pass (the
+sync, a read of the clusters) do not wait. Up to v0.14.1 two
 changes that crossed lost one of them: one that read the values before a node group was removed, and wrote after the
 delete, put the group back, and new workers were made in place of the drained ones; and an edit that put a moved group
 back on its old node between the later pass's read of the values and its delete lost the old node's workers. Proven

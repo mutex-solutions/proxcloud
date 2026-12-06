@@ -268,3 +268,47 @@ func TestABusyClusterLock(t *testing.T) {
 		t.Errorf("took the lock %d times, want %d", len(names), len(want))
 	}
 }
+
+// An action that writes before its change of the Application holds the cluster's lock from before its first write
+// (HoldApp): its change under the returned context does not take the lock again, another change meanwhile is refused
+// with 409, and a busy cluster refuses HoldApp itself.
+func TestHoldApp(t *testing.T) {
+	ctx := context.Background()
+	api := newFakeAPI()
+	api.apps["argocd/pc-c-1"] = crossApp("pve2=9202")
+	svc := NewWithAPI(api, testCfg(), "svc-1")
+	lock, taken := memLock(), 0
+	svc.AppLock = func(ctx context.Context, name string, lease, _ time.Duration) (func(), bool, error) {
+		taken++
+		return lock(ctx, name, lease, 0) // no wait: a second take of a held lock fails at once
+	}
+	version := func(v string) func(map[string]any) error {
+		return func(values map[string]any) error {
+			values["kubernetesVersion"] = v
+			return nil
+		}
+	}
+	held, release, err := svc.HoldApp(ctx, "pc-c-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.PatchClusterValues(held, "pc-c-1", version("v1.32.0")); err != nil {
+		t.Fatalf("the change under the held lock: %v", err)
+	}
+	if err := svc.PatchClusterValues(ctx, "pc-c-1", version("v1.33.0")); err == nil || !strings.Contains(err.Error(), "Another change of this cluster is running") {
+		t.Errorf("another change while the lock is held: %v, want the 409", err)
+	}
+	if _, _, err := svc.HoldApp(ctx, "pc-c-1"); err == nil || !strings.Contains(err.Error(), "Another change of this cluster is running") {
+		t.Errorf("HoldApp on a busy cluster: %v, want the 409", err)
+	}
+	if v := digStr(api.apps["argocd/pc-c-1"], "spec", "source", "helm", "valuesObject", "kubernetesVersion"); v != "v1.32.0" {
+		t.Errorf("kubernetesVersion = %s, want the held change's v1.32.0", v)
+	}
+	release()
+	if err := svc.PatchClusterValues(held, "pc-c-2", version("v1.32.0")); err == nil || strings.Contains(err.Error(), "Another change") {
+		t.Errorf("another cluster under the held context took no lock of its own: %v", err)
+	}
+	if taken != 4 {
+		t.Errorf("took the lock %d times, want 4 (HoldApp, the busy change, the busy HoldApp, the other cluster)", taken)
+	}
+}

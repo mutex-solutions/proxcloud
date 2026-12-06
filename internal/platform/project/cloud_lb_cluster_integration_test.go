@@ -1001,6 +1001,22 @@ func TestLBControllerEnable(t *testing.T) {
 		t.Fatalf("rotation: %v", lb)
 	}
 
+	// Another change of the cluster holds its lock: 409 before the mint, so the Secret and the token in use stay.
+	es, ks = kamajiFor("k8s", "ghcr.io/mutex-solutions/proxcloud-api:v0.11.2")
+	ks.AppLock = func(context.Context, string, time.Duration, time.Duration) (func(), bool, error) {
+		return nil, false, nil
+	}
+	_, err = h.EnableClusterLB(ctx, es, ks, "pc-c-1")
+	if he := (*httpx.HTTPError)(nil); !errors.As(err, &he) || he.Status != http.StatusConflict || !strings.Contains(he.Msg, "Another change of this cluster") {
+		t.Fatalf("busy cluster: %v, want the 409", err)
+	}
+	if kube.secrets[secretKey]["token"] != second["token"] || put(second["token"]) != http.StatusOK {
+		t.Fatal("busy cluster: the Secret changed or the token in use stopped")
+	}
+	if lb := lbValues(); lb["image"] != "ghcr.io/mutex-solutions/proxcloud-api:v0.11.1" {
+		t.Fatalf("busy cluster: the Application changed: %v", lb)
+	}
+
 	// A gate that does not hold is named and changes nothing.
 	refused := func(id, image, want string) {
 		t.Helper()
