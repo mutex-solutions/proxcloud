@@ -29,21 +29,6 @@
   example a command under `timeout` in a shell line) is not killed, and a command that itself exits 124 at the very
   limit reads as killed. Unit tests cover the kill of a child of the command, the question to the runtime and the 504
   body; not verified on a cluster.
-- **Sandboxes: a create that does not start in time says where it stopped** (#674, refs #665,
-  `internal/platform/project/cloud_sandbox.go`). The native create (the console, the MCP `create_sandbox` tool) answered
-  503 "sandbox operation did not finish before its deadline" for every startup that ran out of time. It now names the
-  phase and its fixed reason, as the E2B-compatible create already did, for example `sandbox startup scheduling: waiting
-  for a schedulable node; check size, GPU and pool capacity`. A 503 after about 120 s is the default budget for finding
-  a node (`config.sandbox.startup.schedulingSeconds`). The failed sandbox is removed as before and was never billed.
-- **Sandboxes: a create that names no template says so** (#674, refs #665,
-  `internal/platform/project/registry_runtime_pins.go`). It answered 400 "template not usable"; the message now adds
-  that a template name of 1 to 128 characters is required.
-- **The MCP `create_sandbox` tool says that a sandbox's ports are public by default** (#674, refs #665,
-  `internal/platform/mcp/tools_client.go`, `docs/managed-sandbox.md`). `allowPublicTraffic` defaults to true, as in E2B:
-  whoever knows the host name `<port>-<id>.<domain>` reaches the ports, and `get_sandbox_access` returns a
-  `trafficAccessToken` only for a sandbox created with `false`. Nothing changed in the code; the description and the
-  native API table did not say it. The description also says that `autoPause` answers 400 before the fixed 403 where a
-  location stores no snapshots.
 
 ### Changed
 

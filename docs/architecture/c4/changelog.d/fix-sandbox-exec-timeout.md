@@ -15,8 +15,8 @@ the existing relation "Portal API to the sandbox cluster" (exec over the API ser
   a replaced runtime answers with "unknown arguments", are `ErrExecNotRun` (503), and the second drops the kept
   answer.
 - `sandboxExec` (`internal/platform/project/cloud_sandbox.go`) writes the 504 with `errors.details: {stdout, stderr,
-  truncated}`. In the same change, with no part in the model: the native create's 503 names the startup phase, and an
-  explicit 0 for `cpu`, `memoryGiB` and `timeoutSeconds` is refused.
+  truncated}`. In the same change, with no part in the model: an explicit 0 for `cpu`, `memoryGiB` and
+  `timeoutSeconds` is refused.
 - Tests: `TestRunExecKillsTheCommandsProcessGroupAtTheLimit`, `TestExecModeNeedsALimitAndACommandAndIsNeverPID1`,
   `TestExecAsksTheRuntimeOncePerSandbox`, `TestExecKeepsOnlyAnAnswerOfTheRuntime`,
   `TestExecDropsAnAnswerTheRuntimeNoLongerGives`, `TestExecReadsSandboxInitsAnswers`,
