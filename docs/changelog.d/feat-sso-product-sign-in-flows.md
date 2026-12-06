@@ -1,6 +1,6 @@
 ### Upgrade notes
 
-- **The customer realm gets the product's sign-in flows and four settings** (#PR). With `auth.sso.enabled`, the
+- **The customer realm gets the product's sign-in flows and four settings** (#768). With `auth.sso.enabled`, the
   realm job of the chart, the Docker Compose install and the installer applies them at this upgrade, on every site:
   the flows `proxcloud first login` and `proxcloud post login`; first and last name optional; username editing off
   and the **Update Email** required action disabled (Keycloak 26.8.2's defaults: only a value changed by hand is set
@@ -13,7 +13,7 @@
 
 ### Security
 
-- **Sign-in through a provider for everybody: no silent link, and the account's one-time code is asked** (#PR,
+- **Sign-in through a provider for everybody: no silent link, and the account's one-time code is asked** (#768,
   `deploy/charts/proxcloud/files/keycloak-sso.json`, `templates/keycloak/config-cli.yaml`,
   `deploy/compose/compose.yaml`, `deploy/compose/keycloak-config/clients.json`, `docker-compose.yml`).
   `proxcloud first login` creates an account for a new address, and links an address that already has an account

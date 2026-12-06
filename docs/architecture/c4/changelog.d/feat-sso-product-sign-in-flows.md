@@ -1,4 +1,4 @@
-## 2026-12-07: PR #PR the customer realm's sign-in flows in the realm job
+## 2026-12-07: PR #768 the customer realm's sign-in flows in the realm job
 
 **What changed**
 - Keycloak (container): with per-org SSO the realm import (chart Job, Compose `keycloak-config`, the development
