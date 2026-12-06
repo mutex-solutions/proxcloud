@@ -38,7 +38,7 @@ quotas, metering and invoices: a small hosting provider, a team that shares one 
 wants a cloud console and API on its own hardware.
 
 **Status:** young project, first commit in October 2026. Latest release:
-[v0.14.0](https://github.com/mutex-solutions/proxcloud/releases/tag/v0.14.0). Each release's notes say what
+[v0.14.1](https://github.com/mutex-solutions/proxcloud/releases/tag/v0.14.1). Each release's notes say what
 ran on the project's lab of three Proxmox VE 9.2 nodes and what did not; nothing here is certified for
 production. Stable is not full acceptance: live installer and split/managed-service acceptance have not been
 performed, the scheduler is off by default, production mail delivery and saved sandbox lifecycle remain held,
@@ -79,12 +79,12 @@ The status column comes from the release notes ([docs/releases](docs/releases/))
 | Organizations and access | Organizations, projects, per-project roles, project invitations; sign-in through Keycloak or any OpenID Connect provider | Released. Access by organization membership verified on the lab (`v0.13.0-rc.2`). Sign-in through an external identity provider is not verified |
 | Usage billing | Metered usage rated against price plans; bills, credits, savings plans, promotions, taxes; card payments through Stripe or Airwallex, and bank transfers | Released. Bills were right to the cent on the lab (`v0.13.0-rc.2`). A real invoice through a payment provider is not verified |
 | S3 object storage | Buckets and access keys on Ceph RGW | Released, optional. No lab result in the release notes |
-| Load balancers | HAProxy appliances, alone or as a keepalived pair; TCP, UDP, TLS, HTTP and HTTPS listeners | Released. Pairs since `v0.11.0`; UDP, TLS and HTTPS since `v0.11.1`, after its five lab drills. UDP only on a pair |
-| Managed Kubernetes | Kamaji control planes as pods, workers through Cluster API (CAPMOX), Cilium, MetalLB; a LoadBalancer controller that reads `proxcloud.io/lb-*` annotations | Released. Create, scale-out, a tenant LoadBalancer and delete verified on the lab. No autoscaling or GPU node groups |
+| Load balancers | HAProxy appliances, alone or as a keepalived pair; TCP, UDP, TLS, HTTP and HTTPS listeners | Released. Pairs since `v0.11.0`; UDP, TLS and HTTPS since `v0.11.1`, after its five lab drills. A UDP pair's filter reload lost no datagram on the lab (`v0.14.1-rc.1`). UDP only on a pair |
+| Managed Kubernetes | Kamaji control planes as pods, workers through Cluster API (CAPMOX), Cilium, MetalLB; a LoadBalancer controller that reads `proxcloud.io/lb-*` annotations | Released. Create, scale-out, a tenant LoadBalancer and delete verified on the lab; a removed or moved node group's workers verified there on `v0.14.1-rc.1`. No autoscaling or GPU node groups |
 | Managed databases | PostgreSQL, MySQL, MariaDB, Valkey, FerretDB, OpenSearch and Kafka, from one chart | Released. One database was created on the lab (`v0.9.0-rc.2`); the engines one by one are not verified |
 | Sandboxes | gVisor sandboxes with an E2B-compatible API ([what works](docs/e2b-compat.md)) | Released in `v0.12.0`. Placement `shared` verified on the lab; E2B Python SDK 2.63.0 passed its suite 24 of 24. Outbound rules from the console and the native API verified on the lab (`v0.14.0-rc.1`). Placement `separate` not verified. Pause, resume and fork are held |
 | Serverless functions | A container image runs as gVisor pods behind an internal HTTPS address; scale to zero, wake on request, roll back, secrets, logs; billed per minute while running | New in `v0.13.0`, off until the operator switches it on. Ran on the lab on the release candidates; what was not run is in the [v0.13.0 notes](https://github.com/mutex-solutions/proxcloud/releases/tag/v0.13.0). Placement `shared` and internal endpoints only |
-| MCP server | A Model Context Protocol endpoint, with the same authentication and permissions as a user or operator | Released. No lab result in the release notes |
+| MCP server | A Model Context Protocol endpoint, with the same authentication and permissions as a user or operator | Released. An MCP SDK client connected through the Compose site's Traefik on the lab (`v0.14.1-rc.1`) |
 
 Managed Kubernetes, databases, sandboxes and functions run on a platform cluster that the operator console
 builds on your Proxmox VE cluster ([managed-services.md](docs/managed-services.md)).
@@ -135,7 +135,7 @@ and outbound access to ghcr.io, quay.io and Docker Hub.
    ```sh
    git clone https://github.com/mutex-solutions/proxcloud.git
    cd proxcloud
-   git checkout v0.14.0
+   git checkout v0.14.1
    cd deploy/compose
    ./proxcloud-up.sh
    ```

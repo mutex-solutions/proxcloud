@@ -72,8 +72,7 @@ def scan_image(root, name, ref, deadline):
             gated = run_command([
                 sys.executable, str(root / ".github/scripts/check_scan_report.py"),
                 "--db-metadata", str(root / "result/db-metadata.json"),
-                "--expected-image-id", image_id, "--target", "template/" + name,
-                str(target / "scan.json"),
+                "--expected-image-id", image_id, str(target / "scan.json"),
             ], deadline, 30, stdout=log, stderr=subprocess.STDOUT)
         # Trivy uses exit 1 for EOL as well as engine failures; the JSON gate
         # independently identifies EOL. Never downgrade an unexplained scan error.
