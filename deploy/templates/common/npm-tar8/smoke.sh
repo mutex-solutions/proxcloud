@@ -10,6 +10,8 @@ node -e 'const v = require(process.argv[1] + "/node_modules/tar/package.json").v
     process.exit(1)
   }' "$NPM"
 work=$(mktemp -d)
+# A cache of its own, removed with $work: the image keeps no npm cache from this test.
+export npm_config_cache="$work/cache"
 mkdir "$work/pkg" "$work/app"
 printf '{"name":"npm-smoke","version":"1.0.0","bin":"cli.js"}\n' > "$work/pkg/package.json"
 printf '#!/usr/bin/env node\nconsole.log("NPM_SMOKE_OK")\n' > "$work/pkg/cli.js"
@@ -20,6 +22,7 @@ cd "$work/app"
 npm install --offline --no-audit --no-fund ../pkg/npm-smoke-1.0.0.tgz
 npm ci --offline --no-audit --no-fund
 test "$(npx --offline npm-smoke)" = NPM_SMOKE_OK
+result="npm smoke: npm $(npm --version) with tar $(node -p 'require(process.argv[1]).version' "$NPM/node_modules/tar/package.json") OK"
 cd /
 rm -rf "$work"
-echo "npm smoke: npm $(npm --version) with tar $(node -p 'require(process.argv[1]).version' "$NPM/node_modules/tar/package.json") OK"
+echo "$result"

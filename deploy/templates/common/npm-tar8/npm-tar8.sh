@@ -22,7 +22,8 @@ version() { node -p 'require(process.argv[1]).version' "$1/package.json"; }
 test "$(version "$NPM")" = 11.21.2
 test "$(version "$NPM/node_modules/tar")" = 7.5.22
 work=$(mktemp -d)
-(cd "$work" && npm pack --silent "tar@$TAR_VERSION" >/dev/null)
+# A cache of its own, removed with $work: the image keeps no npm cache from this step.
+(cd "$work" && npm_config_cache="$work/cache" npm pack --silent "tar@$TAR_VERSION" >/dev/null)
 sri=$(node -e 'process.stdout.write("sha512-" + require("crypto").createHash("sha512")
   .update(require("fs").readFileSync(process.argv[1])).digest("base64"))' "$work/tar-$TAR_VERSION.tgz")
 test "$sri" = "$TAR_SRI"

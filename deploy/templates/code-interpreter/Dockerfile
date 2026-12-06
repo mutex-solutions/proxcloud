@@ -24,9 +24,9 @@ RUN apt-get update && apt-get upgrade -y \
  && echo 'export NODE_OPTIONS="--use-openssl-ca${NODE_OPTIONS:+ $NODE_OPTIONS}"' > /etc/profile.d/node-ca.sh
 # npm 11.21.2 bundles tar 7.5.22 (CVE-2026-140229 and twenty more advisories, fixed only in tar 8), and no npm
 # release bundles tar 8 yet: put tar 8.1.3 (pinned sha512) into npm and port npm's tar calls to it. Remove when
-# an npm release bundles tar >= 8.0.2 (#611; common/npm-tar8/npm-tar8.sh).
-COPY common/npm-tar8/ /tmp/npm-tar8/
-RUN /tmp/npm-tar8/npm-tar8.sh && /tmp/npm-tar8/smoke.sh && rm -rf /tmp/npm-tar8 && npm cache clean --force
+# an npm release bundles tar >= 8.0.2 (#611; common/npm-tar8/npm-tar8.sh). The kit stays in the image as a record.
+COPY common/npm-tar8/ /opt/proxcloud-npm-tar8/
+RUN /opt/proxcloud-npm-tar8/npm-tar8.sh && /opt/proxcloud-npm-tar8/smoke.sh
 RUN python -m pip install --upgrade pip==26.3
 COPY --from=upstream template/charts charts
 COPY --from=upstream template/requirements.txt requirements.txt
