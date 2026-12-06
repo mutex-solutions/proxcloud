@@ -33,26 +33,14 @@
   inventory holds back", the provider's seed sweep included. Deleting the server again ends the mark if that delete
   succeeds, and once the mark is 3 hours old also if it fails after its own marking; `docs/vm-inventory-safety.md` ("A
   volume row left marked as moving") says what to check and what ends a mark when nobody repeats the delete. What a
-  server's delete keeps and destroys is unchanged, and `docs/api.md` now says it: a plain delete keeps the data
-  volumes, still billed, and `?deleteVolumes=true` destroys them. Checked against a fake Proxmox API
-  (`TestKeepServerVolumesAnswersWhereEachDiskWent`) and, for the whole delete, against a fake Proxmox API with
-  PostgreSQL (`TestVolumeActionsKeepRowsEqualDisks`, the cases named "DELETE ...": a sync during the delete, a delete
-  that fails after the move, another move's mark, the mark a dead delete left, a row of another project or an older
-  one under the new volid; `TestMarkMovingIfUnchanged`), which run in the integration step of the CI job `go-test`.
-  Not verified on a lab.
-- **Proxmox: a snapshot or a backup the server does not have answers 404** (#675, refs #663,
-  `internal/cloud/pve/snapshot.go`, `internal/cloud/pve/backup.go`, `internal/platform/project/cloud_writes_pve.go`).
-  `DELETE_SNAPSHOT` with a name the server does not have started the delete task at Proxmox, the task failed, and the
-  answer was `502` "The compute backend is unavailable". The snapshot is now looked up first and a missing one answers
-  `404` with the server and the name. `ROLLBACK_SNAPSHOT` with such a name, and `RESTORE_BACKUP` or `DELETE_BACKUP` with
-  a backup that is not the server's, answered `409`; they answer `404` too. Checked against a fake Proxmox API
-  (`TestSnapshotGuards`, `TestBackupOwnership`) and by the case added to the test of the customer console's defect D8
-  (`TestCustomerConsoleAcceptanceDefects`), which runs in the integration step of the CI job `go-test`. Not verified on
-  a lab.
-- **Proxmox: a volume create says what `sizeGiB` has to be** (#675, refs #663,
-  `internal/platform/project/cloud_writes_pve.go`). A `sizeGiB` of 0 or below answered `400` "sizeGiB is required"; the
-  message now says it is a whole number of at least 1.
-- **MCP: three tool descriptions say what the API does** (#675, refs #663, `internal/platform/mcp/tools_client.go`).
-  `create_server_snapshot` gave the name as a letter and then 2 to 40 characters, where the API takes 2 to 40 in all;
-  `create_volume` did not list the optional `name` or the least `sizeGiB`; `enable_server_protection` did not say that a
-  provider that cannot protect servers refuses with `409` and the reason.
+  server's delete keeps and destroys is unchanged; `docs/api.md` now says that a kept volume keeps its id and its
+  name. Checked against a fake Proxmox API (`TestKeepServerVolumesAnswersWhereEachDiskWent`) and, for the whole delete,
+  against a fake Proxmox API with PostgreSQL (`TestVolumeActionsKeepRowsEqualDisks`, the cases named "DELETE ...": a
+  sync during the delete, a delete that fails after the move, another move's mark, the mark a dead delete left, a row of
+  another project or an older one under the new volid; `TestMarkMovingIfUnchanged`), which run in the integration step
+  of the CI job `go-test`. Not verified on a lab.
+- **Proxmox: a rollback or a backup the server does not have answers 404** (#675, refs #663,
+  `internal/cloud/pve/snapshot.go`, `internal/cloud/pve/backup.go`). `ROLLBACK_SNAPSHOT` with a name the server does
+  not have, and `RESTORE_BACKUP` or `DELETE_BACKUP` with a backup that is not the server's, answered `409`; they answer
+  `404` now, as `DELETE_SNAPSHOT` does since v0.14.1. Checked against a fake Proxmox API (`TestSnapshotGuards`,
+  `TestBackupOwnership`). Not verified on a lab.
