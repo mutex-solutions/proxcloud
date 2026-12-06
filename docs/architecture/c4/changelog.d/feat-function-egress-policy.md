@@ -1,4 +1,4 @@
-## 2026-12-07: PR #PR functions: an egress policy of each function's own
+## 2026-12-07: PR #770 functions: an egress policy of each function's own
 
 **What changed**
 - Functions, cluster side: `Apply` writes the CiliumNetworkPolicy `<id>-egress` before the Deployment when asked,

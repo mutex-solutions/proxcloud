@@ -1,6 +1,6 @@
 ### Added
 
-- **Functions: an egress policy of each function's own where the cluster allows it** (#PR,
+- **Functions: an egress policy of each function's own where the cluster allows it** (#770,
   `internal/platform/project/cloud_function_egress.go`, `cloud_function{,_deploy}.go`, `internal/cloud/function`,
   `internal/cloud/sandbox/network.go`). Each function gets the CiliumNetworkPolicy `<function id>-egress` in
   `fn-<project>`, owned by its Deployment and selecting `proxcloud.io/function-id`: DNS and the internet, the same
