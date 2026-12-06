@@ -380,7 +380,8 @@ class RuleTests(unittest.TestCase):
         called = "octo/flows/.github/workflows/build.yml@v1"
         self.refused("fixture.yml", writer, job, f"    uses: {called}\n", f"names {called} by a tag")
         self.assertEqual(problems("fixture.yml", writer.replace(job, "    uses: ./.github/workflows/build.yml\n")), [])
-        # Forward 3's case: a merge brought the issue job of a release back with a tag, and every test passed.
+        # Forward 3's case: a merge brought the issue job of a release back with a tag, and once the job was
+        # listed in KEPT_OFF the tag passed, as no test checked the pin.
         docker = real("docker.yml")
         issues = docker[docker.index("  release-issues:\n"):]
         self.assertIn(pin, issues)
