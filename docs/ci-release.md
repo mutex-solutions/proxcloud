@@ -3300,7 +3300,10 @@ runs `.github/scripts/assemble_changelog.py check` and the script's tests. It fa
   `testdata/`, `e2e*/`, `*.test.ts`, `*.spec.ts`) and not CI (`.github/`); a change to
   CI alone may still add one. A release pull request needs no fragment, and neither
   does a pull request opened by Dependabot: the pull request that batches the bumps
-  writes the entry.
+  writes the entry. Nor does the pull request of `sandbox-templates.yml` that pins the
+  template images: opened by `github-actions[bot]` and changing
+  `deploy/templates/images.yaml` alone, its entry is the one of the change that rebuilt
+  the templates; a person's change to that file, or the bot's to any other, needs one.
 
 The C4 fragment is not required by the check: the [maintenance
 rule](architecture/c4/README.md#maintenance-rule) says when a change needs one, and
