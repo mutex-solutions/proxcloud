@@ -162,6 +162,7 @@ func TestInvitationBindsToTheProvenAddress(t *testing.T) {
 			"kelvin":   {"\u212aate2@example.invalid", "kate2@example.invalid"},      // the Kelvin sign folds to "k" in Unicode
 			"cyrillic": {"k\u0430te3@example.invalid", "kate3@example.invalid"},      // a Cyrillic a
 			"accent":   {"\u00c9mile@example.invalid", "\u00e9mile@example.invalid"}, // case of a non-ASCII letter
+			"nbsp":     {"hal@example.invalid\u00a0", "hal@example.invalid"},         // a non-ASCII space is a byte of the address
 		} {
 			f.provenAs(sub, pair[0])
 			token := orgInvite(pair[1])

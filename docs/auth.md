@@ -262,10 +262,10 @@ bounded by the SSO rule below.
 - The token in the link admits nobody by itself. It finds the invitation, and the account
   that uses it must hold the invited address as its proven one (`emailConfirmedAt`, from the
   identity provider's `email_verified`). Both addresses pass through one function,
-  `user.NormalEmail`: trimmed, ASCII letters in lower case, every other byte as it is. No dot
-  or plus rewriting and no Unicode case folding, so `Kate@Example.com` reaches
-  `kate@example.com` while a look-alike (a Kelvin sign for the `K`, a Cyrillic `а`) or another
-  case of a non-ASCII letter does not.
+  `user.NormalEmail`: ASCII white space trimmed, ASCII letters in lower case, every other
+  byte as it is. No dot or plus rewriting and no Unicode case folding, so `Kate@Example.com`
+  reaches `kate@example.com` while a look-alike (a Kelvin sign for the `K`, a Cyrillic `а`, a
+  trailing no-break space) or another case of a non-ASCII letter does not.
 - An account that has not proven the invited address, or holds another one, gets `403`; the
   second answer names the invited address masked (`k***@example.com`). An account looks up at
   most 30 invitation tokens a minute (get, accept, decline, per kind and per API replica), then

@@ -103,10 +103,11 @@ func OrgAlias(alias string) string {
 }
 
 // NormalEmail is the one form two addresses are compared in, an invitation's and an account's:
-// trimmed, ASCII letters in lower case, every other byte as it is. No dot or plus rewriting, and no
-// Unicode case folding, which would map a look-alike such as the Kelvin sign onto a plain "k".
+// ASCII white space trimmed, ASCII letters in lower case, every other byte as it is. No dot or plus
+// rewriting, no Unicode case folding (it would map the Kelvin sign onto a plain "k"), and no trimming
+// of a non-ASCII space such as U+00A0, which would make "a@b\u00a0" the address "a@b".
 func NormalEmail(s string) string {
-	b := []byte(strings.TrimSpace(s))
+	b := []byte(strings.Trim(s, " \t\n\v\f\r"))
 	for i, c := range b {
 		if 'A' <= c && c <= 'Z' {
 			b[i] = c + ('a' - 'A')

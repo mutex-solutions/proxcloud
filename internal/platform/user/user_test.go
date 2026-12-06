@@ -10,13 +10,15 @@ import (
 
 func TestNormalEmail(t *testing.T) {
 	for in, want := range map[string]string{
-		" Kate@Example.COM ":        "kate@example.com",
-		"k.a.t.e+x@example.com":     "k.a.t.e+x@example.com",  // no dot or plus rewriting
-		"\u00c9mile@example.com":    "\u00c9mile@example.com", // non-ASCII kept byte for byte
-		"\u212aate@example.com":     "\u212aate@example.com",  // the Kelvin sign is not a "k"
-		"k\u0430te@example.com":     "k\u0430te@example.com",  // Cyrillic a
-		"\u0130@example.com":        "\u0130@example.com",
-		"MIXED.case@SUB.Example.Io": "mixed.case@sub.example.io",
+		" Kate@Example.COM ":         "kate@example.com",
+		"k.a.t.e+x@example.com":      "k.a.t.e+x@example.com",  // no dot or plus rewriting
+		"\u00c9mile@example.com":     "\u00c9mile@example.com", // non-ASCII kept byte for byte
+		"\u212aate@example.com":      "\u212aate@example.com",  // the Kelvin sign is not a "k"
+		"k\u0430te@example.com":      "k\u0430te@example.com",  // Cyrillic a
+		"\u0130@example.com":         "\u0130@example.com",
+		"\tkate@example.com\u00a0\n": "kate@example.com\u00a0", // ASCII white space only: a no-break space stays
+		"\u3000kate@example.com":     "\u3000kate@example.com",
+		"MIXED.case@SUB.Example.Io":  "mixed.case@sub.example.io",
 	} {
 		if got := NormalEmail(in); got != want {
 			t.Errorf("NormalEmail(%q) = %q, want %q", in, got, want)
