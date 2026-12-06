@@ -2,9 +2,10 @@
 
 - **The daily security scan covers the newest release branch, and a chart version is never published twice with
   other content** (#754; `.github/workflows/security-scan.yml`, `.github/workflows/helm.yml`,
-  `.github/scripts/publish_chart.sh`; CI only, no product code). GitHub runs a schedule on the default branch only,
-  so until now a release branch was scanned in full only when someone started the scan by hand. The daily run of
-  `main` now starts the same scan on the newest `release/vX.Y`; when it fails, it opens the issue of that branch.
+  `.github/scripts/publish_chart.sh`; CI only, no product code). Every push to a release branch runs the full scan,
+  but GitHub runs a schedule on the default branch only: on a day with no push, a release branch got a scan with
+  that day's vulnerability database only when someone started one by hand. The daily run of `main` now starts the
+  same scan on the newest `release/vX.Y`; when it fails, it opens the issue of that branch.
   The five chart publish jobs skipped any chart version that was already published, whatever its content. Now they
   compare the published chart with the packaged one, file by file: the same content is still skipped, other content
   fails the job instead of passing without a word. A read of the registry that fails for another reason than "not
