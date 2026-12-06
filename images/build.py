@@ -30,14 +30,26 @@ DEFAULT_BUILD_DISK_GIB = 5
 # An OS that needs more than the default. Ubuntu 26.04: the vendor image has a separate /boot, so a 5 GiB disk
 # leaves a 3.7 GiB root filesystem; the first 5 GiB lab build (2026-11-14) had 980,500 KiB free after the
 # dist-upgrade and passed the 1 GiB cleanup admission only after apt-get clean. Every size here must be in
-# vm_sanitize.VIRTUAL_BYTES["os"] (same test).
-BUILD_DISK_GIB_BY_OS = {"ubuntu-2604": 6}
+# vm_sanitize.VIRTUAL_BYTES["os"] (same test). The desktop slugs: 20 GiB holds the desktop packages. A server is
+# never smaller than its template, so 20 GiB is also the smallest root disk of a desktop server and what the quota
+# counts for it; it does not limit the flavor (the catalog has no minimum-memory field, and a create with a
+# 10 GiB, 1 GiB flavor is accepted). An estimate until their first builds print `df -Pk /`.
+BUILD_DISK_GIB_BY_OS = {"ubuntu-2604": 6, "debian-13-desktop": 20, "cachyos-desktop": 20}
 
 
 def build_disk_gib(os_slug):
     return BUILD_DISK_GIB_BY_OS.get(os_slug, DEFAULT_BUILD_DISK_GIB)
 
-# The vendor images. The sums file is fetched at build time and hands Proxmox the checksum to verify.
+# The vendor images. The sums file is fetched at build time and hands Proxmox the checksum to verify. An entry
+# with "checksum" is pinned: its source is a release asset that upstream can replace, so the reviewed digest
+# lives here and a sums file that says something else stops the build (checksum_of).
+CACHYOS = {
+    "url": "https://github.com/CachyOS/Server-Edition/releases/download/2026.11.30/cachyos-server-x86-64.qcow2",
+    "sums": "https://github.com/CachyOS/Server-Edition/releases/download/2026.11.30/SHA256SUMS",
+    "algorithm": "sha256",
+    "user": "cachyos",
+    "checksum": "4209204896f9776d22c4e6828ac3dadb6676471b2b8ff8b08425f7e95f8c2e49",
+}
 IMAGES = {
     "debian-13": {
         "url": "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2",
@@ -63,6 +75,18 @@ IMAGES = {
         "algorithm": "sha256",
         "user": "ubuntu",
     },
+    # Debian with a desktop: the `generic` image, because the kernel of `genericcloud` has no display, USB or
+    # HID driver. The desktop itself is installed by packer/scripts/desktop-debian.sh.
+    "debian-13-desktop": {
+        "url": "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2",
+        "sums": "https://cloud.debian.org/images/cloud/trixie/latest/SHA512SUMS",
+        "algorithm": "sha512",
+        "user": "debian",
+    },
+    # CachyOS Server Edition, the generic x86-64 build: a server has the CPU of the node it runs on (cpu=host),
+    # and the v3 build does not boot on a node without AVX2. The desktop slug adds its packages to the same image.
+    "cachyos": CACHYOS,
+    "cachyos-desktop": CACHYOS,
 }
 
 
@@ -102,21 +126,24 @@ def checksum_of(img):
         for line in r.read().decode().splitlines():
             parts = line.split()
             if len(parts) == 2 and parts[1].lstrip("*") == img["url"].rsplit("/", 1)[1]:
+                if img.get("checksum", parts[0]) != parts[0]:
+                    raise SystemExit("upstream replaced a pinned image: %s is not the reviewed %s" % (img["url"], img["checksum"]))
                 return parts[0]
     raise SystemExit("no checksum for %s in %s" % (img["url"], img["sums"]))
 
 
 def ensure_cloud_image(pve, a, img):
     """Download the vendor image once per upstream version: Proxmox refuses to overwrite a file, so the
-    checksum is in the name, and superseded downloads of this OS are removed."""
+    checksum is in the name, and superseded downloads of this OS are removed. Only this slug's own names: a
+    bare `pc-debian-13-` prefix would also take the downloads of `debian-13-desktop`."""
     checksum = checksum_of(img)
-    prefix = "pc-%s-" % a.os
-    name = "%s%s.qcow2" % (prefix, checksum[:12])  # `import` content wants a known extension; a Ubuntu .img is a qcow2
+    name = "pc-%s-%s.qcow2" % (a.os, checksum[:12])  # `import` content wants a known extension; a Ubuntu .img is a qcow2
+    mine = re.compile(r"%s:import/pc-%s-[0-9a-f]{12}\.qcow2" % (re.escape(a.import_storage), re.escape(a.os)))
     volid = "%s:import/%s" % (a.import_storage, name)
     content = "/nodes/%s/storage/%s/content" % (a.node, a.import_storage)
     have = [v["volid"] for v in pve.call("GET", content + "?content=import")]
     for old in have:
-        if old != volid and old.startswith("%s:import/%s" % (a.import_storage, prefix)):
+        if old != volid and mine.fullmatch(old):
             pve.call("DELETE", "%s/%s" % (content, urllib.parse.quote(old, safe="")))
     if volid not in have:
         pve.wait(a.node, pve.call(
@@ -336,12 +363,14 @@ def cmd_build(pve, a, img):
         return
     now = datetime.datetime.now(datetime.timezone.utc)
     version = now.strftime("%Y%m%d%H%M")
-    # An earlier failed run must not leave its base or half-built template behind.
+    # An earlier failed run must not leave its base or half-built template behind. The exact name of a build of
+    # this slug (pc-<slug>-<version>), never a prefix: `pc-debian-13-` is also the start of `debian-13-desktop`.
     base_name = "pc-tmp-%s-%s" % (a.os, a.node)
+    half_built = re.compile(r"pc-%s-[0-9]{12}" % re.escape(a.os))
     for v in vms:
         if v.get("pool") == POOL and v.get("node") == a.node and (
                 v.get("name") == base_name
-                or (str(v.get("name", "")).startswith("pc-%s-" % a.os) and "pc-public" not in str(v.get("tags", "")))):
+                or (half_built.fullmatch(str(v.get("name", ""))) and "pc-public" not in str(v.get("tags", "")))):
             pve.destroy(a.node, v["vmid"])
     name = "pc-%s-%s" % (a.os, version)
     base = create_base(pve, a, img, base_name)

@@ -7,6 +7,7 @@
 package function
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -33,6 +34,15 @@ const (
 	LabelHost = "proxcloud.io/function-host"
 	// LabelTenant marks the namespace for the function network policy, beside sandbox.LabelTenant.
 	LabelTenant = sandbox.LabelFunctionTenant
+	// LabelExposure (value ExposurePublic) marks a function served on the public address, on the Deployment and on
+	// its pods. On the Deployment it decides serving, with AnnotationRateLimit and AnnotationAuth; on the pods it
+	// decides what the public proxy reaches at the network layer.
+	LabelExposure = "proxcloud.io/function-exposure"
+	// AnnotationRateLimit (Deployment only) is "<rps>/<burst>". AnnotationAuth (Deployment only) is the hex SHA-256 of
+	// the function's caller token, or AuthNone for a function its owner opened to every caller. Absent, every request
+	// is refused: a token function whose token was not minted yet.
+	AnnotationRateLimit = "proxcloud.io/function-rate-limit"
+	AnnotationAuth      = "proxcloud.io/function-auth-sha256"
 	// AnnotationPort / AnnotationSuspended are read by sandbox-proxy. The port is on the Deployment and
 	// on every pod: during a rollout that changes it, each pod is reached on the port of its own
 	// snapshot. Suspended (Deployment only) is "true" or absent.
@@ -50,9 +60,22 @@ const (
 	QuotaName = "proxcloud-function"
 )
 
-// ExposurePrivate is the only exposure a function has: it answers at its host on the sandbox proxy's
-// address, as far as the site routes that address. A public endpoint is not offered (ErrNotOffered).
-const ExposurePrivate = "private"
+// A function's exposure (Spec.Exposure). A private one answers at its host on the sandbox proxy's address, as far as
+// the site routes that address. A public one also answers on the public proxy, once its Deployment carries the mark
+// (LabelExposure), which the platform writes only while the location offers public endpoints to the project.
+// Anything but ExposurePublic, exactly, is private.
+const (
+	ExposurePrivate = "private"
+	ExposurePublic  = "public"
+)
+
+// How the callers of a public function prove themselves (Spec.Auth): AuthToken, the default, with the token minted
+// for the function in the header TokenHeader; AuthNone, not at all.
+const (
+	AuthToken   = "token"
+	AuthNone    = "none"
+	TokenHeader = "Proxcloud-Function-Token"
+)
 
 // DefaultConcurrency is the target of requests in flight per instance of a function that sets
 // none, and MaxConcurrency the highest a function may set.
@@ -187,8 +210,8 @@ func checkRegistryHost(image string) error {
 	return nil
 }
 
-// ErrNotOffered refuses what a function cannot have here: a GPU, a build from source, a public endpoint. A request
-// that names one is refused, never taken with the field ignored.
+// ErrNotOffered refuses what a function cannot have here: a GPU, a build from source. A request that names one is
+// refused, never taken with the field ignored.
 var ErrNotOffered = errors.New("not offered")
 
 // CheckRegistryAuth checks the snapshot's registry credentials, if it has any, and fills in the
@@ -237,8 +260,12 @@ type Spec struct {
 	// load is divided by it. It is a target, never a limit: an instance gets whatever is sent.
 	MaxInstances int `json:"maxInstances"`
 	Concurrency  int `json:"concurrency"`
-	// Exposure is ExposurePrivate, the default and the only one offered.
+	// Exposure is ExposurePrivate (the default) or ExposurePublic: the member's choice, which alone serves nothing.
 	Exposure string `json:"exposure"`
+	// Auth is AuthToken (the default) or AuthNone. PublicRateLimit lowers the location's rate limit of the public
+	// endpoint (nil: the location's); it never raises it.
+	Auth            string             `json:"auth,omitempty"`
+	PublicRateLimit *sandbox.RateLimit `json:"publicRateLimit,omitempty"`
 	// GPU and Source are read only to be refused (ErrNotOffered): a request for a GPU function or for one built
 	// from a repository must not come back as a plain function from an image.
 	GPU    json.RawMessage `json:"gpu,omitempty"`
@@ -298,7 +325,9 @@ func CheckSize(fc sandbox.FunctionsConfig, cpuMillis, memoryMi int) error {
 
 // Validate checks the spec against the provider's functions config and fills defaults in place
 // (port 8080, the smallest size, the platform idle time, one instance at most and a concurrency of
-// 50, a private exposure, the registry the credentials are for).
+// 50, a private exposure with token auth, the registry the credentials are for). Whether the location offers a
+// public endpoint to the project is the caller's to check, for what a request asks: a choice the operator has taken
+// away since must not fail every later update of the function.
 func (s *Spec) Validate(fc sandbox.FunctionsConfig) error {
 	fc = fc.WithDefaults()
 	switch {
@@ -306,10 +335,17 @@ func (s *Spec) Validate(fc sandbox.FunctionsConfig) error {
 		return fmt.Errorf("gpu: GPU functions are %w", ErrNotOffered)
 	case given(s.Source):
 		return fmt.Errorf("source: functions built from a repository are %w: name an image", ErrNotOffered)
-	case s.Exposure != "" && s.Exposure != ExposurePrivate:
-		return fmt.Errorf("exposure: only %q is offered, a public endpoint is %w", ExposurePrivate, ErrNotOffered)
+	case s.Exposure != "" && s.Exposure != ExposurePrivate && s.Exposure != ExposurePublic:
+		return fmt.Errorf("exposure must be %q or %q", ExposurePrivate, ExposurePublic)
+	case s.Auth != "" && s.Auth != AuthToken && s.Auth != AuthNone:
+		return fmt.Errorf("auth must be %q or %q", AuthToken, AuthNone)
 	}
-	s.Exposure, s.GPU, s.Source = ExposurePrivate, nil, nil
+	if s.PublicRateLimit != nil {
+		if err := s.PublicRateLimit.Check(); err != nil {
+			return fmt.Errorf("publicRateLimit: %w", err)
+		}
+	}
+	s.Exposure, s.Auth, s.GPU, s.Source = cmp.Or(s.Exposure, ExposurePrivate), cmp.Or(s.Auth, AuthToken), nil, nil
 	if !nameRe.MatchString(s.Name) {
 		return fmt.Errorf("name must be 1-%d lowercase letters, digits or '-', starting with a letter and ending with a letter or digit", maxNameLen)
 	}

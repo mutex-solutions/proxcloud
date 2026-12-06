@@ -2,7 +2,7 @@
 """Release policy, release line, installer version floor and app release contract tests.
 
 Uses the installer lane's existing Python/PyYAML; no publication, package installation, registry probes, Ansible
-execution or cluster access. The release line checks run git in temporary repositories.
+execution or cluster access. The release line checks and forward_merge.sh run git in temporary repositories.
 """
 import contextlib
 import copy
@@ -223,6 +223,21 @@ class LineRepository(unittest.TestCase):
     def publish(self):
         git(self.root, "fetch", "--quiet", ".", "+refs/heads/*:refs/remotes/origin/*")
 
+    def install_scripts(self):
+        """The two scripts in the checkout, outside the commits and the branch switches of the test, as a
+        checkout's own files are."""
+        scripts = self.root / ".github/scripts"
+        scripts.mkdir(parents=True)
+        for name in ("release_policy.py", "bom_verify.py"):
+            shutil.copy(ROOT / ".github/scripts" / name, scripts / name)
+        with open(self.root / ".git/info/exclude", "a", encoding="utf-8") as handle:
+            handle.write(".github/\n")
+
+    def run_step(self, step, **env):
+        """A workflow step as the runner runs it: its script with bash, in this checkout."""
+        return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=self.root,
+                              env={"PATH": os.environ["PATH"], **env}, capture_output=True, text=True)
+
 
 class TagOnItsLineTests(LineRepository):
     def test_a_tag_on_its_line_that_names_the_boms_release_passes(self):
@@ -339,13 +354,7 @@ class ReleaseBaseWorkflowTests(LineRepository):
         super().setUp()
         self.step = read_yaml(".github/workflows/release-base.yml")["jobs"]["release-base-check"]["steps"][1]
         self.assertEqual(sorted(self.step["env"]), ["BASE_REF", "BASE_SHA", "HEAD_SHA"])
-        scripts = self.root / ".github/scripts"
-        scripts.mkdir(parents=True)
-        for name in ("release_policy.py", "bom_verify.py"):
-            shutil.copy(ROOT / ".github/scripts" / name, scripts / name)
-        # Outside the commits and the branch switches of the test, as a checkout's own files are.
-        with open(self.root / ".git/info/exclude", "a", encoding="utf-8") as handle:
-            handle.write(".github/\n")
+        self.install_scripts()
 
     def judged(self, branch, base="release/v0.14", kept=None):
         """The step for the head `branch`; `kept` is the base commit when it is not the tip of `base`."""
@@ -416,6 +425,359 @@ class ReleaseBaseWorkflowTests(LineRepository):
         env = {"PATH": os.environ["PATH"], "BASE_REF": "release/v0.14", "BASE_SHA": "", "HEAD_SHA": ""}
         self.assertEqual(subprocess.run(["bash", "-e", "-c", self.step["run"]], cwd=self.root, env=env,
                                         capture_output=True).returncode, 1)
+
+
+class OlderLinesTests(LineRepository):
+    """The rule of every tag and of the cut of a release branch: no release branch of an older minor holds a commit
+    the tagged commit lacks. The notice says the same about main and never fails."""
+
+    def fix_on_the_line(self):
+        self.switch("release/v0.14")
+        fix = self.commit(name="fix.txt")
+        self.switch("main")
+        return fix
+
+    def cut(self, release="0.15.0-rc.1"):
+        self.switch("release/v0.15", "main")
+        self.commit(release)
+        self.publish()
+
+    def test_a_tag_of_the_next_minor_is_refused_while_an_older_branch_holds_what_it_lacks(self):
+        self.fix_on_the_line()
+        self.cut()
+        why = policy.check_line("v0.15.0-rc.1", self.root)
+        self.assertIn("origin/release/v0.14 holds 1 commit that v0.15.0-rc.1 lacks", why)
+        self.assertIn("merge it forward first", why)
+        self.switch("release/v0.14")
+        self.commit(name="fix.txt")
+        self.switch("release/v0.15")
+        self.assertIn("holds 1 commit that", policy.check_older("v0.15.0", self.root))  # the branch is not published
+        self.publish()
+        self.assertIn("holds 2 commits that v0.15.0 lacks", policy.check_older("v0.15.0", self.root))
+        # The same rule in the push run that creates the branch, under the branch's name.
+        self.assertIn("origin/release/v0.14 holds 2 commits that release/v0.15 lacks",
+                      policy.check_older("release/v0.15", self.root))
+
+    def test_an_older_branch_that_is_an_ancestor_passes(self):
+        self.fix_on_the_line()
+        git(self.root, "merge", "--quiet", "--no-ff", "--no-edit", "release/v0.14")  # the forward merge
+        self.cut()
+        self.assertIsNone(policy.check_line("v0.15.0-rc.1", self.root))
+        self.assertIsNone(policy.check_older("release/v0.15", self.root))
+        # A pick of the fix is no lineage: the commit of the older branch is still not an ancestor.
+        fix = self.fix_on_the_line()
+        self.switch("release/v0.15")
+        git(self.root, "cherry-pick", fix)
+        self.publish()
+        self.assertIn("holds 1 commit", policy.check_older("v0.15.0-rc.1", self.root))
+
+    def test_a_tag_on_the_older_branch_itself_passes_whatever_the_newer_branches_hold(self):
+        self.cut()
+        self.commit(name="feature.txt")
+        self.switch("release/v0.14")
+        self.commit("0.14.1")
+        self.publish()
+        self.assertIsNone(policy.check_line("v0.14.1", self.root))  # its own branch, and release/v0.15 is newer
+        self.switch("release/v0.13", "release/v0.14~1")
+        self.commit(name="old.txt")
+        self.switch("release/v0.14")
+        self.publish()
+        self.assertIn("origin/release/v0.13 holds 1 commit", policy.check_line("v0.14.1", self.root))
+
+    def test_a_tag_is_not_asked_about_what_its_own_branch_got_after_it(self):
+        self.switch("release/v0.14")
+        tagged = self.commit("0.14.1-rc.1")
+        self.commit(name="fix.txt")  # the branch moves on after the candidate
+        self.publish()
+        git(self.root, "checkout", "--quiet", "--detach", tagged)  # the tag's gate, run again later
+        self.assertEqual(policy.lines_ahead(self.root), [("release/v0.14", 1)])
+        self.assertIsNone(policy.check_line("v0.14.1-rc.1", self.root))
+
+    def test_no_older_branch_passes_and_only_release_branches_of_origin_count(self):
+        self.switch("release/v0.14")
+        self.commit("0.14.1")
+        self.publish()
+        self.assertIsNone(policy.check_line("v0.14.1", self.root))
+        self.assertIsNone(policy.check_older("release/v0.14", self.root))
+        self.assertEqual(policy.lines_ahead(self.root, (0, 14)), [])
+        # Not a release branch by name, and a local branch origin does not have.
+        for name in ("release/v0.13.0-rc.1", "release/0.12", "fix/release/v0.11"):
+            self.switch(name, "release/v0.14~1")
+            self.commit(name="other.txt")
+        self.publish()
+        git(self.root, "branch", "release/v0.10", "fix/release/v0.11")
+        self.switch("release/v0.14")
+        self.assertIsNone(policy.check_line("v0.14.1", self.root))
+
+    def test_the_check_fails_closed(self):
+        for name in ("", "main", "release/v0.15.0", "v0.15", "release/v0.15\n"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                policy.check_older(name, self.root)
+        self.fix_on_the_line()
+        shallow = self.root.parent / (self.root.name + "-shallow")
+        self.addCleanup(shutil.rmtree, shallow, True)
+        git(self.root.parent, "clone", "--quiet", "--depth", "1", self.root.as_uri(), str(shallow))
+        with self.assertRaises(ValueError):  # a shallow checkout cannot count
+            policy.check_older("v0.15.0", shallow)
+        for result, error, code in ((None, None, 0), ("holds 1 commit", None, 1), (None, ValueError("x"), 1)):
+            with mock.patch.object(policy, "check_older", return_value=result, side_effect=error) as check, \
+                    mock.patch.object(policy.sys, "argv", ["release_policy.py", "older"]), \
+                    mock.patch.dict(policy.os.environ, {"GITHUB_REF_NAME": "release/v0.15"}, clear=True), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(policy.main(), code)
+                check.assert_called_once_with("release/v0.15")
+
+    def test_the_steps_of_test_yml_report_the_cut_red_and_the_notice_green(self):
+        jobs = read_yaml(".github/workflows/test.yml")["jobs"]
+        cut, say = jobs["base-check"]["steps"][2], jobs["forward-notice"]["steps"][1]
+        self.install_scripts()
+        self.fix_on_the_line()
+        self.cut()  # release/v0.15 cut from a main that lacks the fix of release/v0.14
+        red = self.run_step(cut, GITHUB_REF_NAME="release/v0.15")
+        self.assertEqual(red.returncode, 1)
+        self.assertIn("::error::origin/release/v0.14 holds 1 commit that release/v0.15 lacks: merge it forward first",
+                      red.stderr)
+        self.switch("main")
+        said = self.run_step(say)
+        self.assertEqual((said.returncode, said.stderr), (0, ""))
+        # Oldest first: the fix of release/v0.14, and the candidate's release change of release/v0.15.
+        self.assertEqual([line.split(":")[4] for line in said.stdout.splitlines()],
+                         ["release/v0.14 holds 1 commit main does not", "release/v0.15 holds 1 commit main does not"])
+        git(self.root, "merge", "--quiet", "--no-ff", "--no-edit", "release/v0.14")
+        self.assertEqual(self.run_step(say).stdout.count("::notice::release/v0.14"), 0)
+        self.switch("release/v0.15")
+        git(self.root, "merge", "--quiet", "--no-edit", "main")
+        self.publish()
+        green = self.run_step(cut, GITHUB_REF_NAME="release/v0.15")
+        self.assertEqual((green.returncode, green.stderr), (0, ""))
+        self.assertEqual(self.run_step(cut, GITHUB_REF_NAME="main").returncode, 1)  # no branch to judge: closed
+        # The notice exits 0 where the gate fails closed: no history to count in.
+        git(self.root, "update-ref", "-d", "HEAD")
+        self.assertEqual(self.run_step(say).returncode, 0)
+
+    def notice(self, root=None):
+        summary = self.root.parent / (self.root.name + "-summary.md")
+        self.addCleanup(summary.unlink, True)
+        summary.write_text("", encoding="utf-8")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = policy.notice({"GITHUB_STEP_SUMMARY": str(summary)}, root or self.root)
+        self.assertEqual(code, 0)  # a notice, never a failure
+        return out.getvalue(), summary.read_text(encoding="utf-8")
+
+    def test_the_notice_counts_what_main_lacks_and_a_squashed_forward_leaves_it(self):
+        self.assertEqual(self.notice(), ("no release branch holds a commit main does not\n", ""))
+        self.fix_on_the_line()
+        self.switch("release/v0.14")
+        self.commit(name="fix.txt")
+        self.switch("main")
+        self.publish()
+        line = "release/v0.14 holds 2 commits main does not"
+        out, summary = self.notice()
+        self.assertTrue(out.startswith("::notice::" + line), out)
+        self.assertTrue(summary.startswith("- " + line), summary)
+        self.assertEqual(out.count("\n"), 1)
+        # A squash carries the content and no lineage: the notice stays, and every tag of the next minor is refused.
+        git(self.root, "merge", "--quiet", "--squash", "release/v0.14")
+        git(self.root, "commit", "--quiet", "-m", "squashed")
+        self.assertEqual(git(self.root, "diff", "release/v0.14", "--", "fix.txt"), "")
+        self.assertEqual(policy.lines_ahead(self.root), [("release/v0.14", 2)])
+        self.assertIn(line, self.notice()[0])
+        # One more forward merge repairs it: equal content, the lineage recorded.
+        git(self.root, "merge", "--quiet", "--no-ff", "--no-edit", "release/v0.14")
+        self.assertEqual(policy.lines_ahead(self.root), [])
+        self.assertEqual(git(self.root, "log", "--oneline", "main..release/v0.14"), "")
+        # What cannot be counted is said as a notice too.
+        out, summary = self.notice(self.root.parent / "no-such-checkout")
+        self.assertEqual((out, summary), ("::notice::the release branches could not be compared with main "
+                                          "(FileNotFoundError)\n", ""))
+        with mock.patch.object(policy, "notice", return_value=0) as said, \
+                mock.patch.object(policy.sys, "argv", ["release_policy.py", "notice"]):
+            self.assertEqual(policy.main(), 0)
+            said.assert_called_once_with(policy.os.environ)
+
+
+BOM_FIXTURE = """release: {release}
+# The pins.
+components:
+  api:
+    version: {api}
+  console:
+    version: 1.0.0
+pins:
+  left: sha256:{left}
+  right: sha256:{right}
+"""
+GOLDEN = "internal/platformlife/testdata/render-secrets.golden.yaml"
+# `go test ./internal/platformlife -update` writes the goldens from the BOM; the second run reads them.
+GO_STUB = """#!/bin/sh
+echo "$*" >> "$STUB_LOG"
+case "$*" in *-update*) echo "bom-release: $(awk '/^release:/{print $2; exit}' deploy/platform/platform-bom.yaml)" > %s ;; esac
+""" % GOLDEN
+GH_STUB = '#!/bin/sh\necho "gh $*" >> "$STUB_LOG"\n'
+
+
+class ForwardMergeTests(unittest.TestCase):
+    """forward_merge.sh in a clone of a temporary origin: main at 0.15.0-dev, release/v0.14 at 0.14.1-dev with one
+    fix and one moved pin. `go` and `gh` are stubs on PATH."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        seed, self.root, bin_dir = self.tmp / "seed", self.tmp / "clone", self.tmp / "bin"
+        bin_dir.mkdir()
+        for name, text in (("go", GO_STUB), ("gh", GH_STUB)):
+            (bin_dir / name).write_text(text, encoding="utf-8")
+            (bin_dir / name).chmod(0o755)
+        self.log = self.tmp / "stub.log"
+        self.env = {**os.environ, "PATH": "%s%s%s" % (bin_dir, os.pathsep, os.environ["PATH"]),
+                    "STUB_LOG": str(self.log), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+                    "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "commit.gpgsign", "GIT_CONFIG_VALUE_0": "false"}
+        git(self.tmp, "init", "--quiet", "-b", "main", str(seed))
+        for name in ("assemble_changelog.py", "ci_changes.py"):  # the script checks the merged fragments
+            self.write(seed, ".github/scripts/" + name, (ROOT / ".github/scripts" / name).read_text(encoding="utf-8"))
+        self.write(seed, "CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n\n## [0.14.0] - 2026-12-04\n\n- old\n")
+        self.bom(seed, "0.14.0")
+        git(seed, "branch", "release/v0.14")
+        self.bom(seed, "0.15.0-dev")
+        git(seed, "switch", "--quiet", "release/v0.14")
+        self.bom(seed, "0.14.1-dev", api="1.0.1")
+        self.write(seed, "fix.txt", "fixed\n")
+        git(self.tmp, "clone", "--quiet", "--bare", str(seed), str(self.tmp / "origin.git"))
+        git(self.tmp, "clone", "--quiet", "--branch", "main", str(self.tmp / "origin.git"), str(self.root))
+        self.seed = seed
+
+    def write(self, root, path, text, message=None):
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text, encoding="utf-8")
+        git(root, "add", "-A")
+        git(root, "commit", "--quiet", "-m", message or path)
+
+    def bom(self, root, release, api="1.0.0", left="1", right="1"):
+        (root / GOLDEN).parent.mkdir(parents=True, exist_ok=True)
+        (root / GOLDEN).write_text("bom-release: %s\n" % release, encoding="utf-8")
+        self.write(root, policy.BOM, BOM_FIXTURE.format(release=release, api=api, left=left, right=right), release)
+
+    def push(self, branch, release, **pins):
+        git(self.seed, "switch", "--quiet", branch)
+        self.bom(self.seed, release, **pins)
+        git(self.seed, "push", "--quiet", str(self.tmp / "origin.git"), branch)
+
+    def forward(self, *flags):
+        return subprocess.run(["bash", str(ROOT / ".github/scripts/forward_merge.sh"), "release/v0.14", "3", *flags],
+                              cwd=self.root, env=self.env, capture_output=True, text=True)
+
+    def read(self, path):
+        return (self.root / path).read_text(encoding="utf-8")
+
+    def origin(self, ref):
+        return git(self.tmp / "origin.git", "rev-parse", ref)
+
+    def test_it_keeps_mains_release_value_takes_the_branch_and_records_the_lineage(self):
+        main, line = self.origin("main"), self.origin("release/v0.14")
+        done = self.forward()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(git(self.root, "branch", "--show-current"), "forward/v0.14-3")
+        self.assertEqual(git(self.root, "log", "-1", "--format=%P %s"),
+                         "%s %s chore(release): merge release/v0.14 into main" % (main, line))
+        # main's release, the pin the branch moved, the fix; the golden made again from the merged BOM.
+        self.assertEqual(self.read(policy.BOM), BOM_FIXTURE.format(release="0.15.0-dev", api="1.0.1", left="1", right="1"))
+        self.assertEqual(self.read(GOLDEN), "bom-release: 0.15.0-dev\n")
+        self.assertEqual(self.read("fix.txt"), "fixed\n")
+        self.assertEqual(self.log.read_text(encoding="utf-8").splitlines(),
+                         ["test ./internal/platformlife -update", "test ./internal/platformlife"])
+        self.assertEqual(git(self.root, "status", "--porcelain", "--untracked-files=no"), "")
+        # Nothing left the checkout: main is where it was, no branch was pushed, no pull request opened.
+        self.assertEqual((self.origin("main"), git(self.tmp / "origin.git", "branch", "--list", "forward/*")), (main, ""))
+        self.assertIn("git push origin %s:refs/heads/main" % git(self.root, "rev-parse", "HEAD"), done.stdout)
+        # After the landing (a fast-forward of main to the merge commit) the branch holds nothing main lacks.
+        git(self.root, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+        git(self.root, "fetch", "--quiet", "origin")
+        self.assertEqual(git(self.root, "log", "--oneline", "origin/main..origin/release/v0.14"), "")
+        self.assertEqual(policy.lines_ahead(self.root), [])
+        again = self.forward()  # nothing to merge: no branch, no commit
+        self.assertEqual((again.returncode, again.stderr), (0, ""))
+        self.assertIn("nothing to merge", again.stdout)
+
+    def test_it_stops_on_a_pin_both_sides_moved_and_goes_on_after_a_resolution_by_hand(self):
+        self.push("release/v0.14", "0.14.1-dev", api="1.0.1", left="2")
+        self.push("main", "0.15.0-dev", right="2")
+        main, line = self.origin("main"), self.origin("release/v0.14")
+        stopped = self.forward()
+        self.assertEqual(stopped.returncode, 1)
+        self.assertIn("real conflict in deploy/platform/platform-bom.yaml (a pin both branches moved)", stopped.stderr)
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), main)  # no commit was made
+        text = self.read(policy.BOM)
+        self.assertIn("<<<<<<<", text)
+        self.assertEqual(text.count("release: 0.15.0-dev"), 1)  # the release line is no part of the conflict
+        self.assertFalse(self.log.exists(), "no golden is made from a conflicted BOM")
+        unresolved = self.forward("--continue")
+        self.assertEqual(unresolved.returncode, 1)
+        self.assertIn("is still unmerged", unresolved.stderr)
+        merged = BOM_FIXTURE.format(release="0.14.1-dev", api="1.0.1", left="2", right="2")  # a wrong release, too
+        (self.root / policy.BOM).write_text(merged, encoding="utf-8")
+        git(self.root, "add", policy.BOM)
+        done = self.forward("--continue")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(git(self.root, "log", "-1", "--format=%P"), "%s %s" % (main, line))
+        self.assertEqual(self.read(policy.BOM), merged.replace("0.14.1-dev", "0.15.0-dev"))
+        self.assertEqual(self.read(GOLDEN), "bom-release: 0.15.0-dev\n")
+
+    def test_it_stops_on_any_other_conflict_and_on_an_entry_a_release_already_listed(self):
+        git(self.seed, "switch", "--quiet", "main")
+        self.write(self.seed, "fix.txt", "another fix\n")
+        git(self.seed, "push", "--quiet", str(self.tmp / "origin.git"), "main")
+        stopped = self.forward()
+        self.assertEqual(stopped.returncode, 1)
+        self.assertIn("real conflicts: resolve them by hand", stopped.stderr)
+        self.assertTrue(stopped.stderr.rstrip().endswith("\nfix.txt"), stopped.stderr)
+        (self.root / "fix.txt").write_text("fixed\n", encoding="utf-8")
+        git(self.root, "add", "fix.txt")
+        # A fix of main picked into the branch and joined there, with no forward merge in between: the branch
+        # brings the released section, main still holds the fragment.
+        entry = "- **A fix.** One sentence.\n"
+        git(self.seed, "switch", "--quiet", "release/v0.14")
+        self.write(self.seed, "CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n\n## [0.14.1] - 2026-12-06\n\n"
+                   "### Fixed\n\n" + entry + "\n## [0.14.0] - 2026-12-04\n\n- old\n")
+        git(self.seed, "push", "--quiet", str(self.tmp / "origin.git"), "release/v0.14")
+        git(self.seed, "switch", "--quiet", "main")
+        self.write(self.seed, "docs/changelog.d/fix-picked.md", "### Fixed\n\n" + entry)
+        git(self.seed, "push", "--quiet", str(self.tmp / "origin.git"), "main")
+        git(self.root, "merge", "--abort")
+        git(self.root, "switch", "--quiet", "--detach", "origin/main")
+        git(self.root, "branch", "--quiet", "-D", "forward/v0.14-3")
+        (self.root / "fix.txt").write_text("another fix\n", encoding="utf-8")  # the first conflict again
+        stopped = self.forward()
+        (self.root / "fix.txt").write_text("fixed\n", encoding="utf-8")
+        git(self.root, "add", "fix.txt")
+        listed_twice = self.forward("--continue")
+        self.assertEqual(listed_twice.returncode, 1)
+        self.assertIn("a released section of CHANGELOG.md already holds its entry", listed_twice.stdout)
+        self.assertIn("'git rm' a fragment", listed_twice.stderr)
+        self.assertEqual(git(self.root, "rev-list", "--count", "HEAD"), git(self.root, "rev-list", "--count", "origin/main"))
+        git(self.root, "rm", "--quiet", "docs/changelog.d/fix-picked.md")
+        done = self.forward("--continue")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(git(self.root, "log", "-1", "--format=%P").split()), 2)
+
+    def test_only_the_flag_pushes_the_branch_and_opens_the_draft_and_main_is_never_pushed(self):
+        main = self.origin("main")
+        done = self.forward("--pr")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.origin("forward/v0.14-3"), git(self.root, "rev-parse", "HEAD"))
+        self.assertEqual(self.origin("main"), main)
+        opened = [line for line in self.log.read_text(encoding="utf-8").splitlines() if line.startswith("gh ")]
+        self.assertEqual(len(opened), 1, opened)
+        self.assertTrue(opened[0].startswith("gh pr create --draft --base main --head forward/v0.14-3 "), opened)
+        script = (ROOT / ".github/scripts/forward_merge.sh").read_text(encoding="utf-8")
+        code = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))
+        self.assertNotRegex(code, r"--force|\s-f\b|\+refs|push[^\n]*\bmain\b(?!\")", "no force flag, no push of main")
+        self.assertEqual(code.count("git push"), 2)  # the forward branch, and the landing command it only prints
+        for bad in (["release/v0.14"], ["main", "3"], ["release/v0.14", "x"], ["release/v0.14", "3", "--force"]):
+            self.assertEqual(subprocess.run(["bash", str(ROOT / ".github/scripts/forward_merge.sh"), *bad],
+                                            cwd=self.root, env=self.env, capture_output=True).returncode, 2, bad)
 
 
 class ReleasePolicyTests(unittest.TestCase):

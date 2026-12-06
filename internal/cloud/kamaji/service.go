@@ -718,6 +718,11 @@ func (s *Service) UnreadyReplicas(ctx context.Context, projectID, clusterID stri
 // was deleted. The chart renders one MachineDeployment per group and per image pin, <cluster>-<group>-<node>, so the
 // pin that leaves a kept group goes as well. Cluster API drains and deletes the machines of a deleted one.
 //
+// An object of a group the values still hold is not deleted before the group has its workers elsewhere
+// (dueMachineDeployments): an upgrade that moves a group to an image on other nodes would otherwise drain every worker
+// of the group at once, before one replacement exists. It is deleted by a later sync or read of the cluster
+// (pruneReplaced), once the replacements are ready. Nothing bounds that wait.
+//
 // The ClusterRole lets the account delete any MachineDeployment; what this may delete is held here: the namespace of
 // the cluster's project, the cluster-name and node-group labels compared again on each object, and only a name that
 // the Application's values, as they are now, do not render. Values that render none, or a group whose names cannot be
@@ -726,6 +731,20 @@ func (s *Service) UnreadyReplicas(ctx context.Context, projectID, clusterID stri
 //
 // A delete that fails does not stop the others: the names that went are returned with the errors of the rest, joined.
 func (s *Service) PruneMachineDeployments(ctx context.Context, projectID, clusterID string) ([]string, error) {
+	return s.pruneMachineDeployments(ctx, projectID, clusterID, false)
+}
+
+// pruneMachineDeployments is PruneMachineDeployments; replacedOnly leaves the objects of a group that left the values
+// to the node group edits and upgrades, as before (the later pass, pruneReplaced).
+func (s *Service) pruneMachineDeployments(ctx context.Context, projectID, clusterID string, replacedOnly bool) ([]string, error) {
+	ns := NamespaceFor(projectID)
+	// The objects are read before the values. A pass that is not a change of the cluster (pruneReplaced) can cross
+	// one: with the values read first, an object the sync controller made for newer values in between is not in the
+	// old ones, and would be deleted. Read in this order, the values are never older than the objects.
+	mds, err := s.api.ListMachineDeployments(ctx, ns, labelClusterName+"="+clusterID)
+	if err != nil {
+		return nil, err
+	}
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, clusterID)
 	if err != nil {
 		return nil, err
@@ -735,33 +754,9 @@ func (s *Service) PruneMachineDeployments(ctx context.Context, projectID, cluste
 		return nil, nil
 	}
 	values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
-	rendered := map[string]bool{}
-	for _, g := range GroupPlacements(values) {
-		nodes, ok := chartImageNodes(g.Image)
-		if g.Name == "" || !ok {
-			return nil, nil
-		}
-		for _, node := range nodes {
-			rendered[clusterID+"-"+g.Name+"-"+node] = true
-		}
-	}
-	if len(rendered) == 0 {
-		return nil, nil
-	}
-	ns := NamespaceFor(projectID)
-	mds, err := s.api.ListMachineDeployments(ctx, ns, labelClusterName+"="+clusterID)
-	if err != nil {
-		return nil, err
-	}
 	var gone []string
 	var errs []error
-	for _, md := range mds {
-		name := digStr(md, "metadata", "name")
-		// The labels are compared again: the selector is the API server's word, the delete below is ours.
-		if name == "" || rendered[name] || digStr(md, "metadata", "labels", labelClusterName) != clusterID ||
-			digStr(md, "metadata", "labels", labelNodeGroup) == "" || dig(md, "metadata", "deletionTimestamp") != nil {
-			continue
-		}
+	for _, name := range dueMachineDeployments(clusterID, values, mds, replacedOnly) {
 		if err := s.api.DeleteCR(ctx, capiGroup, capiVersion, "machinedeployments", ns, name); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", name, err))
 			continue
@@ -769,6 +764,84 @@ func (s *Service) PruneMachineDeployments(ctx context.Context, projectID, cluste
 		gone = append(gone, name)
 	}
 	return gone, errors.Join(errs...)
+}
+
+// dueMachineDeployments names the MachineDeployments of mds that values no longer render and that may be deleted now.
+//
+// One of a group that left the values is due at once (not for replacedOnly). One of a group the values still hold is
+// due only when the group's rendered MachineDeployments have as many ready replicas as the group's machineCount: the
+// group then has its count without this object's workers. A rendered object counts its status.readyReplicas up to
+// its spec.replicas, so the one worker more of a rolling replacement does not stand in for a node that has none yet,
+// and up to what the values place on its node (GroupPlacement.Baseline): right after an edit the object's spec is
+// still the older render, and a ready worker that the same edit takes away does not stand in for one that is not
+// made yet. One that does not exist yet, has no status or is being deleted counts 0.
+func dueMachineDeployments(clusterID string, values map[string]any, mds []map[string]any, replacedOnly bool) []string {
+	rendered := map[string]bool{}
+	share := map[string]int{} // a rendered name: the replicas the values place on its node
+	want := map[string]int{}
+	for _, g := range GroupPlacements(values) {
+		nodes, ok := chartImageNodes(g.Image)
+		if g.Name == "" || !ok {
+			return nil
+		}
+		want[g.Name] = g.Count
+		placed := g.Baseline()
+		for _, node := range nodes {
+			rendered[clusterID+"-"+g.Name+"-"+node] = true
+			share[clusterID+"-"+g.Name+"-"+node] = placed[node]
+		}
+	}
+	if len(rendered) == 0 {
+		return nil
+	}
+	// The labels are compared again: the selector is the API server's word, the delete is ours.
+	ours := func(md map[string]any) (name, group string, ok bool) {
+		name, group = digStr(md, "metadata", "name"), digStr(md, "metadata", "labels", labelNodeGroup)
+		return name, group, name != "" && group != "" && digStr(md, "metadata", "labels", labelClusterName) == clusterID &&
+			dig(md, "metadata", "deletionTimestamp") == nil
+	}
+	ready := map[string]int{}
+	for _, md := range mds {
+		if name, group, ok := ours(md); ok && rendered[name] {
+			asked, _ := intAt(md, "spec", "replicas")
+			have, _ := intAt(md, "status", "readyReplicas")
+			ready[group] += min(have, asked, share[name])
+		}
+	}
+	var due []string
+	for _, md := range mds {
+		name, group, ok := ours(md)
+		if !ok || rendered[name] {
+			continue
+		}
+		count, kept := want[group]
+		if (kept && ready[group] < count) || (!kept && replacedOnly) {
+			continue
+		}
+		due = append(due, name)
+	}
+	return due
+}
+
+// pruneReplaced is the later pass of PruneMachineDeployments, run for each cluster by the services sync and by the
+// read of a project's clusters (ClusterSyncProvider.List), with no request of the tenant: it deletes the
+// MachineDeployments of a kept node group that the values no longer render, once the group's workers on its other
+// nodes are ready. Without it they would stay, and be billed, until the cluster's next node group edit or upgrade.
+// app and mds are the pass's own reads and only say whether there is something to do; the delete reads again. Best
+// effort: what fails is logged and tried again by the next pass.
+func (s *Service) pruneReplaced(ctx context.Context, projectID, clusterID string, app map[string]any, mds []map[string]any) {
+	values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
+	if len(dueMachineDeployments(clusterID, values, mds, true)) == 0 {
+		return
+	}
+	gone, err := s.pruneMachineDeployments(ctx, projectID, clusterID, true)
+	if err != nil {
+		slog.Warn("kamaji: a MachineDeployment of a node group that has its workers on other nodes now was not deleted, its workers stay until the next sync or read of the cluster; on a 403 apply deploy/mgmt-cluster/rbac.yaml again or move the managed-services platform to proxcloud-platform chart 0.1.4 or later",
+			"cluster", clusterID, "deleted", gone, "err", err)
+	}
+	if len(gone) > 0 {
+		slog.Info("kamaji: deleted the MachineDeployments a node group no longer needs", "cluster", clusterID, "deleted", gone)
+	}
 }
 
 // chartImageNodes lists the nodes of an image string as the chart reads it, and reports whether the chart renders it:

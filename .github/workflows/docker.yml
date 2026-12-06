@@ -24,6 +24,11 @@ name: docker
 # GitHub's auto-generated commit list. Stable vX.Y.Z releases become latest;
 # vX.Y.Z-rc.N releases are explicitly prerelease/non-latest. Other tags fail closed.
 #
+# After the Release exists, the `release-issues` job comments on the issues the release fixes and, on a stable
+# release, closes them (.github/scripts/release_issue_comments.py; docs/ci-release.md, "What a release does to
+# issues"). It is the only job of this file with `issues: write`, and it comes after everything else: when it
+# fails, the run is red and the images, the chart and the Release stay as they are.
+#
 # On a `v*` tag the `bom-verify` job first asks where the tag sits (release_policy.py line): vX.Y.Z and vX.Y.Z-rc.N
 # are tagged on release/vX.Y, and the BOM of the tagged commit names the tag's version; a tag anywhere else builds
 # and publishes nothing. Then it runs .github/scripts/bom_verify.py --release: no image is built or
@@ -33,7 +38,7 @@ name: docker
 # test.yml was started by hand on the release line at the tagged commit, and while one of them is red and no triage
 # verdict names it (release_policy.py nightly).
 #
-# The required check is docker-gate: every job of this file, judged by ci_changes.py gate.
+# The required check is docker-gate: every job of this file but `release-issues`, judged by ci_changes.py gate.
 #
 # Auth is the built-in GITHUB_TOKEN (packages: write / contents: write) — no
 # external secrets.
@@ -181,10 +186,10 @@ jobs:
         # every sandbox node by node-setup's init container (SB5).
         include: ${{ fromJSON(needs.changes.outputs.images) }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Compute tag
         id: meta
@@ -212,7 +217,7 @@ jobs:
       # Built and loaded here, scanned with the gate of security-scan.yml, and only then pushed: the image pushed is
       # the one that passed the scan (the gate checks the scanned image ID).
       - name: Build
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
@@ -308,7 +313,7 @@ jobs:
       # The registry login comes after the gate: the build and the scan never see a registry credential.
       - name: Log in to ghcr.io
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -328,7 +333,7 @@ jobs:
     permissions:
       contents: write   # create the release
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Validate app release tag and compute policy
         id: policy
@@ -401,7 +406,8 @@ jobs:
             --verify-tag \
             "${release_flags[@]}"
 
-  # The required check. `needs` is every other job of this file (test_ci_gates.py fails when a job is missing): a
+  # The required check. `needs` is every other job of this file but `release-issues`, which comes after it
+  # (test_ci_gates.py fails when a job is missing): a
   # failed or cancelled job blocks; a skipped job passes only as "not applicable", when `changes` succeeded and did
   # not ask for it (ci_changes.py gate): `build` when this event has no image to build, `release` off a tag.
   docker-gate:
@@ -420,3 +426,26 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: python3 .github/scripts/ci_changes.py gate
+
+  # ---- tag v*: tell the issues which release holds their fix ------------------
+  # After the Release and after the gate, so nothing waits for it and nothing it does can change what was
+  # published: a failure here is a red run to look at, and the script run again by hand finishes the work
+  # (docs/ci-release.md, "What a release does to issues"). The token writes issues and nothing else.
+  release-issues:
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    needs: [release, docker-gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      # Full history and the tags: the script asks git for the previous release and for the commits since it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Comment on the issues this release fixes, and close them on a stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/release_issue_comments.py

@@ -477,6 +477,9 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
               f.write('body<<' + token + '\n' + body + '\n' + token + '\n')
           PYCODE
+          # The same text on the run's summary page: the comment job below is skipped for a pull request from a
+          # fork (its token cannot write), and this is where that contributor reads the result.
+          cat "$RUNNER_TEMP/security-comment.md" >> "$GITHUB_STEP_SUMMARY"
 
   comment:
     name: security-comment

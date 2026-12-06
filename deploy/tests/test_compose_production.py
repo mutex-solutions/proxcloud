@@ -458,6 +458,9 @@ class ScriptDryRunTests(unittest.TestCase):
             self.assertNotIn("labels", traefik)
         for name in ("api", "web", "admin", "seed"):
             self.assertTrue(services[name]["image"].endswith(":" + values["PROXCLOUD_VERSION"]))
+        # The API does not wait for a healthy Keycloak (it asks again by itself): with that wait a
+        # plain "up -d" while Keycloak is unhealthy leaves every replaced container not started.
+        self.assertEqual(services["api"]["depends_on"]["keycloak"]["condition"], "service_started")
         api = services["api"]["environment"]
         self.assertEqual(api["PROXCLOUD_SELF_UI_BASE_URL"], "https://app.cloud.example.com")
         self.assertEqual(api["AUTH_MAIN_OAUTH2_ISSUER_URI"], "https://id.cloud.example.com/realms/clients")

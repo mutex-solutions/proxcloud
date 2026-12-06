@@ -23,6 +23,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/templateupdates"
+	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
 // JobStore is the part of *durablejobs.Store the runner uses.
@@ -69,6 +70,8 @@ const (
 type Runner struct {
 	Jobs  JobStore
 	State RunState
+	// CertificateKeys open the operator's stored certificates (certificate.go); nil: tls.mode secret stops the run.
+	CertificateKeys *textcrypt.BlobKeys
 	// Provider loads the installation's Proxmox provider, decrypted (nil when it no longer exists).
 	Provider func(ctx context.Context, id string) (*externalservice.ExternalService, error)
 	// Preflight runs the read-only checks of POST …/preflight on an installation (stage 1).

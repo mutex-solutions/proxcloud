@@ -25,8 +25,8 @@
   the cluster's name label and a node group label, and a name the values do not render, and deletes nothing when the
   values render no MachineDeployment or hold an image entry the chart refuses. The removed group's machine and
   bootstrap templates and its MachineHealthCheck stay until the cluster is deleted. An upgrade that moves a group
-  to an image on other nodes drains the workers on the old nodes at once, before their replacements are ready; the
-  MCP tool `upgrade_kubernetes_cluster` says so and is annotated destructive, as `set_kubernetes_node_groups` is.
+  to an image on other nodes drains the workers on the old nodes once their replacements are ready (its own entry);
+  the MCP tool `upgrade_kubernetes_cluster` says so and is annotated destructive, as `set_kubernetes_node_groups` is.
   Known limit: a change of the same cluster that crosses a node group removal can put the group back, and its
   workers are then made again (`docs/managed-k8s.md`, "A node group that is removed"). Checked by tests against the
   chart's own render and through the route; not run on a lab.

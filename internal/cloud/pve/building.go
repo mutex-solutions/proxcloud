@@ -46,8 +46,8 @@ func newRebuildDonorName(now time.Time, serverID string) string {
 	return imageBuildPrefix + "rebuild-" + strconv.FormatInt(now.Unix(), 10) + "-" + serverID
 }
 
-// ErrBuilding is ResolveVM refusing a VM whose create has not finished. It wraps ErrNotInProject: to a tenant the
-// server does not exist yet.
+// ErrBuilding is ResolveVM refusing a VM whose create has not finished. It wraps ErrNotInProject: it is nobody's
+// server yet. The API tells the two apart, and answers this one as "still being created, try again".
 var ErrBuilding = fmt.Errorf("%w: its create has not finished", ErrNotInProject)
 
 // buildingGrace is the age past which a VM with a build name is a leftover: no create runs longer than

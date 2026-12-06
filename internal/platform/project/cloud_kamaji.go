@@ -137,6 +137,8 @@ func (h *Handler) kamajiDelete(ctx context.Context, es *externalservice.External
 // the new values no longer render are deleted here, because nothing else deletes them (kamaji.PruneMachineDeployments).
 // It never fails the action: the values are changed already, and the next node group change or upgrade of the cluster
 // deletes what this one could not. A management cluster whose ClusterRole is older than this delete answers 403.
+// The object of a group the values still hold is left until the group's workers on its other nodes are ready; the
+// services sync and a read of the project's clusters delete it then (kamaji.ClusterSyncProvider.List).
 func kamajiPruneMachineDeployments(ctx context.Context, ks *kamaji.Service, projectID, clusterID string) {
 	gone, err := ks.PruneMachineDeployments(context.WithoutCancel(ctx), projectID, clusterID)
 	if err != nil {

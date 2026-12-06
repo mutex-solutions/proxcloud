@@ -746,10 +746,14 @@ func storedPromURL(metricsCfg pgdoc.M) string {
 // (PlatformFunctionWakeToken): it mints it once and replaces it on an apply started with rotateFunctionWakeToken.
 // A token written by hand would let a proxy that holds it report and so open the functions gate on a sandbox chart
 // that has no function objects. Any value is refused, blank too: there is nothing an operator may do with this key.
+// The same holds for secret.functionPublicWakeToken, the public proxy's bearer, which only a platform run mints.
 func platformOnlySecretErr(secret any) *httpx.HTTPError {
 	if s, _ := secret.(map[string]any); s != nil {
 		if _, ok := s["functionWakeToken"]; ok {
 			return httpx.BadRequest("secret.functionWakeToken is stored only by a platform run, which mints it once; to replace it, start an apply with rotateFunctionWakeToken")
+		}
+		if _, ok := s["functionPublicWakeToken"]; ok {
+			return httpx.BadRequest("secret.functionPublicWakeToken is stored only by a platform run, which mints it")
 		}
 	}
 	return nil
@@ -820,6 +824,13 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 	if next, ok := functionsBlock(doc); ok && h.lowerFunctionFloors != nil {
 		if err := h.lowerFunctionFloors(r.Context(), id, wasFunctions, next); err != nil {
 			slog.Warn("sandbox provider: stamp the lowered floor of its functions", "service", id, "err", err)
+		}
+	}
+	// What the save takes away of public endpoints (the block, a project off its list, the provider DISABLED) stops
+	// now; a cluster that cannot be reached is left to the deploy sync of the next minute.
+	if _, ok := functionsBlock(doc); ok && h.syncFunctionMarks != nil {
+		if err := h.syncFunctionMarks(r.Context(), id); err != nil {
+			slog.Warn("sandbox provider: the public marks of its functions", "service", id, "err", err)
 		}
 	}
 	// TODO(audit): CONFIGURE/UPDATE PLATFORM audit event {setting:...}

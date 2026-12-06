@@ -286,6 +286,45 @@ func (s *Service) SetSuspended(ctx context.Context, projectID, id string, suspen
 	return notFound(err)
 }
 
+// SetExposure writes the function's mark (e nil: takes it away) in one merge patch: the label and the annotations on
+// the Deployment, which decide serving at once, and the label on the pod template, which the function's own rolling
+// update (one surge instance, none unavailable) carries to its pods: nothing rolls at zero instances, and no
+// deployment is recorded. Like SetSuspended it needs no snapshot, and an Apply without the mark does not remove one
+// set here (another field owner): taking it away is always this call.
+func (s *Service) SetExposure(ctx context.Context, projectID, id string, e *Exposure) error {
+	if _, err := s.get(ctx, projectID, id); err != nil {
+		return err
+	}
+	var label, rate, auth any // nil removes the key (merge patch)
+	if e != nil {
+		label, rate = ExposurePublic, e.RateLimit
+		if e.AuthSHA256 != "" {
+			auth = e.AuthSHA256
+		}
+	}
+	_, err := s.api.MergePatchCR(ctx, depGroup, depVersion, depPlural, NamespaceFor(projectID), id, map[string]any{
+		"metadata": map[string]any{
+			"labels":      map[string]any{LabelExposure: label},
+			"annotations": map[string]any{AnnotationRateLimit: rate, AnnotationAuth: auth},
+		},
+		"spec": map[string]any{"template": map[string]any{"metadata": map[string]any{"labels": map[string]any{LabelExposure: label}}}},
+	})
+	return notFound(err)
+}
+
+// mark is what a Deployment carries of the public mark, as written: the label on it and on its pod template, and
+// the two annotations.
+type mark struct{ label, pod, rate, auth string }
+
+func markOf(dep map[string]any) mark {
+	return mark{
+		label: digStr(dep, "metadata", "labels", LabelExposure),
+		pod:   digStr(dep, "spec", "template", "metadata", "labels", LabelExposure),
+		rate:  digStr(dep, "metadata", "annotations", AnnotationRateLimit),
+		auth:  digStr(dep, "metadata", "annotations", AnnotationAuth),
+	}
+}
+
 // Status is a function's Deployment as observed on the cluster.
 type Status struct {
 	Desired int // spec.replicas
@@ -520,6 +559,16 @@ func (s *Service) List(ctx context.Context, projectID string) (map[string]Status
 type Deployed struct {
 	ProjectID string
 	Status
+	mark mark
+}
+
+// Marked reports whether the Deployment carries exactly the mark e (nil: no part of one), on itself and on its pod
+// template.
+func (d Deployed) Marked(e *Exposure) bool {
+	if e == nil {
+		return d.mark == mark{}
+	}
+	return d.mark == mark{label: ExposurePublic, pod: ExposurePublic, rate: e.RateLimit, auth: e.AuthSHA256}
 }
 
 // ListAll returns every function Deployment of this service on the cluster, by function id: what
@@ -556,7 +605,7 @@ func (s *Service) ListAll(ctx context.Context) (map[string]Deployed, error) {
 	for _, it := range items {
 		id, project := digStr(it, "metadata", "name"), digStr(it, "metadata", "labels", sandbox.LabelProject)
 		if ValidID(id) && digStr(it, "metadata", "namespace") == NamespaceFor(project) && s.owns(it, project) && dig(it, "metadata", "deletionTimestamp") == nil {
-			out[id] = Deployed{ProjectID: project, Status: statusOf(it)}
+			out[id] = Deployed{ProjectID: project, Status: statusOf(it), mark: markOf(it)}
 		}
 	}
 	return out, nil

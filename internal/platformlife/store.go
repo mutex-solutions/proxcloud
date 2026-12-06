@@ -48,6 +48,8 @@ type Secrets struct {
 	K3sToken       string          `json:"k3sToken,omitempty"`
 	SeedKubeconfig *SeedKubeconfig `json:"seedKubeconfig,omitempty"`
 	BootstrapToken string          `json:"bootstrapToken,omitempty"` // wiped once the seed's identity is stored
+	// Certificates are the operator's own certificates by use (certificate.go), each sealed with the portal's blob key.
+	Certificates map[string]*OperatorCertificate `json:"certificates,omitempty"`
 	// EnrolledAt is the time (of the node's clock) the last stored enrollment line was printed: a line that is not
 	// newer is a replay and is refused (SaveEnrollment). 0 = no line was stored.
 	EnrolledAt int64     `json:"enrolledAt,omitempty"`
@@ -71,6 +73,8 @@ type SeedKubeconfig struct {
 type Store struct {
 	DB  *pgdoc.DB
 	enc *textcrypt.Encryptor
+	// Keys seal the operator's certificates (SaveCertificate); nil: none is stored.
+	Keys *textcrypt.BlobKeys
 }
 
 // NewStore returns a store sealing secrets with enc (the shared data key, as cephcred).
@@ -247,6 +251,40 @@ func (s *Store) saveCredentials(ctx context.Context, id string, capi, csi *Token
 		if csi != nil {
 			sec.CSI = csi
 		}
+		sec.UpdatedAt = time.Now().UTC()
+		return s.secrets().Upsert(ctx, id, s.seal(*sec, s.enc.Encrypt))
+	})
+}
+
+// SaveCertificate checks an upload for the installation's use (SealCertificate) and stores it in place of the one
+// stored for that use. A refused upload is a *CertificateRefused and changes nothing. A run that is going on keeps the
+// certificate it wrote: the next apply writes this one.
+func (s *Store) SaveCertificate(ctx context.Context, id, use, domain, chainPEM, keyPEM, by string) (*OperatorCertificate, error) {
+	if s.Keys == nil || !s.enc.HasKey() {
+		return nil, ErrNoCertificateKey
+	}
+	c, err := SealCertificate(s.Keys, id, use, domain, chainPEM, keyPEM, time.Now())
+	if errors.Is(err, textcrypt.ErrBlobKey) {
+		return nil, ErrNoCertificateKey
+	} else if err != nil {
+		return nil, err
+	}
+	c.UploadedBy = by
+	return c, s.DB.WithTx(ctx, func(ctx context.Context) error {
+		if err := s.DB.LockXact(ctx, "platform-run:"+id); err != nil {
+			return err
+		}
+		sec, err := s.Secrets(ctx, id)
+		if err != nil {
+			return err
+		}
+		if sec == nil {
+			sec = &Secrets{ID: id}
+		}
+		if sec.Certificates == nil {
+			sec.Certificates = map[string]*OperatorCertificate{}
+		}
+		sec.Certificates[use] = c
 		sec.UpdatedAt = time.Now().UTC()
 		return s.secrets().Upsert(ctx, id, s.seal(*sec, s.enc.Encrypt))
 	})

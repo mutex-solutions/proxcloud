@@ -16,7 +16,7 @@ func TestFunctionsConfig(t *testing.T) {
 	got := Config{}.WithDefaults().Functions
 	want := FunctionsConfig{IdleSeconds: 300, MinIdleSeconds: 60, MaxIdleSeconds: 3600, MaxCPUMillis: 2000, MaxMemoryMi: 4096, MaxFunctions: 20, MaxInstances: 5,
 		ProjectQuota: FunctionQuota{Functions: 20, VCPUs: 8, RAMMb: 16384}}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("defaults: %+v", got)
 	}
 	set := FunctionsConfig{Enabled: true, MinInstances: 1, MaxMinInstances: 1, IdleSeconds: 120, MaxInstances: 3, ProjectQuota: FunctionQuota{Functions: 2}}.WithDefaults()
@@ -28,7 +28,7 @@ func TestFunctionsConfig(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"enabled":true,"idleSeconds":90,"minIdleSeconds":60,"maxIdleSeconds":600,"maxCpuMillis":1000,"maxMemoryMi":1024,"maxFunctions":5,"maxInstances":2,"projectQuota":{"functions":3,"vcpus":2,"ramMb":2048}}`), &doc); err != nil {
 		t.Fatal(err)
 	}
-	if doc != (FunctionsConfig{Enabled: true, IdleSeconds: 90, MinIdleSeconds: 60, MaxIdleSeconds: 600, MaxCPUMillis: 1000, MaxMemoryMi: 1024, MaxFunctions: 5, MaxInstances: 2, ProjectQuota: FunctionQuota{Functions: 3, VCPUs: 2, RAMMb: 2048}}) {
+	if !reflect.DeepEqual(doc, FunctionsConfig{Enabled: true, IdleSeconds: 90, MinIdleSeconds: 60, MaxIdleSeconds: 600, MaxCPUMillis: 1000, MaxMemoryMi: 1024, MaxFunctions: 5, MaxInstances: 2, ProjectQuota: FunctionQuota{Functions: 3, VCPUs: 2, RAMMb: 2048}}) {
 		t.Fatalf("decoded: %+v", doc)
 	}
 
@@ -153,5 +153,41 @@ func TestSandboxListsNeverReadAFunctionNamespace(t *testing.T) {
 	}
 	if live, err := plain.live(ctx, "p1"); err != nil || len(live) != 0 {
 		t.Errorf("the project's sandboxes on a cluster of its own: %v %v", live, err)
+	}
+}
+
+// The public block: off allows nothing; on, a project is allowed only by its id (there is no entry for every
+// project), and a block that is not valid allows nothing either. An unset rate limit is the default one; a negative
+// one is refused, and so is a block that is not valid while it is off.
+func TestFunctionsPublic(t *testing.T) {
+	var doc FunctionsConfig
+	if err := json.Unmarshal([]byte(`{"enabled":true,"public":{"enabled":true,"allowedProjects":["p1"],"rateLimit":{"rps":5}}}`), &doc); err != nil {
+		t.Fatal(err)
+	}
+	p := doc.Public
+	if !p.Allows("p1") || p.Allows("p2") || p.Allows("") || p.WithDefaults().RateLimit != (RateLimit{RPS: 5, Burst: 40}) {
+		t.Fatalf("decoded block: %+v", p)
+	}
+	if (FunctionsPublic{}).WithDefaults().RateLimit != DefaultPublicRateLimit {
+		t.Error("an unset rate limit is not the default")
+	}
+	off := p
+	off.Enabled = false
+	if off.Allows("p1") || off.Validate() != nil {
+		t.Error("a valid block that is off allows a project, or is refused")
+	}
+	for _, bad := range []FunctionsPublic{
+		{Enabled: true, AllowedProjects: []string{"p1", "*"}},
+		{Enabled: true, AllowedProjects: []string{"all", "p1"}},
+		{Enabled: true, AllowedProjects: []string{"p1", " "}},
+		{Enabled: true, AllowedProjects: []string{"p1"}, RateLimit: RateLimit{RPS: MaxPublicRate + 1}},
+		{Enabled: true, AllowedProjects: []string{"p1"}, RateLimit: RateLimit{RPS: -1, Burst: 5}},
+		{Enabled: true, AllowedProjects: []string{"p1"}, RateLimit: RateLimit{Burst: -1}},
+		{AllowedProjects: []string{"*"}},
+		{AllowedProjects: []string{"p1"}, RateLimit: RateLimit{RPS: -1}},
+	} {
+		if bad.Validate() == nil || bad.Allows("p1") {
+			t.Errorf("%+v: valid, or allows p1", bad)
+		}
 	}
 }

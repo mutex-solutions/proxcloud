@@ -214,6 +214,32 @@ in `web/`.
    Into a release branch the author never merges
    ([Release branches](#release-branches)).
 
+### Pull requests from a fork
+
+If you are not a member of the organisation, work in a fork: fork the repository, make a
+branch from `main`, push it to your fork and open the pull request against `main` here.
+The steps above apply as they are. What is different:
+
+- **A maintainer starts the checks.** No workflow runs until a maintainer has read the
+  diff and approved the run, and that is asked again after every push. Expect a wait,
+  not a failure. A run that waits more than 30 days expires.
+- **The checks run without rights.** GitHub gives a pull request from a fork a read-only
+  token and no secret, on GitHub-hosted runners. That is enough: the required checks
+  (`security-gate`, and `test-gate` and `docker-gate` where they are required) can be
+  green for you. Images are built and scanned, never pushed.
+- **Not held against you:** there is no security-scan comment on your pull request (the
+  comment needs a token that can write); the same summary is on the run's page, job
+  `security-summary`. The `disarm` check may turn red after a new commit if a maintainer
+  had already armed the merge; the maintainer arms it again. A registry or download that
+  refuses an anonymous request is ours to look at, not yours to fix.
+- **Still yours:** the change log fragment of step 4, and the tests.
+- **Leave `.github/` alone** unless the change is about CI. A pull request from a fork
+  that changes a workflow's runner, triggers, permissions or environment is not run; a
+  maintainer carries such a change in a pull request of his own.
+
+The maintainers' side, with the reasons:
+[Pull requests from outside the organisation](docs/ci-release.md#pull-requests-from-outside-the-organisation).
+
 ### Release branches
 
 From `v0.14` on, each minor release has a branch, `release/vX.Y`. Every tag of that
@@ -286,8 +312,9 @@ minor (`vX.Y.0-rc.N`, `vX.Y.0`, `vX.Y.1`, ...) is on it. The current one is
   maintainer does.
 - **Issues stay open at the merge.** A merge into a branch that is not the default
   branch closes no issue, whatever the pull request says, and nobody closes one by hand
-  at the merge: an issue is closed by the release that ships its fix, with a comment
-  that names that release.
+  at the merge: an issue is closed by the stable release that ships its fix, with a
+  comment that names that release. A release candidate that holds the fix only comments
+  ([what a release does to issues](docs/ci-release.md#what-a-release-does-to-issues)).
 - **How the fix reaches `main`.** By the forward merge, not by a second pull request:
   the release chain (the procedure that also cuts the tags) merges the release branch
   into `main` as a real merge commit, never a squash, the same day a fix lands and
@@ -306,3 +333,8 @@ minor (`vX.Y.0-rc.N`, `vX.Y.0`, `vX.Y.1`, ...) is on it. The current one is
 Use the [issue templates](.github/ISSUE_TEMPLATE). For anything security-related,
 please follow [`SECURITY.md`](SECURITY.md): a minimal public contact request is
 allowed, but never put the full report, exploit steps or sensitive data in an issue.
+
+An issue is answered by the release that ships its fix: a pull request that says
+`Closes #n` gets it a comment that names the release, and the stable release closes it
+(`Refs #n` only comments; see
+[what a release does to issues](docs/ci-release.md#what-a-release-does-to-issues)).

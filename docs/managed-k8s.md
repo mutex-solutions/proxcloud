@@ -182,7 +182,9 @@ sequenceDiagram
   the project's namespace and to the cluster-name and node-group labels.
 - **Sync** (`syncjob.syncKamajiService`, every 15 minutes) reconciles the
   project's `KUBERNETES_CLUSTER` rows from Applications labeled with the project
-  id, enriched from the TenantControlPlane and MachineDeployments.
+  id, enriched from the TenantControlPlane and MachineDeployments. The same pass,
+  and a read of the project's clusters, deletes the MachineDeployment a kept node
+  group no longer needs ([a node group that is removed](#a-node-group-that-is-removed)).
 - **Post-create changes** (k8s upgrade, node groups, OIDC, add-ons, kubeconfig
   rotation, platform update) all mutate the stored desired spec and re-apply the
   whole Application. Every cluster pins the chart version it was created with;
@@ -394,7 +396,10 @@ compares `ready_replicas` with `count` and waits for `progress` to go. A scale-d
 still there, and their server rows go at a later sync of the Proxmox provider, once the VMs are gone. A removed
 group leaves the row at once as well. From v0.14.1 the portal deletes its MachineDeployments after the values change
 ([a node group that is removed](#a-node-group-that-is-removed)); up to v0.14.0 nothing deleted them, and the group's
-workers stayed.
+workers stayed. While a group moves to other Proxmox nodes (an upgrade or an edit that puts it on an image those
+nodes hold), its old workers stay until the new ones are ready, and the group's `replicas` and `ready_replicas`
+count both: they can read up to twice the `count`, and `replicas` equals `count` again once the old workers are
+gone.
 
 **READY after a change of a node group.** On a production site (2026-11-18) the row read PROGRESSING for 1 min 46 s
 to 2 min 21 s after a node group had settled (ready = count, no `progress`), three times out of three. The portal
@@ -546,7 +551,7 @@ machine that did not join, and **Replace** per machine ([A worker that does not 
 
 **RBAC.** The sync needs `get` and `list` on `machines.cluster.x-k8s.io` and on `proxmoxmachines` and
 `proxmoxclusters.infrastructure.cluster.x-k8s.io`. `deploy/mgmt-cluster/rbac.yaml` and chart `proxcloud-platform`
-0.1.2 and later grant them (the platform BOM pins 0.1.3, so a new managed-services install has them). On an install with the older ClusterRole nothing breaks: the sync leaves `progress` and `attention`
+0.1.2 and later grant them (the platform BOM pins 0.1.4, so a new managed-services install has them). On an install with the older ClusterRole nothing breaks: the sync leaves `progress` and `attention`
 out (a 403 or 404 on the read), and the Machines dialog answers "The ProxCloud service account cannot read Machines:
 re-apply deploy/mgmt-cluster/rbac.yaml". That advice holds on an installer-built site; on a managed-services platform
 installed from an earlier BOM the `platform` Application reverts a hand-applied ClusterRole (self-heal), and the access
@@ -555,7 +560,7 @@ keeps its last state instead of losing the flag.
 
 Replacing a machine needs `delete` on `machines.cluster.x-k8s.io`, and the Machines view reads
 `machinehealthchecks.cluster.x-k8s.io` (`get`, `list`). `deploy/mgmt-cluster/rbac.yaml` and chart
-`proxcloud-platform` 0.1.3 grant both. Chart 0.1.3 is published and the platform BOM pins it: a managed-services
+`proxcloud-platform` 0.1.3 and later grant both. The platform BOM pins 0.1.4: a managed-services
 platform installed from this release has both. **A platform on an earlier BOM (0.8.x) keeps chart 0.1.2** until it is
 upgraded to this release's BOM ([managed-services.md](managed-services.md#upgrade-between-boms)): it has neither, the
 replace action answers `502` there, and the
@@ -586,18 +591,52 @@ From v0.14.1 the portal deletes these objects itself, after the values change of
 (`kamaji.Service.PruneMachineDeployments`): every MachineDeployment of the cluster whose name the cluster's values,
 as they are then, do not render. Cluster API drains and deletes its machines; a worker stays in the server list, and
 is billed, until its VM is gone. The sweep also takes what an earlier removal left behind, so the first node group
-edit or upgrade of a cluster after the upgrade removes the workers of the groups removed before it. Where an upgrade
-moves a group off a node, the workers on that node are drained at once, while the ones that replace them on the other
-nodes are still being made: for a short time the group has fewer nodes, and none when the new image is on none of the
-nodes the group was on. Room for the replacements is checked before the values change only on a cluster whose chart
-places its workers (0.1.13 or later, [placement](#9-how-a-cluster-lands-on-proxmox)). On an older chart nothing checks
-it, as for every change of such a cluster: the old workers go, and the new ones come when the node has room.
+edit or upgrade of a cluster after the upgrade removes the workers of the groups removed before it.
 
-The delete runs before the action's answer, so a slow management cluster delays the answer, and the answer does not
-depend on it: when a delete fails, the answer is the same, the other MachineDeployments that are due are still
-deleted, the API log has a warning with the cluster's id, and the next node group edit or upgrade of that cluster
-tries again. Not deleted with the MachineDeployment: the removed group's machine and bootstrap templates and its
-MachineHealthCheck, which select nothing and go with the cluster.
+**A group that stays and moves to other nodes keeps its old workers until the new ones are ready.** When an upgrade
+or an edit takes a node out of a kept group's image, the MachineDeployment on that node is no longer rendered either,
+but the group is still in the values. It is deleted only when the group's rendered MachineDeployments together have
+as many ready replicas as the group's `count`. That is `status.readyReplicas`, each object counted up to its own
+`spec.replicas`, so the one worker more of a rolling replacement on one node does not stand in for a node that has
+none yet, and up to what the values place on its node (the group's `machinePlacement`, else the chart's even split):
+right after an edit an object still asks for what the older values gave it, and a ready worker that the same edit
+takes away (a scale-down together with the move) does not stand in for one that is not made yet. An object that is
+not made yet, has no status or is being deleted counts 0. Until then the old workers stay Ready and serve, on the
+version they had. So the group never has fewer ready workers than its `count` because of this delete, also when the
+new image is on none of the nodes the group was on, and also on a cluster whose chart does not check room for the
+replacements (before 0.1.13, [placement](#9-how-a-cluster-lands-on-proxmox)).
+
+The object is then deleted with no request of the tenant, by the next pass that reads the cluster: the services sync
+(every 15 minutes), or any list of the project's clusters or read of one cluster, which run the same read
+(`kamaji.ClusterSyncProvider.List`). Such a pass deletes only the object of a group that is still in the values;
+what a removed group left behind stays the node group edits' and the upgrades' to delete. It reads the cluster's
+MachineDeployments and then its values again before it deletes, so a node group edit that crosses it is not undone
+by an older read. A delete that fails there is logged (`kamaji: a MachineDeployment of a node group that has its
+workers on other nodes now was not deleted`) and tried again by the next pass.
+
+What follows from keeping the old workers:
+
+- **Nothing bounds the wait.** When the replacements never become ready (no room on the new nodes, an image that
+  does not boot, a worker that does not join), the old workers stay, serve and are billed until someone acts: the
+  group's `progress` names what a new machine waits for once that machine exists, and [a worker that does not
+  join](#a-worker-that-does-not-join) or one more edit is the way on. While no new machine exists at all (the sync
+  controller has not applied the values), the group has no `progress`: every machine it has is ready, and its
+  `replicas` equals `count`, because only the old MachineDeployments exist. The cluster's row shows nothing then:
+  only a look at the MachineDeployments shows that the move is not done. `replicas` above `count` comes later, when
+  new workers exist beside the old ones. The portal does not give up for the tenant.
+- **Old and new workers exist together for a time**, and each is a server of the project and billed while its VM
+  exists: a group of `count` workers holds up to twice that until the old ones are drained. The project's usage
+  counts them all ([quota](#4-billing)): no request is refused for it at the move, another create in the project can
+  answer 409 meanwhile, and the project can stand over a limit until the old workers are gone.
+- **A MachineDeployment that a v0.14.0 upgrade or edit left on a node its group no longer uses** is deleted by the
+  first sync or read after the upgrade to v0.14.1, when the group has its `count` ready on its other nodes: its
+  workers are drained then, with no request.
+
+The delete at an edit or an upgrade runs before the action's answer, so a slow management cluster delays the answer,
+and the answer does not depend on it: when a delete fails, the answer is the same, the other MachineDeployments that
+are due are still deleted, the API log has a warning with the cluster's id, and the next node group edit or upgrade
+of that cluster tries again. Not deleted with the MachineDeployment: the removed group's machine and bootstrap
+templates and its MachineHealthCheck, which select nothing and go with the cluster.
 
 **Two changes of one cluster that cross.** Every change of a cluster reads its Application and writes all of it back,
 without checking that it changed in between; only node group edits and upgrades wait for each other. A change that
@@ -605,10 +644,16 @@ read the values before a node group was removed, and writes after the delete, pu
 Up to v0.14.0 that lost the removal and touched no worker. From v0.14.1 the group's MachineDeployment is deleted by
 then: its workers are drained, and the values render the group again, so new workers are due in their place. The
 window is the time between the other change's read and its write. The crossing was seen in a test with the write
-held; what follows it was not run on a lab. Not fixed in v0.14.1.
+held; what follows it was not run on a lab. Not fixed in v0.14.1. The sync's and the read's delete of a kept group's
+old object takes no lock either: an edit that puts the group back on the old node between that pass's read of the
+values and its delete (one call to the management cluster apart) loses the old node's workers, and the sync
+controller makes the object again.
 
 **RBAC.** The delete needs `delete` on `machinedeployments.cluster.x-k8s.io`. `deploy/mgmt-cluster/rbac.yaml` and
-chart `proxcloud-platform` 0.1.4 grant it; apply the file again on an installer-built site. On a management cluster
+chart `proxcloud-platform` 0.1.4 grant it; apply the file again on an installer-built site. The platform BOM pins
+0.1.4 from v0.14.1: a managed-services platform installed from that release has the rule, and one installed earlier
+gets it with the upgrade to that release's BOM ([managed-services.md](managed-services.md#upgrade-between-boms)), whose
+plan has the chart's three rows (`capi`, `capi-tenant`, `platform`) and replaces no machine. On a management cluster
 whose ClusterRole is older, the delete answers 403 and a removed group keeps its workers, as before v0.14.1. **The
 grant is cluster-wide**, like the one on Machines: the ClusterRole lets the portal's service account delete any
 MachineDeployment in any namespace of the management cluster. Only the portal's code confines it: the Application
@@ -616,8 +661,11 @@ must carry this provider's label and the project's, and is not being deleted; th
 namespace and carries that cluster's name label and a node group label; its name is one the values do not render;
 and nothing is deleted when the values render no MachineDeployment or hold a group with an image entry that is not
 `<node>=<vmid>` (the chart renders nothing for such values, so nothing would replace the object).
-`TestPruneMachineDeployments` holds these against the chart's own render, and
-`TestNodeGroupEditDeletesTheMachineDeploymentsItNoLongerRenders` through the route. Not run on a lab yet.
+`TestPruneMachineDeployments` holds these against the chart's own render,
+`TestPruneKeepsAKeptGroupsMachineDeploymentUntilItsWorkersAreReplaced` the rule for a kept group, and
+`TestNodeGroupEditDeletesTheMachineDeploymentsItNoLongerRenders` both through the route, the sync and the read. The
+later pass needs no rule of its own: it reads with `get` and `list` and deletes with the same `delete`. Not run on a
+lab yet.
 
 ## 4. Billing
 
@@ -663,7 +711,7 @@ What the create path resolves (`internal/platform/project/cloud_kamaji_create.go
 | Workers' pool | the project's pool | they sync and bill as servers of their flavor (`fl-`, `sp-` tags) |
 | Version | the customer's pick, a key of `config.cluster.versions` | a provider with no version (how managed services registers it, before a node image is published) refuses every create: `400 cluster: this provider offers no Kubernetes version yet…`, before addresses are reserved or tokens minted. An `UPGRADE` to a version that is not a key of `config.cluster.versions` answers `400 version is not offered by this provider`, on a provider with no version too, and changes nothing |
 | Network | the customer's pick, one of the project's networks | the zone must have no DHCP server (EVPN, VLAN, or a `simple` zone without one). ProxCloud creates a `simple` zone with DHCP unless its config says `"dhcp": false` ([managed-services.md](managed-services.md#2-prerequisites)), so on a Proxmox provider whose default zone is a zone with DHCP a create answers `400 Worker nodes need a network without DHCP (an EVPN or VLAN zone, or a simple zone without a DHCP server)`; the managed-services Check reads the zone in Proxmox and warns about it (`tenant-network`). With shared workers (`cluster.shared`) no tenant network is used and this row does not apply |
-| Quota | the project's limits, like servers | every worker counts against `servers`, `vcpus`, `ramMb` and `diskGb`; a create or node group edit over them answers 409 and takes nothing. A node group edit asks for the new groups less the workers the cluster holds as servers at that moment (the servers named `<cluster id>-…` that do not carry the portal's creation stamp `pc-c-<unix>`, and their root disks, as the project's usage counts them), and never for less than the new groups less the replicas the cluster last reported. An edit to no more workers than the count of the node groups on the cluster's row, than the cluster holds as servers and than the replicas it last reported asks for nothing, over a limit too. The servers and the replicas both hold workers that are leaving: the one worker more of a rolling replacement (after an upgrade, for example), the old workers of a node group next to its new ones while it moves to another Proxmox node, and the workers of a scale-down that are not gone yet. Those make no room: an edit to more workers than the node groups' count, and no more than the cluster holds as servers and last reported as replicas, is counted as what the project holds once the edit has settled (its usage less the cluster's workers, plus the new groups), each worker once, and answers 409 when that is over a limit. That refusal leaves the workers over the node groups' count out of `in use`, so the number is lower than the one `quota-usage` shows at that moment: with a limit of 3 servers and a group of 3 that is replacing a worker (4 servers), an edit to 4 answers `Quota exceeded for servers: 3 in use, 1 requested, limit 3`, and with a limit of 4 it passes. Up to v0.14.0 such an edit asked for nothing and could leave the project over a limit. The node groups' count is the one on the cluster's row, which is up to 15 minutes old. While that row was read with more replicas than its count and is older than a scale-up, an edit to more workers than the old count is taken for one that adds workers, an edit that changes nothing or scales down too, and answers 409 when the project would end over a limit: with a row of count 3 and 4 replicas and a limit lowered to 3 since, an edit to 4 after the group was scaled to 4 answers 409, and so does an edit down to 4 after it was scaled to 5. Both pass once the row is refreshed, and passed up to v0.14.0. While the cluster's row is older than a scale-up it reports fewer replicas than the cluster holds as servers, and an edit then asks for the new groups less those replicas, an edit that changes nothing too, until the row is refreshed (up to 15 minutes). While a scale-up is still cloning, the workers that are no servers yet are asked for again: an edit then counts as its final total, a scale-down to more workers than are servers too, and it answers 409 when that total is over a limit. A server of the tenant's named like a worker makes no room when the portal created it; one whose row has no creation stamp is taken for a worker, and after a scale-down it can stand in for a worker that is gone until the cluster's row is refreshed (up to 15 minutes). The workers a removed node group left behind are named after the cluster's id too, and stand in the same way while they exist ([a node group that is removed](#a-node-group-that-is-removed) says when they are deleted): the server rows do not say which workers are leaving, and counting those out would refuse an edit that changes nothing while one node group takes the place of another. The edits of two clusters of one project are not counted against each other: the workers one cluster has asked for are in no usage until they are servers. A node template must carry no `pc-c-` tag, or its workers do not count as the cluster's and an edit asks for them again; the templates of `images/k8s-node-template.sh` and of the template updates carry none |
+| Quota | the project's limits, like servers | every worker counts against `servers`, `vcpus`, `ramMb` and `diskGb`; a create or node group edit over them answers 409 and takes nothing. A node group edit asks for the new groups less the workers the cluster holds as servers at that moment (the servers named `<cluster id>-…` that do not carry the portal's creation stamp `pc-c-<unix>`, and their root disks, as the project's usage counts them), and never for less than the new groups less the replicas the cluster last reported. An edit to no more workers than the count of the node groups on the cluster's row, than the cluster holds as servers and than the replicas it last reported asks for nothing, over a limit too. The servers and the replicas both hold workers that are leaving: the one worker more of a rolling replacement (after an upgrade, for example), the old workers of a node group next to its new ones while it moves to another Proxmox node, and the workers of a scale-down that are not gone yet. Those make no room: an edit to more workers than the node groups' count, and no more than the cluster holds as servers and last reported as replicas, is counted as what the project holds once the edit has settled (its usage less the cluster's workers, plus the new groups), each worker once, and answers 409 when that is over a limit. That refusal leaves the workers over the node groups' count out of `in use`, so the number is lower than the one `quota-usage` shows at that moment: with a limit of 3 servers and a group of 3 that is replacing a worker (4 servers), an edit to 4 answers `Quota exceeded for servers: 3 in use, 1 requested, limit 3`, and with a limit of 4 it passes. Up to v0.14.0 such an edit asked for nothing and could leave the project over a limit. The node groups' count is the one on the cluster's row, which is up to 15 minutes old. While that row was read with more replicas than its count and is older than a scale-up, an edit to more workers than the old count is taken for one that adds workers, an edit that changes nothing or scales down too, and answers 409 when the project would end over a limit: with a row of count 3 and 4 replicas and a limit lowered to 3 since, an edit to 4 after the group was scaled to 4 answers 409, and so does an edit down to 4 after it was scaled to 5. Both pass once the row is refreshed, and passed up to v0.14.0. While the cluster's row is older than a scale-up it reports fewer replicas than the cluster holds as servers, and an edit then asks for the new groups less those replicas, an edit that changes nothing too, until the row is refreshed (up to 15 minutes). While a scale-up is still cloning, the workers that are no servers yet are asked for again: an edit then counts as its final total, a scale-down to more workers than are servers too, and it answers 409 when that total is over a limit. A server of the tenant's named like a worker makes no room when the portal created it; one whose row has no creation stamp is taken for a worker, and after a scale-down it can stand in for a worker that is gone until the cluster's row is refreshed (up to 15 minutes). The workers a removed node group left behind are named after the cluster's id too, and stand in the same way while they exist ([a node group that is removed](#a-node-group-that-is-removed) says when they are deleted): the server rows do not say which workers are leaving, and counting those out would refuse an edit that changes nothing while one node group takes the place of another. The old workers of a group that moves to other Proxmox nodes stay until the new ones are ready ([a node group that is removed](#a-node-group-that-is-removed)), and old and new are servers of the project together: an upgrade asks the quota nothing and an edit that keeps the count asks for nothing, so the move is not refused for it, and until the old workers are gone the project can stand over a limit and another create in the project can answer 409. The edits of two clusters of one project are not counted against each other: the workers one cluster has asked for are in no usage until they are servers. A node template must carry no `pc-c-` tag, or its workers do not count as the cluster's and an edit asks for them again; the templates of `images/k8s-node-template.sh` and of the template updates carry none |
 | Addresses | 16 for workers, 8 for tenant LoadBalancers, reserved from the top of the subnet | hence at most 15 workers: a rolling replacement needs a spare |
 | Credentials | `capmox@pve!<id>` (management side); no CSI token, block volumes use the CSI gateway's | minted at create, revoked after the delete cascade (with a `csi@pve!<id>` an older cluster may still hold) |
 | Bootstrap ISO store | the Proxmox provider's `config.isoStorage`, default `local` | must be node-local, see "Bootstrap ISOs" below |
@@ -765,10 +813,11 @@ What it does not do:
 - **Local volumes at scale-down.** Removing a group's last replica on a node leaves the PersistentVolumes on that
   node's storage behind: their pods cannot start elsewhere. The order above empties a node last, the console warns
   when a group is scaled below the number of hosts it runs on, and PersistentVolumes are not read.
-- **A node dropped from the image string loses its workers at once.** From v0.14.1 the portal deletes that node's
-  MachineDeployment after the values change ([a node group that is removed](#a-node-group-that-is-removed)), so its
-  workers are drained and deleted at once, not surge-first; their replacements are being built on other nodes at the
-  same time. Up to v0.14.0 nothing deleted it (ArgoCD does not prune it), and those workers stayed. Room for the
+- **A node dropped from the image string loses its workers once the group has them elsewhere.** From v0.14.1 the
+  portal deletes that node's MachineDeployment, but not before the group's MachineDeployments on the other nodes have
+  the group's `count` of ready replicas ([a node group that is removed](#a-node-group-that-is-removed)): the
+  replacements are built first, then the old workers are drained and deleted, at the next services sync or read of
+  the cluster. Up to v0.14.0 nothing deleted it (ArgoCD does not prune it), and those workers stayed. Room for the
   replacements is checked before the edit is written. Publishing a version on fewer nodes than the current one
   therefore moves workers at each cluster's next upgrade or node group edit.
 - **Nodes whose storage has another name.** One storage name per cluster: a node where it is not active gets no

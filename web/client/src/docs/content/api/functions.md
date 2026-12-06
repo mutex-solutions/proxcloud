@@ -155,7 +155,7 @@ All functions of all projects share one parent domain. Do not set cookies with t
 | HTTP | When |
 |---|---|
 | 400 | An invalid field, a value of the wrong type (`<field>: invalid value`), an empty body, a renamed function, a rollback target that is not `SUPERSEDED`, an unknown action, a name that is both an environment variable and a secret, registry credentials for another registry than the image |
-| 400 | `exposure: "public"`, `gpu`, a hostname of your own or a source to build from: not offered |
+| 400 | `gpu`, a hostname of your own or a source to build from: not offered; so is `exposure: "public"` or `publicRateLimit` where the operator offers no public endpoint to the project |
 | 403 | No permission on the project; functions are not offered here (create, update, rollback and the actions); the project or its billing profile cannot be billed |
 | 404 | An unknown function or deployment, or another project's |
 | 409 | The name is already used in the project; a deployment of the function is already in progress |

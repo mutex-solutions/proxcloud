@@ -109,7 +109,7 @@ func (s *Service) RollbackServerSnapshot(ctx context.Context, projectID, externa
 	}
 	idx := slices.IndexFunc(snaps, func(x ServerSnapshot) bool { return x.Name == name })
 	if idx < 0 {
-		return conflictf("Server %s has no snapshot named %s", vm.Name, name)
+		return notFoundf("Server %s has no snapshot named %s", vm.Name, name)
 	}
 	cfg, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
 	if err != nil {

@@ -1,6 +1,7 @@
 package externalservice
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
@@ -67,7 +68,7 @@ func TestSandboxConfigReadsFunctions(t *testing.T) {
 	cfg := es.SandboxConfig()
 	want := sandbox.FunctionsConfig{Enabled: true, MinInstances: 1, MaxMinInstances: 1, IdleSeconds: 120, MinIdleSeconds: 60, MaxIdleSeconds: 600,
 		MaxCPUMillis: 1000, MaxMemoryMi: 2048, MaxFunctions: 7, MaxInstances: 3, ProjectQuota: sandbox.FunctionQuota{Functions: 2, VCPUs: 1, RAMMb: 512}}
-	if cfg.Functions != want || cfg.ValidateFunctions() != nil {
+	if !reflect.DeepEqual(cfg.Functions, want) || cfg.ValidateFunctions() != nil {
 		t.Errorf("functions block: %+v (%v), want %+v", cfg.Functions, cfg.ValidateFunctions(), want)
 	}
 	if cfg.FunctionWakeToken != "t0ken" || cfg.ProxyWakeToken != "" {

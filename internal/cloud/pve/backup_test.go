@@ -195,9 +195,11 @@ func TestBackupOwnership(t *testing.T) {
 		t.Fatalf("only this project's archives, newest first: %+v %v", got, err)
 	}
 	for _, id := range []string{"nas-backup:backup/theirs", "nas-backup:backup/manual", "nas-backup:backup/none", ""} {
-		wantConflict(t, b.s.DeleteServerBackup(ctx, "p1", "101", "nas-backup", id), "no backup")
+		var del, res *NotFoundError
 		_, err := b.s.RestoreServerBackup(ctx, "p1", "101", "nas-backup", id, heldVolumes)
-		wantConflict(t, err, "no backup")
+		if derr := b.s.DeleteServerBackup(ctx, "p1", "101", "nas-backup", id); !errors.As(derr, &del) || !errors.As(err, &res) {
+			t.Fatalf("backup %q is not this server's: want not found, got delete %v, restore %v", id, derr, err)
+		}
 	}
 	if b.stopped != 0 || b.restored != nil || len(b.deleted) != 0 {
 		t.Fatalf("a foreign archive must touch nothing: %+v", b)
@@ -259,7 +261,7 @@ func TestRetireServerWaitsForTheReplica(t *testing.T) {
 	b := newBackupCluster(t)
 	b.cfg = `{"scsi0":"z:vm-101-disk-0,size=8G","scsi1":"z:vm-101-disk-1,size=4G"}` // moving the disk finds no route
 	b.replica = 3
-	if err := b.s.RetireServer(context.Background(), "p1", "101", "nas-backup", true); err == nil || !strings.Contains(err.Error(), "keep the server's volumes") {
+	if _, err := b.s.RetireServer(context.Background(), "p1", "101", "nas-backup", true); err == nil || !strings.Contains(err.Error(), "keep the server's volumes") {
 		t.Fatalf("got %v", err)
 	}
 	if b.replica != 0 {
@@ -489,7 +491,7 @@ func TestRestoreTaskFails(t *testing.T) {
 func TestRetireServer(t *testing.T) {
 	ctx := context.Background()
 	b := newBackupCluster(t)
-	if err := b.s.RetireServer(ctx, "p1", "101", "nas-backup", true); err != nil {
+	if _, err := b.s.RetireServer(ctx, "p1", "101", "nas-backup", true); err != nil {
 		t.Fatal(err)
 	}
 	if b.destroyedAfter != 2 {
@@ -502,12 +504,12 @@ func TestRetireServer(t *testing.T) {
 	)
 	// The stop comes before the first archive goes, and a failed one keeps them.
 	b = newBackupCluster(t)
-	if err := b.s.RetireServer(ctx, "p1", "101", "nas-backup", false); err != nil || b.order[0] != "stop" {
+	if _, err := b.s.RetireServer(ctx, "p1", "101", "nas-backup", false); err != nil || b.order[0] != "stop" {
 		t.Fatalf("%v order %v", err, b.order)
 	}
 	b = newBackupCluster(t)
 	b.deny = "stop"
-	if err := b.s.RetireServer(ctx, "p1", "101", "nas-backup", false); err == nil || !strings.Contains(err.Error(), "stop the server") {
+	if _, err := b.s.RetireServer(ctx, "p1", "101", "nas-backup", false); err == nil || !strings.Contains(err.Error(), "stop the server") {
 		t.Fatalf("a failed stop must refuse: %v", err)
 	}
 	if len(b.deleted) != 0 || b.destroyedAfter != -1 {
@@ -517,7 +519,8 @@ func TestRetireServer(t *testing.T) {
 	b = newBackupCluster(t)
 	b.cfg = `{"memory":"128"}`
 	b.active = `[{"upid":"u","type":"qmrestore","id":"101","status":"running"}]`
-	wantConflict(t, b.s.RetireServer(ctx, "p1", "101", "nas-backup", true), "being restored")
+	_, err := b.s.RetireServer(ctx, "p1", "101", "nas-backup", true)
+	wantConflict(t, err, "being restored")
 	if len(b.deleted) != 0 || b.destroyedAfter != -1 {
 		t.Fatalf("archives %v destroyed %d", b.deleted, b.destroyedAfter)
 	}
@@ -525,7 +528,7 @@ func TestRetireServer(t *testing.T) {
 	b = newBackupCluster(t)
 	b.cfg = noMoveOff
 	b.storeDown = true
-	if err := b.s.RetireServer(ctx, "p1", "101", "nas-backup", true); err == nil || !strings.Contains(err.Error(), "list the server's backups") {
+	if _, err := b.s.RetireServer(ctx, "p1", "101", "nas-backup", true); err == nil || !strings.Contains(err.Error(), "list the server's backups") {
 		t.Fatalf("a store down must refuse first: %v", err)
 	}
 	if b.stopped != 0 || len(b.order) != 0 || b.destroyedAfter != -1 {
@@ -534,14 +537,14 @@ func TestRetireServer(t *testing.T) {
 	// No VM left: a retried delete has nothing to list and must not fail on it.
 	b = newBackupCluster(t)
 	b.storeDown = true
-	if err := b.s.RetireServer(ctx, "p1", "999", "nas-backup", true); err != nil {
+	if _, err := b.s.RetireServer(ctx, "p1", "999", "nas-backup", true); err != nil {
 		t.Fatalf("a VM already gone: %v", err)
 	}
 	for name, cfg := range map[string]string{"volume move": noMoveOff, "protection": protected, "lock": locked} {
 		t.Run(name, func(t *testing.T) {
 			b := newBackupCluster(t)
 			b.cfg = cfg
-			if err := b.s.RetireServer(ctx, "p1", "101", "nas-backup", true); err == nil {
+			if _, err := b.s.RetireServer(ctx, "p1", "101", "nas-backup", true); err == nil {
 				t.Fatal("must refuse")
 			}
 			if len(b.deleted) != 0 || b.destroyedAfter != -1 {

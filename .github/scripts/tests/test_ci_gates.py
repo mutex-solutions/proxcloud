@@ -33,13 +33,14 @@ def needs_of(job):
     return [needs] if isinstance(needs, str) else needs
 
 
-# workflow -> (its required check, the jobs that report on the gate after it and judge nothing of a change).
+# workflow -> (its required check, the jobs that come after the gate and judge nothing of a change: they report on
+# it, or on the release the tag published).
 # The branches whose red nightly run or failed full scan opens an issue: main and the release lines.
 ISSUE_BRANCHES = "(github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))"
 
 GATES = {
-    "test.yml": ("test-gate", {"nightly-issue"}),
-    "docker.yml": ("docker-gate", set()),
+    "test.yml": ("test-gate", {"nightly-issue", "forward-notice"}),
+    "docker.yml": ("docker-gate", {"release-issues"}),
     "security-scan.yml": ("security-gate", {"full-scan-issue", "render-comment", "comment"}),
 }
 
@@ -47,7 +48,7 @@ GATES = {
 class GateWiringTests(unittest.TestCase):
     def test_every_job_is_judged_by_its_gate(self):
         # ci_changes.gate judges only the jobs in `needs`: a job left out (a new shard, a new test job) would be
-        # outside the required check, and nobody would notice. A job may stay out only by reporting on the gate.
+        # outside the required check, and nobody would notice. A job may stay out only when it comes after the gate.
         for name, (gate, after) in GATES.items():
             with self.subTest(workflow=name):
                 jobs = workflow(name)["jobs"]
@@ -176,7 +177,8 @@ class MergeQueueTests(unittest.TestCase):
         for name in GATES:
             for job_name, job in workflow(name)["jobs"].items():
                 if "write" in str(job.get("permissions", {})):
-                    self.assertIn(job_name, {"nightly-issue", "build", "release", "full-scan-issue", "comment"},
+                    self.assertIn(job_name, {"nightly-issue", "build", "release", "release-issues",
+                                             "full-scan-issue", "comment"},
                                   f"{name}: {job_name} writes; show here that a merge queue run cannot reach it")
 
     def test_the_nightly_issue_names_the_verdict_the_tag_gate_reads(self):
@@ -186,6 +188,34 @@ class MergeQueueTests(unittest.TestCase):
         self.assertIn("A run started by hand never clears a red one", step["run"])
         self.assertIn('gh issue comment "$number"', step["run"])
         self.assertNotIn("${{", step["run"])
+
+
+class ReleaseIssuesTests(unittest.TestCase):
+    def test_the_issues_are_written_after_the_release_and_block_nothing(self):
+        jobs = workflow("docker.yml")["jobs"]
+        job = jobs["release-issues"]
+        # Only when this run published the Release (a tag push: `release` runs on nothing else, so a pull request
+        # and a merge queue run never reach it), and after the gate: no job waits for it.
+        self.assertEqual(job["if"], "${{ !cancelled() && needs.release.result == 'success' }}")
+        self.assertEqual(set(needs_of(job)), {"release", "docker-gate"})
+        self.assertEqual(jobs["release"]["if"], "needs.changes.outputs.release == 'true'")
+        for name, other in jobs.items():
+            self.assertNotIn("release-issues", needs_of(other), name)
+        # The one token of the workflow that writes issues, and it writes nothing else.
+        self.assertEqual(job["permissions"], {"contents": "read", "issues": "write"})
+        for name, other in jobs.items():
+            if name != "release-issues":
+                self.assertNotIn("issues", [key for key, value in other.get("permissions", {}).items()
+                                            if value == "write"], name)
+        checkout, comment = job["steps"]
+        self.assertEqual(checkout["with"], {"fetch-depth": 0, "persist-credentials": False})  # history and tags
+        self.assertEqual(comment["run"], "python3 .github/scripts/release_issue_comments.py")
+        self.assertEqual(comment["env"], {"GH_TOKEN": "${{ github.token }}"})
+        self.assertNotIn("continue-on-error", str(job))  # a failure is a red run
+        # The script's tests run where the other script tests run.
+        installer = next(step for step in workflow("test.yml")["jobs"]["installer"]["steps"]
+                         if step.get("name") == "Check the installer")
+        self.assertIn(".venv/bin/python ../.github/scripts/tests/test_release_issue_comments.py", installer["run"])
 
 
 class ReleaseLineTests(unittest.TestCase):
@@ -237,6 +267,32 @@ class ReleaseLineTests(unittest.TestCase):
         self.assertEqual(job["steps"][1]["env"], {"BASE_REF": "${{ github.base_ref }}",
                                                   "BASE_SHA": "${{ github.event.pull_request.base.sha }}",
                                                   "HEAD_SHA": "${{ github.event.pull_request.head.sha }}"})
+
+
+    def test_a_new_line_is_judged_at_its_cut_and_the_notice_of_main_judges_nothing(self):
+        jobs = workflow("test.yml")["jobs"]
+        # The cut: one more step of base-check, so of test-gate, on the push that creates a release branch only.
+        # A pull request never runs it, so no required check of a pull request can turn red by it.
+        cut = jobs["base-check"]["steps"][2]
+        self.assertEqual(len(jobs["base-check"]["steps"]), 3)
+        self.assertEqual(cut["if"], "github.event_name == 'push' && github.event.created && "
+                                    "startsWith(github.ref, 'refs/heads/release/')")
+        self.assertEqual(cut["run"], "python3 .github/scripts/release_policy.py older")
+        self.assertNotIn("continue-on-error", cut)
+        # The notice: after the gate and in no `needs` (GateWiringTests), for main only, with the workflow's read
+        # token, and its failure fails nothing. The script exits 0 whatever it finds (test_release_policy.py).
+        notice = jobs["forward-notice"]
+        self.assertEqual(notice["if"], "${{ !cancelled() && ((github.event_name == 'pull_request' && "
+                                       "github.base_ref == 'main') || (github.event_name == 'push' && "
+                                       "github.ref == 'refs/heads/main')) }}")
+        self.assertIs(notice["continue-on-error"], True)
+        self.assertEqual(needs_of(notice), ["test-gate"])
+        self.assertNotIn("permissions", notice)
+        self.assertEqual(notice["steps"][0]["with"], {"fetch-depth": 0, "persist-credentials": False})
+        self.assertEqual([step.get("run") for step in notice["steps"][1:]],
+                         ["python3 .github/scripts/release_policy.py notice"])
+        for name, job in jobs.items():
+            self.assertNotIn("forward-notice", needs_of(job), name)
 
 
 class ReleaseBaseTests(unittest.TestCase):

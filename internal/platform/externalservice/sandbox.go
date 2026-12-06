@@ -27,14 +27,17 @@ package externalservice
 //	      "functions": {"enabled": false, "minInstances": 0, "maxMinInstances": 0, "idleSeconds": 300,
 //	                    "minIdleSeconds": 60, "maxIdleSeconds": 3600, "maxCpuMillis": 2000, "maxMemoryMi": 4096,
 //	                    "maxFunctions": 20, "maxInstances": 5,
-//	                    "projectQuota": {"functions": 20, "vcpus": 8, "ramMb": 16384}},  // serverless functions (off by default)
+//	                    "projectQuota": {"functions": 20, "vcpus": 8, "ramMb": 16384},  // serverless functions (off by default)
+//	                    "public": {"enabled": false, "allowedProjects": ["<project id>"],   // public endpoints (off by default)
+//	                               "rateLimit": {"rps": 20, "burst": 40}}},
 //	      "limits": {"maxCpu": 8, "maxMemoryGiB": 32, "maxGpus": 1, "maxTimeoutSeconds": 86400,
 //	                 "defaultTimeoutSeconds": 3600, "maxConcurrent": 10, "maxConcurrentGpus": 1}
 //	    }
 //	  },
 //	  "secret": {"kubeconfig": "<proxcloud SA kubeconfig of the sandbox cluster>",
 //	             "proxyWakeToken": "<the bearer sandbox-proxy sends to the wake endpoint (stage 56 generates it)>",
-//	             "functionWakeToken": "<the bearer sandbox-proxy sends to the function wake and activity routes>"}
+//	             "functionWakeToken": "<the bearer sandbox-proxy sends to the function wake and activity routes>",
+//	             "functionPublicWakeToken": "<the public sandbox-proxy's bearer on the same routes, public functions only>"}
 //	}
 //
 // Like dbaas, nothing lands on PVE for a project: the sandbox cluster belongs to the platform.
@@ -222,6 +225,8 @@ func (e *ExternalService) SandboxConfig() sandbox.Config {
 		ProxyWakeToken:   str(e.secretMap()["proxyWakeToken"]),
 		// The functions' own bearer, never the one above: proxyWakeToken staying empty keeps autoResume refused.
 		FunctionWakeToken: str(e.secretMap()["functionWakeToken"]),
+		// The public proxy's bearer: good only for functions served on the public address.
+		FunctionPublicWakeToken: str(e.secretMap()["functionPublicWakeToken"]),
 		RegistryGC: sandbox.RegistryCredential{
 			User: str(e.secretMap()["registryGcUser"]), Password: str(e.secretMap()["registryGcPassword"]),
 		},

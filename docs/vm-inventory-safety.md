@@ -182,6 +182,57 @@ there is no distributed PVE CAS claim.
    fresh invocation; failure state is invocation-local. A recovered known refresh
    preserves existing row IDs rather than resurrecting guessed deletions.
 
+### A volume row left marked as moving
+
+A VOLUME warning that contains `resource move is unresolved` names a row, by its volid, that carries a move mark
+(`movingSince`). A retype, an attach to another server and a server's delete that keeps its volumes set it while the
+disk changes volid, and clear it when they end ([cloud-integration.md](cloud-integration.md), Move marks). While it
+is set the project is unproved at every sync, with everything the table under "What an unproved inventory holds
+back" names. The mark of a move that runs goes with the move. A mark an API process left when it died stays, at any
+age: the 3 hours of `MoveKeepFor` only end the 409 a retype or an attach of that volume answers. So does a mark a
+server's delete could not clear, after its follow and again when it returned, with the process alive (the database
+refused or could not be reached): the API log then has `pve delete: clear the move mark`, with the volume and the
+error, once for each try that failed.
+
+Check first, and change nothing before both are answered:
+
+1. **Is a move of that volume running?** A retype copies for as long as the disk needs, and a server's delete can
+   wait minutes for a replica to go. Look in Proxmox for a running task on the VM the row names
+   (`data.volume.vmid`) and on the project's holder VM (tag `pc-holder`), and for an unsettled holder operation of
+   the project (`pveHolderOperation`, [holder-operation-fencing.md](holder-operation-fencing.md)). The platform
+   takes a mark younger than 3 hours for a running move's; do the same.
+2. **Where is the disk?** Under the row's volid on the VM the row names (the move never started, or failed); in the
+   same slot on another storage (a retype that ended); on another server (an attach) or as `unusedN` on the holder
+   (a server's delete), under a new volid; or nowhere.
+
+Then, in this order:
+
+- **The volume's server exists.** Repeat the action through the API once the mark is 3 hours old. An attach of that
+  volume to another server marks it anew and clears the mark when it ends, whether or not the disk moves. A retype
+  does the same only if it starts: one that is refused before it marks (an unknown volume type or one not offered on
+  the volume's node, a boot disk on a type that takes none, a server that cannot be read or that has a snapshot)
+  leaves the mark where it is. The server's delete takes the mark over once it has the provider's seed lock, and
+  clears it when it ends, failed or not: the row follows the disk, or is archived with the server's rows when the
+  disk had moved before. A delete repeated earlier leaves the mark alone and ends it only by succeeding, which
+  archives the row with the server's.
+- **The server is gone and its row with it** (a delete that died after the destroy; the next sync archived the
+  server's row, so nothing is left to delete). Once the mark is 3 hours old, an attach of the marked volume row to
+  another server of the project answers an error and clears the mark. A retype (404, there is no server) and the
+  row's own delete (the disk is not found) leave it.
+- **Neither is possible.** Remove the mark from that one row, on the condition that it is still the mark that was
+  read, and change nothing else: the row, its id, its dates and its data stay (item 1 of Operator repair).
+
+  ```sql
+  UPDATE "cloudResource" SET doc = doc - 'movingSince'
+  WHERE id = '<row id>' AND doc->>'movingSince' = '<the value read>';
+  ```
+
+After any of these the next sync decides from a proved inventory, as for every other row (Proving real retirement):
+a row whose volid is gone is archived, and the disk under its new volid has or gets a row of its own, with a new id.
+A row whose disk is where it says stays.
+
+Read from the code and run against a fake Proxmox API with PostgreSQL. Not verified on a lab.
+
 ## Local evidence
 
 Go1.25 focused tests use a disposable Docker PostgreSQL17 and loopback PVE wire

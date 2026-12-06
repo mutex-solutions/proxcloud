@@ -146,9 +146,9 @@ func TestSpecValidate(t *testing.T) {
 	}
 }
 
-// A GPU, a build from a repository and a public endpoint are not offered. A request that names one is refused
-// with ErrNotOffered as it arrives over the wire: decoded into the same Spec, never dropped as an unknown field and
-// answered with a plain function from an image.
+// A GPU and a build from a repository are not offered. A request that names one is refused with ErrNotOffered as it
+// arrives over the wire: decoded into the same Spec, never dropped as an unknown field and answered with a plain
+// function from an image.
 func TestSpecRefusesWhatIsNotOffered(t *testing.T) {
 	fc := sandbox.FunctionsConfig{Enabled: true}
 	for body, want := range map[string]string{
@@ -156,8 +156,6 @@ func TestSpecRefusesWhatIsNotOffered(t *testing.T) {
 		`{"name":"render","image":"nginx:1","gpu":{}}`:                                                           "gpu",
 		`{"name":"api","source":{"type":"github","installationId":7,"repo":"acme/api","branch":"main"}}`:         "source",
 		`{"name":"api","image":"nginx:1","source":{"repo":"acme/api"}}`:                                          "source",
-		`{"name":"api","image":"nginx:1","exposure":"public"}`:                                                   "exposure",
-		`{"name":"api","image":"nginx:1","exposure":"internal"}`:                                                 "exposure",
 		`{"name":"api","image":"nginx:1","exposure":"public","gpu":{"model":"nvidia-3090"},"source":{"x":true}}`: "gpu",
 	} {
 		var s Spec
@@ -184,6 +182,45 @@ func TestSpecRefusesWhatIsNotOffered(t *testing.T) {
 		}
 		if out, _ := json.Marshal(s); strings.Contains(string(out), "gpu") || strings.Contains(string(out), "source") {
 			t.Errorf("%s is stored as %s", body, out)
+		}
+	}
+}
+
+// The public endpoint as a spec states it: absent is private with token auth; private and public are the only
+// exposures and token and none the only auth modes (an unknown value is refused, never stored); a rate limit is two
+// numbers from 1 up. Whether the location offers a public endpoint is not the spec's to say: the platform checks what
+// a request asks.
+func TestSpecPublicEndpoint(t *testing.T) {
+	fc := sandbox.FunctionsConfig{Enabled: true}
+	for body, want := range map[string][2]string{
+		`{"name":"api","image":"nginx:1"}`:                                    {ExposurePrivate, AuthToken},
+		`{"name":"api","image":"nginx:1","exposure":"public"}`:                {ExposurePublic, AuthToken},
+		`{"name":"api","image":"nginx:1","exposure":"public","auth":"none"}`:  {ExposurePublic, AuthNone},
+		`{"name":"api","image":"nginx:1","exposure":"private","auth":"none"}`: {ExposurePrivate, AuthNone},
+	} {
+		var s Spec
+		if err := json.Unmarshal([]byte(body), &s); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Validate(fc); err != nil || s.Exposure != want[0] || s.Auth != want[1] {
+			t.Errorf("%s: %v, exposure %q auth %q, want %v", body, err, s.Exposure, s.Auth, want)
+		}
+	}
+	for body, key := range map[string]string{
+		`{"name":"api","image":"nginx:1","exposure":"internal"}`:                                      "exposure",
+		`{"name":"api","image":"nginx:1","exposure":"PUBLIC"}`:                                        "exposure",
+		`{"name":"api","image":"nginx:1","auth":"basic"}`:                                             "auth",
+		`{"name":"api","image":"nginx:1","publicRateLimit":{"rps":0,"burst":5}}`:                      "publicRateLimit",
+		`{"name":"api","image":"nginx:1","publicRateLimit":{"requestsPerSecond":10}}`:                 "publicRateLimit",
+		`{"name":"api","image":"nginx:1","publicRateLimit":{"rps":5,"burst":100001}}`:                 "publicRateLimit",
+		`{"name":"api","image":"nginx:1","exposure":"public","publicRateLimit":{"rps":-1,"burst":1}}`: "publicRateLimit",
+	} {
+		var s Spec
+		if err := json.Unmarshal([]byte(body), &s); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Validate(fc); err == nil || errors.Is(err, ErrNotOffered) || !strings.HasPrefix(err.Error(), key) {
+			t.Errorf("%s: %v, want a refusal of %s", body, err, key)
 		}
 	}
 }

@@ -4,8 +4,10 @@ package admin
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -44,6 +46,17 @@ func TestProviderSaveHandsOverTheFunctionFloors(t *testing.T) {
 		stored    int // the provider's minInstances in the store when it was handed over
 	}
 	var got []handed
+	// The strip of public marks a save takes away: handed the provider after the save was stored.
+	var marked []string
+	h.SetFunctionMarks(func(ctx context.Context, id string) error {
+		doc, err := h.repo.FindDoc(ctx, externalServiceCollection, id)
+		if err != nil {
+			return err
+		}
+		f, _ := functionsBlock(doc)
+		marked = append(marked, fmt.Sprintf("%s public=%v", id, f.Public.Enabled))
+		return nil
+	})
 	h.SetFunctionFloors(func(ctx context.Context, id string, was, next sandbox.FunctionsConfig) error {
 		doc, err := h.repo.FindDoc(ctx, externalServiceCollection, id)
 		if err != nil {
@@ -86,5 +99,19 @@ func TestProviderSaveHandsOverTheFunctionFloors(t *testing.T) {
 	}
 	if len(got) != 1 {
 		t.Fatalf("a refused save or another provider kind handed something over: %+v", got[1:])
+	}
+	if code := put("sbx", `{"config":{"sandbox":{"domain":"fn.example","functions":{"enabled":false,"public":{"enabled":true,"allowedProjects":["p1"]}}}}}`); code != 200 {
+		t.Fatalf("a save with a public block: %d", code)
+	}
+	// A public block with no project list but "every project", or a rate limit out of bounds, is refused at the save,
+	// on or off.
+	for _, public := range []string{`{"enabled":true,"allowedProjects":["*"]}`, `{"enabled":true,"allowedProjects":["all"]}`, `{"enabled":true,"allowedProjects":["p1"],"rateLimit":{"rps":100001}}`,
+		`{"enabled":true,"allowedProjects":["p1"],"rateLimit":{"rps":-1,"burst":5}}`, `{"enabled":false,"allowedProjects":["*"]}`, `{"enabled":false,"allowedProjects":["p1"],"rateLimit":{"burst":-1}}`} {
+		if code := put("sbx", `{"config":{"sandbox":{"domain":"fn.example","functions":{"enabled":false,"public":`+public+`}}}}`); code != 400 {
+			t.Errorf("public %s: %d, want 400", public, code)
+		}
+	}
+	if want := []string{"sbx public=false", "sbx public=true"}; !slices.Equal(marked, want) {
+		t.Fatalf("the marks were handed %v, want %v: after every stored save of the sandbox provider, and of no other", marked, want)
 	}
 }

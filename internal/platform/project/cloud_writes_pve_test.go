@@ -154,6 +154,46 @@ func TestPVEVolumeErr(t *testing.T) {
 	if he := pveVolumeErr(fmt.Errorf("%w: vm 100 is not in project pool pc-x", pve.ErrNotInProject)); he.Status != http.StatusNotFound {
 		t.Fatalf("foreign server mapped to %d %q", he.Status, he.Msg)
 	}
+	// A server whose create has not finished, as a delete wraps it: it will exist, so the caller is told to retry.
+	building := fmt.Errorf("disable protection: %w", fmt.Errorf("%w (vm 100)", pve.ErrBuilding))
+	if he := pveVolumeErr(building); he.Status != http.StatusConflict || he.Msg != "The server is still being created. Try again in a moment" {
+		t.Fatalf("server still being built mapped to %d %q", he.Status, he.Msg)
+	}
+}
+
+// A handler that looks the server up itself: only a server still being built is told to retry. One that is gone (no
+// error), in another project's pool, or that could not be looked up stays the missing server it was.
+func TestServerLookupErr(t *testing.T) {
+	if he := serverLookupErr(fmt.Errorf("%w (vm 100)", pve.ErrBuilding)); he.Status != http.StatusConflict || he.Msg != "The server is still being created. Try again in a moment" {
+		t.Fatalf("server still being built mapped to %d %q", he.Status, he.Msg)
+	}
+	for _, err := range []error{nil, fmt.Errorf("%w: vm 100 is not in project pool pc-x", pve.ErrNotInProject), errors.New("pve: task failed")} {
+		if he := serverLookupErr(err); he.Status != http.StatusNotFound || he.Msg != "Server not found" {
+			t.Errorf("%v mapped to %d %q", err, he.Status, he.Msg)
+		}
+	}
+}
+
+// The Retry-After of "still being created" goes with the answer, however the error reaches fail: as the mapping gives
+// it, wrapped by a caller, or as a copy (WithCause). No other refusal gets it.
+func TestStillBeingCreatedAnswersRetryAfter(t *testing.T) {
+	building := pveVolumeErr(fmt.Errorf("%w (vm 100)", pve.ErrBuilding))
+	for name, tt := range map[string]struct {
+		err   error
+		retry string
+	}{
+		"as mapped":      {building, "10"},
+		"wrapped":        {fmt.Errorf("retire the server: %w", building), "10"},
+		"a copy":         {building.WithCause(errors.New("pve: vm 100")), "10"},
+		"another 409":    {pveVolumeErr(&pve.ConflictError{Msg: "Detach the volume before deleting it"}), ""},
+		"missing server": {serverLookupErr(nil), ""},
+	} {
+		w := httptest.NewRecorder()
+		(&Handler{}).fail(w, tt.err)
+		if got := w.Header().Get("Retry-After"); got != tt.retry {
+			t.Errorf("%s: %d with Retry-After %q, want %q", name, w.Code, got, tt.retry)
+		}
+	}
 }
 
 func TestPVECapacityDisk(t *testing.T) {

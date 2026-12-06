@@ -498,28 +498,13 @@ func run() error {
 	// boots, and a realm that failed discovery once would otherwise reject its
 	// tokens until a restart.
 	authn := auth.New(log)
-	go func() {
-		for {
-			realms := oidc.Discover(ctx, cfg, log)
-			ar := make([]auth.Realm, 0, len(realms))
-			missing := false
-			for _, r := range realms {
-				if r.Verifier == nil {
-					missing = true
-				}
-				ar = append(ar, auth.Realm{Name: r.Name, ClientID: r.ClientID, IssuerURI: r.IssuerURI, Verifier: r.Verifier})
-			}
-			authn.SetRealms(ar)
-			if !missing {
-				return
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(30 * time.Second):
-			}
+	go oidc.DiscoverUntilFound(ctx, cfg, log, func(realms []oidc.Realm) {
+		ar := make([]auth.Realm, 0, len(realms))
+		for _, r := range realms {
+			ar = append(ar, auth.Realm{Name: r.Name, ClientID: r.ClientID, IssuerURI: r.IssuerURI, Verifier: r.Verifier})
 		}
-	}()
+		authn.SetRealms(ar)
+	})
 	// Admin-API SigV4 verification: resolve access keys from hmac_keys. The hmac_keys
 	// collection also holds provider keys (erpCreate) that must NOT grant Admin-API / MCP access, so
 	// the lookup is a POSITIVE allowlist: purpose:"admin-api" only. Every admin-api key writer stamps
@@ -735,6 +720,8 @@ func run() error {
 		Proxies: projectH.FunctionProxiesReporting, ProxyWindow: project.FunctionProxyWindow})
 	// A save of the provider that lowers a function's floor dates the idle stop that follows from the save.
 	adminH.SetFunctionFloors(projectH.LowerFunctionFloors)
+	// A save of the provider that takes a public endpoint away strips its mark at once.
+	adminH.SetFunctionMarks(projectH.SyncFunctionMarks)
 	savingsSvc := billing.NewSavingsService(billingRepo)
 	savingsSvc.SetNotifier(mailSvc)
 	if cfg.Mail.SavingsExpiredOutboxEnabled {
@@ -1083,6 +1070,9 @@ func run() error {
 	// 409 platform_disabled.
 	if cfg.Jobs.PlatformEnabled {
 		platformStore := platformlife.NewStore(pg, enc)
+		// The operator's certificates (sandbox-proxy's with tls.mode secret), sealed with the portal's blob key; nil
+		// when the key is missing or short: an upload answers 409 no_encryption_key.
+		platformStore.Keys = blobKeys
 		if err := platformStore.Ensure(ctx); err != nil {
 			return fmt.Errorf("platform store: %w", err)
 		}
@@ -1105,7 +1095,7 @@ func run() error {
 		if cfg.Jobs.TemplateUpdatesVM {
 			adminH.SetPlatformRuns(jobStore)
 			prRunner := &platformlife.Runner{
-				Jobs: jobStore, State: platformStore, Log: log, Preflight: adminH.PlatformPreflight, SkipRolloutGate: cfg.Jobs.PlatformSkipRolloutGate,
+				Jobs: jobStore, State: platformStore, CertificateKeys: blobKeys, Log: log, Preflight: adminH.PlatformPreflight, SkipRolloutGate: cfg.Jobs.PlatformSkipRolloutGate,
 				Imports:  platformlife.TemplateUpdates{Service: tuSvc},
 				Register: adminH.PlatformRegister, Disable: adminH.PlatformDisable, Attach: adminH.PlatformAttach,
 				SandboxSite: adminH.PlatformSandboxSite,

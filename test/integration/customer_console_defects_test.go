@@ -39,6 +39,9 @@ type consolePVE struct {
 	mu     sync.Mutex
 	routes map[string]func(w http.ResponseWriter, r *http.Request)
 	writes []string
+	// site is the router consoleSite built on this fake, for a request whose response headers are read (call answers
+	// only the status and the body).
+	site http.Handler
 	// nasMountHost is the address the project's file server is mounted from; empty: its API host, 192.0.2.100.
 	nasMountHost string
 	// projectPublicNetworks is the project's allow-list of public networks; nil: every one the provider has.
@@ -123,6 +126,7 @@ func consoleSite(t *testing.T, f *consolePVE, pveConfig pgdoc.M) (repo *cloud.Re
 	h.SetSDNLock(lock.New(db))
 	router := chi.NewRouter()
 	h.Routes(router)
+	f.site = router
 	pveConfig["provider"] = "proxmox"
 	projectDoc := pgdoc.M{"_id": "p1", "name": "p", "status": project.StatusEnabled, "organizationId": "o1",
 		"memberships": []pgdoc.M{{"sub": sub, "role": project.RoleOwner}},
@@ -461,4 +465,136 @@ func TestPVECreateUnsupportedTypeNamesServiceID(t *testing.T) {
 			t.Errorf("%s: %d %q", path, code, msg)
 		}
 	}
+}
+
+// buildingRoutes answers VM 101 as a create leaves it before its rename: the cluster's list, which has it in pool, and
+// the node (status and config) all report a build name.
+func buildingRoutes(pool string) map[string]func(http.ResponseWriter, *http.Request) {
+	const name = "pc-build-1764554400-0123456789ab"
+	data := func(v any) func(http.ResponseWriter, *http.Request) {
+		return func(w http.ResponseWriter, _ *http.Request) { _ = json.NewEncoder(w).Encode(map[string]any{"data": v}) }
+	}
+	return map[string]func(http.ResponseWriter, *http.Request){
+		"GET /cluster/resources": func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("type") == "storage" {
+				data([]map[string]any{{"type": "storage", "storage": "nas-backup", "node": "pve1", "status": "available", "maxdisk": 1 << 40, "disk": 0}})(w, r)
+				return
+			}
+			data([]map[string]any{
+				{"id": "qemu/101", "type": "qemu", "vmid": 101, "name": name, "node": "pve1", "pool": pool, "status": "stopped"},
+				{"id": "qemu/102", "type": "qemu", "vmid": 102, "name": "db", "node": "pve1", "pool": "pc-p1", "status": "running"},
+			})(w, r)
+		},
+		"GET /nodes/pve1/qemu/101/status/current": data(map[string]any{"status": "stopped", "qmpstatus": "stopped", "name": name}),
+		"GET /nodes/pve1/qemu/101/config":         data(map[string]any{"name": name, "scsi0": "z:vm-101-disk-0,size=8G", "net0": "virtio=AA:BB:CC:00:00:01,bridge=v1,firewall=1"}),
+	}
+}
+
+// A server that is still being built is not a missing one (#689): an operation that looks it up answers 409 "still
+// being created" with a Retry-After header and changes nothing, where it used to answer 404 "Server not found".
+func TestServerStillBeingBuiltAnswersRetry(t *testing.T) {
+	ctx := context.Background()
+	const stillBuilding = "The server is still being created. Try again in a moment"
+	// do sends one request as the owner and answers the status, the error's message and the Retry-After header.
+	do := func(t *testing.T, f *consolePVE, method, path, body string) (int, string, string) {
+		t.Helper()
+		req := httptest.NewRequest(method, "/project/p1"+path, strings.NewReader(body))
+		req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: "owner-sub"}))
+		w := httptest.NewRecorder()
+		f.site.ServeHTTP(w, req)
+		var env struct {
+			Errors struct {
+				Message string `json:"message"`
+			} `json:"errors"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &env)
+		return w.Code, env.Errors.Message, w.Header().Get("Retry-After")
+	}
+
+	t.Run("an operation on it answers 409 with Retry-After and changes nothing", func(t *testing.T) {
+		f := &consolePVE{routes: buildingRoutes("pc-p1")}
+		// The project's security group web-sg, which the attach resolves before it looks the server up.
+		f.routes["GET /cluster/firewall/groups"] = func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(w, `{"data":[{"group":"sg1","comment":"st:p1:web-sg"}]}`)
+		}
+		// The image a rebuild names and the volume type a new volume takes: both are checked before the server is looked up.
+		repo, ids, _ := consoleSite(t, f, pgdoc.M{
+			"templates":       pgdoc.M{"debian-13": pgdoc.M{"vmid": 9000, "node": "pve1"}},
+			"storageProfiles": pgdoc.M{"std": pgdoc.M{"storages": pgdoc.M{"*": "z"}}}, "defaultStorageProfile": "std",
+		})
+		server := "/cloud/" + ids["101"]
+		volume, err := repo.Insert(ctx, &cloud.CloudResource{ServiceID: "svc", ProjectID: "p1", Region: "r", Type: cloud.TypeVolume,
+			ExternalID: "z:vm-101-disk-1", Data: map[string]any{"volume": map[string]any{"vmid": 101, "size": 1}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tt := range []struct{ name, method, path, body string }{
+			{"snapshot list", http.MethodPost, server + "/action", `{"action":"LIST_SNAPSHOTS"}`},
+			{"snapshot create", http.MethodPost, server + "/action", `{"action":"CREATE_SNAPSHOT","data":{"name":"t-snap1"}}`},
+			{"server delete", http.MethodDelete, server + "?deleteVolumes=true", ""},
+			// Handlers that look the server up themselves and answered 404 for any failure of the lookup.
+			{"protection read", http.MethodPost, server + "/action", `{"action":"GET_PROTECTION"}`},
+			{"egress policy", http.MethodPost, server + "/action", `{"action":"SET_EGRESS_POLICY","data":{"egressPolicy":"allow"}}`},
+			{"rebuild", http.MethodPost, server + "/action", `{"action":"REBUILD","data":{"imageId":"debian-13"}}`},
+			{"image from the server", http.MethodPost, "/cloud", `{"type":"IMAGE","data":{"name":"img1","serverId":"` + ids["101"] + `"}}`},
+			{"volume on the server", http.MethodPost, "/cloud", `{"type":"VOLUME","data":{"sizeGiB":1,"serverId":"` + ids["101"] + `"}}`},
+			{"retype of a volume on the server", http.MethodPost, "/cloud/" + volume.ID + "/action", `{"action":"RETYPE","data":{"newType":"std"}}`},
+			{"console state", http.MethodPost, server + "/action", `{"action":"GET_CONSOLE_STATE"}`},
+			{"security group attach", http.MethodPost, server + "/action", `{"action":"ADD_SECURITY_GROUP","data":{"securityGroup":"sg1"}}`},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				if code, msg, retry := do(t, f, tt.method, tt.path, tt.body); code != http.StatusConflict || msg != stillBuilding || retry != "10" {
+					t.Fatalf("%d %q, Retry-After %q; want 409 %q and Retry-After 10", code, msg, retry, stillBuilding)
+				}
+			})
+		}
+		if row, err := repo.FindByID(ctx, ids["101"]); err != nil || row == nil {
+			t.Fatalf("the server's row after the refusals: %v, %v; want it kept", row, err)
+		}
+		if len(f.writes) != 0 {
+			t.Fatalf("writes to Proxmox: %v, want none", f.writes)
+		}
+	})
+
+	// The console's own refusal is for a server that cannot be read, and stays: here the node does not answer for it.
+	t.Run("a server that cannot be read keeps the console state's answer", func(t *testing.T) {
+		f := &consolePVE{routes: map[string]func(http.ResponseWriter, *http.Request){
+			"GET /nodes/pve1/qemu/101/status/current": func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, "no answer", http.StatusInternalServerError)
+			},
+		}}
+		_, ids, _ := consoleSite(t, f, pgdoc.M{})
+		code, msg, retry := do(t, f, http.MethodPost, "/cloud/"+ids["101"]+"/action", `{"action":"GET_CONSOLE_STATE"}`)
+		if code != http.StatusConflict || msg != "The server cannot be read right now" || retry != "" {
+			t.Fatalf("%d %q, Retry-After %q; want 409 %q and no Retry-After", code, msg, retry, "The server cannot be read right now")
+		}
+	})
+
+	// The pool is checked first: of a VM in another project's pool a tenant learns nothing, not even that it is being
+	// built. And a resource id that names no row never reaches the lookup.
+	t.Run("a server of another project and an unknown resource stay 404", func(t *testing.T) {
+		f := &consolePVE{routes: buildingRoutes("pc-p2")}
+		repo, ids, _ := consoleSite(t, f, pgdoc.M{})
+		server := "/cloud/" + ids["101"]
+		for _, tt := range []struct{ name, method, path, body, want string }{
+			{"snapshot list", http.MethodPost, server + "/action", `{"action":"LIST_SNAPSHOTS"}`, "Server not found"},
+			{"server delete", http.MethodDelete, server + "?deleteVolumes=true", "", "Server not found"},
+			{"protection read", http.MethodPost, server + "/action", `{"action":"GET_PROTECTION"}`, "Server not found"},
+			{"egress policy", http.MethodPost, server + "/action", `{"action":"SET_EGRESS_POLICY","data":{"egressPolicy":"allow"}}`, "Server not found"},
+			{"unknown id, snapshot list", http.MethodPost, "/cloud/no-such-resource/action", `{"action":"LIST_SNAPSHOTS"}`, "Resource not found"},
+			{"unknown id, delete", http.MethodDelete, "/cloud/no-such-resource", "", "Resource not found"},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				if code, msg, retry := do(t, f, tt.method, tt.path, tt.body); code != http.StatusNotFound || msg != tt.want || retry != "" {
+					t.Fatalf("%d %q, Retry-After %q; want 404 %q and no Retry-After", code, msg, retry, tt.want)
+				}
+			})
+		}
+		if row, err := repo.FindByID(ctx, ids["101"]); err != nil || row == nil {
+			t.Fatalf("the server's row after the refusals: %v, %v; want it kept", row, err)
+		}
+		if len(f.writes) != 0 {
+			t.Fatalf("writes to Proxmox: %v, want none", f.writes)
+		}
+	})
 }

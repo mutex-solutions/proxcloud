@@ -381,7 +381,10 @@ func TestPruneMachineDeployments(t *testing.T) {
 	cases := []row{
 		{"the values the chart rendered: nothing goes", app(values(workers + batch)), "svc-1", project, nil},
 		{"a group left the values", app(values(workers)), "svc-1", project, []string{id + "-batch-pve1", id + "-batch-pve3"}},
-		{"a pin left a kept group", app(values(fmt.Sprintf(placementGroup, "workers", "pve2=9202", 3) + batch)), "svc-1", project, []string{id + "-workers-pve1"}},
+		// The chart's render has no status: the group's object on pve2 has no ready replica, so the one on pve1 stays
+		// (TestPruneKeepsAKeptGroupsMachineDeploymentUntilItsWorkersAreReplaced has the rows with a status).
+		{"a pin left a kept group that has no ready worker elsewhere", app(values(fmt.Sprintf(placementGroup, "workers", "pve2=9202", 3) + batch)), "svc-1", project, nil},
+		{"a pin left a kept group, and a group left the values", app(values(fmt.Sprintf(placementGroup, "workers", "pve2=9202", 3))), "svc-1", project, []string{id + "-batch-pve1", id + "-batch-pve3"}},
 		{"values that render no MachineDeployment", app(values("")), "svc-1", project, nil},
 		{"no values", app(nil), "svc-1", project, nil},
 		{"a group whose image names no node", app(values(workers + fmt.Sprintf(placementGroup, "batch", "", 1))), "svc-1", project, nil},
@@ -446,4 +449,181 @@ func TestPruneGoesOnPastADeleteThatFailed(t *testing.T) {
 	if !errors.Is(err, refused) || !strings.Contains(fmt.Sprint(err), id+"-batch-pve1") {
 		t.Errorf("error %v, want the refused delete with the object's name", err)
 	}
+}
+
+// A node group the values still hold must not lose its workers before it has them elsewhere: an upgrade or an edit
+// that moves the group to an image on other nodes leaves its old MachineDeployments unrendered, and deleting them with
+// the answer drained every worker of the group at once. An unrendered object of a kept group goes only when the
+// group's rendered objects have machineCount ready replicas, each counted up to its own spec.replicas and up to what
+// the values place on its node. A group that
+// left the values goes at once, as before. The later pass (the sync, a read of the clusters) deletes the kept object
+// once the replacements are ready, with no request, and leaves a removed group's objects to the edits.
+func TestPruneKeepsAKeptGroupsMachineDeploymentUntilItsWorkersAreReplaced(t *testing.T) {
+	ctx := context.Background()
+	const id, project = "pc-c-1", "p1"
+	group := func(name, image string, count int) map[string]any {
+		return map[string]any{"name": name, "machineFlavor": "f", "machineImageId": image, "machineCount": count}
+	}
+	// JSON numbers, as the management cluster answers them. ready < 0: the object has no status yet.
+	md := func(group, node string, replicas, ready float64) map[string]any {
+		o := map[string]any{
+			"metadata": map[string]any{"name": id + "-" + group + "-" + node, "labels": map[string]any{labelClusterName: id, labelNodeGroup: group}},
+			"spec":     map[string]any{"replicas": replicas},
+		}
+		if ready >= 0 {
+			o["status"] = map[string]any{"replicas": replicas, "readyReplicas": ready}
+		}
+		return o
+	}
+	deleting := func(o map[string]any) map[string]any {
+		o["metadata"].(map[string]any)["deletionTimestamp"] = "2026-12-05T00:00:00Z"
+		return o
+	}
+	placed := func(g, placement map[string]any) map[string]any {
+		g["machinePlacement"] = placement
+		return g
+	}
+	// The group "workers" (2) ran on pve1 and has moved to an image on pve2 and pve3; "batch" ran on pve1.
+	moved := group("workers", "pve2=9302,pve3=9303", 2)
+	old := md("workers", "pve1", 2, 2)
+	cases := []struct {
+		name   string
+		groups []any
+		mds    []map[string]any
+		want   []string // what the edit or the upgrade deletes
+		later  []string // what the later pass deletes of the same objects
+	}{
+		{"moved, the new objects are not made yet", []any{moved}, []map[string]any{old}, nil, nil},
+		{"moved, the new objects have no status", []any{moved}, []map[string]any{old, md("workers", "pve2", 1, -1), md("workers", "pve3", 1, -1)}, nil, nil},
+		{"moved, no new worker is ready", []any{moved}, []map[string]any{old, md("workers", "pve2", 1, 0), md("workers", "pve3", 1, 0)}, nil, nil},
+		{"moved, one of two new workers is ready", []any{moved}, []map[string]any{old, md("workers", "pve2", 1, 1), md("workers", "pve3", 1, 0)}, nil, nil},
+		{"moved, the new workers are ready", []any{moved}, []map[string]any{old, md("workers", "pve2", 1, 1), md("workers", "pve3", 1, 1)},
+			[]string{id + "-workers-pve1"}, []string{id + "-workers-pve1"}},
+		// A rolling replacement holds one worker more than the object asks for: it is not the worker pve3 still lacks.
+		{"moved, one node holds two ready workers and asks for one", []any{moved}, []map[string]any{old, md("workers", "pve2", 1, 2), md("workers", "pve3", 1, 0)}, nil, nil},
+		// The same where the values place both workers on that node: its share is 2, so only its spec.replicas says that
+		// one of its two ready workers is the old machine of the rollout, which goes when the new one has joined.
+		{"a pin dropped, the kept node is mid rollout and still asks for one", []any{group("workers", "pve2=9302", 2)},
+			[]map[string]any{md("workers", "pve1", 1, 1), md("workers", "pve2", 1, 2)}, nil, nil},
+		{"moved, a ready new object is being deleted", []any{moved}, []map[string]any{old, md("workers", "pve2", 1, 1), deleting(md("workers", "pve3", 1, 1))}, nil, nil},
+		{"moved to fewer nodes that hold the count already", []any{group("workers", "pve2=9302", 2)}, []map[string]any{md("workers", "pve1", 0, 0), md("workers", "pve2", 2, 2)},
+			[]string{id + "-workers-pve1"}, []string{id + "-workers-pve1"}},
+		// Two old objects of one group: both stay, and both go.
+		{"moved off two nodes, not ready", []any{group("workers", "pve3=9303", 2)}, []map[string]any{md("workers", "pve1", 1, 1), md("workers", "pve2", 1, 1), md("workers", "pve3", 2, 1)}, nil, nil},
+		{"moved off two nodes, ready", []any{group("workers", "pve3=9303", 2)}, []map[string]any{md("workers", "pve1", 1, 1), md("workers", "pve2", 1, 1), md("workers", "pve3", 2, 2)},
+			[]string{id + "-workers-pve1", id + "-workers-pve2"}, []string{id + "-workers-pve1", id + "-workers-pve2"}},
+		{"a group left the values: at once, and not by the later pass", []any{group("workers", "pve1=9201", 2)}, []map[string]any{old, md("batch", "pve1", 1, 1)},
+			[]string{id + "-batch-pve1"}, nil},
+		{"one group left the values and one moved, not ready", []any{moved}, []map[string]any{old, md("batch", "pve1", 1, 1), md("workers", "pve2", 1, 0), md("workers", "pve3", 1, 0)},
+			[]string{id + "-batch-pve1"}, nil},
+		{"one group left the values and one moved, ready", []any{moved}, []map[string]any{old, md("batch", "pve1", 1, 1), md("workers", "pve2", 1, 1), md("workers", "pve3", 1, 1)},
+			[]string{id + "-workers-pve1", id + "-batch-pve1"}, []string{id + "-workers-pve1"}},
+		// Another kept group's ready workers are not this group's.
+		{"moved, another group is ready", []any{moved, group("batch", "pve2=9302", 2)}, []map[string]any{old, md("batch", "pve2", 2, 2), md("workers", "pve2", 1, 0)}, nil, nil},
+		{"scaled down on the same nodes: every object is rendered", []any{group("workers", "pve1=9201,pve2=9202", 1)}, []map[string]any{md("workers", "pve1", 1, 1), md("workers", "pve2", 1, 1)}, nil, nil},
+		// One edit scales the group from 2 (pve2, pve3) to 1 and moves it to pve1 and pve3. The values place the one
+		// worker on pve1 (the even split), and the object on pve3 still asks for the 1 of the older render: its ready
+		// worker is about to be scaled away, and with the object on pve2 deleted the group would have none.
+		{"scaled down and moved in one edit, the kept node's spec is the older render", []any{group("workers", "pve1=9201,pve3=9203", 1)},
+			[]map[string]any{md("workers", "pve2", 1, 1), md("workers", "pve3", 1, 1)}, nil, nil},
+		{"scaled down and moved in one edit, the new worker is not ready", []any{group("workers", "pve1=9201,pve3=9203", 1)},
+			[]map[string]any{md("workers", "pve2", 1, 1), md("workers", "pve3", 0, 0), md("workers", "pve1", 1, 0)}, nil, nil},
+		{"scaled down and moved in one edit, the new worker is ready", []any{group("workers", "pve1=9201,pve3=9203", 1)},
+			[]map[string]any{md("workers", "pve2", 1, 1), md("workers", "pve3", 0, 0), md("workers", "pve1", 1, 1)},
+			[]string{id + "-workers-pve2"}, []string{id + "-workers-pve2"}},
+		// A stored placement is what the values place, not the even split: it keeps the worker on pve3.
+		{"scaled down and moved in one edit, the placement keeps the ready worker", []any{placed(group("workers", "pve1=9201,pve3=9203", 1), map[string]any{"pve1": 0, "pve3": 1})},
+			[]map[string]any{md("workers", "pve2", 1, 1), md("workers", "pve3", 1, 1)},
+			[]string{id + "-workers-pve2"}, []string{id + "-workers-pve2"}},
+	}
+	for _, c := range cases {
+		api := newFakeAPI()
+		api.apps["argocd/"+id] = map[string]any{
+			"metadata": map[string]any{"name": id, "namespace": "argocd", "labels": map[string]any{
+				LabelManagedBy: ManagedByValue, LabelService: "svc-1", LabelProject: project}},
+			"spec": map[string]any{"source": map[string]any{"helm": map[string]any{"valuesObject": map[string]any{"nodeGroups": c.groups}}}},
+		}
+		api.mds = c.mds
+		svc := NewWithAPI(api, testCfg(), "svc-1")
+		names := func(deleted []string) []string {
+			out := []string{}
+			for _, d := range deleted {
+				out = append(out, strings.TrimPrefix(d, "machinedeployments:"+NamespaceFor(project)+"/"))
+			}
+			return out
+		}
+		// The later pass first: the fake keeps a deleted object, so both see the same objects.
+		if _, err := svc.SyncProvider("r1", project).List(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := names(api.deleted); !slices.Equal(got, append([]string{}, c.later...)) {
+			t.Errorf("%s: the later pass deleted %v, want %v", c.name, got, c.later)
+		}
+		api.deleted = nil
+		gone, err := svc.PruneMachineDeployments(ctx, project, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := names(api.deleted); !slices.Equal(got, append([]string{}, c.want...)) || !slices.Equal(got, append([]string{}, gone...)) {
+			t.Errorf("%s: deleted %v (reported %v), want %v", c.name, got, gone, c.want)
+		}
+	}
+}
+
+// The later pass deletes with the cluster's values as they are when it deletes, not as its own read of the clusters
+// found them: a node group edit can cross the pass, and an object that the newer values render must stay.
+func TestTheLaterPassDeletesByTheValuesAsTheyAreThen(t *testing.T) {
+	const id, project = "pc-c-1", "p1"
+	app := func(image string) map[string]any {
+		return map[string]any{
+			"metadata": map[string]any{"name": id, "namespace": "argocd", "labels": map[string]any{
+				LabelManagedBy: ManagedByValue, LabelService: "svc-1", LabelProject: project}},
+			"spec": map[string]any{"source": map[string]any{"helm": map[string]any{"valuesObject": map[string]any{
+				"nodeGroups": []any{map[string]any{"name": "workers", "machineImageId": image, "machineCount": 1}}}}}},
+		}
+	}
+	md := func(node string) map[string]any {
+		return map[string]any{
+			"metadata": map[string]any{"name": id + "-workers-" + node, "labels": map[string]any{labelClusterName: id, labelNodeGroup: "workers"}},
+			"spec":     map[string]any{"replicas": 1.0}, "status": map[string]any{"readyReplicas": 1.0},
+		}
+	}
+	api := newFakeAPI()
+	api.mds = []map[string]any{md("pve1"), md("pve2")}
+	// The pass read the group on pve2 alone; an edit has put it back on both nodes since.
+	api.apps["argocd/"+id] = app("pve1=9201,pve2=9202")
+	NewWithAPI(api, testCfg(), "svc-1").pruneReplaced(context.Background(), project, id, app("pve2=9202"), api.mds)
+	if len(api.deleted) != 0 {
+		t.Errorf("deleted %v: the values render both objects now", api.deleted)
+	}
+	api.apps["argocd/"+id] = app("pve2=9202")
+	NewWithAPI(api, testCfg(), "svc-1").pruneReplaced(context.Background(), project, id, app("pve2=9202"), api.mds)
+	if want := []string{"machinedeployments:" + NamespaceFor(project) + "/" + id + "-workers-pve1"}; !slices.Equal(api.deleted, want) {
+		t.Errorf("deleted %v, want %v", api.deleted, want)
+	}
+	// And the objects are read before the values: an object the sync controller made for newer values after the
+	// values were read would not be in them, and would be deleted.
+	order := &readOrderAPI{fakeAPI: api}
+	if _, err := NewWithAPI(order, testCfg(), "svc-1").PruneMachineDeployments(context.Background(), project, id); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"machinedeployments", "application"}; !slices.Equal(order.reads, want) {
+		t.Errorf("read %v, want %v", order.reads, want)
+	}
+}
+
+// readOrderAPI records the order of the two reads of a prune.
+type readOrderAPI struct {
+	*fakeAPI
+	reads []string
+}
+
+func (a *readOrderAPI) ListMachineDeployments(ctx context.Context, ns, selector string) ([]map[string]any, error) {
+	a.reads = append(a.reads, "machinedeployments")
+	return a.fakeAPI.ListMachineDeployments(ctx, ns, selector)
+}
+
+func (a *readOrderAPI) GetApplication(ctx context.Context, ns, name string) (map[string]any, error) {
+	a.reads = append(a.reads, "application")
+	return a.fakeAPI.GetApplication(ctx, ns, name)
 }

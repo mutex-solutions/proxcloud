@@ -215,33 +215,43 @@ func (s *Service) CreateDetachedVolume(ctx context.Context, projectID, node, sto
 	return volID, s.holderConfig(ctx, projectID, holder, nil, slot)
 }
 
+// KeptVolume is a data disk KeepServerVolumes moved to the holder: its volid on the server, and the holder and slot it
+// has now. The reassign gives the disk a new volid, so the slot is how the caller finds it again.
+type KeptVolume struct {
+	VolID  string
+	Holder int
+	Slot   string
+}
+
 // KeepServerVolumes moves every data volume of a server to its node's holder, attached and detached alike, so the
 // server can be deleted without them. Only the boot disk stays behind. Any failure aborts: the caller must not
 // delete the server then. PVE reassigns a disk only within a node, which is why the holder is per node.
+// It answers the disks it moved, and that list counts with an error too: those disks are on the holder whatever
+// stopped the rest, so a caller that follows them must not drop it on a failure.
 //
 // A move that may still be running keeps the holder lock until it expires (holderLockMaxFor, far past any rename): the next
 // operation in this project could see the holder empty and destroy it as the disk lands. That blocks the project's volume
 // changes for those minutes, and only a lost answer from PVE gets there.
-func (s *Service) KeepServerVolumes(ctx context.Context, projectID, externalID string) error {
+func (s *Service) KeepServerVolumes(ctx context.Context, projectID, externalID string) ([]KeptVolume, error) {
 	if s.HolderOperations != nil {
 		var release func()
 		var err error
 		ctx, release, err = s.beginHolders(ctx, projectID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		defer release()
 	}
 	vm, err := s.ResolveVM(ctx, projectID, externalID)
 	if err != nil || vm == nil {
-		return err
+		return nil, err
 	}
 	cfg, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if s.HolderOperations != nil && HasTag(cfg.Str("tags"), tagProtected) {
-		return conflictf("Disable protection before keeping this server's volumes")
+		return nil, conflictf("Disable protection before keeping this server's volumes")
 	}
 	var data []VMDisk
 	for _, d := range ParseDisks(cfg) {
@@ -250,11 +260,11 @@ func (s *Service) KeepServerVolumes(ctx context.Context, projectID, externalID s
 		}
 	}
 	if len(data) == 0 {
-		return nil
+		return nil, nil
 	}
 	ctx, release, err := s.beginHolders(ctx, projectID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	moveInDoubt := false
 	defer func() {
@@ -264,26 +274,27 @@ func (s *Service) KeepServerVolumes(ctx context.Context, projectID, externalID s
 	}()
 	if vm.PoweredOn() {
 		if err := s.holderStop(ctx, projectID, vm); err != nil {
-			return err
+			return nil, err
 		}
 		if holderFrom(ctx) == nil {
 			if err := s.waitStopped(ctx, vm); err != nil {
-				return err
+				return nil, err
 			}
 		} // fenced holderStop already proved node-scoped stopped, with no restart compensation
 	}
 	holder, err := s.holderOn(ctx, projectID, vm.Node)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	var kept []KeptVolume
 	for _, d := range data {
 		slot := d.Slot
 		if !strings.HasPrefix(slot, "unused") {
 			if err := s.holderConfig(ctx, projectID, vm, nil, slot); err != nil {
-				return err
+				return kept, err
 			}
 			if cfg, err = s.C.GetVMConfig(ctx, vm.Node, vm.VMID); err != nil {
-				return err
+				return kept, err
 			}
 			slot = ""
 			for _, x := range ParseDisks(cfg) {
@@ -292,12 +303,12 @@ func (s *Service) KeepServerVolumes(ctx context.Context, projectID, externalID s
 				}
 			}
 			if slot == "" {
-				return fmt.Errorf("pve: disk %s vanished while detaching", d.VolID)
+				return kept, fmt.Errorf("pve: disk %s vanished while detaching", d.VolID)
 			}
 		}
 		hcfg, err := s.C.GetVMConfig(ctx, vm.Node, holder.VMID)
 		if err != nil {
-			return err
+			return kept, err
 		}
 		free := ""
 		for i := 0; i < 256 && free == ""; i++ {
@@ -307,21 +318,23 @@ func (s *Service) KeepServerVolumes(ctx context.Context, projectID, externalID s
 		}
 		if s.HolderOperations != nil {
 			if err := s.holderMove(ctx, projectID, vm, holder, slot, free); err != nil {
-				return err
+				return kept, err
 			}
+			kept = append(kept, KeptVolume{VolID: d.VolID, Holder: holder.VMID, Slot: free})
 			continue
 		}
 		up, err := s.C.MoveDisk(ctx, vm.Node, vm.VMID, MoveDiskOpts{Disk: slot, TargetVMID: holder.VMID, TargetDisk: free})
 		if err != nil {
 			moveInDoubt = !taskRefused(err)
-			return err
+			return kept, err
 		}
 		if err := s.C.WaitTask(ctx, up); err != nil {
 			moveInDoubt = !s.C.TaskStopped(ctx, up, lostTaskWait)
-			return err
+			return kept, err
 		}
+		kept = append(kept, KeptVolume{VolID: d.VolID, Holder: holder.VMID, Slot: free})
 	}
-	return nil
+	return kept, nil
 }
 
 // dropEmptyHolder removes a holder with no disk left. Best effort: an empty holder costs nothing but a vmid, and

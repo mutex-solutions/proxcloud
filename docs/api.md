@@ -347,12 +347,15 @@ create take, so an attach and a delete at the same moment never both succeed.
 Deleting a server on a Proxmox provider (`DELETE /project/{id}/cloud/{resourceId}`
 on its row) destroys the VM, its boot disk and its backups, and **keeps its data
 volumes**, attached and detached alike: each stays in the project as a detached
-volume (`available`), still billed and still counted in the disk quota until it
-is deleted itself. A kept volume has a new resource id and a new `externalId`,
-and is named after its disk (`vm-<vmid>-disk-N`, where `<vmid>` is the VM that
-holds the project's detached volumes on that node, not the deleted server), not
-with the name it was given. `?deleteVolumes=true` destroys the data volumes
-with the server. If a volume cannot be kept the server is not deleted.
+volume (`available`, with a new `externalId`), still billed and still counted in
+the disk quota until it is deleted itself. It keeps its resource id and the
+name it was given. It gets a new resource id, as it always did before, and is
+named after its disk (`vm-<vmid>-disk-N`, where `<vmid>` is the VM that holds
+the project's detached volumes on that node, not the deleted server), when its
+row cannot follow the disk: for example a type change or an attach of that
+volume is under way, or the project's disks cannot be listed after the delete.
+`?deleteVolumes=true` destroys the data volumes with the server. If a volume
+cannot be kept the server is not deleted.
 
 **Outbound filter of a server (`egressPolicy`).** A server is `allow` (outbound
 traffic open, what every server is unless set otherwise) or `deny`: only what
@@ -707,13 +710,15 @@ of the project.
 
 Functions: `/api/v1/project/{id}/functions` (list, create), `/functions/{fn}` (get, `PATCH`, `DELETE`),
 `/functions/{fn}/deployments`, `/functions/{fn}/rollback` (`{deploymentId, registryAuth?}`),
-`/functions/{fn}/action` (`{action: suspend|resume}`) and `/functions/{fn}/logs?tail=`; reads need
+`/functions/{fn}/action` (`{action: suspend|resume}`), `/functions/{fn}/logs?tail=` and `POST
+/functions/{fn}/token` (mints the caller token of a public endpoint, `{token, tokenSetAt}`, shown once); reads need
 `project:cloud_resource:read`, everything else `project:cloud_resource:manage`. **No sandbox provider can have
 functions switched on in this release** (the gate below cannot hold), so a read answers an empty list and every
 other route but `DELETE` answers `403 functions are not offered here` (`503 functions are not configured` in a
-portal without a function service; `503` for whatever starts usage while the job scheduler is off). The bodies, the statuses, what is refused as not offered (`gpu`, `source`, `exposure: public`,
-`publicRateLimit`, `domains`: `400`), the write-only `secrets` and `registryAuth` (`503` and nothing stored without
-the portal's encryption key), the quota (`429`) and the off states are in
+portal without a function service; `503` for whatever starts usage while the job scheduler is off). The bodies, the statuses, what is refused as not offered (`gpu`, `source`, `domains`: `400`; `exposure: public`
+and `publicRateLimit` where the provider's `config.sandbox.functions.public` block is off or does not name the
+project: `400`), the public endpoint (`exposure`, `auth`, `publicRateLimit`, the mark on the Deployment), the
+write-only `secrets` and `registryAuth` (`503` and nothing stored without the portal's encryption key), the quota (`429`) and the off states are in
 [managed-functions.md](managed-functions.md). The operator sets a project's function quota with
 `PUT /api/v1/admin/project/{id}/function-quota` (`{functions, vcpus, ramMb}`, each a non-negative integer and
 optional, at most 10000, 100000 and 1073741824 (`400` above); an empty body removes it; `ADMIN_PROJECT_UPDATE`). It is a document of its own:
@@ -735,7 +740,12 @@ partial, load}`, `204`). They are not for tenants or operators
 ([managed-functions.md](managed-functions.md#the-two-routes-sandbox-proxy-calls)). Only a platform run stores that
 token: `POST /api/v1/admin/service` and `PUT /api/v1/admin/service/{id}` answer `400` to a body whose `secret`
 carries `functionWakeToken`, with any value, and store nothing; an apply started with `rotateFunctionWakeToken`
-replaces it.
+replaces it. The same holds for `functionPublicWakeToken`, the public `sandbox-proxy`'s bearer on both routes,
+which they take for functions served on the public address only (`403` "the function is not public" otherwise,
+also for a report that names another function). A provider save with a `config.sandbox.functions.public` block
+that names `*`, `all` or a blank project, or a negative rate limit or one above 100000 (0 is the default), answers
+`400`, with the block on or off; a save that takes a public endpoint away strips the mark of the functions concerned
+at once.
 
 Cloud service selection: the project cloud routes (`/project/{id}/cloud`, its
 actions and deletes, `quota-usage`, `gpu-capacity`, `public-networks`, the S3
@@ -804,9 +814,11 @@ Kubernetes provider has a default root disk size (`config.cluster.rootVolumeGiB`
 larger of that default and the flavor's disk. A group that already runs keeps the root disk size it has when the
 field is left out. Without a provider default a group without it answers `400`, at create too.
 A group that `SET_NODE_GROUPS` leaves out is removed: from v0.14.1 the portal deletes its MachineDeployments after
-the values change, and those of a node that an edit or an `UPGRADE` takes out of a kept group's image. The delete
-runs before the answer and does not change it: the answer is the same when the delete fails. A worker is a server of
-the project, and billed, until its VM is gone ([managed-k8s.md](managed-k8s.md#a-node-group-that-is-removed)).
+the values change. The delete runs before the answer and does not change it: the answer is the same when the delete
+fails. The MachineDeployment of a node that an edit or an `UPGRADE` takes out of a kept group's image is deleted
+later, with no further request: at the next services sync or read of the cluster after the group has its `count` of
+ready workers on its other nodes. Until then the old workers stay and serve, with no time limit. A worker is a server
+of the project, and billed, until its VM is gone ([managed-k8s.md](managed-k8s.md#a-node-group-that-is-removed)).
 
 `/api/v1/admin/service/{id}/k8s-clusters/{clusterId}/worker-firewall` is the Proxmox VM firewall of one cluster's
 workers ([managed-k8s.md](managed-k8s.md#worker-firewall); not verified on a lab). `GET` (`admin:service:read`) reports
@@ -1169,8 +1181,9 @@ are several, `errors.details.problems`.
   is taken from v0.12.0 on and refused while the installation's BOM names no sandbox chart: a platform that an
   earlier release installed, until its upgrade (`400 invalid_installation`, "has no sandbox chart", with the release
   to upgrade to); `placement: off` and no block are always taken.
-  `tls.mode: secret` (an operator's own certificate) is refused at the save too: no route stores one yet. On an
-  installed platform a PUT without the block keeps the stored one. `nodeRange` is one aligned IPv4 CIDR inside the
+  `tls.mode: secret` (an operator's own certificate) is refused at the save (`400 invalid_installation`) until a
+  certificate for `*.<domain>` is stored (`PUT …/certificates/sandbox` below), and while the stored one has expired or
+  names another domain. On an installed platform a PUT without the block keeps the stored one. `nodeRange` is one aligned IPv4 CIDR inside the
   platform network, apart from every other range, `cidrPool`, the blocked, management and public networks. Once a run
   built sandboxes (`status.sandbox {placement, nodeRange, proxyAddress, count, nodes, systemCount, systemNodes, chartVersion, certificate,
   builtAt}`), `placement` changes only to `off` and `nodeRange` and `proxyAddress` not at all (`409 fixed_fields`).
@@ -1247,6 +1260,18 @@ are several, `errors.details.problems`.
   enrollment_clock_ahead`; a line stored before, or
   printed no later than the one stored last, is a `409 enrollment_replayed` and
   changes nothing. No answer quotes the line.
+- `PUT /installations/{id}/certificates/sandbox`: `{certificate, privateKey}`, PEM text: the server's certificate
+  for `*.<spec.sandbox.domain>` first, then its intermediates, and its key without a passphrase. Checked as a load
+  balancer certificate is (size, chain order and signatures, an RSA 2048 to 8192 or ECDSA P-256 or P-384 key that
+  belongs to the first certificate), and refused too when it has expired or is not valid yet, when the first
+  certificate is a certificate authority's, or when it does not name the hosts under the domain: `400
+  invalid_certificate` with the reason, and the stored certificate stays. The installation must have saved sandbox
+  settings with a placement and a domain (`409 no_sandbox_domain`). Taken, it replaces the stored one, sealed with the
+  data key (`409 no_encryption_key` when `PROXCLOUD_ENCRYPTION_DEFAULT_KEY` is missing or shorter than 32
+  characters); the answer is the installation, whose `certificates.sandbox` says what it holds (`subject`, `issuer`,
+  `dnsNames`, `notBefore`, `notAfter`, `fingerprint`, `keyType`, `chainLength`). No route returns the key; the audit
+  entry holds the fingerprints. With `tls.mode: secret` the next apply writes it into sandbox-proxy's Secret; any
+  other use than `sandbox` is a `404`.
 - `POST /installations/{id}/preflight`: read-only, not audited; `{ok, checks}`
   with rows `flags`, `scheduler` (a `warn` that says what tenants miss and the command that turns the job scheduler
   on; `ok` while it runs), `spec`, `network`, `bridge`, `isolation`, `tenant-network`, `tenant-path`, `csi-vmid`, `sandbox` (present while `spec.sandbox` asks for sandboxes: whether the portal token can make pool `proxcloud-sbx` and open it for the sandbox machines, and whether the pool is free; a warning when the ACL row of a built shared group is gone), `functions-portal` (present while `spec.sandbox.functions` is enabled: `fail` while the certificate the portal serves at `portalURL` does not verify for the URL's host with the system's roots and `portalCA`, as sandbox-proxy would verify it, as on a compose portal in TLS mode `internal` that still serves Traefik's default certificate; `warn` when the API got no certificate from there; the route opens that one TLS connection), `credentials`, `machines`, `nodes`, `certificates`, `capacity`,
@@ -1719,7 +1744,7 @@ keep-alive is sent on the stream, so an edge with an idle timeout ends it.
 | `401` | Not authenticated — missing/invalid token (empty body, `WWW-Authenticate: Bearer`). |
 | `403` | Authenticated but not authorized — e.g. wrong realm at the Admin API gate, or an MCP principal whose realm has no toolset. |
 | `404` | Resource not found. |
-| `409` | Conflict — e.g. creating a resource that already exists, or a project `/init` cannot bring up. |
+| `409` | Conflict — e.g. creating a resource that already exists, or a project `/init` cannot bring up. An operation on a server of the caller's project that is still being built answers `409` with the message `The server is still being created. Try again in a moment` and `Retry-After: 10`: send the same request again after that many seconds, and again while the answer stays this one (a build can take minutes). A server in another project, and an unknown resource id, answer `404` as before. |
 | `413` | The request body is larger than the route accepts (1 MiB unless the route has its own bound, see [configuration.md](configuration.md#server)). |
 | `422` | An `Idempotency-Key` was sent again with a different request body. |
 | `429` | Too many mutating requests from this principal; `Retry-After` and the message say how many seconds to wait. The resource list (`POST /api/v1/project/{id}/resource`) and a call of `/mcp` itself are not counted; an MCP tool call is counted as the request it runs, and its `429` is the tool's error text ([configuration.md](configuration.md#server)). |

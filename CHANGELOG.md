@@ -7,6 +7,76 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.1-rc.1] - 2026-12-05
+
+The first release candidate of 0.14.1, published as a prerelease and never as `latest`. It is not the release:
+`v0.14.0` stays the current stable release, and the chart, the installer's ProxCloud pin and the Compose default still
+name it. 0.14.1 is a patch release, the first one made on a release branch: fixes on top of 0.14.0, with no new
+feature, no removed route and no changed shape of a request or an answer. The candidate holds what `release/v0.14`
+held at `222a51aa`, where its notes were closed: twenty-four pull requests since `v0.14.0`, whose entries are the
+fragments of `docs/changelog.d/` and `docs/architecture/c4/changelog.d/` (a candidate keeps them, and the release pull
+request of 0.14.1 joins them). They are Kubernetes node groups and the cluster read (#671, #679, #686, #714) with the
+platform chart 0.1.4 and its pin (#713); servers and volumes on Proxmox (#694, #709, #677, #697); the load balancer
+appliance's forward chain (#718); sign-in (#682, #711); the MCP endpoint and the write limit (#678, #712); sandboxes
+(#683), functions (#684), databases (#681) and the billing texts (#685); and the release branch itself: its checks and
+tag gates (#700, #708, #716), its BOM (#702), its rules for contributors (#699) and the comments a release leaves on
+issues (#705). The entries are not repeated here; `docs/releases/v0.14.1-rc.1.md` lists every answer of the API that
+differs from 0.14.0. Nothing of this candidate had run on a lab when this section was written: the lab rounds run on
+its commit before the tag is pushed, and the tag is pushed only if they pass. Not for a production site.
+
+### Changed
+
+- **The platform BOM's release is `0.14.1-rc.1`** (`deploy/platform/platform-bom.yaml`, sha256
+  `32d9dcbe07439dc1462d91ea4f428a023efcf40a397e47e8bda96466647a0b4a` on the release pull request's branch), with the
+  pins of `release/v0.14`: those of `0.14.0` but the platform chart `proxcloud-platform`, 0.1.4 on `capi`,
+  `capi-tenant` and `platform` (#713). Against the branch the release line alone differs. No chart of the product
+  differs from its newest tag (`git diff proxmox-kamaji-cluster-v0.1.20 -- deploy/charts/proxmox-kamaji-cluster`,
+  `git diff database-cluster-v0.5.2 -- deploy/charts/database-cluster`,
+  `git diff proxcloud-platform-v0.1.4 -- deploy/charts/proxcloud-platform` and
+  `git diff proxcloud-sandbox-v0.2.2 -- deploy/charts/proxcloud-sandbox` print nothing), and nothing under
+  `cmd/sandbox-proxy`, `internal/sandboxproxy`, `deploy/sandbox-runtime.Dockerfile` or `deploy/templates/images.yaml`
+  changed since `v0.14.0`, so no chart tag is owed. It is a release BOM: the release gate passes on it and on the
+  thirty-two previous BOMs. The two goldens that carry the release label (`render-secrets`, `render-seed-argocd`)
+  follow; nothing else of the product changes.
+- **The plan from each previous BOM** (`PlanFor`, read by a throwaway test on the release pull request's branch for an
+  installation with no sandboxes built; phrase `upgrade <name> to 0.14.1-rc.1`; no part, no row of the seed's k3s and
+  no machines row in an allowed plan). From 0.14.0, 0.14.0-rc.1, 0.13.0 and 0.13.0-rc.2: four changes, the release, record only,
+  and the platform chart 0.1.3 to 0.1.4 on `capi` (seed, stage `seed-platform`, wave 2), `capi-tenant` and `platform`
+  (stage `workload-platform`, waves 2 and 3), class chart. From 0.13.0-rc.1, 0.12.0 and 0.12.0-rc.3: the same four.
+  From 0.12.0-rc.2 and 0.12.0-rc.1: five, with `tenantCharts.kubernetes` 0.1.19 to 0.1.20, record only. From 0.11.1,
+  its five candidates, 0.11.0, its two candidates, 0.10.2 and 0.10.2-rc.1: seven. From 0.10.1 and its two candidates:
+  nine, with `cert-manager` v1.20.2 to v1.21.3 on both clusters. From the nine BOMs on Kubernetes 1.35.10: a refusal.
+  These are the answers the release `v0.14.0` gave, each with the three rows of the platform chart. Where a run built
+  sandboxes the sandbox row is that of `v0.14.0` (`TestPreviousBOMsMoveCertManager` and
+  `TestSandboxChartMovePlansByPlacement` hold each pair to its rows).
+- **A candidate moves nothing a final moves.** The app chart, the installer's ProxCloud pin and `DEFAULT_VERSION`
+  stay on `v0.14.0`.
+
+### Verified on a lab
+
+Nothing when this section was written: it is part of the commit the tag sits on. The process is that the lab runs its
+rounds on a build of exactly that commit before the tag is pushed, and the tag is pushed only if they pass: the
+upgrade from `v0.14.0` (the portal, then the platform plan of four rows), node groups (a removed group, a moved
+group), the read of one cluster after a node group change, the reload of a load balancer pair with a UDP listener on
+appliance VMs, and one scenario for each other fix. Their figures belong to the section of 0.14.1.
+
+### Not verified
+
+- Everything of this candidate on a lab or a site, at the time of writing. Each fix rests on tests with fakes of the
+  Proxmox and Keycloak APIs, PostgreSQL and chart renders; the load balancer change also on real guests of both
+  appliance images, on the CI runner's kernel. Each fragment says what its own change was checked with.
+- The plan from a BOM other than 0.14.0 (read from the code), a rollback of the portal, and the installer path.
+- The candidate's images and its tag's workflows: they do not exist before the tag.
+
+### Known issues
+
+- `docs/releases/v0.14.1-rc.1.md` lists what an operator or a tenant can meet: two changes of one Kubernetes cluster
+  that cross, the unbounded wait for a moved node group's replacements, the two cases a node group edit still counts
+  short, a volume row lost where Proxmox's list lags for more than 12 s, and the limits the fixes of the MCP endpoint
+  and of sign-in leave.
+- The known issues of 0.14.0 that are still true: all but the removed node group that kept its workers (#667) and the
+  server created with `deny` that read `allow` (#690).
+
 ## [0.14.0] - 2026-12-04
 
 The release after `v0.13.0`. It is the firewall: security groups closer to what a tenant expects of a cloud (limits per

@@ -1,7 +1,9 @@
 package project
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -431,8 +433,7 @@ func TestRollbackImage(t *testing.T) {
 func TestFunctionNotOfferedKeys(t *testing.T) {
 	for body, refused := range map[string]bool{
 		`{"domains":["shop.example.com"]}`:   true,
-		`{"publicRateLimit":{"rps":10}}`:     true,
-		`{"publicRateLimit":5}`:              true,
+		`{"publicRateLimit":{"rps":10}}`:     false, // publicRefused's
 		`{"domains":null}`:                   false,
 		`{"name":"api","image":"nginx:1"}`:   false,
 		`{"env":{"domains":"a value only"}}`: false,
@@ -447,8 +448,8 @@ func TestFunctionNotOfferedKeys(t *testing.T) {
 			t.Errorf("%s: %v, refused want %v", body, err, refused)
 		}
 	}
-	// gpu, source and a public exposure are refused by the spec itself, on a create and on an update alike.
-	for _, body := range []string{`{"gpu":{"model":"nvidia-3090","count":1}}`, `{"source":{"repo":"acme/api"}}`, `{"exposure":"public"}`} {
+	// gpu and source are refused by the spec itself, on a create and on an update alike.
+	for _, body := range []string{`{"gpu":{"model":"nvidia-3090","count":1}}`, `{"source":{"repo":"acme/api"}}`} {
 		spec := function.Spec{Name: "api"}
 		spec.Image = "nginx:1"
 		if err := json.Unmarshal([]byte(body), &spec); err != nil {
@@ -620,5 +621,103 @@ func TestFunctionsInTheServiceDTO(t *testing.T) {
 		if _, has := externalServiceDto(off)["functions"]; has {
 			t.Errorf("%s: the service carries a functions block", name)
 		}
+	}
+}
+
+// A public endpoint asked for where the location offers none to the project (the block off, or the project not on
+// its list) is refused with today's 400; what the body does not name is not looked at; a rate limit above the
+// location's is refused.
+func TestFunctionPublicRefused(t *testing.T) {
+	on := sandbox.FunctionsConfig{Enabled: true, Public: sandbox.FunctionsPublic{Enabled: true, AllowedProjects: []string{"p"}, RateLimit: sandbox.RateLimit{RPS: 10, Burst: 20}}}
+	off, other := on, on
+	off.Public.Enabled = false
+	other.Public.AllowedProjects = []string{"q"}
+	for _, c := range []struct {
+		body    string
+		fc      sandbox.FunctionsConfig
+		refused string
+	}{
+		{`{"exposure":"public"}`, on, ""},
+		{`{"exposure":"public","publicRateLimit":{"rps":10,"burst":20}}`, on, ""},
+		{`{"exposure":"public"}`, off, "exposure: a public endpoint is not offered here"},
+		{`{"exposure":"public"}`, other, "exposure: a public endpoint is not offered here"},
+		{`{"publicRateLimit":{"rps":1,"burst":1}}`, off, "publicRateLimit: a public endpoint is not offered here"},
+		{`{"publicRateLimit":{"rps":11,"burst":1}}`, on, "publicRateLimit: at most 10 requests a second and a burst of 20 here"},
+		{`{"publicRateLimit":{"rps":1,"burst":21}}`, on, "publicRateLimit: at most 10"},
+		{`{"exposure":"private","publicRateLimit":null}`, off, ""},
+		{`{"auth":"none"}`, off, ""},
+		{`{"idleSeconds":120}`, off, ""}, // a stored public choice is not what this body asks
+	} {
+		var given map[string]json.RawMessage
+		spec := function.Spec{ProjectID: "p", Exposure: function.ExposurePublic}
+		if err := errors.Join(json.Unmarshal([]byte(c.body), &given), json.Unmarshal([]byte(c.body), &spec)); err != nil {
+			t.Fatal(err)
+		}
+		err := publicRefused(given, &spec, c.fc)
+		var herr *httpx.HTTPError
+		if c.refused == "" && err != nil || c.refused != "" && !(errors.As(err, &herr) && herr.Status == http.StatusBadRequest && strings.HasPrefix(herr.Msg, c.refused)) {
+			t.Errorf("%s: %v, want %q", c.body, err, c.refused)
+		}
+	}
+}
+
+// The mark: only for exposure public, exactly, on a location that offers functions and names the project, while the
+// function is not suspended and its project can be billed. The rate limit is the location's or the function's lower
+// one; the auth annotation the token's hash, "none", or absent while a token function has no token.
+func TestFunctionMark(t *testing.T) {
+	fc := sandbox.FunctionsConfig{Enabled: true, Public: sandbox.FunctionsPublic{Enabled: true, AllowedProjects: []string{"p"}, RateLimit: sandbox.RateLimit{RPS: 10, Burst: 20}}}
+	yes := func() bool { return true }
+	fn := func(set func(*functionDoc)) *functionDoc {
+		f := &functionDoc{ID: "fn-0123456789abcdef", ProjectID: "p"}
+		f.Exposure, f.Auth, f.TokenSHA256 = function.ExposurePublic, function.AuthToken, "abc"
+		set(f)
+		return f
+	}
+	same := func(f *functionDoc) {}
+	if m := functionMark(fn(same), fc, true, yes); m == nil || *m != (function.Exposure{RateLimit: "10/20", AuthSHA256: "abc"}) {
+		t.Errorf("a public function: %+v", m)
+	}
+	if m := functionMark(fn(func(f *functionDoc) { f.PublicRateLimit = &sandbox.RateLimit{RPS: 5, Burst: 50} }), fc, true, yes); m == nil || m.RateLimit != "5/20" {
+		t.Errorf("a function's own limit lowers the location's and never raises it: %+v", m)
+	}
+	if m := functionMark(fn(func(f *functionDoc) { f.Auth = function.AuthNone }), fc, true, yes); m == nil || m.AuthSHA256 != function.AuthNone {
+		t.Errorf("auth none: %+v", m)
+	}
+	if m := functionMark(fn(func(f *functionDoc) { f.TokenSHA256, f.Auth = "", "" }), fc, true, yes); m == nil || m.AuthSHA256 != "" {
+		t.Errorf("a token function without a token: %+v", m)
+	}
+	for name, c := range map[string]struct {
+		f        *functionDoc
+		offered  bool
+		billable bool
+	}{
+		"exposure absent":       {fn(func(f *functionDoc) { f.Exposure = "" }), true, true},
+		"exposure private":      {fn(func(f *functionDoc) { f.Exposure = function.ExposurePrivate }), true, true},
+		"exposure malformed":    {fn(func(f *functionDoc) { f.Exposure = "PUBLIC" }), true, true},
+		"exposure unknown":      {fn(func(f *functionDoc) { f.Exposure = "internet" }), true, true},
+		"project off the list":  {fn(func(f *functionDoc) { f.ProjectID = "q" }), true, true},
+		"suspended":             {fn(func(f *functionDoc) { f.Suspended = true }), true, true},
+		"functions not offered": {fn(same), false, true},
+		"not billable":          {fn(same), true, false},
+	} {
+		if m := functionMark(c.f, fc, c.offered, func() bool { return c.billable }); m != nil {
+			t.Errorf("%s: marked %+v", name, m)
+		}
+	}
+	blockOff := fc
+	blockOff.Public.Enabled = false
+	if m := functionMark(fn(same), blockOff, true, yes); m != nil {
+		t.Errorf("the public block off: marked %+v", m)
+	}
+}
+
+// A caller token is 32 random bytes as base64url, and the hash is the SHA-256 of the token as it is sent.
+func TestNewFunctionToken(t *testing.T) {
+	a, sumA := newFunctionToken()
+	b, _ := newFunctionToken()
+	raw, err := base64.RawURLEncoding.DecodeString(a)
+	s := sha256.Sum256([]byte(a))
+	if err != nil || len(raw) != 32 || a == b || sumA != hex.EncodeToString(s[:]) {
+		t.Errorf("token %q (%d bytes, %v), hash %s", a, len(raw), err, sumA)
 	}
 }

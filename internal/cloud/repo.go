@@ -271,6 +271,25 @@ func (r *Repo) MarkMoving(ctx context.Context, res *CloudResource, t *time.Time)
 	return err
 }
 
+// MarkMovingIfUnchanged is MarkMoving on the condition that the row still has the mark res has, none included: one
+// statement, which reports whether it wrote. An error leaves open whether it did.
+func (r *Repo) MarkMovingIfUnchanged(ctx context.Context, res *CloudResource, t *time.Time) (bool, error) {
+	filter := pgdoc.M{"_id": res.ID, "movingSince": nil}
+	if res.MovingSince != nil {
+		// The stored text, not the instant: a timestamptz would round the nanoseconds a mark is written with.
+		filter["movingSince"] = res.MovingSince.Format(time.RFC3339Nano)
+	}
+	set, unset := pgdoc.M{"movingSince": t}, []string(nil)
+	if t == nil {
+		set, unset = nil, []string{"movingSince"}
+	}
+	ok, err := r.resources.SetFieldsOne(ctx, filter, set, unset)
+	if ok {
+		res.MovingSince = t
+	}
+	return ok, err
+}
+
 // SetDataSince records how old the resource's data is (CloudResource.DataSince).
 func (r *Repo) SetDataSince(ctx context.Context, res *CloudResource, t time.Time) error {
 	if _, err := r.resources.SetByID(ctx, res.ID, pgdoc.M{"dataSince": t}, nil); err != nil {
