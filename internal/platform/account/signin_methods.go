@@ -58,15 +58,16 @@ func (h *Handler) listSignInMethods(w http.ResponseWriter, r *http.Request) {
 // not have gets its attach time and an audit line; the first read of an account only records what is
 // there. A removed link is forgotten, so attaching it again counts as new.
 func (h *Handler) signInMethods(ctx context.Context, u *user.User) ([]signInMethod, error) {
-	links, err := h.kc.FederatedIdentities(ctx, u.Sub)
-	if err != nil {
-		return nil, err
-	}
 	var out, attached []signInMethod
 	db := h.seen.DB()
-	err = db.WithTx(ctx, func(ctx context.Context) error {
-		// One reader at a time per account, so a new link is announced once.
+	err := db.WithTx(ctx, func(ctx context.Context) error {
+		// One reader at a time per account, and Keycloak is asked under the lock: an older answer is never
+		// recorded after a newer one, so a new link is announced once.
 		if err := db.LockXact(ctx, "accountSignInMethods:"+u.Sub); err != nil {
+			return err
+		}
+		links, err := h.kc.FederatedIdentities(ctx, u.Sub)
+		if err != nil {
 			return err
 		}
 		var prev seenMethods

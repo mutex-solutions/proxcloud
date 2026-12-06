@@ -42,14 +42,21 @@ func TestAccountSignInMethodsFollowKeycloak(t *testing.T) {
 	var mu sync.Mutex
 	links := `[{"identityProvider":"google","userId":"g-1","userName":"a@b.c"}]`
 	setLinks := func(s string) { mu.Lock(); links = s; mu.Unlock() }
+	holdNext, held, release := false, make(chan struct{}, 1), make(chan struct{})
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /realms/r/protocol/openid-connect/token", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"access_token":"tok","expires_in":300}`)
 	})
 	mux.HandleFunc("GET /admin/realms/r/users/u1/federated-identity", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
-		defer mu.Unlock()
-		fmt.Fprint(w, links)
+		answer, hold := links, holdNext
+		holdNext = false
+		mu.Unlock()
+		if hold { // answer what Keycloak held when asked, once the test lets it
+			held <- struct{}{}
+			<-release
+		}
+		fmt.Fprint(w, answer)
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -154,6 +161,39 @@ func TestAccountSignInMethodsFollowKeycloak(t *testing.T) {
 		{"identityProvider":"github","userId":"gh-7","userName":"octo"}]`)
 	if got = list(); got["github/gh-7"].AttachedAt == nil || len(lines()) != 3 {
 		t.Fatalf("after re-attach = %+v, %d lines", got, len(lines()))
+	}
+
+	// A read held at Keycloak with the old answer, a read that sees a new link, then one more read: one line.
+	// Keycloak is asked under the account's lock, so the held read cannot record its old answer last.
+	mu.Lock()
+	holdNext = true
+	mu.Unlock()
+	listCode := func(done chan<- int) {
+		done <- serve(httptest.NewRequest(http.MethodGet, "/account/sign-in-methods", nil)).Code
+	}
+	a, b := make(chan int, 1), make(chan int, 1)
+	go listCode(a)
+	<-held
+	setLinks(`[{"identityProvider":"google","userId":"g-1","userName":"a@b.c"},
+		{"identityProvider":"github","userId":"gh-7","userName":"octo"},
+		{"identityProvider":"gitlab","userId":"gl-1","userName":"octo"}]`)
+	go listCode(b)
+	// Let the held read answer once the second one is done or waits for the lock.
+	for waiting, end := 0, time.Now().Add(30*time.Second); waiting == 0 && len(b) == 0; time.Sleep(20 * time.Millisecond) {
+		if err := db.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database
+			WHERE d.datname = current_database() AND l.locktype = 'advisory' AND NOT l.granted`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if time.Now().After(end) {
+			t.Fatal("the second read neither ended nor waited for the lock")
+		}
+	}
+	close(release)
+	if ca, cb := <-a, <-b; ca != http.StatusOK || cb != http.StatusOK {
+		t.Fatalf("held read = %d, second read = %d", ca, cb)
+	}
+	if got = list(); got["gitlab/gl-1"].AttachedAt == nil || len(lines()) != 4 {
+		t.Fatalf("after a held read = %+v, %d lines", got, len(lines()))
 	}
 }
 
