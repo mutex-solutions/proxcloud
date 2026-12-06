@@ -114,4 +114,26 @@ func TestSharedBillingProfileHasOneGate(t *testing.T) {
 	if bp, err := f.billing.FindByID(ctx, bpID); err != nil || bp == nil {
 		t.Fatalf("the profile is gone after refused deletes: %v %v", bp, err)
 	}
+
+	// The operator moves the owner to a profile of its own: the owner still answers for its old
+	// profile, the read of that profile answers that profile, and a redeem on it lands on it.
+	const movedID = "bp-moved"
+	mustInsert(t, f.db, "billingProfile", pgdoc.M{"_id": movedID, "organizationId": payer, "status": billing.StatusActive, "currency": "USD"})
+	o, err := f.orgs.FindByID(ctx, payer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.BillingProfileID = movedID
+	if err := f.orgs.Save(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	if w := do("p-member", http.MethodGet, "/billing-profile/"+bpID); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"id":"`+bpID+`"`) {
+		t.Errorf("GET /billing-profile/%s after the move: %d %s, want that profile", bpID, w.Code, w.Body)
+	}
+	if w := do("p-member", http.MethodGet, "/billing-profile"); strings.Contains(w.Body.String(), `"id":"`+bpID+`"`) {
+		t.Errorf("list after the move shows %s, which the owner no longer pays with: %s", bpID, w.Body)
+	}
+	if orgID, target, err := org.PromotionRedeemTarget(f.orgSvc, f.orgPolicy)(ctx, bpID, "p-owner"); err != nil || orgID != payer || target != bpID {
+		t.Errorf("redeem target of %s after the move: %q %q %v, want %q %q", bpID, orgID, target, err, payer, bpID)
+	}
 }

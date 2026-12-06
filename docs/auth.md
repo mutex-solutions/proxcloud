@@ -225,12 +225,16 @@ The permission is the organization's, not a project's, and so is the billing pro
 reads the organization's profile, its balance, its bills and its payment history, also where a
 bill covers a project they are not a member of, and changes none of it. That is one profile
 paying for one organization, the normal case. Where an operator has set a profile to pay for a
-second organization as well, every route of the profile still asks only the profile's own
-organization (its `organizationId`; `GetOrganizationForBillingProfile`): the profile list, the
-read of the profile, its bills and transactions, its `cost-info`, credits, cards, bank transfers,
-savings and every change of it answer a member of the paying organization under the role held
-there, and a person who is a member of the second organization only gets the profile's `404`,
-whatever their role. The bills cover the projects of both organizations. An organization that
+second organization as well, or has moved the owner organization to another profile, every route
+of the profile still asks only the profile's own organization (its `organizationId`;
+`GetOrganizationForBillingProfile`): its bills and transactions, its `cost-info`, credits, cards,
+bank transfers, savings and every change of it answer a member of the owner organization under
+the role held there, the read of the profile answers any member of it (below), and a person who
+is a member only of another organization that pays with the profile gets the profile's `404`,
+whatever their role. The profile list (`GET /billing-profile`) shows the profiles that the
+caller's organizations pay with now, each where the caller holds `billing_profile:read` in its
+owner: a profile its owner no longer pays with is not listed to the owner's members, who still
+open it by its id. The bills cover the projects of both organizations. An organization that
 wants members without those reads gives them a custom role without the `billing_profile:*`
 patterns: the organization's billing routes that read a profile's bills, transactions, cards,
 credits or savings then refuse them (`403`), the profile list (`GET /billing-profile`) answers empty, `cost-info` reads zeros and search returns no
