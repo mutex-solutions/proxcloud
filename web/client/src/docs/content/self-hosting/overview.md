@@ -9,15 +9,15 @@ ProxCloud is a cloud billing and self-service private-cloud portal sitting in fr
 - **proxcloud-api** — the Go backend that serves the REST API, the admin API, and the background jobs (billing, resource sync, usage metrics).
 - **proxcloud-web** — the customer portal SPA.
 - **proxcloud-admin** — the operator/admin SPA, on its own host.
-- **Dependencies** — **PostgreSQL** (the primary datastore, JSONB documents plus durable work/financial receipts), and, optionally, **Keycloak** (OpenID Connect identity — off by default; enable it or point at your own IdP). No RabbitMQ connection or broker is required by the current API.
+- **Dependencies** — **PostgreSQL** (the primary datastore, JSONB documents plus durable work/financial receipts), and, optionally, **Keycloak** (OpenID Connect identity — off by default; enable it or point at your own IdP).
 
-The Helm chart can provision PostgreSQL through an existing CloudNativePG operator, optionally bundle that operator, use the development PostgreSQL subchart, or point at an external writable primary. Keycloak is optional when an external IdP is configured. Before installing from a registry, verify that the exact image/chart version has actually been published; source-tree versions are not publication evidence.
+The Helm chart can provision PostgreSQL through an existing CloudNativePG operator, optionally bundle that operator, use the development PostgreSQL subchart, or point at an external writable primary. Keycloak is optional when an external IdP is configured.
 
 ## Before you start
 
 - **A Kubernetes cluster.** A single-node MicroK8s VM is plenty for evaluation — see the [MicroK8s Quickstart](/docs/self-hosting/quickstart).
 - **An OpenID Connect provider.** The chart can bundle Keycloak (off by default — enable `keycloakx.enabled: true`), or you federate with an external OIDC provider. See [How Identity Works](/docs/concepts/identity).
-- **One or more Proxmox VE clusters** with a ProxCloud API token (and optionally a Ceph RGW for object storage), added after installation from the admin console.
+- **One or more Proxmox VE clusters** with a ProxCloud API token (and optionally a Ceph RGW or RustFS object store), added after installation from the admin console.
 
 ## The pages in this section
 

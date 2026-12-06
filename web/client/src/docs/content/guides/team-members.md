@@ -16,7 +16,7 @@ Whether mail is set up is the operator's choice. On a site without it the Member
 
 The link alone does not let anyone into the project. Accepting needs an account with the invited email address, and that address must be verified. On a site without mail the sign-in service cannot send a verification mail either, so ask your operator to mark the address as verified if the invitation does not show up after sign-in.
 
-If the person is already part of your organization, skip the email round-trip: use **Add member** to attach an existing organization member straight to the current project. Pick the member, assign a role, and click **Add to project**.
+If the person is already part of your organization, skip the email round-trip: use **Add to project** to attach an existing organization member straight to the current project. Pick the member, assign a role, and click **Add to project**.
 
 ## Inviting someone to the organization
 
@@ -33,8 +33,6 @@ The invitation email, or the link you copied, is a deep link into the portal (`/
 3. Accepting makes them a member and drops them straight into the project. Declining throws the invitation away.
 
 ![Current invitation screen with a synthetic project invitation and Accept invite / Decline controls](/docs-img/join-project-accept.png)
-
-*Illustration: current console UI with a synthetic invitation; no real invitation was accepted or declined.*
 
 ## Roles and permissions
 

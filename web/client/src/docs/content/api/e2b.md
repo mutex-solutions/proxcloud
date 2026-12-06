@@ -29,7 +29,7 @@ The compatibility document at `https://api.<E2B_DOMAIN>/openapi.json` describes 
 
 The SDK/CLI template build flow is separate from the browser's intentionally narrow RUN-only form. The supported build flow requests a template/build with `POST /v3/templates`, uploads required contexts, then starts the build with `POST /v2/templates/{templateID}/builds/{buildID}`. Query `GET /templates/{templateID}/builds/{buildID}/status` for status and logs. Use the deployment's OpenAPI document for supported steps and upload limits.
 
-Template **aliases** are project-scoped alternate names; **tags** select a build artifact. Use `name[:tag]` or the appropriate template ID to start a sandbox. The primary name is immutable, and records from another project must not resolve through either a name or an ID. Named snapshots may appear alongside templates; internal pause/fork bookkeeping must not appear as customer templates.
+Template **aliases** are project-scoped alternate names; **tags** select a build artifact. Use `name[:tag]` or the appropriate template ID to start a sandbox. The primary name is immutable. Names and IDs resolve only to your project's templates. Named snapshots may appear alongside templates.
 
 ### Import a CI-built immutable image
 
@@ -46,7 +46,7 @@ Template **aliases** are project-scoped alternate names; **tags** select a build
 
 The example host is illustrative, **not a pre-approved registry**. The operator configures approved origins and exact repositories, optionally scoped with the current project. Valid OCI syntax alone is not permission. Anonymous imports are off by default. A source must be a supported linux/amd64 manifest digest; mutable tags and multi-platform indexes are not substitutes.
 
-Private sources can accept caller-owned `registry: {username, password}` when the operator permits that mode. Credentials are for trusted pull verification only, never for customer RUN code, and must not be returned in safe template DTOs. The platform must not attach its own privileged credential to an arbitrary caller image. A first copy can transfer layers; import is not a zero-transfer guarantee.
+Private sources can accept caller-owned `registry: {username, password}` when the operator permits that mode. The credentials are used only to pull the image, never by RUN steps, and are never returned. The platform never pulls your image with credentials of its own. A first copy can transfer layers; import is not a zero-transfer guarantee.
 
 Poll the returned `templateID` and `buildID` using build status until ready. A repeated compatible import may return `reused: true`. Imported runtime settings are immutable: choose a new template name to change them. User/workdir/start/ready overrides are bounded; the named-user format does not accept numeric UID/GID or `USER:GROUP`.
 
@@ -60,10 +60,10 @@ Where warming is enabled, `POST /templates/{id-or-name}/prepare` requests tempor
 
 `buildCpu`, `buildMemoryGiB` and `buildDiskGiB` are independent builder budgets within location limits. Runtime `cpuCount` and `memoryMB` do not set builder memory or build usage. The total disk budget includes compressed base data, expanded filesystem and output.
 
-Status/log responses can include the current `step`, `buildResources`, bounded phase diagnostics and stable `logsOffset` / `nextLogsOffset` cursors. Offsets are non-negative. Termination reasons, exit codes, signals, truncated output, unavailable logs and a separately retained final failure tail explain failures after the worker is cleaned up. Older records and import-only operations need not have a detailed worker archive. There is **no worker-cancel API** in this console port; closing a dialog is not cancelling work and deleting an active template returns a retryable conflict.
+Status/log responses can include the current `step`, `buildResources`, bounded phase diagnostics and stable `logsOffset` / `nextLogsOffset` cursors. Offsets are non-negative. Termination reasons, exit codes, signals, truncated output, unavailable logs and a separately retained final failure tail explain failures after the worker is cleaned up. Older records and import-only operations need not have a detailed worker archive. There is **no API to cancel a build**; closing a dialog is not cancelling work and deleting an active template returns a retryable conflict.
 
 ## Startup and runtime boundaries
 
 Create waits for a usable sandbox; it is not a promise that any image will start inside the SDK's short default HTTP timeout. Prepare large images or use a client timeout that covers the location's bounded startup budget (for example, Python `request_timeout=930` when the operator's budget is 900 seconds). Runtime `timeout` is separate and starts at Ready.
 
-Named filesystem snapshot capture/export and ordinary CREATE from a ready snapshot remain supported where offered; running processes, RAM and open connections are not captured. **Managed pause, resume, paused CONNECT/wake, fork and AutoPause/AutoResume create promises are currently held with a fixed 403 before lifecycle effects.** Historical retained copies are not discarded on refusal, but the original source can still expire at its existing deadline. There is no enable flag or automatic retry that clears this hold. Network restrictions, access tokens, blocked internal address ranges, offered GPU models and project quotas remain enforced. Consult the location's OpenAPI and operator policy rather than assuming every upstream E2B feature or network option is supported.
+Named filesystem snapshot capture/export and ordinary CREATE from a ready snapshot remain supported where offered; running processes, RAM and open connections are not captured. **Pause, resume, paused CONNECT/wake, fork and AutoPause/AutoResume are not offered: they are refused with 403 and change nothing.** Network restrictions, access tokens, blocked internal address ranges, offered GPU models and project quotas remain enforced. Consult the location's OpenAPI and operator policy rather than assuming every upstream E2B feature or network option is supported.
