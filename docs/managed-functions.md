@@ -49,6 +49,12 @@ This is the request path as it is built in `sandbox-proxy` (its function mode, o
   address, which is an address of the platform network. Whoever can open TCP 443 there and knows the host name
   can call the function. The six hex digits of the host are not a secret. A function that needs to know its
   caller checks a header itself.
+- **Function hosts can be kept to a list of source ranges.** `sandbox-proxy` reads `FUNCTION_INTERNAL_SOURCES` at
+  start: CIDR ranges separated by commas. Empty, the default, serves every caller as before. With a list, a caller
+  from outside it gets the answer of a host nobody has, and nothing is woken. The source is the address the
+  connection came from (the Service keeps it with `externalTrafficPolicy: Local`), never a header the client sends;
+  a router in front that rewrites the source address makes every caller look like the router. A list that does not
+  parse turns function hosts off. Sandbox hosts are not affected. The sandbox chart does not set it yet.
 - **Every tenant's functions are under one parent domain.** A function must not set a cookie for that parent
   domain: another project's function would be sent it.
 - **Each instance gets 1 GiB of its own disk** (`ephemeral-storage`, request and limit) beside its CPU and

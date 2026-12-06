@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -368,5 +369,76 @@ func TestWakeErrorWithoutStatusIs503(t *testing.T) {
 	body, _ := io.ReadAll(res.Body)
 	if res.StatusCode != 503 || res.Header.Get("Retry-After") != "2" || !strings.Contains(string(body), "could not be started") {
 		t.Fatalf("got %d retry=%q %q", res.StatusCode, res.Header.Get("Retry-After"), body)
+	}
+}
+
+// With a source list (FUNCTION_INTERNAL_SOURCES, rules B8 and B9), a function host answers a caller from outside it as
+// a host nobody has, with nothing looked up, woken or counted, whatever the request says of its source; a caller
+// inside is served, a cold function woken for it; a sandbox host is answered as before. The list is read from the
+// peer's address alone.
+func TestInternalSources(t *testing.T) {
+	_, sbPort := upstream(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("sandbox")) }))
+	_, fnPort := upstream(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("function")) }))
+	var warm atomic.Bool // cold until woken: a request that reaches the function wakes it
+	api, wakes, _ := wakeAPI(t, 200, 0, func() { warm.Store(true) })
+	pods := func(_ context.Context, f Fn) ([]string, error) {
+		if !warm.Load() {
+			return nil, ErrNotFound
+		}
+		return fnAddr(f), nil
+	}
+	var lookups atomic.Int32
+	act := NewActivity()
+	fn := FunctionHandler(dom, fnLookup(fnPort, &lookups), pods, NewWaker(api.URL, "tok"), act, quiet)
+	sb := Handler(dom, func(context.Context, string) (Pod, error) { return Pod{IP: "127.0.0.1"}, nil }, quiet)
+	sources := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("fd00::/8")}
+	h := WithFunctions(dom, InternalSources(sources, fn), sb)
+	open := WithFunctions(dom, InternalSources(nil, fn), sb)
+	answer := func(h http.Handler, peer, host string, hdr map[string]string) string {
+		r := httptest.NewRequest("GET", "http://"+host+"/", nil)
+		r.RemoteAddr = peer
+		for k, v := range hdr {
+			r.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return fmt.Sprint(w.Code, " ", strings.TrimSpace(w.Body.String()))
+	}
+	fnHost, sbHost := fnHostA+"."+dom, fmt.Sprintf("%d-sbx-12345678.%s", sbPort, dom)
+	claims := map[string]string{ // an inside address, as a client may claim it
+		"X-Forwarded-For": "10.1.2.3", "X-Real-IP": "10.1.2.3", "Forwarded": "for=10.1.2.3", "True-Client-IP": "10.1.2.3",
+		"X-Forwarded-Host": fnHost, "X_Forwarded_For": "10.1.2.3",
+	}
+	outside := map[string]bool{}
+	for _, peer := range []string{"192.0.2.1:1234", "[2001:db8::1]:1234", "[::ffff:192.0.2.1]:1234", "11.0.0.1:1234", ""} {
+		for _, hdr := range []map[string]string{nil, claims} {
+			got := answer(h, peer, fnHost, hdr)
+			outside[got] = true
+			if !strings.HasPrefix(got, "404 ") {
+				t.Errorf("a function host from %q (claims %v): %s", peer, hdr != nil, got)
+			}
+			if got := answer(h, peer, sbHost, hdr); got != "200 sandbox" {
+				t.Errorf("a sandbox host from %q: %s", peer, got)
+			}
+		}
+	}
+	if lookups.Load() != 0 || wakes.Load() != 0 || len(takeIDs(act)) != 0 {
+		t.Fatalf("callers from outside: %d lookups, %d wakes, activity reported", lookups.Load(), wakes.Load())
+	}
+	for _, peer := range []string{"10.1.2.3:1234", "[::ffff:10.1.2.3]:1234", "[fd00::5]:1234"} {
+		if got := answer(h, peer, fnHost, nil); got != "200 function" {
+			t.Errorf("a function host from %q: %s", peer, got)
+		}
+	}
+	if wakes.Load() != 1 {
+		t.Fatalf("%d wakes, want the one of the first caller inside", wakes.Load())
+	}
+	// The answer outside is the one of a host nobody has: it does not tell that the function exists.
+	if unknown := answer(h, "10.1.2.3:1234", "nope-0d0d0d."+dom, nil); len(outside) != 1 || !outside[unknown] {
+		t.Fatalf("outside %v, a host nobody has %q", outside, unknown)
+	}
+	// No list: every caller, as before the list existed.
+	if got := answer(open, "192.0.2.1:1234", fnHost, nil); got != "200 function" {
+		t.Fatalf("no list, a caller from outside: %s", got)
 	}
 }
