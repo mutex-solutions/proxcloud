@@ -133,6 +133,24 @@ func (h *Handler) kamajiDelete(ctx context.Context, es *externalservice.External
 	return h.cloud.DeleteAndArchive(ctx, cr, time.Now().UTC())
 }
 
+// kamajiPruneMachineDeployments runs after the values patch of SET_NODE_GROUPS and of UPGRADE: the MachineDeployments
+// the new values no longer render are deleted here, because nothing else deletes them (kamaji.PruneMachineDeployments).
+// It never fails the action: the values are changed already, and the next node group change or upgrade of the cluster
+// deletes what this one could not. A management cluster whose ClusterRole is older than this delete answers 403.
+// The object of a group the values still hold is left until the group's workers on its other nodes are ready; the
+// services sync and a read of the project's clusters delete it then (kamaji.ClusterSyncProvider.List).
+func kamajiPruneMachineDeployments(ctx context.Context, ks *kamaji.Service, projectID, clusterID string) {
+	gone, err := ks.PruneMachineDeployments(context.WithoutCancel(ctx), projectID, clusterID)
+	if err != nil {
+		slog.Warn("kamaji: a MachineDeployment the cluster's values no longer render was not deleted, its workers stay until the next node group change or upgrade of the cluster; on a 403 apply deploy/mgmt-cluster/rbac.yaml again or move the managed-services platform to proxcloud-platform chart 0.1.4 or later",
+			"cluster", clusterID, "deleted", gone, "err", err)
+		return
+	}
+	if len(gone) > 0 {
+		slog.Info("kamaji: deleted the MachineDeployments the cluster's values no longer render", "cluster", clusterID, "deleted", gone)
+	}
+}
+
 // kamajiAction serves the per-cluster actions; reports whether it handled the request
 // (bucketSettingsAction precedent). Actions:
 //   - GET_KUBECONFIG          → {result:{kubeconfig}} — fetched on demand, never stored (plan D5)
@@ -192,6 +210,7 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.fail(w, err)
 			return true
 		}
+		kamajiPruneMachineDeployments(r.Context(), ks, proj.ID, cr.ExternalID)
 		httpx.OK(w, map[string]any{"result": "UPGRADING"})
 		return true
 
@@ -215,8 +234,10 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.fail(w, err)
 			return true
 		}
-		// GPU gate on the DELTA vs the cluster's current groups (their workers are already in
-		// the usage count once synced as servers).
+		// GPU gate on the DELTA vs the cluster's current groups. It asks for nothing today: KamajiCheckNodeGroups has
+		// just refused every GPU flavor (kamajiHydrateGroups).
+		// ponytail: the baseline is the row's replicas, which kamajiEnforceQuota no longer trusts alone. Take it from the
+		// worker rows as there when a node group can hold a GPU flavor.
 		if err := h.enforceGPUQuotaForNodeGroups(r.Context(), proj, es.ID, groups, nodeGroupsFromCache(cr)); err != nil {
 			h.fail(w, err)
 			return true
@@ -235,6 +256,7 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.fail(w, err)
 			return true
 		}
+		kamajiPruneMachineDeployments(r.Context(), ks, proj.ID, cr.ExternalID)
 		httpx.OK(w, map[string]any{"result": "UPDATING"})
 		return true
 
@@ -457,8 +479,10 @@ func digAnyStr(m map[string]any, keys ...string) string {
 }
 
 // nodeGroupsFromCache rebuilds the cluster's current node groups off the sync cache — the
-// baseline the GPU-quota delta subtracts. It deliberately reports each group at its LIVE
-// replica count when the sync has one (falling back to the declared count / autoscale min):
+// baseline the GPU-quota delta subtracts. It deliberately reports each group at the replica
+// count the sync last saw when it has one (falling back to the declared count / autoscale min).
+// That count is the Machines that existed then, up to 15 minutes ago, not the workers the usage
+// counts now, so kamajiEnforceQuota does not trust it alone:
 // gpuUsage counts actual worker VMs, so subtracting an autoscale group at max would credit
 // headroom the project never held and let an edit slip past the limit.
 func nodeGroupsFromCache(cr *cloud.CloudResource) []kamaji.NodeGroup {

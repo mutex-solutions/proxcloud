@@ -6,6 +6,8 @@
 | --- | --- | --- | --- |
 | Native OS (`debian-12`, `debian-13`, `ubuntu-2404`) | **5 GiB** | `DEFAULT_BUILD_DISK_GIB` in the [native builder](<../images/build.py>) | 20 GiB |
 | Native OS `ubuntu-2604` | **6 GiB** | `BUILD_DISK_GIB_BY_OS` in the [native builder](<../images/build.py>) (see [below](#first-lab-build-of-each-image-type-must-confirm)) | 5 GiB (2026-11-14), 20 GiB before |
+| Native OS `debian-13-desktop`, `cachyos-desktop` | **20 GiB** | `BUILD_DISK_GIB_BY_OS` in the [native builder](<../images/build.py>) (see [desktop templates](#desktop-templates-20-gib)) | new slugs (2026-12) |
+| Native OS `cachyos` | **5 GiB** | `DEFAULT_BUILD_DISK_GIB` | new slug (2026-12) |
 | Kubernetes node (`ubuntu-2404`, `ubuntu-2604`) | **8 GiB** | `K8S_BUILD_DISK_GIB` in the [Kubernetes build configuration](<../images/k8s-build-config.py>) | 20 GiB |
 
 Why smaller: a template's disk is the smallest disk anything made from it can have, the size every full clone copies first, and the size the offline sanitizer has to write in full (it zeroes the free space). Measured on the lab on 2026-11-14, the 20 GiB templates held 3.8 to 4.1 GB (Kubernetes node), 1.3 GB (`ubuntu-2604`), 0.9 GB (`ubuntu-2404`) and 0.4 GB (Debian). A server or a node made from a template gets the root disk size that was asked for, and cloud-init grows the root filesystem into it at first boot.
@@ -24,11 +26,22 @@ What stays valid:
 
 The native builder still only grows: a vendor disk larger than the size of its OS is left as it is, and the sanitizer then refuses that template because its size is not on the allowlist. Add the size deliberately; do not round or shrink.
 
+### Desktop templates: 20 GiB
+
+`debian-13-desktop` and `cachyos-desktop` are built on a 20 GiB disk, for the room. What the size means for a server made from them is the second point:
+
+- **Room.** The desktop packages come on top of the server image: an estimated 2.5 to 3.5 GiB for Xfce on Debian, and more for KDE Plasma. Neither slug has been built, so these are estimates; the build log prints `df -Pk /` after the desktop install, and the floor is lowered only with that number.
+- **The smallest disk, not the smallest server.** The image catalog has no minimum-memory field. Its only minimum is the disk, taken from the template: a create that names a root disk below 20 GiB is refused, and a server is never smaller than its template. The disk does not limit the flavor. A desktop server on the seeded `s1-small` flavor (1 vCPU, 1 GiB of memory, 10 GiB disk) is accepted: it gets the template's 20 GiB disk, 20 GiB counts against the project quota, and it runs with 1 vCPU and 1 GiB, less than a desktop is expected to need. The server create page sets the root disk to the larger of the two sizes and hides no flavor. `s2-medium` (2 vCPU, 2 GiB, 20 GiB) is the smallest seeded flavor with the memory Xfce is expected to need. A minimum memory or a flavor check per image would be a product change and is not part of this.
+
+20 GiB is the size of the templates built before 2026-11, so it is already on the sanitizer's allowlist and no export table changes. The three slugs added in 2026-12 are in no export table: they cannot be exported as public images.
+
+`cachyos` keeps the 5 GiB default. Its image has 513 MiB of boot partitions, so the root filesystem is about 4.5 GiB; if its first build fails the 1 GiB admission, it gets 6 GiB as `ubuntu-2604` did.
+
 ### What must fail loudly
 
 5 GiB is 1.5 to 2 GiB more than the vendor disks (Debian 3 GiB, Ubuntu 3.5 GiB) on which the Ubuntu 26.04 dist-upgrade ran out of space (see the history below), and 8 GiB is about twice what a built node holds. Neither was proven by a lab build when this was written, so a full disk must stop the build and never produce a template:
 
-- Native OS: both provisioning scripts run under `sh -eu`; a failing `apt-get` ends the Packer build, which ends `build.py` before the smoke test and before the `pc-public` tag. [`base.sh`](<../images/packer/scripts/base.sh>) prints `df -Pk /` before and after the upgrade into the build log.
+- Native OS: every provisioning script runs under `sh -eu`; a failing `apt-get` (`pacman` on CachyOS) ends the Packer build, which ends `build.py` before the smoke test and before the `pc-public` tag. [`base.sh`](<../images/packer/scripts/base.sh>) prints `df -Pk /` before and after the upgrade into the build log.
 - Native OS and Kubernetes node: the last cleanup step ([`cleanup.sh`](<../images/packer/scripts/cleanup.sh>), [`k8s-build-cleanup.sh`](<../images/k8s-build-cleanup.sh>)) refuses a root filesystem with less than **1 GiB free** (`MIN_FREE_KIB`). A nearly full image is not converted to a template. The Kubernetes cleanup script runs only in the static network mode; a DHCP build (the default of `k8s-node-template.sh`) keeps image-builder's own last step, so the [build configuration](<../images/k8s-build-config.py>) runs the same four lines as a step of their own just before it.
 - Kubernetes node: image-builder's own Ansible run (packages, containerd, `kubeadm config images pull`), reboot and goss stay unchanged and each ends the build on an error. The pinned autoinstall partitions the whole disk as one ext4 root with no swap (`size: -1`), so it has no minimum of its own.
 

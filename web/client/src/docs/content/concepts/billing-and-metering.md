@@ -20,11 +20,23 @@ Finished bills and the payments that settled them are kept under **Billing → H
 
 Your account carries a few different pots of value, all visible at the top of **Billing**:
 
-- **Balance** — money you've deposited. Deposits are credited here and drawn down by future bills.
+- **Balance** — your account credit and promotional credit minus what your unpaid bills still ask for. A deposit adds to it and bills draw it down, so it can read below zero: see "What a negative balance means" below.
 - **Account credit** — credit the operator has granted you.
 - **Promotional credit** — credit from a redeemed promo code (there's a **Promo code** box on the Funds tab) or a sign-up/activation bonus.
 
 A saved card, meanwhile, isn't stored value — it's a way for the platform to charge you directly when that's how your account settles.
+
+## What a negative balance means
+
+The balance shown at the top of **Billing** is your credit minus what your unpaid bills still ask for, the running month's bill included. It reads below zero as soon as your usage runs past your credit. For an account that settles its bills by card and holds no deposit, that is the normal state between two payments, not an overdue debt.
+
+A negative balance does not by itself stop you from creating resources, and what you create keeps being billed. What stops you is a **suspension** of the billing profile, and when that happens is your operator's policy: at a balance they chose, a number of days after an unpaid bill's due date, or never automatically where they have not turned automatic suspension on. An operator can also suspend a profile by hand. The check runs every 30 minutes, so an automatic suspension can follow the limit by that long. Ask your operator which policy applies to you.
+
+A suspension does more than refuse a create. The projects the profile pays for are suspended: their running servers are paused, their running sandboxes are deleted, their functions are stopped, and whatever would add usage is refused until the balance is paid. You can still read, stop and delete resources. A paused server keeps its disks, and your volumes, buckets, snapshots and paused sandboxes stay as they are. Resuming a paused sandbox is currently not offered, with or without a suspension (see [Sandboxes](/docs/guides/sandboxes)), so the end of a suspension does not bring one back either.
+
+Once a payment takes the account back inside the operator's limits, the limit of their first warning included, the profile and its projects resume, and the servers the suspension paused run again. The sandboxes it deleted do not come back: what was in a running sandbox and in no snapshot is lost. A project the operator disabled by hand waits for the operator, and a payment alone may not lift a suspension the operator set by hand.
+
+In an organization, every member with the built-in **Member** role can read the billing profile, its balance, its bills and its payment history, also for projects they are not a member of. That role cannot add funds, manage cards or pay a bill; owners and admins can.
 
 ## Why activation gates everything
 

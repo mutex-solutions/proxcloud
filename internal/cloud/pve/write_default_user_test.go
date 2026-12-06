@@ -1,0 +1,15 @@
+package pve
+
+import "testing"
+
+// Set password targets this account: a slug that falls to "root" would change the wrong one.
+func TestDefaultUserOfImageSlug(t *testing.T) {
+	for slug, want := range map[string]string{
+		"debian-13": "debian", "debian-13-desktop": "debian", "ubuntu-2604": "ubuntu",
+		"cachyos": "cachyos", "cachyos-desktop": "cachyos", "rhel-9": "cloud-user", "unknown-1": "root",
+	} {
+		if got := DefaultUserOf(slug); got != want {
+			t.Errorf("DefaultUserOf(%q) = %q, want %q", slug, got, want)
+		}
+	}
+}

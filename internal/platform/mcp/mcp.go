@@ -104,6 +104,8 @@ func (h *Handler) SetRoot(root http.Handler) { h.root = root }
 
 func (h *Handler) Routes(r chi.Router) {
 	r.Get("/.well-known/oauth-protected-resource", h.resourceMetadata)
+	// RFC 9728 puts the resource's path after the well-known name: a client that builds the URL from /mcp asks here.
+	r.Get("/.well-known/oauth-protected-resource/mcp", h.resourceMetadata)
 	r.Handle("/mcp", h.gate())
 	r.Handle("/mcp/*", h.gate())
 }
@@ -132,6 +134,12 @@ var apiKeyRe = regexp.MustCompile(`^(pk[0-9a-f]{32})\.(sk[0-9a-f]{40})$`)
 // is entitled to.
 func (h *Handler) gate() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Every answer is marked so that a proxy passes it on at once. A subscriptions/listen stream (protocol
+		// 2026-07-28) stays open and silent after its first event: a proxy that buffers would hold that event, and
+		// the client would wait out its own limit before it connects. Set here on the writer itself, never through
+		// a wrapper: the library flushes each event and needs the real http.Flusher.
+		w.Header().Set("X-Accel-Buffering", "no")
+		w.Header().Set("Cache-Control", "no-cache, no-transform")
 		rc := httpx.RC(r.Context())
 		bearer := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 

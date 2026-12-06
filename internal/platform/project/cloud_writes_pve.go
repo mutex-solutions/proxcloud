@@ -99,7 +99,7 @@ func (h *Handler) pveCreate(w http.ResponseWriter, r *http.Request, u *user.User
 	case cloud.TypeLoadBalancer:
 		h.pveCreateLoadBalancer(w, r, u, proj, es, data)
 	default:
-		h.fail(w, httpx.BadRequest(fmt.Sprintf("resource type %q is not supported on a Proxmox provider", reqType)))
+		h.fail(w, httpx.BadRequest(fmt.Sprintf("resource type %q is not supported on a Proxmox provider: name the service that offers it with serviceId", reqType)))
 	}
 }
 
@@ -447,6 +447,9 @@ func (h *Handler) pveBuildServer(ctx context.Context, u *user.User, proj *Projec
 	}
 	cr.ServiceID = es.ID
 	h.pveArchiveStaleRow(ctx, cr, started)
+	if egressVMID == 0 { // a deny create already replaced any older record with its own
+		h.forgetStaleEgress(ctx, es.ID, cr.ExternalID, started)
+	}
 	saved, ierr := h.cloud.Insert(ctx, cr)
 	if ierr != nil {
 		// The VM exists cloud-side; a 500 would invite a duplicate-create retry.
@@ -1158,7 +1161,7 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 		}
 		vm, verr := ps.ResolveVM(ctx, proj.ID, cr.ExternalID)
 		if verr != nil || vm == nil {
-			h.fail(w, httpx.NotFound("Server not found"))
+			h.fail(w, serverLookupErr(verr))
 			return true
 		}
 		if tpl.MinDiskGb > 0 && int64(tpl.MinDiskGb) > vm.MaxDisk>>30 {
@@ -1252,6 +1255,10 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 		// status and uptime: a session opened before the VM was stopped or started again is dead, and on production the
 		// socket of such a session stayed open (D13 of the acceptance).
 		vm, verr := ps.ResolveVM(ctx, proj.ID, cr.ExternalID)
+		if errors.Is(verr, pve.ErrBuilding) {
+			h.fail(w, errServerBuilding)
+			return true
+		}
 		if verr != nil || vm == nil || vm.NodeDown || vm.StatusErr != nil {
 			h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "The server cannot be read right now"))
 			return true
@@ -1543,7 +1550,7 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 	}
 	vm, verr := ps.ResolveVM(ctx, proj.ID, serverExt)
 	if verr != nil || vm == nil {
-		h.fail(w, httpx.NotFound("Server not found"))
+		h.fail(w, serverLookupErr(verr))
 		return
 	}
 	storage := profile.StorageFor(vm.Node)
@@ -1740,7 +1747,15 @@ func (h *Handler) RetypeVolumeRow(ctx context.Context, ps *pve.Service, es *exte
 // holds a new volid on storage. A failure only costs what the move cost before: the sync finds a new disk, and the
 // bill shows two.
 func (h *Handler) pveFollowVolume(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, vmid int, slot, storage string) (moved bool) {
-	rows, err := ps.VolumeSyncProvider(h.pveRegion(proj, es), proj.ID, es.PVEVolumeProfileFunc()).ListReadable(ctx)
+	prov := ps.VolumeSyncProvider(h.pveRegion(proj, es), proj.ID, es.PVEVolumeProfileFunc())
+	rows, err := prov.ListReadable(ctx)
+	// The disks cannot be listed while /cluster/resources lags a VM's name, as it does for about 10 s after a
+	// server's create. A disk that moved loses its row if the follow gives up, so it waits for the list, and for
+	// nothing else: a lock or a node that is down can last.
+	for attempt := 0; attempt < 6 && errors.Is(err, pve.ErrListNameLags); attempt++ {
+		time.Sleep(2 * time.Second)
+		rows, err = prov.ListReadable(ctx)
+	}
 	if err == nil {
 		err = fmt.Errorf("no disk in slot %s of server %d", slot, vmid)
 		for i := range rows {
@@ -1763,7 +1778,14 @@ func (h *Handler) pveFollowVolume(ctx context.Context, ps *pve.Service, es *exte
 			break
 		}
 	}
-	if err != nil {
+	var held *cloud.ExternalIDHeldError
+	if errors.As(err, &held) {
+		// Expected on a reused VM number, and no failure of the move: the row stays on the old volid, the caller's
+		// reconcile archives it (pveVolumeAction runs one after an attach to another server and after a retype), and
+		// the volume gets a new row (no label, a new date) once the stale one is retired.
+		slog.Warn("volume move: the id is held by a row of another project, the volume's row does not follow", "service", es.ID,
+			"project", proj.ID, "volume", cr.ExternalID, "externalId", held.ExternalID, "heldBy", held.ProjectID, "row", held.RowID)
+	} else if err != nil {
 		slog.Error("volume move: keep the volume's row", "project", proj.ID, "volume", cr.ExternalID, "err", err)
 	}
 	if cerr := h.cloud.MarkMoving(ctx, cr, nil); cerr != nil {
@@ -1814,6 +1836,14 @@ func pveVolumeErr(err error) *httpx.HTTPError {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, "Not enough free space on this storage")
 	}
 	return upstreamErr(computeBackend, err)
+}
+
+// serverLookupErr answers a ResolveVM that gave no server: one still being built says so, any other is missing.
+func serverLookupErr(err error) *httpx.HTTPError {
+	if errors.Is(err, pve.ErrBuilding) {
+		return errServerBuilding
+	}
+	return httpx.NotFound("Server not found")
 }
 
 // sgRuleErr: the rule's fields come from the tenant; sgRuleFromPayload checks them first, and what only PVE refuses
@@ -1931,7 +1961,7 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 		}
 		vm, verr := ps.ResolveVM(ctx, proj.ID, strconv.Itoa(vmid))
 		if verr != nil || vm == nil {
-			h.fail(w, httpx.NotFound("Server not found"))
+			h.fail(w, serverLookupErr(verr))
 			return true
 		}
 		storage := profile.StorageFor(vm.Node)
@@ -1956,6 +1986,9 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 			return true
 		}
 		aerr = h.RetypeVolumeRow(ctx, ps, es, proj, cr, vmid, strAny(vol["slot"]), storage)
+		// A retype renames the disk too. A row that could not follow (its new id is held by a row of another project)
+		// stays on a volid the disk no longer has, which only the reconcile below archives.
+		renamed = aerr == nil
 	default:
 		return false
 	}
@@ -2076,7 +2109,7 @@ func (h *Handler) pveCreateImage(w http.ResponseWriter, r *http.Request, u *user
 	}
 	vm, verr := ps.ResolveVM(ctx, proj.ID, serverExt)
 	if verr != nil || vm == nil {
-		h.fail(w, httpx.NotFound("Server not found"))
+		h.fail(w, serverLookupErr(verr))
 		return
 	}
 	cfg, gerr := ps.C.GetVMConfig(ctx, vm.Node, vm.VMID)
@@ -2544,19 +2577,24 @@ func pveCarryRowOnly(cached, fresh map[string]any) {
 }
 
 // pveUpsertRows saves freshly listed rows: a new one is billed from now, an existing one only
-// gets its data refreshed.
+// gets its data refreshed. A row another project holds under the id is not this project's to refresh: a volid names
+// a VM number, a freed number goes to the next VM of any project, and the row of the destroyed disk can still be on
+// record (a cluster worker scaled away is retired by its project's sync, not at once). That row stays as it is and
+// the fresh one is not written: the disk gets its row from this project's sync once the other project's sync has
+// retired the stale one. Writing onto it gave the other project this disk to read and to pay for. The row is read,
+// compared and written in one transaction under the id lock (Repo.UpsertOwn): there is no earlier read to go stale.
 func (h *Handler) pveUpsertRows(ctx context.Context, es *externalservice.ExternalService, rows []cloud.CloudResource) {
 	now := time.Now().UTC()
 	for i := range rows {
 		rows[i].ServiceID = es.ID
-		if existing, _ := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, rows[i].ExternalID); existing == nil {
-			rows[i].CreatedAt, rows[i].UpdatedAt = &now, &now
-			_, _ = h.cloud.Upsert(ctx, &rows[i], pveCarryRowOnly)
-		} else {
-			pveCarryRowOnly(existing.Data, rows[i].Data)
-			existing.Data = rows[i].Data
-			existing.UpdatedAt = &now
-			_, _ = h.cloud.Insert(ctx, existing)
+		rows[i].CreatedAt, rows[i].UpdatedAt = &now, &now // the creation date is written on a new row only
+		_, err := h.cloud.UpsertOwn(ctx, &rows[i], pveCarryRowOnly)
+		var held *cloud.ExternalIDHeldError
+		if errors.As(err, &held) {
+			slog.Warn("cloud rows: the id is held by a row of another project, nothing is written", "service", es.ID, "type", rows[i].Type,
+				"externalId", rows[i].ExternalID, "project", rows[i].ProjectID, "heldBy", held.ProjectID, "row", held.RowID)
+		} else if err != nil {
+			slog.Error("cloud rows: save a row", "service", es.ID, "type", rows[i].Type, "externalId", rows[i].ExternalID, "project", rows[i].ProjectID, "err", err)
 		}
 	}
 }

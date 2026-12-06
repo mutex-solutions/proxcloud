@@ -219,6 +219,23 @@ func TestAttachVolumeSharedAcrossNodes(t *testing.T) {
 	}
 }
 
+// A target that is not the project's gets one error, whether another pool has it or no VM does.
+func TestAttachVolumeOutsideTheProject(t *testing.T) {
+	for _, tt := range []struct{ name, target string }{
+		{"a VM of another pool", "104"},
+		{"a number no VM has", "999"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			writes := map[string][]url.Values{}
+			s := volCluster(t, cfgLocalUnused, writes)
+			_, err := s.AttachVolume(context.Background(), "p1", 101, "local-zfs:vm-101-disk-1", tt.target)
+			if !errors.Is(err, ErrNotInProject) || len(writes) != 0 {
+				t.Fatalf("err = %T %v, writes = %v; want ErrNotInProject and no write", err, err, writes)
+			}
+		})
+	}
+}
+
 func TestAttachTargets(t *testing.T) {
 	tests := []struct {
 		name, cfg, vol string

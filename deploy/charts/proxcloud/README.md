@@ -16,7 +16,7 @@ Three ways to install it:
 Docker Compose (`docker compose up` at the repo root) is the fourth option, for a
 single development machine.
 
-**Release status (2026-12-03):** the chart/BOM selects `v0.13.0`, the current stable
+**Release status (2026-12-04):** the chart/BOM selects `v0.14.0`, the current stable
 release (after the first stable `v0.4.0`; it has breaking API changes, see the
 changelog). Its tag publishes this chart version
 and the images; verify the actual public chart and image artifacts before
@@ -33,7 +33,7 @@ fresh cluster (kind, k3d, minikube or a real one) with no operators. Needs
 `helm` 3.8+, `kubectl` and a default StorageClass.
 
 **Images first.** The chart pulls `ghcr.io/mutex-solutions/proxcloud-{api,web,admin}`
-at the chart's `appVersion` (`v0.13.0`). **Verify the release's images are
+at the chart's `appVersion` (`v0.14.0`). **Verify the release's images are
 published and pullable before using these pull defaults.** Otherwise use images
 built from the checkout containing the PostgreSQL job engine, or explicitly pin a
 known compatible new image/tag/digest. Do not point the new chart at a v0.3.x API:
@@ -294,6 +294,18 @@ before the first install with `--set seed.billingConfiguration.baseCurrency=EUR`
 Per-component Ingress or Gateway API HTTPRoutes. The management port (`:8081`:
 probes, billing callbacks, and the unauthenticated job triggers when
 `api.jobs.debugTriggers` is on) stays cluster-internal; never route to it.
+
+The API host carries long-lived connections, so its edge needs two things. Idle
+timeouts long enough for the VNC console's WebSocket: the Ingress template sets
+nginx-ingress read and send timeouts of 3600 s, and `gateway.timeouts` is unset
+on purpose. And no buffering of `text/event-stream` answers (the MCP endpoint
+`/mcp` and the event stream `/api/v1/events/...`): such an answer stays open
+and events are written into it as they happen, so a client waits for an event
+that sits in a buffer (an MCP connect: 60 s measured behind nginx with
+buffering on and HTTP/1.0 to the API).
+The API marks these answers `X-Accel-Buffering: no`, which nginx obeys; where a
+proxy or CDN ignores the header, turn response buffering off for the API host
+(see the note at `api.ingress` in `values.yaml`).
 
 ## Upgrading
 

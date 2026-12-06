@@ -96,6 +96,11 @@ func (a *Authenticator) verifyClientKey(r *http.Request, pk, sk string) (*httpx.
 // patReadPosts are the POST routes that only read: the resource list takes its filters in the body.
 var patReadPosts = regexp.MustCompile(`^/api/v1/project/[^/]+/resource$`)
 
+// ReadOnlyPost reports whether a POST to path is a read for its caller. The write rate limit asks too and does not
+// count such a request, so a route added to patReadPosts for the token gate also leaves that limit:
+// TestWritesTheLimitDoesNotCount (internal/server) lists the routes and fails until the new one is named there.
+func ReadOnlyPost(path string) bool { return patReadPosts.MatchString(path) }
+
 // patSecretReads are the GET routes that hand out a live credential. Read access to a project's
 // resources must not become write access to its buckets.
 var patSecretReads = regexp.MustCompile(`/(s3-credentials|s3-keys)(/|$)`)
@@ -108,7 +113,7 @@ func patReadAllowed(r *http.Request) bool {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return !patSecretReads.MatchString(r.URL.Path)
 	case http.MethodPost:
-		return patReadPosts.MatchString(r.URL.Path)
+		return ReadOnlyPost(r.URL.Path)
 	}
 	return false
 }

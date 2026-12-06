@@ -1,5 +1,5 @@
 // Stage 1 of images/build.py: clone the vendor-image base, install the template contract, convert.
-// build.py passes everything but ssh_username through PKR_VAR_*.
+// build.py passes everything but ssh_username and scripts (os/<slug>.pkrvars.hcl) through PKR_VAR_*.
 packer {
   required_plugins {
     proxmox = {
@@ -27,6 +27,11 @@ variable "build_ip" { type = string }
 variable "build_gateway" { type = string }
 variable "nameserver" { type = string }
 variable "ssh_username" { type = string }
+// The provisioning scripts of one OS, in order. The default is the apt family without a desktop.
+variable "scripts" {
+  type    = list(string)
+  default = ["scripts/base.sh", "scripts/cleanup.sh"]
+}
 
 source "proxmox-clone" "os" {
   proxmox_url              = var.proxmox_url
@@ -75,6 +80,6 @@ build {
 
   provisioner "shell" {
     execute_command = "sudo -n sh -eu {{ .Path }}"
-    scripts         = ["scripts/base.sh", "scripts/cleanup.sh"]
+    scripts         = var.scripts
   }
 }

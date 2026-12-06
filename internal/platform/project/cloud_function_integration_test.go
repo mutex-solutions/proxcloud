@@ -918,6 +918,57 @@ func TestFunctionSuspendedDeploysNothing(t *testing.T) {
 	}
 }
 
+// What a suspended function shows of its instances follows the record, through the routes. Stopped on record it
+// shows none, also while the cluster goes on counting one (here: a stop the cluster did not take). A suspend that
+// failed at the proxy's mark stopped nothing: the instance runs, is billed, and is shown until the reaper stops it.
+func TestFunctionSuspendedShowsWhatRuns(t *testing.T) {
+	e := newFnEnv(t)
+	base := "/project/p/functions/"
+	down := &kamajik8s.APIError{Status: http.StatusServiceUnavailable}
+	suspend := func(id, method string) {
+		t.Helper()
+		e.cluster.fail = map[string]error{method: down}
+		code, body := e.raw("owner-p", "POST", base+id+"/action", `{"action":"suspend"}`)
+		if e.cluster.fail = nil; code != 503 || !e.fn(id).Suspended {
+			t.Fatalf("a suspend with %s failing: %d %s, suspended %v", method, code, body, e.fn(id).Suspended)
+		}
+	}
+	shown := func(id string) (status, instances any) {
+		t.Helper()
+		_, one := e.call("owner-p", "GET", base+id, "")
+		_, list := e.raw("owner-p", "GET", "/project/p/functions", "")
+		var all struct{ Data []map[string]any }
+		if err := json.Unmarshal([]byte(list), &all); err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(all.Data, func(f map[string]any) bool { return f["id"] == id })
+		if i < 0 || all.Data[i]["status"] != one["status"] || all.Data[i]["instances"] != one["instances"] {
+			t.Errorf("the list and the read of %s differ: %s, %v", id, list, one)
+		}
+		return one["status"], one["instances"]
+	}
+
+	stopped := e.ready(`{"name":"stopped","image":"nginx:1"}`)
+	suspend(stopped, "SetScale")
+	if st, n := shown(stopped); st != fnSuspended || n != float64(0) || e.fn(stopped).Instances != 0 || e.cluster.replicas("fn-p", stopped) != 1 {
+		t.Errorf("stopped on record, counted by the cluster: %v, %v instances shown; record %d, cluster %d",
+			st, n, e.fn(stopped).Instances, e.cluster.replicas("fn-p", stopped))
+	}
+
+	running := e.ready(`{"name":"running","image":"nginx:1"}`)
+	suspend(running, "MergePatchCR")
+	row := e.row(running).Data // an interval that is open is what billing charges
+	if st, n := shown(running); st != fnSuspended || n != float64(1) || e.fn(running).Instances != 1 || row["runningSince"] == nil || row["stoppedAt"] != nil {
+		t.Errorf("a suspend that failed at the mark: %v, %v instances shown; record %d, row %v",
+			st, n, e.fn(running).Instances, row)
+	}
+	e.reap()
+	if st, n := shown(running); st != fnSuspended || n != float64(0) || e.fn(running).Instances != 0 || e.cluster.replicas("fn-p", running) != 0 {
+		t.Errorf("after the reaper: %v, %v instances shown; record %d, cluster %d",
+			st, n, e.fn(running).Instances, e.cluster.replicas("fn-p", running))
+	}
+}
+
 // A rollback is held to the provider's per-function limits of today, as an update is: after the operator lowers
 // maxCpuMillis, neither an update nor a rollback deploys the old size. A rollback to a size within them still runs.
 func TestFunctionRollbackHeldToTodaysLimits(t *testing.T) {
@@ -1167,10 +1218,16 @@ func TestFunctionSecrets(t *testing.T) {
 		t.Errorf("create by a reader: %d, want 403", code)
 	}
 	// A body that does not decode is answered in the same fixed words whatever is wrong with it: the decoder's own
-	// say where in the body it stopped and what it found there.
-	for _, body := range []string{`{"name":"api","secrets":{"TOKEN":"` + mark + `-a"}`, `{"name":"api","port":"` + mark + `-a"}`, mark, `{"secrets":{"TOKEN":` + mark + `}}`} {
+	// say where in the body it stopped and what it found there. Only a value of the wrong type is told more, and
+	// then the route's own field and nothing of the body: not the value, not the name of a secret.
+	for _, body := range []string{`{"name":"api","secrets":{"TOKEN":"` + mark + `-a"}`, mark, `{"secrets":{"TOKEN":` + mark + `}}`} {
 		if code, out := e.raw("owner-p", "POST", base, body); code != 400 || !strings.Contains(out, `"message":"invalid request body"`) {
 			t.Errorf("create with the undecodable body %s: %d %s, want the fixed words", body, code, out)
+		}
+	}
+	for body, field := range map[string]string{`{"name":"api","port":"` + mark + `-a"}`: "port", `{"name":"api","secrets":{"` + mark + `":5}}`: "secrets", `{"name":"api","env":{"A":5}}`: "env"} {
+		if code, out := e.raw("owner-p", "POST", base, body); code != 400 || !strings.Contains(out, `"message":"`+field+`: invalid value"`) || strings.Contains(out, mark) {
+			t.Errorf("create with a value of the wrong type %s: %d %s, want the field %s named and nothing else", body, code, out, field)
 		}
 	}
 	if len(e.records()) != 0 {
@@ -1914,6 +1971,22 @@ func TestFunctionRefusesWhatIsNotOffered(t *testing.T) {
 			if code != 400 || !strings.Contains(body, "not offered") {
 				t.Errorf("%s %s: %d %s, want 400 not offered", c[0], c[2], code, body)
 			}
+		}
+	}
+	// An update with nothing in it, which is what a tool call with no field to change sends, is told so. A value of
+	// the wrong type: the route's key that holds it is named, and nothing of the body. An update decodes the spec
+	// without the wrapper a create has, and a rollback has its own two keys.
+	for _, c := range [][4]string{
+		{"PATCH", base + "/" + id, ``, `"message":"the request body is empty: send a JSON object"`},
+		{"PATCH", base + "/" + id, `{"port":"x"}`, `"message":"port: invalid value"`},
+		{"PATCH", base + "/" + id, `{"env":{"S3CRET":5}}`, `"message":"env: invalid value"`},
+		{"PATCH", base + "/" + id, `{"secrets":{"S3CRET":5}}`, `"message":"secrets: invalid value"`},
+		{"POST", base + "/" + id + "/rollback", ``, `"message":"the request body is empty: send a JSON object"`},
+		{"POST", base + "/" + id + "/rollback", `{"deploymentId":5}`, `"message":"deploymentId: invalid value"`},
+		{"POST", base + "/" + id + "/rollback", `{"deploymentId":"d1","registryAuth":{"password":5}}`, `"message":"registryAuth: invalid value"`},
+	} {
+		if code, body := e.raw("owner-p", c[0], c[1], c[2]); code != 400 || !strings.Contains(body, c[3]) {
+			t.Errorf("%s %s: %d %s, want 400 %s", c[0], c[2], code, body, c[3])
 		}
 	}
 	if fn := e.fn(id); len(e.records()) != 1 || len(e.deployments(id)) != 1 || fn.IdleSeconds != 300 || fn.Exposure != function.ExposurePrivate {

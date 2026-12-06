@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """Frontend builder/runtime contract: the image's declarations, and what its entrypoint writes at start.
-Not an image or browser test: the entrypoint runs here with its output folders moved and nginx a no-op."""
+Not a test of a built image or of a browser: the entrypoint runs here with its output folders moved and nginx a
+no-op, and nginx.conf is served by the runtime stage's base image over stand-in files (ConsoleRoutesTests, docker)."""
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
+import time
 import unittest
+import urllib.error
+import urllib.request
 
 import yaml
 
@@ -117,6 +122,88 @@ class EntrypointTests(unittest.TestCase):
                 self.assertNotIn("evil.example.test", conf)
                 self.assertNotIn("auth.example.test", conf)
                 self.assertNotIn("X-Evil", conf)
+
+
+@unittest.skipUnless(shutil.which("docker") or os.environ.get("GITHUB_ACTIONS"), "needs docker (CI always has it)")
+class ConsoleRoutesTests(unittest.TestCase):
+    """web/nginx.conf served by the nginx of the runtime image: what is not a console's answers 404, and every
+    route of the single-page app still gets the page."""
+
+    # (method, path, status, served file or None)
+    ROUTES = [
+        # An MCP client pointed at a console name must not get the page with 200 (it reads HTML as metadata).
+        ("GET", "/mcp", 404, None),
+        ("POST", "/mcp", 404, None),
+        ("GET", "/mcp/", 404, None),
+        ("GET", "/mcp/sse", 404, None),
+        ("GET", "/.well-known/oauth-protected-resource", 404, None),
+        ("GET", "/.well-known/oauth-protected-resource/mcp", 404, None),
+        ("GET", "/.well-known/oauth-authorization-server", 404, None),
+        ("GET", "/.well-known/openid-configuration", 404, None),
+        # The app's own routes, deep links included, fall back to the page as before.
+        ("GET", "/", 200, "index.html"),
+        ("GET", "/dashboard", 200, "index.html"),
+        ("GET", "/p/prj-aurora/servers", 200, "index.html"),
+        ("GET", "/system/hmac-keys", 200, "index.html"),
+        ("GET", "/docs/reference/mcp-server", 200, "index.html"),
+        ("GET", "/mcp-server", 200, "index.html"),  # only starts like /mcp: still the app's
+        ("GET", "/well-known/x", 200, "index.html"),
+        # Files keep their own answers.
+        ("GET", "/assets/app-1a2b.js", 200, "assets/app-1a2b.js"),
+        ("GET", "/assets/gone.js", 404, None),
+        ("GET", "/config.js", 200, "config.js"),
+    ]
+    FILES = {"index.html": "<!doctype html><title>console</title>", "assets/app-1a2b.js": "console.log(1)",
+             "config.js": "window.__PROXCLOUD__ = {};"}
+
+    def test_routes(self):
+        dockerfile = (ROOT / "web/Dockerfile").read_text(encoding="utf-8")
+        image = re.search(r"^FROM (nginx:\S+) AS runtime$", dockerfile, re.MULTILINE).group(1)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        tmp = Path(tmp.name)
+        for name, text in {**{f"html/{k}": v for k, v in self.FILES.items()},
+                           "headers/security-headers.conf": 'add_header X-Content-Type-Options "nosniff" always;\n'}.items():
+            (tmp / name).parent.mkdir(parents=True, exist_ok=True)
+            (tmp / name).write_text(text, encoding="utf-8")
+        for path in [tmp, *tmp.rglob("*")]:  # nginx's worker is another user
+            path.chmod(0o755 if path.is_dir() else 0o644)
+        box = subprocess.run(
+            ["docker", "run", "-d", "--rm", "-p", "127.0.0.1::80",
+             "-v", f"{ROOT / 'web/nginx.conf'}:/etc/nginx/conf.d/default.conf:ro",
+             "-v", f"{tmp / 'html'}:/usr/share/nginx/html:ro", "-v", f"{tmp / 'headers'}:/etc/nginx/proxcloud:ro", image],
+            check=True, capture_output=True, text=True).stdout.strip()
+        self.addCleanup(subprocess.run, ["docker", "rm", "-f", box], capture_output=True)
+        checked = subprocess.run(["docker", "exec", box, "nginx", "-t"], capture_output=True, text=True)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        port = subprocess.run(["docker", "port", box, "80/tcp"], check=True, capture_output=True,
+                              text=True).stdout.split()[0].rsplit(":", 1)[1]
+
+        def ask(method, path):
+            req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method=method,
+                                         data=b"{}" if method == "POST" else None)
+            try:
+                with urllib.request.urlopen(req, timeout=10) as res:
+                    return res.status, res.headers, res.read().decode()
+            except urllib.error.HTTPError as err:
+                with err:
+                    return err.code, err.headers, err.read().decode()
+
+        for _ in range(50):  # the listener is up a moment after the container
+            try:
+                ask("GET", "/")
+                break
+            except OSError:
+                time.sleep(0.2)
+        for method, path, status, served in self.ROUTES:
+            with self.subTest(method=method, path=path):
+                got, headers, body = ask(method, path)
+                self.assertEqual(got, status)
+                self.assertEqual(headers.get("X-Content-Type-Options"), "nosniff")  # every location includes the file
+                if served:
+                    self.assertEqual(body, self.FILES[served])
+                else:
+                    self.assertNotIn("<title>console</title>", body)
 
 
 if __name__ == "__main__":

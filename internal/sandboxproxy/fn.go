@@ -25,7 +25,8 @@ package sandboxproxy
 //     nothing of the Host header ever reaches a label selector;
 //   - the requests held for an instance are bounded, per function and per replica (fnHeld): one
 //     over the bound is answered 503 at once;
-//   - the client address: nothing the client sent is believed (fnForwarded).
+//   - the client address: nothing the client sent is believed (fnForwarded);
+//   - function hosts can be kept to callers from a list of address ranges (InternalSources).
 
 import (
 	"bytes"
@@ -42,6 +43,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
@@ -316,6 +318,24 @@ func fnForwarded(pr *httputil.ProxyRequest) {
 		}
 	}
 	pr.SetXForwarded()
+}
+
+// InternalSources serves fn only to a caller whose address is in sources. Any other caller gets the answer of a
+// host nobody has, before anything is looked up, woken or counted. The address is the peer's, the one the connection
+// came from: the Service keeps it (externalTrafficPolicy Local), and no header a client sends is read for it. With no
+// sources fn is returned as it is.
+func InternalSources(sources []netip.Prefix, fn http.Handler) http.Handler {
+	if len(sources) == 0 {
+		return fn
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		peer, err := netip.ParseAddrPort(r.RemoteAddr)
+		if err == nil && slices.ContainsFunc(sources, func(p netip.Prefix) bool { return p.Contains(peer.Addr().Unmap()) }) {
+			fn.ServeHTTP(w, r)
+			return
+		}
+		writeJSON(w, http.StatusNotFound, map[string]any{"message": "The function was not found", "code": http.StatusNotFound})
+	})
 }
 
 // FunctionHandler returns the proxy handler for functions under domain (lowercase). waker

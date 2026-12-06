@@ -9,10 +9,16 @@ access tokens, refresh tokens or sessions.
 
 Only an alias taken from a stored ProxCloud provider is retired. A request token's
 arbitrary `idp` string is never sufficient to create a retirement. Unknown aliases
-and alias prefixes are not a denylist: the realm-level `identity_provider` mapper
-also names legitimate operator-added social/directory brokers. With no configured
-organization providers, those brokers and native local sessions keep their prior
-behavior. The existing nonempty-provider unknown-alias rule is unchanged.
+and alias prefixes are not a retirement denylist: the realm-level
+`identity_provider` mapper also names legitimate operator-added social/directory
+brokers. Those are judged by a second rule, apart from retirement, with and without
+configured organization providers: the guard asks the realm about an alias that is
+no organization's and outside the product's `org-` namespace, accepts it only while
+the realm holds it enabled, and refuses it (`sso_idp_disabled`) when it is turned
+off or not there (`docs/auth.md`, "Per-organization SSO guard"). Native local
+sessions keep their prior behavior. An unknown alias in the `org-` namespace is
+never looked up: accepted with no configured organization provider and refused
+next to one, as before.
 
 ## C2 — Durable state and existing components
 
@@ -25,6 +31,7 @@ Organization role manager -> DELETE organization SSO
 
 Retained brokered session -> API authentication -> SSO Guard
   -> primary-backed rule snapshot -> exact retired alias? refuse sso_idp_disabled
+  -> alias of no organization: ask the realm; a provider the operator turned off or deleted? refuse sso_idp_disabled
   -> only then consider no-org-providers fast path and existing domain/binding policy
 ```
 
@@ -46,8 +53,11 @@ reserving a new provider; deleted aliases are never deliberately reused.
 - The snapshot loads retirement rows through the existing primary-only pgdoc pool.
   Retired providers are excluded from discovery, enforcement and reconciliation;
   an incomplete deletion cannot re-enable a provider by merely leaving its document.
-- `Guard` checks exact retired aliases before the zero-provider shortcut. It does
-  not reject every unknown broker or classify a provider by a token-controlled prefix.
+- `Guard` checks exact retired aliases before the zero-provider shortcut. Retirement
+  itself rejects no unknown broker and reads no prefix. The realm rule that follows
+  it does both: an alias outside `org-` that the realm does not hold enabled is
+  refused, and the `org-` prefix of the token's `idp` claim decides that the realm
+  is not asked (`realmProvider` in `internal/platform/sso/guard.go`).
 - Draft/configuration and operator enablement refuse a deletion-in-progress alias.
   JIT provisioning additionally reads the retirement fence fresh before membership
   work, rather than treating a previously accepted guard snapshot as new authority.

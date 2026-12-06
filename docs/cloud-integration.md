@@ -27,7 +27,13 @@ cache. Three paths keep the cache honest:
   pool on the cluster and makes the cache match it. A change made directly in
   Proxmox appears after the next sync.
 - **Live refresh** — a server GET does a best-effort refresh of that one row
-  (`pveRefreshServerRow` in `cloud_writes.go`).
+  (`pveRefreshServerRow` in `cloud_writes.go`). A GET of a Kubernetes cluster runs
+  the read-through of the cluster list (`refreshKamajiClusters`), which reconciles
+  the project's clusters, best effort as well. A cluster that is gone from the
+  management cluster is archived by that read, which then answers `404`. The same
+  read deletes the MachineDeployment a kept node group no longer needs, once its
+  workers on the other nodes are ready
+  ([managed-k8s.md](managed-k8s.md#a-node-group-that-is-removed)).
 
 A fourth path, **metrics** (`internal/cloud/metrics`, `internal/cloud/metricsjob`),
 reads traffic counters from a Prometheus-compatible source into per-server monthly
@@ -351,10 +357,26 @@ by sync and the charge loop.
   stamped from it when the row is answered. The provider sync runs
   `project.ReconcileServerEgress` per project: each recorded server is read
   (`ReadEgress`) and written back when it does not read as filtered, under the
-  same advisory lock as the action; an unread VM is left alone, a vmid that
-  holds another VM (uuid) or sits in another pool drops the record. Refused on a
-  worker node and a load balancer's VM (`EgressTarget`), and `deny` while
-  `firewallEnforced` is not ok.
+  same advisory lock as the action; an unread VM is left alone, and so is a
+  vmid whose VM is still being built (a create writes the record before the
+  build gets its name); a vmid that sits in another pool, or that holds another
+  VM (uuid) which has its name, drops the record. The record of a create that
+  died after writing it therefore outlives the build; nothing reads it while no
+  server holds the vmid. A server create that gets the vmid forgets a record
+  older than itself before it writes its row (`forgetStaleEgress`), so an
+  `allow` server does not read `deny` from it once its create has answered; a
+  `deny` create replaced any older record with its own and forgets nothing.
+  Not covered: a list read in the seconds between the build getting its name
+  and the create writing its row can still show `deny`; until that create
+  ends, the answer of an
+  outbound rule of a group the new server uses can count it as enforced, and a
+  VM that takes the vmid without a server create (an image, a worker of a
+  Kubernetes cluster) keeps the record until a pass sees the other uuid.
+  A project whose inventory is not trusted in that pass (a VM id with an
+  unknown seed record, [server-seed-safety.md](server-seed-safety.md)) returns
+  from the pass before this check, so its recorded servers are neither read nor
+  repaired. Refused on a worker node and a load balancer's VM (`EgressTarget`),
+  and `deny` while `firewallEnforced` is not ok.
 - **Scheduler** (`scheduler.go`, `PickNode`) — capacity-ranked node choice with
   CPU overcommit, storage-profile node restriction, free space on the profile's
   storage (minus headroom) and free GPU slots. Memory taken on a node is the
@@ -424,14 +446,26 @@ active / total / avail. A node outside the storage's `nodes` list is ignored and
 - **Volumes.** Add-volume checks free space on the server's node (409, nothing
   written). A detached disk attaches only to a server on its VM's node: PVE's disk
   reassign requires both VMs on one node, even on shared storage (else 409);
-  `LIST_ATTACH_TARGETS` returns the eligible servers. An attach to another server gives the disk a new
+  `LIST_ATTACH_TARGETS` returns the eligible servers. An attach that names a server of another project, or one
+  that does not exist, gets one answer, 404 "Server not found", as a volume created on such a server does; a
+  server of the project that cannot be used for another reason keeps its own answer. An attach to another server
+  gives the disk a new
   volid; its VOLUME row follows it and keeps its id, the name the tenant gave it, its creation date and its
   bill item (before v0.8.1 the row was archived and a new one made: the volume lost its name and its charge
   was split). An attach that answers an error after the disk moved (a task wait that ran out) is followed
-  too and is a success. An attach during a retype's copy is 409. A cross-node attach that fails halfway can
+  too and is a success. The follow lists the project's disks, which fails while the VM inventory cannot be proved.
+  For about 10 seconds after a server create in the project that is so because `/cluster/resources` still shows
+  the build name: then the request waits while the list catches up, asking again every 2 seconds, 12 seconds at
+  most. For any other reason (a locked server, a node that is down) it does not wait. A follow that gives up
+  leaves the row to the next sync, which replaces it. An attach during a retype's copy is 409.
+  A cross-node attach that fails halfway can
   leave the disk on its carrier under a new name; that row is a new one. `RETYPE` moves the disk with `move_disk ... delete=1`
   to another profile's storage on the same node (409 if same storage, inactive, no
   `images`, no room, or a boot disk onto a profile that refuses boot disks).
+  One case where the row does not follow, after an attach to another server or a retype: the new volid is still
+  held by a row of another project (a reused VM number). That row is left as it is, the action archives the
+  volume's own row, and the sync gives the volume a new row once the stale one is retired
+  ([billing.md](billing.md#volume-rows-that-hold-another-projects-disk-from-older-releases)).
   `DELETE` destroys a detached disk and is 409 for an attached one. A server
   snapshot (image) is 409 while an attached disk sits on capacity storage. Typed
   refusals are `pve.ConflictError`, mapped to 409 by `pveVolumeErr`.
@@ -547,9 +581,10 @@ the same key. `network-config` is rendered from `ipconfigN` and is absent for pl
   `qm disk rescan --vmid <id>` on the node, which lists it as an unused disk of the server; the next sync
   then makes a new row for it, without the name the tenant gave it. Not tried on a lab.
   Replication's `__*` snapshots are hidden and refused.
-  A rollback or a delete that names a snapshot the server does not have answers 404, without asking Proxmox (a
-  delete used to start the task, which failed, and answered 502). A restore or a delete of a backup that is not this
-  server's answers 404 as well.
+  A delete that names a snapshot the server does not have answers 404 after one read of the server's snapshots;
+  Proxmox is not asked to delete it (before v0.14.1 the task was started, failed, and the answer was 502). A failure
+  of that read fails the delete, also for a snapshot the server has. A rollback to such a name answers 404 too, and
+  so does a restore or a delete of a backup that is not this server's; both answered 409 before.
   `DELETE_SNAPSHOT` asks Proxmox up to three times when the delete task ends on `can't lock file ... got timeout`
   (v0.8.2). On the production acceptance of v0.8.0 a delete sent 4 s after a rollback had answered failed that way:
   Proxmox waits 10 s for the VM's config lock and something still held it. The rollback request already waits for the
@@ -990,7 +1025,7 @@ deletedAt`. History backs the recreate guard above.
 
 There is no event-driven ingestion: Proxmox has no notification webhook in this
 design. Freshness between syncs comes from the write paths and the live refresh
-on a server GET.
+on a GET of a server or a Kubernetes cluster (a list of clusters refreshes too).
 
 ---
 
@@ -1095,13 +1130,30 @@ killed, Proxmox stops answering) from leaving a server behind (`internal/cloud/p
 
 - **The build name.** The clone is made as `pc-build-<unix>-<nonce>` and gets the name the tenant chose in the
   create's last config write, after the firewall and the seed and before the start. The clone call itself sets the
-  name, so there is no moment in which the clone is in the pool without it, and `/cluster/resources` shows it. (The
+  name, so there is no moment in which the clone is in the pool without it, and `/cluster/resources` shows it,
+  which is where the sync and the sweep read it (`ResolveVM` asks the node, see below). (The
   clone call takes no tags and a clone copies its source's, so a tag could not say it for the minutes the copy takes.)
   A tenant cannot give a server such a name: create and rename answer 400.
 - **While a VM has a build name it is nobody's server.** The sync writes no `SERVER` and no `VOLUME` row for it
   (`skipVM`), so it is not billed and not listed, and `ResolveVM`, which every tenant operation on a VM goes through
-  (power, console, attach, a load balancer member), refuses it as a server that does not exist (`ErrBuilding`). The
-  delete guards of networks and security groups still see it: they read the pool, not the rows.
+  (power, console, attach, a load balancer member), refuses it (`ErrBuilding`). The API answers that refusal with
+  `409` `The server is still being created. Try again in a moment` and `Retry-After: 10`, so a caller tries again
+  instead of taking the server for gone, and a VM in another project's pool stays `404` `Server not found`. A volume
+  extend keeps its own `409` `Cannot verify the volume's live server on its node`, with no `Retry-After`, for any
+  failure of that lookup (`internal/cloud/pve/volume.go`). The delete guards of networks and security groups still see it: they read the pool, not the rows.
+- **The node's name decides.** `ResolveVM` takes the pool and the node from `/cluster/resources` and the name from
+  the node itself (`status/current`). Proxmox refreshes the name in that list only with its status broadcast, about
+  every 10 seconds, while pool, lock and tags are current at once (read in Proxmox's source, not measured on a
+  cluster). So for some seconds after the create's rename the list still shows the build name, and a server whose
+  create has answered is not refused for it. The list's name decides only when the node cannot be asked: it is
+  down, its status read fails, or its answer has no name. The pool is checked before any name. The sync and the
+  proof of the project's VM inventory still go by the list's name: while it differs from the name in the VM's
+  config the inventory cannot be proved (`pve.ErrListNameLags`). A sync pass in those seconds fails that proof at
+  the project's `SERVER` rows, the first type it reconciles, and that stops every type of the project that follows
+  in the pass (volumes, images, networks, security groups, floating IPs) and its isolation and cleanup. The rows
+  stay as they are, the new server's as the create wrote it, and the next pass does them. A disk the portal moved
+  in those seconds (an attach to another server, a retype) waits for the list before its row follows
+  (`pveFollowVolume`, 12 seconds at most).
 - **The sweep.** `RemoveStaleBuilds`, at the start of each project's services sync, destroys a VM of the pool that
   has a build name, no lock, and is older than `BuildingGrace()`: the create's 15 minutes, the 5 of its rollback, and
   5 more for the clocks of two pods (25 minutes). Right after each destroy, before the sweep goes on, it frees the
@@ -1737,7 +1789,7 @@ Suspension: the VM is paused with the project's other VMs and the sync leaves it
 **UDP listeners** (v0.11.1, a pair only; `pve/lblvs.go`). HAProxy balances no generic UDP, so a `udp` listener is served by the kernel's IPVS in NAT mode, filled by a **second keepalived** that runs only its health checks (`keepalived --check`, unit `proxcloud-lvs.service`, config `/etc/keepalived/lvs.conf`, `instance lvs` for its own pid files). The VRRP keepalived and its config are not touched: a member that comes or goes reloads the LVS process alone. A single appliance has no keepalived, and `UPDATE_CONFIG` refuses a UDP listener there by name (`lbUDPNeedsPair`). A cluster's Services over UDP stay refused by the gateway (`UDPNotSupported`) until it maps them.
 
 - **The packet path.** The client's datagram reaches the VIP on the public NIC and is local there. IPVS picks a member and sends it out of the tenant NIC, where the nftables rule masquerades it: the member sees the appliance's tenant address and answers it on its own subnet, so nothing changes on a member, whose default route is the tenant gateway and not the appliance (LVS DR and TUN need the VIP or a tunnel on every member; plain NAT would have the member answer through its gateway). Connection tracking undoes the masquerade, the answer is forwarded, IPVS puts the VIP back as its source, and with `net.ipv4.vs.snat_reroute=1` the route is looked up again with that source, so the pair's rule `from <vip> table 100` sends it out of the public NIC. Both `vs.conntrack=1` and `vs.snat_reroute=1` are needed (lab: without the first no answer, without the second the answer left by the tenant NIC). A datagram for an address the appliance holds that IPVS does not take (no virtual server for its port) is dropped in the table's input chain before its connection entry is confirmed; see "What the drill of v0.11.1-rc.3 found about UDP" below. The upstream balancer this method is taken from, and its files, are named in the C4 change log (2026-11-22, "UDP listeners on an appliance pair").
-- **The files** (`lvsFiles`; written only for a pair with a UDP listener). `/etc/proxcloud-lb/lvs.nft`, table `ip proxcloud-lb`: `lb-masquerade` (postrouting, UDP out of the tenant NIC), `lb-forward` (forward, **policy drop**, `ct state established,related accept`: forwarding makes a two-NIC appliance a router between the public and the tenant network, and only answers of flows IPVS opened pass), `lb-input` (input, priority 150, after IPVS at 98 and 99: `iifname != "lo" meta pkttype host meta l4proto udp ct state new counter drop`, v0.11.1), `lb-prerouting` and `lb-output` at priority -300 with `meta l4proto tcp notrack` (HAProxy's connections would otherwise fill the connection table: 2046 entries per 1000 requests against 46 on the lab). Chain names are the product's own (nft 1.1.6 reads `fwd` as a keyword), one statement a line, and the tenant NIC's name is the one read from the guest (`eth0`, `ens18`: `LBIfaces`), never `net0`. `/etc/proxcloud-lb/lvs.sysctl`: `vs.conntrack`, `vs.snat_reroute`, `vs.expire_nodest_conn`, `vs.expire_quiescent_template`, and `send_redirects=0` on `all` and the tenant NIC (the answer comes in and, before IPVS reroutes it, would leave by the same NIC: the kernel would send the member an ICMP redirect). It is no `sysctl.d` file: the `vs.*` keys exist only once `ip_vs` is loaded. `/usr/local/sbin/proxcloud-lvs-net up|down`: modules, sysctls, the table, a check that the forward chain is loaded with policy drop, the connection table emptied when `up` found no table before (v0.11.1, "What CI on the release pull request of v0.11.1 found about UDP" below), `nf_conntrack_max` raised to 262144 when lower, and **`ip_forward=1` last**; `down`, and any failure of `up`, switches forwarding off and deletes the table. `ip_forward` sits in no file a boot applies, so the appliance never forwards without the chain. The unit runs `up` before keepalived (`ExecStartPre`), again at every reload, and `down` after it stops (`ExecStopPost`); `lvs_flush_on_stop` empties the IPVS table. `/etc/systemd/system/proxcloud-lvs.service.d/nftables.conf` (v0.11.1-rc.3): `PartOf=`, `After=` and `ReloadPropagatedFrom=nftables.service`. nftables.service empties the whole ruleset when it stops and when it loads its own file; the unit now stops before it (forwarding off first), starts after it (table first), and reloads behind its reload.
+- **The files** (`lvsFiles`; written only for a pair with a UDP listener). `/etc/proxcloud-lb/lvs.nft`, table `ip proxcloud-lb`: `lb-masquerade` (postrouting, UDP out of the tenant NIC), `lb-forward` (forward, **policy drop**, `ct state established,related accept`, then `counter drop` as its last rule: forwarding makes a two-NIC appliance a router between the public and the tenant network, and only answers of flows IPVS opened pass. The drop is a rule since v0.14.1: every load makes the chain anew, a new chain's drop policy is in force only when the load is through, and with the policy alone a new flow from one NIC to the other could pass in that instant of a reload), `lb-input` (input, priority 150, after IPVS at 98 and 99: `iifname != "lo" meta pkttype host meta l4proto udp ct state new counter drop`, v0.11.1), `lb-prerouting` and `lb-output` at priority -300 with `meta l4proto tcp notrack` (HAProxy's connections would otherwise fill the connection table: 2046 entries per 1000 requests against 46 on the lab). Chain names are the product's own (nft 1.1.6 reads `fwd` as a keyword), one statement a line, and the tenant NIC's name is the one read from the guest (`eth0`, `ens18`: `LBIfaces`), never `net0`. `/etc/proxcloud-lb/lvs.sysctl`: `vs.conntrack`, `vs.snat_reroute`, `vs.expire_nodest_conn`, `vs.expire_quiescent_template`, and `send_redirects=0` on `all` and the tenant NIC (the answer comes in and, before IPVS reroutes it, would leave by the same NIC: the kernel would send the member an ICMP redirect). It is no `sysctl.d` file: the `vs.*` keys exist only once `ip_vs` is loaded. `/usr/local/sbin/proxcloud-lvs-net up|down`: modules, sysctls, the table, a check that the forward chain is loaded with policy drop, the connection table emptied when `up` found no table before (v0.11.1, "What CI on the release pull request of v0.11.1 found about UDP" below), `nf_conntrack_max` raised to 262144 when lower, and **`ip_forward=1` last**; `down`, and any failure of `up`, switches forwarding off and deletes the table. `ip_forward` sits in no file a boot applies, so the appliance never forwards without the chain. The unit runs `up` before keepalived (`ExecStartPre`), again at every reload, and `down` after it stops (`ExecStopPost`); `lvs_flush_on_stop` empties the IPVS table. `/etc/systemd/system/proxcloud-lvs.service.d/nftables.conf` (v0.11.1-rc.3): `PartOf=`, `After=` and `ReloadPropagatedFrom=nftables.service`. nftables.service empties the whole ruleset when it stops and when it loads its own file; the unit now stops before it (forwarding off first), starts after it (table first), and reloads behind its reload.
 - **The config** (`RenderLVS`, goldens `testdata/lvs-*.conf`, read by `keepalived -t` of both images in `TestLBPairConfigsPassTheirChecks`): per UDP listener and address one `virtual_server <vip> <port>` with `protocol UDP`, `lvs_method NAT`, `lvs_sched` `wrr` / `lc` / `sh` for `roundrobin` / `leastconn` / `source`, `persistence_timeout` for `sessionPersistence`, and per member `real_server` with its `weight` and, with a `connectionLimit`, `uthreshold` (IPVS counts per member, so the limit is per member, as in the upstream reference). **`alpha` on every server with a check**: a member enters the table after its first good check (lab: a new member with a closed port lost 0 of 277 datagrams with it, 78 of 286 without); the price is an empty table for one check round after a start of the process (boot, first UDP listener), not after a reload. **`warmup 0` beside it** (v0.11.1-rc.3): keepalived starts a checker's first run after a random wait of up to `delay_loop`, so a new member entered 4 to 6 s after the reload that named it; with 0 the first check is made at once and the member is in after about 1 s (both images). The check still decides: a member whose port is closed does not enter. A listener whose pool has no member to send to gets no virtual server (keepalived takes none without a real server), and with none left the file is "" and the service is taken off.
 - **Health checks.** `udp-connect` is `UDP_CHECK` **plus `PING_CHECK`**: the UDP check alone fails only on an ICMP error, which a dead host never sends (39 s in the lab spike, the neighbour entry's lifetime) and a host under traffic rate-limits (a closed port was never seen under traffic); the ping takes a dead member out in 10 to 12 s. `UDP_CHECK` without `payload` sends random bytes (keepalived.conf(5)), which the member's service receives every interval. `payload` + `requireReply` (`require_reply`) is the check that sees a closed port (12 s) and a silent firewall; with it no ping is written. `tcp` is `TCP_CHECK`, `http` is `HTTP_GET` expecting 200, `none` writes no checker and no `alpha`. `interval` is `delay_loop` (5 s when absent), `fall` N is `retry N-1` (3 when absent; 2 at least, keepalived takes no `retry 0`, which the container test found), `timeout` is `connect_timeout` (5 s; 2 s with a required reply); `rise` is refused, since keepalived raises a member at its first good check.
 - **Apply** (`PushLVS`, called by `lbApplyPair` beside HAProxy's push on each appliance, the standby first, after the firewall has the listener's `udp` rule; until v0.11.1-rc.2 after HAProxy's). A second ready and install line is used only here, so a pair without UDP never runs apt because of this release. The install names `nftables` alone, with `--no-upgrade`: the appliance serves when it runs, and `apt-get install` upgrades every installed package it is given, which would restart HAProxy and keepalived on both appliances in one pass. The appliance says what each file hashes to (`lvsHave`) and the files that differ are written, no other (a member change is `lvs.conf` alone); modes are set (the guest agent creates files 0666), `keepalived -t -f` reads a new config, the unit is reloaded (started when stopped, restarted when its unit file changed), `lvsset()` edits what the kernel's table holds differently from the file, and then `lvsserving()` must hold within 10 s: the unit active, `vs.conntrack` and `vs.snat_reroute` 1, the forward chain loaded with policy drop, `ip_forward` 1, **every `virtual_server` of the file present in `/proc/net/ip_vs`**, and no difference between the table and the file in a scheduler, a persistence timeout, a weight or a connection limit (`lvsdrift()`). Only then does the row record the appliance's `lvsHash` (`LVSHash`: the config and every support file). Otherwise the previous config goes back and is loaded again; a refused config stops at the standby. `RemoveLVS` (no UDP listener left) stops and disables the unit, switches forwarding off, deletes the table and the files, and proves all three gone. It also runs for an appliance whose state read shows an LVS config the row records nothing of (a push whose answer was lost, and the listener gone before the next pass): nothing of the service stays on an appliance without a record of it.

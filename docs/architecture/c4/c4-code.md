@@ -1011,6 +1011,12 @@ The guard runs in `pkg/auth.Enforce` before any handler, so a refused identity n
 ProxCloud user, whichever route it calls first. Keycloak runs before ProxCloud sees anything, so
 an IdP asserting a foreign address does get a Keycloak account; `SweepForeignUsers` removes those.
 
+A session through a provider the operator added to the realm for everybody is not in the diagram:
+there is no discovery step and no organization. The guard asks the realm about the alias
+(`realmProvider`, Keycloak Admin API, one answer a minute), judges the session like a password one
+(enforce-SSO, and never an account bound to an organization's IdP), and `POST /user` creates the
+user with no binding and no membership.
+
 ```mermaid
 sequenceDiagram
   autonumber

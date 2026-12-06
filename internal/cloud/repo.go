@@ -104,6 +104,20 @@ func (r *Repo) Insert(ctx context.Context, res *CloudResource) (*CloudResource, 
 // Upsert is Insert for a caller that read no row for res: should one be there by now (a retype just moved its row
 // onto this id), merge(stored, res) first carries over what res does not know (CacheMerger).
 func (r *Repo) Upsert(ctx context.Context, res *CloudResource, merge func(cached, fresh map[string]any)) (*CloudResource, error) {
+	return r.upsert(ctx, res, merge, false)
+}
+
+// UpsertOwn is Upsert for a writer that may only write rows of res.ProjectID (an inline write of a Proxmox project's
+// disks: a volid names a VM number, and a freed number goes to the next VM of any project). The project is compared
+// here, on the row found for update under the id lock: a compare on an earlier read let a row committed in between,
+// or one the read failed to return, be written after all. A row of another project gives ExternalIDHeldError before
+// the merge and before any write, so nothing of that row reaches res either. A row of the project keeps everything
+// but its data and updatedAt.
+func (r *Repo) UpsertOwn(ctx context.Context, res *CloudResource, merge func(cached, fresh map[string]any)) (*CloudResource, error) {
+	return r.upsert(ctx, res, merge, true)
+}
+
+func (r *Repo) upsert(ctx context.Context, res *CloudResource, merge func(cached, fresh map[string]any), own bool) (*CloudResource, error) {
 	if err := r.ensure(ctx); err != nil {
 		return nil, err
 	}
@@ -118,10 +132,18 @@ func (r *Repo) Upsert(ctx context.Context, res *CloudResource, merge func(cached
 			return err
 		}
 		if found {
+			if own && res.ProjectID != "" && cur.ProjectID != res.ProjectID {
+				return &ExternalIDHeldError{ExternalID: res.ExternalID, ProjectID: cur.ProjectID, RowID: id}
+			}
 			if merge != nil && res.Data != nil {
 				merge(cur.Data, res.Data)
 			}
-			if _, err := r.resources.SetByID(tc, id, toDbRecord(res), nil); err != nil {
+			rec := toDbRecord(res)
+			if own {
+				cur.Data, cur.UpdatedAt = res.Data, res.UpdatedAt
+				rec = toDbRecord(&cur)
+			}
+			if _, err := r.resources.SetByID(tc, id, rec, nil); err != nil {
 				return err
 			}
 		} else {
@@ -187,9 +209,20 @@ func externalIDLock(serviceID, externalID string) string {
 	return "cloudResource:" + serviceID + ":" + externalID
 }
 
+// ExternalIDHeldError: ChangeExternalID or UpsertOwn found the id on a row of another project and changed nothing.
+// Its text names neither that project nor its row: the fields are for the operator's log, not for an answer.
+type ExternalIDHeldError struct{ ExternalID, ProjectID, RowID string }
+
+func (e *ExternalIDHeldError) Error() string {
+	return "cloud: a row of another project holds external id " + e.ExternalID
+}
+
 // ChangeExternalID follows a resource whose provider id changed, keeping the row and so its id. A row
 // a sync already made for the new id goes: it is the same resource seen too early. When the row itself
-// is gone (ErrRowGone) nothing changes, so the sync's row stays the one resource left.
+// is gone (ErrRowGone) nothing changes, so the sync's row stays the one resource left. A row of another
+// project under the new id is not this resource (on Proxmox a volid names a VM number, and a freed number
+// goes to the next VM of any project: it is the stale row of a destroyed disk). It stays, and so does res
+// (ExternalIDHeldError): two rows under one id would make every read by id take either.
 func (r *Repo) ChangeExternalID(ctx context.Context, res *CloudResource, externalID string) error {
 	return r.db.WithTx(ctx, func(tc context.Context) error {
 		// Without the lock an upsert of externalID running now does not see this row under it yet, and adds a second.
@@ -202,7 +235,17 @@ func (r *Repo) ChangeExternalID(ctx context.Context, res *CloudResource, externa
 		} else if !found {
 			return ErrRowGone
 		}
-		if _, err := r.resources.DeleteMany(tc, pgdoc.M{"externalId": externalID, "serviceId": res.ServiceID, "_id": pgdoc.M{"$ne": res.ID}}); err != nil {
+		under := pgdoc.M{"externalId": externalID, "serviceId": res.ServiceID, "_id": pgdoc.M{"$ne": res.ID}}
+		var held []CloudResource
+		if err := r.resources.Find(tc, under, &held); err != nil {
+			return err
+		}
+		for i := range held {
+			if held[i].ProjectID != cur.ProjectID {
+				return &ExternalIDHeldError{ExternalID: externalID, ProjectID: held[i].ProjectID, RowID: held[i].ID}
+			}
+		}
+		if _, err := r.resources.DeleteMany(tc, under); err != nil {
 			return err
 		}
 		now := time.Now().UTC()

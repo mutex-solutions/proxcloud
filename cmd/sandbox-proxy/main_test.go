@@ -74,6 +74,9 @@ func TestFunctionModeOff(t *testing.T) {
 		"no token":              {"FUNCTION_DOMAIN": testDomain, "PROXCLOUD_FUNCTION_WAKE_URL": api.URL},
 		"no url":                {"FUNCTION_DOMAIN": testDomain, "PROXCLOUD_FUNCTION_WAKE_TOKEN": "fn-token"},
 		"only the sandbox wake": {"FUNCTION_DOMAIN": testDomain, "PROXCLOUD_WAKE_URL": api.URL, "PROXCLOUD_WAKE_TOKEN": "sandbox-token", "PROXCLOUD_FUNCTION_WAKE_URL": api.URL},
+		// A list that does not parse would serve everyone if it were dropped.
+		"a source list that does not parse": {"FUNCTION_DOMAIN": testDomain, "PROXCLOUD_FUNCTION_WAKE_URL": api.URL,
+			"PROXCLOUD_FUNCTION_WAKE_TOKEN": "fn-token", "FUNCTION_INTERNAL_SOURCES": "10.0.0.0/8,10.0.0.1"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			env["SANDBOX_DOMAIN"] = testDomain
@@ -140,6 +143,62 @@ func TestFunctionModeOn(t *testing.T) {
 	for _, call := range calls {
 		if call != "/internal/functions/activity Bearer fn-token" {
 			t.Errorf("portal call %q, want the function routes with the function token", call)
+		}
+	}
+}
+
+// FUNCTION_INTERNAL_SOURCES, read at start: a function host is served to a caller from those ranges only, and a caller
+// from outside is not even looked up; a sandbox host is served to everyone, as before.
+func TestFunctionInternalSources(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer api.Close()
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("up")) }))
+	defer up.Close()
+	u, _ := url.Parse(up.URL)
+	env := map[string]string{
+		"SANDBOX_DOMAIN": testDomain, "FUNCTION_DOMAIN": testDomain, "FUNCTION_INTERNAL_SOURCES": " 10.0.0.0/8 , fd00::/8,",
+		"PROXCLOUD_FUNCTION_WAKE_URL": api.URL, "PROXCLOUD_FUNCTION_WAKE_TOKEN": "fn-token",
+	}
+	c := &fakeCluster{fnPort: u.Port()}
+	h, drain, functions := handler(func(k string) string { return env[k] }, c, slog.New(slog.DiscardHandler))
+	defer drain()
+	if !functions {
+		t.Fatal("function mode is off")
+	}
+	from := func(peer, host string) string {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", "http://"+host+"/", nil)
+		r.RemoteAddr = peer
+		r.Header.Set("X-Forwarded-For", "10.1.2.3")
+		h.ServeHTTP(w, r)
+		return fmt.Sprint(w.Code, " ", strings.TrimSpace(w.Body.String()))
+	}
+	if got := from("192.0.2.1:1234", fnHost); got != `404 {"code":404,"message":"The function was not found"}` {
+		t.Errorf("a function host from outside: %s", got)
+	}
+	if got := from("192.0.2.1:1234", u.Port()+"-sbx-12345678."+testDomain); got != "200 up" {
+		t.Errorf("a sandbox host from outside: %s", got)
+	}
+	if c.deploymentLists.Load() != 0 {
+		t.Fatalf("%d Deployment lists for callers from outside", c.deploymentLists.Load())
+	}
+	if got := from("10.9.9.9:1234", fnHost); got != "200 up" {
+		t.Errorf("a function host from inside: %s", got)
+	}
+}
+
+func TestInternalSourcesParse(t *testing.T) {
+	for in, want := range map[string]string{
+		"": "[]", " , ": "[]", "10.0.0.0/8": "[10.0.0.0/8]", "10.1.2.3/8, 100.64.0.0/10": "[10.0.0.0/8 100.64.0.0/10]",
+		"127.0.0.0/8,::1/128,fd00::/8": "[127.0.0.0/8 ::1/128 fd00::/8]",
+	} {
+		if got, err := internalSources(in); err != nil || fmt.Sprint(got) != want {
+			t.Errorf("%q: %v %v, want %s", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"10.0.0.1", "10.0.0.0/33", "fe80::/10%eth0", "ten", "10.0.0.0/8;192.168.0.0/16"} {
+		if got, err := internalSources(in); err == nil {
+			t.Errorf("%q: %v, want an error", in, got)
 		}
 	}
 }
