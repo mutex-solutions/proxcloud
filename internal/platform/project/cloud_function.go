@@ -162,6 +162,10 @@ type functionDoc struct {
 	// was minted. The token itself is kept nowhere; the hash is never rendered either.
 	TokenSHA256 string     `json:"tokenSha256,omitempty"`
 	TokenSetAt  *time.Time `json:"tokenSetAt,omitempty"`
+	// EgressPolicyAt is when the function's own egress policy was first written, after the write (recordEgress).
+	// Absent while the cluster does not let the portal write one: the function reaches the internet by the site-wide
+	// allow alone, and that allow must stay until every function of the provider has this.
+	EgressPolicyAt *time.Time `json:"egressPolicyAt,omitempty"`
 	// CurrentDeploymentID is the deployment that is serving ("" until the first one succeeds).
 	CurrentDeploymentID string     `json:"currentDeploymentId,omitempty"`
 	CurrentSeq          int        `json:"currentSeq,omitempty"`

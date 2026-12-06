@@ -35,8 +35,8 @@ func TestNativeAndSDKCreateRenderTheSamePolicy(t *testing.T) {
 		if err := spec.Network.Validate(); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		a, errA := sandbox.BuildEgressPolicy("sb-p1", "sbx-00000001", "uid-1", spec.Network)
-		b, errB := sandbox.BuildEgressPolicy("sb-p1", "sbx-00000001", "uid-1", sdk)
+		a, errA := sandbox.BuildEgressPolicy("sb-p1", "sbx-00000001", sandbox.LabelSandboxID, sandbox.SandboxOwner("uid-1"), spec.Network)
+		b, errB := sandbox.BuildEgressPolicy("sb-p1", "sbx-00000001", sandbox.LabelSandboxID, sandbox.SandboxOwner("uid-1"), sdk)
 		if errA != nil || errB != nil || !reflect.DeepEqual(a, b) {
 			ja, _ := json.Marshal(a)
 			jb, _ := json.Marshal(b)

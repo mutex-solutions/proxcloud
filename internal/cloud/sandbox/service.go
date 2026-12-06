@@ -405,7 +405,7 @@ func (s *Service) applyEgress(ctx context.Context, projectID, id string, n *Netw
 	if err != nil {
 		return err
 	}
-	pol, err := BuildEgressPolicy(NamespaceFor(projectID), id, digStr(obj, "metadata", "uid"), n)
+	pol, err := BuildEgressPolicy(NamespaceFor(projectID), id, LabelSandboxID, SandboxOwner(digStr(obj, "metadata", "uid")), n)
 	if err != nil {
 		return err
 	}
