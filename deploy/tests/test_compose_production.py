@@ -405,6 +405,21 @@ class ComposeFileTests(unittest.TestCase):
         self.assertIn("PROXCLOUD_LB_CONTROLLER_IMAGE: ghcr.io/mutex-solutions/proxcloud-api:${PROXCLOUD_VERSION:?run ./proxcloud-up.sh}", text)
 
 
+class DevRealmTests(unittest.TestCase):
+    """The realm of the development stack (docker-compose.yml), which this install never imports."""
+
+    def test_sign_in_returns_to_the_dev_ports_only(self):
+        realm = json.loads((ROOT / "deploy/dev/keycloak-realm.json").read_text())
+        ports = {"proxcloud-ui": "8082|5173", "proxcloud-admin": "8083|5174"}
+        for client in realm["clients"]:
+            name = client["clientId"]
+            self.assertTrue(client["redirectUris"], name)
+            for uri in client["redirectUris"]:
+                self.assertRegex(uri, r"^http://(localhost|\$\{PROXCLOUD_HOST:localhost\}):(%s)/\*$" % ports[name])
+            self.assertEqual(client["webOrigins"], ["+"], name)
+            self.assertEqual(client["attributes"]["post.logout.redirect.uris"], "+", name)
+
+
 class ReadmeTests(unittest.TestCase):
     """What the README promises about the scheduler must be what the API does (cmd/api/main.go)."""
 

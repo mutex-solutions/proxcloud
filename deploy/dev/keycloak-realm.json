@@ -15,13 +15,15 @@
       "directAccessGrantsEnabled": true,
       "baseUrl": "/",
       "redirectUris": [
-        "*"
+        "http://localhost:8082/*",
+        "http://${PROXCLOUD_HOST:localhost}:8082/*",
+        "http://localhost:5173/*"
       ],
       "webOrigins": [
-        "*"
+        "+"
       ],
       "attributes": {
-        "post.logout.redirect.uris": "*"
+        "post.logout.redirect.uris": "+"
       },
       "protocol": "openid-connect",
       "protocolMappers": [
@@ -46,13 +48,15 @@
       "directAccessGrantsEnabled": true,
       "baseUrl": "/",
       "redirectUris": [
-        "*"
+        "http://localhost:8083/*",
+        "http://${PROXCLOUD_HOST:localhost}:8083/*",
+        "http://localhost:5174/*"
       ],
       "webOrigins": [
-        "*"
+        "+"
       ],
       "attributes": {
-        "post.logout.redirect.uris": "*"
+        "post.logout.redirect.uris": "+"
       },
       "protocol": "openid-connect",
       "protocolMappers": [

@@ -1,6 +1,6 @@
 // OIDC auth (Keycloak, authorization code + PKCE) via react-oidc-context.
 // After the first sign-in the platform user is initialized with
-// POST /user (form field id_token) — idempotent get-or-create.
+// POST /user (form field init, a marker) — idempotent get-or-create.
 import { useEffect, useRef, useState } from "react"
 import { AuthProvider, useAuth as useOidcAuth } from "react-oidc-context"
 import { ErrorResponse, UserManager, WebStorageStateStore } from "oidc-client-ts"
@@ -132,13 +132,13 @@ export function AuthBridge({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!auth.isAuthenticated || started.current) return
-    const idToken = auth.user?.id_token
-    if (!idToken || sessionStorage.getItem("proxcloud.userInit") === auth.user?.profile?.sub) {
+    if (!auth.user?.id_token || sessionStorage.getItem("proxcloud.userInit") === auth.user?.profile?.sub) {
       setInitDone(true)
       return
     }
     started.current = true
-    apiFetchEnvelope("/user", { method: "POST", form: { id_token: idToken } })
+    // A marker only: the API takes everything from the access token it already checked.
+    apiFetchEnvelope("/user", { method: "POST", form: { init: "1" } })
       .then(() => sessionStorage.setItem("proxcloud.userInit", auth.user?.profile?.sub ?? ""))
       .catch((e) => console.warn("user init failed", e))
       .finally(() => setInitDone(true))

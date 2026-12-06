@@ -105,14 +105,13 @@ func (h *Handler) requireUser(w http.ResponseWriter, r *http.Request) (*user.Use
 }
 
 // POST /api/v1/user -> CustomHttpResponse<User>.
-// With id_token (the FE posts it form-urlencoded in the BODY; query also accepted) → get-or-create
-// (remote get-or-create path). Without → resolve existing or 400 "User is
-// not initialized". r.FormValue reads both the POST form body and the URL query.
+// With the form field init in the BODY (or id_token, which a console page loaded before the
+// upgrade still posts) → get-or-create, refreshed from the access token's claims; the value is
+// never read. Without → resolve existing (created from the same claims on first sight). The query
+// string is not read: a token there would end up in access logs.
 func (h *Handler) getCustomer(w http.ResponseWriter, r *http.Request) {
 	rc := httpx.RC(r.Context())
-	if r.FormValue("id_token") != "" {
-		// TODO: the id_token param could be re-decoded here; instead we trust
-		// the already-validated access-token claims (same principal) to create.
+	if r.PostFormValue("init") != "" || r.PostFormValue("id_token") != "" {
 		u, err := h.users.FromClaims(r.Context(), user.Claims{
 			Sub: rc.Sub, Email: rc.Email, EmailVerified: rc.EmailVerified,
 			GivenName: rc.GivenName, FamilyName: rc.FamilyName, Issuer: rc.Issuer, IdP: rc.IdP,
