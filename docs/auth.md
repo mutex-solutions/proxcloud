@@ -486,11 +486,14 @@ A request that sends a credential the server refuses gets `401` with
 does not mend a wrong key, and a client that followed the pointer would open a
 browser instead of showing the reason. The gate sees only the credential's shape
 (`Enforce` makes a refused one anonymous), so there are three reasons: a key
-(`pk.sk`) that is unknown, deleted, expired, of another site or a read-scope
-personal access token; a token that has expired, is of another site or realm, is
-refused by an organization's sign-in rules or cannot be checked yet; a credential
-outside `Authorization: Bearer` (another scheme, or a key in another header). A
-refused credential never reaches a toolset.
+(a `Bearer` value that starts with `pk`, so a mistyped key counts) that is
+mistyped, deleted, expired, of another site, a read-scope personal access token,
+refused by an organization's sign-in rules, or not checkable yet (the main realm
+is not discovered in the first seconds after a restart); a token that has
+expired, is of another site or realm, is refused by an organization's sign-in
+rules or cannot be checked yet; a credential outside `Authorization: Bearer`
+(another scheme, or a key in another header). A refused credential never reaches
+a toolset.
 
 That metadata document (served publicly, also at
 `/.well-known/oauth-protected-resource/mcp`, where a client that builds the URL

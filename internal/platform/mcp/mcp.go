@@ -188,8 +188,9 @@ func (h *Handler) gate() http.Handler {
 // Why a credential that was sent is refused. The gate sees only its shape: Enforce makes a refused credential
 // anonymous and does not say why, so a reason names every cause of its kind. No character JSON escapes (< > &).
 const (
-	refusedKey = "The key is not accepted: it is mistyped, deleted, expired or from another site, or it is a " +
-		"personal access token with read scope, which /mcp refuses because its tools can write."
+	refusedKey = "The key is not accepted: it is mistyped, deleted, expired or from another site, it is a " +
+		"personal access token with read scope, which /mcp refuses because its tools can write, an organization's " +
+		"sign-in rules refuse it, or the API has not reached the identity provider yet."
 	refusedToken = "The token is not accepted: it has expired, it was issued for another site or realm, an " +
 		"organization's sign-in rules refuse it, or the API has not reached the identity provider yet."
 	refusedHeader = "Send the credential in the Authorization header, as Bearer followed by the key or token."
@@ -202,7 +203,7 @@ func refusedCredential(r *http.Request) string {
 	authz := r.Header.Get("Authorization")
 	bearer, isBearer := strings.CutPrefix(authz, "Bearer ")
 	switch {
-	case isBearer && apiKeyRe.MatchString(bearer):
+	case isBearer && strings.HasPrefix(bearer, "pk"): // also a mistyped key, which no longer has the pk.sk shape
 		return refusedKey
 	case isBearer:
 		return refusedToken

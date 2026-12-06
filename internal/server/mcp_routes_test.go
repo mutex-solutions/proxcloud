@@ -35,6 +35,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/sse"
 	"github.com/mutex-solutions/proxcloud/internal/platform/sso"
 	"github.com/mutex-solutions/proxcloud/pkg/auth"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // TestMCPToolRoutesExist checks every MCP tool's method and path against the real app router: a
@@ -241,6 +242,7 @@ func TestMCPRefusedCredentialSaysWhy(t *testing.T) {
 	key := []string{"key is not accepted", "another site", "read scope"}
 	token := []string{"token is not accepted", "expired", "another site"}
 	header := []string{"Authorization header", "Bearer"}
+	mistyped := []string{"key is not accepted", "mistyped"}
 	for _, c := range []struct {
 		name, header, value string
 		want                []string
@@ -248,37 +250,55 @@ func TestMCPRefusedCredentialSaysWhy(t *testing.T) {
 		{"a read-scope token", "Authorization", "Bearer " + readPK + "." + sk, key},
 		{"another site's key", "Authorization", "Bearer pk" + strings.Repeat("f", 32) + ".sk" + strings.Repeat("0", 40), key},
 		{"a wrong secret of the admin key", "Authorization", "Bearer " + adminPK + "." + sk, key},
+		{"a key with a character lost", "Authorization", "Bearer " + adminPK[:33] + "." + adminSK, mistyped},
+		{"a key in upper-case hex", "Authorization", "Bearer pk" + strings.Repeat("C", 32) + "." + adminSK, mistyped},
 		{"a token that does not verify", "Authorization", "Bearer eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln", token},
 		{"the key in another header", "X-Api-Key", adminPK + "." + adminSK, header},
 		{"the key without the Bearer scheme", "Authorization", "Token " + adminPK + "." + adminSK, header},
 		{"a scheme the endpoint does not take", "Authorization", "Basic dXNlcjpwYXNz", header},
 	} {
-		w := send(c.header, c.value)
-		var answer struct {
-			Errors struct {
-				Code    int
-				Message string
-			}
-		}
-		if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil || w.Code != 401 || answer.Errors.Code != 401 {
-			t.Errorf("%s: %d %s, want 401 with an error body", c.name, w.Code, w.Body)
-			continue
-		}
-		if got := w.Header().Values("WWW-Authenticate"); !slices.Equal(got, []string{"Bearer"}) {
-			t.Errorf("%s: WWW-Authenticate = %q, want one plain Bearer (no resource_metadata)", c.name, got)
-		}
-		for _, word := range c.want {
-			if !strings.Contains(answer.Errors.Message, word) {
-				t.Errorf("%s: reason %q does not say %q", c.name, answer.Errors.Message, word)
-			}
-		}
+		checkRefused(t, c.name, send(c.header, c.value), c.want)
 	}
+
+	// A valid full-scope token is refused too while an organization's sign-in rules refuse it, and while the main
+	// realm is not discovered yet (the first seconds after a restart). The key reason names both.
+	authn.SetGuard(func(context.Context, *httpx.RequestContext) string { return sso.RefusedRequired })
+	checkRefused(t, "a token the sign-in rules refuse", send("Authorization", "Bearer "+fullPK+"."+sk),
+		[]string{"key is not accepted", "sign-in rules"})
+	authn.SetGuard(nil)
+	authn.SetRealms(nil)
+	checkRefused(t, "a token before the realm is discovered", send("Authorization", "Bearer "+fullPK+"."+sk),
+		[]string{"key is not accepted", "identity provider"})
 
 	// No credential: the challenge MCP clients start the OAuth flow from, as before.
 	w := send("", "")
 	if w.Code != 401 || w.Header().Get("WWW-Authenticate") !=
 		`Bearer resource_metadata="https://api.example.com/.well-known/oauth-protected-resource"` {
 		t.Errorf("no credential: %d %q", w.Code, w.Header().Get("WWW-Authenticate"))
+	}
+}
+
+// checkRefused fails unless w is 401 with an error body whose reason holds every word of want, and exactly
+// WWW-Authenticate: Bearer (no resource_metadata pointer).
+func checkRefused(t *testing.T, name string, w *httptest.ResponseRecorder, want []string) {
+	t.Helper()
+	var answer struct {
+		Errors struct {
+			Code    int
+			Message string
+		}
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil || w.Code != 401 || answer.Errors.Code != 401 {
+		t.Errorf("%s: %d %s, want 401 with an error body", name, w.Code, w.Body)
+		return
+	}
+	if got := w.Header().Values("WWW-Authenticate"); !slices.Equal(got, []string{"Bearer"}) {
+		t.Errorf("%s: WWW-Authenticate = %q, want one plain Bearer (no resource_metadata)", name, got)
+	}
+	for _, word := range want {
+		if !strings.Contains(answer.Errors.Message, word) {
+			t.Errorf("%s: reason %q does not say %q", name, answer.Errors.Message, word)
+		}
 	}
 }
 
