@@ -1,6 +1,6 @@
 ### Upgrade notes
 
-- **A managed database has default maximums: 32 vCPU, 128 GiB memory and 2048 GiB storage** (#PRNUM, refs #661,
+- **A managed database has default maximums: 32 vCPU, 128 GiB memory and 2048 GiB storage** (#763, refs #661,
   `internal/platform/externalservice/dbaas.go`, `docs/managed-dbaas.md`). A key of `config.database.limits` that is
   absent or 0 now takes its default instead of setting no maximum, and the installer registers the provider without
   the block. A database already above a limit keeps running, but it cannot be resized upward, by `RESIZE`,
@@ -9,7 +9,7 @@
 
 ### Changed
 
-- **A database's CPU, memory and storage are bounded when the provider sets no limits** (#PRNUM, refs #661,
+- **A database's CPU, memory and storage are bounded when the provider sets no limits** (#763, refs #661,
   `internal/platform/externalservice/dbaas.go`, `internal/cloud/dbaas/autoscale.go`, `docs/managed-dbaas.md`,
   `docs/managed-services.md`). A provider without `config.database.limits` let a tenant ask for any number of CPUs and
   any volume size, and the project quota does not count databases. A limit left out or 0 now takes 32 vCPU, 128 GiB
