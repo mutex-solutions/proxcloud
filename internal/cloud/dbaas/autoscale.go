@@ -95,15 +95,16 @@ func (s *Service) AutoscaleTick(ctx context.Context, projectID string, diskUsage
 			if res != nil {
 				curCPU, curMem := intAt(res, "cpu"), intAt(res, "memoryGi")
 				// Clamp into [current, max]: the tick only ever moves UP, and never past the
-				// customer's ceiling. Bounds are read from the LIVE values, same rule as every
-				// other action.
-				if maxC := intAt(auto, "maxCpu"); newCPU > curCPU && maxC > 0 {
+				// customer's ceiling nor the provider's limit. Bounds are read from the LIVE values,
+				// same rule as every other action.
+				// A leg is written only when it grows, so a database already above a lowered limit keeps its size.
+				if maxC := underLimit(intAt(auto, "maxCpu"), s.cfg.Limits.MaxCPU); maxC > 0 && min(newCPU, maxC) > curCPU {
 					res["cpu"] = min(newCPU, maxC)
-					changed = changed || min(newCPU, maxC) > curCPU
+					changed = true
 				}
-				if maxM := intAt(auto, "maxMemoryGi"); newMemGi > curMem && maxM > 0 {
+				if maxM := underLimit(intAt(auto, "maxMemoryGi"), s.cfg.Limits.MaxMemoryGiB); maxM > 0 && min(newMemGi, maxM) > curMem {
 					res["memoryGi"] = min(newMemGi, maxM)
-					changed = changed || min(newMemGi, maxM) > curMem
+					changed = true
 				}
 			}
 			if newDiskGi != 0 {
@@ -111,7 +112,7 @@ func (s *Service) AutoscaleTick(ctx context.Context, projectID string, diskUsage
 				if storage != nil {
 					cur := intAt(storage, "sizeGi")
 					grown := int(math.Ceil(float64(cur) * diskGrowFactor))
-					if maxS := intAt(auto, "maxStorageGi"); maxS > 0 && cur > 0 {
+					if maxS := underLimit(intAt(auto, "maxStorageGi"), s.cfg.Limits.MaxStorageGiB); maxS > 0 && cur > 0 {
 						next := min(grown, maxS)
 						if next > cur {
 							storage["sizeGi"] = next
@@ -134,6 +135,15 @@ func (s *Service) AutoscaleTick(ctx context.Context, projectID string, diskUsage
 		}
 	}
 	return bumped, errors.Join(errs...)
+}
+
+// underLimit is a database's own autoscale ceiling held to the provider's limit (0 = none): a ceiling stored before
+// the limit was lowered, or before the default maximums, does not grow the database past the limit.
+func underLimit(ceiling, limit int) int {
+	if limit > 0 && ceiling > limit {
+		return limit
+	}
+	return ceiling
 }
 
 // errAutoscaleNoop aborts the values patch when clamping left nothing to change.

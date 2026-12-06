@@ -447,7 +447,8 @@ active / total / avail. A node outside the storage's `nodes` list is ignored and
   written). A detached disk attaches only to a server on its VM's node: PVE's disk
   reassign requires both VMs on one node, even on shared storage (else 409);
   `LIST_ATTACH_TARGETS` returns the eligible servers. An attach that names a server of another project, or one
-  that does not exist, gets one answer, 404 "Server not found", as a volume created on such a server does; a
+  that does not exist, gets one answer, 404 "Server not found", as a volume created on such a server does; so does
+  an id that is not a number, also one that reads like a Proxmox lock message (before v0.15.0 that was 409 "busy"). A
   server of the project that cannot be used for another reason keeps its own answer. An attach to another server
   gives the disk a new
   volid; its VOLUME row follows it and keeps its id, the name the tenant gave it, its creation date and its
@@ -584,7 +585,8 @@ the same key. `network-config` is rendered from `ipconfigN` and is absent for pl
   A delete that names a snapshot the server does not have answers 404 after one read of the server's snapshots;
   Proxmox is not asked to delete it (before v0.14.1 the task was started, failed, and the answer was 502). A failure
   of that read fails the delete, also for a snapshot the server has. A rollback to such a name answers 404 too, and
-  so does a restore or a delete of a backup that is not this server's; both answered 409 before.
+  so does a restore or a delete of a backup that is not this server's; both answered 409 before. A rollback or a
+  delete without a `name` answers 400 `name is required` before Proxmox is asked (before v0.15.0, 404).
   `DELETE_SNAPSHOT` asks Proxmox up to three times when the delete task ends on `can't lock file ... got timeout`
   (v0.8.2). On the production acceptance of v0.8.0 a delete sent 4 s after a rollback had answered failed that way:
   Proxmox waits 10 s for the VM's config lock and something still held it. The rollback request already waits for the
