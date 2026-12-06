@@ -19,8 +19,8 @@
   `type` that is empty or not a type name in capitals ([api.md](docs/api.md#route-groups)). Without `type` the route is
   unchanged. `delete_server` keeps the server's data volumes, detached and still billed, unless `deleteVolumes` is
   true, like the console's delete dialog. `delete_dns_zone` deletes the zone with every record left in it.
-  `detach_volume` is the volume action `DETACH` the console uses and is annotated destructive; no tool attaches a
-  volume again, that stays in the console. `TestTypedDeleteTools` and `TestDeleteType` check what the tools send and
+  `detach_volume` is the volume action `DETACH` the console uses and is annotated destructive; `attach_volume` (#759)
+  attaches the volume again. `TestTypedDeleteTools` and `TestDeleteType` check what the tools send and
   what the route takes as a type, `TestCloudDeleteRefusesAnotherType` (integration) the refusal, and that an id of
   another project answers `404` whatever type is named. Not verified on a lab.
 
