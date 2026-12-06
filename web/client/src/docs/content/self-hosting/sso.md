@@ -7,9 +7,9 @@ ProxCloud delegates every sign-in to OpenID Connect and runs one customer realm 
 
 ProxCloud manages each project's Proxmox VE resources with its own API token, so customers never need Proxmox accounts and nothing has to be federated toward the Proxmox clusters. The identity model itself is covered in [How Identity Works](/docs/concepts/identity).
 
-## The two issuer slots
+## The issuer slots
 
-The chart gives you two issuer slots:
+The chart gives you three issuer slots, for two realms:
 
 ```yaml
 auth:
@@ -45,7 +45,7 @@ The installer turns this on and generates the secret.
 - the confidential client `proxcloud-idp-admin` with a service account, limited to `manage-identity-providers`, `view-identity-providers`, `query-users`, `view-users` and `manage-users`, plus the `kc-admin-api` scope Keycloak 26.8 requires for Admin API tokens;
 - the read-only user attribute `idp_groups`.
 
-Pin Keycloak to 26.8.0 or newer, which fixes CVE-2026-14781, CVE-2026-12388 and CVE-2026-19608 in identity brokering.
+Pin Keycloak to 26.8.0 or newer, which fixes CVE-2026-14781, CVE-2026-12388 and CVE-2026-19608 in identity brokering. The chart's bundled Keycloak follows the keycloakx subchart default (26.6.2) unless you set `keycloakx.image.tag: "26.8.2"`, as `values-quickstart.yaml` and the installer do.
 
 The domains of `api.selfUrls` are always reserved. `PROXCLOUD_SSO_ALLOW_INTERNAL_IDP` (`auth.sso.allowInternalIdp`) lets a provider live on `http` and on private addresses; it is for development only.
 
@@ -113,7 +113,7 @@ An operator can stop any provider under **System, Organization SSO**. Its sessio
 
 - One provider per organization.
 - Roles do not follow group changes after the first sign-in, and a person removed at the provider keeps their session until it expires. Set the realm's SSO Session Max to what you can accept.
-- Prefer disabling to deleting a provider. Deletion permanently retires its platform-issued alias before removing Keycloak links, so retained brokered tokens are refused even if it was the last configured provider. Returning people use a new provider alias and may need the email-link round trip. Cleanup failures stay retired; retry DELETE using an authorized non-retired local/break-glass session. All API replicas must run retirement-aware code. Existing cached rules on other replicas can remain stale during a primary database outage; this is not a hard one-minute outage revocation SLA. Previously deleted aliases cannot be reconstructed automatically.
+- Prefer disabling to deleting a provider. Deletion permanently retires its platform-issued alias before removing Keycloak links, so retained brokered tokens are refused even if it was the last configured provider. Returning people use a new provider alias and may need the email-link round trip. Cleanup failures stay retired; retry DELETE using an authorized non-retired local/break-glass session. Existing cached rules on other replicas can remain stale during a primary database outage; this is not a hard one-minute outage revocation SLA.
 - A domain stays verified after the TXT record is removed.
 
 ## Sign-in providers for everybody

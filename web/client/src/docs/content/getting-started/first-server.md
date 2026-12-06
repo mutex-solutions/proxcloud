@@ -4,7 +4,7 @@ This walkthrough takes you from an empty account to a running virtual machine. I
 
 ## Step 1 — Have a project to work in
 
-You're always inside a project, and your first sign-in gave you a default one, so you can start there. Open the project switcher at the top of the sidebar and either create a new project or select an existing one (you can also manage projects under **Organization → Projects**). Give a new project a name that tells you what it holds — `demo`, `staging`, a client name — and it becomes your active context, scoping the sidebar to it.
+You're always inside a project: the first one you created or were added to. Open the project switcher at the top of the sidebar and either create a new project or select an existing one (you can also manage projects under **Organization → Projects**). Give a new project a name that tells you what it holds — `demo`, `staging`, a client name — and it becomes your active context, scoping the sidebar to it.
 
 Projects also anchor teamwork and billing: members are added per project, and costs roll up per project. To pull colleagues in, see [Teammates and Invitations](/docs/guides/team-members).
 
@@ -34,13 +34,9 @@ Go to **Compute → Servers** and click **Create server**. The launch form is a 
 
 ![The Create server page with an image and a flavor selected](/docs-img/create-server.png)
 
-*Illustration: current console UI with synthetic demo data; no live cloud operation was performed.*
-
 The new server appears in the list right away, first in a **build** state:
 
 ![The Servers list with a running server and its addresses](/docs-img/servers-list.png)
-
-*Illustration: current console UI with synthetic demo data; no live cloud operation was performed.*
 
 ## Step 4 — Reach it from the internet
 
@@ -52,9 +48,9 @@ The same is available through the API: the server action `ATTACH_PUBLIC_NETWORK`
 
 ### If your site has no public network
 
-Not every site offers one. The create form and the server's **Overview** tab ("How to reach this server") say what yours offers. Without a public network nothing outside your project's networks can open SSH to the server, whether you chose a key pair or a password. You still get in two ways:
+Not every site offers one. The create form and the **Connect** panel on the server's **Overview** tab say what yours offers. Without a public network nothing outside your project's networks can open SSH to the server, whether you chose a key pair or a password. You still get in two ways:
 
-- **From your browser.** Open **More actions → Set password**, set a password for the image's default user, then open **More actions → Console (VNC)**, the **Serial** tab, and press **Enter** for the login prompt. A key pair cannot be used there.
+- **From your browser.** Open **More actions → Set password**, set a password for the image's default user, then open **More actions → Console**, the **Serial** tab, and press **Enter** for the login prompt. A key pair cannot be used there.
 - **From another server on the same network**, with `ssh <user>@<private address>` and your key.
 
 A public address needs a public network, which your operator adds to the site and allows for your project.
@@ -70,9 +66,7 @@ From the server's page you can run power actions — **Start**, **Stop**, **Rebo
 
 ![A server detail page with its power actions and addresses](/docs-img/server-detail.png)
 
-*Illustration: current console UI with synthetic demo data; no live cloud operation was performed.*
-
-Deleting asks you to confirm, since it can't be undone:
+Deleting asks you to confirm, since it can't be undone.
 
 You can drive these same actions from an AI assistant instead of the console — see [AI Agent Access](/docs/guides/ai-agents).
 

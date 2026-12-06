@@ -2,7 +2,7 @@
 
 **Platform → Sandboxes** provides short-lived, isolated environments for running code. Your operator chooses the available templates, GPU models, runtime limits and network policy. If sandboxes are not enabled for the project, ask the operator to attach a sandbox location.
 
-A sandbox is not a persistent server: deleting it or reaching its time limit removes its files unless you separately saved them through an offered named filesystem snapshot/export. Managed pause/resume/fork and AutoPause/AutoResume are currently held before lifecycle effects; do not rely on them for persistence. Existing retained copies stay visible, but their original source can expire at its unchanged deadline.
+A sandbox is not a persistent server: deleting it or reaching its time limit removes its files unless you separately saved them through an offered named filesystem snapshot/export. Pause, resume, fork and AutoPause/AutoResume are not offered; do not rely on them for persistence.
 
 ## Start and use a sandbox
 
@@ -44,7 +44,7 @@ All template console operations use your signed-in session and require **project
 
 The operator's source policy is an exact origin/repository allow-list and can substitute the current project in approved repository names. It is not permission to import any image under a registry host or namespace. Anonymous access is not enabled by default; ask the operator which credential mode is allowed.
 
-Credentials exist only in the open form and the in-flight request. They are not saved in browser storage, React Query mutation variables, template records, notifications or logs. They are cleared on close, Cancel, success or project switch. Do not place secrets in image references or commands: commands and their output may be retained in history.
+Credentials exist only in the open form and the in-flight request. They are not saved in the browser, in template records, notifications or logs. They are cleared on close, Cancel, success or project switch. Do not place secrets in image references or commands: commands and their output may be retained in history.
 
 **Cancel** and the close button close the dialog; they do not stop an accepted import. If the response arrives later, the captured project's template list is refreshed even when you have closed the dialog or changed projects.
 
