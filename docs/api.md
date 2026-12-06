@@ -357,6 +357,14 @@ volume is under way, or the project's disks cannot be listed after the delete.
 `?deleteVolumes=true` destroys the data volumes with the server. If a volume
 cannot be kept the server is not deleted.
 
+**Deleting a resource of one type (`?type=`).**
+`DELETE /api/v1/project/{id}/cloud/{resourceId}` deletes whatever resource the id
+names. With the optional query parameter `type` (a resource type, such as `SERVER`
+or `DNS_ZONE`) it deletes only a row of that type: a row of another type answers
+`409` (`This resource is a DATABASE_CLUSTER, not a SERVER. Nothing was deleted`)
+before anything is deleted. A `type` that is empty or not a type name in capitals
+answers `400`. Without the parameter the route is unchanged.
+
 **Outbound filter of a server (`egressPolicy`).** A server is `allow` (outbound
 traffic open, what every server is unless set otherwise) or `deny`: only what
 the outbound rules of its security groups name leaves it, plus DNS.
@@ -1732,7 +1740,7 @@ toolset:
 
 - **client tools** (`clients` realm, or a client personal access token) — read/act
   on the caller's own projects and billing: resources and costs, servers (create,
-  power actions, backups, snapshots, protection), volumes, Kubernetes clusters,
+  power actions, backups, snapshots, protection, delete), volumes, Kubernetes clusters,
   databases, DNS records, load balancers (list), floating IPs, sandboxes, invites.
   See `tools_client.go`.
 - **admin tools** (`master` realm or an Admin API `pk.sk` key) — the operator
@@ -1746,21 +1754,28 @@ call of `/mcp`, so a tool call is limited as the same request sent to the API wo
 be (`TestMCPToolCallsPassTheWriteLimit`). The tool catalog is documented at
 `/docs/reference/mcp-server` in the admin console.
 
-Every answer of `/mcp` carries `X-Accel-Buffering: no` and
+A request to `/mcp` is answered with one `application/json` body, which no proxy
+can hold back as it can an event stream; only `subscriptions/listen` answers
+`text/event-stream`. Every answer of `/mcp` carries `X-Accel-Buffering: no` and
 `Cache-Control: no-cache, no-transform`. A client of protocol version 2026-07-28
 may open a `subscriptions/listen` stream: it gets one event at once and then
 stays open and silent, so a proxy that buffered the answer would hold that event
 until the client gives up waiting (`TestMCPAnswersAreNotHeldByAProxy`). No
 keep-alive is sent on the stream, so an edge with an idle timeout ends it.
 
+The tools `delete_server`, `delete_volume`, `delete_kubernetes_cluster`,
+`delete_database`, `delete_dns_zone` and `delete_sandbox` send `?type=` with their
+delete, so a wrong id cannot delete a resource of another type (see "Deleting a
+resource of one type" under [Route groups](#route-groups)).
+
 ## Error model
 
 | Status | Meaning |
 |--------|---------|
 | `400` | Bad request — malformed body, invalid query param, or a rejected argument. |
-| `401` | Not authenticated — missing/invalid token (empty body, `WWW-Authenticate: Bearer`). |
+| `401` | Not authenticated — missing/invalid token (empty body, `WWW-Authenticate: Bearer`). On `/mcp` a refused credential gets the reason in `errors.message`, and only a request without one gets the RFC 9728 challenge ([auth.md](auth.md#rfc-9728-discovery-mcp-oauth)). |
 | `403` | Authenticated but not authorized — e.g. wrong realm at the Admin API gate, or an MCP principal whose realm has no toolset. |
-| `404` | Resource not found. |
+| `404` | Resource not found. Also the answer, with or without a credential, for a path no route serves under any method (`not_found`); a path a route serves answers `401` without a credential, whatever the method. |
 | `409` | Conflict — e.g. creating a resource that already exists, or a project `/init` cannot bring up. An operation on a server of the caller's project that is still being built answers `409` with the message `The server is still being created. Try again in a moment` and `Retry-After: 10`: send the same request again after that many seconds, and again while the answer stays this one (a build can take minutes). A server in another project, and an unknown resource id, answer `404` as before. |
 | `413` | The request body is larger than the route accepts (1 MiB unless the route has its own bound, see [configuration.md](configuration.md#server)). |
 | `422` | An `Idempotency-Key` was sent again with a different request body. |

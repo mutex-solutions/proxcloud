@@ -236,8 +236,10 @@ back whole, as `web/admin/src/pages/setup/NetworkStorage.tsx` and `TemplatesStep
 
 The `isoStorage` of `metadata` is the server seed ISO store of section 2: on the provider page, tab **Connection**,
 the key `isoStorage` of the JSON block **Server seeds (user-data delivery)**; the setup wizard has no field for it. A
-server created with a password, user-data or metadata gets them on a seed CD there when its network has no DHCP (our
-zone `pc`) or `forceIso` is on: a plain file (the password as a bcrypt hash) for the server's lifetime. Left empty,
+server created with a password, user-data or metadata, or any server when the provider sets
+`config.metadata.vendorData`, gets a seed CD there when its network has no DHCP (our zone `pc`), when `forceIso` is
+on, or when there is no seed URL (neither `config.metadata.url` nor `PROXCLOUD_SELF_API_BASE_URL` is set): a plain
+file (the password as a bcrypt hash) for the server's lifetime. Left empty,
 each CD goes on the first active store of the server's node that takes `iso` content, a shared one before any
 node-local one (`pve.PickSeedStorage`; PVE does not migrate a VM whose CD is on a node-local store): on our site a NAS
 store. So send the store the person chose, before the first server of 5.12: a node-local one on a one-node site
@@ -428,6 +430,7 @@ Then from the workstation:
   `e2b.key`. The agent, in a venv with `e2b==2.63.0`:
 
   ```sh
+  . ~/proxcloud-setup/env
   cat "$(python -m certifi)" ~/proxcloud-setup/sandbox-ca.pem > ~/proxcloud-setup/ca-bundle.pem
   E2B_API_URL=https://api.cloud.example.org/e2b E2B_API_KEY="$(cat ~/proxcloud-setup/e2b.key)" \
     SSL_CERT_FILE=~/proxcloud-setup/ca-bundle.pem python demo.py

@@ -66,7 +66,10 @@ func runToolCases(t *testing.T, defs []toolDef, cases []toolCase) {
 	}
 }
 
-const actionURI = "/api/v1/project/p1/cloud/r1/action"
+const (
+	resourceURI = "/api/v1/project/p1/cloud/r1"
+	actionURI   = resourceURI + "/action"
+)
 
 var pr = map[string]any{"id": "p1", "resourceId": "r1"}
 
@@ -96,7 +99,25 @@ func TestClientComputeTools(t *testing.T) {
 		{"rollback_server_snapshot", with(pr, "data", map[string]any{"name": "s1"}), sent{"POST", actionURI, map[string]any{"action": "ROLLBACK_SNAPSHOT", "data": map[string]any{"name": "s1"}}}},
 		{"enable_server_protection", pr, sent{"POST", actionURI, map[string]any{"action": "ENABLE_PROTECTION"}}},
 		{"disable_server_protection", pr, sent{"POST", actionURI, map[string]any{"action": "DISABLE_PROTECTION"}}},
+		{"delete_server", pr, sent{"DELETE", resourceURI + "?type=SERVER", nil}},
+		{"delete_server", with(pr, "deleteVolumes", true), sent{"DELETE", resourceURI + "?deleteVolumes=true&type=SERVER", nil}},
+		{"detach_volume", pr, sent{"POST", actionURI, map[string]any{"action": "DETACH"}}},
 	})
+	for _, d := range clientTools {
+		// Its name does not say it: no tool attaches the volume again.
+		if d.name == "detach_volume" && !*toolAnnotations(d).DestructiveHint {
+			t.Error("detach_volume must be annotated destructive")
+		}
+	}
+}
+
+// The type a typed delete names to the route is the tool's, whatever the arguments say: delete_server given a
+// type argument still asks for a server, and the route refuses the id of anything else.
+func TestTypedDeleteTools(t *testing.T) {
+	for tool, typ := range map[string]string{"delete_server": "SERVER", "delete_volume": "VOLUME", "delete_kubernetes_cluster": "KUBERNETES_CLUSTER",
+		"delete_database": "DATABASE_CLUSTER", "delete_dns_zone": "DNS_ZONE", "delete_sandbox": "SANDBOX"} {
+		runToolCases(t, clientTools, []toolCase{{tool, with(pr, "type", "NETWORK"), sent{"DELETE", resourceURI + "?type=" + typ, nil}}})
+	}
 }
 
 func TestClientManagedTools(t *testing.T) {
@@ -109,10 +130,12 @@ func TestClientManagedTools(t *testing.T) {
 		{"get_kubeconfig", pr, sent{"POST", actionURI, map[string]any{"action": "GET_KUBECONFIG"}}},
 		{"set_kubernetes_node_groups", with(pr, "data", groups), sent{"POST", actionURI, map[string]any{"action": "SET_NODE_GROUPS", "data": groups}}},
 		{"upgrade_kubernetes_cluster", with(pr, "data", map[string]any{"version": "1.31"}), sent{"POST", actionURI, map[string]any{"action": "UPGRADE", "data": map[string]any{"version": "1.31"}}}},
+		{"delete_kubernetes_cluster", pr, sent{"DELETE", resourceURI + "?type=KUBERNETES_CLUSTER", nil}},
 		{"list_databases", map[string]any{"id": "p1"}, sent{"POST", "/api/v1/project/p1/resource?type=DATABASE_CLUSTER", nil}},
 		{"create_database", map[string]any{"id": "p1", "serviceId": "db1", "data": map[string]any{"name": "d", "engine": "postgres"}}, sent{"POST", "/api/v1/project/p1/cloud?serviceId=db1", map[string]any{"type": "DATABASE_CLUSTER", "data": map[string]any{"name": "d", "engine": "postgres"}}}},
 		// An empty serviceId is sent as it is, not left out: the API refuses `?serviceId=` (400), it does not default.
 		{"create_database", map[string]any{"id": "p1", "serviceId": "", "data": map[string]any{"name": "d", "engine": "postgres"}}, sent{"POST", "/api/v1/project/p1/cloud?serviceId=", map[string]any{"type": "DATABASE_CLUSTER", "data": map[string]any{"name": "d", "engine": "postgres"}}}},
+		{"delete_database", pr, sent{"DELETE", resourceURI + "?type=DATABASE_CLUSTER", nil}},
 		{"list_dns_zones", map[string]any{"id": "p1"}, sent{"POST", "/api/v1/project/p1/resource?type=DNS_ZONE", nil}},
 		{"create_dns_ownership_challenge", map[string]any{"id": "p1", "serviceId": "dns", "name": "example.org"}, sent{"POST", "/api/v1/project/p1/dns-ownership", map[string]any{"serviceId": "dns", "name": "example.org"}}},
 		{"get_dns_ownership", map[string]any{"id": "p1", "serviceId": "dns", "ownershipId": "d1"}, sent{"GET", "/api/v1/project/p1/dns-ownership/d1?serviceId=dns", nil}},
@@ -122,6 +145,7 @@ func TestClientManagedTools(t *testing.T) {
 		{"list_dns_records", pr, sent{"POST", actionURI, map[string]any{"action": "LIST_RECORDS"}}},
 		{"set_dns_record", with(pr, "data", record), sent{"POST", actionURI, map[string]any{"action": "SET_RECORD", "data": record}}},
 		{"delete_dns_record", with(pr, "data", map[string]any{"name": "www", "type": "A"}), sent{"POST", actionURI, map[string]any{"action": "DELETE_RECORD", "data": map[string]any{"name": "www", "type": "A"}}}},
+		{"delete_dns_zone", pr, sent{"DELETE", resourceURI + "?type=DNS_ZONE", nil}},
 	})
 	for _, d := range clientTools {
 		if (d.name == "create_kubernetes_cluster" || d.name == "create_database") && !d.params[1].required {

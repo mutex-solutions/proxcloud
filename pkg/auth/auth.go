@@ -2,7 +2,8 @@
 // the IdP; ProxCloud only validates tokens). Enforcement:
 //   - a whitelist of permitAll paths passes through,
 //   - every other /api/v1/** and /admin-api/v1/** request must carry a valid
-//     credential, else 401 with an empty body + `WWW-Authenticate: Bearer`.
+//     credential, else 401 with an empty body + `WWW-Authenticate: Bearer`;
+//     a path the router has no route for answers its 404 instead.
 //
 // Token *validation* uses the per-realm OIDC verifiers (Keycloak). When the
 // issuer is unreachable (verifier nil) or the token is absent/invalid, the
@@ -18,6 +19,7 @@ import (
 	"sync"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/go-chi/chi/v5"
 
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -120,7 +122,8 @@ func IsPublic(path string) bool {
 }
 
 // Enforce is the gate. Public paths pass with an empty RequestContext;
-// protected paths require a valid credential or get a 401.
+// protected paths require a valid credential or get a 401; without one, a
+// path no route serves gets the router's 404 (see routed).
 func (a *Authenticator) Enforce(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if IsPublic(r.URL.Path) {
@@ -137,6 +140,10 @@ func (a *Authenticator) Enforce(next http.Handler) http.Handler {
 		}
 		rc, ok := a.authenticate(r)
 		if !ok {
+			if !routed(r) {
+				httpx.NotFoundHandler()(w, r) // the envelope of the router's 404; no handler runs
+				return
+			}
 			unauthorized(w)
 			return
 		}
@@ -151,6 +158,29 @@ func (a *Authenticator) Enforce(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(httpx.WithRC(r.Context(), rc)))
 	})
+}
+
+// routed reports whether the chi router that runs this middleware has a route for the request's path under any
+// method, so a client that probes a path no route serves is told 404, as it is with a credential, and not asked to
+// sign in. Without a chi router around the middleware every path counts as routed (401 as before).
+func routed(r *http.Request) bool {
+	rctx := chi.RouteContext(r.Context())
+	if rctx == nil || rctx.Routes == nil {
+		return true
+	}
+	path := r.URL.RawPath // the path chi routes on (Mux.routeHTTP)
+	if path == "" {
+		path = r.URL.Path
+	}
+	if path == "" {
+		path = "/"
+	}
+	for _, m := range []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE", "QUERY"} {
+		if rctx.Routes.Match(chi.NewRouteContext(), m, path) {
+			return true
+		}
+	}
+	return false
 }
 
 // isAdmin reports whether the credential is an admin one: a SigV4 hmac key (Admin API) or a bearer

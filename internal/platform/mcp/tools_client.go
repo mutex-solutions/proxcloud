@@ -36,6 +36,13 @@ func action(name, desc, act, resDesc string, extra ...param) toolDef {
 	return toolDef{name: name, desc: desc, method: "POST", path: "/api/v1/project/{id}/cloud/{resourceId}/action", params: ps}
 }
 
+// deleteOf deletes one cloud resource of one type: the route refuses (409) an id of another type, so a wrong id
+// cannot destroy something else.
+func deleteOf(name, desc, typ, resDesc string, extra ...param) toolDef {
+	ps := append([]param{projectID, resourceID(resDesc), {name: "type", in: "query", fixed: typ}}, extra...)
+	return toolDef{name: name, desc: desc, method: "DELETE", path: "/api/v1/project/{id}/cloud/{resourceId}", params: ps}
+}
+
 // destructive marks a tool whose name does not say it destroys (a restore, a replace).
 func destructive(d toolDef) toolDef {
 	d.destructive = true
@@ -190,6 +197,9 @@ var clientComputeTools = []toolDef{
 			{name: "action", typ: "string", desc: "One of REBOOT, HARDREBOOT, START, STOP.", required: true, in: "body", enum: []string{"REBOOT", "HARDREBOOT", "START", "STOP"}},
 		},
 	},
+	deleteOf("delete_server", "Delete a server. Irreversible: the server, its boot disk, its snapshots and its backups are destroyed. Its data volumes are kept unless deleteVolumes is true: each stays in the project as a detached volume (find it with list_volumes), still billed, until it is deleted itself. A load balancer's own VM is refused (409), and so is an id that is not a server.", "SERVER",
+		"Server resource id (from list_servers).",
+		param{name: "deleteVolumes", typ: "boolean", desc: "true also destroys the server's data volumes. Irreversible. Default false: they are kept.", in: "query"}),
 	{
 		name:   "create_volume",
 		desc:   "Create a volume (data disk). With data.serverId it is created on that server; without it, a standalone detached volume is created, which a server can attach later. Returns the created volume (its resource id, externalId, and data.volume with name, size, status).",
@@ -201,13 +211,11 @@ var clientComputeTools = []toolDef{
 			dataParam("Volume spec: {\"sizeGiB\": integer (required, at least 1), \"name\": string (optional, at most 64 characters; a name is derived when omitted), \"serverId\": string (server resource id; omit for a standalone volume), \"availabilityZone\": string (node of a standalone volume, optional), \"type\": string (storage-profile slug, optional)}.", true),
 		},
 	},
-	{
-		name:   "delete_volume",
-		desc:   "Delete a cloud resource (e.g. a volume) by its resource id. Irreversible: the id decides what is deleted, so pass a volume id from list_volumes. A volume still attached to a server is refused (409); detach it first. With a server's id the server is deleted with its boot disk and its backups, and its data volumes are kept: each stays in the project as a detached volume (find it with list_volumes), still billed, until it is deleted itself (the REST query deleteVolumes=true destroys them with the server).",
-		method: "DELETE",
-		path:   "/api/v1/project/{id}/cloud/{resourceId}",
-		params: []param{projectID, resourceID("Volume resource id (from list_volumes).")},
-	},
+	deleteOf("delete_volume", "Delete a volume. Irreversible: the data on it is destroyed. A volume still attached to a server is refused (409); detach it first (detach_volume). An id that is not a volume is refused (409).", "VOLUME",
+		"Volume resource id (from list_volumes)."),
+	// Destructive: the server loses the disk at once, and no tool attaches it again (the console does).
+	destructive(action("detach_volume", "Detach a volume from its server, so that delete_volume can delete it. The server loses the disk at once; the data stays on the volume, which is kept and still billed (status available in list_volumes). A boot disk is refused (409). No tool attaches a volume again: that is done in the console.", "DETACH",
+		"Volume resource id (from list_volumes).")),
 	// Backups: a server's backups (Proxmox vzdump archives) or a managed database's.
 	action("list_backups", "List the backups of a server or a managed database. A server backup's id is what restore_server_backup and delete_server_backup take. A database has backups only where its database service reports databaseBackupConfigured: true in list_project_services; on another service the list is empty.", "LIST_BACKUPS",
 		"Server or database resource id."),
@@ -252,6 +260,8 @@ var clientManagedTools = []toolDef{
 		"Kubernetes cluster resource id.", dataParam("{\"nodeGroups\": [ ...same shape as create_kubernetes_cluster... ]}.", true))),
 	destructive(action("upgrade_kubernetes_cluster", "Upgrade a cluster to the next Kubernetes minor version (one minor at a time, never backwards). The control plane rolls first, then the node groups. It also deletes workers: those that an earlier node group removal left behind, at once, and those on a node that the new version's image is not on, once the group has its count of ready workers on the other nodes (until then they stay, serve and are billed, with no time limit; the cluster's next read or the 15-minute sync removes them).", "UPGRADE",
 		"Kubernetes cluster resource id.", dataParam("{\"version\": string} (offered by the Kubernetes service).", true))),
+	deleteOf("delete_kubernetes_cluster", "Delete a managed Kubernetes cluster. Irreversible: the control plane and all worker nodes are deleted, and the workloads and data on the cluster are lost. An id that is not a Kubernetes cluster is refused (409).", "KUBERNETES_CLUSTER",
+		"Kubernetes cluster resource id (from list_kubernetes_clusters)."),
 	listOf("list_databases", "List the project's managed databases with their status (refreshed on read).", "DATABASE_CLUSTER"),
 	{
 		name:   "create_database",
@@ -265,6 +275,8 @@ var clientManagedTools = []toolDef{
 			dataParam("Database spec: {\"name\": string (required), \"engine\": string (required), \"version\": string, \"replicas\": integer, \"cpu\": integer, \"memoryGiB\": integer, \"storageGiB\": integer, \"storageClass\": string, \"allowedCidrs\": [string]}.", true),
 		},
 	},
+	deleteOf("delete_database", "Delete a managed database. Irreversible: the instance and all data stored in it are destroyed. An id that is not a database is refused (409).", "DATABASE_CLUSTER",
+		"Database resource id (from list_databases)."),
 	listOf("list_dns_zones", "List the project's DNS zones (existing legacy zones remain manageable without a new proof).", "DNS_ZONE"),
 	{
 		name:   "create_dns_ownership_challenge",
@@ -301,6 +313,8 @@ var clientManagedTools = []toolDef{
 		dataParam("{\"name\": string (required), \"type\": string (required, e.g. A, AAAA, CNAME, MX, TXT), \"ttl\": integer, \"records\": [string] (required)}.", true))),
 	action("delete_dns_record", "Delete the records of one name and type from a DNS zone.", "DELETE_RECORD", "DNS zone resource id.",
 		dataParam("{\"name\": string, \"type\": string} (both required).", true)),
+	deleteOf("delete_dns_zone", "Delete a DNS zone. Irreversible: the zone and every record still in it are deleted at once, and the name servers stop answering for the domain. Creating the zone again needs a new verified ownership challenge. An id that is not a DNS zone is refused (409).", "DNS_ZONE",
+		"DNS zone resource id (from list_dns_zones)."),
 }
 
 // Sandboxes (gVisor sandboxes for running code; docs/managed-sandbox.md §3).
@@ -333,13 +347,8 @@ var clientSandboxTools = []toolDef{
 		"Sandbox resource id."),
 	action("set_sandbox_timeout", "Keep a sandbox alive longer (or end it sooner): its shutdown moves to now + timeoutSeconds.", "SET_TIMEOUT", "Sandbox resource id.",
 		dataParam("{\"timeoutSeconds\": integer}.", true)),
-	{
-		name:   "delete_sandbox",
-		desc:   "Delete a sandbox now (its files are lost). Billing stops at once.",
-		method: "DELETE",
-		path:   "/api/v1/project/{id}/cloud/{resourceId}",
-		params: []param{projectID, resourceID("Sandbox resource id (from list_sandboxes).")},
-	},
+	deleteOf("delete_sandbox", "Delete a sandbox now (its files are lost). Billing stops at once. An id that is not a sandbox is refused (409).", "SANDBOX",
+		"Sandbox resource id (from list_sandboxes)."),
 }
 
 // functionID is the function a per-function tool targets.

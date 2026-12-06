@@ -11,9 +11,7 @@ ProxCloud holds your billing truth — customers, balances, invoices, resource u
 | **Encryption key** | Kubernetes secret `<release>-api`, key `encryption-key` | **CRITICAL — unrecoverable if lost** |
 | Helm configuration | Version-controlled **secret-free** values plus separately vaulted secret values/Secret references | Needed to rebuild; never commit encryption keys, passwords or populated secret overlays |
 
-Current ProxCloud does not require RabbitMQ: native billing work and its financial receipts live on PostgreSQL primary. **A legacy broker is not disposable transient state.** Before a broker-free upgrade, stop producers/consumers, drain or reconcile ready and unacknowledged work, and preserve the broker volumes and evidence until the migration is accepted. Do not use `down -v`, delete its PVCs, or assume lost messages can be reconstructed.
-
-Application pods can be recreated by Helm, but their configuration, credentials, PostgreSQL state and any retained legacy broker state must be protected. Do not restore a live writable-primary database by merely copying its mounted files; use PostgreSQL-consistent backups/dumps or the database operator's supported backup procedure.
+Application pods can be recreated by Helm, but their configuration, credentials and PostgreSQL state must be protected. Do not restore a live writable-primary database by merely copying its mounted files; use PostgreSQL-consistent backups/dumps or the database operator's supported backup procedure.
 
 ## The encryption key
 

@@ -86,7 +86,9 @@ flowchart TD
     pub -->|no| authz{Authorization header}
     authz -->|Bearer JWT| jwt[Verify against realm verifiers]
     authz -->|AWS4-HMAC-SHA256| sigv4[Verify SigV4 vs hmac_keys]
-    authz -->|none / invalid| unauth[401 empty body + WWW-Authenticate: Bearer]
+    authz -->|none / invalid| routed{Path served by a route?}
+    routed -->|yes| unauth[401 empty body + WWW-Authenticate: Bearer]
+    routed -->|no| notfound[404 not_found envelope]
     jwt -->|ok| rc[RequestContext: sub, email, issuer, azp]
     sigv4 -->|ok| rck[RequestContext: SigV4KeyID]
     rc --> handler[Handler]
@@ -100,7 +102,12 @@ flowchart TD
 validates wins. Claims `sub`, `email`, `given_name`, `family_name`, `azp`, plus the
 issuer, are copied into the `RequestContext` (`pkg/httpx/context.go`). A missing or
 invalid token on a protected path returns `401` with an **empty body** and headers
-`WWW-Authenticate: Bearer` and `X-Content-Type-Options: nosniff`.
+`WWW-Authenticate: Bearer` and `X-Content-Type-Options: nosniff`. A path that no route of the
+API serves, under any method, answers `404` with the `not_found` envelope instead, as it does
+with a valid credential: a client that probes for a document (`/.well-known/...`, `/register`)
+is told it is not here, not asked to sign in. No handler runs for it. A path a route serves
+under another method still answers `401` (`TestNoCredentialProtectedRoutesAnd404` walks every
+route of the router without a credential).
 
 ### 2. AWS SigV4 — `/admin-api/v1` (machine-to-machine)
 
@@ -224,19 +231,23 @@ absence of `update`, `add_funds` and `manage_payment_methods`).
 The permission is the organization's, not a project's, and so is the billing profile: a `MEMBER`
 reads the organization's profile, its balance, its bills and its payment history, also where a
 bill covers a project they are not a member of, and changes none of it. That is one profile
-paying for one organization, the normal case. For a profile an operator has attached to a second
-organization the code has no single rule, and the routes name the organization in two ways: the
-read of the profile and the bill and transaction routes take any organization on the profile
-that the caller is a member of, under the role held there (`GetOrganizationForBillingProfile`),
-and the bills cover the projects of both organizations; the profile's `cost-info`, promotional
-credits, card list, bank transfers and savings ask for `billing_profile:read` on the profile's
-own organization (`requireBillingProfileRead`). An organization that
+paying for one organization, the normal case. Where an operator has set a profile to pay for a
+second organization as well, or has moved the owner organization to another profile, every route
+of the profile still asks only the profile's own organization (its `organizationId`;
+`GetOrganizationForBillingProfile`): its bills and transactions, its `cost-info`, credits, cards,
+bank transfers, savings and every change of it answer a member of the owner organization under
+the role held there, the read of the profile answers any member of it (below), and a person who
+is a member only of another organization that pays with the profile gets the profile's `404`,
+whatever their role. The profile list (`GET /billing-profile`) shows the profiles that the
+caller's organizations pay with now, each where the caller holds `billing_profile:read` in its
+owner: a profile its owner no longer pays with is not listed to the owner's members, who still
+open it by its id. The bills cover the projects of both organizations. An organization that
 wants members without those reads gives them a custom role without the `billing_profile:*`
 patterns: the organization's billing routes that read a profile's bills, transactions, cards,
 credits or savings then refuse them (`403`), the profile list (`GET /billing-profile`) answers empty, `cost-info` reads zeros and search returns no
 bill. Four reads stay open under such a role. The read of one profile
 (`GET /billing-profile/{billingProfileId}`) asks only that the caller is a member of the
-organization that holds the profile, so it answers the profile's summary with its balance and
+organization that owns the profile, so it answers the profile's summary with its balance and
 credits to every member of the organization, whatever their role. The project's billing summary
 (`GET /project/{id}/billing`, the MCP tool `get_project_billing`) asks only that the caller can
 open the project, so it answers the paying profile and its balance to every member of the project,
@@ -473,12 +484,27 @@ start. A row that does not decrypt, because the key changed, fails authenticatio
 
 ## RFC 9728 discovery (MCP OAuth)
 
-An unauthenticated `/mcp` request returns:
+A `/mcp` request without a credential returns:
 
 ```
 401 Unauthorized
 WWW-Authenticate: Bearer resource_metadata="<api-base-url>/.well-known/oauth-protected-resource"
 ```
+
+A request that sends a credential the server refuses gets `401` with
+`WWW-Authenticate: Bearer` and the reason in the error body
+(`{"errors":{"code":401,"message":"..."}}`), and no `resource_metadata`: a sign-in
+does not mend a wrong key, and a client that followed the pointer would open a
+browser instead of showing the reason. The gate sees only the credential's shape
+(`Enforce` makes a refused one anonymous), so there are three reasons: a key
+(a `Bearer` value that starts with `pk`, so a mistyped key counts) that is
+mistyped, deleted, expired, of another site, a read-scope personal access token,
+refused by an organization's sign-in rules, or not checkable yet (the main realm
+is not discovered in the first seconds after a restart); a token that has
+expired, is of another site or realm, is refused by an organization's sign-in
+rules or cannot be checked yet; a credential outside `Authorization: Bearer`
+(another scheme, or a key in another header). A refused credential never reaches
+a toolset.
 
 That metadata document (served publicly, also at
 `/.well-known/oauth-protected-resource/mcp`, where a client that builds the URL
