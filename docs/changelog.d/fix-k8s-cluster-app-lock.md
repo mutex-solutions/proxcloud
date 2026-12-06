@@ -1,7 +1,7 @@
 ### Fixed
 
-- **Kubernetes: two changes of one cluster no longer undo each other** (refs #721, `internal/cloud/kamaji/service.go`,
-  `internal/platform/project/cloud_kamaji_create.go`, `cmd/api/main.go`). Every change of a cluster reads its
+- **Kubernetes: two changes of one cluster no longer undo each other** (#738, refs #721,
+  `internal/cloud/kamaji/service.go`, `internal/platform/project/cloud_kamaji_create.go`, `cmd/api/main.go`). Every change of a cluster reads its
   Application and writes all of it back, and only node group edits and upgrades waited for each other: a change that
   crossed another one (an OIDC change and an upgrade, for example) wrote back the values it had read, and the other
   change was lost. One that read the values before a node group was removed, and wrote after the delete, put the
