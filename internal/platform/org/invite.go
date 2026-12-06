@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -21,8 +20,8 @@ import (
 // stores an invitation bound to an email address, never a membership, and answers the same whether
 // or not an account has that address, so the route tells nobody which addresses are registered.
 // The person joins when an account whose address the identity provider has verified as the invited
-// one accepts it before it expires. The operator console's add (admin.organizationAddMember) still
-// adds directly.
+// one (user.MayTakeInvitation) accepts it before it expires. The operator console's add
+// (admin.organizationAddMember) still adds directly.
 
 // inviteTTL is how long an organization invitation can be accepted.
 const inviteTTL = 7 * 24 * time.Hour
@@ -47,16 +46,9 @@ type Notifier interface {
 // SetInviteMail wires the invitation mail and the console address its link points at.
 func (h *Handler) SetInviteMail(n Notifier, uiBaseURL string) { h.notifier, h.uiBaseURL = n, uiBaseURL }
 
-func inviteEmail(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
-
-// callerEmail is the address the caller's invitations are matched on: blank, which matches
-// nothing, until the identity provider has verified it.
-func callerEmail(u *user.User) string {
-	if !u.EmailVerified() {
-		return ""
-	}
-	return inviteEmail(u.Email)
-}
+// InviteLookupsPerMinute bounds an account's lookups of invitations by token (get, accept and
+// decline), here and for project invitations.
+const InviteLookupsPerMinute = 30
 
 func pendingInvites(f pgdoc.M) pgdoc.M {
 	f["expiresAt"] = pgdoc.M{"$gt": time.Now().UTC()}
@@ -77,16 +69,35 @@ func (r *Repo) saveInvite(ctx context.Context, inv *Invite) error {
 	return err
 }
 
-func (r *Repo) findInvite(ctx context.Context, email, token string) (*Invite, error) {
-	if email == "" || token == "" {
+func (r *Repo) findInvite(ctx context.Context, token string) (*Invite, error) {
+	if token == "" {
 		return nil, nil
 	}
 	var inv Invite
-	found, err := r.invites.FindOne(ctx, pendingInvites(pgdoc.M{"email": email, "token": token}), &inv)
+	found, err := r.invites.FindOne(ctx, pendingInvites(pgdoc.M{"token": token}), &inv)
 	if err != nil || !found {
 		return nil, err
 	}
 	return &inv, nil
+}
+
+// invitation is the pending invitation of the request's token when u may take it: nil when there is
+// none. Otherwise it writes the refusal and answers false: too many lookups, an address u has not
+// proven, or another address (masked).
+func (h *Handler) invitation(w http.ResponseWriter, r *http.Request, u *user.User) (*Invite, bool) {
+	if !h.tokens.Allow(u.Sub) {
+		h.fail(w, httpx.NewError(http.StatusTooManyRequests, http.StatusTooManyRequests, "Too many requests"))
+		return nil, false
+	}
+	inv, err := h.repo.findInvite(r.Context(), chi.URLParam(r, "token"))
+	if err == nil && inv != nil {
+		err = u.MayTakeInvitation(inv.Email)
+	}
+	if err != nil {
+		h.fail(w, err)
+		return nil, false
+	}
+	return inv, true
 }
 
 func (r *Repo) invitesFor(ctx context.Context, email string) ([]Invite, error) {
@@ -232,7 +243,7 @@ func (h *Handler) myInvites(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	invs, err := h.repo.invitesFor(r.Context(), callerEmail(u))
+	invs, err := h.repo.invitesFor(r.Context(), u.ProvenEmail())
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -250,9 +261,8 @@ func (h *Handler) getInvite(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	inv, err := h.repo.findInvite(r.Context(), callerEmail(u), chi.URLParam(r, "token"))
-	if err != nil {
-		h.fail(w, err)
+	inv, ok := h.invitation(w, r, u)
+	if !ok {
 		return
 	}
 	if inv == nil {
@@ -263,20 +273,16 @@ func (h *Handler) getInvite(w http.ResponseWriter, r *http.Request) {
 }
 
 // acceptInvite is POST /organization-invites/accept/{token}: the caller joins with the invited role
-// and, as asked, the organization's projects. Someone who is already a member keeps their role.
+// and, as asked, the organization's projects. Someone who is already a member keeps their role. The
+// membership records how the caller signed in, and the audit event too.
 func (h *Handler) acceptInvite(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.principal(w, r)
 	if !ok {
 		return
 	}
 	ctx := r.Context()
-	if !u.EmailVerified() {
-		h.fail(w, httpx.Forbidden("Verify your email address before accepting an organization invite"))
-		return
-	}
-	inv, err := h.repo.findInvite(ctx, callerEmail(u), chi.URLParam(r, "token"))
-	if err != nil {
-		h.fail(w, err)
+	inv, ok := h.invitation(w, r, u)
+	if !ok {
 		return
 	}
 	if inv == nil {
@@ -293,13 +299,15 @@ func (h *Handler) acceptInvite(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
+	method := user.SignInMethod(httpx.RC(ctx))
 	m, err := h.repo.FindMember(ctx, orgID, u.Sub)
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
 	if m == nil {
-		if _, err := h.repo.AddMember(ctx, orgID, u.Sub, inv.Role); err != nil {
+		joined := &Joined{Invitation: "organization", Method: method, InvitedBy: inv.InvitedBy, At: time.Now().UTC()}
+		if _, err := h.repo.AddMemberJoined(ctx, orgID, u.Sub, inv.Role, joined); err != nil {
 			h.fail(w, err)
 			return
 		}
@@ -320,7 +328,8 @@ func (h *Handler) acceptInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	o, _ := h.svc.GetOrganization(ctx, orgID)
-	h.memberAudit(u, o, orgID, audit.ActionAcceptInvite, memberSnapshot(u, "role", inv.Role))
+	h.memberAudit(u, o, orgID, audit.ActionAcceptInvite, memberSnapshot(u, "role", inv.Role, "member.sub", u.Sub,
+		"signInMethod", method, "invitedBy", inv.InvitedBy))
 	httpx.Accepted(w)
 }
 
@@ -331,9 +340,8 @@ func (h *Handler) declineInvite(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	inv, err := h.repo.findInvite(r.Context(), callerEmail(u), chi.URLParam(r, "token"))
-	if err != nil {
-		h.fail(w, err)
+	inv, ok := h.invitation(w, r, u)
+	if !ok {
 		return
 	}
 	if inv != nil {

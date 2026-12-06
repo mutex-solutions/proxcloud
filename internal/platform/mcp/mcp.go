@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -216,6 +217,10 @@ type toolDef struct {
 	params []param
 	// destructive forces destructiveHint for a write whose name does not say it (a restore, a replace).
 	destructive bool
+	// strict refuses an argument the tool does not declare (schema "additionalProperties": false, and at dispatch:
+	// the library does not check arguments against the schema). Without it such an argument is dropped, so a tool
+	// whose API refuses what is not offered would deploy as if nothing had been asked.
+	strict bool
 }
 
 func (h *Handler) register(srv *sdk.Server, d toolDef) {
@@ -237,6 +242,9 @@ func (h *Handler) register(srv *sdk.Server, d toolDef) {
 	schema := map[string]any{"type": "object", "properties": props}
 	if len(required) > 0 {
 		schema["required"] = required
+	}
+	if d.strict {
+		schema["additionalProperties"] = false
 	}
 	srv.AddTool(&sdk.Tool{Name: d.name, Description: d.desc, InputSchema: schema, Annotations: toolAnnotations(d)},
 		func(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
@@ -300,6 +308,15 @@ func (h *Handler) dispatch(ctx context.Context, d toolDef, args map[string]any) 
 	c, _ := ctx.Value(credKey{}).(cred)
 	if c.jwt == "" && c.pk == "" {
 		return 0, nil, fmt.Errorf("no credential in context")
+	}
+
+	if d.strict {
+		for _, name := range slices.Sorted(maps.Keys(args)) {
+			// A null is an argument that is not set, as below.
+			if args[name] != nil && !slices.ContainsFunc(d.params, func(p param) bool { return p.name == name }) {
+				return 0, nil, fmt.Errorf("unknown argument %q: %s does not take it", name, d.name)
+			}
+		}
 	}
 
 	path := d.path

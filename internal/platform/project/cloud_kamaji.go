@@ -486,6 +486,18 @@ func digAnyStr(m map[string]any, keys ...string) string {
 // gpuUsage counts actual worker VMs, so subtracting an autoscale group at max would credit
 // headroom the project never held and let an edit slip past the limit.
 func nodeGroupsFromCache(cr *cloud.CloudResource) []kamaji.NodeGroup {
+	return nodeGroupsOnRow(cr, true)
+}
+
+// nodeGroupsWanted is nodeGroupsFromCache with each group at the count its values hold, where the row has one: the
+// workers the group keeps. Its replicas are more than that for a time: the one more of a rolling replacement, the old
+// workers next to the new ones of a group that moves to another Proxmox node, the workers of a scale-down that are
+// not gone yet. kamajiEnforceQuota gives those no room.
+func nodeGroupsWanted(cr *cloud.CloudResource) []kamaji.NodeGroup {
+	return nodeGroupsOnRow(cr, false)
+}
+
+func nodeGroupsOnRow(cr *cloud.CloudResource, live bool) []kamaji.NodeGroup {
 	cl, _ := cr.Data["cluster"].(map[string]any)
 	raw, _ := cl["node_groups"].([]any)
 	out := make([]kamaji.NodeGroup, 0, len(raw))
@@ -497,7 +509,7 @@ func nodeGroupsFromCache(cr *cloud.CloudResource) []kamaji.NodeGroup {
 		ng := kamaji.NodeGroup{Name: strAny(g["name"]), FlavorID: strAny(g["flavor_id"]), RootVolumeGiB: intAny(g["root_volume_gib"])}
 		autoscale, _ := g["autoscale"].(bool)
 		switch {
-		case g["replicas"] != nil:
+		case g["replicas"] != nil && (live || autoscale || g["count"] == nil):
 			ng.Count = intAny(g["replicas"])
 		case autoscale:
 			ng.Count = intAny(g["min"])

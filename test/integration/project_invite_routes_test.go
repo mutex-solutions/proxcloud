@@ -147,7 +147,7 @@ func TestProjectInviteListAndRevoke(t *testing.T) {
 	if code := call("mallory", http.MethodDelete, "/project-invites/project/"+p.ID+"/"+created.ID, "", nil); code != http.StatusNotFound {
 		t.Fatalf("other tenant revoke = %d, want 404", code)
 	}
-	if inv, err := repo.ByEmailAndToken(ctx, "new@example.invalid", token); err != nil || inv == nil {
+	if inv, err := repo.ByToken(ctx, token); err != nil || inv == nil {
 		t.Fatalf("the invite must survive the refused revokes: %v %v", inv, err)
 	}
 
@@ -160,10 +160,10 @@ func TestProjectInviteListAndRevoke(t *testing.T) {
 	if code := call("bob", http.MethodDelete, "/project-invites/project/"+p.ID+"/"+bobs, "", nil); code != http.StatusOK {
 		t.Fatalf("inviter revoke = %d", code)
 	}
-	if inv, err := repo.ByEmailAndToken(ctx, "bobs@example.invalid", "tok-bob"); err != nil || inv != nil {
+	if inv, err := repo.ByToken(ctx, "tok-bob"); err != nil || inv != nil {
 		t.Fatalf("revoked invite still resolves: %v %v", inv, err)
 	}
-	same, err := repo.ByEmailAndToken(ctx, "bobs@example.invalid", "tok-alice")
+	same, err := repo.ByToken(ctx, "tok-alice")
 	if err != nil || same == nil {
 		t.Fatalf("revoking one invitation removed another of the same address: %v %v", same, err)
 	}
@@ -176,7 +176,7 @@ func TestProjectInviteListAndRevoke(t *testing.T) {
 	if code := call("alice", http.MethodDelete, "/project-invites/project/"+p.ID+"/"+created.ID, "", nil); code != http.StatusOK {
 		t.Fatalf("admin revoke = %d", code)
 	}
-	if inv, err := repo.ByEmailAndToken(ctx, "new@example.invalid", token); err != nil || inv != nil {
+	if inv, err := repo.ByToken(ctx, token); err != nil || inv != nil {
 		t.Fatalf("revoked invite still resolves: %v %v", inv, err)
 	}
 	if code := call("alice", http.MethodDelete, "/project-invites/project/"+p.ID+"/"+created.ID, "", nil); code != http.StatusNotFound {

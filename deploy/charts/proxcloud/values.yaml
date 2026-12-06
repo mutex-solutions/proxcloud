@@ -469,6 +469,26 @@ keycloakx:
       value: admin
     - name: KC_BOOTSTRAP_ADMIN_PASSWORD
       value: ""
+  # The ProxCloud login theme (files/keycloak-theme), from the chart's ConfigMap
+  # <release>-keycloak-theme; keycloakConfigCli selects it on the realms it writes. These two values
+  # go together: your own replace them whole, and your own extraVolumes without extraVolumeMounts
+  # leaves this mount without its volume, which Kubernetes refuses. Set both, with these entries in
+  # them, or Keycloak falls back to its own look. A theme of your own mounted at
+  # /opt/keycloak/themes/proxcloud (admin docs, Login branding) takes their place instead: one mount
+  # per path, Kubernetes refuses two.
+  extraVolumes: |
+    - name: proxcloud-theme
+      configMap:
+        name: {{ .Release.Name }}-keycloak-theme
+        items:
+          - {key: theme.properties, path: login/theme.properties}
+          - {key: messages_en.properties, path: login/messages/messages_en.properties}
+          - {key: proxcloud.css, path: login/resources/css/proxcloud.css}
+          - {key: logo.svg, path: login/resources/img/logo.svg}
+  extraVolumeMounts: |
+    - name: proxcloud-theme
+      mountPath: /opt/keycloak/themes/proxcloud
+      readOnly: true
   # kc.sh production start (TLS terminated at the ingress/gateway → http + proxy headers). To
   # auto-import the realm below, append "--import-realm" here AND mount the ConfigMap via
   # extraVolumes/extraVolumeMounts (see realmImport).

@@ -100,6 +100,9 @@ on master, Keycloak's own default there.
 {{- $_ := set $def "revokeRefreshToken" true }}
 {{- $_ := set $def "refreshTokenMaxReuse" 0 }}
 {{- $_ := set $def "accessTokenLifespan" (ternary 60 300 (eq $name "master")) }}
+{{- /* The ProxCloud login theme, mounted into the bundled Keycloak only (theme-configmap.yaml). An
+     external Keycloak keeps the theme it has: install files/keycloak-theme there and pick it by hand. */}}
+{{- if $.Values.keycloakx.enabled }}{{- $_ := set $def "loginTheme" "proxcloud" }}{{- end }}
 {{- end }}
 apiVersion: v1
 kind: ConfigMap

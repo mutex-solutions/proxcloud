@@ -36,9 +36,11 @@ FEATURES = {
 }
 
 # The chart values the Compose install stands for: two realms (customers in "clients", operators in
-# "master"), per-organization SSO on, PKCE required. The console URLs stay placeholders that
-# keycloak-config-cli substitutes from its environment at import (compose.yaml sets them).
+# "master"), per-organization SSO on, PKCE required, its own Keycloak with the login theme mounted.
+# The console URLs stay placeholders that keycloak-config-cli substitutes from its environment at
+# import (compose.yaml sets them).
 CHART_VALUES = {
+    "keycloakx": {"enabled": True},
     "keycloakConfigCli": {"enabled": True, "adminPassword": "render-only"},
     "auth": {
         "main": {"issuer": "https://id.invalid/realms/clients"},
@@ -57,11 +59,10 @@ GENERATED = {
 }
 
 
-def render_from_chart():
-    """The generated files, rendered by helm from the chart's own templates.
+def render_templates(values, templates):
+    """helm template output per template, from a copy of the chart without its subchart dependencies.
 
-    A copy of the chart without its subchart dependencies renders offline: these two templates
-    read only the chart's values and files.
+    That copy renders offline: the templates asked for read only the chart's values and files.
     """
     with tempfile.TemporaryDirectory(prefix="pc-compose-chart-") as tmp:
         chart = Path(tmp) / "proxcloud"
@@ -69,25 +70,38 @@ def render_from_chart():
         (chart / "Chart.yaml").write_text((CHART / "Chart.yaml").read_text().split("\ndependencies:")[0] + "\n")
         shutil.copy(CHART / "values.yaml", chart)
         shutil.copytree(CHART / "files", chart / "files")
-        templates = sorted({template for template, _ in GENERATED.values()})
         for template in ["templates/_helpers.tpl", *templates]:
             (chart / template).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(CHART / template, chart / template)
-        values = Path(tmp) / "values.json"  # JSON is YAML
-        values.write_text(json.dumps(CHART_VALUES))
+        values_file = Path(tmp) / "values.json"  # JSON is YAML
+        values_file.write_text(json.dumps(values))
         rendered = {}
         for template in templates:
-            result = subprocess.run(["helm", "template", "pc", str(chart), "-f", str(values), "--show-only", template],
-                                    capture_output=True, text=True, timeout=120)
+            result = subprocess.run(["helm", "template", "pc", str(chart), "-f", str(values_file),
+                                     "--show-only", template], capture_output=True, text=True, timeout=120)
             assert result.returncode == 0, result.stderr
             rendered[template] = result.stdout
-    files = {}
-    for path, (template, key) in GENERATED.items():
-        # A ConfigMap block scalar: "  <key>: |" then its lines, indented by four.
-        block = re.search(r"^  %s: \|\n((?:    .*\n|\n)*)" % re.escape(key), rendered[template], re.M)
-        assert block, "%s not rendered by %s" % (key, template)
-        files[path] = "".join(line[4:] if line.strip() else "\n" for line in block.group(1).splitlines(True))
-    return files
+    return rendered
+
+
+def configmap_value(rendered, key):
+    """One key of a rendered ConfigMap: "  <key>: |" then its lines, indented by four."""
+    block = re.search(r"^  %s: \|\n((?:    .*\n|\n)*)" % re.escape(key), rendered, re.M)
+    assert block, "%s not rendered" % key
+    return "".join(line[4:] if line.strip() else "\n" for line in block.group(1).splitlines(True))
+
+
+def render_from_chart():
+    """The generated files, rendered by helm from the chart's own templates."""
+    rendered = render_templates(CHART_VALUES, sorted({template for template, _ in GENERATED.values()}))
+    return {path: configmap_value(rendered[template], key) for path, (template, key) in GENERATED.items()}
+
+
+def need_helm(test):
+    if not shutil.which("helm"):
+        if os.environ.get("CI"):
+            test.fail("helm is required in CI, or this test proves nothing")
+        test.skipTest("helm not installed")
 
 
 DRY = ".env.dry-run"  # what a dry run writes in place of .env
@@ -169,10 +183,7 @@ GATEWAY = ("--version", "v0.11.0")
 
 class GeneratedFromChartTests(unittest.TestCase):
     def test_realm_and_seed_files_equal_the_chart_render(self):
-        if not shutil.which("helm"):
-            if os.environ.get("CI"):
-                self.fail("helm is required in CI, or this test proves nothing")
-            self.skipTest("helm not installed")
+        need_helm(self)
         # Helm versions differ in how many newlines end a rendered document: compare and store one.
         rendered = {path: content.rstrip("\n") + "\n" for path, content in render_from_chart().items()}
         if os.environ.get("UPDATE_COMPOSE_GENERATED"):
@@ -209,6 +220,100 @@ class GeneratedFromChartTests(unittest.TestCase):
         compose = (COMPOSE / "compose.yaml").read_text()
         for name in used:
             self.assertRegex(compose, r"(?m)^      %s: " % name)
+
+
+THEME = CHART / "files/keycloak-theme/proxcloud"
+
+
+class LoginThemeTests(unittest.TestCase):
+    """The ProxCloud login theme: Keycloak's own pages, a stylesheet, a logo and texts on top."""
+
+    def setUp(self):
+        self.files = sorted(p.relative_to(THEME).as_posix() for p in THEME.rglob("*") if p.is_file())
+
+    def test_the_theme_copies_no_template(self):
+        # A copied .ftl would keep its old markup through a Keycloak upgrade and hide the fixes in it.
+        self.assertEqual(self.files, ["login/messages/messages_en.properties", "login/resources/css/proxcloud.css",
+                                      "login/resources/img/logo.svg", "login/theme.properties"])
+        lines = (THEME / "login/theme.properties").read_text().splitlines()
+        props = dict(line.split("=", 1) for line in lines if line and not line.startswith("#"))
+        self.assertEqual(props, {"parent": "keycloak.v2", "styles": "css/styles.css css/proxcloud.css"})
+
+    def test_the_bundled_keycloak_mounts_every_file_of_the_theme(self):
+        need_helm(self)
+        rendered = render_templates({"keycloakx": {"enabled": True}}, ["templates/keycloak/theme-configmap.yaml"])
+        configmap = rendered["templates/keycloak/theme-configmap.yaml"]
+        self.assertIn("name: pc-keycloak-theme\n", configmap)
+        values = (CHART / "values.yaml").read_text()
+        self.assertIn("name: {{ .Release.Name }}-keycloak-theme\n", values)
+        self.assertIn("mountPath: /opt/keycloak/themes/proxcloud\n", values)
+        items = re.findall(r"- \{key: ([^,]+), path: ([^}]+)\}", values)
+        self.assertEqual(sorted(path for _, path in items), self.files)
+        for key, path in items:
+            with self.subTest(path=path):
+                self.assertEqual(key, path.rsplit("/", 1)[-1])
+                self.assertEqual(configmap_value(configmap, key).rstrip("\n"), (THEME / path).read_text().rstrip("\n"))
+        # Helm calls a template that renders nothing not found.
+        with self.assertRaisesRegex(AssertionError, "could not find template"):
+            render_templates({"keycloakx": {"enabled": False}}, ["templates/keycloak/theme-configmap.yaml"])
+
+    def test_the_branding_guide_mounts_its_theme_in_the_charts_place(self):
+        # Helm replaces a string value whole: the guide's extraVolumes/extraVolumeMounts take the place of the
+        # chart's. Its theme must sit alone at the path of the theme the job selects: Kubernetes refuses two
+        # mounts on one path, and the job resets a theme under another name to proxcloud when it applies a changed
+        # realm file.
+        guide = (ROOT / "web/admin/src/docs/content/platform-admin/settings/login-branding.md").read_text()
+        values = re.search(r"(?ms)^```yaml\n(keycloakx:\n.*?)^```", guide).group(1)
+        self.assertRegex(values, r"(?m)^  extraVolumes: \|$")
+        mounts = re.search(r"(?ms)^  extraVolumeMounts: \|\n(.*?)(?=^  \S)", values).group(1)
+        chart = re.search(r"(?ms)^  extraVolumeMounts: \|\n(.*?)(?=^  \S)", (CHART / "values.yaml").read_text()).group(1)
+        self.assertEqual(re.findall(r"mountPath: (\S+)", mounts), re.findall(r"mountPath: (\S+)", chart))
+        self.assertEqual(re.findall(r"mountPath: (\S+)", chart), ["/opt/keycloak/themes/proxcloud"])
+        # "Keep the theme's entries" beside your own theme was two mounts on one path.
+        for doc in ("deploy/charts/proxcloud/values.yaml", "deploy/charts/proxcloud/README.md",
+                    "web/client/src/docs/content/self-hosting/sso.md", "docs/changelog.d/feat-sso-login-theme.md"):
+            with self.subTest(doc=doc):
+                self.assertNotRegex((ROOT / doc).read_text(), r"(?i)\bkeeps?\s+(these|its|the theme's)\s+entries")
+
+    def test_the_docs_say_when_the_job_sets_the_theme_and_that_the_two_values_go_together(self):
+        # keycloak-config-cli keeps its import cache on: it skips a realm file it has already imported unchanged, so
+        # the job does not set the theme again at every upgrade. Own extraVolumes without extraVolumeMounts leaves the
+        # chart's mount without its volume: Kubernetes refuses the StatefulSet, Keycloak does not fall back.
+        fragment = "docs/changelog.d/feat-sso-login-theme.md"
+        sso = "web/client/src/docs/content/self-hosting/sso.md"
+        for doc in (fragment, sso, "web/admin/src/docs/content/platform-admin/settings/login-branding.md"):
+            with self.subTest(doc=doc):
+                text = (ROOT / doc).read_text()
+                self.assertRegex(text, r"imported\s+unchanged")
+                self.assertNotRegex(text, r"(?i)\b(selects?|sets?|re-applies|reset)\b[^.]*\b(every|the next)\s+(install|upgrade)")
+        for doc in (fragment, sso, "deploy/charts/proxcloud/README.md", "deploy/charts/proxcloud/values.yaml"):
+            with self.subTest(doc=doc):
+                self.assertRegex((ROOT / doc).read_text(), r"\btwo(\s+values)?\s+(#\s+)?go\s+together")
+        self.assertIn('Not found: "proxcloud-theme"', (ROOT / fragment).read_text())
+
+    def test_compose_mounts_the_charts_copy_read_only(self):
+        compose = (COMPOSE / "compose.yaml").read_text()
+        keycloak = compose.split("\n  keycloak:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("\n      - ../charts/proxcloud/files/keycloak-theme/proxcloud:/opt/keycloak/themes/proxcloud:ro\n",
+                      keycloak)
+
+    def test_the_realm_job_selects_the_theme_where_the_chart_runs_keycloak(self):
+        for name in ("clients.json", "master.json"):
+            with self.subTest(realm=name):
+                self.assertEqual(json.loads((COMPOSE / "keycloak-config" / name).read_text())["loginTheme"], "proxcloud")
+        need_helm(self)
+        # An external Keycloak has no copy of the theme: the job leaves its login theme alone.
+        external = dict(CHART_VALUES, keycloakx={"enabled": False})
+        rendered = render_templates(external, ["templates/keycloak/config-cli.yaml"])
+        self.assertIn('"realm": "clients"', rendered["templates/keycloak/config-cli.yaml"])
+        self.assertNotIn("loginTheme", rendered["templates/keycloak/config-cli.yaml"])
+
+    def test_the_screenshot_check_runs_the_pinned_keycloak(self):
+        check = (ROOT / "web/client/e2e-keycloak/compose.yaml").read_text()
+        pinned = re.search(r"(?m)^    image: (quay\.io/keycloak/keycloak:\S+)$", (COMPOSE / "compose.yaml").read_text())
+        self.assertIn("    image: %s\n" % pinned.group(1), check)
+        self.assertIn("- ../../../deploy/charts/proxcloud/files/keycloak-theme/proxcloud:/opt/keycloak/themes/proxcloud:ro",
+                      check)
 
 
 class ComposeFileTests(unittest.TestCase):

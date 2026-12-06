@@ -43,9 +43,15 @@ import (
 // to: anything else is a 400 (errNotAttached), decided before any provider is touched. Falling back
 // to the default would run the call on another provider (#215: a BUCKET create for an S3 store the
 // project was never attached to went to Proxmox). Only when the request names no service does it
-// default: a Proxmox service, else the project's first attached one. ("", nil) = the project has
-// no cloud service (the callers' no-service guard).
+// default: a Proxmox service, else the project's first attached one. A `serviceId` parameter that
+// is there and empty is a 400 too. ("", nil) = the project has no cloud service (the callers'
+// no-service guard).
 func (h *Handler) resolveServiceID(r *http.Request, p *Project) (string, error) {
+	// `?serviceId=` with no value is a choice that went missing on the caller's side, not a request for the default:
+	// defaulting would run the call on Proxmox and answer for a provider the caller never meant.
+	if q := r.URL.Query(); q.Has("serviceId") && q.Get("serviceId") == "" {
+		return "", httpx.BadRequest("serviceId must not be empty")
+	}
 	explicit := ""
 	for _, id := range []string{r.Header.Get("x-service-id"), r.URL.Query().Get("serviceId")} {
 		if id == "" {

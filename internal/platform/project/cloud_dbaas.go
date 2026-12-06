@@ -238,6 +238,11 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			return true
 		}
 		if !ds.Config().Backup.Enabled() {
+			// Without a store no backup was ever taken: the list is empty, where taking or scheduling one is refused.
+			if action == "LIST_BACKUPS" {
+				httpx.OK(w, map[string]any{"result": []any{}})
+				return true
+			}
 			h.fail(w, httpx.BadRequest("this location has no backup object store configured"))
 			return true
 		}

@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"cmp"
 	"context"
 	"crypto/md5"
 	"errors"
@@ -153,8 +154,10 @@ func TestNodeGroupEditQuotaCountsFromTheWorkerRows(t *testing.T) {
 	ctx := context.Background()
 	db := freshPG(t)
 	flavors := pveflavor.New(db)
-	if err := flavors.Save(ctx, &pveflavor.Flavor{Slug: "f", VCPUs: 2, RAMMb: 2048, DiskGb: 20, Active: true}); err != nil {
-		t.Fatal(err)
+	for _, f := range []*pveflavor.Flavor{{Slug: "f", VCPUs: 2, RAMMb: 2048, DiskGb: 20, Active: true}, {Slug: "g", VCPUs: 4, RAMMb: 4096, DiskGb: 20, Active: true}} {
+		if err := flavors.Save(ctx, f); err != nil {
+			t.Fatal(err)
+		}
 	}
 	rows := cloud.NewRepo(db)
 	h := project.NewHandler(project.NewService(project.NewRepo(db), nil, nil, nil, nil), nil, nil, nil, nil, nil, rows, externalservice.NewService(externalservice.NewRepo(db), nil), nil, nil, "")
@@ -172,12 +175,16 @@ func TestNodeGroupEditQuotaCountsFromTheWorkerRows(t *testing.T) {
 		seedWorkers(t, rows, p, "pc-c-1-w", 100, 1, 30)
 		seedWorkers(t, rows, p, "pc-c-1-mine", 300, 4, 30)
 	}
+	workers := func(n int) func(string) {
+		return func(p string) { seedWorkers(t, rows, p, "pc-c-1-w", 100, n, 30) }
+	}
 	for _, c := range []struct {
 		name      string
 		seed      func(projectID string)
 		row       *cloud.CloudResource
 		quota     map[string]any
 		to        int
+		flavor    string // the flavor the edit puts w on; "" = f, the one it is on
 		wantLimit string // the key the refusal names; "" = the edit passes
 	}{
 		{name: "the row still says 5 after a scale-down to 1 (5 Machines seen, 1 worker row): 1 + 8 more is over 5 servers",
@@ -281,12 +288,97 @@ func TestNodeGroupEditQuotaCountsFromTheWorkerRows(t *testing.T) {
 				seedWorkers(t, rows, p, "pc-c-10-w", 200, 3, 30)
 			},
 			row: cluster(4, 4), quota: map[string]any{"servers": 5}, to: 4, wantLimit: "servers"},
+		// A group holds more workers than its count for a time: one more while it replaces its workers one by one, the
+		// old ones next to the new ones while it moves to another Proxmox node, those of a scale-down that are not gone
+		// yet. The cluster's row has them in `replicas`, and they have rows. They leave, so they make no room: an edit to
+		// more than the group's count is counted as what the project holds once it has settled, each worker once.
+		{name: "the one more worker of a rolling replacement makes no room: count 3, 4 Machines, 4 worker rows, an edit to 4 settles at 4 servers, limit 3",
+			seed: workers(4), row: cluster(3, 4), quota: map[string]any{"servers": 3}, to: 4, wantLimit: "servers"},
+		{name: "and none in vcpus: 4 x 2 at a limit of 6",
+			seed: workers(4), row: cluster(3, 4), quota: map[string]any{"vcpus": 6}, to: 4, wantLimit: "vcpus"},
+		{name: "and none in memory: 4 x 2048 at a limit of 6144",
+			seed: workers(4), row: cluster(3, 4), quota: map[string]any{"ramMb": 6144}, to: 4, wantLimit: "ramMb"},
+		{name: "and none in disk: 4 x 30 at a limit of 90",
+			seed: workers(4), row: cluster(3, 4), quota: map[string]any{"diskGb": 90}, to: 4, wantLimit: "diskGb"},
+		{name: "the worker that leaves is not counted next to the one asked for: the same edit fits limits of 4 workers",
+			seed: workers(4), row: cluster(3, 4), quota: map[string]any{"servers": 4, "vcpus": 8, "ramMb": 8192, "diskGb": 120}, to: 4},
+		{name: "an edit that changes nothing during a rolling replacement passes at the limit, with 4 servers in use",
+			seed: workers(4), row: cluster(3, 4), quota: map[string]any{"servers": 3, "vcpus": 6, "ramMb": 6144, "diskGb": 90}, to: 3},
+		{name: "old and new workers of a group that moves to another node: count 3, 6 Machines, 6 worker rows, an edit that changes nothing passes at 3",
+			seed: workers(6), row: cluster(3, 6), quota: map[string]any{"servers": 3, "diskGb": 90}, to: 3},
+		{name: "and an edit to 4 is one more, not four: it fits a limit of 4",
+			seed: workers(6), row: cluster(3, 6), quota: map[string]any{"servers": 4, "vcpus": 8, "ramMb": 8192, "diskGb": 120}, to: 4},
+		{name: "and not a limit of 3",
+			seed: workers(6), row: cluster(3, 6), quota: map[string]any{"servers": 3}, to: 4, wantLimit: "servers"},
+		{name: "with one new worker not a server yet (5 worker rows of 6 Machines) the edit to 4 still fits 4",
+			seed: workers(5), row: cluster(3, 6), quota: map[string]any{"servers": 4, "diskGb": 120}, to: 4},
+		{name: "and still not 3",
+			seed: workers(5), row: cluster(3, 6), quota: map[string]any{"diskGb": 90}, to: 4, wantLimit: "diskGb"},
+		{name: "a scale-down from 5 to 1 whose workers are not gone yet (count 1, 5 Machines, 5 worker rows): back to 4 fits a limit of 5",
+			seed: workers(5), row: cluster(1, 5), quota: map[string]any{"servers": 5}, to: 4},
+		{name: "and not a limit of 3, which the scale-down itself passed",
+			seed: workers(5), row: cluster(1, 5), quota: map[string]any{"servers": 3}, to: 4, wantLimit: "servers"},
+		{name: "what leaves is counted from the worker rows, not from the Machines: count 3, 4 Machines, 5 worker rows, an edit to 4 settles at 4 and fits 4",
+			seed: workers(5), row: cluster(3, 4), quota: map[string]any{"servers": 4, "diskGb": 120}, to: 4},
+		{name: "and not 3",
+			seed: workers(5), row: cluster(3, 4), quota: map[string]any{"servers": 3}, to: 4, wantLimit: "servers"},
+		// The count is read from the cluster's row. A row read during a replacement and older than a scale-up to 4 takes
+		// the same edit to 4, which changes nothing by then, for one that adds a worker: it is refused when the project
+		// would end over a limit, here by a server created while the fourth worker was no server yet. The two rows above
+		// are that row after a scale-up to 5: the edit down to 4 fits 4 with 5 servers in use, and not 3. With a fresh
+		// row of 5 it passes ("a scale-down passes over the limit").
+		{name: "a count older than a scale-up: count 3, 4 Machines, 4 worker rows and 1 other server, the edit to 4 is refused at a limit of 4",
+			seed: func(p string) {
+				seedWorkers(t, rows, p, "pc-c-1-w", 100, 4, 30)
+				seedServers(t, rows, p, "web", "c-1793990000", 300, 1, 30)
+			},
+			row: cluster(3, 4), quota: map[string]any{"servers": 4}, to: 4, wantLimit: "servers"},
+		// No more than the count is not enough to ask for nothing: the workers that are no servers yet are asked for.
+		{name: "an edit to the count while a scale-up is cloning is counted as its total: count 5, 5 Machines, 3 worker rows, limit 4",
+			seed: workers(3), row: cluster(5, 5), quota: map[string]any{"servers": 4}, to: 5, wantLimit: "servers"},
+		// The check by the worker rows and the replicas runs first: an edit it refuses keeps its answer where the new
+		// rule would refuse it for an earlier key (4 servers at a limit of 3 here).
+		{name: "an edit refused for vcpus before is still refused for vcpus: 4 workers on a 4-vCPU flavor, 8 in use and 8 more, limit 10",
+			seed: workers(4), row: cluster(3, 4), quota: map[string]any{"servers": 3, "vcpus": 10}, to: 4, flavor: "g", wantLimit: "vcpus"},
+		{name: "and one refused for memory, for memory: 8192 in use and 8192 more, limit 9000",
+			seed: workers(4), row: cluster(3, 4), quota: map[string]any{"servers": 3, "ramMb": 9000}, to: 4, flavor: "g", wantLimit: "ramMb"},
+		// Only this cluster's workers leave the usage. The one more worker another cluster of the project is replacing
+		// stays in it, as for any create: the edit is refused while that worker exists, though the project ends at 7.
+		{name: "another cluster's replacement stays in the usage: both clusters 3 + 1 replacing, the edit of the first to 4 is refused at a limit of 7",
+			seed: func(p string) {
+				seedWorkers(t, rows, p, "pc-c-1-w", 100, 4, 30)
+				seedWorkers(t, rows, p, "pc-c-2-w", 200, 4, 30)
+			},
+			row: cluster(3, 4), quota: map[string]any{"servers": 7}, to: 4, wantLimit: "servers"},
+		{name: "and passes once the other cluster has its 3 workers again",
+			seed: func(p string) {
+				seedWorkers(t, rows, p, "pc-c-1-w", 100, 4, 30)
+				seedWorkers(t, rows, p, "pc-c-2-w", 200, 3, 30)
+			},
+			row: cluster(3, 4), quota: map[string]any{"servers": 7}, to: 4},
+		// Not changed, and not right in every case: the workers a removed node group left behind count as the cluster's.
+		// These rows are two states that this check cannot tell apart. One: the cluster's row is older than a scale-down
+		// of w to 1, and the four others are leftovers that stand in for the workers that are gone. The other: the row is
+		// fresh, the edit before replaced the other group by four more of w, its workers are being deleted and the four
+		// new ones are not servers yet. In the second, any other answer refuses an edit that changes nothing.
+		{name: "1 worker of w and 4 of a removed group next to a row of 5: an edit of w to 5 asks for nothing",
+			seed: func(p string) {
+				seedWorkers(t, rows, p, "pc-c-1-w", 100, 1, 30)
+				seedWorkers(t, rows, p, "pc-c-1-gone", 300, 4, 30)
+			},
+			row: cluster(5, 5), quota: map[string]any{"servers": 5, "diskGb": 150}, to: 5},
+		{name: "and a scale-down of w to 4 passes",
+			seed: func(p string) {
+				seedWorkers(t, rows, p, "pc-c-1-w", 100, 1, 30)
+				seedWorkers(t, rows, p, "pc-c-1-gone", 300, 4, 30)
+			},
+			row: cluster(5, 5), quota: map[string]any{"servers": 5, "diskGb": 150}, to: 4},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			projectID := fmt.Sprintf("p-%x", md5.Sum([]byte(c.name)))
 			c.seed(projectID)
 			err := h.KamajiCheckNodeGroups(ctx, &project.Project{ID: projectID, Quota: c.quota}, compute, d, c.row,
-				[]kamaji.NodeGroup{{Name: "w", FlavorID: "f", Count: c.to}})
+				[]kamaji.NodeGroup{{Name: "w", FlavorID: cmp.Or(c.flavor, "f"), Count: c.to}})
 			if c.wantLimit == "" {
 				if err != nil {
 					t.Errorf("the edit to %d workers was refused: %v", c.to, err)
@@ -298,6 +390,42 @@ func TestNodeGroupEditQuotaCountsFromTheWorkerRows(t *testing.T) {
 				t.Errorf("the edit to %d workers answered %v, want 409 Quota exceeded for %s", c.to, err, c.wantLimit)
 			}
 		})
+	}
+}
+
+// An edit to more workers than the node groups' count reads the usage, the held reservations with it, where it asked
+// for nothing before. When that read fails the edit is refused like every edit that asks for something: 503, not a
+// pass. An edit to the count reads nothing and passes.
+func TestNodeGroupEditOverTheCountFailsClosedWithoutTheUsage(t *testing.T) {
+	ctx := context.Background()
+	db := freshPG(t)
+	flavors := pveflavor.New(db)
+	if err := flavors.Save(ctx, &pveflavor.Flavor{Slug: "f", VCPUs: 2, RAMMb: 2048, DiskGb: 20, Active: true}); err != nil {
+		t.Fatal(err)
+	}
+	rows := cloud.NewRepo(db)
+	h := project.NewHandler(project.NewService(project.NewRepo(db), nil, nil, nil, nil), nil, nil, nil, nil, nil, rows, externalservice.NewService(externalservice.NewRepo(db), nil), nil, nil, "")
+	h.SetPVEFlavors(flavors)
+	closed, err := pgdoc.Connect(ctx, pgBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.SetPVEReservations(project.NewPVEReservationRepo(closed))
+	closed.Close(ctx)
+	seedWorkers(t, rows, "p1", "pc-c-1-w", 100, 4, 30)
+	row := &cloud.CloudResource{ExternalID: "pc-c-1", Data: map[string]any{"cluster": map[string]any{"node_groups": []any{map[string]any{
+		"name": "w", "flavor_id": "f", "count": float64(3), "replicas": float64(4), "root_volume_gib": float64(30)}}}}}
+	edit := func(to int) error {
+		return h.KamajiCheckNodeGroups(ctx, &project.Project{ID: "p1", Quota: map[string]any{"servers": 10}},
+			&externalservice.ExternalService{ID: "svc", Config: map[string]any{"provider": "proxmox"}}, kamaji.ClusterDefaults{RootVolumeGiB: 30}, row,
+			[]kamaji.NodeGroup{{Name: "w", FlavorID: "f", Count: to}})
+	}
+	if err := edit(3); err != nil {
+		t.Errorf("the edit to the count of 3 was refused: %v", err)
+	}
+	var he *httpx.HTTPError
+	if err := edit(4); !errors.As(err, &he) || he.Status != http.StatusServiceUnavailable {
+		t.Errorf("the edit to 4 answered %v, want 503 Quota usage is temporarily unavailable", err)
 	}
 }
 

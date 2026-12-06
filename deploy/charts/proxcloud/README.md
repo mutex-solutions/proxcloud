@@ -279,6 +279,17 @@ the right redirect URIs, and adds clients to an existing realm such as `master`.
 It never deletes clients it does not manage. `realmImport.json` is the
 alternative: your own realm export in a ConfigMap.
 
+With `keycloakx.enabled`, the chart mounts the `proxcloud` login theme
+(`files/keycloak-theme`, ConfigMap `<release>-keycloak-theme`) into Keycloak and
+the Job selects it on every realm it writes. It is Keycloak's `keycloak.v2` pages
+with one stylesheet, a logo and two texts; no page template is copied. The
+chart's `keycloakx.extraVolumes` and `extraVolumeMounts` carry the theme, and the
+two go together: your own replace the chart's whole, and your own `extraVolumes`
+without `extraVolumeMounts` leaves the chart's mount without its volume, which
+Kubernetes refuses. Set both, with the theme's entries in them or, in their place,
+your own theme mounted at `/opt/keycloak/themes/proxcloud` (admin docs, Login
+branding); never the two, Kubernetes refuses two mounts on one path.
+
 ## First-run seed
 
 A fresh database needs a platform and a billing configuration document before

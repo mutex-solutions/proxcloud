@@ -160,16 +160,6 @@ func TestClientIPTakesLastHop(t *testing.T) {
 	}
 }
 
-func TestRateLimiter(t *testing.T) {
-	l := &rateLimiter{limit: 2, hits: map[string]*window{}}
-	if !l.allow("a") || !l.allow("a") || l.allow("a") {
-		t.Fatal("limit not applied")
-	}
-	if !l.allow("b") {
-		t.Fatal("keys must be independent")
-	}
-}
-
 func TestImportConfigIsMultipart(t *testing.T) {
 	var gotProvider string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

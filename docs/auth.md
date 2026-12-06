@@ -271,6 +271,44 @@ console's and the Admin API's member add still add an account directly. Members 
 without consent before this remain, so what an organization can do to a member is still
 bounded by the SSO rule below.
 
+**Invitation binding** (organization and project invitations alike, `user.MayTakeInvitation`):
+
+- The token in the link admits nobody by itself. It finds the invitation, and the account
+  that uses it must hold the invited address as its proven one (`emailConfirmedAt`, from the
+  identity provider's `email_verified`). Both addresses pass through one function,
+  `user.NormalEmail`: ASCII white space trimmed, ASCII letters in lower case, every other
+  byte as it is. No dot or plus rewriting and no Unicode case folding, so `Kate@Example.com`
+  reaches `kate@example.com` while a look-alike (a Kelvin sign for the `K`, a Cyrillic `а`, a
+  trailing no-break space) or another case of a non-ASCII letter does not.
+- An account that has not proven the invited address, or holds another one, gets `403`; the
+  second answer names the invited address masked (`k***@example.com`). An account looks up at
+  most 30 invitation tokens a minute (get, accept, decline, per kind and per API replica), then
+  `429`.
+- The membership is on the account's `sub`, so it holds for every sign-in method linked later.
+  The accept records how the account signed in, in the audit event (`signInMethod`,
+  `invitedBy`) and on the new organization membership (`joined`: kind, method, sender, time),
+  which the member list answers: the alias of the provider (`google`, `org-…`), `local` for the
+  account's own password, `token` for a personal access token.
+- A project invitation is checked again for its sender at accept, as an organization one is:
+  `project:manage_members` on the project, and in an organization that requires SSO
+  (`enforceSso`) `organization:manage_members` for an address outside its verified domains,
+  the rule that also applies when it is sent. Without that right a project owner cannot bring
+  an employee's private address into such an organization. An invitation from the operator
+  console (`invitedByOperator`) is the operator's: it records no sender (no `invitedBy` on the
+  invitation, the membership or the audit event) and is not checked again.
+- Accepting a project invitation adds the organization membership and the project membership
+  in one transaction: a project that refuses the join (suspended) leaves no organization
+  membership behind.
+- A first sign-in joins nothing: membership comes from an accepted invitation, the operator, or
+  the organization's own provider (JIT, below).
+
+**Customer rows only for the customer realm.** The API makes and reads a customer's user row
+(`user.Repo.Require`, `POST /user`) only for a token of `auth.main`'s issuer
+(`user.Repo.SetCustomerIssuer`). A token of the operator realm on a customer route is refused
+(`403`), so an operator's address never becomes a second proven row next to the customer's own
+(`FindVerifiedByEmail` takes the first). A row an earlier version made that way is no longer
+reached through the operator's token.
+
 ## Per-organization SSO guard
 
 With SSO on, a guard (`internal/platform/sso/guard.go`, installed with

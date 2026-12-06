@@ -24,11 +24,12 @@ type OrganizationDto struct {
 
 // MemberDto describes an organization member.
 type MemberDto struct {
-	Sub       string `json:"sub"`
-	FirstName string `json:"firstName,omitempty"`
-	LastName  string `json:"lastName,omitempty"`
-	Email     string `json:"email,omitempty"`
-	Role      string `json:"role,omitempty"`
+	Sub       string  `json:"sub"`
+	FirstName string  `json:"firstName,omitempty"`
+	LastName  string  `json:"lastName,omitempty"`
+	Email     string  `json:"email,omitempty"`
+	Role      string  `json:"role,omitempty"`
+	Joined    *Joined `json:"joined,omitempty"`
 }
 
 // toDto builds the org DTO with the per-user computed fields.

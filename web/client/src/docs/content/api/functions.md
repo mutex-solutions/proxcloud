@@ -2,7 +2,7 @@
 
 This reference covers the project routes behind **Platform → Functions**, under the configured ProxCloud API prefix (normally `/api/v1`). The [Functions guide](/docs/guides/functions) describes the controls.
 
-Functions are offered only where the operator has enabled them. A function runs a container image that you name, behind an internal HTTPS URL. Builds from source, public URLs, hostnames of your own and GPUs are not offered: a request that names one is refused with **400**, not ignored.
+Functions are offered only where the operator has enabled them. A function runs a container image that you name, behind an internal HTTPS URL. Builds from source, public URLs, hostnames of your own and GPUs are not offered: a request that names one is refused with **400**, not ignored. So is a request with any other field these routes do not take, such as `hostname` or `repository`. Field names are matched in their exact letter case: `Port` or `Image` is refused.
 
 ## Basics
 
@@ -103,7 +103,7 @@ The credentials must be for the registry of the image. A request that changes th
 
 ## Create
 
-`POST /project/{id}/functions` takes `name` and `image`, and optionally `port` (8080), `cpuMillis` (250), `memoryMi` (256), `env`, `secrets`, `registryAuth`, `idleSeconds`, `minInstances` (0), `maxInstances` (1) and `concurrency`. It answers the function object with `status` `DEPLOYING`; poll the function until the status changes. Every few seconds is often enough: the platform looks at a rollout every 2 seconds. A deployment that cannot start is `FAILED` after about two minutes; until then `reason` says what it is waiting for.
+`POST /project/{id}/functions` takes `name` and `image`, and optionally `port` (8080), `cpuMillis` (250), `memoryMi` (256), `env`, `secrets`, `registryAuth`, `idleSeconds`, `minInstances` (0), `maxInstances` (1) and `concurrency`. A number that is left out gets its default. A number sent as `0` is refused with its range, not read as the default (`minInstances` takes `0`). It answers the function object with `status` `DEPLOYING`; poll the function until the status changes. Every few seconds is often enough: the platform looks at a rollout every 2 seconds. A deployment that cannot start is `FAILED` after about two minutes; until then `reason` says what it is waiting for.
 
 ## Update
 
@@ -154,8 +154,8 @@ All functions of all projects share one parent domain. Do not set cookies with t
 
 | HTTP | When |
 |---|---|
-| 400 | An invalid field, a value of the wrong type (`<field>: invalid value`), an empty body, a renamed function, a rollback target that is not `SUPERSEDED`, an unknown action, a name that is both an environment variable and a secret, registry credentials for another registry than the image |
-| 400 | `exposure: "public"`, `gpu`, a hostname of your own or a source to build from: not offered |
+| 400 | An invalid field, a field the route does not take (`<field>: unknown field`), a field sent twice, a value of the wrong type (`<field>: invalid value`), a number sent as `0`, an empty body, a renamed function, a rollback target that is not `SUPERSEDED`, an unknown action, a name that is both an environment variable and a secret, registry credentials for another registry than the image |
+| 400 | `gpu`, a hostname of your own or a source to build from: not offered; so is `exposure: "public"` or `publicRateLimit` where the operator offers no public endpoint to the project |
 | 403 | No permission on the project; functions are not offered here (create, update, rollback and the actions); the project or its billing profile cannot be billed |
 | 404 | An unknown function or deployment, or another project's |
 | 409 | The name is already used in the project; a deployment of the function is already in progress |

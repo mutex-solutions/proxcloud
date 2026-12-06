@@ -164,7 +164,15 @@ Since Keycloak sits in front of everything, these are realm configuration, not P
 - **Corporate directories for your own staff**: federate the operator realm with LDAP, Active Directory or a SAML2 provider.
 - **2FA and passkeys**: enable TOTP or WebAuthn policies per realm.
 
-`keycloakConfigCli` re-applies its realm state on every install and upgrade. It never deletes identity providers (`IMPORT_MANAGED_IDENTITY_PROVIDER=no-delete`), so organization providers survive upgrades. Set `keycloakConfigCli.enabled: false` once you own the rest of the realm configuration by hand.
+The `keycloakConfigCli` job runs at every install and upgrade and applies a realm file only when it changed since its last import: keycloak-config-cli skips a file it has already imported unchanged. It never deletes identity providers (`IMPORT_MANAGED_IDENTITY_PROVIDER=no-delete`), so organization providers survive upgrades. Set `keycloakConfigCli.enabled: false` once you own the rest of the realm configuration by hand.
+
+## The look of Keycloak's pages
+
+Some sign-in steps stay on Keycloak's pages: typing a password, the one-time code, "this address already has an account", errors and expired links. They use the `proxcloud` login theme: Keycloak's own `keycloak.v2` pages with the console's colours, logo and title on top. The theme copies no page template, so a Keycloak upgrade brings its pages, and the fixes in them, unchanged.
+
+The chart, the Docker Compose install and the installer mount the theme into the bundled Keycloak, and `keycloakConfigCli` selects it on the realms it writes when it applies a changed realm file (above): a login theme picked by hand stays until the realm file changes. The chart's `keycloakx.extraVolumes` and `extraVolumeMounts` carry the theme, and the two go together: your own replace the chart's whole, and your own `extraVolumes` without `extraVolumeMounts` leaves the chart's mount without its volume, so Kubernetes refuses the StatefulSet. Set both, with the theme's entries from the chart's `values.yaml` in them, or Keycloak falls back to its own look. A theme of your own mounted at `/opt/keycloak/themes/proxcloud` (admin docs, Login branding) takes their place instead, not a place beside them: Kubernetes refuses two mounts on one path.
+
+With your own Keycloak, copy `deploy/charts/proxcloud/files/keycloak-theme/proxcloud` to `/opt/keycloak/themes/proxcloud` and choose `proxcloud` as the realm's login theme (Realm settings, Themes).
 
 ## Using an external IdP instead
 

@@ -239,8 +239,8 @@ ride in the provider secret (`secret.backupAccessKey` / `secret.backupSecretKey`
 endpoint and bucket the whole backup surface (capability, UI, CRs) is off. The location is the
 operator's choice; customers only pick a schedule and a retention. A project reads which it is
 on the database service of `GET /api/v1/project/{id}/service`: `databaseBackupConfigured`. Where
-that is `false`, `SET_BACKUP`, `CREATE_BACKUP` and `LIST_BACKUPS` answer `400 this location has
-no backup object store configured`: a database there has no backups to list.
+that is `false`, `SET_BACKUP` and `CREATE_BACKUP` answer `400 this location has no backup object
+store configured`, and `LIST_BACKUPS` answers an empty list: a database there has no backups.
 
 At create, every backup-capable engine (postgresql, mysql, mariadb, ferretdb) is wired to the
 store with a weekly schedule (`0 2 * * 0`) and 30 days of retention, because a WAL/binlog archive

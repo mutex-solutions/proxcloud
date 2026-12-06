@@ -28,6 +28,7 @@
     }
   ],
   "enabled": true,
+  "loginTheme": "proxcloud",
   "realm": "master",
   "refreshTokenMaxReuse": 0,
   "revokeRefreshToken": true,

@@ -336,7 +336,7 @@ erDiagram
 
 ### `users`
 The tenant principal, keyed by OIDC `sub`; a row is created on first user-init
-(get-or-create by `sub`).
+(get-or-create by `sub`), only for a token of the customer realm (`auth.main`).
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -372,6 +372,7 @@ membership-by-user lookups).
 | `organizationId` | string FK → `organization` | |
 | `sub` | string FK → `users.sub` | member |
 | `roles` | array&lt;string&gt; | role names; **effective role = `roles[0]`** — built-in `OWNER`/`ADMIN`/`MEMBER` or a custom `roleDefinition` name |
+| `joined` | object | set when the membership came from an accepted invitation (from v0.15.0): `invitation` (`organization` or `project`), `method` (how the member signed in to accept: a provider's alias, `local`, `token`), `invitedBy` (`users.sub` of the sender; absent for an invitation of the operator console), `at` |
 
 ### `project`
 A workspace inside an organization; the unit cloud resources attach to.
@@ -396,11 +397,12 @@ on lookup, and each invite is `+24h`.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `email` | string FK → `users.email` | invitee; query key |
+| `email` | string FK → `users.email` | invitee, trimmed with ASCII letters in lower case (from v0.15.0); query key of `GET /mine` |
 | `projectId` | string FK → `project` | |
-| `token` | string | lookup token (UUID) |
+| `token` | string | lookup token (UUID): finds the invitation, admits only the invited proven address |
 | `expiresAt` | time | expiry (lazy-purged) |
-| `invitedBy` | string → `users.sub` | who sent it (from v0.9.0): besides a project admin, the one who may list and revoke it. Absent on older rows |
+| `invitedBy` | string → `users.sub` | who sent it (from v0.9.0): besides a project admin, the one who may list and revoke it, and whose right is checked again at accept. Absent on older rows and, from v0.15.0, on an invitation of the operator console |
+| `invitedByOperator` | bool | true for an invitation of the operator console (from v0.15.0): records no sender, not checked again at accept |
 
 ---
 

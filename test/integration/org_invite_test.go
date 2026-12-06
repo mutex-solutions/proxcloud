@@ -92,7 +92,7 @@ func TestOrganizationMembershipIsByInvitation(t *testing.T) {
 
 	t.Run("only the invited verified address accepts", func(t *testing.T) {
 		token := f.inviteToken("known", o)
-		f.want("other", http.MethodPost, "/organization-invites/accept/"+token, "", http.StatusNotFound)
+		f.want("other", http.MethodPost, "/organization-invites/accept/"+token, "", http.StatusForbidden) // another address, masked
 		// An account that claims the address without the identity provider verifying it.
 		mustInsert(t, f.db, "users", user.User{Sub: "claimer", Email: "known@example.invalid"})
 		f.want("claimer", http.MethodPost, "/organization-invites/accept/"+token, "", http.StatusForbidden)

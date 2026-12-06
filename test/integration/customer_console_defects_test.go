@@ -455,14 +455,17 @@ func TestServerUsableWhileTheListShowsItsBuildName(t *testing.T) {
 	})
 }
 
-// A create of a type the Proxmox provider does not offer, sent with no serviceId or an empty one, lands on that
-// provider: the 400 has to say how to reach the service that offers the type (#661).
+// A create of a type the Proxmox provider does not offer, sent with no serviceId, lands on that provider: the 400 has
+// to say how to reach the service that offers the type (#661). An empty serviceId is refused before any provider.
 func TestPVECreateUnsupportedTypeNamesServiceID(t *testing.T) {
 	_, _, call := consoleSite(t, &consolePVE{}, pgdoc.M{})
-	for _, path := range []string{"/cloud", "/cloud?serviceId="} {
+	for path, want := range map[string]string{
+		"/cloud":            "name the service that offers it with serviceId",
+		"/cloud?serviceId=": "serviceId must not be empty",
+	} {
 		code, data := call(path, `{"type":"DATABASE_CLUSTER","data":{"name":"d"}}`)
-		if msg := fmt.Sprint(data["message"]); code != http.StatusBadRequest || !strings.HasSuffix(msg, "name the service that offers it with serviceId") {
-			t.Errorf("%s: %d %q", path, code, msg)
+		if msg := fmt.Sprint(data["message"]); code != http.StatusBadRequest || !strings.HasSuffix(msg, want) {
+			t.Errorf("%s: %d %q, want 400 ending %q", path, code, msg, want)
 		}
 	}
 }

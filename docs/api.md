@@ -516,11 +516,11 @@ Project invitations (`/api/v1/project-invites`, customer realm):
 
 | Call | Who | Answer |
 |---|---|---|
-| `POST /invite` `{email, projectId}` | `project:manage_members` on the project | `202` with the invitation: `id`, `email`, `projectId`, `expiresAt` (24 hours), `mailConfigured`, `inviteUrl` |
+| `POST /invite` `{email, projectId}` | `project:manage_members` on the project; in an organization that requires SSO, also `organization:manage_members` for an address outside its verified domains (`403` otherwise) | `202` with the invitation: `id`, `email` (trimmed, ASCII letters in lower case), `projectId`, `expiresAt` (24 hours), `mailConfigured`, `inviteUrl` |
 | `GET /project/{projectId}` | a project admin sees every pending invitation of the project; another member of the project sees the ones they sent | `{mailConfigured, invites: [...]}`, each invitation as above |
 | `DELETE /project/{projectId}/{inviteId}` | the same rule as the list | `200`; the link stops working and a queued mail is cancelled. An id the caller may not see is a `404`, as an id that does not exist |
 | `GET /mine` | the invitee | the pending invitations of the caller's verified email |
-| `GET /{token}`, `POST /accept/{token}`, `POST /decline/{token}` | the invitee | accept and decline need an account whose email the identity provider has verified as the invited one |
+| `GET /{token}`, `POST /accept/{token}`, `POST /decline/{token}` | the invitee | an account whose email the identity provider has verified as the invited one; otherwise `403` (the invited address masked, `k***@example.com`, when the account holds another one). No such pending invitation: `GET` `{}`, accept `404`, decline `202`. 30 lookups a minute per account, then `429`. Accept is `403` when the sender can no longer send it (the rule of `POST /invite`; not for an invitation of the operator console), and adds the organization and the project membership together or neither |
 
 A caller who is neither a project admin nor a member of the project gets the
 `404` of a project that does not exist on the list and the revoke.
@@ -536,10 +536,12 @@ does not let anyone join: accept matches the caller's verified email to the
 invited one. An invitee can also sign in with the invited address without the
 link; the console then shows the invitation on its start page (`GET /mine`). On
 a site without mail the identity provider cannot send a verification mail
-either, so the operator marks the address as verified in Keycloak
-(Users, the user, "Email verified") for an account that registered itself.
+either: the operator makes the account with the operator console's Create user,
+whose address counts as verified ([auth.md](auth.md), "Accounts made by an operator").
 An invitation made before v0.9.0 has no inviter stored: only a project admin
-sees it.
+sees it. Both kinds of invitation compare addresses in one form (trimmed, ASCII
+letters in lower case, every other byte as it is: no dot or plus rewriting, no
+Unicode case folding); [auth.md](auth.md), "Invitation binding".
 
 Organization invitations (customer realm):
 
@@ -547,10 +549,14 @@ Organization invitations (customer realm):
 |---|---|---|
 | `POST /organizations/{id}/member` `{email, role, projectIds}` | `organization:manage_members`; for a role other than `MEMBER` also `organization:manage_roles` and a role within the caller's own (`OWNER` from an `OWNER` only) | `202` with the invitation: `id`, `email`, `role`, `expiresAt` (7 days), `mailConfigured`, `inviteUrl`. The same answer whether or not an account has the address. `projectIds` omitted: every project of the organization; listed: those, each a project of the organization (`400` otherwise) |
 | `GET /organization-invites/mine` | the invitee | the pending invitations of the caller's verified email: `token`, `organizationId`, `organizationName`, `role`, `expiresAt` |
-| `GET /organization-invites/{token}`, `POST /organization-invites/accept/{token}`, `POST /organization-invites/decline/{token}` | the invitee | accept and decline need an account whose email the identity provider has verified as the invited one. Accept is `403` when the sender can no longer give the role, and keeps the role of someone who is already a member |
+| `GET /organization-invites/{token}`, `POST /organization-invites/accept/{token}`, `POST /organization-invites/decline/{token}` | the invitee | an account whose email the identity provider has verified as the invited one; otherwise `403`, as for project invitations (masked address, `{}` / `404` / `202` when there is none, `429` past 30 lookups a minute). Accept is `403` when the sender can no longer give the role, and keeps the role of someone who is already a member |
 
 A new invitation to the same address replaces the organization's earlier one. Nobody is a
-member before they accept, so the member list shows only people who did. The operator
+member before they accept, so the member list shows only people who did. A member who came in
+by accepting an invitation of either kind carries `joined` in `GET /organizations/{id}/members`:
+`invitation` (`organization` or `project`), `method` (how the account signed in to accept: a
+provider's alias, `local` for its password, `token` for a personal access token), `invitedBy`
+(the sender's `sub`, absent for an invitation of the operator console) and `at`. The operator
 console (`POST /api/v1/admin/organizations/{id}/member`) and the Admin API still add an
 account directly.
 
@@ -710,13 +716,16 @@ of the project.
 
 Functions: `/api/v1/project/{id}/functions` (list, create), `/functions/{fn}` (get, `PATCH`, `DELETE`),
 `/functions/{fn}/deployments`, `/functions/{fn}/rollback` (`{deploymentId, registryAuth?}`),
-`/functions/{fn}/action` (`{action: suspend|resume}`) and `/functions/{fn}/logs?tail=`; reads need
+`/functions/{fn}/action` (`{action: suspend|resume}`), `/functions/{fn}/logs?tail=` and `POST
+/functions/{fn}/token` (mints the caller token of a public endpoint, `{token, tokenSetAt}`, shown once); reads need
 `project:cloud_resource:read`, everything else `project:cloud_resource:manage`. **No sandbox provider can have
 functions switched on in this release** (the gate below cannot hold), so a read answers an empty list and every
 other route but `DELETE` answers `403 functions are not offered here` (`503 functions are not configured` in a
-portal without a function service; `503` for whatever starts usage while the job scheduler is off). The bodies, the statuses, what is refused as not offered (`gpu`, `source`, `exposure: public`,
-`publicRateLimit`, `domains`: `400`), the write-only `secrets` and `registryAuth` (`503` and nothing stored without
-the portal's encryption key), the quota (`429`) and the off states are in
+portal without a function service; `503` for whatever starts usage while the job scheduler is off). The bodies, the statuses, what is refused as not offered (`gpu`, `source`, `domains`: `400`; `exposure: public`
+and `publicRateLimit` where the provider's `config.sandbox.functions.public` block is off or does not name the
+project: `400`), the public endpoint (`exposure`, `auth`, `publicRateLimit`, the mark on the Deployment), a key the
+route does not take and a number written as `0` (`400` both), the
+write-only `secrets` and `registryAuth` (`503` and nothing stored without the portal's encryption key), the quota (`429`) and the off states are in
 [managed-functions.md](managed-functions.md). The operator sets a project's function quota with
 `PUT /api/v1/admin/project/{id}/function-quota` (`{functions, vcpus, ramMb}`, each a non-negative integer and
 optional, at most 10000, 100000 and 1073741824 (`400` above); an empty body removes it; `ADMIN_PROJECT_UPDATE`). It is a document of its own:
@@ -738,7 +747,12 @@ partial, load}`, `204`). They are not for tenants or operators
 ([managed-functions.md](managed-functions.md#the-two-routes-sandbox-proxy-calls)). Only a platform run stores that
 token: `POST /api/v1/admin/service` and `PUT /api/v1/admin/service/{id}` answer `400` to a body whose `secret`
 carries `functionWakeToken`, with any value, and store nothing; an apply started with `rotateFunctionWakeToken`
-replaces it.
+replaces it. The same holds for `functionPublicWakeToken`, the public `sandbox-proxy`'s bearer on both routes,
+which they take for functions served on the public address only (`403` "the function is not public" otherwise,
+also for a report that names another function). A provider save with a `config.sandbox.functions.public` block
+that names `*`, `all` or a blank project, or a negative rate limit or one above 100000 (0 is the default), answers
+`400`, with the block on or off; a save that takes a public endpoint away strips the mark of the functions concerned
+at once.
 
 Cloud service selection: the project cloud routes (`/project/{id}/cloud`, its
 actions and deletes, `quota-usage`, `gpu-capacity`, `public-networks`, the S3
@@ -748,7 +762,13 @@ to is refused with `400 Project is not attached to service <id>` before any
 provider is called. A provider registered after a project was created is not
 attached to it until an operator attaches it (admin project page → Cloud
 services → Attach provider). Without a named service the call goes to the
-project's Proxmox service, else its first attached one.
+project's Proxmox service, else its first attached one. A `serviceId` parameter
+that is sent without a value is not "no named service": it is refused with
+`400 serviceId must not be empty`, a DNS zone's create, delete and actions
+included. Two groups of routes pick their service themselves: the S3 key routes
+still take an empty `serviceId` for none and use the project's object store, and
+the `dns-ownership` routes, which always need a named service, answer
+`404 DNS service not found on this project`.
 
 Opening a project: `POST /api/v1/project/{id}/init` provisions an ENABLED
 project on its services, and enables a DISABLED one nothing holds any more.

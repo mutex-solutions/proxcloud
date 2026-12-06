@@ -23,6 +23,7 @@ type Handler struct {
 	onMemberRemove func(ctx context.Context, orgID, sub string)
 	notifier       Notifier // invitation mail; nil sends none (SetInviteMail)
 	uiBaseURL      string
+	tokens         *httpx.Limiter // invitation token lookups per account
 }
 
 // ProjectMemberAdder propagates a new organization member onto the org's projects.
@@ -33,7 +34,7 @@ type ProjectMemberAdder interface {
 }
 
 func NewHandler(svc *Service, policy *Policy, repo *Repo, users *user.Repo, a *audit.Service) *Handler {
-	return &Handler{svc: svc, policy: policy, repo: repo, users: users, audit: a}
+	return &Handler{svc: svc, policy: policy, repo: repo, users: users, audit: a, tokens: httpx.NewLimiter(InviteLookupsPerMinute)}
 }
 
 // SetProjectMemberAdder wires the project-membership propagation (called from main.go after the
@@ -243,7 +244,7 @@ func (h *Handler) addMember(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, httpx.BadRequest("invalid request body"))
 		return
 	}
-	h.invite(w, r, u, id, inviteEmail(req.Email), req.Role, req.ProjectIDs)
+	h.invite(w, r, u, id, user.NormalEmail(req.Email), req.Role, req.ProjectIDs)
 }
 
 // memberAudit emits an ORGANIZATION member-management event.
@@ -411,7 +412,7 @@ func (h *Handler) getMembers(w http.ResponseWriter, r *http.Request) {
 	}
 	dtos := make([]MemberDto, 0, len(members))
 	for _, m := range members {
-		d := MemberDto{Sub: m.Sub, Role: m.Role()}
+		d := MemberDto{Sub: m.Sub, Role: m.Role(), Joined: m.Joined}
 		if mu, _ := h.users.FindBySub(r.Context(), m.Sub); mu != nil {
 			d.FirstName, d.LastName, d.Email = mu.FirstName, mu.LastName, mu.Email
 		}

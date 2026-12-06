@@ -147,6 +147,7 @@ func run() error {
 
 	// Platform: User repo + the principal resolver (get-or-create by sub).
 	users := user.NewRepo(pg)
+	users.SetCustomerIssuer(cfg.Auth.Main.IssuerURI) // an operator's token makes no customer row
 	go func() {
 		if err := users.EnsureIndexes(ctx); err != nil {
 			log.Warn("ensure user indexes", "err", err)
@@ -648,6 +649,7 @@ func run() error {
 			})
 		ssoH = sso.NewHandler(ssoSvc, orgPolicy, users, cfg.Auth.Main.IssuerURI, adminH.Require)
 		authn.SetGuard(ssoSvc.Guard)
+		inviteH.SetSSORule(ssoSvc.OutsideRequiredSSO)
 		acct.SetProvisioner(ssoSvc)
 		orgH.SetMemberRemovedHook(ssoSvc.OnMemberRemoved)
 		go ssoSvc.Run(ctx)
@@ -725,6 +727,8 @@ func run() error {
 		Proxies: projectH.FunctionProxiesReporting, ProxyWindow: project.FunctionProxyWindow})
 	// A save of the provider that lowers a function's floor dates the idle stop that follows from the save.
 	adminH.SetFunctionFloors(projectH.LowerFunctionFloors)
+	// A save of the provider that takes a public endpoint away strips its mark at once.
+	adminH.SetFunctionMarks(projectH.SyncFunctionMarks)
 	savingsSvc := billing.NewSavingsService(billingRepo)
 	savingsSvc.SetNotifier(mailSvc)
 	if cfg.Mail.SavingsExpiredOutboxEnabled {
