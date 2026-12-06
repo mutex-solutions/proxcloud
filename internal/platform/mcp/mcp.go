@@ -241,15 +241,16 @@ func serve(next http.Handler, w http.ResponseWriter, r *http.Request) {
 	next.ServeHTTP(g, r)
 }
 
-// acceptsGzip reads an Accept-Encoding header: gzip is accepted when it is named without q=0.
+// acceptsGzip reads an Accept-Encoding header: gzip is accepted when it is named without q=0. The weight name is
+// case-insensitive (RFC 9110 12.4.2), so Q=0 refuses it too.
 func acceptsGzip(header string) bool {
 	for _, part := range strings.Split(header, ",") {
 		name, params, _ := strings.Cut(part, ";")
 		if !strings.EqualFold(strings.TrimSpace(name), "gzip") {
 			continue
 		}
-		q, ok := strings.CutPrefix(strings.TrimSpace(params), "q=")
-		if !ok {
+		k, q, ok := strings.Cut(strings.TrimSpace(params), "=")
+		if !ok || !strings.EqualFold(k, "q") {
 			return true
 		}
 		v, err := strconv.ParseFloat(q, 64)

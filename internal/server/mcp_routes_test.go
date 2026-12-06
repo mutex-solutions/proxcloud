@@ -239,9 +239,11 @@ func TestMCPToolListIsCompressedNotTheStream(t *testing.T) {
 			t.Fatalf("%s without gzip: Content-Encoding %q, %d tools, %v", c.protocol, plain.Header.Get("Content-Encoding"),
 				len(answer.Result.Tools), err)
 		}
-		refused := post("gzip;q=0, identity", c.protocol, "tools/list", c.params)
-		if ce := refused.Header.Get("Content-Encoding"); ce != "" || !bytes.Equal(read(refused.Body), want) {
-			t.Errorf("%s with gzip;q=0: Content-Encoding %q or another body", c.protocol, ce)
+		for _, enc := range []string{"gzip;q=0, identity", "gzip;Q=0"} {
+			refused := post(enc, c.protocol, "tools/list", c.params)
+			if ce := refused.Header.Get("Content-Encoding"); ce != "" || !bytes.Equal(read(refused.Body), want) {
+				t.Errorf("%s with %q: Content-Encoding %q or another body", c.protocol, enc, ce)
+			}
 		}
 
 		res := post("br, gzip", c.protocol, "tools/list", c.params)
