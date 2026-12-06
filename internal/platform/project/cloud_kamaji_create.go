@@ -144,7 +144,8 @@ func (h *Handler) kamajiHydrateGroups(ctx context.Context, compute *externalserv
 // worker over its limit. kept is the groups at the count their values hold (the row's `count`). An edit that asks for
 // nothing by the rows and prev, and still holds more than kept, asks for that difference, and the worker rows over
 // kept are taken out of the usage, since they leave: the edit is counted as what the project holds once it has
-// settled (the usage less the cluster's worker rows, plus the new groups), each worker once. An edit to no more than
+// settled (the usage less the cluster's worker rows, plus the new groups), each of the cluster's workers once. The
+// workers another cluster of the project is replacing stay in the usage, as for any create. An edit to no more than
 // kept, than the rows and than prev asks for nothing, over a limit too.
 //
 // The check by the rows and prev runs first, as it was, so what it refuses keeps its answer. The keys it asked nothing

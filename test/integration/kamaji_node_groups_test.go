@@ -342,6 +342,20 @@ func TestNodeGroupEditQuotaCountsFromTheWorkerRows(t *testing.T) {
 			seed: workers(4), row: cluster(3, 4), quota: map[string]any{"servers": 3, "vcpus": 10}, to: 4, flavor: "g", wantLimit: "vcpus"},
 		{name: "and one refused for memory, for memory: 8192 in use and 8192 more, limit 9000",
 			seed: workers(4), row: cluster(3, 4), quota: map[string]any{"servers": 3, "ramMb": 9000}, to: 4, flavor: "g", wantLimit: "ramMb"},
+		// Only this cluster's workers leave the usage. The one more worker another cluster of the project is replacing
+		// stays in it, as for any create: the edit is refused while that worker exists, though the project ends at 7.
+		{name: "another cluster's replacement stays in the usage: both clusters 3 + 1 replacing, the edit of the first to 4 is refused at a limit of 7",
+			seed: func(p string) {
+				seedWorkers(t, rows, p, "pc-c-1-w", 100, 4, 30)
+				seedWorkers(t, rows, p, "pc-c-2-w", 200, 4, 30)
+			},
+			row: cluster(3, 4), quota: map[string]any{"servers": 7}, to: 4, wantLimit: "servers"},
+		{name: "and passes once the other cluster has its 3 workers again",
+			seed: func(p string) {
+				seedWorkers(t, rows, p, "pc-c-1-w", 100, 4, 30)
+				seedWorkers(t, rows, p, "pc-c-2-w", 200, 3, 30)
+			},
+			row: cluster(3, 4), quota: map[string]any{"servers": 7}, to: 4},
 		// Not changed, and not right in every case: the workers a removed node group left behind count as the cluster's.
 		// These rows are two states that this check cannot tell apart. One: the cluster's row is older than a scale-down
 		// of w to 1, and the four others are leftovers that stand in for the workers that are gone. The other: the row is
