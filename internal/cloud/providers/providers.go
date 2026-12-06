@@ -9,6 +9,8 @@ package providers
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"maps"
 	"slices"
 	"time"
@@ -127,9 +129,25 @@ func Reconcile(ctx context.Context, p Provider, repo *cloud.Repo, serviceID stri
 	if err != nil {
 		return st, err
 	}
+	// own is the project a ProjectScoped provider syncs for. Its sync writes rows of that project only: an id the list
+	// shares with a row of another project (on Proxmox a freed VM number goes to the next VM of any project) is left as
+	// it is, compared on the read and again on the row each write finds in its transaction.
+	own := ""
+	if ps, ok := p.(ProjectScoped); ok {
+		own = ps.ProjectID()
+	}
+	held := func(err error) error {
+		var h *cloud.ExternalIDHeldError
+		if !errors.As(err, &h) {
+			return err
+		}
+		slog.Warn("sync: the id is held by a row of another project, nothing is written", "service", serviceID, "type", p.Type(),
+			"externalId", h.ExternalID, "project", own, "heldBy", h.ProjectID, "row", h.RowID)
+		return nil
+	}
 	scopeRows := func() ([]cloud.CloudResource, error) {
-		if ps, ok := p.(ProjectScoped); ok && ps.ProjectID() != "" {
-			return repo.FindByServiceProjectAndType(ctx, serviceID, ps.ProjectID(), p.Type())
+		if own != "" {
+			return repo.FindByServiceProjectAndType(ctx, serviceID, own, p.Type())
 		}
 		return repo.FindByServiceAndType(ctx, serviceID, p.Type())
 	}
@@ -168,8 +186,12 @@ func Reconcile(ctx context.Context, p Provider, repo *cloud.Repo, serviceID stri
 			}
 			return repo.UpdateIfUnchanged(ctx, &proof, next)
 		}
-		saved, err := repo.Update(ctx, next)
-		return saved != nil, err
+		write := repo.Update
+		if own != "" {
+			write = repo.UpdateOwn
+		}
+		saved, err := write(ctx, next)
+		return saved != nil, held(err)
 	}
 	renamedSinceList := func(cr *cloud.CloudResource) bool {
 		return cr.ExternalIDSince != nil && cr.ExternalIDSince.After(listedAt)
@@ -200,8 +222,12 @@ func Reconcile(ctx context.Context, p Provider, repo *cloud.Repo, serviceID stri
 			}
 			return nil
 		}
-		if _, err := repo.Upsert(ctx, r, merge); err != nil {
-			return err
+		upsert := repo.Upsert
+		if own != "" {
+			upsert = repo.UpsertOwn
+		}
+		if _, err := upsert(ctx, r, merge); err != nil {
+			return held(err)
 		}
 		st.Created++
 		return nil
@@ -234,6 +260,10 @@ func Reconcile(ctx context.Context, p Provider, repo *cloud.Repo, serviceID stri
 				continue
 			}
 			pending = append(pending, r)
+			continue
+		}
+		if own != "" && cached.ProjectID != own {
+			_ = held(&cloud.ExternalIDHeldError{ExternalID: r.ExternalID, ProjectID: cached.ProjectID, RowID: cached.ID})
 			continue
 		}
 		if rp, ok := p.(Replaceable); ok && rp.Superseded(cached, &r) {

@@ -169,6 +169,17 @@ func (r *Repo) upsert(ctx context.Context, res *CloudResource, merge func(cached
 // (nil,nil) when no doc matches or a newer doc already exists (the OCC guard rejected the
 // write) so the caller can fall back to re-reading the latest.
 func (r *Repo) Update(ctx context.Context, res *CloudResource) (*CloudResource, error) {
+	return r.update(ctx, res, false)
+}
+
+// UpdateOwn is Update for a writer that may only write rows of res.ProjectID (a project's sync). The project is
+// compared on the row found for update, as UpsertOwn does: a row of another project gives ExternalIDHeldError and is
+// not written.
+func (r *Repo) UpdateOwn(ctx context.Context, res *CloudResource) (*CloudResource, error) {
+	return r.update(ctx, res, true)
+}
+
+func (r *Repo) update(ctx context.Context, res *CloudResource, own bool) (*CloudResource, error) {
 	if err := r.ensure(ctx); err != nil {
 		return nil, err
 	}
@@ -178,6 +189,9 @@ func (r *Repo) Update(ctx context.Context, res *CloudResource) (*CloudResource, 
 		id, found, err := r.resources.FindOneForUpdate(tc, matchByServiceExternal(res), &cur)
 		if err != nil || !found {
 			return err
+		}
+		if own && res.ProjectID != "" && cur.ProjectID != res.ProjectID {
+			return &ExternalIDHeldError{ExternalID: res.ExternalID, ProjectID: cur.ProjectID, RowID: id}
 		}
 		// OCC guard: proceed only when stored updatedAt ≤ incoming. An incoming write without a
 		// timestamp is rejected. A stored row without one is older than any read: rejecting it
@@ -209,7 +223,7 @@ func externalIDLock(serviceID, externalID string) string {
 	return "cloudResource:" + serviceID + ":" + externalID
 }
 
-// ExternalIDHeldError: ChangeExternalID or UpsertOwn found the id on a row of another project and changed nothing.
+// ExternalIDHeldError: ChangeExternalID, UpsertOwn or UpdateOwn found the id on a row of another project and changed nothing.
 // Its text names neither that project nor its row: the fields are for the operator's log, not for an answer.
 type ExternalIDHeldError struct{ ExternalID, ProjectID, RowID string }
 

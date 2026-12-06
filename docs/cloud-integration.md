@@ -982,7 +982,12 @@ Key behaviors, all in `providers/providers.go` + `cloud/repo.go`:
   cached resources of this `(serviceId, projectId, type)` and archives any not
   present in the live list. Scoping to `projectId` (via `ProjectScoped`) means
   one project's sync can never delete another project's cached resources that
-  share a `serviceId`. A VM that leaves the pool is archived the same way.
+  share a `serviceId`. A VM that leaves the pool is archived the same way. Nor does
+  it write one: a listed id that a row of another project holds (on Proxmox a freed
+  VM number goes to the next VM of any project) is left as it is, with the warning
+  `the id is held by a row of another project`. The update and the insert compare
+  the project again on the row they find in their transaction (`UpdateOwn`,
+  `UpsertOwn`), so a row committed meanwhile is left too.
 - **Recreate guard** (`WasUserDeletedAfter`) — if the newest archive record for
   `(serviceId, externalId)` was deleted **after** this sync's snapshot time, the
   resource is *not* re-inserted from a stale read.
