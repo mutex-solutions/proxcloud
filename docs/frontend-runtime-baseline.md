@@ -51,9 +51,15 @@ and a newline in the runtime values: `config.js` must read back as the same
 strings, and the generated headers must hold `nosniff`, `X-Frame-Options: DENY`
 and a Content-Security-Policy whose `script-src` allows no inline script or
 `eval`. The installer workflow runs it using its existing Python/PyYAML
-environment. It is not a Docker or browser execution: the image's own busybox
-shell and its nginx serving those files are what `web/test-public-file-modes.sh`
-checks, against built images and outside CI.
+environment. One part needs Docker (`ConsoleRoutesTests`; skipped outside CI on a
+machine without it): `web/nginx.conf` is served by the nginx of the runtime
+stage's base image over three stand-in files, `nginx -t` must pass, and a table
+of paths must answer as a console should: `404` for `/mcp` and everything under
+`/.well-known/` (they belong to the API and the identity provider), the page for
+the app's own routes and deep links, and files as before. It is not an execution
+of a built image or of a browser: the image's own busybox shell and its nginx
+serving the built files are what `web/test-public-file-modes.sh` checks, against
+built images and outside CI.
 
 Before merge, record independently reviewed source identity and all repository
 local gates with actual Node 24.22.2 and Vite 8.1.6 bytes. Cached Node 22 builds do

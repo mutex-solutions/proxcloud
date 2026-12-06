@@ -34,6 +34,7 @@ package project
 // cloud_function_scale.go; what the portal knows of the proxy's replicas is in cloud_function_proxies.go.
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/base64"
@@ -44,6 +45,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -462,6 +464,11 @@ func (c *fnCaller) env(env map[string]string) map[string]string {
 }
 
 func (c *fnCaller) view(fn *functionDoc, ready int) functionView {
+	if fn.Suspended && fn.Instances == 0 {
+		// Stopped on record: the cluster still counts its instances ready while they stop. A suspend that failed
+		// before the stop keeps its count on record, and an instance that runs and is billed is shown.
+		ready = 0
+	}
 	v := functionView{
 		ID: fn.ID, Spec: fn.Spec, Host: fn.Host, URL: "https://" + fn.Host,
 		Status: functionStatus(fn, ready), Instances: ready, Suspended: fn.Suspended, LastError: fn.LastError,
@@ -681,6 +688,62 @@ func sameSnapshot(a, b function.Snapshot) bool {
 // and the body is where secrets and registry passwords are sent.
 var errBadFunctionBody = httpx.BadRequest("invalid request body")
 
+// badFunctionBody is errBadFunctionBody, or what can be said without quoting anything of the body: that it is empty,
+// or which of the route's own fields holds a value of the wrong type, in the route's spelling of it.
+func badFunctionBody(body []byte, err error) error {
+	var typ *json.UnmarshalTypeError
+	switch {
+	case len(bytes.TrimSpace(body)) == 0:
+		return httpx.BadRequest("the request body is empty: send a JSON object")
+	case errors.As(err, &typ):
+		for seg := range strings.SplitSeq(typ.Field, ".") {
+			if slices.Contains(pathEmbeds, seg) {
+				continue
+			}
+			// The key as the caller wrote it on Go 1.27, in any case. Past it the path is an env or secret name.
+			if i := slices.IndexFunc(bodyKeys, func(key string) bool { return strings.EqualFold(key, seg) }); i >= 0 {
+				return httpx.BadRequest(bodyKeys[i] + ": invalid value")
+			}
+			break
+		}
+	}
+	return errBadFunctionBody
+}
+
+// jsonKeys are the keys a struct type is decoded from, those of its embedded structs included.
+func jsonKeys(typ reflect.Type) (keys []string) {
+	for i := range typ.NumField() {
+		f := typ.Field(i)
+		if key, _, _ := strings.Cut(f.Tag.Get("json"), ","); f.Anonymous {
+			keys = append(keys, jsonKeys(f.Type)...)
+		} else if key != "-" {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+// embeddedNames are the names of the structs a struct type embeds, at any depth.
+func embeddedNames(typ reflect.Type) (names []string) {
+	for i := range typ.NumField() {
+		if f := typ.Field(i); f.Anonymous {
+			names = append(append(names, f.Name), embeddedNames(f.Type)...)
+		}
+	}
+	return names
+}
+
+// bodyKeys are the keys the function bodies are decoded from: those of function.Spec (registryAuth among them),
+// secrets, and a rollback's deploymentId. pathEmbeds are the names of embedded structs that Go 1.26's decoder puts at
+// the start of a type error's path, before the key.
+//
+// ponytail: read off a stand-in struct{ function.Spec }, the handlers' request structs being anonymous: a struct one
+// of them embeds later is not followed and gets the fixed words on Go 1.26.
+var (
+	bodyKeys   = append(jsonKeys(reflect.TypeFor[function.Spec]()), "secrets", "deploymentId")
+	pathEmbeds = embeddedNames(reflect.TypeFor[struct{ function.Spec }]())
+)
+
 // maxFunctionBody caps a function request: env and secrets (128 KiB each at most), a registry password, the rest.
 const maxFunctionBody = 1 << 20
 
@@ -787,7 +850,7 @@ func (h *Handler) functionCreate(w http.ResponseWriter, r *http.Request) {
 	var given map[string]json.RawMessage
 	body, _ := io.ReadAll(io.LimitReader(r.Body, maxFunctionBody))
 	if err := errors.Join(json.Unmarshal(body, &given), json.Unmarshal(body, &req)); err != nil {
-		h.fail(w, errBadFunctionBody)
+		h.fail(w, badFunctionBody(body, err))
 		return
 	}
 	if err := notOffered(given); err != nil {
@@ -936,7 +999,7 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(io.LimitReader(r.Body, maxFunctionBody))
 	var given map[string]json.RawMessage
 	if err := json.Unmarshal(body, &given); err != nil {
-		h.fail(w, errBadFunctionBody)
+		h.fail(w, badFunctionBody(body, err))
 		return
 	}
 	if err := notOffered(given); err != nil {
@@ -962,7 +1025,7 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 		RegistryAuth *registryAuthReq   `json:"registryAuth"`
 	}
 	if err := errors.Join(json.Unmarshal(body, &spec), json.Unmarshal(body, &req)); err != nil {
-		h.fail(w, errBadFunctionBody)
+		h.fail(w, badFunctionBody(body, err))
 		return
 	}
 	spec.SecretNames, spec.SecretsVersion = fn.SecretNames, fn.SecretsVersion // never what the body says
@@ -1226,7 +1289,7 @@ func (h *Handler) functionRollback(w http.ResponseWriter, r *http.Request) {
 	var given map[string]json.RawMessage
 	// Not ignored: a registryAuth that cannot be read must not pass for null.
 	if err := errors.Join(json.Unmarshal(body, &given), json.Unmarshal(body, &req)); err != nil {
-		h.fail(w, errBadFunctionBody)
+		h.fail(w, badFunctionBody(body, err))
 		return
 	}
 	var dep functionDeployment

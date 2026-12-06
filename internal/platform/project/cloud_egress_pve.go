@@ -163,6 +163,16 @@ func (h *Handler) forgetEgress(ctx context.Context, serviceID, serverID string) 
 	}
 }
 
+// forgetStaleEgress drops a record still sitting on a vmid PVE just handed out to a new server. The vmid was free when
+// the create started, so a record written before that is an earlier VM's (a create that died after writing it, or
+// whose VM was left) and the new server's row would read deny from it. The create's own record is younger and stays.
+func (h *Handler) forgetStaleEgress(ctx context.Context, serviceID, serverID string, started time.Time) {
+	filter := pgdoc.M{"_id": egressID(serviceID, serverID), "at": pgdoc.M{"$lt": started}}
+	if _, err := egressStore(h.cloud.DB()).DeleteMany(ctx, filter); err != nil {
+		slog.Error("pve create: drop the outbound policy record of an earlier VM", "service", serviceID, "server", serverID, "err", err)
+	}
+}
+
 // stampServerEgress puts egressPolicy (what was asked) and, on a filtered server, egressEnforced (whether the last
 // read found it so) on server rows about to be answered. Never stored. A failed read stamps nothing.
 func (h *Handler) stampServerEgress(ctx context.Context, projectID string, rows []*cloud.CloudResource) {
@@ -227,7 +237,7 @@ func (h *Handler) sgEgressNote(ctx context.Context, ps *pve.Service, es *externa
 // with a record is read, and one that does not read as filtered (a restore of a backup taken before the flip, a hand
 // edit) gets egressEnforced false, one audit row, and the tighter state written back in the same pass: the platform's
 // rules, then policy_out DROP. A changed resolver rewrites the DNS rule, with an audit row. A server without a record
-// is never read or written, and a server that cannot be read is left as it is.
+// is never read or written, and a server that cannot be read, or whose create has not finished, is left as it is.
 func ReconcileServerEgress(ctx context.Context, db *pgdoc.DB, a *audit.Service, ps *pve.Service, serviceID, projectID string, now time.Time) error {
 	recs, err := egressRecords(ctx, db, serviceID, projectID)
 	if err != nil {
@@ -257,6 +267,9 @@ func reconcileOneEgress(ctx context.Context, db *pgdoc.DB, a *audit.Service, ps 
 	}
 	vm, err := ps.ResolveVM(ctx, rec.ProjectID, rec.ServerID)
 	switch {
+	// Tested first: ErrBuilding wraps ErrNotInProject, and a create writes its record before its build gets its name.
+	case errors.Is(err, pve.ErrBuilding):
+		return nil
 	case errors.Is(err, pve.ErrNotInProject): // another project's pool holds the vmid: this server is gone
 		_, err = store.DeleteByID(ctx, rec.ID)
 		return err

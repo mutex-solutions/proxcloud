@@ -295,6 +295,8 @@ Privileges: `Sys.Audit Sys.AccessNetwork Pool.Allocate Pool.Audit VM.Allocate VM
 
 `VM.Console` is for image-builder: Packer types the Ubuntu installer's boot command over the VM's console.
 
+On Proxmox VE 8.x the image role needs `VM.Monitor` instead of `VM.GuestAgent.Audit`: 8.x checks `VM.Monitor` for the smoke test's guest-agent read, and `VM.GuestAgent.Audit` exists only from 9.0.
+
 There is no ACL on `/vms`, so the token holds `VM.Config.*` only on VMs already in the pool. `build.py` therefore creates a VM empty, with just `pool`, and configures it in a second call.
 
 ## Portal token script

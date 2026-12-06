@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -148,6 +149,21 @@ func TestAdminOperatorCheckTools(t *testing.T) {
 			if d.name == name && !toolAnnotations(d).ReadOnlyHint {
 				t.Errorf("%s: a check that stores nothing must be annotated read-only", name)
 			}
+		}
+	}
+}
+
+// Both tools reach the delete of the MachineDeployments a cluster's values no longer render, so both delete workers:
+// a node group edit those of a group it leaves out, an upgrade those on a node the new image is not on and those an
+// earlier removal left. An agent must not run either as a harmless write.
+func TestKubernetesToolsThatDeleteWorkersAreDestructive(t *testing.T) {
+	for _, name := range []string{"set_kubernetes_node_groups", "upgrade_kubernetes_cluster"} {
+		i := slices.IndexFunc(clientTools, func(d toolDef) bool { return d.name == name })
+		if i < 0 {
+			t.Fatalf("%s: no such tool", name)
+		}
+		if h := toolAnnotations(clientTools[i]).DestructiveHint; h == nil || !*h {
+			t.Errorf("%s is annotated non-destructive, and it deletes workers", name)
 		}
 	}
 }

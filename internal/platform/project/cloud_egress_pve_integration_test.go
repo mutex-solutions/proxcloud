@@ -76,3 +76,62 @@ func TestServerEgressRecordAndStamp(t *testing.T) {
 		t.Fatal("a pass with a stale list brought the record back")
 	}
 }
+
+// A vmid Proxmox hands out again can still carry the record of a create that died after writing it and whose cleanup
+// never ran. The create that gets the vmid forgets a record older than itself before it answers, so a server created
+// with allow reads allow at once; the record a deny create wrote during its own build is younger and stays.
+func TestServerCreateForgetsAStaleEgressRecord(t *testing.T) {
+	ctx := context.Background()
+	pgc, err := tcpostgres.Run(ctx, "postgres:17-alpine", tcpostgres.WithDatabase("egress"), tcpostgres.WithUsername("u"), tcpostgres.WithPassword("p"), tcpostgres.BasicWaitStrategies())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = testcontainers.TerminateContainer(pgc) })
+	dsn, _ := pgc.ConnectionString(ctx, "sslmode=disable")
+	db, err := pgdoc.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close(ctx) })
+	h := &Handler{cloud: cloud.NewRepo(db)}
+	es, proj := &externalservice.ExternalService{ID: "pve"}, &Project{ID: "p1"}
+	read := func(vmid string) [2]any {
+		row := &cloud.CloudResource{ServiceID: "pve", ExternalID: vmid, Type: cloud.TypeServer, Data: map[string]any{"server": map[string]any{}}}
+		h.stampServerEgress(ctx, "p1", []*cloud.CloudResource{row})
+		srv := row.Data["server"].(map[string]any)
+		return [2]any{srv["egressPolicy"], srv["egressEnforced"]}
+	}
+
+	// What two creates that died an hour ago left on the vmids 101 and 102.
+	old := time.Now().UTC().Add(-time.Hour)
+	for _, vmid := range []string{"101", "102"} {
+		id := "pve/" + vmid
+		if err := egressStore(db).Upsert(ctx, id, &serverEgress{ID: id, ServiceID: "pve", ProjectID: "p1", ServerID: vmid,
+			VMUUID: "uuid-dead", By: "alice", At: old, Enforced: true, CheckedAt: &old}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	started := time.Now().UTC()
+
+	// 101 goes to a server created with allow, which writes no record.
+	h.forgetStaleEgress(ctx, "pve", "101", started)
+	if got := read("101"); got != [2]any{"allow", nil} {
+		t.Fatalf("a server created with allow on a vmid with a dead create's record reads %v, want allow", got)
+	}
+	var rec serverEgress
+	if found, _ := egressStore(db).Get(ctx, "pve/101", &rec); found {
+		t.Fatal("the record of a dead create outlived the create that took its vmid")
+	}
+
+	// 102 goes to a server created with deny: its create wrote its own record over the old one during the build.
+	if err := h.egressCreateStep(es, proj, &user.User{Sub: "bob"})(ctx, 102, "uuid-new"); err != nil {
+		t.Fatal(err)
+	}
+	h.forgetStaleEgress(ctx, "pve", "102", started)
+	if found, err := egressStore(db).Get(ctx, "pve/102", &rec); err != nil || !found || rec.VMUUID != "uuid-new" || rec.By != "bob" {
+		t.Fatalf("the record a deny create wrote for itself: %v %v %+v", found, err, rec)
+	}
+	if got := read("102"); got != [2]any{"deny", true} {
+		t.Fatalf("a server created with deny reads %v, want deny and enforced", got)
+	}
+}

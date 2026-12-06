@@ -1197,6 +1197,24 @@ func TestFinalizeReapsDatabaseSecrets(t *testing.T) {
 	}
 }
 
+// The settings of mysql and mariadb that are read as a fraction of a second are offered as "float" too.
+func TestFractionalSecondsAreOfferedAsFloat(t *testing.T) {
+	for _, c := range []struct{ engine, name, fraction string }{
+		{EngineMySQL, "long_query_time", "0.5"},
+		{EngineMariaDB, "long_query_time", "0.5"},
+		{EngineMariaDB, "max_statement_time", "0.25"},
+	} {
+		if err := ValidateParameters(c.engine, map[string]string{c.name: c.fraction}); err != nil {
+			t.Errorf("%s %s=%s rejected: %v", c.engine, c.name, c.fraction, err)
+		}
+		for _, p := range ParamsFor(c.engine) {
+			if p.Name == c.name && p.Kind != "float" {
+				t.Errorf("%s %s is offered as %q, want float", c.engine, c.name, p.Kind)
+			}
+		}
+	}
+}
+
 func TestValidateParameters(t *testing.T) {
 	if err := ValidateParameters(EnginePostgreSQL, map[string]string{"max_connections": "200", "shared_buffers": "1GB"}); err != nil {
 		t.Fatalf("valid set rejected: %v", err)
@@ -1206,9 +1224,20 @@ func TestValidateParameters(t *testing.T) {
 		"out of range":                 {"max_connections": "1"},
 		"injection":                    {"work_mem": "4MB\n[mysqld]\nlog_bin=OFF"},
 		"not a size":                   {"shared_buffers": "lots"},
+		"not a fraction":               {"random_page_cost": "fast"},
+		"fraction out of range":        {"autovacuum_vacuum_scale_factor": "1.5"},
 	} {
 		if err := ValidateParameters(EnginePostgreSQL, params); err == nil {
 			t.Errorf("%s: expected rejection", name)
+		}
+	}
+	// The two fractional settings are offered as "float", so a client that types by kind sends 1.1 and not 1.
+	if err := ValidateParameters(EnginePostgreSQL, map[string]string{"random_page_cost": "1.1", "autovacuum_vacuum_scale_factor": "0.05"}); err != nil {
+		t.Fatalf("fractions rejected: %v", err)
+	}
+	for _, p := range ParamsFor(EnginePostgreSQL) {
+		if (p.Name == "random_page_cost" || p.Name == "autovacuum_vacuum_scale_factor") && p.Kind != "float" {
+			t.Errorf("%s is offered as %q, want float", p.Name, p.Kind)
 		}
 	}
 	if err := ValidateParameters(EngineFerretDB, map[string]string{"max_connections": "200"}); err == nil {

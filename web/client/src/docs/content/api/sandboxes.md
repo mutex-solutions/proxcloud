@@ -100,7 +100,7 @@ There is **no build-cancel endpoint**. The Cancel buttons close dialogs only, an
 
 ## Existing runtime cloud API
 
-Managed saved lifecycle is currently held: pause/resume/paused CONNECT/wake/fork and AutoPause/AutoResume promises return a fixed 403 before lifecycle effects. The native paused list exposes `resumeAvailable:false` and a fixed `resumeUnavailableReason`, never raw saved CRs or tokens. Explicit discard retains its existing active-lease/uncertainty fences; refusal does not rearm the original source deadline. Capture/export remains separate (`snapshotCaptureEnabled`).
+Managed saved lifecycle is currently held: pause/resume/paused CONNECT/wake/fork and AutoPause/AutoResume promises return a fixed 403 before lifecycle effects (a location that stores no snapshots answers 400 for `autoPause` first). The native paused list exposes `resumeAvailable:false` and a fixed `resumeUnavailableReason`, never raw saved CRs or tokens. Explicit discard retains its existing active-lease/uncertainty fences; refusal does not rearm the original source deadline. Capture/export remains separate (`snapshotCaptureEnabled`).
 
 Runtime sandboxes remain ordinary `SANDBOX` cloud resources under `/project/{pid}`. Existing resource listing, creation, cloud deletion and action requests (`EXEC`, `GET_LOGS`, `SET_TIMEOUT`, `SET_NETWORK`) retain their own location, E2B, GPU and egress guards. Template controls do not replace or relax those gates. Use your deployment's API reference for the wider cloud-resource API and the [E2B API](/docs/api/e2b) for SDK access tokens and lifecycle operations.
 

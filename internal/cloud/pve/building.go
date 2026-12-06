@@ -9,11 +9,14 @@ package pve
 //
 // A clone is therefore made under a build name, "pc-build-<unix>-<nonce>", and gets the name the tenant chose in the
 // create's last config write before the start. The clone call itself sets the name, so no moment exists in which the
-// clone is in the pool without it, and /cluster/resources shows it: nothing has to read a config to know. (The
-// clone call takes no tags, and a clone copies its source's, so a tag could not say it for the first minutes.) While
-// a VM has a build name it is nobody's server: the sync lists no SERVER or VOLUME row for it, ResolveVM refuses it,
-// and RemoveStaleBuilds destroys it once it is older than any create can be. The name also says whose it is and how
-// old: the nonce tells this create's clone from a VM that took the same vmid, the time needs no clock of PVE's.
+// clone is in the pool without it, and /cluster/resources shows it: the sync and the sweep need no config read to
+// know. (The clone call takes no tags, and a clone copies its source's, so a tag could not say it for the first
+// minutes.) While a VM has a build name it is nobody's server: the sync lists no SERVER or VOLUME row for it,
+// ResolveVM refuses it, and RemoveStaleBuilds destroys it once it is older than any create can be. The name also says
+// whose it is and how old: the nonce tells this create's clone from a VM that took the same vmid, the time needs no
+// clock of PVE's. /cluster/resources keeps the build name for seconds after the rename (PVE refreshes it with its
+// status broadcast), so ResolveVM goes by the name the node reports, and by the list's only when the node cannot be
+// asked or gives no name.
 //
 // CreateImage and a rebuild's donor use the same idea under imageBuildPrefix. A donor's name carries its time as well
 // ("pc-img-build-rebuild-<unix>-<server>"), so RemoveStaleBuilds also takes a donor a rebuild could not destroy.

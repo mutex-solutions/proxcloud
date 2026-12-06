@@ -113,8 +113,8 @@ func TestWriteRateLimit(t *testing.T) {
 		}
 	}
 	w := post("alice")
-	if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != "1" {
-		t.Fatalf("the request past the burst: %d, Retry-After %q", w.Code, w.Header().Get("Retry-After"))
+	if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != "1" || !strings.Contains(w.Body.String(), "try again in 1 s") {
+		t.Fatalf("the request past the burst: %d, Retry-After %q, %s", w.Code, w.Header().Get("Retry-After"), w.Body)
 	}
 	if w := post("bob"); w.Code != 200 {
 		t.Fatalf("another principal shares the bucket: %d", w.Code)
@@ -149,5 +149,49 @@ func TestWriteRateLimit(t *testing.T) {
 	post("carol")
 	if n := len(l.buckets); n != 1 {
 		t.Fatalf("%d buckets kept after an hour, want carol's", n)
+	}
+}
+
+// A call of the MCP endpoint is no write of its own: the tool call it carries goes through the router again and is
+// counted there as the request it is. The resource list is a POST that is a read for its caller. Neither takes a
+// token; a write still does, and its 429 names the seconds.
+func TestMCPCallsAreNotCountedAsWrites(t *testing.T) {
+	now := time.Unix(1764554400, 0)
+	l := newWriteLimiter(60, 1) // one a second, one at once
+	l.now = func() time.Time { return now }
+	h := writeRateLimit(l)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	do := func(method, target string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, as("alice", httptest.NewRequest(method, target, nil)))
+		return w
+	}
+	for _, target := range []string{"/mcp", "/mcp", "/mcp/", "/api/v1/project/p1/resource?type=SERVER", "/api/v1/project/p1/resource"} {
+		if w := do("POST", target); w.Code != 200 {
+			t.Fatalf("POST %s took a token of the write limit: %d %s", target, w.Code, w.Body)
+		}
+	}
+	if w := do("POST", "/api/v1/project/p1/cloud"); w.Code != 200 {
+		t.Fatalf("the first write: %d %s", w.Code, w.Body)
+	}
+	w := do("POST", "/api/v1/project/p1/cloud")
+	if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != "1" || !strings.Contains(w.Body.String(), "try again in 1 s") {
+		t.Fatalf("the second write: %d, Retry-After %q, %s", w.Code, w.Header().Get("Retry-After"), w.Body)
+	}
+	// Those two routes and nothing that looks like them. The last two are spelled with an escape: the router
+	// matches the path as it was sent, so they are not the list or the MCP endpoint there either.
+	for _, c := range [][2]string{
+		{"POST", "/mcpx"},
+		{"POST", "/api/v1/mcp"},
+		{"POST", "/api/v1/project/p1/resource/r1"},
+		{"POST", "/api/v1/project/p1/cloud/r1/resource"},
+		{"POST", "/admin-api/v1/project/p1/resource"},
+		{"PUT", "/api/v1/project/p1/resource"},
+		{"DELETE", "/api/v1/project/p1/resource"},
+		{"POST", "/api/v1/project/p1/resourc%65"},
+		{"POST", "/%6Dcp"},
+	} {
+		if w := do(c[0], c[1]); w.Code != http.StatusTooManyRequests {
+			t.Errorf("%s %s was not counted as a write: %d", c[0], c[1], w.Code)
+		}
 	}
 }
