@@ -1,4 +1,4 @@
-## 2026-12-07: PR #750 a load balancer's appliance takes no DHCP (no new element)
+## 2026-12-07: PR #751 a load balancer's appliance takes no DHCP (no new element)
 
 **What changed**
 - VM firewall (C4.2, `internal/cloud/pve/firewallsvc.go`, `SecureVM`): behaviour change. A VM with a tag
