@@ -47,7 +47,8 @@ const (
 )
 
 // sessionIdle closes a client's session after that long without a request (a request in progress pauses it); the
-// client then gets 404 for that session id and starts a new one. Without it every session stayed for the sandbox's life.
+// client then gets 404 for that session id and must start a new one. Without it every session stayed for the sandbox's
+// life.
 var sessionIdle = time.Hour
 
 // binPath holds the servers baked into the template image (deploy/templates/mcp-gateway) and the Node they run on,
@@ -574,6 +575,7 @@ func connect(ctx context.Context, srv *mcp.Server, u upstream) error {
 	n := 0
 	for tool, err := range cs.Tools(ctx, nil) {
 		if err != nil {
+			go func() { _ = cs.Close() }() // stopped in the background, as for initialize
 			return err
 		}
 		up := tool.Name

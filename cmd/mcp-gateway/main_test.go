@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -87,6 +88,46 @@ func TestHungUpstreamEndsWithinTheBound(t *testing.T) {
 	lt, err := cs.ListTools(context.Background(), nil)
 	if err != nil || len(lt.Tools) != 1 || lt.Tools[0].Name != "good-echo" {
 		t.Fatalf("tools: %v %v", lt, err)
+	}
+}
+
+// TestHungListingClosesSession: a server that answers initialize but not tools/list fails within the bound, and the
+// gateway closes its session (DELETE) instead of keeping it for the sandbox's life.
+func TestHungListingClosesSession(t *testing.T) {
+	up := mcp.NewServer(&mcp.Implementation{Name: "up"}, nil)
+	release := make(chan struct{})
+	up.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if method == "tools/list" {
+				select {
+				case <-ctx.Done():
+				case <-release:
+				}
+			}
+			return next(ctx, method, req)
+		}
+	})
+	upH := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return up }, nil)
+	deleted := make(chan struct{})
+	var once sync.Once
+	upSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			once.Do(func() { close(deleted) })
+		}
+		upH.ServeHTTP(w, r)
+	}))
+	defer func() { close(release); upSrv.CloseClientConnections(); upSrv.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	err := connectAll(ctx, mcp.NewServer(&mcp.Implementation{Name: "gw"}, nil),
+		[]upstream{{prefix: "halfr", e: entry{URL: upSrv.URL}}})
+	if err == nil || !strings.Contains(err.Error(), "halfr: ") {
+		t.Fatalf("error: %v", err)
+	}
+	select {
+	case <-deleted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the upstream session is still open 2 s after the listing failed")
 	}
 }
 
