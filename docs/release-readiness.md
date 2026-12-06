@@ -356,9 +356,8 @@ are not evidence of publication or installation. The releases `v0.5.1`, `v0.5.2`
    deferred. Intentional safety holds stay in place.
 7. Confirm the exact-commit `security-scan` gate passed. Fixable HIGH/CRITICAL
    findings block; findings without an upstream fix are tracked (not blocking)
-   until 2027-03-12 ([review of 2026-11-15](security-unfixed-review.md)); both
-   owner VEX entries (pip's SBOM setuptools; npm's own bundled `tar` in the
-   templates and the controlled base, #611) expire on 2026-12-31; raw upstream
+   until 2027-03-12 ([review of 2026-11-15](security-unfixed-review.md)); the one
+   owner VEX entry (pip's SBOM setuptools) expires on 2026-12-31; raw upstream
    bases are report-only; the GPU/CUDA
    template is not scanned. The default `python` template is a public image pinned
    as is and scanned only as the report-only base `external-python`, so its findings
