@@ -69,7 +69,7 @@ Since the volume is an `emptyDir`, the copy runs on every pod start — bump the
 
 ## Selecting the theme in the realm
 
-With `keycloakConfigCli.enabled`, there is nothing to pick: its job selects `proxcloud` as the login theme of the realms it writes, again at every install and upgrade. A theme picked under another name in **Realm settings > Themes** is reset to `proxcloud` at the next install or upgrade.
+With `keycloakConfigCli.enabled`, there is nothing to pick: its job selects `proxcloud` as the login theme of the realms it writes, when it applies a changed realm file. keycloak-config-cli skips a realm file it has already imported unchanged, so a theme picked under another name in **Realm settings > Themes** stays until an install or upgrade changes the realm file, and is then reset to `proxcloud`.
 
 With `keycloakConfigCli` off, open your realm in the Keycloak admin console, go to **Realm settings > Themes**, and pick `proxcloud` as the login theme. Save.
 

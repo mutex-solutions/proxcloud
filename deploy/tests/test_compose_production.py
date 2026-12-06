@@ -260,7 +260,8 @@ class LoginThemeTests(unittest.TestCase):
     def test_the_branding_guide_mounts_its_theme_in_the_charts_place(self):
         # Helm replaces a string value whole: the guide's extraVolumes/extraVolumeMounts take the place of the
         # chart's. Its theme must sit alone at the path of the theme the job selects: Kubernetes refuses two
-        # mounts on one path, and a theme under another name is reset to proxcloud at every upgrade.
+        # mounts on one path, and the job resets a theme under another name to proxcloud when it applies a changed
+        # realm file.
         guide = (ROOT / "web/admin/src/docs/content/platform-admin/settings/login-branding.md").read_text()
         values = re.search(r"(?ms)^```yaml\n(keycloakx:\n.*?)^```", guide).group(1)
         self.assertRegex(values, r"(?m)^  extraVolumes: \|$")
@@ -273,6 +274,22 @@ class LoginThemeTests(unittest.TestCase):
                     "web/client/src/docs/content/self-hosting/sso.md", "docs/changelog.d/feat-sso-login-theme.md"):
             with self.subTest(doc=doc):
                 self.assertNotRegex((ROOT / doc).read_text(), r"(?i)\bkeeps?\s+(these|its|the theme's)\s+entries")
+
+    def test_the_docs_say_when_the_job_sets_the_theme_and_that_the_two_values_go_together(self):
+        # keycloak-config-cli keeps its import cache on: it skips a realm file it has already imported unchanged, so
+        # the job does not set the theme again at every upgrade. Own extraVolumes without extraVolumeMounts leaves the
+        # chart's mount without its volume: Kubernetes refuses the StatefulSet, Keycloak does not fall back.
+        fragment = "docs/changelog.d/feat-sso-login-theme.md"
+        sso = "web/client/src/docs/content/self-hosting/sso.md"
+        for doc in (fragment, sso, "web/admin/src/docs/content/platform-admin/settings/login-branding.md"):
+            with self.subTest(doc=doc):
+                text = (ROOT / doc).read_text()
+                self.assertRegex(text, r"imported\s+unchanged")
+                self.assertNotRegex(text, r"(?i)\b(selects?|sets?|re-applies|reset)\b[^.]*\b(every|the next)\s+(install|upgrade)")
+        for doc in (fragment, sso, "deploy/charts/proxcloud/README.md", "deploy/charts/proxcloud/values.yaml"):
+            with self.subTest(doc=doc):
+                self.assertRegex((ROOT / doc).read_text(), r"\btwo(\s+values)?\s+(#\s+)?go\s+together")
+        self.assertIn('Not found: "proxcloud-theme"', (ROOT / fragment).read_text())
 
     def test_compose_mounts_the_charts_copy_read_only(self):
         compose = (COMPOSE / "compose.yaml").read_text()

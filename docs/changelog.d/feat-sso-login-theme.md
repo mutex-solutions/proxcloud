@@ -2,12 +2,18 @@
 
 - **The bundled Keycloak gets the `proxcloud` login theme.** With the chart's Keycloak (`keycloakx.enabled`), the
   Docker Compose install and the installer, the realm job sets the login theme of the realms it writes to `proxcloud`
-  at every install and upgrade: a login theme chosen there by hand is replaced. An external Keycloak is not touched; to
-  use the theme there, copy `deploy/charts/proxcloud/files/keycloak-theme/proxcloud` to `/opt/keycloak/themes/` and
-  choose it. A chart install's own `keycloakx.extraVolumes` and `extraVolumeMounts` replace the chart's: copy the
-  theme's entries from the chart's `values.yaml` into them, or Keycloak falls back to its own look. A theme of your own
-  mounted at `/opt/keycloak/themes/proxcloud` (admin docs, Login branding) takes their place instead, not a place
-  beside them: Kubernetes refuses two mounts on one path.
+  when it applies a changed realm file: at install, at this upgrade (the theme is new in the file) and at a later
+  upgrade that changes the file. keycloak-config-cli skips a realm file it has already imported unchanged, so a login
+  theme chosen there by hand is replaced at this upgrade and then stays until the realm file changes again. An
+  external Keycloak is not touched; to use the theme there, copy
+  `deploy/charts/proxcloud/files/keycloak-theme/proxcloud` to `/opt/keycloak/themes/` and choose it. The chart now
+  sets `keycloakx.extraVolumes` and `extraVolumeMounts`, and the two go together: an install's own value replaces
+  the chart's whole. Own `extraVolumes` without own
+  `extraVolumeMounts` leaves the chart's mount without its volume, and Kubernetes refuses the upgraded StatefulSet
+  (`volumeMounts[0].name: Not found: "proxcloud-theme"`): set both. Without the theme's entries from the chart's
+  `values.yaml` in them, Keycloak falls back to its own look. A theme of your own mounted at
+  `/opt/keycloak/themes/proxcloud` (admin docs, Login branding) takes their place instead, not a place beside them:
+  Kubernetes refuses two mounts on one path.
 
 ### Added
 
