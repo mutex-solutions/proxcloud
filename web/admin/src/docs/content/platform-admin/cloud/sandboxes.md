@@ -4,8 +4,6 @@ Serverless functions run on the machines that run sandboxes. A tenant deploys a 
 
 Functions exist only on a sandbox provider that a [managed services](/docs/platform-admin/managed-services) installation built with a **shared node group**, and only once the platform's BOM pins sandbox chart 0.2.0 or newer. This release does not offer functions with a separate sandbox cluster: that placement was never built on a lab within its memory limit, so the settings show the reason in place of the box and the API refuses the tick there. Under an older BOM the console shows nothing of this page: no **Functions** box in the settings, no **Functions** group on the provider, no function quota on a project, and the API refuses the settings that name them.
 
-Not verified on a lab yet.
-
 ## Switching functions on
 
 Three steps. Each is refused until the one before it is done.

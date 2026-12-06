@@ -8,10 +8,10 @@ The platform continuously tracks the resources in each project — how long a se
 
 ## From usage to a bill
 
-When the operator has enabled scheduled billing, recurring producers enqueue work and bounded PostgreSQL workers turn accumulated usage into a bill. A fresh install's scheduler is off by default; accepted jobs continue processing even if scheduled producers are later turned off:
+When your operator runs scheduled billing, the platform turns accumulated usage into a bill:
 
 1. Usage over the period is priced at the operator's rates.
-2. Any **savings plan** discount is applied to the usage that matches the plan. The plan's committed amount is a floor — if your matching usage falls below it in a given month, you're billed the committed minimum instead. Upfront savings payments are drawn down against these bills rather than charged again. See [Savings Plans](/docs/guides/savings-plans) for the tiers and terms.
+2. Any **savings plan** discount is applied. In a month whose matching usage reaches the plan's committed amount, the committed amount is discounted at the plan's rate; usage above it is billed at the normal price. A month below the commitment gets no discount, and there is no minimum charge. For a contract paid upfront, matching usage up to the commitment is already paid and is taken off the bill. See [Savings Plans](/docs/guides/savings-plans) for the tiers and terms.
 3. The resulting bill is charged against your account.
 
 Finished bills and the payments that settled them are kept under **Billing → History**.
@@ -21,7 +21,7 @@ Finished bills and the payments that settled them are kept under **Billing → H
 Your account carries a few different pots of value, all visible at the top of **Billing**:
 
 - **Balance** — your account credit and promotional credit minus what your unpaid bills still ask for. A deposit adds to it and bills draw it down, so it can read below zero: see "What a negative balance means" below.
-- **Account credit** — credit the operator has granted you.
+- **Account credit** — what you deposited, and credit the operator has granted you.
 - **Promotional credit** — credit from a redeemed promo code (there's a **Promo code** box on the Funds tab) or a sign-up/activation bonus.
 
 A saved card, meanwhile, isn't stored value — it's a way for the platform to charge you directly when that's how your account settles.

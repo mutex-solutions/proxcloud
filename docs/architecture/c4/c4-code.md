@@ -531,7 +531,8 @@ The range uses whole IPv4 addresses and never crosses its subnet or includes net
 An interior gateway remains inside the span but is never allocated. The network-create API still
 accepts `/29` or larger; accepting backend `/30` static hosts does not widen that API. DHCP ranges
 are separate and retain their minimum 16-address subnet. On a DHCP zone the set is the subnet plus `0.0.0.0`,
-because `proxmox-firewall` checks ipfilter before `dhcp=1` and would drop DISCOVER.
+because `proxmox-firewall` checks ipfilter before `dhcp=1` and would drop DISCOVER. A load balancer's appliance
+gets neither: `SecureVM` reads its tag and writes `dhcp=0` and no `0.0.0.0`.
 
 ```mermaid
 flowchart LR
@@ -637,7 +638,7 @@ Invariants:
 |---|---|---|
 | `Service.CreateServer` | `internal/cloud/pve/write.go:68` | Clone, configure, resize, firewall, start |
 | `nicFirewallParams`, `extraNICKeys` | `internal/cloud/pve/firewallsvc.go:193`, `:211` | `firewall=1` on every NIC; drop every cloned NIC beyond `net0` and its `ipconfigN` |
-| `vmFirewallOptions` | `firewallsvc.go` | `enable=1 ipfilter=1 macfilter=1 dhcp=1 policy_in=DROP`; no `policy_out`, so a NIC change keeps the server's outbound policy |
+| `vmFirewallOptions`, `applianceFirewallOptions` | `firewallsvc.go` | `enable=1 ipfilter=1 macfilter=1 dhcp=1 policy_in=DROP`; a load balancer's appliance (tag `pc-lb-<id>`, fixed addresses on both NICs) gets `dhcp=0`; no `policy_out`, so a NIC change keeps the server's outbound policy |
 | `DenyEgress`, `AllowEgress`, `EgressResolvers`, `ReadEgress`, `EgressTarget` | `internal/cloud/pve/egress.go` | The outbound filter: `proxcloud:egress` rules (UDP and TCP 53 to the server's resolver) then `policy_out=DROP`; back: `ACCEPT` then the rules go. Only these and `CreateServer` write `policy_out` |
 | `pveSetEgressPolicy`, `ReconcileServerEgress`, `stampServerEgress` | `internal/platform/project/cloud_egress_pve.go` | `SET_EGRESS_POLICY`, the record (`server_egress_policies`), the sync's per-server check and repair, the row's `egressPolicy` / `egressEnforced` |
 | `Service.SecureVM` | `firewallsvc.go:257` | `ipfilter-netN` = the vnet's subnets for each NIC on a tenant vnet, then the VM firewall options |

@@ -10,10 +10,9 @@ Each ProxCloud project is backed by its own resource pool on the Proxmox VE clus
 
 The state you see on a resource — a server starting, a volume attaching — reflects the real cluster:
 
-- **Periodic sync.** When the operator enables scheduled jobs, a background job polls the Proxmox VE API and reconciles ProxCloud's cached view against it. Reads must prove their visibility/ownership; an unavailable or permission-filtered inventory is not proof that a resource vanished. The scheduler defaults off on a fresh deployment, so the operator must enable it deliberately.
-- **No event feed.** ProxCloud syncs by polling the Proxmox VE API; there is no notification listener to set up, so a change made directly in Proxmox shows up after the next sync pass.
+- **Periodic sync.** When the operator enables scheduled jobs, a background job polls the Proxmox VE API and reconciles ProxCloud's cached view against it. The scheduler is off on a fresh deployment until the operator turns it on.
 
-A later successful, authoritative sync can reconcile a missed pass. During an outage or permission problem the console may be stale, and the platform deliberately retains ambiguous records instead of treating missing inventory as deletion. A direct change in Proxmox appears after the relevant successful sync; polling is not an instantaneous or lossless event stream.
+During an outage or a permission problem the console may be stale. A resource the sync cannot read is kept, not removed, and the next successful sync brings the console back in step with the cluster. A change made directly in Proxmox appears after that sync.
 
 ## Activation and lifecycle
 
