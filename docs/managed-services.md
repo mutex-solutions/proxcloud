@@ -1026,7 +1026,7 @@ warns until the next apply writes it again.
 | `dns` | Up to three resolvers of the sandbox machines; none takes the platform network's. |
 | `proxyAddress` | Where sandbox-proxy answers. `shared`: an address of `metallbRange` (not ArgoCD's). `separate`: a host address of the platform network outside every range, which the sandbox cluster's own MetalLB announces. |
 | `domain` | A sandbox answers at `https://<port>-<id>.<domain>`. |
-| `tls.mode` | `selfsigned` (also what an absent block means): the run makes one server certificate for `*.<domain>` (five years; replaced by an apply in its last 30 days, see "The certificate" below), keeps its key sealed and shows the certificate in `status.sandbox.certificate`. `secret` (the operator's certificate) is refused at the save: no route stores one yet. |
+| `tls.mode` | `selfsigned` (also what an absent block means): the run makes one server certificate for `*.<domain>` (five years; replaced by an apply in its last 30 days, see "The certificate" below), keeps its key sealed and shows the certificate in `status.sandbox.certificate`. `secret`: the operator's certificate, stored first on the installation's page (or `PUT …/certificates/sandbox`); the save refuses `secret` while none is stored for `*.<domain>`, see "Your own certificate" below. |
 | `system` | `separate` only, and required there: the machines for sandbox-proxy and the sandbox controller, which never share a machine with a sandbox. |
 
 **How many sandboxes a machine holds.** By CPU a machine of n cores holds about n-1 sandboxes of
@@ -1501,11 +1501,29 @@ card, and its calls to a sandbox fail at the TLS handshake until it has. A file 
 rc.2 must leave the client's trust store then: it is an authority's certificate, and a client
 that still trusts it accepts whatever its key signed.
 
-**Not in this release's code:** an operator's own certificate (`tls.mode secret` is refused at the
-save); waking a paused sandbox through sandbox-proxy (no wake URL is set); a sandbox registry,
-custom template builds and template updates on the managed platform; a Check that an address of
-the platform network outside the MetalLB range is free (the `sandbox` row reads the platform
-cluster's Services only); the scheduler split into sandbox jobs and charging.
+**Your own certificate** (`tls.mode secret`). Store it on the Managed services page, under
+Sandboxes, or with `PUT /api/v1/admin/platform/installations/{id}/certificates/sandbox`
+([API](api.md)): the server's certificate for `*.<domain>`, its intermediates, and its key
+without a passphrase. The upload is refused, and the stored certificate stays, when the
+certificate has expired or is not valid yet, when the first certificate is an authority's, when
+it does not name the hosts under the domain, or when the key does not belong to it. The key is
+sealed with the data key in the installation's record and leaves it only into the Secret
+`sandbox-system/sandbox-proxy-tls`, which only sandbox-proxy mounts, on the system machines. Then
+choose "Yours" (or save `tls.mode: secret`): the save is refused while no certificate for the
+domain is stored. The next apply checks it again (one that has expired since stops the run, and
+the proxy keeps the certificate it serves), writes it into the Secret, and takes the self-signed
+certificate out of the record and `status.sandbox.certificate`: clients trust your issuer, and
+the Ready card offers no file. To replace it, store the new one and apply: only the Secret
+changes, sandbox-proxy reads it within a few minutes without a restart, and sandboxes keep
+running. Nothing renews it: store the next one before it ends. Switching sandboxes off removes it
+from the record, and so does a Remove. Back to `selfsigned`, the next apply makes a new
+self-signed certificate. Tested in CI against PostgreSQL and fake clusters; not verified on a lab.
+
+**Not in this release's code:** waking a paused sandbox through sandbox-proxy (no wake URL is
+set); a sandbox registry, custom template builds and template updates on the managed platform; a
+Check that an address of the platform network outside the MetalLB range is free (the `sandbox`
+row reads the platform cluster's Services only); the scheduler split into sandbox jobs and
+charging.
 
 **Lab tests owed** (nothing of this section was run on a lab):
 
@@ -3111,9 +3129,34 @@ with or without sandboxes built, and a platform on it is taken `spec.sandbox` in
 The BOM of the candidate `v0.14.0-rc.1` (`0.14.0-rc.1`) has the pins of 0.13.0, and the two files differ in the
 release line alone. From 0.13.0 and from 0.13.0-rc.2 the plan has one row, the release, record only, with or without
 sandboxes built; from every other previous BOM it is the plan described for 0.13.0 above (`PlanFor` on the candidate's
-commit, 2026-12-04). No plan has a machines row or a functions row. Phrase `upgrade <name> to 0.14.0-rc.1`. No move to
-0.14.0-rc.1 has run on a lab: the candidate exists for the drill of the firewall of `v0.14.0`
-([ci-release.md](ci-release.md#release-candidates)).
+commit, 2026-12-04). No plan has a machines row or a functions row. Phrase `upgrade <name> to 0.14.0-rc.1`. The drill
+of the candidate moved one lab's platform from 0.13.0 to 0.14.0-rc.1 on 2026-12-04, with servers, shared sandboxes and
+functions running: one record-only row, 41.6 s with no retry, nothing replaced or restarted, and no write to Proxmox
+([ci-release.md](ci-release.md#release-candidates)). Later builds keep it as a previous BOM: from 0.14.0-rc.1 the plan
+to a BOM with its pins has one row, the release, record only, with or without sandboxes built, and a platform on it is
+taken `spec.sandbox` in both placements and `spec.sandbox.functions` with placement `shared`.
+
+The BOM of the release `v0.14.0` (`0.14.0`) has the pins of `0.14.0-rc.1`, which are those of 0.13.0, and the two
+files differ in the release line alone. From 0.14.0-rc.1, 0.13.0 and 0.13.0-rc.2 the plan has one row, the release,
+record only, with or without sandboxes built; from every other previous BOM it is the plan described for 0.13.0 above
+(`PlanFor` on the release commit, 2026-12-04). No plan has a machines row or a functions row. The phrase is
+`upgrade <name> to 0.14.0`. No move to 0.14.0 itself has run on a lab: the candidate's run, with its pins, did
+(above). Later builds keep it as a previous BOM: from 0.14.0 the plan to a BOM with its pins has one row, the release,
+record only, with or without sandboxes built, and a platform on it is taken `spec.sandbox` in both placements and
+`spec.sandbox.functions` with placement `shared`.
+
+The BOM of the candidate `v0.14.1-rc.1` (`0.14.1-rc.1`) has the pins of 0.14.0 but one: the platform chart
+`proxcloud-platform` 0.1.4 on `capi`, `capi-tenant` and `platform`, which adds `delete` on MachineDeployments to the
+ClusterRole of the portal's account ([managed-k8s.md](managed-k8s.md#a-node-group-that-is-removed)). From 0.14.0,
+0.14.0-rc.1, 0.13.0 and 0.13.0-rc.2 the plan has four rows: the release, record only, and that chart from 0.1.3 to
+0.1.4 on the three components, class chart, with or without sandboxes built; from every other previous BOM it is the
+plan described for 0.14.0 above with those three rows (`PlanFor` on the candidate's commit, 2026-12-05). No plan has a
+machines row or a functions row, and no pod of a tenant restarts. Phrase `upgrade <name> to 0.14.1-rc.1`. No move to
+0.14.1-rc.1 had run on a lab when the candidate's pull request was opened: the lab's upgrade from `v0.14.0` runs on a
+build of its commit before the tag is pushed ([ci-release.md](ci-release.md#release-candidates)). Later builds keep it
+as a previous BOM: from 0.14.1-rc.1 the plan to a BOM with its pins has one row, the release, record only, with or
+without sandboxes built, and a platform on it is taken `spec.sandbox` in both placements and `spec.sandbox.functions`
+with placement `shared`.
 
 "Moves" means that the Application's target is the new chart version and ArgoCD has compared the
 cluster with it. ArgoCD starts a sync only for an Application that is out of sync, and a hook is
@@ -3980,7 +4023,7 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
 
 ## Not implemented yet
 
-- **No release before v0.8.0.** The BOM of v0.8.0 is `0.8.0`, that of v0.8.1 is `0.8.1`, that of v0.8.2 is `0.8.2`, that of v0.9.0 is `0.9.0`, that of v0.9.1 is `0.9.1`, that of v0.10.0 is `0.10.0`, that of v0.10.1 is `0.10.1`, that of v0.10.2 is `0.10.2`, that of v0.11.0 is `0.11.0`, that of v0.11.1 is `0.11.1`, that of v0.12.0 is `0.12.0`, that of v0.13.0 is `0.13.0` (`main` carries a `-dev` one between releases, now `0.14.0-dev`; the candidates `v0.9.0-rc.1` and `v0.9.0-rc.2` carry `0.9.0-rc.1` and `0.9.0-rc.2`, release BOMs for a lab, and the candidates `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2` and `v0.14.0-rc.1` carry `0.10.0-rc.1`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.2-rc.1`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.13.0-rc.1`, `0.13.0-rc.2` and `0.14.0-rc.1`; v0.9.0 keeps both as previous BOMs, v0.9.1 keeps those and that of v0.9.0, v0.10.0 keeps that of v0.9.1 and that of the candidate `v0.10.0-rc.1` too, v0.10.1 keeps that of v0.10.0 and those of the candidates `v0.10.1-rc.1` and `v0.10.1-rc.2` as well, v0.10.2 keeps that of v0.10.1 and that of the candidate `v0.10.2-rc.1` too, v0.11.0 keeps that of v0.10.2 and those of the candidates `v0.11.0-rc.1` and `v0.11.0-rc.2` as well, v0.11.1 keeps that of v0.11.0 and those of the candidates `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4` and `v0.11.1-rc.5` too, v0.12.0 keeps that of v0.11.1 and those of the candidates `v0.12.0-rc.1`, `v0.12.0-rc.2` and `v0.12.0-rc.3` as well, v0.13.0 keeps that of v0.12.0 and those of the candidates `v0.13.0-rc.1` and `v0.13.0-rc.2` as well, and `main` keeps that of v0.13.0 too). `--managed-services` needs v0.8.0 or later: no
+- **No release before v0.8.0.** The BOM of v0.8.0 is `0.8.0`, that of v0.8.1 is `0.8.1`, that of v0.8.2 is `0.8.2`, that of v0.9.0 is `0.9.0`, that of v0.9.1 is `0.9.1`, that of v0.10.0 is `0.10.0`, that of v0.10.1 is `0.10.1`, that of v0.10.2 is `0.10.2`, that of v0.11.0 is `0.11.0`, that of v0.11.1 is `0.11.1`, that of v0.12.0 is `0.12.0`, that of v0.13.0 is `0.13.0`, that of v0.14.0 is `0.14.0` (`main` carries a `-dev` one between releases, now `0.15.0-dev`; the candidates `v0.9.0-rc.1` and `v0.9.0-rc.2` carry `0.9.0-rc.1` and `0.9.0-rc.2`, release BOMs for a lab, and the candidates `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2`, `v0.14.0-rc.1` and `v0.14.1-rc.1` carry `0.10.0-rc.1`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.2-rc.1`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.13.0-rc.1`, `0.13.0-rc.2`, `0.14.0-rc.1` and `0.14.1-rc.1`; v0.9.0 keeps both as previous BOMs, v0.9.1 keeps those and that of v0.9.0, v0.10.0 keeps that of v0.9.1 and that of the candidate `v0.10.0-rc.1` too, v0.10.1 keeps that of v0.10.0 and those of the candidates `v0.10.1-rc.1` and `v0.10.1-rc.2` as well, v0.10.2 keeps that of v0.10.1 and that of the candidate `v0.10.2-rc.1` too, v0.11.0 keeps that of v0.10.2 and those of the candidates `v0.11.0-rc.1` and `v0.11.0-rc.2` as well, v0.11.1 keeps that of v0.11.0 and those of the candidates `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4` and `v0.11.1-rc.5` too, v0.12.0 keeps that of v0.11.1 and those of the candidates `v0.12.0-rc.1`, `v0.12.0-rc.2` and `v0.12.0-rc.3` as well, v0.13.0 keeps that of v0.12.0 and those of the candidates `v0.13.0-rc.1` and `v0.13.0-rc.2` as well, v0.14.0 keeps that of v0.13.0 and that of the candidate `v0.14.0-rc.1` too, `main` keeps that of v0.14.0 as well, and `release/v0.14`, and `main` after its merge, keep that of the candidate `v0.14.1-rc.1` too). `--managed-services` needs v0.8.0 or later: no
   earlier released image reads `PROXCLOUD_PLATFORM_ENABLED`, and the images of v0.8.0 exist once
   its tag's workflows have succeeded. For a test ahead of a release,
   `proxcloud-up.sh` takes a build of main as its version (`--version dev-<sha>`, `upgrade dev-<sha>`;
@@ -4029,7 +4072,7 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
     stage 11 only. Any later change of the file, a digest filled in for an entry that said
     `pending` or a comment, is another BOM. Only the BOMs of releases are kept as previous ones. A
     platform installed on a `-dev` build (a `dev-<sha>` build of `main`, `0.8.0-dev`,
-    `0.9.0-dev`, `0.10.0-dev`, `0.11.0-dev`, `0.12.0-dev`, `0.13.0-dev` or `0.14.0-dev`) is therefore refused (`bom_unsupported`) by every later build whose BOM file
+    `0.9.0-dev`, `0.10.0-dev`, `0.11.0-dev`, `0.12.0-dev`, `0.13.0-dev`, `0.14.0-dev` or `0.15.0-dev`) is therefore refused (`bom_unsupported`) by every later build whose BOM file
     differs, a release included: keep the build that installed it, or Remove and install again.
     Finish an install you want to keep only on a release.
   - An installation that never finished has no recorded BOM. **Retry** after a ProxCloud upgrade

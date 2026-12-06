@@ -73,17 +73,35 @@ class TemplateDiskSizeTests(unittest.TestCase):
                                   "MaxVirtualSizeBytes": vm_artifact.MAX_VIRTUAL_BYTES})
 
     def test_a_full_disk_stops_the_native_build(self):
-        """Every provisioning command runs under `sh -eu`, APT is never allowed to fail, and a nearly full
-        root filesystem is refused before the clone can become a template."""
+        """Every provisioning command runs under `sh -eu`, the package manager is never allowed to fail, and a
+        nearly full root filesystem is refused before the clone can become a template."""
         template = (IMAGES / "packer/template.pkr.hcl").read_text()
         self.assertIn('execute_command = "sudo -n sh -eu {{ .Path }}"', template)
-        self.assertIn('scripts         = ["scripts/base.sh", "scripts/cleanup.sh"]', template)
-        base = (IMAGES / "packer/scripts/base.sh").read_text()
-        for line in base.splitlines():
-            if line.startswith("apt-get"):
-                self.assertNotRegex(line, r"\|\||;|&&|2>")
+        self.assertIn('scripts         = var.scripts', template)
+        self.assertRegex(template, r'variable "scripts" \{\n  type    = list\(string\)\n'
+                                   r'  default = \["scripts/base\.sh", "scripts/cleanup\.sh"\]\n\}')
+        scripts = {path.name: path.read_text() for path in (IMAGES / "packer/scripts").glob("*.sh")}
+        for name, script in scripts.items():
+            for line in script.splitlines():
+                if line.strip().startswith(("apt-get", "pacman")):
+                    self.assertNotRegex(line, r"\|\||;|&&|2>", name)
+        base = scripts["base.sh"]
         self.assertRegex(base, r"(?m)^df -Pk /\napt-get update -qq\n.*dist-upgrade\n.*\ndf -Pk /$")
-        self.assert_free_space_guard((IMAGES / "packer/scripts/cleanup.sh").read_text(), before="fstrim")
+        arch = scripts["base-arch.sh"]
+        self.assertRegex(arch, r"(?m)^df -Pk /\npacman -Syu --noconfirm\npacman -S .*\ndf -Pk /$")
+        # `cipassword` alone must log in: the build stops when password SSH is still off, whatever turned it off.
+        self.assertRegex(arch, r"(?m)^sshd -T \| grep -qix 'passwordauthentication yes'$")
+        cleanup = scripts["cleanup.sh"]
+        self.assertRegex(cleanup, r"(?m)^if command -v apt-get >/dev/null; then\n  apt-get -y -qq autoremove --purge\n"
+                                  r"  apt-get clean\n  rm -rf /var/lib/apt/lists/\*\nelse\n(?:  #.*\n)*"
+                                  r"  rm -rf /var/cache/pacman/pkg/\* /etc/pacman\.d/gnupg\nfi\nrm -rf /tmp/\* /var/tmp/\*$")
+        # pacman's own "clean all" removes nothing under --noconfirm (the question defaults to No).
+        self.assertNotIn("pacman -S", cleanup)
+        # A key made in the build VM (SSH host keys, the ssl-cert package's self-signed key) never reaches a template.
+        self.assertRegex(cleanup, r"(?m)^rm -f /etc/ssh/ssh_host_\*\n(?:#.*\n)*"
+                                  r"rm -f /etc/ssl/private/ssl-cert-snakeoil\.key /etc/ssl/certs/ssl-cert-snakeoil\.pem\n"
+                                  r"find /etc/ssl/certs -lname ssl-cert-snakeoil\.pem -delete$")
+        self.assert_free_space_guard(cleanup, before="fstrim")
 
     def test_a_nearly_full_kubernetes_node_image_is_refused(self):
         cleanup = (IMAGES / "k8s-build-cleanup.sh").read_text()

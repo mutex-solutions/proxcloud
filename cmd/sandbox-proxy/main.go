@@ -4,7 +4,8 @@
 //
 // With FUNCTION_DOMAIN set it also routes https://<name>-<6 hex>.<FUNCTION_DOMAIN> to the instances of a serverless
 // function, wakes a function that has none and tells the portal which functions have traffic. Every other host
-// takes the sandbox path as before.
+// takes the sandbox path as before. FUNCTION_INTERNAL_SOURCES keeps function hosts to callers from a list of address
+// ranges.
 //
 //	sandbox-proxy [serve]     serve (in the sandbox cluster)
 //	sandbox-proxy cert-sync   copy the wildcard certificate from the services cluster to the sandbox cluster
@@ -19,6 +20,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -61,7 +63,9 @@ func main() {
 // FUNCTION_DOMAIN is set. Function mode needs PROXCLOUD_FUNCTION_WAKE_URL (the portal's function routes,
 // .../internal/functions) and PROXCLOUD_FUNCTION_WAKE_TOKEN, a token of its own: the sandbox wake token is not
 // taken for it. Without them no function could start and all would be reaped as idle, so the mode stays off and the
-// log says so; the proxy does not exit, because sandboxes are served by the same process. drain ends the activity
+// log says so; the proxy does not exit, because sandboxes are served by the same process. So does a
+// FUNCTION_INTERNAL_SOURCES that does not parse: the list is there to close function hosts to everyone else, and
+// serving everyone would open them. drain ends the activity
 // reports with a last one; it is called once the listener has shut down.
 func handler(env func(string) string, k cluster, log *slog.Logger) (h http.Handler, drain func(), functions bool) {
 	cache := sandboxproxy.NewCache(sandboxproxy.K8sLookup(k), 2*time.Second, 2*time.Second) // short hits: a killed sandbox's IP may be reused by another pod
@@ -74,6 +78,12 @@ func handler(env func(string) string, k cluster, log *slog.Logger) (h http.Handl
 	fnWaker := sandboxproxy.NewWaker(env("PROXCLOUD_FUNCTION_WAKE_URL"), env("PROXCLOUD_FUNCTION_WAKE_TOKEN"))
 	if fnWaker == nil {
 		log.Error("FUNCTION_DOMAIN is set without PROXCLOUD_FUNCTION_WAKE_URL and PROXCLOUD_FUNCTION_WAKE_TOKEN: functions are not served")
+		return h, func() {}, false
+	}
+	sources, err := internalSources(env("FUNCTION_INTERNAL_SOURCES"))
+	if err != nil {
+		// Serving every caller would open what the list was set to close.
+		log.Error("FUNCTION_INTERNAL_SOURCES does not parse: functions are not served", "err", err)
 		return h, func() {}, false
 	}
 	// The activity reports outlive the listener: they go on while the requests drain, and end with a last one.
@@ -90,7 +100,27 @@ func handler(env func(string) string, k cluster, log *slog.Logger) (h http.Handl
 		act.Stop(context.Background(), fnWaker, log)
 	}
 	fn := sandboxproxy.FunctionHandler(fnDomain, sandboxproxy.K8sFnLookup(k), sandboxproxy.K8sFnPods(k), fnWaker, act, log)
-	return sandboxproxy.WithFunctions(fnDomain, fn, h), drain, true
+	if len(sources) > 0 {
+		log.Info("function hosts are served only to the internal sources", "sources", fmt.Sprint(sources))
+	}
+	return sandboxproxy.WithFunctions(fnDomain, sandboxproxy.InternalSources(sources, fn), h), drain, true
+}
+
+// internalSources reads FUNCTION_INTERNAL_SOURCES: address ranges in CIDR form, separated by commas. Empty: no list,
+// every caller is served.
+func internalSources(s string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, f := range strings.Split(s, ",") {
+		if f = strings.TrimSpace(f); f == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(f)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p.Masked())
+	}
+	return out, nil
 }
 
 // cluster is what serve reads of the cluster: sandbox pods, and in function mode the function Deployments and
@@ -102,7 +132,9 @@ type cluster interface {
 
 // serve: SANDBOX_DOMAIN (required); SANDBOX_TLS_DIR with tls.crt and tls.key (HTTPS on :8443; unset = plain HTTP on
 // :8080, for tests only); PROXCLOUD_WAKE_URL and PROXCLOUD_WAKE_TOKEN for E2B autoResume (unset = off); FUNCTION_DOMAIN
-// with PROXCLOUD_FUNCTION_WAKE_URL and PROXCLOUD_FUNCTION_WAKE_TOKEN for functions (unset = off). Health on :8081.
+// with PROXCLOUD_FUNCTION_WAKE_URL and PROXCLOUD_FUNCTION_WAKE_TOKEN for functions (unset = off), and
+// FUNCTION_INTERNAL_SOURCES to serve function hosts only to callers from those CIDR ranges (unset = every caller; a
+// value that does not parse turns functions off). Health on :8081.
 func serve(ctx context.Context, log *slog.Logger) error {
 	domain := os.Getenv("SANDBOX_DOMAIN")
 	if domain == "" {

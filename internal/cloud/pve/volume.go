@@ -26,6 +26,14 @@ func (e *ConflictError) Error() string { return e.Msg }
 
 func conflictf(format string, a ...any) error { return &ConflictError{Msg: fmt.Sprintf(format, a...)} }
 
+// NotFoundError is an action that names something its server does not have (a snapshot, a backup); Msg is safe to
+// show (404).
+type NotFoundError struct{ Msg string }
+
+func (e *NotFoundError) Error() string { return e.Msg }
+
+func notFoundf(format string, a ...any) error { return &NotFoundError{Msg: fmt.Sprintf(format, a...)} }
+
 // AddVolume allocates a new data disk on a pool VM (SetVMConfig scsiN =
 // "<storage>:<sizeGiB>") after checking the storage on the VM's node can take it while
 // keeping headroomPct % free (ErrStorageFull otherwise). Returns the new slot; the volid
@@ -379,8 +387,8 @@ func (s *Service) AttachVolume(ctx context.Context, projectID string, vmid int, 
 	if err != nil {
 		return "", err
 	}
-	if target == nil {
-		return "", conflictf("Server %s not found", targetServerExtID)
+	if target == nil { // no VM has that vmid: the answer of a VM in another pool
+		return "", fmt.Errorf("%w: server %s", ErrNotInProject, targetServerExtID)
 	}
 	if err := refuseAppliance(target); err != nil {
 		return "", err

@@ -247,6 +247,12 @@ rules:
     verbs:
       - delete
   - apiGroups:
+      - cluster.x-k8s.io
+    resources:
+      - machinedeployments
+    verbs:
+      - delete
+  - apiGroups:
       - infrastructure.cluster.x-k8s.io
     resources:
       - proxmoxmachines

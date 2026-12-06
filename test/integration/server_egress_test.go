@@ -29,6 +29,7 @@ import (
 // egVM is one VM of egPVE: its config, its firewall options and its own rule list.
 type egVM struct {
 	pool  string // "" = the project's pool pc-p1
+	name  string // "" = vm<vmid>
 	tags  string
 	cfg   map[string]string
 	opts  map[string]string
@@ -82,6 +83,13 @@ func (f *egPVE) written() []string {
 	return slices.Clone(f.writes)
 }
 
+func (v egVM) nameOf(id int) string {
+	if v.name != "" {
+		return v.name
+	}
+	return "vm" + strconv.Itoa(id)
+}
+
 // dnsOpen is what a VM's rules let out on port 53.
 func (v egVM) dnsOpen() []string {
 	var out []string
@@ -130,7 +138,7 @@ func (f *egPVE) service(t *testing.T) *pve.Service {
 				if pool == "" {
 					pool = "pc-p1"
 				}
-				out = append(out, map[string]any{"type": "qemu", "vmid": id, "node": "pve1", "name": "vm" + strconv.Itoa(id), "pool": pool, "status": "running", "tags": vm.tags})
+				out = append(out, map[string]any{"type": "qemu", "vmid": id, "node": "pve1", "name": vm.nameOf(id), "pool": pool, "status": "running", "tags": vm.tags})
 			}
 			write(w, out)
 		case p == "/cluster/sdn/vnets":
@@ -167,7 +175,7 @@ func (f *egPVE) service(t *testing.T) *pve.Service {
 			case rest == "status/current" && f.unread[id]:
 				http.Error(w, `{"errors":{"node":"no route to host"}}`, 595)
 			case rest == "status/current":
-				write(w, map[string]any{"status": "running", "qmpstatus": "running", "name": "vm" + seg[3], "tags": vm.tags})
+				write(w, map[string]any{"status": "running", "qmpstatus": "running", "name": vm.nameOf(id), "tags": vm.tags})
 			case rest == "config" && get:
 				write(w, vm.cfg)
 			case rest == "config":
@@ -512,6 +520,40 @@ func TestServerEgressSyncRepairs(t *testing.T) {
 	g.sync()
 	if _, found := g.record(102); found || g.pve.vm(102).opts["policy_out"] != "ACCEPT" {
 		t.Fatal("a vmid in another project's pool kept its record or was written")
+	}
+}
+
+// A sync pass that runs while a server created with egressPolicy deny is still being built (the create writes the
+// record before the build gets its name) leaves the record and writes nothing to the VM: the server answers deny once
+// its create has answered. Only "still being built" is spared: in the same pass a vmid in another project's pool
+// loses its record.
+func TestServerEgressSyncKeepsTheRecordOfAServerBeingBuilt(t *testing.T) {
+	g := newEgRig(t)
+	for _, id := range []int{101, 102} {
+		if code, body := g.egress(id, "deny"); code != http.StatusOK {
+			t.Fatalf("deny %d: %d %s", id, code, body)
+		}
+	}
+	g.pve.set(101, func(v *egVM) { v.name = "pc-build-1700000000-0123456789ab" })
+	g.pve.set(102, func(v *egVM) { v.pool = "pc-p2" })
+	before := len(g.pve.written())
+	g.sync()
+	if _, found := g.record(101); !found {
+		t.Fatal("a pass over a server that is still being built dropped its record")
+	}
+	if _, found := g.record(102); found {
+		t.Fatal("a vmid in another project's pool kept its record")
+	}
+	if w := g.pve.written()[before:]; len(w) != 0 {
+		t.Fatalf("the pass wrote %v: a build and another project's VM are not written", w)
+	}
+	g.pve.set(101, func(v *egVM) { v.name = "" }) // the create's last write: the build gets its name
+	if got := g.listed(); got["101"] != [2]any{"deny", true} {
+		t.Fatalf("the server lists %v after its create, want deny and enforced", got["101"])
+	}
+	g.sync()
+	if rec, found := g.record(101); !found || rec["enforced"] != true {
+		t.Fatalf("the pass after the create: record %v %v, want kept and enforced", found, rec)
 	}
 }
 

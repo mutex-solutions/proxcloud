@@ -3,10 +3,12 @@
 # published only by .github/workflows/vm-export-tools.yml; never built or loaded by hand.
 #
 # debian:bookworm-slim (Debian 12.15), linux/amd64 index digest.
-FROM debian@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
+FROM debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
 # Every package comes from one snapshot.debian.org timestamp, so a rebuild resolves the same versions.
-# To take security updates: move the timestamp (and the base digest), nothing else.
+# To take security updates: move the timestamp (and the base digest), nothing else. Take the timestamp of a finished
+# run of debian-security from the archive's own listing: a time the archive had not reached when it was first asked
+# for stays cached as the older run, file by file, and the build then misses a fix that the snapshot holds.
 # Plain http is deliberate: the slim base has no CA bundle, and apt verifies the archive signature with
 # the keyring of the digest-pinned base. check-valid-until=no because a snapshot's Release file expires.
 # Neither stops a replay of an older signed index, so the workflow compares the installed package set
@@ -19,7 +21,7 @@ FROM debian@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b17
 # work), libguestfs-tools (guestfish and the virt-* CLIs: the capsules only use the Python binding),
 # ca-certificates (a capsule has no network; it still arrives as a dependency).
 RUN set -eux; \
-    snapshot=20261114T000000Z; \
+    snapshot=20261204T182445Z; \
     archive=http://snapshot.debian.org/archive; \
     options='[signed-by=/usr/share/keyrings/debian-archive-keyring.gpg check-valid-until=no]'; \
     rm /etc/apt/sources.list.d/debian.sources; \

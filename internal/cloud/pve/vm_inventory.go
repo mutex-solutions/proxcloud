@@ -36,6 +36,11 @@ type vmInventory struct {
 	addressUnknown map[int]bool
 }
 
+// ErrListNameLags is the one reason a VM inventory cannot be proved that passes by itself within seconds: Proxmox
+// refreshes a VM's name in /cluster/resources only with its status broadcast, so after a rename (the last step of a
+// server create, building.go) the list and the config disagree until the next one.
+var ErrListNameLags = errors.New("VM name in the cluster list disagrees with its config")
+
 func vmInventoryError(typ, id, reason string, cause error) error {
 	return &cloud.InventoryUntrustedError{Type: typ, ExternalID: id, Reason: reason, Err: cause}
 }
@@ -222,8 +227,11 @@ func (s *Service) readVMInventory(ctx context.Context, project, typ string, samp
 			return bad(err)
 		}
 		id := vmConfigUUID(cfg)
-		if _, err := uuid.Parse(id); err != nil || id == uuid.Nil.String() || cfg.Str("name") != r.Name || cfg.Int("template") != r.Template || cfg.Str("tags") != r.Tags {
+		if _, err := uuid.Parse(id); err != nil || id == uuid.Nil.String() || cfg.Int("template") != r.Template || cfg.Str("tags") != r.Tags {
 			return bad(errors.New("VM config identity or shape disagrees with page"))
+		}
+		if cfg.Str("name") != r.Name {
+			return bad(fmt.Errorf("%w (vm %d)", ErrListNameLags, r.VMID))
 		}
 		if restoreCutDown(cfg) {
 			return bad(errors.New("restore/create configuration incomplete"))

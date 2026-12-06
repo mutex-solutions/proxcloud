@@ -183,6 +183,11 @@ func (h *Handler) pveQuotaUsage(ctx context.Context, projectID, svcID string) (p
 	if err != nil {
 		return pveQuotaDemand{}, err
 	}
+	return h.pveQuotaUsageOf(ctx, projectID, svcID, rows)
+}
+
+// pveQuotaUsageOf is pveQuotaUsage over rows the caller has read, for a check that takes something else from that read.
+func (h *Handler) pveQuotaUsageOf(ctx context.Context, projectID, svcID string, rows []cloud.CloudResource) (pveQuotaDemand, error) {
 	u := pveUsageOf(rows, svcID)
 	held, _, err := h.pveReserved(ctx, projectID, svcID)
 	if err != nil {

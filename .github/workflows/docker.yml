@@ -1,8 +1,9 @@
 name: docker
 
 # Publishes the ProxCloud images (api, web, admin, sandbox-proxy, sandbox-runtime) to GitHub Container Registry (ghcr.io):
-#   push to main   -> tag `dev-<short-sha>` (only when image sources changed; a
-#                     docs/README/CHANGELOG/chart-only push is skipped)
+#   push to main or to a release line (release/vX.Y)
+#                  -> tag `dev-<short-sha>` (only when image sources changed; a
+#                     docs/README/CHANGELOG/chart-only push is skipped; the first push of a new branch builds)
 #   push a git tag -> that tag name (e.g. v1.2.3) — always builds
 #   pull request   -> build only, no push — only the images whose sources the pull request
 #                     changes (.github/scripts/ci_changes.py; docs/ci-release.md, "What runs when")
@@ -23,13 +24,21 @@ name: docker
 # GitHub's auto-generated commit list. Stable vX.Y.Z releases become latest;
 # vX.Y.Z-rc.N releases are explicitly prerelease/non-latest. Other tags fail closed.
 #
-# On a `v*` tag the `bom-verify` job first runs .github/scripts/bom_verify.py --release: no image is built or
+# After the Release exists, the `release-issues` job comments on the issues the release fixes and, on a stable
+# release, closes them (.github/scripts/release_issue_comments.py; docs/ci-release.md, "What a release does to
+# issues"). It is the only job of this file with `issues: write`, and it comes after everything else: when it
+# fails, the run is red and the images, the chart and the Release stay as they are.
+#
+# On a `v*` tag the `bom-verify` job first asks where the tag sits (release_policy.py line): vX.Y.Z and vX.Y.Z-rc.N
+# are tagged on release/vX.Y, and the BOM of the tagged commit names the tag's version; a tag anywhere else builds
+# and publishes nothing. Then it runs .github/scripts/bom_verify.py --release: no image is built or
 # pushed, and no GitHub Release is created, when the platform BOM is still `-dev`, holds a `pending` digest or a
 # `0.0.0+` version, or pins a digest the registry no longer serves. The previous BOMs the images embed
-# (deploy/platform/previous/) are compared the same way. The same job refuses the tag while the newest nightly run
-# of test.yml is red and no triage verdict names it (release_policy.py nightly).
+# (deploy/platform/previous/) are compared the same way. The same job refuses the tag unless a nightly run of
+# test.yml was started by hand on the release line at the tagged commit, and while one of them is red and no triage
+# verdict names it (release_policy.py nightly).
 #
-# The required check is docker-gate: every job of this file, judged by ci_changes.py gate.
+# The required check is docker-gate: every job of this file but `release-issues`, judged by ci_changes.py gate.
 #
 # Auth is the built-in GITHUB_TOKEN (packages: write / contents: write) — no
 # external secrets.
@@ -37,11 +46,13 @@ on:
   push:
     branches:
       - main
+      - "release/**"
     tags:
       - "v*"
   pull_request:
     branches:
       - main
+      - "release/**"
   merge_group:
     types: [checks_requested]
   # Manual: build + PUSH an on-demand image from any branch (e.g. a PR branch) so it can be
@@ -118,11 +129,18 @@ jobs:
       issues: read
       pull-requests: read
     steps:
+      # Full history: the tag gate below asks whether the tagged commit is on origin/release/vX.Y.
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Unit tests (no network)
         run: python3 -m unittest discover -s .github/scripts/tests -p test_bom_verify.py -v
+      # Before any build: a release is tagged on the release line of its version (vX.Y.Z and vX.Y.Z-rc.N on
+      # release/vX.Y), and the BOM of the tagged commit names the tag's version.
+      - name: Release gate - the tag is on its release line and names the BOM's release
+        if: github.ref_type == 'tag'
+        run: python3 .github/scripts/release_policy.py line
       - name: Release gate - the BOM is pinned and every pin matches the registries
         if: github.ref_type == 'tag'
         run: python3 .github/scripts/bom_verify.py --release
@@ -133,7 +151,7 @@ jobs:
             echo "== $bom"
             python3 .github/scripts/bom_verify.py --release --bom "$bom"
           done
-      - name: Release gate - the newest nightly run is green or has a triage verdict
+      - name: Release gate - the nightly runs of the release line at the tagged commit are green or have a triage verdict
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -168,10 +186,10 @@ jobs:
         # every sandbox node by node-setup's init container (SB5).
         include: ${{ fromJSON(needs.changes.outputs.images) }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Compute tag
         id: meta
@@ -199,7 +217,7 @@ jobs:
       # Built and loaded here, scanned with the gate of security-scan.yml, and only then pushed: the image pushed is
       # the one that passed the scan (the gate checks the scanned image ID).
       - name: Build
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
@@ -295,7 +313,7 @@ jobs:
       # The registry login comes after the gate: the build and the scan never see a registry credential.
       - name: Log in to ghcr.io
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -315,7 +333,7 @@ jobs:
     permissions:
       contents: write   # create the release
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Validate app release tag and compute policy
         id: policy
@@ -388,7 +406,8 @@ jobs:
             --verify-tag \
             "${release_flags[@]}"
 
-  # The required check. `needs` is every other job of this file (test_ci_gates.py fails when a job is missing): a
+  # The required check. `needs` is every other job of this file but `release-issues`, which comes after it
+  # (test_ci_gates.py fails when a job is missing): a
   # failed or cancelled job blocks; a skipped job passes only as "not applicable", when `changes` succeeded and did
   # not ask for it (ci_changes.py gate): `build` when this event has no image to build, `release` off a tag.
   docker-gate:
@@ -407,3 +426,26 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: python3 .github/scripts/ci_changes.py gate
+
+  # ---- tag v*: tell the issues which release holds their fix ------------------
+  # After the Release and after the gate, so nothing waits for it and nothing it does can change what was
+  # published: a failure here is a red run to look at, and the script run again by hand finishes the work
+  # (docs/ci-release.md, "What a release does to issues"). The token writes issues and nothing else.
+  release-issues:
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    needs: [release, docker-gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      # Full history and the tags: the script asks git for the previous release and for the commits since it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Comment on the issues this release fixes, and close them on a stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/release_issue_comments.py

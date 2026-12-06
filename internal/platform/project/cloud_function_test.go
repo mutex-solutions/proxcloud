@@ -1,7 +1,9 @@
 package project
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -431,8 +433,7 @@ func TestRollbackImage(t *testing.T) {
 func TestFunctionNotOfferedKeys(t *testing.T) {
 	for body, refused := range map[string]bool{
 		`{"domains":["shop.example.com"]}`:   true,
-		`{"publicRateLimit":{"rps":10}}`:     true,
-		`{"publicRateLimit":5}`:              true,
+		`{"publicRateLimit":{"rps":10}}`:     false, // publicRefused's
 		`{"domains":null}`:                   false,
 		`{"name":"api","image":"nginx:1"}`:   false,
 		`{"env":{"domains":"a value only"}}`: false,
@@ -447,8 +448,8 @@ func TestFunctionNotOfferedKeys(t *testing.T) {
 			t.Errorf("%s: %v, refused want %v", body, err, refused)
 		}
 	}
-	// gpu, source and a public exposure are refused by the spec itself, on a create and on an update alike.
-	for _, body := range []string{`{"gpu":{"model":"nvidia-3090","count":1}}`, `{"source":{"repo":"acme/api"}}`, `{"exposure":"public"}`} {
+	// gpu and source are refused by the spec itself, on a create and on an update alike.
+	for _, body := range []string{`{"gpu":{"model":"nvidia-3090","count":1}}`, `{"source":{"repo":"acme/api"}}`} {
 		spec := function.Spec{Name: "api"}
 		spec.Image = "nginx:1"
 		if err := json.Unmarshal([]byte(body), &spec); err != nil {
@@ -457,6 +458,120 @@ func TestFunctionNotOfferedKeys(t *testing.T) {
 		if err := spec.Validate(sandbox.FunctionsConfig{}); !errors.Is(err, function.ErrNotOffered) {
 			t.Errorf("%s: %v, want not offered", body, err)
 		}
+	}
+}
+
+// A key the route does not take is refused by its name, in whatever case the decoder would have taken it, and so is
+// a key written twice; the later-phase keys stay notOffered's. A key that is no short identifier is refused without
+// being repeated. functionKeys is read off function.Spec.
+func TestFunctionBodyKeys(t *testing.T) {
+	long := strings.Repeat("x", 41)
+	for body, want := range map[string]string{
+		`{"name":"api","image":"nginx:1","hostname":"shop.example.com"}`: "hostname: unknown field",
+		`{"name":"api","image":"nginx:1","repository":"acme/api"}`:       "repository: unknown field",
+		`{"name":"api","image":"nginx:1","publicEndpoint":true}`:         "publicEndpoint: unknown field",
+		`{"name":"api","image":"nginx:1","gpus":1}`:                      "gpus: unknown field",
+		`{"hostname":null}`:                            "hostname: unknown field",
+		`{"Port":0}`:                                   "Port: unknown field",
+		`{"deploymentId":"d1"}`:                        "deploymentId: unknown field",
+		`{"projectId":"p2"}`:                           "projectId: unknown field",
+		`{"` + long + `":1}`:                           "unknown field",
+		`{"a key, \"quoted\"":1}`:                      "unknown field",
+		`{"port":0,"port":null}`:                       "port: field written twice",
+		`{"env":{"A":"1"},"image":"nginx:1","env":{}}`: "env: field written twice",
+		`{"` + long + `":1,"` + long + `":2}`:          "field written twice",
+		`{"name":"api","image":"nginx:1","secrets":{"hostname":"x","A":"1"},"env":{"A":"1","A":"2"},"registryAuth":null,"exposure":"private","gpu":null}`:                                      "",
+		`{"secretNames":["A"],"secretsVersion":"v","command":["a"],"args":[],"minInstances":0,"idleSeconds":60,"maxInstances":1,"concurrency":1,"cpuMillis":250,"memoryMi":256,"source":null}`: "",
+		`{"domains":null,"publicRateLimit":null}`: "",
+		` {} `: "",
+		`null`: "",
+	} {
+		var given map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(body), &given); err != nil {
+			t.Fatal(err)
+		}
+		err := checkKeys([]byte(body), given, functionKeys)
+		var herr *httpx.HTTPError
+		if want == "" && err != nil || want != "" && !(errors.As(err, &herr) && herr.Status == http.StatusBadRequest && herr.Msg == want) {
+			t.Errorf("%s: %v, want %q", body, err, want)
+		}
+	}
+	for body, refused := range map[string]bool{`{"deploymentId":"d1","registryAuth":null}`: false, `{"deploymentId":"d1","image":"nginx:2"}`: true} {
+		var given map[string]json.RawMessage
+		_ = json.Unmarshal([]byte(body), &given)
+		if err := checkKeys([]byte(body), given, rollbackKeys); (err != nil) != refused {
+			t.Errorf("rollback %s: %v", body, err)
+		}
+	}
+}
+
+// An empty body is told what it is, and a value of the wrong type which of the route's fields holds it, in the
+// route's spelling, without the value and without the name the caller gave it under; any other body that does not
+// decode gets the fixed words.
+func TestBadFunctionBody(t *testing.T) {
+	for body, want := range map[string]string{
+		"":                                "the request body is empty: send a JSON object",
+		" \n":                             "the request body is empty: send a JSON object",
+		`{"env":{"S3CRET":5}}`:            "env: invalid value",
+		`{"secrets":{"TOKEN":{"v":1}}}`:   "secrets: invalid value",
+		`{"port":"s3cret"}`:               "port: invalid value",
+		`{"port":99999999999999999999}`:   "port: invalid value",
+		`{"registryAuth":{"password":5}}`: "registryAuth: invalid value",
+		`{"Port":"x"}`:                    "port: invalid value",
+		`{"ENV":{"image":5}}`:             "env: invalid value",
+		`{"port":"x"`:                     errBadFunctionBody.Msg,
+		`[]`:                              errBadFunctionBody.Msg,
+		`s3cret`:                          errBadFunctionBody.Msg,
+	} {
+		var req struct {
+			function.Spec
+			Secrets      map[string]*string `json:"secrets"`
+			RegistryAuth *registryAuthReq   `json:"registryAuth"`
+		}
+		err := json.Unmarshal([]byte(body), &req)
+		if err == nil {
+			t.Fatalf("%q decodes", body)
+		}
+		var herr *httpx.HTTPError
+		if got := badFunctionBody([]byte(body), err); !errors.As(got, &herr) || herr.Status != http.StatusBadRequest || herr.Msg != want {
+			t.Errorf("%q: %v, want %q", body, got, want)
+		}
+	}
+	// The path is the decoder's: Go 1.26 starts it with the embedded structs' names, Go 1.27 with the key as the
+	// caller wrote it. Past that key it is the caller's, whatever it says.
+	for field, want := range map[string]string{
+		"Spec.Snapshot.env": "env: invalid value",
+		"Snapshot.port":     "port: invalid value",
+		"Spec.maxInstances": "maxInstances: invalid value",
+		"env.S3CRET":        "env: invalid value",
+		"secrets.TOKEN":     "secrets: invalid value",
+		"ENV.image":         "env: invalid value",
+		"SECRETS.port":      "secrets: invalid value",
+		"Env.x.image.y":     "env: invalid value",
+		"ENV.deploymentId":  "env: invalid value",
+		"deploymentId":      "deploymentId: invalid value",
+		"hostname.port":     errBadFunctionBody.Msg,
+		"":                  errBadFunctionBody.Msg,
+	} {
+		var herr *httpx.HTTPError
+		if got := badFunctionBody([]byte(`{}`), &json.UnmarshalTypeError{Field: field}); !errors.As(got, &herr) || herr.Status != http.StatusBadRequest || herr.Msg != want {
+			t.Errorf("path %s: %v, want %q", field, got, want)
+		}
+	}
+}
+
+// A suspended function shows no instance, whatever the cluster still counts while they stop. One whose suspend
+// failed before the stop still has its instance on record: that one runs, and is shown.
+func TestSuspendedFunctionShowsNoInstance(t *testing.T) {
+	c := &fnCaller{}
+	if v := c.view(&functionDoc{Suspended: true, CurrentDeploymentID: "d1"}, 1); v.Instances != 0 || v.Status != fnSuspended {
+		t.Errorf("suspended: %d instances, %s", v.Instances, v.Status)
+	}
+	if v := c.view(&functionDoc{Suspended: true, Instances: 1, CurrentDeploymentID: "d1"}, 1); v.Instances != 1 || v.Status != fnSuspended {
+		t.Errorf("suspended, not stopped: %d instances, %s", v.Instances, v.Status)
+	}
+	if v := c.view(&functionDoc{CurrentDeploymentID: "d1"}, 1); v.Instances != 1 || v.Status != fnReady {
+		t.Errorf("serving: %d instances, %s", v.Instances, v.Status)
 	}
 }
 
@@ -550,5 +665,103 @@ func TestFunctionsInTheServiceDTO(t *testing.T) {
 		if _, has := externalServiceDto(off)["functions"]; has {
 			t.Errorf("%s: the service carries a functions block", name)
 		}
+	}
+}
+
+// A public endpoint asked for where the location offers none to the project (the block off, or the project not on
+// its list) is refused with today's 400; what the body does not name is not looked at; a rate limit above the
+// location's is refused.
+func TestFunctionPublicRefused(t *testing.T) {
+	on := sandbox.FunctionsConfig{Enabled: true, Public: sandbox.FunctionsPublic{Enabled: true, AllowedProjects: []string{"p"}, RateLimit: sandbox.RateLimit{RPS: 10, Burst: 20}}}
+	off, other := on, on
+	off.Public.Enabled = false
+	other.Public.AllowedProjects = []string{"q"}
+	for _, c := range []struct {
+		body    string
+		fc      sandbox.FunctionsConfig
+		refused string
+	}{
+		{`{"exposure":"public"}`, on, ""},
+		{`{"exposure":"public","publicRateLimit":{"rps":10,"burst":20}}`, on, ""},
+		{`{"exposure":"public"}`, off, "exposure: a public endpoint is not offered here"},
+		{`{"exposure":"public"}`, other, "exposure: a public endpoint is not offered here"},
+		{`{"publicRateLimit":{"rps":1,"burst":1}}`, off, "publicRateLimit: a public endpoint is not offered here"},
+		{`{"publicRateLimit":{"rps":11,"burst":1}}`, on, "publicRateLimit: at most 10 requests a second and a burst of 20 here"},
+		{`{"publicRateLimit":{"rps":1,"burst":21}}`, on, "publicRateLimit: at most 10"},
+		{`{"exposure":"private","publicRateLimit":null}`, off, ""},
+		{`{"auth":"none"}`, off, ""},
+		{`{"idleSeconds":120}`, off, ""}, // a stored public choice is not what this body asks
+	} {
+		var given map[string]json.RawMessage
+		spec := function.Spec{ProjectID: "p", Exposure: function.ExposurePublic}
+		if err := errors.Join(json.Unmarshal([]byte(c.body), &given), json.Unmarshal([]byte(c.body), &spec)); err != nil {
+			t.Fatal(err)
+		}
+		err := publicRefused(given, &spec, c.fc)
+		var herr *httpx.HTTPError
+		if c.refused == "" && err != nil || c.refused != "" && !(errors.As(err, &herr) && herr.Status == http.StatusBadRequest && strings.HasPrefix(herr.Msg, c.refused)) {
+			t.Errorf("%s: %v, want %q", c.body, err, c.refused)
+		}
+	}
+}
+
+// The mark: only for exposure public, exactly, on a location that offers functions and names the project, while the
+// function is not suspended and its project can be billed. The rate limit is the location's or the function's lower
+// one; the auth annotation the token's hash, "none", or absent while a token function has no token.
+func TestFunctionMark(t *testing.T) {
+	fc := sandbox.FunctionsConfig{Enabled: true, Public: sandbox.FunctionsPublic{Enabled: true, AllowedProjects: []string{"p"}, RateLimit: sandbox.RateLimit{RPS: 10, Burst: 20}}}
+	yes := func() bool { return true }
+	fn := func(set func(*functionDoc)) *functionDoc {
+		f := &functionDoc{ID: "fn-0123456789abcdef", ProjectID: "p"}
+		f.Exposure, f.Auth, f.TokenSHA256 = function.ExposurePublic, function.AuthToken, "abc"
+		set(f)
+		return f
+	}
+	same := func(f *functionDoc) {}
+	if m := functionMark(fn(same), fc, true, yes); m == nil || *m != (function.Exposure{RateLimit: "10/20", AuthSHA256: "abc"}) {
+		t.Errorf("a public function: %+v", m)
+	}
+	if m := functionMark(fn(func(f *functionDoc) { f.PublicRateLimit = &sandbox.RateLimit{RPS: 5, Burst: 50} }), fc, true, yes); m == nil || m.RateLimit != "5/20" {
+		t.Errorf("a function's own limit lowers the location's and never raises it: %+v", m)
+	}
+	if m := functionMark(fn(func(f *functionDoc) { f.Auth = function.AuthNone }), fc, true, yes); m == nil || m.AuthSHA256 != function.AuthNone {
+		t.Errorf("auth none: %+v", m)
+	}
+	if m := functionMark(fn(func(f *functionDoc) { f.TokenSHA256, f.Auth = "", "" }), fc, true, yes); m == nil || m.AuthSHA256 != "" {
+		t.Errorf("a token function without a token: %+v", m)
+	}
+	for name, c := range map[string]struct {
+		f        *functionDoc
+		offered  bool
+		billable bool
+	}{
+		"exposure absent":       {fn(func(f *functionDoc) { f.Exposure = "" }), true, true},
+		"exposure private":      {fn(func(f *functionDoc) { f.Exposure = function.ExposurePrivate }), true, true},
+		"exposure malformed":    {fn(func(f *functionDoc) { f.Exposure = "PUBLIC" }), true, true},
+		"exposure unknown":      {fn(func(f *functionDoc) { f.Exposure = "internet" }), true, true},
+		"project off the list":  {fn(func(f *functionDoc) { f.ProjectID = "q" }), true, true},
+		"suspended":             {fn(func(f *functionDoc) { f.Suspended = true }), true, true},
+		"functions not offered": {fn(same), false, true},
+		"not billable":          {fn(same), true, false},
+	} {
+		if m := functionMark(c.f, fc, c.offered, func() bool { return c.billable }); m != nil {
+			t.Errorf("%s: marked %+v", name, m)
+		}
+	}
+	blockOff := fc
+	blockOff.Public.Enabled = false
+	if m := functionMark(fn(same), blockOff, true, yes); m != nil {
+		t.Errorf("the public block off: marked %+v", m)
+	}
+}
+
+// A caller token is 32 random bytes as base64url, and the hash is the SHA-256 of the token as it is sent.
+func TestNewFunctionToken(t *testing.T) {
+	a, sumA := newFunctionToken()
+	b, _ := newFunctionToken()
+	raw, err := base64.RawURLEncoding.DecodeString(a)
+	s := sha256.Sum256([]byte(a))
+	if err != nil || len(raw) != 32 || a == b || sumA != hex.EncodeToString(s[:]) {
+		t.Errorf("token %q (%d bytes, %v), hash %s", a, len(raw), err, sumA)
 	}
 }

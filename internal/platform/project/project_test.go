@@ -2,9 +2,11 @@ package project
 
 import (
 	"encoding/json"
+	"net/http/httptest"
 	"reflect"
 	"testing"
 
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 )
@@ -74,6 +76,52 @@ func TestProjectMarshalJSON_members(t *testing.T) {
 	first, _ := ms[0].(map[string]any)
 	if first["sub"] != "subA" || first["role"] != "OWNER" {
 		t.Errorf("membership shape = %v", first)
+	}
+}
+
+// The stored owner is the creator and no membership change updates it: an answer names an OWNER member when there is one,
+// and never somebody who is not in the memberships.
+func TestAnswerProject_ownerFollowsMemberships(t *testing.T) {
+	members := []Membership{{Sub: "subB", Role: RoleMember}, {Sub: "subC", Role: RoleOwner}, {Sub: "subD", Role: RoleOwner}}
+	for name, tc := range map[string]struct {
+		p    Project
+		want any
+	}{
+		"creator is a plain member":           {Project{Owner: "subB", Memberships: members}, "subC"},
+		"creator is a later OWNER":            {Project{Owner: "subD", Memberships: members}, "subC"},
+		"creator left":                        {Project{Owner: "subA", Memberships: members}, "subC"},
+		"no stored owner":                     {Project{Memberships: members}, "subC"},
+		"no OWNER membership":                 {Project{Owner: "subA", Memberships: members[:1]}, nil},
+		"no OWNER, creator is still a MEMBER": {Project{Owner: "subB", Memberships: members[:1]}, "subB"},
+		"no owner and no members":             {Project{}, nil},
+	} {
+		stored := tc.p.Owner
+		rec := httptest.NewRecorder()
+		answerProject(rec, &tc.p)
+		var got struct {
+			Data map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatalf("%s: answer: %v", name, err)
+		}
+		if got.Data["owner"] != tc.want || tc.p.Owner != stored {
+			t.Errorf("%s: answered owner %v, want %v; the project's own is %q, want %q", name, got.Data["owner"], tc.want, tc.p.Owner, stored)
+		}
+	}
+}
+
+// Repo.Insert encodes the project through pgdoc.Marshal: the stored owner stays the creator, whoever holds OWNER.
+func TestProjectStoredOwnerStaysTheCreator(t *testing.T) {
+	body, _, err := pgdoc.Marshal(&Project{Owner: "subB", Memberships: []Membership{{Sub: "subB", Role: RoleMember}, {Sub: "subC", Role: RoleOwner}}})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(body, &doc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if doc["owner"] != "subB" {
+		t.Errorf("stored owner = %v, want the creator subB", doc["owner"])
 	}
 }
 

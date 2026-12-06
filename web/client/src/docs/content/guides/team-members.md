@@ -14,7 +14,9 @@ An invitation is valid for 24 hours. Until it is accepted it is listed under **P
 
 Whether mail is set up is the operator's choice. On a site without it the Members page says so, and **Send invite** does not claim to have sent anything: the dialog shows the invitation link with **Copy link**, and the link stays available in **Pending invitations**. Send it to your teammate yourself. They can also do without the link: once they sign in with the invited email address, the invitation is waiting on their start page.
 
-The link alone does not let anyone into the project. Accepting needs an account with the invited email address, and that address must be verified. On a site without mail the sign-in service cannot send a verification mail either, so ask your operator to mark the address as verified if the invitation does not show up after sign-in.
+The link alone does not let anyone into the project. Accepting needs an account with the invited email address, and that address must be verified. On a site without mail the sign-in service cannot send a verification mail either: if the invitation does not show up after sign-in, ask your operator to create your account for that address in the operator console.
+
+The address is compared as you typed it, except for upper and lower case of plain letters: `Kate@Example.com` reaches `kate@example.com`, but `k.ate@example.com` or `kate+work@example.com` is another address, and so is any address that only looks the same. Someone signed in with another address who opens the link is told, with the invited address partly hidden (`k***@example.com`), to sign in with that one.
 
 If the person is already part of your organization, skip the email round-trip: use **Add member** to attach an existing organization member straight to the current project. Pick the member, assign a role, and click **Add to project**.
 
@@ -22,7 +24,9 @@ If the person is already part of your organization, skip the email round-trip: u
 
 To give someone a place in the organization itself, with an organization role and every project, use **Invite to organization** on the Members page: type their email address, pick a role, and click **Send invite**. They become a member only when they accept, signed in with that address, which their account must have verified. The invitation is valid for 7 days, and on a site without mail the dialog shows its link to copy, as above. The answer is the same whether or not someone already has an account with the address, and the person is not in the member list until they accept.
 
-Giving a role other than member needs the right to manage roles, and nobody can give a role with more rights than their own. If the person who sent an invitation loses that right before it is accepted, accepting it fails: ask for a new invitation.
+Giving a role other than member needs the right to manage roles, and nobody can give a role with more rights than their own. If the person who sent an invitation loses that right before it is accepted, accepting it fails: ask for a new invitation. The same holds for a project invitation: its sender must still be allowed to invite to the project when it is accepted.
+
+In an organization that requires single sign-on, a project invitation to an address outside the organization's verified domains needs the right to manage the organization's members, not only the project's. A project owner can still invite colleagues at the company's address.
 
 ## Accepting an invitation
 
@@ -30,7 +34,7 @@ The invitation email, or the link you copied, is a deep link into the portal (`/
 
 1. They sign in — or register first if they don't yet have an account. Registration uses the exact email the invite went to.
 2. The portal presents the invitation with the project's name and two buttons: **Accept invite** or **Decline**.
-3. Accepting makes them a member and drops them straight into the project. Declining throws the invitation away.
+3. Accepting makes them a member and drops them straight into the project. Declining throws the invitation away. Accepting joins the project and its organization together: if the project cannot take them (it is suspended), they join neither.
 
 ![Current invitation screen with a synthetic project invitation and Accept invite / Decline controls](/docs-img/join-project-accept.png)
 

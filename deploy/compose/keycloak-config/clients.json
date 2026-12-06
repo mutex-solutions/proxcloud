@@ -98,6 +98,7 @@
     "proxcloud-sso"
   ],
   "enabled": true,
+  "loginTheme": "proxcloud",
   "loginWithEmailAllowed": true,
   "realm": "clients",
   "refreshTokenMaxReuse": 0,

@@ -399,13 +399,14 @@ const maxProxyBody = 64 << 10
 //	200  the function is at one instance or more                 {functionID, instances}
 //	401  no bearer, or one that is no provider's function wake token
 //	404  no such function for this token (the proxy remembers it for a few seconds)
-//	403  functions are off where it lives, it is suspended, or its project cannot be billed
+//	403  functions are off where it lives, it is suspended, its project cannot be billed, or the bearer is the public
+//	     proxy's token and the function is not served on the public address
 //	409  it has nothing to run: no deployment ever became ready and none is in progress
 //	429  the cluster refuses the instance for the project's quota
 //	503  the job scheduler is off, a release gate does not hold, or a read or the cluster failed (Retry-After)
 func (h *Handler) functionWake(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	svcIDs := h.functionTokenServices(ctx, proxyBearer(r))
+	svcIDs, public := h.functionTokenServices(ctx, proxyBearer(r))
 	if len(svcIDs) == 0 {
 		proxyError(w, http.StatusUnauthorized, "invalid wake token")
 		return
@@ -437,6 +438,9 @@ func (h *Handler) functionWake(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case !h.functionsOffered(es, fs):
 		proxyError(w, http.StatusForbidden, errFunctionsOff.Msg)
+		return
+	case public && !publicAllowed(&fn, fs.Config()):
+		proxyError(w, http.StatusForbidden, errNotPublic)
 		return
 	case fn.Suspended:
 		proxyError(w, http.StatusForbidden, "the function is suspended")
@@ -502,10 +506,11 @@ const maxActivityIDs = 1000
 //
 // Whoever holds the token can therefore keep every function of the provider awake and, through the load, at its
 // maxInstances, which its owner pays for; and writes the records the operator's gate reads as "a proxy reports". It
-// reads nothing and changes no function's configuration.
+// reads nothing and changes no function's configuration. The public proxy's token reaches the functions served on
+// the public address alone: a report of it that names another function of the provider is refused whole (403).
 func (h *Handler) functionActivity(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	svcIDs := h.functionTokenServices(ctx, proxyBearer(r))
+	svcIDs, public := h.functionTokenServices(ctx, proxyBearer(r))
 	if len(svcIDs) == 0 {
 		proxyError(w, http.StatusUnauthorized, "invalid wake token")
 		return
@@ -547,6 +552,18 @@ func (h *Handler) functionActivity(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	if public {
+		refused, err := h.publicReportRefused(ctx, svcIDs, append(slices.Clone(ids), slices.Collect(maps.Keys(b.Load))...))
+		if err != nil {
+			slog.Error("function activity: read the functions of a public report", "err", err)
+			proxyError(w, http.StatusServiceUnavailable, "functions are not available")
+			return
+		}
+		if refused {
+			proxyError(w, http.StatusForbidden, errNotPublic)
+			return
+		}
+	}
 	// The functions first, and the replica with the same time (as PostgreSQL keeps it): a report is never on record
 	// as later than the stamp of a function it named.
 	now := h.fnNow().Truncate(time.Microsecond)
@@ -555,7 +572,7 @@ func (h *Handler) functionActivity(w http.ResponseWriter, r *http.Request) {
 		_, err = h.fns.SetFields(ctx, pgdoc.M{"_id": pgdoc.M{"$in": ids}, "serviceId": pgdoc.M{"$in": svcIDs}}, pgdoc.M{"lastActiveAt": now}, nil)
 	}
 	for i := 0; err == nil && !b.Partial && i < len(svcIDs); i++ {
-		err = h.recordProxy(ctx, b.Replica, fnProxy{ServiceID: svcIDs[i], At: now, Every: b.Every, Load: b.Load})
+		err = h.recordProxy(ctx, b.Replica, fnProxy{ServiceID: svcIDs[i], Public: public, At: now, Every: b.Every, Load: b.Load})
 	}
 	if err != nil {
 		slog.Error("function activity", "err", err)

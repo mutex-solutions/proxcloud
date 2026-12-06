@@ -108,7 +108,10 @@ type Handler struct {
 	functionGate FunctionGate
 	// lowerFunctionFloors stamps the moment a save lowers the floor of a provider's running functions
 	// (SetFunctionFloors; nil = not stamped: their idle stops are then dated by their last activity alone).
-	lowerFunctionFloors  func(ctx context.Context, providerID string, was, next sandbox.FunctionsConfig) error
+	lowerFunctionFloors func(ctx context.Context, providerID string, was, next sandbox.FunctionsConfig) error
+	// syncFunctionMarks brings the public marks of a provider's functions to what its saved document allows
+	// (SetFunctionMarks; nil = left to the deploy sync of the next minute).
+	syncFunctionMarks    func(ctx context.Context, providerID string) error
 	seedArtifacts        *pve.SeedArtifactRepo // secret-free operator cleanup status
 	pveIncidents         chi.Router            // operator-only DB observation reads; nil until explicitly wired
 	mailOutbox           mailOutboxReader

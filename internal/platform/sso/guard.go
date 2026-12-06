@@ -108,6 +108,21 @@ func (s *Service) Guard(ctx context.Context, rc *httpx.RequestContext) string {
 	if _, gone := snap.retired[rc.IdP]; rc.IdP != "" && gone {
 		return s.refuse(rc, "", RefusedIdPDisabled)
 	}
+	// An alias that is no organization's may be a provider the operator added to the realm for
+	// everybody. One the operator turned off or deleted is refused here, before the shortcut below:
+	// Keycloak starts no new session through it, but the ones it already gave out keep refreshing.
+	platform := false
+	if rc.IdP != "" && snap.byAlias[rc.IdP] == nil {
+		state, err := s.realmProvider(ctx, rc.IdP)
+		if err != nil {
+			s.log.Warn("sso: reading the realm's identity provider", "alias", rc.IdP, "err", err)
+			return RefusedUnavailable
+		}
+		if state == realmOff {
+			return s.refuse(rc, "", RefusedIdPDisabled)
+		}
+		platform = state == realmOn
+	}
 	if len(snap.byAlias) == 0 || operatorClient {
 		return ""
 	}
@@ -134,7 +149,26 @@ func (s *Service) Guard(ctx context.Context, rc *httpx.RequestContext) string {
 		email = account.Email
 	}
 
-	if rc.IdP != "" {
+	// The organization provider the account is bound to. Only an organization's alias binds.
+	alias := ""
+	if account != nil {
+		alias = user.OrgAlias(account.SSOAlias)
+	}
+
+	switch {
+	case platform:
+		// A session of nobody's organization: no domain gate (it speaks for no domain) and nothing
+		// to bind. It goes on to the enforcement loop exactly like a password session. It never
+		// opens an account an organization's provider made, enforcing or not: such an account ends
+		// when the organization removes the person at its provider, and a second way in outlives that.
+		if alias != "" {
+			orgID := ""
+			if p := snap.byAlias[alias]; p != nil {
+				orgID = p.OrganizationID
+			}
+			return s.refuse(rc, orgID, RefusedIdPMismatch)
+		}
+	case rc.IdP != "":
 		p := snap.byAlias[rc.IdP]
 		if p == nil || !p.Active() {
 			return s.refuse(rc, "", RefusedIdPDisabled)
@@ -147,19 +181,15 @@ func (s *Service) Guard(ctx context.Context, rc *httpx.RequestContext) string {
 		// yet can only be claimed when its existing email is already in this org's domains, since
 		// the IdP can rewrite the current email claim at will.
 		if account != nil {
-			if account.SSOAlias != "" && account.SSOAlias != rc.IdP {
+			if alias != "" && alias != rc.IdP {
 				return s.refuse(rc, p.OrganizationID, RefusedIdPMismatch)
 			}
-			if account.SSOAlias == "" && snap.domainOrg[domainOf(account.Email)] != p.OrganizationID {
+			if alias == "" && snap.domainOrg[domainOf(account.Email)] != p.OrganizationID {
 				return s.refuse(rc, p.OrganizationID, RefusedIdPMismatch)
 			}
 		}
 	}
 
-	alias := ""
-	if account != nil {
-		alias = account.SSOAlias
-	}
 	for _, p := range snap.enforcing {
 		if !covered(p, snap.domainOrg[domainOf(email)], alias) || rc.IdP == p.Alias {
 			continue
@@ -171,6 +201,50 @@ func (s *Service) Guard(ctx context.Context, rc *httpx.RequestContext) string {
 		return s.refuse(rc, p.OrganizationID, RefusedRequired)
 	}
 	return ""
+}
+
+// What the customer realm holds under an alias that is not an organization's.
+const (
+	realmUnknown = iota // a name in the product's own namespace: the realm is not asked
+	realmOn             // a provider the operator added for everybody
+	realmOff            // such a provider turned off, or no provider at all (deleted)
+)
+
+// realmProvider asks the realm itself, through the service account that manages the organizations'
+// providers, so the operator lists nothing twice: adding a provider in Keycloak is enough, and
+// turning it off or deleting it there ends its sessions here within a minute, with and without
+// organization providers. "Not there" is refused like "turned off": were it accepted while no
+// organization has a provider, deleting a turned-off provider would let its sessions back in.
+// This ends sessions only. An API token of such an account names no provider and lives on, and
+// so does, while no organization has a provider, a token without the proxcloud-sso scope on /mcp.
+// "On" needs an answer that names the alias asked about and says enabled: anything else is "off".
+//
+// An alias in the product's namespace is never one of these, whatever the realm holds: it is an
+// organization's provider (or was, or is about to be) that this replica's rules do not know yet,
+// and taking it for a provider of everybody would lift the verified-domain rule from it.
+//
+// ponytail: asked on the request path, one alias a minute, three seconds at most, and no stale
+// answer is kept: while the Admin API does not answer, these sessions get sso_unavailable (they
+// could not renew their tokens either). A background refresh if that ever shows.
+func (s *Service) realmProvider(ctx context.Context, alias string) (int, error) {
+	if user.OrgAlias(alias) != "" {
+		return realmUnknown, nil
+	}
+	if state, ok := s.realm.get(alias); ok {
+		return state, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	rep, found, err := s.kc.GetIdP(ctx, alias)
+	if err != nil {
+		return realmUnknown, err
+	}
+	state := realmOff
+	if found && rep["alias"] == alias && rep["enabled"] == true {
+		state = realmOn
+	}
+	s.realm.put(alias, state)
+	return state, nil
 }
 
 // covered says whether an organization's SSO enforcement applies to a person: the organization's

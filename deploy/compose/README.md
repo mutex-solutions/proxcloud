@@ -16,7 +16,7 @@ the stack, creates the first operator and prints the URLs.
 | API | `ghcr.io/mutex-solutions/proxcloud-api` | The portal API and its durable jobs |
 | Customer console | `ghcr.io/mutex-solutions/proxcloud-web` | |
 | Operator console | `ghcr.io/mutex-solutions/proxcloud-admin` | |
-| Keycloak | `quay.io/keycloak/keycloak:26.8.2` | Production mode, behind Traefik. Realm `clients` for customers, `master` for operators |
+| Keycloak | `quay.io/keycloak/keycloak:26.8.2` | Production mode, behind Traefik. Realm `clients` for customers, `master` for operators. The ProxCloud login theme, from the chart |
 | PostgreSQL | `postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73` | Databases `proxcloud` and `keycloak` |
 | keycloak-config, seed | one-shot | Realm settings (the same the Helm chart derives) and the first-run documents |
 
@@ -133,6 +133,18 @@ creating it (`ACME_DNS_DELAY_BEFORE_CHECKS=60s`, written with the setting) and t
 Encrypt to validate. Asked at once, Let's Encrypt found no record yet ("NXDOMAIN looking up TXT for
 _acme-challenge..."), and each such failure counts against its rate limits. Let's Encrypt reads the
 record from Cloudflare over the internet, so the network's resolver does not stand in its way.
+
+### Another proxy in front of the API
+
+The Traefik of this stack passes every answer on as it is sent. A proxy, load balancer or CDN that
+you put in front of the API hostname must do the same for `text/event-stream` answers (the MCP
+endpoint `/mcp` and the event stream `/api/v1/events/...`): such an answer stays open and events
+are written into it as they happen, so a client waits for an event that sits in a buffer (an MCP
+connect: 60 s measured behind nginx with buffering on and HTTP/1.0 to the API). The API marks
+these answers `X-Accel-Buffering: no`, which nginx obeys; where the header is ignored, turn
+response buffering off for the API hostname.
+Its idle timeout must also let a quiet connection live: the server console is a WebSocket through
+the API.
 
 ## Install
 

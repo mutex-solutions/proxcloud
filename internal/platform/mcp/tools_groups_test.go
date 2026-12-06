@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -109,6 +111,8 @@ func TestClientManagedTools(t *testing.T) {
 		{"upgrade_kubernetes_cluster", with(pr, "data", map[string]any{"version": "1.31"}), sent{"POST", actionURI, map[string]any{"action": "UPGRADE", "data": map[string]any{"version": "1.31"}}}},
 		{"list_databases", map[string]any{"id": "p1"}, sent{"POST", "/api/v1/project/p1/resource?type=DATABASE_CLUSTER", nil}},
 		{"create_database", map[string]any{"id": "p1", "serviceId": "db1", "data": map[string]any{"name": "d", "engine": "postgres"}}, sent{"POST", "/api/v1/project/p1/cloud?serviceId=db1", map[string]any{"type": "DATABASE_CLUSTER", "data": map[string]any{"name": "d", "engine": "postgres"}}}},
+		// An empty serviceId is sent as it is, not left out: the API refuses `?serviceId=` (400), it does not default.
+		{"create_database", map[string]any{"id": "p1", "serviceId": "", "data": map[string]any{"name": "d", "engine": "postgres"}}, sent{"POST", "/api/v1/project/p1/cloud?serviceId=", map[string]any{"type": "DATABASE_CLUSTER", "data": map[string]any{"name": "d", "engine": "postgres"}}}},
 		{"list_dns_zones", map[string]any{"id": "p1"}, sent{"POST", "/api/v1/project/p1/resource?type=DNS_ZONE", nil}},
 		{"create_dns_ownership_challenge", map[string]any{"id": "p1", "serviceId": "dns", "name": "example.org"}, sent{"POST", "/api/v1/project/p1/dns-ownership", map[string]any{"serviceId": "dns", "name": "example.org"}}},
 		{"get_dns_ownership", map[string]any{"id": "p1", "serviceId": "dns", "ownershipId": "d1"}, sent{"GET", "/api/v1/project/p1/dns-ownership/d1?serviceId=dns", nil}},
@@ -148,6 +152,21 @@ func TestAdminOperatorCheckTools(t *testing.T) {
 			if d.name == name && !toolAnnotations(d).ReadOnlyHint {
 				t.Errorf("%s: a check that stores nothing must be annotated read-only", name)
 			}
+		}
+	}
+}
+
+// Both tools reach the delete of the MachineDeployments a cluster's values no longer render, so both delete workers:
+// a node group edit those of a group it leaves out, an upgrade those on a node the new image is not on and those an
+// earlier removal left. An agent must not run either as a harmless write.
+func TestKubernetesToolsThatDeleteWorkersAreDestructive(t *testing.T) {
+	for _, name := range []string{"set_kubernetes_node_groups", "upgrade_kubernetes_cluster"} {
+		i := slices.IndexFunc(clientTools, func(d toolDef) bool { return d.name == name })
+		if i < 0 {
+			t.Fatalf("%s: no such tool", name)
+		}
+		if h := toolAnnotations(clientTools[i]).DestructiveHint; h == nil || !*h {
+			t.Errorf("%s is annotated non-destructive, and it deletes workers", name)
 		}
 	}
 }
@@ -231,9 +250,28 @@ func TestClientFunctionTools(t *testing.T) {
 	}
 	for _, d := range clientFunctionTools {
 		for _, p := range d.params {
-			if p.name == "gpu" || p.name == "source" || p.name == "exposure" || p.name == "domains" || p.name == "publicRateLimit" {
+			if p.name == "gpu" || p.name == "source" || p.name == "domains" {
 				t.Errorf("%s offers %s, which the API refuses", d.name, p.name)
 			}
+		}
+		// The caller token of a public endpoint is shown once, by the route that mints it: no tool calls it, so no
+		// MCP result can carry a token.
+		if strings.HasSuffix(d.path, "/token") {
+			t.Errorf("%s mints a function's caller token", d.name)
+		}
+	}
+	for _, name := range []string{"create_function", "update_function"} {
+		has := map[string]bool{}
+		for _, p := range byName[name].params {
+			has[p.name] = true
+		}
+		if !has["exposure"] || !has["auth"] || !has["publicRateLimit"] {
+			t.Errorf("%s does not take the public endpoint: %v", name, has)
+		}
+	}
+	for _, d := range clientTools {
+		if strings.Contains(d.path, "/functions/{fn}/token") {
+			t.Errorf("tool %s calls the token route", d.name)
 		}
 	}
 
@@ -246,4 +284,25 @@ func TestClientFunctionTools(t *testing.T) {
 	if _, _, err := h.dispatch(ctx, byName["function_action"], with(fn, "action", "delete")); err == nil {
 		t.Error("function_action took an action that is neither suspend nor resume")
 	}
+
+	// The three tools with a body refuse an argument they do not declare, by name and before anything is sent: the
+	// API refuses a GPU or a hostname, and an argument that is dropped never reaches it. A null is no argument, and
+	// a tool that is not strict drops what it does not declare, as every other tool does.
+	for _, c := range []struct {
+		tool, stray string
+		args        map[string]any
+	}{
+		{"create_function", "gpu", map[string]any{"id": "p1", "name": "api", "image": "nginx:1", "gpu": float64(1)}},
+		{"create_function", "domains", map[string]any{"id": "p1", "name": "api", "image": "nginx:1", "domains": []any{"shop.example.com"}}},
+		{"update_function", "hostname", with(fn, "hostname", "shop.example.com")},
+		{"rollback_function", "image", with(fn, "deploymentId", "d1", "image", "nginx:2")},
+	} {
+		if _, _, err := h.dispatch(ctx, byName[c.tool], c.args); err == nil || !strings.Contains(err.Error(), `unknown argument "`+c.stray+`"`) {
+			t.Errorf("%s with %s: %v, want the argument refused by name", c.tool, c.stray, err)
+		}
+	}
+	runToolCases(t, clientTools, []toolCase{
+		{"update_function", with(fn, "port", float64(9000), "hostname", nil), sent{"PATCH", fnURI, map[string]any{"port": float64(9000)}}},
+		{"get_function", with(fn, "gpu", float64(1)), sent{"GET", fnURI, nil}},
+	})
 }

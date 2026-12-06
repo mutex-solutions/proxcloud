@@ -700,7 +700,7 @@ On the project cloud routes (`/api/v1/project/{id}/...`), for a project attached
 
 | Call | What |
 |---|---|
-| `POST /cloud` `{type: SANDBOX, data: {template, name?, cpu?, memoryGiB?, timeoutSeconds?, gpu?, env?, metadata?, network?, allowPublicTraffic?}}` | Create. A create that names no service goes to the project's first enabled sandbox provider. 200 with the row; the sandbox is `PENDING` until its pod is Ready. `cpu`, `memoryGiB` and `timeoutSeconds` left out take the template's size and the provider's default timeout; an explicit 0 is refused (400). `allowPublicTraffic` defaults to true: whoever knows the host name `<port>-<id>.<domain>` reaches the sandbox's ports (the id is 64 random bits); with `false` every application port asks for the traffic token of `GET_ACCESS` (section 4.1) |
+| `POST /cloud` `{type: SANDBOX, data: {template, name?, cpu?, memoryGiB?, timeoutSeconds?, gpu?, env?, metadata?, network?, allowPublicTraffic?}}` | Create. A create that names no service goes to the project's first enabled sandbox provider. The call waits until the sandbox is Ready and answers 200 with the row (`RUNNING`); one that does not become ready in time is a 503 (below). `cpu`, `memoryGiB` and `timeoutSeconds` left out take the template's size and the provider's default timeout; an explicit 0 is refused (400). `allowPublicTraffic` defaults to true: whoever knows the host name `<port>-<id>.<domain>` reaches the sandbox's ports (the id is 64 random bits); with `false` every application port asks for the traffic token of `GET_ACCESS` (section 4.1) |
 | `POST /resource?type=SANDBOX` | List, read through the cluster (a sandbox goes `RUNNING` in seconds and ends at its time limit) |
 | `DELETE /cloud/{id}` | Delete the Sandbox CR (its pod goes with it); the row ends now (`DELETED` with its end) and the next read archives it |
 | `POST /cloud/{id}/action` `EXEC {cmd \| command[], stdin?, timeoutSeconds?}` | Run one command and wait: `{stdout, stderr, exitCode, truncated}`. At the timeout (default 60 s, at most 600) the call answers 504; on a sandbox runtime that has `sandbox-init -exec` the command and its process group are killed first; a process that left the group (`setsid`, `setpgid`, for example a command under `timeout` in a shell line) is not. `errors.details` holds what the command wrote until then (below) |
@@ -750,17 +750,27 @@ Errors: 409 for a DISABLED or deleting project, 403 for a SUSPENDED billing prof
 the sandbox's project labels again).
 
 A create that does not become ready within the provider's startup budget (`config.sandbox.startup`: 120 s to find a
-node, 720 s to pull the image, 600 s to become ready, 900 s in all by default) removes the sandbox, which was never
-billed (billing starts at Ready, section 3.2), and answers 503 with the phase it stopped in and a fixed reason for
-it, for example `sandbox startup scheduling: waiting for a schedulable node; check size, GPU and pool capacity`. The
-reasons never carry a Kubernetes message.
+node, 720 s to pull the image, 600 s to become ready, 900 s in all by default) answers 503 with the phase it stopped
+in and a fixed reason for it, for example `sandbox startup scheduling: waiting for a schedulable node; check size,
+GPU and pool capacity`. A start that cannot succeed (for example an image reference that is not valid, or a container
+that exits) gets the same 503 at once, without waiting for the budget. The reasons never carry a Kubernetes message.
+
+Before it answers, the create deletes the sandbox and its row. The 503 carries no id, and where a reason says
+"inspect sandbox logs" those logs can no longer be read. The delete is one attempt: when it cannot reach the cluster,
+the sandbox stays in the list (`PENDING`) until it is deleted or ends, and it is billed like any other from the
+moment it becomes ready. Billing starts at Ready (section 3.2), so a sandbox that never became ready is not billed;
+one that turns ready in the moment the create gives up is billed one minute.
+
+A sandbox that is deleted while its create still waits answers 404 `sandbox not found` on this route. The
+SDK-compatible create answers 503 `sandbox startup control-plane: sandbox disappeared during startup` for the same
+event.
 
 **`cpu` is a limit on CPU time, not a number of processors.** It is the CPU request and limit of the sandbox's
 container, and `node-setup` sets no CPU count for runsc (`runsc.toml` holds `platform` and `allow-suid` only), so what
 `nproc` shows in a sandbox is runsc's default and need not equal `cpu`: in the pinned release (`RUNSC_VERSION`
 20261116.0 in `node-setup.yaml`) that default (`cpu-num-from-quota`) is the limit rounded up, never fewer than 2 and
-never more than the node has, which makes 2 of `cpu: 1`. Read from runsc's source at that release, not seen on a lab:
-check it again when the pin moves.
+never more than the node has, which makes 2 of `cpu: 1`. Read from runsc's source at that release (a sandbox created
+with `cpu: 1` showed 2 on a test site): check it again when the pin moves.
 
 **A command that reaches its timeout is killed, on a sandbox runtime that has `sandbox-init -exec`.** The exec API
 of Kubernetes ends a call without ending its process, so on such a runtime `EXEC` runs the command under

@@ -978,6 +978,66 @@ refund it if it has been paid. Until then the charge keeps writing to the oldest
 pair. An item only on the newer bill is re-billed on the oldest at the next pass, so clear such a pair
 soon: waiting raises the amount to refund.
 
+### Volume rows that hold another project's disk, from older releases
+
+On the Proxmox provider a volume's id names its VM's number (`<storage>:vm-<vmid>-disk-<n>`), and
+Proxmox gives a freed number to the next VM of any project. Until v0.14.1 a write made for the new
+VM's project could land on the row the old VM's project still had under that id (#692): the old
+project then reads, and is billed for, a volume with the new project's server name and size, and the
+new project's disk has no row (not listed, not billed, not in its quota). The usual way there is a
+Kubernetes worker scaled away in one project and a server created in another within the same 15
+minutes.
+
+From v0.14.1 no such row is written. A row written before is not repaired by the sync: it carries
+the SMBIOS UUID of the other project's VM, so its own project's sync cannot prove the disk gone, logs
+`VM exists outside the expected pool` for `VOLUME` at every run, and stops there, before that
+project's networks, isolation and security group checks. It ends by itself only when the other
+project's server is deleted. Look for such rows on a site that ran an older release with more than
+one project on one Proxmox provider:
+
+<!-- foreign-volume-rows-list -->
+```sql
+SELECT v.id, v.doc->>'externalId' AS volume, v.doc->>'projectId' AS billed_project,
+       s.doc->>'projectId' AS server_project, s.doc->>'externalId' AS vmid
+FROM "cloudResource" v JOIN "cloudResource" s
+  ON s.doc->>'type' = 'SERVER' AND s.doc->>'serviceId' = v.doc->>'serviceId'
+ AND s.doc->>'externalId' = v.doc#>>'{data,volume,vmid}'
+ AND s.doc#>>'{data,pveUUID}' = v.doc#>>'{data,volume,pveUUID}'
+WHERE v.doc->>'type' = 'VOLUME' AND s.doc->>'projectId' <> v.doc->>'projectId'
+  AND v.doc#>>'{data,volume,pveUUID}' <> '';
+```
+
+Each line is a volume row of one project on the server of another: the disk is the server's
+project's. Removing the row is safe on a running site. The next sync of `server_project` gives the
+disk its row there, billed from then on, and the sync of `billed_project` runs to its end again:
+
+<!-- foreign-volume-rows-delete -->
+```sql
+DELETE FROM "cloudResource" v USING "cloudResource" s
+WHERE v.doc->>'type' = 'VOLUME' AND s.doc->>'type' = 'SERVER' AND s.doc->>'serviceId' = v.doc->>'serviceId'
+  AND s.doc->>'externalId' = v.doc#>>'{data,volume,vmid}'
+  AND s.doc#>>'{data,pveUUID}' = v.doc#>>'{data,volume,pveUUID}'
+  AND s.doc->>'projectId' <> v.doc->>'projectId'
+  AND v.doc#>>'{data,volume,pveUUID}' <> ''
+RETURNING v.id, v.doc->>'externalId' AS volume, v.doc->>'projectId' AS billed_project;
+```
+
+Keep what it returns: `billed_project` paid for that volume, at the other disk's size, from the day
+the server was created, and no history record says so; correct its bills by hand. The queries find a
+server's or a worker's disk. A detached volume (its disk is on a holder VM, which has no server row)
+that took a reused number is not found by them: there the sign is the sync's warning above for a
+volume no one moved between pools by hand, and the row to delete is that project's row under that
+volume id. A pair with no stored UUID (a row from before UUIDs were stored, or a row that holds an
+empty value) is not matched either: an unknown UUID does not prove whose disk it is, and
+[VM inventory safety](vm-inventory-safety.md) says how its owner is settled by hand.
+
+From v0.14.1 a write that finds another project's row under the id it was about to write changes
+nothing and logs `the id is held by a row of another project` with both projects, the id and the
+row. The stale row is retired by its own project's sync (every 15 minutes, when it can prove the VM
+gone), and the disk gets its row at the next sync of its project. A warning that comes back for the
+same id for longer than that names a row its project's sync cannot retire: the lines above, or
+[VM inventory safety](vm-inventory-safety.md).
+
 ---
 
 ## 8. Savings plans
@@ -1157,6 +1217,43 @@ would add usage with a 409: every create, an object upload, new or rotated S3 ke
 `allowedWhileDisabled` (`internal/platform/project/cloud_writes.go`). That list is reads, stop, delete, detach, and removing
 snapshots, backups and objects. S3 keys already issued keep working against the object store itself until the project is
 deleted.
+
+**A negative balance alone refuses no create.** No create reads the balance. Three requests do read it, and are refused below
+zero with the profile `ACTIVE` and nothing suspended: the owner's delete of the profile (409, the paragraph on the delete above),
+and the two that change who pays for a project, `POST /api/v1/project/{id}/billing/{billingProfileId}` and
+`PUT /api/v1/project/{id}/organization` (400 "The billing profile is not valid for changing." when the profile the project
+leaves or the one it would move to reads below zero; `profileValidForChanging`, `internal/platform/project/handler.go`). A
+project cannot leave a profile in debt this way. What refuses a create is the project's status
+(`refuseNewUsage`, on every cloud create: servers, Kubernetes clusters, managed databases, sandboxes and functions alike), and
+billing holds a project `DISABLED` only while the profile that pays for it is not `ACTIVE`: suspended, or not active yet (a
+project created under a `NEW` profile, or moved to one or to an organization with none, see below). Under an `ACTIVE` profile
+the only way there is a suspension. The payment mode changes nothing here: a `PREPAID` profile whose usage has run past its
+credit keeps creating, and keeps being charged, until the policy above suspends it. With automatic suspension off, which is
+how an installation starts (no seed sets `suspensionConfiguration`), that is never. With it on, it is the first
+`autoSuspensionJob` pass after the `suspendedAt` limit is crossed, so up to 30 minutes later, and it is a suspension: there is
+no state that only refuses creates. The walk disables each project, deletes its running sandboxes
+(`Handler.DeleteProjectSandboxes`) and pauses its running servers (`billingCloudSuspender.pauseProjectServers`, `cmd/api/main.go`);
+a resume brings back the servers the walk paused and no sandbox. Paused sandboxes and sandbox snapshots are kept, and none is
+resumed or woken while the project or the profile is held (`sandboxBillingGate`). The end of the suspension does not open that
+resume: the saved lifecycle is held everywhere today (`SavedLifecycleAvailable`, `internal/cloud/sandbox/runtime_saved.go`), so
+the resume of a paused sandbox is refused with or without a suspension. Functions are kept, and the reaper
+(`ReapFunctions`) takes them to zero instances while the project cannot be billed.
+To stop a profile at zero, give it a `BALANCE` policy with a `suspendedAt` balance of 0 (eligible at `balance ≤ 0`), in the
+operator console's billing configuration or on the profile itself with `overwriteSuspension`; a profile's own policy is read only while the global one is enabled.
+The comparison includes the limit. At 0 an `ACTIVE` profile with no credit and no bill is suspended at the first pass, and a
+suspended profile that pays every bill lands on exactly 0 and stays suspended: it resumes only with a balance above the limit
+(above the highest warning limit where the policy has warnings, `StartAtSuspensionLimit`). A `suspendedAt` just below zero
+(-0.01) stops only a profile that owes. The policy does not read the
+payment mode either: a global `BALANCE` limit also covers `POSTPAID` profiles, whose balance goes below zero as soon as their
+open bill holds more than their credit. Sandboxes and functions also read the paying profile's status on the request itself
+(`sandboxBillingGate`), so they are refused from the moment the profile is `SUSPENDED`, before the walk has disabled the project.
+
+**A negative balance is not by itself a debt past due.** The balance counts the running month's `OPEN` bill
+([Balance and due](#balance-and-due)), so a profile with no deposit, one that settles its bills by card or was activated by
+validation, reads below zero as soon as that bill holds a charge. A rule that refused creates below zero would refuse every such
+profile, which is why the limit is the operator's policy and not a fixed one. The customer page
+`web/client/src/docs/content/concepts/billing-and-metering.md` says the same in the customer's words, and
+[auth.md](auth.md#organization-roles-and-what-follows-them) says who in an organization reads the balance.
 
 **What lifts `DISABLED`** — an operator's enable, a resume of the profile that paid for it, its activation, or opening the
 project when nothing holds it any more: billing is unconfigured or the paying profile is `ACTIVE`. A project an operator disabled

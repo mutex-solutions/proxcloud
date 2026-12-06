@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -31,7 +32,7 @@ type User struct {
 	LastName         string         `json:"lastName,omitempty"`
 	Email            string         `json:"email,omitempty"`
 	EmailConfirmedAt *time.Time     `json:"emailConfirmedAt,omitempty"`
-	SSOAlias         string         `json:"ssoAlias,omitempty"` // the org IdP this person belongs to; no other IdP may reach this account
+	SSOAlias         string         `json:"ssoAlias,omitempty"` // the org IdP this person belongs to; no other IdP may reach this account. Read it through OrgAlias
 	Tags             []string       `json:"tags,omitempty"`
 	Identities       []Identity     `json:"identities,omitempty"`
 	Metadata         map[string]any `json:"metadata,omitempty"`
@@ -83,18 +84,104 @@ type Claims struct {
 	GivenName     string
 	FamilyName    string
 	Issuer        string
-	IdP           string // alias of the org IdP the session came through
+	IdP           string // alias of the identity provider the session came through, an organization's or the realm's
+}
+
+// OrgIdPPrefix starts every alias ProxCloud issues for an organization's identity provider
+// (internal/platform/sso). The namespace is the product's: an identity provider the operator adds
+// to the realm for everybody must not use it, and is never taken for one that does.
+const OrgIdPPrefix = "org-"
+
+// OrgAlias returns the alias when it is an organization's, else "". Only an organization's provider
+// binds an account (SSOAlias): a provider of the realm belongs to nobody, so its alias is never
+// stored, and a row where an older version stored one reads as not bound.
+func OrgAlias(alias string) string {
+	if strings.HasPrefix(alias, OrgIdPPrefix) {
+		return alias
+	}
+	return ""
+}
+
+// NormalEmail is the one form two addresses are compared in, an invitation's and an account's:
+// ASCII white space trimmed, ASCII letters in lower case, every other byte as it is. No dot or plus
+// rewriting, no Unicode case folding (it would map the Kelvin sign onto a plain "k"), and no trimming
+// of a non-ASCII space such as U+00A0, which would make "a@b\u00a0" the address "a@b".
+func NormalEmail(s string) string {
+	b := []byte(strings.Trim(s, " \t\n\v\f\r"))
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
+}
+
+// ProvenEmail is the address the account's invitations are matched on: blank, which matches
+// nothing, until the identity provider has verified it.
+func (u *User) ProvenEmail() string {
+	if !u.EmailVerified() {
+		return ""
+	}
+	return NormalEmail(u.Email)
+}
+
+// MaskEmail keeps the first character of the local part and the domain: k***@example.com.
+func MaskEmail(s string) string {
+	at := strings.LastIndexByte(s, '@')
+	if at <= 0 {
+		return "***"
+	}
+	_, n := utf8.DecodeRuneInString(s)
+	return s[:n] + "***" + s[at:]
+}
+
+// MayTakeInvitation is nil when the account may take an invitation sent to invited: its proven
+// address is the invited one. The token alone admits nobody. The refusal masks the address.
+func (u *User) MayTakeInvitation(invited string) error {
+	if !u.EmailVerified() {
+		return httpx.Forbidden("Verify your email address before accepting an invitation")
+	}
+	if u.ProvenEmail() != NormalEmail(invited) {
+		return httpx.Forbidden("This invitation was sent to " + MaskEmail(invited) + ". Sign in with that address to accept it.")
+	}
+	return nil
+}
+
+// SignInMethod names how a request signed in, for the audit log and the member list: the alias of
+// the provider the session came through, "token" for a personal access token, else "local" (the
+// account's own password).
+func SignInMethod(rc *httpx.RequestContext) string {
+	switch {
+	case rc == nil:
+		return ""
+	case rc.PAT:
+		return "token"
+	case rc.IdP != "":
+		return rc.IdP
+	}
+	return "local"
 }
 
 // Repo provides persistence operations for User documents in the `users` collection.
 type Repo struct {
-	col *pgdoc.Store
+	col    *pgdoc.Store
+	issuer string // the customer realm's issuer; "" accepts any (tests, a site without one)
 }
 
 // NewRepo constructs a user repository backed by the `users` collection.
 func NewRepo(db *pgdoc.DB) *Repo {
 	return &Repo{col: db.C("users")}
 }
+
+// SetCustomerIssuer limits user rows to tokens of the customer realm. An operator's token, of
+// another realm, then neither creates nor reaches a customer row: its address would be a second
+// proven row for one person.
+func (r *Repo) SetCustomerIssuer(issuer string) { r.issuer = issuer }
+
+// ErrNotCustomer refuses a token of another realm than the customer one.
+var ErrNotCustomer = httpx.Forbidden("This sign-in is not a customer account")
+
+func (r *Repo) customer(issuer string) bool { return r.issuer == "" || issuer == r.issuer }
 
 // EnsureIndexes creates the table + sub unique index + email index (app-enforced).
 func (r *Repo) EnsureIndexes(ctx context.Context) error {
@@ -153,6 +240,9 @@ func (r *Repo) ExistsByID(ctx context.Context, id string) (bool, error) {
 // social-login user "not initialized"). Falls back to the 400 only when there are no
 // usable claims in context (e.g. a non-request ctx in tests).
 func (r *Repo) Require(ctx context.Context, sub string) (*User, error) {
+	if rc := httpx.RC(ctx); rc != nil && rc.Sub == sub && !r.customer(rc.Issuer) {
+		return nil, ErrNotCustomer
+	}
 	u, err := r.FindBySub(ctx, sub)
 	if err != nil {
 		return nil, err
@@ -172,13 +262,17 @@ func (r *Repo) Require(ctx context.Context, sub string) (*User, error) {
 
 // FromClaims resolves the principal to a User, creating it on first sight
 // (get-or-create by sub) and refreshing name/identity. The returned User
-// always exists in the datastore.
+// always exists in the datastore. Claims of another issuer than the customer realm's are refused.
 func (r *Repo) FromClaims(ctx context.Context, c Claims) (*User, error) {
+	if !r.customer(c.Issuer) {
+		return nil, ErrNotCustomer
+	}
 	existing, err := r.FindBySub(ctx, c.Sub)
 	if err != nil {
 		return nil, err
 	}
 	now := time.Now().UTC()
+	bind := OrgAlias(c.IdP)
 	if existing == nil {
 		u := &User{
 			Sub:          c.Sub,
@@ -187,7 +281,7 @@ func (r *Repo) FromClaims(ctx context.Context, c Claims) (*User, error) {
 			LastName:     c.FamilyName,
 			ModelVersion: 1,
 			Identities:   []Identity{{Sub: c.Sub, Issuer: c.Issuer}},
-			SSOAlias:     c.IdP,
+			SSOAlias:     bind,
 			CreatedAt:    &now,
 			UpdatedAt:    &now,
 		}
@@ -228,9 +322,9 @@ func (r *Repo) FromClaims(ctx context.Context, c Claims) (*User, error) {
 			existing.EmailConfirmedAt = nil
 		}
 	}
-	if c.IdP != "" && existing.SSOAlias == "" {
-		set["ssoAlias"] = c.IdP
-		existing.SSOAlias = c.IdP
+	if bind != "" && OrgAlias(existing.SSOAlias) == "" {
+		set["ssoAlias"] = bind
+		existing.SSOAlias = bind
 	}
 	if c.GivenName != "" && c.GivenName != existing.FirstName {
 		set["firstName"] = c.GivenName
