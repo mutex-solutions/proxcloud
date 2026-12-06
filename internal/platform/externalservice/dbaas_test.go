@@ -68,6 +68,26 @@ func TestDbaasConfig(t *testing.T) {
 	}
 }
 
+// A limit left out of config.database.limits, or 0, takes the default maximum, so a provider registered without the
+// block does not let a tenant ask for any size (#661). A limit the operator sets is kept.
+func TestDbaasConfigDefaultLimits(t *testing.T) {
+	db := map[string]any{"engines": map[string]any{"postgresql": map[string]any{"versions": []any{"17"}}}}
+	es := &ExternalService{Config: map[string]any{"provider": "dbaas", "database": db}}
+	cfg := es.DbaasConfig()
+	if cfg.Limits != (dbaas.Limits{MaxCPU: 32, MaxMemoryGiB: 128, MaxStorageGiB: 2048}) {
+		t.Fatalf("no limits: %+v", cfg.Limits)
+	}
+	spec := dbaas.DatabaseSpec{ID: "pc-d-1", ProjectID: "p1", Engine: "postgresql", Version: "17", Replicas: 1,
+		CPU: 1, MemoryGiB: 1, StorageGiB: 100000}
+	if err := spec.Validate(cfg); err == nil || err.Error() != "database: storageGiB must be a whole number from 1 to 2048" {
+		t.Fatalf("storageGiB 100000: %v", err)
+	}
+	db["limits"] = map[string]any{"maxCpu": float64(64), "maxStorageGiB": float64(0)}
+	if got := es.DbaasConfig().Limits; got != (dbaas.Limits{MaxCPU: 64, MaxMemoryGiB: 128, MaxStorageGiB: 2048}) {
+		t.Fatalf("maxCpu 64, maxStorageGiB 0: %+v", got)
+	}
+}
+
 // TestDbaasConfigNetworkBackupScheduling pins the provider document shape for the MetalLB pool,
 // the S3 backup store (credentials ride the provider SECRET), the zone spread key and the
 // storage-class allowlist — which never offers the capacity tier.

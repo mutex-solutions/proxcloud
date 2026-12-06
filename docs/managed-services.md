@@ -2800,8 +2800,8 @@ its documentation as remembered, and was not checked in its code or on a node.
   (`tenant-network`), the install still registers and publishes the Kubernetes provider, and a
   cluster create on that zone's networks is refused with a `400`, unless the provider uses shared
   workers (`cluster.shared`) ([Prerequisites](#2-prerequisites)).
-- **A database takes at least one whole CPU.** `cpu` is a whole number from 1 up (no maximum unless
-  the provider sets one), and the default `dbaas` machine has 2 cores with a little requested by the
+- **A database takes at least one whole CPU.** `cpu` is a whole number from 1 up to the provider's
+  limit (32 unless the provider sets another), and the default `dbaas` machine has 2 cores with a little requested by the
   platform's own pods, so it holds one database of the smallest size. Give the `dbaas` group more
   cores or machines for more.
 - **The API container must route to the platform network** (the seed and the API address, 6443).

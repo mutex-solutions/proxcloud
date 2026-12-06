@@ -20,7 +20,8 @@ package externalservice
 //	      "lbAddressPool":  "dbaas-services", // MetalLB pool every tenant-facing LB draws from
 //	      "storageClasses": ["nvme"],        // optional customer-facing allowlist; `capacity` and
 //	                                         // `capacity-*` (HDD tier) are never offered
-//	      "limits":         {"maxCpu": 32, "maxMemoryGiB": 128, "maxStorageGiB": 2048},
+//	      "limits":         {"maxCpu": 32, "maxMemoryGiB": 128, "maxStorageGiB": 2048}, // optional: a key absent or 0
+//	                                         // takes the value shown here (dbaasLimits)
 //	      "scheduling": {                    // optional
 //	        "zoneKey":      "topology.kubernetes.io/zone", // replica spread key (hard anti-affinity)
 //	        "nodeSelector": {"node-role": "database"},     // dedicated database node pool
@@ -160,6 +161,22 @@ func dbaasStorageClasses(db map[string]any) []string {
 	return out
 }
 
+// dbaasLimits reads config.database.limits. A key that is absent or not above 0 takes its default maximum, the rule
+// the sandbox limits follow: without it a provider registered with no limits let a tenant ask for any size. The
+// limits bound the create, RESIZE, RESIZE_STORAGE, the SET_AUTOSCALE ceilings and the service's databaseLimits.
+func dbaasLimits(limits map[string]any) dbaas.Limits {
+	l := dbaas.Limits{MaxCPU: 32, MaxMemoryGiB: 128, MaxStorageGiB: 2048}
+	for _, f := range []struct {
+		v   *int
+		key string
+	}{{&l.MaxCPU, "maxCpu"}, {&l.MaxMemoryGiB, "maxMemoryGiB"}, {&l.MaxStorageGiB, "maxStorageGiB"}} {
+		if n := intOf(limits[f.key]); n > 0 {
+			*f.v = n
+		}
+	}
+	return l
+}
+
 // DbaasConfig assembles the dbaas.Config for dbaas.New: the decrypted DB-cluster kubeconfig
 // (secret.kubeconfig) + the argocd/database config blocks with their defaults.
 func (e *ExternalService) DbaasConfig() dbaas.Config {
@@ -195,22 +212,18 @@ func (e *ExternalService) DbaasConfig() dbaas.Config {
 	limits, _ := db["limits"].(map[string]any)
 	zoneKey, nodeSelector, tolerations := dbaasScheduling(db)
 	cfg := dbaas.Config{
-		Kubeconfig:     str(e.secretMap()["kubeconfig"]),
-		Region:         e.DbaasRegion(),
-		ArgoNamespace:  str(argo["namespace"]),
-		ArgoProject:    str(argo["project"]),
-		ChartRepo:      str(argo["chartRepo"]),
-		ChartName:      str(argo["chartName"]),
-		ChartVersion:   str(argo["chartVersion"]),
-		LBAddressPool:  str(db["lbAddressPool"]),
-		ZoneKey:        zoneKey,
-		Backup:         dbaasBackupConfig(db, e.secretMap()),
-		StorageClasses: dbaasStorageClasses(db),
-		Limits: dbaas.Limits{
-			MaxCPU:        intOf(limits["maxCpu"]),
-			MaxMemoryGiB:  intOf(limits["maxMemoryGiB"]),
-			MaxStorageGiB: intOf(limits["maxStorageGiB"]),
-		},
+		Kubeconfig:         str(e.secretMap()["kubeconfig"]),
+		Region:             e.DbaasRegion(),
+		ArgoNamespace:      str(argo["namespace"]),
+		ArgoProject:        str(argo["project"]),
+		ChartRepo:          str(argo["chartRepo"]),
+		ChartName:          str(argo["chartName"]),
+		ChartVersion:       str(argo["chartVersion"]),
+		LBAddressPool:      str(db["lbAddressPool"]),
+		ZoneKey:            zoneKey,
+		Backup:             dbaasBackupConfig(db, e.secretMap()),
+		StorageClasses:     dbaasStorageClasses(db),
+		Limits:             dbaasLimits(limits),
 		Engines:            engines,
 		NodeSelector:       nodeSelector,
 		Tolerations:        tolerations,
