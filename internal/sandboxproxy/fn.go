@@ -27,6 +27,9 @@ package sandboxproxy
 //     over the bound is answered 503 at once;
 //   - the client address: nothing the client sent is believed (fnForwarded);
 //   - function hosts can be kept to callers from a list of address ranges (InternalSources).
+//
+// Public mode, the second proxy that faces the internet and serves only the functions with the public mark, is in
+// fn_public.go.
 
 import (
 	"bytes"
@@ -95,6 +98,11 @@ type Fn struct {
 	Namespace string
 	Port      int
 	Suspended bool
+	// Public: the Deployment carries the public mark. RPS and Burst are the rate limit it names (0 = none or
+	// malformed), Auth its caller token's hash ("none": no token; "": none minted).
+	Public     bool
+	RPS, Burst int
+	Auth       string
 }
 
 // FnLookup resolves the first label of a function host. ErrNotFound when no function has it. It
@@ -118,10 +126,16 @@ type FnLister interface {
 // cluster nothing. A LIST that fails is kept for fnPoll, so a cluster that does not answer is not
 // asked by every request.
 func K8sFnLookup(c FnLister) FnLookup {
-	all := &fnCache[map[string]Fn]{okTTL: fnCacheTTL, errTTL: fnPoll}
+	return fnListLookup(c, fnLabelHost, fnPoll)
+}
+
+// fnListLookup answers every host label from one LIST of the function Deployments that selector picks, kept for
+// fnCacheTTL; a LIST that fails is kept for errTTL.
+func fnListLookup(c FnLister, selector string, errTTL time.Duration) FnLookup {
+	all := &fnCache[map[string]Fn]{okTTL: fnCacheTTL, errTTL: errTTL}
 	return func(ctx context.Context, host string) (Fn, error) {
 		fns, err := all.get(ctx, "", func(ctx context.Context) (map[string]Fn, error) {
-			items, err := c.ListCRsAllNamespaces(ctx, "apps", "v1", "deployments", sandbox.LabelManagedBy+"="+sandbox.ManagedByValue+","+fnLabelHost)
+			items, err := c.ListCRsAllNamespaces(ctx, "apps", "v1", "deployments", sandbox.LabelManagedBy+"="+sandbox.ManagedByValue+","+selector)
 			if err != nil {
 				return nil, err
 			}
@@ -155,7 +169,16 @@ func fnOf(it map[string]any) (Fn, bool) {
 	if err != nil || !fnIDRe.MatchString(name) || !strings.HasPrefix(ns, "fn-") || md["deletionTimestamp"] != nil {
 		return Fn{}, false
 	}
-	return Fn{ID: name, Namespace: ns, Port: port, Suspended: ann[fnAnnotationSuspended] == "true"}, true
+	f := Fn{ID: name, Namespace: ns, Port: port, Suspended: ann[fnAnnotationSuspended] == "true"}
+	if lbl, _ := md["labels"].(map[string]any); lbl[fnLabelExposure] == "public" {
+		f.Public = true
+		rate, _ := ann[fnAnnotationRateLimit].(string)
+		if l, ok := ParseRateLimit(rate); ok {
+			f.RPS, f.Burst = l.RPS, l.Burst
+		}
+		f.Auth, _ = ann[fnAnnotationAuth].(string)
+	}
+	return f, true
 }
 
 // K8sFnPods lists a function's pods and keeps the ones that may get traffic: Running, Ready (the
@@ -348,7 +371,19 @@ func FunctionHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, 
 }
 
 func functionHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, act *Activity, held *fnHeld, log *slog.Logger) http.Handler {
+	return fnHandler(domain, lookup, pods, waker, act, held, nil, log)
+}
+
+// fnHandler is the function handler of either proxy: pub nil for the private one, the public mode's settings for the
+// public one (fn_public.go).
+func fnHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, act *Activity, held *fnHeld, pub *FnPublic, log *slog.Logger) http.Handler {
 	tr := upstreamTransport()
+	// The public proxy's rate limits: of its callers, and of the requests that failed the token.
+	limits, refused := &fnLimiter{}, &fnLimiter{}
+	if pub != nil {
+		tr.ResponseHeaderTimeout = pub.ResponseHeaderTimeout
+		limits.replicas, refused.replicas = pub.Replicas, pub.Replicas
+	}
 	ready := &fnCache[[]string]{okTTL: fnCacheTTL, missTTL: fnPoll}
 	fail := func(w http.ResponseWriter, code int, retryAfter, msg string) {
 		if retryAfter != "" {
@@ -359,7 +394,11 @@ func functionHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		// Nothing is looked up, and nothing is kept, for a host that is not a function host.
-		host, ok := functionHost(r.Host, domain)
+		hostHeader := r.Host
+		if pub != nil { // the Host alone, without its port and a trailing dot
+			hostHeader = strings.TrimSuffix((&url.URL{Host: r.Host}).Hostname(), ".")
+		}
+		host, ok := functionHost(hostHeader, domain)
 		if !ok {
 			fail(w, http.StatusNotFound, "", "The function was not found")
 			return
@@ -374,6 +413,14 @@ func functionHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, 
 			fail(w, http.StatusBadGateway, "", "Function lookup failed")
 			return
 		}
+		// The public proxy's checks come before anything is woken or counted: a request they refuse costs the cluster
+		// and the function's owner nothing.
+		if pub != nil {
+			if code, retryAfter, msg := pub.admit(w, r, f, limits, refused); code != 0 {
+				fail(w, code, retryAfter, msg)
+				return
+			}
+		}
 		if f.Suspended {
 			fail(w, http.StatusServiceUnavailable, "", "The function is suspended")
 			return
@@ -386,10 +433,19 @@ func functionHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, 
 		defer body.ReadCloser.Close() // what the reverse proxy does on its way out, for the real body
 		// sent: the transport had a connection to an instance, so the request may have reached it.
 		var sent atomic.Bool
+		// served is the request as an instance gets it. On the public proxy it ends when the function loses the mark:
+		// a stream or a WebSocket opened before does not go on. A request still held for an instance then is
+		// answered 404 when its turn comes (the ErrorHandler).
+		served := ctx
+		if pub != nil {
+			var stop context.CancelFunc
+			served, stop = watchMark(ctx, lookup, host, f)
+			defer stop()
+		}
 		// The wrapped body goes on a copy of the request. The server looks at the Body of its own
 		// request to see whether the client's connection can take another request; with a type it
 		// does not know there, it would read what is left of an unread body as the next request.
-		r = r.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		r = r.WithContext(httptrace.WithClientTrace(served, &httptrace.ClientTrace{
 			GotConn: func(httptrace.GotConnInfo) { sent.Store(true) },
 		}))
 		r.Body = body
@@ -509,6 +565,15 @@ func functionHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, 
 				Transport:     tr,
 				FlushInterval: -1,
 				ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+					if served.Err() != nil && ctx.Err() == nil { // it lost the public mark under the request
+						fail(w, http.StatusNotFound, "", "The function was not found")
+						return
+					}
+					var big *http.MaxBytesError
+					if errors.As(err, &big) { // a body without a length that went past the public proxy's cap
+						fail(w, http.StatusRequestEntityTooLarge, "", "The request body is too large")
+						return
+					}
 					var oe *net.OpError
 					if errors.As(err, &oe) && oe.Op == "dial" {
 						// The pod is gone: look again. Once per request: one that waits re-reads the
@@ -529,6 +594,11 @@ func functionHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, 
 						return
 					}
 					log.Warn("upstream error", "function", f.ID, "err", err)
+					var ne net.Error
+					if pub != nil && errors.As(err, &ne) && ne.Timeout() { // the public proxy's ResponseHeaderTimeout
+						fail(w, http.StatusGatewayTimeout, "", "The function did not answer in time")
+						return
+					}
 					fail(w, http.StatusBadGateway, "", "Bad gateway")
 				},
 			}).ServeHTTP(w, r)
@@ -700,6 +770,9 @@ func (a *Activity) report(ctx context.Context, w *Waker, log *slog.Logger, withL
 		if err := w.reportActivity(ctx, a.replica, ids, failed || !last, l); err != nil {
 			log.Warn("function activity report", "functions", len(ids), "err", err)
 			failed = true
+			if errors.Is(err, errReportRefused) {
+				continue // sent again it would be refused again, with every function it carries
+			}
 			a.mu.Lock()
 			for _, id := range ids {
 				a.seen[id] = true
@@ -738,6 +811,11 @@ func (a *Activity) Run(ctx context.Context, w *Waker, every time.Duration, log *
 	}
 }
 
+// errReportRefused is a report the portal refused for what it names (403): the public proxy's report of a function
+// that lost its mark while a request of it was served, which the portal takes for a function that is not public.
+// ponytail: the functions sent with it miss one stamp; one report per function would keep them, at a request each.
+var errReportRefused = errors.New("activity report refused")
+
 // reportActivity: POST {URL}/activity {"ids": [...], "every": seconds, "replica": name, "partial":
 // bool, "load": {id: {"peak": n, "requests": n}}}, same bearer as the wake. partial says the ids
 // are not all the replica has traffic for; load is absent from a partial report.
@@ -760,6 +838,9 @@ func (w *Waker) reportActivity(ctx context.Context, replica string, ids []string
 		return err
 	}
 	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusForbidden {
+		return fmt.Errorf("%w: status %d", errReportRefused, resp.StatusCode)
+	}
 	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("activity report: status %d", resp.StatusCode)
 	}
