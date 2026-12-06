@@ -139,7 +139,7 @@ Errors:
 
 ## POST /admin-api/v1/billing_profiles/{id}/suspend
 
-Suspends the billing profile (API suspension source): the suspension orchestration pauses/disables the account's projects. No request body.
+Suspends the billing profile (API suspension source): the suspension orchestration disables the account's projects, pauses their running VMs and deletes their running sandboxes. A resume brings back the VMs and no sandbox. No request body.
 
 Response `200`: `{ "data": { ...profile } }`.
 

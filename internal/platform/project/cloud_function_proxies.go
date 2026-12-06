@@ -4,15 +4,17 @@ package project
 // (the `function_proxies` records), and the bearer those replicas call it with.
 //
 // A replica reports every few seconds which functions have traffic and how much (functionActivity). Its last
-// complete report is kept per replica and provider, at most fnProxyMax per provider. Three things read the records: scaling on load adds up the
-// load of the replicas heard from lately (scaleOnLoad), the operator's gate takes a fresh report as the proof that a
-// proxy of this provider reaches this portal with the provider's token (FunctionProxiesReporting), and the deploy
-// sync forgets the replicas that are gone.
+// complete report is kept per replica and provider, at most fnProxyMax per provider, and as many apart for the public
+// proxy's (fnProxy.Public). Three things read the records: scaling on load adds up the load of the replicas heard
+// from lately (scaleOnLoad), the operator's gate takes a fresh report of the private proxy as the proof that a proxy
+// of this provider reaches this portal with the provider's token (FunctionProxiesReporting), and the deploy sync
+// forgets the replicas that are gone.
 
 import (
 	"context"
 	"crypto/subtle"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -59,8 +61,13 @@ type fnLoad struct {
 // id is "<serviceId>/<replica>"; the replica of a proxy that does not name itself is ""). At is when its last
 // complete activity report was received, Every the period, in seconds, it reports with, and Load the load per
 // function that report carried (scaleOnLoad).
+//
+// Public is a report of the public proxy's token: its id is "<serviceId>/<replica>/public" and it is trimmed apart,
+// so that token neither replaces nor pushes out a record of the private proxy, and the operator's gate does not count
+// it. Its load counts for scaling like the private proxy's.
 type fnProxy struct {
 	ServiceID string            `json:"serviceId"`
+	Public    bool              `json:"public,omitempty"`
 	At        time.Time         `json:"at"`
 	Every     int               `json:"every"`
 	Load      map[string]fnLoad `json:"load,omitempty"`
@@ -76,28 +83,33 @@ func (h *Handler) proxiesOf(ctx context.Context, serviceID string, now time.Time
 	return proxies, err
 }
 
-// FunctionProxiesReporting is how many sandbox-proxy replicas of the provider sent this portal a complete activity
-// report within fnProxyKeep. A report is only taken with the provider's own function wake token, so one on record
-// is the proof the operator's gate asks for: the proxy has the token, reaches this portal, and the portal's routes
-// answer it. An empty report counts: a proxy reports before any function exists.
+// FunctionProxiesReporting is how many private sandbox-proxy replicas of the provider sent this portal a complete
+// activity report within fnProxyKeep (the public proxy's are not counted). It is taken only with the provider's own
+// function wake token, so one on record is the proof the operator's gate asks for: the proxy has the token, reaches
+// this portal, and the portal's routes answer it. An empty report counts: a proxy reports before any function exists.
 func (h *Handler) FunctionProxiesReporting(ctx context.Context, serviceID string) (int, error) {
 	if h.fns == nil {
 		return 0, nil
 	}
 	proxies, err := h.proxiesOf(ctx, serviceID, time.Now().UTC())
-	return len(proxies), err
+	return len(slices.DeleteFunc(proxies, func(p fnProxy) bool { return p.Public })), err
 }
 
 // recordProxy keeps a replica's complete report as its record, then deletes the provider's records past its
-// fnProxyMax newest. A replica that reports is the newest, so only names that went quiet are dropped.
+// fnProxyMax newest, the private and the public proxy's each apart. A replica that reports is the newest, so only
+// names that went quiet are dropped.
 func (h *Handler) recordProxy(ctx context.Context, replica string, p fnProxy) error {
-	if err := h.fnProxies().Upsert(ctx, p.ServiceID+"/"+replica, p); err != nil {
+	id, which := p.ServiceID+"/"+replica, pgdoc.M{"serviceId": p.ServiceID, "public": pgdoc.M{"$exists": false}}
+	if p.Public {
+		id, which = id+"/public", pgdoc.M{"serviceId": p.ServiceID, "public": true}
+	}
+	if err := h.fnProxies().Upsert(ctx, id, p); err != nil {
 		return err
 	}
 	var old []struct {
 		ID string `json:"id"`
 	}
-	err := h.fnProxies().Find(ctx, pgdoc.M{"serviceId": p.ServiceID}, &old,
+	err := h.fnProxies().Find(ctx, which, &old,
 		pgdoc.Sort(pgdoc.DescK("at", pgdoc.KTime), pgdoc.Asc("_id")), pgdoc.Skip(fnProxyMax))
 	if err == nil && len(old) > 0 {
 		ids := make([]string, len(old))
@@ -137,11 +149,12 @@ func (h *Handler) reaperRanLately(ctx context.Context, now time.Time) bool {
 	return err == nil && found && now.Sub(last.At) <= functionReaperGap
 }
 
-// fnTokens are the function wake tokens of the sandbox providers, by provider id, as last read.
+// fnTokens are the function wake tokens of the sandbox providers, by provider id, as last read: the private proxy's
+// (tokens) and the public proxy's (public).
 type fnTokens struct {
-	mu     sync.Mutex
-	at     time.Time
-	tokens map[string]string
+	mu             sync.Mutex
+	at             time.Time
+	tokens, public map[string]string
 }
 
 // functionTokenServices returns the ids of the sandbox providers whose function wake token (secret
@@ -149,38 +162,56 @@ type fnTokens struct {
 // look anything up. The token is the functions' own: a provider's proxyWakeToken (the sandbox wake route's bearer)
 // is never compared, so neither token opens the other's route.
 //
+// public says the bearer is the public proxy's token (secret functionPublicWakeToken) of the providers returned, and
+// no provider's private one: the routes then take it for functions served on the public address alone.
+//
 // Both routes are reachable without a user credential, so the providers are not read from the database on each
-// call: the tokens are kept in memory for functionTokenTTL. Every provider is compared, in constant time each, so
-// the time taken does not say which one matched.
-func (h *Handler) functionTokenServices(ctx context.Context, bearer string) []string {
+// call: the tokens are kept in memory for functionTokenTTL. Every token is compared, in constant time each, so the
+// time taken does not say which one matched.
+func (h *Handler) functionTokenServices(ctx context.Context, bearer string) (ids []string, public bool) {
 	if h.esSvc == nil || bearer == "" {
-		return nil
+		return nil, false
 	}
 	h.fnTokens.mu.Lock()
-	tokens := h.fnTokens.tokens
+	tokens, publics := h.fnTokens.tokens, h.fnTokens.public
 	if tokens == nil || time.Since(h.fnTokens.at) > functionTokenTTL {
 		es, err := h.esSvc.List(ctx)
 		if err != nil {
 			h.fnTokens.mu.Unlock()
 			slog.Warn("function: read the providers' wake tokens", "err", err)
-			return nil
+			return nil, false
 		}
-		tokens = map[string]string{}
+		tokens, publics = map[string]string{}, map[string]string{}
 		for i := range es {
-			if tok := es[i].SandboxConfig().FunctionWakeToken; es[i].IsSandbox() && tok != "" {
-				tokens[es[i].ID] = tok
+			if !es[i].IsSandbox() {
+				continue
+			}
+			cfg := es[i].SandboxConfig()
+			if cfg.FunctionWakeToken != "" {
+				tokens[es[i].ID] = cfg.FunctionWakeToken
+			}
+			if cfg.FunctionPublicWakeToken != "" {
+				publics[es[i].ID] = cfg.FunctionPublicWakeToken
 			}
 		}
-		h.fnTokens.tokens, h.fnTokens.at = tokens, time.Now()
+		h.fnTokens.tokens, h.fnTokens.public, h.fnTokens.at = tokens, publics, time.Now()
 	}
 	h.fnTokens.mu.Unlock()
-	var ids []string
-	for id, tok := range tokens {
-		if subtle.ConstantTimeCompare([]byte(bearer), []byte(tok)) == 1 {
-			ids = append(ids, id)
+	var pub []string
+	for _, set := range []struct {
+		tokens map[string]string
+		ids    *[]string
+	}{{tokens, &ids}, {publics, &pub}} {
+		for id, tok := range set.tokens {
+			if subtle.ConstantTimeCompare([]byte(bearer), []byte(tok)) == 1 {
+				*set.ids = append(*set.ids, id)
+			}
 		}
 	}
-	return ids
+	if len(ids) > 0 { // a private token is never taken for less than it is
+		return ids, false
+	}
+	return pub, len(pub) > 0
 }
 
 // ForgetFunctionTokens drops the tokens kept in memory: the next call of a proxy route reads the providers again.

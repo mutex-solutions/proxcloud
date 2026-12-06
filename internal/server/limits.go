@@ -8,9 +8,11 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/pkg/auth"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -158,18 +160,44 @@ func principalKey(r *http.Request) string {
 	return ""
 }
 
+// countedWrite reports whether r takes a token of its principal's bucket: a mutating request, except two that are
+// no write of their own. The MCP endpoint carries a tool call, which its handler sends through this router again
+// as the REST request it is: that request is counted, so a tool that reads takes nothing and a tool that writes
+// takes one token, not two. The resource list is a POST because its filters are a body. It changes nothing of the
+// caller's, but it is not free: for the types KUBERNETES_CLUSTER, DATABASE_CLUSTER and SANDBOX every call reads the
+// cluster and brings the project's cached rows up to date before it answers, and since the list left this limit
+// nothing bounds that refresh. Every other POST takes a token, also one that only reads (the action routes and the
+// operator's connection tests): TestMCPToolCallsPassTheWriteLimit names those tools. The path is the one the router
+// matches on, the escaped one when the URL has it, so no request is one route here and another one there.
+func countedWrite(r *http.Request) bool {
+	switch r.Method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+	default:
+		return false
+	}
+	path := r.URL.Path
+	if r.URL.RawPath != "" {
+		path = r.URL.RawPath
+	}
+	if path == "/mcp" || strings.HasPrefix(path, "/mcp/") {
+		return false
+	}
+	return r.Method != http.MethodPost || !auth.ReadOnlyPost(path)
+}
+
 // writeRateLimit answers 429 with Retry-After to a principal that sends mutating requests faster than its bucket
-// refills. Reads are never limited. It runs after authentication.
+// refills. A GET is never limited; countedWrite says which other requests are not. It runs after authentication.
 func writeRateLimit(l *writeLimiter) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.Method {
-			case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+			if countedWrite(r) {
 				if key := principalKey(r); key != "" {
 					if ok, wait := l.allow(key); !ok {
-						w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+						// Also in the message: an MCP tool call passes on the text of an answer, not its headers.
+						secs := strconv.Itoa(int(math.Ceil(wait.Seconds())))
+						w.Header().Set("Retry-After", secs)
 						httpx.Err(w, http.StatusTooManyRequests, http.StatusTooManyRequests,
-							"Too many requests: slow down and try again in a moment")
+							"Too many requests: slow down and try again in "+secs+" s")
 						return
 					}
 				}

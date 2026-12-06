@@ -52,8 +52,14 @@ func cutPVE(t *testing.T, done *atomic.Bool, lost bool, polled chan<- struct{}, 
 	mux.HandleFunc("GET /api2/json/pools/pc-p1", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"data":{"poolid":"pc-p1","members":[{"id":"qemu/101","type":"qemu","vmid":101,"node":"pve1"}]}}`)
 	})
+	mux.HandleFunc("GET /api2/json/cluster/status", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"data":[{"type":"node","name":"pve1","online":1,"ip":"192.0.2.11"}]}`)
+	})
+	mux.HandleFunc("GET /api2/json/pools/{pool}", func(w http.ResponseWriter, r *http.Request) { // the pool of another project: no VM
+		fmt.Fprintf(w, `{"data":{"poolid":%q,"members":[]}}`, r.PathValue("pool"))
+	})
 	mux.HandleFunc("GET /api2/json/access/permissions", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"data":{%q:{"VM.Audit":1}}}`, r.URL.Query().Get("path"))
+		fmt.Fprintf(w, `{"data":{%q:{"VM.Audit":1,"Sys.Audit":1}}}`, r.URL.Query().Get("path"))
 	})
 	mux.HandleFunc("GET /api2/json/nodes/pve1/qemu/101/pending", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"data":[]}`) })
 	mux.HandleFunc("GET /api2/json/storage", func(w http.ResponseWriter, _ *http.Request) {

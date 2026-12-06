@@ -4,7 +4,7 @@ name: krb5-source-build
 # No production realm, source credentials, registry publication or scanner waiver.
 on:
   pull_request:
-    branches: [main]
+    branches: [main, "release/**"]
     paths:
       - 'deploy/security/krb5/**'
       - 'images/tests/test_krb5_source.py'

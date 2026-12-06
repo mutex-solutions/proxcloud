@@ -40,7 +40,7 @@ type inviteCanceler interface {
 func (r *Repo) SetInviteCanceler(c inviteCanceler) { r.canceler = c }
 func (h *Handler) SetInviteOutbox(q InviteOutbox)  { h.outbox = q }
 
-func (h *Handler) createDurableInvite(ctx context.Context, email, invitedBy string, proj *project.Project) (pgdoc.M, error) {
+func (h *Handler) createDurableInvite(ctx context.Context, email, invitedBy string, proj *project.Project, byOperator bool) (pgdoc.M, error) {
 	id, token := pgdoc.NewID(), uuid.NewString()
 	var doc pgdoc.M
 	err := h.repo.invites.DB().WithTx(ctx, func(tc context.Context) error {
@@ -63,7 +63,12 @@ func (h *Handler) createDurableInvite(ctx context.Context, email, invitedBy stri
 			return err
 		}
 		expiry := now.Add(24 * time.Hour)
-		doc = pgdoc.M{"_id": id, "email": email, "projectId": proj.ID, "token": token, "date": now, "expiresAt": expiry, "invitedBy": invitedBy}
+		doc = pgdoc.M{"_id": id, "email": email, "projectId": proj.ID, "token": token, "date": now, "expiresAt": expiry}
+		if byOperator {
+			doc["invitedByOperator"] = true
+		} else {
+			doc["invitedBy"] = invitedBy
+		}
 		if _, err = h.repo.invites.InsertOne(tc, doc); err != nil {
 			return errors.New("project invite persistence failed")
 		}

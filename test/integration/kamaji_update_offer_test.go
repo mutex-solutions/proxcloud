@@ -260,6 +260,11 @@ func TestClusterUpdateOfferedForTheControllerImage(t *testing.T) {
 	kube.mu.Lock()
 	kube.apps["pc-c-behind"] = app("pc-c-behind", "0.1.19", "portal:v1")
 	kube.mu.Unlock()
+	// The read of one cluster follows the management cluster like the list does: it used to answer the row of the
+	// last list or services sync, so a change of the cluster showed up to 15 minutes late.
+	if code, body = call(owner, http.MethodGet, "/project/p1/cloud/"+rows["pc-c-behind"].id, ""); code != http.StatusOK || !strings.Contains(body, `"lb_controller_update":true`) {
+		t.Fatalf("the tenant's read of one cluster: %d %s", code, body)
+	}
 	code, body = call("support-sub", http.MethodPost, "/admin/service/k8s/k8s-clusters/bump-chart", "")
 	if code != http.StatusForbidden || kube.appliedNow() != "" {
 		t.Fatalf("admin:service:read bumped: %d %s", code, body)
@@ -294,5 +299,14 @@ func TestClusterUpdateOfferedForTheControllerImage(t *testing.T) {
 	}
 	if _, offered = tenant(); len(offered) != 0 {
 		t.Errorf("offered after bump all: %v", offered)
+	}
+
+	// 4. A cluster gone from the management cluster: the read's refresh archives its row, and the read answers 404
+	// like a read of any missing resource. It used to answer 200 with the row it had just archived.
+	kube.mu.Lock()
+	delete(kube.apps, "pc-c-plain")
+	kube.mu.Unlock()
+	if code, body = call(owner, http.MethodGet, "/project/p1/cloud/"+rows["pc-c-plain"].id, ""); code != http.StatusNotFound {
+		t.Errorf("the read of a cluster gone from the management cluster: %d %s", code, body)
 	}
 }

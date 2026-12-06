@@ -58,6 +58,7 @@ func (p *ClusterSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, 
 		if err != nil {
 			return nil, err
 		}
+		s.pruneReplaced(ctx, p.projectID, id, app, mds)
 		data := clusterData(app, tcp, mds)
 		c := data["cluster"].(map[string]any)
 		// What the tenant's page offers as an update beside a newer chart: the controller's image alone. Said only

@@ -196,9 +196,11 @@ func (h *Handler) sandboxFail(w http.ResponseWriter, err error) {
 //   - ResourceQuota rejections ("exceeded quota", the backstop behind the create-time limits) → 429
 //   - Kubernetes validation (400/422) and exec start failures (e.g. executable not found) → 400
 //   - an unreachable cluster or any other Kubernetes error → 503 (operator problem, logged)
+//   - a sandbox that did not start in time → 503 naming the phase it stopped in (scheduling, image-pull, runtime)
 func sandboxHTTPError(err error) (status int, msg string, ok bool) {
 	var forbidden sandboxForbidden
 	var kerr *kamajik8s.APIError
+	var startup *sandbox.StartupError
 	switch {
 	case errors.Is(err, sandbox.ErrManagedSavedStartHeld):
 		return http.StatusForbidden, sandbox.ErrManagedSavedStartHeld.Error(), true
@@ -207,6 +209,10 @@ func sandboxHTTPError(err error) (status int, msg string, ok bool) {
 	case errors.As(err, &forbidden):
 		return http.StatusForbidden, "Cannot start a sandbox: " + err.Error(), true
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		// A startup that ran out of time says where it stood: its reasons are public ones (sandbox.StartupProgress).
+		if errors.As(err, &startup) {
+			return http.StatusServiceUnavailable, startup.Error(), true
+		}
 		return http.StatusServiceUnavailable, "sandbox operation did not finish before its deadline", true
 	case errors.Is(err, sandbox.ErrQuotaExceeded):
 		return http.StatusTooManyRequests, err.Error(), true
@@ -567,8 +573,14 @@ func (h *Handler) sandboxExec(w http.ResponseWriter, r *http.Request, proj *Proj
 		h.fail(w, httpx.BadRequest(err.Error()))
 	case errors.Is(err, sandbox.ErrNotRunning):
 		httpx.Err(w, http.StatusConflict, http.StatusConflict, err.Error())
+	case errors.Is(err, sandbox.ErrExecNotRun):
+		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, err.Error())
 	case errors.Is(err, context.DeadlineExceeded):
-		httpx.Err(w, http.StatusGatewayTimeout, http.StatusGatewayTimeout, "command did not finish within its timeout")
+		he := httpx.NewError(http.StatusGatewayTimeout, http.StatusGatewayTimeout, "command did not finish within its timeout")
+		if res != nil { // killed at its timeout: what it wrote until then
+			he = he.WithDetails(map[string]any{"stdout": res.Stdout, "stderr": res.Stderr, "truncated": res.Truncated})
+		}
+		h.fail(w, he)
 	case err != nil:
 		h.sandboxFail(w, err)
 	default:

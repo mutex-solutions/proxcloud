@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -104,6 +105,8 @@ func (h *Handler) SetRoot(root http.Handler) { h.root = root }
 
 func (h *Handler) Routes(r chi.Router) {
 	r.Get("/.well-known/oauth-protected-resource", h.resourceMetadata)
+	// RFC 9728 puts the resource's path after the well-known name: a client that builds the URL from /mcp asks here.
+	r.Get("/.well-known/oauth-protected-resource/mcp", h.resourceMetadata)
 	r.Handle("/mcp", h.gate())
 	r.Handle("/mcp/*", h.gate())
 }
@@ -132,6 +135,12 @@ var apiKeyRe = regexp.MustCompile(`^(pk[0-9a-f]{32})\.(sk[0-9a-f]{40})$`)
 // is entitled to.
 func (h *Handler) gate() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Every answer is marked so that a proxy passes it on at once. A subscriptions/listen stream (protocol
+		// 2026-07-28) stays open and silent after its first event: a proxy that buffers would hold that event, and
+		// the client would wait out its own limit before it connects. Set here on the writer itself, never through
+		// a wrapper: the library flushes each event and needs the real http.Flusher.
+		w.Header().Set("X-Accel-Buffering", "no")
+		w.Header().Set("Cache-Control", "no-cache, no-transform")
 		rc := httpx.RC(r.Context())
 		bearer := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 
@@ -208,6 +217,10 @@ type toolDef struct {
 	params []param
 	// destructive forces destructiveHint for a write whose name does not say it (a restore, a replace).
 	destructive bool
+	// strict refuses an argument the tool does not declare (schema "additionalProperties": false, and at dispatch:
+	// the library does not check arguments against the schema). Without it such an argument is dropped, so a tool
+	// whose API refuses what is not offered would deploy as if nothing had been asked.
+	strict bool
 }
 
 func (h *Handler) register(srv *sdk.Server, d toolDef) {
@@ -229,6 +242,9 @@ func (h *Handler) register(srv *sdk.Server, d toolDef) {
 	schema := map[string]any{"type": "object", "properties": props}
 	if len(required) > 0 {
 		schema["required"] = required
+	}
+	if d.strict {
+		schema["additionalProperties"] = false
 	}
 	srv.AddTool(&sdk.Tool{Name: d.name, Description: d.desc, InputSchema: schema, Annotations: toolAnnotations(d)},
 		func(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
@@ -292,6 +308,15 @@ func (h *Handler) dispatch(ctx context.Context, d toolDef, args map[string]any) 
 	c, _ := ctx.Value(credKey{}).(cred)
 	if c.jwt == "" && c.pk == "" {
 		return 0, nil, fmt.Errorf("no credential in context")
+	}
+
+	if d.strict {
+		for _, name := range slices.Sorted(maps.Keys(args)) {
+			// A null is an argument that is not set, as below.
+			if args[name] != nil && !slices.ContainsFunc(d.params, func(p param) bool { return p.name == name }) {
+				return 0, nil, fmt.Errorf("unknown argument %q: %s does not take it", name, d.name)
+			}
+		}
 	}
 
 	path := d.path

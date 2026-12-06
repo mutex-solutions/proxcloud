@@ -79,6 +79,7 @@ type Service struct {
 
 	snap     snapshotCache
 	seen     *ttlCache[bool] // de-duplicates audit events written from the request path
+	realm    *ttlCache[int]  // what the realm holds under an alias that is no organization's (realmProvider)
 	reserved []string
 }
 
@@ -101,6 +102,7 @@ func NewService(repo *Repo, kc *KCAdmin, crypt *textcrypt.Encryptor, orgs *org.R
 		projects: projects, log: log, opt: opt, fetch: newFetcher(opt.AllowInternal),
 		lookup:   lookup,
 		seen:     newTTLCache[bool](time.Hour),
+		realm:    newTTLCache[int](snapshotTTL),
 		reserved: reserved,
 	}
 }
@@ -131,7 +133,7 @@ func ReservedFromURLs(urls ...string) []string {
 func newAlias() string {
 	b := make([]byte, 6)
 	_, _ = rand.Read(b)
-	return "org-" + hex.EncodeToString(b)
+	return user.OrgIdPPrefix + hex.EncodeToString(b)
 }
 
 func newToken() string {
@@ -666,6 +668,23 @@ func (s *Service) Discover(ctx context.Context, email string) Discovery {
 		return Discovery{}
 	}
 	return Discovery{Found: true, Alias: p.Alias, ProviderName: p.ProviderName}
+}
+
+// OutsideRequiredSSO reports whether orgID requires SSO (an active provider with enforcement on) and
+// email is outside its verified domains. A project invitation to such an address needs
+// organization:manage_members (projectinvite, TD3). The domain is read from user.NormalEmail's form,
+// so a look-alike of a verified domain is outside.
+func (s *Service) OutsideRequiredSSO(ctx context.Context, orgID, email string) (bool, error) {
+	snap, err := s.snapshot(ctx)
+	if err != nil {
+		return false, err
+	}
+	if p := snap.byOrg[orgID]; p == nil || !p.Active() || !p.EnforceSSO {
+		return false, nil
+	}
+	e := user.NormalEmail(email)
+	at := strings.LastIndexByte(e, '@')
+	return at < 0 || snap.domainOrg[e[at+1:]] != orgID, nil
 }
 
 // Provision is the JIT step, run from POST /user after the guard already accepted the token.

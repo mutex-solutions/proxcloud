@@ -1,10 +1,22 @@
 #!/bin/sh
 # Clean state: a clone must boot as a new machine and run cloud-init from scratch.
-apt-get -y -qq autoremove --purge
-apt-get clean
-rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
+if command -v apt-get >/dev/null; then
+  apt-get -y -qq autoremove --purge
+  apt-get clean
+  rm -rf /var/lib/apt/lists/*
+else
+  # The pacman family. The package cache is removed by hand: pacman's own "clean all" asks a question whose
+  # default answer is No, so with --noconfirm it removes nothing. Without the keyring, each clone makes its own
+  # at first boot.
+  rm -rf /var/cache/pacman/pkg/* /etc/pacman.d/gnupg
+fi
+rm -rf /tmp/* /var/tmp/*
 cloud-init clean --logs --seed
 rm -f /etc/ssh/ssh_host_*
+# Debian's ssl-cert package (a desktop brings it in with cups) makes a self-signed key when it is installed. No
+# two servers may share that key: the key, its certificate and the hash link to it go. Elsewhere this removes nothing.
+rm -f /etc/ssl/private/ssl-cert-snakeoil.key /etc/ssl/certs/ssl-cert-snakeoil.pem
+find /etc/ssl/certs -lname ssl-cert-snakeoil.pem -delete
 truncate -s 0 /etc/machine-id
 rm -f /var/lib/dbus/machine-id
 find /var/log -type f -exec truncate -s 0 {} +

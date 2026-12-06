@@ -116,3 +116,15 @@ func TestSavedStartupArmsNewTTL(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// A sandbox started from a saved CR may land on a node with another runtime: what the old one answered about
+// `sandbox-init -exec` does not travel with it.
+func TestSavedStartupForgetsTheRuntimesAnswer(t *testing.T) {
+	cfg := Config{Templates: map[string]Template{"python": {Image: "python:3.12", CPU: 1, MemoryGiB: 1}}}
+	saved := BuildCR(cfg, "svc", Spec{ID: "sbx-00000001", ProjectID: "p1", Template: "python", CPU: 1, MemoryGiB: 1}, time.Unix(0, 0))
+	saved["metadata"].(map[string]any)["annotations"].(map[string]any)[AnnotationExecKill] = "true"
+	ArmSavedStartup(saved, cfg, 60, time.Unix(100, 0))
+	if got := digStr(saved, "metadata", "annotations", AnnotationExecKill); got != "" {
+		t.Fatalf("the saved answer %q survived the start", got)
+	}
+}

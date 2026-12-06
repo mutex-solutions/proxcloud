@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Change log fragments: a pull request writes its entries into files of its own, the release joins them.
 
-  assemble_changelog.py check             every fragment parses; on a pull request (EVENT_NAME, BASE_SHA, HEAD_SHA,
+  assemble_changelog.py check             every fragment parses and holds no entry a release already listed; on a
+                                          pull request (EVENT_NAME, BASE_SHA, HEAD_SHA,
                                           PR_AUTHOR) also: a change to the product adds a fragment, and only a
                                           release pull request edits CHANGELOG.md or the C4 change log
   assemble_changelog.py join X.Y.Z DATE   in the release pull request of a final: the fragments of docs/changelog.d
@@ -92,9 +93,25 @@ def fragments(root, folder):
     return sorted(path.iterdir()) if path.is_dir() else []
 
 
+def released(root):
+    """(the sections of the finals in CHANGELOG.md, the C4 change log): the text a join has written. A candidate's
+    section is written by hand from the fragments and may repeat them, and [Unreleased] is not released."""
+    def read(name):
+        path = root / name
+        return path.read_text(encoding="utf-8") if path.is_file() else ""
+    parts = re.split(r"(?m)^(?=## \[)", read(CHANGELOG))
+    return "".join(part for part in parts if re.match(r"## \[\d+\.\d+\.\d+\]", part)), read(C4_LOG)
+
+
+def listed(entry, text):
+    """True when the lines of `entry` stand in `text` as whole lines, as a join copies them."""
+    return f"\n{entry}\n" in f"\n{text}\n"
+
+
 def lint(root):
     """What is wrong with the fragments of the tree, one line each."""
     problems = []
+    notes, c4_log = released(root)
     for folder, parse in ((FRAGMENTS, sections), (C4_FRAGMENTS, c4_entry)):
         for path in fragments(root, folder):
             where = f"{folder}/{path.name}"
@@ -102,10 +119,20 @@ def lint(root):
                 problems.append(f"{where}: a fragment is a file <slug>.md, the slug of lower-case letters, digits and '-'")
                 continue
             try:
-                if not parse(path.read_text(encoding="utf-8"), where):
-                    problems.append(f"{where}: no entry")
+                parsed = parse(path.read_text(encoding="utf-8"), where)
             except ValueError as error:
                 problems.append(str(error))
+                continue
+            if not parsed:
+                problems.append(f"{where}: no entry")
+            # A fix picked from main into a release branch and joined there comes back with the forward merge as
+            # a released section, while main still holds the fragment: the next release would list it again.
+            elif folder == C4_FRAGMENTS and listed(parsed[1], c4_log):
+                problems.append(f"{where}: {C4_LOG} already holds this entry; delete the fragment")
+            elif folder == FRAGMENTS:
+                problems += [f"{where}: a released section of {CHANGELOG} already holds its entry under "
+                             f"### {name}; delete the fragment, or the section from it"
+                             for name, body in parsed.items() if listed(body, notes)]
     return problems
 
 

@@ -306,7 +306,7 @@ class WorkflowTests(unittest.TestCase):
     def test_triggers_and_least_privilege(self):
         triggers = WORKFLOW.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertEqual(triggers, '  push:\n    tags: ["proxcloud-clusterctl-v*"]\n  pull_request:\n'
-                                   '    branches: [main]\n'
+                                   '    branches: [main, "release/**"]\n'
                                    '    paths: ["deploy/clusterctl/**", ".github/workflows/clusterctl.yml"]\n')
         self.assertIn("\npermissions:\n  contents: read\n", WORKFLOW)
         self.assertEqual(re.findall(r"^\s+[a-z-]+: write$", WORKFLOW, flags=re.M), ["      packages: write"])

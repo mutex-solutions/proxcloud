@@ -82,7 +82,7 @@ var clientCoreTools = []toolDef{
 	},
 	{
 		name:   "list_project_services",
-		desc:   "List the project's cloud services (one per provider: compute, object storage, Kubernetes, databases, DNS, shares, sandboxes) with their id, kind and the catalog the create forms use: sandboxTemplates and sandboxLimits on a sandbox service, the engines on a database service, versions and flavors on a Kubernetes service. A service id is the serviceId of create_kubernetes_cluster and create_database.",
+		desc:   "List the project's cloud services (one per provider: compute, object storage, Kubernetes, databases, DNS, shares, sandboxes) with their id, kind and the catalog the create forms use: sandboxTemplates and sandboxLimits on a sandbox service, the engines on a database service, the versions on a Kubernetes service (kubernetesVersions) with, only when the provider sets them, the image variants per version (kubernetesImageVariants) and the flavors a node group may use (kubernetesFlavorIds; without that list, any id of list_flavors). A service id is the serviceId of create_kubernetes_cluster and create_database.",
 		method: "GET",
 		path:   "/api/v1/project/{id}/service",
 		params: []param{projectID},
@@ -103,7 +103,7 @@ var clientCoreTools = []toolDef{
 	},
 	{
 		name:   "get_project_cost",
-		desc:   "Get the project's cost overview: current/last month costs, cost by resource type, top cost generators, balance, due amount and credits, plus an estimated month-end cost (forecastedMonthEndCosts; forecastApproximate says when part of it is held at its current cost).",
+		desc:   "Get the project's cost overview: current/last month costs, cost by resource type, top cost generators, balance, due amount and credits, plus an estimated month-end cost (forecastedMonthEndCosts; forecastApproximate says when part of it is held at its current cost). A negative balance does not by itself refuse a create: the operator's suspension policy does, by suspending the billing profile.",
 		method: "GET",
 		path:   "/api/v1/project/{id}/cost-info",
 		params: []param{projectID},
@@ -175,7 +175,7 @@ var clientComputeTools = []toolDef{
 	},
 	{
 		name:   "create_server",
-		desc:   "Create a server (virtual machine). Billed from creation; the project's quota and GPU quota apply. Poll get_cloud_resource until it is ACTIVE.",
+		desc:   "Create a server (virtual machine). Billed from creation; the project's quota and GPU quota apply. Poll get_cloud_resource until it is ACTIVE. A tool that acts on a server answers HTTP 409 \"The server is still being created. Try again in a moment\" while the server is still being built: the server is not missing, so wait about 10 seconds and call the tool again.",
 		method: "POST",
 		path:   "/api/v1/project/{id}/cloud",
 		params: []param{
@@ -186,7 +186,7 @@ var clientComputeTools = []toolDef{
 	},
 	{
 		name:   "server_action",
-		desc:   "Run a power action on a server. action: one of REBOOT (soft), HARDREBOOT, START, STOP. Backups, snapshots, restores and protection have their own tools.",
+		desc:   "Run a power action on a server. action: one of REBOOT (soft), HARDREBOOT, START, STOP. The call answers when the action is over: STOP waits up to 60 seconds for the guest to shut down and then powers it off; REBOOT answers 409 after about 60 seconds when the guest does not react (for example while it still boots), and HARDREBOOT does not wait for the guest. Backups, snapshots, restores and protection have their own tools.",
 		method: "POST",
 		path:   "/api/v1/project/{id}/cloud/{resourceId}/action",
 		params: []param{
@@ -208,7 +208,7 @@ var clientComputeTools = []toolDef{
 		params: []param{
 			projectID,
 			{name: "type", in: "body", fixed: "VOLUME"},
-			dataParam("Volume spec: {\"sizeGiB\": integer (required), \"serverId\": string (server resource id; omit for a standalone volume), \"availabilityZone\": string (node of a standalone volume, optional), \"type\": string (storage-profile slug, optional)}.", true),
+			dataParam("Volume spec: {\"sizeGiB\": integer (required, at least 1), \"name\": string (optional, at most 64 characters; a name is derived when omitted), \"serverId\": string (server resource id; omit for a standalone volume), \"availabilityZone\": string (node of a standalone volume, optional), \"type\": string (storage-profile slug, optional)}.", true),
 		},
 	},
 	deleteOf("delete_volume", "Delete a volume. Irreversible: the data on it is destroyed. A volume still attached to a server is refused (409); detach it first (detach_volume). An id that is not a volume is refused (409).", "VOLUME",
@@ -217,9 +217,9 @@ var clientComputeTools = []toolDef{
 	destructive(action("detach_volume", "Detach a volume from its server, so that delete_volume can delete it. The server loses the disk at once; the data stays on the volume, which is kept and still billed (status available in list_volumes). A boot disk is refused (409). No tool attaches a volume again: that is done in the console.", "DETACH",
 		"Volume resource id (from list_volumes).")),
 	// Backups: a server's backups (Proxmox vzdump archives) or a managed database's.
-	action("list_backups", "List the backups of a server or a managed database. A server backup's id is what restore_server_backup and delete_server_backup take.", "LIST_BACKUPS",
+	action("list_backups", "List the backups of a server or a managed database. A server backup's id is what restore_server_backup and delete_server_backup take. A database has backups only where its database service reports databaseBackupConfigured: true in list_project_services; on another service the list is empty.", "LIST_BACKUPS",
 		"Server or database resource id."),
-	action("create_backup", "Back up a server or a managed database now. Needs a provider with backup storage; a database engine must support backups.", "CREATE_BACKUP",
+	action("create_backup", "Back up a server or a managed database now. Needs a provider with backup storage; a database engine must support backups. For a database, its database service must report databaseBackupConfigured: true in list_project_services; otherwise this call answers 400.", "CREATE_BACKUP",
 		"Server or database resource id."),
 	destructive(action("restore_server_backup", "Restore a server from one of its backups. Replaces the server's current disks with the archive's; anything written since is lost. Refused when the result would exceed the project's quota.", "RESTORE_BACKUP",
 		"Server resource id.", dataParam("{\"id\": string} (a backup id from list_backups).", true))),
@@ -228,14 +228,14 @@ var clientComputeTools = []toolDef{
 	// Snapshots: point-in-time states of a server's disks, kept on the server.
 	action("list_server_snapshots", "List a server's snapshots (name, description, createdAt, latest).", "LIST_SNAPSHOTS", "Server resource id."),
 	action("create_server_snapshot", "Take a snapshot of a server.", "CREATE_SNAPSHOT", "Server resource id.",
-		dataParam("{\"name\": string (required: a letter, then 2 to 40 letters, digits, dashes, underscores), \"description\": string}.", true)),
+		dataParam("{\"name\": string (required: 2 to 40 characters, a letter first, then letters, digits, dashes, underscores), \"description\": string}.", true)),
 	destructive(action("rollback_server_snapshot", "Roll a server back to one of its snapshots. Anything written since the snapshot is lost.", "ROLLBACK_SNAPSHOT",
 		"Server resource id.", dataParam("{\"name\": string} (from list_server_snapshots).", true))),
 	action("delete_server_snapshot", "Delete one snapshot of a server. Irreversible.", "DELETE_SNAPSHOT", "Server resource id.",
 		dataParam("{\"name\": string} (from list_server_snapshots).", true)),
 	// Protection: the billed "Protected" add-on (high availability across two nodes).
-	action("enable_server_protection", "Turn on the Protected add-on for a server: it fails over to another node when its node dies (billed while on). Returns {result: {available, reason, protection}}.", "ENABLE_PROTECTION", "Server resource id."),
-	destructive(action("disable_server_protection", "Turn off the Protected add-on for a server: it no longer fails over to another node. Returns {result: {available, reason, protection}}.", "DISABLE_PROTECTION",
+	action("enable_server_protection", "Turn on the Protected add-on for a server: it fails over to another node when its node dies (billed while on). Returns {result: {available, reason, protection}}; refused with 409 and the reason when the provider cannot protect servers (for example, it needs at least two nodes). A server's data.server.protection (get_cloud_resource) is absent while protection is off.", "ENABLE_PROTECTION", "Server resource id."),
+	destructive(action("disable_server_protection", "Turn off the Protected add-on for a server: it no longer fails over to another node. Returns {result: {available, reason, protection}}; on a server that is not protected it changes nothing and answers the same shape, with protection null.", "DISABLE_PROTECTION",
 		"Server resource id.")),
 }
 
@@ -244,7 +244,7 @@ var clientManagedTools = []toolDef{
 	listOf("list_kubernetes_clusters", "List the project's managed Kubernetes clusters with their status (refreshed on read).", "KUBERNETES_CLUSTER"),
 	{
 		name:   "create_kubernetes_cluster",
-		desc:   "Create a managed Kubernetes cluster. Versions, flavors and image variants are on the Kubernetes service in list_project_services. Its worker nodes are billed as servers; quota and GPU quota apply.",
+		desc:   "Create a managed Kubernetes cluster. The versions are on the Kubernetes service in list_project_services (kubernetesVersions), with, only when the provider sets them, the image variants per version (kubernetesImageVariants) and the flavors a node group may use (kubernetesFlavorIds); without that list a flavorId is any id of list_flavors. Its worker nodes are billed as servers; quota and GPU quota apply.",
 		method: "POST",
 		path:   "/api/v1/project/{id}/cloud",
 		params: []param{
@@ -256,16 +256,16 @@ var clientManagedTools = []toolDef{
 	},
 	action("get_kubeconfig", "Get a cluster's admin kubeconfig. It is a cluster-admin credential: it lands in this conversation, so handle it like a password.", "GET_KUBECONFIG",
 		"Kubernetes cluster resource id."),
-	destructive(action("set_kubernetes_node_groups", "Replace a cluster's node groups (add, remove, resize). The list is the whole new set: a group left out is deleted with its nodes.", "SET_NODE_GROUPS",
+	destructive(action("set_kubernetes_node_groups", "Replace a cluster's node groups (add, remove, resize). The list is the whole new set: a group left out is deleted with its nodes. Its workers are drained and deleted after the answer: until a worker's VM is gone it stays in list_servers and is billed.", "SET_NODE_GROUPS",
 		"Kubernetes cluster resource id.", dataParam("{\"nodeGroups\": [ ...same shape as create_kubernetes_cluster... ]}.", true))),
-	action("upgrade_kubernetes_cluster", "Upgrade a cluster to the next Kubernetes minor version (one minor at a time, never backwards). The control plane rolls first, then the node groups.", "UPGRADE",
-		"Kubernetes cluster resource id.", dataParam("{\"version\": string} (offered by the Kubernetes service).", true)),
+	destructive(action("upgrade_kubernetes_cluster", "Upgrade a cluster to the next Kubernetes minor version (one minor at a time, never backwards). The control plane rolls first, then the node groups. It also deletes workers: those that an earlier node group removal left behind, at once, and those on a node that the new version's image is not on, once the group has its count of ready workers on the other nodes (until then they stay, serve and are billed, with no time limit; the cluster's next read or the 15-minute sync removes them).", "UPGRADE",
+		"Kubernetes cluster resource id.", dataParam("{\"version\": string} (offered by the Kubernetes service).", true))),
 	deleteOf("delete_kubernetes_cluster", "Delete a managed Kubernetes cluster. Irreversible: the control plane and all worker nodes are deleted, and the workloads and data on the cluster are lost. An id that is not a Kubernetes cluster is refused (409).", "KUBERNETES_CLUSTER",
 		"Kubernetes cluster resource id (from list_kubernetes_clusters)."),
 	listOf("list_databases", "List the project's managed databases with their status (refreshed on read).", "DATABASE_CLUSTER"),
 	{
 		name:   "create_database",
-		desc:   "Create a managed database. Engines, versions, replica choices and storage classes are on the database service in list_project_services. Use list_backups and create_backup on it afterwards.",
+		desc:   "Create a managed database. Engines, versions, replica choices and storage classes are on the database service in list_project_services. The name is a free label: it need not be unique in the project, and the resource id of the answer is what identifies the database in every later call. Use list_backups and create_backup on it afterwards.",
 		method: "POST",
 		path:   "/api/v1/project/{id}/cloud",
 		params: []param{
@@ -329,20 +329,20 @@ var clientSandboxTools = []toolDef{
 	},
 	{
 		name:   "create_sandbox",
-		desc:   "Start an isolated sandbox (gVisor) to run code in. It is RUNNING within seconds; poll list_sandboxes until it is. At its timeout it is deleted. Managed pause/resume/fork and autoPause/autoResume are currently held with a fixed 403; named snapshot capture and ordinary CREATE are separate capabilities. Billed per minute while running. The templates (sandboxTemplates) and limits (sandboxLimits) are on the sandbox service in list_project_services; the project's own templates are in list_sandbox_templates.",
+		desc:   "Start an isolated sandbox (gVisor) to run code in. The call waits until the sandbox is RUNNING, usually a few seconds. One that does not start within the location's startup budget (by default 120 s to find a node), or whose start cannot succeed, is answered 503 with the phase it stopped in and the reason, for example \"sandbox startup scheduling: waiting for a schedulable node; check size, GPU and pool capacity\". The failed sandbox is deleted before the 503, so logs that a reason points at cannot be read; if that delete could not reach the cluster, the sandbox stays in list_sandboxes until it is deleted or ends. A sandbox deleted while the create waits answers 404. At its timeout a running sandbox is deleted. Managed pause/resume/fork and autoPause/autoResume are currently held with a fixed 403, or 400 for autoPause where the location stores no snapshots; named snapshot capture and ordinary CREATE are separate capabilities. Billed per minute while running. The templates (sandboxTemplates) and limits (sandboxLimits) are on the sandbox service in list_project_services; the project's own templates are in list_sandbox_templates.",
 		method: "POST",
 		path:   "/api/v1/project/{id}/cloud",
 		params: []param{
 			projectID,
 			{name: "type", in: "body", fixed: "SANDBOX"},
-			dataParam("Sandbox spec: {\"template\": string (required), \"name\": string, \"cpu\": integer, \"memoryGiB\": integer, \"gpu\": {\"model\": string, \"count\": integer}, \"timeoutSeconds\": integer (1 to maxTimeoutSeconds, default defaultTimeoutSeconds), \"env\": {string: string}, \"metadata\": {string: string} (not secret), \"network\": {\"allowInternet\": boolean (false = no internet except allowOut), \"allowOut\": [IPv4 address, CIDR or domain such as example.com or *.example.com], \"denyOut\": [IPv4 address or CIDR]} (outbound rules; omitted = open internet; an unknown field is refused; a domain rule allows the addresses the name resolved to, and DNS answers every name, so an allow list does not stop data leaving through DNS), \"allowPublicTraffic\": boolean, \"autoPause\": boolean (currently held with 403; do not request), \"autoResume\": boolean (currently held with 403; existing invalid combination/configuration checks still return 400)}.", true),
+			dataParam("Sandbox spec: {\"template\": string (required), \"name\": string, \"cpu\": integer, \"memoryGiB\": integer, \"gpu\": {\"model\": string, \"count\": integer}, \"timeoutSeconds\": integer (1 to maxTimeoutSeconds, default defaultTimeoutSeconds), \"env\": {string: string}, \"metadata\": {string: string} (not secret), \"network\": {\"allowInternet\": boolean (false = no internet except allowOut), \"allowOut\": [IPv4 address, CIDR or domain such as example.com or *.example.com], \"denyOut\": [IPv4 address or CIDR]} (outbound rules; omitted = open internet; an unknown field is refused; a domain rule allows the addresses the name resolved to, and DNS answers every name, so an allow list does not stop data leaving through DNS), \"allowPublicTraffic\": boolean (default true: whoever knows the sandbox's host name reaches its ports; false: they need the trafficAccessToken of get_sandbox_access), \"autoPause\": boolean (currently held with 403, or 400 where the location stores no snapshots; do not request), \"autoResume\": boolean (currently held with 403; existing invalid combination/configuration checks still return 400)}.", true),
 		},
 	},
-	action("exec_in_sandbox", "Run one command in a RUNNING sandbox and wait for it (up to timeoutSeconds, default 60, max 600). Returns {result: {stdout, stderr (each capped at 1 MiB), exitCode, truncated}}. Pass data.cmd for a shell string (run with sh -c) or data.command for an argv array; optional data.stdin.", "EXEC",
+	action("exec_in_sandbox", "Run one command in a RUNNING sandbox and wait for it (up to timeoutSeconds, default 60, max 600). Returns {result: {stdout, stderr (each capped at 1 MiB), exitCode, truncated}}. Pass data.cmd for a shell string (run with sh -c) or data.command for an argv array; optional data.stdin. At the timeout the call answers 504; on a location whose sandbox runtime is current the command and its process group are killed first; a process that left the group (setsid, setpgid, for example a command under timeout in a shell line) is not. errors.details holds what the command wrote until then ({stdout, stderr, truncated}).", "EXEC",
 		"Sandbox resource id (the id field from list_sandboxes or create_sandbox).",
 		dataParam("{\"cmd\": string} or {\"command\": [string]}, plus optional \"stdin\": string and \"timeoutSeconds\": integer.", true)),
 	action("get_sandbox_logs", "The newest lines of a sandbox's output (its start command and what it wrote to stdout/stderr).", "GET_LOGS", "Sandbox resource id.",
-		dataParam("{\"tailLines\": integer} (default 200, at most 2000).", false)),
+		dataParam("{\"tailLines\": integer} (default 200; at most 2000, larger values are capped).", false)),
 	action("get_sandbox_access", "How to reach a sandbox's ports: {result: {domain, host, trafficAccessToken?, envdAccessToken?}}. The tokens are credentials for this sandbox: they land in this conversation.", "GET_ACCESS",
 		"Sandbox resource id."),
 	action("set_sandbox_timeout", "Keep a sandbox alive longer (or end it sooner): its shutdown moves to now + timeoutSeconds.", "SET_TIMEOUT", "Sandbox resource id.",
@@ -361,9 +361,17 @@ var (
 	removeRegistryAuthParam = param{name: "removeRegistryAuth", typ: "boolean", desc: "true removes the stored private registry credentials (not together with registryAuth).", in: "body", nulls: "registryAuth"}
 )
 
+// The public endpoint of a function, as create and update take it.
+var (
+	exposureParam        = param{name: "exposure", typ: "string", desc: "\"private\" (default) or \"public\". public also serves the function on the location's public address, from the internet, where the operator offers public endpoints to this project (else the request is refused); with auth \"token\" a caller must send the function's token, which is minted by POST /api/v1/project/{id}/functions/{fn}/token and never shown by any tool.", in: "body", enum: []string{"private", "public"}}
+	authParam            = param{name: "auth", typ: "string", desc: "How callers of the public endpoint prove themselves: \"token\" (default: the header Proxcloud-Function-Token with the function's token; until one is minted every public request is refused) or \"none\" (anyone on the internet can call the function, and each call keeps it running at its owner's cost).", in: "body", enum: []string{"token", "none"}}
+	publicRateLimitParam = param{name: "publicRateLimit", typ: "object", desc: "{rps, burst}: lowers the location's rate limit of the public endpoint (usually 20 requests a second, a burst of 40); it cannot raise it.", in: "body"}
+)
+
 // clientFunctionTools are the tools of serverless functions (/api/v1/project/{id}/functions): a container image
 // behind a stable internal HTTPS URL that starts on a request and stops when idle. No tool takes a GPU, a source to
-// build from, a public endpoint or a hostname of its own: the API refuses those, and there is nothing to call.
+// build from or a hostname of its own: the API refuses those, and there is nothing to call. No tool mints the caller
+// token of a public endpoint: the token is shown once, and an MCP result is a place it must never be.
 var clientFunctionTools = []toolDef{
 	{
 		name:   "list_functions",
@@ -374,22 +382,23 @@ var clientFunctionTools = []toolDef{
 	},
 	{
 		name:   "get_function",
-		desc:   "Get one function: URL, status, live instance count, config, lastError of a failed deployment, and reason: while DEPLOYING what the rollout is waiting for, and while IDLE with an instance that was asked for and is not ready yet (after a resume, or a request) what that start is waiting for. reason is one of a fixed set of sentences, never the cluster's own text. Secrets are shown by name only (secretNames, and secretsSetAt: when each was last set); their values are never returned. Private registry credentials are shown as registryAuth {server, username, setAt}.",
+		desc:   "Get one function: URL, status, live instance count, config, lastError of a failed deployment, and reason: while DEPLOYING what the rollout is waiting for, and while IDLE with an instance that was asked for and is not ready yet (after a resume, or a request) what that start is waiting for. reason is one of a fixed set of sentences, never the cluster's own text. Secrets are shown by name only (secretNames, and secretsSetAt: when each was last set); their values are never returned. Private registry credentials are shown as registryAuth {server, username, setAt}. exposure, auth and publicRateLimit are the member's choice of a public endpoint, and tokenSetAt when its caller token was minted; the token itself is never returned.",
 		method: "GET",
 		path:   "/api/v1/project/{id}/functions/{fn}",
 		params: []param{projectID, functionID},
 	},
 	{
 		name:   "create_function",
-		desc:   "Deploy a container image as a serverless function. It gets a stable internal HTTPS URL (https://<name>-<6 hex>.<the location's sandbox domain>), starts on the first request, scales out to maxInstances on load and to zero when idle, and is billed per minute only while instances run. The container must listen for HTTP on the port (also given to it as PORT). It returns at once with status DEPLOYING; poll get_function until READY, or FAILED with lastError. The URL has no caller authentication and no rate limit: whoever reaches the platform network's proxy address and knows the host name can call the function, each call keeps it running, and its owner pays for that. A GPU, a build from a repository, a public endpoint and a hostname of its own are not offered: a request that names one is refused.",
+		desc:   "Deploy a container image as a serverless function. It gets a stable internal HTTPS URL (https://<name>-<6 hex>.<the location's sandbox domain>), starts on the first request, scales out to maxInstances on load and to zero when idle, and is billed per minute only while instances run. The container must listen for HTTP on the port (also given to it as PORT). It returns at once with status DEPLOYING; poll get_function every few seconds until READY, or FAILED with lastError: a deployment whose instance does not become ready fails after about two minutes, and until then reason says what it is waiting for. The internal URL has no caller authentication and no rate limit: whoever reaches the platform network's proxy address and knows the host name can call the function, each call keeps it running, and its owner pays for that. exposure \"public\" also serves it on the location's public address, where the operator offers that to the project. A GPU, a build from a repository and a hostname of its own are not offered: a request that names one is refused, as is any argument this tool does not declare. A number is left out for its default: 0 is refused.",
 		method: "POST",
 		path:   "/api/v1/project/{id}/functions",
+		strict: true,
 		params: []param{
 			projectID,
 			{name: "name", typ: "string", desc: "1-40 lowercase letters, digits or '-', starting with a letter and ending with a letter or digit; unique in the project. It is the first part of the URL.", required: true, in: "body"},
 			{name: "image", typ: "string", desc: "Container image reference, from any registry with a DNS name the platform's machines reach (no IP address, no localhost). Name it by digest (repo@sha256:…) to always run the same bits: an instance of a tag that is started later pulls whatever the tag points at then.", required: true, in: "body"},
 			registryAuthParam,
-			{name: "port", typ: "integer", desc: "Port the container listens on for HTTP (default 8080).", in: "body"},
+			{name: "port", typ: "integer", desc: "Port the container listens on for HTTP, 1-65535 (default 8080).", in: "body"},
 			{name: "cpuMillis", typ: "integer", desc: "CPU of one instance in millicores: 250, 500, 1000 or 2000, up to the location's limit (default 250).", in: "body"},
 			{name: "memoryMi", typ: "integer", desc: "Memory of one instance in MiB, from 256 up to the location's limit (default 256).", in: "body"},
 			{name: "env", typ: "object", desc: "Environment variables {string: string}. Readable by every member of the project who may manage it; put credentials in secrets.", in: "body"},
@@ -400,13 +409,15 @@ var clientFunctionTools = []toolDef{
 			{name: "idleSeconds", typ: "integer", desc: "Seconds without requests before the function stops (default 300, within the location's bounds, usually 60 to 3600). The idle time is billed.", in: "body"},
 			{name: "maxInstances", typ: "integer", desc: "Most instances the function is scaled to on load (default 1: one instance at most), up to the location's limit (usually 5). The project's quota counts the function at this many instances.", in: "body"},
 			{name: "concurrency", typ: "integer", desc: "Requests in flight one instance is meant to take, 1-1000 (default 50): the function runs ceil(requests in flight / concurrency) instances, up to maxInstances. A target for scaling, not a limit per instance.", in: "body"},
+			exposureParam, authParam, publicRateLimitParam,
 		},
 	},
 	{
 		name:   "update_function",
-		desc:   "Change a function. Pass only what changes. A new image, port, size, env, command or args, a secret set or removed, or registry credentials set, replaced or removed, is rolled out as a new deployment (status DEPLOYING; a failed rollout, for instance one that cannot pull the image with new credentials, goes back to the previous deployment with its secrets and registry credentials, and sets lastError); minInstances, idleSeconds, maxInstances and concurrency apply without one. env, command and args replace the stored value as a whole; secrets are merged. Answers 409 while a deployment is in progress.",
+		desc:   "Change a function. Pass only what changes. A new image, port, size, env, command or args, a secret set or removed, or registry credentials set, replaced or removed, is rolled out as a new deployment (status DEPLOYING; a failed rollout, for instance one that cannot pull the image with new credentials, goes back to the previous deployment with its secrets and registry credentials, and sets lastError); minInstances, idleSeconds, maxInstances, concurrency, exposure, auth and publicRateLimit apply without one (a change of exposure rolls the running instances once, one at a time). env, command and args replace the stored value as a whole; secrets are merged. While the status is DEPLOYING the function still shows the image and configuration that serve: the ones being rolled out are the newest entry of list_function_deployments. Answers 409 while a deployment is in progress, and 400 (the request body is empty) when it is called with nothing to change.",
 		method: "PATCH",
 		path:   "/api/v1/project/{id}/functions/{fn}",
+		strict: true,
 		params: []param{
 			projectID, functionID,
 			{name: "image", typ: "string", desc: "Container image reference. An image in another registry than the stored registry credentials are for is refused: send registryAuth for that registry, or removeRegistryAuth, with it.", in: "body"},
@@ -422,6 +433,7 @@ var clientFunctionTools = []toolDef{
 			{name: "idleSeconds", typ: "integer", desc: "Seconds without requests before the function stops.", in: "body"},
 			{name: "maxInstances", typ: "integer", desc: "Most instances the function is scaled to on load (1 = one at most).", in: "body"},
 			{name: "concurrency", typ: "integer", desc: "Requests in flight one instance is meant to take, 1-1000.", in: "body"},
+			exposureParam, authParam, publicRateLimitParam,
 		},
 	},
 	{
@@ -440,9 +452,10 @@ var clientFunctionTools = []toolDef{
 	},
 	{
 		name:   "rollback_function",
-		desc:   "Roll a function back to an earlier deployment (state SUPERSEDED, from list_function_deployments). Its image, config and env are rolled out again as a new deployment; one that ran a tag is deployed by the digest it ran then, whatever the tag points at since. Secrets and private registry credentials are not versioned: the rollback runs with the function's current ones. When that deployment's image is in another registry than the current credentials are for, the rollback is refused unless registryAuth or removeRegistryAuth is sent with it.",
+		desc:   "Roll a function back to an earlier deployment (state SUPERSEDED, from list_function_deployments). Its image, config and env are rolled out again as a new deployment; one that ran a tag is deployed by the digest it ran then, whatever the tag points at since. Secrets and private registry credentials are not versioned: the rollback runs with the function's current ones. When that deployment's image is in another registry than the current credentials are for, the rollback is refused unless registryAuth or removeRegistryAuth is sent with it. The answer is the function as get_function shows it: while the status is DEPLOYING its image and configuration are still the ones that serve, and the deployment being rolled out is the newest entry of list_function_deployments.",
 		method: "POST",
 		path:   "/api/v1/project/{id}/functions/{fn}/rollback",
+		strict: true,
 		params: []param{
 			projectID, functionID,
 			{name: "deploymentId", typ: "string", desc: "Id of the deployment to roll back to.", required: true, in: "body"},

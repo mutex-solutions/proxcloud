@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
+	"github.com/mutex-solutions/proxcloud/internal/sandboxenv"
 )
 
 // fakeAPI is an in-memory sandbox cluster: namespaces, quotas and Sandbox CRs by ns/name.
@@ -20,6 +23,7 @@ type fakeAPI struct {
 	crs        map[string]map[string]any // "ns/name"
 	deletedNS  []string
 	execs      []string
+	execAnswer []any                     // a kamajik8s.ExecResult or an error per exec, in order; after them every exec answers stdout "ok"
 	core       map[string]map[string]any // "plural/ns/name"
 	secrets    map[string]map[string][]byte
 	secretErr  error            // GetSecretData fails with this (e.g. RBAC 403)
@@ -165,6 +169,15 @@ func (f *fakeAPI) PodLogs(_ context.Context, ns, pod, container string, tail int
 
 func (f *fakeAPI) Exec(_ context.Context, ns, pod, container string, cmd []string, stdin []byte, _ int) (*kamajik8s.ExecResult, error) {
 	f.execs = append(f.execs, ns+"/"+pod+"/"+container+":"+strings.Join(cmd, " ")+"<"+string(stdin))
+	if len(f.execAnswer) > 0 {
+		answer := f.execAnswer[0]
+		f.execAnswer = f.execAnswer[1:]
+		if err, ok := answer.(error); ok {
+			return nil, err
+		}
+		res := answer.(kamajik8s.ExecResult)
+		return &res, nil
+	}
 	return &kamajik8s.ExecResult{Stdout: "ok", ExitCode: 0}, nil
 }
 
@@ -251,6 +264,19 @@ func TestSpecValidate(t *testing.T) {
 	}
 	if s.CPU != 4 || s.MemoryGiB != 16 || s.GPU.Count != 1 || s.TimeoutSeconds != 3600 {
 		t.Errorf("defaults not filled: %+v", s)
+	}
+}
+
+// A 0 the caller wrote is not "left out": it is refused, where Validate would fill in the default.
+func TestSpecFromDataRefusesAnExplicitZero(t *testing.T) {
+	for _, key := range []string{"cpu", "memoryGiB", "timeoutSeconds"} {
+		if _, err := SpecFromData("p1", map[string]any{"template": "python", key: float64(0)}); err == nil || !strings.Contains(err.Error(), key+" must be at least 1") {
+			t.Errorf("%s 0: err = %v", key, err)
+		}
+	}
+	s, err := SpecFromData("p1", map[string]any{"template": "python", "cpu": nil, "timeoutSeconds": float64(60)})
+	if err != nil || s.CPU != 0 || s.MemoryGiB != 0 || s.TimeoutSeconds != 60 {
+		t.Errorf("left out or null: %+v %v", s, err)
 	}
 }
 
@@ -455,9 +481,148 @@ func TestExecGuards(t *testing.T) {
 	if err != nil || res.Stdout != "ok" {
 		t.Fatalf("exec: %+v %v", res, err)
 	}
-	if want := "sb-p1/" + sp.ID + "/main:python -c print(1)<in"; len(f.execs) != 1 || f.execs[0] != want {
-		t.Errorf("exec target = %v, want %s", f.execs, want)
+	// The fake's sandbox-init answers the question for -exec like a runtime without it: the command runs as it is.
+	target := "sb-p1/" + sp.ID + "/main:"
+	if want := []string{target + execProbe, target + "python -c print(1)<in"}; !reflect.DeepEqual(f.execs, want) {
+		t.Errorf("exec target = %v, want %v", f.execs, want)
 	}
+}
+
+const execProbe = "/.proxcloud/sandbox-init -ready -exec<"
+
+// Whether a sandbox's runtime has `sandbox-init -exec` is asked once per sandbox, with nothing of the caller in the
+// question, and never read from what a command wrote: no command runs twice.
+func TestExecAsksTheRuntimeOncePerSandbox(t *testing.T) {
+	for name, tc := range map[string]struct {
+		probe   kamajik8s.ExecResult
+		kill    string
+		command string
+	}{
+		"a runtime before the argument check answers the ready check": {kamajik8s.ExecResult{ExitCode: 1}, "false", "work"},
+		"a runtime that does not know the arguments":                  {kamajik8s.ExecResult{ExitCode: 2, Stderr: "sandbox-init: unknown arguments\n"}, "false", "work"},
+		"a runtime with -exec":                                        {kamajik8s.ExecResult{ExitCode: sandboxenv.ExecSupported}, "true", "/.proxcloud/sandbox-init -exec 2s work"},
+	} {
+		f := newFake()
+		s := newTestService(f)
+		id := readySandbox(t, f, s)
+		said := kamajik8s.ExecResult{Stdout: "done", ExitCode: 2}
+		for i := range 2 { // the second call asks nothing
+			f.execAnswer = []any{tc.probe, said}[i:]
+			res, err := s.Exec(context.Background(), "p1", id, []string{"work"}, nil, 2*time.Second)
+			if err != nil || *res != said {
+				t.Fatalf("%s: %+v %v, want the command's own answer", name, res, err)
+			}
+		}
+		target := "sb-p1/" + id + "/main:"
+		if want := []string{target + execProbe, target + tc.command + "<", target + tc.command + "<"}; !reflect.DeepEqual(f.execs, want) {
+			t.Errorf("%s: execs %v, want %v", name, f.execs, want)
+		}
+		if got := digStr(f.crs["sb-p1/"+id], "metadata", "annotations", AnnotationExecKill); got != tc.kill {
+			t.Errorf("%s: remembered %q, want %q", name, got, tc.kill)
+		}
+	}
+}
+
+// A question to the runtime that brings no answer says nothing about it: nothing is kept, and what did not run is
+// not answered as the command's own timeout.
+func TestExecKeepsOnlyAnAnswerOfTheRuntime(t *testing.T) {
+	for name, tc := range map[string]struct {
+		probe  any
+		notRun bool
+	}{
+		"the sandbox does not answer in time": {fmt.Errorf("exec: %w", context.DeadlineExceeded), true},
+		"a pod without the helper":            {&kamajik8s.APIError{Status: 400, Message: "exec failed: no such file or directory"}, false},
+		"an exit that is no answer":           {kamajik8s.ExecResult{ExitCode: 137}, false},
+	} {
+		f := newFake()
+		s := newTestService(f)
+		id := readySandbox(t, f, s)
+		f.execAnswer = []any{tc.probe}
+		res, err := s.Exec(context.Background(), "p1", id, []string{"work"}, nil, 2*time.Second)
+		target := "sb-p1/" + id + "/main:"
+		want := []string{target + execProbe, target + "work<"} // the command as it is, once
+		if tc.notRun {
+			want = want[:1]
+			if res != nil || !errors.Is(err, ErrExecNotRun) || errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("%s: %+v %v, want ErrExecNotRun and no deadline of the command", name, res, err)
+			}
+		} else if err != nil || res.Stdout != "ok" {
+			t.Errorf("%s: %+v %v", name, res, err)
+		}
+		if !reflect.DeepEqual(f.execs, want) {
+			t.Errorf("%s: execs %v, want %v", name, f.execs, want)
+		}
+		if got := digStr(f.crs["sb-p1/"+id], "metadata", "annotations", AnnotationExecKill); got != "" {
+			t.Errorf("%s: remembered %q", name, got)
+		}
+	}
+}
+
+// A runtime replaced under a running sandbox by one without -exec answers the wrapped command with "unknown
+// arguments": nothing ran, it is not run again, the kept answer goes and the next exec asks anew.
+func TestExecDropsAnAnswerTheRuntimeNoLongerGives(t *testing.T) {
+	f := newFake()
+	s := newTestService(f)
+	id := readySandbox(t, f, s)
+	f.crs["sb-p1/"+id]["metadata"].(map[string]any)["annotations"].(map[string]any)[AnnotationExecKill] = "true"
+	f.execAnswer = []any{kamajik8s.ExecResult{ExitCode: 2, Stderr: sandboxenv.ExecUnknownPrefix + "s [\"-exec\" \"2s\" \"work\"]\n"}}
+	res, err := s.Exec(context.Background(), "p1", id, []string{"work"}, nil, 2*time.Second)
+	if res != nil || !errors.Is(err, ErrExecNotRun) || strings.Contains(err.Error(), "-exec") {
+		t.Fatalf("%+v %v, want ErrExecNotRun in fixed words", res, err)
+	}
+	if got := digStr(f.crs["sb-p1/"+id], "metadata", "annotations", AnnotationExecKill); got != "" || len(f.execs) != 1 {
+		t.Fatalf("kept %q after %v, want nothing kept and one exec", got, f.execs)
+	}
+	f.execAnswer = []any{kamajik8s.ExecResult{ExitCode: 2, Stderr: sandboxenv.ExecUnknownPrefix + "s\n"}}
+	res, err = s.Exec(context.Background(), "p1", id, []string{"work"}, nil, 2*time.Second)
+	target := "sb-p1/" + id + "/main:"
+	if want := []string{target + "/.proxcloud/sandbox-init -exec 2s work<", target + execProbe, target + "work<"}; err != nil || res.Stdout != "ok" || !reflect.DeepEqual(f.execs, want) {
+		t.Errorf("next exec: %+v %v, execs %v, want %v", res, err, f.execs, want)
+	}
+	if got := digStr(f.crs["sb-p1/"+id], "metadata", "annotations", AnnotationExecKill); got != "false" {
+		t.Errorf("after asking again: %q, want false", got)
+	}
+}
+
+// What `sandbox-init -exec` answers for what is not the command's own result, and what Exec makes of it.
+func TestExecReadsSandboxInitsAnswers(t *testing.T) {
+	f := newFake()
+	s := newTestService(f)
+	id := readySandbox(t, f, s)
+	f.crs["sb-p1/"+id]["metadata"].(map[string]any)["annotations"].(map[string]any)[AnnotationExecKill] = "true"
+	run := func(answer kamajik8s.ExecResult) (*kamajik8s.ExecResult, error) {
+		f.execAnswer = []any{answer}
+		return s.Exec(context.Background(), "p1", id, []string{"work"}, nil, 2*time.Second)
+	}
+
+	// A command that exits 124 by itself, before the timeout, is a result like any other.
+	if res, err := run(kamajik8s.ExecResult{ExitCode: sandboxenv.ExecTimedOut}); err != nil || res.ExitCode != sandboxenv.ExecTimedOut {
+		t.Errorf("own exit code 124: %+v %v", res, err)
+	}
+	// A missing executable stays the 400 the API server answered before -exec stood in between, in fixed words:
+	// what follows the prefix on the stream is not passed on.
+	var kerr *kamajik8s.APIError
+	if _, err := run(kamajik8s.ExecResult{ExitCode: sandboxenv.ExecFailed, Stderr: sandboxenv.ExecFailedPrefix + "TEXT-OF-THE-STREAM\n"}); !errors.As(err, &kerr) || kerr.Status != 400 || !strings.HasPrefix(kerr.Message, "exec failed: ") || strings.Contains(kerr.Message, "TEXT-OF-THE-STREAM") {
+		t.Errorf("missing executable: %v", err)
+	}
+	// Killed at the timeout: the deadline error, with what the command wrote until then.
+	at := s.now()
+	s.now = func() time.Time { at = at.Add(2 * time.Second); return at }
+	res, err := run(kamajik8s.ExecResult{Stdout: "so far", ExitCode: sandboxenv.ExecTimedOut})
+	if !errors.Is(err, context.DeadlineExceeded) || res == nil || res.Stdout != "so far" {
+		t.Errorf("killed at the timeout: %+v %v", res, err)
+	}
+}
+
+// readySandbox creates a python sandbox in p1 and makes it Ready.
+func readySandbox(t *testing.T, f *fakeAPI, s *Service) string {
+	t.Helper()
+	sp := Spec{ProjectID: "p1", Template: "python"}
+	if _, err := s.CreateSandbox(context.Background(), &sp); err != nil {
+		t.Fatal(err)
+	}
+	f.crs["sb-p1/"+sp.ID]["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True", "lastTransitionTime": s.now().Format(time.RFC3339)}}}
+	return sp.ID
 }
 
 func TestBuiltinRuntimeEnv(t *testing.T) {

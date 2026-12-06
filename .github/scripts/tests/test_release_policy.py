@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""Data-only release policy, installer version floor and app release contract tests.
+"""Release policy, release line, installer version floor and app release contract tests.
 
-Uses the installer lane's existing Python/PyYAML; no subprocesses, publication,
-package installation, registry probes, Ansible execution or cluster access.
+Uses the installer lane's existing Python/PyYAML; no publication, package installation, registry probes, Ansible
+execution or cluster access. The release line checks and forward_merge.sh run git in temporary repositories.
 """
 import contextlib
 import copy
 import importlib.util
 import io
+import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 from unittest import mock
-import urllib.parse
 
 import yaml
 
@@ -35,31 +38,29 @@ def read_yaml(relative_path):
     return yaml.safe_load((ROOT / relative_path).read_text(encoding="utf-8"))
 
 
-def nightly_run(conclusion="failure", attempt=1, run_id=4711, event="schedule", created="2026-12-04T19:41:00Z",
-                branch="main"):
+LINE, SHA = "release/v0.14", "a" * 40
+BY_HAND = ("/repos/o/r/actions/workflows/test.yml/runs?branch=release%2Fv0.14&event=workflow_dispatch"
+           "&status=completed&head_sha=" + SHA + "&per_page=100")
+
+
+def nightly_run(conclusion="failure", attempt=1, run_id=4711, event="workflow_dispatch",
+                created="2026-12-04T19:41:00Z", branch=LINE, sha=SHA):
     return {"id": run_id, "conclusion": conclusion, "run_attempt": attempt, "created_at": created, "event": event,
-            "head_branch": branch, "html_url": "https://github.com/o/r/actions/runs/%d" % run_id}
+            "head_branch": branch, "head_sha": sha, "html_url": "https://github.com/o/r/actions/runs/%d" % run_id}
 
 
-RUNS = "/repos/o/r/actions/workflows/test.yml/runs?branch=main&event=%s&status=completed&per_page=%d"
-SCHEDULED, BY_HAND = RUNS % ("schedule", 1), RUNS % ("workflow_dispatch", 100)
-SINCE = "&created=%3E%3D"  # created>=, URL-encoded
-
-
-def runs_by_event(schedule=(), dispatch=(), comments=(), total=None):
-    """get(path) as the API answers: the newest of `schedule`, the runs of `dispatch` created at or after the bound
-    of the query (every one without a bound), total_count (`total` when given), and the comments on other paths."""
+def answers(runs=(), comments=(), total=None):
+    """get(path) as the API answers: `runs` for the one query of the gate, the comments on the other paths."""
     def get(path):
-        if path == SCHEDULED:
-            return {"workflow_runs": list(schedule)[:1]}
-        if path.startswith(BY_HAND):
-            bound = path[len(BY_HAND):]
-            assert bound == "" or bound.startswith(SINCE), path
-            bound = urllib.parse.unquote(bound[len(SINCE):])
-            runs = [run for run in dispatch if run["created_at"] >= bound]
-            return {"total_count": len(runs) if total is None else total, "workflow_runs": runs}
+        if path == BY_HAND:
+            return {"total_count": len(runs) if total is None else total, "workflow_runs": list(runs)}
+        assert path.startswith("/repos/o/r/issues/comments?"), path
         return list(comments)
     return get
+
+
+def judge(runs=(), comments=(), total=None):
+    return policy.check_nightly("o/r", answers(runs, comments, total), LINE, SHA)
 
 
 def comment(body, association="MEMBER", user_type="User"):
@@ -67,78 +68,60 @@ def comment(body, association="MEMBER", user_type="User"):
 
 
 class NightlyGateTests(unittest.TestCase):
-    def test_a_green_first_attempt_passes_without_reading_comments(self):
-        for runs, by_hand in (({"schedule": [nightly_run("success")]}, BY_HAND + SINCE + "2026-12-04T19%3A41%3A00Z"),
-                              ({"dispatch": [nightly_run("success", event="workflow_dispatch")]}, BY_HAND)):
-            with self.subTest(runs=runs):
-                get = mock.Mock(side_effect=runs_by_event(**runs))
-                self.assertIsNone(policy.check_nightly("o/r", get))
-                # The runs by hand since the newest scheduled run (all without one), on one page of 100.
-                self.assertEqual([call.args[0] for call in get.call_args_list], [SCHEDULED, by_hand])
+    def test_a_green_first_attempt_at_the_tagged_commit_passes_without_reading_comments(self):
+        get = mock.Mock(side_effect=answers([nightly_run("success")]))
+        self.assertIsNone(policy.check_nightly("o/r", get, LINE, SHA))
+        # One query: the runs started by hand on the line of the tag, at the tagged commit, on one page of 100.
+        self.assertEqual([call.args[0] for call in get.call_args_list], [BY_HAND])
+        self.assertEqual([policy.release_line(tag) for tag in ("v0.14.0", "v0.14.1-rc.1", "v0.14.12", "v1.2.3")],
+                         [LINE, LINE, LINE, "release/v1.2"])
 
-    def test_a_run_by_hand_never_clears_a_red_run(self):
-        red_night = nightly_run("failure", created="2026-12-03T19:41:07Z")
-        green_by_hand = nightly_run("success", run_id=4800, event="workflow_dispatch", created="2026-12-04T01:02:03Z")
-        why = policy.check_nightly("o/r", runs_by_event([red_night], [green_by_hand]))
-        self.assertIn("runs/4711 is failure", why)
-        self.assertIn("triage-verdict: 4711 ", why)
-        night_verdict = comment("triage-verdict: 4711 test defect, fixed in #700")
-        self.assertIsNone(policy.check_nightly("o/r", runs_by_event([red_night], [green_by_hand], [night_verdict])))
-        # With no scheduled run, every run by hand counts: a green one after a red one does not clear it.
-        red_by_hand = nightly_run("failure", run_id=4800, event="workflow_dispatch", created="2026-12-04T01:02:03Z")
-        green_later = nightly_run("success", run_id=4900, event="workflow_dispatch", created="2026-12-04T06:00:00Z")
-        why = policy.check_nightly("o/r", runs_by_event(dispatch=[green_later, red_by_hand]))
+    def test_no_run_at_the_tagged_commit_refuses(self):
+        why = judge()
+        self.assertIn("no nightly run", why)
+        self.assertIn("gh workflow run test.yml --ref release/v0.14", why)
+        with self.assertRaises(ValueError):  # no commit read from the checkout: nothing is asked, nothing passes
+            policy.check_nightly("o/r", answers([nightly_run("success", sha="")]), LINE, "")
+
+    def test_a_run_of_main_of_another_commit_or_of_another_event_never_counts(self):
+        # The query asks for the line, the event and the commit; a run the API returns anyway is not read. A green
+        # run of main does not clear a tag of a line, whatever started it.
+        red = nightly_run("failure")
+        for branch, event, sha in (("main", "workflow_dispatch", SHA), ("main", "schedule", SHA),
+                                   ("release/v0.13", "workflow_dispatch", SHA), ("v0.14.1", "workflow_dispatch", SHA),
+                                   (LINE, "workflow_dispatch", "b" * 40), (LINE, "push", SHA),
+                                   (LINE, "schedule", SHA), (LINE, "pull_request", SHA)):
+            stray = nightly_run("success", run_id=4800, event=event, branch=branch, sha=sha)
+            with self.subTest(branch=branch, event=event, sha=sha[:1]):
+                self.assertIn("no nightly run", judge([stray]))
+                self.assertIn("runs/4711 is failure", judge([stray, red]))
+
+    def test_another_run_at_the_same_commit_never_clears_a_red_one(self):
+        red = nightly_run("failure", run_id=4800, created="2026-12-04T01:02:03Z")
+        green_later = nightly_run("success", run_id=4900, created="2026-12-04T06:00:00Z")
+        why = judge([green_later, red])
         self.assertIn("runs/4800 is failure", why)
+        self.assertIn("triage-verdict: 4800 ", why)
         verdict = comment("triage-verdict: 4800 mirror: the package step failed three times, no test ran")
-        self.assertIsNone(policy.check_nightly("o/r", runs_by_event(dispatch=[green_later, red_by_hand],
-                                                                    comments=[verdict])))
-
-    def test_a_newer_scheduled_run_clears_a_red_run(self):
-        green_night = nightly_run("success", created="2026-12-04T19:41:07Z")
-        red_by_hand = nightly_run("failure", run_id=4800, event="workflow_dispatch", created="2026-12-04T01:02:03Z")
-        self.assertIsNone(policy.check_nightly("o/r", runs_by_event([green_night], [red_by_hand])))
-        # A red run by hand after the night refuses the tag, as a red night does, until a verdict names it.
-        red_later = nightly_run("failure", run_id=4900, event="workflow_dispatch", created="2026-12-04T21:00:00Z")
-        why = policy.check_nightly("o/r", runs_by_event([green_night], [red_by_hand, red_later]))
-        self.assertIn("runs/4900 is failure", why)
-        self.assertNotIn("4800", why)
-        verdict = comment("triage-verdict: 4900 mirror: the package step failed three times, no test ran")
-        self.assertIsNone(policy.check_nightly("o/r", runs_by_event([green_night], [red_later], [verdict])))
+        self.assertIsNone(judge([green_later, red], [verdict]))
 
     def test_every_red_run_judged_needs_its_own_verdict(self):
-        red_night = nightly_run("failure", created="2026-12-03T19:41:07Z")
-        red_by_hand = nightly_run("failure", run_id=4800, event="workflow_dispatch", created="2026-12-04T01:02:03Z")
-        night_verdict = comment("triage-verdict: 4711 test defect, fixed in #700")
-        get = mock.Mock(side_effect=runs_by_event([red_night], [red_by_hand], [night_verdict]))
-        why = policy.check_nightly("o/r", get)
+        older = nightly_run("failure", created="2026-12-03T19:41:07Z")
+        newer = nightly_run("failure", run_id=4800, created="2026-12-04T01:02:03Z")
+        first = comment("triage-verdict: 4711 test defect, fixed in #700")
+        get = mock.Mock(side_effect=answers([newer, older], [first]))
+        why = policy.check_nightly("o/r", get, LINE, SHA)
         self.assertIn("runs/4800 is failure", why)
         self.assertNotIn("runs/4711", why)
         # The comments are read since the oldest red run.
-        self.assertEqual(get.call_args_list[2].args[0],
+        self.assertEqual(get.call_args_list[1].args[0],
                          "/repos/o/r/issues/comments?since=2026-12-03T19%3A41%3A07Z&per_page=100&page=1")
-        both = [night_verdict, comment("triage-verdict: 4800 the same test defect")]
-        self.assertIsNone(policy.check_nightly("o/r", runs_by_event([red_night], [red_by_hand], both)))
+        self.assertIsNone(judge([newer, older], [first, comment("triage-verdict: 4800 the same test defect")]))
 
-    def test_more_runs_by_hand_than_one_page_refuses(self):
-        green_night = nightly_run("success", created="2026-12-04T19:41:07Z")
-        green_by_hand = nightly_run("success", run_id=4800, event="workflow_dispatch", created="2026-12-04T21:00:00Z")
-        for schedule in ([green_night], []):
-            with self.subTest(scheduled=bool(schedule)):
-                why = policy.check_nightly("o/r", runs_by_event(schedule, [green_by_hand], total=101))
-                self.assertIn("101 completed runs", why)
-                self.assertIsNone(policy.check_nightly("o/r", runs_by_event(schedule, [green_by_hand], total=1)))
-
-    def test_a_run_of_another_branch_or_event_never_counts(self):
-        # The queries ask for main and the event; a run the API returns anyway is not read.
-        red_night = nightly_run("failure", created="2026-12-03T19:41:07Z")
-        for branch, event in (("fix/nightly", "workflow_dispatch"), ("v0.14.0-rc.1", "workflow_dispatch"),
-                              ("main", "push"), ("main", "pull_request"), ("main", "schedule")):
-            stray = nightly_run("success", run_id=4800, event=event, branch=branch, created="2026-12-04T01:00:00Z")
-            with self.subTest(branch=branch, event=event):
-                if event != "schedule":  # a schedule run in the answer of the workflow_dispatch query
-                    self.assertIn("no nightly run", policy.check_nightly("o/r", runs_by_event([stray])))
-                self.assertIn("no nightly run", policy.check_nightly("o/r", runs_by_event(dispatch=[stray])))
-                self.assertIn("runs/4711 is failure", policy.check_nightly("o/r", runs_by_event([red_night], [stray])))
+    def test_more_runs_than_one_page_refuses(self):
+        green = nightly_run("success")
+        self.assertIn("101 completed runs", judge([green], total=101))
+        self.assertIsNone(judge([green], total=1))
 
     def test_a_red_or_rerun_night_needs_a_verdict_that_names_it(self):
         verdict = "triage-verdict: 4711 mirror: the package step failed three times, no test ran"
@@ -146,6 +129,7 @@ class NightlyGateTests(unittest.TestCase):
                     nightly_run("success", attempt=2)):  # a rerun that turned green is not a verdict
             with self.subTest(conclusion=run["conclusion"], attempt=run["run_attempt"]):
                 self.assertIn("no triage verdict names it", policy.nightly_verdict(run, []))
+                self.assertIn("no triage verdict names it", judge([run]))
                 self.assertIsNone(policy.nightly_verdict(run, [comment("Looked at it.\n" + verdict)]))
         run = nightly_run()
         for refused in (comment(verdict, association="CONTRIBUTOR"), comment(verdict, association="NONE"),
@@ -157,7 +141,6 @@ class NightlyGateTests(unittest.TestCase):
                         comment("triage-verdict: 47110 a longer id")):
             with self.subTest(body=refused["body"], who=refused["author_association"]):
                 self.assertIsNotNone(policy.nightly_verdict(run, [refused]))
-        self.assertIn("gh workflow run test.yml --ref main", policy.nightly_verdict(None, []))
 
     def test_comments_are_read_since_the_run_on_every_page(self):
         pages = {1: [comment("x")] * 100, 2: [comment("triage-verdict: 4711 test defect, fixed in #700")]}
@@ -166,27 +149,635 @@ class NightlyGateTests(unittest.TestCase):
         def get(path):
             calls.append(path)
             if "/actions/" in path:
-                return runs_by_event([nightly_run()])(path)
+                return answers([nightly_run()])(path)
             return pages[int(path.rsplit("page=", 1)[1])]
 
-        self.assertIsNone(policy.check_nightly("o/r", get))
-        self.assertEqual(calls[2:], ["/repos/o/r/issues/comments?since=2026-12-04T19%3A41%3A00Z&per_page=100&page=1",
+        self.assertIsNone(policy.check_nightly("o/r", get, LINE, SHA))
+        self.assertEqual(calls[1:], ["/repos/o/r/issues/comments?since=2026-12-04T19%3A41%3A00Z&per_page=100&page=1",
                                      "/repos/o/r/issues/comments?since=2026-12-04T19%3A41%3A00Z&per_page=100&page=2"])
-        self.assertIn("no nightly run", policy.check_nightly("o/r", runs_by_event()))
 
-    def test_main_fails_closed(self):
+    def test_main_takes_the_line_from_the_tag_and_the_commit_from_the_checkout_and_fails_closed(self):
+        def run(env, **patches):
+            with contextlib.ExitStack() as stack:
+                for name, value in patches.items():
+                    stack.enter_context(mock.patch.object(policy, name, value))
+                stack.enter_context(mock.patch.object(policy.sys, "argv", ["release_policy.py", "nightly"]))
+                stack.enter_context(mock.patch.dict(policy.os.environ, env, clear=True))
+                stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                err = stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+                return policy.main(), err.getvalue()
+
+        env = {"GITHUB_REPOSITORY": "o/r", "GITHUB_REF_NAME": "v0.14.1-rc.1", "GH_TOKEN": "t"}
         for result, code in ((None, 0), ("red", 1)):
-            with mock.patch.object(policy, "check_nightly", return_value=result), \
-                    mock.patch.object(policy.sys, "argv", ["release_policy.py", "nightly"]), \
-                    mock.patch.dict(policy.os.environ, {"GITHUB_REPOSITORY": "o/r"}), \
+            check = mock.Mock(return_value=result)
+            self.assertEqual(run(env, check_nightly=check, head_commit=lambda: SHA)[0], code)
+            self.assertEqual(check.call_args.args, ("o/r", policy.github_get, LINE, SHA))
+        code, err = run(env, github_get=mock.Mock(side_effect=OSError("network")), head_commit=lambda: SHA)
+        self.assertEqual(code, 1)
+        self.assertIn("could not run (OSError)", err)
+        # No tag, a tag that is no release tag, a branch name: no line to judge, and nothing of the name is echoed.
+        for ref in ("", "main", "release/v0.14", "v0.14.1\n::notice::injected"):
+            get = mock.Mock()
+            code, err = run({**env, "GITHUB_REF_NAME": ref}, github_get=get, head_commit=lambda: SHA)
+            self.assertEqual((code, get.called), (1, False), ref)
+            self.assertNotIn("::notice::", err)
+
+
+def git(root, *args):
+    return subprocess.run(("git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c",
+                           "commit.gpgsign=false") + args, cwd=root, check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+class LineRepository(unittest.TestCase):
+    """A temporary repository: v0.14.0 on main, release/v0.14 cut at it, then one commit on main (0.15.0-dev).
+    `origin/*` are the local branches, as a checkout with the full history has them."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        git(self.root, "init", "--quiet", "-b", "main")
+        self.commit("0.14.0")
+        git(self.root, "branch", "release/v0.14")
+        self.commit("0.15.0-dev")
+        self.publish()
+
+    def commit(self, release=None, name="code.txt"):
+        """One commit on the current branch: the BOM at `release`, or one more line in the file `name`."""
+        if release:
+            bom = self.root / policy.BOM
+            bom.parent.mkdir(parents=True, exist_ok=True)
+            text = (ROOT / policy.BOM).read_text(encoding="utf-8")  # the real BOM with another release line
+            bom.write_text(re.sub(r"(?m)^release:\s*\S+", "release: " + release, text, count=1), encoding="utf-8")
+        else:
+            with open(self.root / name, "a", encoding="utf-8") as handle:
+                handle.write("line\n")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "--quiet", "-m", release or name)
+        return git(self.root, "rev-parse", "HEAD")
+
+    def switch(self, branch, start=None):
+        git(self.root, "switch", "--quiet", *(("-c", branch, start) if start else (branch,)))
+
+    def publish(self):
+        git(self.root, "fetch", "--quiet", ".", "+refs/heads/*:refs/remotes/origin/*")
+
+    def install_scripts(self):
+        """The two scripts in the checkout, outside the commits and the branch switches of the test, as a
+        checkout's own files are."""
+        scripts = self.root / ".github/scripts"
+        scripts.mkdir(parents=True)
+        for name in ("release_policy.py", "bom_verify.py"):
+            shutil.copy(ROOT / ".github/scripts" / name, scripts / name)
+        with open(self.root / ".git/info/exclude", "a", encoding="utf-8") as handle:
+            handle.write(".github/\n")
+
+    def run_step(self, step, **env):
+        """A workflow step as the runner runs it: its script with bash, in this checkout."""
+        return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=self.root,
+                              env={"PATH": os.environ["PATH"], **env}, capture_output=True, text=True)
+
+
+class TagOnItsLineTests(LineRepository):
+    def test_a_tag_on_its_line_that_names_the_boms_release_passes(self):
+        self.switch("release/v0.14")
+        self.assertIsNone(policy.check_line("v0.14.0", self.root))  # the cut: the commit is on main too
+        self.commit("0.14.1-rc.1")
+        self.publish()
+        self.assertIsNone(policy.check_line("v0.14.1-rc.1", self.root))
+        self.commit("0.14.1")
+        self.publish()
+        self.assertIsNone(policy.check_line("v0.14.1", self.root))
+
+    def test_a_tag_on_a_commit_that_is_not_on_its_line_is_refused(self):
+        self.commit("0.14.1")  # on main, with the BOM a v0.14.1 would need
+        self.publish()
+        self.assertIn("is not on origin/release/v0.14", policy.check_line("v0.14.1", self.root))
+        # A branch made from the line that was never merged into it, and a commit the line's remote does not hold.
+        self.switch("fix/x", "release/v0.14")
+        self.commit("0.14.1")
+        self.publish()
+        self.assertIn("is not on origin/release/v0.14", policy.check_line("v0.14.1", self.root))
+        self.switch("release/v0.14")
+        self.commit("0.14.1")
+        self.assertIn("is not on origin/release/v0.14", policy.check_line("v0.14.1", self.root))  # not pushed
+        self.publish()
+        self.assertIsNone(policy.check_line("v0.14.1", self.root))
+        # The line of another minor: a v0.15.0 on release/v0.14 has no line, and main is not one.
+        git(self.root, "switch", "--quiet", "main")
+        self.assertIn("is not on origin/release/v0.15", policy.check_line("v0.15.0", self.root))
+
+    def test_a_tag_whose_version_is_not_the_boms_is_refused(self):
+        self.switch("release/v0.14")
+        self.commit("0.14.1-rc.1")
+        self.publish()
+        for tag in ("v0.14.1", "v0.14.1-rc.2", "v0.14.0", "v0.14.2"):
+            with self.subTest(tag=tag):
+                self.assertIn("the BOM of the tagged commit is release 0.14.1-rc.1", policy.check_line(tag, self.root))
+        self.commit("0.14.1-dev")
+        self.publish()
+        self.assertIn("is release 0.14.1-dev", policy.check_line("v0.14.1", self.root))
+        with self.assertRaises(ValueError):
+            policy.check_line("release/v0.14", self.root)
+
+    def test_main_refuses_and_fails_closed(self):
+        for result, error, code in ((None, None, 0), ("not on its line", None, 1), (None, OSError("git"), 1)):
+            with mock.patch.object(policy, "check_line", return_value=result, side_effect=error) as check, \
+                    mock.patch.object(policy.sys, "argv", ["release_policy.py", "line"]), \
+                    mock.patch.dict(policy.os.environ, {"GITHUB_REF_NAME": "v0.14.1"}, clear=True), \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(policy.main(), code)
-        with mock.patch.object(policy, "github_get", side_effect=OSError("network")), \
-                mock.patch.object(policy.sys, "argv", ["release_policy.py", "nightly"]), \
-                mock.patch.dict(policy.os.environ, {"GITHUB_REPOSITORY": "o/r", "GH_TOKEN": "t"}), \
-                contextlib.redirect_stderr(io.StringIO()) as err:
-            self.assertEqual(policy.main(), 1)
-        self.assertIn("could not be read", err.getvalue())
+                check.assert_called_once_with("v0.14.1")
+
+
+class BaseCheckTests(LineRepository):
+    def check(self, branch, base="release/v0.14"):
+        return policy.check_base(base, git(self.root, "rev-parse", base), git(self.root, "rev-parse", branch),
+                                 self.root)
+
+    def test_the_five_cases_of_a_pull_request_into_a_line(self):
+        self.switch("fix/from-line", "release/v0.14")
+        self.commit()
+        self.assertIsNone(self.check("fix/from-line"))                       # 1. a branch made from the line
+        self.switch("fix/from-main", "main")
+        self.commit()
+        self.assertIn("commits of main", self.check("fix/from-main"))        # 2. made from main after the cut
+        self.switch("fix/merged-main", "fix/from-line")
+        git(self.root, "merge", "--quiet", "--no-edit", "main")
+        self.assertIn("commits of main", self.check("fix/merged-main"))      # 3. from the line, main merged in
+        git(self.root, "switch", "--quiet", "main")
+        late = self.commit(name="late.txt")
+        self.publish()
+        self.switch("pick/late", "release/v0.14")
+        git(self.root, "cherry-pick", "-x", late)
+        self.assertIsNone(self.check("pick/late"))                           # 4. a pick, on a branch from the line
+        git(self.root, "rebase", "--quiet", "--onto", "release/v0.14", "main", "fix/from-main")
+        self.assertIsNone(self.check("fix/from-main"))                       # 5. case 2 after git rebase --onto
+
+    def test_after_a_forward_merge_the_line_still_takes_its_own_branches_only(self):
+        self.switch("release/v0.14")
+        self.commit(name="fix.txt")
+        git(self.root, "switch", "--quiet", "main")
+        git(self.root, "merge", "--quiet", "--no-ff", "--no-edit", "release/v0.14")
+        self.publish()
+        self.switch("fix/next", "release/v0.14")
+        self.commit(name="fix.txt")
+        self.assertIsNone(self.check("fix/next"))
+        self.switch("fix/from-main", "main")
+        self.commit()
+        self.assertIn("commits of main", self.check("fix/from-main"))
+
+    def test_only_a_pull_request_into_a_line_is_judged_and_a_missing_commit_fails_closed(self):
+        self.switch("feat/x", "main")
+        self.commit()
+        self.assertIsNone(self.check("feat/x", base="main"))
+        self.assertIsNone(policy.check_base("", "", "", self.root))  # a push, a nightly run, a merge queue run
+        for base, head in (("", "a" * 40), ("a" * 40, ""), ("--all", "a" * 40)):
+            with self.assertRaises(ValueError):
+                policy.check_base("release/v0.14", base, head, self.root)
+        line = git(self.root, "rev-parse", "release/v0.14")
+        self.assertIn("no merge base", policy.check_base("release/v0.14", line, "a" * 40, self.root))  # unknown head
+        env = {"BASE_REF": "release/v0.14", "BASE_SHA": line, "HEAD_SHA": ""}
+        for env, code in ((env, 1), ({}, 0), ({"BASE_REF": "main"}, 0)):
+            with mock.patch.object(policy.sys, "argv", ["release_policy.py", "base"]), \
+                    mock.patch.dict(policy.os.environ, env, clear=True), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(policy.main(), code)
+
+
+class ReleaseBaseWorkflowTests(LineRepository):
+    """The step of release-base.yml, run as the workflow runs it: its script, in a checkout that holds the two
+    scripts, with the base and the head in the environment."""
+
+    def setUp(self):
+        super().setUp()
+        self.step = read_yaml(".github/workflows/release-base.yml")["jobs"]["release-base-check"]["steps"][1]
+        self.assertEqual(sorted(self.step["env"]), ["BASE_REF", "BASE_SHA", "HEAD_SHA"])
+        self.install_scripts()
+
+    def judged(self, branch, base="release/v0.14", kept=None):
+        """The step for the head `branch`; `kept` is the base commit when it is not the tip of `base`."""
+        env = {"PATH": os.environ["PATH"], "BASE_REF": base, "BASE_SHA": kept or git(self.root, "rev-parse", base),
+               "HEAD_SHA": git(self.root, "rev-parse", branch)}
+        return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", self.step["run"]], cwd=self.root, env=env,
+                              capture_output=True, text=True)
+
+    def test_the_three_lineages_of_a_pull_request_into_a_line(self):
+        self.switch("fix/from-line", "release/v0.14")
+        self.commit()
+        clean = self.judged("fix/from-line")                    # 1. a branch made from the line
+        self.assertEqual((clean.returncode, clean.stderr), (0, ""))
+        self.switch("fix/from-main", "main")
+        self.commit()
+        moved = self.judged("fix/from-main")                    # 2. made from main after the cut, base then changed
+        self.assertEqual(moved.returncode, 1)
+        self.assertIn("::error::the head holds commits of main that the release line lacks", moved.stderr)
+        git(self.root, "switch", "--quiet", "main")
+        late = self.commit(name="late.txt")
+        self.publish()
+        self.switch("pick/late", "release/v0.14")
+        git(self.root, "cherry-pick", "-x", late)
+        pick = self.judged("pick/late")                         # 3. a commit of main picked onto a branch of the line
+        self.assertEqual((pick.returncode, pick.stderr), (0, ""))
+
+    def test_a_pass_is_for_the_base_of_its_own_pull_request_only(self):
+        # KNOWN LIMIT (docs/ci-release.md): the result is named by the head commit, not by the base. The next line,
+        # cut from main, rightly passes the branch of main that release/v0.14 refuses.
+        git(self.root, "branch", "release/v0.15", "main")
+        self.switch("fix/from-main", "main")
+        self.commit()
+        self.assertEqual(self.judged("fix/from-main", base="release/v0.15").returncode, 0)
+        self.assertEqual(self.judged("fix/from-main").returncode, 1)
+
+    def test_the_answer_depends_on_main_and_on_the_base_commit_the_pull_request_keeps(self):
+        # KNOWN LIMIT (docs/ci-release.md), written down so that its fix shows here: BASE_SHA is the tip of the
+        # line on the day the pull request got its base. A head with newer commits of the line passes until the
+        # line is merged into main, and the same base commit and the same head are refused after it.
+        kept = git(self.root, "rev-parse", "release/v0.14")
+        for branch in ("fix/merged", "fix/rebased"):
+            self.switch(branch, "release/v0.14")
+            self.commit(name=branch.replace("/", "-"))
+        self.switch("release/v0.14")
+        self.commit(name="line.txt")                                    # the line goes on
+        self.switch("fix/merged")
+        git(self.root, "merge", "--quiet", "--no-edit", "release/v0.14")
+        git(self.root, "rebase", "--quiet", "release/v0.14", "fix/rebased")
+        for branch in ("fix/merged", "fix/rebased"):
+            self.assertEqual(self.judged(branch, kept=kept).returncode, 0, branch)
+        self.switch("main")
+        git(self.root, "merge", "--quiet", "--no-edit", "release/v0.14")  # the line merged into main
+        self.publish()
+        for branch in ("fix/merged", "fix/rebased"):
+            refused = self.judged(branch, kept=kept)                    # a wrong refusal: the lineage is right
+            self.assertEqual(refused.returncode, 1, branch)
+            self.assertIn("::error::the head holds commits of main that the release line lacks", refused.stderr)
+            self.assertEqual(self.judged(branch).returncode, 0, branch)  # the tip of the line would pass it
+
+    def test_a_base_that_is_no_line_or_a_missing_commit_is_refused(self):
+        self.switch("fix/from-main", "main")
+        self.commit()
+        against_main = self.judged("fix/from-main", base="main")  # release_policy.py alone passes this one
+        self.assertEqual(against_main.returncode, 1)
+        self.assertIn("a release line only", against_main.stdout)
+        self.switch("fix/from-line", "release/v0.14")
+        self.commit()
+        env = {"PATH": os.environ["PATH"], "BASE_REF": "release/v0.14", "BASE_SHA": "", "HEAD_SHA": ""}
+        self.assertEqual(subprocess.run(["bash", "-e", "-c", self.step["run"]], cwd=self.root, env=env,
+                                        capture_output=True).returncode, 1)
+
+
+class OlderLinesTests(LineRepository):
+    """The rule of every tag and of the cut of a release branch: no release branch of an older minor holds a commit
+    the tagged commit lacks. The notice says the same about main and never fails."""
+
+    def fix_on_the_line(self):
+        self.switch("release/v0.14")
+        fix = self.commit(name="fix.txt")
+        self.switch("main")
+        return fix
+
+    def cut(self, release="0.15.0-rc.1"):
+        self.switch("release/v0.15", "main")
+        self.commit(release)
+        self.publish()
+
+    def test_a_tag_of_the_next_minor_is_refused_while_an_older_branch_holds_what_it_lacks(self):
+        self.fix_on_the_line()
+        self.cut()
+        why = policy.check_line("v0.15.0-rc.1", self.root)
+        self.assertIn("origin/release/v0.14 holds 1 commit that v0.15.0-rc.1 lacks", why)
+        self.assertIn("merge it forward first", why)
+        self.switch("release/v0.14")
+        self.commit(name="fix.txt")
+        self.switch("release/v0.15")
+        self.assertIn("holds 1 commit that", policy.check_older("v0.15.0", self.root))  # the branch is not published
+        self.publish()
+        self.assertIn("holds 2 commits that v0.15.0 lacks", policy.check_older("v0.15.0", self.root))
+        # The same rule in the push run that creates the branch, under the branch's name.
+        self.assertIn("origin/release/v0.14 holds 2 commits that release/v0.15 lacks",
+                      policy.check_older("release/v0.15", self.root))
+
+    def test_an_older_branch_that_is_an_ancestor_passes(self):
+        self.fix_on_the_line()
+        git(self.root, "merge", "--quiet", "--no-ff", "--no-edit", "release/v0.14")  # the forward merge
+        self.cut()
+        self.assertIsNone(policy.check_line("v0.15.0-rc.1", self.root))
+        self.assertIsNone(policy.check_older("release/v0.15", self.root))
+        # A pick of the fix is no lineage: the commit of the older branch is still not an ancestor.
+        fix = self.fix_on_the_line()
+        self.switch("release/v0.15")
+        git(self.root, "cherry-pick", fix)
+        self.publish()
+        self.assertIn("holds 1 commit", policy.check_older("v0.15.0-rc.1", self.root))
+
+    def test_a_tag_on_the_older_branch_itself_passes_whatever_the_newer_branches_hold(self):
+        self.cut()
+        self.commit(name="feature.txt")
+        self.switch("release/v0.14")
+        self.commit("0.14.1")
+        self.publish()
+        self.assertIsNone(policy.check_line("v0.14.1", self.root))  # its own branch, and release/v0.15 is newer
+        self.switch("release/v0.13", "release/v0.14~1")
+        self.commit(name="old.txt")
+        self.switch("release/v0.14")
+        self.publish()
+        self.assertIn("origin/release/v0.13 holds 1 commit", policy.check_line("v0.14.1", self.root))
+
+    def test_a_tag_is_not_asked_about_what_its_own_branch_got_after_it(self):
+        self.switch("release/v0.14")
+        tagged = self.commit("0.14.1-rc.1")
+        self.commit(name="fix.txt")  # the branch moves on after the candidate
+        self.publish()
+        git(self.root, "checkout", "--quiet", "--detach", tagged)  # the tag's gate, run again later
+        self.assertEqual(policy.lines_ahead(self.root), [("release/v0.14", 1)])
+        self.assertIsNone(policy.check_line("v0.14.1-rc.1", self.root))
+
+    def test_no_older_branch_passes_and_only_release_branches_of_origin_count(self):
+        self.switch("release/v0.14")
+        self.commit("0.14.1")
+        self.publish()
+        self.assertIsNone(policy.check_line("v0.14.1", self.root))
+        self.assertIsNone(policy.check_older("release/v0.14", self.root))
+        self.assertEqual(policy.lines_ahead(self.root, (0, 14)), [])
+        # Not a release branch by name, and a local branch origin does not have.
+        for name in ("release/v0.13.0-rc.1", "release/0.12", "fix/release/v0.11"):
+            self.switch(name, "release/v0.14~1")
+            self.commit(name="other.txt")
+        self.publish()
+        git(self.root, "branch", "release/v0.10", "fix/release/v0.11")
+        self.switch("release/v0.14")
+        self.assertIsNone(policy.check_line("v0.14.1", self.root))
+
+    def test_the_check_fails_closed(self):
+        for name in ("", "main", "release/v0.15.0", "v0.15", "release/v0.15\n"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                policy.check_older(name, self.root)
+        self.fix_on_the_line()
+        shallow = self.root.parent / (self.root.name + "-shallow")
+        self.addCleanup(shutil.rmtree, shallow, True)
+        git(self.root.parent, "clone", "--quiet", "--depth", "1", self.root.as_uri(), str(shallow))
+        with self.assertRaises(ValueError):  # a shallow checkout cannot count
+            policy.check_older("v0.15.0", shallow)
+        for result, error, code in ((None, None, 0), ("holds 1 commit", None, 1), (None, ValueError("x"), 1)):
+            with mock.patch.object(policy, "check_older", return_value=result, side_effect=error) as check, \
+                    mock.patch.object(policy.sys, "argv", ["release_policy.py", "older"]), \
+                    mock.patch.dict(policy.os.environ, {"GITHUB_REF_NAME": "release/v0.15"}, clear=True), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(policy.main(), code)
+                check.assert_called_once_with("release/v0.15")
+
+    def test_the_steps_of_test_yml_report_the_cut_red_and_the_notice_green(self):
+        jobs = read_yaml(".github/workflows/test.yml")["jobs"]
+        cut, say = jobs["base-check"]["steps"][2], jobs["forward-notice"]["steps"][1]
+        self.install_scripts()
+        self.fix_on_the_line()
+        self.cut()  # release/v0.15 cut from a main that lacks the fix of release/v0.14
+        red = self.run_step(cut, GITHUB_REF_NAME="release/v0.15")
+        self.assertEqual(red.returncode, 1)
+        self.assertIn("::error::origin/release/v0.14 holds 1 commit that release/v0.15 lacks: merge it forward first",
+                      red.stderr)
+        self.switch("main")
+        said = self.run_step(say)
+        self.assertEqual((said.returncode, said.stderr), (0, ""))
+        # Oldest first: the fix of release/v0.14, and the candidate's release change of release/v0.15.
+        self.assertEqual([line.split(":")[4] for line in said.stdout.splitlines()],
+                         ["release/v0.14 holds 1 commit main does not", "release/v0.15 holds 1 commit main does not"])
+        git(self.root, "merge", "--quiet", "--no-ff", "--no-edit", "release/v0.14")
+        self.assertEqual(self.run_step(say).stdout.count("::notice::release/v0.14"), 0)
+        self.switch("release/v0.15")
+        git(self.root, "merge", "--quiet", "--no-edit", "main")
+        self.publish()
+        green = self.run_step(cut, GITHUB_REF_NAME="release/v0.15")
+        self.assertEqual((green.returncode, green.stderr), (0, ""))
+        self.assertEqual(self.run_step(cut, GITHUB_REF_NAME="main").returncode, 1)  # no branch to judge: closed
+        # The notice exits 0 where the gate fails closed: no history to count in.
+        git(self.root, "update-ref", "-d", "HEAD")
+        self.assertEqual(self.run_step(say).returncode, 0)
+
+    def notice(self, root=None):
+        summary = self.root.parent / (self.root.name + "-summary.md")
+        self.addCleanup(summary.unlink, True)
+        summary.write_text("", encoding="utf-8")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = policy.notice({"GITHUB_STEP_SUMMARY": str(summary)}, root or self.root)
+        self.assertEqual(code, 0)  # a notice, never a failure
+        return out.getvalue(), summary.read_text(encoding="utf-8")
+
+    def test_the_notice_counts_what_main_lacks_and_a_squashed_forward_leaves_it(self):
+        self.assertEqual(self.notice(), ("no release branch holds a commit main does not\n", ""))
+        self.fix_on_the_line()
+        self.switch("release/v0.14")
+        self.commit(name="fix.txt")
+        self.switch("main")
+        self.publish()
+        line = "release/v0.14 holds 2 commits main does not"
+        out, summary = self.notice()
+        self.assertTrue(out.startswith("::notice::" + line), out)
+        self.assertTrue(summary.startswith("- " + line), summary)
+        self.assertEqual(out.count("\n"), 1)
+        # A squash carries the content and no lineage: the notice stays, and every tag of the next minor is refused.
+        git(self.root, "merge", "--quiet", "--squash", "release/v0.14")
+        git(self.root, "commit", "--quiet", "-m", "squashed")
+        self.assertEqual(git(self.root, "diff", "release/v0.14", "--", "fix.txt"), "")
+        self.assertEqual(policy.lines_ahead(self.root), [("release/v0.14", 2)])
+        self.assertIn(line, self.notice()[0])
+        # One more forward merge repairs it: equal content, the lineage recorded.
+        git(self.root, "merge", "--quiet", "--no-ff", "--no-edit", "release/v0.14")
+        self.assertEqual(policy.lines_ahead(self.root), [])
+        self.assertEqual(git(self.root, "log", "--oneline", "main..release/v0.14"), "")
+        # What cannot be counted is said as a notice too.
+        out, summary = self.notice(self.root.parent / "no-such-checkout")
+        self.assertEqual((out, summary), ("::notice::the release branches could not be compared with main "
+                                          "(FileNotFoundError)\n", ""))
+        with mock.patch.object(policy, "notice", return_value=0) as said, \
+                mock.patch.object(policy.sys, "argv", ["release_policy.py", "notice"]):
+            self.assertEqual(policy.main(), 0)
+            said.assert_called_once_with(policy.os.environ)
+
+
+BOM_FIXTURE = """release: {release}
+# The pins.
+components:
+  api:
+    version: {api}
+  console:
+    version: 1.0.0
+pins:
+  left: sha256:{left}
+  right: sha256:{right}
+"""
+GOLDEN = "internal/platformlife/testdata/render-secrets.golden.yaml"
+# `go test ./internal/platformlife -update` writes the goldens from the BOM; the second run reads them.
+GO_STUB = """#!/bin/sh
+echo "$*" >> "$STUB_LOG"
+case "$*" in *-update*) echo "bom-release: $(awk '/^release:/{print $2; exit}' deploy/platform/platform-bom.yaml)" > %s ;; esac
+""" % GOLDEN
+GH_STUB = '#!/bin/sh\necho "gh $*" >> "$STUB_LOG"\n'
+
+
+class ForwardMergeTests(unittest.TestCase):
+    """forward_merge.sh in a clone of a temporary origin: main at 0.15.0-dev, release/v0.14 at 0.14.1-dev with one
+    fix and one moved pin. `go` and `gh` are stubs on PATH."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        seed, self.root, bin_dir = self.tmp / "seed", self.tmp / "clone", self.tmp / "bin"
+        bin_dir.mkdir()
+        for name, text in (("go", GO_STUB), ("gh", GH_STUB)):
+            (bin_dir / name).write_text(text, encoding="utf-8")
+            (bin_dir / name).chmod(0o755)
+        self.log = self.tmp / "stub.log"
+        self.env = {**os.environ, "PATH": "%s%s%s" % (bin_dir, os.pathsep, os.environ["PATH"]),
+                    "STUB_LOG": str(self.log), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+                    "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "commit.gpgsign", "GIT_CONFIG_VALUE_0": "false"}
+        git(self.tmp, "init", "--quiet", "-b", "main", str(seed))
+        for name in ("assemble_changelog.py", "ci_changes.py"):  # the script checks the merged fragments
+            self.write(seed, ".github/scripts/" + name, (ROOT / ".github/scripts" / name).read_text(encoding="utf-8"))
+        self.write(seed, "CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n\n## [0.14.0] - 2026-12-04\n\n- old\n")
+        self.bom(seed, "0.14.0")
+        git(seed, "branch", "release/v0.14")
+        self.bom(seed, "0.15.0-dev")
+        git(seed, "switch", "--quiet", "release/v0.14")
+        self.bom(seed, "0.14.1-dev", api="1.0.1")
+        self.write(seed, "fix.txt", "fixed\n")
+        git(self.tmp, "clone", "--quiet", "--bare", str(seed), str(self.tmp / "origin.git"))
+        git(self.tmp, "clone", "--quiet", "--branch", "main", str(self.tmp / "origin.git"), str(self.root))
+        self.seed = seed
+
+    def write(self, root, path, text, message=None):
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text, encoding="utf-8")
+        git(root, "add", "-A")
+        git(root, "commit", "--quiet", "-m", message or path)
+
+    def bom(self, root, release, api="1.0.0", left="1", right="1"):
+        (root / GOLDEN).parent.mkdir(parents=True, exist_ok=True)
+        (root / GOLDEN).write_text("bom-release: %s\n" % release, encoding="utf-8")
+        self.write(root, policy.BOM, BOM_FIXTURE.format(release=release, api=api, left=left, right=right), release)
+
+    def push(self, branch, release, **pins):
+        git(self.seed, "switch", "--quiet", branch)
+        self.bom(self.seed, release, **pins)
+        git(self.seed, "push", "--quiet", str(self.tmp / "origin.git"), branch)
+
+    def forward(self, *flags):
+        return subprocess.run(["bash", str(ROOT / ".github/scripts/forward_merge.sh"), "release/v0.14", "3", *flags],
+                              cwd=self.root, env=self.env, capture_output=True, text=True)
+
+    def read(self, path):
+        return (self.root / path).read_text(encoding="utf-8")
+
+    def origin(self, ref):
+        return git(self.tmp / "origin.git", "rev-parse", ref)
+
+    def test_it_keeps_mains_release_value_takes_the_branch_and_records_the_lineage(self):
+        main, line = self.origin("main"), self.origin("release/v0.14")
+        done = self.forward()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(git(self.root, "branch", "--show-current"), "forward/v0.14-3")
+        self.assertEqual(git(self.root, "log", "-1", "--format=%P %s"),
+                         "%s %s chore(release): merge release/v0.14 into main" % (main, line))
+        # main's release, the pin the branch moved, the fix; the golden made again from the merged BOM.
+        self.assertEqual(self.read(policy.BOM), BOM_FIXTURE.format(release="0.15.0-dev", api="1.0.1", left="1", right="1"))
+        self.assertEqual(self.read(GOLDEN), "bom-release: 0.15.0-dev\n")
+        self.assertEqual(self.read("fix.txt"), "fixed\n")
+        self.assertEqual(self.log.read_text(encoding="utf-8").splitlines(),
+                         ["test ./internal/platformlife -update", "test ./internal/platformlife"])
+        self.assertEqual(git(self.root, "status", "--porcelain", "--untracked-files=no"), "")
+        # Nothing left the checkout: main is where it was, no branch was pushed, no pull request opened.
+        self.assertEqual((self.origin("main"), git(self.tmp / "origin.git", "branch", "--list", "forward/*")), (main, ""))
+        self.assertIn("git push origin %s:refs/heads/main" % git(self.root, "rev-parse", "HEAD"), done.stdout)
+        # After the landing (a fast-forward of main to the merge commit) the branch holds nothing main lacks.
+        git(self.root, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+        git(self.root, "fetch", "--quiet", "origin")
+        self.assertEqual(git(self.root, "log", "--oneline", "origin/main..origin/release/v0.14"), "")
+        self.assertEqual(policy.lines_ahead(self.root), [])
+        again = self.forward()  # nothing to merge: no branch, no commit
+        self.assertEqual((again.returncode, again.stderr), (0, ""))
+        self.assertIn("nothing to merge", again.stdout)
+
+    def test_it_stops_on_a_pin_both_sides_moved_and_goes_on_after_a_resolution_by_hand(self):
+        self.push("release/v0.14", "0.14.1-dev", api="1.0.1", left="2")
+        self.push("main", "0.15.0-dev", right="2")
+        main, line = self.origin("main"), self.origin("release/v0.14")
+        stopped = self.forward()
+        self.assertEqual(stopped.returncode, 1)
+        self.assertIn("real conflict in deploy/platform/platform-bom.yaml (a pin both branches moved)", stopped.stderr)
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), main)  # no commit was made
+        text = self.read(policy.BOM)
+        self.assertIn("<<<<<<<", text)
+        self.assertEqual(text.count("release: 0.15.0-dev"), 1)  # the release line is no part of the conflict
+        self.assertFalse(self.log.exists(), "no golden is made from a conflicted BOM")
+        unresolved = self.forward("--continue")
+        self.assertEqual(unresolved.returncode, 1)
+        self.assertIn("is still unmerged", unresolved.stderr)
+        merged = BOM_FIXTURE.format(release="0.14.1-dev", api="1.0.1", left="2", right="2")  # a wrong release, too
+        (self.root / policy.BOM).write_text(merged, encoding="utf-8")
+        git(self.root, "add", policy.BOM)
+        done = self.forward("--continue")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(git(self.root, "log", "-1", "--format=%P"), "%s %s" % (main, line))
+        self.assertEqual(self.read(policy.BOM), merged.replace("0.14.1-dev", "0.15.0-dev"))
+        self.assertEqual(self.read(GOLDEN), "bom-release: 0.15.0-dev\n")
+
+    def test_it_stops_on_any_other_conflict_and_on_an_entry_a_release_already_listed(self):
+        git(self.seed, "switch", "--quiet", "main")
+        self.write(self.seed, "fix.txt", "another fix\n")
+        git(self.seed, "push", "--quiet", str(self.tmp / "origin.git"), "main")
+        stopped = self.forward()
+        self.assertEqual(stopped.returncode, 1)
+        self.assertIn("real conflicts: resolve them by hand", stopped.stderr)
+        self.assertTrue(stopped.stderr.rstrip().endswith("\nfix.txt"), stopped.stderr)
+        (self.root / "fix.txt").write_text("fixed\n", encoding="utf-8")
+        git(self.root, "add", "fix.txt")
+        # A fix of main picked into the branch and joined there, with no forward merge in between: the branch
+        # brings the released section, main still holds the fragment.
+        entry = "- **A fix.** One sentence.\n"
+        git(self.seed, "switch", "--quiet", "release/v0.14")
+        self.write(self.seed, "CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n\n## [0.14.1] - 2026-12-06\n\n"
+                   "### Fixed\n\n" + entry + "\n## [0.14.0] - 2026-12-04\n\n- old\n")
+        git(self.seed, "push", "--quiet", str(self.tmp / "origin.git"), "release/v0.14")
+        git(self.seed, "switch", "--quiet", "main")
+        self.write(self.seed, "docs/changelog.d/fix-picked.md", "### Fixed\n\n" + entry)
+        git(self.seed, "push", "--quiet", str(self.tmp / "origin.git"), "main")
+        git(self.root, "merge", "--abort")
+        git(self.root, "switch", "--quiet", "--detach", "origin/main")
+        git(self.root, "branch", "--quiet", "-D", "forward/v0.14-3")
+        (self.root / "fix.txt").write_text("another fix\n", encoding="utf-8")  # the first conflict again
+        stopped = self.forward()
+        (self.root / "fix.txt").write_text("fixed\n", encoding="utf-8")
+        git(self.root, "add", "fix.txt")
+        listed_twice = self.forward("--continue")
+        self.assertEqual(listed_twice.returncode, 1)
+        self.assertIn("a released section of CHANGELOG.md already holds its entry", listed_twice.stdout)
+        self.assertIn("'git rm' a fragment", listed_twice.stderr)
+        self.assertEqual(git(self.root, "rev-list", "--count", "HEAD"), git(self.root, "rev-list", "--count", "origin/main"))
+        git(self.root, "rm", "--quiet", "docs/changelog.d/fix-picked.md")
+        done = self.forward("--continue")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(git(self.root, "log", "-1", "--format=%P").split()), 2)
+
+    def test_only_the_flag_pushes_the_branch_and_opens_the_draft_and_main_is_never_pushed(self):
+        main = self.origin("main")
+        done = self.forward("--pr")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.origin("forward/v0.14-3"), git(self.root, "rev-parse", "HEAD"))
+        self.assertEqual(self.origin("main"), main)
+        opened = [line for line in self.log.read_text(encoding="utf-8").splitlines() if line.startswith("gh ")]
+        self.assertEqual(len(opened), 1, opened)
+        self.assertTrue(opened[0].startswith("gh pr create --draft --base main --head forward/v0.14-3 "), opened)
+        script = (ROOT / ".github/scripts/forward_merge.sh").read_text(encoding="utf-8")
+        code = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))
+        self.assertNotRegex(code, r"--force|\s-f\b|\+refs|push[^\n]*\bmain\b(?!\")", "no force flag, no push of main")
+        self.assertEqual(code.count("git push"), 2)  # the forward branch, and the landing command it only prints
+        for bad in (["release/v0.14"], ["main", "3"], ["release/v0.14", "x"], ["release/v0.14", "3", "--force"]):
+            self.assertEqual(subprocess.run(["bash", str(ROOT / ".github/scripts/forward_merge.sh"), *bad],
+                                            cwd=self.root, env=self.env, capture_output=True).returncode, 2, bad)
 
 
 class ReleasePolicyTests(unittest.TestCase):
@@ -283,8 +874,8 @@ class ReleaseContractTests(unittest.TestCase):
     def test_chart_images_and_installer_pin_exact_same_stable_release(self):
         chart = read_yaml("deploy/charts/proxcloud/Chart.yaml")
         versions = read_yaml("installer/playbooks/group_vars/all/versions.yml")["pc_versions"]
-        self.assertEqual(chart["version"], "0.13.0")
-        self.assertEqual(chart["appVersion"], "v0.13.0")
+        self.assertEqual(chart["version"], "0.14.0")
+        self.assertEqual(chart["appVersion"], "v0.14.0")
         self.assertEqual(versions["proxcloud"], chart["appVersion"])
         pinned = policy.release_policy(versions["proxcloud"])
         self.assertEqual(pinned["version"], chart["version"])
@@ -420,6 +1011,23 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertLess(steps.index(chart_step), steps.index(next(s for s in steps if s.get("name") == "ghcr login")))
         for name in ("actions", "issues", "pull-requests"):
             self.assertEqual(publish["publish"]["permissions"][name], "read")
+
+    def test_a_tag_is_judged_on_its_release_line_before_any_build(self):
+        # The same two jobs first ask whether the tagged commit is on release/vX.Y and the BOM names the tag's
+        # version: with the full history (origin's branches), before a registry is asked and before any login.
+        line = "python3 .github/scripts/release_policy.py line"
+        gate = read_yaml(".github/workflows/docker.yml")["jobs"]["bom-verify"]["steps"]
+        step = next(s for s in gate if s.get("run") == line)
+        self.assertEqual(step["if"], "github.ref_type == 'tag'")
+        publish = read_yaml(".github/workflows/helm.yml")["jobs"]["publish"]["steps"]
+        chart_step = next(s for s in publish if s.get("run") == line)
+        self.assertNotIn("if", chart_step)
+        for steps, mine in ((gate, step), (publish, chart_step)):
+            self.assertEqual(steps[0]["uses"].split("@")[0], "actions/checkout")
+            self.assertEqual(steps[0]["with"]["fetch-depth"], 0)
+            for later in steps:
+                if "bom_verify.py --release" in later.get("run", "") or "login" in str(later):
+                    self.assertLess(steps.index(mine), steps.index(later))
 
     def test_release_job_uses_validated_environment_and_array_flags(self):
         workflow = read_yaml(".github/workflows/docker.yml")

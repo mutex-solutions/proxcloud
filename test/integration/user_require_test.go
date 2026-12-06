@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -48,5 +49,38 @@ func TestUserRequireGetOrCreate(t *testing.T) {
 	// no claims in context → the old 400 (a non-request ctx, e.g. background jobs)
 	if _, err := repo.Require(context.Background(), "unknown-sub"); err == nil {
 		t.Fatal("Require without context claims should error (User is not initialized)")
+	}
+}
+
+// F15 / M9.3: user rows only for the customer issuer. A token of the operator realm made a second
+// customer row with a proven address, and "one proven row per address" broke.
+func TestOperatorIssuerMakesNoCustomerRow(t *testing.T) {
+	db := freshPG(t)
+	ctx := context.Background()
+	repo := user.NewRepo(db)
+	if err := repo.EnsureIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	const customer, operator = "https://auth.example.invalid/realms/clients", "https://auth.example.invalid/realms/master"
+	repo.SetCustomerIssuer(customer)
+	op := httpx.WithRC(ctx, &httpx.RequestContext{Sub: "op", Email: "op@example.invalid", EmailVerified: true, Issuer: operator})
+	if _, err := repo.Require(op, "op"); !errors.Is(err, user.ErrNotCustomer) {
+		t.Fatalf("Require with an operator token: %v", err)
+	}
+	if _, err := repo.FromClaims(ctx, user.Claims{Sub: "op", Email: "op@example.invalid", EmailVerified: true, Issuer: operator}); !errors.Is(err, user.ErrNotCustomer) {
+		t.Fatalf("FromClaims with an operator token: %v", err)
+	}
+	if n, _ := db.C("users").Count(ctx, pgdoc.M{"sub": "op"}); n != 0 {
+		t.Fatalf("an operator token made %d customer rows", n)
+	}
+	// A row an earlier version made for an operator is not reached through that token either.
+	mustInsert(t, db, "users", user.User{Sub: "old-op", Email: "op@example.invalid"})
+	oldOp := httpx.WithRC(ctx, &httpx.RequestContext{Sub: "old-op", Issuer: operator})
+	if _, err := repo.Require(oldOp, "old-op"); !errors.Is(err, user.ErrNotCustomer) {
+		t.Fatalf("Require of an existing row with an operator token: %v", err)
+	}
+	cu := httpx.WithRC(ctx, &httpx.RequestContext{Sub: "cu", Email: "cu@example.invalid", EmailVerified: true, Issuer: customer})
+	if u, err := repo.Require(cu, "cu"); err != nil || u == nil || !u.EmailVerified() {
+		t.Fatalf("Require with a customer token: %+v %v", u, err)
 	}
 }

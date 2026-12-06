@@ -1,0 +1,442 @@
+{
+ "about": "What GitHub renders, unchanged, and what release_issue_comments.py must read in it (test_release_issue_comments.py). \"html\" is the answer of POST /markdown for {\"text\": text, \"mode\": \"gfm\", \"context\": repository}; an entry without \"text\" is one paragraph of the bodyHTML of a pull request. To render a text again: gh api markdown -f mode=gfm -f context=<repository> -f text=<text>. \"read\" is text. Each text of \"not_read\" holds #592 in code or in the text of a link, between \"Closes #593\" and \"Refs #594\": GitHub links 593 and 594 and never 592.",
+ "repository": "mutex-solutions/proxcloud",
+ "read": [
+  {
+   "name": "keywords, one reference each, and a list after Refs",
+   "text": "Closes #592, #593. fixes: #594 Resolved https://github.com/Mutex-Solutions/ProxCloud/issues/595 closes mutex-solutions/proxcloud#596 fixed octocat/Hello-World#1\nRefs #437, #688 and #687. Part of #667; ref #592; refs octocat/Hello-World#2, #666. See #665. bugfix #664. Closes 663. Part of #644. Refs #99999. It did not prefix #662.",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842332\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/592\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/592/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/592\">#592</a>, <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a>. fixes: <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a> Resolved <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714844245\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/595\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/595/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/595\">#595</a> closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714844800\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/596\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/596/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/596\">#596</a> fixed <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"872858\" data-permission-text=\"Title is private\" data-url=\"https://github.com/octocat/Hello-World/issues/1\" data-hovercard-type=\"pull_request\" data-hovercard-url=\"/octocat/Hello-World/pull/1/hovercard\" href=\"https://github.com/octocat/Hello-World/pull/1\">octocat/Hello-World#1</a><br>\nRefs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6551303959\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/437\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/437/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/437\">#437</a>, <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6794420461\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/688\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/688/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/688\">#688</a> and <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6794365720\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/687\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/687/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/687\">#687</a>. Part of <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6783164128\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/667\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/667/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/667\">#667</a>; ref <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842332\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/592\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/592/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/592\">#592</a>; refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"889727\" data-permission-text=\"Title is private\" data-url=\"https://github.com/octocat/Hello-World/issues/2\" data-hovercard-type=\"pull_request\" data-hovercard-url=\"/octocat/Hello-World/pull/2/hovercard\" href=\"https://github.com/octocat/Hello-World/pull/2\">octocat/Hello-World#2</a>, <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6782855394\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/666\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/666/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/666\">#666</a>. See <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6782854960\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/665\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/665/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/665\">#665</a>. bugfix <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6782854321\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/664\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/664/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/664\">#664</a>. Closes 663. Part of <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6759393988\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/644\" data-hovercard-type=\"pull_request\" data-hovercard-url=\"/mutex-solutions/proxcloud/pull/644/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/pull/644\">#644</a>. Refs #99999. It did not prefix <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6782852684\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/662\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/662/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/662\">#662</a>.</p>",
+   "closing": [
+    592,
+    594,
+    595,
+    596
+   ],
+   "partly": [
+    437,
+    688,
+    687,
+    667,
+    666
+   ]
+  },
+  {
+   "name": "a keyword before the address of an issue",
+   "text": "Fixes: https://github.com/mutex-solutions/proxcloud/issues/592\n\nCloses https://github.com/mutex-solutions/proxcloud/issues/593#issuecomment-1 and closes https://github.com/mutex-solutions/proxcloud/pull/644",
+   "html": "<p dir=\"auto\">Fixes: <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842332\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/592\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/592/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/592\">#592</a></p>\n<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard?comment_id=1&amp;comment_type=issue_comment\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593#issuecomment-1\">#593 (comment)</a> and closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6759393988\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/644\" data-hovercard-type=\"pull_request\" data-hovercard-url=\"/mutex-solutions/proxcloud/pull/644/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/pull/644\">#644</a></p>",
+   "closing": [
+    592
+   ],
+   "partly": []
+  },
+  {
+   "name": "a quote, a table and a task list are text",
+   "text": "> Closes #592\n\n| a |\n|---|\n| Fixes #593 |\n\n- [ ] Refs #594",
+   "html": "<blockquote>\n<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842332\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/592\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/592/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/592\">#592</a></p>\n</blockquote>\n<markdown-accessiblity-table><table role=\"table\">\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>Fixes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></td>\n</tr>\n</tbody>\n</table></markdown-accessiblity-table>\n<ul class=\"contains-task-list\">\n<li class=\"task-list-item\"><input type=\"checkbox\" id=\"\" disabled=\"\" class=\"task-list-item-checkbox\" aria-label=\"Incomplete task\"> Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a></li>\n</ul>",
+   "closing": [
+    592,
+    593
+   ],
+   "partly": [
+    594
+   ]
+  },
+  {
+   "name": "the pull request template, left in the body",
+   "text": "## Why\n\n<!-- The problem behind it. Link issues,\ne.g. Closes #592. -->\nCloses #593\n\nWrite `Closes #594` or `Refs #595`.\n\n```sh\ngh issue close 596  # Fixes #596\n```\n\nRefs #437\n\n~~~\nResolves #688\n~~~\nPart of #687",
+   "html": "<h2 dir=\"auto\">Why</h2>\n\n<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<p dir=\"auto\">Write <code class=\"notranslate\">Closes #594</code> or <code class=\"notranslate\">Refs #595</code>.</p>\n<div class=\"highlight highlight-source-shell\" dir=\"auto\"><pre class=\"notranslate\">gh issue close 596  <span class=\"pl-c\"><span class=\"pl-c\">#</span> Fixes #596</span></pre></div>\n<p dir=\"auto\">Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6551303959\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/437\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/437/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/437\">#437</a></p>\n<pre class=\"notranslate\"><code class=\"notranslate\">Resolves #688\n</code></pre>\n<p dir=\"auto\">Part of <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6794365720\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/687\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/687/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/687\">#687</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    437,
+    687
+   ]
+  },
+  {
+   "name": "a fence that nothing closes hides the rest",
+   "text": "Fixes #592\n```\nFixes #593\n",
+   "html": "<p dir=\"auto\">Fixes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842332\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/592\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/592/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/592\">#592</a></p>\n<pre class=\"notranslate\"><code class=\"notranslate\">Fixes #593\n</code></pre>",
+   "closing": [
+    592
+   ],
+   "partly": []
+  },
+  {
+   "name": "a continuation line and backticks that nothing closes are text",
+   "text": "Text\n    closes #592 and `this\n\nFixes #593 `` and ` that",
+   "html": "<p dir=\"auto\">Text<br>\ncloses <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842332\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/592\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/592/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/592\">#592</a> and `this</p>\n<p dir=\"auto\">Fixes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a> `` and ` that</p>",
+   "closing": [
+    592,
+    593
+   ],
+   "partly": []
+  },
+  {
+   "name": "a fence line indented too far closes no fence",
+   "text": "```\n    ```\nCloses #592\n```\nCloses #593",
+   "html": "<pre class=\"notranslate\"><code class=\"notranslate\">    ```\nCloses #592\n</code></pre>\n<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": []
+  },
+  {
+   "name": "a keyword that is not plain text directly before the number",
+   "text": "**Fixes** #592, Fixes **#593**, `Closes` #594, closes `the issue` #595,\ncloses\n#596, Closes [#437](https://github.com/mutex-solutions/proxcloud/issues/437), closes <a href=\"https://github.com/mutex-solutions/proxcloud/issues/688\">#688</a>, closes <a class=\"issue-link\" href=\"https://github.com/mutex-solutions/proxcloud/issues/687\">#687</a>",
+   "html": "<p dir=\"auto\"><strong>Fixes</strong> <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842332\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/592\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/592/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/592\">#592</a>, Fixes <strong><a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></strong>, <code class=\"notranslate\">Closes</code> <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a>, closes <code class=\"notranslate\">the issue</code> <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714844245\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/595\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/595/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/595\">#595</a>,<br>\ncloses<br>\n<a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714844800\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/596\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/596/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/596\">#596</a>, Closes <a href=\"https://github.com/mutex-solutions/proxcloud/issues/437\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/437/hovercard\">#437</a>, closes <a href=\"https://github.com/mutex-solutions/proxcloud/issues/688\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/688/hovercard\">#688</a>, closes <a href=\"https://github.com/mutex-solutions/proxcloud/issues/687\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/687/hovercard\">#687</a></p>",
+   "closing": [],
+   "partly": []
+  },
+  {
+   "name": "the description of pull request 644, the paragraph with the keyword",
+   "html": "<p dir=\"auto\"><span class=\"issue-keyword tooltipped tooltipped-se\" aria-label=\"This pull request closes issue #595.\">Closes</span> <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714844245\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/595\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/595/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/595\">#595</a></p>",
+   "closing": [
+    595
+   ],
+   "partly": []
+  },
+  {
+   "name": "the description of pull request 694, the paragraph with the keyword",
+   "html": "<p dir=\"auto\"><span class=\"issue-keyword\">Closes</span> <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6794420461\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/688\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/688/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/688\">#688</a>. Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6794365720\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/687\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/687/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/687\">#687</a> (the spec this ticket belongs to).</p>",
+   "closing": [
+    688
+   ],
+   "partly": [
+    687
+   ]
+  }
+ ],
+ "not_read": [
+  {
+   "name": "a raw link",
+   "text": "Closes #593\n\n<a href=\"https://example.invalid\">Closes #592</a>\n\nRefs #594",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<p dir=\"auto\"><a href=\"https://example.invalid\" rel=\"nofollow\">Closes #592</a></p>\n<p dir=\"auto\">Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    594
+   ]
+  },
+  {
+   "name": "a shortcut reference link",
+   "text": "Closes #593\n\n[Closes #592]\n\n[Closes #592]: https://example.invalid\n\nRefs #594",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<p dir=\"auto\"><a href=\"https://example.invalid\" rel=\"nofollow\">Closes #592</a></p>\n<p dir=\"auto\">Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    594
+   ]
+  },
+  {
+   "name": "brackets in the text of a link",
+   "text": "Closes #593\n\n[see [Closes #592] here](https://example.invalid)\n\nRefs #594",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<p dir=\"auto\"><a href=\"https://example.invalid\" rel=\"nofollow\">see [Closes #592] here</a></p>\n<p dir=\"auto\">Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    594
+   ]
+  },
+  {
+   "name": "the text of a link over two lines",
+   "text": "Closes #593\n\n[the fix\nCloses #592 as said](https://example.invalid)\n\nRefs #594",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<p dir=\"auto\"><a href=\"https://example.invalid\" rel=\"nofollow\">the fix<br>\nCloses #592 as said</a></p>\n<p dir=\"auto\">Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    594
+   ]
+  },
+  {
+   "name": "an indented block in a quote",
+   "text": "Closes #593\n\n> text\n>\n>     Closes #592\n\nRefs #594",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<blockquote>\n<p dir=\"auto\">text</p>\n<pre class=\"notranslate\"><code class=\"notranslate\">Closes #592\n</code></pre>\n</blockquote>\n<p dir=\"auto\">Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    594
+   ]
+  },
+  {
+   "name": "an indented block as the first line of a list item",
+   "text": "Closes #593\n\n-     Closes #592\n\nRefs #594",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<ul dir=\"auto\">\n<li>\n<pre class=\"notranslate\"><code class=\"notranslate\">Closes #592\n</code></pre>\n</li>\n</ul>\n<p dir=\"auto\">Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    594
+   ]
+  },
+  {
+   "name": "a span after an escaped backtick",
+   "text": "Closes #593\n\nUse \\` to quote. Example: `Closes #592`\n\nRefs #594",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<p dir=\"auto\">Use ` to quote. Example: <code class=\"notranslate\">Closes #592</code></p>\n<p dir=\"auto\">Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    594
+   ]
+  },
+  {
+   "name": "a span after a backtick in an HTML attribute",
+   "text": "Closes #593\n\n<span title=\"`\">x</span> `Closes #592`\n\nRefs #594",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<p dir=\"auto\"><span title=\"`\">x</span> <code class=\"notranslate\">Closes #592</code></p>\n<p dir=\"auto\">Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    594
+   ]
+  },
+  {
+   "name": "a span after a backtick in a link destination",
+   "text": "Closes #593\n\n[x](https://example.invalid/`) `Closes #592`\n\nRefs #594",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<p dir=\"auto\"><a href=\"https://example.invalid/%60\" rel=\"nofollow\">x</a> <code class=\"notranslate\">Closes #592</code></p>\n<p dir=\"auto\">Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    594
+   ]
+  },
+  {
+   "name": "a span after a backtick in an autolink",
+   "text": "Closes #593\n\n<https://example.invalid/`> `Closes #592`\n\nRefs #594",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<p dir=\"auto\"><a href=\"https://example.invalid/%60\" rel=\"nofollow\">https://example.invalid/`</a> <code class=\"notranslate\">Closes #592</code></p>\n<p dir=\"auto\">Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    594
+   ]
+  },
+  {
+   "name": "a fence in a list item, then a fence at column 0",
+   "text": "Closes #593\n\n- item\n  ```\n  code\n```\nCloses #592\n```\n\nRefs #594",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<ul dir=\"auto\">\n<li>item\n<pre class=\"notranslate\"><code class=\"notranslate\">code\n</code></pre>\n</li>\n</ul>\n<pre class=\"notranslate\"><code class=\"notranslate\">Closes #592\n</code></pre>\n<p dir=\"auto\">Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    594
+   ]
+  },
+  {
+   "name": "a fence in a quote, then a fence at column 0",
+   "text": "Closes #593\n\n> ```\n> code\n```\nCloses #592\n```\n\nRefs #594",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<blockquote>\n<pre class=\"notranslate\"><code class=\"notranslate\">code\n</code></pre>\n</blockquote>\n<pre class=\"notranslate\"><code class=\"notranslate\">Closes #592\n</code></pre>\n<p dir=\"auto\">Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    594
+   ]
+  },
+  {
+   "name": "a fence in a numbered item, then a fence at column 0",
+   "text": "Closes #593\n\n1. a\n   ```\n   x\n  ```\nCloses #592\n```\n\nRefs #594",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<ol dir=\"auto\">\n<li>a\n<pre class=\"notranslate\"><code class=\"notranslate\">x\n</code></pre>\n</li>\n</ol>\n<pre class=\"notranslate\"><code class=\"notranslate\">Closes #592\n</code></pre>\n<p dir=\"auto\">Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    594
+   ]
+  },
+  {
+   "name": "backticks indented by four in a paragraph, then a fence",
+   "text": "Closes #593\n\ntext\n    ```\n\nReal:\n\n```\nCloses #592\n```\n\nRefs #594",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<p dir=\"auto\">text<br>\n```</p>\n<p dir=\"auto\">Real:</p>\n<pre class=\"notranslate\"><code class=\"notranslate\">Closes #592\n</code></pre>\n<p dir=\"auto\">Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    594
+   ]
+  },
+  {
+   "name": "a span of two backticks",
+   "text": "Closes #593\n\nWrite ``Closes #592`` or ``` Closes #592 ``` here.\n\nRefs #594",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<p dir=\"auto\">Write <code class=\"notranslate\">Closes #592</code> or <code class=\"notranslate\">Closes #592</code> here.</p>\n<p dir=\"auto\">Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    594
+   ]
+  },
+  {
+   "name": "a fence of four that holds a fence of three",
+   "text": "Closes #593\n\n````md\n```\nCloses #592\n```\nCloses #592\n````\n\nRefs #594",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<div class=\"highlight highlight-text-md\" dir=\"auto\"><pre class=\"notranslate\"><span class=\"pl-s\">```</span><span class=\"pl-c1\"></span>\n<span class=\"pl-c1\">Closes #592</span>\n<span class=\"pl-c1\"></span><span class=\"pl-s\">```</span>\nCloses <span class=\"pl-s\">#<span class=\"pl-corl\">592</span></span></pre></div>\n<p dir=\"auto\">Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    594
+   ]
+  },
+  {
+   "name": "a longer fence closes, a shorter one or another mark does not",
+   "text": "Closes #593\n\n~~~~\n~~~\n```\nCloses #592\n~~~~~\n\nRefs #594",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<pre class=\"notranslate\"><code class=\"notranslate\">~~~\n```\nCloses #592\n</code></pre>\n<p dir=\"auto\">Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    594
+   ]
+  },
+  {
+   "name": "an indented block",
+   "text": "Closes #593\n\nText.\n\n    Closes #592\n\n    Closes #592\n\tCloses #592\n\nRefs #594",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<p dir=\"auto\">Text.</p>\n<pre class=\"notranslate\"><code class=\"notranslate\">Closes #592\n\nCloses #592\nCloses #592\n</code></pre>\n<p dir=\"auto\">Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    594
+   ]
+  },
+  {
+   "name": "an indented block after a heading",
+   "text": "Closes #593\n\n## How\n    Closes #592\n\nRefs #594",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<h2 dir=\"auto\">How</h2>\n<pre class=\"notranslate\"><code class=\"notranslate\">Closes #592\n</code></pre>\n<p dir=\"auto\">Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    594
+   ]
+  },
+  {
+   "name": "an indented block after a table",
+   "text": "Closes #593\n\n| a |\n|---|\n| b |\n\n    Closes #592\n\nRefs #594",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<markdown-accessiblity-table><table role=\"table\">\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>b</td>\n</tr>\n</tbody>\n</table></markdown-accessiblity-table>\n<pre class=\"notranslate\"><code class=\"notranslate\">Closes #592\n</code></pre>\n<p dir=\"auto\">Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    594
+   ]
+  },
+  {
+   "name": "the text of a link",
+   "text": "Closes #593\n\n[Closes #592](https://example.invalid) and ![fixes #592](https://example.invalid/a.png)\n\nRefs #594",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<p dir=\"auto\"><a href=\"https://example.invalid\" rel=\"nofollow\">Closes #592</a> and <a target=\"_blank\" rel=\"noopener noreferrer nofollow\" href=\"https://camo.githubusercontent.com/1b19a7e400dbdccb1fc5bc91e91a86d72b0f32394d50e8fb5dccac60f961cc0f/68747470733a2f2f6578616d706c652e696e76616c69642f612e706e67\"><img src=\"https://camo.githubusercontent.com/1b19a7e400dbdccb1fc5bc91e91a86d72b0f32394d50e8fb5dccac60f961cc0f/68747470733a2f2f6578616d706c652e696e76616c69642f612e706e67\" alt=\"fixes #592\" data-canonical-src=\"https://example.invalid/a.png\" style=\"max-width: 100%;\"></a></p>\n<p dir=\"auto\">Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    594
+   ]
+  },
+  {
+   "name": "an indented block that holds a mark",
+   "text": "Closes #593\n\nText.\n\n    echo `date ``` <!-- <pre>\n    Closes #592\n\nRefs #594",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<p dir=\"auto\">Text.</p>\n<pre class=\"notranslate\"><code class=\"notranslate\">echo `date ``` &lt;!-- &lt;pre&gt;\nCloses #592\n</code></pre>\n<p dir=\"auto\">Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    594
+   ]
+  },
+  {
+   "name": "a pre element",
+   "text": "Closes #593\n\n<pre>\nCloses #592\n</pre>\n\nRefs #594",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<pre class=\"notranslate\">Closes #592\n</pre>\n<p dir=\"auto\">Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    594
+   ]
+  },
+  {
+   "name": "a pre element with a class",
+   "text": "Closes #593\n\n<PRE lang=\"sh\">Closes #592\n\nCloses #592</Pre >\n\nRefs #594",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<div class=\"highlight highlight-source-shell\" dir=\"auto\"><pre class=\"notranslate\">Closes <span class=\"pl-c\"><span class=\"pl-c\">#</span>592</span>\n\nCloses <span class=\"pl-c\"><span class=\"pl-c\">#</span>592</span></pre></div>\n\nRefs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    594
+   ]
+  },
+  {
+   "name": "a code element",
+   "text": "Closes #593\n\nA <code>Closes #592</code> B\n\nRefs #594",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<p dir=\"auto\">A <code class=\"notranslate\">Closes #592</code> B</p>\n<p dir=\"auto\">Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    594
+   ]
+  },
+  {
+   "name": "a span that holds a longer run",
+   "text": "Closes #593\n\n` a `` Closes #592 `` b `\n\nRefs #594",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<p dir=\"auto\"><code class=\"notranslate\">a `` Closes #592 `` b</code></p>\n<p dir=\"auto\">Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    594
+   ]
+  },
+  {
+   "name": "a fence in a quote",
+   "text": "Closes #593\n\n> ```\n> Closes #592\n> ```\n\nRefs #594",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<blockquote>\n<pre class=\"notranslate\"><code class=\"notranslate\">Closes #592\n</code></pre>\n</blockquote>\n<p dir=\"auto\">Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    594
+   ]
+  },
+  {
+   "name": "a fence with an empty line in a list",
+   "text": "Closes #593\n\n- item\n  ```\n  Closes #592\n\n  Closes #592\n  ```\n\nRefs #594",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<ul dir=\"auto\">\n<li>item\n<pre class=\"notranslate\"><code class=\"notranslate\">Closes #592\n\nCloses #592\n</code></pre>\n</li>\n</ul>\n<p dir=\"auto\">Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    594
+   ]
+  },
+  {
+   "name": "a fence in a list",
+   "text": "Closes #593\n\n- item\n  ```sh\n  Closes #592\n  ```\n   - deeper\n     ```\n     Closes #592\n     ```\n\nRefs #594",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<ul dir=\"auto\">\n<li>item\n<div class=\"highlight highlight-source-shell\" dir=\"auto\"><pre class=\"notranslate\">Closes <span class=\"pl-c\"><span class=\"pl-c\">#</span>592</span></pre></div>\n<ul dir=\"auto\">\n<li>deeper\n<pre class=\"notranslate\"><code class=\"notranslate\">Closes #592\n</code></pre>\n</li>\n</ul>\n</li>\n</ul>\n<p dir=\"auto\">Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    594
+   ]
+  },
+  {
+   "name": "a mark inside another piece",
+   "text": "Closes #593\n\n`<!--` and `<pre>` and <!-- ` --> and\n```\n<!--\n`\n```\n\nRefs #594",
+   "html": "<p dir=\"auto\">Closes <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714842977\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/593\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/593/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/593\">#593</a></p>\n<p dir=\"auto\"><code class=\"notranslate\">&lt;!--</code> and <code class=\"notranslate\">&lt;pre&gt;</code> and  and</p>\n<pre class=\"notranslate\"><code class=\"notranslate\">&lt;!--\n`\n</code></pre>\n<p dir=\"auto\">Refs <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6714843672\" data-permission-text=\"Title is private\" data-url=\"https://github.com/mutex-solutions/proxcloud/issues/594\" data-hovercard-type=\"issue\" data-hovercard-url=\"/mutex-solutions/proxcloud/issues/594/hovercard\" href=\"https://github.com/mutex-solutions/proxcloud/issues/594\">#594</a></p>",
+   "closing": [
+    593
+   ],
+   "partly": [
+    594
+   ]
+  }
+ ]
+}

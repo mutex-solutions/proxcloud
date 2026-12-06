@@ -43,9 +43,15 @@ import (
 // to: anything else is a 400 (errNotAttached), decided before any provider is touched. Falling back
 // to the default would run the call on another provider (#215: a BUCKET create for an S3 store the
 // project was never attached to went to Proxmox). Only when the request names no service does it
-// default: a Proxmox service, else the project's first attached one. ("", nil) = the project has
-// no cloud service (the callers' no-service guard).
+// default: a Proxmox service, else the project's first attached one. A `serviceId` parameter that
+// is there and empty is a 400 too. ("", nil) = the project has no cloud service (the callers'
+// no-service guard).
 func (h *Handler) resolveServiceID(r *http.Request, p *Project) (string, error) {
+	// `?serviceId=` with no value is a choice that went missing on the caller's side, not a request for the default:
+	// defaulting would run the call on Proxmox and answer for a provider the caller never meant.
+	if q := r.URL.Query(); q.Has("serviceId") && q.Get("serviceId") == "" {
+		return "", httpx.BadRequest("serviceId must not be empty")
+	}
 	explicit := ""
 	for _, id := range []string{r.Header.Get("x-service-id"), r.URL.Query().Get("serviceId")} {
 		if id == "" {
@@ -308,6 +314,18 @@ func (h *Handler) cloudGet(w http.ResponseWriter, r *http.Request) {
 		case es.IsObjectStore() && cr.Type == cloud.TypeBucket:
 			if cc, ok := h.tryTenantClient(r.Context(), proj, cr.ServiceID); ok {
 				h.refreshBucketCache(r.Context(), cc, cr)
+			}
+		case es.IsKamaji() && cr.Type == cloud.TypeKubernetesCluster:
+			// The list's read-through: without it the row is as old as the last services sync, and a node group
+			// change shows up to 15 minutes late.
+			h.refreshKamajiClusters(r.Context(), proj)
+			if fresh, ferr := h.cloud.FindByID(r.Context(), cr.ID); ferr == nil {
+				// No row: the refresh found the cluster gone and archived it. A failed re-read keeps the cached row.
+				if fresh == nil {
+					h.fail(w, httpx.NotFound("Resource not found"))
+					return
+				}
+				cr = fresh
 			}
 		}
 	}

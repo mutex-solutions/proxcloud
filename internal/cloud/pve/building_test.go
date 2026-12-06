@@ -2,6 +2,7 @@ package pve
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -30,6 +31,9 @@ type buildCluster struct {
 	name    string // the VM's name as PVE has it
 	disk    string // scsi0 of the clone
 	lock    string
+	// listName is the name /cluster/resources still shows while it lags the node's (PVE refreshes it with its status
+	// broadcast, about every 10 s); empty: name.
+	listName string
 }
 
 func (b *buildCluster) routes() fakeRoutes {
@@ -96,7 +100,7 @@ func (b *buildCluster) routes() fakeRoutes {
 		"GET /api2/json/cluster/resources": func(w http.ResponseWriter, _ *http.Request) {
 			b.mu.Lock()
 			defer b.mu.Unlock()
-			fmt.Fprintf(w, `{"data":[{"id":"qemu/500","type":"qemu","vmid":500,"node":"pve1","pool":"tp-p1","name":%q,"lock":%q}]}`, b.name, b.lock)
+			fmt.Fprintf(w, `{"data":[{"id":"qemu/500","type":"qemu","vmid":500,"node":"pve1","pool":"tp-p1","name":%q,"lock":%q}]}`, cmp.Or(b.listName, b.name), b.lock)
 		},
 	}
 }
@@ -449,6 +453,62 @@ func TestResolveVMRefusesABuild(t *testing.T) {
 	b.name = "web-1"
 	if vm, err := s.ResolveVM(context.Background(), "p1", "500"); err != nil || vm == nil {
 		t.Fatalf("a finished server: %v %v", vm, err)
+	}
+}
+
+// A create that has answered left a server: the cluster's list still shows the build name until PVE's next status
+// broadcast, and the node, which has the tenant's name, decides.
+func TestResolveVMAfterACreateWhileTheListLags(t *testing.T) {
+	b := &buildCluster{disk: "local-zfs:vm-500-disk-0,size=20G"}
+	s := b.service(t, nil)
+	if _, err := s.CreateServer(context.Background(), buildReq); err != nil {
+		t.Fatal(err)
+	}
+	b.listName = b.clone.Get("name")
+	vm, err := s.ResolveVM(context.Background(), "p1", "500")
+	if err != nil || vm == nil || vm.Name != "web-1" {
+		t.Fatalf("the created server while the list says %q: %+v, %v; want it resolved as web-1", b.listName, vm, err)
+	}
+}
+
+// A node that cannot be asked, or that answers without a name, leaves the name in the cluster's list as all there is:
+// a build is still refused on it, after the pool, so a VM of another project is never said to be building. The fake's
+// node has the tenant's name throughout, so only the list's name can refuse.
+func TestResolveVMGoesByTheListWhenTheNodeCannotBeAsked(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		overrides func(list func(http.ResponseWriter, *http.Request)) fakeRoutes
+	}{
+		{"the node is down", func(list func(http.ResponseWriter, *http.Request)) fakeRoutes {
+			return fakeRoutes{"GET /api2/json/cluster/resources": func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("type") == "node" {
+					fmt.Fprint(w, `{"data":[{"type":"node","node":"pve1","status":"offline"}]}`)
+					return
+				}
+				list(w, r)
+			}}
+		}},
+		{"its status read fails", func(func(http.ResponseWriter, *http.Request)) fakeRoutes {
+			return fakeRoutes{"GET /api2/json/nodes/pve1/qemu/500/status/current": refuse}
+		}},
+		{"its status answer has no name", func(func(http.ResponseWriter, *http.Request)) fakeRoutes {
+			return fakeRoutes{"GET /api2/json/nodes/pve1/qemu/500/status/current": say(`{"data":{"status":"running"}}`)}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b := &buildCluster{name: "web-1", listName: newBuildName(time.Now())}
+			s := b.service(t, c.overrides(b.routes()["GET /api2/json/cluster/resources"]))
+			if _, err := s.ResolveVM(context.Background(), "p1", "500"); !errors.Is(err, ErrBuilding) {
+				t.Fatalf("a build: err = %v, want ErrBuilding", err)
+			}
+			if _, err := s.ResolveVM(context.Background(), "p2", "500"); !errors.Is(err, ErrNotInProject) || errors.Is(err, ErrBuilding) {
+				t.Fatalf("another project's build: err = %v, want ErrNotInProject and nothing about a build", err)
+			}
+			b.listName = ""
+			if vm, err := s.ResolveVM(context.Background(), "p1", "500"); err != nil || vm == nil || vm.Name != "web-1" {
+				t.Fatalf("a finished server: %+v %v", vm, err)
+			}
+		})
 	}
 }
 
