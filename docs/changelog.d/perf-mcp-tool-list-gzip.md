@@ -1,6 +1,6 @@
 ### Changed
 
-- **MCP: answers are gzip-compressed for a client that accepts it** (`internal/platform/mcp/mcp.go`). The tool list
+- **MCP: answers are gzip-compressed for a client that accepts it** (#772, `internal/platform/mcp/mcp.go`). The tool list
   went over the wire as 62,517 bytes of JSON for the operator toolset (125 tools) and 56,286 for the customer toolset
   (78 tools), on every connect. A client that sends `Accept-Encoding: gzip` now gets each `application/json` answer
   compressed: 12,113 and 12,706 bytes. The `subscriptions/listen` event stream is never compressed, so its events
