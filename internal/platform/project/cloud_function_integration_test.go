@@ -61,6 +61,8 @@ type fnCluster struct {
 	// quotas are the ResourceQuotas as last applied, by namespace. calls counts the cluster calls by method.
 	quotas map[string]map[string]any
 	calls  map[string]int
+	// rolled counts the rollouts a patch of a Deployment's pod template started, by "ns/name".
+	rolled map[string]int
 	// unplaced are the functions whose pod gets no node (by Deployment name): never ready. refused are the ones whose
 	// pod the cluster does not create (the namespace's quota, admission), and crashing the ones whose container
 	// keeps exiting. room is how many instances of a function get a node (absent = all): the ones beyond it are
@@ -90,7 +92,7 @@ func (c *fnCluster) barrier(n int) {
 }
 
 func newFnCluster() *fnCluster {
-	return &fnCluster{namespaces: map[string]map[string]string{}, deps: map[string]map[string]any{}, secrets: map[string]map[string]any{}, calls: map[string]int{}}
+	return &fnCluster{namespaces: map[string]map[string]string{}, deps: map[string]map[string]any{}, secrets: map[string]map[string]any{}, calls: map[string]int{}, rolled: map[string]int{}}
 }
 
 // called counts a call and returns what the method is set to fail with. The caller holds the lock.
@@ -306,6 +308,13 @@ func (c *fnCluster) ApplyCR(_ context.Context, _, _, _ string, obj map[string]an
 				}
 			}
 		}
+		// The same for the labels of the pod template.
+		applied := mapAt(obj, "spec", "template", "metadata", "labels")
+		for k, v := range mapAt(old, "spec", "template", "metadata", "labels") {
+			if _, set := applied[k]; !set && c.patched[key+"/template/labels/"+k] {
+				applied[k] = v
+			}
+		}
 	} else {
 		c.uids++
 		md["uid"] = fmt.Sprintf("uid-%d", c.uids)
@@ -346,8 +355,12 @@ func (c *fnCluster) MergePatchCR(_ context.Context, _, _, _, ns, name string, pa
 	if c.patched == nil {
 		c.patched = map[string]bool{}
 	}
-	for _, kind := range []string{"labels", "annotations"} { // metadata is all it is used for
-		have := dep["metadata"].(map[string]any)[kind].(map[string]any)
+	for _, kind := range []string{"labels", "annotations"} { // metadata and the pod template's labels are all it is used for
+		have, _ := dep["metadata"].(map[string]any)[kind].(map[string]any)
+		if have == nil {
+			have = map[string]any{}
+			dep["metadata"].(map[string]any)[kind] = have
+		}
 		keys, _ := patch["metadata"].(map[string]any)[kind].(map[string]any)
 		for k, v := range keys {
 			if c.patched[ns+"/"+name+"/"+kind+"/"+k] = v != nil; v == nil {
@@ -355,6 +368,21 @@ func (c *fnCluster) MergePatchCR(_ context.Context, _, _, _, ns, name string, pa
 			} else {
 				have[k] = v
 			}
+		}
+	}
+	podLabels := mapAt(dep, "spec", "template", "metadata", "labels")
+	for k, v := range mapAt(patch, "spec", "template", "metadata", "labels") {
+		// A change of the template is a rollout of the function's own (one surge instance, none unavailable).
+		if c.patched[ns+"/"+name+"/template/labels/"+k] = v != nil; v == nil {
+			if _, had := podLabels[k]; had {
+				c.rolled[ns+"/"+name]++
+			}
+			delete(podLabels, k)
+		} else {
+			if podLabels[k] != v {
+				c.rolled[ns+"/"+name]++
+			}
+			podLabels[k] = v
 		}
 	}
 	return cloneObj(dep), nil
@@ -455,6 +483,14 @@ func (c *fnCluster) MergePatchCore(_ context.Context, _, ns, name string, patch 
 	return nil
 }
 
+// mapAt is the map at a path of m, nil where there is none.
+func mapAt(m map[string]any, path ...string) map[string]any {
+	for _, k := range path {
+		m, _ = m[k].(map[string]any)
+	}
+	return m
+}
+
 // secret returns a function's Secret (nil when there is none) and its values in the clear.
 func (c *fnCluster) secret(ns, name string) (map[string]any, map[string]string) {
 	c.mu.Lock()
@@ -513,7 +549,11 @@ type fnEnv struct {
 }
 
 // fnWakeToken is the function wake token of the tests' provider: the bearer sandbox-proxy calls with.
-const fnWakeToken = "function-wake-secret"
+// fnPublicWakeToken is the public sandbox-proxy's.
+const (
+	fnWakeToken       = "function-wake-secret"
+	fnPublicWakeToken = "function-public-wake-secret"
+)
 
 // fnBlock is the functions block the tests' provider starts with.
 func fnBlock() map[string]any {
@@ -555,7 +595,7 @@ func newFnEnv(t *testing.T) *fnEnv {
 func (e *fnEnv) provider(status string, functions map[string]any) {
 	e.t.Helper()
 	config := map[string]any{"provider": "sandbox", "region": "az1", "sandbox": map[string]any{"domain": "fn.example", "functions": functions}}
-	secret := e.h.esSvc.EncryptSecret(map[string]any{"functionWakeToken": fnWakeToken})
+	secret := e.h.esSvc.EncryptSecret(map[string]any{"functionWakeToken": fnWakeToken, "functionPublicWakeToken": fnPublicWakeToken})
 	if _, err := e.db.C("externalService").SetByID(e.ctx, "svc", pgdoc.M{"status": status, "config": config, "secret": secret}, nil); err != nil {
 		e.t.Fatal(err)
 	}
@@ -915,6 +955,57 @@ func TestFunctionSuspendedDeploysNothing(t *testing.T) {
 	}
 	if fn := e.fn(id); code != 409 || !strings.Contains(body, "already in progress") || fn.Suspended {
 		t.Fatalf("a suspend over a claimed rollout: %d %s, suspended %v", code, body, fn.Suspended)
+	}
+}
+
+// What a suspended function shows of its instances follows the record, through the routes. Stopped on record it
+// shows none, also while the cluster goes on counting one (here: a stop the cluster did not take). A suspend that
+// failed at the proxy's mark stopped nothing: the instance runs, is billed, and is shown until the reaper stops it.
+func TestFunctionSuspendedShowsWhatRuns(t *testing.T) {
+	e := newFnEnv(t)
+	base := "/project/p/functions/"
+	down := &kamajik8s.APIError{Status: http.StatusServiceUnavailable}
+	suspend := func(id, method string) {
+		t.Helper()
+		e.cluster.fail = map[string]error{method: down}
+		code, body := e.raw("owner-p", "POST", base+id+"/action", `{"action":"suspend"}`)
+		if e.cluster.fail = nil; code != 503 || !e.fn(id).Suspended {
+			t.Fatalf("a suspend with %s failing: %d %s, suspended %v", method, code, body, e.fn(id).Suspended)
+		}
+	}
+	shown := func(id string) (status, instances any) {
+		t.Helper()
+		_, one := e.call("owner-p", "GET", base+id, "")
+		_, list := e.raw("owner-p", "GET", "/project/p/functions", "")
+		var all struct{ Data []map[string]any }
+		if err := json.Unmarshal([]byte(list), &all); err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(all.Data, func(f map[string]any) bool { return f["id"] == id })
+		if i < 0 || all.Data[i]["status"] != one["status"] || all.Data[i]["instances"] != one["instances"] {
+			t.Errorf("the list and the read of %s differ: %s, %v", id, list, one)
+		}
+		return one["status"], one["instances"]
+	}
+
+	stopped := e.ready(`{"name":"stopped","image":"nginx:1"}`)
+	suspend(stopped, "SetScale")
+	if st, n := shown(stopped); st != fnSuspended || n != float64(0) || e.fn(stopped).Instances != 0 || e.cluster.replicas("fn-p", stopped) != 1 {
+		t.Errorf("stopped on record, counted by the cluster: %v, %v instances shown; record %d, cluster %d",
+			st, n, e.fn(stopped).Instances, e.cluster.replicas("fn-p", stopped))
+	}
+
+	running := e.ready(`{"name":"running","image":"nginx:1"}`)
+	suspend(running, "MergePatchCR")
+	row := e.row(running).Data // an interval that is open is what billing charges
+	if st, n := shown(running); st != fnSuspended || n != float64(1) || e.fn(running).Instances != 1 || row["runningSince"] == nil || row["stoppedAt"] != nil {
+		t.Errorf("a suspend that failed at the mark: %v, %v instances shown; record %d, row %v",
+			st, n, e.fn(running).Instances, row)
+	}
+	e.reap()
+	if st, n := shown(running); st != fnSuspended || n != float64(0) || e.fn(running).Instances != 0 || e.cluster.replicas("fn-p", running) != 0 {
+		t.Errorf("after the reaper: %v, %v instances shown; record %d, cluster %d",
+			st, n, e.fn(running).Instances, e.cluster.replicas("fn-p", running))
 	}
 }
 
@@ -1935,11 +2026,20 @@ func TestFunctionRefusesWhatIsNotOffered(t *testing.T) {
 		{"POST", base + "/" + id + "/rollback", `{"deploymentId":"` + e.fn(id).CurrentDeploymentID + `","image":"nginx:2"}`, "image: unknown field"},
 		{"PATCH", base + "/" + id, `{"port":0,"port":null}`, "port: field written twice"},
 		{"PATCH", base + "/" + id, `{"idleSeconds":120,"` + strings.Repeat("x", 41) + `":1}`, `"message":"unknown field"`},
-		{"PATCH", base + "/" + id, ``, "the request body is empty"},
-		// A value of the wrong type: the route's key that holds it is named, and nothing of the body.
+	} {
+		if code, body := e.raw("owner-p", c[0], c[1], c[2]); code != 400 || !strings.Contains(body, c[3]) {
+			t.Errorf("%s %s: %d %s, want 400 %s", c[0], c[2], code, body, c[3])
+		}
+	}
+	// An update with nothing in it, which is what a tool call with no field to change sends, is told so. A value of
+	// the wrong type: the route's key that holds it is named, and nothing of the body. An update decodes the spec
+	// without the wrapper a create has, and a rollback has its own two keys.
+	for _, c := range [][4]string{
+		{"PATCH", base + "/" + id, ``, `"message":"the request body is empty: send a JSON object"`},
 		{"PATCH", base + "/" + id, `{"port":"x"}`, `"message":"port: invalid value"`},
 		{"PATCH", base + "/" + id, `{"env":{"S3CRET":5}}`, `"message":"env: invalid value"`},
 		{"PATCH", base + "/" + id, `{"secrets":{"S3CRET":5}}`, `"message":"secrets: invalid value"`},
+		{"POST", base + "/" + id + "/rollback", ``, `"message":"the request body is empty: send a JSON object"`},
 		{"POST", base + "/" + id + "/rollback", `{"deploymentId":5}`, `"message":"deploymentId: invalid value"`},
 		{"POST", base + "/" + id + "/rollback", `{"deploymentId":"d1","registryAuth":{"password":5}}`, `"message":"registryAuth: invalid value"`},
 	} {
@@ -2589,6 +2689,10 @@ func TestFunctionProjectDeletion(t *testing.T) {
 		t.Fatal("suspend")
 	}
 	deploying := e.create(`{"name":"deploying","image":"nginx:1"}`)
+	var labels []string
+	for _, id := range []string{running, stopped, deploying} {
+		labels = append(labels, function.HostLabel(e.fn(id).Host))
+	}
 	other := "fn-" + strings.Repeat("0", 16)
 	if _, err := e.h.fns.InsertOne(e.ctx, &functionDoc{ID: other, ProjectID: "foreign", ServiceID: "svc"}); err != nil {
 		t.Fatal(err)
@@ -2645,8 +2749,8 @@ func TestFunctionProjectDeletion(t *testing.T) {
 			t.Errorf("the archived row of %s: %v", row.ExternalID, d)
 		}
 	}
-	// Every host ever issued stays: a URL is not handed out twice.
-	if hosts, _ := e.h.fnHosts.Count(e.ctx, pgdoc.M{"projectId": "p"}); hosts != 3 {
+	// Every host label ever issued stays: a URL is not handed out twice.
+	if hosts, _ := e.h.fnHosts.Count(e.ctx, pgdoc.M{"_id": pgdoc.M{"$in": labels}}); hosts != 3 {
 		t.Errorf("%d hosts on record after the teardown, want 3", hosts)
 	}
 	// A second run finds nothing and fails on nothing.

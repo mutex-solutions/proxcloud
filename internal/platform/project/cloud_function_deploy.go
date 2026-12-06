@@ -209,6 +209,8 @@ func (h *Handler) registryPassword(fn *functionDoc, snap function.Snapshot) (str
 //
 // Values that do not open (errFunctionSealed) end it before anything reaches the cluster: an instance never starts
 // with a part of its secrets.
+//
+// The Deployment carries the public mark as the record and the location ask for it now (markNow).
 func (h *Handler) applyFunction(ctx context.Context, fs *function.Service, fn *functionDoc, snap function.Snapshot) error {
 	secrets, err := h.secretValues(fn, snap)
 	if err != nil {
@@ -218,7 +220,9 @@ func (h *Handler) applyFunction(ctx context.Context, fs *function.Service, fn *f
 	if err != nil {
 		return err
 	}
-	aerr := fs.Apply(ctx, fn.identity(), snap, secrets, password)
+	f := fn.identity()
+	f.Public = h.markNow(ctx, fs, fn)
+	aerr := fs.Apply(ctx, f, snap, secrets, password)
 	if exists, err := h.fns.Exists(ctx, pgdoc.M{"_id": fn.ID}); err != nil || exists {
 		return cmp.Or(aerr, err)
 	}
@@ -508,7 +512,10 @@ func (h *Handler) SyncFunctionDeployments(ctx context.Context) {
 //     its instance is still pulling its image within the bound of a rollout: it serves nothing, and its callers'
 //     retries would keep it "active", and billed, without end;
 //   - a function scaled on its load to more instances than the cluster can place is brought down to the ones that
-//     are ready (trimUnplaced): the others are billed and serve nothing.
+//     are ready (trimUnplaced): the others are billed and serve nothing;
+//   - a Deployment whose public mark is not the one its record and the location ask for now gets that one, or loses
+//     it (syncMarks): this is what takes a public endpoint away from a project that can no longer be billed, and what
+//     repeats a provider save's strip the cluster did not take.
 //
 // After a good list of a provider's Deployments its meter heartbeat is stamped: billing may trust the rows of a
 // provider whose cluster was seen lately, and writes off the time of one that was not (cloud.MeterStaleAfter).
@@ -600,6 +607,7 @@ func (h *Handler) reconcileFunctions(ctx context.Context, now time.Time) {
 				slog.Warn("function sync: repair scale", "function", fnID, "err", err)
 			}
 		}
+		h.syncMarks(ctx, es, fs, byID, live)
 		offered := h.functionsOffered(es, fs)
 		for j := range fns {
 			fn := &fns[j]

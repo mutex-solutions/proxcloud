@@ -399,6 +399,12 @@ bearer header:
   "headers": {"Authorization": "Bearer <the token>"}}}}
 ```
 
+The URL is the API name plus `/mcp`, never a console name (a console answers `404` there). This direct HTTP entry with
+a static header is the configuration to use: no bridge command is needed, and one that is used needs the identity
+provider's name to answer from the machine that runs the agent. A site on a private address needs the agent on that
+network. When the connect is slow, run the checks of
+[If connecting is slow](../web/admin/src/docs/content/reference/mcp-server.md#if-connecting-is-slow).
+
 The client's configuration file then holds the token: keep it mode 600, and remove the entry and revoke the token at
 the end. **The agent**, through MCP:
 

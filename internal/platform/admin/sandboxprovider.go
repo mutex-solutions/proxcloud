@@ -76,6 +76,10 @@ func (h *Handler) checkSandboxGoLive(ctx context.Context, doc pgdoc.M) *httpx.HT
 	if err := es.SandboxConfig().ValidateAutomaticActions(); err != nil {
 		return httpx.BadRequest(err.Error())
 	}
+	// A public block that is not valid would offer nothing and say nothing: refused at the save instead.
+	if err := es.SandboxConfig().Functions.Public.Validate(); err != nil {
+		return httpx.BadRequest(err.Error())
+	}
 	if herr := h.checkFunctionsEnabled(ctx, es); herr != nil {
 		return herr
 	}
@@ -157,6 +161,12 @@ func (h *Handler) SetFunctionGate(g FunctionGate) { h.functionGate = g }
 // (project.Handler.LowerFunctionFloors in cmd/api).
 func (h *Handler) SetFunctionFloors(f func(ctx context.Context, providerID string, was, next sandbox.FunctionsConfig) error) {
 	h.lowerFunctionFloors = f
+}
+
+// SetFunctionMarks wires the strip of the public marks a save takes away (project.Handler.SyncFunctionMarks in
+// cmd/api).
+func (h *Handler) SetFunctionMarks(f func(ctx context.Context, providerID string) error) {
+	h.syncFunctionMarks = f
 }
 
 // functionsBlock is a sandbox provider doc's functions block as the portal runs it (defaults applied); false for any

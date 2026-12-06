@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -55,6 +56,26 @@ func TestResolveServiceIDExplicit(t *testing.T) {
 				t.Fatalf("got %q, %v; want 400 %q", got, err, c.msg)
 			}
 		})
+	}
+}
+
+// `?serviceId=` without a value is refused: taken for "no service named" it defaulted to Proxmox, which then answered
+// that it cannot create a database (#661). Decided before any provider lookup, also next to an attached header. The
+// store here has no repository and refuses "pve!" by its form before it would read one, so a request that is not
+// refused takes the project's default and fails the assertion, not the test binary.
+func TestResolveServiceIDEmptyQuery(t *testing.T) {
+	p := &Project{Services: []any{map[string]any{"serviceId": "pve!", "provider": "proxmox"}}}
+	h := &Handler{esSvc: externalservice.NewService(nil, nil)}
+	for _, header := range []string{"", "pve!"} {
+		r := httptest.NewRequest(http.MethodPost, "/project/p1/cloud?serviceId=", nil)
+		if header != "" {
+			r.Header.Set("x-service-id", header)
+		}
+		got, err := h.resolveServiceID(r, p)
+		var he *httpx.HTTPError
+		if !errors.As(err, &he) || he.Status != http.StatusBadRequest || he.Msg != "serviceId must not be empty" || got != "" {
+			t.Fatalf("header %q: got %q, %v; want 400", header, got, err)
+		}
 	}
 }
 

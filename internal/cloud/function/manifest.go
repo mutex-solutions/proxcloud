@@ -39,6 +39,16 @@ type Function struct {
 	ProjectID string
 	Host      string // <name>-<6 hex>.<domain>
 	Suspended bool
+	// Public is the mark of a function served on the public address; nil: none.
+	Public *Exposure
+}
+
+// Exposure is the mark of a function served on the public address (LabelExposure and its two annotations).
+type Exposure struct {
+	RateLimit string // "<rps>/<burst>"
+	// AuthSHA256 is the hex SHA-256 of the caller token, AuthNone, or "" while a token function has none: then the
+	// annotation is absent and every request is refused.
+	AuthSHA256 string
 }
 
 // ownerLabels are on everything proxcloud creates for a project's functions.
@@ -104,6 +114,13 @@ func BuildDeployment(cfg sandbox.Config, serviceID string, f Function, snap Snap
 	annotations := map[string]any{AnnotationPort: strconv.Itoa(snap.Port)}
 	if f.Suspended {
 		annotations[AnnotationSuspended] = "true"
+	}
+	if p := f.Public; p != nil {
+		labels[LabelExposure], podLabels[LabelExposure] = ExposurePublic, ExposurePublic
+		annotations[AnnotationRateLimit] = p.RateLimit
+		if p.AuthSHA256 != "" {
+			annotations[AnnotationAuth] = p.AuthSHA256
+		}
 	}
 
 	// ponytail: user env goes inline in the pod spec like sandbox env does today; what must not

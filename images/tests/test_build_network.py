@@ -45,7 +45,7 @@ class FakePVE:
     base, auth, ctx = "https://pve.invalid/api2/json", "fake", None
 
     def __init__(self, fail_cleanup=False, fail_smoke=False, stale_cleanup=False):
-        self.rows, self.events = {}, []
+        self.rows, self.events, self.imports = {}, [], []
         self.fail_cleanup, self.fail_smoke, self.stale_cleanup = fail_cleanup, fail_smoke, stale_cleanup
 
     def vms(self):
@@ -66,7 +66,11 @@ class FakePVE:
         vmid = int(vm[1]) if vm else params.get("vmid")
         if path == "/pools/" + build.POOL:
             return {"members": [dict(value, vmid=key, type="qemu") for key, value in self.rows.items() if value.get("pool") == build.POOL]}
-        if path.endswith("/qemu"):
+        if path.endswith("/content?content=import"):
+            return [{"volid": volid} for volid in self.imports]
+        if method == "DELETE" and "/content/" in path:
+            self.imports.remove(build.urllib.parse.unquote(path.rsplit("/", 1)[1]))
+        elif path.endswith("/qemu"):
             self.rows[vmid] = {"node": "test-node", "pool": build.POOL}
         elif path.endswith("/status/current"):
             return {"status": "stopped"}
@@ -110,15 +114,77 @@ class BuildTests(unittest.TestCase):
             "ubuntu-2404": ("https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img", "sha256", "ubuntu"),
             "ubuntu-2604": ("https://cloud-images.ubuntu.com/releases/resolute/release-20261016/ubuntu-26.04-server-cloudimg-amd64.img", "sha256", "ubuntu"),
         }
-        self.assertEqual(set(build.IMAGES), set(expected))
-        for os_slug, (url, algorithm, user) in expected.items():
+        cachyos = "https://github.com/CachyOS/Server-Edition/releases/download/2026.11.30/cachyos-server-x86-64.qcow2"
+        added = {
+            "debian-13-desktop": ("https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2", "sha512", "debian"),
+            "cachyos": (cachyos, "sha256", "cachyos"),
+            "cachyos-desktop": (cachyos, "sha256", "cachyos"),
+        }
+        self.assertEqual(set(build.IMAGES), set(expected) | set(added))
+        for os_slug, (url, algorithm, user) in (expected | added).items():
             image = build.IMAGES[os_slug]
             self.assertEqual((image["url"], image["algorithm"], image["user"]), (url, algorithm, user))
             self.assertEqual(image["sums"], url.rsplit("/", 1)[0] + "/" + algorithm.upper() + "SUMS")
-            variables = ROOT / ("images/packer/os/" + os_slug + ".pkrvars.hcl")
-            self.assertEqual(variables.read_text(), 'ssh_username = "' + user + '"\n')
+            variables = (ROOT / ("images/packer/os/" + os_slug + ".pkrvars.hcl")).read_text()
+            if os_slug in expected:  # The apt family without a desktop keeps the template's default scripts.
+                self.assertEqual(variables, 'ssh_username = "' + user + '"\n')
+                continue
+            self.assertIn('ssh_username = "' + user + '"\n', variables)
+            scripts = re.findall(r'"(scripts/[^"]+)"', re.search(r"(?m)^scripts += \[(.*)\]$", variables)[1])
+            self.assertRegex(scripts[0], r"^scripts/base(-arch)?\.sh$")
+            self.assertEqual(scripts[-1], "scripts/cleanup.sh")
+            self.assertEqual("scripts/desktop-check.sh" in scripts, os_slug.endswith("-desktop"))
+            for script in scripts:
+                self.assertTrue((ROOT / "images/packer" / script).is_file(), script)
+        # Only the release-asset source is pinned, and both CachyOS slugs build from the same reviewed image.
+        self.assertEqual({o for o, image in build.IMAGES.items() if "checksum" in image}, {"cachyos", "cachyos-desktop"})
+        self.assertRegex(build.IMAGES["cachyos"]["checksum"], r"^[0-9a-f]{64}$")
+        self.assertEqual(build.IMAGES["cachyos"]["checksum"], build.IMAGES["cachyos-desktop"]["checksum"])
         defaults = (ROOT / "installer/playbooks/group_vars/all/defaults.yml").read_text()
         self.assertIn("os: [debian-13, ubuntu-2404]", defaults)
+
+    def test_pinned_image_replaced_upstream_stops_before_any_pve_call(self):
+        image = build.IMAGES["cachyos"]
+
+        def sums(digest):
+            return contextlib.closing(io.BytesIO(("%s  %s\n" % (digest, image["url"].rsplit("/", 1)[1])).encode()))
+
+        with patch.object(build.urllib.request, "urlopen", return_value=sums(image["checksum"])):
+            self.assertEqual(build.checksum_of(image), image["checksum"])
+        pve, a = FakePVE(), arguments()
+        a.os = "cachyos"
+        with patch.object(build.urllib.request, "urlopen", return_value=sums("0" * 64)), \
+             self.assertRaisesRegex(SystemExit, "upstream replaced a pinned image"):
+            build.ensure_cloud_image(pve, a, image)
+        self.assertEqual(pve.events, [])
+
+    def test_build_leaves_the_downloads_and_half_built_templates_of_a_longer_slug(self):
+        """`pc-debian-13-` is also how the names of `debian-13-desktop` start: a build of the short slug removes its
+        own superseded download and its own unpublished template, never those of the longer slug."""
+        for os_slug in ("debian-13", "cachyos"):
+            with self.subTest(os=os_slug):
+                pve, a = FakePVE(), arguments()
+                a.os = os_slug
+                own_old = "import-store:import/pc-%s-000000000000.qcow2" % os_slug
+                other = "import-store:import/pc-%s-desktop-111111111111.qcow2" % os_slug
+                pve.imports = [own_old, other]
+                building = {"node": "test-node", "pool": build.POOL, "template": 1, "tags": "proxcloud;pc-building"}
+                pve.rows[9300] = dict(building, name="pc-%s-desktop-202612010000" % os_slug)
+                pve.rows[9301] = dict(building, name="pc-%s-202612010000" % os_slug)
+
+                def packer_stub(args, base, vmid, name, version):
+                    pve.rows[vmid] = dict(pve.rows[base], name=name, tags="pc-building", template=1)
+                response = contextlib.closing(io.BytesIO(json.dumps({"data": {"ip": "192.0.2.40"}}).encode()))
+                with patch.object(build, "checksum_of", return_value="a" * 64), \
+                     patch.object(build, "packer", side_effect=packer_stub), \
+                     patch.object(build.urllib.request, "urlopen", return_value=response), \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    build.cmd_build(pve, a, build.IMAGES[a.os])
+                self.assertEqual(pve.imports, [other])
+                downloads = [e[2]["filename"] for e in pve.events if e[0] == "POST" and e[1].endswith("/download-url")]
+                self.assertEqual(downloads, ["pc-%s-aaaaaaaaaaaa.qcow2" % os_slug])
+                self.assertIn(9300, pve.rows, "the unpublished template of the longer slug was destroyed")
+                self.assertNotIn(9301, pve.rows, "this slug's own half-built template was left behind")
 
     def run_build(self, pve):
         a = arguments()
@@ -257,19 +323,83 @@ class WorkflowTests(unittest.TestCase):
 
     def test_os_workflow_choice_defaults_and_bounded_serial_selection(self):
         workflow = (ROOT / ".github/workflows/vm-templates.yml").read_text()
-        self.assertIn("options: [debian-13, debian-12, ubuntu-2404, ubuntu-2604, all]", workflow)
+        self.assertIn("options: [debian-13, debian-12, ubuntu-2404, ubuntu-2604, debian-13-desktop, cachyos, cachyos-desktop, all]", workflow)
         self.assertIn("default: debian-13", workflow)
         with tempfile.TemporaryDirectory() as tmp:
             stub = Path(tmp) / "python3"
             stub.write_text('#!/bin/bash\nprintf "%s\\n" "$4" >> "$CAPTURE"\nprintf "{}\\n"\n')
             stub.chmod(0o755)
-            for choice, expected in (("", ["debian-13", "ubuntu-2404"]), ("all", ["debian-13", "debian-12", "ubuntu-2404", "ubuntu-2604"]), ("debian-12", ["debian-12"]), ("ubuntu-2604", ["ubuntu-2604"]), ("ubuntu-2604\n", []), ("debian-12 ubuntu-2604", [])):
+            for choice, expected in (("", ["debian-13", "ubuntu-2404"]), ("all", ["debian-13", "debian-12", "ubuntu-2404", "ubuntu-2604"]), ("debian-12", ["debian-12"]), ("ubuntu-2604", ["ubuntu-2604"]), ("ubuntu-2604\n", []), ("debian-12 ubuntu-2604", []),
+                                     # A desktop or CachyOS slug builds only when chosen by name: never with `all`, never on a schedule.
+                                     ("debian-13-desktop", ["debian-13-desktop"]), ("cachyos", ["cachyos"]), ("cachyos-desktop", ["cachyos-desktop"]),
+                                     ("cachyos cachyos-desktop", []), ("omarchy", [])):
                 capture = Path(tmp) / "captured"
                 capture.write_text("")
                 env = self.env() | dict(PATH=tmp + ":" + os.environ["PATH"], CAPTURE=str(capture), OS_CHOICE=choice)
                 result = subprocess.run(["bash", "-c", workflow_run("vm-templates.yml", "Build")], cwd=tmp, env=env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0 if expected else 1, result.stderr)
                 self.assertEqual(capture.read_text().splitlines(), expected)
+
+    def test_os_workflow_build_target_is_an_environment_only_when_named(self):
+        workflow = (ROOT / ".github/workflows/vm-templates.yml").read_text()
+        self.assertIn('      environment:\n        description: "Build target: ', workflow)
+        self.assertIn('        type: string\n        required: false\n        default: ""\n  schedule:\n', workflow)
+        default, named = workflow.split("\njobs:\n", 1)[1].split("\n  build-environment:\n")
+        # No name: the job as it always was, with no environment key at all (repository secrets, no deployment).
+        self.assertTrue(default.startswith("  build:\n"))
+        self.assertIn("    if: github.repository == 'mutex-solutions/proxcloud' && inputs.environment == ''\n", default)
+        self.assertNotRegex(default, r"(?m)^\s*environment:")
+        # A name: the same settings and steps, read inside that environment. Fails if the key is removed.
+        self.assertEqual(named, "    runs-on: [self-hosted, proxcloud-pve]\n"
+                         "    if: github.repository == 'mutex-solutions/proxcloud' && inputs.environment != ''\n"
+                         "    timeout-minutes: 240\n    environment: ${{ inputs.environment }}\n"
+                         "    env: *build-env\n    steps: *build-steps\n")
+        # Two job conditions, the key, the first step's variable, and the group name twice: never inside a script.
+        self.assertEqual(workflow.count("inputs.environment"), 6)
+        for script in re.findall(r"(?m)^ +run: (?:\|\n((?:(?: {10}.*)?\n)+)|(.+)\n)", workflow):
+            self.assertNotIn("inputs.", "".join(script))
+        self.assertLess(default.index("- name: Select build target\n"), default.index("- name: Validate required configuration\n"))
+        self.assertEqual(default.split("    steps: &build-steps\n", 1)[1].split("\n", 1)[0], "      - name: Select build target")
+        script = workflow_run("vm-templates.yml", "Select build target")
+        self.assertNotIn("${{", script)
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, target in (("", "repository secrets"), ("site-b", "environment site-b"), ("Site_2", "environment Site_2"),
+                                 ("a" * 64, "environment " + "a" * 64), ("a" * 65, None), ("site b", None), ("site-b\n", None), (" ", None),
+                                 ("a/b", None), ("a.b", None), ("$(id)", None), ("${{ secrets.PVE_URL }}", None), ("sité", None)):
+                with self.subTest(environment=name):
+                    summary = Path(tmp) / "summary"
+                    summary.write_text("")
+                    result = subprocess.run(["bash", "-c", script], env=self.env() | dict(BUILD_ENVIRONMENT=name, GITHUB_STEP_SUMMARY=str(summary)),
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0 if target else 1, result.stderr)
+                    self.assertEqual(summary.read_text(), "Build target: %s\n" % target if target else "")
+                    self.assertEqual(result.stdout, summary.read_text() if target else
+                                     "::error::The environment input must be 1 to 64 letters, digits, dashes or underscores\n")
+
+    def test_os_workflow_named_target_has_its_own_concurrency_group(self):
+        workflow = (ROOT / ".github/workflows/vm-templates.yml").read_text()
+        # No target named (schedule and push runs have no input at all: null == '' holds in an Actions expression):
+        # the group shared with the node-template workflow and the export job. A named target: the group named
+        # after it, so an OS build and a node build on one second cluster are never in two groups.
+        self.assertIn("\nconcurrency:\n  group: ${{ inputs.environment == '' && 'vm-templates' || format('vm-templates-{0}', inputs.environment) }}\n"
+                      "  cancel-in-progress: false\n", workflow)
+        self.assertEqual(workflow.count("concurrency:"), 1)
+        self.assertEqual(workflow.count("cancel-in-progress: false"), 1)
+        # The group does not give two builds at once: each document that names it names the one runner label beside it.
+        for doc in ("docs/ci-release.md", "images/README.md"):
+            paragraphs = [" ".join(p.split()) for p in (ROOT / doc).read_text().split("\n\n") if "`vm-templates-<name>`" in p]
+            self.assertTrue(paragraphs, doc)
+            for paragraph in paragraphs:
+                self.assertRegex(paragraph, r"`vm-templates-<name>`.*runner label `proxcloud-pve`.*one (such )?runner", doc)
+
+    def test_os_workflow_triggers_are_dispatch_schedule_and_main_push_only(self):
+        workflow = (ROOT / ".github/workflows/vm-templates.yml").read_text()
+        triggers = workflow.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+        # A pull request (or any other new trigger) would run its code on the runner inside the Proxmox network.
+        self.assertEqual(re.findall(r"^  (\S+):", triggers, re.M), ["workflow_dispatch", "schedule", "push"])
+        self.assertNotRegex(workflow, r"(?m)^[^#\n]*\bpull_request")
+        self.assertIn("  push:\n    branches: [main]\n", triggers)
+        self.assertEqual(workflow.count("\non:"), 1)
 
     def test_k8s_workflow_selector_defaults_and_invalid_values(self):
         workflow = (ROOT / ".github/workflows/k8s-node-templates.yml").read_text()
@@ -281,6 +411,62 @@ class WorkflowTests(unittest.TestCase):
             result = subprocess.run(["bash", "-c", workflow_run("k8s-node-templates.yml", "Validate required configuration")], env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0 if value in ("ubuntu-2604", "ubuntu-2404") else 1)
             self.assertNotIn("BAD", result.stdout + result.stderr)
+
+    def test_k8s_workflow_build_target_is_an_environment_only_when_named(self):
+        workflow = (ROOT / ".github/workflows/k8s-node-templates.yml").read_text()
+        self.assertIn('      environment:\n        description: "Build target: ', workflow)
+        self.assertIn('        type: string\n        required: false\n        default: ""\n\npermissions:\n', workflow)
+        default, named = workflow.split("\njobs:\n", 1)[1].split("\n  build-environment:\n")
+        # No name: the job as it always was, with no environment key at all (repository secrets, no deployment).
+        self.assertTrue(default.startswith("  build:\n    runs-on: [self-hosted, proxcloud-pve]\n"))
+        self.assertIn("    if: github.repository == 'mutex-solutions/proxcloud' && inputs.environment == ''\n", default)
+        self.assertNotRegex(default, r"(?m)^\s*environment:")
+        # A name: the same settings and steps, read inside that environment. Fails if the key is removed.
+        self.assertEqual(named, "    runs-on: [self-hosted, proxcloud-pve]\n"
+                         "    if: github.repository == 'mutex-solutions/proxcloud' && inputs.environment != ''\n"
+                         "    timeout-minutes: 240\n    environment: ${{ inputs.environment }}\n"
+                         "    env: *build-env\n    steps: *build-steps\n")
+        # Every setting the build script reads is in the shared block, so a named target supplies each of them.
+        settings = default.split("    env: &build-env\n", 1)[1].split("    steps: &build-steps\n", 1)[0]
+        self.assertEqual(re.findall(r"secrets\.([A-Z_]+)", settings),
+                         ["PVE_URL", "PVE_TOKEN_ID", "PVE_TOKEN_SECRET", "PVE_NODES", "PVE_TEMPLATE_STORAGE", "PVE_ISO_STORAGE", "PVE_BRIDGE",
+                          "PVE_BUILD_VLAN", "BUILD_IP", "BUILD_GATEWAY", "BUILD_NAMESERVER", "BUILD_DHCP_RANGE", "BUILD_GATEWAY"])
+        self.assertNotIn("secrets.", workflow.replace(settings, ""))
+        # The name is used as a value four times and as a group name twice, never inside a script.
+        self.assertEqual(workflow.count("inputs.environment"), 6)
+        for script in re.findall(r"(?m)^ +run: (?:\|\n((?:(?: {10}.*)?\n)+)|(.+)\n)", workflow):
+            self.assertNotIn("${{", "".join(script))
+        self.assertEqual(default.split("    steps: &build-steps\n", 1)[1].split("\n", 1)[0], "      - name: Select build target")
+        script = workflow_run("k8s-node-templates.yml", "Select build target")
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, target in (("", "repository secrets"), ("site-b", "environment site-b"), ("Site_2", "environment Site_2"),
+                                 ("a" * 64, "environment " + "a" * 64), ("a" * 65, None), ("site b", None), ("site-b\n", None), (" ", None),
+                                 ("a/b", None), ("a.b", None), ("$(id)", None), ("${{ secrets.PVE_URL }}", None), ("sité", None)):
+                with self.subTest(environment=name):
+                    summary = Path(tmp) / "summary"
+                    summary.write_text("")
+                    result = subprocess.run(["bash", "-c", script], env=self.env() | dict(BUILD_ENVIRONMENT=name, GITHUB_STEP_SUMMARY=str(summary)),
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0 if target else 1, result.stderr)
+                    self.assertEqual(summary.read_text(), "Build target: %s\n" % target if target else "")
+                    self.assertEqual(result.stdout, summary.read_text() if target else
+                                     "::error::The environment input must be 1 to 64 letters, digits, dashes or underscores\n")
+
+    def test_k8s_workflow_named_target_has_its_own_concurrency_group(self):
+        workflow = (ROOT / ".github/workflows/k8s-node-templates.yml").read_text()
+        # No target named: the group shared with the OS template workflow and the export job. A named target: its own.
+        self.assertIn("\nconcurrency:\n  group: ${{ inputs.environment == '' && 'vm-templates' || format('vm-templates-{0}', inputs.environment) }}\n"
+                      "  cancel-in-progress: false\n", workflow)
+        self.assertEqual(workflow.count("concurrency:"), 1)
+        self.assertEqual(workflow.count("cancel-in-progress: false"), 1)
+
+    def test_k8s_workflow_trigger_is_dispatch_only(self):
+        workflow = (ROOT / ".github/workflows/k8s-node-templates.yml").read_text()
+        triggers = workflow.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+        # A pull request (or any other new trigger) would run its code on the runner inside the Proxmox network.
+        self.assertEqual(re.findall(r"^  (\S+):", triggers, re.M), ["workflow_dispatch"])
+        self.assertNotRegex(workflow, r"(?m)^[^#\n]*\bpull_request")
+        self.assertEqual(workflow.count("\non:"), 1)
 
     def test_vm_workflow_passes_vlan_to_build_command(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -380,9 +566,15 @@ elif url.endswith('/status/current'):
 elif url.endswith('/cluster/nextid'):
     data = s['nextid']; s['nextid'] += 1
 elif '/tasks/' in url:
-    data = {'status': 'stopped', 'exitstatus': 'OK'}
+    data = {'status': 'stopped', 'exitstatus': 'download failed' if 'download-task' in url and os.environ.get('FAIL') == 'iso' else 'OK'}
 elif '/download-url' in url:
-    data = 'download-task'
+    data = None if os.environ.get('FAIL') == 'iso-refused' else 'download-task'
+elif '/content?content=iso' in url:
+    # The file is on the store once its download task was read to its end, unless the download failed.
+    waited = any('/tasks/download-task/' in e.get('url', '') for e in s['events'])
+    names = [e['params']['filename'] for e in s['events'] if '/download-url' in e.get('url', '')]
+    present = os.environ.get('FAIL') == 'iso-refused' or (waited and os.environ.get('FAIL') != 'iso')
+    data = [{'volid': url.split('/storage/')[1].split('/')[0] + ':iso/' + name} for name in names] if present else []
 elif url.endswith('/clone'):
     assert 'net0' not in s['vms'][match[2]], 'clone inherited build NIC'
     s['vms'][params['newid']] = dict(s['vms'][match[2]], name=params['name'], node=params['target'])
@@ -530,6 +722,27 @@ else:
         self.assertLess(cleaned, published)
         for vm in state['vms'].values():
             self.assertNotIn('net0', vm)
+
+    def test_build_waits_for_the_installer_iso_and_stops_without_it(self):
+        """A cluster that never built this OS has no installer ISO: the download is a task, and image-builder
+        must not start before the task has ended and the file is on the store."""
+        result, state = self.run_pipeline(iso="iso-store")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        urls = [e.get("url", "make" if "make" in e else "") for e in state["events"]]
+        order = [next(i for i, url in enumerate(urls) if part in url) for part in
+                 ("/storage/iso-store/download-url", "/tasks/download-task/status", "/storage/iso-store/content?content=iso", "make")]
+        self.assertEqual(order, sorted(order))
+        # The download failed: no file, no image-builder, nothing made on Proxmox.
+        result, state = self.run_pipeline(iso="iso-store", fail="iso")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Installer ISO is not on the ISO store", result.stderr)
+        self.assertFalse(any("make" in e for e in state["events"]))
+        self.assertEqual(state["vms"], {})
+        # Proxmox started no task and the file is there: the build goes on, as it did.
+        result, state = self.run_pipeline(iso="iso-store", fail="iso-refused")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any("/tasks/download-task/" in e.get("url", "") for e in state["events"]))
+        self.assertTrue(any("make" in e for e in state["events"]))
 
     def test_untagged_default_and_iso_storage_fallback(self):
         result, state = self.run_pipeline(vlan="")

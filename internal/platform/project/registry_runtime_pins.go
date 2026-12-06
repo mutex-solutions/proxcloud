@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -115,7 +116,7 @@ func runtimeSource(t *sandboxTemplateDoc, b *templateBuild, ref string, effectiv
 // a candidate. It does not resolve a registry tag or grant image-use authority.
 func (h *Handler) resolveRuntimeCreateTemplate(ctx context.Context, project, ref string) (*sandbox.Template, string, *sandbox.RuntimeCreateSource, error) {
 	if len(ref) == 0 || len(ref) > 128 {
-		return nil, "", nil, sandbox.ErrBadTemplate
+		return nil, "", nil, fmt.Errorf("%w: a template name of 1 to 128 characters is required", sandbox.ErrBadTemplate)
 	}
 	custom, name, _, source, err := h.resolveCustomTemplateCandidate(ctx, project, ref)
 	if source == nil {

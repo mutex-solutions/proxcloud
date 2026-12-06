@@ -54,6 +54,28 @@ func TestTaggedIdentity(t *testing.T) {
 	}
 }
 
+// The node group quota tells a tenant cluster's worker from a server by the stamp (PortalCreated). A worker carries its
+// node template's tags and the node group's: neither may read as a stamp, or the worker stops counting as the
+// cluster's, and a cluster's id (pc-c-<hex>, in the worker's pc-k8s-<cluster id> tag) starts like one.
+func TestPortalCreated(t *testing.T) {
+	row := func(tags string) map[string]any { return ServerData(ClusterResource{Tags: tags}, nil, nil) }
+	if !PortalCreated(row(CreateServerReq{createdUnix: 1700000000}.vmTags())) {
+		t.Error("a server the portal created is not known by its stamp")
+	}
+	for name, tags := range map[string]string{
+		"a worker off a template of images/k8s-node-template.sh": "proxcloud;pc-k8s;pc-k8s-1-35-10;pc-k8s-os-ubuntu-24-04;fl-small;pc-k8s-pc-c-1a2b3c4d;sp-fast",
+		"a worker off a template the updates published":          "proxcloud;pc-tu-k8s-public;pc-tu-k8s;pc-k8sver-1-35-10;pc-v-0123456789ab;fl-small;pc-k8s-pc-c-1a2b3c4d",
+		"a row with no identity":                                 "",
+	} {
+		if PortalCreated(row(tags)) {
+			t.Errorf("%s reads as a server the portal created", name)
+		}
+	}
+	if PortalCreated(map[string]any{dataIdentity: "m-1793988485"}) {
+		t.Error("a creation time is no stamp")
+	}
+}
+
 func TestGPUSpecsFromConfig(t *testing.T) {
 	aliasOf := func(id string) string {
 		return map[string]string{"gpu1": "nvidia-p40", "gpu2": "nvidia-p40", "a60": "intel-a60"}[id]

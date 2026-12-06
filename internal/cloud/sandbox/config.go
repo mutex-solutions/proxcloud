@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -214,6 +215,10 @@ type Config struct {
 	// functionWakeToken). It is a token of its own and never ProxyWakeToken: that one staying empty is what keeps
 	// autoResume refused, and the sandbox wake route accepts it as its bearer.
 	FunctionWakeToken string
+	// FunctionPublicWakeToken is the bearer of the public sandbox-proxy on the same two routes (secret
+	// functionPublicWakeToken): the portal takes it only for functions served on the public address, so the
+	// internet-facing pod cannot wake or keep awake a private one.
+	FunctionPublicWakeToken string
 }
 
 // FunctionsConfig is the `functions` block of config.sandbox: serverless functions (gVisor Deployments behind
@@ -240,6 +245,68 @@ type FunctionsConfig struct {
 	// ProjectQuota is what a project may hold when it has no function quota of its own. Never unlimited: an unset
 	// value is the built-in default (WithDefaults).
 	ProjectQuota FunctionQuota `json:"projectQuota"`
+	// Public is the block of public endpoints (config.sandbox.functions.public). It is not part of Validate: a block
+	// that is not valid offers no public endpoint and leaves the functions as they are.
+	Public FunctionsPublic `json:"public"`
+}
+
+// FunctionsPublic is the operator's side of public function endpoints. A function is served on the public address
+// only while both switches hold: this block, on and naming the function's project, and the member's choice of
+// exposure public. There is no entry for every project.
+type FunctionsPublic struct {
+	Enabled         bool     `json:"enabled"`
+	AllowedProjects []string `json:"allowedProjects"`
+	// RateLimit is what a public function is served at when it sets none, and the most it may set.
+	RateLimit RateLimit `json:"rateLimit"`
+}
+
+// RateLimit is a token bucket: requests a second, and the burst.
+type RateLimit struct {
+	RPS   int `json:"rps"`
+	Burst int `json:"burst"`
+}
+
+// MaxPublicRate caps both numbers of a rate limit; DefaultPublicRateLimit is the one of a block that names none.
+const MaxPublicRate = 100000
+
+var DefaultPublicRateLimit = RateLimit{RPS: 20, Burst: 40}
+
+// Check refuses a number below 1 or above MaxPublicRate.
+func (r RateLimit) Check() error {
+	if r.RPS < 1 || r.Burst < 1 || r.RPS > MaxPublicRate || r.Burst > MaxPublicRate {
+		return fmt.Errorf("rps and burst must be between 1 and %d", MaxPublicRate)
+	}
+	return nil
+}
+
+// WithDefaults fills an unset (0) rate limit. A negative number stays, for Validate to refuse.
+func (p FunctionsPublic) WithDefaults() FunctionsPublic {
+	if p.RateLimit.RPS == 0 {
+		p.RateLimit.RPS = DefaultPublicRateLimit.RPS
+	}
+	if p.RateLimit.Burst == 0 {
+		p.RateLimit.Burst = DefaultPublicRateLimit.Burst
+	}
+	return p
+}
+
+// Validate checks the block (after defaults), on or off: a block saved off is the one an operator switches on later.
+func (p FunctionsPublic) Validate() error {
+	for _, id := range p.AllowedProjects {
+		if strings.TrimSpace(id) == "" || id == "*" || strings.EqualFold(id, "all") {
+			return errors.New("sandbox provider: functions.public.allowedProjects takes project ids, one by one: there is no entry for every project")
+		}
+	}
+	if err := p.WithDefaults().RateLimit.Check(); err != nil {
+		return fmt.Errorf("sandbox provider: functions.public.rateLimit: %w", err)
+	}
+	return nil
+}
+
+// Allows reports whether a function of the project may be served on the public address: the block is on, valid and
+// names the project.
+func (p FunctionsPublic) Allows(projectID string) bool {
+	return p.Enabled && projectID != "" && p.Validate() == nil && slices.Contains(p.AllowedProjects, projectID)
 }
 
 // FunctionQuota is what one project may hold in functions: how many, and the vCPUs and memory of all their instances

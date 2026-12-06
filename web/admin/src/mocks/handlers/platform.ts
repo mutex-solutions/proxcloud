@@ -47,7 +47,7 @@ export const publishAllState: Record<string, Record<string, number>> = {}
 export const mockPlatform = {
   enabled: preset !== "disabled",
   installations: [] as Doc[],
-  secrets: {} as Record<string, { capi?: boolean; csi?: boolean; enrolledAt?: number }>, // which secrets are stored (and when the last enrollment line was printed); never their values
+  secrets: {} as Record<string, { capi?: boolean; csi?: boolean; enrolledAt?: number; sandboxCert?: Doc }>, // which secrets are stored (and when the last enrollment line was printed, and what the stored certificate says); never their values
   runs: [] as Doc[],
   applies: 0,
   synced: false, // a provider sync ran (handlers/setup.ts): the isolation preset's check passes after it
@@ -151,7 +151,8 @@ const view = (in_: Doc) => {
   const sec = mockPlatform.secrets[in_.id] ?? {}
   // The mock API runs without the job scheduler, like a plain Compose install.
   // The function presets are a site with the job scheduler on: functions cannot be switched on without it.
-  return { ...in_, ...(functionsBuilt ? {} : { schedulerNote: SCHEDULER_NOTE }), credentials: { ...(sec.capi ? { capi: { tokenId: "capmox@pve!capi" } } : {}), ...(sec.csi ? { csi: { tokenId: "csi@pve!csi" } } : {}) } }
+  return { ...in_, ...(functionsBuilt ? {} : { schedulerNote: SCHEDULER_NOTE }), credentials: { ...(sec.capi ? { capi: { tokenId: "capmox@pve!capi" } } : {}), ...(sec.csi ? { csi: { tokenId: "csi@pve!csi" } } : {}) },
+    ...(sec.sandboxCert ? { certificates: { sandbox: sec.sandboxCert } } : {}) }
 }
 const activeRun = (id: string) => mockPlatform.runs.find((r) => r.installationId === id && !TERMINAL.includes(tick(r).state))
 
@@ -549,6 +550,10 @@ on("PUT /admin/platform/installations/:id", ({ params, opts }) => {
       throw fail(409, "fixed_fields", why, { problems: [why] })
     }
   }
+  // SandboxTLSProblems: the operator's certificate is chosen only once one is stored.
+  if (b.spec.sandbox?.tls?.mode === "secret" && b.spec.sandbox.placement !== "off" && !mockPlatform.secrets[in_.id]?.sandboxCert) {
+    throw fail(400, "invalid_installation", "The installation is not valid", { problems: [`spec.sandbox.tls.mode secret: no certificate of yours is stored for the sandboxes. Upload one for *.${b.spec.sandbox.domain} (PUT …/certificates/sandbox), then save tls.mode secret`] })
+  }
   // A changed seed address: its old /32, which an earlier save added, goes and the new one comes (the API does the
   // same for the API address and the node range).
   const [was, is] = [in_.spec.seed.address, b.spec.seed?.address]
@@ -586,6 +591,21 @@ on("PUT /admin/platform/installations/:id/credentials", ({ params, opts }) => {
   if (b.capi) sec.capi = true
   if (b.csi) sec.csi = true
   return { data: view(in_) } // the answer names the stored token ids, never a secret
+})
+
+// platform_cert.go: the mock checks the shape only; the API runs the whole check (platformlife.CheckOperatorCertificate).
+on("PUT /admin/platform/installations/:id/certificates/:use", ({ params, opts }) => {
+  const in_ = find(params.id)
+  const b = (opts.body ?? {}) as Doc
+  const domain = in_.spec.sandbox?.placement && in_.spec.sandbox.placement !== "off" ? in_.spec.sandbox.domain : ""
+  if (params.use !== "sandbox") throw fail(404, "not_found", "An installation stores a certificate for use sandbox only")
+  if (!domain) throw fail(409, "no_sandbox_domain", "Save the sandbox settings with a placement and a domain first: the certificate is checked against *.<domain>")
+  if (!String(b.certificate ?? "").includes("BEGIN CERTIFICATE")) throw fail(400, "invalid_certificate", "The certificate is not PEM text: no BEGIN CERTIFICATE line was found")
+  if (!String(b.privateKey ?? "").includes("PRIVATE KEY")) throw fail(400, "invalid_certificate", "The private key is not PEM text with one key in it")
+  const sec = (mockPlatform.secrets[in_.id] ??= {})
+  sec.sandboxCert = { subject: `CN=*.${domain}`, issuer: "CN=Example issuer", dnsNames: [`*.${domain}`], notBefore: now(), notAfter: new Date(Date.now() + 365 * 864e5).toISOString(),
+    fingerprint: "9f2c41d07be35a8e6c1f0d2b4a7e9c3f5b8d1a6e2c4f7093b5d8e1a2c6f4b7d9", keyType: "ECDSA P-256", chainLength: 2 }
+  return { data: view(in_) } // never the key
 })
 
 on("POST /admin/platform/installations/:id/kubernetes-version", ({ params }) => {

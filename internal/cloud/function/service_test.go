@@ -443,6 +443,52 @@ func TestSetSuspended(t *testing.T) {
 	}
 }
 
+// SetExposure writes the mark on the Deployment and the label on its pod template in one patch, and takes all of it
+// away; ListAll reads it back, so the platform can tell a Deployment whose mark is not the one it asks for.
+func TestSetExposure(t *testing.T) {
+	s, f := testService()
+	ctx := context.Background()
+	e := &Exposure{RateLimit: "20/40", AuthSHA256: AuthNone}
+	if err := s.SetExposure(ctx, "p1", testID, e); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("absent: %v", err)
+	}
+	_ = s.Apply(ctx, testFunction(), testSnap, nil, "")
+	marked := func() bool {
+		all, err := s.ListAll(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return all[testID].Marked(e)
+	}
+	if all, _ := s.ListAll(ctx); !all[testID].Marked(nil) || marked() {
+		t.Fatal("a function applied private reads as marked")
+	}
+	patches := len(f.calls)
+	if err := s.SetExposure(ctx, "p1", testID, e); err != nil || !marked() {
+		t.Fatalf("mark: %v %v", err, f.deps["fn-p1/"+testID]["metadata"])
+	}
+	if got := f.calls[patches:]; !slices.Contains(got, "patch deployments") || slices.Contains(got, "create deployments") {
+		t.Errorf("the mark is written by a patch alone: %v", got)
+	}
+	if digStr(f.deps["fn-p1/"+testID], "spec", "template", "metadata", "labels", LabelExposure) != ExposurePublic {
+		t.Error("the pod template does not carry the label")
+	}
+	other := *e
+	other.AuthSHA256 = strings.Repeat("0", 64)
+	if all, _ := s.ListAll(ctx); all[testID].Marked(&other) || all[testID].Marked(nil) {
+		t.Error("a mark with another token's hash reads as the same")
+	}
+	if err := s.SetExposure(ctx, "p1", testID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if all, _ := s.ListAll(ctx); !all[testID].Marked(nil) {
+		t.Fatalf("after the strip: %v", f.deps["fn-p1/"+testID])
+	}
+	if n := f.replicas(); n != 1 {
+		t.Errorf("SetExposure changed the scale to %d", n)
+	}
+}
+
 func TestStatus(t *testing.T) {
 	s, f := testService()
 	ctx := context.Background()
@@ -932,6 +978,8 @@ func lifecycle(t *testing.T, s *Service, f *fakeAPI) {
 		func() error { return s.SetScale(ctx, "p1", testID, 2) },
 		func() error { return s.SetSuspended(ctx, "p1", testID, true) },
 		func() error { return s.SetSuspended(ctx, "p1", testID, false) },
+		func() error { return s.SetExposure(ctx, "p1", testID, &Exposure{RateLimit: "20/40"}) },
+		func() error { return s.SetExposure(ctx, "p1", testID, nil) },
 		func() error { _, err := s.Status(ctx, "p1", testID); return err },
 		func() error { _, err := s.ImageDigest(ctx, "p1", testID); return err },
 		func() error { _, err := s.List(ctx, "p1"); return err },
