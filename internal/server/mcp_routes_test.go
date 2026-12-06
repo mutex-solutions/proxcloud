@@ -184,9 +184,9 @@ func TestMCPResourceMetadataInBothForms(t *testing.T) {
 		t.Errorf("path form: %d %q %s\nwant the root form's: %s", withPath.Code, withPath.Header().Get("Content-Type"),
 			withPath.Body, root.Body)
 	}
-	// No other path under the name is opened by it.
-	if w := get("/.well-known/oauth-protected-resource/other"); w.Code != 401 {
-		t.Errorf("another path under the well-known name: %d, want 401", w.Code)
+	// No other path under the name is opened by it: no route serves one, so it answers 404.
+	if w := get("/.well-known/oauth-protected-resource/other"); w.Code != 404 {
+		t.Errorf("another path under the well-known name: %d, want 404", w.Code)
 	}
 }
 
