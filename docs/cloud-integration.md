@@ -1137,8 +1137,9 @@ killed, Proxmox stops answering) from leaving a server behind (`internal/cloud/p
   (`skipVM`), so it is not billed and not listed, and `ResolveVM`, which every tenant operation on a VM goes through
   (power, console, attach, a load balancer member), refuses it (`ErrBuilding`). The API answers that refusal with
   `409` `The server is still being created. Try again in a moment` and `Retry-After: 10`, so a caller tries again
-  instead of taking the server for gone, and a VM in another project's pool stays `404` `Server not found`. The
-  delete guards of networks and security groups still see it: they read the pool, not the rows.
+  instead of taking the server for gone, and a VM in another project's pool stays `404` `Server not found`. A volume
+  extend keeps its own `409` `Cannot verify the volume's live server on its node`, with no `Retry-After`, for any
+  failure of that lookup (`internal/cloud/pve/volume.go`). The delete guards of networks and security groups still see it: they read the pool, not the rows.
 - **The node's name decides.** `ResolveVM` takes the pool and the node from `/cluster/resources` and the name from
   the node itself (`status/current`). Proxmox refreshes the name in that list only with its status broadcast, about
   every 10 seconds, while pool, lock and tags are current at once (read in Proxmox's source, not measured on a
