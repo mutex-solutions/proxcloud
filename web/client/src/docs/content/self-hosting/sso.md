@@ -166,6 +166,14 @@ Since Keycloak sits in front of everything, these are realm configuration, not P
 
 `keycloakConfigCli` re-applies its realm state on every install and upgrade. It never deletes identity providers (`IMPORT_MANAGED_IDENTITY_PROVIDER=no-delete`), so organization providers survive upgrades. Set `keycloakConfigCli.enabled: false` once you own the rest of the realm configuration by hand.
 
+## The look of Keycloak's pages
+
+Some sign-in steps stay on Keycloak's pages: typing a password, the one-time code, "this address already has an account", errors and expired links. They use the `proxcloud` login theme: Keycloak's own `keycloak.v2` pages with the console's colours, logo and title on top. The theme copies no page template, so a Keycloak upgrade brings its pages, and the fixes in them, unchanged.
+
+The chart, the Docker Compose install and the installer mount the theme into the bundled Keycloak, and `keycloakConfigCli` selects it on the realms it writes, again at every install and upgrade. If you set your own `keycloakx.extraVolumes` or `extraVolumeMounts`, keep the theme's entries from the chart's `values.yaml`.
+
+With your own Keycloak, copy `deploy/charts/proxcloud/files/keycloak-theme/proxcloud` to `/opt/keycloak/themes/proxcloud` and choose `proxcloud` as the realm's login theme (Realm settings, Themes).
+
 ## Using an external IdP instead
 
 Set `keycloakx.enabled: false`, fill in `auth.main.issuer` and `auth.admin.issuer`, and create the clients yourself (see [How Identity Works](/docs/concepts/identity) for the exact client requirements). With another OIDC provider in `auth.main`, leave `auth.sso.enabled` off: per-organization SSO needs the Keycloak Admin API.

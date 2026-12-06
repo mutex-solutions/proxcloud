@@ -1,0 +1,68 @@
+{
+  "realm": "clients",
+  "enabled": true,
+  "loginTheme": "proxcloud",
+  "registrationAllowed": true,
+  "registrationEmailAsUsername": true,
+  "loginWithEmailAllowed": true,
+  "resetPasswordAllowed": true,
+  "clients": [
+    {
+      "clientId": "console",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://localhost:8091/*"],
+      "baseUrl": "http://localhost:8091/"
+    }
+  ],
+  "identityProviders": [
+    {
+      "alias": "upstream",
+      "displayName": "Upstream",
+      "providerId": "oidc",
+      "enabled": true,
+      "trustEmail": false,
+      "firstBrokerLoginFlowAlias": "first broker login",
+      "config": {
+        "clientId": "broker",
+        "clientSecret": "broker-secret",
+        "clientAuthMethod": "client_secret_post",
+        "authorizationUrl": "http://localhost:8091/realms/upstream/protocol/openid-connect/auth",
+        "tokenUrl": "http://localhost:8080/realms/upstream/protocol/openid-connect/token",
+        "defaultScope": "openid email profile",
+        "validateSignature": "false",
+        "syncMode": "IMPORT"
+      }
+    }
+  ],
+  "users": [
+    {
+      "username": "pat@example.com",
+      "email": "pat@example.com",
+      "emailVerified": true,
+      "firstName": "Pat",
+      "lastName": "Example",
+      "enabled": true,
+      "credentials": [{"type": "password", "value": "pat-password", "temporary": false}]
+    },
+    {
+      "username": "otp@example.com",
+      "email": "otp@example.com",
+      "emailVerified": true,
+      "firstName": "Otto",
+      "lastName": "Example",
+      "enabled": true,
+      "credentials": [
+        {"type": "password", "value": "otp-password", "temporary": false},
+        {
+          "type": "otp",
+          "userLabel": "phone",
+          "secretData": "{\"value\":\"JBSWY3DPEHPK3PXPJBSW\"}",
+          "credentialData": "{\"subType\":\"totp\",\"digits\":6,\"counter\":0,\"period\":30,\"algorithm\":\"HmacSHA1\"}"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+### Upgrade notes
+
+- **The bundled Keycloak gets the `proxcloud` login theme.** With the chart's Keycloak (`keycloakx.enabled`), the
+  Docker Compose install and the installer, the realm job sets the login theme of the realms it writes to `proxcloud`
+  at every install and upgrade: a login theme chosen there by hand is replaced. An external Keycloak is not touched; to
+  use the theme there, copy `deploy/charts/proxcloud/files/keycloak-theme/proxcloud` to `/opt/keycloak/themes/` and
+  choose it. A chart install that sets its own `keycloakx.extraVolumes` or `extraVolumeMounts` keeps the theme's
+  entries from the chart's `values.yaml`, or Keycloak falls back to its own look.
+
+### Added
+
+- **Sign-in: Keycloak's remaining pages in the console's look** (#PR, `deploy/charts/proxcloud/files/keycloak-theme/`,
+  `templates/keycloak/theme-configmap.yaml`, `templates/keycloak/config-cli.yaml`, `values.yaml`,
+  `deploy/compose/compose.yaml`, `deploy/compose/keycloak-config/`, `web/client/e2e-keycloak/`). The password,
+  one-time code, "this address already has an account", error and expired pages use a `proxcloud` theme: Keycloak's
+  `keycloak.v2` pages with one stylesheet, the logo and the title, in the light and dark schemes. No page template is
+  copied, so a Keycloak upgrade brings its pages, and the fixes in them, unchanged. `npm run test:keycloak-theme` in
+  `web/client` checks the five pages on Keycloak 26.8.2 and keeps their screenshots.
