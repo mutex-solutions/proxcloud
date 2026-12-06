@@ -1,13 +1,13 @@
 ### Upgrade notes
 
 - **Invitations: a project invitation the operator console sent in the 24 hours before the upgrade cannot be accepted**
-  (#PRNUM). Such an invitation carries no mark of the operator, so its acceptance checks the right of the stored
+  (#731). Such an invitation carries no mark of the operator, so its acceptance checks the right of the stored
   sender, which it never had: send it again from the operator console. A token of the operator realm on a customer
   route now answers `403` instead of making or reading a customer row.
 
 ### Security
 
-- **Invitations bind to the proven address that accepts them** (#PRNUM, `internal/platform/user/user.go`,
+- **Invitations bind to the proven address that accepts them** (#731, `internal/platform/user/user.go`,
   `internal/platform/org/invite.go`, `internal/platform/projectinvite/projectinvite.go`,
   `internal/platform/sso/service.go`). Organization and project invitations now follow one rule: the token finds the
   invitation, and only an account whose proven address is the invited one may see, accept or decline it. Both

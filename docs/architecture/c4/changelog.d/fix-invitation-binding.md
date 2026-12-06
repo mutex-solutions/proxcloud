@@ -1,4 +1,4 @@
-## 2026-12-06: PR #PRNUM an invitation binds to the proven address that accepts it
+## 2026-12-06: PR #731 an invitation binds to the proven address that accepts it
 
 **What changed**
 - User (component): rows only for tokens of the customer realm's issuer (`SetCustomerIssuer`); an operator token
