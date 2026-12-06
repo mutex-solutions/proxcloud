@@ -18,7 +18,7 @@ The link alone does not let anyone into the project. Accepting needs an account 
 
 The address is compared as you typed it, except for upper and lower case of plain letters: `Kate@Example.com` reaches `kate@example.com`, but `k.ate@example.com` or `kate+work@example.com` is another address, and so is any address that only looks the same. Someone signed in with another address who opens the link is told, with the invited address partly hidden (`k***@example.com`), to sign in with that one.
 
-If the person is already part of your organization, skip the email round-trip: use **Add member** to attach an existing organization member straight to the current project. Pick the member, assign a role, and click **Add to project**.
+If the person is already part of your organization, skip the email round-trip: use **Add to project** to attach an existing organization member straight to the current project. Pick the member, assign a role, and click **Add to project**.
 
 ## Inviting someone to the organization
 
@@ -37,8 +37,6 @@ The invitation email, or the link you copied, is a deep link into the portal (`/
 3. Accepting makes them a member and drops them straight into the project. Declining throws the invitation away. Accepting joins the project and its organization together: if the project cannot take them (it is suspended), they join neither.
 
 ![Current invitation screen with a synthetic project invitation and Accept invite / Decline controls](/docs-img/join-project-accept.png)
-
-*Illustration: current console UI with a synthetic invitation; no real invitation was accepted or declined.*
 
 ## Roles and permissions
 

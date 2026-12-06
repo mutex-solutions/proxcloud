@@ -2,7 +2,7 @@
 
 This reference covers the console's **session-authenticated project template API**, under the configured ProxCloud API prefix (normally `/api/v1`). The [Sandboxes guide](/docs/guides/sandboxes) describes the controls; [E2B API](/docs/api/e2b) describes external SDK/CLI use.
 
-Every route below, **including GET**, requires a signed-in session and project cloud-resource management permission (`ProjectCloudResourceManage`). The project in the URL is authoritative; headers, body fields and template IDs do not select a different project. No browser-side API-key minting or storage is required.
+Every route below, **including GET**, requires a signed-in session and project cloud-resource management permission (`project:cloud_resource:manage`). The project in the URL is authoritative; headers, body fields and template IDs do not select a different project. No browser-side API-key minting or storage is required.
 
 ```text
 /project/{pid}/sandbox-templates
@@ -50,11 +50,11 @@ Values are examples, not fixed platform limits. The console uses location defaul
 
 `user`, `workdir`, `startCmd` and `readyCmd` are optional. A private source may supply `registry: {username, password}` when allowed by the operator. Runtime memory is expressed in MiB (`memoryMB`); the console uses whole GiB and sends `GiB × 1024`.
 
-The reference must be a supported immutable manifest digest from an operator-approved origin and exact repository; the example is not permission to import that host. The backend can substitute `{project}` in configured repository policies and defaults to disallowing anonymous import. The UI validates only generic immutable OCI syntax, never a hardcoded trust namespace.
+The reference must be a supported immutable manifest digest from an operator-approved origin and exact repository; the example is not permission to import that host. The backend can substitute `{project}` in configured repository policies and defaults to disallowing anonymous import.
 
-An accepted request returns **202** with `{templateID, buildID, status, aliases?, reused?}`. Poll the project's template list/build logs. Import may finish after its dialog is closed; the frontend invalidates the **captured project's** list without changing a newer dialog. Do not reuse the immutable primary name to change runtime settings.
+An accepted request returns **202** with `{templateID, buildID, status, aliases?, reused?}`. Poll the project's template list/build logs. Import may finish after its dialog is closed; the list of the project you imported into is refreshed then. Do not reuse the immutable primary name to change runtime settings.
 
-Registry credentials are ephemeral request data. They must not appear in DTOs, upload/fetch tokens, provenance/internal worker identifiers, logs, errors, notifications or browser/query/mutation caches.
+Registry credentials are used for this request only. They are not stored and do not appear in responses, logs, errors or notifications.
 
 ## Aliases
 
@@ -88,7 +88,7 @@ The server resolves this project's ready base artifact and creates a **new templ
 
 **GET `/{templateID}/builds/{buildID}/logs?logsOffset=0`** returns `status`, optional `reason` and `step`, `logs`, optional `buildResources`, `diagnostics` and `nextLogsOffset`. The offset must be non-negative. Use the returned cursor for incremental API consumers; the console refreshes the bounded retained output from offset zero.
 
-Safe diagnostics include phase state/reason/message, resource budgets, exit code/signal, warnings, archive timestamps, truncation, unavailable-output markers and a final failure tail. DTOs must not expose upload/fetch credentials, import credentials, internal worker IDs or provenance. Output is plain React text with ANSI/OSC controls stripped, not HTML.
+Safe diagnostics include phase state/reason/message, resource budgets, exit code/signal, warnings, archive timestamps, truncation, unavailable-output markers and a final failure tail. Responses never contain upload or import credentials. Output is plain text with ANSI/OSC controls stripped, not HTML.
 
 The expanded panel polls active work and unfinished final-log capture; collapsing it stops polling. Older records and imported images can have no detailed archive. A failed latest build does not erase an older ready artifact.
 
@@ -100,9 +100,9 @@ There is **no build-cancel endpoint**. The Cancel buttons close dialogs only, an
 
 ## Existing runtime cloud API
 
-Managed saved lifecycle is currently held: pause/resume/paused CONNECT/wake/fork and AutoPause/AutoResume promises return a fixed 403 before lifecycle effects (a location that stores no snapshots answers 400 for `autoPause` first). The native paused list exposes `resumeAvailable:false` and a fixed `resumeUnavailableReason`, never raw saved CRs or tokens. Explicit discard retains its existing active-lease/uncertainty fences; refusal does not rearm the original source deadline. Capture/export remains separate (`snapshotCaptureEnabled`).
+Pause, resume, paused CONNECT/wake, fork and AutoPause/AutoResume are not offered: they return a fixed 403 and change nothing (a location that stores no snapshots answers 400 for `autoPause` first). The paused list shows `resumeAvailable:false` and a fixed `resumeUnavailableReason`. Capture/export remains separate (`snapshotCaptureEnabled`).
 
-Runtime sandboxes remain ordinary `SANDBOX` cloud resources under `/project/{pid}`. Existing resource listing, creation, cloud deletion and action requests (`EXEC`, `GET_LOGS`, `SET_TIMEOUT`, `SET_NETWORK`) retain their own location, E2B, GPU and egress guards. Template controls do not replace or relax those gates. Use your deployment's API reference for the wider cloud-resource API and the [E2B API](/docs/api/e2b) for SDK access tokens and lifecycle operations.
+Runtime sandboxes remain ordinary `SANDBOX` cloud resources under `/project/{pid}`. Existing resource listing, creation, cloud deletion and action requests (`EXEC`, `GET_LOGS`, `SET_TIMEOUT`, `SET_NETWORK`) retain their own location, E2B, GPU and egress guards. Template controls do not replace or relax those gates. Use the [E2B API](/docs/api/e2b) for SDK access tokens and lifecycle operations.
 
 ### Outbound rules
 

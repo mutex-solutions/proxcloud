@@ -1,14 +1,12 @@
 # Installing on Kubernetes
 
-The ProxCloud Helm chart deploys the API, customer portal and admin console, with PostgreSQL and optional Keycloak integration. Native billing uses bounded durable workers on PostgreSQL primary; **RabbitMQ is not required**. The default PostgreSQL `Cluster` needs an existing CloudNativePG operator unless you explicitly bundle the operator or choose another PostgreSQL mode.
-
-Source checkout defaults target a planned broker-free app/chart version. Before using an OCI install command, confirm that the exact chart and matching images are published. Until then, build from a compatible checkout and set matching image tags; an unversioned registry command is not a verified release-install path.
+The ProxCloud Helm chart deploys the API, customer portal and admin console, with PostgreSQL and optional Keycloak integration. The default PostgreSQL `Cluster` needs an existing CloudNativePG operator unless you explicitly bundle the operator or choose another PostgreSQL mode.
 
 ## Prerequisites
 
 - A working Kubernetes cluster with a default StorageClass.
-- The [CloudNativePG](https://cloudnative-pg.io) operator for the default PostgreSQL mode. Alternatively, set `cnpg.installOperator: true`, use the development PostgreSQL subchart (`-f deploy/charts/proxcloud/values-dev.yaml` with its insecure secrets replaced), or point at an external writable primary (below). No RabbitMQ operator is needed for a fresh current install.
-- Prefer a maintained Gateway API controller such as NGINX Gateway Fabric, with application Gateway/HTTPRoute resources and listener TLS certificates. Do not install retired ingress-nginx for a new cluster. Existing classic Ingress deployments need an explicit, separately tested migration; installing a Gateway API controller does not convert them.
+- The [CloudNativePG](https://cloudnative-pg.io) operator for the default PostgreSQL mode. Alternatively, set `cnpg.installOperator: true`, use the development PostgreSQL subchart (`-f deploy/charts/proxcloud/values-dev.yaml` with its insecure secrets replaced), or point at an external writable primary (below).
+- An ingress controller, or a Gateway API controller such as NGINX Gateway Fabric (see Exposing via Gateway API below). The community ingress-nginx is retired: for production, pick a maintained controller.
 - DNS names for the portal, the API and the admin console (e.g. `cloud.example.com`, `api.cloud.example.com`, `admin.cloud.example.com`) pointed at your ingress.
 - Helm 3.8+.
 
@@ -26,7 +24,6 @@ Bundled dependencies, each swappable for an external instance:
 | Dependency | Toggle | External counterpart |
 |------------|--------|----------------------|
 | PostgreSQL | `cnpg.enabled` (default: a CloudNativePG `Cluster`), or `postgresql.enabled` (bitnami subchart) | `externalPostgresql.*`, with both off |
-| Legacy RabbitMQ | `rabbitmqCluster.enabled` and `rabbitmq.enabled` default **off**; migration retention only | No API broker connection; deprecated `externalRabbitmq.*` is unused |
 | Keycloak | `keycloakx.enabled` (off by default) | any external IdP via `auth.*.issuer` (see [How Identity Works](/docs/concepts/identity)) |
 
 The application state lives in one PostgreSQL database (`proxcloud`), one document-per-aggregate in a `jsonb` column. The bundled PostgreSQL (the CloudNativePG cluster, or the subchart) creates the `proxcloud` role and database on first boot, named by `postgresql.auth.*`; set `postgresql.auth.password` (the chart ships no default).
@@ -160,7 +157,7 @@ kubectl -n proxcloud get secret proxcloud-api \
   -o jsonpath='{.data.encryption-key}' | base64 -d
 ```
 
-Lose this value and encrypted data cannot be recovered — see [Backup and Recovery](/docs/self-hosting/backup). To supply your own secret instead of the chart-managed one, set `api.existingSecret` to a Secret carrying `db-url` and `encryption-key`, optional history-only `db-read-url`, and `sso-client-secret` when organization SSO is enabled. No broker credential is required.
+Lose this value and encrypted data cannot be recovered — see [Backup and Recovery](/docs/self-hosting/backup). To supply your own secret instead of the chart-managed one, set `api.existingSecret` to a Secret carrying `db-url` and `encryption-key`, optional history-only `db-read-url`, and `sso-client-secret` when organization SSO is enabled.
 
 ## Pointing at external dependencies
 
@@ -184,7 +181,7 @@ externalPostgresql:
   # secretKey: db-url
 ```
 
-Do not configure an external broker for the current API; legacy broker settings are accepted only for compatibility/retention and do not deliver work. For identity, point `auth.*.issuer` at your IdP — see [How Identity Works](/docs/concepts/identity).
+For identity, point `auth.*.issuer` at your IdP — see [How Identity Works](/docs/concepts/identity).
 
 ## Scaling for production
 
@@ -206,16 +203,18 @@ Scale each workload manually with `api.replicas` / `ui.replicas` / `admin.replic
 1. Save the `<release>-api` encryption key offline (as above).
 2. Open `https://admin.cloud.example.com/` and sign in with an admin-realm account.
 
-3. Add your Proxmox VE cluster(s) and API token in the admin console. Resource state uses PVE polling, not an event feed; turn on `api.jobs.schedulerEnabled` deliberately after validating pricing and integrations. It defaults false. Durable workers always finish existing jobs even while the scheduler is off.
-4. If you enable per-organization SSO, restrict Keycloak's egress first: tenants choose URLs Keycloak will call. See [Required: Keycloak egress policy](/docs/self-hosting/sso#required-keycloak-egress-policy).
+3. Add your Proxmox VE cluster(s) and API token in the admin console. Resource state comes from polling Proxmox VE; turn on `api.jobs.schedulerEnabled` deliberately after validating pricing and integrations. It defaults false. Durable workers always finish existing jobs even while the scheduler is off.
+4. If you enable per-organization SSO, restrict Keycloak's egress first: tenants choose URLs Keycloak will call. See "Required: Keycloak egress policy" in [Single Sign-On](/docs/self-hosting/sso).
 
 ## Upgrading
 
-Pin the new chart and matching image version, back up primary PostgreSQL and the encryption key, and rehearse the upgrade first. If the old deployment used RabbitMQ, **do not just disable/delete the broker**: stop producers/consumers, drain or reconcile ready and unacknowledged work, retain the old volumes and record migration evidence before broker-free cutover. Current workers do not import old queue messages.
+Pin the new chart and matching image version, back up primary PostgreSQL and the encryption key, and rehearse the upgrade first.
 
 ```sh
 helm -n proxcloud upgrade proxcloud oci://ghcr.io/mutex-solutions/charts/proxcloud \
   --version <published-chart-version> -f values.yaml
 ```
+
+On v0.14.1 the chart refuses to upgrade an existing release unless you add `--set jobsMigration.mode=cutover,jobsMigration.producersStopped=true,jobsMigration.consumersStopped=true,jobsMigration.drainedOrReconciled=true,jobsMigration.retentionPrepared=true,jobsMigration.evidence=no-broker` to the command above.
 
 The scheduler flag is not an emergency queue stop: workers on the writable primary continue accepted jobs. Follow the release's migration and rollback notes rather than assuming a downgrade can undo already-committed financial work.

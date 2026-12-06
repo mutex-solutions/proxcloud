@@ -484,12 +484,27 @@ start. A row that does not decrypt, because the key changed, fails authenticatio
 
 ## RFC 9728 discovery (MCP OAuth)
 
-An unauthenticated `/mcp` request returns:
+A `/mcp` request without a credential returns:
 
 ```
 401 Unauthorized
 WWW-Authenticate: Bearer resource_metadata="<api-base-url>/.well-known/oauth-protected-resource"
 ```
+
+A request that sends a credential the server refuses gets `401` with
+`WWW-Authenticate: Bearer` and the reason in the error body
+(`{"errors":{"code":401,"message":"..."}}`), and no `resource_metadata`: a sign-in
+does not mend a wrong key, and a client that followed the pointer would open a
+browser instead of showing the reason. The gate sees only the credential's shape
+(`Enforce` makes a refused one anonymous), so there are three reasons: a key
+(a `Bearer` value that starts with `pk`, so a mistyped key counts) that is
+mistyped, deleted, expired, of another site, a read-scope personal access token,
+refused by an organization's sign-in rules, or not checkable yet (the main realm
+is not discovered in the first seconds after a restart); a token that has
+expired, is of another site or realm, is refused by an organization's sign-in
+rules or cannot be checked yet; a credential outside `Authorization: Bearer`
+(another scheme, or a key in another header). A refused credential never reaches
+a toolset.
 
 That metadata document (served publicly, also at
 `/.well-known/oauth-protected-resource/mcp`, where a client that builds the URL

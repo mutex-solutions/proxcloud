@@ -1773,7 +1773,7 @@ resource of one type" under [Route groups](#route-groups)).
 | Status | Meaning |
 |--------|---------|
 | `400` | Bad request — malformed body, invalid query param, or a rejected argument. |
-| `401` | Not authenticated — missing/invalid token (empty body, `WWW-Authenticate: Bearer`). |
+| `401` | Not authenticated — missing/invalid token (empty body, `WWW-Authenticate: Bearer`). On `/mcp` a refused credential gets the reason in `errors.message`, and only a request without one gets the RFC 9728 challenge ([auth.md](auth.md#rfc-9728-discovery-mcp-oauth)). |
 | `403` | Authenticated but not authorized — e.g. wrong realm at the Admin API gate, or an MCP principal whose realm has no toolset. |
 | `404` | Resource not found. Also the answer, with or without a credential, for a path no route serves under any method (`not_found`); a path a route serves answers `401` without a credential, whatever the method. |
 | `409` | Conflict — e.g. creating a resource that already exists, or a project `/init` cannot bring up. An operation on a server of the caller's project that is still being built answers `409` with the message `The server is still being created. Try again in a moment` and `Retry-After: 10`: send the same request again after that many seconds, and again while the answer stays this one (a build can take minutes). A server in another project, and an unknown resource id, answer `404` as before. |
