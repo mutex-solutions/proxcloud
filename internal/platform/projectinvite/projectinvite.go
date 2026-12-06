@@ -400,7 +400,8 @@ func (h *Handler) InviteToProject(ctx context.Context, u *user.User, email, proj
 
 // createInvite stores the invite, hands its mail to the outbox or the notifier, and audits it. It
 // returns the stored document. invitedBy is who may list and revoke it besides a project admin;
-// byOperator marks an invitation from the operator console.
+// byOperator marks an invitation from the operator console, which records no sender: the console
+// passes the invitee as u.
 func (h *Handler) createInvite(ctx context.Context, u *user.User, email, projectID string, byOperator bool) (pgdoc.M, error) {
 	if err := pgdoc.RejectInheritedTransaction(ctx); err != nil {
 		return nil, err
@@ -429,10 +430,11 @@ func (h *Handler) createInvite(ctx context.Context, u *user.User, email, project
 		"token":        token,
 		"expiresAt":    time.Now().UTC().Add(24 * time.Hour),
 		"deliveryMode": "legacy",
-		"invitedBy":    u.Sub,
 	}
 	if byOperator {
 		doc["invitedByOperator"] = true
+	} else {
+		doc["invitedBy"] = u.Sub
 	}
 	inviteID, err := h.repo.Create(ctx, doc)
 	if err != nil {
@@ -550,8 +552,11 @@ func (h *Handler) accept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Audit ACCEPT_INVITE on PROJECT_INVITE (project context, invite id, project name); the actor is the caller's sub.
-	h.auditInvite(u, audit.ActionAcceptInvite, inviteDocID(inv), projectID, proj.Name,
-		map[string]any{"signInMethod": method, "invitedBy": by})
+	meta := map[string]any{"signInMethod": method}
+	if by != "" {
+		meta["invitedBy"] = by
+	}
+	h.auditInvite(u, audit.ActionAcceptInvite, inviteDocID(inv), projectID, proj.Name, meta)
 	httpx.Accepted(w)
 }
 

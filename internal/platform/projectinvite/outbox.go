@@ -63,9 +63,11 @@ func (h *Handler) createDurableInvite(ctx context.Context, email, invitedBy stri
 			return err
 		}
 		expiry := now.Add(24 * time.Hour)
-		doc = pgdoc.M{"_id": id, "email": email, "projectId": proj.ID, "token": token, "date": now, "expiresAt": expiry, "invitedBy": invitedBy}
+		doc = pgdoc.M{"_id": id, "email": email, "projectId": proj.ID, "token": token, "date": now, "expiresAt": expiry}
 		if byOperator {
 			doc["invitedByOperator"] = true
+		} else {
+			doc["invitedBy"] = invitedBy
 		}
 		if _, err = h.repo.invites.InsertOne(tc, doc); err != nil {
 			return errors.New("project invite persistence failed")

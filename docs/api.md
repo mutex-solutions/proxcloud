@@ -553,7 +553,7 @@ member before they accept, so the member list shows only people who did. A membe
 by accepting an invitation of either kind carries `joined` in `GET /organizations/{id}/members`:
 `invitation` (`organization` or `project`), `method` (how the account signed in to accept: a
 provider's alias, `local` for its password, `token` for a personal access token), `invitedBy`
-(the sender's `sub`) and `at`. The operator
+(the sender's `sub`, absent for an invitation of the operator console) and `at`. The operator
 console (`POST /api/v1/admin/organizations/{id}/member`) and the Admin API still add an
 account directly.
 

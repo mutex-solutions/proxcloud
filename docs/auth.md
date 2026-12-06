@@ -280,7 +280,8 @@ bounded by the SSO rule below.
   (`enforceSso`) `organization:manage_members` for an address outside its verified domains,
   the rule that also applies when it is sent. Without that right a project owner cannot bring
   an employee's private address into such an organization. An invitation from the operator
-  console (`invitedByOperator`) is the operator's and is not checked again.
+  console (`invitedByOperator`) is the operator's: it records no sender (no `invitedBy` on the
+  invitation, the membership or the audit event) and is not checked again.
 - Accepting a project invitation adds the organization membership and the project membership
   in one transaction: a project that refuses the join (suspended) leaves no organization
   membership behind.

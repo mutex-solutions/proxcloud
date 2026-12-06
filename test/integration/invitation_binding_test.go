@@ -100,6 +100,28 @@ func TestInvitationBindsToTheProvenAddress(t *testing.T) {
 		}
 	})
 
+	t.Run("an operator-console invitation records no sender", func(t *testing.T) {
+		// The console passes the invitee as the user (admin user-create, project manager).
+		f.person("rita")
+		rita := &user.User{Sub: "rita", Email: "rita@example.invalid"}
+		if err := f.invites.InviteToProject(ctx, rita, rita.Email, p.ID); err != nil {
+			t.Fatal(err)
+		}
+		code, out := f.do("rita", http.MethodGet, "/project-invites/mine", "")
+		var env struct {
+			Data []struct {
+				Token string `json:"token"`
+			} `json:"data"`
+		}
+		if code != http.StatusOK || json.Unmarshal([]byte(out), &env) != nil || len(env.Data) != 1 {
+			t.Fatalf("mine: %d %s", code, out)
+		}
+		f.want("rita", http.MethodPost, "/project-invites/accept/"+env.Data[0].Token, "", http.StatusAccepted)
+		if j := f.joinedOf("owner", o, "rita"); j == nil || j.Invitation != "project" || j.InvitedBy != "" {
+			t.Fatalf("rita joined %+v", j)
+		}
+	})
+
 	t.Run("an unproven account and the token of a claimed-only address are refused", func(t *testing.T) {
 		mustInsert(t, f.db, "users", user.User{Sub: "claimer", Email: "nora@example.invalid"})
 		orgToken, projToken := orgInvite("nora@example.invalid"), projectInvite("alice", "nora@example.invalid")

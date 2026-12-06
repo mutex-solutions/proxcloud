@@ -20,7 +20,8 @@
   the project membership together or neither: a suspended project used to leave the person in the organization
   only. In an organization that requires SSO a project invitation to an address outside its verified domains needs
   `organization:manage_members`, when it is sent and when it is accepted. The accept records how the account signed
-  in, in the audit event and on the new membership (`joined` in `GET /organizations/{id}/members`). User rows are made
+  in, in the audit event and on the new membership (`joined` in `GET /organizations/{id}/members`), with the sender (`invitedBy`) unless the
+  operator console sent it. User rows are made
   only for tokens of the customer realm: a token of the operator realm made a second customer row with a proven
   address. `docs/auth.md` ("Invitation binding"), `docs/api.md` and the guide "Teammates and Invitations" say so.
   Checked by unit and integration tests; not run on a lab.
