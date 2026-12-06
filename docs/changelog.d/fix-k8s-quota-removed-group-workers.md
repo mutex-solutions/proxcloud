@@ -1,6 +1,6 @@
 ### Fixed
 
-- **Kubernetes: a node group edit counts the workers a removed node group left behind as the project's** (#772, refs
+- **Kubernetes: a node group edit counts the workers a removed node group left behind as the project's** (#773, refs
   #721, refs #667, `internal/platform/project/cloud_kamaji_create.go`, `internal/cloud/kamaji/service.go`). Where the
   portal could not delete a removed group's MachineDeployment (a management cluster whose ClusterRole has no `delete` on
   them, or a delete that failed), the group's workers stay, and a node group edit took them for workers of the cluster

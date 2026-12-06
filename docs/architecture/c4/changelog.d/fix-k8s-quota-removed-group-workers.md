@@ -1,4 +1,4 @@
-## 2026-12-07: PR #772 a node group edit reads the cluster's MachineDeployments for its quota (refs #721)
+## 2026-12-07: PR #773 a node group edit reads the cluster's MachineDeployments for its quota (refs #721)
 
 **What changed:** no container or component. The quota of a node group edit (`kamajiEnforceQuota`,
 `internal/platform/project/cloud_kamaji_create.go`) lists the cluster's MachineDeployments on the management cluster
