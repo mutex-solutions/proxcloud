@@ -842,6 +842,10 @@ fails. The MachineDeployment of a node that an edit or an `UPGRADE` takes out of
 later, with no further request: at the next services sync or read of the cluster after the group has its `count` of
 ready workers on its other nodes. Until then the old workers stay and serve, with no time limit. A worker is a server
 of the project, and billed, until its VM is gone ([managed-k8s.md](managed-k8s.md#a-node-group-that-is-removed)).
+From v0.15.0 a `SET_NODE_GROUPS` under a quota also reads the cluster's MachineDeployments: the workers of a group
+that neither the cluster's row nor the request names count as the project's while the group's object stands, and
+the edit answers `503 Quota usage is temporarily unavailable` when the management cluster cannot be read
+([managed-k8s.md](managed-k8s.md#9-how-a-cluster-lands-on-proxmox), row Quota).
 From v0.15.0 the changes of one cluster (`UPGRADE`, `SET_NODE_GROUPS`, `SET_OIDC`, `SET_ADDONS`, `APPLY_PLATFORM_UPDATE`
 and the operator's) run one at a time: a change waits up to 30 s for another change of the same cluster, then answers
 `409 Another change of this cluster is running. Try again in a moment.` and changes nothing (the load balancer

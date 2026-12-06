@@ -765,6 +765,29 @@ func (s *Service) UnreadyReplicas(ctx context.Context, projectID, clusterID stri
 	return out, nil
 }
 
+// MachineDeployment is one node group object of a cluster as the API server has it now: <cluster>-<group>-<node>.
+type MachineDeployment struct {
+	Name, NodeGroup string
+	Deleting        bool
+}
+
+// MachineDeployments lists the node group objects of a cluster: those that carry its name and a node group label.
+func (s *Service) MachineDeployments(ctx context.Context, projectID, clusterID string) ([]MachineDeployment, error) {
+	mds, err := s.api.ListMachineDeployments(ctx, NamespaceFor(projectID), labelClusterName+"="+clusterID)
+	if err != nil {
+		return nil, err
+	}
+	var out []MachineDeployment
+	for _, md := range mds {
+		o := MachineDeployment{Name: digStr(md, "metadata", "name"), NodeGroup: digStr(md, "metadata", "labels", labelNodeGroup),
+			Deleting: dig(md, "metadata", "deletionTimestamp") != nil}
+		if o.Name != "" && o.NodeGroup != "" && digStr(md, "metadata", "labels", labelClusterName) == clusterID {
+			out = append(out, o)
+		}
+	}
+	return out, nil
+}
+
 // PruneMachineDeployments deletes the MachineDeployments of a cluster that its values no longer render, and returns
 // their names. Cluster API puts an owner reference (the Cluster) on every MachineDeployment, and ArgoCD does not prune
 // an owned object that left the manifests: a node group taken out of the values kept its workers until the cluster

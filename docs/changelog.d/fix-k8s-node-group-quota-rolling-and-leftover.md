@@ -22,6 +22,4 @@
   workers, and is refused if the project would end over a limit (for example after a limit was lowered, or after a
   server was created while the cluster's new workers were no servers yet): with a row of count 3 and 4 replicas, a group
   scaled to 5 since and a limit lowered to 3, an edit down to 4 answers 409, and passes once the row is refreshed; a
-  list of the project's clusters refreshes the row. Not changed: the workers a removed node group left behind still
-  count as the cluster's own while they exist. The server rows do not say which workers are leaving, and counting those
-  out would refuse an edit that changes nothing in the minutes after one node group took the place of another.
+  list of the project's clusters refreshes the row.
