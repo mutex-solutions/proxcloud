@@ -190,6 +190,98 @@ func TestMCPResourceMetadataInBothForms(t *testing.T) {
 	}
 }
 
+// TestMCPRefusedCredentialSaysWhy sends initialize through the real app router (Enforce, then the MCP gate) with
+// credentials the server refuses. Each gets 401 with a reason in the error body and no resource_metadata pointer, so
+// a client shows the reason instead of starting a sign-in, and none reaches a toolset. Only a request without a
+// credential gets the RFC 9728 challenge.
+func TestMCPRefusedCredentialSaysWhy(t *testing.T) {
+	const mainIssuer = "https://auth.example.com/realms/main"
+	readPK, fullPK, sk := "pk"+strings.Repeat("a", 32), "pk"+strings.Repeat("e", 32), "sk"+strings.Repeat("b", 40)
+	adminPK, adminSK := "pk"+strings.Repeat("c", 32), "sk"+strings.Repeat("d", 40)
+	hmacKeys := func(_ context.Context, id string) (string, bool) { return adminSK, id == adminPK }
+	authn := auth.New(slog.Default())
+	authn.SetRealms([]auth.Realm{{Name: "main", IssuerURI: mainIssuer}})
+	authn.SetHmacLookup(hmacKeys)
+	authn.SetClientKeyLookup(func(_ *http.Request, id string) (auth.ClientKey, bool) {
+		key := auth.ClientKey{Sub: "user-1", SecretHash: auth.HashClientKeySecret(sk)}
+		switch id {
+		case readPK:
+			key.Scope = auth.PATScopeRead
+		case fullPK:
+		default:
+			return auth.ClientKey{}, false
+		}
+		return key, true
+	})
+	router := appRouter(authn, mcp.New(slog.Default(), hmacKeys, mainIssuer, "https://auth.example.com/realms/admin",
+		"https://api.example.com"))
+	send := func(header, value string) *httptest.ResponseRecorder {
+		body := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18",` +
+			`"capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`
+		req := httptest.NewRequest("POST", "/mcp", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		if header != "" {
+			req.Header.Set(header, value)
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w
+	}
+
+	// The controls: the same personal access token with full scope, and the admin key, reach their toolsets.
+	if w := send("Authorization", "Bearer "+fullPK+"."+sk); w.Code != 200 || !strings.Contains(w.Body.String(), `"proxcloud"`) {
+		t.Fatalf("full-scope token: %d %s", w.Code, w.Body)
+	}
+	if w := send("Authorization", "Bearer "+adminPK+"."+adminSK); w.Code != 200 || !strings.Contains(w.Body.String(), "proxcloud-admin") {
+		t.Fatalf("admin key: %d %s", w.Code, w.Body)
+	}
+
+	// The words each kind of reason must hold.
+	key := []string{"key is not accepted", "another site", "read scope"}
+	token := []string{"token is not accepted", "expired", "another site"}
+	header := []string{"Authorization header", "Bearer"}
+	for _, c := range []struct {
+		name, header, value string
+		want                []string
+	}{
+		{"a read-scope token", "Authorization", "Bearer " + readPK + "." + sk, key},
+		{"another site's key", "Authorization", "Bearer pk" + strings.Repeat("f", 32) + ".sk" + strings.Repeat("0", 40), key},
+		{"a wrong secret of the admin key", "Authorization", "Bearer " + adminPK + "." + sk, key},
+		{"a token that does not verify", "Authorization", "Bearer eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln", token},
+		{"the key in another header", "X-Api-Key", adminPK + "." + adminSK, header},
+		{"the key without the Bearer scheme", "Authorization", "Token " + adminPK + "." + adminSK, header},
+		{"a scheme the endpoint does not take", "Authorization", "Basic dXNlcjpwYXNz", header},
+	} {
+		w := send(c.header, c.value)
+		var answer struct {
+			Errors struct {
+				Code    int
+				Message string
+			}
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil || w.Code != 401 || answer.Errors.Code != 401 {
+			t.Errorf("%s: %d %s, want 401 with an error body", c.name, w.Code, w.Body)
+			continue
+		}
+		if got := w.Header().Values("WWW-Authenticate"); !slices.Equal(got, []string{"Bearer"}) {
+			t.Errorf("%s: WWW-Authenticate = %q, want one plain Bearer (no resource_metadata)", c.name, got)
+		}
+		for _, word := range c.want {
+			if !strings.Contains(answer.Errors.Message, word) {
+				t.Errorf("%s: reason %q does not say %q", c.name, answer.Errors.Message, word)
+			}
+		}
+	}
+
+	// No credential: the challenge MCP clients start the OAuth flow from, as before.
+	w := send("", "")
+	if w.Code != 401 || w.Header().Get("WWW-Authenticate") !=
+		`Bearer resource_metadata="https://api.example.com/.well-known/oauth-protected-resource"` {
+		t.Errorf("no credential: %d %q", w.Code, w.Header().Get("WWW-Authenticate"))
+	}
+}
+
 // TestWritesTheLimitDoesNotCount walks the real app router: of all its routes for a mutating method, the write limit
 // leaves out the MCP endpoint and the resource list, and no other. The list is matched by the token gate's pattern
 // (auth.ReadOnlyPost), so a route added there for a read-only token leaves the limit too: this test then fails
