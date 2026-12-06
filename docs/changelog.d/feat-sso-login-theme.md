@@ -9,7 +9,7 @@
 
 ### Added
 
-- **Sign-in: Keycloak's remaining pages in the console's look** (#PR, `deploy/charts/proxcloud/files/keycloak-theme/`,
+- **Sign-in: Keycloak's remaining pages in the console's look** (#735, `deploy/charts/proxcloud/files/keycloak-theme/`,
   `templates/keycloak/theme-configmap.yaml`, `templates/keycloak/config-cli.yaml`, `values.yaml`,
   `deploy/compose/compose.yaml`, `deploy/compose/keycloak-config/`, `web/client/e2e-keycloak/`). The password,
   one-time code, "this address already has an account", error and expired pages use a `proxcloud` theme: Keycloak's
