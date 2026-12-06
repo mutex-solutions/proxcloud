@@ -73,7 +73,6 @@ func TestDbaasSpecFromData(t *testing.T) {
 	}
 }
 
-// A provider without a backup object store has no backups: the list is empty, and taking one is still refused.
 // TestDisplayNameBounded: the name of a database and of a cluster is a label, trimmed, at most 64 characters and
 // without control characters, as a volume's (#661, #667).
 func TestDisplayNameBounded(t *testing.T) {
@@ -88,9 +87,10 @@ func TestDisplayNameBounded(t *testing.T) {
 		return spec.DisplayName, err
 	}
 	for kind, create := range map[string]func(string) (string, error){"database": db, "cluster": cluster} {
-		for _, bad := range []string{"  ", strings.Repeat("x", 65), "a\nb"} {
-			if _, err := create(bad); err == nil {
-				t.Errorf("%s: name %q accepted", kind, bad)
+		bound := "The " + kind + " name must be at most 64 characters, without control characters"
+		for bad, want := range map[string]string{"  ": "name is required", strings.Repeat("x", 65): bound, "a\nb": bound} {
+			if _, err := create(bad); err == nil || err.Error() != want {
+				t.Errorf("%s: name %q = %v; want %q", kind, bad, err, want)
 			}
 		}
 		for in, want := range map[string]string{"MCP-Test-DB Bad Name": "MCP-Test-DB Bad Name", " orders ": "orders", strings.Repeat("é", 64): strings.Repeat("é", 64)} {
@@ -101,6 +101,7 @@ func TestDisplayNameBounded(t *testing.T) {
 	}
 }
 
+// A provider without a backup object store has no backups: the list is empty, and taking one is still refused.
 func TestDbaasListBackupsWithoutStore(t *testing.T) {
 	h, a, p, es, cr := readInvariantFixture(dbaas.EnginePostgreSQL, 1, false)
 	w := callReadInvariantAction(t, h, p, es, cr, "LIST_BACKUPS", map[string]any{})
