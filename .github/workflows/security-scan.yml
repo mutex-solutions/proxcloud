@@ -13,8 +13,9 @@ name: security-scan
 # scan, and passes over a skipped one only when `changes` succeeded and said its inputs are unchanged.
 # The daily run is what finds a new CVE in a target that no pull request touches. A full scan of main
 # that fails blocks no pull request and no tag: job full-scan-issue opens (or comments on) one issue.
-# A release line (release/vX.Y) is scanned as main is, on its pull requests and its pushes; its full scan is
-# started by hand (GitHub runs a schedule on the default branch only), and a failed one has its own issue.
+# A release line (release/vX.Y) is scanned as main is, on its pull requests and its pushes. GitHub runs a schedule on
+# the default branch only, so the daily run of main starts the same workflow on the newest release line (job
+# scan-release-line, after main's scan); it can be started by hand too, and a failed one has its own issue.
 # A merge queue run (merge_group) scans what its group's changes can affect, as a pull request does; it
 # opens no issue (full-scan-issue needs main or a release line) and writes no comment (pull_request only).
 on:
@@ -25,7 +26,7 @@ on:
   push:
     branches: [main, "release/**"]
   schedule:
-    - cron: "23 2 * * *" # daily, main, everything, with a fresh vulnerability database
+    - cron: "23 2 * * *" # daily, main, everything, with a fresh vulnerability database; then the newest release line
   workflow_dispatch:
 
 permissions:
@@ -409,6 +410,37 @@ jobs:
 
           Pull requests scan only the targets they change (docs/ci-release.md, \"What runs when\"), so this failure is on no pull request and blocks none. The job summary of \`security-gate\` in that run names the failed scan. Close this issue when a full scan of \`${GITHUB_REF_NAME}\` is green again; later failures are added here as comments."
           fi
+
+  # GitHub runs a schedule on the default branch only. The daily run of main starts the same workflow on the newest
+  # release line once main's scan has ended (the two full scans do not compete for runners). That run is a manual run
+  # of the line: it scans everything there with the line's own files, and when it fails, full-scan-issue opens the
+  # issue of the line.
+  scan-release-line:
+    name: scan-release-line
+    if: ${{ !cancelled() && github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
+    needs: security-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    # No checkout: this write-token job runs no file of the repository.
+    steps:
+      - name: Start the full scan of the newest release line
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          line="$(gh api --paginate "repos/${GH_REPO}/git/matching-refs/heads/release/v" --jq '.[].ref | ltrimstr("refs/heads/")' \
+            | { grep -E '^release/v[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1)"
+          if [ -z "$line" ]; then
+            echo "No release line: nothing to scan."
+            exit 0
+          fi
+          gh workflow run security-scan.yml --ref "$line"
+          echo "Started the full scan of \`${line}\` (security-scan.yml, a manual run on that branch)." >> "$GITHUB_STEP_SUMMARY"
 
   render-comment:
     name: security-summary

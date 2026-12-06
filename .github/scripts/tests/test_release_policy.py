@@ -994,7 +994,7 @@ class ReleaseContractTests(unittest.TestCase):
         for name in ("ghcr login", "Package + publish chart at the tag version"):
             later = next(s for s in publish if s.get("name") == name)
             self.assertLess(publish.index(chart_gate), publish.index(later))
-        self.assertIn("helm push", later["run"])
+        self.assertIn("bash .github/scripts/publish_chart.sh", later["run"])  # the push (test_ci_gates.py)
 
     def test_a_tag_waits_for_a_green_or_triaged_nightly(self):
         # docker.yml's bom-verify job (which every image build and the Release wait for) and helm.yml's chart

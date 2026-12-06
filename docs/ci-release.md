@@ -17,9 +17,9 @@ artifacts and later controlled PVE template canaries remain separate steps. Read
 | Workflow | Triggers | Effect / runner |
 |---|---|---|
 | `test.yml` | PRs targeting `main` (only the jobs the changed files can affect: [What runs when](#what-runs-when)); the merge queue (`merge_group`); pushes to `main`; nightly schedule, or the same nightly run started by hand (`workflow_dispatch`) | Hosted Go unit/integration tests, both SPA build/smoke tests, installer syntax/tests, credential-free Packer validation and offline image-pipeline tests, naming gates; required check `test-gate`. The nightly run loops every real-guest test 20 times ([The nightly run](#the-nightly-run)). Not triggered by release tags. |
-| `security-scan.yml` | PRs targeting `main` (only the scans the changed files can affect: [What runs when](#what-runs-when)); the merge queue (the same, for the group's changes); pushes to `main`; daily schedule; manual dispatch | Exact-head Trivy 0.76.2 scans of lockfiles, six local product images, eleven non-GPU template outputs, thirteen raw upstream bases (report-only) and a nondefault controlled-base prototype; required `security-gate` job and a PR summary comment. Nothing is pushed. Not triggered by release tags. |
+| `security-scan.yml` | PRs targeting `main` (only the scans the changed files can affect: [What runs when](#what-runs-when)); the merge queue (the same, for the group's changes); pushes to `main`; daily schedule, which then starts a manual run on the newest release branch; manual dispatch | Exact-head Trivy 0.76.2 scans of lockfiles, six local product images, eleven non-GPU template outputs, thirteen raw upstream bases (report-only) and a nondefault controlled-base prototype; required `security-gate` job and a PR summary comment. Nothing is pushed. Not triggered by release tags. |
 | `docker.yml` | PRs to `main`, the merge queue, `main` pushes, `v*` tags, manual dispatch | Job `bom-verify` runs first; on a tag it is the [platform BOM release gate](#platform-bom-verification-and-release-gate) and [the nightly gate](#the-nightly-run), and the builds wait for it. Required check `docker-gate`; a merge queue run builds like a PR and pushes nothing. PRs build, without pushing, those of the five images whose sources they change ([What runs when](#what-runs-when)). Image-relevant `main` pushes publish `dev-<7-char-sha>`; docs/chart-only changes can skip. Tags publish exact image tags, and after the Release the job `release-issues` comments on the issues it fixes ([What a release does to issues](#what-a-release-does-to-issues)); manual dispatch pushes `dev-<sha>` or `dev-<suffix>`. Every image is scanned with the gate of `security-scan.yml` before it is pushed ([the build cache](#the-build-cache-of-the-product-images)). Hosted runner. |
-| `helm.yml` | Chart-path PRs to `main`; app or managed-chart tags | PR lint/render only. App `v*` publishes `proxcloud`; `database-cluster-v*`, `proxmox-kamaji-cluster-v*`, `proxcloud-platform-v*` and `proxcloud-sandbox-v*` publish their independent charts. Hosted runner; no publication on ordinary merge. |
+| `helm.yml` | Chart-path PRs to `main`; app or managed-chart tags | PR lint/render only. App `v*` publishes `proxcloud`; `database-cluster-v*`, `proxmox-kamaji-cluster-v*`, `proxcloud-platform-v*` and `proxcloud-sandbox-v*` publish their independent charts. A chart version already published is skipped when its content is the same and fails the job when it differs. Hosted runner; no publication on ordinary merge. |
 | `charts-mirror.yml` | PRs to `main` that touch the mirror manifest, the BOM, the script or its tests; `charts-mirror-v*` tags | PR runs the script's tests and a dry run with a read-only token: every third-party chart of the BOM is fetched, verified against its pin and packaged, nothing is pushed. A tag on a commit of `main` pushes each chart version that [the chart mirror](#chart-mirror) definitely does not serve yet to `ghcr.io/mutex-solutions/charts-mirror`, does not push over a served version, and records the digests. That is a rule of the script, not of the registry; see [limits of the gate](#limits-of-the-gate). Hosted runner. |
 | `bom-verify.yml` | PRs to `main` that touch `deploy/platform/**` or the script; weekly schedule; manual dispatch | Compares every pin of the platform BOM, and of each [previous BOM](#previous-boms), with its registry by anonymous pull; on a release PR (the BOM's `release` is not `-dev`) with `--release`, the tag's gate before the tag. Never a required check (it has a `paths` filter). Read-only token, no secret, nothing is pushed. Hosted runner. |
 | `release-base.yml` | PRs targeting a release branch (`release/**`) only: opened, a new head, reopened, and `edited` (a change of the base, of the title or of the body) | Check `release-base-check`: `release_policy.py base`, with the full history, fails when the head holds commits of `main` that the release branch lacks. It is the check of job `base-check` of `test.yml`, under a name of its own and started by a change of the base too ([The base of a pull request into a release branch](#the-base-of-a-pull-request-into-a-release-branch)). Read-only token, no secret, nothing is pushed. Hosted runner. |
@@ -125,8 +125,8 @@ settings of [The merge flow](#the-merge-flow) are applied, the ruleset `require-
 requires `security-gate` alone. Each gate job runs on every pull request and merge queue run
 (`if: always()`), so its check is never left waiting, and `needs` every other job of its workflow
 except the ones that come after it and judge nothing of a change (`nightly-issue` and
-`forward-notice` of `test.yml`; `full-scan-issue` and the two comment jobs of `security-scan.yml`;
-`release-issues` of `docker.yml`). `.github/scripts/tests/test_ci_gates.py` (job `installer`) fails
+`forward-notice` of `test.yml`; `full-scan-issue`, `scan-release-line` and the two comment jobs
+of `security-scan.yml`; `release-issues` of `docker.yml`). `.github/scripts/tests/test_ci_gates.py` (job `installer`) fails
 when a job is missing from its gate's `needs`, and when `changes` has no output under a needed
 job's name (`-` as `_`) that the job's `if` reads, or the literal `'true'` for a job that always
 runs (`rebrand-gate`, `bom-verify`). A shard of a matrix is never a required check: the gate
@@ -255,6 +255,12 @@ database, so a new CVE in a sandbox template showed up on the next pull request 
 - `security-scan.yml` runs in full **every day at 02:23 UTC** on `main` (`schedule`) and on
   demand (`workflow_dispatch`). This run is the one that finds a new CVE in a target nobody
   touched.
+- GitHub runs a schedule on the default branch only, so the daily run of `main` starts the same
+  workflow on the newest release branch (`release/vX.Y`, by version) once `main`'s scan has
+  ended (job `scan-release-line`, the only job of `security-scan.yml` with `actions: write`; it
+  runs no repository file). That run is a manual run of the release branch: it scans everything
+  there with that branch's own files, and when it fails it opens the issue of that branch,
+  `security-scan: the full scan of release/vX.Y fails`. An ended release branch is not scanned.
 - a full scan of `main` (push, schedule or manual run) that fails opens the issue
   `security-scan: the full scan of main fails` with a link to the run, or adds a comment to it
   while it is open (job `full-scan-issue`, the only job of `security-scan.yml` with
@@ -580,8 +586,13 @@ platform cluster (the node deletion timeout of the control plane's and the node 
 `proxcloud-platform` `0.1.4` (deleting the MachineDeployment of a removed node group), all published from their own tags
 and pinned by digest in the platform BOM, need separate
 publication checks/tags; the app tag does not publish them or move existing
-provider pins or managed data. Re-publishing an already existing chart version is
-skipped; it does not replace old contents. See the
+provider pins or managed data. A published chart version is never replaced
+(`.github/scripts/publish_chart.sh`): when the version exists, the job compares the
+published chart with the one it packaged, file by file; the same content is skipped (a
+job run again), other content fails the job. A read of the registry that does not say
+"not found" (or GHCR's "denied" for a chart that has no package yet) fails the job too and
+pushes nothing: GHCR moves a tag on push, so a push after a misread would replace the
+version. See the
 [chart overview](../deploy/charts/README.md).
 
 `make image` / `make push` build/push **only the API**. `make deploy` sets only
@@ -597,7 +608,9 @@ credential or kubeconfig. GitHub supplies `GITHUB_TOKEN`; publish jobs request
 `packages: write`, and release creation requests `contents: write`. Three jobs request
 `issues: write` and nothing else to write: `nightly-issue` of `test.yml`, `full-scan-issue`
 of `security-scan.yml`, and `release-issues` of `docker.yml`, which runs after the Release
-of a tag ([What a release does to issues](#what-a-release-does-to-issues)). Keep the
+of a tag ([What a release does to issues](#what-a-release-does-to-issues)). One job requests
+`actions: write` and nothing else to write: `scan-release-line` of `security-scan.yml`, which
+starts the daily scan of the newest release branch. Keep the
 repository token default read-only and grant only necessary job permissions.
 Existing packages must grant the workflow repository access. A public repository
 does not automatically make every newly created GHCR package public: verify each
