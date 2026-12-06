@@ -1604,9 +1604,15 @@ func detachedVolumeName(volID string) string {
 
 // pveVolumeName reads the name a tenant gives a new volume; "" leaves the derived one (server name and slot).
 func pveVolumeName(data map[string]any) (string, *httpx.HTTPError) {
-	name := strings.TrimSpace(strAny(data["name"]))
+	return displayName(data["name"], "volume")
+}
+
+// displayName reads a name a tenant gives a resource for people (a volume, a database, a cluster): trimmed, at most 64
+// characters, no control characters (#661, #667). "" = none sent; what names the resource in the refusal.
+func displayName(v any, what string) (string, *httpx.HTTPError) {
+	name := strings.TrimSpace(strAny(v))
 	if utf8.RuneCountInString(name) > 64 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
-		return "", httpx.BadRequest("The volume name must be at most 64 characters, without control characters")
+		return "", httpx.BadRequest("The " + what + " name must be at most 64 characters, without control characters")
 	}
 	return name, nil
 }

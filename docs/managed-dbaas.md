@@ -191,9 +191,9 @@ sequenceDiagram
   there is no network id to send. `cpu`, `memoryGiB` and `storageGiB` are whole numbers from 1 up
   to the provider's limit, when it sets one; outside that the answer is `400`, for example
   `database: cpu must be a whole number, at least 1` (no limit) or `… from 1 to 16`. `restoreFrom` recovers another database of the project into
-  the new one (see Backups and restore). `name` is a free label for people: it must not be
-  empty, it is kept as sent, and it need not be unique, so a project can hold two databases
-  of one name. The identity is the resource `id` of the answer, which every action and the
+  the new one (see Backups and restore). `name` is a free label for people: it is trimmed, and
+  an empty one, one over 64 characters or one with a control character answers `400`; it need
+  not be unique, so a project can hold two databases of one name. The identity is the resource `id` of the answer, which every action and the
   delete take; `restoreFrom` names its source by that row's `externalId` (`pc-d-…`). Nothing
   looks a database up by its name.
 - **Sync** — `syncjob.syncDbaasService` (every 15 minutes, gated on the `database` toggle)

@@ -173,6 +173,10 @@ sequenceDiagram
   namespace: source = the pinned chart, full generated values inline,
   destination = namespace `pc-<projectId>`, project `proxcloud-k8s`, finalizer
   `resources-finalizer.argocd.argoproj.io`.
+- The cluster's `name` is a label for people, kept in the Application's annotation
+  `proxcloud.io/display-name`; every object is named after the generated id. A create
+  trims it, and an empty one, one over 64 characters or one with a control character
+  answers `400`.
 - **Ownership marker:** ProxCloud only lists, patches and deletes objects labeled
   `app.kubernetes.io/managed-by: proxcloud`. Anything else on the management
   cluster is invisible to it. Two deletes reach objects without the label, which
