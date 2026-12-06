@@ -7,15 +7,892 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-06
+
+The patch release after `v0.14.0`, and the first one made on a release branch, `release/v0.14`: fixes on top of 0.14.0,
+with no new feature, no removed route and no changed shape of a request or an answer (`docs/releases/v0.14.1.md` lists
+every answer of the API that differs from 0.14.0). It was prepared by the release candidate `v0.14.1-rc.1`, whose
+section below is kept and whose code a lab ran on 2026-12-05. Everything it held is in this section, and the code is
+that of `v0.14.1-rc.1`: `git diff v0.14.1-rc.1` over the product's files (everything but `docs`, this file,
+`deploy/platform/previous` and `internal/platformlife/testdata/previous`) shows the version lines of this release and
+the test lines that the kept BOM of `0.14.1-rc.1` needed (#723), and nothing else. The entries under Upgrade notes,
+Added, Changed, Fixed and Security were written when each change merged, before the lab rounds: where one says "not run
+on a lab" or "not verified on a lab", the lists below are the current state.
+
+- **Kubernetes node groups and the cluster read** (#671, #679, #686, #714), with the platform chart 0.1.4 and its pin
+  (#713): a removed node group loses its workers, a group moved to other Proxmox nodes keeps its old workers until the
+  new ones are ready, a read of one cluster follows the management cluster, and two node group edits shortly after each
+  other no longer pass the project's quota.
+- **Servers and volumes on Proxmox** (#694, #709, #677, #697): a server is usable right after its create, a server
+  created with `egressPolicy: deny` keeps its record when a sync runs while it is being built, a snapshot delete with a
+  name the server does not have answers `404`, and a write of volume rows made for one project stays in that project.
+- **The load balancer appliance's forward chain** ends with a drop rule (#718).
+- **Sign-in** (#682, #711): providers of the customer realm next to organization SSO, and a realm found again within
+  seconds after a restart.
+- **The MCP endpoint and the write limit** (#678, #712), sandboxes (#683), functions (#684), databases (#681) and the
+  billing texts (#685).
+- **The release branch itself**: its checks and tag gates (#700, #708, #716), its BOM (#702), its rules for contributors
+  (#699) and the comments a release leaves on issues (#705); the candidate (#722) and the change after its tag (#723).
+- **The audit of the lab rounds found no defect of the candidate.** It found that a volume row whose disk is gone stays,
+  and is billed, while its project's sync is held back by an unresolved seed record (in `v0.14.0` too), and that an
+  appliance's own unattended upgrades can restart its services (in `v0.14.0` too); both are under Known issues below.
+
+The platform BOM of this release is `0.14.1`. It pins what `0.14.1-rc.1` pins and differs from it in the `release` line
+alone. Against `0.14.0` one pin moves: the platform chart `proxcloud-platform`, 0.1.3 to 0.1.4 on `capi`, `capi-tenant`
+and `platform` (#713). No k3s, Kubernetes version, node image, other chart, Cluster API provider or clusterctl image
+moves. The release carries the BOMs of `0.8.0` to `0.14.1-rc.1` (thirty-three) for the platforms those builds installed.
+
+Upgrading from `v0.14.0`. From an older release, read the sections of `v0.14.0`, `v0.13.0`, `v0.12.0`, `v0.11.1`,
+`v0.11.0`, `v0.10.2` and `v0.10.1` as well: their steps still apply. The release notes (`docs/releases/v0.14.1.md`) give
+the steps in order, and the Upgrade notes below give each point in full.
+
+- **The platform run has four rows from `0.14.0`, `0.14.0-rc.1`, `0.13.0` and `0.13.0-rc.2`**, phrase `upgrade <name> to
+  0.14.1`, allowed, with no part, no seed backup, no machines row and no functions row: `release`, record only, and the
+  platform chart 0.1.3 to 0.1.4 on `capi`, `capi-tenant` and `platform`, whose one changed rule lets the portal's
+  account on the management cluster delete MachineDeployments. No machine is replaced and no pod of a tenant restarts.
+  From `0.14.1-rc.1` the run has one row, `release`, record only. On the lab the move from `0.14.0` to `0.14.1-rc.1`,
+  which has the same pins, had the four rows, refused nothing, replaced no machine and restarted no tenant pod.
+- **Until the platform upgrade has run, a removed node group still keeps its workers**, as in `v0.14.0`, and the API log
+  has a warning with the cluster's id each time. Nothing fails.
+- **Workers of node groups removed earlier go at the cluster's next change**, its first node group edit or upgrade once
+  the rule is there, and **old workers of a node group that was moved to other Proxmox nodes go at the first sync**, or
+  at a read of the cluster, once the group has its `count` of ready workers on its other nodes. Look at such clusters'
+  servers before the upgrade and before their next edit if a workload may still run on them.
+- **Every load balancer pair with a UDP listener gets its filter file again and reloads once**, the standby first. A
+  reload keeps the kernel's connection entries and the IPVS table, and a balancer without a UDP listener is given
+  nothing. `systemctl restart proxcloud-lvs` on an appliance empties its connection table, and its IPVS table too: that
+  appliance's balanced UDP flows wait for its first health check, about a second.
+- **Identity providers you added to the customer realm yourself are judged by new rules** (the first entry under Upgrade
+  notes): sign in once through each after the upgrade.
+- **A site with more than one project on one Proxmox provider looks once for volume rows that hold another project's
+  disk** ([docs/billing.md](docs/billing.md#volume-rows-that-hold-another-projects-disk-from-older-releases)).
+- **A server whose `deny` record was dropped before this release is not repaired.** It reads `egressPolicy: allow` while
+  its VM still has `policy_out DROP`: set it to `deny` again, or to `allow` to open it.
+- **Nothing else restarts.** The portal upgrade recreates the API, seed, web and admin containers; PostgreSQL, Keycloak
+  and Traefik go on running. On the lab the API was away for under 10 s. `compose.yaml` differs from that of `v0.14.0`
+  in comments alone, no realm file changed, and no tenant cluster, database or sandbox is touched. Upgrade when no
+  server is being created.
+- **From other BOMs** (`PlanFor`, on the release commit): from an older BOM that `v0.14.0` could be reached from
+  (`0.10.1` to `0.13.0-rc.1` and their candidates), the rows the section of 0.14.0 lists for it and the three rows of
+  the platform chart; from the nine BOMs on Kubernetes 1.35.10 a refusal, as by `v0.14.0`.
+- The app chart is `0.14.1` with appVersion `v0.14.1`, and `pc_versions.proxcloud` and `DEFAULT_VERSION` of
+  `proxcloud-up.sh` name `v0.14.1`. The installer's k3s and Kubernetes pins stay at 1.35.10.
+
+Verified on a lab. On 2026-12-05, on a lab of three Proxmox VE nodes with the Docker Compose portal and a
+managed-services platform. Every round ran on the code of `v0.14.1-rc.1`: first on CI's images of the commit the
+candidate was tagged on, then on the published `v0.14.1-rc.1` images. `v0.14.1` has the same product code; the final
+changes the release number, the stable pins and the docs.
+
+- **The upgrade from `v0.14.0`.** `proxcloud-up.sh upgrade` took its backup first and recreated only the API, seed, web
+  and admin containers. PostgreSQL, Keycloak and Traefik went on running, and the API was away for under 10 s. The
+  platform plan had the four rows of "Upgrade" and refused nothing; the run replaced no machine and restarted no tenant
+  pod. A server with a volume and a snapshot, a load balancer and a Kubernetes cluster made on `v0.14.0` were the same
+  afterwards.
+- **The published images.** Moving the portal from the candidate's development build to `v0.14.1-rc.1` ran the images
+  the registry serves, and the platform plan stayed at no change.
+- **The scheduler on a release build.** `proxcloud-up.sh install --scheduler` was accepted, and three hourly charges
+  ran.
+- **Node groups (#686, #713, #714, #671).** The workers of a group removed on `v0.14.0` went at the cluster's first edit
+  after the platform upgrade, and nothing of the kept group changed. Five removals in a row, two of them of groups whose
+  worker never got a VM, each removed only its own group. A group moved to other nodes kept its old objects until its
+  new worker was ready, then lost them with no request: once at the next services sync, once at the next read. A read of
+  one cluster showed each count change at once, by the API and by the MCP tool.
+- **The bill of a removed group (#686).** In a fresh project the removed worker's server and volume rows went within 11
+  s of the request. Its bill line stopped at that moment while the kept group's line went on, and every line stopped at
+  the cluster's delete.
+- **Servers right after their create (#694).** A snapshot list sent right after each of 20 creates answered `200` every
+  time, 12 of them while the Proxmox cluster list still showed the build name.
+- **Outbound deny (#709).** 25 servers created with `egressPolicy: deny` read `deny` and kept their record, through the
+  syncs that ran during their builds and after them.
+- **Volume rows (#697).** For a disk whose id another project's stale row held, that row stayed as it was, the API
+  logged the warning, and the tenant's action succeeded.
+- **Load balancers with a UDP listener (#718).** On a pair of appliance VMs, the first pass after the upgrade wrote the
+  new filter file to the standby, then to the active appliance, and reloaded the UDP unit without a restart. A client
+  sending to the balancer's address once a second lost nothing. Repeated reloads under new flows sent from the public
+  side forwarded none of them.
+- **One scenario for each other fix.** A snapshot delete with a missing name answered `404` (#677). MCP reads and
+  resource lists were not refused while the tenant's write limit was used up (#678). The `float` database settings were
+  taken and reached the database (#681). Password sign-in for an organization without SSO went on as before (#682). The
+  billing texts read as merged (#685). After an API restart, tokens of the customer realm were accepted again within a
+  second (#711). Behind the Compose site's Traefik, every `/mcp` answer had both headers, the path form of the resource
+  metadata answered, both consoles answered `404` on the API's paths, and an MCP SDK client connected in about half a
+  second (#712).
+- **CI.** The integration tests run 20 times over on the candidate's commit, the tag's gates and a full security scan of
+  the release branch were green.
+
+Not verified on a lab:
+
+- **Sandboxes and functions (#683, #684).** The lab offers neither. Tests only.
+- **The node group quota of an edit (#679).** Tests only.
+- **A sync that meets a `deny` server while it still has its build name (#709).** On the lab no sync during a build got
+  that far, so the fixed branch rests on its integration test.
+- **A group moved to nodes of its own, its old worker drained after the new one is ready elsewhere (#714).** The lab had
+  room on one node, so the rule ran on old objects without workers.
+- **A sign-in through a provider of the customer realm next to organization SSO (#682), and an API that starts before
+  Keycloak answers (#711).**
+- **Load balancer appliances on Debian 13.** The lab's appliances ran Ubuntu 26.04; Debian 13 ran in the CI guests on
+  the runner's kernel only.
+- **Proxies other than nginx and Traefik** in front of the MCP endpoint.
+- **The move from `v0.14.1-rc.1` to `v0.14.1`, the plan from a BOM other than `0.14.0`, a portal rollback, and the
+  installer path.** Read from the code and the tests, not run.
+- **Earlier releases.** Everything the [notes of
+  v0.14.0](https://github.com/mutex-solutions/proxcloud/releases/tag/v0.14.0) list as not verified still holds.
+
+Where an entry below says the BOM on `release/v0.14` is `0.14.1-dev`, that was the state at that merge: this release's
+BOM is `0.14.1`, and the change after its tag sets the branch back to a `-dev` one.
+
+### Upgrade notes
+
+- **Identity providers you added to the customer realm yourself (Google, Microsoft, GitHub, …) are judged by new
+  rules.** Nothing has to be configured: the API asks the realm about such an alias through the SSO service account
+  (`proxcloud-idp-admin`, role `view-identity-providers`) and keeps the answer for a minute. What changes for an
+  installation that already has such providers:
+  - **An organization has SSO:** their sessions were refused (`sso_idp_disabled`, "Your organization's single sign-on
+    is turned off") and are now accepted. A person refused before gets their ProxCloud user at the next sign-in.
+  - **No organization has SSO:** their sessions were accepted unchecked and still are, with three differences. A
+    provider you turn off in Keycloak now loses its signed-in sessions within a minute, where they lasted until they
+    ran out. So does a provider you delete: a session that names an alias the realm does not hold is refused
+    (`sso_idp_disabled`), where it was accepted. That includes an Admin API path that answers 404 to the API (a proxy
+    that hides `/admin`): every such session is then refused. And when the API cannot read the Keycloak Admin API (a
+    wrong `auth.sso.clientSecret`, an Admin API the API cannot reach), these sessions are answered `sso_unavailable`:
+    after the upgrade, sign in once through such a provider, and look for
+    `sso: reading the realm's identity provider` in the API log if it is refused.
+  - **What turning off or deleting a provider does not end:** API tokens its accounts made (they work until their
+    owner deletes them or they expire), and, while no organization has SSO, an MCP client's token without the
+    `proxcloud-sso` scope on `/mcp` (sign those people out in Keycloak).
+  - **Enforcement reaches these sessions:** a person whose address is in a verified domain of an organization that
+    enforces SSO is refused (`sso_required`), as with a password. A session on an account that an organization's
+    provider created is refused (`sso_idp_mismatch`), whether that organization enforces or not.
+  - **These providers no longer bind an account.** An earlier version stored the alias of the first provider of any
+    kind in the account (`ssoAlias`), which closed the account to the organization that owns its address's domain.
+    Only an organization's alias is stored now, and a stored alias of another kind is read as no binding: nothing to
+    migrate.
+  - **An alias that starts with `org-` is never one of these.** The prefix is the product's, for the providers of
+    organizations. A provider of yours with such an alias stays refused next to an organization provider: add it again
+    under another alias. That alone does not bring back the people who used it. While no organization had SSO, its
+    sessions were accepted and each account was bound to the old alias (`ssoAlias`), so through the new alias these
+    accounts are refused (`sso_idp_mismatch`), and nothing clears that binding by itself. They can sign in with a
+    password you set for them in Keycloak. To open the new alias to them, remove the binding in the database, for the
+    alias of your own provider only, never for an organization's:
+    `UPDATE users SET doc = doc - 'ssoAlias' WHERE doc->>'ssoAlias' = '<old alias>';`
+  - During a rolling upgrade a replica of the earlier version still refuses what the new one accepts. Finish the
+    rollout before you judge it.
+
+- **Proxmox: look once for volume rows that hold another project's disk** (#697, refs #692, `docs/billing.md`). Only
+  for a site with more than one project on one Proxmox provider. Until this release a write made for a new VM's
+  project could land on the volume row another project still had under the reused VM number (see Security). No sync
+  repairs a row written that way: its project's sync logs `VM exists outside the expected pool` for `VOLUME` at every
+  run and stops before that project's networks, security groups and isolation. `docs/billing.md`, "Volume rows that
+  hold another project's disk, from older releases", has a query that lists such rows and one that removes them; the
+  project that was billed for the row has paid for another project's disk since that server was created, so keep
+  what the delete returns and correct its bills by hand. Nothing to do on a site where the list is empty.
+
+- **Managed Kubernetes: the portal's account on the management cluster needs `delete` on MachineDeployments** (#686,
+  refs #667). On a managed-services platform, upgrade the platform with the portal: platform chart
+  `proxcloud-platform` 0.1.4 carries the rule. On a management cluster set up from `deploy/mgmt-cluster/rbac.yaml`,
+  apply the file again. Without the rule nothing fails: a node group that is removed keeps its workers, as before this
+  release, and the API log has a warning with the cluster's id each time. With it, the first node group edit or
+  upgrade of a cluster also deletes the workers of node groups that were removed before the upgrade and are still
+  there: look at a cluster's servers before its next edit if a workload may still run on them.
+
+- **Managed services: the upgrade to this release's BOM moves platform chart `proxcloud-platform` from 0.1.3 to
+  0.1.4** (#713, #686). The chart differs from 0.1.3 in one rule of the ClusterRole of the portal's account on the
+  management cluster: `delete` on MachineDeployments, which the removal of a node group's workers needs. A platform
+  installed from this release has the rule. An installed platform gets it when the operator starts the upgrade
+  (`docs/managed-services.md`, "Upgrade between BOMs"): from the BOM of 0.14.0 the plan has four rows, the release
+  (record only) and `capi`, `capi-tenant` and `platform` from 0.1.3 to 0.1.4 (class chart). No machine is replaced
+  and no pod of a tenant restarts. Until that upgrade a removed node group keeps its workers, as before this release,
+  and the API log has a warning each time.
+
+- **Managed Kubernetes: the old workers of a node group that was moved to other Proxmox nodes go at the first sync**
+  (#714, refs #667). Where an upgrade or a node group edit on v0.14.0 or before took a node out of a kept group's image,
+  the MachineDeployment on that node stayed, with its workers. From v0.14.1 the services sync and every read of the
+  cluster delete it, with no request, when the group has its `count` of ready workers on its other nodes: look at
+  such a cluster's servers before the upgrade if a workload is pinned to them. It needs `delete` on
+  MachineDeployments, as the removal of a node group does (platform chart `proxcloud-platform` 0.1.4).
+
+### Added
+
+- **A release tells its issues, and a stable release closes them** (#705; `.github/workflows/docker.yml`, job
+  `release-issues`; `.github/scripts/release_issue_comments.py`;
+  [ci-release.md](docs/ci-release.md#what-a-release-does-to-issues); no product code). A merge into a release
+  branch closes no issue on GitHub, so an issue stayed open after its fix was released. Now, after the GitHub Release of a tag exists,
+  each issue that a pull request of the release names gets one comment with the release and the pull requests:
+  "The fix for this issue is in release candidate vX.Y.Z-rc.N" at a candidate, "Fixed in release vX.Y.Z" at a
+  stable release, which also closes the issue. `Closes #n` (or `Fixes`, `Resolves`, or the link on GitHub) marks an
+  issue as fixed; `Refs #n` or `Part of #n` gets "Partly fixed in release vX.Y.Z" and leaves it open. A fix that
+  reaches the next minor through the forward merge is not announced a second time, a number that is a pull request
+  or an issue of another repository is skipped, and a second run writes nothing twice. GitHub is asked for the
+  pull request of each commit of the release (the merged one whose merge commit it is), and a commit that has none
+  is listed in the job log. The pull request body and the commit message are read as GitHub renders them: an issue
+  counts where GitHub shows its number as the link of an issue and the keyword is plain text directly before it, so
+  nothing is read in code, in an HTML comment or in the text of a link. An issue
+  that somebody reopened gets the comment and stays open. A pull request that was edited after its merge is read
+  from its commit message alone, unless its author is an owner, a member or a collaborator. The job is the only one
+  of `docker.yml` with `issues: write`, runs after `docker-gate`, and cannot change what the tag published: when it fails the run is
+  red, and the script run by hand finishes the work (`--dry-run` prints what it would do).
+
+  *Test.* `test_release_issue_comments.py` (temporary repositories and a fake API, no call to GitHub): the previous
+  release of a candidate, of a first candidate and of a final; a fix that came through a merge commit; closing
+  against plain reference; a second run; a forward-merged fix; a pull request number; a failed read and a failed
+  write; 40 texts as GitHub rendered them (`release_issue_comments_rendered.json`), 30 of them with the keyword in
+  code or in the text of a link; a commit whose subject names no pull request, an open one or one merged elsewhere; a
+  reopened issue; a body edited after the merge. `test_ci_gates.py` pins the job's condition, order and token. A dry run for `v0.14.0` against this
+  repository named the four issues its pull requests close.
+
+- **A tag of the next minor is refused while a release branch holds a fix it lacks** (#716;
+  `.github/scripts/release_policy.py`, `.github/scripts/forward_merge.sh`, `.github/scripts/assemble_changelog.py`,
+  `.github/workflows/test.yml`; [ci-release.md](docs/ci-release.md#older-release-branches-and-the-forward-merge); no
+  product code). A fix made on a release branch reaches `main` by a merge of that branch into `main`. A forgotten
+  merge, or one that was squashed, left the next minor without a fix the patch release had, and nothing said so.
+  - **The rule.** The tag gate of `docker.yml` and `helm.yml` (`release_policy.py line`) refuses `vX.Y.Z` and
+    `vX.Y.Z-rc.N` while a branch `release/vA.B` of an older minor holds commits that are not ancestors of the tagged
+    commit: "origin/release/v0.14 holds 2 commits that v0.15.0-rc.1 lacks: merge it forward first". A tag on a
+    release branch is not asked about that branch or a newer one, so no tag of `v0.14.x` changes. The push run that
+    creates a release branch runs the same rule and is red when the cut lacks a fix.
+  - **The notice.** A new job `forward-notice` of `test.yml`, on pull requests into `main` and pushes of `main`:
+    "release/vX.Y holds N commits main does not", as a notice and in the job summary. It is no check and cannot
+    fail a run.
+  - **The duplicate entry.** `assemble_changelog.py check` refuses a fragment whose entry the section of a final in
+    `CHANGELOG.md` already holds, and a C4 fragment whose entry the C4 change log holds. That is a fix of `main`
+    picked into a release branch and released there: without the check the next release lists it twice.
+  - **The script.** `forward_merge.sh release/vX.Y <number>` makes the merge commit on a branch from `main`: it
+    keeps `main`'s release value in the BOM, regenerates the goldens, runs the checks, and stops on a real conflict
+    (`--continue` goes on after a resolution by hand). It pushes nothing unless `--pr` asks for the branch and the
+    draft pull request, and never pushes to `main`.
+  - **Not closed by it:** the rule is a file of the tagged commit, so a tag on a commit older than this change is
+    not judged by it. Once two release branches exist, a fix on the older one has to be merged into the newer one
+    too before its next tag, and the script does not make that merge.
+
+  *Test.* Temporary Git repositories: an older branch that is not an ancestor refuses the tag and the cut, an
+  ancestor passes, a pick does not count, a tag on the older branch itself passes, also after the branch got more
+  commits, no older branch passes, a shallow checkout is refused.
+  The script keeps `main`'s release value, stops on a pin both branches moved and on a
+  fragment already released, makes a commit with two parents after which `git log main..release/vX.Y` prints
+  nothing, and pushes nothing without the flag; a squashed forward leaves the notice at N > 0. Fixtures for the
+  duplicate entry in both change logs. The script was also run once on this repository without pushing: the seven
+  commits `release/v0.14` holds today merged into `main` with no conflict, the BOM at `0.15.0-dev`.
+
+### Changed
+
+- **The platform BOM on `release/v0.14` is `0.14.1-dev`, and the build carries the BOM of `0.14.0`**
+  (#702, `deploy/platform/platform-bom.yaml`, `deploy/platform/previous/0.14.0.yaml`, sha256
+  `1c63049c158fb370ff9a2312b6c3d75e3d585ae45c79406a5f7237b49fae1e75`, the file of the tag byte for byte). The
+  branch was cut at the tag `v0.14.0`, whose BOM is `0.14.0`: a build of the branch with a fix in it would call
+  itself `0.14.0`, and the release gate refuses only `-dev`. The kept BOM, its goldens and the lines of the test
+  tables are those `main` holds (#698, the same commit, picked), so both branches carry the same bytes for
+  `0.14.0`. For an upgrade: a platform installed by `v0.14.0` or moved to its BOM is not refused
+  (`bom_unsupported`) under a build of the branch, and the pins of the branch are those of `0.14.0`, so the plan
+  from it has one change, the release, record only: no machine replaced. `0.14.1-dev` is a development build like
+  every `-dev` BOM: it is never an upgrade target and is not kept under `previous/`. No move to that BOM and no
+  apply on such a platform was run on a lab by this change.
+
+- **Managed databases: the settings that take a fraction are offered as `float`** (#681, refs #661,
+  `internal/cloud/dbaas/parameters.go`). The parameter catalog of a database service (`databaseParameters` in
+  `GET /api/v1/project/{id}/service`) gave five settings the kind `int`, though each takes a fraction:
+  `random_page_cost` and `autovacuum_vacuum_scale_factor` (postgresql), `long_query_time` (mysql and mariadb) and
+  `max_statement_time` (mariadb). A client that types its input by the kind could not send `1.1` or half a second.
+  Their kind is now `float`: a client that reads `kind` sees a new value for these entries. What `SET_PARAMETERS`
+  accepts is unchanged: it took a fraction for all five before, within the same range, and every value is still sent
+  as a string (`"1.1"`; the JSON number answers `400`, as before), which the guide now says. The consoles do not read
+  the kind. Checked by `TestValidateParameters`, `TestFractionalSecondsAreOfferedAsFloat` and
+  `TestDbaasSetParametersValuesAreStrings`. Not verified on a lab.
+- **Managed databases: three texts say what the API does** (#681, refs #661, `internal/platform/mcp/tools_client.go`,
+  `web/admin/src/docs/content/reference/mcp-server.md`, `docs/managed-dbaas.md`). No behaviour changes.
+  - A database's name is a free label. A create checks only that it is not empty, it need not be unique in the
+    project, and the resource id is the identity. The `create_database` tool, the MCP server page and the guide say
+    so.
+  - `list_backups` and `create_backup` answer `400` for a database whose service has no backup object store. The
+    service reports it as `databaseBackupConfigured`; the two tools, the MCP server page and the guide name the field.
+  - `config.database.limits` (`maxCpu`, `maxMemoryGiB`, `maxStorageGiB`) is described in the guide. The installer
+    registers the database provider without it and the admin form has no field for it, so until an operator sets it
+    through the API a tenant can ask for any number of CPUs and any volume size.
+
+- **Billing: the docs and the cost tool say what a negative balance does, and what a `MEMBER` reads** (#685, refs #660,
+  `docs/billing.md`, `docs/auth.md`, `web/client/src/docs/content/concepts/billing-and-metering.md`,
+  `internal/platform/mcp/tools_client.go`; texts only, no API change). No create reads the balance: a create is refused
+  through a suspension of the billing profile, and automatic suspension is the operator's policy, off until the
+  operator turns it on. `docs/billing.md` (section 10) says so, with the `BALANCE` policy that stops a profile at
+  zero and the 30 minutes a pass can take, and names the three requests that do read the balance and are refused
+  below zero (the owner's delete of the profile, and a project's change of billing profile or of organization); the
+  customer docs page on billing gains "What a negative balance means"; both say what a suspension does to what runs
+  (servers are paused and come back on the resume, running sandboxes are deleted and do not), and so do the
+  operator's texts that said a suspension keeps the data (the suspension page and the billing-profile reference of
+  the operator docs, the MCP tool `suspend_billing_profile`); the "Balance" bullets of the customer docs say what the
+  balance counts; `docs/billing.md` adds that a limit of 0 also suspends a profile at exactly 0 and that the resume
+  of a paused sandbox is not offered today, suspension or not;
+  the MCP tool `get_project_cost` says it in one sentence. `docs/auth.md` now lists what the built-in `MEMBER` role
+  reads of billing (the organization's profile, balance, bills and payment history, also for projects they are not a
+  member of, and no change of any), that under a custom role without the `billing_profile:*` patterns the organization's
+  billing routes that read a profile's bills, transactions, cards, credits or savings refuse (`403`) and the profile
+  list answers empty, and the four reads
+  such a role does not withhold: the read of one profile (`GET /billing-profile/{billingProfileId}`), which answers
+  the summary with its balance to every member of the organization; the project's billing summary
+  (`GET /project/{id}/billing`), which every member of the project can read; the `unpaidBills` count of the project's
+  resource statistics (`GET /project/{id}/resource/count`), which asks only for `project:cloud_resource:read`; and
+  `cost-info` and search for a project `OWNER`. The same file now calls `/openapi.json` what it is: a stub with no
+  paths, and the liveness target.
+
+- **The platform BOM pins platform chart `proxcloud-platform` 0.1.4** (#713, `deploy/platform/platform-bom.yaml`:
+  the components `capi`, `capi-tenant` and `platform`, digest
+  `sha256:5351624ffd0a90ce2ba803760a5e018bb7c6e7bad4591ec3635552036ec97e7a`, the manifest the registry serves for
+  the tag `proxcloud-platform-v0.1.4`). The three entries list 0.1.2 and 0.1.3 in `upgradeFrom`: 0.1.3 is what the
+  BOMs of 0.9.0 to 0.14.0 pin, 0.1.2 what those of 0.8.0 to 0.8.2 pin, and each chart version differs from the one
+  before it in the provider's ClusterRole alone. Checked: `bom_verify.py` on this BOM and on every previous BOM,
+  and the plan from each previous BOM by name (`TestPreviousBOMsMoveCertManager`). The move was not run on a lab.
+
+- **The build carries the BOM of the candidate `0.14.1-rc.1`** (#723, `deploy/platform/previous/0.14.1-rc.1.yaml`,
+  sha256 `32d9dcbe07439dc1462d91ea4f428a023efcf40a397e47e8bda96466647a0b4a`, the file of the tag byte for byte). A
+  platform moved to that BOM (the candidate's drill) is not refused (`bom_unsupported`) under a later build while the
+  file is carried. Its pins are those of `0.14.0` but the platform chart 0.1.4, which are the pins of this build, so
+  the plan from it has one change, the release, record only, whether or not a run built sandboxes: no
+  `workload/sandbox` row, no seed part, no machine replaced. `TestPreviousBOMsMoveCertManager` states that answer, and
+  `TestUpgradeRollsNoMachine` compares twenty-four of the thirty-three previous BOMs with the BOM of this build, none
+  of them rolling. It pins tenant cluster chart 0.1.20 and sandbox chart 0.2.2, so `TestSandboxIsOffered` holds that a
+  platform on it is taken `spec.sandbox` in both placements, and `TestFunctionsNeedTheChartThisBuildPins` that it is
+  one of the six kept BOMs under which `spec.sandbox.functions` is taken (placement `shared`). The candidate's commit
+  left the BOM of `release/v0.14` at `0.14.1-rc.1`, and the release gate refuses only `-dev`: it is `0.14.1-dev`
+  again, with the same pins. No move to that BOM and no apply on such a platform was run on a lab by this change.
+
+### Fixed
+
+- **Proxmox: an operation on a server no longer answers 404 "Server not found" in the seconds after its create** (#694,
+  refs #688, `internal/cloud/pve/write.go`). `ResolveVM`, the lookup every server operation shares, refused a VM as
+  still being built on its name in `/cluster/resources`, before it asked the node. Proxmox refreshes that name only with
+  its status broadcast, about every 10 seconds, so after a create had answered `200` with status `ACTIVE` the list could
+  still show the build name of #583: a snapshot list, a snapshot create and a server delete answered `404`, and the
+  refused delete left the server running and billed. The lookup now decides on the name the node itself reports; the
+  list's name is used only when the node cannot be asked (it is down, its status read fails, or its answer has no name).
+  The check that the VM is in the project's pool still runs first, and a VM whose node reports a build name is still
+  refused. The sync and the proof of the project's VM inventory still go by the list's name: a sync pass in those
+  seconds stops at the project's `SERVER` rows and does none of its later resource types, and the next pass does them.
+  Checked with a fake Proxmox API whose list lags the node (`TestResolveVMAfterACreateWhileTheListLags`; through the
+  router with a real PostgreSQL `TestServerUsableWhileTheListShowsItsBuildName`, whose delete runs without the holder
+  operations; and the retire as production runs it, with them, `TestFencedRetirementWhileTheListShowsTheBuildName`),
+  which fail on the previous `main`, and `TestResolveVMGoesByTheListWhenTheNodeCannotBeAsked`. That the list's name
+  comes from the status broadcast was read in Proxmox's source, not measured. Not verified on a lab.
+- **Proxmox: a volume attached to another server, or retyped, in the seconds after a server create keeps its row**
+  (#694, refs #688, `internal/platform/project/cloud_writes_pve.go`). After the disk has moved, its `VOLUME` row follows
+  it to the new volid, and for that the project's disks are listed. That list fails while the VM inventory cannot be
+  proved, which is the case for about 10 seconds after any server create in the project (`/cluster/resources` still
+  shows the build name, the VM's config the tenant's). The follow gave up at once, the action answered `200`, and the
+  next sync archived the volume's row and inserted one for the new volid: the volume lost its id, its name and its bill
+  item. This was so on `main` for a move between two other servers of the project, and the entry above adds the new
+  server itself as a target. The follow (`pveFollowVolume`) now waits for the list: while the proof fails for that
+  reason (`pve.ErrListNameLags`, `internal/cloud/pve/vm_inventory.go`) it asks again every 2 seconds, 12 seconds at
+  most, before it gives the row up. Known limits: where the list lags for longer than that, an attach or a retype that
+  succeeded answers up to 12 seconds later and still loses its row; a retype that was refused, or an attach whose move
+  failed, answers later by the same wait. For every other reason the inventory cannot be proved (another server of the
+  project locked by a backup, a node that is down) the follow gives up at once and the row is lost, as before. Checked
+  with a fake Proxmox API: through the router, the list catches up one read after the move
+  (`TestVolumeActionsKeepRowsEqualDisks`, case "ATTACH to a server the list still shows under its build name keeps the
+  row"), which fails without the change; and a server locked after the move, where the follow reads the list once
+  (`TestAttachKeepsTheVolumeRow`). A retype takes the same follow and has no case of its own. Not verified on a lab.
+
+- **Managed Kubernetes: a read of one cluster follows the management cluster** (#671, refs #667,
+  `internal/platform/project/cloud_writes.go`). `GET /project/{id}/cloud/{resourceId}` (the MCP tool
+  `get_cloud_resource`) answered a cluster from the cache, which only the list of clusters and the 15-minute services
+  sync wrote: after `SET_NODE_GROUPS` a caller polling one cluster read the node groups of before the change for up to
+  15 minutes. The read now runs the list's read-through first; when the management cluster does not answer, the cached
+  row is the answer, as before, and the API log has the warning `kamaji: live cluster list refresh`. A cluster that
+  the read-through finds gone from the management cluster answers `404`, as a read of a missing resource does.
+  `cluster.status` is unchanged: it stays what ArgoCD reports, so a scale-up can read `READY` while its nodes join,
+  and `docs/managed-k8s.md` ("While a change of a node group runs") says what a caller reads meanwhile (`count`,
+  `ready_replicas`, `progress`). A removed group leaves the row at once; whether and when its workers are removed is
+  not verified. Not verified on a lab.
+- **MCP: `create_kubernetes_cluster` and `list_project_services` say where the Kubernetes catalog is** (#671, refs
+  #667, `internal/platform/mcp/tools_client.go`, `web/admin/src/docs/content/reference/mcp-server.md`). Both
+  descriptions promised flavors, and the first one image variants, on the Kubernetes service of
+  `list_project_services`. That service carries `kubernetesVersions`, and `kubernetesImageVariants` and
+  `kubernetesFlavorIds` only when the provider sets them; the flavors themselves are those of `list_flavors`. Both
+  descriptions now say so, and the MCP reference page with them.
+
+- **A provider the operator adds to the customer realm works next to organization SSO** (#682,
+  `internal/platform/sso/guard.go`, `internal/platform/user/user.go`). The self-hosting guide says social sign-in for
+  everybody is realm configuration. The guard accepted an alias that is no organization's only while no organization
+  had a provider; with one, every request of such a session was refused with `sso_idp_disabled`, after Keycloak had
+  signed the person in and created the account. The guard now asks the realm about the alias (one read through the
+  Keycloak Admin API, kept a minute; the answer counts only when it names the alias asked about) and judges an
+  enabled provider's session like a password session: no domain
+  gate, enforcement as for a password (`sso_required` for a person an enforcing organization covers, break-glass
+  owners exempt), and `sso_idp_mismatch` on an account bound to an organization's provider, enforcing or not. A
+  provider turned off in Keycloak, and an alias the realm does not hold (a deleted provider), are refused with and
+  without organization providers; an alias in the product's `org-` namespace is never looked up and never accepted
+  this way, so an organization's provider that a replica does not know yet cannot escape the verified-domain rule.
+  Such a session binds no account (`users.ssoAlias` holds only an organization's alias) and joins nothing at first
+  sign-in, also with an address in the verified domain of an organization that adds people on first sign-in. Whether
+  an address counts as verified still comes from the token's `email_verified` alone. The console says "The identity
+  provider you signed in with is turned off" for `sso_idp_disabled` and has a text for `sso_unavailable`. Checked with
+  a fake Keycloak Admin API against PostgreSQL (`TestSSOGuardRealmLevelProviders`,
+  `TestSSORealmLevelSessionJoinsNothing`; both fail on the previous `main`) and in
+  `internal/platform/sso/guard_retired_test.go`. Not verified against a real Keycloak or on a lab
+  ([Single Sign-On](web/client/src/docs/content/self-hosting/sso.md#sign-in-providers-for-everybody),
+  [auth.md](docs/auth.md#per-organization-sso-guard)).
+
+- **An MCP call and a resource list are no longer counted as writes** (#678, refs #662, `internal/server/limits.go`,
+  `pkg/auth/clientkey.go`, `docs/configuration.md`, `docs/api.md`, `docs/architecture.md`). The write rate limit
+  counted every `POST` of an identified principal. A call of `/mcp` is a `POST`, so a tool that only reads took a
+  request of the caller's bucket, and a tool that writes took two: the call, and the API request the MCP endpoint
+  runs for it. The resource list behind eleven `list_*` tools (`POST /api/v1/project/{id}/resource`) is a `POST` too. A
+  client that followed a rollout through the tools in a tight loop was answered `429` although it wrote nothing. The
+  limit no longer counts a call of `/mcp` itself, nor the resource list. The request a tool runs passes the limit as
+  before, for the same principal as the same request sent to the API: a tool that writes takes one request of the
+  bucket. Every other `POST` is still counted, also one that only reads: twelve tools marked read-only take a
+  request of the bucket (`get_kubeconfig`, `get_sandbox_access`, `get_sandbox_logs`, `list_backups`,
+  `list_dns_records`, `list_server_snapshots`, `list_flavors`, `list_public_images`, and the operator's
+  `get_sandbox_release_gates`, `test_metrics_config`, `test_object_store`, `test_proxmox_connection`). A resource list
+  of Kubernetes clusters, databases or sandboxes reads the cluster and refreshes the project's cached rows on each
+  call; the write limit bounded that refresh and no longer does, and nothing else bounds it yet. Nothing changes for
+  an admin key, whose call of `/mcp` was never counted, and no request that passed before is refused now. *Test.*
+  `TestMCPCallsAreNotCountedAsWrites` (the two routes, and paths that only look like them),
+  `TestMCPToolCallsPassTheWriteLimit` (every tool of both toolsets called twice through `/mcp` with a bucket of one, as
+  a customer's token and as an admin key: a tool that writes is answered `429` the second time, a tool that reads
+  with a `GET` or the resource list never; the twelve read-only tools that are counted are named),
+  `TestWritesTheLimitDoesNotCount` (the real router's mutating routes: only `/mcp` and the resource list are left
+  out). Not checked on a lab.
+- **The write limit's `429` says how many seconds to wait** (#678, the commit is from #672, refs #662,
+  `internal/server/limits.go`, `docs/configuration.md`). The seconds of `Retry-After` are now in the message too
+  ("Too many requests: slow down and try again in 3 s"): an MCP tool call passes on the text of an answer and not
+  its headers. The status and the header are unchanged.
+
+- **Sandboxes: a create that does not start in time says where it stopped** (#683, refs #665,
+  `internal/platform/project/cloud_sandbox.go`). The native create (the API, the customer console, the MCP tool
+  `create_sandbox`) answered 503 "sandbox operation did not finish before its deadline" for every startup that ran out
+  of time, so a sandbox that found no node looked the same as one that was pulling its image. The 503 now names the
+  phase and its fixed reason, for example `sandbox startup scheduling: waiting for a schedulable node; check size, GPU
+  and pool capacity`; the reasons never carry a Kubernetes message. A 503 after about 120 s is the default budget for
+  finding a node (`config.sandbox.startup.schedulingSeconds`): the sandbox machines had no room for the size asked.
+  A start that cannot succeed (a container that exits, for example) gets the same 503 at once. The status is
+  unchanged, and a sandbox that disappears while it starts still answers 404 on the native create. The failed sandbox
+  is deleted before the answer, as before, so the logs some reasons point at cannot be read. That delete is one
+  attempt, as before: when it cannot reach the cluster the sandbox stays in the list until it is deleted or ends, and
+  it is billed if it becomes ready. A sandbox that never became ready is not billed. The SDK-compatible create already
+  named the phase and is unchanged. Unit test `TestSandboxHTTPError`; not run on a lab.
+- **Sandboxes: a create that names no template says so** (#683, refs #665,
+  `internal/platform/project/registry_runtime_pins.go`). It answered 400 "template not usable"; the message now adds
+  that a template name of 1 to 128 characters is required. Same status. The SDK-compatible create answers
+  `templateID is required` for an empty name as before, and gets the new sentence for a name longer than 128
+  characters.
+- **The MCP sandbox tools and the guide say what the API does** (#683, refs #665,
+  `internal/platform/mcp/tools_client.go`, `docs/managed-sandbox.md`,
+  `web/client/src/docs/content/api/sandboxes.md`). No behaviour changes.
+  - `create_sandbox` told the caller to poll `list_sandboxes` until the sandbox is `RUNNING`, and the native API table
+    said the create answers a `PENDING` row. The create waits until the sandbox is Ready; both say so now, with the 503
+    above.
+  - `exec_in_sandbox` and the `EXEC` row say what the 504 at the timeout means: the command is not stopped at the
+    timeout, and output read so far is not returned.
+  - A sandbox's ports are public by default: `allowPublicTraffic` defaults to true, whoever knows the host name
+    `<port>-<id>.<domain>` reaches the ports the sandbox listens on, and `get_sandbox_access` returns a
+    `trafficAccessToken` only for a sandbox created with `false`. The tool listed the field with no words and the
+    create row of the guide did not list it.
+  - `autoPause` answers 400 where the location stores no snapshots, before the fixed 403 of the held lifecycle; the
+    tool and the console's API page named the 403 only.
+  - The guide says that `cpu` is a limit on CPU time and that `nproc` in a sandbox need not equal it.
+
+- **Proxmox: deleting a snapshot the server does not have answers 404** (#677, refs #663,
+  `internal/cloud/pve/snapshot.go`, `internal/cloud/pve/volume.go`, `internal/platform/project/cloud_writes_pve.go`,
+  `docs/cloud-integration.md`). `DELETE_SNAPSHOT` with a name the server does not have started the delete task at
+  Proxmox, the task failed, and the answer was `502` "The compute backend is unavailable". The snapshot is now looked
+  up first and a missing one answers `404` with the server and the name; Proxmox is not asked to delete it. An empty
+  name and `..`, which this action did not validate, answer `404` the same way. This holds for the API, the customer
+  console and the MCP tool `delete_server_snapshot`, which share the one function. `ROLLBACK_SNAPSHOT` with such a
+  name still answers `409`, as do `RESTORE_BACKUP` and `DELETE_BACKUP` with a backup that is not the server's. Checked
+  against a fake Proxmox API (`TestDeleteServerSnapshotMissingIsNotFound`, `TestSnapshotGuards`, `TestPVEVolumeErr`)
+  and by the case added to the test of the customer console's defect D8 (`TestCustomerConsoleAcceptanceDefects`),
+  which runs in the integration step of the CI job `go-test`. Not verified on a lab.
+- **Proxmox: two refusals of a create say what to send** (#677, refs #663, refs #661,
+  `internal/platform/project/cloud_writes_pve.go`). A volume create with a `sizeGiB` of 0 or below answered `400`
+  "sizeGiB is required", although the field was sent; the message is now "sizeGiB is required: a whole number of at
+  least 1". A create of a resource type the Proxmox provider does not offer (a database or a Kubernetes cluster sent
+  with no `serviceId`, for example) answered `400` "resource type ... is not supported on a Proxmox provider"; the
+  message now ends with "name the service that offers it with serviceId". The statuses are unchanged.
+  `TestPVECreateUnsupportedTypeNamesServiceID` holds the new ending (integration step of the CI job `go-test`).
+- **MCP and API reference: six descriptions say what the API does** (#677, refs #663,
+  `internal/platform/mcp/tools_client.go`, `docs/api.md`). No behaviour changes.
+  - `create_server_snapshot` gave the name as a letter and then 2 to 40 characters, where the API takes 2 to 40 in
+    all.
+  - `create_volume` did not list the optional `name` (at most 64 characters) or the least `sizeGiB`.
+  - `enable_server_protection` did not say that a provider that cannot protect servers refuses with `409` and the
+    reason, or that a server's `data.server.protection` is absent while protection is off;
+    `disable_server_protection` did not say that it changes nothing on a server that is not protected.
+  - `delete_volume` and `docs/api.md` now say what a server's delete does with its data volumes: a plain delete keeps
+    them as detached volumes, still billed and counted in the disk quota, and `?deleteVolumes=true` destroys them
+    with the server. `docs/api.md` adds that a kept volume has a new id, and did not name `deleteVolumes` before.
+  - `server_action` now says that the call answers when the action is over: a STOP waits up to 60 seconds for the
+    guest and then powers it off, and a soft REBOOT answers `409` after about 60 seconds when the guest does not
+    react.
+
+- **Kubernetes: two node group edits of one cluster shortly after each other could pass the project's quota** (#679,
+  refs #667, `internal/platform/project/cloud_kamaji_create.go`). A node group edit asked the quota for the new groups
+  less the replicas on the cluster's row. Those are the Machines that exist, while the usage counts the project's
+  servers and disks: after a scale-down the row is up to 15 minutes old, and after a scale-up the Machines exist
+  before their VMs do, so the next edit subtracted workers the usage did not hold. With a limit of 5 servers, 5
+  workers scaled down to 1 and then up to 9 passed. The edit now asks for the new groups less the workers the cluster
+  holds as servers at that moment (the servers named after the cluster's id that do not carry the portal's creation
+  stamp, and their root disks, from the same read as the usage), and never for less than before. A server a tenant
+  names like a worker makes no room when the portal created it. One whose row has no creation stamp is still taken for
+  a worker: after a scale-down it can stand in for a worker that is gone until the cluster's row is refreshed. The
+  answer is the same `409 Quota exceeded for <key>`. An edit to no more workers than the cluster holds as servers, and
+  no more than the replicas the cluster last reported, asks for nothing. While a scale-up is still cloning, the
+  workers that are no servers yet are asked for again, so an edit made then, a scale-down to more workers than are
+  servers too, is counted as its final total. While the cluster's row is older than a scale-up, an edit asks for the
+  new groups less the replicas on that row, as before this fix. Not changed: the edits of two clusters of one project
+  are still not counted against each other, because the workers one cluster has asked for are in no usage until they
+  are servers. The Quota row of `docs/managed-k8s.md` names the other cases an edit still counts short (the extra
+  worker of a rolling replacement, the workers a removed node group left behind). The GPU limit is not concerned: a
+  node group cannot hold a GPU flavor.
+
+- **Functions: a suspended function shows no instance** (#684, refs #662,
+  `internal/platform/project/cloud_function.go`). Right after a suspend the answer was `SUSPENDED` with
+  `instances: 1`, the count the cluster keeps while it stops them. The function object now shows `0` from the moment
+  the suspend has stopped its instances on record, in every answer that carries it. After a suspend that failed before
+  the stop it goes on showing the instances that run, as before. Billing is not changed: it never read this number.
+  Not verified on a lab.
+- **Functions: an empty body and a value of the wrong type are told what is wrong** (#684, refs #662,
+  `internal/platform/project/cloud_function.go`). Both were answered `400` "invalid request body", which is also what
+  `update_function` got when it was called with nothing to change. The status stays `400`. An empty body now answers
+  "the request body is empty: send a JSON object", and a value of the wrong type names the route's own key that holds
+  it, as the route spells it ("`env`: invalid value"), never the value or the name of a variable or secret. Every other
+  body that does not decode keeps the fixed words, because it may hold a secret.
+- **Functions: the tool descriptions and the documentation say how a rollout is followed** (#684, refs #662,
+  `internal/platform/mcp/tools_client.go`, `docs/managed-functions.md`,
+  `web/client/src/docs/content/api/functions.md`). `create_function` names an interval for polling `get_function`
+  (every few seconds) and says that a deployment that cannot start is `FAILED` after about two minutes.
+  `update_function` and `rollback_function` say what their answer shows while the status is `DEPLOYING`: the image and
+  configuration that serve, with the ones being rolled out in the newest deployment. `update_function` also says that
+  a call with nothing to change is refused with `400`. No behaviour is changed by these texts.
+
+- **Kubernetes: a node group that is removed loses its workers** (#686, refs #667,
+  `internal/cloud/kamaji/service.go`, `internal/platform/project/cloud_kamaji.go`, `deploy/mgmt-cluster/rbac.yaml`,
+  `deploy/charts/proxcloud-platform`). A node group left out of a node group edit went from the cluster's row at
+  once, but its workers stayed, as servers of the project and on its bill, until the cluster was deleted. The portal
+  changed the cluster's values and left the removal to ArgoCD's prune; Cluster API puts an owner reference on every
+  MachineDeployment, and ArgoCD does not prune an owned object that left the manifests. After the values change of a
+  node group edit and of an upgrade the portal now deletes every MachineDeployment of the cluster that the values no
+  longer render: those of a removed group, and the one of a node that an edit or an upgrade takes out of a kept
+  group's image. Cluster API then drains and deletes the machines; a worker is a server, and billed, until its VM is
+  gone. The answer is the same as before (`UPDATING`, `UPGRADING`), also when a delete fails: the delete runs before
+  the answer, a failed one does not stop the others, a warning is logged and the next edit or upgrade of the cluster
+  tries again. The rule is cluster-wide, like the one on Machines; the code confines it to the project's namespace,
+  the cluster's name label and a node group label, and a name the values do not render, and deletes nothing when the
+  values render no MachineDeployment or hold an image entry the chart refuses. The removed group's machine and
+  bootstrap templates and its MachineHealthCheck stay until the cluster is deleted. An upgrade that moves a group
+  to an image on other nodes drains the workers on the old nodes once their replacements are ready (its own entry);
+  the MCP tool `upgrade_kubernetes_cluster` says so and is annotated destructive, as `set_kubernetes_node_groups` is.
+  Known limit: a change of the same cluster that crosses a node group removal can put the group back, and its
+  workers are then made again (`docs/managed-k8s.md`, "A node group that is removed"). Checked by tests against the
+  chart's own render and through the route; not run on a lab.
+
+- **Proxmox: a server created with `egressPolicy: deny` keeps its record when a sync runs while it is being built**
+  (#695, refs #690, `internal/platform/project/cloud_egress_pve.go`, `internal/platform/project/cloud_writes_pve.go`). A
+  create that asks for `deny` writes the server's egress record before the build gets its name. The services sync looks
+  each recorded server up, and the lookup refuses a VM that still carries a build name as "not in this project"; the
+  sync's egress pass took that for a vmid in another project's pool and deleted the record. The VM kept `policy_out
+  DROP`, the server's row read `egressPolicy: allow`, and no later pass checked or repaired that server's filter; only a
+  new `SET_EGRESS_POLICY deny` wrote the record back. The pass now leaves a vmid whose VM is still being built alone:
+  its record stays, nothing is written to the VM, and the pass reports no error. A vmid in another project's pool loses
+  its record as before. A vmid that holds another VM (uuid) loses it once that VM has its name; while that VM is still
+  being built the record now stays for that pass, where it was dropped before. By the same mistake the pass used to drop
+  the record of a create that died after writing it (the process ended, or the create failed and its VM was not
+  confirmed destroyed). That record now outlives the build; nothing reads it while no server holds the vmid. So that it
+  is never read for the next server, a server create that gets the vmid forgets a record of that vmid older than itself
+  before it writes the server's row: a server created with `allow` does not read `deny` from it once its create has
+  answered. A `deny` create is not asked to forget anything: it already replaced an older record with its own. Not
+  covered: a list read in the seconds between the new build getting its name and the create writing its row can still
+  show `deny`; until that create ends, the answer of an outbound rule of a group the new server uses can count it among
+  the servers the rule is enforced on; and a VM that takes the vmid without a server create (an image, a worker of a
+  Kubernetes cluster) keeps the record until a sync pass sees the vmid hold another VM and drops it, without writing to
+  that VM. A record dropped before this change is not restored. A server it happened to reads `egressPolicy: allow`
+  while its VM's firewall options in Proxmox still have `policy_out DROP`: set it to `deny` again, or to `allow` to open
+  it. Checked against PostgreSQL: the pass with a fake Proxmox API
+  (`TestServerEgressSyncKeepsTheRecordOfAServerBeingBuilt`), and the create's step on the record store
+  (`TestServerCreateForgetsAStaleEgressRecord`); each fails without its part of the change. The step is tested by
+  itself: no test runs a whole server create. Not verified on a lab.
+
+- **A pull request moved from `main` to a release branch is judged against that branch** (#708;
+  `.github/workflows/release-base.yml`, `.github/workflows/test.yml` (one comment line),
+  `.github/scripts/tests/test_ci_gates.py`,
+  `.github/scripts/tests/test_release_policy.py`, `CONTRIBUTING.md`, `docs/ci-release.md`; no product code). A
+  change of the base (`gh pr edit --base`) is the event `edited`, which starts no run of `test.yml`, `docker.yml`
+  or `security-scan.yml`. A pull request opened against `main` from a branch of `main`, green there, kept its three
+  green required checks after the move, and one squash would have carried `main`'s commits into the release branch.
+  The new workflow runs the base check of `test.yml` as the check `release-base-check`, for pull requests into
+  `release/**` only, on `edited` too: a run against `main` gives no result under that name, and the run of the
+  base change fails for a branch of `main`. `edited` is not added to the three gate workflows, where an edit of
+  a title would start the whole runs again or put skipped jobs over a red gate.
+  - **A repository setting completes it:** the ruleset `release-lines` has to require the check context
+    `release-base-check`. Until then the check reports and holds no merge.
+  - **Not closed by it:** after a change of the base, `security-gate`, `test-gate` and `docker-gate` are still
+    those of the runs against the old base. A push, or a close and a reopen about a minute later, starts them again,
+    and whoever merges reads their start times.
+  - **Not closed by it:** the result is named by the head commit, not by the base. A branch of `main` rightly
+    passes against another release branch that holds `main`'s commits (the next one, on the day of its cut); with
+    the same head in a pull request into each, a green result and a red one are on one commit under one name. It
+    needs a second branch `release/**`. The owner can restrict who creates one; whoever merges reads in the log of
+    the run which pull request and which base it judged (`docs/ci-release.md`).
+  - **Known, older than this change:** a run judges the base commit GitHub keeps on the pull request (the tip of
+    the base branch when it was opened or got this base) and `main` as it is then. A head that holds newer commits
+    of the release branch passes, and is refused once the release branch is merged into `main`. The same in
+    `base-check`.
+
+  *Test.* The step of the workflow, run in temporary repositories: a branch made from the release branch and a
+  branch with a commit of `main` picked onto it pass; a branch made from `main` after the cut, a base that is no
+  release branch and a missing commit are refused. The two limits above are shown the same way: the next release
+  branch passes the branch of `main` that the older one refuses, and one base commit and one head pass before the
+  release branch is merged into `main` and are refused after it. The workflow's events, branches, token and job
+  name are read by `test_ci_gates.py`.
+
+- **A proxy that buffers no longer holds the MCP event stream** (#712, `internal/platform/mcp/mcp.go`,
+  `deploy/charts/proxcloud`, `deploy/compose/README.md`, `docs/api.md`). A client that speaks protocol version
+  2026-07-28 opens a notification stream when it connects (`POST /mcp`, `subscriptions/listen`). The server answers one
+  event of about 200 bytes and keeps the stream open and silent. The answers of `/mcp` carried no `X-Accel-Buffering`
+  header, so an nginx that buffers and speaks HTTP/1.0 to the API (the defaults of nginx 1.27.5; a 1.30 with
+  `proxy_http_version 1.0`) held that event until the stream ended, and the client waited out its own limit before the
+  connect went on: 60.2 s to "tools listed" in 9 of 9 runs, 0.17 to 0.23 s in 9 of 9 with the fix, against the same
+  proxies. Every answer of `/mcp` now carries `X-Accel-Buffering: no` and `Cache-Control: no-cache, no-transform` (the
+  second was already on the answers that carry a result; it is new on the others: the `202` of a notification and the
+  refusals `400`, `401`, `403` and `405`). The headers are set on the writer itself, not through a wrapper, so every
+  event is still flushed as it is written. Nothing else of an answer changes: no status, no body. The chart
+  (`values.yaml` at `api.ingress` and `gateway.timeouts`, the Ingress template, the README's "Exposure") and the Compose
+  README say that the edge of the API hostname must not buffer `text/event-stream`; the Ingress template sets no
+  buffering annotation, because nginx obeys the header and an annotation would turn buffering off for every route of the
+  host. Not done: the MCP library's keep-alive. On this stateless endpoint it cannot send its ping, and it then closes
+  the open stream after one interval (tried: the stream ended after 0.5 s with an interval of 0.5 s), so an edge with an
+  idle timeout still ends a quiet stream. *Test.* `TestMCPAnswersAreNotHeldByAProxy` (the real app router on a real
+  listener: both headers exactly once on the `401`, on `initialize`, on `tools/list` in both protocol versions and on
+  the listen stream, and the stream's first event read while its handler still runs; it fails without the header, and it
+  fails when a middleware hides `http.Flusher`). Measured with two local builds of the app router (before and after)
+  behind nginx 1.27.5 and 1.30.7 containers, with the MCP client library `@modelcontextprotocol/client` 2.2.0 and with
+  the TypeScript SDK client 1.32.2 (which opens no such stream: 0.14 to 0.19 s before and after). Not checked on a lab.
+- **The resource metadata of the MCP endpoint is served in its path form too** (#712, `internal/platform/mcp/mcp.go`,
+  `pkg/auth/auth.go`, `docs/auth.md`). `GET /.well-known/oauth-protected-resource/mcp` answers the document of
+  `/.well-known/oauth-protected-resource`, without a credential: RFC 9728 puts the resource's path after the well-known
+  name, and a client that builds the URL that way was answered `401` (`404` with a token). An added route; the root form
+  and the `401` of `/mcp`, which names the root form, are unchanged. *Test.* `TestMCPResourceMetadataInBothForms`
+  (through the real router and its gate: the same body and content type, and no other path under the name is opened).
+- **A console answers `404` for `/mcp` and under `/.well-known/`** (#712, `web/nginx.conf`,
+  `web/tests/test_runtime_baseline.py`, `docs/frontend-runtime-baseline.md`). Both consoles answered every unknown `GET`
+  with their page and `200`, and `POST /mcp` with `405`. An MCP client given a console hostname in place of the API's
+  then read HTML as metadata, or as an event stream. These paths are not a console's (the MCP endpoint is on the API
+  hostname, a `/.well-known/` document belongs to the API or the identity provider), so both consoles now answer them
+  `404`, for every method. No route of the consoles changes: the app's own paths and deep links still get the page
+  (`/dashboard`, `/p/<project>/servers`, `/system/hmac-keys`, `/docs/reference/mcp-server`, and paths that only start
+  like the two, `/mcp-server`, `/well-known/x`), and files answer as before. *Test.* `ConsoleRoutesTests`
+  (`web/nginx.conf` served by the nginx of the runtime image over stand-in files: `nginx -t`, then a table of 18
+  requests; with the old file 8 of them fail).
+- **The MCP reference page and the agent onboarding guide say how to connect, and what to check when it is slow** (#712,
+  `web/admin/src/docs/content/reference/mcp-server.md`, `docs/onboarding-with-an-agent.md`). The URL is the API hostname
+  plus `/mcp`, not a console's. Direct HTTP with a static `Authorization` header is the configuration to use; a bridge
+  command is not needed, and one that is used needs the identity provider's hostname to answer from the machine that
+  runs the agent (measured with `mcp-remote` 0.17.4 and a valid key: about 20 s, four waits of 5 s, when that hostname
+  does not answer; 2.5 s when it does; 0.6 s for direct HTTP). A site on a private address needs the agent on that
+  network. A new section "If connecting is slow" has four `curl` checks (the `401` of `/mcp`, the metadata document, the
+  identity provider's metadata, `tools/list` with the key) and what each result means.
+
+- **After a restart the API finds a realm within seconds of the identity provider answering** (#711,
+  `internal/oidc/oidc.go`, `cmd/api/main.go`). The API reads each realm's OIDC metadata when it starts. Until it has
+  it, a token of that realm is answered `401`: a console session, an MCP client that signed in through the identity
+  provider. A realm that did not answer at the first try was asked again every 30 seconds, so an API that started before
+  Keycloak answered (both restarted together, a host reboot) refused these tokens for up to 30 seconds after Keycloak
+  was ready. On `/mcp` that `401` is the same answer as for a request with no credential, so an MCP client that
+  connected in that time started its sign-in flow again and waited. A customer's API key is not part of this: it is
+  refused only until the first try has ended, found or not, before and after this change. A missing realm is now asked
+  again after 1, 2 and 4 seconds, then every 4 seconds for two minutes, then after 8 and 16 seconds and every 30 seconds
+  as before; each wait is up to a fifth shorter, so that replicas do not ask together. A realm found starts the short
+  waits again for the ones still missing (a first install, where the customer realm is imported after Keycloak is up)
+  and is not asked again itself. That is 40 to 50 tries in the first five minutes for a realm that is not there, where
+  it was 10, and one every 24 to 30 seconds after that, where it was one every 30. No answer of the API changes, only
+  for how long the `401` is given. The log has one `oidc issuer discovery failed` line per realm and cause, where it had
+  one per try, and one `oidc realm discovered` line per realm. Nothing orders the start: Compose starts the API as soon
+  as Keycloak's container has started, as before (`proxcloud-up.sh` waits for Keycloak and its realms on an install and
+  on an upgrade), Docker does not order the restart after a host reboot, and Kubernetes orders nothing; the short waits
+  do it. Making the API container wait for a healthy Keycloak in `compose.yaml` was left out: with it, a plain
+  `docker compose up -d` while Keycloak is unhealthy ends with an error and leaves every container it replaces not
+  started, the API and any other service (measured in a throwaway project, Docker 29.10.1, Compose 5.8.1). Checked with
+  a fake identity provider on a simulated clock (`internal/oidc/oidc_test.go`: found at most 4 seconds after it answers,
+  for a provider that takes 0 to 115 seconds; the count of tries in five minutes; the 30 seconds after the first two
+  minutes). Not run against a real Keycloak or on a lab ([auth.md](docs/auth.md)).
+
+- **Kubernetes: a node group that moves to other nodes keeps its workers until the new ones are ready** (#714, refs
+  #667, `internal/cloud/kamaji/service.go`, `internal/cloud/kamaji/syncprovider.go`). With the delete of the
+  MachineDeployments the values no longer render, an upgrade or an edit that moved a kept node group to an image on
+  other Proxmox nodes deleted the group's old MachineDeployments with the answer: every worker of the group was
+  drained at once, and the group had none until the replacements had joined; on a cluster whose chart is older than
+  0.1.13 nothing had checked that the new nodes have room. A MachineDeployment the values no longer render, of a
+  group the values still hold, is now deleted only when the group's rendered MachineDeployments together have the
+  group's `count` of ready replicas (`status.readyReplicas`, each counted up to its `spec.replicas` and up to what
+  the values place on its node, so a worker that a scale-down in the same edit takes away is not counted). It is deleted
+  with no further request, by the next services sync (every 15 minutes) or list or read of the project's clusters.
+  A group that left the values loses its MachineDeployments at once, as before, and only at a node group edit or an
+  upgrade. No answer changes (`UPDATING`, `UPGRADING`). Nothing bounds the wait: while the replacements are not
+  ready the old workers stay, serve and are billed, and the group's `progress` says what a new one waits for. Old
+  and new workers are servers of the project together for that time: the usage counts them all, no request is
+  refused for it at the move, and the group's `replicas` and `ready_replicas` read up to twice its `count`. The MCP
+  tool `upgrade_kubernetes_cluster` and `docs/managed-k8s.md` ("A node group that is removed") say so. Checked by
+  tests at the service, through the route, the sync and the read; not run on a lab.
+
+### Security
+
+- **The clusterctl image and the VM export tool image build without a fixable HIGH finding again** (#700;
+  `deploy/clusterctl/Dockerfile`, `images/vm_export/tools/Containerfile` and `packages.lock`; no product code). The
+  `check` job of `clusterctl.yml` and of `vm-export-tools.yml` failed at the scan gate on every pull request that
+  touched one of their files, and so would the next publication of either image.
+  - **clusterctl image:** the base moves from `alpine:3.24.4` to `alpine:3.25.0`, by digest. The image installs no
+    package, so busybox and OpenSSL are the base's: 3.24.4, the newest image of 3.24, holds busybox 1.37.0-r31
+    (CVE-2026-140044) and OpenSSL 3.5.9-r0 (CVE-2026-107494, CVE-2026-124709); 3.25.0 holds busybox 1.38.0-r9 and
+    OpenSSL 3.5.10-r0. The image version label becomes `v1.14.4-2`. clusterctl v1.14.4, kubectl v1.35.10 and the
+    provider manifests are the same bytes as before.
+  - **VM export tool image:** the Debian 12 base digest moves, and the snapshot from `20261114T000000Z` to
+    `20261204T182445Z`: `libpam` 1.5.2-6+deb12u3 (CVE-2025-6020), `libtiff6` 4.5.0-6+deb12u5 (CVE-2026-12912,
+    CVE-2026-52490), `zlib1g` 1:1.2.13.dfsg-1+deb12u1 (CVE-2026-85091), `zstd` and `libzstd1` 1.5.4+dfsg2-5+deb12u1
+    (CVE-2026-124851), and the appliance kernel 6.1.192-3 (`linux-image-6.1.0-57-amd64`). No other package of the
+    344 changes. The snapshot is the time of a finished run of `debian-security`: at `20261204T000000Z` the archive
+    still answered with the index of the run before `libtiff6` 4.5.0-6+deb12u5.
+  - **No published image changes with this.** The BOM still pins `proxcloud-clusterctl:v1.14.4-1`, which holds the
+    three findings until a tag `proxcloud-clusterctl-v1.14.4-2` publishes the new image and a reviewed change pins
+    it. `capsule.py` still pins the export tool image of November; the push run on `main` publishes the new one
+    under a tag of its own, and a reviewed change pins it.
+
+  *Test.* Both images built from this tree and scanned with the pinned Trivy 0.76.2 through
+  `check_scan_report.py`: 0 blocking in each (330 tracked without a fix in the export tool image, as before);
+  `smoke.sh` on the export tool image; the build-time proof of the clusterctl image (every provider resolves with
+  no network). The same findings reappear on `alpine:3.25.0` when its package database is set back to the old
+  versions, so the scanner reads that release.
+
+- **Proxmox: a write of volume rows made for one project no longer changes or removes a row of another project** (#697,
+  refs #692, `internal/platform/project/cloud_writes_pve.go`, `internal/cloud/repo.go`). A volume's id names its VM's
+  number (`<storage>:vm-<vmid>-disk-<n>`), and Proxmox gives a freed number to the next VM of any project. The row of
+  the old VM's disk can still be on record then: a Kubernetes worker scaled away is retired by its project's sync, every
+  15 minutes, not at once. Two writes found the row by the service and the volume id alone. The write of a project's
+  disks after an action (a server create among them) put the new disk on the other project's row: that project read a
+  volume with the writer's server name, size and node, and was billed for it, while the writer's disk had no row, no
+  charge and no place in its quota. The rename that moves a volume's row to its disk's new id (an attach to another
+  server, a retype) deleted the other project's row with no history record. Neither gave access to the other project's
+  disk: every volume operation looks the VM up in the caller's own pool. Same code in `v0.13.0` and `v0.14.0`. Both
+  writes now compare the project and leave a row of another project as it is, with a warning in the log that names the
+  id, both projects and the row (`the id is held by a row of another project`, the same text from both). Each compares
+  on the row it reads in its own transaction, under the lock of the id, so a row committed while the write is on its way
+  is found too. The tenant's own action still succeeds, and its answer names nothing of the other project. What becomes
+  of the disk whose id is taken: it has no row (not listed, not billed, not counted) until the other project's sync has
+  retired the stale row and its own project's next sync has inserted one: two runs of the 15 minute sync, and longer
+  while the other project's sync cannot prove its VM gone (one of its VMs locked by a backup, a node down). Before, it
+  had no row for the life of the server. After a rename that was not made, the volume's old row is archived by the
+  action itself (an attach to another server and a retype both end with a reconcile of the project's volume rows) and
+  the volume gets a new one the same way, without its label and with a new creation date. The stale row is not removed
+  on the spot: that would be a write on another project's row. No API answer changes status or shape.
+  *Test.* `TestVolumeRowWritesStayInTheirProject` (`test/integration/volume_rows_project_test.go`; router, fake Proxmox,
+  PostgreSQL) seeds a row of another project under the id a write is about to use: the row keeps its id, project, data
+  and dates through a `DETACH` and through an `ATTACH` to another server, both answer 200, and after the two syncs the
+  writer has its row. Without the fix the first case reads the writer's disk on the other project's row and the second
+  finds that row deleted. Two more cases: the other project's row is committed while the write waits for the lock of its
+  id (that row is left as it was, and the writer's row carries no label of it), and a `RETYPE` whose row cannot follow
+  (the other project's row is left, and the volume's old row is archived once in that request). Without the fix they
+  fail as the first and the second do. A last case runs the two queries of `docs/billing.md` on a row written onto
+  before, and `TestForeignVolumeRowQueriesNeedAKnownUUID` holds that neither query matches a pair of rows whose UUID
+  is not stored or differs.
+
+- **Load balancer, UDP listeners: an appliance drops forwarded traffic by a rule of its forward chain, and a reload
+  of its nftables table lets no new flow through** (#718, `internal/cloud/pve/lblvs.go`). An appliance of a pair with
+  a UDP listener forwards, and the chain `lb-forward` of its table `ip proxcloud-lb` lets only the answers of
+  balanced flows pass. Everything else was dropped by the chain's policy and by nothing else. Every reload of the UDP
+  unit loads the table again and makes the chain anew, and the kernel puts a new chain's drop policy in force only
+  when the load is through, after the chain of before is gone: in that instant of a reload a new flow from one NIC of
+  the appliance to the other, a tenant address among them, could be forwarded. The chain now ends with the rule
+  `counter drop`, and a rule is in force as soon as its chain is: no new flow passes during a reload. The policy drop
+  stays. The table's other chains deny by rules already, and no other nftables file of the product denies by a
+  policy.
+  - **On upgrade:** the file `/etc/proxcloud-lb/lvs.nft` changes, so the first pass of the API over a balancer
+    writes that file to both appliances of a pair with a UDP listener, the standby first, and reloads the UDP unit
+    once. The load that brings the new file is closed already. Balanced flows go on: a reload keeps the kernel's
+    connection entries and the IPVS table. A balancer without a UDP listener holds no such file and is given nothing.
+    Nothing to configure.
+  - **Not ended by it:** a flow forwarded before the upgrade keeps its connection entry for as long as it sends (the
+    entry ends after 30 s of silence, 120 s for a flow answered before). `systemctl restart proxcloud-lvs` on an
+    appliance empties its connection table at once; UDP clients of that appliance are then tracked afresh.
+
+  *Test.* `TestLVSFiles` fails a chain of the generated file that has the policy drop and does not end with a drop
+  rule. In real guests of both images (`test/integration/lb_udp_test.go`, job `go-guest`) new flows are sent from the
+  public side to a member's address as fast as they go while the unit is reloaded for 15 s: none is answered and the
+  member sees no datagram; the control loads the same file with the drop as the policy alone and must see a flow. The
+  step's check after a push now sends from a source port of its own, where it could get the port of the step's control
+  from the kernel and fail by that. Not verified on an appliance VM on a lab: the guests run on the runner's kernel.
+
+### Known issues
+
+The release notes (`docs/releases/v0.14.1.md`) hold this list, with what to do. It is the list of `v0.14.1-rc.1`, whose
+code this is, with what its lab rounds and their audit found.
+
+**Kubernetes node groups**
+
+- **Two changes of one cluster that cross can put a removed node group back**, and its workers are then made again; or
+  drain a kept group's workers. The window is the time between one change's read and its write. Affected: a cluster
+  changed by two callers at once. Make one change at a time.
+- **Nothing bounds the wait for a moved group's replacements.** While they are not ready the old workers stay, serve and
+  are billed, and the group reads up to its old count plus its new one. The group's `progress` says what a new worker
+  waits for.
+- **A node group edit still counts short in two cases**: the extra worker of a rolling replacement, and the workers a
+  removed group left behind. The edits of two clusters of one project are not counted against each other.
+- **A removed group's machine and bootstrap templates and its MachineHealthCheck stay** until the cluster is deleted.
+- **Where the delete rule is missing, every read of a cluster logs the warning**, not only every sync. Run the platform
+  upgrade.
+- **In a project that is not enabled, or a region whose Kubernetes service is off, only a read deletes a moved group's
+  old workers**: the sync leaves them out.
+
+**Servers, volumes and load balancers**
+
+- **Where Proxmox's list lags for longer than 12 s, an attach or a retype right after a server create still loses the
+  volume's row**: the volume gets a new id, without its name. The action itself succeeds.
+- **A disk whose id another project's stale row holds has no row for two runs of the 15 minute sync**: it is not listed,
+  billed or counted for that time. Longer while the other project's sync cannot prove its VM gone.
+- **A volume row whose disk is gone stays, and is billed, while its project's sync is held back by an unresolved seed
+  record**, as in `v0.14.0`. A tenant's delete of such a row answers `502`. See
+  [docs/server-seed-safety.md](docs/server-seed-safety.md#operator-status-and-recovery).
+- **An appliance's own unattended upgrades can restart its services**, as in `v0.14.0`. The pair then moves its address
+  and UDP flows lose a few seconds.
+
+**Sign-in and MCP**
+
+- **After `sso_unavailable` the console needs a reload** to try again.
+- **An edge with an idle timeout still ends a quiet MCP stream.** The server sends no keep-alive on it.
+- **Twelve read-only MCP tools still take a request of the write limit**, among them `list_flavors`, `list_backups` and
+  `get_kubeconfig`.
+- **A resource list of Kubernetes clusters, databases or sandboxes reads the cluster on every call**, and the write
+  limit no longer bounds that. Nothing else bounds it yet.
+
+**Sandboxes, functions and databases**
+
+- **A sandbox whose create failed is deleted before the answer**, so the logs some reasons point at cannot be read. When
+  that delete cannot reach the cluster, the sandbox stays in the list and is billed if it becomes ready.
+- **After an idle stop, a read of a function can show `READY` with 1 instance** while none runs.
+- **A managed database still has no maximum CPU, memory or storage unless the operator sets one** (#661). Set
+  `config.database.limits` on the database provider.
+
+**Still true from v0.14.0**
+
+Two known issues of `v0.14.0` are answered: a removed node group keeps its workers (#667), and a server created with
+`deny` can read `allow` (#690). No pull request since `v0.14.0` addressed the others. Those an operator meets first:
+
+- **One failed upload of a server's seed disk blocks server creation** and, 30 minutes later, stops the provider's
+  billing. The operator settles the record in the database
+  ([docs/server-seed-safety.md](docs/server-seed-safety.md#operator-status-and-recovery)).
+- **Security group writes can wait behind long sandbox work**, with no deadline.
+- **Rules by group work only on networks without DHCP.**
+- **Function endpoints have no caller authentication and no rate limit of their own.** Do not forward 443 from the
+  internet to the proxy address of a platform that offers functions.
+- **On a Compose site, the portal answers 502 from 5 s after the API is told to stop until a running server create ends,
+  up to 15 minutes.** Upgrade or restart when no server is being created.
+- **The clusterctl image the BOM pins holds OpenSSL 3.5.9-r0 and BusyBox 1.37.0-r31** (high CVEs).
+- **The full list** is in the [notes of v0.14.0](https://github.com/mutex-solutions/proxcloud/releases/tag/v0.14.0).
+
 ## [0.14.1-rc.1] - 2026-12-05
 
 The first release candidate of 0.14.1, published as a prerelease and never as `latest`. It is not the release:
 `v0.14.0` stays the current stable release, and the chart, the installer's ProxCloud pin and the Compose default still
 name it. 0.14.1 is a patch release, the first one made on a release branch: fixes on top of 0.14.0, with no new
 feature, no removed route and no changed shape of a request or an answer. The candidate holds what `release/v0.14`
-held at `222a51aa`, where its notes were closed: twenty-four pull requests since `v0.14.0`, whose entries are the
-fragments of `docs/changelog.d/` and `docs/architecture/c4/changelog.d/` (a candidate keeps them, and the release pull
-request of 0.14.1 joins them). They are Kubernetes node groups and the cluster read (#671, #679, #686, #714) with the
+held at `222a51aa`, where its notes were closed: twenty-four pull requests since `v0.14.0`, whose entries are under
+0.14.1 above (they were fragments of `docs/changelog.d/` and `docs/architecture/c4/changelog.d/` until the release pull
+request of 0.14.1 joined them). They are Kubernetes node groups and the cluster read (#671, #679, #686, #714) with the
 platform chart 0.1.4 and its pin (#713); servers and volumes on Proxmox (#694, #709, #677, #697); the load balancer
 appliance's forward chain (#718); sign-in (#682, #711); the MCP endpoint and the write limit (#678, #712); sandboxes
 (#683), functions (#684), databases (#681) and the billing texts (#685); and the release branch itself: its checks and
