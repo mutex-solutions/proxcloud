@@ -81,7 +81,8 @@ func appRouter(authn *auth.Authenticator, mcpH *mcp.Handler) http.Handler {
 }
 
 // TestMCPAnswersAreNotHeldByAProxy sends the requests of a connect to the real app router on a real listener. Every
-// answer of /mcp must tell a proxy not to buffer it, and the first event of a subscriptions/listen stream (protocol
+// answer of /mcp must tell a proxy not to buffer it, a request must answer with one application/json body, and the
+// first event of a subscriptions/listen stream (protocol
 // 2026-07-28) must reach the client while the handler still holds the stream open: the server sends nothing after
 // it, so an event that waits in a buffer, a proxy's or a middleware's that hides http.Flusher, is an event the client
 // waits its whole connect limit for (60 s measured behind nginx with buffering on and HTTP/1.0 to the API).
@@ -138,8 +139,22 @@ func TestMCPAnswersAreNotHeldByAProxy(t *testing.T) {
 		{key, "2025-06-18", "tools/list", `{}`, 200},
 		{key, "2026-07-28", "tools/list", `{` + meta + `}`, 200},
 	} {
-		if res := post(c.bearer, c.protocol, c.method, c.params); res.StatusCode != c.status {
+		res := post(c.bearer, c.protocol, c.method, c.params)
+		if res.StatusCode != c.status {
 			t.Errorf("%s with protocol %s: status %d, want %d", c.method, c.protocol, res.StatusCode, c.status)
+		}
+		if c.status != 200 {
+			continue
+		}
+		// A request answers with one JSON body, not an event stream an edge could hold back.
+		var answer struct {
+			ID     int
+			Result json.RawMessage
+		}
+		if ct := res.Header.Get("Content-Type"); ct != "application/json" ||
+			json.NewDecoder(res.Body).Decode(&answer) != nil || answer.ID != 1 || len(answer.Result) == 0 {
+			t.Errorf("%s with protocol %s: content type %q, answer %+v, want one application/json answer to id 1",
+				c.method, c.protocol, ct, answer)
 		}
 	}
 
@@ -260,7 +275,7 @@ func TestMCPToolCallsPassTheWriteLimit(t *testing.T) {
 	mcpH.Routes(r)
 	mcpH.SetRoot(r)
 
-	// rpc sends one JSON-RPC request to /mcp and decodes the result out of the answer's event.
+	// rpc sends one JSON-RPC request to /mcp and decodes the result out of its application/json answer.
 	rpc := func(t *testing.T, bearer, method string, params, result any) {
 		t.Helper()
 		body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
@@ -270,9 +285,9 @@ func TestMCPToolCallsPassTheWriteLimit(t *testing.T) {
 		req.Header.Set("Accept", "application/json, text/event-stream")
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
-		_, data, _ := strings.Cut(w.Body.String(), "data: ")
 		var msg struct{ Result json.RawMessage }
-		if w.Code != 200 || json.Unmarshal([]byte(data), &msg) != nil || json.Unmarshal(msg.Result, result) != nil {
+		if w.Code != 200 || w.Header().Get("Content-Type") != "application/json" ||
+			json.Unmarshal(w.Body.Bytes(), &msg) != nil || json.Unmarshal(msg.Result, result) != nil {
 			t.Fatalf("POST /mcp %s: %d %s", method, w.Code, w.Body)
 		}
 	}
