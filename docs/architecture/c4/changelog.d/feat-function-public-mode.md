@@ -1,4 +1,4 @@
-## 2026-12-07: PR #PR sandbox-proxy gets a public mode for function hosts (no new element)
+## 2026-12-07: PR #769 sandbox-proxy gets a public mode for function hosts (no new element)
 
 **What changed**
 - Sandbox proxy (`internal/sandboxproxy/fn_public.go`, `fn.go`, `cmd/sandbox-proxy/main.go`): behaviour change.

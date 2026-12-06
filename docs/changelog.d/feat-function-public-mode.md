@@ -1,6 +1,6 @@
 ### Added
 
-- **Functions: `sandbox-proxy` has a public mode for function hosts** (#PR, `internal/sandboxproxy/fn_public.go`,
+- **Functions: `sandbox-proxy` has a public mode for function hosts** (#769, `internal/sandboxproxy/fn_public.go`,
   `internal/sandboxproxy/fn.go`, `cmd/sandbox-proxy/main.go`, `docs/managed-functions.md`). Started with
   `FUNCTION_PUBLIC_DOMAIN` (the public zone), the proxy serves only the functions whose Deployment carries the public
   mark, from one list read at most every 2 s (`502` while it cannot be read again), by the `Host` header alone. It
