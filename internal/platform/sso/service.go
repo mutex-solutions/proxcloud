@@ -670,6 +670,23 @@ func (s *Service) Discover(ctx context.Context, email string) Discovery {
 	return Discovery{Found: true, Alias: p.Alias, ProviderName: p.ProviderName}
 }
 
+// OutsideRequiredSSO reports whether orgID requires SSO (an active provider with enforcement on) and
+// email is outside its verified domains. A project invitation to such an address needs
+// organization:manage_members (projectinvite, TD3). The domain is read from user.NormalEmail's form,
+// so a look-alike of a verified domain is outside.
+func (s *Service) OutsideRequiredSSO(ctx context.Context, orgID, email string) (bool, error) {
+	snap, err := s.snapshot(ctx)
+	if err != nil {
+		return false, err
+	}
+	if p := snap.byOrg[orgID]; p == nil || !p.Active() || !p.EnforceSSO {
+		return false, nil
+	}
+	e := user.NormalEmail(email)
+	at := strings.LastIndexByte(e, '@')
+	return at < 0 || snap.domainOrg[e[at+1:]] != orgID, nil
+}
+
 // Provision is the JIT step, run from POST /user after the guard already accepted the token.
 // An existing membership is never touched. A role that stopped being grantable provisions nothing.
 func (s *Service) Provision(ctx context.Context, rc *httpx.RequestContext, u *user.User) error {

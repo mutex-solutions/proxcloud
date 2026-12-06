@@ -5,7 +5,6 @@ import (
 	"net"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -25,7 +24,7 @@ type Handler struct {
 	policy  *org.Policy
 	users   *user.Repo
 	require func(w http.ResponseWriter, r *http.Request, key string) bool
-	limiter *rateLimiter
+	limiter *httpx.Limiter
 	issuer  string
 }
 
@@ -33,7 +32,7 @@ type Handler struct {
 func NewHandler(svc *Service, policy *org.Policy, users *user.Repo, issuer string,
 	requireAdmin func(w http.ResponseWriter, r *http.Request, key string) bool) *Handler {
 	return &Handler{svc: svc, policy: policy, users: users, require: requireAdmin, issuer: strings.TrimRight(issuer, "/"),
-		limiter: &rateLimiter{limit: discoverPerMinute, hits: map[string]*window{}}}
+		limiter: httpx.NewLimiter(discoverPerMinute)}
 }
 
 func adminSub(r *http.Request) string {
@@ -303,7 +302,7 @@ func (h *Handler) adminReleaseDomain(w http.ResponseWriter, r *http.Request) {
 const discoverPerMinute = 30
 
 func (h *Handler) discover(w http.ResponseWriter, r *http.Request) {
-	if !h.limiter.allow(clientIP(r)) {
+	if !h.limiter.Allow(clientIP(r)) {
 		httpx.Err(w, http.StatusTooManyRequests, http.StatusTooManyRequests, "Too many requests")
 		return
 	}
@@ -326,33 +325,4 @@ func clientIP(r *http.Request) string {
 		return r.RemoteAddr
 	}
 	return host
-}
-
-// rateLimiter is a fixed window per key.
-// ponytail: per replica, so the effective limit is limit*replicas; a shared store if abuse shows up.
-type rateLimiter struct {
-	mu    sync.Mutex
-	limit int
-	hits  map[string]*window
-}
-
-type window struct {
-	start time.Time
-	n     int
-}
-
-func (l *rateLimiter) allow(key string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	now := time.Now()
-	if len(l.hits) > maxCacheEntries {
-		l.hits = map[string]*window{}
-	}
-	w := l.hits[key]
-	if w == nil || now.Sub(w.start) >= time.Minute {
-		l.hits[key] = &window{start: now, n: 1}
-		return true
-	}
-	w.n++
-	return w.n <= l.limit
 }

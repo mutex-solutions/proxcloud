@@ -147,6 +147,7 @@ func run() error {
 
 	// Platform: User repo + the principal resolver (get-or-create by sub).
 	users := user.NewRepo(pg)
+	users.SetCustomerIssuer(cfg.Auth.Main.IssuerURI) // an operator's token makes no customer row
 	go func() {
 		if err := users.EnsureIndexes(ctx); err != nil {
 			log.Warn("ensure user indexes", "err", err)
@@ -643,6 +644,7 @@ func run() error {
 			})
 		ssoH = sso.NewHandler(ssoSvc, orgPolicy, users, cfg.Auth.Main.IssuerURI, adminH.Require)
 		authn.SetGuard(ssoSvc.Guard)
+		inviteH.SetSSORule(ssoSvc.OutsideRequiredSSO)
 		acct.SetProvisioner(ssoSvc)
 		orgH.SetMemberRemovedHook(ssoSvc.OnMemberRemoved)
 		go ssoSvc.Run(ctx)

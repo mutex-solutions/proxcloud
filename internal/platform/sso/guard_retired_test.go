@@ -220,3 +220,35 @@ func TestGuardKeepsTheRealmsAnswerOneMinute(t *testing.T) {
 		}
 	})
 }
+
+// TD3: an organization that requires SSO counts every address outside its verified domains, look-alikes included.
+func TestOutsideRequiredSSO(t *testing.T) {
+	s := &Service{}
+	s.snap.cur = &snapshot{
+		byOrg: map[string]*Provider{
+			"enforcing": {Protocol: protoOIDC, Enabled: true, EnforceSSO: true},
+			"open":      {Protocol: protoOIDC, Enabled: true},
+			"off":       {Protocol: protoOIDC, EnforceSSO: true},
+		},
+		domainOrg: map[string]string{"corp.example": "enforcing", "open.example": "open"},
+	}
+	s.snap.load = time.Now()
+	for _, tc := range []struct {
+		org, email string
+		want       bool
+	}{
+		{"enforcing", "a@corp.example", false},
+		{"enforcing", "A@CORP.Example", false},
+		{"enforcing", "a@gmail.example", true},
+		{"enforcing", "a@open.example", true},
+		{"enforcing", "a@\u212aorp.example", true}, // Kelvin sign: not the verified domain
+		{"enforcing", "corp.example", true},
+		{"open", "a@gmail.example", false},
+		{"off", "a@gmail.example", false},
+		{"none", "a@gmail.example", false},
+	} {
+		if got, err := s.OutsideRequiredSSO(context.Background(), tc.org, tc.email); err != nil || got != tc.want {
+			t.Errorf("OutsideRequiredSSO(%s, %q) = %v, %v; want %v", tc.org, tc.email, got, err, tc.want)
+		}
+	}
+}

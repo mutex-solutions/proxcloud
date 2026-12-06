@@ -36,9 +36,10 @@ flowchart LR
   rc --> inv
   rc --> mcp
   enforce --> adminapi
-  acct --> users
-  org -->|"verified email only"| users
-  inv -->|"verified email only"| users
+  acct -->|"customer realm only"| users
+  org -->|"proven address only"| users
+  inv -->|"proven address only"| users
+  inv -->|"require-SSO rule"| sso
   org --> rbac
   acct --> sso
   sso --> kcadm
@@ -52,10 +53,10 @@ flowchart LR
 | Request limits | `internal/server/limits.go` (`bodyLimit`, `writeRateLimit`), `internal/platform/project/cloud_idempotency.go` | In the API router's chain: a body cap per route before `Enforce` (413), a token bucket per authenticated principal for mutating requests after it (429, per pod, in memory). `Idempotency-Key` on a cloud create: one create per key, project and caller (issuer and subject), a replay answers the resource, the body kept as an HMAC keyed from the encryption key (collection `cloudIdempotency`). | Implemented (tests only) |
 | OIDC discovery | `internal/oidc/oidc.go` | Discovers the configured realms (customer, admin, admin API). | Implemented |
 | Config | `internal/config/config.go` | koanf config: auth realms, ports `8080`/`8081`, `PROXCLOUD_*` env overrides. | Implemented |
-| Account | `internal/platform/account/account.go`, `account_apikeys.go`, `dto.go` | `POST /user` creates or refreshes the user from the token claims; personal access keys. | Implemented |
-| User | `internal/platform/user/user.go` (`FindVerifiedByEmail`, `EmailVerified`) | User store keyed by `sub`; `emailConfirmedAt` mirrors the IdP's `email_verified` for the current email. | Implemented |
-| Organization | `internal/platform/org/` (`handler.go`, `invite.go`, `membership.go`, `role_*.go`, `audit_handler.go`, `billing_handler.go`) | Organizations, members, custom roles, org audit log, billing-profile reads. A member joins by accepting an invitation bound to their IdP-verified email (collection `organizationInvite`, mail `send_invite_to_organization` through the mail service); the operator console adds directly. `membership.go` holds the membership writes (an owner always stays; project rows follow the organization membership); the customer console, the operator console's member add and role change, and the Admin API write through it. | Implemented |
-| Project invites | `internal/platform/projectinvite/projectinvite.go` (`callerEmail`) | Token invites to a project. Invites match the caller only once their email is verified. The inviter and a project admin list and revoke the pending ones; each answer carries the link to hand over, since a mail that was sent has not always arrived. | Implemented |
+| Account | `internal/platform/account/account.go`, `account_apikeys.go`, `dto.go` | `POST /user` creates or refreshes the user from the token claims (customer realm only); personal access keys. | Implemented |
+| User | `internal/platform/user/user.go` (`FindVerifiedByEmail`, `EmailVerified`, `NormalEmail`, `MayTakeInvitation`, `SetCustomerIssuer`) | User store keyed by `sub`; `emailConfirmedAt` mirrors the IdP's `email_verified` for the current email. Rows only for tokens of the customer realm's issuer. The one address form and the invitation binding rule both invitation kinds use. | Implemented |
+| Organization | `internal/platform/org/` (`handler.go`, `invite.go`, `membership.go`, `role_*.go`, `audit_handler.go`, `billing_handler.go`) | Organizations, members, custom roles, org audit log, billing-profile reads. A member joins by accepting an invitation bound to their IdP-verified email (collection `organizationInvite`, mail `send_invite_to_organization` through the mail service; `user.MayTakeInvitation`, masked wrong-address answer, token lookups limited per account); the membership records how the member signed in to accept (`joined`). The operator console adds directly. `membership.go` holds the membership writes (an owner always stays; project rows follow the organization membership); the customer console, the operator console's member add and role change, and the Admin API write through it. | Implemented |
+| Project invites | `internal/platform/projectinvite/projectinvite.go` (`mayInvite`, `invitation`, `accept`) | Token invites to a project. The token admits only the account whose proven address is the invited one (`user.MayTakeInvitation`). The sender's right is checked when an invitation is sent and again at accept; in an organization that requires SSO an outside address also needs `organization:manage_members` (`sso.Service.OutsideRequiredSSO`). Accept adds the organization and the project membership in one transaction. The inviter and a project admin list and revoke the pending ones; each answer carries the link to hand over, since a mail that was sent has not always arrived. | Implemented |
 | RBAC | `internal/platform/rbac/` (`matcher.go`, `permission.go`, `roles.go`) | Permission kernel for org, project and admin permissions. | Implemented |
 | Public admin API | `internal/platform/adminapi/` | `/admin-api/v1`: users, organizations, billing profiles, projects, bills, credits, service providers. | Implemented |
 | MCP server | `internal/platform/mcp/` (`mcp.go`, `tools_client.go`, `tools_admin*.go`) | Client and admin toolsets, dispatched in-process through the app router. | Implemented |

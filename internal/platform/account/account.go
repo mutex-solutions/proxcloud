@@ -117,6 +117,10 @@ func (h *Handler) getCustomer(w http.ResponseWriter, r *http.Request) {
 			Sub: rc.Sub, Email: rc.Email, EmailVerified: rc.EmailVerified,
 			GivenName: rc.GivenName, FamilyName: rc.FamilyName, Issuer: rc.Issuer, IdP: rc.IdP,
 		})
+		if err == user.ErrNotCustomer {
+			httpx.WriteError(w, err)
+			return
+		}
 		if err != nil || u == nil {
 			httpx.Err(w, http.StatusInternalServerError, 500, "user.create.failed")
 			return

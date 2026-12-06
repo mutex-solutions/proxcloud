@@ -513,11 +513,11 @@ Project invitations (`/api/v1/project-invites`, customer realm):
 
 | Call | Who | Answer |
 |---|---|---|
-| `POST /invite` `{email, projectId}` | `project:manage_members` on the project | `202` with the invitation: `id`, `email`, `projectId`, `expiresAt` (24 hours), `mailConfigured`, `inviteUrl` |
+| `POST /invite` `{email, projectId}` | `project:manage_members` on the project; in an organization that requires SSO, also `organization:manage_members` for an address outside its verified domains (`403` otherwise) | `202` with the invitation: `id`, `email` (trimmed, ASCII letters in lower case), `projectId`, `expiresAt` (24 hours), `mailConfigured`, `inviteUrl` |
 | `GET /project/{projectId}` | a project admin sees every pending invitation of the project; another member of the project sees the ones they sent | `{mailConfigured, invites: [...]}`, each invitation as above |
 | `DELETE /project/{projectId}/{inviteId}` | the same rule as the list | `200`; the link stops working and a queued mail is cancelled. An id the caller may not see is a `404`, as an id that does not exist |
 | `GET /mine` | the invitee | the pending invitations of the caller's verified email |
-| `GET /{token}`, `POST /accept/{token}`, `POST /decline/{token}` | the invitee | accept and decline need an account whose email the identity provider has verified as the invited one |
+| `GET /{token}`, `POST /accept/{token}`, `POST /decline/{token}` | the invitee | an account whose email the identity provider has verified as the invited one; otherwise `403` (the invited address masked, `k***@example.com`, when the account holds another one). No such pending invitation: `GET` `{}`, accept `404`, decline `202`. 30 lookups a minute per account, then `429`. Accept is `403` when the sender can no longer send it (the rule of `POST /invite`; not for an invitation of the operator console), and adds the organization and the project membership together or neither |
 
 A caller who is neither a project admin nor a member of the project gets the
 `404` of a project that does not exist on the list and the revoke.
@@ -533,10 +533,12 @@ does not let anyone join: accept matches the caller's verified email to the
 invited one. An invitee can also sign in with the invited address without the
 link; the console then shows the invitation on its start page (`GET /mine`). On
 a site without mail the identity provider cannot send a verification mail
-either, so the operator marks the address as verified in Keycloak
-(Users, the user, "Email verified") for an account that registered itself.
+either: the operator makes the account with the operator console's Create user,
+whose address counts as verified ([auth.md](auth.md), "Accounts made by an operator").
 An invitation made before v0.9.0 has no inviter stored: only a project admin
-sees it.
+sees it. Both kinds of invitation compare addresses in one form (trimmed, ASCII
+letters in lower case, every other byte as it is: no dot or plus rewriting, no
+Unicode case folding); [auth.md](auth.md), "Invitation binding".
 
 Organization invitations (customer realm):
 
@@ -544,10 +546,14 @@ Organization invitations (customer realm):
 |---|---|---|
 | `POST /organizations/{id}/member` `{email, role, projectIds}` | `organization:manage_members`; for a role other than `MEMBER` also `organization:manage_roles` and a role within the caller's own (`OWNER` from an `OWNER` only) | `202` with the invitation: `id`, `email`, `role`, `expiresAt` (7 days), `mailConfigured`, `inviteUrl`. The same answer whether or not an account has the address. `projectIds` omitted: every project of the organization; listed: those, each a project of the organization (`400` otherwise) |
 | `GET /organization-invites/mine` | the invitee | the pending invitations of the caller's verified email: `token`, `organizationId`, `organizationName`, `role`, `expiresAt` |
-| `GET /organization-invites/{token}`, `POST /organization-invites/accept/{token}`, `POST /organization-invites/decline/{token}` | the invitee | accept and decline need an account whose email the identity provider has verified as the invited one. Accept is `403` when the sender can no longer give the role, and keeps the role of someone who is already a member |
+| `GET /organization-invites/{token}`, `POST /organization-invites/accept/{token}`, `POST /organization-invites/decline/{token}` | the invitee | an account whose email the identity provider has verified as the invited one; otherwise `403`, as for project invitations (masked address, `{}` / `404` / `202` when there is none, `429` past 30 lookups a minute). Accept is `403` when the sender can no longer give the role, and keeps the role of someone who is already a member |
 
 A new invitation to the same address replaces the organization's earlier one. Nobody is a
-member before they accept, so the member list shows only people who did. The operator
+member before they accept, so the member list shows only people who did. A member who came in
+by accepting an invitation of either kind carries `joined` in `GET /organizations/{id}/members`:
+`invitation` (`organization` or `project`), `method` (how the account signed in to accept: a
+provider's alias, `local` for its password, `token` for a personal access token), `invitedBy`
+(the sender's `sub`) and `at`. The operator
 console (`POST /api/v1/admin/organizations/{id}/member`) and the Admin API still add an
 account directly.
 
