@@ -2,7 +2,7 @@
 import type { Paging } from "@/lib/api"
 import { on } from "../router"
 import { db } from "../db"
-import { accountAuditEvents, accountDetails, orgAuditEvents, permissionMeta } from "../fixtures/people"
+import { accountAuditEvents, accountDetails, accountSignInMethods, orgAuditEvents, permissionMeta } from "../fixtures/people"
 
 // Cursor paging like the Go API: ?limit=&after=<last id> → paging.nextMarker.
 function pageByCursor<T extends { id?: string }>(items: T[], query: URLSearchParams) {
@@ -88,6 +88,7 @@ on("DELETE /project/:pid/members", ({ query }) => {
 
 on("GET /account/details", () => ({ data: accountDetails }))
 on("GET /account/audit", ({ query }) => pageByCursor(accountAuditEvents, query))
+on("GET /account/sign-in-methods", () => ({ data: accountSignInMethods }))
 on("POST /account/name", ({ opts }) => {
   const body = opts.body as { firstName?: string; lastName?: string }
   accountDetails.firstName = body.firstName ?? accountDetails.firstName

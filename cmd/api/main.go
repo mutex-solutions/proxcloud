@@ -628,6 +628,11 @@ func run() error {
 		}
 		adminH.SetKeycloak(kc)
 		kcAccounts = kc
+		seenMethods := pg.C("accountSignInMethods")
+		if err := seenMethods.Ensure(ctx); err != nil {
+			return fmt.Errorf("sign-in methods table: %w", err)
+		}
+		acct.SetKeycloak(kc, seenMethods)
 		if cfg.Auth.Main.IssuerURI == cfg.Auth.Admin.IssuerURI {
 			log.Warn("per-organization SSO with operators in the customer realm: development only")
 		}

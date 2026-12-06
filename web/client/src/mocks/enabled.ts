@@ -9,6 +9,7 @@ export const mockProfile = {
   email: "dev@example.com",
   name: "Dev User",
   preferred_username: "dev",
+  sid: "mock-session",
 }
 
 // `?logged-out` in the URL previews the unauthenticated experience (login

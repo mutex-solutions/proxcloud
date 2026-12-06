@@ -217,13 +217,26 @@ func (k *KCAdmin) UsersOfIdP(ctx context.Context, alias string) ([]KCUser, error
 	return out, err
 }
 
+// FederatedIdentity is one identity-provider link on a Keycloak account: the provider's alias and
+// the account's fixed id and name at that provider.
+type FederatedIdentity struct {
+	IdentityProvider string `json:"identityProvider"`
+	UserID           string `json:"userId"`
+	UserName         string `json:"userName"`
+}
+
+// FederatedIdentities lists a user's identity-provider links; an unknown user has none.
+func (k *KCAdmin) FederatedIdentities(ctx context.Context, userID string) ([]FederatedIdentity, error) {
+	var links []FederatedIdentity
+	_, err := k.callJSON(ctx, http.MethodGet, "/users/"+url.PathEscape(userID)+"/federated-identity", nil, &links)
+	return links, err
+}
+
 // IsDisposable reports whether a user has exactly this one IdP link and no credential, meaning the
 // account holds nothing but what that IdP asserted.
 func (k *KCAdmin) IsDisposable(ctx context.Context, userID, alias string) (bool, error) {
-	var links []struct {
-		IdentityProvider string `json:"identityProvider"`
-	}
-	if _, err := k.callJSON(ctx, http.MethodGet, "/users/"+url.PathEscape(userID)+"/federated-identity", nil, &links); err != nil {
+	links, err := k.FederatedIdentities(ctx, userID)
+	if err != nil {
 		return false, err
 	}
 	if len(links) != 1 || links[0].IdentityProvider != alias {

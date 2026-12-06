@@ -84,4 +84,6 @@ export const accountDetails = {
   customInfo: {},
 }
 
+export const accountSignInMethods = [{ provider: "google", userId: "104467239485120394857", userName: mockProfile.email }]
+
 export const myInvites: Array<{ token: string; projectId: string; projectName?: string; expiresAt?: string }> = []
