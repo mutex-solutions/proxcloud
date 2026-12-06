@@ -20,6 +20,7 @@
 ### Changed
 
 - **Functions: a host label is never issued again, under any domain** (#733,
-  `internal/platform/project/cloud_function.go`). `function_hosts` keeps the first label of every host ever issued and its date, nothing else; the records of an
-  earlier release (the whole host, its function and project) are turned into that at start. A create whose draw
-  gives a released label draws again, also when the provider's domain changed since.
+  `internal/platform/project/cloud_function.go`). `function_hosts` keeps the first label of every host ever issued
+  and its date, nothing else; the records of an earlier release (the whole host, its function and project) are
+  turned into that at start. A create whose draw gives a released label draws again, also when the provider's
+  domain changed since.
