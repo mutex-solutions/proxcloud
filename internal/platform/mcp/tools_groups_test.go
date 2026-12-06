@@ -293,7 +293,7 @@ func TestClientFunctionTools(t *testing.T) {
 		args        map[string]any
 	}{
 		{"create_function", "gpu", map[string]any{"id": "p1", "name": "api", "image": "nginx:1", "gpu": float64(1)}},
-		{"create_function", "exposure", map[string]any{"id": "p1", "name": "api", "image": "nginx:1", "exposure": "public"}},
+		{"create_function", "domains", map[string]any{"id": "p1", "name": "api", "image": "nginx:1", "domains": []any{"shop.example.com"}}},
 		{"update_function", "hostname", with(fn, "hostname", "shop.example.com")},
 		{"rollback_function", "image", with(fn, "deploymentId", "d1", "image", "nginx:2")},
 	} {
