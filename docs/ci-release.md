@@ -233,18 +233,36 @@ ancestors of `main`. A rule, a notice and a script keep that merge from being fo
   request of a forward merge shows none. It is not a check: it runs after `test-gate`, no job
   needs it, the script exits 0 whatever it finds, and the job may fail without failing the run.
   After a forward that was squashed the notice stays; one more forward merge repairs it.
-- **The script.** `.github/scripts/forward_merge.sh release/vX.Y <number>`, in a clean checkout
-  with Go and Helm. It makes the branch `forward/vX.Y-<number>` from `origin/main`, merges the
-  release branch with `--no-ff`, keeps `main`'s `release:` value in the BOM and merges the rest
-  of the BOM three ways, takes `main`'s goldens where they conflict and regenerates them
-  (`go test ./internal/platformlife -update`), and commits `chore(release): merge release/vX.Y
-  into main`. Then it checks that the merge commit lacks no commit of the release branch, that
-  `main`'s release value did not move, and that the previous BOMs equal those of the release
-  branch. It stops with a message on a real conflict (a pin both branches moved, or any other
-  file) and on a fragment a release already listed; after the resolution by hand and `git add`,
-  `--continue` goes on. `--pr` also pushes the branch and opens the draft pull request. It never
-  pushes to `main` and uses no force flag: the landing is the command it prints, a fast-forward
-  push of the reviewed merge commit after green checks, never the merge button, which squashes.
+- **The script.** `.github/scripts/forward_merge.sh release/vX.Y <number>`. Run `main`'s copy: start
+  in a clean checkout of `origin/main` (`git switch --detach origin/main`), with Go, Helm and the
+  Python of `.github/scripts/tests` (PyYAML). The copy the command starts is the one that runs, and a
+  release branch's copy can be older. It makes the branch `forward/vX.Y-<number>` from `origin/main`,
+  merges the release branch with `--no-ff`, keeps `main`'s `release:` value in the BOM and merges the
+  rest of the BOM three ways, takes `main`'s goldens where they conflict and regenerates them
+  (`go test ./internal/platformlife -update`), checks the fragments, and runs every test under
+  `.github/scripts/tests` on the merged tree: a test of one branch that a change of the other breaks
+  (the text merged, the meaning did not) stops before the commit. Then it commits
+  `chore(release): merge release/vX.Y into main` and checks that the merge commit lacks no commit of
+  the release branch, that `main`'s release value did not move, that the previous BOMs equal those of
+  the release branch, and that no message `main` would take (`git log --format=%B <merge>^1..<merge>`)
+  has a closing word before an issue number: GitHub would close the issue when the commit reaches
+  `main`.
+  - **Stops.** On a real conflict (a pin both branches moved, or any other file), a fragment a
+    release already listed, a failing test, and changes that are not staged. After the resolution by
+    hand and `git add`, `--continue` goes on. `--no-commit` stops before the commit with the merged
+    tree staged, also when Git reports no conflict, so that a resolution by hand goes into the merge
+    commit and never needs an amend.
+  - **A new attempt takes the next number.** A pushed branch is never rewritten: on a number whose
+    branch exists here or on `origin`, the script stops and names the next free number.
+  - **The pull request.** `--pr` also pushes the branch and opens the draft pull request. Its body
+    lists the files where the commit differs from Git's own merge and holds the output of
+    `git show --remerge-diff`; `--body=<file>` puts the text of a file first: say there what was
+    resolved by hand and why.
+  - **The review.** `forward_merge.sh release/vX.Y --check <merge commit>` runs the four checks alone
+    on an existing merge commit, against `origin/release/vX.Y` as it is then, and changes nothing.
+  - It never pushes to `main` and uses no force flag: the landing is the command it prints, a
+    fast-forward push of the reviewed merge commit after green checks, never the merge button, which
+    squashes.
 
 ### What still scans everything
 

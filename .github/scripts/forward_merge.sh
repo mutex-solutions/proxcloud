@@ -2,34 +2,84 @@
 # The forward merge: the commits of a release branch go into main as ONE merge commit, made on a branch
 # forward/vX.Y-<number> from origin/main (docs/ci-release.md, "Older release branches and the forward merge").
 #
-#   forward_merge.sh release/vX.Y <number> [--continue] [--pr]
+#   forward_merge.sh release/vX.Y <number> [--no-commit] [--continue] [--pr [--body=<file>]]
+#   forward_merge.sh release/vX.Y --check <merge commit>
 #
-#   <number>    counts the forward merges of that release branch; it only names the branch
-#   --continue  go on in the same checkout after a conflict was resolved by hand and staged with `git add`
-#   --pr        also push the branch forward/vX.Y-<number> and open the draft pull request into main
+#   <number>     counts the forward merges of that release branch; it only names the branch. A branch name is used
+#                once: a new attempt takes the next free number, and the script stops on one that exists
+#   --no-commit  stop before the commit with the merged tree staged, also when Git reports no conflict, for a
+#                resolution by hand where the text merged but the meaning did not
+#   --continue   go on in the same checkout after a stop, once the resolution by hand is staged with `git add`
+#   --pr         also push the branch forward/vX.Y-<number> and open the draft pull request into main
+#   --body=FILE  with --pr: the text of FILE opens the pull request body; say there what was resolved by hand and why
+#   --check      only run the checks below on an existing merge commit (after a change by hand, or in a review),
+#                against origin/release/vX.Y as it is now; it changes nothing in the checkout
 #
-# Run it in a clean checkout of this repository, with Go and Helm as `go test ./internal/platformlife` needs them.
+# Run main's copy: start in a clean checkout of origin/main of this repository, with Go and Helm as
+# `go test ./internal/platformlife` needs them and the Python of the tests under .github/scripts/tests (PyYAML).
 # It never pushes to main and uses no force flag. The landing is a fast-forward push of the reviewed merge commit,
 # by hand, never the merge button: a squash loses the lineage, and the tag gate goes on refusing.
 set -euo pipefail
 
+f=deploy/platform/platform-bom.yaml g=internal/platformlife/testdata
+# GitHub closes an issue when a commit whose message has one of these before the issue reaches main.
+closing='\b(close[sd]?|fix(e[sd])?|resolve[sd]?):?[[:blank:]]+(([[:alnum:]_.-]+/[[:alnum:]_.-]+)?#|https://github\.com/[[:alnum:]_.-]+/[[:alnum:]_.-]+/issues/)[0-9]+'
+
 stop() { echo "forward_merge: $*" >&2; exit 1; }
-usage() { echo "usage: forward_merge.sh release/vX.Y <number> [--continue] [--pr]" >&2; exit 2; }
+usage() {
+  echo "usage: forward_merge.sh release/vX.Y <number> [--no-commit] [--continue] [--pr [--body=<file>]]" >&2
+  echo "       forward_merge.sh release/vX.Y --check <merge commit>" >&2
+  exit 2
+}
+
+# The checks of the merge commit $1 that takes the release branch $line (the caller's) at $2: each must print
+# nothing. The output is assigned first, so a command that fails stops the script.
+checks() {
+  local m=$1 their=$2 out
+  empty() { test -z "$2" || stop "$1:"$'\n'"$2"; }
+  out=$(git log --oneline "$m..$their")
+  empty "the merge commit lacks commits of $line" "$out"
+  out=$(git diff "$m^1" "$m" -- "$f")
+  empty "the merge moved main's release value" "$(grep '^[-+]release:' <<< "$out" || true)"
+  out=$(git diff --stat "$m" "$their" -- deploy/platform/previous "$g/previous")
+  empty "the previous BOMs or their goldens differ from those of $line" "$out"
+  out=$(git log --format=%B "$m^1..$m")
+  empty "a message main would take closes an issue when it reaches main (a closing word before the number)" \
+    "$(grep -i -E "$closing" <<< "$out" || true)"
+}
 
 # One function, called on the last line: the switch and the merge may replace this file while it runs.
 main() {
-  local line=${1:-} n=${2:-} resume="" pr="" flag
-  [[ $line =~ ^release/v[0-9]+\.[0-9]+$ && $n =~ ^[1-9][0-9]*$ ]] || usage
+  local line=${1:-} n=${2:-} resume="" hold="" pr="" body="" notes="" flag
+  [[ $line =~ ^release/v[0-9]+\.[0-9]+$ ]] || usage
+  if [ "$n" = --check ]; then
+    [ $# -eq 3 ] || usage
+    local m their
+    cd "$(git rev-parse --show-toplevel)"
+    git fetch origin
+    m=$(git rev-parse --verify --quiet "$3^{commit}") || stop "$3 is not a commit"
+    git rev-parse --verify --quiet "$m^2" > /dev/null || stop "$m is not a merge commit"
+    their=$(git rev-parse --verify --quiet "origin/$line^{commit}") || stop "origin/$line does not exist"
+    checks "$m" "$their"
+    echo "forward_merge: the checks of $m pass against origin/$line at $their"
+    return 0
+  fi
+  [[ $n =~ ^[1-9][0-9]*$ ]] || usage
   shift 2
   for flag in "$@"; do
     case $flag in
+      --no-commit) hold=1 ;;
       --continue) resume=1 ;;
       --pr) pr=1 ;;
+      --body=?*) body=${flag#--body=} ;;
       *) usage ;;
     esac
   done
+  if [ -n "$body" ]; then
+    [ -n "$pr" ] || usage
+    notes=$(cat -- "$body") || stop "$body cannot be read"
+  fi
   local branch="forward/${line#release/}-$n" again="forward_merge.sh $line $n --continue"
-  local f=deploy/platform/platform-bom.yaml g=internal/platformlife/testdata
 
   cd "$(git rev-parse --show-toplevel)"
   if [ -z "$resume" ]; then
@@ -40,6 +90,14 @@ main() {
       echo "origin/main holds every commit of origin/$line: nothing to merge"
       return 0
     fi
+    # A pushed branch is never rewritten, so a new attempt takes a new name.
+    local next=$n
+    while git rev-parse --verify --quiet "refs/heads/forward/${line#release/}-$next" > /dev/null ||
+      git rev-parse --verify --quiet "refs/remotes/origin/forward/${line#release/}-$next" > /dev/null; do
+      next=$((next + 1))
+    done
+    test "$next" = "$n" ||
+      stop "$branch exists here or on origin: a new attempt takes the next free number: forward_merge.sh $line $next"
     git switch -c "$branch" --no-track origin/main
     git merge --no-ff --no-commit "origin/$line" || true
   else
@@ -86,29 +144,42 @@ main() {
   # A fragment whose entry a release of the branch already listed would be listed a second time on main.
   python3 .github/scripts/assemble_changelog.py check ||
     stop "the change log fragments of the merged tree fail the check: 'git rm' a fragment that a release already lists, then run: $again"
+  # 4. A conflict of meaning: the text merged, but a test of one branch fails with the change of the other. The tests
+  #    read the work tree, so it has to be what the commit takes.
+  git diff --quiet || stop "changes that are not staged: 'git add' them or undo them, then run: $again"
+  python3 -m unittest discover -q -s .github/scripts/tests ||
+    stop "the tests under .github/scripts/tests fail on the merged tree: resolve it by hand, 'git add' it, then run: $again"
+  if [ -n "$hold" ]; then
+    echo "forward_merge: stopped before the commit, the merged tree staged: change what needs a hand, 'git add' it, then run: $again"
+    return 0
+  fi
   git commit -m "chore(release): merge $line into main"
-
-  # The checks: each must print nothing. The output is assigned first, so a command that fails stops the script.
-  empty() { test -z "$2" || stop "$1:"$'\n'"$2"; }
-  local out
-  out=$(git log --oneline "HEAD..$their")
-  empty "the merge commit lacks commits of $line" "$out"
-  out=$(git diff HEAD^1 HEAD -- "$f")
-  empty "the merge moved main's release value" "$(grep '^[-+]release:' <<< "$out" || true)"
-  out=$(git diff --stat HEAD "$their" -- deploy/platform/previous "$g/previous")
-  empty "the previous BOMs or their goldens differ from those of $line" "$out"
 
   local m
   m=$(git rev-parse HEAD)
+  checks "$m" "$their"
   echo "forward_merge: merge commit $m on $branch"
   echo "  parents: $(git rev-parse HEAD^1) (main), $their ($line)"
   echo "  review:  git show --remerge-diff $m   (all that was resolved by rule or by hand)"
+  echo "           forward_merge.sh $line --check $m"
   if [ -n "$pr" ]; then
+    local files diff
+    files=$(git show --remerge-diff --format= --name-only "$m")
+    diff=$(git show --remerge-diff --format= "$m")
+    (( ${#diff} <= 50000 )) || diff="(longer than 50000 characters: run the command)"
     git push -u origin "$branch"
     timeout 120 gh pr create --draft --base main --head "$branch" --title "chore(release): merge $line into main" --body \
-"One merge commit, \`$m\`: \`$line\` at \`$their\` into \`main\` at \`$(git rev-parse HEAD^1)\`.
+"${notes:+$notes
 
-\`git show --remerge-diff $m\` shows all that was resolved by rule or by hand.
+}One merge commit, \`$m\`: \`$line\` at \`$their\` into \`main\` at \`$(git rev-parse HEAD^1)\`.
+
+Files where it differs from Git's own merge (the BOM's \`release:\` line and the goldens by rule, the rest by hand): ${files//$'\n'/, }
+
+\`git show --remerge-diff $m\`:
+
+~~~diff
+${diff:-(empty)}
+~~~
 
 A draft on purpose: it lands as a fast-forward push of this commit after green checks and a review, never by the merge button (a squash loses the lineage).
 
