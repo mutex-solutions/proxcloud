@@ -4,15 +4,17 @@ package project
 // (the `function_proxies` records), and the bearer those replicas call it with.
 //
 // A replica reports every few seconds which functions have traffic and how much (functionActivity). Its last
-// complete report is kept per replica and provider, at most fnProxyMax per provider. Three things read the records: scaling on load adds up the
-// load of the replicas heard from lately (scaleOnLoad), the operator's gate takes a fresh report as the proof that a
-// proxy of this provider reaches this portal with the provider's token (FunctionProxiesReporting), and the deploy
-// sync forgets the replicas that are gone.
+// complete report is kept per replica and provider, at most fnProxyMax per provider, and as many apart for the public
+// proxy's (fnProxy.Public). Three things read the records: scaling on load adds up the load of the replicas heard
+// from lately (scaleOnLoad), the operator's gate takes a fresh report of the private proxy as the proof that a proxy
+// of this provider reaches this portal with the provider's token (FunctionProxiesReporting), and the deploy sync
+// forgets the replicas that are gone.
 
 import (
 	"context"
 	"crypto/subtle"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -59,8 +61,13 @@ type fnLoad struct {
 // id is "<serviceId>/<replica>"; the replica of a proxy that does not name itself is ""). At is when its last
 // complete activity report was received, Every the period, in seconds, it reports with, and Load the load per
 // function that report carried (scaleOnLoad).
+//
+// Public is a report of the public proxy's token: its id is "<serviceId>/<replica>/public" and it is trimmed apart,
+// so that token neither replaces nor pushes out a record of the private proxy, and the operator's gate does not count
+// it. Its load counts for scaling like the private proxy's.
 type fnProxy struct {
 	ServiceID string            `json:"serviceId"`
+	Public    bool              `json:"public,omitempty"`
 	At        time.Time         `json:"at"`
 	Every     int               `json:"every"`
 	Load      map[string]fnLoad `json:"load,omitempty"`
@@ -76,28 +83,33 @@ func (h *Handler) proxiesOf(ctx context.Context, serviceID string, now time.Time
 	return proxies, err
 }
 
-// FunctionProxiesReporting is how many sandbox-proxy replicas of the provider sent this portal a complete activity
-// report within fnProxyKeep. A report is only taken with the provider's own function wake token, so one on record
-// is the proof the operator's gate asks for: the proxy has the token, reaches this portal, and the portal's routes
-// answer it. An empty report counts: a proxy reports before any function exists.
+// FunctionProxiesReporting is how many private sandbox-proxy replicas of the provider sent this portal a complete
+// activity report within fnProxyKeep (the public proxy's are not counted). It is taken only with the provider's own
+// function wake token, so one on record is the proof the operator's gate asks for: the proxy has the token, reaches
+// this portal, and the portal's routes answer it. An empty report counts: a proxy reports before any function exists.
 func (h *Handler) FunctionProxiesReporting(ctx context.Context, serviceID string) (int, error) {
 	if h.fns == nil {
 		return 0, nil
 	}
 	proxies, err := h.proxiesOf(ctx, serviceID, time.Now().UTC())
-	return len(proxies), err
+	return len(slices.DeleteFunc(proxies, func(p fnProxy) bool { return p.Public })), err
 }
 
 // recordProxy keeps a replica's complete report as its record, then deletes the provider's records past its
-// fnProxyMax newest. A replica that reports is the newest, so only names that went quiet are dropped.
+// fnProxyMax newest, the private and the public proxy's each apart. A replica that reports is the newest, so only
+// names that went quiet are dropped.
 func (h *Handler) recordProxy(ctx context.Context, replica string, p fnProxy) error {
-	if err := h.fnProxies().Upsert(ctx, p.ServiceID+"/"+replica, p); err != nil {
+	id, which := p.ServiceID+"/"+replica, pgdoc.M{"serviceId": p.ServiceID, "public": pgdoc.M{"$exists": false}}
+	if p.Public {
+		id, which = id+"/public", pgdoc.M{"serviceId": p.ServiceID, "public": true}
+	}
+	if err := h.fnProxies().Upsert(ctx, id, p); err != nil {
 		return err
 	}
 	var old []struct {
 		ID string `json:"id"`
 	}
-	err := h.fnProxies().Find(ctx, pgdoc.M{"serviceId": p.ServiceID}, &old,
+	err := h.fnProxies().Find(ctx, which, &old,
 		pgdoc.Sort(pgdoc.DescK("at", pgdoc.KTime), pgdoc.Asc("_id")), pgdoc.Skip(fnProxyMax))
 	if err == nil && len(old) > 0 {
 		ids := make([]string, len(old))

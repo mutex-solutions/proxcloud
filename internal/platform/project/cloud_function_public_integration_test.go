@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -183,6 +184,42 @@ func TestFunctionPublicEndpoint(t *testing.T) {
 }
 
 func strFrom(v any) string { s, _ := v.(string); return s }
+
+// B12: the public proxy's reports are records of their own. One that takes a private proxy replica's name leaves that
+// replica's record and load as they are (the function it scaled stays at two), more made-up names than fnProxyMax push
+// out none of the private proxy's records, and the operator's gate counts the private proxy's alone.
+func TestFunctionPublicReportsKeptApart(t *testing.T) {
+	e := newFnEnv(t)
+	e.publicOn("p")
+	id := e.create(`{"name":"api","image":"nginx:1","maxInstances":4,"concurrency":10}`)
+	e.settle(id, false)
+	if code := e.report(e.router, "r1", map[string]int{id: 15}); code != 204 {
+		t.Fatalf("report: %d", code)
+	}
+	e.at(id, 2, "15 requests in flight")
+	e.scaledAgo(id, 2*functionScaleDownWindow)
+	for i := range fnProxyMax + 1 {
+		replica := fmt.Sprintf("made-up-%d", i)
+		if i == 0 {
+			replica = "r1"
+		}
+		if code := e.proxy(fnPublicWakeToken, "activity", `{"ids":[],"every":5,"replica":"`+replica+`","load":{}}`); code != 204 {
+			t.Fatalf("public report of %s: %d", replica, code)
+		}
+	}
+	e.at(id, 2, "after the public reports")
+	var r1 fnProxy
+	if found, err := e.h.fnProxies().Get(e.ctx, "svc/r1", &r1); err != nil || !found || r1.Public || r1.Load[id].Peak != 15 {
+		t.Fatalf("the private replica's record: found=%v err=%v %+v", found, err, r1)
+	}
+	var public []fnProxy
+	if err := e.h.fnProxies().Find(e.ctx, pgdoc.M{"serviceId": "svc", "public": true}, &public); err != nil || len(public) != fnProxyMax {
+		t.Fatalf("the public proxy's records: %d %v, want %d", len(public), err, fnProxyMax)
+	}
+	if n, err := e.h.FunctionProxiesReporting(e.ctx, "svc"); err != nil || n != 1 {
+		t.Fatalf("proxies reporting: %d %v, want the private one", n, err)
+	}
+}
 
 // The mark is written only while the project is allowed, and is stripped by what takes that away (B7): the public
 // block off, the project off its list and the provider DISABLED at the provider's save; a suspend at the suspend; a

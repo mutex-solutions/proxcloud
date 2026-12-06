@@ -13,7 +13,8 @@
   function is not suspended and its project can be billed; the member's update, a suspend, the provider's save and
   the deploy sync strip it. `POST /api/v1/project/{id}/functions/{fn}/token` mints a caller token (32 random
   bytes, kept as its SHA-256, shown once). The proxy routes take the public proxy's own token
-  (`secret.functionPublicWakeToken`, stored by a platform run only) for those functions alone. Audit verbs
+  (`secret.functionPublicWakeToken`, stored by a platform run only) for those functions alone, and keep its reports
+  apart from the private proxy's records. Audit verbs
   `SET_EXPOSURE` and `SET_TOKEN`. The public proxy, its chart and the platform settings come later: until then a
   public function is served on no public address.
 
