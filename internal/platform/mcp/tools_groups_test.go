@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -247,9 +248,28 @@ func TestClientFunctionTools(t *testing.T) {
 	}
 	for _, d := range clientFunctionTools {
 		for _, p := range d.params {
-			if p.name == "gpu" || p.name == "source" || p.name == "exposure" || p.name == "domains" || p.name == "publicRateLimit" {
+			if p.name == "gpu" || p.name == "source" || p.name == "domains" {
 				t.Errorf("%s offers %s, which the API refuses", d.name, p.name)
 			}
+		}
+		// The caller token of a public endpoint is shown once, by the route that mints it: no tool calls it, so no
+		// MCP result can carry a token.
+		if strings.HasSuffix(d.path, "/token") {
+			t.Errorf("%s mints a function's caller token", d.name)
+		}
+	}
+	for _, name := range []string{"create_function", "update_function"} {
+		has := map[string]bool{}
+		for _, p := range byName[name].params {
+			has[p.name] = true
+		}
+		if !has["exposure"] || !has["auth"] || !has["publicRateLimit"] {
+			t.Errorf("%s does not take the public endpoint: %v", name, has)
+		}
+	}
+	for _, d := range clientTools {
+		if strings.Contains(d.path, "/functions/{fn}/token") {
+			t.Errorf("tool %s calls the token route", d.name)
 		}
 	}
 

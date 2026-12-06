@@ -707,13 +707,15 @@ of the project.
 
 Functions: `/api/v1/project/{id}/functions` (list, create), `/functions/{fn}` (get, `PATCH`, `DELETE`),
 `/functions/{fn}/deployments`, `/functions/{fn}/rollback` (`{deploymentId, registryAuth?}`),
-`/functions/{fn}/action` (`{action: suspend|resume}`) and `/functions/{fn}/logs?tail=`; reads need
+`/functions/{fn}/action` (`{action: suspend|resume}`), `/functions/{fn}/logs?tail=` and `POST
+/functions/{fn}/token` (mints the caller token of a public endpoint, `{token, tokenSetAt}`, shown once); reads need
 `project:cloud_resource:read`, everything else `project:cloud_resource:manage`. **No sandbox provider can have
 functions switched on in this release** (the gate below cannot hold), so a read answers an empty list and every
 other route but `DELETE` answers `403 functions are not offered here` (`503 functions are not configured` in a
-portal without a function service; `503` for whatever starts usage while the job scheduler is off). The bodies, the statuses, what is refused as not offered (`gpu`, `source`, `exposure: public`,
-`publicRateLimit`, `domains`: `400`), the write-only `secrets` and `registryAuth` (`503` and nothing stored without
-the portal's encryption key), the quota (`429`) and the off states are in
+portal without a function service; `503` for whatever starts usage while the job scheduler is off). The bodies, the statuses, what is refused as not offered (`gpu`, `source`, `domains`: `400`; `exposure: public`
+and `publicRateLimit` where the provider's `config.sandbox.functions.public` block is off or does not name the
+project: `400`), the public endpoint (`exposure`, `auth`, `publicRateLimit`, the mark on the Deployment), the
+write-only `secrets` and `registryAuth` (`503` and nothing stored without the portal's encryption key), the quota (`429`) and the off states are in
 [managed-functions.md](managed-functions.md). The operator sets a project's function quota with
 `PUT /api/v1/admin/project/{id}/function-quota` (`{functions, vcpus, ramMb}`, each a non-negative integer and
 optional, at most 10000, 100000 and 1073741824 (`400` above); an empty body removes it; `ADMIN_PROJECT_UPDATE`). It is a document of its own:
@@ -735,7 +737,11 @@ partial, load}`, `204`). They are not for tenants or operators
 ([managed-functions.md](managed-functions.md#the-two-routes-sandbox-proxy-calls)). Only a platform run stores that
 token: `POST /api/v1/admin/service` and `PUT /api/v1/admin/service/{id}` answer `400` to a body whose `secret`
 carries `functionWakeToken`, with any value, and store nothing; an apply started with `rotateFunctionWakeToken`
-replaces it.
+replaces it. The same holds for `functionPublicWakeToken`, the public `sandbox-proxy`'s bearer on both routes,
+which they take for functions served on the public address only (`403` "the function is not public" otherwise,
+also for a report that names another function). A provider save with a `config.sandbox.functions.public` block
+that names `*`, `all` or a blank project, or a rate limit outside 1 to 100000, answers `400`; a save that takes a
+public endpoint away strips the mark of the functions concerned at once.
 
 Cloud service selection: the project cloud routes (`/project/{id}/cloud`, its
 actions and deletes, `quota-usage`, `gpu-capacity`, `public-networks`, the S3

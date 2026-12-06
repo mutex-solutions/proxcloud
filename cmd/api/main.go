@@ -720,6 +720,8 @@ func run() error {
 		Proxies: projectH.FunctionProxiesReporting, ProxyWindow: project.FunctionProxyWindow})
 	// A save of the provider that lowers a function's floor dates the idle stop that follows from the save.
 	adminH.SetFunctionFloors(projectH.LowerFunctionFloors)
+	// A save of the provider that takes a public endpoint away strips its mark at once.
+	adminH.SetFunctionMarks(projectH.SyncFunctionMarks)
 	savingsSvc := billing.NewSavingsService(billingRepo)
 	savingsSvc.SetNotifier(mailSvc)
 	if cfg.Mail.SavingsExpiredOutboxEnabled {

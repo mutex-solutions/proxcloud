@@ -343,8 +343,8 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Post("/project/{id}/certificates", h.lbCertCreate)
 	r.Get("/project/{id}/certificates/{certId}", h.lbCertGet)
 	r.Delete("/project/{id}/certificates/{certId}", h.lbCertDelete)
-	// Serverless functions (cloud_function.go). Nothing else of them is registered: no hostnames, no builds, no
-	// repository links.
+	// Serverless functions (cloud_function.go, cloud_function_public.go). Nothing else of them is registered: no
+	// hostnames, no builds, no repository links.
 	r.Get("/project/{id}/functions", h.functionList)
 	r.Post("/project/{id}/functions", h.functionCreate)
 	r.Get("/project/{id}/functions/{fn}", h.functionGet)
@@ -354,6 +354,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Post("/project/{id}/functions/{fn}/rollback", h.functionRollback)
 	r.Post("/project/{id}/functions/{fn}/action", h.functionAction)
 	r.Get("/project/{id}/functions/{fn}/logs", h.functionLogs)
+	r.Post("/project/{id}/functions/{fn}/token", h.functionToken)
 	// Sandbox API keys: the E2B_API_KEY of the E2B-compatible API (e2b_keys.go).
 	r.Get("/project/{id}/sandbox-paused", h.nativePausedList)
 	r.Post("/project/{id}/sandbox-paused/{sandboxID}/resume", h.nativePausedResume)

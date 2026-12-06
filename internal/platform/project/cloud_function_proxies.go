@@ -137,11 +137,12 @@ func (h *Handler) reaperRanLately(ctx context.Context, now time.Time) bool {
 	return err == nil && found && now.Sub(last.At) <= functionReaperGap
 }
 
-// fnTokens are the function wake tokens of the sandbox providers, by provider id, as last read.
+// fnTokens are the function wake tokens of the sandbox providers, by provider id, as last read: the private proxy's
+// (tokens) and the public proxy's (public).
 type fnTokens struct {
-	mu     sync.Mutex
-	at     time.Time
-	tokens map[string]string
+	mu             sync.Mutex
+	at             time.Time
+	tokens, public map[string]string
 }
 
 // functionTokenServices returns the ids of the sandbox providers whose function wake token (secret
@@ -149,38 +150,56 @@ type fnTokens struct {
 // look anything up. The token is the functions' own: a provider's proxyWakeToken (the sandbox wake route's bearer)
 // is never compared, so neither token opens the other's route.
 //
+// public says the bearer is the public proxy's token (secret functionPublicWakeToken) of the providers returned, and
+// no provider's private one: the routes then take it for functions served on the public address alone.
+//
 // Both routes are reachable without a user credential, so the providers are not read from the database on each
-// call: the tokens are kept in memory for functionTokenTTL. Every provider is compared, in constant time each, so
-// the time taken does not say which one matched.
-func (h *Handler) functionTokenServices(ctx context.Context, bearer string) []string {
+// call: the tokens are kept in memory for functionTokenTTL. Every token is compared, in constant time each, so the
+// time taken does not say which one matched.
+func (h *Handler) functionTokenServices(ctx context.Context, bearer string) (ids []string, public bool) {
 	if h.esSvc == nil || bearer == "" {
-		return nil
+		return nil, false
 	}
 	h.fnTokens.mu.Lock()
-	tokens := h.fnTokens.tokens
+	tokens, publics := h.fnTokens.tokens, h.fnTokens.public
 	if tokens == nil || time.Since(h.fnTokens.at) > functionTokenTTL {
 		es, err := h.esSvc.List(ctx)
 		if err != nil {
 			h.fnTokens.mu.Unlock()
 			slog.Warn("function: read the providers' wake tokens", "err", err)
-			return nil
+			return nil, false
 		}
-		tokens = map[string]string{}
+		tokens, publics = map[string]string{}, map[string]string{}
 		for i := range es {
-			if tok := es[i].SandboxConfig().FunctionWakeToken; es[i].IsSandbox() && tok != "" {
-				tokens[es[i].ID] = tok
+			if !es[i].IsSandbox() {
+				continue
+			}
+			cfg := es[i].SandboxConfig()
+			if cfg.FunctionWakeToken != "" {
+				tokens[es[i].ID] = cfg.FunctionWakeToken
+			}
+			if cfg.FunctionPublicWakeToken != "" {
+				publics[es[i].ID] = cfg.FunctionPublicWakeToken
 			}
 		}
-		h.fnTokens.tokens, h.fnTokens.at = tokens, time.Now()
+		h.fnTokens.tokens, h.fnTokens.public, h.fnTokens.at = tokens, publics, time.Now()
 	}
 	h.fnTokens.mu.Unlock()
-	var ids []string
-	for id, tok := range tokens {
-		if subtle.ConstantTimeCompare([]byte(bearer), []byte(tok)) == 1 {
-			ids = append(ids, id)
+	var pub []string
+	for _, set := range []struct {
+		tokens map[string]string
+		ids    *[]string
+	}{{tokens, &ids}, {publics, &pub}} {
+		for id, tok := range set.tokens {
+			if subtle.ConstantTimeCompare([]byte(bearer), []byte(tok)) == 1 {
+				*set.ids = append(*set.ids, id)
+			}
 		}
 	}
-	return ids
+	if len(ids) > 0 { // a private token is never taken for less than it is
+		return ids, false
+	}
+	return pub, len(pub) > 0
 }
 
 // ForgetFunctionTokens drops the tokens kept in memory: the next call of a proxy route reads the providers again.

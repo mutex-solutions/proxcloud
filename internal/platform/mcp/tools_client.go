@@ -352,9 +352,17 @@ var (
 	removeRegistryAuthParam = param{name: "removeRegistryAuth", typ: "boolean", desc: "true removes the stored private registry credentials (not together with registryAuth).", in: "body", nulls: "registryAuth"}
 )
 
+// The public endpoint of a function, as create and update take it.
+var (
+	exposureParam        = param{name: "exposure", typ: "string", desc: "\"private\" (default) or \"public\". public also serves the function on the location's public address, from the internet, where the operator offers public endpoints to this project (else the request is refused); with auth \"token\" a caller must send the function's token, which is minted by POST /api/v1/project/{id}/functions/{fn}/token and never shown by any tool.", in: "body", enum: []string{"private", "public"}}
+	authParam            = param{name: "auth", typ: "string", desc: "How callers of the public endpoint prove themselves: \"token\" (default: the header Proxcloud-Function-Token with the function's token; until one is minted every public request is refused) or \"none\" (anyone on the internet can call the function, and each call keeps it running at its owner's cost).", in: "body", enum: []string{"token", "none"}}
+	publicRateLimitParam = param{name: "publicRateLimit", typ: "object", desc: "{rps, burst}: lowers the location's rate limit of the public endpoint (usually 20 requests a second, a burst of 40); it cannot raise it.", in: "body"}
+)
+
 // clientFunctionTools are the tools of serverless functions (/api/v1/project/{id}/functions): a container image
 // behind a stable internal HTTPS URL that starts on a request and stops when idle. No tool takes a GPU, a source to
-// build from, a public endpoint or a hostname of its own: the API refuses those, and there is nothing to call.
+// build from or a hostname of its own: the API refuses those, and there is nothing to call. No tool mints the caller
+// token of a public endpoint: the token is shown once, and an MCP result is a place it must never be.
 var clientFunctionTools = []toolDef{
 	{
 		name:   "list_functions",
@@ -365,14 +373,14 @@ var clientFunctionTools = []toolDef{
 	},
 	{
 		name:   "get_function",
-		desc:   "Get one function: URL, status, live instance count, config, lastError of a failed deployment, and reason: while DEPLOYING what the rollout is waiting for, and while IDLE with an instance that was asked for and is not ready yet (after a resume, or a request) what that start is waiting for. reason is one of a fixed set of sentences, never the cluster's own text. Secrets are shown by name only (secretNames, and secretsSetAt: when each was last set); their values are never returned. Private registry credentials are shown as registryAuth {server, username, setAt}.",
+		desc:   "Get one function: URL, status, live instance count, config, lastError of a failed deployment, and reason: while DEPLOYING what the rollout is waiting for, and while IDLE with an instance that was asked for and is not ready yet (after a resume, or a request) what that start is waiting for. reason is one of a fixed set of sentences, never the cluster's own text. Secrets are shown by name only (secretNames, and secretsSetAt: when each was last set); their values are never returned. Private registry credentials are shown as registryAuth {server, username, setAt}. exposure, auth and publicRateLimit are the member's choice of a public endpoint, and tokenSetAt when its caller token was minted; the token itself is never returned.",
 		method: "GET",
 		path:   "/api/v1/project/{id}/functions/{fn}",
 		params: []param{projectID, functionID},
 	},
 	{
 		name:   "create_function",
-		desc:   "Deploy a container image as a serverless function. It gets a stable internal HTTPS URL (https://<name>-<6 hex>.<the location's sandbox domain>), starts on the first request, scales out to maxInstances on load and to zero when idle, and is billed per minute only while instances run. The container must listen for HTTP on the port (also given to it as PORT). It returns at once with status DEPLOYING; poll get_function every few seconds until READY, or FAILED with lastError: a deployment whose instance does not become ready fails after about two minutes, and until then reason says what it is waiting for. The URL has no caller authentication and no rate limit: whoever reaches the platform network's proxy address and knows the host name can call the function, each call keeps it running, and its owner pays for that. A GPU, a build from a repository, a public endpoint and a hostname of its own are not offered: a request that names one is refused.",
+		desc:   "Deploy a container image as a serverless function. It gets a stable internal HTTPS URL (https://<name>-<6 hex>.<the location's sandbox domain>), starts on the first request, scales out to maxInstances on load and to zero when idle, and is billed per minute only while instances run. The container must listen for HTTP on the port (also given to it as PORT). It returns at once with status DEPLOYING; poll get_function every few seconds until READY, or FAILED with lastError: a deployment whose instance does not become ready fails after about two minutes, and until then reason says what it is waiting for. The internal URL has no caller authentication and no rate limit: whoever reaches the platform network's proxy address and knows the host name can call the function, each call keeps it running, and its owner pays for that. exposure \"public\" also serves it on the location's public address, where the operator offers that to the project. A GPU, a build from a repository and a hostname of its own are not offered: a request that names one is refused.",
 		method: "POST",
 		path:   "/api/v1/project/{id}/functions",
 		params: []param{
@@ -391,11 +399,12 @@ var clientFunctionTools = []toolDef{
 			{name: "idleSeconds", typ: "integer", desc: "Seconds without requests before the function stops (default 300, within the location's bounds, usually 60 to 3600). The idle time is billed.", in: "body"},
 			{name: "maxInstances", typ: "integer", desc: "Most instances the function is scaled to on load (default 1: one instance at most), up to the location's limit (usually 5). The project's quota counts the function at this many instances.", in: "body"},
 			{name: "concurrency", typ: "integer", desc: "Requests in flight one instance is meant to take, 1-1000 (default 50): the function runs ceil(requests in flight / concurrency) instances, up to maxInstances. A target for scaling, not a limit per instance.", in: "body"},
+			exposureParam, authParam, publicRateLimitParam,
 		},
 	},
 	{
 		name:   "update_function",
-		desc:   "Change a function. Pass only what changes. A new image, port, size, env, command or args, a secret set or removed, or registry credentials set, replaced or removed, is rolled out as a new deployment (status DEPLOYING; a failed rollout, for instance one that cannot pull the image with new credentials, goes back to the previous deployment with its secrets and registry credentials, and sets lastError); minInstances, idleSeconds, maxInstances and concurrency apply without one. env, command and args replace the stored value as a whole; secrets are merged. While the status is DEPLOYING the function still shows the image and configuration that serve: the ones being rolled out are the newest entry of list_function_deployments. Answers 409 while a deployment is in progress, and 400 (the request body is empty) when it is called with nothing to change.",
+		desc:   "Change a function. Pass only what changes. A new image, port, size, env, command or args, a secret set or removed, or registry credentials set, replaced or removed, is rolled out as a new deployment (status DEPLOYING; a failed rollout, for instance one that cannot pull the image with new credentials, goes back to the previous deployment with its secrets and registry credentials, and sets lastError); minInstances, idleSeconds, maxInstances, concurrency, exposure, auth and publicRateLimit apply without one (a change of exposure rolls the running instances once, one at a time). env, command and args replace the stored value as a whole; secrets are merged. While the status is DEPLOYING the function still shows the image and configuration that serve: the ones being rolled out are the newest entry of list_function_deployments. Answers 409 while a deployment is in progress, and 400 (the request body is empty) when it is called with nothing to change.",
 		method: "PATCH",
 		path:   "/api/v1/project/{id}/functions/{fn}",
 		params: []param{
@@ -413,6 +422,7 @@ var clientFunctionTools = []toolDef{
 			{name: "idleSeconds", typ: "integer", desc: "Seconds without requests before the function stops.", in: "body"},
 			{name: "maxInstances", typ: "integer", desc: "Most instances the function is scaled to on load (1 = one at most).", in: "body"},
 			{name: "concurrency", typ: "integer", desc: "Requests in flight one instance is meant to take, 1-1000.", in: "body"},
+			exposureParam, authParam, publicRateLimitParam,
 		},
 	},
 	{
