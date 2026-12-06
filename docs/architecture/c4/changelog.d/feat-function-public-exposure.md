@@ -1,4 +1,4 @@
-## 2026-12-06: PR #PR functions: the portal's side of public endpoints
+## 2026-12-06: PR #733 functions: the portal's side of public endpoints
 
 **What changed**
 - Functions, portal side: new `cloud_function_public.go` (the mark, the caller token route, the strip at the

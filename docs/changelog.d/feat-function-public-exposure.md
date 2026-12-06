@@ -1,6 +1,6 @@
 ### Added
 
-- **Functions: the portal's side of public endpoints** (#PR, `internal/platform/project/cloud_function_public.go`,
+- **Functions: the portal's side of public endpoints** (#733, `internal/platform/project/cloud_function_public.go`,
   `cloud_function{,_deploy,_scale,_proxies}.go`, `internal/cloud/function`, `internal/cloud/sandbox/config.go`,
   `internal/platform/admin`, `internal/platform/mcp/tools_client.go`). A function takes `exposure` (`private` or
   `public`), `auth` (`token` or `none`) and `publicRateLimit` (`{rps, burst}`, lower than the provider's only).
@@ -19,7 +19,7 @@
 
 ### Changed
 
-- **Functions: a host label is never issued again, under any domain** (#PR,
+- **Functions: a host label is never issued again, under any domain** (#733,
   `internal/platform/project/cloud_function.go`). `function_hosts` keeps the first label of every host ever issued and its date, nothing else; the records of an
   earlier release (the whole host, its function and project) are turned into that at start. A create whose draw
   gives a released label draws again, also when the provider's domain changed since.
