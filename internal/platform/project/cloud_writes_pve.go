@@ -985,9 +985,10 @@ func (h *Handler) pveFollowKept(ctx context.Context, ps *pve.Service, es *extern
 			skip(k, "the disk on the holder has another storage or size", nil)
 			continue
 		}
-		// ChangeExternalID removes a row under the new volid, whoever's, with no history entry. Only the one a sync made
-		// of this disk while the delete ran may go: a VOLUME row of this project, not older than the mark. Any other
-		// (a stale row, another project's on a reused vmid) is not this delete's to remove.
+		// ChangeExternalID removes any row of this project under the new volid, with no history entry (a row of another
+		// project it leaves: ExternalIDHeldError). Only the one a sync made of this disk while the delete ran may go: a
+		// VOLUME row of this project, not older than the mark. Any other (a stale row, another project's on a reused
+		// vmid) is not this delete's to remove.
 		taken, ferr := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, rows[i].ExternalID)
 		if ferr != nil || taken != nil && (taken.ProjectID != proj.ID || taken.Type != cloud.TypeVolume || taken.CreatedAt == nil || taken.CreatedAt.Before(*cr.MovingSince)) {
 			skip(k, "the new volid has a row that is not this project's volume row made since the delete marked", ferr)
