@@ -97,13 +97,14 @@ func (s *Service) AutoscaleTick(ctx context.Context, projectID string, diskUsage
 				// Clamp into [current, max]: the tick only ever moves UP, and never past the
 				// customer's ceiling nor the provider's limit. Bounds are read from the LIVE values,
 				// same rule as every other action.
-				if maxC := underLimit(intAt(auto, "maxCpu"), s.cfg.Limits.MaxCPU); newCPU > curCPU && maxC > 0 {
+				// A leg is written only when it grows, so a database already above a lowered limit keeps its size.
+				if maxC := underLimit(intAt(auto, "maxCpu"), s.cfg.Limits.MaxCPU); maxC > 0 && min(newCPU, maxC) > curCPU {
 					res["cpu"] = min(newCPU, maxC)
-					changed = changed || min(newCPU, maxC) > curCPU
+					changed = true
 				}
-				if maxM := underLimit(intAt(auto, "maxMemoryGi"), s.cfg.Limits.MaxMemoryGiB); newMemGi > curMem && maxM > 0 {
+				if maxM := underLimit(intAt(auto, "maxMemoryGi"), s.cfg.Limits.MaxMemoryGiB); maxM > 0 && min(newMemGi, maxM) > curMem {
 					res["memoryGi"] = min(newMemGi, maxM)
-					changed = changed || min(newMemGi, maxM) > curMem
+					changed = true
 				}
 			}
 			if newDiskGi != 0 {

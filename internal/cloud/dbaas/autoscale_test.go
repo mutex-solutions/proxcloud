@@ -111,6 +111,20 @@ func TestAutoscaleTick(t *testing.T) {
 		t.Fatalf("capped: resources = %v, sizeGi = %v (want 3, 5, 22)", res, storage["sizeGi"])
 	}
 
+	// A database already above the limit keeps its size on a leg that would only clamp it, while another leg grows.
+	api = newFakeAPI()
+	capped.Limits = Limits{MaxCPU: 3, MaxMemoryGiB: 8, MaxStorageGiB: 2048}
+	s = NewWithAPI(api, capped, "svc-dbaas")
+	mkDB(api, s, "pc-d-above", map[string]any{"enabled": true, "maxCpu": 8, "maxMemoryGi": 16, "maxStorageGi": 0})
+	resources(api, "pc-d-above")["cpu"] = 6
+	api.vpas[key("pc-db-p1", AutoscaleVPAName("pc-d-above"))] = vpaRec("7", "6Gi")
+	if bumped, err = s.AutoscaleTick(ctx, "p1", nil); err != nil || bumped != 1 {
+		t.Fatalf("above limit: bumped=%d err=%v", bumped, err)
+	}
+	if res := resources(api, "pc-d-above"); res["cpu"] != 6 || res["memoryGi"] != 6 {
+		t.Fatalf("above limit: resources = %v (want cpu 6 kept, mem 6)", res)
+	}
+
 	// Disabled database: VPA present but never consulted for a patch.
 	api = newFakeAPI()
 	s = NewWithAPI(api, testConfig(), "svc-dbaas")
