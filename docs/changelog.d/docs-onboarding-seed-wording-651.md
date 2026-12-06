@@ -1,6 +1,6 @@
 ### Fixed
 
-- **The onboarding guides now say every case in which a server gets a seed CD** (refs #651, `docs/onboarding.md`,
+- **The onboarding guides now say every case in which a server gets a seed CD** (#747, refs #651, `docs/onboarding.md`,
   `docs/onboarding-with-an-agent.md`; text only). Both named only a password, user-data or metadata, and only a
   network without DHCP or seeds on an ISO. They now also name the provider's `config.metadata.vendorData`, which gives
   every server a seed, and a site with no seed URL (neither `config.metadata.url` nor `PROXCLOUD_SELF_API_BASE_URL`),
