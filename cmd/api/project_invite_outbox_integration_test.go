@@ -129,6 +129,9 @@ func newInviteComposition(t *testing.T) *inviteComposition {
 	}, func(context.Context) (mail.Mailer, string) { panic("legacy SMTP forbidden") }, "Fixture", nil)
 	pr := project.NewRepo(db)
 	orgs := org.NewRepo(db)
+	if err := orgs.EnsureIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
 	// An accepted invitation joins the project's organization too: a project without one is joined by nobody.
 	o, err := orgs.Insert(ctx, &org.Organization{Name: "Org Fixture"})
 	if err != nil {
@@ -405,6 +408,10 @@ func TestProjectInviteCompositionAcceptDeclineAllMatchingKeylessAndRollback(t *t
 				}
 			}
 			token, ids := invitePersisted(t, c)
+			var withSender int
+			if e := c.db.Pool.QueryRow(ctx, `SELECT count(*) FROM "projectInvite" WHERE doc ? 'invitedBy' OR doc->>'invitedByOperator' <> 'true'`).Scan(&withSender); e != nil || withSender != 0 {
+				t.Fatal("an operator invitation records a sender", withSender, e)
+			}
 			c.handler.SetInviteOutbox(nil)
 			c.repo.SetInviteCanceler(mailoutbox.New(c.db, nil))
 			now := time.Now().UTC()
