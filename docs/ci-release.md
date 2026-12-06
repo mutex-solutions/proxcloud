@@ -276,7 +276,7 @@ about 41 minutes, 30 of them the nine real-guest load balancer tests):
 
 | Job | What it runs |
 |---|---|
-| `go-test` | `gofmt`, the unit tests (`go test ./...`), the Compose install test, the prepull policy module, and the integration tests of `test/integration` that start no guest, with `cmd/api` |
+| `go-test` | `gofmt`, `govulncheck` (with the release toolchain), the unit tests (`go test ./...`), the Compose install test, the prepull policy module, and the integration tests of `test/integration` that start no guest, with `cmd/api` |
 | `go-guest (udp-stop-start)`, `go-guest (udp)`, `go-guest (other)` | the nine real-guest load balancer tests (build tags `integration && guest`), each shard on its own runner, with the four guest images (below) |
 | `go-platform` | the integration tests of `internal/platform/project` (one PostgreSQL per test, the function tests under `-race`) and the one of `internal/platform/admin` |
 
@@ -748,7 +748,10 @@ workflow gets a trigger that runs with our rights on outside input (`pull_reques
 runner that is not hosted, declares an environment, reads a secret other than `GITHUB_TOKEN` or has a
 job with a write token that no condition keeps away from a pull request (and from the merge queue, where
 the workflow runs there), and when one of the three image build workflows gets a trigger other than a
-dispatch, the schedule and its one push filter. It runs from
+dispatch, the schedule and its one push filter. In every workflow, a job whose token may write (a `write`
+permission, or no `permissions` at all) names each action and each called workflow by a full commit hash,
+not by a tag or a branch that its owner can move; a local one (`./`) and a job with a read-only token may
+keep a tag. It runs from
 the pull request's own tree, so it catches our mistakes. It does not stop a fork that changes its copy:
 the approval does.
 
@@ -3297,7 +3300,10 @@ runs `.github/scripts/assemble_changelog.py check` and the script's tests. It fa
   `testdata/`, `e2e*/`, `*.test.ts`, `*.spec.ts`) and not CI (`.github/`); a change to
   CI alone may still add one. A release pull request needs no fragment, and neither
   does a pull request opened by Dependabot: the pull request that batches the bumps
-  writes the entry.
+  writes the entry. Nor does the pull request of `sandbox-templates.yml` that pins the
+  template images: opened by `github-actions[bot]` and changing
+  `deploy/templates/images.yaml` alone, its entry is the one of the change that rebuilt
+  the templates; a person's change to that file, or the bot's to any other, needs one.
 
 The C4 fragment is not required by the check: the [maintenance
 rule](architecture/c4/README.md#maintenance-rule) says when a change needs one, and

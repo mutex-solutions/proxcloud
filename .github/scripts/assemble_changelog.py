@@ -31,6 +31,9 @@ HEADING = re.compile(r"#{1,6} ")
 C4_TITLE = re.compile(r"## (\d{4}-\d{2}-\d{2}): \S")
 # Paths whose change alone needs no entry: tests, their data, the end-to-end suites and CI (.github/).
 NO_ENTRY = re.compile(r"\.github/|(.*/)?(tests?|testdata|e2e[^/]*)/|.*_test\.go$|.*\.(test|spec)\.[cm]?[jt]sx?$")
+# The pull request that sandbox-templates.yml opens with the workflow token: its author and the one file it pins. The
+# change to the templates that the new digests come from wrote the entry.
+PIN_BOT, PIN_FILES = "github-actions[bot]", {"deploy/templates/images.yaml"}
 
 
 def trim(lines):
@@ -145,7 +148,8 @@ def pr_problems(paths, author, root):
                 f"({FRAGMENTS}/<slug>.md, {C4_FRAGMENTS}/<slug>.md)" for p in sorted(paths & {CHANGELOG, C4_LOG})]
     product = sorted(p for p in paths if not NO_ENTRY.match(p) and ci.classify([p])["docs_only"] != "true")
     fragment = any(p.startswith(FRAGMENTS + "/") and (root / p).is_file() for p in paths)
-    if product and not fragment and author != "dependabot[bot]":
+    exempt = author == "dependabot[bot]" or (author == PIN_BOT and paths <= PIN_FILES)
+    if product and not fragment and not exempt:
         problems.append(f"{product[0]} changes the product and no {FRAGMENTS}/<slug>.md is added or changed: "
                         "add the entry of this change there")
     return problems

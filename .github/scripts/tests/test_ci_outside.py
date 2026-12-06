@@ -16,7 +16,11 @@ rule; the rest holds only while our own files do not open a way around it. This 
    Where the workflow also runs in the merge queue, the condition must be false there too;
 4. a workflow with a self-hosted runner is not one of the three in SELF_HOSTED, or starts on anything but
    workflow_dispatch, schedule and the one push filter in SELF_HOSTED_PUSH (a push in any form for the two
-   workflows that have no filter there).
+   workflows that have no filter there);
+5. in any workflow, a job whose token may write (a write permission at either level, or no `permissions` at all, so
+   the repository's default decides) names an action or a called workflow by a tag or a branch instead of a full
+   commit hash. The owner of an action can move its tags, and the moved code would run with that token. A local
+   action or workflow (./) is exempt; a job with a read-only token may keep a tag.
 
 What this test is not: a pull request runs the workflow files and this test as the pull request has them, so a
 pull request from a fork can change its own copy of both. The test protects against OUR mistakes. A change made in
@@ -45,6 +49,8 @@ RUNNER_LABELS = ("self-hosted", "proxcloud-pve", "proxcloud-vm-artifact-export")
 SELF_HOSTED = {"k8s-node-templates.yml", "vm-artifact-export.yml", "vm-templates.yml"}
 SELF_HOSTED_EVENTS = {"workflow_dispatch", "schedule", "push"}
 SELF_HOSTED_PUSH = {"vm-templates.yml": {"branches": ["main"], "paths": ["images/packer/**", "images/build.py"]}}
+# The end of a `uses:` pinned to a commit: a full hash, which no one can move.
+PINNED = re.compile(r"@[0-9a-f]{40}$")
 
 # Jobs with a write token in a workflow that also runs for a pull request, and the condition that keeps each one
 # away from a pull request (from a fork, for the comment job). The condition must be one of the parts of the
@@ -172,6 +178,13 @@ def problems(name, text):
                   for event in sorted(set(events) & EVENTS - SELF_HOSTED_EVENTS)]
         if "push" in events and (name not in SELF_HOSTED_PUSH or events["push"] != SELF_HOSTED_PUSH[name]):
             found.append(f"{name}: has a self-hosted runner and a push filter other than {SELF_HOSTED_PUSH.get(name)}")
+    for job_name, job in jobs.items():
+        if writes(job, flow) is not False:
+            # The actions of its steps, or the workflow the job calls.
+            uses = [str(step["uses"]) for step in job.get("steps", []) if "uses" in step]
+            uses += [str(job["uses"])] if "uses" in job else []
+            found += [f"{name}, job {job_name}: its token may write and it names {action} by a tag or a branch, not by "
+                      "a commit" for action in uses if not action.startswith("./") and not PINNED.search(action)]
     return found
 
 
@@ -340,6 +353,40 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(problems("fixture.yml", other), [])
         self.refused("fixture.yml", other, "    runs-on: ubuntu-latest\n",
                      "    runs-on: [self-hosted, proxcloud-pve]\n", "is not one of")
+
+    def test_a_job_whose_token_may_write_names_its_actions_by_commit(self):
+        tag, pin = "actions/checkout@v7", "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+        # #717's rule: a job with a read-only token may keep a tag, for a pull request or not.
+        manual = FIXTURE.replace("  pull_request:\n    branches: [main]\n", "  workflow_dispatch:\n")
+        for text in (FIXTURE, manual):
+            self.assertIn(tag, text)
+            self.assertEqual(problems("fixture.yml", text), [])
+        # A token that may write: a write permission at either level, or no permissions, so the default decides.
+        read = "permissions:\n  contents: read\n"
+        for old, new in ((read, "permissions:\n  contents: write\n"), (read, "permissions: write-all\n"), (read, ""),
+                         ("    runs-on: ubuntu-latest\n",
+                          "    runs-on: ubuntu-latest\n    permissions:\n      id-token: write\n")):
+            with self.subTest(permissions=new):
+                self.refused("fixture.yml", manual, old, new, f"may write and it names {tag} by a tag")
+                self.assertEqual(problems("fixture.yml", manual.replace(old, new, 1).replace(tag, pin)), [])
+        # A short hash and a branch are refused too; a local action is not.
+        writer = manual.replace(read, "permissions:\n  contents: write\n")
+        for new in ("actions/checkout@3d3c42e", "actions/checkout@main"):
+            with self.subTest(uses=new):
+                self.refused("fixture.yml", writer, tag, new, f"names {new} by a tag")
+        self.assertEqual(problems("fixture.yml", writer.replace(tag, "./.github/actions/checkout")), [])
+        # A job that calls a workflow of another repository by a tag; a workflow of this one passes.
+        job = writer[writer.index("    runs-on: ubuntu-latest\n"):]
+        called = "octo/flows/.github/workflows/build.yml@v1"
+        self.refused("fixture.yml", writer, job, f"    uses: {called}\n", f"names {called} by a tag")
+        self.assertEqual(problems("fixture.yml", writer.replace(job, "    uses: ./.github/workflows/build.yml\n")), [])
+        # Forward 3's case: a merge brought the issue job of a release back with a tag, and once the job was
+        # listed in KEPT_OFF the tag passed, as no test checked the pin.
+        docker = real("docker.yml")
+        issues = docker[docker.index("  release-issues:\n"):]
+        self.assertIn(pin, issues)
+        self.refused("docker.yml", docker, issues, issues.replace(pin, tag, 1),
+                     f"job release-issues: its token may write and it names {tag} by a tag")
 
 
 if __name__ == "__main__":

@@ -63,7 +63,10 @@ Keycloak at `localhost:8090` (that URL becomes the token's `iss`); the API reach
 the same realm at `keycloak:8080` inside the compose network, hence the
 `*_DISCOVERY_URI` variables in `docker-compose.yml`. No SMTP is configured, so a
 self-registered dev user must be marked "Email verified" in the Keycloak admin
-console.
+console. The realm file is for this local stack only: fixed passwords, plain http,
+and sign-in returns only to the consoles' dev ports (8082, 8083, and Vite's 5173,
+5174) on `localhost` and on `PROXCLOUD_HOST`. Never import it into a Keycloak
+anyone else can reach.
 
 To use an external issuer instead, override the `PROXCLOUD_*OAUTH2_*` variables in
 a `.env` file next to `docker-compose.yml`; see

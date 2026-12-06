@@ -254,6 +254,15 @@ class PullRequest(unittest.TestCase):
                 self.assertEqual(self.problems(paths), [])
         self.assertEqual(self.problems(["go.mod", "go.sum"], author="dependabot[bot]"), [])
 
+    def test_the_template_pin_pull_request_needs_none(self):
+        pins, bot = "deploy/templates/images.yaml", "github-actions[bot]"
+        self.assertEqual(self.problems([pins], author=bot), [])
+        # The bot changing another file, or a person changing the pin file, still owes a fragment.
+        self.assertIn("deploy/templates/build.sh changes the product",
+                      self.problems([pins, "deploy/templates/build.sh"], author=bot)[0])
+        self.assertIn(f"{pins} changes the product", self.problems([pins])[0])
+        self.assertIn(f"{pins} changes the product", self.problems([pins], author="dependabot")[0])
+
     def test_only_a_release_edits_the_change_logs(self):
         for path in (ac.CHANGELOG, ac.C4_LOG):
             with self.subTest(path=path):

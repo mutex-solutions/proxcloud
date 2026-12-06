@@ -158,6 +158,19 @@ func TestClientIPTakesLastHop(t *testing.T) {
 	if ip := clientIP(r); ip != "9.9.9.9" {
 		t.Fatal(ip)
 	}
+	r.RemoteAddr = "[::1]:1234"
+	if ip := clientIP(r); ip != "9.9.9.9" {
+		t.Fatal("loopback proxy:", ip)
+	}
+}
+
+// A caller that reaches the API without a proxy cannot pick its own limiter bucket.
+func TestClientIPIgnoresForwardedForFromAPublicPeer(t *testing.T) {
+	r := &http.Request{RemoteAddr: "203.0.113.7:1234", Header: http.Header{}}
+	r.Header.Set("X-Forwarded-For", "1.2.3.4, 9.9.9.9")
+	if ip := clientIP(r); ip != "203.0.113.7" {
+		t.Fatal(ip)
+	}
 }
 
 func TestImportConfigIsMultipart(t *testing.T) {

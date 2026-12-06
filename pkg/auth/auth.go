@@ -266,7 +266,7 @@ func (a *Authenticator) verifyJWT(r *http.Request, raw string) (*httpx.RequestCo
 			continue
 		}
 		// Authenticate only — do NOT create the domain User here. The User is
-		// created solely via POST /api/v1/user?id_token=... (PrincipalProvider);
+		// created solely via POST /api/v1/user (PrincipalProvider);
 		// the access token in the header never auto-initializes. Handlers that
 		// need the User look it up and 400 "User is not initialized" if absent.
 		return &httpx.RequestContext{
