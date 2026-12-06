@@ -777,7 +777,7 @@ func (a *Activity) report(ctx context.Context, w *Waker, log *slog.Logger, withL
 			log.Warn("function activity report", "functions", len(ids), "err", err)
 			failed = true
 			if errors.Is(err, errReportRefused) {
-				continue // sent again it would be refused again, with every function it carries
+				continue // its other functions went in the halves; sent again it would be refused again
 			}
 			a.mu.Lock()
 			for _, id := range ids {
@@ -817,15 +817,64 @@ func (a *Activity) Run(ctx context.Context, w *Waker, every time.Duration, log *
 	}
 }
 
-// errReportRefused is a report the portal refused for what it names (403): the public proxy's report of a function
-// that lost its mark while a request of it was served, which the portal takes for a function that is not public.
-// ponytail: the functions sent with it miss one stamp; one report per function would keep them, at a request each.
+// errReportRefused is a report the portal refused whole for what it names (403): the public proxy's report of a
+// function that lost its mark while a request of it was served, which the portal takes for a function that is not
+// public. reportActivity sends the others again without it.
 var errReportRefused = errors.New("activity report refused")
 
-// reportActivity: POST {URL}/activity {"ids": [...], "every": seconds, "replica": name, "partial":
+// reportActivity sends one request of a report. When the portal refuses it, its functions (ids and the load's) go
+// again in halves as partial requests, each half the portal takes stamped, until every function it refuses is alone;
+// a request that is not partial then goes again without those, with the load of the others. A refused function so
+// costs no other function its stamp or its load. It returns errReportRefused only when that last request is refused
+// as well (another function lost its mark in between).
+//
+// ponytail: about 2*log2(n) requests more for each refused function of n, one per function at worst.
+func (w *Waker) reportActivity(ctx context.Context, replica string, ids []string, partial bool, load map[string]fnLoad) error {
+	err := w.postActivity(ctx, replica, ids, partial, load)
+	if !errors.Is(err, errReportRefused) {
+		return err
+	}
+	fns := slices.Clone(ids)
+	for id := range load {
+		if !slices.Contains(ids, id) {
+			fns = append(fns, id)
+		}
+	}
+	refused := map[string]bool{}
+	if err := w.refusedOf(ctx, replica, fns, refused); err != nil || partial {
+		return err
+	}
+	ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return refused[id] })
+	load = maps.Clone(load)
+	maps.DeleteFunc(load, func(id string, _ fnLoad) bool { return refused[id] })
+	return w.postActivity(ctx, replica, ids, false, load)
+}
+
+// refusedOf sends fns, functions the portal refused together, again in two halves as partial requests, and adds
+// to refused each one it refuses alone.
+func (w *Waker) refusedOf(ctx context.Context, replica string, fns []string, refused map[string]bool) error {
+	if len(fns) <= 1 {
+		for _, id := range fns {
+			refused[id] = true
+		}
+		return nil
+	}
+	for _, half := range [][]string{fns[:len(fns)/2], fns[len(fns)/2:]} {
+		err := w.postActivity(ctx, replica, half, true, nil)
+		if errors.Is(err, errReportRefused) {
+			err = w.refusedOf(ctx, replica, half, refused)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// postActivity: POST {URL}/activity {"ids": [...], "every": seconds, "replica": name, "partial":
 // bool, "load": {id: {"peak": n, "requests": n}}}, same bearer as the wake. partial says the ids
 // are not all the replica has traffic for; load is absent from a partial report.
-func (w *Waker) reportActivity(ctx context.Context, replica string, ids []string, partial bool, load map[string]fnLoad) error {
+func (w *Waker) postActivity(ctx context.Context, replica string, ids []string, partial bool, load map[string]fnLoad) error {
 	ctx, cancel := context.WithTimeout(ctx, fnActivityTimeout)
 	defer cancel()
 	b := map[string]any{"ids": ids, "every": int(FnActivityEvery / time.Second), "replica": replica, "partial": partial}

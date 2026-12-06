@@ -801,41 +801,62 @@ func TestK8sFnLookupPublic(t *testing.T) {
 	}
 }
 
-// A report the portal refuses (403: the public proxy's report of a function that lost its mark) is not sent again: the
-// next one carries only what has traffic since, and is taken. Any other failure is still sent again
+// A function the portal refuses in every report (403 for the whole request, as the portal answers the public proxy's
+// report of a function that lost its mark) costs no other function its stamp or its load: fnA, with traffic in every
+// period, is stamped every period, the request that says "this is all" lands with fnA's load, and fnB's load never
+// does. The first report of a quiet spell (partial) keeps fnA's stamp too. Any other failure is still sent again
 // (TestFnActivityReport).
-func TestFnActivityRefusedReportIsNotSentAgain(t *testing.T) {
+func TestFnActivityRefusedFunctionCostsNoOtherItsStamp(t *testing.T) {
 	var mu sync.Mutex
-	var reports [][]string
+	var stamped, refused []string
+	var loads []map[string]fnLoad
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var b struct {
-			IDs []string `json:"ids"`
+			IDs     []string          `json:"ids"`
+			Partial bool              `json:"partial"`
+			Load    map[string]fnLoad `json:"load"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&b)
-		slices.Sort(b.IDs)
 		mu.Lock()
-		reports = append(reports, b.IDs)
-		mu.Unlock()
-		if slices.Contains(b.IDs, fnB) {
+		defer mu.Unlock()
+		if _, ok := b.Load[fnB]; ok || slices.Contains(b.IDs, fnB) { // the portal's rule: refused whole
+			refused = append(refused, fnB)
 			w.WriteHeader(http.StatusForbidden)
 			return
+		}
+		stamped = append(stamped, b.IDs...)
+		if !b.Partial {
+			loads = append(loads, b.Load)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(api.Close)
 	wk, act, ctx := NewWaker(api.URL, "tok"), NewActivity(), context.Background()
-	for _, id := range []string{fnA, fnB} {
-		act.begin(id)
-		act.end(id)
+	take := func() (s []string, l []map[string]fnLoad, refusals int) {
+		mu.Lock()
+		defer mu.Unlock()
+		s, l, refusals = stamped, loads, len(refused)
+		stamped, loads, refused = nil, nil, nil
+		return s, l, refusals
 	}
-	act.Report(ctx, wk, quiet) // refused for fnB
-	act.begin(fnA)
-	act.end(fnA)
-	act.Report(ctx, wk, quiet)
-	act.Report(ctx, wk, quiet)
-	mu.Lock()
-	defer mu.Unlock()
-	if want := [][]string{{fnA, fnB}, {fnA}, {}}; !slices.EqualFunc(reports, want, slices.Equal[[]string]) {
-		t.Fatalf("reports %v, want %v", reports, want)
+	for period := range 4 {
+		for _, id := range []string{fnA, fnB, fnA} {
+			act.begin(id)
+			act.end(id)
+		}
+		act.Report(ctx, wk, quiet)
+		s, l, refusals := take()
+		if !slices.Contains(s, fnA) || refusals == 0 {
+			t.Fatalf("period %d: stamped %v after %d refusals, want fnA stamped despite fnB refused", period, s, refusals)
+		}
+		if len(l) != 1 || l[0][fnA] != (fnLoad{Peak: 1, Requests: 2}) || len(l[0]) != 1 {
+			t.Fatalf("period %d: loads %v, want one report that is all, with fnA's load alone", period, l)
+		}
+	}
+	if err := wk.reportActivity(ctx, "r", []string{fnB, fnA}, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if s, l, _ := take(); !slices.Equal(s, []string{fnA}) || len(l) != 0 {
+		t.Fatalf("a partial report stamped %v and recorded %v, want fnA stamped and nothing recorded", s, l)
 	}
 }

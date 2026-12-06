@@ -238,8 +238,9 @@ function without the mark, a host nobody has and a sandbox host all get the same
 - **What an instance is told of the client**: `X-Forwarded-For` is the peer's address and `X-Forwarded-Proto` is
   `https`; every forwarded header the client sent is dropped.
 - **Its bearer to the portal** is `PROXCLOUD_FUNCTION_PUBLIC_WAKE_TOKEN`, on the same two routes as the private
-  proxy's ([below](#the-two-routes-sandbox-proxy-calls)). A report the portal refuses (it names a function that lost
-  its mark under a request) is not sent again; the functions it carried miss that one stamp.
+  proxy's ([below](#the-two-routes-sandbox-proxy-calls)). The portal refuses a whole report that names a function
+  that lost its mark under a request; the proxy then sends the report again in halves until only the refused
+  functions are left out, so the others keep their stamp and their load.
 
 ## Secrets and registry passwords
 

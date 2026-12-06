@@ -10,5 +10,5 @@
   `PROXCLOUD_FUNCTION_PUBLIC_WAKE_TOKEN`. Limits: a 32 MiB body (`413`), 10 s for the headers, 60 s for an instance
   to start its answer (`504`), 120 s idle, 1000 connections per replica; a served request ends within about 5 s of
   the mark going. A setting of the private proxy, or no certificate, wake URL or token, ends the process at start.
-  No chart runs it yet; the private proxy is unchanged, except that a report the portal refuses with `403` is not
-  sent again.
+  No chart runs it yet; the private proxy is unchanged, except that a report the portal refuses with `403` is sent
+  again in halves without the functions it refuses.
