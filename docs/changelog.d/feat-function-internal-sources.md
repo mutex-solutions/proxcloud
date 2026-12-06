@@ -1,6 +1,6 @@
 ### Added
 
-- **Functions: `sandbox-proxy` can keep function hosts to a list of source ranges** (#PRNUM,
+- **Functions: `sandbox-proxy` can keep function hosts to a list of source ranges** (#730,
   `internal/sandboxproxy/fn.go`, `cmd/sandbox-proxy/main.go`, `docs/managed-functions.md`). `FUNCTION_INTERNAL_SOURCES`
   (CIDR ranges separated by commas, read at start) serves a function host only to a caller whose address is inside
   them; any other caller gets the answer of a host nobody has, and nothing is looked up or woken. The address is the

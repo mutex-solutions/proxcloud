@@ -1,4 +1,4 @@
-## 2026-12-06: PR #PRNUM sandbox-proxy keeps function hosts to a source list (no new element)
+## 2026-12-06: PR #730 sandbox-proxy keeps function hosts to a source list (no new element)
 
 **What changed**
 - Sandbox proxy (`internal/sandboxproxy/fn.go`, `cmd/sandbox-proxy/main.go`): behaviour change.
