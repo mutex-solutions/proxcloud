@@ -26,9 +26,9 @@ To report a vulnerability, follow the [security policy](../SECURITY.md).
   [provider networking](cloud-integration.md#tenancy-the-pool-is-the-boundary-the-platform-db-decides-the-rest).
 
 The Proxmox datacenter firewall must be on and all participating nodes must use the nftables firewall.
-ProxCloud checks this at provider setup and on sync. Treat a failed enforcement check as an operator
-incident, not as proof that traffic has been stopped. Review the site's routes, allowed endpoints
-and firewall behavior before opening access or after changing those controls.
+ProxCloud checks this at provider setup and on sync. A failure is an alert, not an automatic block
+on tenant operations; a passing check does not test packet delivery. Verify the site's routes, allowed
+endpoints and firewall behavior before opening access or after changing those controls.
 
 ## Sandbox placement
 
@@ -40,7 +40,7 @@ A newly built sandbox provider registers disabled and must pass its release gate
 | Placement | Trust boundary and intended use |
 |---|---|
 | `off` | No managed sandbox workers are provisioned. Leave sandboxes off if you cannot validate a suitable topology. |
-| `shared` | Sandbox workers join the same Kubernetes cluster that hosts managed Kubernetes control planes and databases. If an escape from gVisor compromises a worker, that is a compromise of a node in the platform cluster. It is not automatically cluster-admin or access to every tenant's data, but the affected trust boundary includes critical shared services. Use this layout only for trusted homelab or internal evaluation, not for untrusted tenants. |
+| `shared` | Sandbox workers join the Kubernetes cluster that hosts managed Kubernetes control planes and databases. A gVisor escape can compromise a node inside that cluster. Its workload network and node credentials are part of the exposure; network policy does not contain a compromised worker. Use this layout only for trusted homelab or internal evaluation, not for untrusted tenants. |
 | `separate` | Sandbox workers join a separate sandbox cluster; its control plane runs on the managed platform. This reduces exposure of the main platform but is not a dedicated cluster or node per tenant: sandboxes can still share the sandbox cluster. Validate the exact release's isolation and go-live checks before accepting outside tenants. |
 
 The split installer has its own opt-in [sandbox cluster setup](managed-sandbox.md#1-the-sandbox-cluster-sb2a).
