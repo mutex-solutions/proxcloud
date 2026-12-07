@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -73,11 +74,18 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 			}
 			_ = json.NewEncoder(w).Encode(out)
 		case r.URL.Path == realm+"/users" && r.Method == http.MethodGet && r.URL.Query().Get("idpAlias") != "":
+			// Sorted (Keycloak sorts by username), the page first, max.
 			out := []map[string]any{}
 			for id, u := range f.users {
 				if slices.Contains(u.links, r.URL.Query().Get("idpAlias")) {
 					out = append(out, map[string]any{"id": id, "email": u.email})
 				}
+			}
+			slices.SortFunc(out, func(a, b map[string]any) int { return strings.Compare(a["email"].(string), b["email"].(string)) })
+			first, _ := strconv.Atoi(r.URL.Query().Get("first"))
+			out = out[min(first, len(out)):]
+			if n, err := strconv.Atoi(r.URL.Query().Get("max")); err == nil && n < len(out) {
+				out = out[:n]
 			}
 			_ = json.NewEncoder(w).Encode(out)
 		case strings.HasPrefix(r.URL.Path, realm+"/users/") && f.users[strings.Split(strings.TrimPrefix(r.URL.Path, realm+"/users/"), "/")[0]] != nil:

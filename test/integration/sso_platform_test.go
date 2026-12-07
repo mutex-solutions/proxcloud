@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -67,8 +68,9 @@ func TestSSOPinsProvidersForEverybody(t *testing.T) {
 	e.kc.realm = map[string]any{"verifyEmail": false, "registrationAllowed": false, "smtpServer": map[string]any{}}
 	corp := handMade("corp", "oidc", nil)
 	org := handMade("org-aaaaaaaaaaaa", "oidc", nil)
+	orgGoogle := handMade("org-bbbbbbbbbbbb", "google", nil) // an organization's, of a pinned kind
 	e.put(handMade("google", "google", nil), handMade("microsoft", "microsoft", map[string]any{"tenantId": "common"}),
-		handMade("github", "github", nil), corp, org)
+		handMade("github", "github", nil), corp, org, orgGoogle)
 
 	if err := e.svc.Reconcile(ctx); err != nil {
 		t.Fatal(err)
@@ -88,8 +90,10 @@ func TestSSOPinsProvidersForEverybody(t *testing.T) {
 	if cfg := e.instance("microsoft")["config"].(map[string]any); cfg["tenantId"] != "common" {
 		t.Errorf("the tenant was rewritten: %v", cfg["tenantId"])
 	}
-	if !reflect.DeepEqual(e.instance("corp"), corp) || !reflect.DeepEqual(e.instance("org-aaaaaaaaaaaa"), org) {
-		t.Errorf("an instance outside the three kinds, or an organization's, was changed: %v %v", e.instance("corp"), e.instance("org-aaaaaaaaaaaa"))
+	for alias, want := range map[string]map[string]any{"corp": corp, "org-aaaaaaaaaaaa": org, "org-bbbbbbbbbbbb": orgGoogle} {
+		if got := e.instance(alias); !reflect.DeepEqual(got, want) {
+			t.Errorf("an instance outside the three kinds, or an organization's, was changed: %s %v", alias, got)
+		}
 	}
 
 	evs := e.pinEvents(t, "google")
@@ -230,7 +234,7 @@ func TestSSOSweepPlatformAccountsInEnforcedDomain(t *testing.T) {
 	if _, err := e.users.FromClaims(ctx, user.Claims{Sub: "row", Email: "row@strict.test", EmailVerified: true, IdP: "google"}); err != nil {
 		t.Fatal(err)
 	}
-	all := []string{"cred", "empty", "gmail", "open", "row", "second"}
+	all := []string{"cred", "empty", "gmail", "open", "own", "row", "second"}
 	left := func() []string {
 		e.kc.mu.Lock()
 		defer e.kc.mu.Unlock()
@@ -242,7 +246,11 @@ func TestSSOSweepPlatformAccountsInEnforcedDomain(t *testing.T) {
 		return out
 	}
 
-	e.configure(t, strict, nil)
+	// An empty account the enforcing organization's own provider made in its own domain stays.
+	own := e.configure(t, strict, nil).Alias
+	e.kc.mu.Lock()
+	e.kc.users["own"] = &fakeKCUser{email: "own@strict.test", links: []string{own}}
+	e.kc.mu.Unlock()
 	if err := e.svc.Reconcile(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +262,7 @@ func TestSSOSweepPlatformAccountsInEnforcedDomain(t *testing.T) {
 	if err := e.svc.Reconcile(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := left(); !slices.Equal(got, []string{"cred", "gmail", "open", "row", "second"}) {
+	if got := left(); !slices.Equal(got, []string{"cred", "gmail", "open", "own", "row", "second"}) {
 		t.Fatalf("after the sweep: %v", got)
 	}
 	deadline := time.Now().Add(5 * time.Second)
@@ -271,6 +279,20 @@ func TestSSOSweepPlatformAccountsInEnforcedDomain(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+
+	// More accounts than one page: the one Keycloak lists last is removed too.
+	e.kc.mu.Lock()
+	for i := range 1000 {
+		e.kc.users[fmt.Sprintf("other-%04d", i)] = &fakeKCUser{email: fmt.Sprintf("other-%04d@mail.test", i), links: []string{"google"}}
+	}
+	e.kc.users["zz"] = &fakeKCUser{email: "zz@strict.test", links: []string{"google"}}
+	e.kc.mu.Unlock()
+	if err := e.svc.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := left(); len(got) != 1006 || slices.Contains(got, "zz") {
+		t.Errorf("1001 accounts on google: zz kept or another removed, %d left", len(got))
+	}
 }
 
 // The operator's read-only list and the public buttons.
@@ -281,8 +303,12 @@ func TestSSOPlatformListAndPublicProviders(t *testing.T) {
 	e.kc.realm = map[string]any{"verifyEmail": true, "registrationAllowed": true, "smtpServer": map[string]any{}}
 	hidden := handMade("google-hidden", "google", nil)
 	hidden["hideOnLogin"] = true
-	e.put(handMade("google", "google", nil), hidden, handMade("microsoft", "microsoft", nil), handMade("corp", "oidc", nil),
-		handMade("org-aaaaaaaaaaaa", "oidc", nil))
+	off := handMade("google-off", "google", nil)
+	off["enabled"] = false
+	orgGoogle := handMade("org-bbbbbbbbbbbb", "google", nil) // as if pinned: only its namespace keeps it off the list
+	orgGoogle["trustEmail"], orgGoogle["config"].(map[string]any)["syncMode"] = true, "IMPORT"
+	e.put(handMade("google", "google", nil), hidden, off, handMade("microsoft", "microsoft", nil), handMade("corp", "oidc", nil),
+		handMade("org-aaaaaaaaaaaa", "oidc", nil), orgGoogle)
 	e.kc.users = map[string]*fakeKCUser{"a": {email: "a@mail.test", links: []string{"google"}}, "b": {email: "b@mail.test", links: []string{"google", "corp"}}}
 
 	// Before the first reconcile Google's Trust Email is off: no button, refused.
@@ -302,7 +328,7 @@ func TestSSOPlatformListAndPublicProviders(t *testing.T) {
 	if v, err = e.svc.PlatformList(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if len(v.Providers) != 4 {
+	if len(v.Providers) != 5 {
 		t.Fatalf("an organization's provider in the list, or one missing: %+v", v.Providers)
 	}
 	for alias, want := range map[string]struct {
@@ -313,6 +339,7 @@ func TestSSOPlatformListAndPublicProviders(t *testing.T) {
 	}{
 		"google":        {"on", true, 2, []string{"ProxCloud set back "}},
 		"google-hidden": {"on", false, 0, nil},
+		"google-off":    {"off", false, 0, nil},
 		"microsoft":     {"off", false, 0, []string{"Turned off by ProxCloud while the realm has Verify email on", "Tenant common, not consumers"}},
 		"corp":          {"on", false, 1, []string{"Not a kind ProxCloud pins"}},
 	} {
@@ -348,8 +375,12 @@ func TestSSOPlatformListAndPublicProviders(t *testing.T) {
 		t.Errorf("without view-realm: %+v %v", v, err)
 	}
 
-	// The public list is kept a minute: a fresh service reads the pinned realm.
+	// The public list is kept a minute: a fresh service reads the pinned realm. A caller that hangs up
+	// while it is read does not empty it for the next one.
 	fresh := restartedSSOService(t, e, e.kc.URL)
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	fresh.PublicProviders(gone)
 	if got := fresh.PublicProviders(ctx); len(got) != 1 || got[0] != (sso.PublicProvider{Alias: "google", Name: "google", Kind: "google"}) {
 		t.Errorf("buttons: %+v", got)
 	}

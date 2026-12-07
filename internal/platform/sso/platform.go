@@ -168,14 +168,15 @@ type PublicProvider struct {
 }
 
 // PublicProviders lists the providers for everybody that get a button on the portal's page: on, not
-// hidden, of a kind with a button, pins in place.
+// hidden, of a kind with a button, Trust Email and sync mode at the pinned values.
 // ponytail: one answer a minute for every caller, an empty one when Keycloak does not answer.
 func (s *Service) PublicProviders(ctx context.Context) []PublicProvider {
 	if v, ok := s.public.get(""); ok {
 		return v
 	}
 	out := []PublicProvider{}
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	// The answer is kept for every caller: one that hangs up does not end the read.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 	reps, err := s.kc.ListIdPs(ctx)
 	if err != nil {
@@ -257,7 +258,7 @@ func (s *Service) PlatformList(ctx context.Context) (*PlatformView, error) {
 			p.State, anyOn = "on", true
 		}
 		p.Button = p.State == "on" && buttonKinds[kind] && rep["hideOnLogin"] != true
-		// ponytail: counts up to 1000, UsersOfIdP's one page; a count call when a site links more.
+		// ponytail: reads every linked account to count them; a count call when a site links a great many.
 		users, err := s.kc.UsersOfIdP(ctx, alias)
 		if err != nil {
 			return nil, keycloakError(err)

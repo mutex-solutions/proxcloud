@@ -139,7 +139,7 @@ An identity provider you add to the customer realm yourself (Google, Microsoft, 
 4. For any other kind (your own OIDC or SAML provider), set them yourself: **Sync mode** `Import`, so the provider sets the account's address once and cannot change it at a later sign-in; **Trust Email** on only for a provider that checks the addresses it sends (see [What an address proves](#what-an-address-proves)); under **Advanced settings**, **First login flow override** `proxcloud first login` and **Post login flow** `proxcloud post login`. `keycloakConfigCli` adds both flows to the realm.
 5. Leave it enabled. There is nothing to configure in ProxCloud and nothing to restart: the API asks the realm about the alias, through the `proxcloud-idp-admin` service account of [per-organization SSO](#enabling-per-organization-sso), and accepts the provider's sessions from the first one.
 
-The button is on Keycloak's sign-in page. The portal's page leads there with **Sign in with a password**, and with **Continue** for an address whose domain has no organization SSO. `GET /api/v1/auth/providers` (public, no sign-in) lists the providers that get a button on the portal's own page: enabled, not hidden on the login page, of the Google kind, with the pinned fields in place. It answers `[{alias, name, kind}]`, read once a minute, and `404` with `auth.sso.enabled` off.
+The button is on Keycloak's sign-in page. The portal's page leads there with **Sign in with a password**, and with **Continue** for an address whose domain has no organization SSO. `GET /api/v1/auth/providers` (public, no sign-in) lists the providers that get a button on the portal's own page: enabled, not hidden on the login page, of the Google kind, with Trust Email and sync mode at the pinned values. It answers `[{alias, name, kind}]`, read once a minute, and `404` with `auth.sso.enabled` off.
 
 ### The fields ProxCloud pins
 
@@ -162,7 +162,7 @@ On every instance of the Google, Microsoft and GitHub kinds outside `org-`, what
 - With **Verify email** on in the realm, ProxCloud turns Microsoft and GitHub providers off, audited: Keycloak would then prove, by a mail link, an address these providers never checked. Turn **Verify email** off and the provider on again to use it. Google stays on.
 - Other kinds are not pinned and get no button on the portal's page.
 
-**System, Sign-in providers** in the operator console lists every provider for everybody, read only: alias, kind, state (`On`, `Off`, or `Refused` when a pinned field differs), whether it has a portal button, its redirect URI, the number of linked accounts (counted up to 1000) and warnings:
+**System, Sign-in providers** in the operator console lists every provider for everybody, read only: alias, kind, state (`On`, `Off`, or `Refused` when a pinned field differs), whether it has a portal button, its redirect URI, the number of linked accounts and warnings:
 
 - a flow of the realm job missing, or the service account unable to read the realm (`view-realm`);
 - fields ProxCloud set back in the last 24 hours;

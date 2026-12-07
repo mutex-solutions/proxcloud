@@ -20,7 +20,8 @@
   register, the number of linked accounts and warnings (a flow missing, fields set back in the last 24 hours, Microsoft
   on a tenant other than `consumers`, a provider turned off for **Verify email**, password registration with no mail
   server, a mail server next to an organization provider on the stock first-login flow). `GET /api/v1/auth/providers`
-  (public) lists the Google providers that are on, not hidden and pinned, as `[{alias, name, kind}]`.
+  (public) lists the Google providers that are on, not hidden, with Trust Email and sync mode at the pinned values, as
+  `[{alias, name, kind}]`.
 
 ### Changed
 
@@ -30,6 +31,12 @@
   invited address Google does not vouch for; what enforcement does not cover (sandbox API keys, an outside member with
   `organization:manage_roles`) and that a break-glass owner's API tokens pass it.
 
+### Fixed
+
+- **The 5-minute sweep reads every account linked to a provider, not the first 1000** (#775,
+  `internal/platform/sso/kcadmin.go`). An account an organization's provider made for an address outside its domains
+  stayed when Keycloak listed it after the first 1000 accounts of that provider.
+
 ### Security
 
 - **Providers for everybody: the fields that decide what an address proves are no longer the operator's hand** (#775,
@@ -37,7 +44,7 @@
   Google, Microsoft or GitHub provider whose Trust Email or sync mode differs from the pinned value
   (`sso_idp_disabled`). The 5-minute sweep also removes an account a provider for everybody made for an address in the
   verified domain of an organization that enforces SSO, when it has no ProxCloud user, no credential and no second link.
-  Checked by `internal/platform/sso/platform_test.go` (the linking table, one row per cell, each with a control; the
-  pins; the guard's pinned-field refusals) and `test/integration/sso_platform_test.go` (pins written back and audited,
+  Checked by `internal/platform/sso/platform_test.go` (the linking table, one row per cell; the pins; the guard's
+  pinned-field refusals) and `test/integration/sso_platform_test.go` (pins written back and audited,
   tenant and other kinds untouched, flow missing, **Verify email**, guard rows next to and without an organization
   provider, sweep rows, the operator's list and the public list).

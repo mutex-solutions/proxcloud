@@ -391,7 +391,8 @@ Trust Email or sync mode is not the pinned value. The sweep (`SweepForeignUsers`
 deletes an account a provider of the realm made for an address in the verified domain
 of an organization that enforces SSO, when it has no ProxCloud user, no credential and
 no second link. `GET /api/v1/auth/providers` (public) lists the Google instances that
-are on, not hidden and pinned, one answer a minute; `GET /api/v1/admin/sso/platform`
+are on, not hidden, with Trust Email and sync mode at the pinned values, one answer a
+minute; `GET /api/v1/admin/sso/platform`
 (`admin:sso:manage`) is the operator's read-only list with its warnings. The operator's
 steps are in the self-hosting
 page [Single Sign-On](../web/client/src/docs/content/self-hosting/sso.md#sign-in-providers-for-everybody).
