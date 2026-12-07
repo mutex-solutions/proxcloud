@@ -1,4 +1,4 @@
-## 2026-12-07: PR #PR sign in with Google on the portal's own page
+## 2026-12-07: PR #789 sign in with Google on the portal's own page
 
 **What changed**
 - Client SPA (C4 code, sequence d): the sign-in page lists the providers of the public `GET /api/v1/auth/providers`
