@@ -243,14 +243,17 @@ The maintainers' side, with the reasons:
 ### Release branches
 
 From `v0.14` on, each minor release has a branch, `release/vX.Y`. Every tag of that
-minor (`vX.Y.0-rc.N`, `vX.Y.0`, `vX.Y.1`, ...) is on it. The current one is
-`release/v0.14`; `main` holds the next minor.
+minor (`vX.Y.0-rc.N`, `vX.Y.0`, `vX.Y.1`, ...) is on it, and a tag anywhere else
+publishes nothing. The current one is `release/v0.14`; `main` holds the next minor.
+The maintainers' steps, from the cut of a branch to each tag and the forward merge:
+[the release procedure on a release branch](docs/ci-release.md#the-release-procedure-on-a-release-branch).
 
 - **Which branch.** A bug or security fix that is to ship in a patch of the current
   release goes into its release branch first. So does a change of what a tag of that
   release runs or reads: a release gate, the scan policy, a tool pin (a tag runs the
   workflow files of its own commit). What ships in a patch is the owner's decision.
-  Everything else goes to `main`.
+  The release's own pull requests (the release pull request of each tag and the one
+  after the tag) go into the release branch too. Everything else goes to `main`.
 - **Images that only `main` publishes.** A merge into a release branch publishes none
   of these: the VM, node and sandbox template images and the VM export tools image
   (their workflows publish from `main`), the `proxcloud-clusterctl` image and the
@@ -291,8 +294,8 @@ minor (`vX.Y.0-rc.N`, `vX.Y.0`, `vX.Y.1`, ...) is on it. The current one is
   too (a change of the base, of the title or of the body starts it), and it never runs
   against `main`. So a head whose only pull request was the one against `main` has no
   `release-base-check` until that run reports, and a red one when its branch was made
-  from `main`. The check holds the merge once the ruleset of the release branches
-  requires it (a repository setting); until then whoever merges reads it.
+  from `main`. The ruleset of the release branches requires it (a repository setting),
+  so a missing or red result holds the merge.
 
   So a fix already written on `main`'s base, with a pull request against `main`: move
   it with `git rebase --onto origin/release/v0.14 <its base> <its branch>`, change the
@@ -316,7 +319,8 @@ minor (`vX.Y.0-rc.N`, `vX.Y.0`, `vX.Y.1`, ...) is on it. The current one is
   comment that names that release. A release candidate that holds the fix only comments
   ([what a release does to issues](docs/ci-release.md#what-a-release-does-to-issues)).
 - **How the fix reaches `main`.** By the forward merge, not by a second pull request:
-  the release chain (the procedure that also cuts the tags) merges the release branch
+  the release chain ([the procedure](docs/ci-release.md#the-release-procedure-on-a-release-branch)
+  that also cuts the tags) merges the release branch
   into `main` as a real merge commit, never a squash, the same day a fix lands and
   before every release pull request. Until then `main` lacks the fix. Before every
   release pull request, because that pull request joins the change log fragments: a
