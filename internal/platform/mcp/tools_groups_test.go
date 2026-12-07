@@ -264,6 +264,10 @@ func TestClientFunctionTools(t *testing.T) {
 		{"update_function", with(fn, "registryAuth", auth), sent{"PATCH", fnURI, map[string]any{"registryAuth": auth}}},
 		{"update_function", with(fn, "removeRegistryAuth", true), sent{"PATCH", fnURI, map[string]any{"registryAuth": nil}}},
 		{"update_function", with(fn, "removeRegistryAuth", false, "port", float64(9000)), sent{"PATCH", fnURI, map[string]any{"port": float64(9000)}}},
+		// The outbound rules: {} is how a tool removes them. A null argument is left out like any that is not set, so
+		// the rules stay, which is what the parameter's description says.
+		{"update_function", with(fn, "network", map[string]any{}), sent{"PATCH", fnURI, map[string]any{"network": map[string]any{}}}},
+		{"update_function", with(fn, "network", nil, "port", float64(9000)), sent{"PATCH", fnURI, map[string]any{"port": float64(9000)}}},
 		{"delete_function", fn, sent{"DELETE", fnURI, nil}},
 		{"list_function_deployments", fn, sent{"GET", fnURI + "/deployments", nil}},
 		{"rollback_function", with(fn, "deploymentId", "d1"), sent{"POST", fnURI + "/rollback", map[string]any{"deploymentId": "d1"}}},
@@ -304,6 +308,9 @@ func TestClientFunctionTools(t *testing.T) {
 		}
 		if !has["exposure"] || !has["auth"] || !has["publicRateLimit"] {
 			t.Errorf("%s does not take the public endpoint: %v", name, has)
+		}
+		if desc := networkParam.desc; strings.Contains(desc, "null removes") || !strings.Contains(desc, "{} removes them") {
+			t.Errorf("the description of network says what no tool can send: %s", desc)
 		}
 		if !has["network"] {
 			t.Errorf("%s does not take the outbound rules: %v", name, has)
