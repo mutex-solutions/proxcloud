@@ -24,6 +24,9 @@ type sharedRBAC struct {
 	// lag: the next calls that rest on a RoleBinding are refused although it exists, as an API server answers until
 	// its authorizer's cache has seen the binding.
 	lag int
+	// prepullRead: the chart's Role proxcloud-sandbox-prepull is on the cluster (chart 0.2.3), so the identity may
+	// list the pods of its own namespace. TestAdoptionOnASharedCluster sets it from the render.
+	prepullRead bool
 }
 
 func (a *sharedRBAC) deny(what string) error {
@@ -67,7 +70,7 @@ func (a *sharedRBAC) ListCRs(ctx context.Context, g, v, plural, ns, sel string) 
 }
 
 func (a *sharedRBAC) ListPods(ctx context.Context, ns, sel string) ([]map[string]any, error) {
-	if !a.bound(ns) {
+	if !a.bound(ns) && !(ns == SharedAccountNS && a.prepullRead) {
 		return nil, a.deny("list pods in " + ns)
 	}
 	return a.fakeAPI.ListPods(ctx, ns, sel)

@@ -1302,8 +1302,11 @@ Admission policies of the chart hold it to `sb-*` namespaces labelled as a tenan
 role and to itself, hold the firewall identity to Nodes of the sandbox group, and hold every pod
 of a tenant namespace to the gVisor RuntimeClass with no host access. The portal lists across
 projects namespace by namespace there. A stolen token then reads, execs and writes inside `sb-*`
-namespaces only. With `separate` the identities are the installer's cluster-wide ones: that
-cluster runs sandboxes alone.
+namespaces only. From sandbox chart 0.2.3 it also lists the pods of `sandbox-system`, its own
+namespace (Role `proxcloud-sandbox-prepull`: `list` on `pods` and nothing else), which image
+adoption reads ([managed-sandbox.md §6.3](managed-sandbox.md#63-built-in-images-and-adoption));
+under 0.2.2 and older the cluster refuses that read and no template is adopted. With `separate`
+the identities are the installer's cluster-wide ones: that cluster runs sandboxes alone.
 
 **The provider.** Stage `register` creates "\<name> Sandboxes" after the two tenant providers,
 **DISABLED**: envd on with `domain`, the templates `base`, `code-interpreter-v1`, `python` and

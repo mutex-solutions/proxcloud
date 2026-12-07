@@ -1341,6 +1341,30 @@ digest-pinned in the same repository to the digest the prepull pods run, once ev
 pulled it, and records an audit event. The write lands only while the template still holds the image it read
 (`SetTemplateImage`), so an operator's edit in between wins. Rollback: revert the pin and upgrade again.
 
+**What the job needs on the cluster.** Two reads with the sandbox provider's kubeconfig, and no write: a list of the
+pods in `sandbox-system` (the prepull pods, by their `app` label: which digest each node has pulled) and a list of
+Nodes (a pod on a node that is not Ready does not count). Where the identity holds them:
+
+| The cluster | The identity | The pod list in `sandbox-system` |
+|---|---|---|
+| A site the installer set up | `proxcloud-system/proxcloud` (`deploy/sandbox-cluster/rbac.yaml`) | Part of its cluster-wide rules |
+| A platform, placement `separate` | `sandbox-system/proxcloud-sandbox` (sandbox chart, mode separate) | Part of its cluster-wide rules |
+| A platform, placement `shared` | `sandbox-system/proxcloud-sandbox` (sandbox chart, mode shared) | Role `proxcloud-sandbox-prepull` in `sandbox-system`, from chart 0.2.3 |
+
+With `shared` the identity reads pods only in the `sb-*` and `fn-*` namespaces it bound itself, so the chart gives it
+the one call in its own namespace: `list` on `pods`, in a Role of `sandbox-system`, and nothing else there (no `get`,
+no `watch`, no log, no exec, no write, no Secret). Kubernetes RBAC narrows a list neither by label nor by name, so the
+list is of every pod of that namespace (the prepull, node-setup, telemetry, sandbox-proxy); none of their specs holds
+a secret. The DaemonSet's status was weighed in place of the pods: it could be read by name, but it does not say which
+digest a node holds or which node a pod is on, so one node that is not Ready would stop every adoption, and the job
+would change on the sites where it works.
+
+Under sandbox chart 0.2.2 and older a platform with placement `shared` has no such Role: the cluster refuses the list
+(`403`), the job logs `sandbox image adoption: read prepull pods` at every run and no template moves, whatever
+`imageAdoption` says. That is every `shared` platform up to v0.14.2. The chart reaches a platform with the BOM that
+pins it; from the apply that installs 0.2.3 a provider with `imageAdoption` `on` moves its templates at the job's next
+run, within five minutes, with nothing for the operator to do.
+
 ### 6.4 Network
 
 The nodes reach the registry's address directly: it is on the services network (a MetalLB address), routed by the
