@@ -229,6 +229,7 @@ func TestNodeGroupEditQuotaCountsFromTheWorkerRows(t *testing.T) {
 		flavor    string           // the flavor the edit puts w on; "" = f, the one it is on
 		wantLimit string           // the key the refusal names; "" = the edit passes
 		mds       []map[string]any // the cluster's MachineDeployments on the management cluster
+		wantText  string           // what the refusal must also say; "" = not checked
 	}{
 		{name: "the row still says 5 after a scale-down to 1 (5 Machines seen, 1 worker row): 1 + 8 more is over 5 servers",
 			seed: func(p string) { seedWorkers(t, rows, p, "pc-c-1-w", 100, 1, 30) },
@@ -403,13 +404,27 @@ func TestNodeGroupEditQuotaCountsFromTheWorkerRows(t *testing.T) {
 		// it stands, as where the portal may not delete it, they stay after the edit and make no room. Here the row is
 		// older than a scale-down of w to 1: an edit of w to 5 adds 4 workers next to the 4 that stay.
 		{name: "a removed group's workers whose MachineDeployment stands stay: stale row of 5, 1 worker of w + 4 of the group, an edit of w to 5 is 9 servers at a limit of 5",
-			seed: leftovers, mds: standing, row: cluster(5, 5), quota: map[string]any{"servers": 5}, to: 5, wantLimit: "servers"},
+			seed: leftovers, mds: standing, row: cluster(5, 5), quota: map[string]any{"servers": 5}, to: 5, wantLimit: "servers",
+			wantText: "5 in use, 4 requested, limit 5"},
 		{name: "and 9 root disks of 30 GiB at a limit of 150",
 			seed: leftovers, mds: standing, row: cluster(5, 5), quota: map[string]any{"diskGb": 150}, to: 5, wantLimit: "diskGb"},
 		{name: "and an edit of w to 4 is 8 servers",
 			seed: leftovers, mds: standing, row: cluster(5, 5), quota: map[string]any{"servers": 5}, to: 4, wantLimit: "servers"},
 		{name: "and the edit of w to 5 fits a limit of 9",
 			seed: leftovers, mds: standing, row: cluster(5, 5), quota: map[string]any{"servers": 9, "diskGb": 270}, to: 5},
+		// With an up-to-date row the same edit was refused before this check, with the same answer: the row's replicas
+		// already asked for the 4 workers it adds. A removed group's object being deleted is how the old count saw them.
+		{name: "with an up-to-date row (w 1 and 1 replica) the edit of w to 5 answers the same 409",
+			seed: leftovers, mds: standing, row: cluster(1, 1), quota: map[string]any{"servers": 5}, to: 5, wantLimit: "servers",
+			wantText: "5 in use, 4 requested, limit 5"},
+		{name: "and so it does with the object being deleted, as the count before this check saw every worker",
+			seed: leftovers, mds: []map[string]any{object("w", false), object("gone", true)}, row: cluster(1, 1), quota: map[string]any{"servers": 5}, to: 5,
+			wantLimit: "servers", wantText: "5 in use, 4 requested, limit 5"},
+		// While a scale-up is still cloning, the workers that are no servers yet are asked for again: an edit that adds
+		// no workers is refused when the project holds the removed group's workers.
+		{name: "a scale-up of w to 3 still cloning (1 worker a server) next to 4 workers that stay: an edit of w to 3 asks for 2",
+			seed: leftovers, mds: standing, row: cluster(3, 3), quota: map[string]any{"servers": 5}, to: 3, wantLimit: "servers",
+			wantText: "5 in use, 2 requested, limit 5"},
 		{name: "a worker is its longer object's: 4 workers of a removed group w-n1 on node n1 are not w's",
 			seed: func(p string) {
 				seedWorkers(t, rows, p, "pc-c-1-w", 100, 1, 30)
@@ -427,9 +442,10 @@ func TestNodeGroupEditQuotaCountsFromTheWorkerRows(t *testing.T) {
 			quota: map[string]any{"servers": 5, "diskGb": 150}, to: 4},
 		{name: "and with the object gone the edit that changes nothing passes too",
 			seed: leftovers, mds: []map[string]any{object("w", false)}, row: cluster(5, 5), quota: map[string]any{"servers": 5, "diskGb": 150}, to: 5},
-		// A group the edit removes is on the row, and its workers leave with the edit's delete of its object: a swap of
-		// its 4 workers for 4 more of w passes at the limit.
-		{name: "a group the edit removes takes its workers with it: row w 1 and gone 4, an edit to w 5 passes at 5",
+		// A group the edit removes is on the row, and its workers stand in for the cluster's own: a swap of its 4 workers
+		// for 4 more of w passes at the limit. They leave with the edit's delete of its object, which runs after this
+		// check; where that delete is refused (an older ClusterRole) they stay and the project ends at 9.
+		{name: "a group the edit removes stands in for the cluster's workers: row w 1 and gone 4, an edit to w 5 passes at 5",
 			seed: leftovers, mds: standing, row: &cloud.CloudResource{ExternalID: "pc-c-1", Data: map[string]any{"cluster": map[string]any{"node_groups": []any{
 				map[string]any{"name": "w", "flavor_id": "f", "count": float64(1), "replicas": float64(1), "root_volume_gib": float64(30)},
 				map[string]any{"name": "gone", "flavor_id": "f", "count": float64(4), "replicas": float64(4), "root_volume_gib": float64(30)}}}}},
@@ -454,8 +470,8 @@ func TestNodeGroupEditQuotaCountsFromTheWorkerRows(t *testing.T) {
 				return
 			}
 			var he *httpx.HTTPError
-			if !errors.As(err, &he) || he.Status != http.StatusConflict || !strings.Contains(he.Error(), "Quota exceeded for "+c.wantLimit) {
-				t.Errorf("the edit to %d workers answered %v, want 409 Quota exceeded for %s", c.to, err, c.wantLimit)
+			if !errors.As(err, &he) || he.Status != http.StatusConflict || !strings.Contains(he.Error(), "Quota exceeded for "+c.wantLimit+": "+c.wantText) {
+				t.Errorf("the edit to %d workers answered %v, want 409 Quota exceeded for %s: %s", c.to, err, c.wantLimit, c.wantText)
 			}
 		})
 	}

@@ -142,7 +142,9 @@ func (h *Handler) kamajiHydrateGroups(ctx context.Context, compute *externalserv
 // keeps them. They are no worker rows of the cluster here and make no room. Once it is being deleted or gone they
 // leave and count like the cluster's own: after one group took the place of another, an edit that changes nothing
 // passes while the old workers go and the new ones are no servers yet. A group the edit removes is named by the row,
-// and its workers leave with the edit's delete of its object.
+// and its workers leave with the edit's delete of its object, which runs after this check. Where that delete fails (a
+// 403 from an older ClusterRole) they stay, and a swap of them for workers of another group can leave the project
+// over its limit: the swap stays allowed.
 //
 // The rows and prev both hold workers that are leaving: the one more of a rolling replacement, the old workers of a
 // group next to the new ones while it moves to another Proxmox node, the workers of a scale-down that are not gone
