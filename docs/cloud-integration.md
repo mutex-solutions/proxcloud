@@ -993,7 +993,12 @@ Key behaviors, all in `providers/providers.go` + `cloud/repo.go`:
   VM number goes to the next VM of any project) is left as it is, with the warning
   `the id is held by a row of another project`. The update and the insert compare
   the project again on the row they find in their transaction (`UpdateOwn`,
-  `UpsertOwn`), so a row committed meanwhile is left too.
+  `UpsertOwn`), so a row committed meanwhile is left too. The list is read before
+  the rows, so a resource created in between has a row and is not in the list. A
+  provider with a `VanishGrace` (two minutes: the servers, images and floating
+  addresses of Proxmox, and the managed databases) keeps such a row: a row younger
+  than the grace is not archived for being absent, and a row archived less than the
+  grace ago is not written again for being still listed.
 - **Recreate guard** (`WasUserDeletedAfter`) — if the newest archive record for
   `(serviceId, externalId)` was deleted **after** this sync's snapshot time, the
   resource is *not* re-inserted from a stale read.

@@ -202,7 +202,12 @@ sequenceDiagram
   looks a database up by its name.
 - **Sync** — `syncjob.syncDbaasService` (every 15 minutes, gated on the `database` toggle)
   reconciles the project's `DATABASE_CLUSTER` rows from Applications labeled with the project
-  id, plus the LB Service address.
+  id, plus the LB Service address. A row whose database the cluster's list does not hold is
+  archived, once it is two minutes old: the list is read before the rows, and a database created
+  in between would lose the row, and the id, its create answered. A database removed from the
+  cluster by other means therefore stays listed while its row is younger than two minutes, and
+  one whose row was archived and that is on the cluster again (put back by hand, for example) is
+  listed again, under a new id, only at the first refresh two minutes after the archive.
 - **Actions** — `GET_CONNECTION_INFO` (secret + LB read on demand, never stored),
   `RESIZE {cpu,memoryGiB}`, `RESIZE_STORAGE {storageGiB}` (grow-only), `SCALE_REPLICAS`,
   `UPGRADE {version}` (catalog-gated, upward-only vs live values; off for valkey),

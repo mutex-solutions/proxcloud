@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 )
@@ -25,6 +26,11 @@ func (s *Service) SyncProvider(region, projectID string) *DatabaseSyncProvider {
 
 func (p *DatabaseSyncProvider) Type() string      { return cloud.TypeDatabaseCluster }
 func (p *DatabaseSyncProvider) ProjectID() string { return p.projectID }
+
+// VanishGrace: the cluster is listed before the rows are read, so a database created in between has its row and is
+// not in the list. Such a row is not archived while it is younger than the grace, and a row archived less than the
+// grace ago is not written again for being still listed. The figure is pve's providers'.
+func (p *DatabaseSyncProvider) VanishGrace() time.Duration { return 2 * time.Minute }
 
 func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, error) {
 	s := p.svc
