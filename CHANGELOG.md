@@ -7,6 +7,165 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.2] - 2026-12-07
+
+The second patch release of `v0.14`, made on the release branch `release/v0.14` without a release candidate: the
+sandbox template images get npm with `tar` 8.1.3 (CVE-2026-140229), and the docs pages of both consoles lose stale and
+contradicting text. No Go file of the product changed since `v0.14.1` (`git diff v0.14.1` over the `.go` files shows
+test files alone), so no route, request or answer of the API changes, and no chart or BOM pin moves. The entries below
+were written when each change merged: #732's entry says that the images a site runs do not change with it, and #757,
+in this release too, pins the images built from its recipes.
+
+- **Sandbox template images** (#732, #757): npm in `base`, `node`, `code-interpreter`, `code-interpreter-gpu` and the
+  six templates built on `base` bundles `tar` 8.1.3 in place of 7.5.22, and the scan gate's exception for npm's `tar`
+  is gone.
+- **The docs pages of both consoles** (#742): stale and contradicting text removed from 24 pages.
+- **The release branch** (#726, #754): the kept BOM of `0.14.1`, a daily security scan of the newest release branch,
+  and chart publish jobs that refuse a version already published with other content.
+
+The platform BOM of this release is `0.14.2`. It pins what `0.14.1` pins and differs from it in the `release` line
+alone. The release carries the BOMs of `0.8.0` to `0.14.1` (thirty-four) for the platforms those builds installed.
+
+Upgrading from `v0.14.1`. From an older release, read the sections of `v0.14.1`, `v0.14.0`, `v0.13.0`, `v0.12.0`,
+`v0.11.1`, `v0.11.0`, `v0.10.2` and `v0.10.1` as well: their steps still apply. The release notes
+(`docs/releases/v0.14.2.md`) give the steps in order.
+
+- **The platform run has one row from `0.14.1` and `0.14.1-rc.1`**, `release`, record only, phrase `upgrade <name> to
+  0.14.2`, with or without sandboxes built: no part, no seed backup, no machine replaced. From every other previous BOM
+  the plan is the one `v0.14.1` gives, with the release `0.14.2` in its place (`PlanFor` on the release commit).
+- **Template images are not BOM pins, so no plan row names them.** On a platform with sandboxes the apply renders the
+  sandbox chart's `prepull` values with the new `base` and `code-interpreter` digests, and the `template-prepull`
+  DaemonSet rolls on the sandbox nodes and pulls them. No other object of the sandbox chart changes, and running
+  sandboxes keep their image.
+- **The templates themselves move only where the sandbox provider adopts images.** On a platform the portal installed,
+  the provider a run registered has no `imageAdoption`, so `base` and `code-interpreter-v1` keep the old images until
+  an operator sets `imageAdoption` to `on` (the job runs with the scheduler on) or edits a template's image;
+  `mcp-gateway` moves only by an edit. On a site the installer set up, `make upgrade` (stage 55) mirrors and pre-pulls
+  the new digests, and `sandboxTemplateAdopt` moves the templates where the sandbox registry is on.
+- **The portal upgrade recreates the API, seed, web and admin containers.** PostgreSQL, Keycloak and Traefik go on
+  running; `compose.yaml` and the realm files are those of `v0.14.1`.
+
+Nothing of this release had run on a lab when this section was written. Before the tag, the integration tests run 20
+times over on the release commit (`test.yml` started by hand on `release/v0.14` while that commit is its head), and a
+short lab round runs on CI's images of that commit; the tag is pushed only if both pass. What had run: the required
+checks of every pull request and the push runs of the branch, and the checks each entry below names (among them Trivy
+on the twelve published template images, and the plan from each previous BOM).
+
+Not verified when this section was written: the installer path, the `separate` sandbox placement, image adoption on a
+platform the portal installed, the `mcp-gateway` template's move, the GPU template beyond its scan (the scan gate does
+not cover it, and its Python packages have blocking-class findings, as before), a portal rollback, and the published
+artifacts of `v0.14.2` itself.
+
+### Changed
+
+- **The build carries the BOM of `0.14.1`** (#726, `deploy/platform/previous/0.14.1.yaml`, sha256
+  `13a219725c78ab644e3d24f6c5195dc1121db3d48a514a50157bfa76a3984ac5`, the file of the tag byte for byte): a platform
+  that `0.14.1` installed, or one moved to its BOM, is not refused (`bom_unsupported`) by a later build while the file
+  is carried. Its pins are those of `0.14.1-rc.1`, so from it the plan to a BOM with those pins has one change, the
+  release, record only, whether or not a run built sandboxes: no `workload/sandbox` row, no seed part, no machine
+  replaced. It pins tenant cluster chart 0.1.20 and sandbox chart 0.2.2, so a platform on it is taken `spec.sandbox`
+  in both placements (`TestSandboxIsOffered`) and `spec.sandbox.functions` with placement `shared`
+  (`TestFunctionsNeedTheChartThisBuildPins`). No move to that BOM and no apply on such a platform was run on a lab by
+  this change.
+
+- **The daily security scan covers the newest release branch, and a chart version is never published twice with
+  other content** (#754; `.github/workflows/security-scan.yml`, `.github/workflows/helm.yml`,
+  `.github/scripts/publish_chart.sh`; CI only, no product code). Every push to a release branch runs the full scan,
+  but GitHub runs a schedule on the default branch only: on a day with no push, a release branch got a scan with
+  that day's vulnerability database only when someone started one by hand. The daily run of `main` now starts the
+  same scan on the newest `release/vX.Y`; when it fails, it opens the issue of that branch.
+  The five chart publish jobs skipped any chart version that was already published, whatever its content. Now they
+  compare the published chart with the packaged one, file by file: the same content is still skipped, other content
+  fails the job instead of passing without a word. A read of the registry that fails for another reason than "not
+  found" fails the job too, where it used to push (GHCR moves a tag on push, so that push replaced the version).
+
+  *Test.* `test_ci_gates.py`: the newest line is picked by version (`release/v0.15` over `release/v0.9`) and nothing
+  is started without a line, with a fake `gh`; with a fake `helm`, a new version is pushed, the same content is
+  skipped, other content and an unclear read fail and push nothing. With Helm 4.3.2 (the version CI installs) and
+  `helm push` replaced by a log line, against GHCR: the published `proxcloud` 0.14.1, `proxcloud-platform` 0.1.4,
+  `proxcloud-sandbox` 0.2.2, `database-cluster` 0.5.2 and `proxmox-kamaji-cluster` 0.1.20, each packaged again from
+  its tag, are the same content; with one line added to a template the script fails with the diff; a version and a
+  chart name that are not published are pushed.
+
+### Fixed
+
+- **The docs pages of both consoles no longer carry text from older designs or text the code contradicts** (#742,
+  `web/client/src/docs/content/`, `web/admin/src/docs/content/`; text only). Removed: the RabbitMQ and broker
+  migration notes (no release ran a broker), the notes about charts not published yet, the notes of the screenshot
+  run, and "not verified on a lab" where a later release verified it. Corrected: the upgrade command of v0.14.1 (the
+  chart refuses an upgrade without the `jobsMigration` values), the savings plan discount (none below the commitment,
+  and no minimum charge), activation and the first sign-in (no default project), the key of a user (`sub`, not the
+  email), the console's labels (Connect, Console, Add to project, Certificates, Functions, Account settings), the API
+  image's runtime (Alpine), the bundled Keycloak version, what a platform upgrade moves (cert-manager too) and the
+  VLAN tag of the platform network.
+
+### Security
+
+- **npm in the sandbox templates and the controlled base prototype uses `tar` 8.1.3** (#732, #611;
+  `deploy/templates/common/npm-tar8/`, the Dockerfiles of `base`, `node` and `code-interpreter`,
+  `deploy/templates/base/Dockerfile.controlled`, `.github/scripts/check_scan_report.py`). npm 11.21.2 bundles `tar`
+  7.5.22: CVE-2026-140229 (high; `tar` checks its decompression ratio only after the whole chunk is inflated, so a
+  65,619-byte zstd tarball run through `npm install` gets npm killed for memory in a 512 MiB container) and twenty
+  more advisories, all fixed only in `tar` 8.0.0 or 8.0.2. No npm release bundles `tar` 8 (npm up to 12.2.3, and the
+  npm of Node.js 20 to 27), and npm is needed at run time in these images.
+  - **The fix:** `npm-tar8.sh` puts `tar` 8.1.3 (pinned by its sha512) into npm's own `node_modules` and applies
+    `npm-tar8.diff`, which ports npm's `tar` calls in npm, pacote, node-gyp and libnpmdiff to the `tar` 8 API, with
+    the hunks of the open upstream `tar` 8 work (swapping the folder alone breaks `npm install`, `ci`, `pack` and
+    `npx`). It also changes one line of `tar` 8.1.3: when a download fails while it is extracted (a wrong
+    integrity, a cut connection), `tar` put more gunzip output into its closed stream, and the uncaught error made
+    npm exit with no message and no rollback. Now npm reports the error (`EINTEGRITY`) and rolls back, as with `tar`
+    7, and pacote waits for `tar` to finish its writes before it reports the error, so that the rollback does not
+    race with them (with `tar` 7 such a rollback could leave the package's folder behind). The script stops the build unless it finds npm 11.21.2 with `tar` 7.5.22. The templates built on `base`
+    (`codex`, `opencode`, `claude`, `amp`, `gemini`, `mcp-gateway`) inherit it; `browser` and `desktop` have no npm.
+    The kit stays in the images as a record, in `/opt/proxcloud-npm-tar8`. Remove it when an npm release bundles
+    `tar` 8.0.2 or later.
+  - **A smoke test in each of the four recipes** (`smoke.sh`) fails the build when the npm on `PATH` bundles a `tar`
+    older than 8.0.2, then packs, installs, runs `npm ci` and `npx` offline, and runs `npm ci` on a lock file with a
+    wrong integrity for a big tarball from a loopback server: the build fails unless npm ends with `EINTEGRITY` and
+    rolls back.
+  - **The gate's exception for npm's own `tar` 7.5.22 is removed** (`NPM_TAR_VEX` and the `--target` option that
+    scoped it): none of its twenty IDs is in the images any more. The pip SBOM exception (CVE-2025-47273) stays.
+  - **One change of behaviour:** `npm pack` of a folder that holds a hard link now packs it (npm with `tar` 7 failed);
+    an install drops the link, as npm always drops link entries.
+  - **The template images a site runs do not change with this.** They are published from `main`; the images that
+    `deploy/templates/images.yaml` pins still hold `tar` 7.5.22 until a later pull request pins images built from
+    this recipe.
+
+  *Test.* Built from this tree with `--no-cache`: `base`, `node`, `code-interpreter`, the controlled base and the
+  six templates on `base` (their own build checks pass: the kernel smoke, the controlled smoke, the MCP servers'
+  start, each agent CLI's `--version`). Trivy 0.76.2 with the workflow's flags finds no `tar` in any of the ten, and
+  `check_scan_report.py` passes each with 0 blocking; against the scan of `release/v0.14` only the 20 `tar` findings
+  are gone, and the only other change is one `linux-libc-dev` advisory without a fix, from the newer database. The
+  512 MiB tarball test: npm with `tar` 7.5.22 is killed (exit 137), npm with `tar` 8.1.3 stops with `TAR_ABORT`. 27
+  npm checks (install with and without a lock, `ci`, `pack`, `npx`, `exec`, a global install, git dependencies, a
+  native addon, `mcp-gateway`'s `npm ci`, crafted archives) give the same installed trees as npm with `tar` 7.5.22,
+  but for the hard link above. `smoke.sh` fails on npm with `tar` 7.5.22.
+
+- **The sandbox template images that sites run now have npm with `tar` 8.1.3** (#757, #611; `deploy/templates/images.yaml`).
+  The twelve `sandbox-*` pins move from `20261123-57e85c5` to `20261206-217e316`: the images that the
+  `sandbox-templates` workflow built and pushed from `main` at `217e3165` (run 47687315703), which holds #732 and the
+  same recipes as this release (`deploy/templates`, `cmd/mcp-gateway`, `go.mod` and `go.sum` are equal). These are the
+  images that #732's entry says a later pull request pins. npm in `base`, `node`, `code-interpreter`,
+  `code-interpreter-gpu` and the templates built on `base` (`codex`, `opencode`, `claude`, `amp`, `gemini`,
+  `mcp-gateway`) bundles `tar` 8.1.3 in place of 7.5.22: CVE-2026-140229 and the twenty other `tar` advisories are
+  gone from them. `browser` and `desktop` have no npm. `python` keeps its pin. #732's change of behaviour comes with
+  them: `npm pack` of a folder that holds a hard link packs it.
+  - **On a site that the installer set up**, `make upgrade` (stage 55) copies the new digests into the sandbox
+    registry and pre-pulls them, and `sandboxTemplateAdopt` then moves the templates (`imageAdoption`, default `on`).
+  - **On a platform that the portal installed**, the next apply renders the sandbox chart's `prepull` with the new
+    `base` and `code-interpreter`. Template images are not BOM pins: the plan lists only the release (record only),
+    and the sandbox chart stays 0.2.2. The sandbox provider that a run registers sets no `imageAdoption`, and
+    `sandboxTemplateAdopt` moves only the templates of a provider with `imageAdoption` `on`, so the templates keep
+    their images until an operator sets it or edits a template's image. `mcp-gateway` is not pre-pulled, so only an
+    edit moves it.
+  - Sandboxes that are already running keep their image.
+
+  *Test.* The registry serves each of the twelve tags at the pinned digest. Trivy 0.76.2 (its database of
+  2026-12-06, 13:05 UTC) on the twelve published digests, linux/amd64, all packages listed: npm's `tar` is 8.1.3 in
+  the ten images that have npm, no `tar` in a `node_modules` folder is older than 8, and none has CVE-2026-140229. The
+  plan from the BOM of `0.14.1` has the release row alone; the sandbox chart's `prepull` values name the two new
+  digests.
+
 ## [0.14.1] - 2026-12-06
 
 The patch release after `v0.14.0`, and the first one made on a release branch, `release/v0.14`: fixes on top of 0.14.0,

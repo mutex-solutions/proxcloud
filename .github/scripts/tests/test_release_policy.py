@@ -874,8 +874,8 @@ class ReleaseContractTests(unittest.TestCase):
     def test_chart_images_and_installer_pin_exact_same_stable_release(self):
         chart = read_yaml("deploy/charts/proxcloud/Chart.yaml")
         versions = read_yaml("installer/playbooks/group_vars/all/versions.yml")["pc_versions"]
-        self.assertEqual(chart["version"], "0.14.1")
-        self.assertEqual(chart["appVersion"], "v0.14.1")
+        self.assertEqual(chart["version"], "0.14.2")
+        self.assertEqual(chart["appVersion"], "v0.14.2")
         self.assertEqual(versions["proxcloud"], chart["appVersion"])
         pinned = policy.release_policy(versions["proxcloud"])
         self.assertEqual(pinned["version"], chart["version"])
@@ -994,7 +994,7 @@ class ReleaseContractTests(unittest.TestCase):
         for name in ("ghcr login", "Package + publish chart at the tag version"):
             later = next(s for s in publish if s.get("name") == name)
             self.assertLess(publish.index(chart_gate), publish.index(later))
-        self.assertIn("helm push", later["run"])
+        self.assertIn("bash .github/scripts/publish_chart.sh", later["run"])  # the push (test_ci_gates.py)
 
     def test_a_tag_waits_for_a_green_or_triaged_nightly(self):
         # docker.yml's bom-verify job (which every image build and the Release wait for) and helm.yml's chart
