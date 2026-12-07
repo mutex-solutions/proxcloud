@@ -528,7 +528,9 @@ realmImport:
 # idempotently once Keycloak is reachable:
 #   • auth.main's realm (last path segment of the issuer) is created/updated
 #     with user registration + email-as-username ON and the auth.main.clientId
-#     public PKCE client (redirect/webOrigins from api.selfUrls.ui).
+#     public PKCE client (redirect/webOrigins from api.selfUrls.ui), and the
+#     proxcloud-mcp public client of MCP agents (files/keycloak-sso.json: PKCE
+#     always, loopback redirects only, no password grant).
 #   • auth.admin's realm gets the auth.admin.clientId public PKCE client
 #     (redirect/webOrigins from api.selfUrls.admin); existing realms (master)
 #     are updated in place.

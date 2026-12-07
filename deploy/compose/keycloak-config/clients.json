@@ -205,6 +205,34 @@
       ]
     },
     {
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
+      "clientId": "proxcloud-mcp",
+      "defaultClientScopes": [
+        "profile",
+        "email",
+        "roles",
+        "web-origins",
+        "acr",
+        "basic",
+        "proxcloud-sso"
+      ],
+      "description": "ProxCloud MCP server: agents sign in through the browser and get the code back on their own machine",
+      "directAccessGrantsEnabled": false,
+      "enabled": true,
+      "implicitFlowEnabled": false,
+      "name": "MCP agents",
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "redirectUris": [
+        "http://127.0.0.1/*",
+        "http://localhost/*"
+      ],
+      "serviceAccountsEnabled": false,
+      "standardFlowEnabled": true
+    },
+    {
       "clientId": "proxcloud-idp-admin",
       "defaultClientScopes": [
         "basic",

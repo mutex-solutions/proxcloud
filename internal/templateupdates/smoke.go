@@ -524,11 +524,13 @@ func (x *SmokeExecutor) finishCleanup(ctx context.Context, f Fence, jobID string
 	return x.checkpoint(ctx, f, r, SmokeFinished, func(n *SmokeReceipt) { n.CleanedAt, n.Cleaned = &now, true })
 }
 
-// expectedOS maps an artifact OS slug to the guest's os-release ID and VERSION_ID.
+// expectedOS maps an artifact OS slug to the guest's os-release ID and VERSION_ID. An edition suffix is not
+// part of the version: debian-13-desktop is Debian 13.
 func expectedOS(slug string) (id, version string) {
 	switch {
 	case strings.HasPrefix(slug, "debian-"):
-		return "debian", strings.TrimPrefix(slug, "debian-")
+		version, _, _ = strings.Cut(strings.TrimPrefix(slug, "debian-"), "-")
+		return "debian", version
 	case strings.HasPrefix(slug, "ubuntu-") && len(slug) == len("ubuntu-2404"):
 		v := strings.TrimPrefix(slug, "ubuntu-")
 		return "ubuntu", v[:2] + "." + v[2:]

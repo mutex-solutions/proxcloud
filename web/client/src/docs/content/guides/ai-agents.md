@@ -13,7 +13,7 @@ Register the server, and sign in when your MCP client pops open a browser:
 claude mcp add --transport http proxcloud https://<api-host>/mcp
 ```
 
-The first call comes back with an authentication challenge. Your MCP client discovers the ProxCloud identity provider, opens the same login page you already know, and finishes by redirecting back to the client — standard OAuth with PKCE. Sign in with your usual portal credentials. If your MCP client cannot register itself with the identity provider, ask your provider for an MCP client id.
+The first call comes back with an authentication challenge. Your MCP client discovers the ProxCloud identity provider, opens the same login page you already know, and finishes by redirecting back to the client — standard OAuth with PKCE. Sign in with your usual portal credentials. If your MCP client asks for an OAuth client id, use `proxcloud-mcp` (no secret); when that id is unknown on your provider's site, ask your provider for one.
 
 ### With a personal access token
 

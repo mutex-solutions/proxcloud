@@ -17,8 +17,9 @@ name: helm
 # The DBaaS chart is deliberately NOT released off the app tag: a customer database pins a
 # chart version and keeps it until something explicitly moves it, so that chart's lifecycle
 # is its own. For it the tag must MATCH Chart.yaml `version:` (the job fails on drift) —
-# bump Chart.yaml in the PR, then cut the matching tag to release. All publishes are
-# idempotent: an already-published version is skipped.
+# bump Chart.yaml in the PR, then cut the matching tag to release. A published version is never
+# replaced (.github/scripts/publish_chart.sh): a version published with the same content is skipped
+# (a job run again), one published with other content fails the job.
 #
 on:
   push:
@@ -160,10 +161,6 @@ jobs:
         run: |
           set -euo pipefail
           version="$RELEASE_VERSION"
-          if helm show chart "$OCI_REPO/$CHART_NAME" --version "$version" >/dev/null 2>&1; then
-            echo "chart $CHART_NAME $version already published — nothing to do."
-            exit 0
-          fi
           # dependency build resolves the classic (non-OCI) repos only if they are configured
           helm repo add codecentric https://codecentric.github.io/helm-charts
           helm repo add cnpg https://cloudnative-pg.github.io/charts
@@ -173,7 +170,7 @@ jobs:
           # app-version keeps the v prefix: it is the image tag the templates fall back to,
           # and the docker workflow tags images with the tag name verbatim (v0.1.0).
           helm package "$CHART_DIR" -d /tmp/pkg --version "$version" --app-version "$RELEASE_TAG"
-          helm push "/tmp/pkg/$CHART_NAME-$version.tgz" "$OCI_REPO"
+          bash .github/scripts/publish_chart.sh "$OCI_REPO" "/tmp/pkg/$CHART_NAME-$version.tgz"
 
   # ---- tag proxmox-kamaji-cluster-v*: the tenant cluster chart at its own version
   publish-k8s-chart:
@@ -198,13 +195,9 @@ jobs:
             echo "tag says $tag_version but $K8S_CHART_DIR/Chart.yaml says $version" >&2
             exit 1
           fi
-          if helm show chart "$OCI_REPO/$K8S_CHART_NAME" --version "$version" >/dev/null 2>&1; then
-            echo "chart $K8S_CHART_NAME $version already published — nothing to do."
-            exit 0
-          fi
           helm lint "$K8S_CHART_DIR"
           helm package "$K8S_CHART_DIR" -d /tmp/pkg
-          helm push "/tmp/pkg/$K8S_CHART_NAME-$version.tgz" "$OCI_REPO"
+          bash .github/scripts/publish_chart.sh "$OCI_REPO" "/tmp/pkg/$K8S_CHART_NAME-$version.tgz"
 
   # ---- tag database-cluster-v*: the DBaaS chart at its own version ------------
   publish-db-chart:
@@ -230,10 +223,6 @@ jobs:
             echo "tag says $tag_version but $DB_CHART_DIR/Chart.yaml says $version — bump Chart.yaml (or fix the tag) and re-tag." >&2
             exit 1
           fi
-          if helm show chart "$OCI_REPO/$DB_CHART_NAME" --version "$version" >/dev/null 2>&1; then
-            echo "chart $DB_CHART_NAME $version already published — nothing to do."
-            exit 0
-          fi
           # Bare defaults fail by design (engine required) — render every engine example.
           for f in "$DB_CHART_DIR"/examples/values-*.yaml; do
             echo "==> $f"
@@ -241,7 +230,7 @@ jobs:
             helm template test "$DB_CHART_DIR" -f "$f" >/dev/null
           done
           helm package "$DB_CHART_DIR" -d /tmp/pkg
-          helm push "/tmp/pkg/$DB_CHART_NAME-$version.tgz" "$OCI_REPO"
+          bash .github/scripts/publish_chart.sh "$OCI_REPO" "/tmp/pkg/$DB_CHART_NAME-$version.tgz"
 
   # ---- tag proxcloud-platform-v*: the managed-services platform chart ----------
   publish-platform-chart:
@@ -267,10 +256,6 @@ jobs:
             echo "tag says $tag_version but $PLATFORM_CHART_DIR/Chart.yaml says $version — bump Chart.yaml (or fix the tag) and re-tag." >&2
             exit 1
           fi
-          if helm show chart "$OCI_REPO/$PLATFORM_CHART_NAME" --version "$version" >/dev/null 2>&1; then
-            echo "chart $PLATFORM_CHART_NAME $version already published — nothing to do."
-            exit 0
-          fi
           # Bare defaults fail by design — render every component example.
           for f in "$PLATFORM_CHART_DIR"/examples/values-*.yaml; do
             echo "==> $f"
@@ -278,7 +263,7 @@ jobs:
             helm template test "$PLATFORM_CHART_DIR" -n proxcloud-system -f "$f" >/dev/null
           done
           helm package "$PLATFORM_CHART_DIR" -d /tmp/pkg
-          helm push "/tmp/pkg/$PLATFORM_CHART_NAME-$version.tgz" "$OCI_REPO"
+          bash .github/scripts/publish_chart.sh "$OCI_REPO" "/tmp/pkg/$PLATFORM_CHART_NAME-$version.tgz"
 
   # ---- tag proxcloud-sandbox-v*: the sandbox chart of the managed platform ---------
   publish-sandbox-chart:
@@ -304,14 +289,10 @@ jobs:
             echo "tag says $tag_version but $SANDBOX_CHART_DIR/Chart.yaml says $version — bump Chart.yaml (or fix the tag) and re-tag." >&2
             exit 1
           fi
-          if helm show chart "$OCI_REPO/$SANDBOX_CHART_NAME" --version "$version" >/dev/null 2>&1; then
-            echo "chart $SANDBOX_CHART_NAME $version already published — nothing to do."
-            exit 0
-          fi
           for f in "$SANDBOX_CHART_DIR"/examples/values-*.yaml; do
             echo "==> $f"
             helm lint "$SANDBOX_CHART_DIR" -f "$f"
             helm template test "$SANDBOX_CHART_DIR" -n sandbox-system -f "$f" >/dev/null
           done
           helm package "$SANDBOX_CHART_DIR" -d /tmp/pkg
-          helm push "/tmp/pkg/$SANDBOX_CHART_NAME-$version.tgz" "$OCI_REPO"
+          bash .github/scripts/publish_chart.sh "$OCI_REPO" "/tmp/pkg/$SANDBOX_CHART_NAME-$version.tgz"

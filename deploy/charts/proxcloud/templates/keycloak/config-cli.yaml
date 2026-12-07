@@ -19,10 +19,11 @@ on master, Keycloak's own default there.
 {{- /* Group the derived clients by realm name (admin + adminApi usually share master). */}}
 {{- $realms := dict }}
 {{- /* Per-organization SSO: the same fragment docker-compose applies, minus its realm and client list. */}}
+{{- $realmFile := .Files.Get "files/keycloak-sso.json" | fromJson }}
 {{- $sso := dict }}
 {{- $ssoScopes := list }}
 {{- if .Values.auth.sso.enabled }}
-{{- $sso = .Files.Get "files/keycloak-sso.json" | fromJson }}
+{{- $sso = $realmFile }}
 {{- $ssoScopes = $sso.defaultDefaultClientScopes }}
 {{- end }}
 {{- $mainRealm := "" }}
@@ -51,6 +52,17 @@ on master, Keycloak's own default there.
       "bruteForceProtected" true
       "sslRequired" .Values.keycloakConfigCli.sslRequired
       "clients" (list $client)) }}
+{{- /* The ready public client of MCP agents, on every install (files/keycloak-sso.json): PKCE required whatever
+     requirePkce says (an agent is no browser), redirects only to the agent's own machine, no password grant. Its
+     scopes are the SSO ones where the realm has them, Keycloak's defaults otherwise. */}}
+{{- range $realmFile.clients }}
+{{- if eq .clientId "proxcloud-mcp" }}
+{{- $mcp := omit . "defaultClientScopes" }}
+{{- with $ssoScopes }}{{- $_ := set $mcp "defaultClientScopes" . }}{{- end }}
+{{- $def := index $realms $name }}
+{{- $_ := set $def "clients" (append (index $def "clients") $mcp) }}
+{{- end }}
+{{- end }}
 {{- if .Values.auth.sso.enabled }}
 {{- $def := index $realms $name }}
 {{- range $key := list "defaultDefaultClientScopes" "clientScopes" "users" "roles" "attributes" "editUsernameAllowed" "requiredActions" "authenticationFlows" "userProfile" }}

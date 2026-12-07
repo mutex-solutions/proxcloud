@@ -89,6 +89,34 @@
         "roles",
         "kc-admin-api"
       ]
+    },
+    {
+      "clientId": "proxcloud-mcp",
+      "name": "MCP agents",
+      "description": "ProxCloud MCP server: agents sign in through the browser and get the code back on their own machine",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "protocol": "openid-connect",
+      "redirectUris": [
+        "http://127.0.0.1/*",
+        "http://localhost/*"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
+      "defaultClientScopes": [
+        "profile",
+        "email",
+        "roles",
+        "web-origins",
+        "acr",
+        "basic",
+        "proxcloud-sso"
+      ]
     }
   ],
   "users": [

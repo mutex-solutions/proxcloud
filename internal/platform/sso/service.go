@@ -80,6 +80,7 @@ type Service struct {
 	snap     snapshotCache
 	seen     *ttlCache[bool] // de-duplicates audit events written from the request path
 	realm    *ttlCache[int]  // what the realm holds under an alias that is no organization's (realmProvider)
+	public   *ttlCache[[]PublicProvider]
 	reserved []string
 }
 
@@ -103,6 +104,7 @@ func NewService(repo *Repo, kc *KCAdmin, crypt *textcrypt.Encryptor, orgs *org.R
 		lookup:   lookup,
 		seen:     newTTLCache[bool](time.Hour),
 		realm:    newTTLCache[int](snapshotTTL),
+		public:   newTTLCache[[]PublicProvider](snapshotTTL),
 		reserved: reserved,
 	}
 }
@@ -926,22 +928,23 @@ func (s *Service) syncEnabled(ctx context.Context, p *Provider) error {
 	return s.kc.UpdateIdP(ctx, p.Alias, rep)
 }
 
-// Reconcile makes Keycloak match the database (instances lost in a Keycloak restore come back from
-// the stored secret) and removes the accounts foreign IdPs left behind.
+// Reconcile pins the safety fields of the providers for everybody, makes Keycloak match the database
+// (instances lost in a Keycloak restore come back from the stored secret) and removes the accounts
+// left behind that hold nothing.
 func (s *Service) Reconcile(ctx context.Context) error {
-	providers, err := s.repo.AllProviders(ctx)
-	if err != nil {
-		return err
-	}
-	retired, err := s.repo.retiredAliases(ctx)
-	if err != nil {
-		return err // never recreate a deletion-in-progress when its durable fence cannot be read
-	}
-	var firstErr error
+	platform, firstErr := s.pinPlatform(ctx)
 	keep := func(err error) {
 		if err != nil && firstErr == nil {
 			firstErr = err
 		}
+	}
+	providers, err := s.repo.AllProviders(ctx)
+	if err != nil {
+		return errors.Join(firstErr, err)
+	}
+	retired, err := s.repo.retiredAliases(ctx)
+	if err != nil {
+		return errors.Join(firstErr, err) // never recreate a deletion-in-progress when its durable fence cannot be read
 	}
 	for i := range providers {
 		p := &providers[i]
@@ -961,44 +964,75 @@ func (s *Service) Reconcile(ctx context.Context) error {
 		}
 		keep(err)
 	}
-	keep(s.SweepForeignUsers(ctx))
+	keep(s.SweepForeignUsers(ctx, platform))
 	return firstErr
 }
 
-// SweepForeignUsers deletes Keycloak accounts created when an IdP asserted an email outside its own
-// verified domains. The guard already refuses their tokens, but left alone such an account blocks
-// the address's real owner, whose own IdP would hit "account already exists". An account is only
-// removed when it has nothing else: no ProxCloud user, no credential, no second IdP link.
-func (s *Service) SweepForeignUsers(ctx context.Context) error {
+// SweepForeignUsers deletes the Keycloak accounts that can never be used and hold an address against
+// its real owner, whose own provider would hit "account already exists":
+//   - made when an organization's provider asserted an email outside its own verified domains (the
+//     guard refuses their tokens);
+//   - made by a provider for everybody (platform, the realm's aliases outside org-) for an address in
+//     the verified domain of an organization that enforces SSO (the guard answers sso_required).
+//
+// An account is only removed when it has nothing else: no ProxCloud user, no credential, no second link.
+func (s *Service) SweepForeignUsers(ctx context.Context, platform []string) error {
 	snap, err := s.snapshot(ctx)
 	if err != nil {
 		return err
 	}
 	for _, p := range snap.byAlias {
-		users, err := s.kc.UsersOfIdP(ctx, p.Alias)
-		if err != nil {
+		if err := s.sweep(ctx, p.Alias, func(email string) (string, bool) {
+			return p.OrganizationID, snap.domainOrg[domainOf(email)] != p.OrganizationID
+		}); err != nil {
 			return err
 		}
-		for _, ku := range users {
-			if snap.domainOrg[domainOf(ku.Email)] == p.OrganizationID {
-				continue
-			}
-			if existing, err := s.users.FindBySub(ctx, ku.ID); err != nil || existing != nil {
-				continue
-			}
-			ok, err := s.kc.IsDisposable(ctx, ku.ID, p.Alias)
-			if err != nil || !ok {
-				continue
-			}
-			if err := s.kc.DeleteUser(ctx, ku.ID); err != nil {
-				return err
-			}
-			ev := audit.SystemEvent()
-			ev.EventContext, ev.Action, ev.ResourceType, ev.ResourceID = audit.ContextOrganization, actionForeignRemoved, resourceSSO, p.Alias
-			ev.OrganizationID, ev.Outcome = p.OrganizationID, audit.OutcomeSuccess
-			ev.ResourceMetadata = map[string]any{"email": ku.Email}
-			s.audit.LogAsync(ev)
+	}
+	enforcing := map[string]bool{}
+	for _, p := range snap.enforcing {
+		enforcing[p.OrganizationID] = true
+	}
+	if len(enforcing) == 0 {
+		return nil
+	}
+	for _, alias := range platform {
+		if err := s.sweep(ctx, alias, func(email string) (string, bool) {
+			orgID := snap.domainOrg[domainOf(email)]
+			return orgID, enforcing[orgID]
+		}); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+// sweep removes the accounts linked to alias whose address stray picks (with the organization to audit
+// under) when they hold nothing.
+func (s *Service) sweep(ctx context.Context, alias string, stray func(email string) (string, bool)) error {
+	users, err := s.kc.UsersOfIdP(ctx, alias)
+	if err != nil {
+		return err
+	}
+	for _, ku := range users {
+		orgID, ok := stray(ku.Email)
+		if !ok {
+			continue
+		}
+		if existing, err := s.users.FindBySub(ctx, ku.ID); err != nil || existing != nil {
+			continue
+		}
+		ok, err := s.kc.IsDisposable(ctx, ku.ID, alias)
+		if err != nil || !ok {
+			continue
+		}
+		if err := s.kc.DeleteUser(ctx, ku.ID); err != nil {
+			return err
+		}
+		ev := audit.SystemEvent()
+		ev.EventContext, ev.Action, ev.ResourceType, ev.ResourceID = audit.ContextOrganization, actionForeignRemoved, resourceSSO, alias
+		ev.OrganizationID, ev.Outcome = orgID, audit.OutcomeSuccess
+		ev.ResourceMetadata = map[string]any{"email": ku.Email}
+		s.audit.LogAsync(ev)
 	}
 	return nil
 }
