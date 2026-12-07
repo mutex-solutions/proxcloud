@@ -1,7 +1,7 @@
 ### Fixed
 
 - **Image adoption on a platform with placement `shared` now reaches the platform: the BOM pins sandbox chart 0.2.3**
-  (#788, `deploy/platform/platform-bom.yaml`). Component `sandbox` goes from `proxcloud-sandbox` 0.2.2 to 0.2.3, by
+  (#792, #788, `deploy/platform/platform-bom.yaml`). Component `sandbox` goes from `proxcloud-sandbox` 0.2.2 to 0.2.3, by
   the digest its tag `proxcloud-sandbox-v0.2.3` published
   (`sha256:baf084e834e57cef42be99e26b92ba43acd3f3d9d2dfe12275bec60b1a5c15b5`), with
   `upgradeFrom: ["0.1.0", "0.2.1", "0.2.2"]`. Chart 0.2.3 holds the fix of #788, and a chart reaches a platform only

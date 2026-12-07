@@ -1,4 +1,4 @@
-## 2026-12-07: the platform BOM pins sandbox chart 0.2.3 (no new element)
+## 2026-12-07: the platform BOM pins sandbox chart 0.2.3 (#792, no new element)
 
 **What changed:** no component, container, route or relation. `deploy/platform/platform-bom.yaml` pins
 `proxcloud-sandbox` 0.2.3 by the digest its tag published
