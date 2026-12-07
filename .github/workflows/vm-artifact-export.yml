@@ -24,18 +24,23 @@ on:
       os:
         description: "OS of the template (kubernetes: ubuntu-2604 only)"
         type: choice
-        options: [ubuntu-2404, ubuntu-2604]
+        options: [ubuntu-2404, ubuntu-2604, debian-12, debian-13, debian-13-desktop]
         required: true
       kubernetes_version:
         description: "Required for kubernetes; keep none for os"
         type: choice
-        options: [none, "1.35.10", "1.36.6", "1.37.2"]
+        options: [none, "1.35.10", "1.35.11", "1.36.6", "1.36.7", "1.37.2", "1.37.3"]
         required: false
         default: none
       template_vmid:
         description: "VMID of the stopped template in pool pc-templates (digits)"
         type: string
         required: true
+      environment:
+        description: "Build target: blank uses the environment vm-artifact-export; a name uses the secrets of that GitHub environment (the cluster that holds the template)"
+        type: string
+        required: false
+        default: ""
 
 permissions: {}
 
@@ -43,15 +48,18 @@ jobs:
   export:
     if: github.repository == 'mutex-solutions/proxcloud' && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, linux, x64, proxcloud-vm-artifact-export]
-    # The owner limits this environment to the branch main and keeps the lab secrets in it, so a workflow on
-    # another branch cannot read them. Until they are moved, the repository secrets of the same names are used.
-    environment: vm-artifact-export
+    # No build target named: the environment vm-artifact-export. The owner limits it to the branch main and keeps
+    # the lab secrets in it, so a workflow on another branch cannot read them; until they are moved, the repository
+    # secrets of the same names are used. A named build target is another cluster: that environment's secrets and
+    # variables replace these (a name it lacks still comes from the repository). The plan step checks the name.
+    environment: ${{ inputs.environment == '' && 'vm-artifact-export' || inputs.environment }}
     timeout-minutes: 240
     permissions:
       contents: read
-    # The group of vm-templates.yml and k8s-node-templates.yml: one lab network, one token, one job at a time.
+    # The group of vm-templates.yml and k8s-node-templates.yml for the same build target: one lab network, one
+    # token, one job at a time. No target named: "vm-templates", that of the repository's cluster.
     concurrency:
-      group: vm-templates
+      group: ${{ inputs.environment == '' && 'vm-templates' || format('vm-templates-{0}', inputs.environment) }}
       cancel-in-progress: false
     defaults:
       run:
@@ -88,6 +96,7 @@ jobs:
           EXPORT_OS: ${{ inputs.os }}
           EXPORT_KUBERNETES_VERSION: ${{ inputs.kubernetes_version }}
           EXPORT_TEMPLATE_VMID: ${{ inputs.template_vmid }}
+          EXPORT_BUILD_TARGET: ${{ inputs.environment }}
         run: exec python3 -m vm_export.pipeline plan
       - name: Validate the runner configuration without any API call
         env:
@@ -231,7 +240,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$PACKAGE" =~ ^ghcr\.io/mutex-solutions/proxcloud-vm-ubuntu-2[46]04(-k8s)?$ ]]
+          [[ "$PACKAGE" =~ ^ghcr\.io/mutex-solutions/proxcloud-vm-(ubuntu-2[46]04(-k8s)?|debian-1[23]|debian-13-desktop)$ ]]
           [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
           [[ "$EVIDENCE_SHA256" =~ ^[0-9a-f]{64}$ ]]
       - name: Authenticate for the attestation only

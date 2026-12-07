@@ -243,6 +243,52 @@ func TestParseTagRefusesK8sOnDebian(t *testing.T) {
 	}
 }
 
+// The Debian desktop line is its own update line beside debian-13: the export workflow publishes it as
+// proxcloud-vm-debian-13-desktop, and discovery reads every native OS of the contract.
+func TestParseTagKeepsTheDebianDesktopLineApart(t *testing.T) {
+	for tag, os := range map[string]string{
+		"debian-13-desktop-os-20261207000000-aaaaaaaaaaaa": "debian-13-desktop",
+		"debian-13-os-20261207000000-aaaaaaaaaaaa":         "debian-13",
+	} {
+		info, ok := ParseTag(tag)
+		if !ok || info.OS != os || info.Line() != os+"/os" {
+			t.Fatalf("%s: %+v %v", tag, info, ok)
+		}
+	}
+	for _, tag := range []string{"debian-13-desktop-k8s-1.35.10-20261207000000-aaaaaaaaaaaa",
+		"cachyos-os-20261207000000-aaaaaaaaaaaa", "debian-13-desktopx-os-20261207000000-aaaaaaaaaaaa"} {
+		if _, ok := ParseTag(tag); ok {
+			t.Fatalf("%s accepted", tag)
+		}
+	}
+	packages := map[string]bool{}
+	for _, pkg := range VMPackages {
+		packages[pkg] = true
+	}
+	for _, os := range VMOSes {
+		if !packages["proxcloud-vm-"+os] {
+			t.Fatalf("no discovery package for %s", os)
+		}
+	}
+	if len(VMPackages) != len(VMOSes)+1 || !packages["proxcloud-vm-ubuntu-2604-k8s"] {
+		t.Fatalf("packages: %v", VMPackages)
+	}
+}
+
+// The portal's import smoke test compares the guest's os-release with the artifact's OS.
+func TestExpectedOSOfEveryContractOS(t *testing.T) {
+	want := map[string][2]string{"ubuntu-2404": {"ubuntu", "24.04"}, "ubuntu-2604": {"ubuntu", "26.04"},
+		"debian-12": {"debian", "12"}, "debian-13": {"debian", "13"}, "debian-13-desktop": {"debian", "13"}}
+	for _, os := range VMOSes {
+		if id, version := expectedOS(os); [2]string{id, version} != want[os] {
+			t.Fatalf("%s: %q %q", os, id, version)
+		}
+	}
+	if id, _ := expectedOS("cachyos"); id != "" {
+		t.Fatal("an OS outside the contract has an expected os-release")
+	}
+}
+
 func TestNewestSandbox(t *testing.T) {
 	vs := []PackageVersion{
 		pv(dg('1'), "2026-11-10T00:00:00Z", "20261110-e93725b"),

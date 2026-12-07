@@ -238,12 +238,14 @@ class Lab:
         self.case.assertEqual((state.parent, state.stat().st_mode & 0o777, os.listdir(state)), (self.states, 0o700, []))
         run = pipeline.load(self.option(argv, "--sanitize-run"))
         names = coldboot_guest.COMMON + (coldboot_guest.K8S if self.k8s else coldboot_guest.OS_ONLY)
+        snapd = coldboot.guest_os(self.os)[3]  # Ubuntu ships snapd, Debian does not.
 
         def clone(suffix):
             return {"suffix": suffix, "name": "pc-export-test-12345678-0123456789ab-" + suffix, "all_passed": True,
                     "checks": dict.fromkeys(names, True), "machine_id_sha256": suffix * 64, "host_key_sha256": suffix * 64,
-                    "snapd_present": True, "snapd_serial_sha256": suffix * 64, "snapd_device_key_sha256": suffix * 64,
-                    "snapd_changes_error_lines": 0, "snapd_snaps": 3, "cloud_init_recoverable_warnings": 1}
+                    "snapd_present": snapd, "snapd_serial_sha256": suffix * 64 if snapd else None,
+                    "snapd_device_key_sha256": suffix * 64 if snapd else None,
+                    "snapd_changes_error_lines": 0, "snapd_snaps": 3 if snapd else 0, "cloud_init_recoverable_warnings": 1}
         pipeline.write(self.option(argv, "--out"), {
             "kind": "ColdBootAcceptance", "accepted": True, "reason": None, "step": "done",
             "variant": "kubernetes" if self.k8s else "os", "os": self.os, "kubernetes_version": self.k8s,
@@ -281,7 +283,7 @@ class PlanTests(unittest.TestCase):
     def test_valid_inputs_name_the_bundle_the_publisher_expects(self):
         k8s = pipeline.plan(github(), NOW)
         self.assertEqual(k8s, {"variant": "kubernetes", "os": "ubuntu-2604", "kubernetes_version": "1.37.2",
-                               "template_vmid": 105, "source_commit": SHA, "run_id": 4242, "run_attempt": 1,
+                               "template_vmid": 105, "build_target": None, "source_commit": SHA, "run_id": 4242, "run_attempt": 1,
                                "build_version": "20261114120000",
                                "artifact_name": "vm-k8s-export-ubuntu-2604-20261114120000-cccccccccccc"})
         native = pipeline.plan(github(EXPORT_VARIANT="os", EXPORT_OS="ubuntu-2404", EXPORT_KUBERNETES_VERSION=""), NOW)
@@ -292,7 +294,18 @@ class PlanTests(unittest.TestCase):
         for selected in (k8s, native):
             self.assertEqual(vm_publish_stage.selector(selected["artifact_name"]),
                              (selected["os"], "20261114120000", SHA[:12], selected["variant"]))
-        self.assertEqual(pipeline.OSES, ("ubuntu-2404", "ubuntu-2604"))
+        self.assertEqual(pipeline.OSES, ("ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13", "debian-13-desktop"))
+        self.assertEqual(pipeline.OSES, tuple(vm_sanitize.OS))
+        # The capsule scripts run alone and repeat the list; the artifact contract and the cold boot take the same.
+        from vm_export import inspect_os, stream_sanitized
+        for oses in (inspect_os.OSES, postscan_probe.OSES, stream_sanitized.OSES, coldboot.OSES):
+            self.assertEqual(oses, pipeline.OSES)
+        for name in pipeline.OSES:
+            vm_artifact.request_valid({"kind": "vm-template", "os": name, "arch": "amd64", "variant": "os",
+                                       "source_commit": SHA, "upstream_checksum": "8" * 128, "build_version": "20261114120000"})
+        desktop = pipeline.plan(github(EXPORT_VARIANT="os", EXPORT_OS="debian-13-desktop", EXPORT_KUBERNETES_VERSION="none"), NOW)
+        self.assertEqual(desktop["artifact_name"], "vm-export-debian-13-desktop-20261114120000-cccccccccccc")
+        self.assertEqual(vm_publish_stage.selector(desktop["artifact_name"]), ("debian-13-desktop", "20261114120000", SHA[:12], "os"))
         # The build version is the export run's own UTC time, to the second.
         with patch.object(pipeline.datetime, "datetime", FixedNow):
             self.assertEqual(pipeline.plan(github())["build_version"], "20261114120000")
@@ -325,10 +338,24 @@ class PlanTests(unittest.TestCase):
 
         class NoSecrets(dict):  # The plan never asks for a secret or a variable.
             def get(self, key, default=None):
-                if not key.startswith(("EXPORT_VARIANT", "EXPORT_OS", "EXPORT_KUBERNETES", "EXPORT_TEMPLATE", "GITHUB_")):
+                if not key.startswith(("EXPORT_VARIANT", "EXPORT_OS", "EXPORT_KUBERNETES", "EXPORT_TEMPLATE",
+                                       "EXPORT_BUILD_TARGET", "GITHUB_")):
                     raise AssertionError(key)
                 return super().get(key, default)
         pipeline.plan(NoSecrets(github()), NOW)
+
+    def test_the_build_target_is_checked_as_data_before_any_secret(self):
+        """Blank: the environment vm-artifact-export. A name: that environment's secrets. Never script text."""
+        for target, expected in (("", None), ("pve-build-2", "pve-build-2"), ("A_b-9", "A_b-9"), ("x" * 64, "x" * 64)):
+            with self.subTest(target=target):
+                self.assertEqual(pipeline.plan(github(EXPORT_BUILD_TARGET=target), NOW)["build_target"], expected)
+        self.assertIsNone(pipeline.plan({k: v for k, v in github().items()}, NOW)["build_target"])  # Absent = blank.
+        # The blank target's own environment by name would leave its concurrency group: refused, like any odd name.
+        for target in ("vm-artifact-export", "VM-Artifact-Export", "pve build", "pve-build-2\n", " pve", "a/b", "a.b",
+                       "x" * 65, "$(id)", "${{ secrets.PVE_TOKEN_SECRET }}", "pve;id", "ü", "pve-build-２"):
+            with self.subTest(target=target), self.assertRaises(pipeline.Refused) as caught:
+                pipeline.plan(github(EXPORT_BUILD_TARGET=target), NOW)
+            self.assertEqual(str(caught.exception), "invalid_build_target")
 
 
 class SettingsTests(unittest.TestCase):
@@ -505,6 +532,32 @@ class SourceTests(unittest.TestCase):
                 pipeline.upstream(plan, api(held), cfg, name)
             self.assertEqual(str(caught.exception), "upstream_checksum_unavailable")
 
+    def test_debian_upstream_is_a_sha512_by_the_exact_name_of_its_own_slug(self):
+        import build
+        sha512 = "8" * 128
+        for os_name, other in (("debian-13", "debian-13-desktop"), ("debian-13-desktop", "debian-13")):
+            with self.subTest(os=os_name):
+                plan = pipeline.plan(github(EXPORT_VARIANT="os", EXPORT_OS=os_name, EXPORT_KUBERNETES_VERSION=""), NOW)
+                name = "pc-%s-202611140900" % os_name
+                tags = ["proxcloud", "pc-public", "pc-img-" + os_name, "pc-v-202611140900"]
+                held = ["pc-%s-%s.qcow2" % (os_name, sha512[:12]), "pc-%s-%s.qcow2" % (other, "7" * 12)]
+                api = FakePVE(name, tags, "x", held,
+                              [{"vmid": 104, "node": NODE, "pool": "pc-templates", "template": 1,
+                                "tags": "proxcloud;pc-public;pc-img-%s;pc-v-202611150900" % other}])
+                with patch.object(build, "checksum_of", lambda image: sha512):
+                    # The other slug's download and newer template do not count: they are another catalog entry.
+                    self.assertEqual(pipeline.upstream(plan, api, {"node": NODE, "import_storage": "import-store"}, name),
+                                     (sha512, build.IMAGES[os_name]["url"]))
+                    api.imports.append("pc-%s-%s.qcow2" % (os_name, "6" * 12))  # Two downloads of this very slug.
+                    with self.assertRaises(pipeline.Refused) as caught:
+                        pipeline.upstream(plan, api, {"node": NODE, "import_storage": "import-store"}, name)
+                    self.assertEqual(str(caught.exception), "upstream_image_is_not_the_built_one")
+                for checksum in ("8" * 127, "8" * 96, "8" * 129, "G" * 128):
+                    with self.subTest(checksum=checksum), patch.object(build, "checksum_of", lambda image: checksum), \
+                            self.assertRaises(pipeline.Refused) as caught:
+                        pipeline.upstream(plan, FakePVE(name, tags, "x", held), {"node": NODE, "import_storage": "import-store"}, name)
+                    self.assertEqual(str(caught.exception), "upstream_checksum_unavailable")
+
     def test_os_gate_binds_inventory_run_and_receipt(self):
         data = b'{"sanitize_eligible": true}\n'
         run = {"clean": True, "accepted": True, "stop_reason": None, "cleanup_errors": [], "cgroup_empty_or_absent": True,
@@ -619,8 +672,8 @@ class ChainTests(unittest.TestCase):
             return json.dumps(row, sort_keys=True) + "\n"
         cfg = pipeline.settings(lab.env, pipeline.load(work / "plan.json"))
         self.assertEqual(lab.printed, {
-            "plan": line(artifact_name=outputs["artifact_name"], build_version="20261114120000", variant="kubernetes",
-                         os="ubuntu-2604", kubernetes_version="1.37.2"),
+            "plan": line(artifact_name=outputs["artifact_name"], build_target=None, build_version="20261114120000",
+                         variant="kubernetes", os="ubuntu-2604", kubernetes_version="1.37.2"),
             "config": "".join(mask + "\n" for mask in pipeline.masks(cfg)), "tools": "",
             "copy": json.dumps({"raw_sha256": copied["raw_sha256"], "raw_bytes": 4096}) + "\n",
             "inventory": "", "review": "", "sanitize": "", "postscan": "", "coldboot": "",
@@ -668,6 +721,36 @@ class ChainTests(unittest.TestCase):
         self.assertEqual(lab.printed["review"], '{"sanitize_eligible": true}\n')
         self.assertEqual(lab.printed["copy"], json.dumps({"raw_sha256": hashlib.sha256(lab.raw).hexdigest(), "raw_bytes": 4608}) + "\n")
         self.assertEqual(lab.api.storages, ["import-store"])
+
+    def test_debian_desktop_runs_the_native_chain_and_names_its_own_package(self):
+        lab = Lab(self, EXPORT_VARIANT="os", EXPORT_OS="debian-13-desktop", EXPORT_KUBERNETES_VERSION="",
+                  EXPORT_BUILD_TARGET="pve-build-2")
+        lab.through("evidence")
+        argv = dict(lab.calls)
+        self.assertEqual(argv["sanitize"][:3], ["os", "--os", "debian-13-desktop"])
+        self.assertEqual(argv["coldboot"][argv["coldboot"].index("--os") + 1], "debian-13-desktop")
+        self.assertEqual(json.loads(lab.printed["plan"])["build_target"], "pve-build-2")
+        manifest = json.loads((lab.work / "bundle" / "manifest.json").read_bytes())
+        self.assertEqual((manifest["os"], manifest["image_tag"], manifest["provenance"]["upstream_url"]),
+                         ("debian-13-desktop", "debian-13-desktop-os-20261114120000-cccccccccccc",
+                          "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2"))
+        record = json.loads((lab.work / "evidence" / "vm-export-evidence.json").read_text())
+        self.assertEqual(record["reference"], "ghcr.io/mutex-solutions/proxcloud-vm-debian-13-desktop:"
+                                              "debian-13-desktop-os-20261114120000-cccccccccccc")
+        self.assertEqual([row["snapd_present"] for row in record["coldboot"]["clones"]], [False, False])
+        self.assertNotIn("pve-build-2", json.dumps(record))  # The target is the job's environment, not public data.
+        plan = dict(pipeline.load(lab.work / "plan.json"), tool_image_id=capsule.IMAGE_IDS[0])
+        for change in ({"os": "ubuntu-2404"}, {"source": {"upstream_url": "https://cloud-images.ubuntu.com/x.img"}},
+                       {"clones": True}):
+            with self.subTest(change=change), self.assertRaises(evidence.EvidenceRefused):
+                bad = copy_module.deepcopy(record)
+                if "source" in change:
+                    bad["source"].update(change["source"])
+                elif "clones" in change:
+                    bad["coldboot"]["clones"][0]["snapd_present"] = True  # Ubuntu's shape on a Debian image.
+                else:
+                    bad.update(change)
+                evidence.check(bad, plan)
 
     def test_native_disk_file_is_bounded_as_the_sanitizer_bounds_it(self):
         self.assertEqual(vm_sanitize.NATIVE_SOURCE_MAX_BYTES, 24 << 30)

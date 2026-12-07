@@ -19,6 +19,7 @@ import subprocess
 import sys
 
 from vm_export import capsule
+from vm_export.inspect_os import OSES
 
 HERE = Path(__file__).resolve().parent
 IMAGES = HERE.parent
@@ -95,7 +96,7 @@ def main(argv=None):
     k.add_argument("--containerd-version", required=True)
     k.add_argument("--runc-version", required=True)
     o = sub.add_parser("os")
-    o.add_argument("--os", required=True, choices=("ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13"))
+    o.add_argument("--os", required=True, choices=OSES)
     for p in (k, o):
         p.add_argument("--source", required=True)
         p.add_argument("--copy-receipt", required=True)

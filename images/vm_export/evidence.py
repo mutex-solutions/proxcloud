@@ -12,7 +12,7 @@ import re
 
 import vm_artifact
 import vm_publish_stage
-from vm_export import capsule, coldboot_guest, postscan_probe
+from vm_export import capsule, coldboot, coldboot_guest, postscan_probe
 
 HEX = r"[0-9a-f]{64}"
 # The only strings that may contain "/": public URLs and registry references, each with its own pattern.
@@ -81,21 +81,25 @@ def schema(plan):
                 "attach_exit_code": exactly(0), "stop_reason": none, "cgroup_empty_or_absent": true,
                 "cleanup_errors": exactly([]), "stderr_bytes_discarded": count, "pins": dict.fromkeys(pins, HEX)}
     guest = coldboot_guest.COMMON + (coldboot_guest.K8S if k8s else coldboot_guest.OS_ONLY)
-    clone = {"suffix": r"[ab]", "all_passed": true, "checks": dict.fromkeys(guest, true), "snapd_present": true,
+    # The OS is one the pipeline exports; its vendor host and whether it ships snapd follow from it.
+    distro, _, _, snapd = coldboot.guest_os(plan["os"]) if plan["os"] in coldboot.OSES else (None, None, None, None)
+    vendor = r"cloud\.debian\.org" if distro == "debian" else r"(?:cloud-images|releases)\.ubuntu\.com"
+    clone = {"suffix": r"[ab]", "all_passed": true, "checks": dict.fromkeys(guest, true), "snapd_present": exactly(snapd),
              "snapd_changes_error_lines": count, "snapd_snaps": count, "cloud_init_recoverable_warnings": count}
     return {
         "kind": exactly("VmExportEvidence"), "schema_version": exactly(1),
         "repository": exactly(vm_publish_stage.REPOSITORY), "source_commit": r"[0-9a-f]{40}",
         "run_id": lambda v: type(v) is int and v > 0, "run_attempt": lambda v: type(v) is int and v > 0,
         "run_ref": exactly("https://github.com/%s/actions/runs/%s" % (vm_publish_stage.REPOSITORY, plan["run_id"])),
-        "variant": exactly("kubernetes" if k8s else "os"), "os": r"ubuntu-2[46]04",
+        "variant": exactly("kubernetes" if k8s else "os"),
+        "os": lambda v: v == plan["os"] and v in coldboot.OSES,
         "kubernetes_version": lambda v: v is None if k8s is None else v == k8s and k8s in vm_publish_stage.K8S_VERSIONS,
         "build_version": r"[0-9]{14}", "artifact_name": exactly(name), "image_tag": exactly(tag),
         "reference": exactly(package + ":" + tag),
         "tool_image": {"reference": exactly(capsule.IMAGE_REFERENCE), "local_id": exactly(plan["tool_image_id"])},
         "source": {"raw_sha256": HEX, "raw_bytes": size, "source_identity": "sha256:" + HEX,
                    "upstream_checksum": r"(?:[0-9a-f]{64}|[0-9a-f]{128})",
-                   "upstream_url": r"https://(?:cloud-images|releases)\.ubuntu\.com/[A-Za-z0-9._/-]{1,200}",
+                   "upstream_url": r"https://" + vendor + r"/[A-Za-z0-9._/-]{1,200}",
                    "template_unchanged_stopped": true, "source_identity_before_after_equal": true,
                    "source_hash_reread_equal": true, "disk_parsed_or_guest_executed": false},
         "inventory": dict(run(ids["inventory"], (source, "inspect_k8s.py" if k8s else "inspect_os.py", *shared)),

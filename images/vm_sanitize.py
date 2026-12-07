@@ -11,7 +11,7 @@ import sys
 
 # Kubernetes node template versions accepted here: an explicit allowlist, kept equal to vm_publish_stage.K8S_VERSIONS
 # and the other module of this pair by images/tests/test_k8s_versions.py.
-K8S_VERSIONS = ("1.35.10", "1.36.6", "1.37.2")
+K8S_VERSIONS = ("1.35.10", "1.35.11", "1.36.6", "1.36.7", "1.37.2", "1.37.3")
 
 SOURCE = "/input/source.qcow2"
 # variant=kubernetes ONLY: the template's RAW root disk. EFI vars and cloud-init media are
@@ -24,7 +24,9 @@ FACTS = "/scratch/export/clean-export-facts.json"
 OS = {"ubuntu-2404": ("ubuntu", 24, 4, "ubuntu"),
       "ubuntu-2604": ("ubuntu", 26, 4, "ubuntu"),
       "debian-12": ("debian", 12, 0, "debian"),
-      "debian-13": ("debian", 13, 0, "debian")}
+      "debian-13": ("debian", 13, 0, "debian"),
+      # Debian's `generic` image with Xfce (images/build.py): the layout and the accounts of debian-13.
+      "debian-13-desktop": ("debian", 13, 0, "debian")}
 # Accepted template virtual disk sizes per variant: an explicit allowlist, deliberately narrower than the artifact
 # contract. First the size the builders make now (images/build.py DEFAULT_BUILD_DISK_GIB, images/k8s-build-config.py
 # K8S_BUILD_DISK_GIB), then the per-OS sizes of build.py BUILD_DISK_GIB_BY_OS (6 GiB: Ubuntu 26.04), then the 20 GiB
