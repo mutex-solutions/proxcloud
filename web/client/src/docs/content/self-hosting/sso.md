@@ -139,7 +139,7 @@ An identity provider you add to the customer realm yourself (Google, Microsoft, 
 4. For any other kind (your own OIDC or SAML provider), set them yourself: **Sync mode** `Import`, so the provider sets the account's address once and cannot change it at a later sign-in; **Trust Email** on only for a provider that checks the addresses it sends (see [What an address proves](#what-an-address-proves)); under **Advanced settings**, **First login flow override** `proxcloud first login` and **Post login flow** `proxcloud post login`. `keycloakConfigCli` adds both flows to the realm.
 5. Leave it enabled. There is nothing to configure in ProxCloud and nothing to restart: the API asks the realm about the alias, through the `proxcloud-idp-admin` service account of [per-organization SSO](#enabling-per-organization-sso). It accepts the sessions of a Google, Microsoft or GitHub provider once its Trust Email and sync mode have the pinned values, which ProxCloud sets at the latest at the next 5-minute check; until then they are refused (`sso_idp_disabled`). Keycloak adds a provider with Trust Email off, so a new Google provider always waits for that check. A provider of another kind is accepted from its first session.
 
-The button is on Keycloak's sign-in page. The portal's page leads there with **Sign in with a password**, and with **Continue** for an address whose domain has no organization SSO. `GET /api/v1/auth/providers` (public, no sign-in) lists the providers that get a button on the portal's own page: enabled, not hidden on the login page, of the Google kind, with Trust Email and sync mode at the pinned values. It answers `[{alias, name, kind}]`, read once a minute, and `404` with `auth.sso.enabled` off.
+The portal's own sign-in page shows **Continue with Google** for each provider in that list, and the press goes straight to the provider (Keycloak's page is not shown). **Continue** with an address whose domain has no organization SSO stays on the portal's page and offers the same buttons for that address, and **Use a password**. A sign-in that starts from an invitation link offers only providers that prove the address (Google) and the password page. `GET /api/v1/auth/providers` (public, no sign-in) lists the providers that get a button on the portal's own page: enabled, not hidden on the login page, of the Google kind, with Trust Email and sync mode at the pinned values. It answers `[{alias, name, kind}]`, read once a minute, and `404` with `auth.sso.enabled` off.
 
 ### The fields ProxCloud pins
 
@@ -235,7 +235,7 @@ No provider links an account silently: a second identity of the same provider is
 
 Since Keycloak sits in front of everything, these are realm configuration, not ProxCloud configuration:
 
-- **Social logins** (Google, GitHub, …): add identity providers to the customer realm. They appear for every customer on Keycloak's sign-in page. How ProxCloud treats their sessions is in [Sign-in providers for everybody](#sign-in-providers-for-everybody).
+- **Social logins** (Google, GitHub, …): add identity providers to the customer realm. They appear for every customer on Keycloak's sign-in page, and Google ones also on the portal's own page. How ProxCloud treats their sessions is in [Sign-in providers for everybody](#sign-in-providers-for-everybody).
 - **Corporate directories for your own staff**: federate the operator realm with LDAP, Active Directory or a SAML2 provider.
 - **2FA and passkeys**: enable TOTP or WebAuthn policies per realm.
 

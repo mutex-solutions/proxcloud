@@ -30,7 +30,10 @@ export const mockAuthState = {
     profile: mockProfile,
     expired: false,
   },
-  signinRedirect: async () => {},
+  // The sign-in page's requests, for the specs (e2e/login.spec.ts): nothing leaves the page in mock mode.
+  signinRedirect: async (args?: unknown) => {
+    ;((globalThis as { __signinCalls?: unknown[] }).__signinCalls ??= []).push(args ?? {})
+  },
   signinSilent: async () => null,
   signoutRedirect: async () => {
     window.location.href = "/"

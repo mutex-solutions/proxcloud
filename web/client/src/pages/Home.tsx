@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { BookOpen, Mail, RefreshCw } from "lucide-react"
-import { apiFetch } from "@/lib/api"
+import { apiFetch, apiFetchRaw } from "@/lib/api"
 import { useAuth } from "@/lib/auth"
 import { fmtDateTime, roleLabel } from "@/lib/format"
 import { useProjects } from "@/lib/hooks"
@@ -33,9 +33,24 @@ function BrandShell({ children }: { children: ReactNode }) {
           <span className="text-eyebrow border px-1.5 py-0.5">console</span>
         </div>
         {children}
+        <UnprovenNote />
         <SignedInFooter />
       </div>
     </main>
+  )
+}
+
+// Only an account whose address is proven sees and accepts invitations: one that is not is told why it sees none.
+function UnprovenNote() {
+  const { data } = useQuery({
+    queryKey: ["account-details"],
+    queryFn: () => apiFetchRaw<{ email?: string; emailConfirmedAt?: string }>("/account/details"),
+  })
+  if (!data?.email || data.emailConfirmedAt) return null
+  return (
+    <p className="border px-3 py-2 text-center text-sm text-muted-foreground" data-testid="unproven-note">
+      Your address is not confirmed, so invitations are not shown. Ask the operator.
+    </p>
   )
 }
 
@@ -299,8 +314,11 @@ function FirstProject({ orgs }: { orgs: Organization[] }) {
 }
 
 function Onboarding() {
-  const [orgName, setOrgName] = useState("")
-  const [projectName, setProjectName] = useState("")
+  // Filled in, so a new person creates their organization with one click (and may rename it first).
+  const profile = useAuth().user?.profile
+  const owner = profile?.name || profile?.given_name || profile?.email?.split("@")[0] || ""
+  const [orgName, setOrgName] = useState(owner ? `${owner}'s organization` : "")
+  const [projectName, setProjectName] = useState("default")
   const navigate = useNavigate()
   const qc = useQueryClient()
 

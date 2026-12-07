@@ -3,8 +3,9 @@
 // POST /user (form field init, a marker) — idempotent get-or-create.
 import { useEffect, useRef, useState } from "react"
 import { AuthProvider, useAuth as useOidcAuth } from "react-oidc-context"
-import { ErrorResponse, UserManager, WebStorageStateStore } from "oidc-client-ts"
+import { ErrorResponse, UserManager, WebStorageStateStore, type User } from "oidc-client-ts"
 import { config } from "./config"
+import { setReturnPath } from "./signin"
 import { apiFetchEnvelope, setSessionRecovery, setSsoRefusalHandler, setTokenProvider } from "./api"
 import { Button } from "@/components/ui/button"
 import { MOCK_ENABLED, mockAuthState } from "@/mocks/enabled"
@@ -59,8 +60,12 @@ if (userManager) {
   })
 }
 
-// strip ?code&state from the URL after the redirect completes
-const onSigninCallback = () => window.history.replaceState({}, document.title, window.location.pathname)
+// strip ?code&state from the URL after the redirect completes; the page that asked for the sign-in is restored by
+// the router (App.tsx), and only as a path of this console (lib/signin.ts).
+const onSigninCallback = (user: User | undefined) => {
+  setReturnPath(user?.state)
+  window.history.replaceState({}, document.title, window.location.pathname)
+}
 
 function InsecureContextScreen() {
   return (
@@ -109,7 +114,7 @@ export const useAuth: typeof useOidcAuth = MOCK_ENABLED
   : useOidcAuth
 
 const SSO_REFUSALS: Record<string, string> = {
-  sso_required: "Your organization requires single sign-on. Sign out, then sign in with your work email.",
+  sso_required: "Your organization asks you to sign in with its own provider. Sign out, then enter your work email.",
   sso_domain_not_allowed: "Your identity provider cannot sign in this email address. Ask your administrator to verify the domain.",
   sso_idp_mismatch: "This account belongs to a different identity provider. Sign in through your organization's provider.",
   sso_idp_disabled: "The identity provider you signed in with is turned off. Contact your administrator.",

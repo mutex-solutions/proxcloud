@@ -80,6 +80,7 @@ export const accountDetails = {
   firstName: "Dev",
   lastName: "User",
   email: mockProfile.email,
+  emailConfirmedAt: "2026-01-15T08:00:00Z",
   language: "en",
   customInfo: {},
 }

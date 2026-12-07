@@ -95,7 +95,10 @@ on("DELETE /project/:pid/members", ({ query }) => {
   return { data: {} }
 })
 
-on("GET /account/details", () => ({ data: accountDetails }))
+// "?unproven" previews an account whose address is not confirmed.
+on("GET /account/details", () => ({
+  data: new URLSearchParams(window.location.search).has("unproven") ? { ...accountDetails, emailConfirmedAt: undefined } : accountDetails,
+}))
 on("GET /account/audit", ({ query }) => pageByCursor(accountAuditEvents, query))
 on("POST /account/name", ({ opts }) => {
   const body = opts.body as { firstName?: string; lastName?: string }

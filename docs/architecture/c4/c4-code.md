@@ -1014,7 +1014,10 @@ ProxCloud user, whichever route it calls first. Keycloak runs before ProxCloud s
 an IdP asserting a foreign address does get a Keycloak account; `SweepForeignUsers` removes those.
 
 A session through a provider the operator added to the realm for everybody is not in the diagram:
-there is no discovery step and no organization. The guard asks the realm about the alias
+there is no discovery step and no organization. The SPA's sign-in page (`Login.tsx`) shows a button
+for each provider of the public `GET /api/v1/auth/providers` and sends `kc_idp_hint` with the alias
+of that answer, never one from the URL. The page that asked for the sign-in travels in the OIDC
+state and is restored by the router only as a path of the console (`lib/signin.ts`). The guard asks the realm about the alias
 (`realmProvider`, Keycloak Admin API, one answer a minute), judges the session like a password one
 (enforce-SSO, and never an account bound to an organization's IdP), and `POST /user` creates the
 user with no binding and no membership.

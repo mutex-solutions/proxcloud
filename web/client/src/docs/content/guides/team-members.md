@@ -14,9 +14,9 @@ An invitation is valid for 24 hours. Until it is accepted it is listed under **P
 
 Whether mail is set up is the operator's choice. On a site without it the Members page says so, and **Send invite** does not claim to have sent anything: the dialog shows the invitation link with **Copy link**, and the link stays available in **Pending invitations**. Send it to your teammate yourself. They can also do without the link: once they sign in with the invited email address, the invitation is waiting on their start page.
 
-The link alone does not let anyone into the project. Accepting needs an account with the invited email address, and that address must be verified. On a site without mail the sign-in service cannot send a verification mail either: if the invitation does not show up after sign-in, ask your operator to create your account for that address in the operator console.
+The link alone does not let anyone into the project. Accepting needs an account with the invited email address, and that address must be verified. On a site without mail the sign-in service cannot send a verification mail either: if the invitation does not show up after sign-in, ask your operator to create your account for that address in the operator console. The start page of an account whose address is not confirmed says so.
 
-The address is compared as you typed it, except for upper and lower case of plain letters: `Kate@Example.com` reaches `kate@example.com`, but `k.ate@example.com` or `kate+work@example.com` is another address, and so is any address that only looks the same. Someone signed in with another address who opens the link is told, with the invited address partly hidden (`k***@example.com`), to sign in with that one.
+The address is compared as you typed it, except for upper and lower case of plain letters: `Kate@Example.com` reaches `kate@example.com`, but `k.ate@example.com` or `kate+work@example.com` is another address, and so is any address that only looks the same. Someone signed in with another address who opens the link is told, with the invited address partly hidden (`k***@example.com`), to sign in with that one. **Switch account** signs them out of the sign-in service too, so the next sign-in can be the other account, and brings them back to the invitation.
 
 If the person is already part of your organization, skip the email round-trip: use **Add to project** to attach an existing organization member straight to the current project. Pick the member, assign a role, and click **Add to project**.
 
@@ -34,7 +34,7 @@ In an organization that requires single sign-on, a project invitation to an addr
 
 The invitation email, or the link you copied, is a deep link into the portal (`/join-project?invite-token=…`, or `/join-organization?invite-token=…` for an organization invitation). When the recipient opens it:
 
-1. They sign in — or register first if they don't yet have an account. Registration uses the exact email the invite went to.
+1. They sign in with the invited address. The sign-in page offers only ways that prove the address: **Continue with Google** where the site has it, or a password account the operator made. After the sign-in they are back on the invitation.
 2. The portal presents the invitation with the project's name and two buttons: **Accept invite** or **Decline**.
 3. Accepting makes them a member and drops them straight into the project. Declining throws the invitation away. Accepting joins the project and its organization together: if the project cannot take them (it is suspended), they join neither.
 
