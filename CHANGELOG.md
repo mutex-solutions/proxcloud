@@ -7,6 +7,102 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.3] - 2026-12-07
+
+The third patch release of `v0.14`, made on the release branch `release/v0.14` without a release candidate. It
+lets built-in sandbox template image adoption read the prepull pods on a platform that the portal installed with
+sandbox placement `shared`: sandbox chart 0.2.3 (#788) lets the portal's identity list the pods of `sandbox-system`, and the platform BOM
+pins that chart (#792). No Go file of the product changed since `v0.14.2` (`git diff v0.14.2` over the `.go` files
+shows test files alone), so no route, request or answer of the API changes. Compose, the realm files, the installer
+and the template images are those of `v0.14.2`.
+
+- **Sandbox chart 0.2.3** (#788): in mode `shared`, a Role `proxcloud-sandbox-prepull` in `sandbox-system` with one
+  rule, `list` on `pods`, and its RoleBinding to the portal's identity. No write, no other namespace; the render of
+  mode `separate` is that of 0.2.2.
+- **The BOM pins it** (#792), by the digest its tag `proxcloud-sandbox-v0.2.3` published, with `upgradeFrom` 0.1.0,
+  0.2.1 and 0.2.2.
+- **The release branch** (#782): the kept BOM of `0.14.2`.
+
+The platform BOM of this release is `0.14.3`. It differs from `0.14.2` in the `release` line and the sandbox chart
+(0.2.2 to 0.2.3, its digest, its `upgradeFrom` and its comment) alone; every other pin is that of `0.14.2`. The release
+carries the BOMs of `0.8.0` to `0.14.2` (thirty-five) for the platforms those builds installed.
+
+Upgrading from `v0.14.2`. From an older release, read the sections of `v0.14.2`, `v0.14.1`, `v0.14.0`, `v0.13.0`,
+`v0.12.0`, `v0.11.1`, `v0.11.0`, `v0.10.2` and `v0.10.1` as well: their steps still apply. The release notes
+(`docs/releases/v0.14.3.md`) give the steps in order.
+
+- **The platform run from `0.14.2`, `0.14.1` and `0.14.1-rc.1`** has the release row, record only, phrase `upgrade
+  <name> to 0.14.3`, and, where a run built sandboxes, `workload/sandbox` 0.2.2 to 0.2.3, class `chart`. A platform
+  without sandboxes plans the release alone. No seed part, no machine replaced. From `0.14.0`, `0.14.0-rc.1`,
+  `0.13.0` and `0.13.0-rc.2` the plan adds the three rows of the platform chart 0.1.3 to 0.1.4, as for `v0.14.2`; the
+  sandbox row now ends at 0.2.3 from every kept BOM that names the chart. `PlanFor` on the thirty-five embedded BOMs
+  (the release commit's tree): twenty-six allowed, nine refused (the BOMs on Kubernetes 1.35.10, as before).
+- **What the apply changes.** With `shared`, ArgoCD creates the Role and its RoleBinding; no other object of the
+  sandbox chart changes, so no pod of it restarts and no sandbox ends. With `separate` both chart versions render the
+  same objects. This describes the chart move; the portal upgrade itself recreates the API, seed, web and admin
+  containers, as at every release.
+- **Image adoption after it.** In `v0.14.2` the documented `imageAdoption` switch could not work on this layout. Keep
+  the scheduler on and set `imageAdoption` to `on` on the sandbox provider for automatic adoption. The job checks
+  every five minutes and adopts a new image only after the prepull pods on every Ready node have pulled it; the
+  interval is not a deadline. Where the templates already use the pinned digests there is nothing to move.
+
+What had run when this section was written: the required checks of each pull request of the branch, the registry
+digest of the chart tag `proxcloud-sandbox-v0.2.3`, and the platform lifecycle tests and Helm renders of #788 and #792
+(the upgrade rows, and the chart-only difference between 0.2.2 and 0.2.3 in both placements), with this commit's plan
+and render tests run locally. Not run yet: CI on the release commit, the hand-started nightly run on it (every job, and
+every real-guest test of the `go-guest` shards 20 times), and a lab round on CI's images of it; the tag is pushed only
+if they pass.
+
+Not verified when this section was written: an upgrade to `0.14.3` on a lab or a site, live image adoption on a
+platform with placement `shared`, the installer path, the `separate` placement on a lab, a portal rollback, and the
+published artifacts of `v0.14.3` itself.
+
+### Changed
+
+- **The build carries the BOM of `0.14.2`** (#782, `deploy/platform/previous/0.14.2.yaml`, sha256
+  `87c6a5e00e868c153697d1265f207117873b9f0d1ab03e0f8d01f4d06e552877`, the file of the tag byte for byte): a platform
+  that `0.14.2` installed, or one moved to its BOM, is not refused (`bom_unsupported`) by a later build while the file
+  is carried. Its pins are those of `0.14.1`, so from it the plan to a BOM with those pins has one change, the
+  release, record only, whether or not a run built sandboxes: no `workload/sandbox` row, no seed part, no machine
+  replaced. It pins tenant cluster chart 0.1.20 and sandbox chart 0.2.2, so a platform on it is taken `spec.sandbox`
+  in both placements (`TestSandboxIsOffered`) and `spec.sandbox.functions` with placement `shared`
+  (`TestFunctionsNeedTheChartThisBuildPins`). No move to that BOM and no apply on such a platform was run on a lab by
+  this change.
+
+### Fixed
+
+- **Image adoption on a platform with placement `shared`** (#788, `deploy/charts/proxcloud-sandbox` 0.2.3,
+  `templates/identities.yaml`): on a platform the portal installed with sandboxes on the platform cluster, the cluster
+  refused the job `sandboxTemplateAdopt` (`403`, an ERROR line `sandbox image adoption: read prepull pods` every five
+  minutes), so with `imageAdoption` `on` the templates kept their old images; upgrade point 3 of the notes of `v0.14.2`
+  could not work there. The job lists the prepull pods of `sandbox-system`, and in mode shared the sandbox chart gave
+  the portal's identity pod reads only inside `sb-*` and `fn-*` namespaces. Chart 0.2.3 adds a Role
+  `proxcloud-sandbox-prepull` in `sandbox-system` with one rule, `list` on `pods` (no `get`, no `watch`, no write, no
+  Secret, no other namespace), bound to that identity. Placement `separate` and a site the installer set up hold the
+  read in their cluster-wide rules and were not affected. After the upgrade to a release whose BOM pins the chart an
+  operator does nothing: with `imageAdoption` `on` the templates `base` and `code-interpreter-v1` follow the new images
+  at the job's next run, within five minutes of the apply. The chart is not pinned by this change: it is tagged and
+  published first.
+
+- **Image adoption on a platform with placement `shared` now reaches the platform: the BOM pins sandbox chart 0.2.3**
+  (#792, #788, `deploy/platform/platform-bom.yaml`). Component `sandbox` goes from `proxcloud-sandbox` 0.2.2 to 0.2.3, by
+  the digest its tag `proxcloud-sandbox-v0.2.3` published
+  (`sha256:baf084e834e57cef42be99e26b92ba43acd3f3d9d2dfe12275bec60b1a5c15b5`), with
+  `upgradeFrom: ["0.1.0", "0.2.1", "0.2.2"]`. Chart 0.2.3 holds the fix of #788, and a chart reaches a platform only
+  through the BOM that pins it.
+  - **The upgrade plan from 0.14.2.** The release, record only, and, where a run built sandboxes, `workload/sandbox`
+    0.2.2 to 0.2.3 (class `chart`, stage `workload-platform`; wave 4 with `shared`, the add-on's version of
+    `pc-sandbox` with `separate`). A platform without sandboxes plans the release alone
+    (`internal/platformlife/testdata/upgrade/0.14.2-to-0.14.3-sandbox-*`). Every kept BOM from `0.13.0-rc.2` on pins
+    0.2.2 and gets the same row; from `0.13.0-rc.1` (0.2.1) and `0.12.0` (0.1.0) the row now ends at 0.2.3.
+  - **What the apply changes.** With `shared`, ArgoCD creates the Role `proxcloud-sandbox-prepull` (`list` on `pods`
+    of `sandbox-system`, no other rule) and its RoleBinding to the portal's identity; every other object of the chart
+    is unchanged, so no pod restarts and no sandbox ends. With `separate` both versions render the same objects
+    (`TestSandboxChartMoveFromTheReleaseAddsOnlyThePrepullRead`, on the two charts as published).
+  - **After it.** With the scheduler enabled and `imageAdoption` set to `on`, `sandboxTemplateAdopt` can read
+    prepull pods again. The job checks every five minutes and adopts a new image only after the prepull pods on
+    every Ready node have pulled it. The schedule is not a deadline for image pulls or adoption.
+
 ## [0.14.2] - 2026-12-07
 
 The second patch release of `v0.14`, made on the release branch `release/v0.14` without a release candidate: the

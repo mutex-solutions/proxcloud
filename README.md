@@ -38,7 +38,7 @@ quotas, metering and invoices: a small hosting provider, a team that shares one 
 wants a cloud console and API on its own hardware.
 
 **Status:** young project, first commit in October 2026. Latest release:
-[v0.14.2](https://github.com/mutex-solutions/proxcloud/releases/tag/v0.14.2). Each release's notes say what
+[v0.14.3](https://github.com/mutex-solutions/proxcloud/releases/tag/v0.14.3). Each release's notes say what
 ran on the project's lab of three Proxmox VE 9.2 nodes and what did not; nothing here is certified for
 production. Stable is not full acceptance: live installer and split/managed-service acceptance have not been
 performed, the scheduler is off by default, production mail delivery and saved sandbox lifecycle remain held,
@@ -135,7 +135,7 @@ and outbound access to ghcr.io, quay.io and Docker Hub.
    ```sh
    git clone https://github.com/mutex-solutions/proxcloud.git
    cd proxcloud
-   git checkout v0.14.2
+   git checkout v0.14.3
    cd deploy/compose
    ./proxcloud-up.sh
    ```

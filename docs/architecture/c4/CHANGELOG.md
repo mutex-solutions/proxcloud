@@ -4,6 +4,42 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-12-07: the platform BOM pins sandbox chart 0.2.3 (#792, no new element)
+
+**What changed:** no component, container, route or relation. `deploy/platform/platform-bom.yaml` pins
+`proxcloud-sandbox` 0.2.3 by the digest its tag published
+(`sha256:baf084e834e57cef42be99e26b92ba43acd3f3d9d2dfe12275bec60b1a5c15b5`), with `upgradeFrom` 0.1.0, 0.2.1 and
+0.2.2. From this BOM a platform with placement `shared` holds the Role `proxcloud-sandbox-prepull` of #788: the
+portal's identity `sandbox-system/proxcloud-sandbox` may list the pods of `sandbox-system`, and nothing else is added
+to its reach.
+
+**Why:** the fix of image adoption on a shared platform is in the chart, and a chart reaches a platform only through
+the BOM that pins it. The move from 0.2.2 adds the Role and its binding and changes no other object; with placement
+`separate` both versions render the same objects.
+
+**Diagrams updated:** `c2-containers.md`: the chart label names 0.2.3, and the sandbox chart row says 0.2.3 is
+published and pinned from 0.14.3.
+
+## 2026-12-07: PR #788 the sandbox identity lists the pods of its own namespace in mode shared (no new element)
+
+**What changed:** no component, container or route. Chart `proxcloud-sandbox` 0.2.3 (`templates/identities.yaml`, the
+two shared goldens) renders in mode shared a Role `proxcloud-sandbox-prepull` in the release namespace
+(`sandbox-system`) with one rule, `list` on `pods`, and its RoleBinding to the portal's identity
+`sandbox-system/proxcloud-sandbox`. That identity's reach on a shared cluster grows by that one read: the specs and
+states of the pods of `sandbox-system` (the prepull, node-setup, telemetry, sandbox-proxy; no secret is in them). No
+`get`, no `watch`, no subresource, no write, no Secret, no other namespace. Mode separate renders what 0.2.2 rendered.
+0.2.3 is not published, and the platform BOM still pins 0.2.2.
+
+**Why:** image adoption (`project.AdoptSandboxImages`, `sandbox.TemplateAdoptions`) lists the prepull pods of
+`sandbox-system` with the sandbox provider's kubeconfig. In mode shared the identity held pod reads only in the `sb-*`
+and `fn-*` namespaces it bound itself, so the API server answered `403` at every run and no template of a platform
+with placement `shared` followed a new image (found on a site at v0.14.2). The installer's identity and mode separate
+hold the read cluster-wide. The DaemonSet's status, readable by name, was weighed and not taken: it does not say which
+digest a node holds or which node is not Ready.
+
+**Diagrams updated:** `c2-containers.md`, the sandbox chart row (0.2.3 not published yet). The C2 chart label still
+names 0.2.2, the version the BOM pins.
+
 ## 2026-12-05: the cluster read deletes a kept node group's replaced MachineDeployment (#714, refs #667)
 
 **What changed:** no container or component. `kamaji.Service.PruneMachineDeployments`
