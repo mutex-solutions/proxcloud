@@ -35,6 +35,23 @@ def run(*paths):
     }
 
 
+def sets_keycloakx_tag(text):
+    # A literal version as a tag under a keycloakx key (the chart's Keycloak image), in block or flow style.
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        key = re.match(r"(\s*)keycloakx:(.*)", line)
+        if not key:
+            continue
+        block = [key.group(2)]
+        for nxt in lines[i + 1:]:
+            if nxt.strip() and len(nxt) - len(nxt.lstrip()) <= len(key.group(1)):
+                break
+            block.append(nxt)
+        if re.search(r"\btag:\s*[\"']?[0-9]", "\n".join(block)):
+            return True
+    return False
+
+
 class ClassifyTests(unittest.TestCase):
     def assertFull(self, got):
         self.assertTrue(got["full"], got["out"]["reason"])
@@ -172,14 +189,24 @@ class ClassifyTests(unittest.TestCase):
 
     def test_keycloak_pins_run_the_sign_in_drill(self):
         # Every file that sets a version of Keycloak or of its realm job (keycloak-config-cli) selects the drill, so a
-        # pin added in a new place cannot change without it. Markdown and test files name the pins, they do not set them.
+        # pin added in a new place cannot change without it. The forms read: an image reference with a version, the
+        # installer's keycloak version, a version as a tag under a keycloakx key. Markdown and test files name the pins,
+        # they do not set them.
+        self.assertTrue(sets_keycloakx_tag('keycloakx: {image: {tag: "26.9.0"}}'))
+        self.assertTrue(sets_keycloakx_tag('x: 1\nkeycloakx:\n  image:\n\n    tag: 26.9.0\n'))
+        self.assertFalse(sets_keycloakx_tag("keycloakx:\n  enabled: true\nimage:\n  tag: 26.9.0\n"))
+        self.assertFalse(sets_keycloakx_tag("keycloakx:\n  image: {tag: {{ pc_ver.keycloak | to_json }}}\n"))
         if not shutil.which("git") or not (ROOT / ".git").exists():
             self.skipTest("needs the Git checkout")
-        pins = subprocess.run(["git", "-C", str(ROOT), "grep", "-l", "-I", "-E",
-                               r"keycloak/keycloak:[0-9]|keycloak-config-cli:[0-9]|^  keycloak: \"[0-9]"],
-                              capture_output=True, text=True).stdout.split()
+
+        def grep(pattern):
+            return subprocess.run(["git", "-C", str(ROOT), "grep", "-l", "-I", "-E", pattern],
+                                  capture_output=True, text=True).stdout.split()
+        pins = grep(r"keycloak/keycloak:[0-9]|keycloak-config-cli:[0-9]|^  keycloak: \"[0-9]")
+        pins += [p for p in grep(r"keycloakx:") if sets_keycloakx_tag((ROOT / p).read_text())]
         pins = [p for p in pins if not p.endswith(".md") and not Path(p).name.startswith("test_")]
         self.assertIn("installer/playbooks/group_vars/all/versions.yml", pins)
+        self.assertIn("deploy/charts/proxcloud/values-quickstart.yaml", pins)
         self.assertGreaterEqual(len(pins), 5)
         for path in pins:
             self.assertIn("sso_drill", run(path)["jobs"], f"{path} pins Keycloak: add it to the sso row of RULES")

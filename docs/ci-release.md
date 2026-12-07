@@ -346,7 +346,9 @@ starts the API (whose reconcile pins them) and signs in with a scripted browser 
 
 - **When it runs.** On a pull request for the files of the sign-in row of [What runs when](#what-runs-when): a
   change of the Keycloak pin always runs it (a Keycloak release can change what its first-login flow does), and `test_ci_changes.py` fails when a file that sets a Keycloak or realm job version is not
-  in that row. Also on every push to `main` and to a release line, in the merge queue and every night.
+  in that row. It finds the version in three forms: an image reference (`keycloak/keycloak:26…`,
+  `keycloak-config-cli:6…`), the installer's `keycloak: "26…"`, and a `tag:` with a version under a `keycloakx:` key
+  (`keycloakx.image.tag`). Also on every push to `main` and to a release line, in the merge queue and every night.
 - **Not in it.** The portal's own sign-in page (the drill sends the console's request itself), real Google, Microsoft
   and GitHub (their hosts are not faked; the pins of those kinds have unit tests), the chart and installer paths (the
   same realm file, kept equal by `deploy/tests/test_compose_production.py`).
