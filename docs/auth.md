@@ -415,6 +415,11 @@ minute; `GET /api/v1/admin/sso/platform`
 (`admin:sso:manage`) is the operator's read-only list with its warnings. The operator's
 steps are in the self-hosting
 page [Single Sign-On](../web/client/src/docs/content/self-hosting/sso.md#sign-in-providers-for-everybody).
+In the API log, `could not read the realm's flow list` means the list itself failed;
+its `reason` distinguishes a missing endpoint, timeout, cancellation, or another
+request failure. Only `flow list read successfully but expected flows are missing`
+means Keycloak returned a list without the expected aliases named in `missing`.
+These messages do not change how provider bindings are reconciled.
 
 **Provisioning** (`Service.Provision` in `internal/platform/sso/service.go`). With
 `autoProvision` on, the first sign-in through an organization's IdP of someone not yet in

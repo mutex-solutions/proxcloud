@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -166,13 +167,34 @@ func (k *KCAdmin) Realm(ctx context.Context) (map[string]any, error) {
 	return out, err
 }
 
+var errFlowListNotFound = errors.New("sso: Keycloak flow-list endpoint not found")
+
+// flowListFailure labels failures without sending the upstream response body or endpoint to logs.
+func flowListFailure(err error) string {
+	switch {
+	case errors.Is(err, errFlowListNotFound):
+		return "endpoint_not_found"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	default:
+		return "request_failed"
+	}
+}
+
 // FlowAliases returns the aliases of the realm's top-level authentication flows (needs view-realm).
+// A missing endpoint is a failed read, not a successful empty list.
 func (k *KCAdmin) FlowAliases(ctx context.Context) (map[string]bool, error) {
 	var flows []struct {
 		Alias string `json:"alias"`
 	}
-	if _, err := k.callJSON(ctx, http.MethodGet, "/authentication/flows", nil, &flows); err != nil {
+	found, err := k.callJSON(ctx, http.MethodGet, "/authentication/flows", nil, &flows)
+	if err != nil {
 		return nil, err
+	}
+	if !found {
+		return nil, errFlowListNotFound
 	}
 	out := map[string]bool{}
 	for _, f := range flows {
