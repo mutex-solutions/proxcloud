@@ -238,8 +238,10 @@ func TestFunctionNetworkRules(t *testing.T) {
 	for _, same := range []struct{ id, network string }{
 		{c, `{"allowInternet":false,"allowOut":["203.0.113.0/24"],"denyOut":[]}`},
 		{c, `{"allowOut":["203.0.113.0/24"],"denyOut":["0.0.0.0/0"]}`},
+		{c, `{"allowInternet":false,"allowOut":["203.0.113.7/24","203.0.113.0/24"],"dnsServers":["9.9.9.9"]}`},
 		{a, `{}`},
 		{a, `{"allowInternet":true}`},
+		{a, `{"dnsServers":["9.9.9.9"]}`},
 	} {
 		deps := len(e.deployments(same.id))
 		if code, body := e.raw("owner-p", "PATCH", path+"/"+same.id, `{"network":`+same.network+`}`); code != 200 || len(e.deployments(same.id)) != deps || e.fn(same.id).DeployingID != "" {
@@ -282,8 +284,29 @@ func TestFunctionNetworkRules(t *testing.T) {
 		t.Fatalf("a rollback that narrows the rules: %d %v, reads %d", code, data, reads()-before)
 	}
 
-	// The audit rows: one SET_NETWORK per change of the rules (the update and the two rollbacks), widened on the one
-	// that widened them, and it carries the rules it went to (none).
+	// While the site-wide allow is there, an allow list is refused by an update and by a rollback alike, and the
+	// function stays as it was: no deployment, its rules, its policy.
+	kept := func(stage, id string, send func() (int, string)) {
+		t.Helper()
+		deps, pol := len(e.deployments(id)), e.cluster.policy(id)
+		code, body := send()
+		if code != 400 || !strings.Contains(body, "site-wide internet allow for functions is in place") || len(e.deployments(id)) != deps ||
+			e.fn(id).DeployingID != "" || e.fn(id).Network != nil || !reflect.DeepEqual(e.cluster.policy(id), pol) {
+			t.Fatalf("%s: %d %s, deployments %d (were %d), record %+v", stage, code, body, len(e.deployments(id)), deps, e.fn(id).Network)
+		}
+	}
+	kept("an update to an allow list", a, func() (int, string) {
+		return e.raw("owner-p", "PATCH", path+"/"+a, `{"network":`+closed+`}`)
+	})
+	if code, _ := e.call("owner-p", "PATCH", path+"/"+c, `{"network":null}`); code != 200 || !e.settle(c, false) || e.fn(c).Network != nil {
+		t.Fatalf("c to the open internet: %d, record %+v", code, e.fn(c).Network)
+	}
+	kept("a rollback to an allow list", c, func() (int, string) {
+		return e.raw("owner-p", "POST", path+"/"+c+"/rollback", `{"deploymentId":"`+e.deployments(c)[1].ID+`"}`)
+	})
+
+	// The audit rows: one SET_NETWORK per change of the rules (d's update and two rollbacks, c's update), widened on
+	// the two that widened them, each to none; the refused ones write none.
 	var rows []map[string]any
 	for range 50 {
 		var events []map[string]any
@@ -296,7 +319,7 @@ func TestFunctionNetworkRules(t *testing.T) {
 				rows = append(rows, meta)
 			}
 		}
-		if len(rows) >= 3 {
+		if len(rows) >= 4 {
 			break
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -305,12 +328,12 @@ func TestFunctionNetworkRules(t *testing.T) {
 	for _, meta := range rows {
 		if meta["widened"] == true {
 			widened++
-			if meta["network"] != nil || meta["functionId"] != d {
+			if meta["network"] != nil || (meta["functionId"] != d && meta["functionId"] != c) {
 				t.Errorf("the widened row: %v", meta)
 			}
 		}
 	}
-	if len(rows) != 3 || widened != 1 {
-		t.Fatalf("SET_NETWORK rows %v: want 3, one of them widened", rows)
+	if len(rows) != 4 || widened != 2 {
+		t.Fatalf("SET_NETWORK rows %v: want 4, two of them widened", rows)
 	}
 }
