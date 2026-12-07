@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,7 +38,8 @@ import (
 // (move_disk with target-vmid) takes the disk out of its slot and puts it into the target's under name moveTo (the
 // target's next free disk name when empty), unless moveFails. It also fakes what a rebuild and a rollback do to a
 // config: a clone (VM 200 with one 20G disk), config writes (a deleted disk slot parks its disk as unused0, a deleted
-// unusedN destroys it), a VM's delete, and a rollback to the config in snap.
+// unusedN destroys it, a slot set to "<storage>:<GiB>" gets a new disk of that size), a VM's delete, and a rollback
+// to the config in snap.
 type rowsPVE struct {
 	mu        sync.Mutex
 	vms       map[int]map[string]string
@@ -53,7 +55,8 @@ type rowsPVE struct {
 	// show it, and the list has caught up from the read after them.
 	listName  map[int]string
 	lagReads  int
-	listReads int // how often the VM list was read
+	listReads int      // how often the VM list was read
+	writes    []string // every request that is not a read, in order
 }
 
 func (f *rowsPVE) set(vms map[int]map[string]string) {
@@ -69,6 +72,16 @@ func (f *rowsPVE) resize(id int, slot, value string) {
 	f.vms[id][slot] = value
 }
 
+// freeDisk answers the next free disk name of VM id on storage. The caller holds mu.
+func (f *rowsPVE) freeDisk(storage string, id int) string {
+	for n := 0; ; n++ {
+		name := fmt.Sprintf("%s:vm-%d-disk-%d", storage, id, n)
+		if !slices.ContainsFunc(slices.Collect(maps.Values(f.vms[id])), func(v string) bool { return v == name || strings.HasPrefix(v, name+",") }) {
+			return name
+		}
+	}
+}
+
 func (f *rowsPVE) service(t *testing.T) *pve.Service {
 	t.Helper()
 	const upid = "UPID:pve1:0:0:0:qmmove:101:u:"
@@ -81,6 +94,9 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 		}
 		sort.Ints(ids)
 		path := strings.TrimPrefix(r.URL.Path, "/api2/json")
+		if r.Method != http.MethodGet {
+			f.writes = append(f.writes, r.Method+" "+path)
+		}
 		parts := strings.Split(strings.Trim(path, "/"), "/")
 		data := func(v any) { _ = json.NewEncoder(w).Encode(map[string]any{"data": v}) }
 		switch {
@@ -151,8 +167,13 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 				delete(f.vms[id], slot)
 			}
 			for k, v := range r.PostForm {
-				if k != "delete" {
-					f.vms[id][k] = v[0]
+				if k == "delete" {
+					continue
+				}
+				f.vms[id][k] = v[0]
+				// "<storage>:<GiB>" asks for a new disk: PVE allocates it under the VM's next free disk name.
+				if storage, gib, _ := strings.Cut(v[0], ":"); gib != "" && strings.Trim(gib, "0123456789") == "" {
+					f.vms[id][k] = f.freeDisk(storage, id) + ",size=" + gib + "G"
 				}
 			}
 			data(upid)
@@ -191,15 +212,7 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 			target, _ := strconv.Atoi(r.Form.Get("target-vmid"))
 			_, size, _ := strings.Cut(f.vms[id][r.Form.Get("disk")], ",")
 			delete(f.vms[id], r.Form.Get("disk"))
-			to := f.moveTo
-			for n := 0; to == ""; n++ {
-				to = fmt.Sprintf("local-zfs:vm-%d-disk-%d", target, n)
-				for _, v := range f.vms[target] {
-					if strings.HasPrefix(v, to+",") || v == to {
-						to = ""
-					}
-				}
-			}
+			to := cmp.Or(f.moveTo, f.freeDisk("local-zfs", target))
 			f.vms[target][r.Form.Get("target-disk")] = to + "," + size
 			if f.afterMove != nil {
 				f.mu.Unlock()
@@ -224,6 +237,62 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 		t.Fatal(err)
 	}
 	return ps
+}
+
+// rowsSite is project p1 of one owner on the Proxmox provider svc, which f fakes with the VMs vms, behind the real
+// router: the VOLUME rows as a sync leaves them, and a SERVER row for each VM. ids answers a row's id by its VM
+// number or its volid. post sends a POST below /project/p1 as the owner and answers the status and the body.
+func rowsSite(t *testing.T, f *rowsPVE, vms map[int]map[string]string) (repo *cloud.Repo, ids map[string]string, post func(path, body string) (int, string)) {
+	t.Helper()
+	ctx := context.Background()
+	const sub = "owner-sub"
+	db := freshPG(t)
+	orgRepo, billingRepo, users := org.NewRepo(db), billing.NewRepo(db), user.NewRepo(db)
+	repo = cloud.NewRepo(db)
+	esSvc := externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key"))
+	h := project.NewHandler(project.NewService(project.NewRepo(db), orgRepo, billingRepo, users, nil), project.NewPolicy(org.NewPolicy(orgRepo)),
+		org.NewService(orgRepo, billingRepo, nil), users, audit.NewService(audit.NewRepo(db), slog.Default()), billingRepo, repo, esSvc, nil, nil, "r")
+	ps := f.service(t)
+	f.set(vms)
+	h.SetProxmox(func(*externalservice.ExternalService) (*pve.Service, error) { return ps, nil })
+	router := chi.NewRouter()
+	h.Routes(router)
+	for coll, doc := range map[string]pgdoc.M{
+		"users":                {"sub": sub, "email": "o@example.org"},
+		"organization":         {"_id": "o1", "name": "o"},
+		"organization_members": {"organizationId": "o1", "sub": sub, "roles": []string{"OWNER"}},
+		"externalService": {"_id": "svc", "name": "pve", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,
+			"config": pgdoc.M{"provider": "proxmox", "storageProfiles": pgdoc.M{"standard": pgdoc.M{"storages": pgdoc.M{"pve1": "local-zfs"}}}}},
+		"project": {"_id": "p1", "name": "p", "status": project.StatusEnabled, "organizationId": "o1",
+			"memberships": []pgdoc.M{{"sub": sub, "role": project.RoleOwner}},
+			"services":    []any{pgdoc.M{"serviceId": "svc", "provider": "proxmox", "region": "r", "pool": "pc-p1"}}},
+	} {
+		mustInsert(t, db, coll, doc)
+	}
+	h.ReconcileVolumeRows(ctx, ps, &externalservice.ExternalService{ID: "svc"}, &project.Project{ID: "p1"})
+	ids = map[string]string{}
+	for id := range vms {
+		row, err := repo.Insert(ctx, &cloud.CloudResource{ServiceID: "svc", ProjectID: "p1", Region: "r", Type: cloud.TypeServer,
+			ExternalID: strconv.Itoa(id), Data: map[string]any{"server": map[string]any{"name": "srv" + strconv.Itoa(id)}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[row.ExternalID] = row.ID
+	}
+	rows, err := repo.FindByServiceProjectAndType(ctx, "svc", "p1", cloud.TypeVolume)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		ids[r.ExternalID] = r.ID
+	}
+	return repo, ids, func(path, body string) (int, string) {
+		req := httptest.NewRequest(http.MethodPost, "/project/p1"+path, strings.NewReader(body))
+		req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: sub}))
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w.Code, strings.TrimSpace(w.Body.String())
+	}
 }
 
 type volRow struct {

@@ -1503,7 +1503,11 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 		h.fail(w, nerr)
 		return
 	}
-	serverRef := strAny(data["serverId"])
+	serverRef, serr := serverIDOf(data)
+	if serr != nil {
+		h.fail(w, serr)
+		return
+	}
 	// Accept the cache id or the vmid.
 	serverExt := serverRef
 	if cr, err := h.cloud.FindByID(ctx, serverRef); err == nil && cr != nil && cr.Type == cloud.TypeServer && cr.ProjectID == proj.ID {
@@ -1609,6 +1613,20 @@ func pveVolumeName(data map[string]any) (string, *httpx.HTTPError) {
 		return "", httpx.BadRequest("The volume name must be at most 64 characters, without control characters")
 	}
 	return name, nil
+}
+
+// serverIDOf reads the server a request names: "" when it has no serverId. A value that is not a string is refused,
+// null too: read as "no server", the request would go on with another target than the one written.
+func serverIDOf(data map[string]any) (string, *httpx.HTTPError) {
+	v, sent := data["serverId"]
+	if !sent {
+		return "", nil
+	}
+	s, ok := v.(string)
+	if !ok {
+		return "", httpx.BadRequest("serverId must be a string")
+	}
+	return s, nil
 }
 
 // pveCreatedVolume reads back the new volume's row (is picks it), the answer to its create (#218: the create answered no
@@ -1913,12 +1931,16 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 	case "DETACH":
 		aerr = ps.DetachVolume(ctx, proj.ID, vmid, cr.ExternalID)
 	case "ATTACH":
+		target, terr := serverIDOf(data)
+		if terr != nil {
+			h.fail(w, terr)
+			return true
+		}
 		// Its failure path clears the move mark, which would be a running retype's.
 		if cr.Moving(time.Now().UTC()) {
 			h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "This volume is still moving. Try again when it is done"))
 			return true
 		}
-		target := strAny(data["serverId"])
 		if target != "" {
 			if scr, err := h.cloud.FindByID(ctx, target); err == nil && scr != nil && scr.Type == cloud.TypeServer && scr.ProjectID == proj.ID {
 				target = scr.ExternalID
@@ -2094,7 +2116,11 @@ func (h *Handler) pveCreateImage(w http.ResponseWriter, r *http.Request, u *user
 	}
 	ctx := r.Context()
 	name := strAny(data["name"])
-	serverRef := strAny(data["serverId"])
+	serverRef, serr := serverIDOf(data)
+	if serr != nil {
+		h.fail(w, serr)
+		return
+	}
 	if name == "" || serverRef == "" {
 		h.fail(w, httpx.BadRequest("name and serverId are required"))
 		return
