@@ -153,7 +153,7 @@ make test-integration
 
 ## Project layout
 
-See the [repository layout table](README.md#-repository-layout) in the README.
+See [Where things live](docs/development.md#where-things-live) in the development guide.
 In short: HTTP entrypoint and job wiring in `cmd/api`, business domains in
 `internal/platform/<domain>`, Proxmox VE integration in `internal/cloud`,
 reusable libraries in `pkg`, deployment assets in `deploy`, and the two consoles

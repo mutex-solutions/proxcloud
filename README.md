@@ -53,6 +53,8 @@ before enabling scheduled sync and billing; the scheduler is off by default.
 - Sandboxes are off by default. **Do not use `shared` sandbox placement for untrusted tenants.** It runs sandbox
   workers in the cluster that also hosts managed Kubernetes control planes and databases. For stronger separation,
   see [sandbox placement and its verification limits](docs/managed-services.md#sandboxes-on-the-platform).
+- On stable v0.14, functions require `shared`. Their endpoints have no caller authentication or rate limit;
+  do not expose the function proxy to the internet. See the [release limits](docs/releases/v0.14.1.md#known-issues).
 - Review [Proxmox permissions](docs/proxmox-permissions.md) and [billing](docs/billing.md) before onboarding customers.
   To report a vulnerability, follow the [security policy](SECURITY.md).
 
