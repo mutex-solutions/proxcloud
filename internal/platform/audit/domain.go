@@ -31,6 +31,7 @@ const (
 	ActionUnsuspend    = "UNSUSPEND"
 	ActionInvite       = "INVITE"
 	ActionAcceptInvite = "ACCEPT_INVITE"
+	ActionRevokeInvite = "REVOKE_INVITE"
 	ActionDeny         = "DENY"
 
 	ResourceUser             = "USER"

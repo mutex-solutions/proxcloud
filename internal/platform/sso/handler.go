@@ -47,6 +47,7 @@ func adminSub(r *http.Request) string {
 // Routes mounts everything under /api/v1.
 func (h *Handler) Routes(r chi.Router) {
 	r.Post("/auth/sso/discover", h.discover)
+	r.Get("/auth/providers", h.providers)
 
 	r.Get("/organizations/{id}/sso", h.get)
 	r.Put("/organizations/{id}/sso", h.put)
@@ -57,6 +58,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Delete("/organizations/{id}/sso/domains/{domain}", h.removeDomain)
 
 	r.Get("/admin/sso", h.adminList)
+	r.Get("/admin/sso/platform", h.adminPlatform)
 	r.Post("/admin/sso/{orgId}/disable", h.adminDisable)
 	r.Post("/admin/sso/{orgId}/enable", h.adminEnable)
 	r.Delete("/admin/sso/domains/{domain}", h.adminReleaseDomain)
@@ -273,6 +275,27 @@ func (h *Handler) adminList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.List(w, out)
+}
+
+// adminPlatform is the read-only list of the providers for everybody, with the redirect URI to register at each.
+func (h *Handler) adminPlatform(w http.ResponseWriter, r *http.Request) {
+	if !h.require(w, r, adminPermission) {
+		return
+	}
+	v, err := h.svc.PlatformList(r.Context())
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	for i := range v.Providers {
+		v.Providers[i].RedirectURI = h.issuer + "/broker/" + v.Providers[i].Alias + "/endpoint"
+	}
+	httpx.OK(w, v)
+}
+
+// providers is public: the sign-in buttons of the portal's page.
+func (h *Handler) providers(w http.ResponseWriter, r *http.Request) {
+	httpx.OK(w, h.svc.PublicProviders(r.Context()))
 }
 
 func (h *Handler) adminDisable(w http.ResponseWriter, r *http.Request) { h.adminSet(w, r, true) }

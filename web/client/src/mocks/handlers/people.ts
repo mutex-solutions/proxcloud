@@ -16,15 +16,24 @@ function pageByCursor<T extends { id?: string }>(items: T[], query: URLSearchPar
 
 on("GET /organizations/:orgId/members", () => ({ data: db.orgMembers }))
 // An invitation, not a membership: the same answer for any address. This mock site sends no mail.
+type OrgInvite = { id: string; email: string; role: string; projectIds: string[] | null; expiresAt: string; mailConfigured: boolean; inviteUrl: string }
+let orgInvites: OrgInvite[] = []
 on("POST /organizations/:orgId/member", ({ opts }) => {
-  const body = opts.body as { email?: string; role?: string }
+  const body = opts.body as { email?: string; role?: string; projectIds?: string[] }
   const id = db.nextId("orginv")
-  return {
-    data: {
-      id, email: body.email ?? "", role: body.role ?? "MEMBER", expiresAt: new Date(Date.now() + 7 * 86400_000).toISOString(),
-      mailConfigured: false, inviteUrl: `${window.location.origin}/join-organization?invite-token=tok-${id}`,
-    },
+  const inv = {
+    id, email: body.email ?? "", role: body.role ?? "MEMBER", projectIds: body.projectIds ?? null,
+    expiresAt: new Date(Date.now() + 7 * 86400_000).toISOString(),
+    mailConfigured: false, inviteUrl: `${window.location.origin}/join-organization?invite-token=tok-${id}`,
   }
+  orgInvites.push(inv)
+  const { projectIds: _, ...answer } = inv
+  return { data: answer }
+})
+on("GET /organizations/:orgId/invites", () => ({ data: orgInvites }))
+on("DELETE /organizations/:orgId/invites/:inviteId", ({ params }) => {
+  orgInvites = orgInvites.filter((x) => x.id !== params.inviteId)
+  return { data: {} }
 })
 on("PUT /organizations/:orgId/member/:sub/role", ({ params, opts }) => {
   const m = db.orgMembers.find((x) => x.sub === params.sub)

@@ -417,13 +417,13 @@ class StagingTests(unittest.TestCase):
 
     def test_kubernetes_other_version_refused(self):
         """A bundle of a version nobody dispatched, and a version outside the allowlist."""
-        payload, raw = self.kubernetes_payload("1.35.11")
+        payload, raw = self.kubernetes_payload("1.35.12")
         name = "vm-k8s-export-ubuntu-2604-20261111000000-dddddddddddd"
         selected = self.inputs(name, raw, "1.35.10")
         destination = self.root / "k8s-other"
         stage.extract(str(self.archive(payload)), str(destination))
         with self.assertRaises(ValueError): stage.publication_plan(str(destination), selected)
-        with self.assertRaises(ValueError): self.inputs(name, raw, "1.35.11")
+        with self.assertRaises(ValueError): self.inputs(name, raw, "1.35.12")
         # An accepted version, but not the dispatched one: a 1.36.6 dispatch never publishes a 1.37.2 bundle.
         payload, raw = self.kubernetes_payload("1.37.2")
         destination = self.root / "k8s-swapped"
@@ -433,7 +433,7 @@ class StagingTests(unittest.TestCase):
 
     def test_kubernetes_accepted_versions_publish_to_their_own_tag(self):
         name = "vm-k8s-export-ubuntu-2604-20261111000000-dddddddddddd"
-        for version in ("1.36.6", "1.37.2"):
+        for version in ("1.36.6", "1.37.2", "1.35.11", "1.36.7", "1.37.3"):
             with self.subTest(version=version):
                 payload, raw = self.kubernetes_payload(version)
                 selected = self.inputs(name, raw, version)
@@ -443,7 +443,7 @@ class StagingTests(unittest.TestCase):
                 self.assertEqual(plan["reference"], "ghcr.io/mutex-solutions/proxcloud-vm-ubuntu-2604-k8s:"
                                                     "ubuntu-2604-k8s-" + version + "-20261111000000-dddddddddddd")
                 self.assertFalse(plan["publish_eligible"] or plan["execute"] or any(plan["release_gates"].values()))
-        for version in ("1.36.5", "1.37.3", "1.38.0", "1.34.10"):
+        for version in ("1.36.5", "1.37.4", "1.38.0", "1.34.10", "1.35.12"):
             with self.subTest(refused=version):
                 payload, raw = self.kubernetes_payload(version)
                 with self.assertRaises(ValueError): self.inputs(name, raw, version)
@@ -523,7 +523,8 @@ class WorkflowNameRegexTests(unittest.TestCase):
     def test_inline_regex_matches_helper_selectors(self):
         import re
         samples = ["vm-export-%s-20261111000000-dddddddddddd" % os_name
-                   for os_name in ("ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13", "debian-14")]
+                   for os_name in ("ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13", "debian-14", "debian-13-desktop",
+                                   "debian-12-desktop", "cachyos", "cachyos-desktop", "debian-13-desktopx")]
         samples += ["vm-k8s-export-%s-20261111000000-dddddddddddd" % os_name
                     for os_name in ("ubuntu-2604", "ubuntu-2404", "debian-13")]
         samples += ["vm-export-ubuntu-2604-k8s-20261111000000-dddddddddddd", "vm-k8s-export-ubuntu-2604-2026111100000-aaaaaaaaaaaa",
@@ -537,6 +538,17 @@ class WorkflowNameRegexTests(unittest.TestCase):
             with self.subTest(sample=sample):
                 self.assertEqual(re.fullmatch(found[0], sample, flags=re.ASCII) is not None, helper)
         self.assertIn("strptime(found[1], '%Y%m%d%H%M%S')", text)  # Timestamp group index.
+
+    def test_inline_os_check_accepts_exactly_the_exported_oses(self):
+        import re
+        import vm_sanitize
+        text = (WORKFLOWS / "vm-artifacts.yml").read_text()
+        found = re.findall(r"match\(r'([^']+)', os\.environ\['EXPORT_OS'\]\)", text)
+        self.assertEqual(len(found), 1)
+        for value in (*vm_sanitize.OS, "debian-14", "cachyos", "debian-13-desktopx", "ubuntu-2604-k8s", "", "debian-13\n"):
+            with self.subTest(value=value):
+                self.assertEqual(re.fullmatch(found[0], value, flags=re.ASCII) is not None, value in vm_sanitize.OS)
+        self.assertEqual(tuple(vm_sanitize.OS), ("ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13", "debian-13-desktop"))
 
 
 class WorkflowSourceTests(unittest.TestCase):

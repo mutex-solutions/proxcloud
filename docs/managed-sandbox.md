@@ -753,17 +753,19 @@ A create that does not become ready within the provider's startup budget (`confi
 node, 720 s to pull the image, 600 s to become ready, 900 s in all by default) answers 503 with the phase it stopped
 in and a fixed reason for it, for example `sandbox startup scheduling: waiting for a schedulable node; check size,
 GPU and pool capacity`. A start that cannot succeed (for example an image reference that is not valid, or a container
-that exits) gets the same 503 at once, without waiting for the budget. The reasons never carry a Kubernetes message.
+that exits, also one that Kubernetes waits to start again: `CrashLoopBackOff`) gets the same 503 at once, without
+waiting for the budget. The reasons never carry a Kubernetes message and never point at the sandbox's logs: before it
+answers, the create deletes the sandbox and its row, and the 503 carries no id.
 
-Before it answers, the create deletes the sandbox and its row. The 503 carries no id, and where a reason says
-"inspect sandbox logs" those logs can no longer be read. The delete is one attempt: when it cannot reach the cluster,
-the sandbox stays in the list (`PENDING`) until it is deleted or ends, and it is billed like any other from the
-moment it becomes ready. Billing starts at Ready (section 3.2), so a sandbox that never became ready is not billed;
-one that turns ready in the moment the create gives up is billed one minute.
+The delete is tried up to three times (1 s, then 2 s apart, within 30 s). When none reaches the cluster, the sandbox
+stays in the list (`PENDING`) until it is deleted or ends, and it is billed like any other from the moment it becomes
+ready. Billing starts at Ready (section 3.2): a sandbox whose Ready the create did not store is not billed, also when
+it turns ready in the moment the create gives up, or when a check after Ready fails first (for example the runtime pin
+check of a template built in the project). One whose Ready the create stored before a later step failed (for example
+the read of its access on the SDK-compatible create) is billed one minute.
 
-A sandbox that is deleted while its create still waits answers 404 `sandbox not found` on this route. The
-SDK-compatible create answers 503 `sandbox startup control-plane: sandbox disappeared during startup` for the same
-event.
+A sandbox that is deleted while its create still waits answers 503 `sandbox startup control-plane: sandbox
+disappeared during startup`, on this route and on the SDK-compatible one.
 
 **`cpu` is a limit on CPU time, not a number of processors.** It is the CPU request and limit of the sandbox's
 container, and `node-setup` sets no CPU count for runsc (`runsc.toml` holds `platform` and `allow-suid` only), so what

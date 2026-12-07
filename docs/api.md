@@ -556,6 +556,8 @@ Organization invitations (customer realm):
 | Call | Who | Answer |
 |---|---|---|
 | `POST /organizations/{id}/member` `{email, role, projectIds}` | `organization:manage_members`; for a role other than `MEMBER` also `organization:manage_roles` and a role within the caller's own (`OWNER` from an `OWNER` only) | `202` with the invitation: `id`, `email`, `role`, `expiresAt` (7 days), `mailConfigured`, `inviteUrl`. The same answer whether or not an account has the address. `projectIds` omitted: every project of the organization; listed: those, each a project of the organization (`400` otherwise) |
+| `GET /organizations/{id}/invites` | `organization:manage_members` (`400` for a caller outside the organization) | the organization's pending invitations, oldest first: `id`, `email`, `role`, `projectIds` (`null`: every project), `invitedBy`, `expiresAt`, `mailConfigured`, `inviteUrl` |
+| `DELETE /organizations/{id}/invites/{inviteId}` | `organization:manage_members` and a role within the caller's own for the invitation's role (`OWNER` from an `OWNER` only), the rule of removing a member | `200 {}`; the token then admits nobody (accept `404`). `404` for an id that is not a pending invitation of this organization. Audit `REVOKE_INVITE` |
 | `GET /organization-invites/mine` | the invitee | the pending invitations of the caller's verified email: `token`, `organizationId`, `organizationName`, `role`, `expiresAt` |
 | `GET /organization-invites/{token}`, `POST /organization-invites/accept/{token}`, `POST /organization-invites/decline/{token}` | the invitee | an account whose email the identity provider has verified as the invited one; otherwise `403`, as for project invitations (masked address, `{}` / `404` / `202` when there is none, `429` past 30 lookups a minute). Accept is `403` when the sender can no longer give the role, and keeps the role of someone who is already a member |
 
@@ -840,6 +842,10 @@ fails. The MachineDeployment of a node that an edit or an `UPGRADE` takes out of
 later, with no further request: at the next services sync or read of the cluster after the group has its `count` of
 ready workers on its other nodes. Until then the old workers stay and serve, with no time limit. A worker is a server
 of the project, and billed, until its VM is gone ([managed-k8s.md](managed-k8s.md#a-node-group-that-is-removed)).
+From v0.15.0 a `SET_NODE_GROUPS` under a quota also reads the cluster's MachineDeployments: the workers of a group
+that neither the cluster's row nor the request names count as the project's while the group's object stands, and
+the edit answers `503 Quota usage is temporarily unavailable` when the management cluster cannot be read
+([managed-k8s.md](managed-k8s.md#9-how-a-cluster-lands-on-proxmox), row Quota).
 From v0.15.0 the changes of one cluster (`UPGRADE`, `SET_NODE_GROUPS`, `SET_OIDC`, `SET_ADDONS`, `APPLY_PLATFORM_UPDATE`
 and the operator's) run one at a time: a change waits up to 30 s for another change of the same cluster, then answers
 `409 Another change of this cluster is running. Try again in a moment.` and changes nothing (the load balancer
@@ -1756,12 +1762,33 @@ be (`TestMCPToolCallsPassTheWriteLimit`). The tool catalog is documented at
 
 A request to `/mcp` is answered with one `application/json` body, which no proxy
 can hold back as it can an event stream; only `subscriptions/listen` answers
-`text/event-stream`. Every answer of `/mcp` carries `X-Accel-Buffering: no` and
-`Cache-Control: no-cache, no-transform`. A client of protocol version 2026-07-28
+`text/event-stream`. A client that sends `Accept-Encoding: gzip` gets each
+`application/json` answer to an accepted credential gzip-compressed (the tool list: about 60 KB, about 12 KB
+compressed); the event stream is never compressed, because a compressor would hold
+its events back (`TestMCPToolListIsCompressedNotTheStream`). Every answer of `/mcp`
+carries `X-Accel-Buffering: no`, `Cache-Control: no-cache, no-transform` and, once
+the credential is accepted, `Vary: Accept-Encoding`. A client of protocol version 2026-07-28
 may open a `subscriptions/listen` stream: it gets one event at once and then
 stays open and silent, so a proxy that buffered the answer would hold that event
 until the client gives up waiting (`TestMCPAnswersAreNotHeldByAProxy`). No
 keep-alive is sent on the stream, so an edge with an idle timeout ends it.
+
+`GET /api/v1/admin/mcp/reach` (`admin:hmac_key:manage`; the console's API keys
+page, "MCP endpoint") checks whether `/mcp` is usable from outside. The API asks
+its own public URL (`PROXCLOUD_SELF_API_BASE_URL`) as a client does, so every
+request passes the edge in front of it, and answers `{ok, checks}` with one row
+`{id, status, message}` (`ok`, `warn` or `fail`) per request: `resource-metadata`
+(the RFC 9728 document and the identity provider it names), one row per
+metadata URL of that identity provider (id = the URL; the four a discovering
+client tries; any answer passes, silence fails), `mcp-401` (`POST /mcp` without a
+credential answers `401` with the `resource_metadata` pointer) and `mcp-stream`
+(the time to the first byte of a `subscriptions/listen` stream, opened with the
+caller's own bearer token, which goes only to that URL; a hop that buffers the
+stream, or ends it before a byte, fails it). Each request waits at most 5 s; an answer slower than 1 s is a
+warning. A caller without a bearer token (a signed request) gets `mcp-stream` as
+a warning, not measured. No redirect is followed, and no key is tried. It runs
+from the API's network, not from the agent's machine (`TestMCPReach`,
+`TestMCPReachAnswers`, `TestMCPReachThroughTheAppRouter`).
 
 The tools `delete_server`, `delete_volume`, `delete_kubernetes_cluster`,
 `delete_database`, `delete_dns_zone` and `delete_sandbox` send `?type=` with their

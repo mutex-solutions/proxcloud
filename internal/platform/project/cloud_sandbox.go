@@ -286,6 +286,13 @@ func (h *Handler) sandboxCreate(w http.ResponseWriter, r *http.Request, u *user.
 	c := &e2bCaller{user: u, proj: proj, es: es, ss: ss}
 	if err := h.waitRuntimeCreateReady(ctx, c, saved, &spec); err != nil {
 		h.cleanupFailedStartup(ctx, c, saved)
+		// Every start that did not succeed answers 503 with its phase, also one whose sandbox went while it started
+		// (sandboxHTTPError: 404): the answer of the SDK-compatible create.
+		if startup := (*sandbox.StartupError)(nil); errors.As(err, &startup) {
+			slog.Error("sandbox: cluster error", "err", err)
+			httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, startup.Error())
+			return
+		}
 		h.sandboxFail(w, err)
 		return
 	}
@@ -380,12 +387,13 @@ func (h *Handler) createSandboxResource(ctx context.Context, proj *Project, es *
 // sandbox that ran keeps its row as DELETED with its end, which the charge bills up to and the next read archives;
 // one that never ran is archived at once.
 func (h *Handler) sandboxDelete(ctx context.Context, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource) error {
-	return h.sandboxDeleteAt(ctx, es, proj, cr, time.Time{})
+	return h.sandboxEnd(ctx, es, proj, cr, true)
 }
 
-// latestEnd is only the original server-generated lifetime of a failed cold create.
-// Cleanup still happens now; only its financial end is capped, never its physical delete.
-func (h *Handler) sandboxDeleteAt(ctx context.Context, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, latestEnd time.Time) error {
+// sandboxEnd deletes the sandbox and ends its row. read: read the sandbox first (refreshSandboxRow), so the row ends
+// with what the cluster knows. The cleanup of a failed start does not read: a pod that turned Ready after the start gave
+// up must not make its row billable (cleanupFailedStartup).
+func (h *Handler) sandboxEnd(ctx context.Context, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, read bool) error {
 	if h.sandboxFor == nil {
 		return fmt.Errorf("sandboxes are not configured")
 	}
@@ -397,21 +405,19 @@ func (h *Handler) sandboxDeleteAt(ctx context.Context, es *externalservice.Exter
 		return err
 	}
 	now := time.Now().UTC()
-	refreshSandboxRow(ctx, ss, proj.ID, cr, now)
+	if read {
+		refreshSandboxRow(ctx, ss, proj.ID, cr, now)
+	}
 	if err := ss.DeleteSandbox(ctx, proj.ID, cr.ExternalID); err != nil {
 		return err
 	}
-	end := now
-	if !latestEnd.IsZero() && latestEnd.Before(end) {
-		end = latestEnd
-	}
 	if rs, _ := cr.Data["runningSince"].(string); rs != "" {
-		cr.Data = sandbox.MarkDeleted(cr.Data, end)
+		cr.Data = sandbox.MarkDeleted(cr.Data, now)
 		cr.UpdatedAt = &now
 		_, err := h.cloud.Update(ctx, cr)
 		return err
 	}
-	return h.cloud.DeleteAndArchive(ctx, cr, end)
+	return h.cloud.DeleteAndArchive(ctx, cr, now)
 }
 
 // refreshSandboxRow reads the sandbox before its row ends, so billing sees RUNNING + runningSince and not the PENDING

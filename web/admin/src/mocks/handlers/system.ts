@@ -711,3 +711,33 @@ on("DELETE /admin/hmac-keys/:id", ({ params }) => {
   db.hmacKeys = db.hmacKeys.filter((k) => k.id !== params.id)
   return { data: { ok: true } }
 })
+
+// The MCP endpoint check (GET /admin/mcp/reach): an install where every request is answered.
+on("GET /admin/mcp/reach", () => ({
+  data: {
+    ok: true,
+    checks: [
+      { id: "resource-metadata", status: "ok", message: "200 in 12 ms; identity provider: https://id.example.com/realms/clients" },
+      { id: "https://id.example.com/.well-known/oauth-authorization-server/realms/clients", status: "ok", message: "404 in 28 ms" },
+      { id: "https://id.example.com/.well-known/oauth-authorization-server", status: "ok", message: "404 in 27 ms" },
+      { id: "https://id.example.com/.well-known/openid-configuration/realms/clients", status: "ok", message: "404 in 29 ms" },
+      { id: "https://id.example.com/realms/clients/.well-known/openid-configuration", status: "ok", message: "200 in 31 ms" },
+      { id: "mcp-401", status: "ok", message: "401 in 9 ms" },
+      { id: "mcp-stream", status: "ok", message: "first byte of the listen stream in 14 ms" },
+    ],
+  },
+}))
+
+// Providers for everybody in the customer realm (read only, pinned by the API).
+on("GET /admin/sso/platform", () => ({
+  data: {
+    warnings: ["Password registration is on and the realm has no mail server: an account registered with a password can never prove its address."],
+    providers: [
+      { alias: "google", kind: "google", name: "Google", state: "on", pinned: true, button: true, linkedAccounts: 12,
+        redirectUri: "https://id.example.com/realms/proxcloud/broker/google/endpoint", warnings: [] },
+      { alias: "microsoft", kind: "microsoft", name: "Microsoft", state: "off", pinned: true, button: false, linkedAccounts: 2,
+        redirectUri: "https://id.example.com/realms/proxcloud/broker/microsoft/endpoint",
+        warnings: ["Tenant common, not consumers: work and school accounts can sign in through it. ProxCloud does not change the tenant."] },
+    ],
+  },
+}))

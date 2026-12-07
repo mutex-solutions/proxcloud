@@ -3,8 +3,10 @@ package server
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -178,6 +180,99 @@ func TestMCPAnswersAreNotHeldByAProxy(t *testing.T) {
 	case <-listenReturned:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the listen handler did not return after the client left")
+	}
+}
+
+// TestMCPToolListIsCompressedNotTheStream asks the real app router on a real listener for the tool list with and
+// without gzip. A client that accepts gzip gets the same JSON in under a quarter of the bytes; one that does not, or
+// refuses gzip with q=0, gets it as before. The subscriptions/listen stream is never compressed: its first event would
+// wait in the compressor, and the client would wait out its connect limit.
+func TestMCPToolListIsCompressedNotTheStream(t *testing.T) {
+	adminPK, adminSK := "pk"+strings.Repeat("c", 32), "sk"+strings.Repeat("d", 40)
+	hmacKeys := func(_ context.Context, id string) (string, bool) { return adminSK, id == adminPK }
+	authn := auth.New(slog.Default())
+	authn.SetHmacLookup(hmacKeys)
+	srv := httptest.NewServer(appRouter(authn, mcp.New(slog.Default(), hmacKeys, "", "", "https://api.example.com")))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// An Accept-Encoding set by hand turns off the transport's own gzip handling: the body is read as it was sent.
+	post := func(encoding, protocol, method, params string) *http.Response {
+		t.Helper()
+		body := `{"jsonrpc":"2.0","id":1,"method":"` + method + `","params":` + params + `}`
+		req, _ := http.NewRequestWithContext(ctx, "POST", srv.URL+"/mcp", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Accept-Encoding", encoding)
+		req.Header.Set("Mcp-Protocol-Version", protocol)
+		req.Header.Set("Mcp-Method", method)
+		req.Header.Set("Authorization", "Bearer "+adminPK+"."+adminSK)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("POST /mcp %s: %v", method, err)
+		}
+		t.Cleanup(func() { res.Body.Close() })
+		if res.StatusCode != 200 || !slices.Contains(res.Header.Values("Vary"), "Accept-Encoding") {
+			t.Errorf("%s with %q: status %d, Vary %q", method, encoding, res.StatusCode, res.Header.Values("Vary"))
+		}
+		return res
+	}
+	read := func(r io.Reader) []byte {
+		t.Helper()
+		b, err := io.ReadAll(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	const meta = `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",` +
+		`"io.modelcontextprotocol/clientInfo":{"name":"t","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}`
+	for _, c := range []struct{ protocol, params string }{{"2025-06-18", `{}`}, {"2026-07-28", `{` + meta + `}`}} {
+		plain := post("identity", c.protocol, "tools/list", c.params)
+		want := read(plain.Body)
+		var answer struct {
+			Result struct{ Tools []json.RawMessage }
+		}
+		if err := json.Unmarshal(want, &answer); err != nil || len(answer.Result.Tools) < 100 ||
+			plain.Header.Get("Content-Encoding") != "" {
+			t.Fatalf("%s without gzip: Content-Encoding %q, %d tools, %v", c.protocol, plain.Header.Get("Content-Encoding"),
+				len(answer.Result.Tools), err)
+		}
+		for _, enc := range []string{"gzip;q=0, identity", "gzip;Q=0"} {
+			refused := post(enc, c.protocol, "tools/list", c.params)
+			if ce := refused.Header.Get("Content-Encoding"); ce != "" || !bytes.Equal(read(refused.Body), want) {
+				t.Errorf("%s with %q: Content-Encoding %q or another body", c.protocol, enc, ce)
+			}
+		}
+
+		res := post("br, gzip", c.protocol, "tools/list", c.params)
+		if ce, ct := res.Header.Get("Content-Encoding"), res.Header.Get("Content-Type"); ce != "gzip" || ct != "application/json" {
+			t.Errorf("%s with gzip: Content-Encoding %q, Content-Type %q, want gzip, application/json", c.protocol, ce, ct)
+			continue
+		}
+		zipped := read(res.Body)
+		zr, err := gzip.NewReader(bytes.NewReader(zipped))
+		if err != nil {
+			t.Fatalf("%s: %v", c.protocol, err)
+		}
+		if got := read(zr); !bytes.Equal(got, want) {
+			t.Errorf("%s: the gzip body is not the plain answer (%d bytes, want %d)", c.protocol, len(got), len(want))
+		}
+		if len(zipped)*4 > len(want) {
+			t.Errorf("%s: %d bytes compressed of %d", c.protocol, len(zipped), len(want))
+		}
+		t.Logf("%s tools/list: %d tools, %d bytes, %d with gzip", c.protocol, len(answer.Result.Tools), len(want), len(zipped))
+	}
+
+	res := post("gzip", "2026-07-28", "subscriptions/listen", `{`+meta+`,"notifications":{"toolsListChanged":true}}`)
+	if ct, ce := res.Header.Get("Content-Type"), res.Header.Get("Content-Encoding"); ct != "text/event-stream" || ce != "" {
+		t.Fatalf("subscriptions/listen with gzip: Content-Type %q, Content-Encoding %q", ct, ce)
+	}
+	// The read ends with the request's 10 s when the event waits in a compressor or a buffer.
+	event, err := bufio.NewReader(res.Body).ReadString('}')
+	if err != nil || !strings.Contains(event, "notifications/subscriptions/acknowledged") {
+		t.Fatalf("first event of the listen stream: %q, %v", event, err)
 	}
 }
 

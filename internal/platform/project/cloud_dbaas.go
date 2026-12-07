@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -552,16 +553,33 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 		return true
 
 	case "SET_PARAMETERS":
-		// The WHOLE desired set: a parameter dropped here returns to the engine default.
-		raw, _ := data["parameters"].(map[string]any)
+		// The WHOLE desired set: a parameter dropped here returns to the engine default. A request
+		// without the set is refused rather than read as "clear everything"; {} clears.
+		raw, ok := data["parameters"].(map[string]any)
+		if !ok {
+			h.fail(w, httpx.BadRequest("parameters must be an object holding the whole set ({} clears every setting)"))
+			return true
+		}
+		kinds := map[string]string{}
+		for _, p := range dbaas.ParamsFor(engine) {
+			kinds[p.Name] = p.Kind
+		}
 		params := make(map[string]string, len(raw))
 		for k, v := range raw {
-			s, ok := v.(string)
-			if !ok {
-				h.fail(w, httpx.BadRequest(fmt.Sprintf("parameter %q must be a string", k)))
+			switch x := v.(type) {
+			case string:
+				params[k] = strings.TrimSpace(x)
+			case float64:
+				// A JSON number for a numeric setting, checked below as its shortest decimal text.
+				if kind, offered := kinds[k]; offered && kind != "int" && kind != "float" && kind != "duration" {
+					h.fail(w, httpx.BadRequest(fmt.Sprintf("parameter %q must be a string", k)))
+					return true
+				}
+				params[k] = strconv.FormatFloat(x, 'f', -1, 64)
+			default:
+				h.fail(w, httpx.BadRequest(fmt.Sprintf("parameter %q must be a string, or a number for a numeric setting", k)))
 				return true
 			}
-			params[k] = strings.TrimSpace(s)
 		}
 		if err := dbaas.ValidateParameters(engine, params); err != nil {
 			h.fail(w, httpx.BadRequest(err.Error()))

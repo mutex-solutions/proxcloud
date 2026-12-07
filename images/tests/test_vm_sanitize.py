@@ -182,6 +182,26 @@ class SanitizeTests(unittest.TestCase):
             with self.assertRaises(ValueError): s.layout(g, "ubuntu-2604")
             self.assertEqual(g.calls, [])
         with self.assertRaises(ValueError): s.layout(FakeGuestFS(), "kubernetes")
+        # Debian's cloud images (genericcloud, and the `generic` one of debian-13-desktop): one ext4 root, the BIOS
+        # boot partition and the ESP, no separate /boot. The desktop slug is checked as Debian 13 with user `debian`.
+        g = FakeGuestFS("debian-13-desktop")
+        g.mounts, g.filesystems = {"/": "/dev/sda1", "/boot/efi": "/dev/sda15"}, {
+            "/dev/sda1": "ext4", "/dev/sda14": "unknown", "/dev/sda15": "vfat"}
+        self.assertEqual(s.layout(g, "debian-13-desktop"), (g.mounts, "debian"))
+        self.assertEqual(s.OS["debian-13-desktop"], s.OS["debian-13"])
+        # CachyOS mounts its ESP at /boot (vfat): not a layout this sanitizer knows, so it is no export choice.
+        g = FakeGuestFS("debian-13")
+        g.mounts, g.filesystems = {"/": "/dev/sda3", "/boot": "/dev/sda2"}, {
+            "/dev/sda1": "unknown", "/dev/sda2": "vfat", "/dev/sda3": "ext4"}
+        g.inspect_os = lambda: ["/dev/sda3"]
+        g.filesystems["/dev/sda2"] = "ext4"
+        self.assertEqual(s.layout(g, "debian-13")[0], g.mounts)  # The same shape with an ext4 /boot passes ...
+        g.filesystems["/dev/sda2"] = "vfat"
+        for distro in ("archlinux", "debian"):  # ... the ESP as /boot does not, whatever the distribution says.
+            with self.subTest(cachyos_layout=distro), self.assertRaises(ValueError):
+                g.distro = distro
+                s.layout(g, "debian-13")
+        self.assertNotIn("cachyos", s.OS)
 
     def test_journal_removal_zero_every_filesystem_then_restore_order(self):
         g = FakeGuestFS()

@@ -17,8 +17,8 @@ import (
 )
 
 // KCAdmin talks to the Keycloak Admin API of the customer realm with the proxcloud-idp-admin
-// service account. Its roles are confined to identity providers and users; it cannot edit clients,
-// flows or realm settings. The operator console's Create user uses it too.
+// service account. Its roles are confined to identity providers and users, plus view-realm; it
+// cannot edit clients, flows or realm settings. The operator console's Create user uses it too.
 type KCAdmin struct {
 	base, realm, clientID, secret string
 	http                          *http.Client
@@ -152,6 +152,35 @@ func (k *KCAdmin) GetIdP(ctx context.Context, alias string) (map[string]any, boo
 	return out, found, err
 }
 
+// ListIdPs returns every instance of the realm, full representations.
+func (k *KCAdmin) ListIdPs(ctx context.Context) ([]map[string]any, error) {
+	var out []map[string]any
+	_, err := k.callJSON(ctx, http.MethodGet, "/identity-provider/instances?briefRepresentation=false&max=1000", nil, &out)
+	return out, err
+}
+
+// Realm returns the realm's settings. Without view-realm Keycloak answers a few keys only.
+func (k *KCAdmin) Realm(ctx context.Context) (map[string]any, error) {
+	var out map[string]any
+	_, err := k.callJSON(ctx, http.MethodGet, "", nil, &out)
+	return out, err
+}
+
+// FlowAliases returns the aliases of the realm's top-level authentication flows (needs view-realm).
+func (k *KCAdmin) FlowAliases(ctx context.Context) (map[string]bool, error) {
+	var flows []struct {
+		Alias string `json:"alias"`
+	}
+	if _, err := k.callJSON(ctx, http.MethodGet, "/authentication/flows", nil, &flows); err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for _, f := range flows {
+		out[f.Alias] = true
+	}
+	return out, nil
+}
+
 // CreateIdP creates an instance.
 func (k *KCAdmin) CreateIdP(ctx context.Context, rep map[string]any) error {
 	_, err := k.callJSON(ctx, http.MethodPost, "/identity-provider/instances", rep, nil)
@@ -210,11 +239,24 @@ type KCUser struct {
 	Email string `json:"email"`
 }
 
-// UsersOfIdP lists the Keycloak users linked to an IdP.
+// usersPage is the page size of UsersOfIdP.
+const usersPage = 1000
+
+// UsersOfIdP lists every Keycloak user linked to an IdP, page by page (Keycloak sorts them by username).
+// ponytail: holds them all in memory; a callback per page when a provider links millions.
 func (k *KCAdmin) UsersOfIdP(ctx context.Context, alias string) ([]KCUser, error) {
 	var out []KCUser
-	_, err := k.callJSON(ctx, http.MethodGet, "/users?idpAlias="+url.QueryEscape(alias)+"&briefRepresentation=true&max=1000", nil, &out)
-	return out, err
+	for {
+		var page []KCUser
+		path := fmt.Sprintf("/users?idpAlias=%s&briefRepresentation=true&first=%d&max=%d", url.QueryEscape(alias), len(out), usersPage)
+		if _, err := k.callJSON(ctx, http.MethodGet, path, nil, &page); err != nil {
+			return nil, err
+		}
+		out = append(out, page...)
+		if len(page) < usersPage {
+			return out, nil
+		}
+	}
 }
 
 // IsDisposable reports whether a user has exactly this one IdP link and no credential, meaning the

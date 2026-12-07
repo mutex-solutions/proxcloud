@@ -33,8 +33,9 @@ import (
 type Param struct {
 	Name string
 	// Kind says how the value is read and checked: int | float | bytes | duration | enum | bool | string.
-	// Every value is sent as a string, also for a numeric kind ("1.1", never the JSON number 1.1); a client may
-	// use the kind to type its input.
+	// A value is a string; SET_PARAMETERS also takes a JSON number for int, float and duration, read by its value.
+	// A number string is a plain decimal (no leading zero, exponent, sign "+", underscore or NaN), and an int or a
+	// duration a whole one.
 	Kind string
 	// Min/Max bound numeric kinds ("" = unbounded). Bytes accept a unit suffix.
 	Min, Max string
@@ -62,6 +63,19 @@ func ParamsFor(engine string) []Param { return engineParams[engine] }
 // paramValueRE rejects anything that could break out of a config file line: newlines, quotes,
 // backslashes and the comment characters of both INI and postgres conf.
 var paramValueRE = regexp.MustCompile(`^[A-Za-z0-9_.:,%/+-]{1,128}$`)
+
+// decimalRE is the one number form every engine reads alike. strconv.ParseFloat alone also takes
+// NaN, Inf, 1_0 (as 10), hex, exponents and 1e-400 (as 0), and a leading zero (postgres reads
+// 010 as octal 8 and refuses 0999): an operator refuses some of them and reads others as another
+// number.
+var decimalRE = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?$`)
+
+func parseDecimal(s string) (float64, error) {
+	if !decimalRE.MatchString(s) {
+		return 0, fmt.Errorf("%q is not a decimal number", s)
+	}
+	return strconv.ParseFloat(s, 64)
+}
 
 // ValidateParameters checks a whole desired parameter set against the engine's allowlist.
 // Fail here rather than at the operator: on CNPG a rejected Cluster blocks every later change
@@ -94,9 +108,12 @@ func ValidateParameters(engine string, params map[string]string) error {
 				return fmt.Errorf("parameters: %q must be a boolean", name)
 			}
 		case "int", "float", "duration":
-			n, err := strconv.ParseFloat(v, 64)
+			n, err := parseDecimal(v)
 			if err != nil {
 				return fmt.Errorf("parameters: %q must be a number", name)
+			}
+			if p.Kind != "float" && strings.Contains(v, ".") {
+				return fmt.Errorf("parameters: %q must be a whole number", name)
 			}
 			if err := inRange(name, n, p.Min, p.Max); err != nil {
 				return err
@@ -162,7 +179,7 @@ func parseBytes(v string) (float64, error) {
 			break
 		}
 	}
-	n, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	n, err := parseDecimal(strings.TrimSpace(s))
 	return n * mult, err
 }
 

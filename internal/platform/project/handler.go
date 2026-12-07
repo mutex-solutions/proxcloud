@@ -138,10 +138,12 @@ type Handler struct {
 	fnKeys               *textcrypt.BlobKeys
 	// fnScheduler: the job scheduler runs (SetFunctionScheduler; false = no function usage starts). fnBillingExternal:
 	// billing is the external provider (SetFunctionBillingExternal; true = functions are offered nowhere). fnTokens are
-	// the providers' function wake tokens as last read (functionTokenServices).
+	// the providers' function wake tokens as last read (functionTokenServices). fnEgress is when each provider's
+	// cluster last refused a function's egress policy with 403 (egressMayWrite).
 	fnScheduler       bool
 	fnBillingExternal bool
 	fnTokens          fnTokens
+	fnEgress          fnEgress
 	// fnClock is the clock the reaper, the deploy sync, the proxy's activity route, the instance count's writer and
 	// the deletes decide on (fnNow): nil = the wall clock. Tests set it to run the jobs on a timeline of their own.
 	fnClock func() time.Time

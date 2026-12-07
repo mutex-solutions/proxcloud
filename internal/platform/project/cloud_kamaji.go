@@ -230,7 +230,7 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.fail(w, err)
 			return true
 		}
-		if err := h.KamajiCheckNodeGroups(r.Context(), proj, compute, d, cr, groups); err != nil {
+		if err := h.KamajiCheckNodeGroups(r.Context(), proj, compute, d, ks, cr, groups); err != nil {
 			h.fail(w, err)
 			return true
 		}

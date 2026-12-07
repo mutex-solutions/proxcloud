@@ -75,6 +75,8 @@ KEPT_OFF = {
         "(github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))",
     # Runs for a pull request of this repository only: on a fork it is skipped, and the summary is on the run's page.
     ("security-scan.yml", "comment"): "github.event.pull_request.head.repo.full_name == github.repository",
+    # Runs for the daily schedule of main only (actions: write, no checkout): never for a pull request or in the queue.
+    ("security-scan.yml", "scan-release-line"): "github.event_name == 'schedule'",
     ("test.yml", "nightly-issue"): "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')",
     ("vm-export-tools.yml", "publish"): "github.event_name != 'pull_request'",
 }
