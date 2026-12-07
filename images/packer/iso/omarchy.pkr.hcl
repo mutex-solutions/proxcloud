@@ -27,6 +27,8 @@ variable "bridge" { type = string }
 variable "vlan" { type = number }
 variable "build_ip" { type = string }
 variable "build_mac" { type = string }
+variable "build_gateway" { type = string }
+variable "nameserver" { type = string }
 variable "ssh_private_key_file" { type = string }
 variable "ssh_public_key" { type = string }
 variable "build_password" {
@@ -111,11 +113,69 @@ source "proxmox-iso" "omarchy" {
         }]
       })
       "authorized_keys" = "${var.ssh_public_key}\n"
+      // The installed system knows DHCP only, and the installer reads no network answer. The live ISO's own
+      // cloud-init (Arch's releng profile) reads this drive as NoCloud: it gives the live system the build
+      // address, and its watcher puts a static NetworkManager profile, bound to the build MAC, into the target
+      // once the installer's "Installing Arch + Omarchy" phase is done. base-omarchy.sh deletes the profile.
+      "meta-data" = "instance-id: proxcloud-build-${var.vmid}\n"
+      "network-config" = jsonencode({
+        version = 2
+        ethernets = {
+          build = {
+            match       = { macaddress = lower(var.build_mac) }
+            addresses   = [var.build_ip]
+            routes      = [{ to = "default", via = var.build_gateway }]
+            nameservers = { addresses = [var.nameserver] }
+          }
+        }
+      })
+      "user-data" = format("#cloud-config\n%s", jsonencode({
+        users = []
+        write_files = [
+          {
+            path        = "/run/proxcloud/build.nmconnection"
+            permissions = "0600"
+            content     = <<-NM
+              [connection]
+              id=proxcloud-build
+              type=ethernet
+              autoconnect-priority=100
+
+              [ethernet]
+              mac-address=${var.build_mac}
+
+              [ipv4]
+              method=manual
+              address1=${var.build_ip},${var.build_gateway}
+              dns=${var.nameserver};
+
+              [ipv6]
+              method=disabled
+            NM
+          },
+          {
+            path        = "/run/proxcloud/target-net"
+            permissions = "0755"
+            content     = <<-SH
+              #!/bin/sh
+              i=0
+              while [ $i -lt 3600 ]; do
+                if python3 -c 'import json, sys; s = json.load(open("/run/omarchy-install/state.json")); sys.exit(not any(p.get("name") == "Installing Arch + Omarchy" and p.get("status") == "ok" for p in s.get("phases", [])))' 2>/dev/null && mountpoint -q /mnt; then
+                  exec install -D -m 0600 /run/proxcloud/build.nmconnection /mnt/etc/NetworkManager/system-connections/proxcloud-build.nmconnection
+                fi
+                i=$((i + 1))
+                sleep 1
+              done
+              exit 1
+            SH
+          },
+        ]
+        runcmd = [["systemd-run", "--unit=proxcloud-build-net", "/bin/sh", "/run/proxcloud/target-net"]]
+      }))
     }
   }
 
-  // The installed system configures its network by DHCP until cloud-init is in it: the build network must lease
-  // the build address to this MAC (images/README.md).
+  // The fixed MAC binds the build's static profile (cidata above) to this NIC, so no clone ever uses it.
   network_adapters {
     model       = "virtio"
     bridge      = var.bridge

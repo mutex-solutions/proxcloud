@@ -36,7 +36,7 @@ The native builder still only grows: a vendor disk larger than the size of its O
 
 20 GiB is the size of the templates built before 2026-11, so it is already on the sanitizer's allowlist and no export table changes. The three slugs added in 2026-12 are in no export table: they cannot be exported as public images.
 
-`omarchy` has 40 GiB, the disk of upstream's own unattended-install example. It is not built from a vendor image, so nothing is grown: Packer creates the disk at that size and the installer partitions all of it. 40 GiB is not on the sanitizer's allowlist and is not meant to be: no Omarchy image is exported. A server from this template needs a flavor with a disk of 40 GiB or more.
+`omarchy` has 40 GiB, the disk of upstream's own unattended-install example. It is not built from a vendor image, so nothing is grown: Packer creates the disk at that size and the installer partitions all of it. 40 GiB is not on the sanitizer's allowlist and is not meant to be: no Omarchy image is exported. A server from this template gets a root disk of at least 40 GiB, which the quota counts; it does not limit the flavor (a create with a 10 GiB flavor is accepted).
 
 `cachyos` keeps the 5 GiB default. Its image has 513 MiB of boot partitions, so the root filesystem is about 4.5 GiB; if its first build fails the 1 GiB admission, it gets 6 GiB as `ubuntu-2604` did.
 

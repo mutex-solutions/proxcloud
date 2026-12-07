@@ -259,9 +259,17 @@ class BuildTests(unittest.TestCase):
         self.assertFalse([e for e in pve.events if e[0] in ("smoke-start", "destroy", "DELETE")])
         self.assertFalse([e for e in pve.events if e[0] == "POST" and not e[1].endswith("/download-url")])
 
+    def test_iso_build_that_fails_its_smoke_test_keeps_the_iso_for_the_retry(self):
+        pve = FakePVE(fail_smoke=True)
+        with self.assertRaisesRegex(SystemExit, "smoke boot failed"):
+            self.run_iso_build(pve)
+        self.assertFalse(any(e[0] == "POST" and "pc-public" in e[2].get("tags", "") for e in pve.events))
+        self.assertEqual(pve.imports, ["import-store:iso/pc-omarchy-5d6288bc57f9.iso"])
+
     def test_iso_build_packer_environment_login_and_address(self):
-        """The installed system has only DHCP, so the NIC gets the one MAC the build network leases the build
-        address to; the login is made for one build and its key is gone when Packer returns."""
+        """The NIC gets a MAC made from the build address, which the build's static profile is bound to, and
+        the gateway and nameserver of that profile; the login is made for one build and its key is gone when
+        Packer returns."""
         self.assertEqual(build.build_mac("192.0.2.40/24"), "02:50:43:00:02:28")
         self.assertEqual(build.build_mac("10.20.30.249/24"), "02:50:43:14:1E:F9")
         a = arguments()
@@ -296,7 +304,7 @@ class BuildTests(unittest.TestCase):
             "proxmox_url": "https://pve.invalid/api2/json", "token_id": "fake", "token_secret": "fake", "node": "test-node",
             "vmid": "9200", "name": "pc-omarchy-202612040000", "tags": "proxcloud;pc-building;pc-img-omarchy;pc-v-202612040000",
             "storage": "disk-store", "bridge": "test-bridge", "vlan": "29", "build_ip": "192.0.2.40/24",
-            "iso_file": "iso-store:iso/pc-omarchy-5d6288bc57f9.iso", "iso_storage": "iso-store", "build_mac": "02:50:43:00:02:28",
+            "build_gateway": "192.0.2.1", "nameserver": "192.0.2.1", "iso_file": "iso-store:iso/pc-omarchy-5d6288bc57f9.iso", "iso_storage": "iso-store", "build_mac": "02:50:43:00:02:28",
             "ssh_public_key": "ssh-ed25519 AAAA proxcloud-build", "build_password_hash": "$6$salt$hash"})
         # Every variable the template declares is one build.py passes, and the other way round.
         template = (ROOT / "images/packer/iso/omarchy.pkr.hcl").read_text()
@@ -323,8 +331,17 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(len(re.findall(r"(?m)^    unmount +=", template)), 2)
         self.assertEqual(len(re.findall(r"(?m)^    unmount += true$", template)), 2)
         self.assertNotRegex(template, r"iso_url|iso_download_pve|http_directory|https?://")
-        # The installer's three files, and no fixed credential: the hash and the key are this build's.
-        self.assertEqual(re.findall(r'(?m)^      "([a-z_.]+)"\s+=', template), ["user_configuration.json", "user_credentials.json", "authorized_keys"])
+        # The installer's three files, then the live ISO's own cloud-init seed (no DHCP on the build network: the
+        # installed system gets a static profile for the build address, bound to the build MAC), and no fixed
+        # credential: the hash and the key are this build's.
+        self.assertEqual(re.findall(r'(?m)^      "([a-z_.-]+)"\s+=', template),
+                         ["user_configuration.json", "user_credentials.json", "authorized_keys", "meta-data", "network-config", "user-data"])
+        for line in ('match = { macaddress = lower(var.build_mac) }', 'addresses = [var.build_ip]',
+                     'routes = [{ to = "default", via = var.build_gateway }]', 'mac-address=${var.build_mac}',
+                     'address1=${var.build_ip},${var.build_gateway}', 'users = []',
+                     'exec install -D -m 0600 /run/proxcloud/build.nmconnection /mnt/etc/NetworkManager/system-connections/proxcloud-build.nmconnection'):
+            self.assertIn(line, settings)
+        self.assertIn('p.get("name") == "Installing Arch + Omarchy" and p.get("status") == "ok"', template)
         self.assertNotRegex(template, r"(?i)(password|key)\s*=\s*\"[^$\"]")
         # The password is used by the first script alone, which locks it; the rest runs as on every other template.
         blocks = re.findall(r'(?s)provisioner "shell" \{\n    execute_command = "(.*?)"\n    scripts         = \[(.*?)\]\n  \}', template)
@@ -333,6 +350,7 @@ class BuildTests(unittest.TestCase):
             ("sudo -n sh -eu {{ .Path }}", '"${path.root}/../scripts/desktop-check.sh", "${path.root}/../scripts/cleanup.sh"')])
         base = (ROOT / "images/packer/scripts/base-omarchy.sh").read_text()
         self.assertTrue(base.endswith("passwd -l omarchy\npasswd -l root\n"))
+        self.assertIn("\nrm -f /etc/NetworkManager/system-connections/proxcloud-build.nmconnection\n", base)
         self.assertIn("snapper -c root delete --sync", base)
         self.assertIn("systemctl enable proxcloud-pacman-keyring.service\n", base)
         # `qemu_agent = false` above makes Packer's "Stopping VM" the ACPI power key, and Omarchy ships

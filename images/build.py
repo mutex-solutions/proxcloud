@@ -320,9 +320,9 @@ def prune_candidates(vms, os_slug, node, keep):
 
 
 def build_mac(build_ip):
-    """The MAC of an ISO build's NIC. The installed system has only DHCP until cloud-init is in it, so the DHCP
-    server of the build network must lease --build-ip to this MAC (a reservation). Locally administered, and made
-    from the address, so two build targets on one network never share it: 02:50:43 + its last three bytes."""
+    """The MAC of an ISO build's NIC. The installer gives the installed system a static profile for --build-ip
+    bound to this MAC (packer/iso), so no clone ever uses it. Locally administered, and made from the address, so
+    two build targets on one network never share it: 02:50:43 + its last three bytes."""
     return "02:50:43:%02X:%02X:%02X" % tuple(ipaddress.ip_interface(build_ip).ip.packed[-3:])
 
 
@@ -354,6 +354,8 @@ def packer(a, base_vmid, vmid, name, version, iso=None):
         PKR_VAR_bridge=a.bridge,
         PKR_VAR_vlan=str(a.vlan),
         PKR_VAR_build_ip=a.build_ip,
+        PKR_VAR_build_gateway=a.build_gateway,
+        PKR_VAR_nameserver=a.nameserver or a.build_gateway,
     )
 
     def run(directory, variables, *options):
@@ -368,8 +370,7 @@ def packer(a, base_vmid, vmid, name, version, iso=None):
                                              PKR_VAR_build_mac=build_mac(a.build_ip), **iso_login(private)),
                 "-only", "proxmox-iso." + a.os)
     else:
-        run(d, dict(env, PKR_VAR_base_vmid=str(base_vmid), PKR_VAR_build_gateway=a.build_gateway,
-                    PKR_VAR_nameserver=a.nameserver or a.build_gateway), "-force", "-var-file", "os/%s.pkrvars.hcl" % a.os)
+        run(d, dict(env, PKR_VAR_base_vmid=str(base_vmid)), "-force", "-var-file", "os/%s.pkrvars.hcl" % a.os)
 
 
 def smoke_test(pve, a, vmid, name):
@@ -430,8 +431,6 @@ def cmd_build(pve, a, img):
         iso = ensure_cloud_image(pve, a, img)
         vmid = next_vmid(pve, pve.vms())
         packer(a, None, vmid, name, version, iso)
-        # Gigabytes only the next build would use. A failed build keeps the ISO for its retry.
-        pve.call("DELETE", "/nodes/%s/storage/%s/content/%s" % (a.node, iso.split(":")[0], urllib.parse.quote(iso, safe="")))
     else:
         base = create_base(pve, a, img, base_name)
         vmid = next_vmid(pve, pve.vms(), base + 1)
@@ -458,6 +457,9 @@ def cmd_build(pve, a, img):
         "POST", "/nodes/%s/qemu/%s/config" % (a.node, vmid),
         tags="proxcloud;pc-public;pc-img-%s;pc-v-%s" % (a.os, version),
     ))
+    if img.get("iso"):
+        # Gigabytes only the next build would use. A build that fails before this line keeps the ISO for its retry.
+        pve.call("DELETE", "/nodes/%s/storage/%s/content/%s" % (a.node, iso.split(":")[0], urllib.parse.quote(iso, safe="")))
     # Safe: customer VMs are full clones, nothing references an old template.
     pruned = prune_candidates(pve.vms(), a.os, a.node, a.keep)
     for vm in pruned:

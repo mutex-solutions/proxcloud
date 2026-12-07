@@ -67,6 +67,10 @@ fi
 # A rolling distribution: record the kernels and the package count this build took.
 ls /usr/lib/modules
 pacman -Q | wc -l
+# The build's static address (the cidata user-data in packer/iso): bound to the build MAC, so no clone would
+# use it, but it is this build's and not a server's. NetworkManager keeps the active connection until poweroff.
+# The installer's read-only factory snapshot, made before the first boot, still holds a copy.
+rm -f /etc/NetworkManager/system-connections/proxcloud-build.nmconnection
 # Last, because the sudo that runs this script used the password: the installer's accounts carry this build's
 # random password. Lock both. The user gets the sudo without a password that the default user of a cloud image
 # has (a server reached with an SSH key alone has no password to give sudo), so the scripts after this one run
