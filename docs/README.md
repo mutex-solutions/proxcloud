@@ -10,6 +10,8 @@ selling, billing, and operating Proxmox VE private-cloud capacity (a Go backend,
 
 ## Current status and operations
 
+- [Security model](security-model.md) — project access, network isolation, quotas and sandbox placement.
+- [Billing accuracy](billing-accuracy.md) — how idle resources, failed starts and outages affect bills.
 - [release-readiness.md](release-readiness.md) — current preview/support boundaries,
   evidence versus unverified paths, and the checklist before first publication.
 - [ci-release.md](ci-release.md) — exact workflow triggers, runner/security model,

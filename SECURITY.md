@@ -1,5 +1,8 @@
 # Security Policy
 
+For deployment guidance, see the [security model](docs/security-model.md): tenant isolation,
+Proxmox firewall requirements and sandbox placement.
+
 ## Reporting a vulnerability
 
 Use [GitHub Issues](https://github.com/mutex-solutions/proxcloud/issues/new/choose)
