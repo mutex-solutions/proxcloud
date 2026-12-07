@@ -1034,7 +1034,7 @@ sequenceDiagram
   SPA->>KC: authorize with kc_idp_hint, login_hint
   KC->>IDP: OIDC or SAML brokering
   IDP-->>KC: assertion with email and groups
-  KC->>KC: stock first-broker-login, no silent account linking
+  KC->>KC: proxcloud first login (stock flow until the realm has it), no silent account linking
   KC-->>SPA: tokens with idp, idp_groups, email_verified, scope proxcloud-sso
   SPA->>API: POST /user
   API->>API: guard: IdP active, verified email in its org's domains, account not bound elsewhere

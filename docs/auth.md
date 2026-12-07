@@ -374,7 +374,11 @@ Whether the address counts as verified comes from the token's `email_verified`
 alone, never from the provider's name. The realm job (`files/keycloak-sso.json`) adds
 two flows for these providers: `proxcloud first login` links an address that already
 has an account only after a sign-in to that account (no automatic link, no mail link,
-no profile page), and `proxcloud post login` asks for the account's one-time code. It
+no profile page), and `proxcloud post login` asks for the account's one-time code.
+Organizations' providers get `proxcloud first login` too (`orgFirstLogin` in
+`service.go`): on every save, and in the reconcile for an instance made before the
+realm had it. Without the flow they get Keycloak's stock `first broker login`, logged;
+the reconcile never moves one back. Their Trust Email stays the organization's. It
 also keeps the address fixed (username editing off, **Update Email** disabled) and gives
 the service account `view-realm`, read only.
 

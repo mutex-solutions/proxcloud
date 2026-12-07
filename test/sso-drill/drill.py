@@ -638,10 +638,15 @@ def org_rules():
 
     hops, end = sign_in(Browser(), sso["alias"], [{"sub": "o-oscar", "email": squat, "email_verified": True, "name": "Oscar"}], watch)
     mail = [t for t in pages + [end.get("text", "")] if "email" in t.lower() and ("sent" in t.lower() or "verify" in t.lower())]
-    check("a squatted address and the organization's first sign-in: no link by mail, only the squatter's password",
-          end["end"] == "page" and end["text"].count("Password") and not mail and ADMIN_API.links(squatter) == []
+    # The stock flow would first show "Account already exists" with Review profile and Add to existing account.
+    confirm = [t for t in pages if "already exists" in t.lower() or "review profile" in t.lower()]
+    flow = ADMIN_API.idp(sso["alias"]).get("firstBrokerLoginFlowAlias")
+    check("a squatted address and the organization's first sign-in (product flow): no link by mail, no confirm page, "
+          "only the squatter's password",
+          flow == FIRST and end["end"] == "page" and "link your account" in end["text"] and end["text"].count("Password")
+          and not mail and not confirm and ADMIN_API.links(squatter) == []
           and not ADMIN_API.linked(sso["alias"], "o-oscar") and not ADMIN_API.call("GET", "")["smtpServer"],
-          "pages %s, end %r, links %s" % (pages, end.get("text", "")[:80], ADMIN_API.links(squatter)))
+          "flow %r, pages %s, end %r, links %s" % (flow, pages, end.get("text", "")[:80], ADMIN_API.links(squatter)))
 
 
 def verify_email_rule():
