@@ -25,3 +25,11 @@ test("the MCP endpoint check shows the rows of the API's answer", async ({ page 
   await expect(rows.nth(2)).toContainText("Failed")
   await expect(page.getByRole("button", { name: "Check again" })).toBeVisible()
 })
+
+// The mock app answers the check itself: without its handler the card would show an empty answer as a failure.
+test("the mock app's MCP endpoint check passes with its seven rows", async ({ page }) => {
+  await page.goto("/system/hmac-keys")
+  await page.getByRole("button", { name: "Check", exact: true }).click()
+  await expect(page.getByRole("status")).toHaveText("No check failed.")
+  await expect(page.getByRole("list", { name: "Connection checks" }).getByRole("listitem")).toHaveCount(7)
+})

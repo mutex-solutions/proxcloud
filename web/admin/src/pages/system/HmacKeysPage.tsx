@@ -72,9 +72,9 @@ function MCPReachCard() {
           </Button>
         </div>
         <CardDescription>
-          Whether an agent can use /mcp with these keys: the API asks its own public URL, as a client does, for the
-          sign-in metadata, the identity provider, the 401 without a key and the first byte of the notification
-          stream. It runs from the API's network, not from the agent's machine. Takes up to 10 s.
+          Whether /mcp answers from outside: the API asks its own public URL, as a client does, for the sign-in
+          metadata, the identity provider, the 401 without a key and the first byte of the notification stream. It
+          tries no key, and it runs from the API's network, not from the agent's machine. Takes up to 10 s.
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-3">
