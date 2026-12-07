@@ -1202,7 +1202,13 @@ func (h *Handler) lbControllerSecret(ctx context.Context, cred lbgw.Credential) 
 // on a cluster that has one: a new credential (the old one stops at once) and the portal's image, the mode unchanged.
 // Refused, naming the gate, for sharedWorkers or a site that cannot serve.
 func (h *Handler) EnableClusterLB(ctx context.Context, es *externalservice.ExternalService, ks *kamaji.Service, clusterID string) (any, error) {
-	ctx = context.WithoutCancel(ctx)
+	// Under the cluster's lock from the start: the new credential stops the old one at once, so a busy cluster must
+	// refuse the action (409) before the mint, not after it.
+	ctx, release, err := ks.HoldApp(context.WithoutCancel(ctx), clusterID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	cfg := ks.Config()
 	info, err := ks.ClusterNetwork(ctx, clusterID)
 	if err != nil {

@@ -3,13 +3,13 @@
 ProxCloud delegates every sign-in to OpenID Connect and runs one customer realm in Keycloak. There are two kinds of SSO on top of that:
 
 - **Per-organization SSO.** An organization connects its own identity provider (Microsoft Entra ID, Okta, Google Workspace, any OIDC or SAML provider) from the console, without involving you. This page covers enabling it and what it guarantees.
-- **Platform-wide extras.** Social logins or a directory for everybody, added by you as realm configuration.
+- **Platform-wide extras.** Social logins or a directory for everybody, added by you as realm configuration. See [Sign-in providers for everybody](#sign-in-providers-for-everybody).
 
 ProxCloud manages each project's Proxmox VE resources with its own API token, so customers never need Proxmox accounts and nothing has to be federated toward the Proxmox clusters. The identity model itself is covered in [How Identity Works](/docs/concepts/identity).
 
-## The two issuer slots
+## The issuer slots
 
-The chart gives you two issuer slots:
+The chart gives you three issuer slots, for two realms:
 
 ```yaml
 auth:
@@ -42,10 +42,16 @@ The installer turns this on and generates the secret.
 `keycloakConfigCli` adds these to the customer realm, from `files/keycloak-sso.json` in the chart. Apply the same file yourself if you run Keycloak separately:
 
 - the client scope `proxcloud-sso`, which puts `idp` and `idp_groups` in tokens;
-- the confidential client `proxcloud-idp-admin` with a service account, limited to `manage-identity-providers`, `view-identity-providers`, `query-users`, `view-users` and `manage-users`, plus the `kc-admin-api` scope Keycloak 26.8 requires for Admin API tokens;
-- the read-only user attribute `idp_groups`.
+- the confidential client `proxcloud-idp-admin` with a service account, limited to `manage-identity-providers`, `view-identity-providers`, `query-users`, `view-users`, `manage-users` and `view-realm` (read only: it reads the sign-in flows and whether "Verify email" is on), plus the `kc-admin-api` scope Keycloak 26.8 requires for Admin API tokens;
+- the read-only user attribute `idp_groups`;
+- the sign-in flows `proxcloud first login` and `proxcloud post login` ([Sign-in providers for everybody](#sign-in-providers-for-everybody));
+- a fixed address: username editing off and the **Update Email** required action disabled, so a person cannot change the address of their account in Keycloak;
+- first and last name optional, so a provider that sends no name shows no Keycloak page;
+- `manage-account-links` taken out of the account role `manage-account`.
 
-Pin Keycloak to 26.8.0 or newer, which fixes CVE-2026-14781, CVE-2026-12388 and CVE-2026-19608 in identity brokering.
+The file sets no mail server and names no identity provider.
+
+Pin Keycloak to 26.8.0 or newer, which fixes CVE-2026-14781, CVE-2026-12388 and CVE-2026-19608 in identity brokering. The chart's bundled Keycloak follows the keycloakx subchart default (26.6.2) unless you set `keycloakx.image.tag: "26.8.2"`, as `values-quickstart.yaml` and the installer do.
 
 The domains of `api.selfUrls` are always reserved. `PROXCLOUD_SSO_ALLOW_INTERNAL_IDP` (`auth.sso.allowInternalIdp`) lets a provider live on `http` and on private addresses; it is for development only.
 
@@ -80,14 +86,14 @@ Enforced in the API on every request, not only at login:
 
 - **A domain has one owner.** A domain counts only after the DNS TXT check, and a unique index keeps it to one organization. A pending claim blocks nobody, so a domain cannot be squatted. Reserved domains can never be claimed.
 - **A provider speaks only for its own domains.** A token from an organization's provider with an email outside that organization's verified domains is refused and creates no ProxCloud user, so nobody can invite the fake person by email.
-- **Accounts do not change hands.** A person stays bound to the provider that first provisioned them. Keycloak's first-broker-login flow never links an existing account without a password or an email round trip, and a provider linked to an account anyway cannot use it. A local account can be claimed only by the provider that owns the domain of its existing address.
+- **Accounts do not change hands.** An organization's provider binds the person it first provisioned: that person stays with it. Keycloak's first-broker-login flow never links an existing account without a password or an email round trip, and an organization's provider linked to an account anyway cannot use it. A local account can be claimed only by the provider that owns the domain of its existing address. A provider you add for everybody binds nothing and is judged by the rules under "Sign-in providers for everybody".
 - **SSO never creates an admin.** It cannot grant OWNER, ADMIN or a role that can manage members or roles. This is checked when the mapping is saved and again when it is used, and an existing membership is never changed.
 - **Provider metadata stays outside your network, at the time it is saved.** ProxCloud fetches discovery documents and metadata itself, refusing private addresses, and rejects a document that points at them. Keycloak then calls those URLs at every login, out of ProxCloud's reach, and a tenant controls their DNS: a name that resolved to a public address when saved can resolve to an internal one later. Only your network can close that, so **restrict Keycloak's egress**, see below.
 - **Secrets stay encrypted.** The client secret is write-only and stored with `textcrypt`. SSO refuses to save one if no encryption key is configured.
 
 Every configuration change, automatic provisioning, refused login and break-glass use goes to the audit log.
 
-An email a provider asserts for a foreign domain still creates a Keycloak account during the broker login, because Keycloak runs before ProxCloud sees the token. ProxCloud removes such accounts every 5 minutes when they hold nothing else. Until then the address's real owner sees "account already exists".
+An email a provider asserts for a foreign domain still creates a Keycloak account during the broker login, because Keycloak runs before ProxCloud sees the token. The same holds for an account a [provider for everybody](#sign-in-providers-for-everybody) makes for an address in the verified domain of an organization that enforces SSO: that person can only come in through the organization's provider. ProxCloud removes both kinds of account every 5 minutes when they hold nothing else: no ProxCloud user, no password or other credential, no second linked provider. Until then the address's real owner sees "account already exists".
 
 ### Required: Keycloak egress policy
 
@@ -103,7 +109,12 @@ With enforcement on, everyone with a verified-domain address and everyone whose 
 
 Enforcement does not reach a member whose email is outside the verified domains and who never signed in through the provider: an organization adds members by email without their consent, so it cannot decide how a person it merely added signs in elsewhere. Such a member keeps their password and tokens. To put every member behind the provider, give them addresses in a verified domain, or have them sign in through it once.
 
-Up to two owners can be named break-glass. They keep their password, the bypass ends if they stop being an owner, and each use is audited. Operators live in their own realm and are never affected.
+Up to two owners can be named break-glass. They keep their password and their API tokens, the bypass ends if they stop being an owner, and each use is audited as break-glass. Operators live in their own realm and are never affected.
+
+What enforcement does not cover:
+
+- **Sandbox API keys.** A covered member keeps working sandbox keys until an owner removes them from the organization.
+- **Outside members with a managing role.** A member whose address is outside the verified domains and who holds a role with `organization:manage_roles` (`OWNER`, `ADMIN`, or a custom role with it) can change the SSO settings, enforcement included, without signing in through the provider. Give outside members `MEMBER` or a custom role without that permission.
 
 ### Disabling
 
@@ -113,18 +124,130 @@ An operator can stop any provider under **System, Organization SSO**. Its sessio
 
 - One provider per organization.
 - Roles do not follow group changes after the first sign-in, and a person removed at the provider keeps their session until it expires. Set the realm's SSO Session Max to what you can accept.
-- Prefer disabling to deleting a provider. Deletion permanently retires its platform-issued alias before removing Keycloak links, so retained brokered tokens are refused even if it was the last configured provider. Returning people use a new provider alias and may need the email-link round trip. Cleanup failures stay retired; retry DELETE using an authorized non-retired local/break-glass session. All API replicas must run retirement-aware code. Existing cached rules on other replicas can remain stale during a primary database outage; this is not a hard one-minute outage revocation SLA. Previously deleted aliases cannot be reconstructed automatically.
+- Prefer disabling to deleting a provider. Deletion permanently retires its platform-issued alias before removing Keycloak links, so retained brokered tokens are refused even if it was the last configured provider. Returning people use a new provider alias and may need the email-link round trip. Cleanup failures stay retired; retry DELETE using an authorized non-retired local/break-glass session. Existing cached rules on other replicas can remain stale during a primary database outage; this is not a hard one-minute outage revocation SLA.
 - A domain stays verified after the TXT record is removed.
+
+## Sign-in providers for everybody
+
+An identity provider you add to the customer realm yourself (Google, Microsoft, GitHub, any OIDC or SAML provider) is a way to sign in for every customer. It belongs to no organization. ProxCloud accepts its sessions next to per-organization SSO, under the rules below.
+
+### Adding one
+
+1. In the Keycloak admin console, open the customer realm, **Identity providers**, and add the provider with the client ID and secret you created at that provider. Register the redirect URI Keycloak shows there: `<customer issuer>/broker/<alias>/endpoint`. The operator console shows it too, under **System, Sign-in providers**.
+2. Give it an alias that does **not** start with `org-`. That prefix is ProxCloud's own, for the providers of organizations. An alias in it is never looked up in the realm, so it never counts as a provider for everybody. Do not use one even while no organization has SSO: its sessions are then accepted without any check, and the accounts stay bound to that alias after you add the provider again under another one (the last rule under "What such a session may and may not do" says what to do then).
+3. For Keycloak's own **Google**, **Microsoft** and **GitHub** kinds there is nothing more to set: ProxCloud sets the fields that decide safety ([below](#the-fields-proxcloud-pins)). For Microsoft, set **Tenant ID** to `consumers` (personal accounts only); ProxCloud never changes the tenant.
+4. For any other kind (your own OIDC or SAML provider), set them yourself: **Sync mode** `Import`, so the provider sets the account's address once and cannot change it at a later sign-in; **Trust Email** on only for a provider that checks the addresses it sends (see [What an address proves](#what-an-address-proves)); under **Advanced settings**, **First login flow override** `proxcloud first login` and **Post login flow** `proxcloud post login`. `keycloakConfigCli` adds both flows to the realm.
+5. Leave it enabled. There is nothing to configure in ProxCloud and nothing to restart: the API asks the realm about the alias, through the `proxcloud-idp-admin` service account of [per-organization SSO](#enabling-per-organization-sso). It accepts the sessions of a Google, Microsoft or GitHub provider once its Trust Email and sync mode have the pinned values, which ProxCloud sets at the latest at the next 5-minute check; until then they are refused (`sso_idp_disabled`). Keycloak adds a provider with Trust Email off, so a new Google provider always waits for that check. A provider of another kind is accepted from its first session.
+
+The button is on Keycloak's sign-in page. The portal's page leads there with **Sign in with a password**, and with **Continue** for an address whose domain has no organization SSO. `GET /api/v1/auth/providers` (public, no sign-in) lists the providers that get a button on the portal's own page: enabled, not hidden on the login page, of the Google kind, with Trust Email and sync mode at the pinned values. It answers `[{alias, name, kind}]`, read once a minute, and `404` with `auth.sso.enabled` off.
+
+### The fields ProxCloud pins
+
+On every instance of the Google, Microsoft and GitHub kinds outside `org-`, whatever its alias, ProxCloud sets these fields at API start and every 5 minutes, through the `proxcloud-idp-admin` service account:
+
+| Field | Google | Microsoft | GitHub |
+|---|---|---|---|
+| First login flow | `proxcloud first login` | same | same |
+| Post login flow | `proxcloud post login` | same | same |
+| Sync mode | `Import` | same | same |
+| Trust Email | on | off | off |
+| Verify essential claim | `email_verified` = `true` | | |
+| Pass login_hint | on | on | on |
+| Account linking only, Store tokens | off | off | off |
+
+- Each change goes to the audit log (`sso.platform_provider_pinned`), with the value it replaced.
+- Client ID, secret, enabled, hidden, the Microsoft tenant and everything else stay yours.
+- A flow is set only when the realm has it. Without it (the realm job has not run, or `keycloakConfigCli.enabled: false` and the file not applied) the provider keeps the flow it has, and the list below says so.
+- Between two checks, a provider whose **Trust Email** or **Sync mode** differs from the table is refused like a turned-off one (`sso_idp_disabled`): a changed value could vouch for addresses or rewrite them. Accounts it made in that time keep the flag they got: the audit event names the provider.
+- With **Verify email** on in the realm, ProxCloud turns Microsoft and GitHub providers off, audited: Keycloak would then prove, by a mail link, an address these providers never checked. Turn **Verify email** off and the provider on again to use it. Google stays on.
+- Other kinds are not pinned and get no button on the portal's page.
+
+**System, Sign-in providers** in the operator console lists every provider for everybody, read only: alias, kind, state (`On`, `Off`, or `Refused` when Trust Email or sync mode differs from the pinned value), whether it has a portal button, its redirect URI, the number of linked accounts and warnings:
+
+- a flow of the realm job missing, or the service account unable to read the realm (`view-realm`);
+- fields ProxCloud set back in the last 24 hours;
+- Microsoft on a tenant other than `consumers`;
+- a provider turned off because **Verify email** is on;
+- password registration on while the realm has no mail server (an account registered with a password can then never prove its address);
+- a realm mail server while an organization's provider uses Keycloak's stock first-login flow, which then links an existing account by a mail link.
+
+To stop a provider, turn it off or delete it in Keycloak. ProxCloud refuses its sessions within a minute, the ones already signed in included, with and without organization SSO. That ends sessions, and only those that name the provider. It does not end:
+
+- **API tokens these accounts made.** A token acts as its owner and names no provider. It works until its owner deletes it on the account page or it expires.
+- **On an installation where no organization has SSO: an MCP client's token without the `proxcloud-sso` scope.** Such a token does not say which provider the session came through, and with no organization SSO it is accepted on `/mcp` as long as Keycloak renews it. Sign these people out in Keycloak (the user's **Sessions** tab) to end it. Next to organization SSO such a token is refused (`sso_scope_missing`).
+
+### The two sign-in flows
+
+`proxcloud first login` runs the first time a person signs in through the provider:
+
+- No account holds the address: Keycloak creates one and links the provider. No Keycloak page.
+- An account holds it: the person signs in to that account once, with its password or a provider already linked to it, and its one-time code if it has one. Then the provider is linked.
+- The provider sends no address: an error page, and no account.
+
+It never links on its own, sends no link by mail and shows no profile page. Keycloak's stock `first broker login` flow shows a profile page and, once the realm has a mail server, links by a mail link.
+
+`proxcloud post login` runs after every sign-in through the provider and asks for the account's one-time code when it has one. Without it Keycloak does not ask. On the sign-in that links a provider, an account with a code is asked for it twice.
+
+Keycloak's account console still shows **Linked accounts** and can link another provider to the account that is signed in: in Keycloak 26.8 the role `manage-account`, which every account holds, allows that with or without `manage-account-links`. With sync mode `Import` such a link changes neither the address nor whether it counts as proven, and an account an organization's provider created stays closed to it (below).
+
+The job writes both flows again when it applies a changed realm file: to change one, copy it under another name.
+
+### What such a session may and may not do
+
+ProxCloud treats it like a password sign-in, on every request:
+
+- **It is held to no domain.** The verified-domain rule is for an organization's provider. This one speaks for no organization.
+- **Enforcement still applies.** A person whose address is in a verified domain of an organization that enforces SSO is refused (`sso_required`) and has to come through that organization's provider. Break-glass owners are exempt, as with a password.
+- **It never opens an account an organization's provider created.** Such an account is bound to that provider. A session through a provider for everybody that was linked to it later is refused (`sso_idp_mismatch`), whether the organization enforces SSO or not. Otherwise a person removed at the organization's provider would keep a way in.
+- **It joins nothing.** The first sign-in creates the ProxCloud user and nothing else: no organization and no project, also when the address is in a domain an organization verified and that organization adds people on first sign-in. Membership comes from an invitation the person accepts, from you, or from a first sign-in through the organization's own provider.
+- **It binds nothing.** The account is not tied to this provider. The organization that owns the domain of the account's address can still take the account over with a first sign-in through its own provider, and from then on rule three applies.
+- **Turned off or deleted means refused**, with `sso_idp_disabled`, also on an installation where no organization has SSO. An alias the realm does not hold is a deleted provider. So is a Google, Microsoft or GitHub provider whose **Trust Email** or **Sync mode** differs from [the pinned value](#the-fields-proxcloud-pins).
+- **An alias that starts with `org-` and is not an organization's is refused** as soon as one organization has SSO. Before that it is accepted without a look at the realm, so turning the provider off or deleting it is not seen, and each account that signs in through it is bound to that alias. Adding the provider again under another alias does not release these accounts: through the new alias they are refused (`sso_idp_mismatch`), and nothing clears the binding by itself. They can sign in with a password you set for them in Keycloak. To open the new alias to them, remove the binding in the database, for the alias of your own provider only, never for an organization's: `UPDATE users SET doc = doc - 'ssoAlias' WHERE doc->>'ssoAlias' = '<old alias>';`
+
+If the API cannot reach the Keycloak Admin API, it cannot tell these providers from unknown ones. Their sessions are then refused with `sso_unavailable` until it can. Password sessions, organization SSO and API tokens do not depend on that call.
+
+With `auth.sso.enabled` off there is no guard at all, and none of the above is checked.
+
+### What an address proves
+
+ProxCloud does not check an email address itself. It reads the address and the `email_verified` flag from the token, and Keycloak sets that flag from what the provider said and from **Trust Email**. An address is only as proven as that provider proves it.
+
+Invitations and adding a member by email match verified addresses only. With Trust Email on for a provider that hands out addresses it never checked, anyone with an account there can accept an invitation sent to an address that is not theirs. Leave Trust Email off for such a provider: its accounts then stay unverified. The way in for such an address is your **Create user** in the operator console (a fresh account with a temporary password), never ticking **Email verified** on an account somebody made themselves: that vouches for whoever made it. ProxCloud never treats an address as verified because of the provider it came through.
+
+What each provider proves, with the pinned fields, for an address E it sends:
+
+| Provider | Proves E | No account holds E | A verified account holds E | An unverified account holds E |
+|---|---|---|---|---|
+| Google, `email_verified` true | Yes. For an address that is neither gmail.com nor a Workspace domain, Google checked it once; Keycloak cannot tell the two apart, so it counts as proven too | New verified account | Linked after one sign-in to that account | Linked after one sign-in to that account; the link does not verify the address |
+| Google, `email_verified` false or absent | No | Refused, no account | Refused, no link | Refused, no link |
+| Microsoft personal account (tenant `consumers`) | No | New unverified account | Linked after one sign-in to that account | Same |
+| Microsoft work or school account | Never | Tenant `consumers`: Microsoft's own page stops it. Another tenant (warned): new unverified account | Linked only after a sign-in to that account, never by address | Same |
+| GitHub | No (Keycloak does not read GitHub's own check) | New unverified account | Linked after one sign-in to that account | Same |
+| Password | Only through your **Create user** | | | |
+| An organization's provider | Only inside its verified domains | Created at the first sign-in | Linked after one sign-in to that account | Same |
+
+No provider links an account silently: a second identity of the same provider is refused (the account already has one), an account with a one-time code is asked for it, and an account an organization's provider made stays closed to the session (`sso_idp_mismatch`). Only a verified account sees and accepts invitations.
+
+- Do not set a mail server in the customer realm while an organization's provider uses Keycloak's stock first-login flow: that flow then links an existing account by a mail link. Do not turn on **Verify email** either: it proves addresses by mail, and ProxCloud turns Microsoft and GitHub providers off while it is on.
+- Known issue: an invited address that Google does not vouch for (no Google account, or an account first made through Microsoft or GitHub) cannot accept the invitation on a site without mail. Create the account with **Create user** instead.
 
 ## Layering extras onto the bundled Keycloak
 
 Since Keycloak sits in front of everything, these are realm configuration, not ProxCloud configuration:
 
-- **Social logins** (Google, GitHub, …): add identity brokers to the customer realm. They appear for every customer.
+- **Social logins** (Google, GitHub, …): add identity providers to the customer realm. They appear for every customer on Keycloak's sign-in page. How ProxCloud treats their sessions is in [Sign-in providers for everybody](#sign-in-providers-for-everybody).
 - **Corporate directories for your own staff**: federate the operator realm with LDAP, Active Directory or a SAML2 provider.
 - **2FA and passkeys**: enable TOTP or WebAuthn policies per realm.
 
-`keycloakConfigCli` re-applies its realm state on every install and upgrade. It never deletes identity providers (`IMPORT_MANAGED_IDENTITY_PROVIDER=no-delete`), so organization providers survive upgrades. Set `keycloakConfigCli.enabled: false` once you own the rest of the realm configuration by hand.
+The `keycloakConfigCli` job runs at every install and upgrade and applies a realm file only when it changed since its last import: keycloak-config-cli skips a file it has already imported unchanged. It never deletes identity providers (`IMPORT_MANAGED_IDENTITY_PROVIDER=no-delete`), so organization providers survive upgrades, nor authentication flows (`IMPORT_MANAGED_AUTHENTICATION_FLOW=no-delete`), so a flow made by hand stays. Set `keycloakConfigCli.enabled: false` once you own the rest of the realm configuration by hand.
+
+## The look of Keycloak's pages
+
+Some sign-in steps stay on Keycloak's pages: typing a password, the one-time code, "this address already has an account", errors and expired links. They use the `proxcloud` login theme: Keycloak's own `keycloak.v2` pages with the console's colours, logo and title on top. The theme copies no page template, so a Keycloak upgrade brings its pages, and the fixes in them, unchanged.
+
+The chart, the Docker Compose install and the installer mount the theme into the bundled Keycloak, and `keycloakConfigCli` selects it on the realms it writes when it applies a changed realm file (above): a login theme picked by hand stays until the realm file changes. The chart's `keycloakx.extraVolumes` and `extraVolumeMounts` carry the theme, and the two go together: your own replace the chart's whole, and your own `extraVolumes` without `extraVolumeMounts` leaves the chart's mount without its volume, so Kubernetes refuses the StatefulSet. Set both, with the theme's entries from the chart's `values.yaml` in them, or Keycloak falls back to its own look. A theme of your own mounted at `/opt/keycloak/themes/proxcloud` (admin docs, Login branding) takes their place instead, not a place beside them: Kubernetes refuses two mounts on one path.
+
+With your own Keycloak, copy `deploy/charts/proxcloud/files/keycloak-theme/proxcloud` to `/opt/keycloak/themes/proxcloud` and choose `proxcloud` as the realm's login theme (Realm settings, Themes).
 
 ## Using an external IdP instead
 

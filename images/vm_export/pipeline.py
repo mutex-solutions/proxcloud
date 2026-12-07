@@ -5,7 +5,7 @@
 Stages run in this order only (<work>/stages.json lists what completed; a stage refuses unless exactly
 the earlier ones did):
 
-    plan       validate the dispatch inputs and the run identity; create the private work directory
+    plan       validate the dispatch inputs, the build target and the run identity; create the private work directory
     config     validate the runner configuration (secrets, variables) without any API call
     tools      pull the pinned tool image by registry digest, with an empty Docker client configuration
     copy       PVE template guard, read-only copy from the read-only storage mount, guard again
@@ -55,7 +55,7 @@ DIRS = ("private", "scratch", "docker-anonymous", "inventory", "review", "saniti
 UNRESOLVED = "unresolved-container"  # The id of a capsule container that was not proven stopped.
 FILES = ("plan.json", "stages.json", "stages.json.tmp", "tools.json", "source.json", UNRESOLVED)
 STATE_ROOT = ".proxcloud-vm-export-coldboot"
-OSES = ("ubuntu-2404", "ubuntu-2604")
+OSES = tuple(vm_sanitize.OS)  # Every OS the sanitizer knows the layout and the accounts of.
 EVIDENCE = "vm-export-evidence.json"
 REQUIRED = ("PVE_URL", "PVE_TOKEN_ID", "PVE_TOKEN_SECRET", "PVE_NODES", "PVE_TEMPLATE_STORAGE", "PVE_BRIDGE",
             "BUILD_GATEWAY", "EXPORT_TEST_ADDRESSES")
@@ -109,6 +109,12 @@ def plan(env, now=None):
                                        ("VARIANT", "OS", "KUBERNETES_VERSION", "TEMPLATE_VMID"))
     version = "" if version == "none" else version  # The dispatch form's "no version" choice.
     need(variant in ("os", "kubernetes") and os_name in OSES, "invalid_inputs")
+    # The build target only chose the job's environment, whose secrets replace the repository's. Checked as data
+    # here, before any secret is read: blank, or a plain name that is not the blank target's own environment
+    # (named, it would leave the concurrency group of the cluster it reads).
+    target = env.get("EXPORT_BUILD_TARGET", "")
+    need(target == "" or (re.fullmatch(r"[A-Za-z0-9_-]{1,64}", target, flags=re.ASCII) is not None
+                          and target.lower() != "vm-artifact-export"), "invalid_build_target")
     need((os_name == "ubuntu-2604" and version in vm_sanitize.K8S_VERSIONS) if variant == "kubernetes"
          else version == "", "invalid_inputs")
     need(re.fullmatch(r"[1-9][0-9]{2,8}", vmid, flags=re.ASCII) is not None, "invalid_inputs")
@@ -125,8 +131,8 @@ def plan(env, now=None):
     name = "%s-%s-%s-%s" % ("vm-k8s-export" if variant == "kubernetes" else "vm-export", os_name, build_version, sha[:12])
     need(vm_publish_stage.selector(name) == (os_name, build_version, sha[:12], variant), "invalid_run")
     return {"variant": variant, "os": os_name, "kubernetes_version": version or None, "template_vmid": int(vmid),
-            "source_commit": sha, "run_id": int(run_id), "run_attempt": int(attempt), "build_version": build_version,
-            "artifact_name": name}
+            "build_target": target or None, "source_commit": sha, "run_id": int(run_id), "run_attempt": int(attempt),
+            "build_version": build_version, "artifact_name": name}
 
 
 def settings(env, selected):
@@ -219,12 +225,17 @@ def upstream(selected, api, cfg, name):
             checksum = build.checksum_of(image)
         except (SystemExit, OSError, ValueError):
             raise Refused("upstream_checksum_unavailable") from None
-        need(type(checksum) is str and re.fullmatch(r"[0-9a-f]{64}", checksum) is not None, "upstream_checksum_unavailable")
+        # sha256 (Ubuntu) or sha512 (Debian), as the vendor's sums file gives it and the artifact contract accepts.
+        need(type(checksum) is str and re.fullmatch(r"[0-9a-f]{64}|[0-9a-f]{128}", checksum) is not None,
+             "upstream_checksum_unavailable")
         url, storage, content, wanted = image["url"], cfg["import_storage"], "import", "pc-%s-%s.qcow2" % (os_name, checksum[:12])
     listed = api.call("GET", "/nodes/%s/storage/%s/content" % (node, storage), content=content)
     held = {str(v.get("volid")).rsplit("/", 1)[-1]: v.get("ctime") for v in listed}
-    # Native: exactly one download of this OS. Kubernetes: the ISO store also holds other things.
-    need(wanted in held and (content == "iso" or [n for n in held if n.startswith("pc-%s-" % os_name)] == [wanted]),
+    # Native: exactly one download of this OS, by the builder's exact name (images/build.py ensure_cloud_image): a
+    # bare `pc-debian-13-` prefix would also count the downloads of debian-13-desktop. Kubernetes: the ISO store
+    # also holds other things.
+    mine = re.compile(r"pc-%s-[0-9a-f]{12}\.qcow2" % re.escape(os_name))
+    need(wanted in held and (content == "iso" or [n for n in held if mine.fullmatch(n)] == [wanted]),
          "upstream_image_is_not_the_built_one")
     if content == "import":
         versions = build.versions_of(api.call("GET", "/cluster/resources", type="vm"), os_name, node)
@@ -434,7 +445,7 @@ def run_stage(work, name, env, now=None):
             os.mkdir(work / sub, 0o700)
         write(work / "plan.json", selected)
         done, code = [], 0
-        print(json.dumps({key: selected[key] for key in ("artifact_name", "build_version", "variant", "os",
+        print(json.dumps({key: selected[key] for key in ("artifact_name", "build_target", "build_version", "variant", "os",
                                                          "kubernetes_version")}, sort_keys=True))
     else:
         done = load(record) if os.path.lexists(record) else None

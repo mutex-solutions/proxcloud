@@ -1,15 +1,18 @@
 package project
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
@@ -128,9 +131,23 @@ func TestVMNameErr(t *testing.T) {
 	}
 }
 
+// A sizeGiB of 0 or below was sent, so "is required" alone misled: the answer says what it has to be.
+func TestPVECreateVolumeSaysWhatSizeGiBHasToBe(t *testing.T) {
+	for _, data := range []map[string]any{{"sizeGiB": float64(0)}, {"sizeGiB": float64(-1)}, {}} {
+		w := httptest.NewRecorder()
+		(&Handler{}).pveCreateVolume(w, httptest.NewRequest(http.MethodPost, "/", nil), nil, &Project{ID: "p1"}, &externalservice.ExternalService{ID: "svc"}, data)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "sizeGiB is required: a whole number of at least 1") {
+			t.Errorf("%v: %d %s", data, w.Code, w.Body.String())
+		}
+	}
+}
+
 func TestPVEVolumeErr(t *testing.T) {
 	if he := pveVolumeErr(&pve.ConflictError{Msg: "Detach the volume before deleting it"}); he.Status != http.StatusConflict || he.Msg != "Detach the volume before deleting it" {
 		t.Fatalf("conflict mapped to %d %q", he.Status, he.Msg)
+	}
+	if he := pveVolumeErr(&pve.NotFoundError{Msg: "Server web has no snapshot named s1"}); he.Status != http.StatusNotFound || he.Msg != "Server web has no snapshot named s1" {
+		t.Fatalf("a missing snapshot must be 404 with its message, got %d %q", he.Status, he.Msg)
 	}
 	if he := pveVolumeErr(errors.New("pve: task failed")); he.Status != http.StatusBadGateway {
 		t.Fatalf("PVE failure mapped to %d", he.Status)
@@ -138,6 +155,74 @@ func TestPVEVolumeErr(t *testing.T) {
 	// Attaching to another project's server: a refusal, not a failing backend.
 	if he := pveVolumeErr(fmt.Errorf("%w: vm 100 is not in project pool pc-x", pve.ErrNotInProject)); he.Status != http.StatusNotFound {
 		t.Fatalf("foreign server mapped to %d %q", he.Status, he.Msg)
+	}
+	// A server whose create has not finished, as a delete wraps it: it will exist, so the caller is told to retry.
+	building := fmt.Errorf("disable protection: %w", fmt.Errorf("%w (vm 100)", pve.ErrBuilding))
+	if he := pveVolumeErr(building); he.Status != http.StatusConflict || he.Msg != "The server is still being created. Try again in a moment" {
+		t.Fatalf("server still being built mapped to %d %q", he.Status, he.Msg)
+	}
+}
+
+// Two refusals that name what was wrong. A server id the tenant sent is in the message of ErrNotInProject: one that reads
+// like a Proxmox lock message is still the missing server, not a busy one. A rollback or a delete without a snapshot
+// name is refused before Proxmox is asked.
+func TestRefusalsNameWhatWasSent(t *testing.T) {
+	for _, id := range []string{"VM is locked", "can't lock file"} {
+		_, err := (&pve.Service{}).ResolveVM(context.Background(), "p1", id)
+		if he := pveVolumeErr(err); he.Status != http.StatusNotFound || he.Msg != "Server not found" {
+			t.Errorf("server id %q: %d %q, want 404 Server not found", id, he.Status, he.Msg)
+		}
+	}
+	for _, tt := range []struct {
+		action string
+		data   map[string]any
+	}{
+		{"DELETE_SNAPSHOT", map[string]any{}},
+		{"DELETE_SNAPSHOT", map[string]any{"name": ""}},
+		{"ROLLBACK_SNAPSHOT", map[string]any{"name": ""}},
+		{"ROLLBACK_SNAPSHOT", map[string]any{"name": 7}},
+	} {
+		w := httptest.NewRecorder()
+		handled := (&Handler{}).pveSnapshotAction(w, httptest.NewRequest(http.MethodPost, "/", nil), nil, &Project{ID: "p1"},
+			&externalservice.ExternalService{ID: "svc"}, &cloud.CloudResource{Type: cloud.TypeServer, ExternalID: "100"}, tt.action, tt.data)
+		if !handled || w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "name is required") {
+			t.Errorf("%s %v: handled %v, %d %s", tt.action, tt.data, handled, w.Code, w.Body.String())
+		}
+	}
+}
+
+// A handler that looks the server up itself: only a server still being built is told to retry. One that is gone (no
+// error), in another project's pool, or that could not be looked up stays the missing server it was.
+func TestServerLookupErr(t *testing.T) {
+	if he := serverLookupErr(fmt.Errorf("%w (vm 100)", pve.ErrBuilding)); he.Status != http.StatusConflict || he.Msg != "The server is still being created. Try again in a moment" {
+		t.Fatalf("server still being built mapped to %d %q", he.Status, he.Msg)
+	}
+	for _, err := range []error{nil, fmt.Errorf("%w: vm 100 is not in project pool pc-x", pve.ErrNotInProject), errors.New("pve: task failed")} {
+		if he := serverLookupErr(err); he.Status != http.StatusNotFound || he.Msg != "Server not found" {
+			t.Errorf("%v mapped to %d %q", err, he.Status, he.Msg)
+		}
+	}
+}
+
+// The Retry-After of "still being created" goes with the answer, however the error reaches fail: as the mapping gives
+// it, wrapped by a caller, or as a copy (WithCause). No other refusal gets it.
+func TestStillBeingCreatedAnswersRetryAfter(t *testing.T) {
+	building := pveVolumeErr(fmt.Errorf("%w (vm 100)", pve.ErrBuilding))
+	for name, tt := range map[string]struct {
+		err   error
+		retry string
+	}{
+		"as mapped":      {building, "10"},
+		"wrapped":        {fmt.Errorf("retire the server: %w", building), "10"},
+		"a copy":         {building.WithCause(errors.New("pve: vm 100")), "10"},
+		"another 409":    {pveVolumeErr(&pve.ConflictError{Msg: "Detach the volume before deleting it"}), ""},
+		"missing server": {serverLookupErr(nil), ""},
+	} {
+		w := httptest.NewRecorder()
+		(&Handler{}).fail(w, tt.err)
+		if got := w.Header().Get("Retry-After"); got != tt.retry {
+			t.Errorf("%s: %d with Retry-After %q, want %q", name, w.Code, got, tt.retry)
+		}
 	}
 }
 

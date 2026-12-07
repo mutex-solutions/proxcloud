@@ -1197,6 +1197,76 @@ func TestFinalizeReapsDatabaseSecrets(t *testing.T) {
 	}
 }
 
+// The settings of mysql and mariadb that are read as a fraction of a second are offered as "float" too.
+func TestFractionalSecondsAreOfferedAsFloat(t *testing.T) {
+	for _, c := range []struct{ engine, name, fraction string }{
+		{EngineMySQL, "long_query_time", "0.5"},
+		{EngineMariaDB, "long_query_time", "0.5"},
+		{EngineMariaDB, "max_statement_time", "0.25"},
+	} {
+		if err := ValidateParameters(c.engine, map[string]string{c.name: c.fraction}); err != nil {
+			t.Errorf("%s %s=%s rejected: %v", c.engine, c.name, c.fraction, err)
+		}
+		for _, p := range ParamsFor(c.engine) {
+			if p.Name == c.name && p.Kind != "float" {
+				t.Errorf("%s %s is offered as %q, want float", c.engine, c.name, p.Kind)
+			}
+		}
+	}
+}
+
+// A numeric value is a plain decimal, and an int or a duration a whole one. strconv.ParseFloat
+// alone took NaN, 1_0 (as 10), 1e-400 (as 0), an exponent, hex and a fraction for an int.
+func TestValidateParametersNumbers(t *testing.T) {
+	pg, my, kafka := EnginePostgreSQL, EngineMySQL, EngineKafka
+	for _, c := range []struct {
+		engine, name, value string
+		ok                  bool
+	}{
+		{pg, "max_connections", "200", true},
+		{pg, "log_min_duration_statement", "-1", true},
+		{pg, "statement_timeout", "0", true},
+		{pg, "statement_timeout", "100", true},
+		{pg, "random_page_cost", "1.1", true},
+		{pg, "random_page_cost", "4", true},
+		{pg, "autovacuum_vacuum_scale_factor", "0.05", true},
+		{my, "long_query_time", "0.5", true},
+		{kafka, "log.retention.ms", "604800000", true},
+		{pg, "work_mem", "4MB", true},
+		{pg, "work_mem", "1.5MB", true},
+		{pg, "work_mem", "65536", true},
+
+		{pg, "random_page_cost", "NaN", false},
+		{pg, "random_page_cost", "nan", false},
+		{pg, "autovacuum_vacuum_scale_factor", "Infinity", false},
+		{pg, "random_page_cost", "1_0", false},
+		{pg, "autovacuum_vacuum_scale_factor", "1e-400", false},
+		{pg, "random_page_cost", "1e0", false},
+		{pg, "random_page_cost", "0x1p1", false},
+		{pg, "random_page_cost", "+2", false},
+		{pg, "autovacuum_vacuum_scale_factor", ".5", false},
+		{pg, "random_page_cost", "2.", false},
+		{pg, "max_connections", "200.5", false},
+		{pg, "max_connections", "200.0", false},
+		{pg, "autovacuum_max_workers", "2.5", false},
+		{pg, "statement_timeout", "1.5", false},
+		{my, "wait_timeout", "28800.5", false},
+		{kafka, "log.retention.ms", "1e10", false},
+		{pg, "work_mem", "NaNMB", false},
+		{pg, "work_mem", "1_0MB", false},
+		{pg, "work_mem", "1e1MB", false},
+		{pg, "max_connections", "0100", false},
+		{pg, "max_connections", "0999", false},
+		{pg, "random_page_cost", "01.5", false},
+		{pg, "work_mem", "010MB", false},
+	} {
+		err := ValidateParameters(c.engine, map[string]string{c.name: c.value})
+		if (err == nil) != c.ok {
+			t.Errorf("%s %s=%q: err=%v, want ok=%v", c.engine, c.name, c.value, err, c.ok)
+		}
+	}
+}
+
 func TestValidateParameters(t *testing.T) {
 	if err := ValidateParameters(EnginePostgreSQL, map[string]string{"max_connections": "200", "shared_buffers": "1GB"}); err != nil {
 		t.Fatalf("valid set rejected: %v", err)
@@ -1206,9 +1276,20 @@ func TestValidateParameters(t *testing.T) {
 		"out of range":                 {"max_connections": "1"},
 		"injection":                    {"work_mem": "4MB\n[mysqld]\nlog_bin=OFF"},
 		"not a size":                   {"shared_buffers": "lots"},
+		"not a fraction":               {"random_page_cost": "fast"},
+		"fraction out of range":        {"autovacuum_vacuum_scale_factor": "1.5"},
 	} {
 		if err := ValidateParameters(EnginePostgreSQL, params); err == nil {
 			t.Errorf("%s: expected rejection", name)
+		}
+	}
+	// The two fractional settings are offered as "float", so a client that types by kind sends 1.1 and not 1.
+	if err := ValidateParameters(EnginePostgreSQL, map[string]string{"random_page_cost": "1.1", "autovacuum_vacuum_scale_factor": "0.05"}); err != nil {
+		t.Fatalf("fractions rejected: %v", err)
+	}
+	for _, p := range ParamsFor(EnginePostgreSQL) {
+		if (p.Name == "random_page_cost" || p.Name == "autovacuum_vacuum_scale_factor") && p.Kind != "float" {
+			t.Errorf("%s is offered as %q, want float", p.Name, p.Kind)
 		}
 	}
 	if err := ValidateParameters(EngineFerretDB, map[string]string{"max_connections": "200"}); err == nil {

@@ -8,7 +8,8 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
-// TestProjectOwnerSub verifies the OWNER-membership-first, then `owner`-fallback resolution.
+// TestProjectOwnerSub verifies the resolution: the creator while they hold OWNER, else the first OWNER membership, then
+// the `owner` fallback.
 func TestProjectOwnerSub(t *testing.T) {
 	cases := []struct {
 		name string
@@ -25,6 +26,17 @@ func TestProjectOwnerSub(t *testing.T) {
 				},
 			},
 			want: "owner1",
+		},
+		{
+			name: "the creator holding OWNER wins over an earlier OWNER",
+			doc: pgdoc.M{
+				"owner": "owner2",
+				"memberships": pgdoc.A{
+					pgdoc.M{"sub": "owner1", "role": "OWNER"},
+					pgdoc.M{"sub": "owner2", "role": "OWNER"},
+				},
+			},
+			want: "owner2",
 		},
 		{
 			name: "falls back to owner field when no OWNER membership",

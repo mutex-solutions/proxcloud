@@ -89,8 +89,13 @@ func (r *Repo) DropProjectMemberships(ctx context.Context, orgID, sub string) er
 // the same transaction: a person who comes back starts from the projects they are given now, not
 // from the project OWNER they once were.
 func (r *Repo) AddMember(ctx context.Context, orgID, sub, role string) (*Member, error) {
+	return r.AddMemberJoined(ctx, orgID, sub, role, nil)
+}
+
+// AddMemberJoined is AddMember for a person who accepted an invitation: j is stored with it.
+func (r *Repo) AddMemberJoined(ctx context.Context, orgID, sub, role string, j *Joined) (*Member, error) {
 	now := time.Now().UTC()
-	m := &Member{OrganizationID: orgID, Sub: sub, Roles: []string{role}, CreatedAt: &now, UpdatedAt: &now}
+	m := &Member{OrganizationID: orgID, Sub: sub, Roles: []string{role}, Joined: j, CreatedAt: &now, UpdatedAt: &now}
 	if err := r.ensureTables(ctx); err != nil {
 		return nil, err
 	}

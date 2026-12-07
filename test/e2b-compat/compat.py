@@ -12,6 +12,7 @@ The sandbox domain comes back in the create answer. A site with a private CA: SS
 Every sandbox it starts is killed at the end, also on failure. Exit code 0 = all checks passed.
 """
 
+import ipaddress
 import os
 import sys
 import time
@@ -26,6 +27,31 @@ OTHER_KEY = os.environ.get("E2B_OTHER_API_KEY", "")
 RUN = str(int(time.time()))
 started = []
 
+# Outbound allow lists (docs/e2b-compat.md, "What does not work", item 9). Every address below listens on 443,
+# and RESOLVER on TCP 53 too.
+ALL = "0.0.0.0/0"
+LISTED, UNLISTED = "1.1.1.1", "1.0.0.1"
+NAME = "example.com"
+OTHER_NAME = "one.one.one.one"  # resolves to LISTED and UNLISTED; no domain rule below names it
+RESOLVER = "8.8.8.8"  # the default dnsServers entry of a domain rule
+ZONE = "sslip.io"  # a name of this zone carries its address: 1-1-1-1.sslip.io is 1.1.1.1
+# The cluster's own API Service: a name that resolves to a private address where something listens.
+PRIVATE_NAME = "kubernetes.default.svc.cluster.local"
+
+PROBE = """import socket, sys
+host, port = sys.argv[1], int(sys.argv[2])
+try:
+    addr = socket.gethostbyname(host)
+except OSError:
+    print("noname")
+    sys.exit()
+try:
+    socket.create_connection((addr, port), 5).close()
+    print("open", addr)
+except OSError:
+    print("blocked", addr)
+"""
+
 
 def check(name, cond, detail=""):
     print(("ok   " if cond else "FAIL ") + name + (f"  ({detail})" if detail and not cond else ""), flush=True)
@@ -36,6 +62,64 @@ def check(name, cond, detail=""):
 def blocked(sbx, host, port):
     r = sbx.commands.run(f"python3 -c \"import socket; socket.create_connection(('{host}', {port}), 5)\" && echo open || echo blocked")
     return r.stdout.strip().endswith("blocked"), r.stdout
+
+
+def probe(sbx, host, port=443):
+    """(open | blocked | noname, the address the sandbox resolved the host to)."""
+    sbx.files.write("/tmp/probe.py", PROBE)
+    out = sbx.commands.run(f"python3 /tmp/probe.py {host} {port}").stdout.split()
+    return (out + ["", ""])[:2]
+
+
+def restricted(allow_out):
+    """A sandbox in allow-list mode: everything denied, then allow_out."""
+    s = Sandbox.create(TEMPLATE, timeout=120, network={"allow_out": allow_out, "deny_out": [ALL]})
+    started.append(s)
+    return s
+
+
+def egress_allow_lists(create, open_sbx):
+    """Allow lists by address, by name and by wildcard. create(allow_out) starts a sandbox in allow-list mode.
+
+    open_sbx has the default policy and is the control: a target counts as blocked only when the open sandbox
+    reaches it, so a dead target or a name that does not resolve fails the check instead of passing it. The
+    restricted sandbox must resolve the name too ("blocked", not "noname"): DNS answers for every name, and the
+    connection is what the policy stops.
+    """
+
+    def opens(name, sbx, host, port=443):
+        got, addr = probe(sbx, host, port)
+        check(name, got == "open", f"{host}:{port} {got} {addr}")
+
+    def blocks(name, sbx, host):
+        got, addr = probe(open_sbx, host)
+        check(f"control: the open sandbox reaches {host}", got == "open", f"{got} {addr}")
+        got, addr = probe(sbx, host)
+        check(name, got == "blocked", f"{host}:443 {got} {addr}")
+
+    by_addr = create([LISTED])
+    opens("allow list by address opens the listed address", by_addr, LISTED)
+    blocks("allow list by address blocks an unlisted address", by_addr, UNLISTED)
+    by_addr.kill()
+
+    by_name = create([NAME, PRIVATE_NAME])
+    opens("allow list by domain opens the listed name", by_name, NAME)
+    blocks("allow list by domain blocks an address nobody looked up", by_name, LISTED)
+    blocks("allow list by domain blocks a name that is not listed", by_name, OTHER_NAME)
+    opens("a domain rule reaches its resolver on port 53", by_name, RESOLVER, 53)
+    blocks("a domain rule opens its resolver on port 53 only", by_name, RESOLVER)
+    got, addr = probe(by_name, PRIVATE_NAME)
+    private = got != "noname" and ipaddress.ip_address(addr).is_private
+    check(f"{PRIVATE_NAME} resolves to a private address", private, f"{got} {addr}")
+    check("a listed name that resolves to a private address stays blocked", got == "blocked", f"{got} {addr}")
+    by_name.kill()
+
+    # A domain rule allows addresses, so the three names must resolve to three different ones.
+    wildcard = create(["*." + ZONE])
+    opens("wildcard opens a name one label deep", wildcard, "1-1-1-1." + ZONE)
+    blocks("wildcard does not open the apex", wildcard, ZONE)
+    blocks("wildcard does not open a name two labels deep", wildcard, "a.1-0-0-1." + ZONE)
+    wildcard.kill()
 
 
 def main():
@@ -98,6 +182,8 @@ def main():
     ok, out = blocked(sbx, "169.254.169.254", 80)
     check("metadata service stays unreachable", ok, out)
 
+    egress_allow_lists(restricted, sbx)
+
     if OTHER_KEY:
         other = {"api_key": OTHER_KEY}
         try:
@@ -141,11 +227,12 @@ def main():
     print("all checks passed", flush=True)
 
 
-try:
-    main()
-finally:
-    for s in started:
-        try:
-            s.kill()
-        except Exception:
-            pass
+if __name__ == "__main__":
+    try:
+        main()
+    finally:
+        for s in started:
+            try:
+                s.kill()
+            except Exception:
+                pass

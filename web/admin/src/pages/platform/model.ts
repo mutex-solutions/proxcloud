@@ -72,6 +72,8 @@ export type Installation = {
   lastRunId?: string
   rev: number
   credentials: { capi?: { tokenId: string }; csi?: { tokenId: string } }
+  // The operator's stored certificates by use ("sandbox": sandbox-proxy's with tls.mode secret): what each says, never its key.
+  certificates?: Record<string, OperatorCertificate>
   // In the answer of a save only: what the save wrote into the provider's network settings.
   siteChanges?: { blockedCidrs?: string[]; blockedCidrsRemoved?: string[]; zoneWithoutDhcp?: string; problem?: string }
   live?: { phase: string; components: { name: string; cluster: string; sync: string; health: string }[]; error?: string; code?: string }
@@ -197,12 +199,18 @@ export type Form = {
   argoAddress: string; argoSources: string // both empty: the platform cluster's ArgoCD gets no address
   sandbox: SandboxForm
 }
+// What an uploaded certificate says (pve.LBCertificate): PUT /admin/platform/installations/{id}/certificates/{use}.
+export type OperatorCertificate = {
+  subject: string; issuer: string; dnsNames: string[]; notBefore: string; notAfter: string; fingerprint: string; keyType: string; chainLength: number
+}
 // placement "": the spec holds no sandbox block and the form sends none (shown as Off). accept: the tick under the
-// shared mode's text; it is not part of the spec, and a stored shared block counts as ticked.
+// shared mode's text; it is not part of the spec, and a stored shared block counts as ticked. tlsMode: selfsigned (the
+// run makes the certificate) or secret (the operator's uploaded one).
 export type SandboxForm = {
   placement: "" | "off" | "shared" | "separate"
   machines: GroupForm; system: GroupForm
   nodeRange: string; proxyAddress: string; domain: string; dns: string; accept: boolean
+  tlsMode: "selfsigned" | "secret"
   functions: FunctionsForm
 }
 // The Functions tick under Sandboxes. stored: the settings read from the API hold a functions block, so the form
@@ -220,7 +228,7 @@ export const emptyForm: Form = {
   attach: "", argoAddress: "", argoSources: "",
   sandbox: {
     placement: "", machines: { ...group("4", "8"), diskGiB: "40" }, system: { ...group("2", "4"), diskGiB: "30" },
-    nodeRange: "", proxyAddress: "", domain: "", dns: "", accept: false,
+    nodeRange: "", proxyAddress: "", domain: "", dns: "", accept: false, tlsMode: "selfsigned",
     functions: { enabled: false, portalURL: "", portalCA: "", stored: false },
   },
 }
@@ -366,7 +374,7 @@ function sandboxSpec(sb: SandboxForm): SandboxSpec | undefined {
   const dns = words(sb.dns)
   return {
     placement: sb.placement, ...machines(sb.machines),
-    nodeRange: sb.nodeRange.trim(), proxyAddress: sb.proxyAddress.trim(), domain: sb.domain.trim().toLowerCase(), tls: { mode: "selfsigned" },
+    nodeRange: sb.nodeRange.trim(), proxyAddress: sb.proxyAddress.trim(), domain: sb.domain.trim().toLowerCase(), tls: { mode: sb.tlsMode },
     ...(dns.length ? { dns } : {}),
     ...(sb.placement === "separate" ? { system: machines(sb.system) } : {}),
     ...functionsSpec(sb.functions),
@@ -410,6 +418,7 @@ function sandboxForm(sb?: SandboxSpec): SandboxForm {
   return {
     placement: sb.placement, machines: g(sb, e.machines), system: g(sb.system, e.system),
     nodeRange: sb.nodeRange ?? "", proxyAddress: sb.proxyAddress ?? "", domain: sb.domain ?? "", dns: (sb.dns ?? []).join(", "), accept: true,
+    tlsMode: sb.tls?.mode === "secret" ? "secret" : "selfsigned",
     functions: { enabled: sb.functions?.enabled === true, portalURL: sb.functions?.portalURL ?? "", portalCA: sb.functions?.portalCA ?? "", stored: !!sb.functions },
   }
 }

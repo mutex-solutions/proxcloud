@@ -325,7 +325,7 @@ func TestFunctionLifecycle(t *testing.T) {
 		t.Errorf("wake of a deleted function: %d, want 404", got)
 	}
 	// Its host stays taken for ever: a later function can never be handed the same URL.
-	if _, err := e.h.fnHosts.InsertOne(e.ctx, pgdoc.M{"_id": host}); !pgdoc.IsDup(err) {
+	if _, err := e.h.fnHosts.InsertOne(e.ctx, pgdoc.M{"_id": function.HostLabel(host)}); !pgdoc.IsDup(err) {
 		t.Errorf("the host of a deleted function can be issued again (insert: %v)", err)
 	}
 	e.sync()

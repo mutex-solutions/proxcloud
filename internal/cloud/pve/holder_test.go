@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"testing"
 	"time"
 
@@ -207,11 +208,33 @@ func TestKeepServerVolumesHoldsTheLockWhileAMoveIsInDoubt(t *testing.T) {
 			s.HolderLock = func(context.Context, string, time.Duration, time.Duration) (func(), bool, error) {
 				return func() { released = true }, true, nil
 			}
-			err := s.KeepServerVolumes(ctx, "p1", "101")
+			_, err := s.KeepServerVolumes(ctx, "p1", "101")
 			if released != tt.wantRelease {
 				t.Fatalf("released = %v, want %v (err %v)", released, tt.wantRelease, err)
 			}
 		})
+	}
+}
+
+// The reassign names the disk after the holder (and a holder takes the lowest free vmid, so the volid can be one a
+// deleted volume had). The caller is told where each disk went, so that the volume's row follows it there.
+func TestKeepServerVolumesAnswersWhereEachDiskWent(t *testing.T) {
+	holder := fakeRoutes{"GET " + carrierPath + "/config": say(`{"data":{"tags":"pc-holder;proxcloud","unused0":"local-zfs:vm-900-disk-0"}}`)}
+	writes := map[string][]url.Values{}
+	s := volCluster(t, cfgLocalUnused, writes, holder)
+	kept, err := s.KeepServerVolumes(context.Background(), "p1", "101")
+	want := []KeptVolume{{VolID: "local-zfs:vm-101-disk-1", Holder: 900, Slot: "unused1"}}
+	if err != nil || !slices.Equal(kept, want) {
+		t.Fatalf("kept = %+v, err = %v; want %+v", kept, err, want)
+	}
+	if f := writes["move"]; len(f) != 1 || f[0].Get("target-vmid") != "900" || f[0].Get("target-disk") != "unused1" {
+		t.Fatalf("move onto the holder = %v", f)
+	}
+
+	// A move that did not happen left the disk on the server: there is nothing to follow.
+	s = volCluster(t, cfgLocalUnused, map[string][]url.Values{}, holder, fakeRoutes{movePath: refuse})
+	if kept, err := s.KeepServerVolumes(context.Background(), "p1", "101"); err == nil || len(kept) != 0 {
+		t.Fatalf("kept = %+v, err = %v; want an error and no disk reported", kept, err)
 	}
 }
 
@@ -233,7 +256,8 @@ func TestHolderOperationsTakeTheLock(t *testing.T) {
 			return err
 		}},
 		{"keep", cfgLocalUnused, func(s *Service) error {
-			return s.KeepServerVolumes(context.Background(), "p1", "101")
+			_, err := s.KeepServerVolumes(context.Background(), "p1", "101")
+			return err
 		}},
 	}
 	holderCfg := fakeRoutes{"GET " + carrierPath + "/config": say(`{"data":{"tags":"pc-holder;proxcloud"}}`)}

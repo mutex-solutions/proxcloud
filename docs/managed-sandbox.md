@@ -700,11 +700,11 @@ On the project cloud routes (`/api/v1/project/{id}/...`), for a project attached
 
 | Call | What |
 |---|---|
-| `POST /cloud` `{type: SANDBOX, data: {template, name?, cpu?, memoryGiB?, timeoutSeconds?, gpu?, env?, metadata?, network?}}` | Create. A create that names no service goes to the project's first enabled sandbox provider. 200 with the row; the sandbox is `PENDING` until its pod is Ready |
+| `POST /cloud` `{type: SANDBOX, data: {template, name?, cpu?, memoryGiB?, timeoutSeconds?, gpu?, env?, metadata?, network?, allowPublicTraffic?}}` | Create. A create that names no service goes to the project's first enabled sandbox provider. The call waits until the sandbox is Ready and answers 200 with the row (`RUNNING`); one that does not become ready in time is a 503 (below). `cpu`, `memoryGiB` and `timeoutSeconds` left out take the template's size and the provider's default timeout; an explicit 0 is refused (400). `allowPublicTraffic` defaults to true: whoever knows the host name `<port>-<id>.<domain>` reaches the sandbox's ports (the id is 64 random bits); with `false` every application port asks for the traffic token of `GET_ACCESS` (section 4.1) |
 | `POST /resource?type=SANDBOX` | List, read through the cluster (a sandbox goes `RUNNING` in seconds and ends at its time limit) |
 | `DELETE /cloud/{id}` | Delete the Sandbox CR (its pod goes with it); the row ends now (`DELETED` with its end) and the next read archives it |
-| `POST /cloud/{id}/action` `EXEC {cmd \| command[], stdin?, timeoutSeconds?}` | Run one command and wait: `{stdout, stderr, exitCode, truncated}` |
-| `GET_LOGS {tailLines?}` | The newest lines of its output (default 200, at most 2000) |
+| `POST /cloud/{id}/action` `EXEC {cmd \| command[], stdin?, timeoutSeconds?}` | Run one command and wait: `{stdout, stderr, exitCode, truncated}`. At the timeout (default 60 s, at most 600) the call answers 504; on a sandbox runtime that has `sandbox-init -exec` the command and its process group are killed first; a process that left the group (`setsid`, `setpgid`, for example a command under `timeout` in a shell line) is not. `errors.details` holds what the command wrote until then (below) |
+| `GET_LOGS {tailLines?}` | The newest lines of its output (default 200; at most 2000, larger values are capped) |
 | `GET_ACCESS` | How to reach its ports (SB4): `{domain, host: "{port}-<id>.<domain>", trafficAccessToken?}`, read from the live sandbox; 409 when the provider publishes no ports (`config.sandbox.domain` unset) |
 | `SET_TIMEOUT {timeoutSeconds}` | The end moves to now plus that (keepalive or shorten), within the provider's maximum |
 | `SET_NETWORK {network: {allowInternet?, allowOut?, denyOut?}}` | Replaces the outbound rules of a running sandbox (below). `network` must be an object; `{}` is the open internet. 400 without it: a call that names no rules never opens anything |
@@ -748,6 +748,57 @@ Errors: 409 for a DISABLED or deleting project, 403 for a SUSPENDED billing prof
 `DISABLED` (what runs may finish: logs, delete), while a release gate does not hold or the cluster is unreachable, 429 over the project quota or the cluster ResourceQuota, 400 for a bad request,
 404 for a sandbox of another project (every action and delete needs a row the project owns, and the service checks
 the sandbox's project labels again).
+
+A create that does not become ready within the provider's startup budget (`config.sandbox.startup`: 120 s to find a
+node, 720 s to pull the image, 600 s to become ready, 900 s in all by default) answers 503 with the phase it stopped
+in and a fixed reason for it, for example `sandbox startup scheduling: waiting for a schedulable node; check size,
+GPU and pool capacity`. A start that cannot succeed (for example an image reference that is not valid, or a container
+that exits, also one that Kubernetes waits to start again: `CrashLoopBackOff`) gets the same 503 at once, without
+waiting for the budget. The reasons never carry a Kubernetes message and never point at the sandbox's logs: before it
+answers, the create deletes the sandbox and its row, and the 503 carries no id.
+
+The delete is tried up to three times (1 s, then 2 s apart, within 30 s). When none reaches the cluster, the sandbox
+stays in the list (`PENDING`) until it is deleted or ends, and it is billed like any other from the moment it becomes
+ready. Billing starts at Ready (section 3.2): a sandbox whose Ready the create did not store is not billed, also when
+it turns ready in the moment the create gives up, or when a check after Ready fails first (for example the runtime pin
+check of a template built in the project). One whose Ready the create stored before a later step failed (for example
+the read of its access on the SDK-compatible create) is billed one minute.
+
+A sandbox that is deleted while its create still waits answers 503 `sandbox startup control-plane: sandbox
+disappeared during startup`, on this route and on the SDK-compatible one.
+
+**`cpu` is a limit on CPU time, not a number of processors.** It is the CPU request and limit of the sandbox's
+container, and `node-setup` sets no CPU count for runsc (`runsc.toml` holds `platform` and `allow-suid` only), so what
+`nproc` shows in a sandbox is runsc's default and need not equal `cpu`: in the pinned release (`RUNSC_VERSION`
+20261116.0 in `node-setup.yaml`) that default (`cpu-num-from-quota`) is the limit rounded up, never fewer than 2 and
+never more than the node has, which makes 2 of `cpu: 1`. Read from runsc's source at that release (a sandbox created
+with `cpu: 1` showed 2 on a test site): check it again when the pin moves.
+
+**A command that reaches its timeout is killed, on a sandbox runtime that has `sandbox-init -exec`.** The exec API
+of Kubernetes ends a call without ending its process, so on such a runtime `EXEC` runs the command under
+`sandbox-init -exec <timeout>` (the helper every sandbox mounts at `/.proxcloud`): at the timeout it kills the
+command's process group, and the call answers 504 with `errors.details: {stdout, stderr, truncated}`. A process that
+left the group is not killed and goes on running: one started with `setsid`, one that called `setpgid`, and, with no
+intent of the caller, a command under `timeout` in a shell line (the `timeout` of GNU coreutils gives its command a
+process group of its own when the shell started it as a child). A process the command started in the background and
+that stayed in the group lives on only when the command itself ends in time. A command that itself exits 124 at the
+very limit reads as killed.
+
+Whether the runtime (`proxcloud-sandbox-runtime`, section 5.3) on the sandbox's node has the mode, the portal asks
+once per sandbox, before its first command, with `sandbox-init -ready -exec`: a question that carries nothing of the
+caller and that every runtime answers without side effects (an older one with its ready check or with "unknown
+arguments"). The answer is kept on the Sandbox (`proxcloud.io/exec-kill`). Where the runtime is older, the command
+runs as before this mode existed, once: the call answers 504 at the timeout without output and the command is not
+killed. A sandbox keeps its answer until it ends, so a node that gets the newer runtime kills for the sandboxes that
+start their first command after that. A question that gets no answer in 5 s is a 503 (nothing ran; retry); one that
+fails otherwise, or ends with an exit code that is no answer, is not kept: that command runs as on an older runtime
+and the next one asks again.
+
+A runtime put back to one without the mode under a running sandbox answers the wrapped command with "unknown
+arguments" and runs nothing. That `EXEC` is a 503 (retry), the kept answer is dropped, and the next one asks the
+runtime again and runs as on an older runtime. A command that itself writes that line and exits 2 gets the same 503
+once. A runtime from before 2026-11-08 has no such answer (it starts a second init for any mode it does not know):
+do not put one back under sandboxes that run.
 
 ### 3.2 Billing
 
@@ -1751,8 +1802,15 @@ SDK ──POST /e2b/sandboxes {templateID: mcp-gateway, mcp: {...}}──► por
   placeholders (`{apiKey}`, `{paths...}`) from the tenant's values, starts package servers as child processes and
   connects to remote ones (streamable HTTP or SSE, headers filled the same way), and offers every upstream tool as
   `<catalog name>-<tool>`. `/health` answers 503 while starting, 500 with the cause when a server failed, 200 once all
-  are up; `--config` waits up to 50 s for that (under the SDK's 60 s command limit). `github/<owner>/<repo>` keys clone
-  that repository and run its `run_cmd`, as on E2B.
+  are up; `--config` waits up to 50 s for that (under the SDK's 60 s command limit). A server that has not answered
+  `initialize` and `tools/list` 45 s after the start fails the start with its name, and the gateway stops it in the
+  background (since 0.15.0; before, the 45 s did not cover `initialize`, so a silent server kept `/health` at 503 and
+  `--config` ended at 50 s without naming it). `github/<owner>/<repo>` keys clone that repository and run its
+  `run_cmd`, as on E2B.
+- **Sessions**: a client's session that sees no request for an hour is closed (since 0.15.0; before, sessions stayed
+  for the sandbox's life); a request in progress holds it open. The client then gets 404 for that session id and
+  must start a new session, as the MCP specification says. An open listen stream (GET) alone does not count as a
+  request.
 - **The catalog** (`cmd/mcp-gateway/catalog.json`, regenerated by `gencatalog.py` from E2B's SDK spec and Docker's MCP
   catalog): 47 servers. Remote ones need nothing in the image; package ones (`fetch`, `time`, `git`, `filesystem`,
   `memory`, `sequentialthinking`, `duckduckgo`, `wikipedia`, `markitdown`, `desktopCommander`, `notion`, `brave`,

@@ -198,6 +198,13 @@ api:
     # refuses everyone. Never a tenant network.
     allowedCIDRs: []
 
+  # Whatever stands in front of the API host (this Ingress, a Gateway, a load balancer, a CDN) must not buffer
+  # `text/event-stream` answers (the MCP endpoint /mcp and the event stream /api/v1/events/...): such an answer
+  # stays open and events are written into it as they happen, so a client waits for an event that sits in a buffer
+  # (an MCP connect: 60 s measured behind nginx with buffering on and HTTP/1.0 to the API). The API marks these
+  # answers `X-Accel-Buffering: no`, which nginx obeys, so the template sets no buffering annotation. Where a proxy
+  # ignores the header, turn response buffering off for this host (ingress-nginx:
+  # `nginx.ingress.kubernetes.io/proxy-buffering: "off"` under annotations).
   ingress:
     enabled: false
     className: ""
@@ -462,6 +469,26 @@ keycloakx:
       value: admin
     - name: KC_BOOTSTRAP_ADMIN_PASSWORD
       value: ""
+  # The ProxCloud login theme (files/keycloak-theme), from the chart's ConfigMap
+  # <release>-keycloak-theme; keycloakConfigCli selects it on the realms it writes. These two values
+  # go together: your own replace them whole, and your own extraVolumes without extraVolumeMounts
+  # leaves this mount without its volume, which Kubernetes refuses. Set both, with these entries in
+  # them, or Keycloak falls back to its own look. A theme of your own mounted at
+  # /opt/keycloak/themes/proxcloud (admin docs, Login branding) takes their place instead: one mount
+  # per path, Kubernetes refuses two.
+  extraVolumes: |
+    - name: proxcloud-theme
+      configMap:
+        name: {{ .Release.Name }}-keycloak-theme
+        items:
+          - {key: theme.properties, path: login/theme.properties}
+          - {key: messages_en.properties, path: login/messages/messages_en.properties}
+          - {key: proxcloud.css, path: login/resources/css/proxcloud.css}
+          - {key: logo.svg, path: login/resources/img/logo.svg}
+  extraVolumeMounts: |
+    - name: proxcloud-theme
+      mountPath: /opt/keycloak/themes/proxcloud
+      readOnly: true
   # kc.sh production start (TLS terminated at the ingress/gateway → http + proxy headers). To
   # auto-import the realm below, append "--import-realm" here AND mount the ConfigMap via
   # extraVolumes/extraVolumeMounts (see realmImport).
@@ -501,7 +528,9 @@ realmImport:
 # idempotently once Keycloak is reachable:
 #   • auth.main's realm (last path segment of the issuer) is created/updated
 #     with user registration + email-as-username ON and the auth.main.clientId
-#     public PKCE client (redirect/webOrigins from api.selfUrls.ui).
+#     public PKCE client (redirect/webOrigins from api.selfUrls.ui), and the
+#     proxcloud-mcp public client of MCP agents (files/keycloak-sso.json: PKCE
+#     always, loopback redirects only, no password grant).
 #   • auth.admin's realm gets the auth.admin.clientId public PKCE client
 #     (redirect/webOrigins from api.selfUrls.admin); existing realms (master)
 #     are updated in place.
@@ -583,4 +612,6 @@ gateway:
   #       backendRequest: 3600s
   # The Ingress path (ingress.enabled) gets the equivalent nginx-ingress proxy-read/send
   # timeout annotations automatically — see templates/api/ingress.yaml.
+  # Next to the timeouts: the Gateway must not buffer `text/event-stream` answers of the api
+  # route (/mcp, /api/v1/events/...), see the note at api.ingress.
   timeouts: {}

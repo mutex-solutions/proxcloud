@@ -1,4 +1,5 @@
-// Package sandboxenv defines sandbox environment budgets shared by admission and PID 1.
+// Package sandboxenv defines what the portal and sandbox-init share: the sandbox environment budgets of admission
+// and PID 1, and the answers of `sandbox-init -exec` (exec.go).
 package sandboxenv
 
 import (

@@ -35,11 +35,18 @@ func zoneErr(err error) error {
 	return upstreamErr("DNS server", err)
 }
 
+// errServerBuilding answers an operation on a server whose create has not finished (pve.ErrBuilding): the server will
+// exist, so the caller is told to retry, not that it is missing.
+var errServerBuilding = httpx.NewError(http.StatusConflict, http.StatusConflict, "The server is still being created. Try again in a moment")
+
 // upstreamErr tells the tenant only that a backend failed: the raw error names the backend's internal address, which
 // tenants must not learn. Why goes with the answer as its Cause: httpx.WriteError logs it against the request id
 // ("backend request failed"), and a refused create's audit event keeps it for the operator. A handler that answers
 // the error without httpx.WriteError calls httpx.LogCause itself (the admin CSI migration).
 func upstreamErr(what string, err error) *httpx.HTTPError {
+	if errors.Is(err, pve.ErrBuilding) { // before ErrNotInProject, which it wraps
+		return errServerBuilding
+	}
 	if errors.Is(err, pve.ErrNotInProject) {
 		return httpx.NewError(http.StatusNotFound, http.StatusNotFound, "Server not found")
 	}

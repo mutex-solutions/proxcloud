@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -144,6 +145,31 @@ func TestSecureVM(t *testing.T) {
 				t.Fatalf("calls:\n%v\nwant:\n%v", *calls, tt.want)
 			}
 		})
+	}
+}
+
+// A load balancer's appliance takes no DHCP: dhcp=0 and no 0.0.0.0 in its ip filter set, even on a network with DHCP
+// (which pveBuildServer refuses it). A server on the same network keeps both.
+func TestCreateServerApplianceTakesNoDHCP(t *testing.T) {
+	ctx := context.Background()
+	f, s := newSandboxFake(t)
+	tpl := egressVM(f, 9000, "vdhcp")
+	tpl.pool, tpl.opts["dhcp"] = "pc-templates", "1" // a clone carries its source's options
+	for _, tc := range []struct {
+		lb, dhcp string
+		discover bool
+	}{{"", "1", true}, {"abc123", "0", false}} {
+		cr, err := s.CreateServer(ctx, CreateServerReq{ProjectID: "p1", Name: "vm-" + tc.dhcp, TemplateVMID: 9000,
+			TemplateNode: "pve1", Spec: ServerSpec{Slug: "s", VCPUs: 1, RAMMb: 512}, LoadBalancerID: tc.lb})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, _ := strconv.Atoi(cr.ExternalID)
+		vm := f.vms[id]
+		set := cidrsOf(vm.sets["ipfilter-net0"])
+		if vm.opts["dhcp"] != tc.dhcp || slices.Contains(set, "0.0.0.0") != tc.discover {
+			t.Errorf("load balancer %q: dhcp=%v, ipfilter-net0 %v", tc.lb, vm.opts["dhcp"], set)
+		}
 	}
 }
 

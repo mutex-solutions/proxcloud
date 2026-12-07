@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Read-only checks inside one owned cold-boot clone. vm_export.coldboot pipes this file over SSH to
 
-    sudo -n /usr/bin/python3 -I - <os|kubernetes> <VERSION_ID> <kubernetes version|-> <sha256 of the job key>
+    sudo -n /usr/bin/python3 -I - <os|kubernetes> <ID> <VERSION_ID> <default user> <kubernetes version|-> <sha256 of the job key>
+
+(ID and VERSION_ID as /etc/os-release names them, e.g. `ubuntu 26.04` or `debian 13`; the default user is the
+image's cloud-init user, `ubuntu` or `debian`.)
 
 Prints ONE line of bounded facts: booleans, counters and identities as sha256 only. No credential, raw
 log or guest text, and no package or configuration write. Stdlib only; never imported inside a guest.
@@ -79,7 +82,9 @@ def snapd():
 
 
 def main(argv):
-    variant, version_id, k8s_version, key_sha256 = argv
+    variant, os_id, version_id, user, k8s_version, key_sha256 = argv
+    if re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", user) is None:  # A path part below: a plain account name only.
+        raise ValueError("user")
     osr = dict(row.split("=", 1) for row in pathlib.Path("/etc/os-release").read_text().splitlines() if "=" in row)
     cloud = json.loads(run(["/usr/bin/cloud-init", "status", "--format", "json", "--wait"], timeout=600).stdout)
     errors = list(cloud.get("errors", []))
@@ -90,7 +95,7 @@ def main(argv):
     homes = {row[0]: row[5] for row in rows if len(row) == 7}
     shadow = {row.split(":")[0]: row.split(":")[1] for row in pathlib.Path("/etc/shadow").read_text().splitlines()
               if row.count(":") >= 8}
-    keys = pathlib.Path("/home/ubuntu/.ssh/authorized_keys")
+    keys = pathlib.Path("/home", user, ".ssh", "authorized_keys")
     lines = [row.split() for row in keys.read_text().splitlines() if row.strip() and not row.startswith("#")] \
         if keys.is_file() else []
     # Present build accounts must be unusable; the kubernetes image keeps a locked `builder` by review.
@@ -106,7 +111,7 @@ def main(argv):
     disk = disks[0] if disks else {}
     root = os.statvfs("/")
     checks = {
-        "os_release": osr.get("ID") == "ubuntu" and osr.get("VERSION_ID", "").strip('"') == version_id,
+        "os_release": osr.get("ID") == os_id and osr.get("VERSION_ID", "").strip('"') == version_id,
         "cloud_init_done_no_errors": cloud.get("status") == "done" and not errors,
         "default_user_exactly_job_key": len(lines) == 1 and len(lines[0]) >= 2 and lines[0][0] == "ssh-ed25519"
         and sha(lines[0][1]) == key_sha256,

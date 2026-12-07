@@ -7,7 +7,9 @@
   tag 2026.11.30, generic x86-64, with its SHA256 pinned in the builder: a build stops when upstream's sums file
   no longer names the reviewed digest. `cachyos-desktop` is that image with KDE Plasma and SDDM. A desktop is used
   through the graphical tab of the server console and needs a password at the greeter. The desktop templates have a
-  20 GiB disk, which also keeps them off the flavors with a 10 GiB disk and 1 GiB of memory; a desktop build stops
+  20 GiB disk: the smallest root disk of a desktop server, and what the quota counts for it. The disk does not limit
+  the flavor: a desktop server on a flavor with 1 GiB of memory is accepted, so the user picks the flavor by its
+  memory (Xfce is expected to need 2 GiB, Plasma 4 GiB). A desktop build stops
   unless the display manager runs and the kernel has a driver for the display. The login user of a CachyOS server
   is `cachyos`, so Set password changes that account (`internal/cloud/pve/write.go`). All three are opt-in: the
   workflow builds one only when it is chosen by name, `all` stays the four server images, and the scheduled build
@@ -19,6 +21,10 @@
 - **OS templates: a dispatch can build on a second Proxmox cluster** (#673, `.github/workflows/vm-templates.yml`).
   The optional `environment` input names a GitHub environment whose secrets replace the repository's for that
   build; blank, scheduled and push runs are unchanged ([images/README.md](images/README.md), "A second build target").
+  A named target runs in its own concurrency group, `vm-templates-<name>`, so its build does not wait behind one on
+  the repository's cluster; it is the group of a node build on the same target (#706), so the two never run
+  together there. With no name the group stays `vm-templates`. Both jobs still ask for the one runner label
+  `proxcloud-pve`, so with one such runner the builds still run one after the other.
 
 ### Fixed
 

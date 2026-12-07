@@ -99,7 +99,7 @@ func (h *Handler) pveCreate(w http.ResponseWriter, r *http.Request, u *user.User
 	case cloud.TypeLoadBalancer:
 		h.pveCreateLoadBalancer(w, r, u, proj, es, data)
 	default:
-		h.fail(w, httpx.BadRequest(fmt.Sprintf("resource type %q is not supported on a Proxmox provider", reqType)))
+		h.fail(w, httpx.BadRequest(fmt.Sprintf("resource type %q is not supported on a Proxmox provider: name the service that offers it with serviceId", reqType)))
 	}
 }
 
@@ -447,6 +447,9 @@ func (h *Handler) pveBuildServer(ctx context.Context, u *user.User, proj *Projec
 	}
 	cr.ServiceID = es.ID
 	h.pveArchiveStaleRow(ctx, cr, started)
+	if egressVMID == 0 { // a deny create already replaced any older record with its own
+		h.forgetStaleEgress(ctx, es.ID, cr.ExternalID, started)
+	}
 	saved, ierr := h.cloud.Insert(ctx, cr)
 	if ierr != nil {
 		// The VM exists cloud-side; a 500 would invite a duplicate-create retry.
@@ -740,8 +743,16 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 		if err != nil {
 			return err
 		}
+		marked := map[string]*keptMark{}
+		defer h.pveUnmarkKept(ctx, proj, marked) // on every way out, a panic included
+		var kept []pve.KeptVolume
 		retire := func(ctx context.Context) error {
-			if err := ps.RetireServer(ctx, proj.ID, cr.ExternalID, es.PVEBackupStorage(), !deleteVolumes); err != nil {
+			// Marked here, with the seed lock held: a mark set before would hold the project's sync back for that wait too.
+			if !deleteVolumes {
+				h.pveMarkKept(ctx, es, proj, cr.ExternalID, marked)
+			}
+			var err error
+			if kept, err = ps.RetireServer(ctx, proj.ID, cr.ExternalID, es.PVEBackupStorage(), !deleteVolumes); err != nil {
 				return err
 			}
 			h.pveReleaseSeed(ctx, ps, es.ID, cr.ExternalID)
@@ -753,6 +764,8 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 		} else {
 			err = retire(ctx)
 		}
+		h.pveFollowKept(ctx, ps, es, proj, cr.ExternalID, kept, marked) // also after a failure: what was moved is on the holder
+		h.pveUnmarkKept(ctx, proj, marked)                              // a mark protects nothing past the follow
 		if err != nil {
 			return err
 		}
@@ -765,7 +778,7 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 			}
 		}
 		h.pveArchiveServerVolumes(ctx, es, proj, cr.ExternalID)
-		h.pveSyncVolumes(ctx, es, proj) // kept volumes have new ids on the holder
+		h.pveSyncVolumes(ctx, es, proj) // a kept volume whose row could not follow it gets a new one
 		return nil
 	case cloud.TypeImage:
 		// A project template is a qemu template VM in the pool — same destroy path.
@@ -845,8 +858,155 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 	}
 }
 
-// pveArchiveServerVolumes drops the VOLUME rows of a destroyed server: its disks either went with it or moved to a
-// holder under a new volid, and billing of the old rows must stop now rather than at the next sync.
+// keptMark is a volume row a server's delete wrote its mark on: row.MovingSince is that mark. set says the write is
+// known to be applied, and only then may the row follow its disk; a write that answered an error is only cleared.
+type keptMark struct {
+	row *cloud.CloudResource
+	set bool
+}
+
+// pveMarkKept marks the rows of a server's data volumes as moving, for a delete that keeps them, and puts the rows it
+// wrote a mark on into marked, by volid. The delete's own tasks have the task poller sync the project, and a sync
+// between a disk's move and pveFollowKept archived the unmarked row, whose volid was gone (see AttachVolumeRow).
+// A retype or an attach of the same volume holds no lock this delete holds: each marks in its handler, as here, and
+// takes the project's holder lease later, in the service. So the delete marks only a row that still has the mark it
+// read (MarkMovingIfUnchanged): none, or one past MoveKeepFor, which is a dead move's to a retype and an attach too.
+// A row a running move has marked is left out, and its volume gets a new row, as before. pveUnmarkKept clears only
+// the mark set here. Two things are not this delete's to prevent: a successful follow ends whatever mark the row has
+// then (ChangeExternalID), and a retype or an attach that read the row before this mark writes its own over it, without
+// a condition, and clears it when it ends. A sync can then archive the row before the follow, and the volume gets a
+// new row, as before; no mark is left.
+// ponytail: a process that dies between here and pveUnmarkKept leaves the marks, as a retype or an attach that dies
+// leaves its own. So does a clear that fails after the follow and again when the delete returns, with the process
+// alive: each failure is logged as "pve delete: clear the move mark". Nothing ends such a mark by itself, at any
+// age. While one VOLUME row of a project is marked the project is unproved at every sync (pve.vmInventory.verify):
+// its volume reconcile is refused, and with it what docs/vm-inventory-safety.md lists under "What an unproved
+// inventory holds back", the provider's seed sweep included. A retried delete ends the mark when it succeeds (the
+// row is archived with the server's), and past MoveKeepFor also when it fails after this marking (it took the mark
+// over). With no retry the mark stays until the repair in that document. Have the reconcile take a mark past
+// MoveKeepFor for none, as providers.Reconcile does, when that happens on a site.
+func (h *Handler) pveMarkKept(ctx context.Context, es *externalservice.ExternalService, proj *Project, serverExtID string, marked map[string]*keptMark) {
+	rows, err := h.cloud.FindByServiceProjectAndType(ctx, es.ID, proj.ID, cloud.TypeVolume)
+	if err != nil {
+		slog.Warn("pve delete: mark the kept volumes' rows", "project", proj.ID, "server", serverExtID, "err", err)
+		return
+	}
+	now := time.Now().UTC()
+	for i := range rows {
+		vol, _ := rows[i].Data["volume"].(map[string]any)
+		if strconv.Itoa(intAny(vol["vmid"])) != serverExtID || vol["bootable"] == true || rows[i].Moving(now) {
+			continue
+		}
+		ok, err := h.cloud.MarkMovingIfUnchanged(ctx, &rows[i], &now)
+		switch {
+		case err != nil:
+			// The write may be applied all the same. The clear is tried with this stamp, which only this delete wrote.
+			slog.Warn("pve delete: mark the kept volume's row", "project", proj.ID, "server", serverExtID, "volume", rows[i].ExternalID, "err", err)
+			rows[i].MovingSince = &now
+		case !ok:
+			slog.Warn("pve delete: another move marked the kept volume's row first", "project", proj.ID, "server", serverExtID, "volume", rows[i].ExternalID)
+			continue
+		}
+		marked[rows[i].ExternalID] = &keptMark{row: &rows[i], set: err == nil}
+	}
+}
+
+// pveUnmarkKept ends the marks in marked that are still on their rows, and takes out what it has dealt with: a
+// clear that failed is tried again by the next call. A mark another move has set over one since is that move's, and
+// stays.
+func (h *Handler) pveUnmarkKept(ctx context.Context, proj *Project, marked map[string]*keptMark) {
+	for volID, m := range marked {
+		if _, err := h.cloud.MarkMovingIfUnchanged(ctx, m.row, nil); err != nil {
+			slog.Error("pve delete: clear the move mark", "project", proj.ID, "volume", volID, "err", err)
+			continue
+		}
+		delete(marked, volID)
+	}
+}
+
+// pveFollowKept has the row of each volume a server's delete kept follow its disk onto the holder, and takes it out
+// of marked: the move ends its mark. A kept volume is still the tenant's volume: archiving its row and letting the
+// sync insert one for the new volid showed a new volume after the delete, under a new id, without the name it had
+// been given, with a new creation date and bill item (see AttachVolumeRow). Only a row this delete marked follows:
+// the mark kept a sync from archiving it once the disk had moved.
+// A volume that is not followed keeps its row where it was, and gets a new one as before.
+func (h *Handler) pveFollowKept(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, serverExtID string, kept []pve.KeptVolume, marked map[string]*keptMark) {
+	// How often a volume is not followed is read off this line.
+	skip := func(k pve.KeptVolume, reason string, err error) {
+		slog.Warn("pve delete: the kept volume's row does not follow it", "project", proj.ID, "server", serverExtID, "volume", k.VolID, "reason", reason, "err", err)
+	}
+	var follow []pve.KeptVolume
+	for _, k := range kept {
+		if m := marked[k.VolID]; m == nil || !m.set {
+			skip(k, "this delete has no mark on its row: it has none, another move's mark is on it, or the mark could not be written", nil)
+			continue
+		}
+		follow = append(follow, k)
+	}
+	if len(follow) == 0 {
+		return
+	}
+	prov := ps.VolumeSyncProvider(h.pveRegion(proj, es), proj.ID, es.PVEVolumeProfileFunc())
+	var rows []cloud.CloudResource
+	at := func(k pve.KeptVolume) int {
+		return slices.IndexFunc(rows, func(r cloud.CloudResource) bool {
+			vol, _ := r.Data["volume"].(map[string]any)
+			return intAny(vol["vmid"]) == k.Holder && strAny(vol["slot"]) == k.Slot
+		})
+	}
+	// The holder can be seconds old, and until /cluster/resources lists it the project's disks cannot be listed, or
+	// are listed without its own: asked again as often as for a volume just created (pveCreatedVolume). A mark does
+	// not have the holder listed sooner, so the wait stays, for the volumes that can follow only. The marks are held
+	// through it: up to 10 s more of the project unproved, after the whole retire.
+	var err error
+	for attempt := 0; attempt < 6; attempt++ {
+		if attempt > 0 {
+			time.Sleep(2 * time.Second)
+		}
+		if rows, err = prov.ListReadable(ctx); err == nil && !slices.ContainsFunc(follow, func(k pve.KeptVolume) bool { return at(k) < 0 }) {
+			break
+		}
+	}
+	for _, k := range follow {
+		if err != nil {
+			skip(k, "the project's disks cannot be listed", err)
+			continue
+		}
+		i := at(k)
+		if i < 0 {
+			skip(k, "no disk in its slot on the holder", nil)
+			continue
+		}
+		// The slot alone does not say the disk there is the one this delete moved: a reassign keeps storage and size.
+		cr := marked[k.VolID].row
+		was, _ := cr.Data["volume"].(map[string]any)
+		is, _ := rows[i].Data["volume"].(map[string]any)
+		if strAny(was["storage"]) != strAny(is["storage"]) || intAny(was["size"]) != intAny(is["size"]) {
+			skip(k, "the disk on the holder has another storage or size", nil)
+			continue
+		}
+		// ChangeExternalID removes any row of this project under the new volid, with no history entry (a row of another
+		// project it leaves: ExternalIDHeldError). Only the one a sync made of this disk while the delete ran may go: a
+		// VOLUME row of this project, not older than the mark. Any other (a stale row, another project's on a reused
+		// vmid) is not this delete's to remove.
+		taken, ferr := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, rows[i].ExternalID)
+		if ferr != nil || taken != nil && (taken.ProjectID != proj.ID || taken.Type != cloud.TypeVolume || taken.CreatedAt == nil || taken.CreatedAt.Before(*cr.MovingSince)) {
+			skip(k, "the new volid has a row that is not this project's volume row made since the delete marked", ferr)
+			continue
+		}
+		if cerr := h.cloud.ChangeExternalID(ctx, cr, rows[i].ExternalID); cerr != nil {
+			skip(k, "the row could not be moved", cerr)
+			continue
+		}
+		delete(marked, k.VolID)
+		// What the row says of the disk follows at once: a reconcile that found the server's identity on it would
+		// take the disk for a new one and replace the row (see pveFollowVolume).
+		h.pveUpsertRows(ctx, es, rows[i:i+1])
+	}
+}
+
+// pveArchiveServerVolumes drops the VOLUME rows of a destroyed server: its disks went with it, and billing of their
+// rows must stop now rather than at the next sync. The row of a kept volume has followed it to the holder by now.
 func (h *Handler) pveArchiveServerVolumes(ctx context.Context, es *externalservice.ExternalService, proj *Project, serverExtID string) {
 	rows, err := h.cloud.FindByServiceProjectAndType(ctx, es.ID, proj.ID, cloud.TypeVolume)
 	if err != nil {
@@ -1002,7 +1162,7 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 		}
 		vm, verr := ps.ResolveVM(ctx, proj.ID, cr.ExternalID)
 		if verr != nil || vm == nil {
-			h.fail(w, httpx.NotFound("Server not found"))
+			h.fail(w, serverLookupErr(verr))
 			return true
 		}
 		if tpl.MinDiskGb > 0 && int64(tpl.MinDiskGb) > vm.MaxDisk>>30 {
@@ -1096,6 +1256,10 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 		// status and uptime: a session opened before the VM was stopped or started again is dead, and on production the
 		// socket of such a session stayed open (D13 of the acceptance).
 		vm, verr := ps.ResolveVM(ctx, proj.ID, cr.ExternalID)
+		if errors.Is(verr, pve.ErrBuilding) {
+			h.fail(w, errServerBuilding)
+			return true
+		}
 		if verr != nil || vm == nil || vm.NodeDown || vm.StatusErr != nil {
 			h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "The server cannot be read right now"))
 			return true
@@ -1331,7 +1495,7 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 		sizeGiB = intAny(data["size"])
 	}
 	if sizeGiB <= 0 {
-		h.fail(w, httpx.BadRequest("sizeGiB is required"))
+		h.fail(w, httpx.BadRequest("sizeGiB is required: a whole number of at least 1"))
 		return
 	}
 	name, nerr := pveVolumeName(data)
@@ -1387,7 +1551,7 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 	}
 	vm, verr := ps.ResolveVM(ctx, proj.ID, serverExt)
 	if verr != nil || vm == nil {
-		h.fail(w, httpx.NotFound("Server not found"))
+		h.fail(w, serverLookupErr(verr))
 		return
 	}
 	storage := profile.StorageFor(vm.Node)
@@ -1584,7 +1748,15 @@ func (h *Handler) RetypeVolumeRow(ctx context.Context, ps *pve.Service, es *exte
 // holds a new volid on storage. A failure only costs what the move cost before: the sync finds a new disk, and the
 // bill shows two.
 func (h *Handler) pveFollowVolume(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, vmid int, slot, storage string) (moved bool) {
-	rows, err := ps.VolumeSyncProvider(h.pveRegion(proj, es), proj.ID, es.PVEVolumeProfileFunc()).ListReadable(ctx)
+	prov := ps.VolumeSyncProvider(h.pveRegion(proj, es), proj.ID, es.PVEVolumeProfileFunc())
+	rows, err := prov.ListReadable(ctx)
+	// The disks cannot be listed while /cluster/resources lags a VM's name, as it does for about 10 s after a
+	// server's create. A disk that moved loses its row if the follow gives up, so it waits for the list, and for
+	// nothing else: a lock or a node that is down can last.
+	for attempt := 0; attempt < 6 && errors.Is(err, pve.ErrListNameLags); attempt++ {
+		time.Sleep(2 * time.Second)
+		rows, err = prov.ListReadable(ctx)
+	}
 	if err == nil {
 		err = fmt.Errorf("no disk in slot %s of server %d", slot, vmid)
 		for i := range rows {
@@ -1607,7 +1779,14 @@ func (h *Handler) pveFollowVolume(ctx context.Context, ps *pve.Service, es *exte
 			break
 		}
 	}
-	if err != nil {
+	var held *cloud.ExternalIDHeldError
+	if errors.As(err, &held) {
+		// Expected on a reused VM number, and no failure of the move: the row stays on the old volid, the caller's
+		// reconcile archives it (pveVolumeAction runs one after an attach to another server and after a retype), and
+		// the volume gets a new row (no label, a new date) once the stale one is retired.
+		slog.Warn("volume move: the id is held by a row of another project, the volume's row does not follow", "service", es.ID,
+			"project", proj.ID, "volume", cr.ExternalID, "externalId", held.ExternalID, "heldBy", held.ProjectID, "row", held.RowID)
+	} else if err != nil {
 		slog.Error("volume move: keep the volume's row", "project", proj.ID, "volume", cr.ExternalID, "err", err)
 	}
 	if cerr := h.cloud.MarkMoving(ctx, cr, nil); cerr != nil {
@@ -1620,7 +1799,8 @@ func (h *Handler) pveFollowVolume(ctx context.Context, ps *pve.Service, es *exte
 const computeBackend = "compute backend"
 
 // pveVolumeErr maps a pve server or volume error: a refusal the caller can fix (pve.ConflictError) is
-// 409 with its message, a VM locked by a running task too, anything else is PVE failing (502, cause in the log: the raw
+// 409 with its message, a VM locked by a running task too, a snapshot or backup the server does not have
+// (pve.NotFoundError) is 404, anything else is PVE failing (502, cause in the log: the raw
 // text names the API's address, and a proxied call names the node's).
 // vmNameErr refuses a name PVE would refuse, with what to fix: PVE's own 400 would reach the tenant as a backend failure.
 func vmNameErr(name string) *httpx.HTTPError {
@@ -1639,9 +1819,17 @@ func vmNameErr(name string) *httpx.HTTPError {
 }
 
 func pveVolumeErr(err error) *httpx.HTTPError {
+	// First: its message holds what the tenant sent (a server id that is not a number), which can read as a lock phrase.
+	if errors.Is(err, pve.ErrNotInProject) {
+		return upstreamErr(computeBackend, err)
+	}
 	var ce *pve.ConflictError
 	if errors.As(err, &ce) {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, ce.Msg)
+	}
+	var nf *pve.NotFoundError
+	if errors.As(err, &nf) {
+		return httpx.NotFound(nf.Msg)
 	}
 	if pve.IsNodeUnreachable(err) {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, "The host of this server does not answer. Try again when it is back")
@@ -1653,6 +1841,14 @@ func pveVolumeErr(err error) *httpx.HTTPError {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, "Not enough free space on this storage")
 	}
 	return upstreamErr(computeBackend, err)
+}
+
+// serverLookupErr answers a ResolveVM that gave no server: one still being built says so, any other is missing.
+func serverLookupErr(err error) *httpx.HTTPError {
+	if errors.Is(err, pve.ErrBuilding) {
+		return errServerBuilding
+	}
+	return httpx.NotFound("Server not found")
 }
 
 // sgRuleErr: the rule's fields come from the tenant; sgRuleFromPayload checks them first, and what only PVE refuses
@@ -1770,7 +1966,7 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 		}
 		vm, verr := ps.ResolveVM(ctx, proj.ID, strconv.Itoa(vmid))
 		if verr != nil || vm == nil {
-			h.fail(w, httpx.NotFound("Server not found"))
+			h.fail(w, serverLookupErr(verr))
 			return true
 		}
 		storage := profile.StorageFor(vm.Node)
@@ -1795,6 +1991,9 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 			return true
 		}
 		aerr = h.RetypeVolumeRow(ctx, ps, es, proj, cr, vmid, strAny(vol["slot"]), storage)
+		// A retype renames the disk too. A row that could not follow (its new id is held by a row of another project)
+		// stays on a volid the disk no longer has, which only the reconcile below archives.
+		renamed = aerr == nil
 	default:
 		return false
 	}
@@ -1915,7 +2114,7 @@ func (h *Handler) pveCreateImage(w http.ResponseWriter, r *http.Request, u *user
 	}
 	vm, verr := ps.ResolveVM(ctx, proj.ID, serverExt)
 	if verr != nil || vm == nil {
-		h.fail(w, httpx.NotFound("Server not found"))
+		h.fail(w, serverLookupErr(verr))
 		return
 	}
 	cfg, gerr := ps.C.GetVMConfig(ctx, vm.Node, vm.VMID)
@@ -2383,19 +2582,24 @@ func pveCarryRowOnly(cached, fresh map[string]any) {
 }
 
 // pveUpsertRows saves freshly listed rows: a new one is billed from now, an existing one only
-// gets its data refreshed.
+// gets its data refreshed. A row another project holds under the id is not this project's to refresh: a volid names
+// a VM number, a freed number goes to the next VM of any project, and the row of the destroyed disk can still be on
+// record (a cluster worker scaled away is retired by its project's sync, not at once). That row stays as it is and
+// the fresh one is not written: the disk gets its row from this project's sync once the other project's sync has
+// retired the stale one. Writing onto it gave the other project this disk to read and to pay for. The row is read,
+// compared and written in one transaction under the id lock (Repo.UpsertOwn): there is no earlier read to go stale.
 func (h *Handler) pveUpsertRows(ctx context.Context, es *externalservice.ExternalService, rows []cloud.CloudResource) {
 	now := time.Now().UTC()
 	for i := range rows {
 		rows[i].ServiceID = es.ID
-		if existing, _ := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, rows[i].ExternalID); existing == nil {
-			rows[i].CreatedAt, rows[i].UpdatedAt = &now, &now
-			_, _ = h.cloud.Upsert(ctx, &rows[i], pveCarryRowOnly)
-		} else {
-			pveCarryRowOnly(existing.Data, rows[i].Data)
-			existing.Data = rows[i].Data
-			existing.UpdatedAt = &now
-			_, _ = h.cloud.Insert(ctx, existing)
+		rows[i].CreatedAt, rows[i].UpdatedAt = &now, &now // the creation date is written on a new row only
+		_, err := h.cloud.UpsertOwn(ctx, &rows[i], pveCarryRowOnly)
+		var held *cloud.ExternalIDHeldError
+		if errors.As(err, &held) {
+			slog.Warn("cloud rows: the id is held by a row of another project, nothing is written", "service", es.ID, "type", rows[i].Type,
+				"externalId", rows[i].ExternalID, "project", rows[i].ProjectID, "heldBy", held.ProjectID, "row", held.RowID)
+		} else if err != nil {
+			slog.Error("cloud rows: save a row", "service", es.ID, "type", rows[i].Type, "externalId", rows[i].ExternalID, "project", rows[i].ProjectID, "err", err)
 		}
 	}
 }

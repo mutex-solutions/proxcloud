@@ -75,6 +75,7 @@ export const routes: RouteEntry[] = [
   { path: "/system/roles", name: "roles", hasTable: true, hasDialogs: true },
   { path: "/system/hmac-keys", name: "hmac-keys", hasTable: true, hasDialogs: true },
   { path: "/system/sso", name: "sso", hasDialogs: true },
+  { path: "/system/sign-in-providers", name: "sign-in-providers", hasTable: true },
   { path: "/audit", name: "audit", hasTable: true, hasDialogs: true },
 
   // Public docs

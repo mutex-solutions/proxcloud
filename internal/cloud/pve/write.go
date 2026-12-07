@@ -472,25 +472,24 @@ func (s *Service) ResolveVM(ctx context.Context, projectID, externalID string) (
 				return nil, fmt.Errorf("%w: vm %d is not in project pool %s", ErrNotInProject, vmid, pool)
 			}
 			// cluster/resources lags a just-finished task by seconds: pool and node come
-			// from it, power state and config from the node itself (when it answers).
+			// from it, power state, name and config from the node itself (when it answers).
 			r := &rows[i]
-			if IsBuildName(r.Name) {
-				return nil, fmt.Errorf("%w (vm %d)", ErrBuilding, vmid)
+			if !r.NodeDown {
+				if st, err := s.C.GetVMStatus(ctx, r.Node, vmid); err != nil {
+					r.StatusErr = err
+				} else {
+					r.Status, r.Lock = st.Status, st.Lock
+					r.Tags, r.MaxCPU, r.MaxMem, r.MaxDisk = st.Tags, st.CPUs, st.MaxMem, st.MaxDisk
+					if st.Name != "" { // an answer without a name must not hide a build the list names
+						r.Name = st.Name
+					}
+					if st.QMPStatus == "paused" { // a suspended billing profile or disabled project
+						r.Status = "paused"
+					}
+				}
 			}
-			if r.NodeDown {
-				return r, nil
-			}
-			st, err := s.C.GetVMStatus(ctx, r.Node, vmid)
-			if err != nil {
-				r.StatusErr = err
-				return r, nil
-			}
-			r.Status, r.Lock, r.Name = st.Status, st.Lock, st.Name
-			r.Tags, r.MaxCPU, r.MaxMem, r.MaxDisk = st.Tags, st.CPUs, st.MaxMem, st.MaxDisk
-			if st.QMPStatus == "paused" { // a suspended billing profile or disabled project
-				r.Status = "paused"
-			}
-			// A VM whose create has not finished is nobody's server yet (building.go).
+			// A VM whose create has not finished is nobody's server yet (building.go). The list keeps the build name
+			// for seconds after the create's rename: its name counts only when the node could not be asked.
 			if IsBuildName(r.Name) {
 				return nil, fmt.Errorf("%w (vm %d)", ErrBuilding, vmid)
 			}

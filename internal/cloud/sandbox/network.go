@@ -224,11 +224,19 @@ func (n *Network) AllowsInternet() bool {
 	return err != nil || !p.allowList || len(p.allowCIDRs)+len(p.allowDomains) > 0
 }
 
-// BuildEgressPolicy renders the per-sandbox CiliumNetworkPolicy. Every sandbox has one: the
-// cluster-wide policy only grants DNS and denies private ranges, so a sandbox whose policy is
-// missing has no internet at all (fail closed). ownerUID ties the policy to the Sandbox CR so
-// Kubernetes garbage-collects it with the sandbox.
-func BuildEgressPolicy(ns, id, ownerUID string, n *Network) (map[string]any, error) {
+// PolicyOwner is the object an egress policy is garbage-collected with: a sandbox's CR, or a function's Deployment.
+// It has the policy's id as its name. An empty UID is no owner (the object is not made yet).
+type PolicyOwner struct{ APIVersion, Kind, UID string }
+
+// SandboxOwner is the Sandbox CR with uid as the owner of its policy.
+func SandboxOwner(uid string) PolicyOwner {
+	return PolicyOwner{APIVersion: CRGroup + "/" + CRVersion, Kind: "Sandbox", UID: uid}
+}
+
+// BuildEgressPolicy renders the CiliumNetworkPolicy <id>-egress of a sandbox or a function: it selects the pods
+// labelled label=id and is owned by owner. Every sandbox has one: the cluster-wide policy only grants DNS and denies
+// private ranges, so a sandbox whose policy is missing has no internet at all (fail closed).
+func BuildEgressPolicy(ns, id, label string, owner PolicyOwner, n *Network) (map[string]any, error) {
 	p, err := n.parse()
 	if err != nil {
 		return nil, err
@@ -290,7 +298,7 @@ func BuildEgressPolicy(ns, id, ownerUID string, n *Network) (map[string]any, err
 		}
 	}
 	spec := map[string]any{
-		"endpointSelector": map[string]any{"matchLabels": map[string]any{LabelSandboxID: id}},
+		"endpointSelector": map[string]any{"matchLabels": map[string]any{label: id}},
 		"egress":           egress,
 	}
 	if len(deny) > 0 {
@@ -299,11 +307,11 @@ func BuildEgressPolicy(ns, id, ownerUID string, n *Network) (map[string]any, err
 	meta := map[string]any{
 		"name":      id + "-egress",
 		"namespace": ns,
-		"labels":    map[string]any{LabelManagedBy: ManagedByValue, LabelSandboxID: id},
+		"labels":    map[string]any{LabelManagedBy: ManagedByValue, label: id},
 	}
-	if ownerUID != "" {
+	if owner.UID != "" {
 		meta["ownerReferences"] = []any{map[string]any{
-			"apiVersion": CRGroup + "/" + CRVersion, "kind": "Sandbox", "name": id, "uid": ownerUID,
+			"apiVersion": owner.APIVersion, "kind": owner.Kind, "name": id, "uid": owner.UID,
 			"blockOwnerDeletion": false,
 		}}
 	}

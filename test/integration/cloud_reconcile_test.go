@@ -165,6 +165,118 @@ func TestCloudReconcileProjectScopedNoLeak(t *testing.T) {
 	}
 }
 
+// ownRowsProv is a ProjectScoped provider without an inventory proof, as the sync of a tenant cluster's disks
+// (csigw.VolumeRows) is. Reconcile calls MergeCached between the read of a listed id's row and its write, so between
+// runs there once: a row committed while the sync is on its way.
+type ownRowsProv struct {
+	reconcileProvScoped
+	between func()
+}
+
+func (p *ownRowsProv) MergeCached(_, _ map[string]any) {
+	if f := p.between; f != nil {
+		p.between = nil
+		f()
+	}
+}
+
+// TestReconcileWritesNoRowOfAnotherProject: a project's sync leaves a row of another project under a listed id as it
+// is (on Proxmox a freed VM number goes to the next VM of any project), whether the row is there when the sync reads,
+// or committed between the read and the update, or between the read and the insert. The project's own row is written.
+func TestReconcileWritesNoRowOfAnotherProject(t *testing.T) {
+	ctx := context.Background()
+	past := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
+	now := past.Add(time.Hour)
+	row := func(ext, proj, name string) cloud.CloudResource {
+		return cloud.CloudResource{ServiceID: "svc1", ExternalID: ext, ProjectID: proj, Type: cloud.TypeVolume,
+			Region: "RegionOne", Data: map[string]any{"name": name}, CreatedAt: &past, UpdatedAt: &past}
+	}
+	seed := func(t *testing.T, repo *cloud.Repo, r cloud.CloudResource) {
+		t.Helper()
+		if _, err := repo.Insert(ctx, &r); err != nil {
+			t.Fatalf("seed %s: %v", r.ExternalID, err)
+		}
+	}
+	prov := func(list ...cloud.CloudResource) *ownRowsProv {
+		return &ownRowsProv{reconcileProvScoped: reconcileProvScoped{typ: cloud.TypeVolume, projectID: "projA", list: list}}
+	}
+	untouched := func(t *testing.T, repo *cloud.Repo, ext string) {
+		t.Helper()
+		got, err := repo.FindByServiceIDAndExternalID(ctx, "svc1", ext)
+		if err != nil || got == nil {
+			t.Fatalf("%s: row gone: %v", ext, err)
+		}
+		if got.ProjectID != "projB" || got.Data["name"] != "b" || got.UpdatedAt == nil || !got.UpdatedAt.Equal(past) {
+			t.Fatalf("%s: projB's row was written: project=%s data=%v updatedAt=%v", ext, got.ProjectID, got.Data, got.UpdatedAt)
+		}
+	}
+	mine := func(t *testing.T, repo *cloud.Repo, ext string) {
+		t.Helper()
+		got, _ := repo.FindByServiceIDAndExternalID(ctx, "svc1", ext)
+		if got == nil || got.ProjectID != "projA" || got.Data["name"] != "a" {
+			t.Fatalf("%s: projA's own row not updated: %+v", ext, got)
+		}
+	}
+
+	t.Run("held when read", func(t *testing.T) {
+		repo := cloud.NewRepo(freshPG(t))
+		// projB's row has no createdAt: the sync heals a missing createdAt on a row it reads, and must not on this one.
+		b := row("X", "projB", "b")
+		b.CreatedAt = nil
+		seed(t, repo, b)
+		seed(t, repo, row("E", "projA", "old"))
+		st, err := providers.Reconcile(ctx, prov(row("X", "projA", "a"), row("E", "projA", "a")), repo, "svc1", now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Updated != 1 || st.Created != 0 || st.Deleted != 0 {
+			t.Fatalf("stats %+v, want only E updated", st)
+		}
+		untouched(t, repo, "X")
+		if got, _ := repo.FindByServiceIDAndExternalID(ctx, "svc1", "X"); got.CreatedAt != nil {
+			t.Fatalf("X: projB's row got createdAt %v", got.CreatedAt)
+		}
+		mine(t, repo, "E")
+	})
+
+	t.Run("committed before the update", func(t *testing.T) {
+		repo := cloud.NewRepo(freshPG(t))
+		seed(t, repo, row("E", "projA", "old"))
+		p := prov(row("E", "projA", "a"))
+		p.between = func() {
+			own, _ := repo.FindByServiceIDAndExternalID(ctx, "svc1", "E")
+			if err := repo.DeleteAndArchive(ctx, own, past); err != nil {
+				t.Errorf("retire E: %v", err)
+			}
+			seed(t, repo, row("E", "projB", "b"))
+		}
+		st, err := providers.Reconcile(ctx, p, repo, "svc1", now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Updated != 0 || st.Created != 0 {
+			t.Fatalf("stats %+v, want nothing written", st)
+		}
+		untouched(t, repo, "E")
+	})
+
+	t.Run("committed before the insert", func(t *testing.T) {
+		repo := cloud.NewRepo(freshPG(t))
+		seed(t, repo, row("E", "projA", "old"))
+		p := prov(row("N", "projA", "a"), row("E", "projA", "a"))
+		p.between = func() { seed(t, repo, row("N", "projB", "b")) }
+		st, err := providers.Reconcile(ctx, p, repo, "svc1", now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Updated != 1 || st.Created != 0 {
+			t.Fatalf("stats %+v, want only E updated", st)
+		}
+		untouched(t, repo, "N")
+		mine(t, repo, "E")
+	})
+}
+
 // deletableProv marks resources with data.dead=true as shouldBeDeleted (stands in for the server
 // provider's DELETED-status predicate).
 type deletableProv struct{ reconcileProv }

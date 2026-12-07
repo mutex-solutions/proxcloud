@@ -31,14 +31,21 @@ refuse them while the portal's certificate at `portalURL` does not verify with t
   The cluster side (the pod, the namespace, its quota, the two Secrets) is
   [`internal/cloud/function`](../internal/cloud/function).
 - Reached at `https://<name>-<6 hex>.<the provider's sandbox domain>`. The host is given once and never again:
-  every host ever issued stays in `function_hosts`, also after its function is deleted, so a URL never reaches
-  another project's function.
+  the first label of every host ever issued (`<name>-<6 hex>`) stays in `function_hosts` with its date and nothing
+  else, also after its function is deleted, so a URL never reaches another project's function, under the sandbox
+  domain or under the public zone, whatever domain the label was issued under.
 - From an image the customer names, in a registry the sandbox machines reach. The registry's host must be a DNS
   name (the pull is made by the machine itself, outside every pod network policy). Every start asks the
   registry, for a tag and for a digest.
 - **Not offered**, and refused by name with `400` rather than taken and ignored: a GPU (`gpu`), a build from a
-  repository (`source`), a public endpoint (`exposure: public`, `publicRateLimit`), a hostname of its own
-  (`domains`). Their routes do not exist.
+  repository (`source`), a hostname of its own (`domains`). Their routes do not exist. A public endpoint
+  (`exposure: public`, `publicRateLimit`) is refused the same way where the operator does not offer one to the
+  project ([Public endpoints](#public-endpoints)). Any other top-level key a create, an update or a rollback does
+  not take is refused too (`400` "`<key>`: unknown field"; a key that is no short identifier is not repeated). Keys
+  are matched in their exact letter case: `hostname` and `repository` are refused, and so are `Port` and `Image`. A
+  key written twice is refused as well ("`<key>`: field written twice"). Two keys are still taken and dropped,
+  `secretNames` and `secretsVersion` (the platform sets them), and a key inside `registryAuth` that the route does
+  not read is still ignored.
 
 ## Who can call a function, and what it gets
 
@@ -49,6 +56,12 @@ This is the request path as it is built in `sandbox-proxy` (its function mode, o
   address, which is an address of the platform network. Whoever can open TCP 443 there and knows the host name
   can call the function. The six hex digits of the host are not a secret. A function that needs to know its
   caller checks a header itself.
+- **Function hosts can be kept to a list of source ranges.** `sandbox-proxy` reads `FUNCTION_INTERNAL_SOURCES` at
+  start: CIDR ranges separated by commas. Empty, the default, serves every caller as before. With a list, a caller
+  from outside it gets the answer of a host nobody has, and nothing is woken. The source is the address the
+  connection came from (the Service keeps it with `externalTrafficPolicy: Local`), never a header the client sends;
+  a router in front that rewrites the source address makes every caller look like the router. A list that does not
+  parse turns function hosts off. Sandbox hosts are not affected. The sandbox chart does not set it yet.
 - **Every tenant's functions are under one parent domain.** A function must not set a cookie for that parent
   domain: another project's function would be sent it.
 - **Each instance gets 1 GiB of its own disk** (`ephemeral-storage`, request and limit) beside its CPU and
@@ -60,6 +73,16 @@ This is the request path as it is built in `sandbox-proxy` (its function mode, o
   every port and protocol, under the guardrail's denies, which win (TCP 25, the private, CGNAT and link-local
   ranges, `guardrail.extraDeny`). A CIDR rule matches no endpoint of the cluster, so other pods, the nodes and the
   API server stay closed.
+- **Each function has an egress policy of its own where the cluster lets the portal write one**: a
+  CiliumNetworkPolicy `<function id>-egress` in `fn-<project>`, owned by the function's Deployment, selecting
+  `proxcloud.io/function-id`, with DNS and the internet, the same as the site-wide allow gives (the two add up,
+  nothing is cut; the guardrail's denies hold over both). It is written before the Deployment, at every create and
+  every deploy, and for the functions made before by the deploy sync; the function record then holds
+  `egressPolicyAt`. A write the cluster refuses fails the create or the update. The function role of sandbox chart
+  0.2.x has no right on policies: there the cluster answers 403, functions are created and updated without a policy
+  as before, `egressPolicyAt` stays empty, and the portal asks again a minute later. On a cluster of the provider's
+  own the portal's identity holds that right already (the sandbox rules), so there the policies are written from
+  this release on.
 
 ## The API
 
@@ -71,20 +94,33 @@ reads, `project:cloud_resource:manage` for everything else. No new permission.
 | `GET /functions` | The project's functions, with the live number of ready instances |
 | `POST /functions` | Create and deploy |
 | `GET /functions/{fn}` | One, with what an unfinished rollout or start is waiting for (`reason`) |
-| `PATCH /functions/{fn}` | Change it. `image`, `port`, `cpuMillis`, `memoryMi`, `env`, `command`, `args`, `secrets`, `registryAuth`: a new deployment. `minInstances`, `maxInstances`, `idleSeconds`, `concurrency`: no deployment |
+| `PATCH /functions/{fn}` | Change it. `image`, `port`, `cpuMillis`, `memoryMi`, `env`, `command`, `args`, `secrets`, `registryAuth`: a new deployment. `minInstances`, `maxInstances`, `idleSeconds`, `concurrency`, `exposure`, `auth`, `publicRateLimit`: no deployment |
 | `DELETE /functions/{fn}` | Stop it and remove it (`202`) |
 | `GET /functions/{fn}/deployments` | Its deployments, newest first. Ten are kept, and the one that serves |
 | `POST /functions/{fn}/rollback` | `{deploymentId, registryAuth?}`: roll back to a deployment that once served |
 | `POST /functions/{fn}/action` | `{action: "suspend" \| "resume"}`. While it is suspended, a `PATCH` that makes a new deployment and a rollback answer `409` "the function is suspended: resume it first" (at zero instances a rollout would finish without running and serve); the scale settings may still change |
 | `GET /functions/{fn}/logs?tail=` | The newest log lines of its instances (200 by default, 5000 at most) |
+| `POST /functions/{fn}/token` | Mint the caller token of its public endpoint: `{token, tokenSetAt}`, shown in this answer only ([Public endpoints](#public-endpoints)) |
 
 A function's `status` is derived: `DEPLOYING` (a rollout is in progress), `READY` (an instance is ready),
 `IDLE` (none is), `SUSPENDED`, `FAILED` (nothing healthy was ever deployed). A later deployment that fails
 leaves the function on the one that served, with `lastError` set.
 
+**While a rollout is in progress the function shows what serves.** The answer of an update or a rollback, and
+every read while the status is `DEPLOYING`, carry the image and configuration of the deployment that serves; the
+one being rolled out is the newest of `GET /functions/{fn}/deployments`. A function that has never served has no
+such deployment: it shows the configuration its create asked for. The portal looks at a rollout every 2 seconds,
+so a read every few seconds follows it, and a deployment whose instance is not ready within 120 seconds fails. A
+suspended function shows `instances: 0` from the moment its record says they are stopped, also while the cluster
+still counts the instances it is stopping. A suspend that answers an error before that has stopped nothing: the
+function shows the instances that still run, and are billed, until the reaper's next run stops them.
+
 **Defaults of a create:** port 8080, 250m CPU, 256 MiB, `maxInstances` 1, `minInstances` 0, the provider's idle
 time (300 s), `concurrency` 50. `maxInstances` is 1 unless the customer raises it, on purpose: whoever reaches a
 function's address keeps it awake, and with more instances allowed drives it to that many, and the project pays.
+A default is taken for a number that is left out or `null`, on a create; an update keeps what is stored. A `0`
+that is written is neither: `port`, `cpuMillis`, `memoryMi`, `idleSeconds`, `maxInstances` and `concurrency`
+answer `400` with their range (`minInstances` takes `0`).
 
 **A rollback runs the bits that ran.** A deployment records the digest its instances ran when it became active
 (`imageDigest`). A rollback to a deployment that named a tag deploys `<repository>@<that digest>`, whatever the
@@ -125,6 +161,61 @@ The service a project's console reads (`GET /project/{id}/service`) carries a `f
 the create form checks against, only where functions are offered (neither of the first two rows applies): the
 menu entry and the routes hide together.
 
+## Public endpoints
+
+**State: the portal's side only.** The public `sandbox-proxy`, its chart objects and the platform settings that
+give it an address, a zone and a certificate are not in this release yet: a function made public carries the mark
+below and is served on no public address until they are.
+
+A function is served on the location's public address, from the internet, at `https://<name>-<6 hex>.<public
+zone>` (the label of its internal host under the public zone), only while two switches both hold:
+
+- **The operator's**: the sandbox provider's block `config.sandbox.functions.public`
+  `{enabled, allowedProjects, rateLimit: {rps, burst}}`. `allowedProjects` names project ids one by one; there is no
+  entry for every project, and a save with `*`, `all` or a blank entry is refused (`400`), as is a negative `rps` or
+  `burst` or one above 100000, with the block on or off. `rateLimit` is the limit of every public function of the
+  provider; a number that is 0 or absent is the default (20 requests a second, a burst of 40).
+- **The member's**, per function: `exposure: "public"` (default `"private"`), `auth: "token"` (default) or
+  `"none"`, and `publicRateLimit: {rps, burst}`, which lowers the provider's limit and cannot raise it (`400`
+  above it). A request that asks for `exposure: "public"` or a `publicRateLimit` where the provider's block is off
+  or does not name the project is refused with `400` "... a public endpoint is not offered here", as before public
+  endpoints existed. Any exposure but `private` and `public` and any auth but `token` and `none` is refused.
+
+**The stored choice alone serves nothing.** What serves is the mark on the function's Deployment: the label
+`proxcloud.io/function-exposure=public` and the annotations `proxcloud.io/function-rate-limit: "<rps>/<burst>"` and
+`proxcloud.io/function-auth-sha256` (the hex SHA-256 of the token, `none` for `auth: "none"`, absent while a token
+function has no token, which the public proxy refuses every request of). The same label is on the pod template:
+it is what the public proxy reaches at the network layer. The portal writes the mark only while the member chose
+`public`, the location offers functions, its public block is on and names the project, the function is not
+suspended and its project can be billed, and takes it away when one of them stops holding:
+
+| What takes it away | When the mark goes |
+|---|---|
+| The member's `PATCH` to `private` | in the same request |
+| A suspend | in the same request; a resume writes it again |
+| The provider's save: the block off, the project off the list, the provider `DISABLED` | at the save, while the cluster can be reached |
+| The project cannot be billed | at the next run of the deploy sync (every minute) |
+
+The deploy sync also repeats a strip the cluster did not take, and writes the mark back once everything holds
+again. Anything but `public`, exactly, in a record is private: such a function is never marked.
+
+**A flip is one rolling update of the function, and nothing else.** The marks on the Deployment are written by
+one merge patch, which decides serving at once. The label on the pod template rolls the function's instances one
+at a time (one surge instance, none unavailable), as every update does; nothing rolls at zero instances, and no
+deployment is recorded.
+
+**The caller token** is minted by `POST /functions/{fn}/token`: 32 random bytes from the server, base64url
+(43 characters), never taken from a request. The answer `{token, tokenSetAt}` is the only place it is ever shown
+(`Cache-Control: no-store`); the record keeps its SHA-256 and the time, a function shows `tokenSetAt`, and the
+token is in no other answer, record, cloud row, audit event, log line or MCP result. A new mint replaces the
+token at once. A caller sends it in the header `Proxcloud-Function-Token`. The route is answered where the
+provider offers a public endpoint to the project, whatever the function's exposure, so a token can be ready
+before the function is made public. With `auth: "none"` anyone on the internet can call the function, and every
+call keeps it running at its owner's cost.
+
+**Audit**: a change of exposure, auth or limit is the event `CLOUD_RESOURCE_ACTION` with the verb `SET_EXPOSURE`,
+a mint the verb `SET_TOKEN`; both carry the exposure and the auth mode, never the token nor its hash.
+
 ## Secrets and registry passwords
 
 - A function's `secrets` are environment variables the API takes and never gives back. `PATCH` merges them (a
@@ -142,8 +233,10 @@ menu entry and the routes hide together.
   (`secretsSetAt`) and, of the credentials, the server, the user and when the password was set. Deployment
   records, the cloud row, audit events (which carry the function's id, name, image, deployment number and the
   NAMES of its secrets) and log lines hold no value. A request body that does not decode is answered "invalid
-  request body" and never quoted. `env` values are shown to those who may change the function; others see the
-  names.
+  request body" and never quoted. Two things are said without quoting it: an empty body is answered "the request
+  body is empty: send a JSON object", and a value of the wrong type names the route's own key that holds it, as
+  the route spells it ("`env`: invalid value"), never the value or the name of a variable or secret. `env` values
+  are shown to those who may change the function; others see the names.
 - **On the cluster** the values are in two plain Secrets per function (`<id>` and `<id>-registry`), owned by the
   Deployment. A Secret is not encrypted at rest by anything this product configures, and in a platform with its
   own sandbox cluster that cluster's datastore is on the platform cluster. A kubelet reads the Secrets of the pods
@@ -258,6 +351,13 @@ first.
 What the token can do: keep every function of its provider awake, and through the load at its `maxInstances`,
 which its owner pays for; and write the report the gate below reads. It reads nothing and changes no function's
 configuration. Rotating it is an apply of the installation.
+
+The public `sandbox-proxy` has a token of its own (`secret.functionPublicWakeToken`), which only a platform run
+stores, and the same two routes take it **for functions served on the public address only** (the member chose
+`public` and the provider's public block names the project): a wake of any other function answers `403` "the
+function is not public", and so does a report that names one, which then stamps nothing. A compromise of the
+internet-facing pod cannot wake or keep awake a private function. A bearer that is a provider's private token is
+always taken as that.
 
 ## The jobs that keep record, row and cluster equal
 
@@ -398,10 +498,20 @@ after the provider's release gates wherever the provider holds a function wake t
 Nine tools of the tenant toolset reach the nine routes above: `list_functions`, `get_function`,
 `create_function`, `update_function`, `delete_function`, `list_function_deployments`, `rollback_function`,
 `function_action` (suspend, resume) and `get_function_logs`. They go through the same routes with the caller's
-own credential, so the same permissions, gates and quota apply. No tool takes a GPU, a source to build from, a
-public endpoint or a hostname. A secret value and a registry password given to a tool land in the agent's
+own credential, so the same permissions, gates and quota apply. No tool takes a GPU, a source to build from or a
+hostname. `create_function` and `update_function` take `exposure`, `auth` and `publicRateLimit`; no tool mints a
+caller token, so none can return one. A secret value and a registry password given to a tool land in the agent's
 conversation. The tool dispatch writes no log line of a call; the request it makes is logged like any API
 request (method and path), never its body.
+
+The three tools with a body (`create_function`, `update_function`, `rollback_function`) refuse an argument they
+do not declare, by name and before any request is made: `create_function` with a `gpu` or a `hostname` argument
+is an error, not a plain function. Every other tool drops such an argument, as the tool dispatch always did.
+
+A rollout is followed with `get_function` every few seconds. `update_function` called with nothing to change
+sends no body and is answered `400` "the request body is empty: send a JSON object": the tool dispatch sends a
+body only when a body argument is given, for every tool. A `PATCH` with `{}` through REST, which is what the
+console sends when nothing changed, answers `200` and changes nothing.
 
 ## The record, the cloud row, and what billing reads
 
@@ -451,8 +561,10 @@ token and ends the functions before it deletes a cluster, and the operator's for
   ([managed-services.md](managed-services.md#functions-on-the-sandbox-machines)).
 - **A sandbox provider the installer built** (`deploy/sandbox-cluster`): its `sandbox-proxy` has no function mode,
   and only a platform run stores a function wake token, so the gate's `function-proxy` row never holds there.
-- **Builds from source, public endpoints, hostnames of the tenant's own and GPUs**: refused by the API as not
-  offered ([The API](#the-api)).
+- **Builds from source, hostnames of the tenant's own and GPUs**: refused by the API as not offered
+  ([The API](#the-api)).
+- **The public side of public endpoints**: the public `sandbox-proxy`, its chart objects, the address, the zone,
+  the certificate and the console's forms. The portal's side is built ([Public endpoints](#public-endpoints)).
 
 Known limits of what is built (the two stops below were measured on a lab, the others were not):
 
@@ -475,7 +587,8 @@ Known limits of what is built (the two stops below were measured on a lab, the o
 
 Nothing changes for an installation that upgrades: four empty collections (`functions`,
 `function_deployments`, `function_hosts`, `function_proxies`) and their indexes are created at start, and two
-scheduler jobs run that find nothing to do. A managed platform's move to the BOM of 0.13.0 brings the sandbox
+scheduler jobs run that find nothing to do. From 0.15.0 a host record of an earlier release (the whole host, its
+function and its project) becomes its first label and its date at start; the label stays taken. A managed platform's move to the BOM of 0.13.0 brings the sandbox
 chart with the function objects and switches nothing on
 ([managed-services.md](managed-services.md#functions-on-the-sandbox-machines), "The upgrade that brings the
 chart"). No `FUNCTION` row exists until an operator has ticked Functions in the install settings, applied, and
@@ -483,6 +596,8 @@ switched the provider's block on.
 
 **Before a portal is rolled back to a release without functions, once functions exist:** switch the functions
 block of every sandbox provider off and wait until no function runs (one run of the reaper, 15 seconds; `GET`
-of a function shows `instances: 0`). The older portal has no reaper and no deploy sync: an instance left running
-would run without end, unbilled and unstopped, and a project that holds a `FUNCTION` row could not finish its
-deletion there. Roll forward again, switch the block on, and the functions run as before.
+of a function shows `instances: 0`). For a suspended function that `0` is its record, not the cluster's count:
+read its Deployment in the namespace `fn-<project>`, which is at 0 replicas when nothing runs. The older portal
+has no reaper and no deploy sync: an instance left running would run without end, unbilled and unstopped, and a
+project that holds a `FUNCTION` row could not finish its deletion there. Roll forward again, switch the block on,
+and the functions run as before.

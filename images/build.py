@@ -37,12 +37,14 @@ DEFAULT_BUILD_DISK_GIB = 5
 # An OS that needs more than the default. Ubuntu 26.04: the vendor image has a separate /boot, so a 5 GiB disk
 # leaves a 3.7 GiB root filesystem; the first 5 GiB lab build (2026-11-14) had 980,500 KiB free after the
 # dist-upgrade and passed the 1 GiB cleanup admission only after apt-get clean. Every size here must be in
-# vm_sanitize.VIRTUAL_BYTES["os"] (same test). The desktop slugs: 20 GiB holds the desktop packages, and because a
-# server is never smaller than its template it also keeps a desktop off the flavors with a 10 GiB disk and 1 GiB
-# of memory (the catalog has no minimum-memory field). An estimate until their first builds print `df -Pk /`.
+# vm_sanitize.VIRTUAL_BYTES["os"] (same test). The desktop slugs: 20 GiB holds the desktop packages. A server is
+# never smaller than its template, so 20 GiB is also the smallest root disk of a desktop server and what the quota
+# counts for it; it does not limit the flavor (the catalog has no minimum-memory field, and a create with a
+# 10 GiB, 1 GiB flavor is accepted). An estimate until their first builds print `df -Pk /`.
 # Omarchy: 40 GiB is the disk of upstream's own unattended-install example (its wizard's minimum beside another
-# system is 32 GiB). The size is also written in packer/iso: the disk, and the partition table the installer is
-# given. It is not an export size, and no ISO-installed OS is exported.
+# system is 32 GiB), and so the smallest root disk of an Omarchy server; it does not limit the flavor either. The
+# size is also written in packer/iso: the disk, and the partition table the installer is given. It is not an
+# export size, and no ISO-installed OS is exported.
 BUILD_DISK_GIB_BY_OS = {"ubuntu-2604": 6, "debian-13-desktop": 20, "cachyos-desktop": 20, "omarchy": 40}
 
 

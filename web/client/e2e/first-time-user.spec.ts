@@ -44,6 +44,25 @@ test("D11: on a site without mail the invitation link is shown to copy, and the 
   await expect(row.getByRole("button", { name: "Copy link" })).toBeVisible()
 })
 
+test("T5: an organization invitation names the projects ticked, is listed and can be revoked", async ({ page }) => {
+  await page.goto(`${SITE}/org/members`)
+  await page.getByRole("button", { name: "Invite to organization" }).click()
+  const dialog = page.getByRole("dialog")
+  await dialog.getByRole("textbox", { name: "Email" }).fill("kate@example.com")
+  // The project of the page is ticked; the others are not, and every project is no longer the default.
+  await expect(dialog.getByRole("checkbox", { name: "aurora-production" })).toBeChecked()
+  await dialog.getByRole("checkbox", { name: "icarus-sandbox" }).click()
+  await dialog.getByRole("button", { name: "Send invite" }).click()
+  await dialog.getByRole("button", { name: "Done" }).click()
+  const row = page.getByTestId("pending-org-invites").getByRole("row", { name: /kate@example.com/ })
+  await expect(row).toContainText("aurora-production, icarus-sandbox")
+  await expect(row.getByRole("button", { name: "Copy link" })).toBeVisible()
+  await row.getByRole("button", { name: "Revoke the organization invitation of kate@example.com" }).click()
+  await page.getByRole("dialog").getByRole("button", { name: "Revoke invitation" }).click()
+  await expect(page.getByText("Invitation revoked")).toBeVisible()
+  await expect(page.getByTestId("pending-org-invites")).toContainText("No pending invitations.")
+})
+
 test("#592: inviting to the organization makes an invitation the person accepts, not a member", async ({ page }) => {
   await page.goto(`${SITE}/org/members`)
   await page.getByRole("button", { name: "Invite to organization" }).click()
@@ -51,7 +70,10 @@ test("#592: inviting to the organization makes an invitation the person accepts,
   await page.getByRole("button", { name: "Send invite" }).click()
   await expect(page.getByTestId("org-invite-link")).toContainText("/join-organization?invite-token=")
   await page.getByRole("dialog").getByRole("button", { name: "Done" }).click()
-  await expect(page.getByRole("cell", { name: "someone@example.com", exact: true })).toHaveCount(0)
+  // Not a member: the address is in the pending organization invitations only.
+  const someone = { name: "someone@example.com", exact: true }
+  await expect(page.getByTestId("pending-org-invites").getByRole("cell", someone)).toBeVisible()
+  await expect(page.getByRole("cell", someone)).toHaveCount(1)
 
   await page.goto("/join-organization?invite-token=tok-org")
   await expect(page.getByText("Join organization")).toBeVisible()

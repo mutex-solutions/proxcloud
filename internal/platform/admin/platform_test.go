@@ -62,6 +62,7 @@ var platformRoutes = []struct{ method, path, perm string }{
 	{"GET", "/admin/platform/installations/pi-1", serviceReadPerm},
 	{"PUT", "/admin/platform/installations/pi-1", externalServiceManagePerm},
 	{"PUT", "/admin/platform/installations/pi-1/credentials", externalServiceManagePerm},
+	{"PUT", "/admin/platform/installations/pi-1/certificates/sandbox", externalServiceManagePerm},
 	{"POST", "/admin/platform/installations/pi-1/preflight", externalServiceManagePerm},
 	{"GET", "/admin/platform/installations/pi-1/tenant-path-probe", serviceReadPerm},
 	{"POST", "/admin/platform/installations/pi-1/tenant-path-probe", externalServiceManagePerm}, // clones a VM, makes a network
@@ -110,7 +111,8 @@ func TestPlatformAuditSkip(t *testing.T) {
 		t.Fatal("preflight audited")
 	}
 	for _, p := range []string{"/api/v1/admin/platform/installations", "/api/v1/admin/platform/installations/pi-1",
-		"/api/v1/admin/platform/installations/pi-1/credentials", "/api/v1/admin/platform/installations/pi-1/tenant-path-probe"} {
+		"/api/v1/admin/platform/installations/pi-1/credentials", "/api/v1/admin/platform/installations/pi-1/tenant-path-probe",
+		"/api/v1/admin/platform/installations/pi-1/certificates/sandbox"} {
 		if auditSkip(p) || pathResourceType(p) != "PLATFORM_INSTALLATION" {
 			t.Fatalf("%s: skipped or typed %s", p, pathResourceType(p))
 		}

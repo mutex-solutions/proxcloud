@@ -1,6 +1,6 @@
 // OIDC auth (Keycloak, authorization code + PKCE) via react-oidc-context.
 // After the first sign-in the platform user is initialized with
-// POST /user (form field id_token) — idempotent get-or-create.
+// POST /user (form field init, a marker) — idempotent get-or-create.
 import { useEffect, useRef, useState } from "react"
 import { AuthProvider, useAuth as useOidcAuth } from "react-oidc-context"
 import { ErrorResponse, UserManager, WebStorageStateStore } from "oidc-client-ts"
@@ -112,7 +112,8 @@ const SSO_REFUSALS: Record<string, string> = {
   sso_required: "Your organization requires single sign-on. Sign out, then sign in with your work email.",
   sso_domain_not_allowed: "Your identity provider cannot sign in this email address. Ask your administrator to verify the domain.",
   sso_idp_mismatch: "This account belongs to a different identity provider. Sign in through your organization's provider.",
-  sso_idp_disabled: "Your organization's single sign-on is turned off. Contact your administrator.",
+  sso_idp_disabled: "The identity provider you signed in with is turned off. Contact your administrator.",
+  sso_unavailable: "The sign-in rules could not be checked just now. Reload this page in a minute.",
   sso_operator_refused: "Single sign-on accounts cannot use this console.",
 }
 
@@ -131,13 +132,13 @@ export function AuthBridge({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!auth.isAuthenticated || started.current) return
-    const idToken = auth.user?.id_token
-    if (!idToken || sessionStorage.getItem("proxcloud.userInit") === auth.user?.profile?.sub) {
+    if (!auth.user?.id_token || sessionStorage.getItem("proxcloud.userInit") === auth.user?.profile?.sub) {
       setInitDone(true)
       return
     }
     started.current = true
-    apiFetchEnvelope("/user", { method: "POST", form: { id_token: idToken } })
+    // A marker only: the API takes everything from the access token it already checked.
+    apiFetchEnvelope("/user", { method: "POST", form: { init: "1" } })
       .then(() => sessionStorage.setItem("proxcloud.userInit", auth.user?.profile?.sub ?? ""))
       .catch((e) => console.warn("user init failed", e))
       .finally(() => setInitDone(true))

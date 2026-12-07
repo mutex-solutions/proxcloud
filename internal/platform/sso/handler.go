@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -25,7 +25,7 @@ type Handler struct {
 	policy  *org.Policy
 	users   *user.Repo
 	require func(w http.ResponseWriter, r *http.Request, key string) bool
-	limiter *rateLimiter
+	limiter *httpx.Limiter
 	issuer  string
 }
 
@@ -33,7 +33,7 @@ type Handler struct {
 func NewHandler(svc *Service, policy *org.Policy, users *user.Repo, issuer string,
 	requireAdmin func(w http.ResponseWriter, r *http.Request, key string) bool) *Handler {
 	return &Handler{svc: svc, policy: policy, users: users, require: requireAdmin, issuer: strings.TrimRight(issuer, "/"),
-		limiter: &rateLimiter{limit: discoverPerMinute, hits: map[string]*window{}}}
+		limiter: httpx.NewLimiter(discoverPerMinute)}
 }
 
 func adminSub(r *http.Request) string {
@@ -47,6 +47,7 @@ func adminSub(r *http.Request) string {
 // Routes mounts everything under /api/v1.
 func (h *Handler) Routes(r chi.Router) {
 	r.Post("/auth/sso/discover", h.discover)
+	r.Get("/auth/providers", h.providers)
 
 	r.Get("/organizations/{id}/sso", h.get)
 	r.Put("/organizations/{id}/sso", h.put)
@@ -57,6 +58,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Delete("/organizations/{id}/sso/domains/{domain}", h.removeDomain)
 
 	r.Get("/admin/sso", h.adminList)
+	r.Get("/admin/sso/platform", h.adminPlatform)
 	r.Post("/admin/sso/{orgId}/disable", h.adminDisable)
 	r.Post("/admin/sso/{orgId}/enable", h.adminEnable)
 	r.Delete("/admin/sso/domains/{domain}", h.adminReleaseDomain)
@@ -275,6 +277,27 @@ func (h *Handler) adminList(w http.ResponseWriter, r *http.Request) {
 	httpx.List(w, out)
 }
 
+// adminPlatform is the read-only list of the providers for everybody, with the redirect URI to register at each.
+func (h *Handler) adminPlatform(w http.ResponseWriter, r *http.Request) {
+	if !h.require(w, r, adminPermission) {
+		return
+	}
+	v, err := h.svc.PlatformList(r.Context())
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	for i := range v.Providers {
+		v.Providers[i].RedirectURI = h.issuer + "/broker/" + v.Providers[i].Alias + "/endpoint"
+	}
+	httpx.OK(w, v)
+}
+
+// providers is public: the sign-in buttons of the portal's page.
+func (h *Handler) providers(w http.ResponseWriter, r *http.Request) {
+	httpx.OK(w, h.svc.PublicProviders(r.Context()))
+}
+
 func (h *Handler) adminDisable(w http.ResponseWriter, r *http.Request) { h.adminSet(w, r, true) }
 func (h *Handler) adminEnable(w http.ResponseWriter, r *http.Request)  { h.adminSet(w, r, false) }
 
@@ -303,7 +326,7 @@ func (h *Handler) adminReleaseDomain(w http.ResponseWriter, r *http.Request) {
 const discoverPerMinute = 30
 
 func (h *Handler) discover(w http.ResponseWriter, r *http.Request) {
-	if !h.limiter.allow(clientIP(r)) {
+	if !h.limiter.Allow(clientIP(r)) {
 		httpx.Err(w, http.StatusTooManyRequests, http.StatusTooManyRequests, "Too many requests")
 		return
 	}
@@ -315,44 +338,20 @@ func (h *Handler) discover(w http.ResponseWriter, r *http.Request) {
 }
 
 // clientIP takes the last X-Forwarded-For hop, the one our own ingress added; earlier ones are
-// whatever the caller chose to send.
+// whatever the caller chose to send. The header is read only when the peer is on a private or
+// loopback address, where every install path puts that proxy; any other peer is the caller itself.
+// ponytail: fixed private and loopback ranges; a setting with the proxies' addresses when an install
+// puts its proxy on a public address.
 func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := strings.Split(xff, ",")
-		return strings.TrimSpace(parts[len(parts)-1])
-	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
+	}
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		if peer, err := netip.ParseAddr(host); err == nil && (peer.Unmap().IsPrivate() || peer.IsLoopback()) {
+			parts := strings.Split(xff, ",")
+			return strings.TrimSpace(parts[len(parts)-1])
+		}
 	}
 	return host
-}
-
-// rateLimiter is a fixed window per key.
-// ponytail: per replica, so the effective limit is limit*replicas; a shared store if abuse shows up.
-type rateLimiter struct {
-	mu    sync.Mutex
-	limit int
-	hits  map[string]*window
-}
-
-type window struct {
-	start time.Time
-	n     int
-}
-
-func (l *rateLimiter) allow(key string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	now := time.Now()
-	if len(l.hits) > maxCacheEntries {
-		l.hits = map[string]*window{}
-	}
-	w := l.hits[key]
-	if w == nil || now.Sub(w.start) >= time.Minute {
-		l.hits[key] = &window{start: now, n: 1}
-		return true
-	}
-	w.n++
-	return w.n <= l.limit
 }

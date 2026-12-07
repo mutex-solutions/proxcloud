@@ -22,6 +22,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
+	"github.com/mutex-solutions/proxcloud/internal/platform/projectinvite"
 	"github.com/mutex-solutions/proxcloud/internal/platform/promotion"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
@@ -41,6 +42,7 @@ type authzFixture struct {
 	projSvc    *project.Service
 	projPolicy *project.Policy
 	billing    *billing.Repo
+	invites    *projectinvite.Handler
 	router     chi.Router
 }
 
@@ -65,10 +67,16 @@ func newAuthzFixture(t *testing.T) *authzFixture {
 	roleH := org.NewRoleHandler(org.NewRoleService(f.orgs), f.orgSvc, f.orgPolicy, users, as)
 	projH := project.NewHandler(f.projSvc, f.projPolicy, f.orgSvc, users, as, f.billing, cloud.NewRepo(db),
 		externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key")), nil, nil, "r1")
+	inviteRepo := projectinvite.NewRepo(db)
+	if err := inviteRepo.EnsureIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.invites = projectinvite.NewHandler(inviteRepo, users, f.projSvc, f.orgs, as, nil, "https://console.example.invalid")
 	f.router = chi.NewRouter()
 	orgH.Routes(f.router)
 	roleH.Routes(f.router)
 	projH.Routes(f.router)
+	f.invites.Routes(f.router)
 	return f
 }
 
@@ -102,8 +110,14 @@ func (f *authzFixture) org(name string, members map[string]string) string {
 
 func (f *authzFixture) do(sub, method, path, body string) (int, string) {
 	f.t.Helper()
+	return f.doRC(&httpx.RequestContext{Sub: sub}, method, path, body)
+}
+
+// doRC is do with the whole request context: how the caller signed in.
+func (f *authzFixture) doRC(rc *httpx.RequestContext, method, path, body string) (int, string) {
+	f.t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: sub}))
+	req = req.WithContext(httpx.WithRC(req.Context(), rc))
 	w := httptest.NewRecorder()
 	f.router.ServeHTTP(w, req)
 	return w.Code, w.Body.String()

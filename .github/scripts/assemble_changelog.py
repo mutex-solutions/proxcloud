@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Change log fragments: a pull request writes its entries into files of its own, the release joins them.
 
-  assemble_changelog.py check             every fragment parses; on a pull request (EVENT_NAME, BASE_SHA, HEAD_SHA,
+  assemble_changelog.py check             every fragment parses and holds no entry a release already listed; on a
+                                          pull request (EVENT_NAME, BASE_SHA, HEAD_SHA,
                                           PR_AUTHOR) also: a change to the product adds a fragment, and only a
                                           release pull request edits CHANGELOG.md or the C4 change log
   assemble_changelog.py join X.Y.Z DATE   in the release pull request of a final: the fragments of docs/changelog.d
@@ -30,6 +31,9 @@ HEADING = re.compile(r"#{1,6} ")
 C4_TITLE = re.compile(r"## (\d{4}-\d{2}-\d{2}): \S")
 # Paths whose change alone needs no entry: tests, their data, the end-to-end suites and CI (.github/).
 NO_ENTRY = re.compile(r"\.github/|(.*/)?(tests?|testdata|e2e[^/]*)/|.*_test\.go$|.*\.(test|spec)\.[cm]?[jt]sx?$")
+# The pull request that sandbox-templates.yml opens with the workflow token: its author and the one file it pins. The
+# change to the templates that the new digests come from wrote the entry.
+PIN_BOT, PIN_FILES = "github-actions[bot]", {"deploy/templates/images.yaml"}
 
 
 def trim(lines):
@@ -92,9 +96,25 @@ def fragments(root, folder):
     return sorted(path.iterdir()) if path.is_dir() else []
 
 
+def released(root):
+    """(the sections of the finals in CHANGELOG.md, the C4 change log): the text a join has written. A candidate's
+    section is written by hand from the fragments and may repeat them, and [Unreleased] is not released."""
+    def read(name):
+        path = root / name
+        return path.read_text(encoding="utf-8") if path.is_file() else ""
+    parts = re.split(r"(?m)^(?=## \[)", read(CHANGELOG))
+    return "".join(part for part in parts if re.match(r"## \[\d+\.\d+\.\d+\]", part)), read(C4_LOG)
+
+
+def listed(entry, text):
+    """True when the lines of `entry` stand in `text` as whole lines, as a join copies them."""
+    return f"\n{entry}\n" in f"\n{text}\n"
+
+
 def lint(root):
     """What is wrong with the fragments of the tree, one line each."""
     problems = []
+    notes, c4_log = released(root)
     for folder, parse in ((FRAGMENTS, sections), (C4_FRAGMENTS, c4_entry)):
         for path in fragments(root, folder):
             where = f"{folder}/{path.name}"
@@ -102,10 +122,20 @@ def lint(root):
                 problems.append(f"{where}: a fragment is a file <slug>.md, the slug of lower-case letters, digits and '-'")
                 continue
             try:
-                if not parse(path.read_text(encoding="utf-8"), where):
-                    problems.append(f"{where}: no entry")
+                parsed = parse(path.read_text(encoding="utf-8"), where)
             except ValueError as error:
                 problems.append(str(error))
+                continue
+            if not parsed:
+                problems.append(f"{where}: no entry")
+            # A fix picked from main into a release branch and joined there comes back with the forward merge as
+            # a released section, while main still holds the fragment: the next release would list it again.
+            elif folder == C4_FRAGMENTS and listed(parsed[1], c4_log):
+                problems.append(f"{where}: {C4_LOG} already holds this entry; delete the fragment")
+            elif folder == FRAGMENTS:
+                problems += [f"{where}: a released section of {CHANGELOG} already holds its entry under "
+                             f"### {name}; delete the fragment, or the section from it"
+                             for name, body in parsed.items() if listed(body, notes)]
     return problems
 
 
@@ -118,7 +148,8 @@ def pr_problems(paths, author, root):
                 f"({FRAGMENTS}/<slug>.md, {C4_FRAGMENTS}/<slug>.md)" for p in sorted(paths & {CHANGELOG, C4_LOG})]
     product = sorted(p for p in paths if not NO_ENTRY.match(p) and ci.classify([p])["docs_only"] != "true")
     fragment = any(p.startswith(FRAGMENTS + "/") and (root / p).is_file() for p in paths)
-    if product and not fragment and author != "dependabot[bot]":
+    exempt = author == "dependabot[bot]" or (author == PIN_BOT and paths <= PIN_FILES)
+    if product and not fragment and not exempt:
         problems.append(f"{product[0]} changes the product and no {FRAGMENTS}/<slug>.md is added or changed: "
                         "add the entry of this change there")
     return problems
