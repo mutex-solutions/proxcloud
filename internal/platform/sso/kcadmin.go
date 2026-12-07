@@ -17,8 +17,8 @@ import (
 )
 
 // KCAdmin talks to the Keycloak Admin API of the customer realm with the proxcloud-idp-admin
-// service account. Its roles are confined to identity providers and users; it cannot edit clients,
-// flows or realm settings. The operator console's Create user uses it too.
+// service account. Its roles are confined to identity providers and users, plus view-realm; it
+// cannot edit clients, flows or realm settings. The operator console's Create user uses it too.
 type KCAdmin struct {
 	base, realm, clientID, secret string
 	http                          *http.Client
@@ -150,6 +150,35 @@ func (k *KCAdmin) GetIdP(ctx context.Context, alias string) (map[string]any, boo
 	var out map[string]any
 	found, err := k.callJSON(ctx, http.MethodGet, idpPath(alias), nil, &out)
 	return out, found, err
+}
+
+// ListIdPs returns every instance of the realm, full representations.
+func (k *KCAdmin) ListIdPs(ctx context.Context) ([]map[string]any, error) {
+	var out []map[string]any
+	_, err := k.callJSON(ctx, http.MethodGet, "/identity-provider/instances?briefRepresentation=false&max=1000", nil, &out)
+	return out, err
+}
+
+// Realm returns the realm's settings. Without view-realm Keycloak answers a few keys only.
+func (k *KCAdmin) Realm(ctx context.Context) (map[string]any, error) {
+	var out map[string]any
+	_, err := k.callJSON(ctx, http.MethodGet, "", nil, &out)
+	return out, err
+}
+
+// FlowAliases returns the aliases of the realm's top-level authentication flows (needs view-realm).
+func (k *KCAdmin) FlowAliases(ctx context.Context) (map[string]bool, error) {
+	var flows []struct {
+		Alias string `json:"alias"`
+	}
+	if _, err := k.callJSON(ctx, http.MethodGet, "/authentication/flows", nil, &flows); err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for _, f := range flows {
+		out[f.Alias] = true
+	}
+	return out, nil
 }
 
 // CreateIdP creates an instance.
