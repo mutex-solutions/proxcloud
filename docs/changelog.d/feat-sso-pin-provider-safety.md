@@ -1,6 +1,6 @@
 ### Upgrade notes
 
-- **The API sets the safety fields of the customer realm's Google, Microsoft and GitHub providers** (#PR). With
+- **The API sets the safety fields of the customer realm's Google, Microsoft and GitHub providers** (#775). With
   `auth.sso.enabled`, at API start and every 5 minutes, every provider of these three kinds outside `org-` gets the
   flows `proxcloud first login` and `proxcloud post login` (each only when the realm has it), sync mode Import, Trust
   Email on for Google and off for Microsoft and GitHub, the essential claim `email_verified=true` on Google, Pass
@@ -13,7 +13,7 @@
 
 ### Added
 
-- **System, Sign-in providers in the operator console, and the portal's list of sign-in buttons** (#PR,
+- **System, Sign-in providers in the operator console, and the portal's list of sign-in buttons** (#775,
   `internal/platform/sso/platform.go`, `handler.go`, `kcadmin.go`,
   `web/admin/src/pages/system/SignInProvidersPage.tsx`). `GET /api/v1/admin/sso/platform` (`admin:sso:manage`, read
   only) lists the realm's providers for everybody: kind, state, whether it has a portal button, the redirect URI to
@@ -24,7 +24,7 @@
 
 ### Changed
 
-- **Single Sign-On (self-hosting docs)** (#PR, `web/client/src/docs/content/self-hosting/sso.md`, `docs/auth.md`): the
+- **Single Sign-On (self-hosting docs)** (#775, `web/client/src/docs/content/self-hosting/sso.md`, `docs/auth.md`): the
   pinned fields, the operator's list, the table of what each provider proves; an unverified address is let in by
   **Create user**, never by ticking **Email verified**; no realm mail server or **Verify email**; the known issue of an
   invited address Google does not vouch for; what enforcement does not cover (sandbox API keys, an outside member with
@@ -32,7 +32,7 @@
 
 ### Security
 
-- **Providers for everybody: the fields that decide what an address proves are no longer the operator's hand** (#PR,
+- **Providers for everybody: the fields that decide what an address proves are no longer the operator's hand** (#775,
   `internal/platform/sso/platform.go`, `guard.go`, `service.go`). Between two checks the guard refuses the sessions of a
   Google, Microsoft or GitHub provider whose Trust Email or sync mode differs from the pinned value
   (`sso_idp_disabled`). The 5-minute sweep also removes an account a provider for everybody made for an address in the

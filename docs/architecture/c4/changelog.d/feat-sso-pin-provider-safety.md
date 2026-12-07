@@ -1,4 +1,4 @@
-## 2026-12-07: PR #PR the API pins the safety fields of the realm's providers for everybody
+## 2026-12-07: PR #775 the API pins the safety fields of the realm's providers for everybody
 
 **What changed**
 - Per-org SSO (component, C3): `platform.go` pins the flows, sync mode, Trust Email, essential claim, login hint,
