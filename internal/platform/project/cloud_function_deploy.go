@@ -211,6 +211,11 @@ func (h *Handler) registryPassword(fn *functionDoc, snap function.Snapshot) (str
 // with a part of its secrets.
 //
 // The Deployment carries the public mark as the record and the location ask for it now (markNow).
+//
+// The function's own egress policy is written before the Deployment wherever the cluster lets the portal write one
+// (egressMayWrite), and recorded after (recordEgress). A policy that cannot be written fails the apply with nothing
+// of it on the cluster; a 403 is a cluster whose role has no verb for it yet, where the function is applied without
+// one, as in v0.13.0.
 func (h *Handler) applyFunction(ctx context.Context, fs *function.Service, fn *functionDoc, snap function.Snapshot) error {
 	secrets, err := h.secretValues(fn, snap)
 	if err != nil {
@@ -222,7 +227,16 @@ func (h *Handler) applyFunction(ctx context.Context, fs *function.Service, fn *f
 	}
 	f := fn.identity()
 	f.Public = h.markNow(ctx, fs, fn)
+	f.Egress = h.egressMayWrite(fn.ServiceID)
 	aerr := fs.Apply(ctx, f, snap, secrets, password)
+	if errors.Is(aerr, function.ErrEgressForbidden) {
+		h.egressRefused(fn.ServiceID, aerr)
+		f.Egress = false
+		aerr = fs.Apply(ctx, f, snap, secrets, password)
+	}
+	if aerr == nil && f.Egress && fn.EgressPolicyAt == nil {
+		h.recordEgress(ctx, fn)
+	}
 	if exists, err := h.fns.Exists(ctx, pgdoc.M{"_id": fn.ID}); err != nil || exists {
 		return cmp.Or(aerr, err)
 	}
@@ -515,7 +529,9 @@ func (h *Handler) SyncFunctionDeployments(ctx context.Context) {
 //     are ready (trimUnplaced): the others are billed and serve nothing;
 //   - a Deployment whose public mark is not the one its record and the location ask for now gets that one, or loses
 //     it (syncMarks): this is what takes a public endpoint away from a project that can no longer be billed, and what
-//     repeats a provider save's strip the cluster did not take.
+//     repeats a provider save's strip the cluster did not take;
+//   - a function whose record has no egressPolicyAt gets its own egress policy once the cluster lets the portal write
+//     one (syncEgress): the functions made before the chart granted the verb.
 //
 // After a good list of a provider's Deployments its meter heartbeat is stamped: billing may trust the rows of a
 // provider whose cluster was seen lately, and writes off the time of one that was not (cloud.MeterStaleAfter).
@@ -608,6 +624,7 @@ func (h *Handler) reconcileFunctions(ctx context.Context, now time.Time) {
 			}
 		}
 		h.syncMarks(ctx, es, fs, byID, live)
+		h.syncEgress(ctx, fs, id, fns, live)
 		offered := h.functionsOffered(es, fs)
 		for j := range fns {
 			fn := &fns[j]

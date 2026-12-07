@@ -135,8 +135,16 @@ func (h *Handler) kamajiHydrateGroups(ctx context.Context, compute *externalserv
 // and by what it lacks, the portal's creation stamp (kamajiWorkerRows); a tenant can give the name to a server of its
 // own. One the portal created is told by its stamp and makes no room. One with no stamp on its row is taken for a
 // worker, and makes the room the old difference alone gave: with a fresh row none, with a stale row that of the
-// workers that are gone. The same goes for the workers a removed node group left behind: they carry the cluster's
-// name and no stamp.
+// workers that are gone.
+//
+// The workers of a node group that neither the row nor the edit names are told by their MachineDeployment (ks, read
+// now). While it stands they stay after the edit: a group removed before, whose object the portal could not delete,
+// keeps them. They are no worker rows of the cluster here and make no room. Once it is being deleted or gone they
+// leave and count like the cluster's own: after one group took the place of another, an edit that changes nothing
+// passes while the old workers go and the new ones are no servers yet. A group the edit removes is named by the row,
+// and its workers leave with the edit's delete of its object, which runs after this check. Where that delete fails (a
+// 403 from an older ClusterRole) they stay, and a swap of them for workers of another group can leave the project
+// over its limit: the swap stays allowed.
 //
 // The rows and prev both hold workers that are leaving: the one more of a rolling replacement, the old workers of a
 // group next to the new ones while it moves to another Proxmox node, the workers of a scale-down that are not gone
@@ -150,7 +158,7 @@ func (h *Handler) kamajiHydrateGroups(ctx context.Context, compute *externalserv
 //
 // The check by the rows and prev runs first, as it was, so what it refuses keeps its answer. The keys it asked nothing
 // for are checked after it.
-func (h *Handler) kamajiEnforceQuota(ctx context.Context, proj *Project, compute *externalservice.ExternalService, d kamaji.ClusterDefaults, clusterID string, groups, prev, kept []kamaji.NodeGroup) error {
+func (h *Handler) kamajiEnforceQuota(ctx context.Context, proj *Project, compute *externalservice.ExternalService, d kamaji.ClusterDefaults, ks *kamaji.Service, clusterID string, groups, prev, kept []kamaji.NodeGroup) error {
 	if d.Shared != nil {
 		return nil
 	}
@@ -171,6 +179,14 @@ func (h *Handler) kamajiEnforceQuota(ctx context.Context, proj *Project, compute
 	if err != nil {
 		return errQuotaUsageUnavailable()
 	}
+	mds, err := ks.MachineDeployments(ctx, proj.ID, clusterID)
+	if err != nil {
+		return errQuotaUsageUnavailable()
+	}
+	named := map[string]bool{}
+	for _, g := range slices.Concat(groups, prev) {
+		named[g.Name] = true
+	}
 	total, err := kamajiWorkerDemand(groups, nil, d.RootVolumeGiB, flavor)
 	if err != nil {
 		return err
@@ -179,7 +195,7 @@ func (h *Handler) kamajiEnforceQuota(ctx context.Context, proj *Project, compute
 	if err != nil {
 		return err
 	}
-	own := pveUsageOf(kamajiWorkerRows(rows, compute.ID, clusterID), compute.ID)
+	own := pveUsageOf(kamajiWorkerRows(rows, compute.ID, clusterID, kamajiStaying(mds, named)), compute.ID)
 	fromRows := pveQuotaDemand{Servers: total.Servers - own.Servers, VCPUs: total.VCPUs - own.VCPUs, RAMMb: total.RAMMb - own.RAMMb, DiskGb: total.DiskGb - own.DiskGb}
 	want.Servers = max(want.Servers, fromRows.Servers)
 	want.VCPUs = max(want.VCPUs, fromRows.VCPUs)
@@ -229,12 +245,14 @@ func (h *Handler) kamajiEnforceQuota(ctx context.Context, proj *Project, compute
 // of its own tied to the server by vmid. A SERVER row adds no disk to the usage; a worker's other disks are not what a
 // node group asks for. The row keeps no tag of the VM, so the cluster's own tag cannot be asked here: Cluster API
 // clones a worker off the node template, which carries no creation stamp, while every server the portal creates does.
-func kamajiWorkerRows(rows []cloud.CloudResource, svcID, clusterID string) []cloud.CloudResource {
+// A server for which staying is true is left out.
+func kamajiWorkerRows(rows []cloud.CloudResource, svcID, clusterID string, staying func(name string) bool) []cloud.CloudResource {
 	var out []cloud.CloudResource
 	vmids := map[string]bool{}
 	for _, r := range rows {
 		srv, _ := r.Data["server"].(map[string]any)
-		if r.Type == cloud.TypeServer && r.ServiceID == svcID && strings.HasPrefix(strAny(srv["name"]), clusterID+"-") && !pve.PortalCreated(r.Data) {
+		name := strAny(srv["name"])
+		if r.Type == cloud.TypeServer && r.ServiceID == svcID && strings.HasPrefix(name, clusterID+"-") && !pve.PortalCreated(r.Data) && !staying(name) {
 			vmids[r.ExternalID] = true
 			out = append(out, r)
 		}
@@ -248,14 +266,29 @@ func kamajiWorkerRows(rows []cloud.CloudResource, svcID, clusterID string) []clo
 	return out
 }
 
+// kamajiStaying reports the workers whose MachineDeployment stands for a node group that named does not hold: they
+// stay after the edit (kamajiEnforceQuota). A worker is named after its object, <object>-…; of two objects whose
+// names start the worker's, the longer is its own.
+func kamajiStaying(mds []kamaji.MachineDeployment, named map[string]bool) func(name string) bool {
+	return func(name string) bool {
+		var of *kamaji.MachineDeployment
+		for i := range mds {
+			if strings.HasPrefix(name, mds[i].Name+"-") && (of == nil || len(mds[i].Name) > len(of.Name)) {
+				of = &mds[i]
+			}
+		}
+		return of != nil && !of.Deleting && !named[of.NodeGroup]
+	}
+}
+
 // KamajiCheckNodeGroups vets a node group edit: flavors and sizes against what the cluster's row says it runs, the
-// quota against its worker rows too (kamajiEnforceQuota).
-func (h *Handler) KamajiCheckNodeGroups(ctx context.Context, proj *Project, compute *externalservice.ExternalService, d kamaji.ClusterDefaults, cr *cloud.CloudResource, groups []kamaji.NodeGroup) error {
+// quota against its worker rows and its MachineDeployments too (kamajiEnforceQuota).
+func (h *Handler) KamajiCheckNodeGroups(ctx context.Context, proj *Project, compute *externalservice.ExternalService, d kamaji.ClusterDefaults, ks *kamaji.Service, cr *cloud.CloudResource, groups []kamaji.NodeGroup) error {
 	prev := nodeGroupsFromCache(cr)
 	if err := h.kamajiHydrateGroups(ctx, compute, d, cr.ExternalID, groups, prev); err != nil {
 		return err
 	}
-	return h.kamajiEnforceQuota(ctx, proj, compute, d, cr.ExternalID, groups, prev, nodeGroupsWanted(cr))
+	return h.kamajiEnforceQuota(ctx, proj, compute, d, ks, cr.ExternalID, groups, prev, nodeGroupsWanted(cr))
 }
 
 // kamajiWorkerDemand is what groups add on top of prev. A flavor deleted from the catalog (nil) has no known size, so its
@@ -321,7 +354,7 @@ func (h *Handler) kamajiProvisionCluster(ctx context.Context, proj *Project, ks 
 	if err := h.kamajiHydrateGroups(ctx, compute, d, spec.ID, spec.NodeGroups, nil); err != nil {
 		return sec, err
 	}
-	if err := h.kamajiEnforceQuota(ctx, proj, compute, d, "", spec.NodeGroups, nil, nil); err != nil {
+	if err := h.kamajiEnforceQuota(ctx, proj, compute, d, ks, "", spec.NodeGroups, nil, nil); err != nil {
 		return sec, err
 	}
 	if h.publicIPs == nil {

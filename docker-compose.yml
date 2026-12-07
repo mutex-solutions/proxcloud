@@ -77,6 +77,7 @@ services:
       IMPORT_MANAGED_CLIENT: no-delete
       IMPORT_MANAGED_IDENTITY_PROVIDER: no-delete
       IMPORT_MANAGED_IDENTITY_PROVIDER_MAPPER: no-delete
+      IMPORT_MANAGED_AUTHENTICATION_FLOW: no-delete
       PROXCLOUD_SSO_KC_CLIENT_SECRET: ${PROXCLOUD_SSO_KC_CLIENT_SECRET:-dev-sso-idp-admin-secret}
     volumes:
       - ./deploy/charts/proxcloud/files/keycloak-sso.json:/config/sso.json:ro

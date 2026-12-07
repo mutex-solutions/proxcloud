@@ -70,7 +70,7 @@ func TestNodeGroupEditWithARetiredFlavor(t *testing.T) {
 		return map[string]any{"name": name, "flavor_id": flavor, "count": count, "root_volume_gib": float64(30)}
 	}
 	edit := func(quota map[string]any, cr *cloud.CloudResource, groups ...kamaji.NodeGroup) error {
-		return h.KamajiCheckNodeGroups(ctx, &project.Project{ID: pid, Quota: quota}, compute, d, cr, groups)
+		return h.KamajiCheckNodeGroups(ctx, &project.Project{ID: pid, Quota: quota}, compute, d, mgmt(), cr, groups)
 	}
 	want4xx := func(what string, err error, status int) {
 		t.Helper()
@@ -116,6 +116,33 @@ func TestNodeGroupEditWithARetiredFlavor(t *testing.T) {
 	if err := edit(map[string]any{"diskGb": 0}, row(big), kamaji.NodeGroup{Name: "w", FlavorID: "new", Count: 2, RootVolumeGiB: 100}); err != nil {
 		t.Errorf("scale down a 100 GiB group: %v", err)
 	}
+}
+
+// mdKube is a management cluster that answers the list of MachineDeployments with mds, or with err.
+type mdKube struct {
+	kamaji.K8sAPI
+	mds []map[string]any
+	err error
+}
+
+func (k *mdKube) ListMachineDeployments(context.Context, string, string) ([]map[string]any, error) {
+	return k.mds, k.err
+}
+
+// mgmt is the Kubernetes provider of a management cluster that holds the MachineDeployments mds.
+func mgmt(mds ...map[string]any) *kamaji.Service {
+	return kamaji.NewWithAPI(&mdKube{mds: mds}, kamaji.Config{}, "k8s")
+}
+
+// object is a MachineDeployment of cluster pc-c-1 as the API server answers it: node group group on node n1, named
+// pc-c-1-<group>-n1 like the workers seedWorkers stores for the prefix pc-c-1-<group>.
+func object(group string, deleting bool) map[string]any {
+	meta := map[string]any{"name": "pc-c-1-" + group + "-n1", "namespace": "pc-p",
+		"labels": map[string]any{"cluster.x-k8s.io/cluster-name": "pc-c-1", "proxcloud.io/node-group": group}}
+	if deleting {
+		meta["deletionTimestamp"] = "2026-12-07T00:00:00Z"
+	}
+	return map[string]any{"metadata": meta}
 }
 
 // seedWorkers stores n workers of a cluster as the provider sync does: a SERVER row named after the cluster's id, and
@@ -178,14 +205,31 @@ func TestNodeGroupEditQuotaCountsFromTheWorkerRows(t *testing.T) {
 	workers := func(n int) func(string) {
 		return func(p string) { seedWorkers(t, rows, p, "pc-c-1-w", 100, n, 30) }
 	}
+	// One worker of w, and four of a node group "gone" that the row does not hold.
+	leftovers := func(p string) {
+		seedWorkers(t, rows, p, "pc-c-1-w", 100, 1, 30)
+		seedWorkers(t, rows, p, "pc-c-1-gone", 300, 4, 30)
+	}
+	standing := []map[string]any{object("w", false), object("gone", false)}
+	relabel := func(md map[string]any, key, value string) map[string]any {
+		labels := md["metadata"].(map[string]any)["labels"].(map[string]any)
+		if value == "" {
+			delete(labels, key)
+		} else {
+			labels[key] = value
+		}
+		return md
+	}
 	for _, c := range []struct {
 		name      string
 		seed      func(projectID string)
 		row       *cloud.CloudResource
 		quota     map[string]any
 		to        int
-		flavor    string // the flavor the edit puts w on; "" = f, the one it is on
-		wantLimit string // the key the refusal names; "" = the edit passes
+		flavor    string           // the flavor the edit puts w on; "" = f, the one it is on
+		wantLimit string           // the key the refusal names; "" = the edit passes
+		mds       []map[string]any // the cluster's MachineDeployments on the management cluster
+		wantText  string           // what the refusal must also say; "" = not checked
 	}{
 		{name: "the row still says 5 after a scale-down to 1 (5 Machines seen, 1 worker row): 1 + 8 more is over 5 servers",
 			seed: func(p string) { seedWorkers(t, rows, p, "pc-c-1-w", 100, 1, 30) },
@@ -356,28 +400,68 @@ func TestNodeGroupEditQuotaCountsFromTheWorkerRows(t *testing.T) {
 				seedWorkers(t, rows, p, "pc-c-2-w", 200, 3, 30)
 			},
 			row: cluster(3, 4), quota: map[string]any{"servers": 7}, to: 4},
-		// Not changed, and not right in every case: the workers a removed node group left behind count as the cluster's.
-		// These rows are two states that this check cannot tell apart. One: the cluster's row is older than a scale-down
-		// of w to 1, and the four others are leftovers that stand in for the workers that are gone. The other: the row is
-		// fresh, the edit before replaced the other group by four more of w, its workers are being deleted and the four
-		// new ones are not servers yet. In the second, any other answer refuses an edit that changes nothing.
-		{name: "1 worker of w and 4 of a removed group next to a row of 5: an edit of w to 5 asks for nothing",
+		// The workers of a node group that neither the row nor the edit names are told by its MachineDeployment. While
+		// it stands, as where the portal may not delete it, they stay after the edit and make no room. Here the row is
+		// older than a scale-down of w to 1: an edit of w to 5 adds 4 workers next to the 4 that stay.
+		{name: "a removed group's workers whose MachineDeployment stands stay: stale row of 5, 1 worker of w + 4 of the group, an edit of w to 5 is 9 servers at a limit of 5",
+			seed: leftovers, mds: standing, row: cluster(5, 5), quota: map[string]any{"servers": 5}, to: 5, wantLimit: "servers",
+			wantText: "5 in use, 4 requested, limit 5"},
+		{name: "and 9 root disks of 30 GiB at a limit of 150",
+			seed: leftovers, mds: standing, row: cluster(5, 5), quota: map[string]any{"diskGb": 150}, to: 5, wantLimit: "diskGb"},
+		{name: "and an edit of w to 4 is 8 servers",
+			seed: leftovers, mds: standing, row: cluster(5, 5), quota: map[string]any{"servers": 5}, to: 4, wantLimit: "servers"},
+		{name: "and the edit of w to 5 fits a limit of 9",
+			seed: leftovers, mds: standing, row: cluster(5, 5), quota: map[string]any{"servers": 9, "diskGb": 270}, to: 5},
+		// With an up-to-date row the same edit was refused before this check, with the same answer: the row's replicas
+		// already asked for the 4 workers it adds. A removed group's object being deleted is how the old count saw them.
+		{name: "with an up-to-date row (w 1 and 1 replica) the edit of w to 5 answers the same 409",
+			seed: leftovers, mds: standing, row: cluster(1, 1), quota: map[string]any{"servers": 5}, to: 5, wantLimit: "servers",
+			wantText: "5 in use, 4 requested, limit 5"},
+		{name: "and so it does with the object being deleted, as the count before this check saw every worker",
+			seed: leftovers, mds: []map[string]any{object("w", false), object("gone", true)}, row: cluster(1, 1), quota: map[string]any{"servers": 5}, to: 5,
+			wantLimit: "servers", wantText: "5 in use, 4 requested, limit 5"},
+		// While a scale-up is still cloning, the workers that are no servers yet are asked for again: an edit that adds
+		// no workers is refused when the project holds the removed group's workers.
+		{name: "a scale-up of w to 3 still cloning (1 worker a server) next to 4 workers that stay: an edit of w to 3 asks for 2",
+			seed: leftovers, mds: standing, row: cluster(3, 3), quota: map[string]any{"servers": 5}, to: 3, wantLimit: "servers",
+			wantText: "5 in use, 2 requested, limit 5"},
+		{name: "a worker is its longer object's: 4 workers of a removed group w-n1 on node n1 are not w's",
 			seed: func(p string) {
 				seedWorkers(t, rows, p, "pc-c-1-w", 100, 1, 30)
-				seedWorkers(t, rows, p, "pc-c-1-gone", 300, 4, 30)
+				seedWorkers(t, rows, p, "pc-c-1-w-n1", 300, 4, 30)
 			},
-			row: cluster(5, 5), quota: map[string]any{"servers": 5, "diskGb": 150}, to: 5},
+			mds: []map[string]any{object("w", false), object("w-n1", false)}, row: cluster(5, 5), quota: map[string]any{"servers": 5}, to: 5, wantLimit: "servers"},
+		// Once the object is being deleted or gone, its workers leave and count like the cluster's own. One group has
+		// taken the place of another: the old workers go while the new ones are no servers yet, and an edit that changes
+		// nothing passes, as before.
+		{name: "after a group swap the removed group's object is being deleted: 1 worker of w + 4 old ones, an edit of w to 5 that changes nothing passes at 5",
+			seed: leftovers, mds: []map[string]any{object("w", false), object("gone", true)}, row: cluster(5, 5),
+			quota: map[string]any{"servers": 5, "vcpus": 10, "ramMb": 10240, "diskGb": 150}, to: 5},
 		{name: "and a scale-down of w to 4 passes",
-			seed: func(p string) {
-				seedWorkers(t, rows, p, "pc-c-1-w", 100, 1, 30)
-				seedWorkers(t, rows, p, "pc-c-1-gone", 300, 4, 30)
-			},
-			row: cluster(5, 5), quota: map[string]any{"servers": 5, "diskGb": 150}, to: 4},
+			seed: leftovers, mds: []map[string]any{object("w", false), object("gone", true)}, row: cluster(5, 5),
+			quota: map[string]any{"servers": 5, "diskGb": 150}, to: 4},
+		{name: "and with the object gone the edit that changes nothing passes too",
+			seed: leftovers, mds: []map[string]any{object("w", false)}, row: cluster(5, 5), quota: map[string]any{"servers": 5, "diskGb": 150}, to: 5},
+		// A group the edit removes is on the row, and its workers stand in for the cluster's own: a swap of its 4 workers
+		// for 4 more of w passes at the limit. They leave with the edit's delete of its object, which runs after this
+		// check; where that delete is refused (an older ClusterRole) they stay and the project ends at 9.
+		{name: "a group the edit removes stands in for the cluster's workers: row w 1 and gone 4, an edit to w 5 passes at 5",
+			seed: leftovers, mds: standing, row: &cloud.CloudResource{ExternalID: "pc-c-1", Data: map[string]any{"cluster": map[string]any{"node_groups": []any{
+				map[string]any{"name": "w", "flavor_id": "f", "count": float64(1), "replicas": float64(1), "root_volume_gib": float64(30)},
+				map[string]any{"name": "gone", "flavor_id": "f", "count": float64(4), "replicas": float64(4), "root_volume_gib": float64(30)}}}}},
+			quota: map[string]any{"servers": 5, "diskGb": 150}, to: 5},
+		// An object that is not one of the cluster's node groups decides nothing: its workers count as the cluster's.
+		{name: "an object of another cluster named like the removed group's decides nothing",
+			seed: leftovers, mds: []map[string]any{object("w", false), relabel(object("gone", false), "cluster.x-k8s.io/cluster-name", "pc-c-2")},
+			row: cluster(5, 5), quota: map[string]any{"servers": 5}, to: 5},
+		{name: "nor does one with no node group label",
+			seed: leftovers, mds: []map[string]any{object("w", false), relabel(object("gone", false), "proxcloud.io/node-group", "")},
+			row: cluster(5, 5), quota: map[string]any{"servers": 5}, to: 5},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			projectID := fmt.Sprintf("p-%x", md5.Sum([]byte(c.name)))
 			c.seed(projectID)
-			err := h.KamajiCheckNodeGroups(ctx, &project.Project{ID: projectID, Quota: c.quota}, compute, d, c.row,
+			err := h.KamajiCheckNodeGroups(ctx, &project.Project{ID: projectID, Quota: c.quota}, compute, d, mgmt(c.mds...), c.row,
 				[]kamaji.NodeGroup{{Name: "w", FlavorID: cmp.Or(c.flavor, "f"), Count: c.to}})
 			if c.wantLimit == "" {
 				if err != nil {
@@ -386,8 +470,8 @@ func TestNodeGroupEditQuotaCountsFromTheWorkerRows(t *testing.T) {
 				return
 			}
 			var he *httpx.HTTPError
-			if !errors.As(err, &he) || he.Status != http.StatusConflict || !strings.Contains(he.Error(), "Quota exceeded for "+c.wantLimit) {
-				t.Errorf("the edit to %d workers answered %v, want 409 Quota exceeded for %s", c.to, err, c.wantLimit)
+			if !errors.As(err, &he) || he.Status != http.StatusConflict || !strings.Contains(he.Error(), "Quota exceeded for "+c.wantLimit+": "+c.wantText) {
+				t.Errorf("the edit to %d workers answered %v, want 409 Quota exceeded for %s: %s", c.to, err, c.wantLimit, c.wantText)
 			}
 		})
 	}
@@ -415,9 +499,10 @@ func TestNodeGroupEditOverTheCountFailsClosedWithoutTheUsage(t *testing.T) {
 	seedWorkers(t, rows, "p1", "pc-c-1-w", 100, 4, 30)
 	row := &cloud.CloudResource{ExternalID: "pc-c-1", Data: map[string]any{"cluster": map[string]any{"node_groups": []any{map[string]any{
 		"name": "w", "flavor_id": "f", "count": float64(3), "replicas": float64(4), "root_volume_gib": float64(30)}}}}}
+	ks := mgmt()
 	edit := func(to int) error {
 		return h.KamajiCheckNodeGroups(ctx, &project.Project{ID: "p1", Quota: map[string]any{"servers": 10}},
-			&externalservice.ExternalService{ID: "svc", Config: map[string]any{"provider": "proxmox"}}, kamaji.ClusterDefaults{RootVolumeGiB: 30}, row,
+			&externalservice.ExternalService{ID: "svc", Config: map[string]any{"provider": "proxmox"}}, kamaji.ClusterDefaults{RootVolumeGiB: 30}, ks, row,
 			[]kamaji.NodeGroup{{Name: "w", FlavorID: "f", Count: to}})
 	}
 	if err := edit(3); err != nil {
@@ -426,6 +511,12 @@ func TestNodeGroupEditOverTheCountFailsClosedWithoutTheUsage(t *testing.T) {
 	var he *httpx.HTTPError
 	if err := edit(4); !errors.As(err, &he) || he.Status != http.StatusServiceUnavailable {
 		t.Errorf("the edit to 4 answered %v, want 503 Quota usage is temporarily unavailable", err)
+	}
+	// An edit under a limit reads the cluster's MachineDeployments too: when the management cluster does not answer,
+	// the edit to the count is refused the same way.
+	ks = kamaji.NewWithAPI(&mdKube{err: errors.New("connection refused")}, kamaji.Config{}, "k8s")
+	if err := edit(3); !errors.As(err, &he) || he.Status != http.StatusServiceUnavailable {
+		t.Errorf("the edit to 3 without the MachineDeployments answered %v, want 503 Quota usage is temporarily unavailable", err)
 	}
 }
 

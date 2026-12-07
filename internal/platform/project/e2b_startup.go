@@ -62,13 +62,30 @@ func startupResponseAliveAt(ctx context.Context, data map[string]any, now time.T
 // A disconnected create/resume is rolled back, not detached as an unobserved background create.
 // Cleanup itself ignores cancellation but has a finite deadline; the CR's provisional startup
 // end remains a second cleanup backstop if the cluster is temporarily unreachable.
+//
+// The delete is tried up to cleanupAttempts times, 1 s and then 2 s apart, each try at most 10 s, all within 30 s, so a
+// short loss of the cluster does not leave the sandbox behind. It does not read the sandbox before the row ends: only a
+// Ready the start itself stored is billed, never one the pod reached after the start gave up.
 func (h *Handler) cleanupFailedStartup(ctx context.Context, c *e2bCaller, row *cloud.CloudResource) {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	if err := h.sandboxDelete(cleanup, c.es, c.proj, row); err != nil {
-		slog.Error("e2b: cleanup after failed startup", "sandbox", row.ExternalID, "err", err)
+	for try := 1; ; try++ {
+		attempt, cancelAttempt := context.WithTimeout(cleanup, 10*time.Second)
+		r := *row // a failed try must not leave its in-memory end on the row the next try writes
+		err := h.sandboxEnd(attempt, c.es, c.proj, &r, false)
+		cancelAttempt()
+		if err == nil {
+			return
+		}
+		if try == cleanupAttempts {
+			slog.Error("e2b: cleanup after failed startup", "sandbox", row.ExternalID, "tries", try, "err", err)
+			return
+		}
+		time.Sleep(time.Duration(try) * time.Second) // past the 30 s, the next try fails at once on its context
 	}
 }
+
+const cleanupAttempts = 3
 
 // finalizeForkResults first performs blocking cleanup for already unusable rows,
 // then makes one pure response-selection sweep. A sibling's cleanup cannot expire

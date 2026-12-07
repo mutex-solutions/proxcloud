@@ -191,6 +191,7 @@ services:
       IMPORT_MANAGED_CLIENT: no-delete
       IMPORT_MANAGED_IDENTITY_PROVIDER: no-delete
       IMPORT_MANAGED_IDENTITY_PROVIDER_MAPPER: no-delete
+      IMPORT_MANAGED_AUTHENTICATION_FLOW: no-delete
       PROXCLOUD_SSO_KC_CLIENT_SECRET: ${SSO_CLIENT_SECRET:?run ./proxcloud-up.sh}
       PROXCLOUD_SELF_UI_BASE_URL: https://${APP_HOST:?run ./proxcloud-up.sh}${URL_PORT-}
       PROXCLOUD_SELF_ADMIN_BASE_URL: https://${ADMIN_HOST:?run ./proxcloud-up.sh}${URL_PORT-}

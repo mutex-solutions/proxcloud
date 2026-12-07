@@ -31,7 +31,7 @@ import re
 
 # Kubernetes node template versions accepted here: an explicit allowlist, kept equal to vm_publish_stage.K8S_VERSIONS
 # and the other module of this pair by images/tests/test_k8s_versions.py.
-K8S_VERSIONS = ("1.35.10", "1.36.6", "1.37.2")
+K8S_VERSIONS = ("1.35.10", "1.35.11", "1.36.6", "1.36.7", "1.37.2", "1.37.3")
 
 # Accepted raw root sizes: the size image-builder makes now, then the 20 GiB of templates built before 2026-11.
 # Kept equal to vm_sanitize.VIRTUAL_BYTES["kubernetes"] by images/tests/test_template_disk_sizes.py.

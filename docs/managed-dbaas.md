@@ -212,9 +212,14 @@ sequenceDiagram
   (declarative logical databases and users for postgresql / mariadb / valkey (users only) /
   opensearch; new passwords are returned once), `RESET_USER_PASSWORD {username}`,
   `GET_LOGS {lines?}` (tail of every pod's engine log), `SET_PARAMETERS {parameters}` (the
-  whole desired runtime-settings set, allowlisted per engine in `parameters.go`; every value is
-  a string, also for a numeric kind: `{"random_page_cost": "1.1"}` is taken and the JSON number
-  `1.1` answers `400`; the `kind` of a setting says how the string is read),
+  whole desired runtime-settings set, allowlisted per engine in `parameters.go`; a request
+  without `parameters` answers `400`, `{}` clears every setting; a value is a string, and an
+  `int`, `float` or `duration` setting also takes a JSON number: `{"random_page_cost": 1.1}` is
+  read as `"1.1"`; a JSON number is taken by its value (`1e3` as `1000`, `200.0` as `200`,
+  `1e-400` as `0`) and must be whole for an `int` or a `duration`; a number in a string is a plain
+  decimal, `-` the only sign, no leading zero, exponent, underscore, `NaN` or `Inf`, and whole for
+  an `int` or a `duration`; a `bytes` size is such a string with an optional `kB`, `MB` or `GB`;
+  the `kind` of a setting says how the value is read),
   `SET_READ_ENDPOINT {enabled}` (postgresql: a second LB `<id>-ro-lb` serving replicas;
   mysql/mariadb: port 3307 of the existing proxy), `SET_BACKUP`, `CREATE_BACKUP`,
   `LIST_BACKUPS` (below), `SET_INDEX_POLICIES {policies}` (opensearch retention) and

@@ -209,7 +209,7 @@ dashboard APIs. They answer 404 with E2B's error body.
     and final access reads. Set the SDK's request timeout long enough for the configured
     budget (for the default total, e.g. `request_timeout=930`, `retries=0`). Runtime TTL
     starts at first committed Ready and never shifts on readiness flaps/restarts. Failed
-    startup cleanup is bounded to 30 s. An uncertain create must not be blindly retried
+    startup cleanup tries the delete up to three times within 30 s. An uncertain create must not be blindly retried
     (`Idempotency-Key` remains ignored). An uncertain resume retains its lease/snapshot;
     lease age or a missing GET is not proof allowing a duplicate new create.
 

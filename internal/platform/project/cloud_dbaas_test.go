@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"math/big"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -83,6 +84,47 @@ func TestDbaasListBackupsWithoutStore(t *testing.T) {
 	w = callReadInvariantAction(t, h, p, es, cr, "CREATE_BACKUP", map[string]any{})
 	if w.Code != http.StatusBadRequest || a.applies != 0 {
 		t.Fatalf("CREATE_BACKUP: %d %s, want 400 and nothing applied", w.Code, w.Body.String())
+	}
+}
+
+// SET_PARAMETERS takes a JSON number for an int, float or duration setting, and refuses a
+// request without a set: an absent key cleared every setting.
+func TestDbaasSetParametersData(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		data   map[string]any
+		stored map[string]any // nil: 400 and nothing applied
+	}{
+		{"no parameters key", map[string]any{}, nil},
+		{"null set", map[string]any{"parameters": nil}, nil},
+		{"a list", map[string]any{"parameters": []any{}}, nil},
+		{"empty set clears", map[string]any{"parameters": map[string]any{}}, map[string]any{}},
+		{"strings", map[string]any{"parameters": map[string]any{"max_connections": "200", "shared_buffers": "1GB"}}, map[string]any{"max_connections": "200", "shared_buffers": "1GB"}},
+		{"float as number", map[string]any{"parameters": map[string]any{"random_page_cost": 1.1}}, map[string]any{"random_page_cost": "1.1"}},
+		{"int as number", map[string]any{"parameters": map[string]any{"max_connections": float64(200)}}, map[string]any{"max_connections": "200"}},
+		{"duration as number", map[string]any{"parameters": map[string]any{"log_min_duration_statement": float64(-1)}}, map[string]any{"log_min_duration_statement": "-1"}},
+		{"fraction for an int", map[string]any{"parameters": map[string]any{"max_connections": 200.5}}, nil},
+		{"number for a size", map[string]any{"parameters": map[string]any{"shared_buffers": float64(17000000)}}, nil},
+		{"number not tunable", map[string]any{"parameters": map[string]any{"wal_level": float64(1)}}, nil},
+		{"boolean", map[string]any{"parameters": map[string]any{"max_connections": true}}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, a, p, es, cr := readInvariantFixture(dbaas.EnginePostgreSQL, 1, false)
+			w := callReadInvariantAction(t, h, p, es, cr, "SET_PARAMETERS", c.data)
+			if c.stored == nil {
+				if w.Code != http.StatusBadRequest || a.applies != 0 {
+					t.Fatalf("%d %s, want 400 and nothing applied", w.Code, w.Body.String())
+				}
+				return
+			}
+			if w.Code != http.StatusOK || a.applies != 1 {
+				t.Fatalf("%d %s, want 200 and one apply", w.Code, w.Body.String())
+			}
+			got := readInvariantValues(a.app)[dbaas.EnginePostgreSQL].(map[string]any)["parameters"]
+			if !reflect.DeepEqual(got, c.stored) {
+				t.Fatalf("stored %v, want %v", got, c.stored)
+			}
+		})
 	}
 }
 

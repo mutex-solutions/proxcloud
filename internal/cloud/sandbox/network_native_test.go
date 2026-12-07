@@ -36,7 +36,7 @@ func TestAllowListResolversArePort53Only(t *testing.T) {
 		"named resolvers":  {&Network{DenyOut: []string{"0.0.0.0/0"}, AllowOut: []string{"*.example.com"}, DNSServers: &[]string{"1.1.1.1", "9.9.9.9"}}, []string{"1.1.1.1/32", "9.9.9.9/32"}},
 		"native switch":    {mustNetwork(t, `{"allowInternet":false,"allowOut":["example.com"]}`), []string{"8.8.8.8/32"}},
 	} {
-		p, err := BuildEgressPolicy("sb-p1", "sbx-00000001", "uid-1", tc.n)
+		p, err := BuildEgressPolicy("sb-p1", "sbx-00000001", LabelSandboxID, SandboxOwner("uid-1"), tc.n)
 		if err != nil {
 			t.Fatal(name, err)
 		}
@@ -70,7 +70,7 @@ func TestAllowListResolversArePort53Only(t *testing.T) {
 
 func mustPolicy(t *testing.T, n *Network) map[string]any {
 	t.Helper()
-	p, err := BuildEgressPolicy("sb-p1", "sbx-00000001", "uid-1", n)
+	p, err := BuildEgressPolicy("sb-p1", "sbx-00000001", LabelSandboxID, SandboxOwner("uid-1"), n)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestNativeNetworkBlock(t *testing.T) {
 		{AllowOut: []string{"8.0.0.0/8"}, DenyOut: []string{"0.0.0.0/0", "8.8.8.8"}},
 		{AllowOut: []string{"example.com"}, DenyOut: []string{"1.0.0.0/8"}},
 	} {
-		if _, err := BuildEgressPolicy("sb-p1", "sbx-00000001", "uid-1", sdk); err != nil {
+		if _, err := BuildEgressPolicy("sb-p1", "sbx-00000001", LabelSandboxID, SandboxOwner("uid-1"), sdk); err != nil {
 			t.Errorf("the SDK form %+v must render as before: %v", sdk, err)
 		}
 	}

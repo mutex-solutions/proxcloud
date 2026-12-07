@@ -73,6 +73,16 @@ This is the request path as it is built in `sandbox-proxy` (its function mode, o
   every port and protocol, under the guardrail's denies, which win (TCP 25, the private, CGNAT and link-local
   ranges, `guardrail.extraDeny`). A CIDR rule matches no endpoint of the cluster, so other pods, the nodes and the
   API server stay closed.
+- **Each function has an egress policy of its own where the cluster lets the portal write one**: a
+  CiliumNetworkPolicy `<function id>-egress` in `fn-<project>`, owned by the function's Deployment, selecting
+  `proxcloud.io/function-id`, with DNS and the internet, the same as the site-wide allow gives (the two add up,
+  nothing is cut; the guardrail's denies hold over both). It is written before the Deployment, at every create and
+  every deploy, and for the functions made before by the deploy sync; the function record then holds
+  `egressPolicyAt`. A write the cluster refuses fails the create or the update. The function role of sandbox chart
+  0.2.x has no right on policies: there the cluster answers 403, functions are created and updated without a policy
+  as before, `egressPolicyAt` stays empty, and the portal asks again a minute later. On a cluster of the provider's
+  own the portal's identity holds that right already (the sandbox rules), so there the policies are written from
+  this release on.
 
 ## The API
 

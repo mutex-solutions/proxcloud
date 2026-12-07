@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -28,20 +29,86 @@ import (
 
 const ssoIssuer = "https://id.test/realms/customers"
 
-// fakeKeycloak answers the small part of the Admin API the service uses and remembers instances.
+// fakeKeycloak answers the small part of the Admin API the service uses and remembers instances,
+// the realm's settings and flows, and the accounts with their links and credentials.
 type fakeKeycloak struct {
 	*httptest.Server
 	mu        sync.Mutex
 	instances map[string]map[string]any
+	realm     map[string]any // nil: Keycloak answers 404
+	flows     []string
+	users     map[string]*fakeKCUser
+	puts      int // instance writes
+}
+
+type fakeKCUser struct {
+	email string
+	links []string // provider aliases
+	creds int
 }
 
 func newFakeKeycloak(t *testing.T) *fakeKeycloak {
-	f := &fakeKeycloak{instances: map[string]map[string]any{}}
+	f := &fakeKeycloak{instances: map[string]map[string]any{}, users: map[string]*fakeKCUser{}}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		const prefix = "/admin/realms/customers/identity-provider/instances"
+		const realm = "/admin/realms/customers"
+		const prefix = realm + "/identity-provider/instances"
 		switch {
+		case r.URL.Path == realm && r.Method == http.MethodGet:
+			if f.realm == nil {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(f.realm)
+		case r.URL.Path == realm+"/authentication/flows":
+			out := []map[string]any{}
+			for _, alias := range f.flows {
+				out = append(out, map[string]any{"alias": alias})
+			}
+			_ = json.NewEncoder(w).Encode(out)
+		case r.URL.Path == prefix && r.Method == http.MethodGet:
+			out := []map[string]any{}
+			for _, rep := range f.instances {
+				out = append(out, rep)
+			}
+			_ = json.NewEncoder(w).Encode(out)
+		case r.URL.Path == realm+"/users" && r.Method == http.MethodGet && r.URL.Query().Get("idpAlias") != "":
+			// Sorted (Keycloak sorts by username), the page first, max.
+			out := []map[string]any{}
+			for id, u := range f.users {
+				if slices.Contains(u.links, r.URL.Query().Get("idpAlias")) {
+					out = append(out, map[string]any{"id": id, "email": u.email})
+				}
+			}
+			slices.SortFunc(out, func(a, b map[string]any) int { return strings.Compare(a["email"].(string), b["email"].(string)) })
+			first, _ := strconv.Atoi(r.URL.Query().Get("first"))
+			out = out[min(first, len(out)):]
+			if n, err := strconv.Atoi(r.URL.Query().Get("max")); err == nil && n < len(out) {
+				out = out[:n]
+			}
+			_ = json.NewEncoder(w).Encode(out)
+		case strings.HasPrefix(r.URL.Path, realm+"/users/") && f.users[strings.Split(strings.TrimPrefix(r.URL.Path, realm+"/users/"), "/")[0]] != nil:
+			id, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, realm+"/users/"), "/")
+			u := f.users[id]
+			switch {
+			case r.Method == http.MethodDelete && rest == "":
+				delete(f.users, id)
+			case rest == "federated-identity":
+				out := []map[string]any{}
+				for _, l := range u.links {
+					out = append(out, map[string]any{"identityProvider": l})
+				}
+				_ = json.NewEncoder(w).Encode(out)
+			case rest == "credentials":
+				out := []map[string]any{}
+				for range u.creds {
+					out = append(out, map[string]any{"type": "password"})
+				}
+				_ = json.NewEncoder(w).Encode(out)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
 		case strings.HasSuffix(r.URL.Path, "/protocol/openid-connect/token"):
 			_, _ = w.Write([]byte(`{"access_token":"t","expires_in":300}`))
 		case strings.HasSuffix(r.URL.Path, "/.well-known/openid-configuration"):
@@ -69,6 +136,7 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 				var rep map[string]any
 				_ = json.NewDecoder(r.Body).Decode(&rep)
 				f.instances[alias] = rep
+				f.puts++
 			case http.MethodDelete:
 				delete(f.instances, alias)
 			}

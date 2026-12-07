@@ -31,6 +31,8 @@ type fakeAPI struct {
 	bindings   map[string]map[string]any // RoleBindings, "ns/name"
 	pods       []map[string]any
 	core       map[string]map[string]any // applied core objects, "plural/ns/name"
+	policies   map[string]map[string]any // CiliumNetworkPolicies, "ns/name"
+	policyErr  error                     // what a write or a delete of a policy fails with (nil: the role grants it)
 	logErr     map[string]error          // pod name -> PodLogs error
 	selectors  []string
 	ops        []string // writes of Deployments and core objects, in order
@@ -41,7 +43,7 @@ type fakeAPI struct {
 func newFake() *fakeAPI {
 	return &fakeAPI{
 		namespaces: map[string]map[string]string{}, quotas: map[string]map[string]any{}, deps: map[string]map[string]any{},
-		bindings: map[string]map[string]any{}, core: map[string]map[string]any{}, logErr: map[string]error{},
+		bindings: map[string]map[string]any{}, core: map[string]map[string]any{}, logErr: map[string]error{}, policies: map[string]map[string]any{},
 	}
 }
 
@@ -134,6 +136,15 @@ func (f *fakeAPI) ApplyCR(_ context.Context, group, version, plural string, obj 
 		f.bindings[key] = obj
 		return nil
 	}
+	if plural == sandbox.CNPPlural && group+"/"+version == sandbox.CNPGroup+"/"+sandbox.CNPVersion {
+		f.did("apply", plural)
+		if f.policyErr != nil {
+			return f.policyErr
+		}
+		f.ops = append(f.ops, "apply policy")
+		f.policies[key] = obj
+		return nil
+	}
 	if group+"/"+version+"/"+plural != "apps/v1/deployments" {
 		return errors.New("unexpected resource " + group + "/" + version + "/" + plural)
 	}
@@ -159,6 +170,12 @@ func (f *fakeAPI) GetCR(_ context.Context, _, _, plural, ns, name string) (map[s
 }
 func (f *fakeAPI) DeleteCR(_ context.Context, _, _, plural, ns, name string) error {
 	f.did("delete", plural)
+	if plural == sandbox.CNPPlural {
+		if f.policyErr == nil {
+			delete(f.policies, ns+"/"+name)
+		}
+		return f.policyErr
+	}
 	if f.delErr != nil {
 		return f.delErr
 	}
@@ -834,6 +851,67 @@ func TestApplySecrets(t *testing.T) {
 	}
 }
 
+// The function's egress policy (B15): written before anything else of an apply that asks for it, owned by the
+// Deployment (again once a new one has its uid), selecting the function's pods, the internet and DNS alone. A refused
+// write ends the apply with nothing written; a 403 says so (ErrEgressForbidden). An apply that does not ask writes
+// none, and a delete takes it away, passing over a 403.
+func TestApplyEgress(t *testing.T) {
+	ctx := context.Background()
+	fn := testFunction()
+	fn.Egress = true
+	secrets := testSnap
+	secrets.SecretNames, secrets.SecretsVersion = []string{"TOKEN"}, "v1"
+	key := "fn-p1/" + testID + "-egress"
+
+	s, f := testService()
+	if err := s.Apply(ctx, fn, testSnap, nil, ""); err != nil || !reflect.DeepEqual(f.ops, []string{"apply policy", "apply deployment", "apply policy"}) {
+		t.Fatalf("a new function: err %v, ops %v", err, f.ops)
+	}
+	pol := f.policies[key]
+	b, _ := json.Marshal(pol)
+	if digStr(pol, "kind") != "CiliumNetworkPolicy" || !reflect.DeepEqual(dig(pol, "spec", "endpointSelector"), map[string]any{"matchLabels": map[string]any{LabelID: testID}}) ||
+		!reflect.DeepEqual(dig(pol, "metadata", "ownerReferences"), []any{map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "name": testID, "uid": "uid-" + testID, "blockOwnerDeletion": false}}) ||
+		!strings.Contains(string(b), `"toCIDRSet":[{"cidr":"0.0.0.0/0"}]`) || !strings.Contains(string(b), `"k8s:k8s-app":"kube-dns"`) || dig(pol, "spec", "egressDeny") != nil {
+		t.Fatalf("the policy: %s", b)
+	}
+	f.ops = nil
+	if err := s.Apply(ctx, fn, testSnap, nil, ""); err != nil || !reflect.DeepEqual(f.ops, []string{"apply policy", "apply deployment"}) {
+		t.Fatalf("an existing function: err %v, ops %v", err, f.ops)
+	}
+
+	// Refused: nothing of the function is written, a 403 is told apart.
+	for _, refusal := range []error{&kamajik8s.APIError{Status: http.StatusInternalServerError}, &kamajik8s.APIError{Status: http.StatusForbidden}} {
+		s, f := testService()
+		f.policyErr = refusal
+		err := s.Apply(ctx, fn, secrets, map[string]string{"TOKEN": "x"}, "")
+		if forbidden := refusal.(*kamajik8s.APIError).Status == http.StatusForbidden; err == nil || errors.Is(err, ErrEgressForbidden) != forbidden || len(f.ops) != 0 || len(f.deps) != 0 || len(f.core) != 0 {
+			t.Errorf("refused with %v: err %v, ops %v, deployments %d", refusal, err, f.ops, len(f.deps))
+		}
+	}
+
+	// Not asked: no policy call at all.
+	s, f = testService()
+	if err := s.Apply(ctx, testFunction(), testSnap, nil, ""); err != nil || slices.ContainsFunc(f.calls, func(c string) bool { return strings.HasSuffix(c, sandbox.CNPPlural) }) {
+		t.Fatalf("an apply without Egress: err %v, calls %v", err, f.calls)
+	}
+	// A function made before: its policy alone, owned at once; none without a Deployment.
+	f.ops = nil
+	if err := s.ApplyEgress(ctx, fn); err != nil || !reflect.DeepEqual(f.ops, []string{"apply policy"}) || dig(f.policies[key], "metadata", "ownerReferences") == nil {
+		t.Fatalf("ApplyEgress: err %v, ops %v, policy %v", err, f.ops, f.policies[key])
+	}
+	if err := s.ApplyEgress(ctx, Function{ID: "fn-0000000000000009", ProjectID: "p1"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("ApplyEgress without a Deployment: %v", err)
+	}
+	if err := s.Delete(ctx, "p1", testID); err != nil || f.policies[key] != nil {
+		t.Fatalf("delete: err %v, policy %v", err, f.policies[key])
+	}
+	_ = s.Apply(ctx, testFunction(), testSnap, nil, "")
+	f.policyErr = &kamajik8s.APIError{Status: http.StatusForbidden}
+	if err := s.Delete(ctx, "p1", testID); err != nil || f.deps["fn-p1/"+testID] != nil {
+		t.Fatalf("delete where the role has no verb on policies: %v", err)
+	}
+}
+
 // A function's registry credentials live in a pull secret of their own, applied and owned like its
 // Secret and next to it; without credentials it is emptied to a docker config that has none (a
 // pull secret cannot be without one).
@@ -930,13 +1008,18 @@ func TestImageDigest(t *testing.T) {
 // from the chart's render). Everything the service does on the cluster, in the whole life of a function with secrets
 // and registry credentials, is among them, and each of them is something it does: in particular it never reads a
 // Secret, never deletes one, never watches, never reads a scale, and reads neither a single pod nor a quota.
+//
+// The function's egress policy needs create, patch and delete on ciliumnetworkpolicies, and never a read of one. A
+// chart that does not grant them yet (0.2.x) answers its writes with 403, which the platform takes as "no policies
+// here" (Function.Egress), and its delete with 403, which Delete passes over.
 var roleVerbs = map[string][]string{
-	"deployments":       {"get", "list", "create", "patch", "delete"},
-	"deployments/scale": {"patch"},
-	"secrets":           {"create", "patch"},
-	"pods":              {"list"},
-	"pods/log":          {"get"},
-	"resourcequotas":    {"create", "patch"},
+	"deployments":           {"get", "list", "create", "patch", "delete"},
+	"deployments/scale":     {"patch"},
+	"secrets":               {"create", "patch"},
+	"pods":                  {"list"},
+	"pods/log":              {"get"},
+	"resourcequotas":        {"create", "patch"},
+	"ciliumnetworkpolicies": {"create", "patch", "delete"},
 }
 
 // A namespace that is being deleted, as the platform's sweep leaves it, takes no new object: EnsureNamespace waits
@@ -969,10 +1052,14 @@ func lifecycle(t *testing.T, s *Service, f *fakeAPI) {
 	snap := testSnap
 	snap.Image, snap.RegistryAuth = "ghcr.io/acme/api:1", &RegistryAuth{Server: "ghcr.io", Username: "bot", Version: "v1"}
 	snap.SecretNames, snap.SecretsVersion = []string{"TOKEN"}, "v1"
+	egress := testFunction()
+	egress.Egress = true
 	steps := []func() error{
 		func() error { return s.EnsureNamespace(ctx, "p1", testQuota) },
 		func() error { return s.Apply(ctx, testFunction(), snap, map[string]string{"TOKEN": "x"}, "hunter2") },
-		func() error { return s.Apply(ctx, testFunction(), testSnap, nil, "") }, // secrets and credentials removed
+		func() error { return s.ApplyEgress(ctx, egress) },                                             // the policy of a function made before
+		func() error { return s.Apply(ctx, egress, snap, map[string]string{"TOKEN": "x"}, "hunter2") }, // and with a deploy
+		func() error { return s.Apply(ctx, testFunction(), testSnap, nil, "") },                        // secrets and credentials removed
 		func() error { return s.Apply(ctx, testFunction(), snap, map[string]string{"TOKEN": "y"}, "hunter3") },
 		func() error { return s.SetScale(ctx, "p1", testID, 0) },
 		func() error { return s.SetScale(ctx, "p1", testID, 2) },
@@ -1023,6 +1110,7 @@ func TestClusterCallsAreTheRolesVerbs(t *testing.T) {
 		want := []string{
 			"create deployments", "delete deployments", "get deployments", "list deployments", "patch deployments",
 			"patch deployments/scale", "create secrets", "patch secrets", "list pods", "get pods/log", "create resourcequotas", "patch resourcequotas",
+			"create ciliumnetworkpolicies", "patch ciliumnetworkpolicies", "delete ciliumnetworkpolicies",
 		}
 		for _, w := range want {
 			if !used[w] && !(w == "list deployments" && !shared && used["list deployments (cluster)"]) {

@@ -17,17 +17,18 @@ Add the server with no credentials and let your MCP client run the standard OAut
 claude mcp add --transport http proxcloud https://<api-host>/mcp
 ```
 
-On first use the server replies `401` with an RFC 9728 resource-metadata document naming the ProxCloud identity provider (Keycloak). Your MCP client discovers it, opens a browser window and returns to a local port with an authorization code (PKCE). Only a request without a credential gets this pointer. A key or token the server refuses gets `401` with the reason in the answer's body: a client that sends a key and runs no sign-in of its own shows that reason; a client that runs the OAuth sign-in still finds the metadata at the well-known URLs and may start it.
+On first use the server replies `401` with an RFC 9728 resource-metadata document naming one authorization server: the customer realm of the ProxCloud identity provider (Keycloak). Your MCP client discovers it, opens a browser window and returns to a local port with an authorization code (PKCE). Only a request without a credential gets this pointer. A key or token the server refuses gets `401` with the reason in the answer's body: a client that sends a key and runs no sign-in of its own shows that reason; a client that runs the OAuth sign-in still finds the metadata at the well-known URLs and may start it.
 
-The MCP client needs an OAuth client in that realm. ProxCloud does not create one for you:
+The MCP client needs an OAuth client in that realm:
 
-- If the realm lets clients register themselves (Keycloak dynamic client registration, allowed by its client-registration policies), the MCP client does it on its own.
-- Otherwise register a **public** client in the customer realm, with PKCE (S256), the standard flow, and a `http://localhost/*` / `http://127.0.0.1/*` redirect URI, and give its client id to your MCP client.
+- **`proxcloud-mcp`**, ready in the customer realm on an install whose realm job runs (the chart's `keycloakConfigCli`, the Docker Compose install): a public client (no secret), PKCE (S256) required, the standard flow only (no password grant), and redirects only to the machine that runs the agent (`http://127.0.0.1/*` and `http://localhost/*`, any port). Give `proxcloud-mcp` to your MCP client as its OAuth client id, if it asks for one.
+- A client that can only register itself (Keycloak dynamic client registration) needs the realm's client-registration policies to allow it. Keycloak's default policies refuse it, and the sign-in ends before the browser opens.
+- On a Keycloak the realm job does not manage, create the same client by hand: it is in the chart's `files/keycloak-sso.json`.
 
 What the sign-in grants:
 
 - A **customer account** (the customer realm) gets the **client toolset**, whatever client the token was issued to: tool calls run as that user, under the same membership, role and suspension checks as the portal. Once any organization has per-organization SSO set up, the client must also request the `proxcloud-sso` scope, or the sign-in is refused.
-- An **operator account** (the admin realm) is offered the admin toolset, but the admin routes accept operator tokens only from the admin console's own client (`auth.admin.clientId`), and the Admin API only from `auth.adminApi.clientId`. A token from any other client gets `403` on every admin tool. Operators should use an API key (below).
+- An **operator account** (the admin realm) is not offered a sign-in: the metadata names the customer realm only, because the admin routes accept operator tokens only from the admin console's own client (`auth.admin.clientId`), and the Admin API only from `auth.adminApi.clientId`. A token of the admin realm from any other client is offered the admin toolset but gets `403` on every admin tool. Operators use an API key (below).
 - When the customer and operator realms are the same issuer (a development setup), every sign-in is routed to the admin toolset.
 
 ### 2. Keys (non-interactive)
@@ -64,9 +65,9 @@ The server's part of a connect is a few requests of some milliseconds each: the 
 ```bash
 # 1. The API. Expected: 401 in well under a second.
 curl -s -o /dev/null -m 30 -w '%{http_code} %{time_total}s\n' -X POST -H 'Content-Type: application/json' -d '{}' https://<api-host>/mcp
-# 2. The metadata document. Expected: 200 and JSON whose authorization_servers are the identity provider's realms.
+# 2. The metadata document. Expected: 200 and JSON whose authorization_servers is the customer realm.
 curl -s -m 30 -w '\n%{http_code} %{time_total}s\n' https://<api-host>/.well-known/oauth-protected-resource
-# 3. The identity provider, once for each URL under authorization_servers. Expected: 200.
+# 3. The identity provider, at the URL under authorization_servers. Expected: 200.
 curl -s -o /dev/null -m 30 -w '%{http_code} %{time_total}s\n' <authorization-server>/.well-known/openid-configuration
 # 4. The key. Expected: 200.
 curl -s -o /dev/null -m 30 -w '%{http_code} %{time_total}s\n' -X POST -H 'Authorization: Bearer <key>' -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' https://<api-host>/mcp

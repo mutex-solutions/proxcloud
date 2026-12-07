@@ -556,6 +556,8 @@ Organization invitations (customer realm):
 | Call | Who | Answer |
 |---|---|---|
 | `POST /organizations/{id}/member` `{email, role, projectIds}` | `organization:manage_members`; for a role other than `MEMBER` also `organization:manage_roles` and a role within the caller's own (`OWNER` from an `OWNER` only) | `202` with the invitation: `id`, `email`, `role`, `expiresAt` (7 days), `mailConfigured`, `inviteUrl`. The same answer whether or not an account has the address. `projectIds` omitted: every project of the organization; listed: those, each a project of the organization (`400` otherwise) |
+| `GET /organizations/{id}/invites` | `organization:manage_members` (`400` for a caller outside the organization) | the organization's pending invitations, oldest first: `id`, `email`, `role`, `projectIds` (`null`: every project), `invitedBy`, `expiresAt`, `mailConfigured`, `inviteUrl` |
+| `DELETE /organizations/{id}/invites/{inviteId}` | `organization:manage_members` and a role within the caller's own for the invitation's role (`OWNER` from an `OWNER` only), the rule of removing a member | `200 {}`; the token then admits nobody (accept `404`). `404` for an id that is not a pending invitation of this organization. Audit `REVOKE_INVITE` |
 | `GET /organization-invites/mine` | the invitee | the pending invitations of the caller's verified email: `token`, `organizationId`, `organizationName`, `role`, `expiresAt` |
 | `GET /organization-invites/{token}`, `POST /organization-invites/accept/{token}`, `POST /organization-invites/decline/{token}` | the invitee | an account whose email the identity provider has verified as the invited one; otherwise `403`, as for project invitations (masked address, `{}` / `404` / `202` when there is none, `429` past 30 lookups a minute). Accept is `403` when the sender can no longer give the role, and keeps the role of someone who is already a member |
 
@@ -840,6 +842,10 @@ fails. The MachineDeployment of a node that an edit or an `UPGRADE` takes out of
 later, with no further request: at the next services sync or read of the cluster after the group has its `count` of
 ready workers on its other nodes. Until then the old workers stay and serve, with no time limit. A worker is a server
 of the project, and billed, until its VM is gone ([managed-k8s.md](managed-k8s.md#a-node-group-that-is-removed)).
+From v0.15.0 a `SET_NODE_GROUPS` under a quota also reads the cluster's MachineDeployments: the workers of a group
+that neither the cluster's row nor the request names count as the project's while the group's object stands, and
+the edit answers `503 Quota usage is temporarily unavailable` when the management cluster cannot be read
+([managed-k8s.md](managed-k8s.md#9-how-a-cluster-lands-on-proxmox), row Quota).
 From v0.15.0 the changes of one cluster (`UPGRADE`, `SET_NODE_GROUPS`, `SET_OIDC`, `SET_ADDONS`, `APPLY_PLATFORM_UPDATE`
 and the operator's) run one at a time: a change waits up to 30 s for another change of the same cluster, then answers
 `409 Another change of this cluster is running. Try again in a moment.` and changes nothing (the load balancer
@@ -1756,8 +1762,12 @@ be (`TestMCPToolCallsPassTheWriteLimit`). The tool catalog is documented at
 
 A request to `/mcp` is answered with one `application/json` body, which no proxy
 can hold back as it can an event stream; only `subscriptions/listen` answers
-`text/event-stream`. Every answer of `/mcp` carries `X-Accel-Buffering: no` and
-`Cache-Control: no-cache, no-transform`. A client of protocol version 2026-07-28
+`text/event-stream`. A client that sends `Accept-Encoding: gzip` gets each
+`application/json` answer to an accepted credential gzip-compressed (the tool list: about 60 KB, about 12 KB
+compressed); the event stream is never compressed, because a compressor would hold
+its events back (`TestMCPToolListIsCompressedNotTheStream`). Every answer of `/mcp`
+carries `X-Accel-Buffering: no`, `Cache-Control: no-cache, no-transform` and, once
+the credential is accepted, `Vary: Accept-Encoding`. A client of protocol version 2026-07-28
 may open a `subscriptions/listen` stream: it gets one event at once and then
 stays open and silent, so a proxy that buffered the answer would hold that event
 until the client gives up waiting (`TestMCPAnswersAreNotHeldByAProxy`). No

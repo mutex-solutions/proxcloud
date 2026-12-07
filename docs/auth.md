@@ -263,7 +263,10 @@ role and projects asked for, and answers the same whether or not an account has 
 It needs what giving the role needs (`organization:manage_members`, and for any role but
 `MEMBER` `organization:manage_roles` and a role within the caller's own), checked again for
 the sender when the invitation is accepted. Only an account whose address the identity
-provider has verified as the invited one sees and accepts it, within 7 days. The operator
+provider has verified as the invited one sees and accepts it, within 7 days. Holders of
+`organization:manage_members` list the pending ones and revoke one (`GET` and `DELETE
+/organizations/{id}/invites`); revoking an invitation takes what removing a member with its
+role takes, and a revoked token admits nobody. The operator
 console's and the Admin API's member add still add an account directly. Members added
 without consent before this remain, so what an organization can do to a member is still
 bounded by the SSO rule below.
@@ -368,7 +371,30 @@ accounts are then `sso_idp_mismatch` (the self-hosting page says what to do). Fi
 sign-in through a provider of the realm joins nothing: `Service.Provision` acts only
 on an organization's alias.
 Whether the address counts as verified comes from the token's `email_verified`
-alone, never from the provider's name. The operator's steps are in the self-hosting
+alone, never from the provider's name. The realm job (`files/keycloak-sso.json`) adds
+two flows for these providers: `proxcloud first login` links an address that already
+has an account only after a sign-in to that account (no automatic link, no mail link,
+no profile page), and `proxcloud post login` asks for the account's one-time code. It
+also keeps the address fixed (username editing off, **Update Email** disabled) and gives
+the service account `view-realm`, read only.
+
+**Pins** (`platform.go` in `internal/platform/sso`). At API start and in the 5-minute
+reconcile, every instance of the kinds `google`, `microsoft` and `github` outside `org-`
+gets the two flows (each only when the realm has it), sync mode `IMPORT`, Trust Email
+(Google on, Microsoft and GitHub off), the essential claim `email_verified=true` on
+Google, **Pass login_hint** on, link-only and stored tokens off. Each write is audited
+(`sso.platform_provider_pinned`, the replaced values in `changes`). The tenant, the
+client and other kinds are not touched. With the realm's `verifyEmail` on, Microsoft
+and GitHub instances are turned off, audited: Keycloak would prove their unchecked
+addresses by mail. In between, `realmState` answers "off" for such an instance whose
+Trust Email or sync mode is not the pinned value. The sweep (`SweepForeignUsers`) also
+deletes an account a provider of the realm made for an address in the verified domain
+of an organization that enforces SSO, when it has no ProxCloud user, no credential and
+no second link. `GET /api/v1/auth/providers` (public) lists the Google instances that
+are on, not hidden, with Trust Email and sync mode at the pinned values, one answer a
+minute; `GET /api/v1/admin/sso/platform`
+(`admin:sso:manage`) is the operator's read-only list with its warnings. The operator's
+steps are in the self-hosting
 page [Single Sign-On](../web/client/src/docs/content/self-hosting/sso.md#sign-in-providers-for-everybody).
 
 **Provisioning** (`Service.Provision` in `internal/platform/sso/service.go`). With
@@ -508,25 +534,31 @@ a toolset.
 
 That metadata document (served publicly, also at
 `/.well-known/oauth-protected-resource/mcp`, where a client that builds the URL
-from the resource's path asks) advertises the authorization servers a client
-should use:
+from the resource's path asks) advertises the one authorization server a client
+should use, the customer realm (none when `auth.main` is not set):
 
 ```json
 {
   "resource": "<api-base-url>/mcp",
-  "authorization_servers": ["<auth.main issuer>", "<auth.admin issuer>"],
+  "authorization_servers": ["<auth.main issuer>"],
   "bearer_methods_supported": ["header"]
 }
 ```
 
-Compliant MCP clients then run discovery + dynamic client registration + a PKCE
-localhost-redirect flow against the advertised Keycloak realm and return with a
-Bearer JWT. The chart creates no MCP client: dynamic registration must be allowed by
-the realm's client-registration policies, or an operator registers a public PKCE
-client with a localhost redirect URI. A client-realm token from such a client drives
-the client toolset. An admin-realm token from it does not drive the admin toolset:
-the admin routes still require `azp` = the admin console client (`adminContext`) and
-the Admin API `azp` = the admin-api client, so operators use an API key.
+Compliant MCP clients then run discovery and a PKCE loopback-redirect flow against
+that realm and return with a Bearer JWT. The realm job (chart `keycloakConfigCli`,
+the Docker Compose install, the development `docker-compose.yml`) creates the
+public client `proxcloud-mcp` there (`files/keycloak-sso.json`): PKCE S256
+required whatever `keycloakConfigCli.requirePkce` says, the standard flow only (no
+password grant, no implicit flow), redirect URIs `http://127.0.0.1/*` and
+`http://localhost/*` (Keycloak takes any port on these two, RFC 8252). The user
+gives that client id to the MCP client. A client that only registers itself needs
+the realm's client-registration policies to allow it; Keycloak's defaults refuse
+it. A client-realm token drives the client toolset. The admin realm is not
+advertised: an admin-realm token from an MCP client does not drive the admin
+toolset, because the admin routes still require `azp` = the admin console client
+(`adminContext`) and the Admin API `azp` = the admin-api client, so operators use
+an API key, and a client offered two realms takes the first.
 
 ### In-process tool dispatch
 

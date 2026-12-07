@@ -13,7 +13,7 @@ import (
 // node-image line (docs/vm-artifact-publishing.md). The list is a source constant.
 var VMPackages = []string{
 	"proxcloud-vm-ubuntu-2404", "proxcloud-vm-ubuntu-2604", "proxcloud-vm-debian-12", "proxcloud-vm-debian-13",
-	"proxcloud-vm-ubuntu-2604-k8s",
+	"proxcloud-vm-debian-13-desktop", "proxcloud-vm-ubuntu-2604-k8s",
 }
 
 // candidateDepth is how many newest tags per line are content-checked before giving up.

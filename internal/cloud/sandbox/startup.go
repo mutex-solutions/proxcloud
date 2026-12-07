@@ -67,13 +67,16 @@ func (e *StartupError) Unwrap() error { return e.Cause }
 // Transport deadlines and malformed/future Ready timestamps are not expiry evidence.
 var errStartupLifetimeExpired = fmt.Errorf("sandbox lifetime expired during startup: %w", context.DeadlineExceeded)
 
+// A failed start's sandbox is deleted before the answer, so no reason points at its logs.
+const exitedBeforeReady = "container exited before readiness; check the template's start and ready commands"
+
 func startupProgress(pod map[string]any) StartupProgress {
 	p := StartupProgress{Phase: "scheduling", Reason: "waiting for a schedulable node; check size, GPU and pool capacity"}
 	if pod == nil {
 		return p
 	}
 	if digStr(pod, "status", "phase") == "Failed" {
-		return StartupProgress{"runtime", "pod failed or was evicted; inspect sandbox logs or contact support", true}
+		return StartupProgress{"runtime", "pod failed or was evicted; try again or contact support", true}
 	}
 	if digStr(pod, "spec", "nodeName") == "" {
 		return p
@@ -89,15 +92,19 @@ func startupProgress(pod map[string]any) StartupProgress {
 				return StartupProgress{"image-pull", "image reference is invalid or unavailable on this node", true}
 			case "CreateContainerConfigError", "CreateContainerError", "RunContainerError":
 				return StartupProgress{"runtime", "container setup failed; check template configuration or contact support", true}
+			case "CrashLoopBackOff":
+				// The container exited and Kubernetes waits to start it again (the pod restarts it): as terminal as an
+				// exit a read sees before the restart.
+				return StartupProgress{"runtime", exitedBeforeReady, true}
 			}
 			if dig(cs, "state", "terminated") != nil {
 				// A successful init container is expected; only a failed init is terminal.
 				if key == "containerStatuses" || intOf(dig(cs, "state", "terminated", "exitCode")) != 0 {
-					return StartupProgress{"runtime", "container exited before readiness; inspect sandbox logs and start/ready commands", true}
+					return StartupProgress{"runtime", exitedBeforeReady, true}
 				}
 			}
 			if dig(cs, "state", "running") != nil {
-				p = StartupProgress{"runtime", "waiting for envd and the template ready command; inspect sandbox logs and start/ready commands", false}
+				p = StartupProgress{"runtime", "waiting for envd and the template ready command; check the template's start and ready commands", false}
 			}
 		}
 	}

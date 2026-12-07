@@ -82,6 +82,11 @@ type fnCluster struct {
 	// afterQuota, when set, runs once right after a ResourceQuota is written (the last step of making a function
 	// namespace), outside the lock: what else may happen between a create's namespace and its record.
 	afterQuota func()
+	// policies are the CiliumNetworkPolicies written, by "ns/name" (garbage-collected with the Deployment that owns
+	// one). policyVerb: the function role grants the verbs on them (chart 0.3.0); without it a write is refused with
+	// 403, as by the role of chart 0.2.x. A write is counted, and failed, as "ApplyPolicy".
+	policies   map[string]map[string]any
+	policyVerb bool
 }
 
 // barrier arms hold for n callers.
@@ -258,9 +263,11 @@ func (c *fnCluster) DeleteNamespace(_ context.Context, name string) error {
 			delete(c.deps, k)
 		}
 	}
-	for k := range c.secrets {
-		if strings.HasPrefix(k, name+"/") {
-			delete(c.secrets, k)
+	for _, objs := range []map[string]map[string]any{c.secrets, c.policies} {
+		for k := range objs {
+			if strings.HasPrefix(k, name+"/") {
+				delete(objs, k)
+			}
 		}
 	}
 	return nil
@@ -287,15 +294,28 @@ func (c *fnCluster) quota(ns string) map[string]any {
 	hard, _ := c.quotas[ns]["spec"].(map[string]any)["hard"].(map[string]any)
 	return hard
 }
-func (c *fnCluster) ApplyCR(_ context.Context, _, _, _ string, obj map[string]any) error {
+func (c *fnCluster) ApplyCR(_ context.Context, _, _, plural string, obj map[string]any) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err := c.called("ApplyCR"); err != nil {
-		return err
-	}
 	obj = cloneObj(obj)
 	md := obj["metadata"].(map[string]any)
 	key := md["namespace"].(string) + "/" + md["name"].(string)
+	if plural == sandbox.CNPPlural {
+		if err := c.called("ApplyPolicy"); err != nil {
+			return err
+		}
+		if !c.policyVerb {
+			return &kamajik8s.APIError{Status: http.StatusForbidden, Message: "ciliumnetworkpolicies.cilium.io is forbidden"}
+		}
+		if c.policies == nil {
+			c.policies = map[string]map[string]any{}
+		}
+		c.policies[key] = obj
+		return nil
+	}
+	if err := c.called("ApplyCR"); err != nil {
+		return err
+	}
 	replicas := 1 // the API default of a Deployment applied without spec.replicas
 	if old := c.deps[key]; old != nil {
 		replicas = intAny(old["spec"].(map[string]any)["replicas"])
@@ -333,13 +353,16 @@ func (c *fnCluster) DeleteCR(_ context.Context, _, _, _, ns, name string) error 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if dep := c.deps[ns+"/"+name]; dep != nil {
-		for k, sec := range c.secrets { // the garbage collector
-			if owners, _ := sec["metadata"].(map[string]any)["ownerReferences"].([]any); len(owners) == 1 && owners[0].(map[string]any)["uid"] == dep["metadata"].(map[string]any)["uid"] {
-				delete(c.secrets, k)
+		for _, objs := range []map[string]map[string]any{c.secrets, c.policies} { // the garbage collector
+			for k, o := range objs {
+				if owners, _ := o["metadata"].(map[string]any)["ownerReferences"].([]any); len(owners) == 1 && owners[0].(map[string]any)["uid"] == dep["metadata"].(map[string]any)["uid"] {
+					delete(objs, k)
+				}
 			}
 		}
 	}
 	delete(c.deps, ns+"/"+name)
+	delete(c.policies, ns+"/"+name)
 	return nil
 }
 func (c *fnCluster) MergePatchCR(_ context.Context, _, _, _, ns, name string, patch map[string]any) (map[string]any, error) {

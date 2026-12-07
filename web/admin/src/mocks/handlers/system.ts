@@ -711,3 +711,17 @@ on("DELETE /admin/hmac-keys/:id", ({ params }) => {
   db.hmacKeys = db.hmacKeys.filter((k) => k.id !== params.id)
   return { data: { ok: true } }
 })
+
+// Providers for everybody in the customer realm (read only, pinned by the API).
+on("GET /admin/sso/platform", () => ({
+  data: {
+    warnings: ["Password registration is on and the realm has no mail server: an account registered with a password can never prove its address."],
+    providers: [
+      { alias: "google", kind: "google", name: "Google", state: "on", pinned: true, button: true, linkedAccounts: 12,
+        redirectUri: "https://id.example.com/realms/proxcloud/broker/google/endpoint", warnings: [] },
+      { alias: "microsoft", kind: "microsoft", name: "Microsoft", state: "off", pinned: true, button: false, linkedAccounts: 2,
+        redirectUri: "https://id.example.com/realms/proxcloud/broker/microsoft/endpoint",
+        warnings: ["Tenant common, not consumers: work and school accounts can sign in through it. ProxCloud does not change the tenant."] },
+    ],
+  },
+}))

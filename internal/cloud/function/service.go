@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"strings"
 	"time"
@@ -43,6 +44,9 @@ var (
 	ErrNotFound = errors.New("function not found")
 	// ErrDisabled: the provider has no (enabled) functions block.
 	ErrDisabled = errors.New("functions are not enabled on this provider")
+	// ErrEgressForbidden: the cluster refused the function's egress policy with 403. Where the function role holds no
+	// verb on policies (chart 0.2.x on a shared cluster) the function goes on without one (Function.Egress false).
+	ErrEgressForbidden = errors.New("function: the cluster does not let the portal write an egress policy")
 )
 
 // Service drives the functions of one sandbox provider (one cluster).
@@ -154,11 +158,20 @@ func (s *Service) DeleteNamespace(ctx context.Context, projectID string) error {
 // gone from the Secret with it. What a snapshot does not have at all is emptied instead, after the Deployment
 // stopped naming it.
 //
+// With f.Egress the function's egress policy is written first, the same way (owned by the Deployment, again after a
+// new one): a policy write that fails ends the apply before any Secret or Deployment is written, and a 403 is
+// ErrEgressForbidden.
+//
 // ponytail: one Secret of each kind per function, changed in place: an instance of the serving
 // snapshot that restarts while a rollout is in progress reads the new values. A Secret per
 // version when that window matters.
 func (s *Service) Apply(ctx context.Context, f Function, snap Snapshot, secrets map[string]string, registryPassword string) error {
 	apply := func(uid string) error {
+		if f.Egress {
+			if err := s.applyEgress(ctx, f, uid); err != nil {
+				return err
+			}
+		}
 		if snap.SecretsVersion != "" {
 			if err := s.api.ApplyCore(ctx, "secrets", BuildSecret(s.serviceID, f, uid, secrets)); err != nil {
 				return err
@@ -169,7 +182,7 @@ func (s *Service) Apply(ctx context.Context, f Function, snap Snapshot, secrets 
 		}
 		return nil
 	}
-	owned, uid := snap.SecretsVersion != "" || snap.RegistryAuth != nil, ""
+	owned, uid := f.Egress || snap.SecretsVersion != "" || snap.RegistryAuth != nil, ""
 	if owned {
 		var err error
 		if uid, err = s.deploymentUID(ctx, f); err == nil {
@@ -201,6 +214,30 @@ func (s *Service) Apply(ctx context.Context, f Function, snap Snapshot, secrets 
 		return s.clearPullSecret(ctx, f.ProjectID, f.ID)
 	}
 	return nil
+}
+
+// applyEgress writes the function's egress policy, owned by the Deployment with uid ("" = none yet).
+func (s *Service) applyEgress(ctx context.Context, f Function, uid string) error {
+	err := s.api.ApplyCR(ctx, sandbox.CNPGroup, sandbox.CNPVersion, sandbox.CNPPlural, BuildEgressPolicy(f, uid))
+	if forbidden(err) {
+		return fmt.Errorf("%w: %w", ErrEgressForbidden, err)
+	}
+	return err
+}
+
+// ApplyEgress writes the egress policy of a function that has its Deployment already, owned by it: one made before
+// the cluster let the portal write policies. ErrNotFound without the Deployment.
+func (s *Service) ApplyEgress(ctx context.Context, f Function) error {
+	dep, err := s.get(ctx, f.ProjectID, f.ID)
+	if err != nil {
+		return err
+	}
+	return s.applyEgress(ctx, f, digStr(dep, "metadata", "uid"))
+}
+
+func forbidden(err error) bool {
+	var ae *kamajik8s.APIError
+	return errors.As(err, &ae) && ae.Status == http.StatusForbidden
 }
 
 // deploymentUID is the uid of the function's Deployment, "" when there is none.
@@ -673,6 +710,9 @@ func (s *Service) Logs(ctx context.Context, projectID, id string, tailLines int)
 // Secret never got its owner (an Apply that failed half way) — but only once the Deployment is
 // gone: a delete that fails must leave the function as it was, not one whose next instance starts
 // without its secrets or cannot pull its image. Absent = success.
+//
+// The egress policy goes with the Deployment too; it is deleted here for the one written before a Deployment that
+// never came (a create that failed). A 403 is a cluster that never let the portal write one.
 func (s *Service) Delete(ctx context.Context, projectID, id string) error {
 	if !ValidID(id) {
 		return nil
@@ -682,6 +722,9 @@ func (s *Service) Delete(ctx context.Context, projectID, id string) error {
 		err = s.api.DeleteCR(ctx, depGroup, depVersion, depPlural, NamespaceFor(projectID), id)
 	}
 	if err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	if err := s.api.DeleteCR(ctx, sandbox.CNPGroup, sandbox.CNPVersion, sandbox.CNPPlural, NamespaceFor(projectID), id+"-egress"); err != nil && !forbidden(err) {
 		return err
 	}
 	if err := s.clearSecret(ctx, projectID, id); err != nil {

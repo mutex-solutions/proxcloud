@@ -207,7 +207,7 @@ class GeneratedFromChartTests(unittest.TestCase):
         self.assertTrue(clients["bruteForceProtected"] and master["bruteForceProtected"])
         # No client takes the password grant: both consoles sign in through the redirect, and the
         # machine Admin API client has no flow at all. Scripts use an Admin API key (#593).
-        for client in ("proxcloud-ui", "proxcloud-admin", "proxcloud-admin-api"):
+        for client in ("proxcloud-ui", "proxcloud-admin", "proxcloud-admin-api", "proxcloud-mcp"):
             self.assertIs(by_id[client]["directAccessGrantsEnabled"], False, client)
         # A refresh token is good for one use. An access token is good for five minutes, and on the
         # operator realm `master` for Keycloak's own default there, one minute: never longer.
@@ -220,6 +220,145 @@ class GeneratedFromChartTests(unittest.TestCase):
         compose = (COMPOSE / "compose.yaml").read_text()
         for name in used:
             self.assertRegex(compose, r"(?m)^      %s: " % name)
+
+
+SSO_FILE = CHART / "files/keycloak-sso.json"
+
+
+class SignInFlowTests(unittest.TestCase):
+    """The customer realm's sign-in rules, from files/keycloak-sso.json (the chart and Compose render it into
+    keycloak-config/clients.json, which GeneratedFromChartTests keeps equal; docker-compose.yml mounts the file)."""
+
+    def setUp(self):
+        self.realms = {"keycloak-sso.json": json.loads(SSO_FILE.read_text()),
+                       "clients.json": json.loads((COMPOSE / "keycloak-config/clients.json").read_text())}
+
+    def flows(self, realm):
+        return {flow["alias"]: flow for flow in realm["authenticationFlows"]}
+
+    def steps(self, flows, alias):
+        """Every authenticator a flow runs, subflows included."""
+        found = []
+        for execution in sorted(flows[alias]["authenticationExecutions"], key=lambda e: e["priority"]):
+            if execution["authenticatorFlow"]:
+                found += self.steps(flows, execution["flowAlias"])
+            else:
+                found.append(execution["authenticator"])
+        return found
+
+    def test_first_login_links_only_after_a_sign_in_to_the_account(self):
+        for name, realm in self.realms.items():
+            with self.subTest(realm=name):
+                flows = self.flows(realm)
+                steps = self.steps(flows, "proxcloud first login")
+                # No automatic link, no link by mail, no Review Profile, no "confirm link" page.
+                for forbidden in ("idp-auto-link", "idp-email-verification", "idp-review-profile", "idp-confirm-link"):
+                    self.assertNotIn(forbidden, steps)
+                self.assertEqual(steps, ["idp-create-user-if-unique", "idp-username-password-form",
+                                         "conditional-user-configured", "auth-otp-form"])
+                self.assertTrue(flows["proxcloud first login"]["topLevel"])
+
+    def test_post_login_asks_the_accounts_otp_and_lets_an_account_without_one_in(self):
+        for name, realm in self.realms.items():
+            with self.subTest(realm=name):
+                flows = self.flows(realm)
+                top = flows["proxcloud post login"]
+                self.assertTrue(top["topLevel"])
+                # A conditional subflow alone fails every sign-in of an account without OTP: the flow needs one
+                # step that succeeds first (lab, Keycloak 26.8.2).
+                first, otp = sorted(top["authenticationExecutions"], key=lambda e: e["priority"])
+                self.assertEqual((first["authenticator"], first["requirement"]), ("allow-access-authenticator", "REQUIRED"))
+                self.assertEqual(otp["requirement"], "CONDITIONAL")
+                self.assertEqual(self.steps(flows, otp["flowAlias"]), ["conditional-user-configured", "auth-otp-form"])
+
+    def test_the_address_stays_fixed_and_names_are_optional(self):
+        for name, realm in self.realms.items():
+            with self.subTest(realm=name):
+                self.assertIs(realm["editUsernameAllowed"], False)
+                # Never an empty list: keycloak-config-cli would delete the action it imported before.
+                self.assertEqual([(a["alias"], a["enabled"]) for a in realm["requiredActions"]], [("UPDATE_EMAIL", False)])
+                attributes = {a["name"]: a for a in realm["userProfile"]["attributes"]}
+                self.assertNotIn("required", attributes["firstName"])
+                self.assertNotIn("required", attributes["lastName"])
+                self.assertIn("required", attributes["email"])
+
+    def test_roles_mail_and_providers(self):
+        for name, realm in self.realms.items():
+            with self.subTest(realm=name):
+                service = next(u for u in realm["users"] if u.get("serviceAccountClientId") == "proxcloud-idp-admin")
+                self.assertIn("view-realm", service["clientRoles"]["realm-management"])
+                self.assertNotIn("manage-realm", service["clientRoles"]["realm-management"])
+                manage = next(r for r in realm["roles"]["client"]["account"] if r["name"] == "manage-account")
+                self.assertEqual(manage["composites"], {"client": {"account": []}})
+                self.assertNotIn("manage-account-links", json.dumps(realm))
+                # No realm mail (it would turn on mail links in every organization's stock flow) and no provider:
+                # the job neither creates nor removes one.
+                for key in ("smtpServer", "identityProviders", "identityProviderMappers"):
+                    self.assertNotIn(key, realm)
+                idp_admin = next(c for c in realm["clients"] if c["clientId"] == "proxcloud-idp-admin")
+                self.assertIs(idp_admin["directAccessGrantsEnabled"], False)
+
+    def test_every_install_path_keeps_flows_and_providers_made_by_hand(self):
+        managed = ("IMPORT_MANAGED_AUTHENTICATION_FLOW", "IMPORT_MANAGED_IDENTITY_PROVIDER")
+        for path in (COMPOSE / "compose.yaml", ROOT / "docker-compose.yml"):
+            with self.subTest(path=path.name):
+                job = path.read_text().split("\n  keycloak-config:\n", 1)[1].split("\n\n", 1)[0]
+                for name in managed:
+                    self.assertIn("\n      %s: no-delete\n" % name, job)
+        dev = (ROOT / "docker-compose.yml").read_text()
+        self.assertIn("- ./deploy/charts/proxcloud/files/keycloak-sso.json:/config/sso.json:ro", dev)
+        need_helm(self)
+        job = render_templates(CHART_VALUES, ["templates/keycloak/config-cli.yaml"])["templates/keycloak/config-cli.yaml"]
+        for name in managed:
+            self.assertRegex(job, r"- name: %s\n\s+value: no-delete\n" % name)
+
+
+class MCPClientTests(unittest.TestCase):
+    """The ready public client of MCP agents in the customer realm: its sign-in works without the realm letting clients
+    register themselves (the default realm refuses that)."""
+
+    def mcp_clients(self, realm):
+        return [c for c in realm["clients"] if c["clientId"] == "proxcloud-mcp"]
+
+    def assert_public_pkce_loopback(self, client):
+        self.assertIs(client["enabled"], True)
+        self.assertIs(client["publicClient"], True)
+        self.assertIs(client["standardFlowEnabled"], True)
+        # No token without the browser sign-in: no password grant, no implicit flow, no service account.
+        for flow in ("directAccessGrantsEnabled", "implicitFlowEnabled", "serviceAccountsEnabled"):
+            self.assertIs(client[flow], False, flow)
+        self.assertEqual(client["attributes"]["pkce.code.challenge.method"], "S256")
+        # The code goes back only to the machine that started the sign-in: a loopback address with no port (Keycloak
+        # takes any port there, RFC 8252), never a host name an attacker could own.
+        self.assertTrue(client["redirectUris"])
+        for uri in client["redirectUris"]:
+            self.assertRegex(uri, r"^http://(127\.0\.0\.1|localhost)/")
+        self.assertNotIn("webOrigins", client)
+
+    def test_the_realm_file_and_the_compose_realm_carry_it(self):
+        sso = json.loads(SSO_FILE.read_text())
+        clients = json.loads((COMPOSE / "keycloak-config/clients.json").read_text())
+        for name, realm in (("keycloak-sso.json", sso), ("clients.json", clients)):
+            with self.subTest(realm=name):
+                [client] = self.mcp_clients(realm)
+                self.assert_public_pkce_loopback(client)
+                # The sign-in rules of organization SSO need the proxcloud-sso scope on its tokens.
+                self.assertEqual(client["defaultClientScopes"], sso["defaultDefaultClientScopes"])
+        # Operators use an Admin API key: the operator realm gets no MCP client.
+        master = json.loads((COMPOSE / "keycloak-config/master.json").read_text())
+        self.assertEqual(self.mcp_clients(master), [])
+
+    def test_every_chart_install_gets_it_with_pkce(self):
+        need_helm(self)
+        # Without SSO the realm has no proxcloud-sso scope: Keycloak's default scopes. A console on plain HTTP turns
+        # PKCE off for the consoles (no WebCrypto there); an agent is no browser and keeps it.
+        values = dict(CHART_VALUES, auth=dict(CHART_VALUES["auth"], sso={"enabled": False}),
+                      keycloakConfigCli=dict(CHART_VALUES["keycloakConfigCli"], requirePkce=False))
+        rendered = render_templates(values, ["templates/keycloak/config-cli.yaml"])["templates/keycloak/config-cli.yaml"]
+        [client] = self.mcp_clients(json.loads(configmap_value(rendered, "clients.json")))
+        self.assert_public_pkce_loopback(client)
+        self.assertNotIn("defaultClientScopes", client)
+        self.assertEqual(self.mcp_clients(json.loads(configmap_value(rendered, "master.json"))), [])
 
 
 THEME = CHART / "files/keycloak-theme/proxcloud"
