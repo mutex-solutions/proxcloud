@@ -30,7 +30,8 @@ cache. Three paths keep the cache honest:
   (`pveRefreshServerRow` in `cloud_writes.go`). A GET of a Kubernetes cluster runs
   the read-through of the cluster list (`refreshKamajiClusters`), which reconciles
   the project's clusters, best effort as well. A cluster that is gone from the
-  management cluster is archived by that read, which then answers `404`. The same
+  management cluster is archived by that read, which then answers `404`, once its
+  row is two minutes old (`VanishGrace`). The same
   read deletes the MachineDeployment a kept node group no longer needs, once its
   workers on the other nodes are ready
   ([managed-k8s.md](managed-k8s.md#a-node-group-that-is-removed)).
@@ -996,9 +997,9 @@ Key behaviors, all in `providers/providers.go` + `cloud/repo.go`:
   `UpsertOwn`), so a row committed meanwhile is left too. The list is read before
   the rows, so a resource created in between has a row and is not in the list. A
   provider with a `VanishGrace` (two minutes: the servers, images and floating
-  addresses of Proxmox, and the managed databases) keeps such a row: a row younger
-  than the grace is not archived for being absent, and a row archived less than the
-  grace ago is not written again for being still listed.
+  addresses of Proxmox, the managed databases and the Kubernetes clusters) keeps
+  such a row: a row younger than the grace is not archived for being absent, and a
+  row archived less than the grace ago is not written again for being still listed.
 - **Recreate guard** (`WasUserDeletedAfter`) — if the newest archive record for
   `(serviceId, externalId)` was deleted **after** this sync's snapshot time, the
   resource is *not* re-inserted from a stale read.
