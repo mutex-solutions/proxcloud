@@ -51,7 +51,7 @@
       "cluster": "workload",
       "name": "sandbox",
       "from": "0.1.0",
-      "to": "0.2.2",
+      "to": "0.2.3",
       "class": "chart",
       "stage": "workload-platform",
       "wave": 4,

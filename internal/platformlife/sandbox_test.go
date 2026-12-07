@@ -110,9 +110,11 @@ func separateSandbox() *SandboxSpec {
 
 // This build's BOM offers sandboxes: it names the sandbox chart, published and marked with the feature, after every
 // other component of the platform cluster, and cluster charts that give a node group a pool and a range of its own.
-// From 0.13.0 the chart is 0.2.2, the one with the function objects, the proxy's drain and the hold of a request while
-// a function's only instance restarts, and a platform moves to it from 0.1.0 (TestSandboxChartMovePlansByPlacement) and
-// from 0.2.1, the pin of 0.13.0-rc.1 (TestSandboxChartMoveFromTheCandidateChangesOnlyTheProxyImage).
+// From 0.13.0 the chart was 0.2.2, the one with the function objects, the proxy's drain and the hold of a request
+// while a function's only instance restarts; this build's is 0.2.3, which adds the read of the prepull pods with
+// placement shared. A platform moves to it from 0.1.0 (TestSandboxChartMovePlansByPlacement), from 0.2.1, the pin of
+// 0.13.0-rc.1 (TestSandboxChartMoveFromTheCandidateChangesOnlyTheProxyImage), and from 0.2.2
+// (TestSandboxChartMoveFromTheReleaseAddsOnlyThePrepullRead).
 // An installation on it is taken the block in both placements, and so is one on a kept BOM that offers them too
 // (0.12.0-rc.1, the first, 0.12.0-rc.2, 0.12.0-rc.3, 0.12.0, 0.13.0-rc.1, 0.13.0-rc.2, 0.13.0, 0.14.0-rc.1, 0.14.0,
 // 0.14.1-rc.1, 0.14.1 and 0.14.2). No BOM of a release before 0.12.0 names the chart, so a platform one of them installed is
@@ -128,8 +130,8 @@ func separateSandbox() *SandboxSpec {
 func TestSandboxIsOffered(t *testing.T) {
 	cur := separateChart(t)
 	c := cur.Feature(FeatureSandbox)
-	if c.Name != "sandbox" || c.Chart.Name != "proxcloud-sandbox" || c.Chart.Version != "0.2.2" || !strings.HasPrefix(c.Chart.Digest, "sha256:") || c.Namespace != sandboxNamespace ||
-		!slices.Equal(c.UpgradeFrom, []string{"0.1.0", "0.2.1"}) {
+	if c.Name != "sandbox" || c.Chart.Name != "proxcloud-sandbox" || c.Chart.Version != "0.2.3" || !strings.HasPrefix(c.Chart.Digest, "sha256:") || c.Namespace != sandboxNamespace ||
+		!slices.Equal(c.UpgradeFrom, []string{"0.1.0", "0.2.1", "0.2.2"}) {
 		t.Fatalf("the sandbox component: %+v", c)
 	}
 	for _, o := range cur.Components {

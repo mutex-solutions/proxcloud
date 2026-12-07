@@ -94,7 +94,7 @@ Five charts live here:
   shared mode. Bare defaults do not render (`proxy.address`, `proxy.domain`); `examples/values-{shared,separate}.yaml`
   do. `internal/cloud/sandbox/chart_test.go` pins both renders and keeps what it shares with `deploy/sandbox-cluster`
   equal; `test/policy` runs its policies through the API server's CEL. The platform BOM pinned 0.1.0 up to 0.12.0,
-  0.2.1 in 0.13.0-rc.1, and pins 0.2.2 from 0.13.0.
+  0.2.1 in 0.13.0-rc.1 and 0.2.2 from 0.13.0 to 0.14.2, and pins 0.2.3 from 0.14.3.
 
   0.2.0 adds what serverless functions need on that cluster, behind `functions.enabled` (default `false`):
   ClusterRole `proxcloud-function-namespace` (Deployments, their scale, Secrets write-only, pod lists, logs, the
@@ -131,8 +131,12 @@ Five charts live here:
   that identity holds no pod read outside the `sb-*` and `fn-*` namespaces in mode shared, so the cluster refused the
   job `sandboxTemplateAdopt` and no template followed a new image. Two documents more in mode shared and no document
   changed, so the move from 0.2.2 restarts nothing; the render of mode separate, whose cluster-wide rules hold the pod
-  read, is that of 0.2.2 (`TestSandboxChartPrepullRead`, `TestAdoptionOnASharedCluster`). Not published yet, and no
-  platform BOM pins it.
+  read, is that of 0.2.2 (`TestSandboxChartPrepullRead`, `TestAdoptionOnASharedCluster`). Published
+  (`proxcloud-sandbox-v0.2.3`) and pinned by the platform BOM from 0.14.3, with
+  `upgradeFrom: ["0.1.0", "0.2.1", "0.2.2"]`: from 0.2.2, the pin of every release from 0.13.0 to 0.14.2, the move adds
+  those two objects in mode shared and changes nothing in mode separate
+  (`TestSandboxChartMoveFromTheReleaseAddsOnlyThePrepullRead`, the two charts as published); from 0.1.0 and 0.2.1 it
+  also replaces sandbox-proxy, as the move to 0.2.2 did.
 
   0.1.18 of `proxmox-kamaji-cluster` reads three optional keys of a node group: `pool` (its Proxmox pool instead of
   `proxmox.pool`), `addresses` (its own ranges: an `InClusterIPPool` `<release>-<group>` with the network's prefix and
@@ -176,8 +180,7 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
 the matching tag. The current source versions are database `0.5.2`, Kubernetes `0.1.20`, platform
-`0.1.4` and sandbox `0.2.3`. All four are published and pinned by the platform BOM but sandbox `0.2.3`, which is not
-published yet (the BOM pins sandbox `0.2.2`: see above;
+`0.1.4` and sandbox `0.2.3`. All four are published and pinned by the platform BOM (sandbox `0.2.3`: see above;
 database `0.5.2`: no disruption budget for a PostgreSQL of one instance;
 Kubernetes `0.1.20` for new tenant clusters and `pc-sandbox`: where Cilium's operator and MetalLB's controller may
 run, on top of the load balancer controller's watch of `0.1.19`, and `0.1.19` for the platform cluster, on top of

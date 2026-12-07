@@ -1,0 +1,31 @@
+{
+  "from": {
+    "release": "0.14.2",
+    "sha256": "87c6a5e00e868c153697d1265f207117873b9f0d1ab03e0f8d01f4d06e552877"
+  },
+  "to": {
+    "release": "0.14.3",
+    "sha256": ""
+  },
+  "allowed": true,
+  "confirm": "upgrade lab to 0.14.3",
+  "changes": [
+    {
+      "name": "release",
+      "from": "0.14.2",
+      "to": "0.14.3",
+      "class": "record only",
+      "impact": "Nothing is synced for it: the platform's record and the labels of its objects name the new release."
+    },
+    {
+      "cluster": "workload",
+      "name": "sandbox",
+      "from": "0.2.2",
+      "to": "0.2.3",
+      "class": "chart",
+      "stage": "workload-platform",
+      "impact": "The sandbox chart is an add-on of the cluster pc-sandbox: the run writes the new version into that cluster's Application on the seed (addonCharts.sandbox.version), and the add-on controller of the platform cluster upgrades the release inside pc-sandbox in place. Where the new chart changes sandbox-proxy (its image or its settings), its replicas are replaced one at a time, and a connection open through the replaced replica, to a sandbox or to a function, is cut once. Running sandboxes stay, and no machine is replaced."
+    }
+  ],
+  "blocking": []
+}
