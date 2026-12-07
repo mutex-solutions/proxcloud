@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -687,6 +688,103 @@ func TestFnPublicHeldRequestEndsWhenTheMarkGoes(t *testing.T) {
 	}
 }
 
+// Wherever a request let in is when its function loses the mark, it is answered 404 within 5 s and nothing of it stays
+// in flight: while the portal is asked for an instance, on its way to an instance that has not started its answer,
+// and while it waits for an instance that refuses the dial.
+func TestFnPublicWaitingRequestEndsWhenTheMarkGoes(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead := ln.Addr().String() // nothing listens there
+	_ = ln.Close()
+	for name, tc := range map[string]struct {
+		portalWaits, instanceWaits bool
+		pods                       FnPods
+	}{
+		"the wake is asked for":         {portalWaits: true, pods: func(context.Context, Fn) ([]string, error) { return nil, ErrNotFound }},
+		"on its way to an instance":     {instanceWaits: true, pods: fnLocal},
+		"the instance refuses the dial": {pods: func(context.Context, Fn) ([]string, error) { return []string{dead}, nil }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			over := make(chan struct{}) // a wake is not its request's: it goes on until the test lets it go
+			server := func(waits bool) *httptest.Server {
+				return httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+					if waits {
+						select {
+						case <-r.Context().Done():
+						case <-over:
+						}
+					}
+				}))
+			}
+			portal, instance := server(tc.portalWaits), server(tc.instanceWaits)
+			t.Cleanup(func() { close(over); portal.Close(); instance.Close() })
+			port := 1
+			if tc.instanceWaits {
+				port = instance.Listener.Addr().(*net.TCPAddr).Port
+			}
+			c := &fnPublicLister{deployments: []map[string]any{fnPublicDeployment(fnA, fnHostA, port)}}
+			s, act := fnPublicServer(t, K8sFnPublicLookup(c), tc.pods, NewWaker(portal.URL, "tok"), NewFnPublic())
+			done := make(chan int, 1)
+			go func() {
+				code, _ := get(t, s, fnHostA+"."+fnPub, "/", nil)
+				done <- code
+			}()
+			time.Sleep(300 * time.Millisecond) // the request is where the case puts it
+			act.mu.Lock()
+			in := act.inflight[fnA]
+			act.mu.Unlock()
+			if in != 1 {
+				t.Fatalf("%d requests in flight before the mark goes, want the one", in)
+			}
+			c.set(nil, nil)
+			select {
+			case code := <-done:
+				if code != 404 {
+					t.Fatalf("answered %d, want 404", code)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("still open 5 s after its function lost the mark")
+			}
+			act.mu.Lock()
+			defer act.mu.Unlock()
+			if n := act.inflight[fnA]; n != 0 {
+				t.Fatalf("%d requests of a function that lost the mark are still in flight", n)
+			}
+		})
+	}
+}
+
+// A served request also ends when its host now names another function. A list the cluster did not give ends nothing.
+func TestWatchMark(t *testing.T) {
+	var answer atomic.Value // what the list says of the host
+	answer.Store(func() (Fn, error) { return Fn{}, errors.New("the cluster did not answer") })
+	lookup := func(context.Context, string) (Fn, error) { return answer.Load().(func() (Fn, error))() }
+	served, stop := watchMark(context.Background(), lookup, fnHostA, Fn{ID: fnA, Public: true})
+	defer stop()
+	ended := func(within time.Duration) bool {
+		select {
+		case <-served.Done():
+			return true
+		case <-time.After(within):
+			return false
+		}
+	}
+	if ended(fnMarkEvery + fnMarkEvery/2) {
+		t.Fatal("a list that could not be read ended the request")
+	}
+	answer.Store(func() (Fn, error) { return Fn{ID: fnA, Public: true}, nil })
+	if ended(fnMarkEvery + fnMarkEvery/2) {
+		t.Fatal("the request ended while its function had the mark")
+	}
+	answer.Store(func() (Fn, error) { return Fn{ID: fnB, Public: true}, nil })
+	if !ended(3 * fnMarkEvery) {
+		t.Fatal("the request went on after its host named another function")
+	}
+}
+
 // An instance that does not start its answer within the public proxy's bound is given up on.
 func TestFnPublicResponseHeaderTimeout(t *testing.T) {
 	release := make(chan struct{})
@@ -858,5 +956,104 @@ func TestFnActivityRefusedFunctionCostsNoOtherItsStamp(t *testing.T) {
 	}
 	if s, l, _ := take(); !slices.Equal(s, []string{fnA}) || len(l) != 0 {
 		t.Fatalf("a partial report stamped %v and recorded %v, want fnA stamped and nothing recorded", s, l)
+	}
+}
+
+// The split of a refused report, on a portal that answers by rule: it finds every refused function among several, one
+// that is named only by the load too; an error in a half is the report's error; and a function the portal refuses
+// is not kept for the next report, also when the last request is refused.
+func TestFnActivityRefusedReportSplit(t *testing.T) {
+	type request struct {
+		IDs     []string          `json:"ids"`
+		Partial bool              `json:"partial"`
+		Load    map[string]fnLoad `json:"load"`
+	}
+	var mu sync.Mutex
+	var taken []request
+	var rule func(request) int // the portal's answer; 0: taken
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b request
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		mu.Lock()
+		defer mu.Unlock()
+		if code := rule(b); code != 0 {
+			w.WriteHeader(code)
+			return
+		}
+		taken = append(taken, b)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(api.Close)
+	wk, ctx := NewWaker(api.URL, "tok"), context.Background()
+	names := func(b request) []string { return append(slices.Clone(b.IDs), slices.Collect(maps.Keys(b.Load))...) }
+	refuses := func(private ...string) func(request) int {
+		return func(b request) int {
+			if slices.ContainsFunc(names(b), func(id string) bool { return slices.Contains(private, id) }) {
+				return http.StatusForbidden
+			}
+			return 0
+		}
+	}
+	fn := func(i int) string { return fmt.Sprintf("fn-%016x", i) }
+
+	// Seven functions with traffic, two of them refused, and an eighth, refused, that only the load names.
+	var ids []string
+	load := map[string]fnLoad{}
+	for i := 1; i <= 7; i++ {
+		ids = append(ids, fn(i))
+		load[fn(i)] = fnLoad{Peak: i, Requests: i}
+	}
+	load[fn(8)] = fnLoad{Peak: 8, Requests: 8}
+	rule = refuses(fn(2), fn(5), fn(8))
+	if err := wk.reportActivity(ctx, "r", ids, false, load); err != nil {
+		t.Fatal(err)
+	}
+	others := []string{fn(1), fn(3), fn(4), fn(6), fn(7)}
+	last := taken[len(taken)-1]
+	if last.Partial || !slices.Equal(last.IDs, others) || !slices.Equal(slices.Sorted(maps.Keys(last.Load)), others) {
+		t.Fatalf("the request that ends the report: %+v, want the five others and their load, not partial", last)
+	}
+	for _, b := range taken[:len(taken)-1] {
+		if !b.Partial || len(b.Load) != 0 {
+			t.Fatalf("a half was sent as %+v, want partial and without load", b)
+		}
+	}
+
+	// A half the portal cannot take (503) is the report's error, as for any request that failed (TestFnActivityReport).
+	taken, rule = nil, func(b request) int {
+		if slices.Equal(b.IDs, []string{fn(1)}) { // its half
+			return http.StatusServiceUnavailable
+		}
+		return refuses(fn(2))(b)
+	}
+	if err := wk.reportActivity(ctx, "r", []string{fn(1), fn(2)}, true, nil); err == nil || errors.Is(err, errReportRefused) {
+		t.Fatalf("a half answered 503: err %v, want that error", err)
+	}
+
+	// The last request refused as well (a function turned private after its half was taken): nothing is kept for
+	// the next report, which would be refused for it again; the stamps of the halves stand.
+	taken, rule = nil, func(b request) int {
+		if !b.Partial {
+			return http.StatusForbidden
+		}
+		return refuses(fn(2))(b)
+	}
+	act := NewActivity()
+	for _, id := range []string{fn(1), fn(2), fn(3)} {
+		act.begin(id)
+		act.end(id)
+	}
+	act.Report(ctx, wk, quiet)
+	var stamped []string
+	for _, b := range taken {
+		stamped = append(stamped, b.IDs...)
+	}
+	if slices.Sort(stamped); !slices.Equal(slices.Compact(stamped), []string{fn(1), fn(3)}) {
+		t.Fatalf("stamped %v, want the two functions the portal takes", stamped)
+	}
+	act.mu.Lock()
+	defer act.mu.Unlock()
+	if len(act.seen) != 0 {
+		t.Fatalf("kept for the next report: %v, want none", act.seen)
 	}
 }

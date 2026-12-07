@@ -435,7 +435,7 @@ func fnHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, act *A
 		var sent atomic.Bool
 		// served is the request as an instance gets it. On the public proxy it ends when the function loses the mark:
 		// a stream or a WebSocket opened before does not go on. A request still held for an instance then is
-		// answered 404 at once (the waits below, and the ErrorHandler should it be on its way to one).
+		// answered 404 at once (the wake and the waits below, and the ErrorHandler should it be on its way to one).
 		served := ctx
 		if pub != nil {
 			var stop context.CancelFunc
@@ -490,7 +490,7 @@ func fnHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, act *A
 				}
 				switch {
 				case errors.Is(err, ErrNotFound) && !woke: // no instance: ask for one, once
-					werr := waker.Wake(ctx, f.ID, f.Port, "", "")
+					werr := waker.Wake(served, f.ID, f.Port, "", "")
 					var we *WakeError
 					switch {
 					case werr == nil:
@@ -506,6 +506,9 @@ func fnHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, act *A
 						return
 					case ctx.Err() != nil:
 						return // the client went away
+					case served.Err() != nil: // it lost the public mark while the wake was asked for
+						fail(w, http.StatusNotFound, "", "The function was not found")
+						return
 					default: // no status of the portal's (a wake URL that is no URL): not the empty 200 of a handler that wrote nothing
 						log.Error("function wake", "function", f.ID, "err", werr)
 						fail(w, http.StatusServiceUnavailable, "2", "The function could not be started yet")
@@ -729,7 +732,8 @@ func (a *Activity) take() ([]string, map[string]fnLoad) {
 
 // Report sends one activity report through w: every function that has traffic, or none. Functions
 // of a report that failed are sent again with the next one: a lost report would let the reaper
-// stop a function that is serving.
+// stop a function that is serving. A report the portal refused (403) is the exception: reportActivity
+// has sent its functions again by then, and the ones the portal refuses are not kept for the next.
 //
 // The request that ends the report is the one the portal takes as "this is all": the ones before
 // it, and the last one too when one of them failed, are marked partial. It carries the load, of
@@ -825,10 +829,12 @@ var errReportRefused = errors.New("activity report refused")
 // reportActivity sends one request of a report. When the portal refuses it, its functions (ids and the load's) go
 // again in halves as partial requests, each half the portal takes stamped, until every function it refuses is alone;
 // a request that is not partial then goes again without those, with the load of the others. A refused function so
-// costs no other function its stamp or its load. It returns errReportRefused only when that last request is refused
-// as well (another function lost its mark in between).
+// costs no other function its stamp, nor its load unless that last request is refused as well (another function
+// lost its mark after its half was taken): reportActivity then returns errReportRefused, the stamps of the halves
+// stand, and the load of that period is not sent again.
 //
-// ponytail: about 2*log2(n) requests more for each refused function of n, one per function at worst.
+// ponytail: about 2*log2(n) requests more for each refused function of n, about 2n when the portal refuses them
+// all (as it does while it cannot read a provider's settings).
 func (w *Waker) reportActivity(ctx context.Context, replica string, ids []string, partial bool, load map[string]fnLoad) error {
 	err := w.postActivity(ctx, replica, ids, partial, load)
 	if !errors.Is(err, errReportRefused) {

@@ -239,18 +239,23 @@ function without the mark, a host nobody has and a sandbox host all get the same
   that fails the token takes from a second bucket of the same size: requests without the token cannot keep the
   function's callers at `429`.
 - **Limits.** A body above `FUNCTION_PUBLIC_MAX_BODY_BYTES` (default 32 MiB) answers `413`, before the instance sees
-  it when the request gives its length; a body without a length is cut at the cap. The request headers must arrive
-  within 10 s. An instance that has not started its answer 60 s after the request reached it gives `504`. An idle
-  connection is closed after 120 s. A replica takes at most `FUNCTION_PUBLIC_MAX_CONNECTIONS` (default 1000)
+  it when the request gives its length; a body without a length is cut at the cap. The headers of an HTTP/1
+  request must arrive within 10 s. An instance that has not started its answer 60 s after the request reached it
+  gives `504`. An idle connection is closed after 120 s, and so is an HTTP/2 connection with no request open, which
+  has no bound of its own on the headers. A replica takes at most `FUNCTION_PUBLIC_MAX_CONNECTIONS` (default 1000)
   connections at once; the next ones wait, not accepted. A cold start is held up to 50 s, as on the private proxy.
 - **A served request ends within about 5 s of its function losing the mark**, a stream or a WebSocket too; one still
-  held for an instance then answers `404`. While the cluster cannot be read, an open request goes on.
+  held for an instance, or waiting for the portal to start one, then answers `404`. While the cluster cannot be
+  read, an open request goes on.
 - **What an instance is told of the client**: `X-Forwarded-For` is the peer's address and `X-Forwarded-Proto` is
   `https`; every forwarded header the client sent is dropped.
 - **Its bearer to the portal** is `PROXCLOUD_FUNCTION_PUBLIC_WAKE_TOKEN`, on the same two routes as the private
   proxy's ([below](#the-two-routes-sandbox-proxy-calls)). The portal refuses a whole report that names a function
   that lost its mark under a request; the proxy then sends the report again in halves until only the refused
-  functions are left out, so the others keep their stamp and their load.
+  functions are left out, so the others keep their stamp. They keep their load too, unless one more function loses
+  its mark between its half and the request that ends the report: that request is then refused, and the load of
+  that period (5 s) is not recorded. A refused function costs about 2*log2(n) more requests in a report of n
+  functions.
 
 ## Secrets and registry passwords
 
