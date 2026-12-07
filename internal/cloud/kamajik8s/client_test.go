@@ -593,3 +593,33 @@ func TestGetSecret(t *testing.T) {
 		t.Fatalf("calls %v, want %v", calls, want)
 	}
 }
+
+// A get reads an object as absent on a 404 alone: a 2xx without an object (an empty body, a 204, null) is an error.
+func TestGetAbsentOnA404Alone(t *testing.T) {
+	c := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/apis/cilium.io/v2/ciliumclusterwidenetworkpolicies/there":
+			_, _ = io.WriteString(w, `{"kind":"CiliumClusterwideNetworkPolicy","metadata":{"name":"there"}}`)
+		case "/apis/cilium.io/v2/ciliumclusterwidenetworkpolicies/empty":
+		case "/apis/cilium.io/v2/ciliumclusterwidenetworkpolicies/nocontent":
+			w.WriteHeader(http.StatusNoContent)
+		case "/apis/cilium.io/v2/ciliumclusterwidenetworkpolicies/null":
+			_, _ = io.WriteString(w, `null`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"kind":"Status","code":404}`)
+		}
+	})
+	ctx := context.Background()
+	if obj, err := c.GetClusterScoped(ctx, "cilium.io", "v2", "ciliumclusterwidenetworkpolicies", "there"); err != nil || obj["kind"] != "CiliumClusterwideNetworkPolicy" {
+		t.Fatalf("an object: %v %v", obj, err)
+	}
+	if obj, err := c.GetClusterScoped(ctx, "cilium.io", "v2", "ciliumclusterwidenetworkpolicies", "gone"); err != nil || obj != nil {
+		t.Fatalf("a 404: %v %v", obj, err)
+	}
+	for _, name := range []string{"empty", "nocontent", "null"} {
+		if obj, err := c.GetClusterScoped(ctx, "cilium.io", "v2", "ciliumclusterwidenetworkpolicies", name); err == nil || obj != nil {
+			t.Errorf("%s: %v %v, want an error", name, obj, err)
+		}
+	}
+}

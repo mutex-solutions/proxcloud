@@ -28,7 +28,7 @@ func (c *fnCluster) GetClusterScoped(ctx context.Context, group, _, plural, name
 		return nil, errors.New("an unexpected read at the cluster scope")
 	}
 	if read == nil {
-		return map[string]any{"metadata": map[string]any{"name": name, "resourceVersion": "1"}}, nil
+		return map[string]any{"kind": "CiliumClusterwideNetworkPolicy", "metadata": map[string]any{"name": name, "resourceVersion": "1"}}, nil
 	}
 	return read(ctx)
 }
@@ -145,11 +145,12 @@ func TestFunctionEgressPolicy(t *testing.T) {
 }
 
 // Outbound rules per function (B16, B17). Rules that keep anything out are taken only where the location can enforce
-// them: refused while the cluster refused a policy within the minute, and unless the read of the site-wide allow
-// answers 404 (present, 403 or a timeout: refused with the reason), and refused again when the policy write itself is
-// refused; then nothing of the function is written. Taken, the policy holds exactly the rules. Rules that keep
-// nothing out need no check. The rules are part of the deployment: a rollback brings them back, and one that widens
-// them says so in its answer and in its SET_NETWORK audit row.
+// them: refused while the cluster refused a policy within the minute, and refused again when the policy write itself
+// is refused; then nothing of the function is written. An allow list also needs the read of the site-wide allow to
+// answer 404 (present, 403, a timeout or another answer: refused with the reason); denies alone do not, for a deny
+// holds over that allow. Taken, the policy holds exactly the rules. Rules that keep nothing out need no check, and the
+// same rules in another form are no change. The rules are part of the deployment: a rollback brings them back, and
+// one that widens them says so in its answer and in its SET_NETWORK audit row.
 func TestFunctionNetworkRules(t *testing.T) {
 	e := newFnEnv(t)
 	e.set(map[string]any{"maxFunctions": 10})
@@ -176,7 +177,7 @@ func TestFunctionNetworkRules(t *testing.T) {
 	}
 
 	// Chart 0.2.x: the first policy write is refused, and for a minute nothing restrictive is taken, without a read.
-	e.ready(`{"name":"a","image":"nginx:1"}`)
+	a := e.ready(`{"name":"a","image":"nginx:1"}`)
 	refused("no verb", 400, "its cluster does not let the portal write them")
 	if n := reads(); n != 0 {
 		t.Fatalf("the site-wide allow was read %d times where the cluster refused policies", n)
@@ -201,6 +202,8 @@ func TestFunctionNetworkRules(t *testing.T) {
 		return nil, fmt.Errorf("%w: %w", kamajik8s.ErrUnreachable, ctx.Err())
 	})
 	refused("read timed out", 503, "could not be read")
+	e.cluster.setSiteWide(func(context.Context) (map[string]any, error) { return map[string]any{"major": "1", "minor": "30"}, nil })
+	refused("an answer that is not the policy", 503, "could not be read")
 	// A 404, and still no verb: the policy write is refused, and the function with it.
 	e.cluster.setSiteWide(gone)
 	refused("404 without the verb", 400, "its cluster does not let the portal write them")
@@ -228,15 +231,38 @@ func TestFunctionNetworkRules(t *testing.T) {
 		t.Fatalf("the policy the sync wrote: %v", e.cluster.policy(c))
 	}
 
-	// An update to rules that keep something out is held to the same read.
-	d := e.ready(`{"name":"d","image":"nginx:1"}`)
+	// The same rules in another form are no change: no deployment, no read, no SET_NETWORK row. The site-wide allow is
+	// there, so a read would refuse the allow list of c.
 	e.cluster.setSiteWide(nil)
-	if code, body := e.raw("owner-p", "PATCH", path+"/"+d, `{"network":{"denyOut":["198.51.100.0/24"]}}`); code != 400 || !strings.Contains(body, "is in place") {
-		t.Fatalf("an update while the site-wide allow is there: %d %s", code, body)
+	before := reads()
+	for _, same := range []struct{ id, network string }{
+		{c, `{"allowInternet":false,"allowOut":["203.0.113.0/24"],"denyOut":[]}`},
+		{c, `{"allowOut":["203.0.113.0/24"],"denyOut":["0.0.0.0/0"]}`},
+		{a, `{}`},
+		{a, `{"allowInternet":true}`},
+	} {
+		deps := len(e.deployments(same.id))
+		if code, body := e.raw("owner-p", "PATCH", path+"/"+same.id, `{"network":`+same.network+`}`); code != 200 || len(e.deployments(same.id)) != deps || e.fn(same.id).DeployingID != "" {
+			t.Fatalf("the same rules %s: %d %s, deployments %d (were %d)", same.network, code, body, len(e.deployments(same.id)), deps)
+		}
 	}
-	e.cluster.setSiteWide(gone)
-	if code, _ := e.call("owner-p", "PATCH", path+"/"+d, `{"network":{"denyOut":["198.51.100.0/24"]}}`); code != 200 || !e.settle(d, false) {
-		t.Fatalf("an update to a deny: %d", code)
+	if n := reads(); n != before {
+		t.Fatalf("the same rules read the site-wide allow %d times", n-before)
+	}
+	// Nor with a deployment for another reason: an image change that drops {"allowInternet":true}, and the rollback to
+	// it, write no SET_NETWORK row (counted below).
+	o := e.ready(`{"name":"o","image":"nginx:1","network":{"allowInternet":true}}`)
+	if code, _ := e.call("owner-p", "PATCH", path+"/"+o, `{"image":"nginx:2","network":null}`); code != 200 || !e.settle(o, false) {
+		t.Fatalf("an image change: %d", code)
+	}
+	if code, data := e.call("owner-p", "POST", path+"/"+o+"/rollback", `{"deploymentId":"`+e.deployments(o)[1].ID+`"}`); code != 200 || data["warning"] != nil || !e.settle(o, false) {
+		t.Fatalf("a rollback to the same rules in another form: %d %v", code, data)
+	}
+
+	// Denies alone hold over the site-wide allow: an update to a deny is taken while it is there, without a read.
+	d := e.ready(`{"name":"d","image":"nginx:1"}`)
+	if code, _ := e.call("owner-p", "PATCH", path+"/"+d, `{"network":{"denyOut":["198.51.100.0/24"]}}`); code != 200 || !e.settle(d, false) || reads() != before {
+		t.Fatalf("an update to a deny while the site-wide allow is there: %d, reads %d", code, reads()-before)
 	}
 	if deny := mapAt(e.cluster.policy(d), "spec")["egressDeny"]; deny == nil || e.fn(d).Network == nil {
 		t.Fatalf("after the update: deny %v, record %+v", deny, e.fn(d).Network)
@@ -251,14 +277,9 @@ func TestFunctionNetworkRules(t *testing.T) {
 	if !e.settle(d, false) || e.fn(d).Network != nil || mapAt(e.cluster.policy(d), "spec")["egressDeny"] != nil {
 		t.Fatalf("after the rollback: record %+v, policy %v", e.fn(d).Network, e.cluster.policy(d))
 	}
-	// Back to the deny: narrower, so no warning, and held to the read like any rules that keep something out.
-	e.cluster.setSiteWide(nil)
-	if code, body := e.raw("owner-p", "POST", path+"/"+d+"/rollback", `{"deploymentId":"`+deps[0].ID+`"}`); code != 400 || !strings.Contains(body, "is in place") {
-		t.Fatalf("a rollback to a deny while the site-wide allow is there: %d %s", code, body)
-	}
-	e.cluster.setSiteWide(gone)
-	if code, data := e.call("owner-p", "POST", path+"/"+d+"/rollback", `{"deploymentId":"`+deps[0].ID+`"}`); code != 200 || data["warning"] != nil || !e.settle(d, false) {
-		t.Fatalf("a rollback that narrows the rules: %d %v", code, data)
+	// Back to the deny: narrower, so no warning, and taken while the site-wide allow is there, as the update was.
+	if code, data := e.call("owner-p", "POST", path+"/"+d+"/rollback", `{"deploymentId":"`+deps[0].ID+`"}`); code != 200 || data["warning"] != nil || !e.settle(d, false) || reads() != before {
+		t.Fatalf("a rollback that narrows the rules: %d %v, reads %d", code, data, reads()-before)
 	}
 
 	// The audit rows: one SET_NETWORK per change of the rules (the update and the two rollbacks), widened on the one

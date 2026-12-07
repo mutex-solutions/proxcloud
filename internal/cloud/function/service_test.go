@@ -921,7 +921,7 @@ func TestApplyEgress(t *testing.T) {
 
 // The function's outbound rules (Snapshot.Network) are its policy: an apply and ApplyEgress render exactly them, and
 // a rule that does not parse is refused by Validate and writes nothing. The site-wide allow reads as gone on a 404
-// alone.
+// alone, as there only when the answer is that policy, and anything else is an error.
 func TestApplyEgressRules(t *testing.T) {
 	ctx := context.Background()
 	fn := testFunction()
@@ -950,19 +950,24 @@ func TestApplyEgressRules(t *testing.T) {
 		t.Fatalf("a deny of a name: %v", err)
 	}
 
+	// The fake answers as kamajik8s get does: nil, nil is a 404 and nothing else.
 	for _, c := range []struct {
 		obj     map[string]any
 		err     error
 		present bool
+		unread  bool // an error of its own: the answer is neither the policy nor a 404
 	}{
 		{obj: nil, present: false},
-		{obj: map[string]any{"metadata": map[string]any{"name": SiteWideEgress}}, present: true},
-		{obj: map[string]any{"major": "1", "minor": "30"}, present: true}, // anything that is not a 404
+		{obj: map[string]any{"kind": "CiliumClusterwideNetworkPolicy", "metadata": map[string]any{"name": SiteWideEgress}}, present: true},
+		{obj: map[string]any{"major": "1", "minor": "30"}, unread: true},
+		{obj: map[string]any{"kind": "CiliumClusterwideNetworkPolicy", "metadata": map[string]any{"name": "other"}}, unread: true},
+		{obj: map[string]any{"metadata": map[string]any{"name": SiteWideEgress}}, unread: true},
 		{err: &kamajik8s.APIError{Status: http.StatusForbidden}},
 		{err: context.DeadlineExceeded},
 	} {
 		f.siteWide, f.siteErr = c.obj, c.err
-		if present, err := s.SiteWideEgressPresent(ctx); present != c.present || !errors.Is(err, c.err) {
+		present, err := s.SiteWideEgressPresent(ctx)
+		if present != c.present || (c.unread && err == nil) || (!c.unread && !errors.Is(err, c.err)) {
 			t.Errorf("site-wide allow %v / %v: present %v, err %v", c.obj, c.err, present, err)
 		}
 	}

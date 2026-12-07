@@ -227,6 +227,36 @@ func TestNetworkRestrictiveAndWithin(t *testing.T) {
 			t.Errorf("Restrictive(%s) = %v", c.name, got)
 		}
 	}
+	// The allow-list mode alone: denies keep out by a deny, which holds over any allow.
+	for _, c := range []struct {
+		name string
+		n    *Network
+		want bool
+	}{{"nil", open, false}, {"a deny", denyNet, false}, {"a deny with an exception", denyExcept, false}, {"an allow list", allowNet, true},
+		{"nothing out", nothing, true}, {"0.0.0.0/0 in denyOut", n(nil, nil, []string{"0.0.0.0/0"}), true}, {"unparsable", n(nil, nil, []string{"x"}), true}} {
+		if got := c.n.AllowList(); got != c.want {
+			t.Errorf("AllowList(%s) = %v", c.name, got)
+		}
+	}
+	// The same rules in another form are the same; other rules are not.
+	tr := true
+	for _, c := range []struct {
+		name string
+		n, m *Network
+		want bool
+	}{
+		{"{} and none", &Network{}, open, true},
+		{"allowInternet true and none", n(&tr, nil, nil), open, true},
+		{"an empty denyOut", n(&f, []string{"203.0.113.0/24"}, []string{}), allowNet, true},
+		{"allowInternet false and 0.0.0.0/0", n(nil, []string{"203.0.113.0/24"}, []string{"0.0.0.0/0"}), allowNet, true},
+		{"a deny and none", denyNet, open, false},
+		{"another allow list", allowHost, allowNet, false},
+		{"a resolver named", &Network{AllowInternet: &f, AllowOut: []string{"203.0.113.0/24"}, DNSServers: &[]string{"9.9.9.9"}}, allowNet, false},
+	} {
+		if got := c.n.Same(c.m); got != c.want {
+			t.Errorf("%s: Same = %v, want %v", c.name, got, c.want)
+		}
+	}
 
 	for _, c := range []struct {
 		name string

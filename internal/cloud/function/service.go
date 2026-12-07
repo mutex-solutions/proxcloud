@@ -243,16 +243,25 @@ func (s *Service) ApplyEgress(ctx context.Context, f Function, n *sandbox.Networ
 }
 
 // SiteWideEgress is the chart's CiliumClusterwideNetworkPolicy that opens the internet to every function namespace.
-// While it selects a function's pods, rules of the function's own that keep anything out hold nothing (Cilium allows
-// add up).
+// While it selects a function's pods, a function's own allow list holds nothing (Cilium allows add up); its denies
+// hold over it, as the guardrail's do.
 const SiteWideEgress = "function-tenant-egress-internet"
 
-// SiteWideEgressPresent reads the site-wide allow by name: false only on a 404, which the API server answers only to
-// an identity that may read it (the portal's identity gets that one right with sandbox chart 0.3.0). A 403, any other
-// error or a timeout of ctx is the error: none of them says the allow is gone.
+// SiteWideEgressPresent reads the site-wide allow by name: false only on a 404 (kamajik8s get gives nil, nil for
+// that alone), which the API server answers only to an identity that may read it (the portal's identity gets that
+// one right with sandbox chart 0.3.0); true only when the answer is that policy. A 403, any other error, a timeout of
+// ctx or an answer that is neither is the error: none of them says the allow is gone.
 func (s *Service) SiteWideEgressPresent(ctx context.Context) (bool, error) {
 	obj, err := s.api.GetClusterScoped(ctx, sandbox.CNPGroup, sandbox.CNPVersion, "ciliumclusterwidenetworkpolicies", SiteWideEgress)
-	return obj != nil, err
+	switch {
+	case err != nil:
+		return false, err
+	case obj == nil:
+		return false, nil
+	case obj["kind"] != "CiliumClusterwideNetworkPolicy" || digStr(obj, "metadata", "name") != SiteWideEgress:
+		return false, fmt.Errorf("the read of %s answered with something else", SiteWideEgress)
+	}
+	return true, nil
 }
 
 func forbidden(err error) bool {

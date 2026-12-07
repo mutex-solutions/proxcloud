@@ -203,8 +203,8 @@ func BuildDeployment(cfg sandbox.Config, serviceID string, f Function, snap Snap
 
 // BuildEgressPolicy renders the function's own egress policy, <id>-egress, from its rules n (Snapshot.Network): DNS
 // and the internet when n is nil, what the site-wide allow (SiteWideEgress) gives it too, so the two add up and
-// nothing is cut. Rules that keep anything out (n.Restrictive) hold only where the site-wide allow is gone. The
-// guardrail's denies (private, CGNAT and link-local ranges, TCP 25) hold over both. It selects the function's pods and
+// nothing is cut. An allow list (n.AllowList) holds only where the site-wide allow is gone; a deny holds over it, as
+// the guardrail's denies (private, CGNAT and link-local ranges, TCP 25) hold over both. It selects the function's pods and
 // is owned by its Deployment (ownerUID; "" before the Deployment exists).
 func BuildEgressPolicy(f Function, ownerUID string, n *sandbox.Network) (map[string]any, error) {
 	owner := sandbox.PolicyOwner{APIVersion: depGroup + "/" + depVersion, Kind: "Deployment", UID: ownerUID}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -101,6 +102,9 @@ func (n *Network) stored() string {
 // stored a rule the native path refuses (inexpressible).
 func (n *Network) View() map[string]any {
 	n = n.folded()
+	if n == nil {
+		n = &Network{}
+	}
 	allow, deny, open := []any{}, []any{}, true
 	for _, s := range n.AllowOut {
 		allow = append(allow, s)
@@ -229,6 +233,20 @@ func (n *Network) AllowsInternet() bool {
 func (n *Network) Restrictive() bool {
 	p, err := n.parse()
 	return err != nil || p.allowList || len(p.denyCIDRs) > 0
+}
+
+// AllowList reports whether the rules are the allow-list mode (allowInternet false): what they keep out, they keep
+// out by allowing nothing else, so any other allow on the same pods undoes them. A rule set that does not parse counts
+// as one.
+func (n *Network) AllowList() bool {
+	p, err := n.parse()
+	return err != nil || p.allowList
+}
+
+// Same reports whether n and m are the same rules, compared in the native form (View): nil, {} and
+// {"allowInternet":true} are all the open internet, and an empty list is no list.
+func (n *Network) Same(m *Network) bool {
+	return reflect.DeepEqual(n.View(), m.View())
 }
 
 // Within reports whether everything n lets out m lets out too, as far as that can be shown from the CIDRs and names

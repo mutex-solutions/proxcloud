@@ -88,18 +88,22 @@ This is the request path as it is built in `sandbox-proxy` (its function mode, o
   only `allowOut` (CIDRs, IPv4 addresses, domains such as `*.example.com`), `denyOut` blocks CIDRs on the open
   internet, and a key the rules do not know is refused. Absent, the function reaches the internet; `null` in an
   update removes the rules. They are the function's own policy, part of its deployment: a change is a new
-  deployment, and a rollback brings back the rules of the deployment it goes to. Rules that keep anything out (the
-  allow-list mode or a deny) hold only where the site-wide allow no longer selects the function's pods, for Cilium
-  allows add up. So they are taken only after the portal read that allow by name on that cluster and got `404`; a
-  create, an update or a rollback that brings them is refused with the reason otherwise: `400` where the cluster
-  refused a policy within the minute or refuses this one (no function is written), where the allow is there, and
-  where the portal may not read it (`403`); `503` where the read failed or took more than 10 seconds. Nothing is
-  taken from a chart version. No chart grants that read yet: the portal's identity is to get it, and the function
-  role the policy verbs, with sandbox chart 0.3.0. Until a site runs that chart with the site-wide allow off, only
-  rules that keep nothing out are taken. A rollback whose rules let the function reach more than its current ones
-  says so in its answer (`warning`), and every change of the rules is audited as `SET_NETWORK` with the rules, and
-  `widened: true` when they let out more than before. Whether they do is read from the CIDRs and names alone: a
-  name may resolve anywhere, so where that cannot be shown the rules count as widened.
+  deployment (the same rules written another way, such as `{}` for none or an empty list, are no change), and a
+  rollback brings back the rules of the deployment it goes to. Rules that keep anything out need
+  the function's own policy: a create, an update or a rollback that brings them is refused (`400`, no function is
+  written) where the cluster refused a policy within the minute or refuses this one. A deny holds over every allow,
+  the site-wide one too, as the guardrail's denies do, so `denyOut` rules are taken wherever the policy can be
+  written. The allow-list mode (`allowInternet: false`) holds only where the site-wide allow no longer selects the
+  function's pods, for Cilium allows add up. So it is taken only when the portal reads that allow by name on that
+  cluster and the API server answers `404`; otherwise it is refused with the reason: `400` where the allow is there
+  and where the portal may not read it (`403`); `503` where the read fails, takes more than 10 seconds or answers
+  anything but that policy or a `404`. Nothing is taken from a chart version. No chart grants that read yet: the
+  portal's identity is to get it, and the function role the policy verbs, with sandbox chart 0.3.0. Until then
+  `denyOut` rules are taken only on a cluster of the provider's own, and an allow list nowhere; after it, an allow
+  list where the site runs it with the site-wide allow off. A rollback whose rules let the function reach more than
+  its current ones says so in its answer (`warning`), and every change of the rules is audited as `SET_NETWORK` with
+  the rules, and `widened: true` when they let out more than before. Whether they do is read from the CIDRs and names
+  alone: a name may resolve anywhere, so where that cannot be shown the rules count as widened.
 
 ## The API
 

@@ -190,11 +190,15 @@ func (c *Client) apply(ctx context.Context, path, name string, obj map[string]an
 	return c.do(ctx, http.MethodPatch, path+"/"+name, q, obj, "application/apply-patch+yaml")
 }
 
-// get returns the object, or (nil, nil) when it does not exist.
+// get returns the object, or (nil, nil) when it does not exist: a 404 alone. A 2xx without an object (an empty
+// body, a 204, null) is an error, never taken for absent.
 func (c *Client) get(ctx context.Context, path, name string) (map[string]any, error) {
 	out, err := c.do(ctx, http.MethodGet, path+"/"+name, nil, nil, "")
 	if NotFound(err) {
 		return nil, nil
+	}
+	if err == nil && out == nil {
+		return nil, fmt.Errorf("kubernetes api: GET %s/%s answered without an object", path, name)
 	}
 	return out, err
 }

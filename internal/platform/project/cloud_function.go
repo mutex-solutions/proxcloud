@@ -735,7 +735,7 @@ func sameSnapshot(a, b function.Snapshot) bool {
 	return a.Image == b.Image && a.Port == b.Port && a.CPUMillis == b.CPUMillis && a.MemoryMi == b.MemoryMi &&
 		maps.Equal(a.Env, b.Env) && slices.Equal(a.Command, b.Command) && slices.Equal(a.Args, b.Args) &&
 		a.SecretsVersion == b.SecretsVersion && registryVersion(a.RegistryAuth) == registryVersion(b.RegistryAuth) &&
-		reflect.DeepEqual(a.Network, b.Network)
+		a.Network.Same(b.Network)
 }
 
 // functionNetwork takes the network block of a body (given) into spec, strictly (sandbox.NetworkFromData): a key it
@@ -1233,7 +1233,7 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, httpx.BadRequest(err.Error()))
 		return
 	}
-	network := !reflect.DeepEqual(spec.Network, fn.Network)
+	network := !spec.Network.Same(fn.Network)
 	if network {
 		if err := h.networkRefused(ctx, c.fs, c.es.ID, spec.Network); err != nil {
 			h.fail(w, err)
@@ -1512,7 +1512,7 @@ func (h *Handler) functionRollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Its outbound rules come back with it: held to what the location can enforce today, as an update's are.
-	network := !reflect.DeepEqual(snap.Network, fn.Network)
+	network := !snap.Network.Same(fn.Network)
 	widened := network && !snap.Network.Within(fn.Network)
 	if network {
 		if err := h.networkRefused(ctx, c.fs, c.es.ID, snap.Network); err != nil {

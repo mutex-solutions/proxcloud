@@ -70,22 +70,28 @@ var functionNetworkRead = 10 * time.Second
 // The refusals of outbound rules the location cannot enforce (networkRefused).
 var (
 	errNetworkNoVerb = httpx.BadRequest("network: this location cannot enforce outbound rules per function yet: its cluster does not let the portal write them. Only the open internet is offered here")
-	errNetworkOpen   = httpx.BadRequest("network: this location cannot enforce outbound rules per function yet: its site-wide internet allow for functions is in place, and it lets every function reach the internet whatever its own rules say")
-	errNetworkUnread = httpx.BadRequest("network: this location cannot enforce outbound rules per function yet: the portal may not read the site-wide internet allow for functions, so it cannot tell that the allow is gone")
-	errNetworkNoRead = httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "network: the site-wide internet allow for functions could not be read, so outbound rules cannot be taken now. Try again later")
+	errNetworkOpen   = httpx.BadRequest("network: this location cannot enforce allowInternet false per function yet: its site-wide internet allow for functions is in place, and it lets every function reach the internet whatever its own allow list says (denyOut rules are enforced)")
+	errNetworkUnread = httpx.BadRequest("network: this location cannot enforce allowInternet false per function yet: the portal may not read the site-wide internet allow for functions, so it cannot tell that the allow is gone")
+	errNetworkNoRead = httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "network: the site-wide internet allow for functions could not be read, so allowInternet false cannot be taken now. Try again later")
 )
 
 // networkRefused refuses outbound rules n that keep anything out (n.Restrictive) where the location cannot enforce
-// them (B16): its cluster refused a policy with 403 within the minute, or a read of the site-wide allow
-// (function.SiteWideEgress) did not answer 404. Cilium allows add up, so while that allow selects a function's pods
-// its own rules hold nothing. A 403, a timeout or anything but a 404 proves nothing; neither does a chart version,
-// which is never asked. The open internet, or rules that keep nothing out, need no check.
+// them (B16). Any of them needs the function's own policy: refused while its cluster refused a policy with 403 within
+// the minute (and the apply refuses them when the write itself is refused). A deny holds over every allow, the
+// site-wide one too, as the guardrail's do, so denies alone need no more. The allow-list mode does: Cilium allows add
+// up, so while the site-wide allow (function.SiteWideEgress) selects a function's pods its own allow list holds
+// nothing, and it is taken only when a read of that allow answers 404. A 403, a timeout or any other answer proves
+// nothing; neither does a chart version, which is never asked. The open internet, or rules that keep nothing out, need
+// no check.
 func (h *Handler) networkRefused(ctx context.Context, fs *function.Service, serviceID string, n *sandbox.Network) error {
 	if !n.Restrictive() {
 		return nil
 	}
 	if !h.egressMayWrite(serviceID) {
 		return errNetworkNoVerb
+	}
+	if !n.AllowList() {
+		return nil
 	}
 	read, cancel := context.WithTimeout(ctx, functionNetworkRead)
 	defer cancel()
