@@ -162,7 +162,8 @@ type functionDoc struct {
 	// was minted. The token itself is kept nowhere; the hash is never rendered either.
 	TokenSHA256 string     `json:"tokenSha256,omitempty"`
 	TokenSetAt  *time.Time `json:"tokenSetAt,omitempty"`
-	// EgressPolicyAt is when the function's own egress policy was first written, after the write (recordEgress).
+	// EgressPolicyAt is when the function's own egress policy was first written, after the write (recordEgress,
+	// syncEgress): from then on a policy of this function is on the cluster, and holds the serving outbound rules.
 	// Absent while the cluster does not let the portal write one: the function reaches the internet by the site-wide
 	// allow alone, and that allow must stay until every function of the provider has this.
 	EgressPolicyAt *time.Time `json:"egressPolicyAt,omitempty"`
@@ -411,6 +412,9 @@ type functionDeployment struct {
 	Message     string     `json:"message,omitempty"` // why it failed: one of function.Reasons, or the portal's own words
 	CreatedAt   *time.Time `json:"createdAt,omitempty"`
 	FinishedAt  *time.Time `json:"finishedAt,omitempty"`
+	// refused: the cluster refused the deployment's apply at its egress policy, before anything of it was written
+	// (function.Service.Apply writes the policy first). Known only to the request that started it, never stored.
+	refused bool
 }
 
 // Function statuses of the API.
@@ -713,6 +717,8 @@ func functionHTTPError(err error) (status int, msg string, ok bool) {
 		return http.StatusForbidden, errFunctionsOff.Msg, true
 	case errors.Is(err, errFunctionBusy), errors.Is(err, errFunctionSuspended):
 		return http.StatusConflict, err.Error(), true
+	case errors.Is(err, errNetworkKept): // a change of the rules the function's policy could not follow
+		return http.StatusBadRequest, errNetworkKept.Msg, true
 	case errors.Is(err, function.ErrEgressForbidden): // outbound rules that keep anything out, and no verb to write them
 		return http.StatusBadRequest, errNetworkNoVerb.Msg, true
 	case errors.Is(err, kamajik8s.ErrUnreachable):

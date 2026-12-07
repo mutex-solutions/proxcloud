@@ -20,11 +20,13 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
@@ -69,7 +71,8 @@ func snapshotFields(s function.Snapshot) pgdoc.M {
 }
 
 // startDeployment rolls the function to snap as a new deployment and returns once the rollout is under way; the
-// outcome is recorded by the poller. errFunctionBusy when another rollout is in progress. rollbackOf is the seq of the
+// outcome is recorded by the poller. errFunctionBusy when another rollout is in progress, or settled since fn was
+// read (fn is no longer what serves). rollbackOf is the seq of the
 // deployment whose snapshot this is, 0 for a new config.
 //
 // secrets is the whole sealed secret set of a snapshot that changes them (snap.SecretsVersion is not the function's):
@@ -101,18 +104,23 @@ func (h *Handler) startDeployment(ctx context.Context, fs *function.Service, fn 
 		Snapshot: snap, RollbackOf: rollbackOf, State: depDeploying, CreatedAt: &now,
 	}
 	// The claim also holds the secrets and the registry credentials the snapshot was built on: a rollout that
-	// settled since the caller read the function may have changed them, and this one would undo that.
-	var basis, registryBasis any // nil = none (the record has no version then)
+	// settled since the caller read the function may have changed them, and this one would undo that. And the
+	// deployment that served then: the snapshot's outbound rules were checked, and their change audited, against that
+	// one's, so a snapshot built before other rules became the serving ones would bring the old rules back unseen.
+	var basis, registryBasis, serving any // nil = none (the record has no version, no serving deployment, then)
 	if fn.SecretsVersion != "" {
 		basis = fn.SecretsVersion
 	}
 	if fn.RegistryAuth != nil {
 		registryBasis = fn.RegistryAuth.Version
 	}
+	if fn.CurrentDeploymentID != "" {
+		serving = fn.CurrentDeploymentID
+	}
 	// Nor is a suspended function claimed: at zero instances the rollout would finish at once and serve, never run.
 	// A deploying PATCH and a rollback answer 409 here (errFunctionSuspended); a suspend that read the function before
 	// this claim refuses on it in functionAction.
-	claim := pgdoc.M{"_id": fn.ID, "deployingId": nil, "suspended": pgdoc.M{"$ne": true}, "secretsVersion": basis, "registryAuth.version": registryBasis}
+	claim := pgdoc.M{"_id": fn.ID, "deployingId": nil, "suspended": pgdoc.M{"$ne": true}, "secretsVersion": basis, "registryAuth.version": registryBasis, "currentDeploymentId": serving}
 	set := pgdoc.M{"deployingId": dep.ID, "deploySeq": dep.Seq, "updatedAt": now}
 	changes := snap.SecretsVersion != fn.SecretsVersion
 	if changes {
@@ -159,7 +167,7 @@ func (h *Handler) startDeployment(ctx context.Context, fs *function.Service, fn 
 	if err != nil {
 		return err
 	}
-	if err = h.applyFunction(ctx, fs, fn, snap); err == nil && !fn.Suspended {
+	if err = h.applyFunction(ctx, fs, fn, snap, fn.Network); err == nil && !fn.Suspended {
 		// Apply never changes the scale, and a rollout at zero instances proves nothing: every deploy warms one
 		// instance. One that runs several rolls them all, one surge pod at a time (function.BuildDeployment), and
 		// keeps them.
@@ -168,6 +176,7 @@ func (h *Handler) startDeployment(ctx context.Context, fs *function.Service, fn 
 	if err != nil {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
+		dep.refused = errors.Is(err, function.ErrEgressForbidden)
 		h.closeDeployment(cleanup, fs, dep, depFailed, "the rollout could not be started")
 		fn.DeployingID, fn.PendingSecrets, fn.PendingRegistryPassword = "", nil, nil
 		return err
@@ -214,10 +223,19 @@ func (h *Handler) registryPassword(fn *functionDoc, snap function.Snapshot) (str
 //
 // The function's own egress policy is written before the Deployment wherever the cluster lets the portal write one
 // (egressMayWrite), and recorded after (recordEgress). A policy that cannot be written fails the apply with nothing
-// of it on the cluster; a 403 is a cluster whose role has no verb for it yet, where the function is applied without
-// one, as in v0.13.0. Not so a snapshot whose outbound rules keep anything out: its policy is always written, and
-// without it nothing is applied (ErrEgressForbidden), for those rules would hold nothing.
-func (h *Handler) applyFunction(ctx context.Context, fs *function.Service, fn *functionDoc, snap function.Snapshot) error {
+// of it on the cluster; a 403 is a cluster whose role has no verb for it (not yet, or no longer), where the function
+// is applied without that write, as in v0.13.0. That is right only while the cluster then enforces what the record
+// will say, so not when the policy has to change (must):
+//   - a function with no policy on record (egressPolicyAt) and a snapshot whose outbound rules keep anything out:
+//     without the policy those rules would hold nothing;
+//   - a function with a policy on record that holds other rules than the snapshot's (held: the rules of that policy,
+//     the serving ones for a new deployment, the failed deployment's on the way back from it): the old policy would
+//     stay in force under a record that says the new rules, an old deny under "the open internet" too.
+//
+// Then the policy is always asked for, and a 403 fails the apply (ErrEgressForbidden, and errNetworkKept when the
+// rules to write keep nothing out) with nothing written. A policy on record that holds the snapshot's rules already
+// needs no write: an image change of a function with a deny goes on where the verb was withdrawn.
+func (h *Handler) applyFunction(ctx context.Context, fs *function.Service, fn *functionDoc, snap function.Snapshot, held *sandbox.Network) error {
 	secrets, err := h.secretValues(fn, snap)
 	if err != nil {
 		return err
@@ -229,13 +247,20 @@ func (h *Handler) applyFunction(ctx context.Context, fs *function.Service, fn *f
 	f := fn.identity()
 	f.Public = h.markNow(ctx, fs, fn)
 	restrictive := snap.Network.Restrictive()
-	f.Egress = restrictive || h.egressMayWrite(fn.ServiceID)
+	must := restrictive
+	if fn.EgressPolicyAt != nil {
+		must = !snap.Network.Same(held)
+	}
+	f.Egress = must || h.egressMayWrite(fn.ServiceID)
 	aerr := fs.Apply(ctx, f, snap, secrets, password)
 	if errors.Is(aerr, function.ErrEgressForbidden) {
 		h.egressRefused(fn.ServiceID, aerr)
-		if !restrictive {
+		switch {
+		case !must:
 			f.Egress = false
 			aerr = fs.Apply(ctx, f, snap, secrets, password)
+		case !restrictive:
+			aerr = fmt.Errorf("%w: %w", errNetworkKept, aerr)
 		}
 	}
 	if aerr == nil && f.Egress && fn.EgressPolicyAt == nil {
@@ -439,10 +464,15 @@ func (h *Handler) finishDeployment(ctx context.Context, fs *function.Service, de
 		l.Info("function: deployment active")
 	case depFailed:
 		if fn.CurrentDeploymentID != "" {
-			// The pod template that ran, which the cluster takes back without starting or moving a pod.
-			if err := h.applyFunction(ctx, fs, &fn, fn.Snapshot); err != nil && !errors.Is(err, function.ErrNotFound) {
-				l.Error("function: restore the previous deployment", "err", err)
-				return // the claim stays: settled again from the record
+			// The pod template that ran, which the cluster takes back without starting or moving a pod, and the
+			// policy of its rules where the failed deployment's apply may have written other ones. Not after an
+			// apply the cluster refused at its policy (startDeployment): that one wrote nothing, and the way back
+			// would be refused the same write, with the claim kept for as long.
+			if !dep.refused {
+				if err := h.applyFunction(ctx, fs, &fn, fn.Snapshot, dep.Network); err != nil && !errors.Is(err, function.ErrNotFound) {
+					l.Error("function: restore the previous deployment", "err", err)
+					return // the claim stays: settled again from the record
+				}
 			}
 		} else if err := h.scaleFunction(ctx, fs, &fn, 0); err != nil && fn.Instances > 0 {
 			// A start that never had a ready instance is nobody's cost: its interval is void. The stop is on record
@@ -748,7 +778,9 @@ func (h *Handler) restoreFunction(ctx context.Context, es *externalservice.Exter
 	slog.Warn("function sync: the cluster has no Deployment of a function on record, applying it again", "function", fn.ID, "project", fn.ProjectID)
 	err = h.ensureFunctionNamespace(ctx, &fnCaller{proj: proj, es: es, fs: fs})
 	if err == nil {
-		err = h.applyFunction(ctx, fs, &fn, fn.Snapshot)
+		// The policy went with the Deployment that owned it: whatever the record says, none is there now.
+		fn.EgressPolicyAt = nil
+		err = h.applyFunction(ctx, fs, &fn, fn.Snapshot, nil)
 	}
 	if err == nil {
 		err = fs.SetScale(ctx, fn.ProjectID, fn.ID, fn.Instances)

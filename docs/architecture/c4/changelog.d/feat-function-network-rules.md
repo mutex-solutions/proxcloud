@@ -11,6 +11,11 @@
   that keep anything out are taken only where the policy can be written, and never applied without it; an allow
   list also only after a 404 read of the site-wide allow (a deny holds over that allow); a rollback that widens
   them answers a `warning`; a change of them is audited as `SET_NETWORK`.
+- Functions, portal side: the two writers of a function's policy no longer cross. The deploy sync reads the function
+  again and writes under its record's lock, which a deployment's claim waits for; a deployment whose rules differ
+  from the ones of the policy on record is applied only with that policy written (a 403 fails it, the function
+  keeps what it had); the claim of a deployment also holds the deployment that served when its request read the
+  function.
 - No new container or relation.
 
 **Why**

@@ -736,7 +736,8 @@ and `publicRateLimit` where the provider's `config.sandbox.functions.public` blo
 project: `400`), the public endpoint (`exposure`, `auth`, `publicRateLimit`, the mark on the Deployment), the
 outbound rules (`network {allowInternet, allowOut, denyOut}`: rules that keep anything out are refused with the
 reason where the cluster cannot take the function's policy, `400`, and `allowInternet: false` also unless the
-cluster's site-wide internet allow for functions reads as gone, `400` or `503`; a rollback that widens them answers a
+cluster's site-wide internet allow for functions reads as gone, `400` or `503`; a change of the rules of a function
+that has its policy is refused, `400`, where the cluster no longer takes it; a rollback that widens them answers a
 `warning`), a key the route does not take and a number written as `0` (`400` both), the
 write-only `secrets` and `registryAuth` (`503` and nothing stored without the portal's encryption key), the quota (`429`) and the off states are in
 [managed-functions.md](managed-functions.md). The operator sets a project's function quota with

@@ -219,6 +219,15 @@ func TestFunctionNetworkRules(t *testing.T) {
 	if fn := e.fn(c); fn.Network == nil || fn.Network.Restrictive() != true || fn.EgressPolicyAt == nil || e.deployments(c)[0].Network == nil {
 		t.Fatalf("the record of the rules: %+v, deployment %+v", fn.Network, e.deployments(c)[0].Network)
 	}
+	// A name is a rule like any other: a change of a name alone is a change of the rules, audited, and the rollback
+	// from one name to the pattern that holds it widens them (the rows are counted below).
+	w := e.ready(`{"name":"w","image":"nginx:1","network":{"allowInternet":false,"allowOut":["*.example.com"]}}`)
+	if code, data := e.call("owner-p", "PATCH", path+"/"+w, `{"image":"nginx:2","network":{"allowInternet":false,"allowOut":["api.example.com"]}}`); code != 200 || !e.settle(w, false) {
+		t.Fatalf("an image change with another name: %d %v", code, data)
+	}
+	if code, data := e.call("owner-p", "POST", path+"/"+w+"/rollback", `{"deploymentId":"`+e.deployments(w)[1].ID+`"}`); code != 200 || data["warning"] == nil || !e.settle(w, false) {
+		t.Fatalf("a rollback from a name to its pattern: %d %v", code, data)
+	}
 	// The deploy sync writes the policy of a function with none on record from its rules, never the internet.
 	if _, err := e.h.fns.SetByID(e.ctx, c, pgdoc.M{"updatedAt": time.Now().UTC()}, []string{"egressPolicyAt"}); err != nil {
 		t.Fatal(err)
@@ -305,8 +314,22 @@ func TestFunctionNetworkRules(t *testing.T) {
 		return e.raw("owner-p", "POST", path+"/"+c+"/rollback", `{"deploymentId":"`+e.deployments(c)[1].ID+`"}`)
 	})
 
-	// The audit rows: one SET_NETWORK per change of the rules (d's update and two rollbacks, c's update), widened on
-	// the two that widened them, each to none; the refused ones write none.
+	// And a change of a name alone is read and refused there like any other change to an allow list: w has the
+	// pattern, and one name under it is other rules.
+	wDeps, wReads := len(e.deployments(w)), reads()
+	if code, body := e.raw("owner-p", "PATCH", path+"/"+w, `{"network":{"allowInternet":false,"allowOut":["api.example.com"]}}`); code != 400 ||
+		!strings.Contains(body, "site-wide internet allow for functions is in place") || len(e.deployments(w)) != wDeps || reads() != wReads+1 {
+		t.Fatalf("a change of a name alone: %d %s, deployments %d (were %d), reads %d", code, body, len(e.deployments(w)), wDeps, reads()-wReads)
+	}
+	// Given rules replace the stored ones as a whole: another deny is a change, a deployment with exactly that deny.
+	if code, body := e.raw("owner-p", "PATCH", path+"/"+d, `{"network":{"denyOut":["192.0.2.0/24"]}}`); code != 200 || !e.settle(d, false) ||
+		!reflect.DeepEqual(e.fn(d).Network.DenyOut, []string{"192.0.2.0/24"}) {
+		t.Fatalf("another deny: %d %s, record %+v", code, body, e.fn(d).Network)
+	}
+
+	// The audit rows: one SET_NETWORK per change of the rules (d's update, its two rollbacks and its other deny, c's
+	// update, w's update and rollback), widened on the four that let out more (d and c to none, w to its pattern, d to
+	// a deny that no longer covers the first); the refused ones write none.
 	var rows []map[string]any
 	for range 50 {
 		var events []map[string]any
@@ -319,21 +342,225 @@ func TestFunctionNetworkRules(t *testing.T) {
 				rows = append(rows, meta)
 			}
 		}
-		if len(rows) >= 4 {
+		if len(rows) >= 7 {
 			break
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	widened := 0
+	all, widened := map[any]int{}, map[any]int{}
 	for _, meta := range rows {
+		all[meta["functionId"]]++
 		if meta["widened"] == true {
-			widened++
-			if meta["network"] != nil || (meta["functionId"] != d && meta["functionId"] != c) {
+			widened[meta["functionId"]]++
+			if meta["functionId"] == c && meta["network"] != nil { // c went to none
 				t.Errorf("the widened row: %v", meta)
 			}
 		}
 	}
-	if len(rows) != 4 || widened != 2 {
-		t.Fatalf("SET_NETWORK rows %v: want 4, two of them widened", rows)
+	if !reflect.DeepEqual(all, map[any]int{d: 4, c: 1, w: 2}) || !reflect.DeepEqual(widened, map[any]int{d: 2, c: 1, w: 1}) {
+		t.Fatalf("SET_NETWORK rows %v: by function %v, widened %v", rows, all, widened)
+	}
+}
+
+// denies reports whether the function's policy on the cluster carries a deny.
+func (c *fnCluster) denies(id string) bool {
+	return mapAt(c.policy(id), "spec")["egressDeny"] != nil
+}
+
+// The deploy sync and a deployment both write a function's policy (the sync for a function with none on record). The
+// sync never writes rules a deployment has replaced: not from the records it read when it began, and not between its
+// own read and its write, for it reads and writes under the record's lock, which a deployment's claim waits for.
+func TestFunctionEgressSyncYieldsToADeployment(t *testing.T) {
+	e := newFnEnv(t)
+	e.set(map[string]any{"maxFunctions": 10})
+	clock := time.Now().UTC()
+	e.h.fnClock = func() time.Time { return clock }
+	path := "/project/p/functions"
+	const deny = `{"network":{"denyOut":["198.51.100.0/24"]}}`
+	// Two functions from before the cluster took policies: none written, none on record.
+	a := e.ready(`{"name":"a","image":"nginx:1"}`)
+	b := e.ready(`{"name":"b","image":"nginx:1"}`)
+	e.cluster.policyVerb = true
+	clock = clock.Add(functionEgressRecheck)
+
+	// The sync read its records, then a deployment brought a deny: the sync's copy still says "no policy, no rollout,
+	// the open internet", and must not be what is written.
+	stale := e.records()
+	live, err := e.fs().ListAll(e.ctx)
+	if err != nil || len(stale) != 2 {
+		t.Fatal(err, len(stale))
+	}
+	if code, body := e.raw("owner-p", "PATCH", path+"/"+a, deny); code != 200 || !e.cluster.denies(a) {
+		t.Fatalf("an update to a deny: %d %s, policy %v", code, body, e.cluster.policy(a))
+	}
+	e.h.syncEgress(e.ctx, e.fs(), "svc", stale, live)
+	if !e.cluster.denies(a) {
+		t.Fatalf("the sync wrote the rules of its stale copy over the deployment's: %v", e.cluster.policy(a))
+	}
+	if !e.settle(a, false) || !e.fn(a).Network.Restrictive() || !e.cluster.denies(a) {
+		t.Fatalf("after the rollout: record %+v, policy %v", e.fn(a).Network, e.cluster.policy(a))
+	}
+
+	// The update arrives while the sync is at its write of b's policy: its claim waits for the record's lock, which
+	// the sync holds, so its deny is written after the sync's rules, not under them.
+	if _, err := e.h.fns.SetByID(e.ctx, b, pgdoc.M{"updatedAt": time.Now().UTC()}, []string{"egressPolicyAt"}); err != nil {
+		t.Fatal(err)
+	}
+	waiting := func() (n int) {
+		err := e.db.WithTx(e.ctx, func(tc context.Context) error {
+			tx, err := e.db.Tx(tc)
+			if err != nil {
+				return err
+			}
+			return tx.QueryRow(tc, `select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`).Scan(&n)
+		})
+		if err != nil {
+			t.Error(err)
+		}
+		return n
+	}
+	done, held := make(chan int, 1), false
+	e.cluster.mu.Lock()
+	e.cluster.beforePolicy = func() {
+		go func() {
+			code, _ := e.raw("owner-p", "PATCH", path+"/"+b, deny)
+			done <- code
+		}()
+		for range 100 { // until the update waits for the lock: 10 s at most, and then it never did
+			if held = waiting() > 0; held {
+				return
+			}
+			select {
+			case code := <-done:
+				done <- code
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	}
+	e.cluster.mu.Unlock()
+	e.sync()
+	if code := <-done; code != 200 || !held {
+		t.Fatalf("an update during the sync's write: %d, held back by the record's lock: %v", code, held)
+	}
+	if !e.cluster.denies(b) || e.fn(b).EgressPolicyAt == nil {
+		t.Fatalf("the sync's rules were written over the deployment's: %v", e.cluster.policy(b))
+	}
+	if !e.settle(b, false) || !e.fn(b).Network.Restrictive() || !e.cluster.denies(b) {
+		t.Fatalf("after the rollout: record %+v, policy %v", e.fn(b).Network, e.cluster.policy(b))
+	}
+}
+
+// A cluster that no longer lets the portal write policies (a role taken back). A function whose policy is on record
+// keeps running, and an update that leaves its rules alone goes on: the policy there holds them. A change of its
+// rules is refused and leaves everything as it was, also one to the open internet: applied without the write, the old
+// deny would stay in force under a record that says there is none. Once the cluster takes policies again the change
+// goes through. A function applied on a cluster that lost its Deployment gets the policy of its rules whatever the
+// last refusal said.
+func TestFunctionEgressVerbTakenBack(t *testing.T) {
+	e := newFnEnv(t)
+	e.set(map[string]any{"maxFunctions": 10})
+	clock := time.Now().UTC()
+	e.h.fnClock = func() time.Time { return clock }
+	e.cluster.policyVerb = true
+	path := "/project/p/functions"
+	d := e.ready(`{"name":"d","image":"nginx:1"}`)
+	open := e.deployments(d)[0].ID
+	// A rollout that brought other rules and failed: its policy is the one on the cluster, so the way back writes the
+	// policy of the serving rules again, whatever the last refusal said.
+	if code, _ := e.call("owner-p", "PATCH", path+"/"+d, `{"image":"bad:1","network":{"denyOut":["198.51.100.0/24"]}}`); code != 200 || !e.cluster.denies(d) {
+		t.Fatalf("an update to a deny with an image that cannot run: %d, policy %v", code, e.cluster.policy(d))
+	}
+	e.h.egressRefused("svc", errors.New("refused a moment ago"))
+	if fn := e.fn(d); !e.settle(d, true) || e.fn(d).DeployingID != "" || fn.Network != nil || e.cluster.denies(d) {
+		t.Fatalf("after the failed rollout: claim %q, record %+v, policy %v", e.fn(d).DeployingID, fn.Network, e.cluster.policy(d))
+	}
+	clock = clock.Add(functionEgressRecheck)
+	if code, _ := e.call("owner-p", "PATCH", path+"/"+d, `{"network":{"denyOut":["198.51.100.0/24"]}}`); code != 200 || !e.settle(d, false) || !e.cluster.denies(d) {
+		t.Fatalf("an update to a deny: %d, policy %v", code, e.cluster.policy(d))
+	}
+
+	e.cluster.policyVerb = false
+	kept := func(stage, method, uri, body string) {
+		t.Helper()
+		pol, image := e.cluster.policy(d), depImage(e.cluster.get("fn-p", d))
+		code, answer := e.raw("owner-p", method, uri, body)
+		fn := e.fn(d)
+		if code != 400 || !strings.Contains(answer, "cannot be changed now") || fn.DeployingID != "" || !fn.Network.Restrictive() || fn.LastError == "" ||
+			!reflect.DeepEqual(e.cluster.policy(d), pol) || depImage(e.cluster.get("fn-p", d)) != image {
+			t.Fatalf("%s: %d %s, claim %q, record %+v, policy %v", stage, code, answer, fn.DeployingID, fn.Network, e.cluster.policy(d))
+		}
+	}
+	kept("an update to the open internet", "PATCH", path+"/"+d, `{"network":null}`)
+	kept("a rollback to the open internet", "POST", path+"/"+d+"/rollback", `{"deploymentId":"`+open+`"}`)
+	kept("an update to rules that keep nothing out, with another image", "PATCH", path+"/"+d, `{"image":"nginx:9","network":{}}`)
+	// Its rules left alone: the update goes on without a policy write, under the deny that is there.
+	writes := e.cluster.policyWrites()
+	if code, body := e.raw("owner-p", "PATCH", path+"/"+d, `{"image":"nginx:2"}`); code != 200 || !e.settle(d, false) {
+		t.Fatalf("an image change under the same rules: %d %s", code, body)
+	}
+	if fn := e.fn(d); fn.Image != "nginx:2" || depImage(e.cluster.get("fn-p", d)) != "nginx:2" || !e.cluster.denies(d) || e.cluster.policyWrites() != writes {
+		t.Fatalf("after the image change: %+v, policy %v, %d policy writes (were %d)", fn.Snapshot, e.cluster.policy(d), e.cluster.policyWrites(), writes)
+	}
+	// Other rules that keep something out are refused before anything is asked of the cluster, as on any cluster
+	// that refused a policy within the minute.
+	if code, body := e.raw("owner-p", "PATCH", path+"/"+d, `{"network":{"denyOut":["192.0.2.0/24"]}}`); code != 400 || !strings.Contains(body, "does not let the portal write them") || e.fn(d).DeployingID != "" {
+		t.Fatalf("another deny: %d %s", code, body)
+	}
+
+	// The cluster takes policies again: the change goes through, and the policy follows.
+	e.cluster.policyVerb = true
+	clock = clock.Add(functionEgressRecheck)
+	if code, body := e.raw("owner-p", "PATCH", path+"/"+d, `{"network":null}`); code != 200 || !e.settle(d, false) || e.fn(d).Network != nil || e.cluster.denies(d) {
+		t.Fatalf("the open internet once policies are taken again: %d %s, record %+v, policy %v", code, body, e.fn(d).Network, e.cluster.policy(d))
+	}
+
+	// A Deployment that is gone took its policy with it. The function is applied again with the policy of its rules,
+	// also within the minute after a refusal: without it a deny would hold nothing.
+	if code, _ := e.call("owner-p", "PATCH", path+"/"+d, `{"network":{"denyOut":["198.51.100.0/24"]}}`); code != 200 || !e.settle(d, false) {
+		t.Fatal(code)
+	}
+	_ = e.cluster.DeleteCR(e.ctx, "", "", "", "fn-p", d)
+	if e.cluster.policy(d) != nil {
+		t.Fatal("the policy outlived its Deployment")
+	}
+	e.h.egressRefused("svc", errors.New("refused a moment ago"))
+	e.sync()
+	if e.cluster.get("fn-p", d) == nil || !e.cluster.denies(d) {
+		t.Fatalf("applied again: Deployment %v, policy %v", e.cluster.get("fn-p", d) != nil, e.cluster.policy(d))
+	}
+	// One whose rules keep nothing out comes back also where the cluster refuses policies: the policy on its record
+	// is gone, so there is none to replace.
+	clock = clock.Add(functionEgressRecheck)
+	o := e.ready(`{"name":"o","image":"nginx:1","network":{"allowOut":["203.0.113.9"]}}`)
+	if e.fn(o).EgressPolicyAt == nil {
+		t.Fatal("o has no policy on record")
+	}
+	_ = e.cluster.DeleteCR(e.ctx, "", "", "", "fn-p", o)
+	e.cluster.policyVerb = false
+	clock = clock.Add(functionEgressRecheck)
+	e.sync()
+	if e.cluster.get("fn-p", o) == nil || e.cluster.policy(o) != nil {
+		t.Fatalf("applied again without the verb: Deployment %v, policy %v", e.cluster.get("fn-p", o) != nil, e.cluster.policy(o))
+	}
+}
+
+// A deployment is built on the function as its request read it, and its outbound rules were checked and audited
+// against the ones that served then. One built before another deployment's rules became the serving ones is refused at
+// its claim: it would bring the old rules back, over a deny too, with no check and no audit row.
+func TestFunctionDeploymentBuiltOnOlderRules(t *testing.T) {
+	e := newFnEnv(t)
+	e.set(map[string]any{"maxFunctions": 10})
+	e.cluster.policyVerb = true
+	a := e.ready(`{"name":"a","image":"nginx:1"}`)
+	stale := e.fn(a)
+	if code, _ := e.call("owner-p", "PATCH", "/project/p/functions/"+a, `{"network":{"denyOut":["198.51.100.0/24"]}}`); code != 200 || !e.settle(a, false) {
+		t.Fatal(code)
+	}
+	snap := stale.Snapshot
+	snap.Image = "nginx:2"
+	err := e.h.startDeployment(e.ctx, e.fs(), &stale, snap, 0, nil, nil, nil)
+	if fn := e.fn(a); !errors.Is(err, errFunctionBusy) || fn.DeployingID != "" || !fn.Network.Restrictive() || !e.cluster.denies(a) || depImage(e.cluster.get("fn-p", a)) != "nginx:1" {
+		t.Fatalf("a deployment built before the deny served: %v, claim %q, record %+v, policy %v", err, fn.DeployingID, fn.Network, e.cluster.policy(a))
 	}
 }

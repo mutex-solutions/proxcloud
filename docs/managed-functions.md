@@ -76,23 +76,33 @@ This is the request path as it is built in `sandbox-proxy` (its function mode, o
 - **Each function has an egress policy of its own where the cluster lets the portal write one**: a
   CiliumNetworkPolicy `<function id>-egress` in `fn-<project>`, owned by the function's Deployment, selecting
   `proxcloud.io/function-id`, with DNS and the internet, the same as the site-wide allow gives (the two add up,
-  nothing is cut; the guardrail's denies hold over both). It is written before the Deployment, at every create and
-  every deploy, and for the functions made before by the deploy sync; the function record then holds
-  `egressPolicyAt`. A write the cluster refuses fails the create or the update. The function role of sandbox chart
+  nothing is cut; the guardrail's denies hold over both), or with the function's outbound rules where it has any
+  (the next point). It is written before the Deployment, at every create and every deploy, and for the functions
+  made before by the deploy sync; the function record then holds `egressPolicyAt`. The sync reads the function again
+  and writes under its record's lock, which a deployment waits for: it never puts older rules over the ones a
+  deployment brought. A write the cluster refuses fails the create or the update. The function role of sandbox chart
   0.2.x has no right on policies: there the cluster answers 403, functions are created and updated without a policy
-  as before, `egressPolicyAt` stays empty, and the portal asks again a minute later. On a cluster of the provider's
-  own the portal's identity holds that right already (the sandbox rules), so there the policies are written from
-  this release on.
+  as before, `egressPolicyAt` stays empty, and the portal asks again a minute later. A function that has
+  `egressPolicyAt` keeps its policy on a cluster that stops taking policies: an update that leaves its outbound
+  rules alone goes on without the write, and one that changes them is refused (the next point). On a cluster of the
+  provider's own the portal's identity holds that right already (the sandbox rules), so there the policies are
+  written from this release on.
 - **A function's outbound rules** are `network {allowInternet, allowOut, denyOut}`, the rules of a sandbox
   ([managed-sandbox.md](managed-sandbox.md)) with their checks (`dnsServers` too): `allowInternet: false` lets out
   only `allowOut` (CIDRs, IPv4 addresses, domains such as `*.example.com`), `denyOut` blocks CIDRs on the open
   internet, and a key the rules do not know is refused. Absent, the function reaches the internet; `null` in an
   update removes the rules. They are the function's own policy, part of its deployment: a change is a new
-  deployment (the same rules written another way are no change: `{}` for none, an empty list, another order, a
-  repeat, an address for its `/32`, an unmasked prefix, a name in capitals, `dnsServers` where no allow list names
-  a domain), and a rollback brings back the rules of the deployment it goes to. Rules that keep anything out need
-  the function's own policy: a create, an update or a rollback that brings them is refused (`400`, no function is
-  written) where the cluster refused a policy within the minute or refuses this one. A deny holds over every allow,
+  deployment (the same rules written another way are no change: `{}` for none, an empty `allowOut` or `denyOut`,
+  another order, a repeat, an address for its `/32`, an unmasked prefix, a name in capitals, `dnsServers` where no
+  allow list names a domain), and a rollback brings back the rules of the deployment it goes to. Rules that keep
+  anything out need the function's own policy: a create, an update or a rollback that brings them is refused (`400`,
+  no function is written) where the cluster refused a policy within the minute or refuses this one. So is any change
+  of the rules of a function that has its policy (`egressPolicyAt`) where the cluster refuses the write, a change to
+  rules that keep nothing out or to none too: without the write the old policy, an old deny with it, would stay in
+  force under a function that says otherwise. An update or a rollback refused at the write itself shows as a failed
+  deployment (`lastError`); the function goes on running what it ran, under the rules it had. A deployment built on
+  a function that another deployment has changed since is refused (`409`) and can be sent again: its rules were
+  checked against the ones that served before. A deny holds over every allow,
   the site-wide one too, as the guardrail's denies do, so `denyOut` rules are taken wherever the policy can be
   written. The allow-list mode (`allowInternet: false`) holds only where the site-wide allow no longer selects the
   function's pods, for Cilium allows add up. So it is taken only when the portal reads that allow by name on that

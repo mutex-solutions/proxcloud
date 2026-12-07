@@ -87,6 +87,9 @@ type fnCluster struct {
 	// 403, as by the role of chart 0.2.x. A write is counted, and failed, as "ApplyPolicy".
 	policies   map[string]map[string]any
 	policyVerb bool
+	// beforePolicy, when set, runs once when the next policy write arrives, before it is taken and outside the lock:
+	// what else may happen between a writer's decision and its write.
+	beforePolicy func()
 	// siteWide answers the read of the site-wide internet allow (nil: it is there, as with every chart of this
 	// release).
 	siteWide func(context.Context) (map[string]any, error)
@@ -299,6 +302,12 @@ func (c *fnCluster) quota(ns string) map[string]any {
 }
 func (c *fnCluster) ApplyCR(_ context.Context, _, _, plural string, obj map[string]any) error {
 	c.mu.Lock()
+	if before := c.beforePolicy; before != nil && plural == sandbox.CNPPlural {
+		c.beforePolicy = nil
+		c.mu.Unlock()
+		before()
+		c.mu.Lock()
+	}
 	defer c.mu.Unlock()
 	obj = cloneObj(obj)
 	md := obj["metadata"].(map[string]any)
@@ -1367,7 +1376,9 @@ func TestFunctionSecrets(t *testing.T) {
 		fn.Secrets["KEEP"] != kept || !fn.Secrets["TOKEN"].SetAt.After(kept.SetAt) {
 		t.Fatalf("record after a secrets rollout: %+v", fn)
 	}
-	// A rollout built on the secrets as they were before that one would undo it: refused.
+	// A rollout built on the secrets as they were before that one would undo it: refused (for the secrets alone: the
+	// copy is given the deployment that serves now).
+	stale.CurrentDeploymentID = fn.CurrentDeploymentID
 	if err := e.h.startDeployment(e.ctx, e.fs(), &stale, stale.Snapshot, 0, nil, nil, nil); !errors.Is(err, errFunctionBusy) {
 		t.Fatalf("a rollout built on outdated secrets: %v, want errFunctionBusy", err)
 	}
@@ -1585,7 +1596,7 @@ func TestFunctionSecretsAfterFailedApply(t *testing.T) {
 	// A deploy that raced the function's delete and failed half way: no record is left to clean up after it, so the
 	// apply does.
 	e.cluster.fail = map[string]error{"ApplyCR": down}
-	if err := e.h.applyFunction(e.ctx, e.fs(), &fn, fn.Snapshot); !errors.Is(err, function.ErrNotFound) || len(secretOf(fn.ID)) != 0 {
+	if err := e.h.applyFunction(e.ctx, e.fs(), &fn, fn.Snapshot, fn.Network); !errors.Is(err, function.ErrNotFound) || len(secretOf(fn.ID)) != 0 {
 		t.Fatalf("failed apply of a deleted function: %v, Secret %v", err, secretOf(fn.ID))
 	}
 }
@@ -1788,7 +1799,9 @@ func TestFunctionRegistryAuth(t *testing.T) {
 	if v2 == v1 || fn.RegistryAuth.Username != "bot2" || fn.PendingRegistryPassword != nil || !fn.RegistryPassword.SetAt.After(set) || !reflect.DeepEqual(auths(id), wantAuth) {
 		t.Fatalf("after replacing the credentials: %+v, pull secret %v", fn, auths(id))
 	}
-	// A rollout built on the credentials as they were before would undo that: refused.
+	// A rollout built on the credentials as they were before would undo that: refused (for the credentials alone: the
+	// copy is given the deployment that serves now).
+	stale.CurrentDeploymentID = fn.CurrentDeploymentID
 	if err := e.h.startDeployment(e.ctx, e.fs(), &stale, stale.Snapshot, 0, nil, nil, nil); !errors.Is(err, errFunctionBusy) {
 		t.Fatalf("a rollout built on outdated credentials: %v, want errFunctionBusy", err)
 	}

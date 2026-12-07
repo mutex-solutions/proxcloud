@@ -72,6 +72,9 @@ var (
 	errNetworkNoVerb = httpx.BadRequest("network: this location cannot enforce outbound rules per function yet: its cluster does not let the portal write them. Only the open internet is offered here")
 	errNetworkOpen   = httpx.BadRequest("network: this location cannot enforce allowInternet false per function yet: its site-wide internet allow for functions is in place, and it lets every function reach the internet whatever its own allow list says (denyOut rules are enforced)")
 	errNetworkUnread = httpx.BadRequest("network: this location cannot enforce allowInternet false per function yet: the portal may not read the site-wide internet allow for functions, so it cannot tell that the allow is gone")
+	// errNetworkKept: the rules change, the function's policy on the cluster holds the ones in force, and the cluster
+	// no longer lets the portal write it (applyFunction).
+	errNetworkKept   = httpx.BadRequest("network: the function's outbound rules cannot be changed now: its cluster no longer lets the portal write its egress policy, so the rules in force stay")
 	errNetworkNoRead = httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "network: the site-wide internet allow for functions could not be read, so allowInternet false cannot be taken now. Try again later")
 )
 
@@ -122,6 +125,15 @@ func (h *Handler) networkAudit(c *fnCaller, fn *functionDoc, n *sandbox.Network)
 // syncEgress writes the egress policy of each function of the provider that has its Deployment (live, as just
 // listed) and none on record, and records it: the functions made before the cluster let the portal write one. A
 // function with a rollout in progress is left to its apply.
+//
+// fns were read when the sync began, and a deployment may have started, and written the policy of its own rules,
+// since. So each function is read again under its record's lock, and the policy is written from that read while the
+// lock is held: a deployment's claim waits for it and writes its own rules after, and one that claimed first is seen
+// here. Without that the rules of the stale copy would replace the newer ones and be recorded as written, and
+// nothing would write the policy again.
+//
+// ponytail: the record is locked for one cluster call per function that has no policy yet (once per function); a
+// compare of the policy's resourceVersion instead if that wait ever matters.
 func (h *Handler) syncEgress(ctx context.Context, fs *function.Service, serviceID string, fns []functionDoc, live map[string]function.Deployed) {
 	for i := range fns {
 		fn := &fns[i]
@@ -131,17 +143,23 @@ func (h *Handler) syncEgress(ctx context.Context, fs *function.Service, serviceI
 		if !h.egressMayWrite(serviceID) {
 			return
 		}
-		err := fs.ApplyEgress(ctx, fn.identity(), fn.Network)
+		err := h.fns.DB().WithTx(ctx, func(tc context.Context) error {
+			var cur functionDoc
+			if found, err := h.fns.GetForUpdate(tc, fn.ID, &cur); err != nil || !found || cur.EgressPolicyAt != nil || cur.DeployingID != "" {
+				return err
+			}
+			if err := fs.ApplyEgress(ctx, cur.identity(), cur.Network); err != nil {
+				return err
+			}
+			_, err := h.fns.SetByID(tc, cur.ID, pgdoc.M{"egressPolicyAt": h.fnNow()}, nil)
+			return err
+		})
 		switch {
 		case errors.Is(err, function.ErrEgressForbidden):
 			h.egressRefused(serviceID, err)
 			return
-		case err != nil:
-			if !errors.Is(err, function.ErrNotFound) {
-				slog.Warn("function sync: egress policy", "function", fn.ID, "err", err)
-			}
-			continue
+		case err != nil && !errors.Is(err, function.ErrNotFound):
+			slog.Warn("function sync: egress policy", "function", fn.ID, "err", err)
 		}
-		h.recordEgress(ctx, fn)
 	}
 }
