@@ -37,6 +37,7 @@ type fakeKeycloak struct {
 	instances map[string]map[string]any
 	realm     map[string]any // nil: Keycloak answers 404
 	flows     []string
+	flowsDeny bool // the flows answer 403 (no view-realm)
 	users     map[string]*fakeKCUser
 	puts      int // instance writes
 }
@@ -62,6 +63,10 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 			}
 			_ = json.NewEncoder(w).Encode(f.realm)
 		case r.URL.Path == realm+"/authentication/flows":
+			if f.flowsDeny {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
 			out := []map[string]any{}
 			for _, alias := range f.flows {
 				out = append(out, map[string]any{"alias": alias})
@@ -762,13 +767,28 @@ func TestSSOOrganizationProviderFirstLoginFlow(t *testing.T) {
 		t.Fatalf("not moved: %v", got)
 	}
 
-	setFlows() // unreadable or gone: never back to the stock flow
+	setFlows() // gone: never back to the stock flow
 	if err := e.svc.Reconcile(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if got := instance()["firstBrokerLoginFlowAlias"]; got != "proxcloud first login" {
 		t.Fatalf("moved back: %v", got)
 	}
+
+	setFlows("first broker login", "proxcloud first login")
+	e.kc.mu.Lock()
+	e.kc.flowsDeny = true // unreadable, then a save: never back to the stock flow
+	e.kc.mu.Unlock()
+	e.configure(t, id, nil)
+	if err := e.svc.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := instance()["firstBrokerLoginFlowAlias"]; got != "proxcloud first login" {
+		t.Fatalf("moved back by a save with the flows unreadable: %v", got)
+	}
+	e.kc.mu.Lock()
+	e.kc.flowsDeny = false
+	e.kc.mu.Unlock()
 
 	setFlows("first broker login", "proxcloud first login")
 	e.configure(t, id, func(r *sso.PutRequest) { r.TrustEmail = false })

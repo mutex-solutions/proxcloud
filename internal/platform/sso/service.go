@@ -418,6 +418,9 @@ func (s *Service) push(ctx context.Context, p *Provider, secret string) (created
 	}
 	if found {
 		rep["internalId"] = existing["internalId"]
+		if existing["firstBrokerLoginFlowAlias"] == flowFirstLogin {
+			rep["firstBrokerLoginFlowAlias"] = flowFirstLogin // never back, also when the flows cannot be read
+		}
 		err = s.kc.UpdateIdP(ctx, p.Alias, rep)
 	} else {
 		err = s.kc.CreateIdP(ctx, rep)
@@ -441,8 +444,8 @@ func keycloakError(err error) error {
 // orgFirstLogin names the first-login flow of an organization's provider: the realm job's, which links an
 // existing account only after a sign-in to it (no mail link, no profile page, no automatic link), when the
 // realm has it. Keycloak refuses an instance that names a missing flow, so without it (realm job not run,
-// or the flows unreadable) the provider gets Keycloak's stock flow, said in the log and in the operator's
-// list of providers for everybody.
+// or the flows unreadable) a new provider gets Keycloak's stock flow, said in the log and in the operator's
+// list of providers for everybody; push keeps an instance already on the realm job's flow.
 func (s *Service) orgFirstLogin(ctx context.Context) string {
 	flows, err := s.kc.FlowAliases(ctx)
 	if err != nil || !flows[flowFirstLogin] {

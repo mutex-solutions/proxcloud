@@ -378,7 +378,7 @@ no profile page), and `proxcloud post login` asks for the account's one-time cod
 Organizations' providers get `proxcloud first login` too (`orgFirstLogin` in
 `service.go`): on every save, and in the reconcile for an instance made before the
 realm had it. Without the flow they get Keycloak's stock `first broker login`, logged;
-the reconcile never moves one back. Their Trust Email stays the organization's. It
+no save or reconcile moves one back, also when the flows cannot be read. Their Trust Email stays the organization's. It
 also keeps the address fixed (username editing off, **Update Email** disabled) and gives
 the service account `view-realm`, read only.
 

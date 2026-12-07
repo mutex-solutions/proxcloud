@@ -2,7 +2,8 @@
 
 **What changed**
 - Per-org SSO (component, C3): an organization's Keycloak instance names `proxcloud first login` when the realm has
-  it, on save and moved by the reconcile loop, else Keycloak's stock flow; never moved back.
+  it, on save and moved by the reconcile loop, else Keycloak's stock flow; never moved back, also
+  when the flows cannot be read.
 - Trust boundary "Tenant IdP to customer realm" in C2 and the SSO login sequence in C4: the flow an organization's
   first sign-in goes through.
 
