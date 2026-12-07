@@ -67,8 +67,10 @@ func TestAccountSignInMethodsFollowKeycloak(t *testing.T) {
 
 	mustInsert(t, db, "users", pgdoc.M{"_id": "user-1", "sub": "u1", "email": "a@b.c"})
 	seen := db.C("accountSignInMethods")
-	if err := seen.Ensure(ctx); err != nil {
-		t.Fatal(err)
+	for _, s := range []*pgdoc.Store{seen, db.C("auditEvent")} { // both written in one transaction, as cmd/api ensures them
+		if err := s.Ensure(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 	auditSvc := audit.NewService(audit.NewRepo(db), slog.Default())
 	h := account.NewHandler(user.NewRepo(db), auditSvc, db.C("client_api_keys"))
@@ -204,6 +206,42 @@ func TestAccountSignInMethodsFollowKeycloak(t *testing.T) {
 	if got = list(); got["gitlab/gl-1"].AttachedAt == nil || len(lines()) != 4 {
 		t.Fatalf("after a held read = %+v, %d lines", got, len(lines()))
 	}
+
+	// An audit line that cannot be written: the read fails and records nothing, so the link is not taken as known
+	// without its line; once the log accepts writes again, the next read writes the line.
+	var revBefore seenMethods
+	if _, err := seen.Get(ctx, "u1", &revBefore); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, `CREATE FUNCTION audit_test_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected audit failure'; END $$; CREATE TRIGGER audit_test_fail BEFORE INSERT ON "auditEvent" FOR EACH ROW EXECUTE FUNCTION audit_test_fail()`); err != nil {
+		t.Fatal(err)
+	}
+	setLinks(`[{"identityProvider":"google","userId":"g-1","userName":"a@b.c"},
+		{"identityProvider":"github","userId":"gh-7","userName":"octo"},
+		{"identityProvider":"gitlab","userId":"gl-1","userName":"octo"},
+		{"identityProvider":"bitbucket","userId":"bb-1","userName":"octo"}]`)
+	if w := serve(httptest.NewRequest(http.MethodGet, "/account/sign-in-methods", nil)); w.Code != http.StatusBadGateway {
+		t.Fatalf("read with the audit write failing = %d: %s", w.Code, w.Body)
+	}
+	var revAfter seenMethods
+	if _, err := seen.Get(ctx, "u1", &revAfter); err != nil {
+		t.Fatal(err)
+	}
+	if revAfter.Rev != revBefore.Rev || len(revAfter.Methods) != len(revBefore.Methods) {
+		t.Fatalf("row advanced without its audit line: before %+v, after %+v", revBefore, revAfter)
+	}
+	if _, err := db.Pool.Exec(ctx, `DROP TRIGGER audit_test_fail ON "auditEvent"; DROP FUNCTION audit_test_fail()`); err != nil {
+		t.Fatal(err)
+	}
+	if got = list(); got["bitbucket/bb-1"].AttachedAt == nil || len(lines()) != 5 {
+		t.Fatalf("after the audit log recovers = %+v, %d lines", got, len(lines()))
+	}
+}
+
+// seenMethods mirrors the account's row of accountSignInMethods.
+type seenMethods struct {
+	Methods []signInMethodRow `json:"methods"`
+	Rev     int               `json:"rev"`
 }
 
 // Without the customer realm's service account the route says so instead of answering an empty list.

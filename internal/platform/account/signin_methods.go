@@ -35,7 +35,9 @@ type seenMethods struct {
 }
 
 // SetKeycloak wires the read of the account's provider links; seen keeps the links last seen and must
-// exist (Ensure) before the first request, since it is written inside a transaction.
+// exist (Ensure) before the first request, since it is written inside a transaction. The audit lines are
+// written in that same transaction, so seen and the audit service must be on the same database, and the
+// auditEvent table must exist too (cmd/api ensures it at start).
 func (h *Handler) SetKeycloak(kc *sso.KCAdmin, seen *pgdoc.Store) { h.kc, h.seen = kc, seen }
 
 // listSignInMethods answers GET /account/sign-in-methods (enveloped).
@@ -103,22 +105,27 @@ func (h *Handler) signInMethods(ctx context.Context, u *user.User) ([]signInMeth
 		if stale || found && len(attached) == 0 && len(prev.Methods) == len(out) {
 			return nil
 		}
-		return h.seen.Upsert(ctx, u.Sub, seenMethods{Methods: out, Rev: prev.Rev + 1})
+		if err := h.seen.Upsert(ctx, u.Sub, seenMethods{Methods: out, Rev: prev.Rev + 1}); err != nil {
+			return err
+		}
+		// The audit lines join this transaction: if one cannot be written the row is not advanced either, so the
+		// next read sees the link as new again and writes its line then. A recorded link always has its line.
+		for _, m := range attached {
+			ev := audit.UserEvent(u.Sub, u.FullName())
+			ev.Action = audit.ActionCreate
+			ev.ResourceType = audit.ResourceSignInMethod
+			ev.ResourceID = m.Provider
+			ev.ResourceDisplayName = m.UserName
+			ev.ResourceMetadata = map[string]any{"provider": m.Provider, "userName": m.UserName}
+			ev.Outcome = audit.OutcomeSuccess
+			if err := h.audit.Log(ctx, ev); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
-	}
-	for _, m := range attached {
-		ev := audit.UserEvent(u.Sub, u.FullName())
-		ev.Action = audit.ActionCreate
-		ev.ResourceType = audit.ResourceSignInMethod
-		ev.ResourceID = m.Provider
-		ev.ResourceDisplayName = m.UserName
-		ev.ResourceMetadata = map[string]any{"provider": m.Provider, "userName": m.UserName}
-		ev.Outcome = audit.OutcomeSuccess
-		if err := h.audit.Log(ctx, ev); err != nil {
-			return nil, err
-		}
 	}
 	return out, nil
 }

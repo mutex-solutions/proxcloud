@@ -162,8 +162,9 @@ account (`proxcloud-idp-admin`, Admin API `federated-identity`); without that ac
 
 The API keeps the links it last saw per account (table `accountSignInMethods`). The first read only records them. A link
 that was not there at the previous read is answered with `attachedAt` and writes a `CREATE` `SIGN_IN_METHOD` line in the
-person's security log, once; the page shows a notice for such a link for 30 days. The read runs on the account page and
-at each sign-in to the console (`POST /api/v1/user`, posted once per Keycloak session), so the line of a link attached
+person's security log, once; the line is written in the same transaction as the record, so a link is never taken as
+known without its line (if the line cannot be written, the read fails and the next one tries again). The page shows a
+notice for such a link for 30 days. The read runs on the account page and at each sign-in to the console (`POST /api/v1/user`, posted once per Keycloak session), so the line of a link attached
 during a sign-in is written at that sign-in. A removed link is forgotten, and attached again it counts as new. The page
 only shows the methods: removing one is not offered yet.
 
