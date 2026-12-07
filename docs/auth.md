@@ -517,25 +517,31 @@ a toolset.
 
 That metadata document (served publicly, also at
 `/.well-known/oauth-protected-resource/mcp`, where a client that builds the URL
-from the resource's path asks) advertises the authorization servers a client
-should use:
+from the resource's path asks) advertises the one authorization server a client
+should use, the customer realm (none when `auth.main` is not set):
 
 ```json
 {
   "resource": "<api-base-url>/mcp",
-  "authorization_servers": ["<auth.main issuer>", "<auth.admin issuer>"],
+  "authorization_servers": ["<auth.main issuer>"],
   "bearer_methods_supported": ["header"]
 }
 ```
 
-Compliant MCP clients then run discovery + dynamic client registration + a PKCE
-localhost-redirect flow against the advertised Keycloak realm and return with a
-Bearer JWT. The chart creates no MCP client: dynamic registration must be allowed by
-the realm's client-registration policies, or an operator registers a public PKCE
-client with a localhost redirect URI. A client-realm token from such a client drives
-the client toolset. An admin-realm token from it does not drive the admin toolset:
-the admin routes still require `azp` = the admin console client (`adminContext`) and
-the Admin API `azp` = the admin-api client, so operators use an API key.
+Compliant MCP clients then run discovery and a PKCE loopback-redirect flow against
+that realm and return with a Bearer JWT. The realm job (chart `keycloakConfigCli`,
+the Docker Compose install, the development `docker-compose.yml`) creates the
+public client `proxcloud-mcp` there (`files/keycloak-sso.json`): PKCE S256
+required whatever `keycloakConfigCli.requirePkce` says, the standard flow only (no
+password grant, no implicit flow), redirect URIs `http://127.0.0.1/*` and
+`http://localhost/*` (Keycloak takes any port on these two, RFC 8252). The user
+gives that client id to the MCP client. A client that only registers itself needs
+the realm's client-registration policies to allow it; Keycloak's defaults refuse
+it. A client-realm token drives the client toolset. The admin realm is not
+advertised: an admin-realm token from an MCP client does not drive the admin
+toolset, because the admin routes still require `azp` = the admin console client
+(`adminContext`) and the Admin API `azp` = the admin-api client, so operators use
+an API key, and a client offered two realms takes the first.
 
 ### In-process tool dispatch
 

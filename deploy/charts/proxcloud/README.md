@@ -276,6 +276,9 @@ Issuers are never derived: tokens carry the URL the browser used, so set
 `keycloakConfigCli.enabled` runs a post-install/post-upgrade Job that creates the
 customer realm (registration and email-as-username on) and the PKCE clients with
 the right redirect URIs, and adds clients to an existing realm such as `master`.
+In the customer realm it also creates `proxcloud-mcp`, the public client MCP
+agents sign in with (PKCE always, redirects only to `http://127.0.0.1` and
+`http://localhost`, no password grant).
 It never deletes clients it does not manage. With `auth.sso.enabled` it also
 writes the customer realm's sign-in rules from `files/keycloak-sso.json` (the
 flows `proxcloud first login` and `proxcloud post login`, a fixed address,

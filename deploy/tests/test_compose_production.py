@@ -207,7 +207,7 @@ class GeneratedFromChartTests(unittest.TestCase):
         self.assertTrue(clients["bruteForceProtected"] and master["bruteForceProtected"])
         # No client takes the password grant: both consoles sign in through the redirect, and the
         # machine Admin API client has no flow at all. Scripts use an Admin API key (#593).
-        for client in ("proxcloud-ui", "proxcloud-admin", "proxcloud-admin-api"):
+        for client in ("proxcloud-ui", "proxcloud-admin", "proxcloud-admin-api", "proxcloud-mcp"):
             self.assertIs(by_id[client]["directAccessGrantsEnabled"], False, client)
         # A refresh token is good for one use. An access token is good for five minutes, and on the
         # operator realm `master` for Keycloak's own default there, one minute: never longer.
@@ -311,6 +311,54 @@ class SignInFlowTests(unittest.TestCase):
         job = render_templates(CHART_VALUES, ["templates/keycloak/config-cli.yaml"])["templates/keycloak/config-cli.yaml"]
         for name in managed:
             self.assertRegex(job, r"- name: %s\n\s+value: no-delete\n" % name)
+
+
+class MCPClientTests(unittest.TestCase):
+    """The ready public client of MCP agents in the customer realm: its sign-in works without the realm letting clients
+    register themselves (the default realm refuses that)."""
+
+    def mcp_clients(self, realm):
+        return [c for c in realm["clients"] if c["clientId"] == "proxcloud-mcp"]
+
+    def assert_public_pkce_loopback(self, client):
+        self.assertIs(client["enabled"], True)
+        self.assertIs(client["publicClient"], True)
+        self.assertIs(client["standardFlowEnabled"], True)
+        # No token without the browser sign-in: no password grant, no implicit flow, no service account.
+        for flow in ("directAccessGrantsEnabled", "implicitFlowEnabled", "serviceAccountsEnabled"):
+            self.assertIs(client[flow], False, flow)
+        self.assertEqual(client["attributes"]["pkce.code.challenge.method"], "S256")
+        # The code goes back only to the machine that started the sign-in: a loopback address with no port (Keycloak
+        # takes any port there, RFC 8252), never a host name an attacker could own.
+        self.assertTrue(client["redirectUris"])
+        for uri in client["redirectUris"]:
+            self.assertRegex(uri, r"^http://(127\.0\.0\.1|localhost)/")
+        self.assertNotIn("webOrigins", client)
+
+    def test_the_realm_file_and_the_compose_realm_carry_it(self):
+        sso = json.loads(SSO_FILE.read_text())
+        clients = json.loads((COMPOSE / "keycloak-config/clients.json").read_text())
+        for name, realm in (("keycloak-sso.json", sso), ("clients.json", clients)):
+            with self.subTest(realm=name):
+                [client] = self.mcp_clients(realm)
+                self.assert_public_pkce_loopback(client)
+                # The sign-in rules of organization SSO need the proxcloud-sso scope on its tokens.
+                self.assertEqual(client["defaultClientScopes"], sso["defaultDefaultClientScopes"])
+        # Operators use an Admin API key: the operator realm gets no MCP client.
+        master = json.loads((COMPOSE / "keycloak-config/master.json").read_text())
+        self.assertEqual(self.mcp_clients(master), [])
+
+    def test_every_chart_install_gets_it_with_pkce(self):
+        need_helm(self)
+        # Without SSO the realm has no proxcloud-sso scope: Keycloak's default scopes. A console on plain HTTP turns
+        # PKCE off for the consoles (no WebCrypto there); an agent is no browser and keeps it.
+        values = dict(CHART_VALUES, auth=dict(CHART_VALUES["auth"], sso={"enabled": False}),
+                      keycloakConfigCli=dict(CHART_VALUES["keycloakConfigCli"], requirePkce=False))
+        rendered = render_templates(values, ["templates/keycloak/config-cli.yaml"])["templates/keycloak/config-cli.yaml"]
+        [client] = self.mcp_clients(json.loads(configmap_value(rendered, "clients.json")))
+        self.assert_public_pkce_loopback(client)
+        self.assertNotIn("defaultClientScopes", client)
+        self.assertEqual(self.mcp_clients(json.loads(configmap_value(rendered, "master.json"))), [])
 
 
 THEME = CHART / "files/keycloak-theme/proxcloud"

@@ -8,8 +8,9 @@
 //     any Bearer JWT on this (public-listed) path and populates the
 //     RequestContext; we only map issuer → toolset. Clients realm → client
 //     tools, admin realm → admin tools. MCP clients obtain the token via the
-//     standard MCP OAuth flow: 401 → RFC 9728 resource metadata → Keycloak
-//     (discovery + dynamic client registration + PKCE localhost redirect).
+//     standard MCP OAuth flow: 401 → RFC 9728 resource metadata (the clients
+//     realm only) → Keycloak (discovery, the public client proxcloud-mcp or
+//     dynamic client registration, PKCE, loopback redirect).
 //   - Key — `Authorization: Bearer <pk>.<sk>`. A client personal access token
 //     (client_api_keys) is resolved by Enforce like a JWT of its user and gets the
 //     client toolset; otherwise the pair is checked against hmac_keys with a
@@ -117,15 +118,14 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Handle("/mcp/*", h.gate())
 }
 
-// resourceMetadata is the RFC 9728 document MCP clients use to discover the
-// authorization server (Keycloak clients realm) after a 401.
+// resourceMetadata is the RFC 9728 document MCP clients use to discover the authorization server after a 401. It names
+// one per audience that signs in: customers, in the customer realm (its public client proxcloud-mcp). Operators use an
+// Admin API key: the admin routes take an operator token only from the console clients, so a sign-in in their realm
+// reaches no tool, and a client that is offered both realms takes the first.
 func (h *Handler) resourceMetadata(w http.ResponseWriter, r *http.Request) {
 	servers := []string{}
 	if h.mainIssuer != "" {
 		servers = append(servers, h.mainIssuer)
-	}
-	if h.adminIssuer != "" && h.adminIssuer != h.mainIssuer {
-		servers = append(servers, h.adminIssuer)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
