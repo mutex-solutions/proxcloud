@@ -72,7 +72,8 @@ func TestMCPReach(t *testing.T) {
 			srv := fakeMCPEdge(t, tt.hold, tt.silent)
 			start := time.Now()
 			checks := mcpReach(context.Background(), srv.URL+"/", tt.bearer)
-			if took := time.Since(start); took > 3*mcpReachLimit {
+			// Below two limits: with /mcp silent, mcp-401 and mcp-stream one after another wait 2 x the limit.
+			if took := time.Since(start); took > 3*mcpReachLimit/2 {
 				t.Errorf("the check took %s: its requests must run side by side, each within %s", took, mcpReachLimit)
 			}
 			ids := []string{}
@@ -87,6 +88,10 @@ func TestMCPReach(t *testing.T) {
 				}
 				if c.Status != want {
 					t.Errorf("%s: %s (%s), want %s", id, c.Status, c.Message, want)
+				}
+				// A silent /mcp fails this row too: a proxy is named only on the condition that mcp-401 passes.
+				if id == "mcp-stream" && strings.Contains(c.Message, "proxy") && !strings.Contains(c.Message, "if mcp-401 passes") {
+					t.Errorf("mcp-stream blames a proxy without the mcp-401 condition: %s", c.Message)
 				}
 			}
 			wantIDs := []string{"resource-metadata", rootAS + "/realms/clients", rootAS,

@@ -223,8 +223,8 @@ func reachStream(ctx context.Context, base, bearer string) PVECheck {
 	switch {
 	case err != nil:
 		return PVECheck{ID: id, Status: checkFail, Message: "no first byte of the listen stream: " + noAnswer(err,
-			"a hop in front of the API holds text/event-stream answers (a proxy or CDN that buffers), and a client of "+
-				"protocol 2026-07-28 waits its own limit for the first event before it connects")}
+			"if mcp-401 passes, a hop in front of the API holds text/event-stream answers (a proxy or CDN that buffers), "+
+				"and a client of protocol 2026-07-28 waits its own limit for the first event before it connects")}
 	case res.StatusCode != http.StatusOK || !strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream"):
 		return PVECheck{ID: id, Status: checkFail, Message: fmt.Sprintf("the listen request answered %d %q, not an event stream", res.StatusCode, res.Header.Get("Content-Type"))}
 	}
