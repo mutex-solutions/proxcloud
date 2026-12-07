@@ -13,7 +13,8 @@
 #   --pr         also push the branch forward/vX.Y-<number> and open the draft pull request into main
 #   --body=FILE  with --pr: the text of FILE opens the pull request body; say there what was resolved by hand and why
 #   --check      only run the checks below on an existing merge commit (after a change by hand, or in a review),
-#                against origin/release/vX.Y as it is now; it changes nothing in the checkout
+#                against origin/main and origin/release/vX.Y as they are now (main's side the first parent, the
+#                release branch's the second); it fetches, and changes nothing in the checkout
 #
 # Run main's copy: start in a clean checkout of origin/main of this repository, with Go and Helm as
 # `go test ./internal/platformlife` needs them and the Python of the tests under .github/scripts/tests (PyYAML).
@@ -32,11 +33,25 @@ usage() {
   exit 2
 }
 
-# The checks of the merge commit $1 that takes the release branch $line (the caller's) at $2: each must print
-# nothing. The output is assigned first, so a command that fails stops the script.
+is_on() { git merge-base --is-ancestor "$1" "$2"; }
+
+# The checks of the merge commit $1 of main at $2 and the release branch $line (the caller's) at $3: each must print
+# nothing. The output is assigned first, so a command that fails stops the script. $2 and $3 are commits read once,
+# not names: the branches may move on while the merge is checked.
 checks() {
-  local m=$1 their=$2 out
+  local m=$1 ours=$2 their=$3 out
   empty() { test -z "$2" || stop "$1:"$'\n'"$2"; }
+  # The direction: main's side is the first parent, the release branch's the second, as the script merges; the checks
+  # below read the first parent as main. A first parent on main is not enough: once a forward merge has landed, the
+  # tip of the release branch is on main too, and a merge of main into the release branch (first parent the release
+  # branch, second main) would pass, even land as a fast-forward of main with the branch's release value. So the
+  # first parent must be on main and not on the release branch, and the second on the release branch. A release
+  # branch never takes main's commits (release-base-check), so the tip of main is on it only at the cut, before main's
+  # first own commit; then there is no release value of main to keep, and the check refuses.
+  ! git rev-parse --verify --quiet "$m^3" > /dev/null || stop "$m has more than two parents"
+  is_on "$m^1" "$ours" || stop "the first parent of $m is not on origin/main"
+  ! is_on "$m^1" "$their" || stop "the first parent of $m is on origin/$line: the merge goes the wrong way (main into $line)"
+  is_on "$m^2" "$their" || stop "the second parent of $m is not on origin/$line"
   out=$(git log --oneline "$m..$their")
   empty "the merge commit lacks commits of $line" "$out"
   out=$(git diff "$m^1" "$m" -- "$f")
@@ -54,16 +69,16 @@ main() {
   [[ $line =~ ^release/v[0-9]+\.[0-9]+$ ]] || usage
   if [ "$n" = --check ]; then
     [ $# -eq 3 ] || usage
-    local m their
+    local m ours their
     cd "$(git rev-parse --show-toplevel)"
     git fetch origin
     m=$(git rev-parse --verify --quiet "$3^{commit}") || stop "$3 is not a commit"
     git rev-parse --verify --quiet "$m^2" > /dev/null || stop "$m is not a merge commit"
-    # The checks read the first parent as main.
-    git merge-base --is-ancestor "$m^1" origin/main || stop "the first parent of $m is not on origin/main"
-    their=$(git rev-parse --verify --quiet "origin/$line^{commit}") || stop "origin/$line does not exist"
-    checks "$m" "$their"
-    echo "forward_merge: the checks of $m pass against origin/$line at $their"
+    # The two branches, read once after the fetch: every check judges these commits.
+    ours=$(git rev-parse --verify --quiet "refs/remotes/origin/main^{commit}") || stop "origin/main does not exist"
+    their=$(git rev-parse --verify --quiet "refs/remotes/origin/$line^{commit}") || stop "origin/$line does not exist"
+    checks "$m" "$ours" "$their"
+    echo "forward_merge: the checks of $m pass against origin/main at $ours and origin/$line at $their"
     return 0
   fi
   [[ $n =~ ^[1-9][0-9]*$ ]] || usage
@@ -87,11 +102,14 @@ main() {
   if [ -z "$resume" ]; then
     test -z "$(git status --porcelain)" || stop "this checkout has changes or untracked files: run it in a clean one"
     git fetch origin
-    git rev-parse --verify --quiet "origin/$line^{commit}" > /dev/null || stop "origin/$line does not exist"
-    if [ -z "$(git rev-list -1 "origin/main..origin/$line")" ]; then
+    git rev-parse --verify --quiet "refs/remotes/origin/$line^{commit}" > /dev/null || stop "origin/$line does not exist"
+    if [ -z "$(git rev-list -1 "refs/remotes/origin/main..refs/remotes/origin/$line")" ]; then
       echo "origin/main holds every commit of origin/$line: nothing to merge"
       return 0
     fi
+    # The checks after the commit refuse a first parent that is on the release branch (see checks): stop before.
+    ! is_on refs/remotes/origin/main "refs/remotes/origin/$line" ||
+      stop "origin/main is on origin/$line: main has no commit of its own since the cut (its next release value first)"
     # A pushed branch is never rewritten, so a new attempt takes a new name.
     local next=$n
     while git rev-parse --verify --quiet "refs/heads/forward/${line#release/}-$next" > /dev/null ||
@@ -100,8 +118,8 @@ main() {
     done
     test "$next" = "$n" ||
       stop "$branch exists here or on origin: a new attempt takes the next free number: forward_merge.sh $line $next"
-    git switch -c "$branch" --no-track origin/main
-    git merge --no-ff --no-commit "origin/$line" || true
+    git switch -c "$branch" --no-track refs/remotes/origin/main
+    git merge --no-ff --no-commit "refs/remotes/origin/$line" || true
   else
     test "$(git branch --show-current)" = "$branch" || stop "--continue runs on the branch $branch"
   fi
@@ -160,9 +178,10 @@ main() {
   fi
   git commit -m "chore(release): merge $line into main"
 
-  local m
+  local m ours
   m=$(git rev-parse HEAD)
-  checks "$m" "$their"
+  ours=$(git rev-parse --verify --quiet "refs/remotes/origin/main^{commit}") || stop "origin/main does not exist"
+  checks "$m" "$ours" "$their"
   echo "forward_merge: merge commit $m on $branch"
   echo "  parents: $(git rev-parse HEAD^1) (main), $their ($line)"
   echo "  review:  git show --remerge-diff $m   (all that was resolved by rule or by hand)"

@@ -882,8 +882,8 @@ class ForwardMergeTests(unittest.TestCase):
         self.assertIn("forward_merge.sh release/v0.14 --check %s" % merge, done.stdout)
         passed = self.check(merge)
         self.assertEqual(passed.returncode, 0, passed.stderr)
-        self.assertIn("the checks of %s pass against origin/release/v0.14 at %s"
-                      % (merge, self.origin("release/v0.14")), passed.stdout)
+        self.assertIn("the checks of %s pass against origin/main at %s and origin/release/v0.14 at %s"
+                      % (merge, main, self.origin("release/v0.14")), passed.stdout)
         self.assertEqual((git(self.root, "rev-parse", "HEAD"), git(self.root, "status", "--porcelain", "-uno")),
                          (merge, ""))
         # A change by hand after the commit (an amend of the local merge commit) that moved main's release value.
@@ -918,6 +918,90 @@ class ForwardMergeTests(unittest.TestCase):
             refused = self.check(merge)
             self.assertEqual(refused.returncode, 1, refused.stdout)
             self.assertIn("the first parent of %s is not on origin/main" % merge, refused.stderr)
+
+    def wrong_way(self, line, main):
+        """A merge of `main` into the release branch: first parent `line`, second `main`, the branch's tree kept."""
+        return git(self.root, "commit-tree", "-p", line, "-p", main, "-m", "merge main", line + "^{tree}")
+
+    def test_the_check_mode_requires_main_first_and_the_release_branch_second_after_a_landing(self):
+        before = self.wrong_way(self.origin("release/v0.14"), self.origin("main"))  # while the branch has commits
+        # The script's forward merge lands: the tip of the release branch is on main from now on.
+        self.assertEqual(self.forward().returncode, 0)
+        git(self.root, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+        git(self.root, "fetch", "--quiet", "origin")
+        line, main = self.origin("release/v0.14"), self.origin("main")
+        self.assertEqual(git(self.root, "merge-base", "--is-ancestor", line, main), "")
+        after = self.wrong_way(line, main)  # it would land as a fast-forward of main, with the branch's release value
+        self.assertEqual(git(self.root, "merge-base", "--is-ancestor", main, after), "")
+        for merge in (before, after):
+            refused = self.check(merge)
+            self.assertEqual(refused.returncode, 1, refused.stdout)
+            self.assertIn("the first parent of %s is on origin/release/v0.14: the merge goes the wrong way" % merge,
+                          refused.stderr)
+        # main first, but the second parent a commit of main only, not of the release branch.
+        git(self.seed, "fetch", "--quiet", str(self.tmp / "origin.git"), "main")
+        git(self.seed, "switch", "--quiet", "--detach", "FETCH_HEAD")
+        self.write(self.seed, "main-only.txt", "main\n")
+        side = git(self.seed, "rev-parse", "HEAD")
+        git(self.seed, "push", "--quiet", str(self.tmp / "origin.git"), "HEAD:refs/heads/side")
+        git(self.root, "fetch", "--quiet", "origin")
+        second = git(self.root, "commit-tree", "-p", main, "-p", side, "-m", "merge side", main + "^{tree}")
+        refused = self.check(second)
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertIn("the second parent of %s is not on origin/release/v0.14" % second, refused.stderr)
+        # Three parents are refused, whatever their order.
+        octopus = git(self.root, "commit-tree", "-p", main, "-p", line, "-p", side, "-m", "octopus", main + "^{tree}")
+        self.assertIn("%s has more than two parents" % octopus, self.check(octopus).stderr)
+        # The intended order still passes on the next forward merge, made after the landing.
+        self.push("release/v0.14", "0.14.1-dev", api="1.0.2")
+        git(self.root, "switch", "--quiet", "--detach", "origin/main")
+        done = self.forward(number="4")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        merge = git(self.root, "rev-parse", "HEAD")
+        self.assertEqual(git(self.root, "log", "-1", "--format=%P", merge),
+                         "%s %s" % (self.origin("main"), self.origin("release/v0.14")))
+        passed = self.check(merge)
+        self.assertEqual(passed.returncode, 0, passed.stderr)
+        self.assertIn("against origin/main at %s and origin/release/v0.14 at %s"
+                      % (self.origin("main"), self.origin("release/v0.14")), passed.stdout)
+        # The same two parents the other way round are refused (the new tip of the branch is not on main yet).
+        reversed_ = git(self.root, "commit-tree", "-p", self.origin("release/v0.14"), "-p", self.origin("main"),
+                        "-m", "reversed", merge + "^{tree}")
+        refused = self.check(reversed_)
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertIn("the first parent of %s is not on origin/main" % reversed_, refused.stderr)
+
+    def test_the_check_mode_reads_the_remote_branches_not_names_that_shadow_them(self):
+        line, main = self.origin("release/v0.14"), self.origin("main")
+        merge = self.wrong_way(line, main)
+        # A tag and a local branch whose names make the wrong way look right if `origin/...` were resolved loosely:
+        # Git reads refs/tags/<name> and refs/heads/<name> before refs/remotes/<name>.
+        git(self.root, "tag", "origin/main", line)
+        git(self.root, "branch", "origin/release/v0.14", main)
+        refused = self.check(merge)
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertIn("the first parent of %s is not on origin/main" % merge, refused.stderr)
+        # The script's own merge still passes, judged against the remote branches.
+        git(self.root, "tag", "-d", "origin/main")
+        git(self.root, "branch", "-D", "origin/release/v0.14")
+        self.assertEqual(self.forward().returncode, 0)
+        git(self.root, "tag", "origin/main", line)
+        git(self.root, "branch", "origin/release/v0.14", main)
+        passed = self.check("HEAD")
+        self.assertEqual(passed.returncode, 0, passed.stderr)
+        self.assertIn("against origin/main at %s and origin/release/v0.14 at %s" % (main, line), passed.stdout)
+
+    def test_it_stops_before_the_merge_while_main_has_no_commit_of_its_own_since_the_cut(self):
+        cut = git(self.root, "merge-base", "origin/main", "origin/release/v0.14")
+        git(self.tmp / "origin.git", "update-ref", "refs/heads/main", cut)  # main as on the day of the cut
+        git(self.root, "fetch", "--quiet", "origin")
+        git(self.root, "switch", "--quiet", "--detach", "origin/main")
+        stopped = self.forward()
+        self.assertEqual(stopped.returncode, 1)
+        self.assertIn("origin/main is on origin/release/v0.14: main has no commit of its own since the cut",
+                      stopped.stderr)
+        self.assertEqual((git(self.root, "rev-parse", "HEAD"), git(self.root, "branch", "--list", "forward/*")),
+                         (cut, ""))
 
     def test_a_closing_word_before_an_issue_number_in_a_message_main_would_take_stops(self):
         git(self.seed, "switch", "--quiet", "release/v0.14")
