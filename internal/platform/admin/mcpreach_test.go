@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -16,10 +17,16 @@ import (
 // listen stream and never flushes it, as a hop that buffers holds it; silent is a path that never answers ("*": every
 // path but the resource metadata).
 func fakeMCPEdge(t *testing.T, hold bool, silent string) *httptest.Server {
+	return fakeMCPEdgeBut(t, hold, silent, nil)
+}
+
+// fakeMCPEdgeBut is fakeMCPEdge where but answers first: it returns false for a request it leaves to the fake.
+func fakeMCPEdgeBut(t *testing.T, hold bool, silent string, but func(w http.ResponseWriter, r *http.Request, base string) bool) *httptest.Server {
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body) // the server sees the client leave only once it has read the body
 		switch {
+		case but != nil && but(w, r, srv.URL):
 		case r.URL.Path == silent, silent == "*" && r.URL.Path != "/.well-known/oauth-protected-resource":
 			<-r.Context().Done()
 		case r.URL.Path == "/.well-known/oauth-protected-resource":
@@ -121,5 +128,143 @@ func TestIdPMetadataURLsAtTheRoot(t *testing.T) {
 	want := []string{"https://id.example.com/.well-known/oauth-authorization-server", "https://id.example.com/.well-known/openid-configuration"}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// TestMCPReachAnswers: what each row says of an answer that is not the expected one. Every row a case does not name
+// is ok, and the rows are exactly the ones of wantIDs when it is set. No case waits for the limit.
+func TestMCPReachAnswers(t *testing.T) {
+	defer func(s time.Duration) { mcpReachSlow = s }(mcpReachSlow)
+
+	var elsewhere atomic.Int32 // requests that followed a redirect
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { elsewhere.Add(1) }))
+	t.Cleanup(other.Close)
+
+	const metaPath, rootAS = "/.well-known/oauth-protected-resource", "/.well-known/oauth-authorization-server"
+	mcp := func(answer func(w http.ResponseWriter, r *http.Request)) func(http.ResponseWriter, *http.Request, string) bool {
+		return func(w http.ResponseWriter, r *http.Request, _ string) bool {
+			if r.URL.Path != "/mcp" {
+				return false
+			}
+			answer(w, r)
+			return true
+		}
+	}
+	listen := func(answer func(w http.ResponseWriter)) func(http.ResponseWriter, *http.Request, string) bool {
+		return func(w http.ResponseWriter, r *http.Request, _ string) bool {
+			if r.URL.Path != "/mcp" || r.Header.Get("Authorization") == "" {
+				return false
+			}
+			answer(w)
+			return true
+		}
+	}
+	meta := func(answer func(w http.ResponseWriter, base string)) func(http.ResponseWriter, *http.Request, string) bool {
+		return func(w http.ResponseWriter, r *http.Request, base string) bool {
+			if r.URL.Path != metaPath {
+				return false
+			}
+			answer(w, base)
+			return true
+		}
+	}
+	realm := func(name string) []string {
+		return []string{rootAS + "/realms/" + name, "/.well-known/openid-configuration/realms/" + name, "/realms/" + name + "/.well-known/openid-configuration"}
+	}
+	onlyMCP := []string{"resource-metadata", "mcp-401", "mcp-stream"}
+
+	for _, tt := range []struct {
+		name    string
+		but     func(http.ResponseWriter, *http.Request, string) bool
+		slow    time.Duration
+		want    map[string]string // id: status; every other row is ok
+		wantIDs []string
+		notSaid map[string]string // id: a word its message must not have
+	}{
+		{name: "401 without the pointer", want: map[string]string{"mcp-401": checkWarn},
+			but: func(w http.ResponseWriter, r *http.Request, _ string) bool {
+				if r.URL.Path != "/mcp" || r.Header.Get("Authorization") != "" {
+					return false
+				}
+				w.WriteHeader(http.StatusUnauthorized)
+				return true
+			}},
+		{name: "/mcp is not the API's", want: map[string]string{"mcp-401": checkFail, "mcp-stream": checkFail},
+			notSaid: map[string]string{"mcp-stream": "proxy"},
+			but:     mcp(func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })},
+		{name: "the listen request gets one JSON answer", want: map[string]string{"mcp-stream": checkFail},
+			notSaid: map[string]string{"mcp-stream": "proxy"},
+			but: listen(func(w http.ResponseWriter) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
+			})},
+		{name: "the listen stream ends without a byte", want: map[string]string{"mcp-stream": checkFail},
+			notSaid: map[string]string{"mcp-stream": "proxy"},
+			but:     listen(func(w http.ResponseWriter) { w.Header().Set("Content-Type", "text/event-stream") })},
+		{name: "/mcp redirects elsewhere", want: map[string]string{"mcp-401": checkFail, "mcp-stream": checkFail},
+			but: mcp(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, other.URL+"/mcp", http.StatusTemporaryRedirect)
+			})},
+		{name: "every answer is slow", slow: 50 * time.Millisecond,
+			want: map[string]string{"resource-metadata": checkWarn, rootAS + "/realms/clients": checkWarn, rootAS: checkWarn,
+				"/.well-known/openid-configuration/realms/clients": checkWarn, "/realms/clients/.well-known/openid-configuration": checkWarn,
+				"mcp-401": checkWarn, "mcp-stream": checkWarn},
+			but: func(http.ResponseWriter, *http.Request, string) bool {
+				time.Sleep(150 * time.Millisecond)
+				return false
+			}},
+		{name: "the metadata is not found", want: map[string]string{"resource-metadata": checkFail}, wantIDs: onlyMCP,
+			but: meta(func(w http.ResponseWriter, base string) {
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprintf(w, `{"authorization_servers":[%q]}`, base+"/realms/clients")
+			})},
+		{name: "the metadata is not JSON", want: map[string]string{"resource-metadata": checkFail}, wantIDs: onlyMCP,
+			but: meta(func(w http.ResponseWriter, _ string) { _, _ = io.WriteString(w, "<html>") })},
+		{name: "the metadata names no http identity provider", want: map[string]string{"resource-metadata": checkFail}, wantIDs: onlyMCP,
+			but: meta(func(w http.ResponseWriter, _ string) {
+				_, _ = io.WriteString(w, `{"authorization_servers":["ftp://id.example.com/realms/a","mailto:a@example.com","/realms/a","http:///realms/a",":"]}`)
+			})},
+		// Five realms on one host after one that is no URL of a provider: four are asked, and their one root URL once.
+		{name: "five identity providers on one host",
+			wantIDs: slices.Concat([]string{"resource-metadata"}, realm("a")[:1], []string{rootAS}, realm("a")[1:],
+				realm("b"), realm("c"), realm("d"), []string{"mcp-401", "mcp-stream"}),
+			but: meta(func(w http.ResponseWriter, base string) {
+				fmt.Fprintf(w, `{"authorization_servers":["ftp://id.example.com/realms/x",%q,%q,%q,%q,%q]}`,
+					base+"/realms/a", base+"/realms/b", base+"/realms/c", base+"/realms/d", base+"/realms/e")
+			})},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mcpReachSlow = time.Second
+			if tt.slow != 0 {
+				mcpReachSlow = tt.slow
+			}
+			srv := fakeMCPEdgeBut(t, false, "", tt.but)
+			ids := []string{}
+			for _, c := range mcpReach(context.Background(), srv.URL, "operator-token") {
+				id := strings.TrimPrefix(c.ID, srv.URL)
+				ids = append(ids, id)
+				want := checkOK
+				if s, ok := tt.want[id]; ok {
+					want = s
+				}
+				if c.Status != want {
+					t.Errorf("%s: %s (%s), want %s", id, c.Status, c.Message, want)
+				}
+				if word := tt.notSaid[id]; word != "" && strings.Contains(c.Message, word) {
+					t.Errorf("%s names a %s: %s", id, word, c.Message)
+				}
+			}
+			if tt.wantIDs != nil && !slices.Equal(ids, tt.wantIDs) {
+				t.Errorf("rows %q, want %q", ids, tt.wantIDs)
+			}
+			for id := range tt.want {
+				if !slices.Contains(ids, id) {
+					t.Errorf("no row %s in %q", id, ids)
+				}
+			}
+			if n := elsewhere.Load(); n != 0 {
+				t.Errorf("%d requests followed a redirect: the caller's token must go to the API's own URL only", n)
+			}
+		})
 	}
 }

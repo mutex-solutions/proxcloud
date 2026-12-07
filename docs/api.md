@@ -1784,10 +1784,11 @@ client tries; any answer passes, silence fails), `mcp-401` (`POST /mcp` without 
 credential answers `401` with the `resource_metadata` pointer) and `mcp-stream`
 (the time to the first byte of a `subscriptions/listen` stream, opened with the
 caller's own bearer token, which goes only to that URL; a hop that buffers the
-stream fails it). Each request waits at most 5 s; an answer slower than 1 s is a
+stream, or ends it before a byte, fails it). Each request waits at most 5 s; an answer slower than 1 s is a
 warning. A caller without a bearer token (a signed request) gets `mcp-stream` as
-a warning, not measured. It runs from the API's network, not from the agent's
-machine (`TestMCPReach`).
+a warning, not measured. No redirect is followed, and no key is tried. It runs
+from the API's network, not from the agent's machine (`TestMCPReach`,
+`TestMCPReachAnswers`, `TestMCPReachThroughTheAppRouter`).
 
 The tools `delete_server`, `delete_volume`, `delete_kubernetes_cluster`,
 `delete_database`, `delete_dns_zone` and `delete_sandbox` send `?type=` with their

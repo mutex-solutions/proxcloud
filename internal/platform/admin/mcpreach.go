@@ -31,8 +31,9 @@ const mcpReachPerm = "admin:hmac_key:manage"
 // mcpReachLimit bounds each request: the stdio bridge measured gives each discovery URL 5 s. Tests shorten it.
 var mcpReachLimit = 5 * time.Second
 
-// mcpReachSlow: the server's own part of an answer is milliseconds, so a slower one is a hop worth a look.
-const mcpReachSlow = time.Second
+// mcpReachSlow: the server's own part of an answer is milliseconds, so a slower one is a hop worth a look. Tests
+// shorten it.
+var mcpReachSlow = time.Second
 
 // mcpReachClient follows no redirect: a redirect is the answer a client gets, and the caller's token goes only to the
 // API's own URL.
@@ -171,7 +172,8 @@ func idpMetadataURLs(issuer string) []string {
 	})
 }
 
-// reachIdP: any answer is fine (one of the forms is a 404 on most providers); silence is what a client waits on.
+// reachIdP: any answer is fine (a provider serves some of the forms and answers 404 on the rest); silence is
+// what a client waits on.
 func reachIdP(ctx context.Context, u string) PVECheck {
 	req, _ := http.NewRequest(http.MethodGet, u, nil)
 	res, _, took, err := reachDo(ctx, req)
@@ -195,7 +197,7 @@ func reachUnauthorized(ctx context.Context, base string) PVECheck {
 	case res.StatusCode != http.StatusUnauthorized:
 		return PVECheck{ID: id, Status: checkFail, Message: fmt.Sprintf("%s/mcp answered %d, not 401: the URL does not reach the API's /mcp", base, res.StatusCode)}
 	case !strings.Contains(res.Header.Get("WWW-Authenticate"), "resource_metadata="):
-		return PVECheck{ID: id, Status: checkWarn, Message: "401 in " + ms(took) + ", without the resource_metadata pointer: a hop drops the header, and clients that sign in cannot find the identity provider"}
+		return PVECheck{ID: id, Status: checkWarn, Message: "401 in " + ms(took) + ", without the resource_metadata pointer: a hop drops the WWW-Authenticate header or answers 401 in the API's place, and clients that sign in cannot find the identity provider"}
 	}
 	c := timed(took, "401 in "+ms(took))
 	c.ID = id
@@ -219,7 +221,7 @@ func reachStream(ctx context.Context, base, bearer string) PVECheck {
 	req.Header.Set("Mcp-Protocol-Version", "2026-07-28")
 	req.Header.Set("Mcp-Method", "subscriptions/listen")
 	req.Header.Set("Authorization", "Bearer "+bearer)
-	res, _, took, err := reachDo(ctx, req)
+	res, first, took, err := reachDo(ctx, req)
 	switch {
 	case err != nil:
 		return PVECheck{ID: id, Status: checkFail, Message: "no first byte of the listen stream: " + noAnswer(err,
@@ -227,6 +229,8 @@ func reachStream(ctx context.Context, base, bearer string) PVECheck {
 				"and a client of protocol 2026-07-28 waits its own limit for the first event before it connects")}
 	case res.StatusCode != http.StatusOK || !strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream"):
 		return PVECheck{ID: id, Status: checkFail, Message: fmt.Sprintf("the listen request answered %d %q, not an event stream", res.StatusCode, res.Header.Get("Content-Type"))}
+	case len(first) == 0:
+		return PVECheck{ID: id, Status: checkFail, Message: "the listen stream ended in " + ms(took) + " without a byte: the server keeps it open, so something in front of the API ends it"}
 	}
 	c := timed(took, "first byte of the listen stream in "+ms(took))
 	c.ID = id
