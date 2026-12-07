@@ -1,6 +1,6 @@
 ### Upgrade notes
 
-- **Organization providers move to the realm's first-login flow `proxcloud first login`** (#PRNUM). With
+- **Organization providers move to the realm's first-login flow `proxcloud first login`** (#787). With
   `auth.sso.enabled`, an organization's provider gets the flow when the organization saves it, and the API's 5-minute
   reconcile moves every older one, once the realm has the flow (the realm job of v0.15.0). Until then they keep
   Keycloak's stock `first broker login`, the API logs it and **System, Sign-in providers** shows the missing flow. The
@@ -8,7 +8,7 @@
 
 ### Security
 
-- **An organization's first sign-in no longer goes through Keycloak's stock first-login flow** (#PRNUM,
+- **An organization's first sign-in no longer goes through Keycloak's stock first-login flow** (#787,
   `internal/platform/sso/service.go`). That flow has a profile page and, once the realm has a mail server, links an
   existing account by a mail link: a person who squatted an employee's address would get the employee's organization
   identity on their account. The product's flow links an existing account only after a sign-in to it, sends no mail

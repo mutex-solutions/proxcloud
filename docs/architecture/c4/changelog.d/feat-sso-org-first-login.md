@@ -1,4 +1,4 @@
-## 2026-12-07: PR #PRNUM organization providers on the product's first-login flow
+## 2026-12-07: PR #787 organization providers on the product's first-login flow
 
 **What changed**
 - Per-org SSO (component, C3): an organization's Keycloak instance names `proxcloud first login` when the realm has
