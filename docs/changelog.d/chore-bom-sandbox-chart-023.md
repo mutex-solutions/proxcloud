@@ -15,5 +15,6 @@
     of `sandbox-system`, no other rule) and its RoleBinding to the portal's identity; every other object of the chart
     is unchanged, so no pod restarts and no sandbox ends. With `separate` both versions render the same objects
     (`TestSandboxChartMoveFromTheReleaseAddsOnlyThePrepullRead`, on the two charts as published).
-  - **After it.** Nothing to do: with `imageAdoption` `on` the job `sandboxTemplateAdopt` reads the prepull pods at
-    its next run, within five minutes, and the templates follow the images the release pins.
+  - **After it.** With the scheduler enabled and `imageAdoption` set to `on`, `sandboxTemplateAdopt` can read
+    prepull pods again. The job checks every five minutes and adopts a new image only after the prepull pods on
+    every Ready node have pulled it. The schedule is not a deadline for image pulls or adoption.
