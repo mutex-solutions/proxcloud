@@ -9,4 +9,6 @@
   proxy or CDN that buffers the stream holds that byte, and a client of protocol 2026-07-28 waits its own limit). One
   row per request; each waits at most 5 s, a slower answer than 1 s is a warning. The stream is opened with the
   caller's own bearer token, sent only to that URL. It runs from the API's network, not from the agent's machine.
-  `TestMCPReach` runs it against a fake that holds the stream and one that does not. Not verified on a lab.
+  `TestMCPReach` runs it against a fake that holds the stream and one that does not, `TestMCPReachAnswers` against
+  answers that are not the expected ones, `TestMCPReachThroughTheAppRouter` on the real router with signed tokens. Not
+  verified on a lab.
