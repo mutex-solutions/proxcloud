@@ -1,4 +1,4 @@
-## 2026-12-07: functions: outbound rules per function
+## 2026-12-07: PR #779 functions: outbound rules per function
 
 **What changed**
 - Functions, cluster side: the function's egress policy is rendered from its outbound rules (`Snapshot.Network`,

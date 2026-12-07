@@ -1,6 +1,6 @@
 ### Added
 
-- **Functions: outbound rules per function** (`internal/platform/project/cloud_function{,_egress,_deploy}.go`,
+- **Functions: outbound rules per function** (#779, `internal/platform/project/cloud_function{,_egress,_deploy}.go`,
   `internal/cloud/function`, `internal/cloud/sandbox/network.go`, `internal/platform/mcp/tools_client.go`). A
   function takes `network {allowInternet, allowOut, denyOut}`, the rules and checks of a sandbox, as its own egress
   policy; the rules are part of its deployment, so a change is a new deployment and a rollback brings them back.
