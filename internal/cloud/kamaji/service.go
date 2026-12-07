@@ -16,6 +16,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // K8sAPI is the management-cluster surface Service consumes — implemented by *kamajik8s.Client,
@@ -58,6 +59,52 @@ type Service struct {
 	finalizeGrace time.Duration
 	onClusterGone func(ctx context.Context, computeServiceID, projectID, clusterID string) error
 	onClusterLive func(ctx context.Context, computeServiceID, projectID, clusterID string) error
+	// AppLock serializes the changes of one cluster's Application across API replicas (ShedLock.Hold), see lockApp.
+	// Nil = no lock: tools and tests.
+	AppLock func(ctx context.Context, name string, lease, wait time.Duration) (release func(), acquired bool, err error)
+}
+
+const (
+	// appLockLease is the lease of a cluster's Application lock; its holder extends it while it works.
+	appLockLease = 30 * time.Second
+	// appLockWait is how long a change waits for another change of the same cluster.
+	appLockWait = 30 * time.Second
+)
+
+// lockApp takes the lock of one cluster's Application: the read of the Application, what is decided from it, and the
+// write or the deletes that follow are one step. Without it two changes that cross each write back what they read,
+// and the later one undoes the other; and the later pass of the prune deletes a MachineDeployment that an edit between
+// its read and its delete renders again. wait 0 does not wait for a lock that is held. Under a context of HoldApp for
+// the same cluster it takes nothing: the lock is held already.
+func (s *Service) lockApp(ctx context.Context, clusterID string, wait time.Duration) (release func(), acquired bool, err error) {
+	name := "k8s-app-" + s.serviceID + "-" + clusterID
+	if s.AppLock == nil || ctx.Value(heldApp{}) == name {
+		return func() {}, true, nil
+	}
+	return s.AppLock(ctx, name, appLockLease, wait)
+}
+
+// heldApp is the context key of the cluster lock HoldApp holds (its name).
+type heldApp struct{}
+
+// HoldApp takes the cluster's lock as a change does (waits appLockWait, then 409) and returns a context under which
+// PatchClusterApp and the prune of that cluster do not take it again. For an action that writes before its change of
+// the Application (a credential, a Secret, registry rows): taken before the first write, a busy cluster refuses the
+// action with nothing written.
+func (s *Service) HoldApp(ctx context.Context, clusterID string) (context.Context, func(), error) {
+	release, acquired, err := s.lockApp(ctx, clusterID, appLockWait)
+	if err != nil {
+		return ctx, nil, err
+	}
+	if !acquired {
+		return ctx, nil, errAppBusy()
+	}
+	return context.WithValue(ctx, heldApp{}, "k8s-app-"+s.serviceID+"-"+clusterID), release, nil
+}
+
+// errAppBusy is the answer of a change that waited appLockWait for another change of the same cluster.
+func errAppBusy() error {
+	return httpx.NewError(http.StatusConflict, http.StatusConflict, "Another change of this cluster is running. Try again in a moment.")
 }
 
 // OnClusterLive registers what the sweep runs on every live cluster it passes: bringing a cluster made by an older
@@ -585,8 +632,14 @@ func adminKubeconfigSecret(tcp map[string]any, clusterID string) string {
 }
 
 // PatchClusterApp mutates the cluster's Application (read → guard ownership → mutate → full
-// re-apply). The one reconcile path every post-create change goes through (plan §9).
+// re-apply). The one reconcile path every post-create change goes through (plan §9). The read and the write are under
+// the cluster's lock (lockApp): a change that finds another one running waits for it, and answers 409 after appLockWait.
 func (s *Service) PatchClusterApp(ctx context.Context, clusterID string, mutate func(app map[string]any) error) error {
+	ctx, release, err := s.HoldApp(ctx, clusterID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, clusterID)
 	if err != nil {
 		return err
@@ -712,6 +765,29 @@ func (s *Service) UnreadyReplicas(ctx context.Context, projectID, clusterID stri
 	return out, nil
 }
 
+// MachineDeployment is one node group object of a cluster as the API server has it now: <cluster>-<group>-<node>.
+type MachineDeployment struct {
+	Name, NodeGroup string
+	Deleting        bool
+}
+
+// MachineDeployments lists the node group objects of a cluster: those that carry its name and a node group label.
+func (s *Service) MachineDeployments(ctx context.Context, projectID, clusterID string) ([]MachineDeployment, error) {
+	mds, err := s.api.ListMachineDeployments(ctx, NamespaceFor(projectID), labelClusterName+"="+clusterID)
+	if err != nil {
+		return nil, err
+	}
+	var out []MachineDeployment
+	for _, md := range mds {
+		o := MachineDeployment{Name: digStr(md, "metadata", "name"), NodeGroup: digStr(md, "metadata", "labels", labelNodeGroup),
+			Deleting: dig(md, "metadata", "deletionTimestamp") != nil}
+		if o.Name != "" && o.NodeGroup != "" && digStr(md, "metadata", "labels", labelClusterName) == clusterID {
+			out = append(out, o)
+		}
+	}
+	return out, nil
+}
+
 // PruneMachineDeployments deletes the MachineDeployments of a cluster that its values no longer render, and returns
 // their names. Cluster API puts an owner reference (the Cluster) on every MachineDeployment, and ArgoCD does not prune
 // an owned object that left the manifests: a node group taken out of the values kept its workers until the cluster
@@ -737,10 +813,24 @@ func (s *Service) PruneMachineDeployments(ctx context.Context, projectID, cluste
 // pruneMachineDeployments is PruneMachineDeployments; replacedOnly leaves the objects of a group that left the values
 // to the node group edits and upgrades, as before (the later pass, pruneReplaced).
 func (s *Service) pruneMachineDeployments(ctx context.Context, projectID, clusterID string, replacedOnly bool) ([]string, error) {
+	// Under the cluster's lock, so no change of the values falls between their read and the deletes. The later pass
+	// does not wait for a change that runs: the next pass tries again.
+	wait := appLockWait
+	if replacedOnly {
+		wait = 0
+	}
+	release, acquired, err := s.lockApp(ctx, clusterID, wait)
+	if err != nil || (!acquired && replacedOnly) {
+		return nil, err
+	}
+	if !acquired {
+		return nil, errAppBusy()
+	}
+	defer release()
 	ns := NamespaceFor(projectID)
-	// The objects are read before the values. A pass that is not a change of the cluster (pruneReplaced) can cross
-	// one: with the values read first, an object the sync controller made for newer values in between is not in the
-	// old ones, and would be deleted. Read in this order, the values are never older than the objects.
+	// The objects are read before the values: with the values read first, an object the sync controller made for
+	// newer values in between is not in the old ones, and would be deleted. Read in this order, the values are never
+	// older than the objects.
 	mds, err := s.api.ListMachineDeployments(ctx, ns, labelClusterName+"="+clusterID)
 	if err != nil {
 		return nil, err
@@ -827,8 +917,9 @@ func dueMachineDeployments(clusterID string, values map[string]any, mds []map[st
 // read of a project's clusters (ClusterSyncProvider.List), with no request of the tenant: it deletes the
 // MachineDeployments of a kept node group that the values no longer render, once the group's workers on its other
 // nodes are ready. Without it they would stay, and be billed, until the cluster's next node group edit or upgrade.
-// app and mds are the pass's own reads and only say whether there is something to do; the delete reads again. Best
-// effort: what fails is logged and tried again by the next pass.
+// app and mds are the pass's own reads and only say whether there is something to do; the delete reads again, under
+// the cluster's lock, and leaves the cluster to the next pass while a change of it runs. Best effort: what fails is
+// logged and tried again by the next pass.
 func (s *Service) pruneReplaced(ctx context.Context, projectID, clusterID string, app map[string]any, mds []map[string]any) {
 	values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
 	if len(dueMachineDeployments(clusterID, values, mds, true)) == 0 {

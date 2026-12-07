@@ -179,7 +179,7 @@ func TestSSORealmLevelSessionJoinsNothing(t *testing.T) {
 		if code := e.svc.Guard(ctx, rc); code != "" {
 			t.Fatalf("guard refused %s through %q: %s", rc.Email, rc.IdP, code)
 		}
-		req := httptest.NewRequest(http.MethodPost, "/user", strings.NewReader("id_token=x"))
+		req := httptest.NewRequest(http.MethodPost, "/user", strings.NewReader("init=1"))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req.WithContext(httpx.WithRC(req.Context(), rc)))

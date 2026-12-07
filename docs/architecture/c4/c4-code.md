@@ -531,7 +531,8 @@ The range uses whole IPv4 addresses and never crosses its subnet or includes net
 An interior gateway remains inside the span but is never allocated. The network-create API still
 accepts `/29` or larger; accepting backend `/30` static hosts does not widen that API. DHCP ranges
 are separate and retain their minimum 16-address subnet. On a DHCP zone the set is the subnet plus `0.0.0.0`,
-because `proxmox-firewall` checks ipfilter before `dhcp=1` and would drop DISCOVER.
+because `proxmox-firewall` checks ipfilter before `dhcp=1` and would drop DISCOVER. A load balancer's appliance
+gets neither: `SecureVM` reads its tag and writes `dhcp=0` and no `0.0.0.0`.
 
 ```mermaid
 flowchart LR
@@ -637,7 +638,7 @@ Invariants:
 |---|---|---|
 | `Service.CreateServer` | `internal/cloud/pve/write.go:68` | Clone, configure, resize, firewall, start |
 | `nicFirewallParams`, `extraNICKeys` | `internal/cloud/pve/firewallsvc.go:193`, `:211` | `firewall=1` on every NIC; drop every cloned NIC beyond `net0` and its `ipconfigN` |
-| `vmFirewallOptions` | `firewallsvc.go` | `enable=1 ipfilter=1 macfilter=1 dhcp=1 policy_in=DROP`; no `policy_out`, so a NIC change keeps the server's outbound policy |
+| `vmFirewallOptions`, `applianceFirewallOptions` | `firewallsvc.go` | `enable=1 ipfilter=1 macfilter=1 dhcp=1 policy_in=DROP`; a load balancer's appliance (tag `pc-lb-<id>`, fixed addresses on both NICs) gets `dhcp=0`; no `policy_out`, so a NIC change keeps the server's outbound policy |
 | `DenyEgress`, `AllowEgress`, `EgressResolvers`, `ReadEgress`, `EgressTarget` | `internal/cloud/pve/egress.go` | The outbound filter: `proxcloud:egress` rules (UDP and TCP 53 to the server's resolver) then `policy_out=DROP`; back: `ACCEPT` then the rules go. Only these and `CreateServer` write `policy_out` |
 | `pveSetEgressPolicy`, `ReconcileServerEgress`, `stampServerEgress` | `internal/platform/project/cloud_egress_pve.go` | `SET_EGRESS_POLICY`, the record (`server_egress_policies`), the sync's per-server check and repair, the row's `egressPolicy` / `egressEnforced` |
 | `Service.SecureVM` | `firewallsvc.go:257` | `ipfilter-netN` = the vnet's subnets for each NIC on a tenant vnet, then the VM firewall options |
@@ -808,8 +809,9 @@ The cold path permits at most 120 s across readiness/cache work/final access rea
 context and the server-generated saved `shutdownTime` minus 5 s. The original expiry is captured before live data can
 replace the cache payload. Checks after slow reads/cache/access prevent a late RUNNING response or shifted live end
 from yielding 201. Missing/malformed expiry never grants the extended budget. Failure uses the same uncancelled
-native cleanup once; `sandboxDeleteAt` physically deletes now but caps financial endedAt/archive time at the original
-expiry. No lifetime extension, quota change or minute-minimum billing-policy change is introduced. SDK HTTP timeout
+native cleanup (`cleanupFailedStartup`: up to three delete tries within 30 s); `sandboxEnd` deletes now and ends the row
+without reading the sandbox again, so only a Ready the start itself stored is billed. No lifetime extension, quota
+change or minute-minimum billing-policy change is introduced. SDK HTTP timeout
 is separate: cold custom clients should explicitly allow 150 s, disable retries and request a useful lifecycle such
 as 300 s; stock defaults do not guarantee the longer wait. [Compatibility limits](../../e2b-compat.md#differences-from-e2b).
 
@@ -1012,7 +1014,10 @@ ProxCloud user, whichever route it calls first. Keycloak runs before ProxCloud s
 an IdP asserting a foreign address does get a Keycloak account; `SweepForeignUsers` removes those.
 
 A session through a provider the operator added to the realm for everybody is not in the diagram:
-there is no discovery step and no organization. The guard asks the realm about the alias
+there is no discovery step and no organization. The SPA's sign-in page (`Login.tsx`) shows a button
+for each provider of the public `GET /api/v1/auth/providers` and sends `kc_idp_hint` with the alias
+of that answer, never one from the URL. The page that asked for the sign-in travels in the OIDC
+state and is restored by the router only as a path of the console (`lib/signin.ts`). The guard asks the realm about the alias
 (`realmProvider`, Keycloak Admin API, one answer a minute), judges the session like a password one
 (enforce-SSO, and never an account bound to an organization's IdP), and `POST /user` creates the
 user with no binding and no membership.
@@ -1032,7 +1037,7 @@ sequenceDiagram
   SPA->>KC: authorize with kc_idp_hint, login_hint
   KC->>IDP: OIDC or SAML brokering
   IDP-->>KC: assertion with email and groups
-  KC->>KC: stock first-broker-login, no silent account linking
+  KC->>KC: proxcloud first login (stock flow until the realm has it), no silent account linking
   KC-->>SPA: tokens with idp, idp_groups, email_verified, scope proxcloud-sso
   SPA->>API: POST /user
   API->>API: guard: IdP active, verified email in its org's domains, account not bound elsewhere

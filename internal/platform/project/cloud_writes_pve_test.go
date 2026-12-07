@@ -1,6 +1,7 @@
 package project
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
@@ -158,6 +160,34 @@ func TestPVEVolumeErr(t *testing.T) {
 	building := fmt.Errorf("disable protection: %w", fmt.Errorf("%w (vm 100)", pve.ErrBuilding))
 	if he := pveVolumeErr(building); he.Status != http.StatusConflict || he.Msg != "The server is still being created. Try again in a moment" {
 		t.Fatalf("server still being built mapped to %d %q", he.Status, he.Msg)
+	}
+}
+
+// Two refusals that name what was wrong. A server id the tenant sent is in the message of ErrNotInProject: one that reads
+// like a Proxmox lock message is still the missing server, not a busy one. A rollback or a delete without a snapshot
+// name is refused before Proxmox is asked.
+func TestRefusalsNameWhatWasSent(t *testing.T) {
+	for _, id := range []string{"VM is locked", "can't lock file"} {
+		_, err := (&pve.Service{}).ResolveVM(context.Background(), "p1", id)
+		if he := pveVolumeErr(err); he.Status != http.StatusNotFound || he.Msg != "Server not found" {
+			t.Errorf("server id %q: %d %q, want 404 Server not found", id, he.Status, he.Msg)
+		}
+	}
+	for _, tt := range []struct {
+		action string
+		data   map[string]any
+	}{
+		{"DELETE_SNAPSHOT", map[string]any{}},
+		{"DELETE_SNAPSHOT", map[string]any{"name": ""}},
+		{"ROLLBACK_SNAPSHOT", map[string]any{"name": ""}},
+		{"ROLLBACK_SNAPSHOT", map[string]any{"name": 7}},
+	} {
+		w := httptest.NewRecorder()
+		handled := (&Handler{}).pveSnapshotAction(w, httptest.NewRequest(http.MethodPost, "/", nil), nil, &Project{ID: "p1"},
+			&externalservice.ExternalService{ID: "svc"}, &cloud.CloudResource{Type: cloud.TypeServer, ExternalID: "100"}, tt.action, tt.data)
+		if !handled || w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "name is required") {
+			t.Errorf("%s %v: handled %v, %d %s", tt.action, tt.data, handled, w.Code, w.Body.String())
+		}
 	}
 }
 

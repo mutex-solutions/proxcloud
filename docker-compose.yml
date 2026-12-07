@@ -38,6 +38,9 @@ services:
   # The browser reaches it at localhost:8090 (that URL becomes the token's `iss`), the
   # api reaches the SAME realm at keycloak:8080 inside the compose network — hence the
   # *_DISCOVERY_URI vars below.
+  # The realm file is for this local stack only: fixed passwords, plain http (sslRequired none)
+  # and sign-in returns to the consoles' dev ports only (8082, 8083, Vite's 5173, 5174, on
+  # localhost and on PROXCLOUD_HOST). Never import it into a Keycloak anyone else can reach.
   keycloak:
     image: quay.io/keycloak/keycloak:26.8.2
     restart: unless-stopped
@@ -47,6 +50,8 @@ services:
       KC_BOOTSTRAP_ADMIN_PASSWORD: admin
       KC_HOSTNAME: http://${PROXCLOUD_HOST:-localhost}:8090
       KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      # Read by the realm file's redirect URIs.
+      PROXCLOUD_HOST: ${PROXCLOUD_HOST:-localhost}
       KC_HEALTH_ENABLED: "true"
     volumes:
       - ./deploy/dev/keycloak-realm.json:/opt/keycloak/data/import/realm.json:ro
@@ -72,6 +77,7 @@ services:
       IMPORT_MANAGED_CLIENT: no-delete
       IMPORT_MANAGED_IDENTITY_PROVIDER: no-delete
       IMPORT_MANAGED_IDENTITY_PROVIDER_MAPPER: no-delete
+      IMPORT_MANAGED_AUTHENTICATION_FLOW: no-delete
       PROXCLOUD_SSO_KC_CLIENT_SECRET: ${PROXCLOUD_SSO_KC_CLIENT_SECRET:-dev-sso-idp-admin-secret}
     volumes:
       - ./deploy/charts/proxcloud/files/keycloak-sso.json:/config/sso.json:ro

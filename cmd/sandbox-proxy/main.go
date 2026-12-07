@@ -7,27 +7,36 @@
 // takes the sandbox path as before. FUNCTION_INTERNAL_SOURCES keeps function hosts to callers from a list of address
 // ranges.
 //
+// With FUNCTION_PUBLIC_DOMAIN set it is the public proxy instead, a second Deployment that faces the internet: it
+// routes https://<name>-<6 hex>.<FUNCTION_PUBLIC_DOMAIN> for the functions with the public mark only, and serves no
+// sandbox (publicMode).
+//
 //	sandbox-proxy [serve]     serve (in the sandbox cluster)
 //	sandbox-proxy cert-sync   copy the wildcard certificate from the services cluster to the sandbox cluster
 //	sandbox-proxy registry-users  keep the sandbox registry's accounts in step with the sandbox cluster's projects
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"golang.org/x/net/netutil"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/sandboxproxy"
@@ -86,24 +95,112 @@ func handler(env func(string) string, k cluster, log *slog.Logger) (h http.Handl
 		log.Error("FUNCTION_INTERNAL_SOURCES does not parse: functions are not served", "err", err)
 		return h, func() {}, false
 	}
-	// The activity reports outlive the listener: they go on while the requests drain, and end with a last one.
-	act := sandboxproxy.NewActivity()
-	actx, cancel := context.WithCancel(context.Background())
-	reported := make(chan struct{})
-	go func() {
-		defer close(reported)
-		act.Run(actx, fnWaker, sandboxproxy.FnActivityEvery, log)
-	}()
-	drain = func() {
-		cancel()
-		<-reported // never two reports at once: the last one must be the last to arrive
-		act.Stop(context.Background(), fnWaker, log)
-	}
+	act, drain := reporting(fnWaker, log)
 	fn := sandboxproxy.FunctionHandler(fnDomain, sandboxproxy.K8sFnLookup(k), sandboxproxy.K8sFnPods(k), fnWaker, act, log)
 	if len(sources) > 0 {
 		log.Info("function hosts are served only to the internal sources", "sources", fmt.Sprint(sources))
 	}
 	return sandboxproxy.WithFunctions(fnDomain, sandboxproxy.InternalSources(sources, fn), h), drain, true
+}
+
+// reporting starts the activity reports of a proxy in function mode. They outlive the listener: they go on while the
+// requests drain, and drain ends them with a last one.
+func reporting(w *sandboxproxy.Waker, log *slog.Logger) (*sandboxproxy.Activity, func()) {
+	act := sandboxproxy.NewActivity()
+	actx, cancel := context.WithCancel(context.Background())
+	reported := make(chan struct{})
+	go func() {
+		defer close(reported)
+		act.Run(actx, w, sandboxproxy.FnActivityEvery, log)
+	}()
+	return act, func() {
+		cancel()
+		<-reported // never two reports at once: the last one must be the last to arrive
+		act.Stop(context.Background(), w, log)
+	}
+}
+
+// privateSettings are the private proxy's: the public one is never started with any of them. With a sandbox or
+// function domain it would serve what only the private address may reach; with the private proxy's or the sandbox
+// wake token, a broken public pod could wake and keep awake every function and sandbox.
+var privateSettings = []string{"SANDBOX_DOMAIN", "FUNCTION_DOMAIN", "FUNCTION_INTERNAL_SOURCES", "PROXCLOUD_WAKE_URL",
+	"PROXCLOUD_WAKE_TOKEN", "PROXCLOUD_FUNCTION_WAKE_TOKEN"}
+
+// publicMode reads the public proxy's settings: no domain and nil without FUNCTION_PUBLIC_DOMAIN, which selects the
+// mode and carries the public zone. The public proxy faces the internet, so a setting that would make it anything else,
+// or leave it without what it needs, is an error and the process exits. That is the opposite of function mode, which
+// stays off and lets the proxy serve sandboxes. It needs SANDBOX_TLS_DIR (its certificate, read now),
+// PROXCLOUD_FUNCTION_WAKE_URL (the portal's function routes) and PROXCLOUD_FUNCTION_PUBLIC_WAKE_TOKEN (a bearer of its
+// own, which the portal takes for functions with the mark only). It takes FUNCTION_PUBLIC_RATE_LIMIT ("<rps>/<burst>",
+// the provider's limit, default 20/40), FUNCTION_PUBLIC_REPLICAS (its replica count, default 1),
+// FUNCTION_PUBLIC_MAX_BODY_BYTES (default 32 MiB) and FUNCTION_PUBLIC_MAX_CONNECTIONS (per replica, default 1000).
+func publicMode(env func(string) string) (string, *sandboxproxy.FnPublic, error) {
+	domain := strings.TrimSuffix(strings.ToLower(env("FUNCTION_PUBLIC_DOMAIN")), ".")
+	if domain == "" {
+		return "", nil, nil
+	}
+	var errs []error
+	for _, k := range privateSettings {
+		if env(k) != "" {
+			errs = append(errs, fmt.Errorf("%s is a setting of the private proxy", k))
+		}
+	}
+	for _, k := range []string{"SANDBOX_TLS_DIR", "PROXCLOUD_FUNCTION_WAKE_URL", "PROXCLOUD_FUNCTION_PUBLIC_WAKE_TOKEN"} {
+		if env(k) == "" {
+			errs = append(errs, fmt.Errorf("%s is required", k))
+		}
+	}
+	// Never plain HTTP, and never a wait for a certificate: the platform stores it before it switches the mode on.
+	if dir := env("SANDBOX_TLS_DIR"); dir != "" {
+		if _, err := certfile.Files(filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key")); err != nil {
+			errs = append(errs, fmt.Errorf("no certificate in SANDBOX_TLS_DIR: %w", err))
+		}
+	}
+	pub := sandboxproxy.NewFnPublic()
+	if v := env("FUNCTION_PUBLIC_RATE_LIMIT"); v != "" {
+		var ok bool
+		if pub.RateLimit, ok = sandboxproxy.ParseRateLimit(v); !ok {
+			errs = append(errs, errors.New("FUNCTION_PUBLIC_RATE_LIMIT must be <rps>/<burst>, each 1 or more"))
+		}
+	}
+	count := func(k string, n int) int {
+		if v := env(k); v != "" {
+			if c, err := strconv.Atoi(v); err != nil || c < 1 {
+				errs = append(errs, fmt.Errorf("%s must be a whole number, 1 or more", k))
+			} else {
+				n = c
+			}
+		}
+		return n
+	}
+	pub.Replicas = count("FUNCTION_PUBLIC_REPLICAS", pub.Replicas)
+	pub.MaxBodyBytes = int64(count("FUNCTION_PUBLIC_MAX_BODY_BYTES", int(pub.MaxBodyBytes)))
+	pub.MaxConnections = count("FUNCTION_PUBLIC_MAX_CONNECTIONS", pub.MaxConnections)
+	if err := errors.Join(errs...); err != nil {
+		return "", nil, fmt.Errorf("FUNCTION_PUBLIC_DOMAIN: %w", err)
+	}
+	return domain, pub, nil
+}
+
+// publicHandler is what the public proxy serves with: the function hosts under its zone of the functions with the
+// mark, and the 404 of an unknown host for every other request. It reports to the portal's function routes with its
+// own bearer; drain ends the reports.
+func publicHandler(domain string, pub *sandboxproxy.FnPublic, env func(string) string, k sandboxproxy.FnLister, log *slog.Logger) (http.Handler, func()) {
+	waker := sandboxproxy.NewWaker(env("PROXCLOUD_FUNCTION_WAKE_URL"), env("PROXCLOUD_FUNCTION_PUBLIC_WAKE_TOKEN"))
+	act, drain := reporting(waker, log)
+	return sandboxproxy.PublicFunctionHandler(domain, pub, sandboxproxy.K8sFnPublicLookup(k), sandboxproxy.K8sFnPods(k), waker, act, log), drain
+}
+
+// serveOn serves s on ln, at most limit connections at once (0: no cap). A connection above the cap is not accepted
+// until one ends: it waits in the kernel's queue and holds nothing of this process.
+func serveOn(s *http.Server, ln net.Listener, limit int) error {
+	if limit > 0 {
+		ln = netutil.LimitListener(ln, limit)
+	}
+	if s.TLSConfig != nil {
+		return s.ServeTLS(ln, "", "")
+	}
+	return s.Serve(ln)
 }
 
 // internalSources reads FUNCTION_INTERNAL_SOURCES: address ranges in CIDR form, separated by commas. Empty: no list,
@@ -134,9 +231,14 @@ type cluster interface {
 // :8080, for tests only); PROXCLOUD_WAKE_URL and PROXCLOUD_WAKE_TOKEN for E2B autoResume (unset = off); FUNCTION_DOMAIN
 // with PROXCLOUD_FUNCTION_WAKE_URL and PROXCLOUD_FUNCTION_WAKE_TOKEN for functions (unset = off), and
 // FUNCTION_INTERNAL_SOURCES to serve function hosts only to callers from those CIDR ranges (unset = every caller; a
-// value that does not parse turns functions off). Health on :8081.
+// value that does not parse turns functions off). Health on :8081. FUNCTION_PUBLIC_DOMAIN makes it the public proxy
+// (publicMode).
 func serve(ctx context.Context, log *slog.Logger) error {
-	domain := os.Getenv("SANDBOX_DOMAIN")
+	publicDomain, pub, err := publicMode(os.Getenv)
+	if err != nil {
+		return err
+	}
+	domain := cmp.Or(publicDomain, os.Getenv("SANDBOX_DOMAIN"))
 	if domain == "" {
 		return errors.New("SANDBOX_DOMAIN is required")
 	}
@@ -146,12 +248,10 @@ func serve(ctx context.Context, log *slog.Logger) error {
 	}
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	listen := func(s *http.Server) {
-		var err error
-		if s.TLSConfig != nil {
-			err = s.ListenAndServeTLS("", "")
-		} else {
-			err = s.ListenAndServe()
+	listen := func(s *http.Server, limit int) {
+		ln, err := net.Listen("tcp", s.Addr)
+		if err == nil {
+			err = serveOn(s, ln, limit)
 		}
 		if !errors.Is(err, http.ErrServerClosed) {
 			log.Error("listen", "addr", s.Addr, "err", err)
@@ -170,15 +270,22 @@ func serve(ctx context.Context, log *slog.Logger) error {
 		_, _ = w.Write([]byte("ok"))
 	})
 	health := &http.Server{Addr: ":8081", Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	go listen(health)
+	go listen(health, 0)
 
 	// No WriteTimeout/ReadTimeout: sandbox responses and WebSockets stream indefinitely.
 	proxy := &http.Server{Addr: ":8080", ReadHeaderTimeout: 10 * time.Second}
+	maxConns := 0
+	if pub != nil { // anyone can open a connection: one that sends nothing more is not kept, and they are counted
+		proxy.IdleTimeout, maxConns = 2*time.Minute, pub.MaxConnections
+	}
 	if dir := os.Getenv("SANDBOX_TLS_DIR"); dir != "" {
 		// The Secret is empty until cert-sync's first copy: wait for it rather than crash-loop into a long backoff.
 		var get func(*tls.ClientHelloInfo) (*tls.Certificate, error)
 		for get == nil && ctx.Err() == nil {
 			if get, err = certfile.Files(filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key")); err != nil {
+				if pub != nil { // read at start (publicMode), gone since
+					return fmt.Errorf("the public proxy has no certificate in %s: %w", dir, err)
+				}
 				log.Warn("waiting for the certificate", "dir", dir, "err", err)
 				select {
 				case <-ctx.Done():
@@ -195,12 +302,18 @@ func serve(ctx context.Context, log *slog.Logger) error {
 		// Built only now: in function mode it starts the activity reports, which tell the portal this replica serves.
 		var functions bool
 		var h http.Handler
-		h, drain, functions = handler(os.Getenv, k, log)
+		if pub != nil {
+			h, drain = publicHandler(domain, pub, os.Getenv, k, log)
+			functions = true
+		} else {
+			h, drain, functions = handler(os.Getenv, k, log)
+		}
 		proxy.Handler = counted(h, &inflight)
-		go listen(proxy)
+		go listen(proxy, maxConns)
 		ready.Store(true)
 		log.Info("sandbox-proxy started", "domain", domain, "addr", proxy.Addr, "tls", proxy.TLSConfig != nil,
-			"wake", os.Getenv("PROXCLOUD_WAKE_URL") != "" && os.Getenv("PROXCLOUD_WAKE_TOKEN") != "", "functions", functions)
+			"wake", os.Getenv("PROXCLOUD_WAKE_URL") != "" && os.Getenv("PROXCLOUD_WAKE_TOKEN") != "", "functions", functions,
+			"public", pub != nil)
 	}
 	<-ctx.Done()
 	wait := drainFor(os.Getenv)

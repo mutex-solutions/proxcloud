@@ -1,8 +1,15 @@
 package project
 
 import (
+	"context"
+	"errors"
+	"net/http"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 const (
@@ -150,5 +157,25 @@ func TestPlanCSIAdoptionDetails(t *testing.T) {
 	// diskC is attached to a VM: in use, so not an orphan. The 6666 disk is named by nobody and attached nowhere.
 	if len(orphans) != 1 || !strings.Contains(orphans[0], "66666666") {
 		t.Fatalf("orphans %v", orphans)
+	}
+}
+
+// A migration while another change of the cluster holds its lock answers 409 before its first read, so before the disk
+// rows, the credential and the Secrets it writes (the handler has no registry and the Service no management cluster
+// here: anything past the lock would fail otherwise).
+func TestCSIMigrationOnABusyCluster(t *testing.T) {
+	ks := kamaji.NewWithAPI(nil, kamaji.Config{}, "k8s")
+	var name string
+	ks.AppLock = func(_ context.Context, n string, _, _ time.Duration) (func(), bool, error) {
+		name = n
+		return nil, false, nil
+	}
+	rep, err := (&Handler{}).MigrateClusterCSI(context.Background(), nil, ks, "pc-c-1", false, false, nil)
+	var he *httpx.HTTPError
+	if rep != nil || !errors.As(err, &he) || he.Status != http.StatusConflict || !strings.Contains(he.Msg, "Another change of this cluster") {
+		t.Fatalf("busy cluster: %v %v, want the 409 and no report", rep, err)
+	}
+	if name != "k8s-app-k8s-pc-c-1" {
+		t.Errorf("lock %q, want the cluster's k8s-app-k8s-pc-c-1", name)
 	}
 }

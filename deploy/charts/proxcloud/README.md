@@ -16,7 +16,7 @@ Three ways to install it:
 Docker Compose (`docker compose up` at the repo root) is the fourth option, for a
 single development machine.
 
-**Release status (2026-12-04):** the chart/BOM selects `v0.14.0`, the current stable
+**Release status (2026-12-07):** the chart/BOM selects `v0.14.2`, the current stable
 release (after the first stable `v0.4.0`; it has breaking API changes, see the
 changelog). Its tag publishes this chart version
 and the images; verify the actual public chart and image artifacts before
@@ -33,7 +33,7 @@ fresh cluster (kind, k3d, minikube or a real one) with no operators. Needs
 `helm` 3.8+, `kubectl` and a default StorageClass.
 
 **Images first.** The chart pulls `ghcr.io/mutex-solutions/proxcloud-{api,web,admin}`
-at the chart's `appVersion` (`v0.14.0`). **Verify the release's images are
+at the chart's `appVersion` (`v0.14.2`). **Verify the release's images are
 published and pullable before using these pull defaults.** Otherwise use images
 built from the checkout containing the PostgreSQL job engine, or explicitly pin a
 known compatible new image/tag/digest. Do not point the new chart at a v0.3.x API:
@@ -276,7 +276,14 @@ Issuers are never derived: tokens carry the URL the browser used, so set
 `keycloakConfigCli.enabled` runs a post-install/post-upgrade Job that creates the
 customer realm (registration and email-as-username on) and the PKCE clients with
 the right redirect URIs, and adds clients to an existing realm such as `master`.
-It never deletes clients it does not manage. `realmImport.json` is the
+In the customer realm it also creates `proxcloud-mcp`, the public client MCP
+agents sign in with (PKCE always, redirects only to `http://127.0.0.1` and
+`http://localhost`, no password grant).
+It never deletes clients it does not manage. With `auth.sso.enabled` it also
+writes the customer realm's sign-in rules from `files/keycloak-sso.json` (the
+flows `proxcloud first login` and `proxcloud post login`, a fixed address,
+optional names) and never deletes an identity provider or an authentication
+flow. `realmImport.json` is the
 alternative: your own realm export in a ConfigMap.
 
 With `keycloakx.enabled`, the chart mounts the `proxcloud` login theme

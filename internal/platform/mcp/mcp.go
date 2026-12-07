@@ -1,13 +1,16 @@
 // Package mcp serves the Model Context Protocol endpoint at /mcp (streamable
-// HTTP, stateless — safe behind multiple api replicas).
+// HTTP, stateless — safe behind multiple api replicas; a request answers
+// application/json, gzip-compressed for a client that accepts it, and only
+// subscriptions/listen answers an event stream, never compressed).
 //
 // Auth (dual scheme):
 //   - OIDC JWT (Keycloak) — the platform Enforce middleware already validates
 //     any Bearer JWT on this (public-listed) path and populates the
 //     RequestContext; we only map issuer → toolset. Clients realm → client
 //     tools, admin realm → admin tools. MCP clients obtain the token via the
-//     standard MCP OAuth flow: 401 → RFC 9728 resource metadata → Keycloak
-//     (discovery + dynamic client registration + PKCE localhost redirect).
+//     standard MCP OAuth flow: 401 → RFC 9728 resource metadata (the clients
+//     realm only) → Keycloak (discovery, the public client proxcloud-mcp or
+//     dynamic client registration, PKCE, loopback redirect).
 //   - Key — `Authorization: Bearer <pk>.<sk>`. A client personal access token
 //     (client_api_keys) is resolved by Enforce like a JWT of its user and gets the
 //     client toolset; otherwise the pair is checked against hmac_keys with a
@@ -23,6 +26,7 @@ package mcp
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -35,6 +39,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -73,8 +78,10 @@ func New(log *slog.Logger, lookup auth.HmacKeyLookup, mainIssuer, adminIssuer, b
 		for _, d := range defs {
 			h.register(srv, d)
 		}
+		// JSONResponse: a request answers with one application/json body, which no edge can hold back as it can an
+		// event stream. subscriptions/listen keeps its stream: the library always answers it as text/event-stream.
 		return sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return srv },
-			&sdk.StreamableHTTPOptions{Stateless: true, Logger: log})
+			&sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true, Logger: log})
 	}
 	h.clientH = mk("proxcloud", clientTools)
 	h.adminH = mk("proxcloud-admin", adminAllTools())
@@ -111,15 +118,14 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Handle("/mcp/*", h.gate())
 }
 
-// resourceMetadata is the RFC 9728 document MCP clients use to discover the
-// authorization server (Keycloak clients realm) after a 401.
+// resourceMetadata is the RFC 9728 document MCP clients use to discover the authorization server after a 401. It names
+// one per audience that signs in: customers, in the customer realm (its public client proxcloud-mcp). Operators use an
+// Admin API key: the admin routes take an operator token only from the console clients, so a sign-in in their realm
+// reaches no tool, and a client that is offered both realms takes the first.
 func (h *Handler) resourceMetadata(w http.ResponseWriter, r *http.Request) {
 	servers := []string{}
 	if h.mainIssuer != "" {
 		servers = append(servers, h.mainIssuer)
-	}
-	if h.adminIssuer != "" && h.adminIssuer != h.mainIssuer {
-		servers = append(servers, h.adminIssuer)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
@@ -137,8 +143,9 @@ func (h *Handler) gate() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Every answer is marked so that a proxy passes it on at once. A subscriptions/listen stream (protocol
 		// 2026-07-28) stays open and silent after its first event: a proxy that buffers would hold that event, and
-		// the client would wait out its own limit before it connects. Set here on the writer itself, never through
-		// a wrapper: the library flushes each event and needs the real http.Flusher.
+		// the client would wait out its own limit before it connects. Set here on the writer itself. The library
+		// flushes each event and needs the real http.Flusher: serve's gzip writer passes the stream through as
+		// written and flushes the real writer.
 		w.Header().Set("X-Accel-Buffering", "no")
 		w.Header().Set("Cache-Control", "no-cache, no-transform")
 		rc := httpx.RC(r.Context())
@@ -149,9 +156,9 @@ func (h *Handler) gate() http.Handler {
 			ctx := context.WithValue(r.Context(), credKey{}, cred{jwt: bearer})
 			switch rc.Issuer {
 			case h.adminIssuer:
-				h.adminH.ServeHTTP(w, r.WithContext(ctx))
+				serve(h.adminH, w, r.WithContext(ctx))
 			case h.mainIssuer:
-				h.clientH.ServeHTTP(w, r.WithContext(ctx))
+				serve(h.clientH, w, r.WithContext(ctx))
 			default:
 				httpForbidden(w)
 			}
@@ -165,17 +172,140 @@ func (h *Handler) gate() http.Handler {
 				subtle.ConstantTimeCompare([]byte(secret), []byte(sk)) == 1 {
 				ctx := context.WithValue(r.Context(), credKey{}, cred{pk: pk, sk: sk})
 				ctx = httpx.WithRC(ctx, &httpx.RequestContext{SigV4KeyID: pk})
-				h.adminH.ServeHTTP(w, r.WithContext(ctx))
+				serve(h.adminH, w, r.WithContext(ctx))
 				return
 			}
 		}
 
-		// RFC 9728 challenge → MCP clients start the OAuth flow from this.
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		// A credential was sent and refused: say why, and do not point to the sign-in. A sign-in does not mend a
+		// wrong key, and a client that follows the pointer opens a browser instead of showing the reason.
+		if why := refusedCredential(r); why != "" {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			httpx.Err(w, http.StatusUnauthorized, http.StatusUnauthorized, why)
+			return
+		}
+		// No credential: the RFC 9728 challenge → MCP clients start the OAuth flow from this.
 		w.Header().Set("WWW-Authenticate",
 			fmt.Sprintf(`Bearer resource_metadata=%q`, h.baseURL+"/.well-known/oauth-protected-resource"))
-		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.WriteHeader(http.StatusUnauthorized)
 	})
+}
+
+// Why a credential that was sent is refused. The gate sees only its shape: Enforce makes a refused credential
+// anonymous and does not say why, so a reason names every cause of its kind. No character JSON escapes (< > &).
+const (
+	refusedKey = "The key is not accepted: it is mistyped, deleted, expired or from another site, it is a " +
+		"personal access token with read scope, which /mcp refuses because its tools can write, an organization's " +
+		"sign-in rules refuse it, or the API has not reached the identity provider yet."
+	refusedToken = "The token is not accepted: it has expired, it was issued for another site or realm, an " +
+		"organization's sign-in rules refuse it, or the API has not reached the identity provider yet."
+	refusedHeader = "Send the credential in the Authorization header, as Bearer followed by the key or token."
+)
+
+var keyInHeader = regexp.MustCompile(`pk[0-9a-f]{32}\.sk[0-9a-f]{40}`)
+
+// refusedCredential says why the credential of a refused request is not accepted; "" when it sent none.
+func refusedCredential(r *http.Request) string {
+	authz := r.Header.Get("Authorization")
+	bearer, isBearer := strings.CutPrefix(authz, "Bearer ")
+	switch {
+	case isBearer && strings.HasPrefix(bearer, "pk"): // also a mistyped key, which no longer has the pk.sk shape
+		return refusedKey
+	case isBearer:
+		return refusedToken
+	case authz != "":
+		return refusedHeader
+	}
+	for _, values := range r.Header { // a key in another header
+		for _, v := range values {
+			if keyInHeader.MatchString(v) {
+				return refusedHeader
+			}
+		}
+	}
+	return ""
+}
+
+// serve runs a toolset's handler. A client that accepts gzip gets its application/json answers compressed: the tool
+// list is about 60 KB of JSON and about 12 KB compressed. Every other answer passes through as written, the event
+// stream of subscriptions/listen above all: compressed, an event would wait in the compressor for the next one.
+func serve(next http.Handler, w http.ResponseWriter, r *http.Request) {
+	w.Header().Add("Vary", "Accept-Encoding")
+	if !acceptsGzip(r.Header.Get("Accept-Encoding")) {
+		next.ServeHTTP(w, r)
+		return
+	}
+	g := &gzipJSON{ResponseWriter: w}
+	defer g.close()
+	next.ServeHTTP(g, r)
+}
+
+// acceptsGzip reads an Accept-Encoding header: gzip is accepted when it is named without q=0. The weight name is
+// case-insensitive (RFC 9110 12.4.2), so Q=0 refuses it too.
+func acceptsGzip(header string) bool {
+	for _, part := range strings.Split(header, ",") {
+		name, params, _ := strings.Cut(part, ";")
+		if !strings.EqualFold(strings.TrimSpace(name), "gzip") {
+			continue
+		}
+		k, q, ok := strings.Cut(strings.TrimSpace(params), "=")
+		if !ok || !strings.EqualFold(k, "q") {
+			return true
+		}
+		v, err := strconv.ParseFloat(q, 64)
+		return err == nil && v > 0
+	}
+	return false
+}
+
+// gzipJSON compresses the answer when its Content-Type, set before the first write, is application/json. It decides
+// once, at the first WriteHeader or Write. Flush and Unwrap reach the real writer, which the event stream flushes.
+type gzipJSON struct {
+	http.ResponseWriter
+	gz      *gzip.Writer
+	decided bool
+}
+
+func (g *gzipJSON) decide() {
+	if g.decided {
+		return
+	}
+	g.decided = true
+	h := g.Header()
+	if strings.HasPrefix(h.Get("Content-Type"), "application/json") && h.Get("Content-Encoding") == "" {
+		h.Set("Content-Encoding", "gzip")
+		h.Del("Content-Length")
+		g.gz = gzip.NewWriter(g.ResponseWriter)
+	}
+}
+
+func (g *gzipJSON) WriteHeader(code int) {
+	g.decide()
+	g.ResponseWriter.WriteHeader(code)
+}
+
+func (g *gzipJSON) Write(p []byte) (int, error) {
+	g.decide()
+	if g.gz != nil {
+		return g.gz.Write(p)
+	}
+	return g.ResponseWriter.Write(p)
+}
+
+func (g *gzipJSON) Flush() {
+	if g.gz != nil {
+		_ = g.gz.Flush()
+	}
+	_ = http.NewResponseController(g.ResponseWriter).Flush()
+}
+
+func (g *gzipJSON) Unwrap() http.ResponseWriter { return g.ResponseWriter }
+
+func (g *gzipJSON) close() {
+	if g.gz != nil {
+		_ = g.gz.Close()
+	}
 }
 
 func httpForbidden(w http.ResponseWriter) {

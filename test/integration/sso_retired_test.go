@@ -144,7 +144,7 @@ func TestSSORetirementPersistsBeforeExternalDeleteAndSurvivesCleanupFailures(t *
 			var adminCalls atomic.Int64
 			failKC.Store(phase == "keycloak")
 			bridge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if strings.Contains(r.URL.Path, "/identity-provider/instances") {
+				if strings.Contains(r.URL.Path, "/identity-provider/instances/"+p.Alias) {
 					adminCalls.Add(1)
 				}
 				if r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/instances/"+p.Alias) {

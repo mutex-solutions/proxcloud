@@ -217,7 +217,7 @@ const (
 // organization has a provider, deleting a turned-off provider would let its sessions back in.
 // This ends sessions only. An API token of such an account names no provider and lives on, and
 // so does, while no organization has a provider, a token without the proxcloud-sso scope on /mcp.
-// "On" needs an answer that names the alias asked about and says enabled: anything else is "off".
+// "On" is realmState's; anything else is "off".
 //
 // An alias in the product's namespace is never one of these, whatever the realm holds: it is an
 // organization's provider (or was, or is about to be) that this replica's rules do not know yet,
@@ -239,12 +239,20 @@ func (s *Service) realmProvider(ctx context.Context, alias string) (int, error) 
 	if err != nil {
 		return realmUnknown, err
 	}
-	state := realmOff
-	if found && rep["alias"] == alias && rep["enabled"] == true {
-		state = realmOn
-	}
+	state := realmState(rep, found, alias)
 	s.realm.put(alias, state)
 	return state, nil
+}
+
+// realmState: on needs an answer that names the alias asked about, says enabled, and, for a kind whose
+// fields the product pins, has Trust Email and sync mode at their pinned values (pinsHold). Changed by
+// hand, they would let the provider vouch for addresses or rewrite them until the reconcile sets them
+// back, so its sessions are refused in between.
+func realmState(rep map[string]any, found bool, alias string) int {
+	if found && rep["alias"] == alias && rep["enabled"] == true && pinsHold(rep) {
+		return realmOn
+	}
+	return realmOff
 }
 
 // covered says whether an organization's SSO enforcement applies to a person: the organization's

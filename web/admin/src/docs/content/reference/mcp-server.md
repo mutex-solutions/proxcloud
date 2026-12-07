@@ -17,17 +17,18 @@ Add the server with no credentials and let your MCP client run the standard OAut
 claude mcp add --transport http proxcloud https://<api-host>/mcp
 ```
 
-On first use the server replies `401` with an RFC 9728 resource-metadata document naming the ProxCloud identity provider (Keycloak). Your MCP client discovers it, opens a browser window and returns to a local port with an authorization code (PKCE).
+On first use the server replies `401` with an RFC 9728 resource-metadata document naming one authorization server: the customer realm of the ProxCloud identity provider (Keycloak). Your MCP client discovers it, opens a browser window and returns to a local port with an authorization code (PKCE). Only a request without a credential gets this pointer. A key or token the server refuses gets `401` with the reason in the answer's body: a client that sends a key and runs no sign-in of its own shows that reason; a client that runs the OAuth sign-in still finds the metadata at the well-known URLs and may start it.
 
-The MCP client needs an OAuth client in that realm. ProxCloud does not create one for you:
+The MCP client needs an OAuth client in that realm:
 
-- If the realm lets clients register themselves (Keycloak dynamic client registration, allowed by its client-registration policies), the MCP client does it on its own.
-- Otherwise register a **public** client in the customer realm, with PKCE (S256), the standard flow, and a `http://localhost/*` / `http://127.0.0.1/*` redirect URI, and give its client id to your MCP client.
+- **`proxcloud-mcp`**, ready in the customer realm on an install whose realm job runs (the chart's `keycloakConfigCli`, the Docker Compose install): a public client (no secret), PKCE (S256) required, the standard flow only (no password grant), and redirects only to the machine that runs the agent (`http://127.0.0.1/*` and `http://localhost/*`, any port). Give `proxcloud-mcp` to your MCP client as its OAuth client id, if it asks for one.
+- A client that can only register itself (Keycloak dynamic client registration) needs the realm's client-registration policies to allow it. Keycloak's default policies refuse it, and the sign-in ends before the browser opens.
+- On a Keycloak the realm job does not manage, create the same client by hand: it is in the chart's `files/keycloak-sso.json`.
 
 What the sign-in grants:
 
 - A **customer account** (the customer realm) gets the **client toolset**, whatever client the token was issued to: tool calls run as that user, under the same membership, role and suspension checks as the portal. Once any organization has per-organization SSO set up, the client must also request the `proxcloud-sso` scope, or the sign-in is refused.
-- An **operator account** (the admin realm) is offered the admin toolset, but the admin routes accept operator tokens only from the admin console's own client (`auth.admin.clientId`), and the Admin API only from `auth.adminApi.clientId`. A token from any other client gets `403` on every admin tool. Operators should use an API key (below).
+- An **operator account** (the admin realm) is not offered a sign-in: the metadata names the customer realm only, because the admin routes accept operator tokens only from the admin console's own client (`auth.admin.clientId`), and the Admin API only from `auth.adminApi.clientId`. A token of the admin realm from any other client is offered the admin toolset but gets `403` on every admin tool. Operators use an API key (below).
 - When the customer and operator realms are the same issuer (a development setup), every sign-in is routed to the admin toolset.
 
 ### 2. Keys (non-interactive)
@@ -59,14 +60,16 @@ Both kinds of key are a pair joined with a dot, sent as a static bearer header:
 
 ### If connecting is slow
 
-The server's part of a connect is a few requests of some milliseconds each: the tool list is fixed and needs no call to a backend. A wait of 10, 20 or 60 s is a client's own limit running out on something that does not answer. Run these from the machine that runs the agent:
+The server's part of a connect is a few requests of some milliseconds each: the tool list is fixed and needs no call to a backend. A wait of 10, 20 or 60 s is a client's own limit running out on something that does not answer.
+
+The console checks the API's side: **System > API keys > MCP endpoint > Check**. The API asks its own public URL as a client does, through the edge in front of it: the metadata document, each metadata URL of the identity provider, `/mcp` without a key (`401`) and the first byte of the notification stream. A failed row says what did not answer, or what answered wrong; an `mcp-stream` row with no first byte while `mcp-401` passes means a proxy or CDN in front of the API holds `text/event-stream` answers (when `/mcp` does not answer at all, both rows fail; a status such as `401` or `404` is in the row's text). It tries no key, and it runs from the API's network, so it does not see a private address or a VPN on the agent's side. For those, run these from the machine that runs the agent:
 
 ```bash
 # 1. The API. Expected: 401 in well under a second.
 curl -s -o /dev/null -m 30 -w '%{http_code} %{time_total}s\n' -X POST -H 'Content-Type: application/json' -d '{}' https://<api-host>/mcp
-# 2. The metadata document. Expected: 200 and JSON whose authorization_servers are the identity provider's realms.
+# 2. The metadata document. Expected: 200 and JSON whose authorization_servers is the customer realm.
 curl -s -m 30 -w '\n%{http_code} %{time_total}s\n' https://<api-host>/.well-known/oauth-protected-resource
-# 3. The identity provider, once for each URL under authorization_servers. Expected: 200.
+# 3. The identity provider, at the URL under authorization_servers. Expected: 200.
 curl -s -o /dev/null -m 30 -w '%{http_code} %{time_total}s\n' <authorization-server>/.well-known/openid-configuration
 # 4. The key. Expected: 200.
 curl -s -o /dev/null -m 30 -w '%{http_code} %{time_total}s\n' -X POST -H 'Authorization: Bearer <key>' -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' https://<api-host>/mcp
@@ -77,7 +80,7 @@ curl -s -o /dev/null -m 30 -w '%{http_code} %{time_total}s\n' -X POST -H 'Author
 | 1 times out or cannot connect | The machine does not reach the API hostname: DNS, a private address, a VPN that is down. A client waits its connect limit here and then fails. |
 | 1 answers `404` (`405` from a console older than v0.14.1) | The URL names a console. Use the API hostname. |
 | 1 is fast, 3 times out | Only the OAuth sign-in and bridge commands ask the identity provider. With a key and direct HTTP nothing waits for it. |
-| 4 answers `401` | The key is refused: a read-scope token, a deleted or mistyped key, a key of another site. The answer does not say which, and it carries the same pointer to the sign-in as a request without a key, so a client may open a browser. |
+| 4 answers `401` | The key is refused. The body's `errors.message` says why: a read-scope token, a deleted, expired or mistyped key, a key of another site, an organization's sign-in rules, an API that has just started and not yet reached the identity provider (try again in a minute), or a key sent outside `Authorization: Bearer`. Drop `-o /dev/null` to read it. |
 | 1 to 4 are fast, and the connect still takes a round 15 to 60 s and then works | A proxy in front of the API holds `text/event-stream` answers. A client that speaks protocol version 2026-07-28 may open a notification stream when it connects (`subscriptions/listen`) and wait for its first event; the server sends that event at once and then keeps the stream open. Every answer of `/mcp` carries `X-Accel-Buffering: no`, which nginx obeys; a proxy or CDN that ignores the header must have response buffering turned off for the API hostname. |
 
 ## The client toolset
@@ -87,13 +90,13 @@ curl -s -o /dev/null -m 30 -w '%{http_code} %{time_total}s\n' -X POST -H 'Author
 | Account and projects | `get_current_user`, `list_projects`, `get_project`, `list_project_services`, `list_organizations`, `list_org_members`, `invite_user_to_project` |
 | Billing | `get_project_billing`, `get_project_cost`, `list_billing_profiles`, `list_bills` |
 | Resources | `list_servers`, `list_volumes`, `list_networks`, `list_floating_ips`, `list_security_groups`, `list_images`, `list_load_balancers`, `get_cloud_resource` |
-| Servers | `list_flavors`, `list_public_images`, `create_server`, `server_action` (reboot, start, stop) |
-| Volumes | `create_volume` (on a server, or standalone), `delete_volume` (a detached volume) |
+| Servers | `list_flavors`, `list_public_images`, `create_server`, `server_action` (reboot, start, stop), `delete_server` (keeps its data volumes unless `deleteVolumes`) |
+| Volumes | `create_volume` (on a server, or standalone), `detach_volume`, `attach_volume` (a detached volume, back to its server or to another), `delete_volume` (a detached volume) |
 | Backups and snapshots | `list_backups`, `create_backup` (server or database), `restore_server_backup`, `delete_server_backup`, `list_server_snapshots`, `create_server_snapshot`, `rollback_server_snapshot`, `delete_server_snapshot` |
-| Protection | `enable_server_protection`, `disable_server_protection` |
-| Kubernetes | `list_kubernetes_clusters`, `create_kubernetes_cluster`, `get_kubeconfig`, `set_kubernetes_node_groups`, `upgrade_kubernetes_cluster` |
-| Databases | `list_databases`, `create_database` (the name is a free label and need not be unique: the resource id identifies a database; backups through `list_backups` / `create_backup`; unless the database service reports `databaseBackupConfigured: true`, `list_backups` answers an empty list and `create_backup` a `400`) |
-| DNS | `list_dns_zones`, `create_dns_ownership_challenge`, `get_dns_ownership`, `verify_dns_ownership`, `cancel_dns_ownership`, `create_dns_zone`, `list_dns_records`, `set_dns_record`, `delete_dns_record` |
+| Protection | `get_server_protection`, `enable_server_protection`, `disable_server_protection` |
+| Kubernetes | `list_kubernetes_clusters`, `create_kubernetes_cluster` (the name is a free label of at most 64 characters), `get_kubeconfig`, `set_kubernetes_node_groups`, `upgrade_kubernetes_cluster`, `delete_kubernetes_cluster` |
+| Databases | `list_databases`, `create_database` (the name is a free label of at most 64 characters and need not be unique: the resource id identifies a database; backups through `list_backups` / `create_backup`; unless the database service reports `databaseBackupConfigured: true`, `list_backups` answers an empty list and `create_backup` a `400`), `get_database_connection`, `set_database_access` (its logical databases and users), `set_database_parameters` (its runtime settings), `delete_database` |
+| DNS | `list_dns_zones`, `create_dns_ownership_challenge`, `get_dns_ownership`, `verify_dns_ownership`, `cancel_dns_ownership`, `create_dns_zone`, `list_dns_records`, `set_dns_record`, `delete_dns_record`, `delete_dns_zone` |
 | Sandboxes | `list_sandboxes`, `list_sandbox_templates`, `create_sandbox`, `exec_in_sandbox`, `get_sandbox_logs`, `get_sandbox_access`, `set_sandbox_timeout`, `delete_sandbox` |
 | Functions | `list_functions`, `get_function`, `create_function`, `update_function`, `delete_function`, `list_function_deployments`, `rollback_function`, `function_action` (suspend, resume), `get_function_logs` |
 
@@ -103,7 +106,9 @@ For a new DNS zone, run `create_dns_ownership_challenge` with its attached provi
 
 The function tools answer only where the project's sandbox provider offers functions; elsewhere they are refused like the routes behind them. `create_function`, `update_function` and `rollback_function` take secret values and a registry password as arguments: those are write-only in the portal and never returned, but they pass through the agent's conversation. No function tool takes a GPU, a repository to build from or a hostname of its own. `create_function` and `update_function` take a public endpoint (`exposure`, `auth`, `publicRateLimit`) where the operator offers one to the project; no tool mints its caller token, so no tool result carries one.
 
-Two tools return credentials into the agent's conversation: `get_kubeconfig` (a cluster-admin kubeconfig) and `get_sandbox_access` (the sandbox's access tokens). Sandbox API keys, deleting a project and the Kubernetes maintenance actions stay in the portal.
+`delete_server`, `delete_volume`, `delete_kubernetes_cluster`, `delete_database`, `delete_dns_zone` and `delete_sandbox` name their type to the API (`DELETE /api/v1/project/{id}/cloud/{resourceId}?type=...`), which answers `409` and deletes nothing when the id is a resource of another type. `delete_dns_zone` deletes the zone with every record left in it; creating it again needs a new ownership challenge. `detach_volume` and `attach_volume` are the `DETACH` and `ATTACH` actions of a volume. `set_database_access` and `set_database_parameters` take the whole new set, as the console sends it: a database left out is dropped with its data, a user left out is removed, and a setting left out returns to the engine's default.
+
+Four tools return credentials into the agent's conversation: `get_kubeconfig` (a cluster-admin kubeconfig), `get_sandbox_access` (the sandbox's access tokens), `get_database_connection` (the database's built-in user and its password) and `set_database_access` (the password of each user it adds, once). Sandbox API keys, deleting a project and the Kubernetes maintenance actions stay in the portal. A resource of a type with no delete tool of its own, such as a network, a security group or a floating IP, can no longer be deleted through MCP (`delete_volume` used to take any id): delete it in the portal or through the REST route.
 
 ## The admin toolset
 

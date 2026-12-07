@@ -73,6 +73,16 @@ This is the request path as it is built in `sandbox-proxy` (its function mode, o
   every port and protocol, under the guardrail's denies, which win (TCP 25, the private, CGNAT and link-local
   ranges, `guardrail.extraDeny`). A CIDR rule matches no endpoint of the cluster, so other pods, the nodes and the
   API server stay closed.
+- **Each function has an egress policy of its own where the cluster lets the portal write one**: a
+  CiliumNetworkPolicy `<function id>-egress` in `fn-<project>`, owned by the function's Deployment, selecting
+  `proxcloud.io/function-id`, with DNS and the internet, the same as the site-wide allow gives (the two add up,
+  nothing is cut; the guardrail's denies hold over both). It is written before the Deployment, at every create and
+  every deploy, and for the functions made before by the deploy sync; the function record then holds
+  `egressPolicyAt`. A write the cluster refuses fails the create or the update. The function role of sandbox chart
+  0.2.x has no right on policies: there the cluster answers 403, functions are created and updated without a policy
+  as before, `egressPolicyAt` stays empty, and the portal asks again a minute later. On a cluster of the provider's
+  own the portal's identity holds that right already (the sandbox rules), so there the policies are written from
+  this release on.
 
 ## The API
 
@@ -153,9 +163,9 @@ menu entry and the routes hide together.
 
 ## Public endpoints
 
-**State: the portal's side only.** The public `sandbox-proxy`, its chart objects and the platform settings that
-give it an address, a zone and a certificate are not in this release yet: a function made public carries the mark
-below and is served on no public address until they are.
+**State: the portal's side and the proxy's public mode.** The chart objects that run the public `sandbox-proxy` and
+the platform settings that give it an address, a zone and a certificate are not in this release yet: a function
+made public carries the mark below and is served on no public address until they are.
 
 A function is served on the location's public address, from the internet, at `https://<name>-<6 hex>.<public
 zone>` (the label of its internal host under the public zone), only while two switches both hold:
@@ -205,6 +215,47 @@ call keeps it running at its owner's cost.
 
 **Audit**: a change of exposure, auth or limit is the event `CLOUD_RESOURCE_ACTION` with the verb `SET_EXPOSURE`,
 a mint the verb `SET_TOKEN`; both carry the exposure and the auth mode, never the token nor its hash.
+
+### The public proxy
+
+`sandbox-proxy` started with `FUNCTION_PUBLIC_DOMAIN` (the public zone) is the public proxy: a second Deployment
+that ends TLS itself and serves `<name>-<6 hex>.<public zone>` for the functions with the mark, and nothing else. A
+function without the mark, a host nobody has and a sandbox host all get the same `404`, and nothing is woken.
+
+- **It never starts as anything else.** `FUNCTION_PUBLIC_DOMAIN` together with `SANDBOX_DOMAIN`, `FUNCTION_DOMAIN`,
+  `FUNCTION_INTERNAL_SOURCES`, the sandbox wake settings or the private proxy's `PROXCLOUD_FUNCTION_WAKE_TOKEN`, or
+  without a certificate in `SANDBOX_TLS_DIR`, `PROXCLOUD_FUNCTION_WAKE_URL` or `PROXCLOUD_FUNCTION_PUBLIC_WAKE_TOKEN`,
+  ends the process at start, and the log names the setting. Function mode does the opposite: it stays off and the
+  proxy serves sandboxes.
+- **The host is the request's `Host` alone**, in lower case, without its port and a trailing dot; `X-Forwarded-Host`
+  is never read. Hosts come from one list of the Deployments with the mark, read at most every 2 s. While the list
+  cannot be read again, requests get `502`.
+- **Before anything is woken or counted**, in this order: the host, the mark, the token, the rate limit. The token
+  is checked by the SHA-256 of `Proxcloud-Function-Token` against the hash on the Deployment, in constant time; a
+  function with the mark and no hash answers `401` to everyone. The header never reaches the instance. The rate
+  limit is a token bucket per function at the limit on the Deployment, never above the provider's
+  (`FUNCTION_PUBLIC_RATE_LIMIT`, default `20/40`); none or a malformed one is the provider's. Each replica allows
+  its share (`FUNCTION_PUBLIC_REPLICAS`), so requests spread unevenly over the replicas get fewer through. A request
+  that fails the token takes from a second bucket of the same size: requests without the token cannot keep the
+  function's callers at `429`.
+- **Limits.** A body above `FUNCTION_PUBLIC_MAX_BODY_BYTES` (default 32 MiB) answers `413`, before the instance sees
+  it when the request gives its length; a body without a length is cut at the cap. The headers of an HTTP/1
+  request must arrive within 10 s. An instance that has not started its answer 60 s after the request reached it
+  gives `504`. An idle connection is closed after 120 s, and so is an HTTP/2 connection with no request open, which
+  has no bound of its own on the headers. A replica takes at most `FUNCTION_PUBLIC_MAX_CONNECTIONS` (default 1000)
+  connections at once; the next ones wait, not accepted. A cold start is held up to 50 s, as on the private proxy.
+- **A served request ends within about 5 s of its function losing the mark**, a stream or a WebSocket too; one still
+  held for an instance, or waiting for the portal to start one, then answers `404`. While the cluster cannot be
+  read, an open request goes on.
+- **What an instance is told of the client**: `X-Forwarded-For` is the peer's address and `X-Forwarded-Proto` is
+  `https`; every forwarded header the client sent is dropped.
+- **Its bearer to the portal** is `PROXCLOUD_FUNCTION_PUBLIC_WAKE_TOKEN`, on the same two routes as the private
+  proxy's ([below](#the-two-routes-sandbox-proxy-calls)). The portal refuses a whole report that names a function
+  that lost its mark under a request; the proxy then sends the report again in halves until only the refused
+  functions are left out, so the others keep their stamp. They keep their load too, unless one more function loses
+  its mark between its half and the request that ends the report: that request is then refused, and the load of
+  that period (5 s) is not recorded. A refused function costs about 2*log2(n) more requests in a report of n
+  functions.
 
 ## Secrets and registry passwords
 
@@ -553,8 +604,9 @@ token and ends the functions before it deletes a cluster, and the operator's for
   and only a platform run stores a function wake token, so the gate's `function-proxy` row never holds there.
 - **Builds from source, hostnames of the tenant's own and GPUs**: refused by the API as not offered
   ([The API](#the-api)).
-- **The public side of public endpoints**: the public `sandbox-proxy`, its chart objects, the address, the zone,
-  the certificate and the console's forms. The portal's side is built ([Public endpoints](#public-endpoints)).
+- **The public side of public endpoints**: the chart objects that run the public `sandbox-proxy`, the address, the
+  zone, the certificate and the console's forms. The portal's side and the proxy's public mode are built
+  ([Public endpoints](#public-endpoints)).
 
 Known limits of what is built (the two stops below were measured on a lab, the others were not):
 

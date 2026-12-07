@@ -13,7 +13,7 @@ Register the server, and sign in when your MCP client pops open a browser:
 claude mcp add --transport http proxcloud https://<api-host>/mcp
 ```
 
-The first call comes back with an authentication challenge. Your MCP client discovers the ProxCloud identity provider, opens the same login page you already know, and finishes by redirecting back to the client — standard OAuth with PKCE. Sign in with your usual portal credentials. If your MCP client cannot register itself with the identity provider, ask your provider for an MCP client id.
+The first call comes back with an authentication challenge. Your MCP client discovers the ProxCloud identity provider, opens the same login page you already know, and finishes by redirecting back to the client — standard OAuth with PKCE. Sign in with your usual portal credentials. If your MCP client asks for an OAuth client id, use `proxcloud-mcp` (no secret); when that id is unknown on your provider's site, ask your provider for one.
 
 ### With a personal access token
 
@@ -39,11 +39,11 @@ The token acts as you. It needs the **full** scope: a read-only token is refused
 
 **Act:**
 
-- Servers: create a server, power actions (soft/hard reboot, start, stop), back up, restore, snapshot and roll back, turn the Protected add-on on or off.
-- Volumes: create one on a server or as a standalone volume; delete a detached volume (an attached one must be detached first).
-- Kubernetes: create a cluster, change its node groups, upgrade it, fetch its kubeconfig.
-- Databases: create one, take and list backups.
-- DNS: create, replace and delete records.
+- Servers: create a server, power actions (soft/hard reboot, start, stop), back up, restore, snapshot and roll back, see whether the Protected add-on can run and turn it on or off, delete it (its data volumes are kept and still billed unless you ask for them to go too).
+- Volumes: create one on a server or as a standalone volume; detach one from its server and attach it again, to that server or another; delete a detached volume (an attached one must be detached first).
+- Kubernetes: create a cluster, change its node groups, upgrade it, fetch its kubeconfig, delete it.
+- Databases: create one, get its connection details, set its databases and users and its settings, take and list backups, delete it.
+- DNS: create, replace and delete records; delete a zone with all its records.
 - Sandboxes: start one, run commands in it, read its output, get its access details, extend its timeout, delete it.
 - Invite a teammate to a project.
 
@@ -57,8 +57,9 @@ A couple of prompts to try once you're connected:
 
 ## Things to keep in mind
 
-- Destructive tools (deleting, restoring, rolling back, replacing DNS records) act on whatever resource id you hand them — the assistant shows you the id before it acts, so read it.
-- A kubeconfig or a sandbox's access tokens fetched by the assistant end up in your conversation with it. Treat that conversation like the credentials it holds.
+- Destructive tools (deleting, restoring, rolling back, replacing DNS records or a database's databases and users) act on whatever resource id you hand them — the assistant shows you the id before it acts, so read it.
+- The delete tools for servers, volumes, Kubernetes clusters, databases, DNS zones and sandboxes refuse an id of another kind of resource, so a resource with no delete tool of its own (a network, a security group or a floating IP, for example) can no longer be deleted with these tools: delete it in the portal.
+- A kubeconfig, a sandbox's access tokens or a database password fetched by the assistant end up in your conversation with it. Treat that conversation like the credentials it holds.
 - Creates are billed and count against your project's quota exactly as in the portal.
 - Sessions track your login token's lifetime; the client refreshes or re-prompts on its own.
 - Administrators get a separate admin toolset, documented in the admin materials.

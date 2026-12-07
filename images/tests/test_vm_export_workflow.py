@@ -39,6 +39,17 @@ TOKEN_ENV = "".join("          %s: ${{ secrets.%s }}\n" % (key, key) for key in 
 RECOVER = "        env:\n" + TOKEN_ENV + "        run: exec python3 -m vm_export.pipeline recover"
 DISPATCHED = ("variant", "os", "kubernetes_version")
 GUARD = "github.repository == 'mutex-solutions/proxcloud' && github.ref == 'refs/heads/main'"
+# The build target: blank keeps the environment and the concurrency group the export job always had.
+ENVIRONMENT = "inputs.environment == '' && 'vm-artifact-export' || inputs.environment"
+GROUP = "inputs.environment == '' && 'vm-templates' || format('vm-templates-{0}', inputs.environment)"
+
+
+def resolve(expression, target):
+    """The value GitHub gives one of the two build-target expressions for a dispatched `environment`."""
+    blank, named = re.fullmatch(r"inputs\.environment == '' && '([a-z-]+)' \|\| (.+)", expression).groups()
+    if target == "":
+        return blank
+    return target if named == "inputs.environment" else re.fullmatch(r"format\('([a-z-]+)\{0\}', inputs\.environment\)", named)[1] + target
 
 
 def steps(job):
@@ -73,13 +84,17 @@ class TriggerTests(unittest.TestCase):
         for item in ("continue-on-error", "|| true", "set +e", "pull_request", "matrix:", ":latest", "secrets: inherit",
                      "workflow_run"):
             self.assertNotIn(item, BODY)
-        # The lab secrets live in ONE environment, limited to main by the owner; only the export job names it.
-        self.assertEqual(re.findall(r"(?m)^ +environment: *(.*)$", BODY), ["vm-artifact-export"])
-        self.assertIn("    environment: vm-artifact-export\n", EXPORT)
+        # The lab secrets live in ONE environment, limited to main by the owner; only the export job names it, and
+        # with no build target named it is that environment, exactly as before the input existed.
+        self.assertEqual(re.findall(r"(?m)^ +environment: *(.*)$", BODY), ["${{ %s }}" % ENVIRONMENT])
+        self.assertIn("    environment: ${{ %s }}\n" % ENVIRONMENT, EXPORT)
+        self.assertEqual(resolve(ENVIRONMENT, ""), "vm-artifact-export")
+        self.assertEqual(resolve(ENVIRONMENT, "pve-build-2"), "pve-build-2")
 
     def test_inputs_are_choices_equal_to_the_code_allowlists(self):
         inputs = HEAD.split("    inputs:\n", 1)[1].split("\npermissions:", 1)[0]
-        self.assertEqual(re.findall(r"^      ([a-z_]+):$", inputs, flags=re.M), ["variant", "os", "kubernetes_version", "template_vmid"])
+        self.assertEqual(re.findall(r"^      ([a-z_]+):$", inputs, flags=re.M),
+                         ["variant", "os", "kubernetes_version", "template_vmid", "environment"])
         options = dict(zip(("variant", "os", "kubernetes_version"), re.findall(r"^        options: \[(.*)\]$", inputs, flags=re.M)))
         self.assertEqual(options["variant"], "os, kubernetes")
         self.assertEqual(options["os"].split(", "), list(pipeline.OSES))
@@ -89,7 +104,10 @@ class TriggerTests(unittest.TestCase):
         self.assertIn("        default: none\n", inputs)
         self.assertEqual(vm_sanitize.K8S_VERSIONS, vm_publish_stage.K8S_VERSIONS)
         self.assertEqual(inputs.count("type: choice"), 3)
-        self.assertEqual(inputs.count("type: string"), 1)  # template_vmid: digits, validated by the plan stage.
+        self.assertEqual(inputs.count("type: string"), 2)  # template_vmid and environment: validated by the plan stage.
+        self.assertIn('      environment:\n        description: "Build target: blank uses the environment vm-artifact-export; '
+                      'a name uses the secrets of that GitHub environment (the cluster that holds the template)"\n'
+                      '        type: string\n        required: false\n        default: ""\n', inputs)
         # Each input reaches the environment of the plan step; what was dispatched also reaches the
         # publisher and the verifier, which refuse a bundle that stands for anything else. Never a shell line.
         for name in DISPATCHED:
@@ -101,7 +119,13 @@ class TriggerTests(unittest.TestCase):
             "        env:\n          EXPORT_VARIANT: ${{ inputs.variant }}\n          EXPORT_OS: ${{ inputs.os }}\n"
             "          EXPORT_KUBERNETES_VERSION: ${{ inputs.kubernetes_version }}\n"
             "          EXPORT_TEMPLATE_VMID: ${{ inputs.template_vmid }}\n"
+            "          EXPORT_BUILD_TARGET: ${{ inputs.environment }}\n"
             "        run: exec python3 -m vm_export.pipeline plan\n"))
+        # The build target name: the job's environment, its concurrency group and the plan step's data. Never a
+        # shell line, never a later job (the publisher, the attestation and the verifier do not depend on it).
+        self.assertEqual(TEXT.count("inputs.environment"), 5)
+        self.assertEqual(EXPORT.count("inputs.environment"), 5)
+        self.assertEqual(TEXT.count("${{ inputs.environment }}"), 1)
         self.assertNotIn("inputs.", ATTEST)
         for job in (PUBLISH, VERIFY):
             self.assertEqual(re.findall(r"inputs\.([a-z_]+)", job), list(DISPATCHED))
@@ -110,7 +134,7 @@ class TriggerTests(unittest.TestCase):
         self.assertEqual(sorted(set(re.findall(r"\$\{\{ (.+?) \}\}", TEXT))), sorted(
             ["github.sha", "github.run_id", "github.run_attempt", "github.token", "github.repository", "github.workflow_ref",
              "github.workspace", "runner.temp", "inputs.variant", "inputs.os", "inputs.kubernetes_version",
-             "inputs.template_vmid", *VARIABLES, *("secrets." + key for key in SECRETS),
+             "inputs.template_vmid", "inputs.environment", ENVIRONMENT, GROUP, *VARIABLES, *("secrets." + key for key in SECRETS),
              *("steps.bundle.outputs." + key for key in ("artifact_name", "manifest_sha256", "disk_sha256")),
              "steps.evidence.outputs.evidence_sha256",
              *("needs.export.outputs." + key for key in ("artifact_name", "manifest_sha256", "disk_sha256", "evidence_sha256")),
@@ -163,12 +187,13 @@ class PermissionTests(unittest.TestCase):
         self.assertIn('capsule.pull(self.work / "docker-anonymous")', source)
 
     def test_export_shares_the_template_builders_concurrency_group(self):
-        group = "    concurrency:\n      group: vm-templates\n      cancel-in-progress: false\n"
+        group = "    concurrency:\n      group: ${{ %s }}\n      cancel-in-progress: false\n" % GROUP
         self.assertIn(group, EXPORT)
-        # A template build with no build target named is in the same group; a named target, another cluster, is not.
+        # With no build target named the group is "vm-templates", as it always was; a named target, another cluster,
+        # is in the group of that target's template builds. The template workflows use the very same expression.
+        self.assertEqual((resolve(GROUP, ""), resolve(GROUP, "pve-build-2")), ("vm-templates", "vm-templates-pve-build-2"))
         for name in ("vm-templates.yml", "k8s-node-templates.yml"):
-            self.assertIn("concurrency:\n  group: ${{ inputs.environment == '' && 'vm-templates' || format('vm-templates-{0}', inputs.environment) }}\n"
-                          "  cancel-in-progress: false\n", (WORKFLOWS / name).read_text())
+            self.assertIn("concurrency:\n  group: ${{ %s }}\n  cancel-in-progress: false\n" % GROUP, (WORKFLOWS / name).read_text())
         self.assertEqual(TEXT.count("concurrency:"), 1)
 
     def test_anonymous_job_has_no_token_no_login_and_no_packages_permission(self):
@@ -390,7 +415,17 @@ class HostedJobTests(unittest.TestCase):
             "uses: " + ATTESTATION + "\n        with:\n          subject-name: vm-export-evidence.json\n"
             "          subject-digest: sha256:${{ needs.export.outputs.evidence_sha256 }}\n"))
         check = by_name["name: Validate the published reference"]
-        self.assertIn('[[ "$PACKAGE" =~ ^ghcr\\.io/mutex-solutions/proxcloud-vm-ubuntu-2[46]04(-k8s)?$ ]]\n', check)
+        package = re.search(r'\[\[ "\$PACKAGE" =~ (\S+) \]\]\n', check)[1]
+        # Exactly the packages this workflow publishes: one per exported OS, and the Kubernetes node line.
+        allowed = ["ghcr.io/mutex-solutions/proxcloud-vm-" + name for name in pipeline.OSES] + [
+            "ghcr.io/mutex-solutions/proxcloud-vm-ubuntu-2604-k8s"]
+        for value in allowed + ["ghcr.io/mutex-solutions/proxcloud-vm-ubuntu-2404-k8s",  # The pattern's one extra line.
+                                "ghcr.io/mutex-solutions/proxcloud-vm-debian-13-k8s", "ghcr.io/mutex-solutions/proxcloud-vm-cachyos",
+                                "ghcr.io/mutex-solutions/proxcloud-vm-debian-14", "ghcr.io/mutex-solutions/proxcloud-vm-debian-13-desktopx",
+                                "ghcr.io/other/proxcloud-vm-debian-13", "ghcr.io/mutex-solutions/proxcloud-vm-debian-13\n"]:
+            with self.subTest(package=value):
+                expected = value in allowed or value.endswith("ubuntu-2404-k8s")
+                self.assertEqual(re.fullmatch(package.strip("^$"), value) is not None, expected)
         self.assertIn('[[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]\n', check)
         self.assertIn('[[ "$EVIDENCE_SHA256" =~ ^[0-9a-f]{64}$ ]]\n', check)
         self.assertIn("          set -euo pipefail\n", check)

@@ -25,6 +25,12 @@ func (h *Handler) pveSnapshotAction(w http.ResponseWriter, r *http.Request, u *u
 	default:
 		return false
 	}
+	name := strAny(data["name"])
+	// Without a name, "Server web has no snapshot named " would come back as a 404.
+	if name == "" && (action == "ROLLBACK_SNAPSHOT" || action == "DELETE_SNAPSHOT") {
+		h.fail(w, httpx.BadRequest("name is required"))
+		return true
+	}
 	ctx := r.Context()
 	ps, ok := h.pveService(w, es)
 	if !ok {
@@ -39,7 +45,6 @@ func (h *Handler) pveSnapshotAction(w http.ResponseWriter, r *http.Request, u *u
 		httpx.OK(w, map[string]any{"result": snaps})
 		return true
 	}
-	name := strAny(data["name"])
 	var err error
 	switch action {
 	case "CREATE_SNAPSHOT":

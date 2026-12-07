@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
 
 // The sandbox error contract (sandboxHTTPError; docs/managed-sandbox.md §3.1).
@@ -52,5 +55,30 @@ func TestCreateWithoutATemplateSaysWhatIsMissing(t *testing.T) {
 	_, _, _, err := (&Handler{}).resolveRuntimeCreateTemplate(context.Background(), "p1", "")
 	if !errors.Is(err, sandbox.ErrBadTemplate) || err.Error() != "template not usable: a template name of 1 to 128 characters is required" {
 		t.Fatalf("no template: %v", err)
+	}
+}
+
+// logsCluster is execCluster's sandbox with logs to give; it keeps the number of lines it was asked for.
+type logsCluster struct {
+	execCluster
+	asked int
+}
+
+func (c *logsCluster) PodLogs(_ context.Context, _, _, _ string, tailLines int) (string, error) {
+	c.asked = tailLines
+	return "line\n", nil
+}
+
+// GET_LOGS above the documented maximum is answered, and the cluster is asked for the maximum only.
+func TestSandboxLogsCapsTailLinesAtTheMaximum(t *testing.T) {
+	cluster := &logsCluster{}
+	h := &Handler{sandboxFor: func(*externalservice.ExternalService) (*sandbox.Service, error) {
+		return sandbox.NewWithAPI(cluster, sandbox.Config{}, "svc"), nil
+	}}
+	w := httptest.NewRecorder()
+	h.sandboxLogs(w, httptest.NewRequest(http.MethodPost, "/", nil), &Project{ID: "p1"}, &externalservice.ExternalService{ID: "svc"},
+		&cloud.CloudResource{ExternalID: "sbx-0123456789abcdef"}, map[string]any{"tailLines": float64(maxLogLines + 1)})
+	if w.Code != http.StatusOK || cluster.asked != maxLogLines {
+		t.Fatalf("got %d %s, asked the cluster for %d lines", w.Code, w.Body, cluster.asked)
 	}
 }

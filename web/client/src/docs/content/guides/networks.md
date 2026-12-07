@@ -12,8 +12,6 @@ Creating a network can take up to about 20 seconds: the request returns only aft
 
 ![The Create network dialog](/docs-img/create-network.png)
 
-*Illustration: current console UI with synthetic demo data; no live cloud operation was performed.*
-
 Your networks can talk to each other. They are isolated from every other project's networks: traffic towards another tenant's range is dropped.
 
 A network can only be deleted once no server has an interface on it.
@@ -75,8 +73,6 @@ The switch cannot be turned on for a Kubernetes cluster's worker or a load balan
 Security groups and the outbound filter are enforced by the Proxmox VE cluster firewall, which is switched on for a server before its first boot. If your operator's site stops enforcing it (the firewall switched off, or a node that applies no change), the security group pages and the server pages show a banner: **This site's firewall is not enforcing**. While it shows, no rule and no filter is applied, so traffic they should stop reaches your servers. Groups and servers can still be changed and the rules apply again once the firewall is back; ask your operator.
 
 ![A security group with an SSH rule](/docs-img/security-group-rules.png)
-
-*Illustration: current console UI with synthetic demo data; no live cloud operation was performed.*
 
 What a security group does not do: there are no deny rules, no rule order and no logging. The API refuses a rule that asks for one of these instead of storing a wider rule than you asked for. If someone else changes the group while you have its page open, deleting a rule from your page answers that the rules have changed and reloads the list; delete the rule again from the current list. Nothing is deleted by the refused attempt.
 

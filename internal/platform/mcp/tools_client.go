@@ -36,6 +36,13 @@ func action(name, desc, act, resDesc string, extra ...param) toolDef {
 	return toolDef{name: name, desc: desc, method: "POST", path: "/api/v1/project/{id}/cloud/{resourceId}/action", params: ps}
 }
 
+// deleteOf deletes one cloud resource of one type: the route refuses (409) an id of another type, so a wrong id
+// cannot destroy something else.
+func deleteOf(name, desc, typ, resDesc string, extra ...param) toolDef {
+	ps := append([]param{projectID, resourceID(resDesc), {name: "type", in: "query", fixed: typ}}, extra...)
+	return toolDef{name: name, desc: desc, method: "DELETE", path: "/api/v1/project/{id}/cloud/{resourceId}", params: ps}
+}
+
 // destructive marks a tool whose name does not say it destroys (a restore, a replace).
 func destructive(d toolDef) toolDef {
 	d.destructive = true
@@ -190,6 +197,9 @@ var clientComputeTools = []toolDef{
 			{name: "action", typ: "string", desc: "One of REBOOT, HARDREBOOT, START, STOP.", required: true, in: "body", enum: []string{"REBOOT", "HARDREBOOT", "START", "STOP"}},
 		},
 	},
+	deleteOf("delete_server", "Delete a server. Irreversible: the server, its boot disk, its snapshots and its backups are destroyed. Its data volumes are kept unless deleteVolumes is true: each stays in the project as a detached volume (find it with list_volumes), still billed, until it is deleted itself. A load balancer's own VM is refused (409), and so is an id that is not a server.", "SERVER",
+		"Server resource id (from list_servers).",
+		param{name: "deleteVolumes", typ: "boolean", desc: "true also destroys the server's data volumes. Irreversible. Default false: they are kept.", in: "query"}),
 	{
 		name:   "create_volume",
 		desc:   "Create a volume (data disk). With data.serverId it is created on that server; without it, a standalone detached volume is created, which a server can attach later. Returns the created volume (its resource id, externalId, and data.volume with name, size, status).",
@@ -201,13 +211,13 @@ var clientComputeTools = []toolDef{
 			dataParam("Volume spec: {\"sizeGiB\": integer (required, at least 1), \"name\": string (optional, at most 64 characters; a name is derived when omitted), \"serverId\": string (server resource id; omit for a standalone volume), \"availabilityZone\": string (node of a standalone volume, optional), \"type\": string (storage-profile slug, optional)}.", true),
 		},
 	},
-	{
-		name:   "delete_volume",
-		desc:   "Delete a cloud resource (e.g. a volume) by its resource id. Irreversible: the id decides what is deleted, so pass a volume id from list_volumes. A volume still attached to a server is refused (409); detach it first. With a server's id the server is deleted with its boot disk and its backups, and its data volumes are kept: each stays in the project as a detached volume (find it with list_volumes), still billed, until it is deleted itself (the REST query deleteVolumes=true destroys them with the server).",
-		method: "DELETE",
-		path:   "/api/v1/project/{id}/cloud/{resourceId}",
-		params: []param{projectID, resourceID("Volume resource id (from list_volumes).")},
-	},
+	deleteOf("delete_volume", "Delete a volume. Irreversible: the data on it is destroyed. A volume still attached to a server is refused (409); detach it first (detach_volume). An id that is not a volume is refused (409).", "VOLUME",
+		"Volume resource id (from list_volumes)."),
+	// Destructive: the server loses the disk at once (attach_volume gives it back).
+	destructive(action("detach_volume", "Detach a volume from its server, so that delete_volume can delete it. The server loses the disk at once; the data stays on the volume, which is kept and still billed (status available in list_volumes). A boot disk is refused (409). attach_volume attaches it again.", "DETACH",
+		"Volume resource id (from list_volumes).")),
+	action("attach_volume", "Attach a detached volume to a server. Without data.serverId it goes back to the server it was detached from; a standalone volume needs one. To another server the disk moves and keeps its volume id and name. A volume on local storage attaches only to a server on its own node, and a volume that is still attached is refused (409 for both).", "ATTACH",
+		"Volume resource id (from list_volumes).", dataParam("{\"serverId\": string} (a server resource id from list_servers; omit it to attach the volume back to the server it was detached from).", false)),
 	// Backups: a server's backups (Proxmox vzdump archives) or a managed database's.
 	action("list_backups", "List the backups of a server or a managed database. A server backup's id is what restore_server_backup and delete_server_backup take. A database has backups only where its database service reports databaseBackupConfigured: true in list_project_services; on another service the list is empty.", "LIST_BACKUPS",
 		"Server or database resource id."),
@@ -226,6 +236,7 @@ var clientComputeTools = []toolDef{
 	action("delete_server_snapshot", "Delete one snapshot of a server. Irreversible.", "DELETE_SNAPSHOT", "Server resource id.",
 		dataParam("{\"name\": string} (from list_server_snapshots).", true)),
 	// Protection: the billed "Protected" add-on (high availability across two nodes).
+	action("get_server_protection", "Get a server's Protected add-on: {result: {available, reason, protection}}. available says whether the provider can protect servers, and reason why not; protection is the state, null while protection is off.", "GET_PROTECTION", "Server resource id."),
 	action("enable_server_protection", "Turn on the Protected add-on for a server: it fails over to another node when its node dies (billed while on). Returns {result: {available, reason, protection}}; refused with 409 and the reason when the provider cannot protect servers (for example, it needs at least two nodes). A server's data.server.protection (get_cloud_resource) is absent while protection is off.", "ENABLE_PROTECTION", "Server resource id."),
 	destructive(action("disable_server_protection", "Turn off the Protected add-on for a server: it no longer fails over to another node. Returns {result: {available, reason, protection}}; on a server that is not protected it changes nothing and answers the same shape, with protection null.", "DISABLE_PROTECTION",
 		"Server resource id.")),
@@ -243,7 +254,7 @@ var clientManagedTools = []toolDef{
 			projectID,
 			serviceIDParam("Kubernetes"),
 			{name: "type", in: "body", fixed: "KUBERNETES_CLUSTER"},
-			dataParam("Cluster spec: {\"name\": string (required), \"version\": string, \"ha\": boolean, \"networkId\": string, \"allowedCidrs\": [string], \"nodeGroups\": [{\"name\": string, \"flavorId\": string, \"count\": integer, \"autoscale\": boolean, \"min\": integer, \"max\": integer, \"imageVariant\": string, \"rootVolumeGiB\": integer, \"labels\": {string: string}, \"taints\": [\"key=value:Effect\"]}] (required)}.", true),
+			dataParam("Cluster spec: {\"name\": string (required, at most 64 characters), \"version\": string, \"ha\": boolean, \"networkId\": string, \"allowedCidrs\": [string], \"nodeGroups\": [{\"name\": string, \"flavorId\": string, \"count\": integer, \"autoscale\": boolean, \"min\": integer, \"max\": integer, \"imageVariant\": string, \"rootVolumeGiB\": integer, \"labels\": {string: string}, \"taints\": [\"key=value:Effect\"]}] (required)}.", true),
 		},
 	},
 	action("get_kubeconfig", "Get a cluster's admin kubeconfig. It is a cluster-admin credential: it lands in this conversation, so handle it like a password.", "GET_KUBECONFIG",
@@ -252,19 +263,30 @@ var clientManagedTools = []toolDef{
 		"Kubernetes cluster resource id.", dataParam("{\"nodeGroups\": [ ...same shape as create_kubernetes_cluster... ]}.", true))),
 	destructive(action("upgrade_kubernetes_cluster", "Upgrade a cluster to the next Kubernetes minor version (one minor at a time, never backwards). The control plane rolls first, then the node groups. It also deletes workers: those that an earlier node group removal left behind, at once, and those on a node that the new version's image is not on, once the group has its count of ready workers on the other nodes (until then they stay, serve and are billed, with no time limit; the cluster's next read or the 15-minute sync removes them).", "UPGRADE",
 		"Kubernetes cluster resource id.", dataParam("{\"version\": string} (offered by the Kubernetes service).", true))),
+	deleteOf("delete_kubernetes_cluster", "Delete a managed Kubernetes cluster. Irreversible: the control plane and all worker nodes are deleted, and the workloads and data on the cluster are lost. An id that is not a Kubernetes cluster is refused (409).", "KUBERNETES_CLUSTER",
+		"Kubernetes cluster resource id (from list_kubernetes_clusters)."),
 	listOf("list_databases", "List the project's managed databases with their status (refreshed on read).", "DATABASE_CLUSTER"),
 	{
 		name:   "create_database",
-		desc:   "Create a managed database. Engines, versions, replica choices and storage classes are on the database service in list_project_services. The name is a free label: it need not be unique in the project, and the resource id of the answer is what identifies the database in every later call. Use list_backups and create_backup on it afterwards.",
+		desc:   "Create a managed database. Engines, versions, replica choices and storage classes are on the database service in list_project_services. The name is a free label: it need not be unique in the project, and the resource id of the answer is what identifies the database in every later call. Use get_database_connection to connect to it, and list_backups and create_backup on it afterwards.",
 		method: "POST",
 		path:   "/api/v1/project/{id}/cloud",
 		params: []param{
 			projectID,
 			serviceIDParam("database"),
 			{name: "type", in: "body", fixed: "DATABASE_CLUSTER"},
-			dataParam("Database spec: {\"name\": string (required), \"engine\": string (required), \"version\": string, \"replicas\": integer, \"cpu\": integer, \"memoryGiB\": integer, \"storageGiB\": integer, \"storageClass\": string, \"allowedCidrs\": [string]}.", true),
+			dataParam("Database spec: {\"name\": string (required, at most 64 characters), \"engine\": string (required), \"version\": string, \"replicas\": integer, \"cpu\": integer, \"memoryGiB\": integer, \"storageGiB\": integer, \"storageClass\": string, \"allowedCidrs\": [string]}.", true),
 		},
 	},
+	deleteOf("delete_database", "Delete a managed database. Irreversible: the instance and all data stored in it are destroyed. An id that is not a database is refused (409).", "DATABASE_CLUSTER",
+		"Database resource id (from list_databases)."),
+	action("get_database_connection", "Get how to connect to a managed database as its built-in user: {result: {engine, host, port, dbname, username, password, uri}}. It is a credential: the password lands in this conversation, so handle it like a password. Answers an error while the database's credentials or address are not ready yet, as soon after create_database.", "GET_CONNECTION_INFO",
+		"Database resource id (from list_databases)."),
+	// Destructive: the lists are the whole set, and a database left out is dropped with its data.
+	destructive(action("set_database_access", "Set the logical databases and users of a managed database (postgresql, mariadb and opensearch; valkey takes users only). The lists are the whole new set: a database left out is dropped with its data, a user left out is removed. Read the current names first: data.database.databases and data.database.users of get_cloud_resource. The answer's credentials {user: password} holds the password of each newly listed user, once: it lands in this conversation. With backupFirst true a backup starts before the change where the database's backups are on (backupStarted in the answer).", "MANAGE_ACCESS",
+		"Database resource id.", dataParam("{\"databases\": [{\"name\": string, \"owner\": string (a listed user)}], \"users\": [{\"name\": string, \"databases\": [string] (listed databases it may use), \"roles\": [string] (opensearch only)}], \"roles\": [{\"name\": string, \"indexPatterns\": [string], \"actions\": [string]}] (opensearch only), \"backupFirst\": boolean}. A name is lower-case letters, digits and underscores, a letter first, at most 31 characters.", true))),
+	action("set_database_parameters", "Set a managed database's runtime settings. The list is the whole set: a setting left out returns to the engine's default, so read the current ones first (data.database.parameters of get_cloud_resource). The settings an engine takes, with their kind and bounds, are databaseParameters on the database service in list_project_services. A value is a string; an int, float or duration setting also takes a number (1.1 or \"1.1\"), whole for an int or a duration. A number is taken by its value (1e3 as 1000, 200.0 as 200); a number in a string is a plain decimal, no leading zero or exponent. Answers {result: \"UPDATING\", restarts}: restarts true means the change restarts the database, which drops its connections.", "SET_PARAMETERS",
+		"Database resource id.", dataParam("{\"parameters\": {string: string or number}} (the whole set, required: {} clears every setting).", true)),
 	listOf("list_dns_zones", "List the project's DNS zones (existing legacy zones remain manageable without a new proof).", "DNS_ZONE"),
 	{
 		name:   "create_dns_ownership_challenge",
@@ -301,6 +323,8 @@ var clientManagedTools = []toolDef{
 		dataParam("{\"name\": string (required), \"type\": string (required, e.g. A, AAAA, CNAME, MX, TXT), \"ttl\": integer, \"records\": [string] (required)}.", true))),
 	action("delete_dns_record", "Delete the records of one name and type from a DNS zone.", "DELETE_RECORD", "DNS zone resource id.",
 		dataParam("{\"name\": string, \"type\": string} (both required).", true)),
+	deleteOf("delete_dns_zone", "Delete a DNS zone. Irreversible: the zone and every record still in it are deleted at once, and the name servers stop answering for the domain. Creating the zone again needs a new verified ownership challenge. An id that is not a DNS zone is refused (409).", "DNS_ZONE",
+		"DNS zone resource id (from list_dns_zones)."),
 }
 
 // Sandboxes (gVisor sandboxes for running code; docs/managed-sandbox.md §3).
@@ -315,7 +339,7 @@ var clientSandboxTools = []toolDef{
 	},
 	{
 		name:   "create_sandbox",
-		desc:   "Start an isolated sandbox (gVisor) to run code in. The call waits until the sandbox is RUNNING, usually a few seconds. One that does not start within the location's startup budget (by default 120 s to find a node), or whose start cannot succeed, is answered 503 with the phase it stopped in and the reason, for example \"sandbox startup scheduling: waiting for a schedulable node; check size, GPU and pool capacity\". The failed sandbox is deleted before the 503, so logs that a reason points at cannot be read; if that delete could not reach the cluster, the sandbox stays in list_sandboxes until it is deleted or ends. A sandbox deleted while the create waits answers 404. At its timeout a running sandbox is deleted. Managed pause/resume/fork and autoPause/autoResume are currently held with a fixed 403, or 400 for autoPause where the location stores no snapshots; named snapshot capture and ordinary CREATE are separate capabilities. Billed per minute while running. The templates (sandboxTemplates) and limits (sandboxLimits) are on the sandbox service in list_project_services; the project's own templates are in list_sandbox_templates.",
+		desc:   "Start an isolated sandbox (gVisor) to run code in. The call waits until the sandbox is RUNNING, usually a few seconds. One that does not start within the location's startup budget (by default 120 s to find a node), or whose start cannot succeed, is answered 503 with the phase it stopped in and the reason, for example \"sandbox startup scheduling: waiting for a schedulable node; check size, GPU and pool capacity\". The failed sandbox is deleted before the 503 (up to three tries); if no try reached the cluster, the sandbox stays in list_sandboxes until it is deleted or ends. A sandbox deleted while the create waits answers 503 too, phase control-plane. At its timeout a running sandbox is deleted. Managed pause/resume/fork and autoPause/autoResume are currently held with a fixed 403, or 400 for autoPause where the location stores no snapshots; named snapshot capture and ordinary CREATE are separate capabilities. Billed per minute while running. The templates (sandboxTemplates) and limits (sandboxLimits) are on the sandbox service in list_project_services; the project's own templates are in list_sandbox_templates.",
 		method: "POST",
 		path:   "/api/v1/project/{id}/cloud",
 		params: []param{
@@ -324,22 +348,17 @@ var clientSandboxTools = []toolDef{
 			dataParam("Sandbox spec: {\"template\": string (required), \"name\": string, \"cpu\": integer, \"memoryGiB\": integer, \"gpu\": {\"model\": string, \"count\": integer}, \"timeoutSeconds\": integer (1 to maxTimeoutSeconds, default defaultTimeoutSeconds), \"env\": {string: string}, \"metadata\": {string: string} (not secret), \"network\": {\"allowInternet\": boolean (false = no internet except allowOut), \"allowOut\": [IPv4 address, CIDR or domain such as example.com or *.example.com], \"denyOut\": [IPv4 address or CIDR]} (outbound rules; omitted = open internet; an unknown field is refused; a domain rule allows the addresses the name resolved to, and DNS answers every name, so an allow list does not stop data leaving through DNS), \"allowPublicTraffic\": boolean (default true: whoever knows the sandbox's host name reaches its ports; false: they need the trafficAccessToken of get_sandbox_access), \"autoPause\": boolean (currently held with 403, or 400 where the location stores no snapshots; do not request), \"autoResume\": boolean (currently held with 403; existing invalid combination/configuration checks still return 400)}.", true),
 		},
 	},
-	action("exec_in_sandbox", "Run one command in a RUNNING sandbox and wait for it (up to timeoutSeconds, default 60, max 600). Returns {result: {stdout, stderr (each capped at 1 MiB), exitCode, truncated}}. Pass data.cmd for a shell string (run with sh -c) or data.command for an argv array; optional data.stdin. At the timeout the call answers 504: the command is not stopped at the timeout, and output read so far is not returned.", "EXEC",
+	action("exec_in_sandbox", "Run one command in a RUNNING sandbox and wait for it (up to timeoutSeconds, default 60, max 600). Returns {result: {stdout, stderr (each capped at 1 MiB), exitCode, truncated}}. Pass data.cmd for a shell string (run with sh -c) or data.command for an argv array; optional data.stdin. At the timeout the call answers 504; on a location whose sandbox runtime is current the command and its process group are killed first; a process that left the group (setsid, setpgid, for example a command under timeout in a shell line) is not. errors.details holds what the command wrote until then ({stdout, stderr, truncated}).", "EXEC",
 		"Sandbox resource id (the id field from list_sandboxes or create_sandbox).",
 		dataParam("{\"cmd\": string} or {\"command\": [string]}, plus optional \"stdin\": string and \"timeoutSeconds\": integer.", true)),
 	action("get_sandbox_logs", "The newest lines of a sandbox's output (its start command and what it wrote to stdout/stderr).", "GET_LOGS", "Sandbox resource id.",
-		dataParam("{\"tailLines\": integer} (default 200, at most 2000).", false)),
+		dataParam("{\"tailLines\": integer} (default 200; at most 2000, larger values are capped).", false)),
 	action("get_sandbox_access", "How to reach a sandbox's ports: {result: {domain, host, trafficAccessToken?, envdAccessToken?}}. The tokens are credentials for this sandbox: they land in this conversation.", "GET_ACCESS",
 		"Sandbox resource id."),
 	action("set_sandbox_timeout", "Keep a sandbox alive longer (or end it sooner): its shutdown moves to now + timeoutSeconds.", "SET_TIMEOUT", "Sandbox resource id.",
 		dataParam("{\"timeoutSeconds\": integer}.", true)),
-	{
-		name:   "delete_sandbox",
-		desc:   "Delete a sandbox now (its files are lost). Billing stops at once.",
-		method: "DELETE",
-		path:   "/api/v1/project/{id}/cloud/{resourceId}",
-		params: []param{projectID, resourceID("Sandbox resource id (from list_sandboxes).")},
-	},
+	deleteOf("delete_sandbox", "Delete a sandbox now (its files are lost). Billing stops at once. An id that is not a sandbox is refused (409).", "SANDBOX",
+		"Sandbox resource id (from list_sandboxes)."),
 }
 
 // functionID is the function a per-function tool targets.

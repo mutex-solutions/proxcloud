@@ -63,10 +63,11 @@ bucket.
 - The resource list changes nothing of the caller's, but it is not free for every type: a list of
   `KUBERNETES_CLUSTER`, `DATABASE_CLUSTER` or `SANDBOX` reads the cluster and brings the project's cached rows up
   to date on each call, before it answers. This limit does not bound that refresh, and nothing else does yet.
-- Every other `POST` is counted, also one that only reads. Twelve tools that `tools/list` marks read-only take a
-  request of the bucket. Eight are on an action route (`POST .../cloud/{resourceId}/action` or
-  `POST .../cloud/action`): `get_kubeconfig`, `get_sandbox_access`, `get_sandbox_logs`, `list_backups`,
-  `list_dns_records`, `list_server_snapshots`, `list_flavors` and `list_public_images`. Four are an operator's:
+- Every other `POST` is counted, also one that only reads. Fourteen tools that `tools/list` marks read-only take a
+  request of the bucket. Ten are on an action route (`POST .../cloud/{resourceId}/action` or
+  `POST .../cloud/action`): `get_database_connection`, `get_kubeconfig`, `get_sandbox_access`, `get_sandbox_logs`,
+  `get_server_protection`, `list_backups`, `list_dns_records`, `list_server_snapshots`, `list_flavors` and
+  `list_public_images`. Four are an operator's:
   `get_sandbox_release_gates`, `test_metrics_config`, `test_object_store` and `test_proxmox_connection`.
 
 The limit stops one runaway script from taking the API and the

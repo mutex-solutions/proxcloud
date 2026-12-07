@@ -132,10 +132,14 @@ Admin UI → System → Cloud providers → Add provider → **Database (DBaaS)*
   allowlist (see Networking on Proxmox).
 - `config.database.limits` (`maxCpu`, `maxMemoryGiB`, `maxStorageGiB`) — optional, API only (a form
   save keeps it): the largest size of one instance that a create, `RESIZE`, `RESIZE_STORAGE` and the
-  `SET_AUTOSCALE` ceilings accept. A key that is absent or 0 sets **no maximum**, and the installer
-  registers the provider without the block: a tenant can then ask for any number of CPUs and any
-  volume size. The project quota does not count databases (they run on ops-owned nodes), so on a
-  cluster tenants share these limits are the only bound. Set all three.
+  `SET_AUTOSCALE` ceilings accept, the most the autoscale tick grows a database to, and the
+  `databaseLimits` the database service shows. A key that is absent or 0 takes its default: **32**
+  vCPU, **128** GiB memory, **2048** GiB storage. The installer registers the provider without the
+  block, so the defaults apply. The project quota does not count databases (they run on ops-owned
+  nodes), so on a cluster tenants share these limits are the only bound: set them to what one
+  database may take of the database nodes. A database already above a limit keeps running; it
+  cannot be resized upward, by `RESIZE`, `RESIZE_STORAGE` or the autoscale tick, until the
+  operator raises the limit.
 - `config.database.backup` + `secret.backupAccessKey` / `secret.backupSecretKey` — the S3 store
   (see Backups and restore).
 - `config.namespacePlacement` (`nodeSelector`, `tolerations`) — optional, API only (a form save keeps
@@ -189,11 +193,11 @@ sequenceDiagram
   engine, version, replicas, cpu, memoryGiB, storageGiB, storageClass?, allowedCidrs, beta?,
   readEndpoint?, dashboards?, sso?, restoreFrom?}}`. Nothing is placed on a tenant network, so
   there is no network id to send. `cpu`, `memoryGiB` and `storageGiB` are whole numbers from 1 up
-  to the provider's limit, when it sets one; outside that the answer is `400`, for example
-  `database: cpu must be a whole number, at least 1` (no limit) or `… from 1 to 16`. `restoreFrom` recovers another database of the project into
-  the new one (see Backups and restore). `name` is a free label for people: it must not be
-  empty, it is kept as sent, and it need not be unique, so a project can hold two databases
-  of one name. The identity is the resource `id` of the answer, which every action and the
+  to the provider's limit (by default 32, 128 and 2048); outside that the answer is `400`, for
+  example `database: cpu must be a whole number from 1 to 32`. `restoreFrom` recovers another database of the project into
+  the new one (see Backups and restore). `name` is a free label for people: it is trimmed, and
+  an empty one, one over 64 characters or one with a control character answers `400`; it need
+  not be unique, so a project can hold two databases of one name. The identity is the resource `id` of the answer, which every action and the
   delete take; `restoreFrom` names its source by that row's `externalId` (`pc-d-…`). Nothing
   looks a database up by its name.
 - **Sync** — `syncjob.syncDbaasService` (every 15 minutes, gated on the `database` toggle)
@@ -208,9 +212,14 @@ sequenceDiagram
   (declarative logical databases and users for postgresql / mariadb / valkey (users only) /
   opensearch; new passwords are returned once), `RESET_USER_PASSWORD {username}`,
   `GET_LOGS {lines?}` (tail of every pod's engine log), `SET_PARAMETERS {parameters}` (the
-  whole desired runtime-settings set, allowlisted per engine in `parameters.go`; every value is
-  a string, also for a numeric kind: `{"random_page_cost": "1.1"}` is taken and the JSON number
-  `1.1` answers `400`; the `kind` of a setting says how the string is read),
+  whole desired runtime-settings set, allowlisted per engine in `parameters.go`; a request
+  without `parameters` answers `400`, `{}` clears every setting; a value is a string, and an
+  `int`, `float` or `duration` setting also takes a JSON number: `{"random_page_cost": 1.1}` is
+  read as `"1.1"`; a JSON number is taken by its value (`1e3` as `1000`, `200.0` as `200`,
+  `1e-400` as `0`) and must be whole for an `int` or a `duration`; a number in a string is a plain
+  decimal, `-` the only sign, no leading zero, exponent, underscore, `NaN` or `Inf`, and whole for
+  an `int` or a `duration`; a `bytes` size is such a string with an optional `kB`, `MB` or `GB`;
+  the `kind` of a setting says how the value is read),
   `SET_READ_ENDPOINT {enabled}` (postgresql: a second LB `<id>-ro-lb` serving replicas;
   mysql/mariadb: port 3307 of the existing proxy), `SET_BACKUP`, `CREATE_BACKUP`,
   `LIST_BACKUPS` (below), `SET_INDEX_POLICIES {policies}` (opensearch retention) and
@@ -319,8 +328,9 @@ patch RESIZE uses, so the operator performs its own safe rolling change. Disk ri
 tick: when any of the database's PVCs passes 80% full (kubelet volume-stats via the provider's
 Prometheus metrics config), the volume grows 20% (grow-only), up to `maxStorageGiB`.
 `maxCpu` and `maxMemoryGiB` are whole numbers from 1, `maxStorageGiB` from 0 (0 turns the disk leg
-off), each up to the provider's limit when it sets one; outside that the answer is a `400` such as
-`maxStorageGiB must be a whole number, at least 0` (no limit) or `… from 0 to 500`.
+off), each up to the provider's limit (by default 32, 128 and 2048); outside that the answer is a
+`400` such as `maxStorageGiB must be a whole number from 0 to 2048`. A ceiling set before the
+provider's limit was lowered stays stored, and the tick stops at the limit.
 
 Scale-UP only by design — automatic shrink flaps and is where databases lose caches; scaling
 down stays a deliberate customer RESIZE. Billing: the scaled-to size bills through the normal

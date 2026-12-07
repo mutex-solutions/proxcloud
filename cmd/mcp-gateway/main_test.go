@@ -7,11 +7,153 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// TestHungUpstreamEndsWithinTheBound: a remote server and a package server that never answer initialize (the package
+// one also ignores its closed stdin) fail within connectAll's bound, each named, while the other server connects and
+// its tools are served.
+func TestHungUpstreamEndsWithinTheBound(t *testing.T) {
+	up := mcp.NewServer(&mcp.Implementation{Name: "up"}, nil)
+	mcp.AddTool(up, &mcp.Tool{Name: "echo"}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{}, nil, nil
+	})
+	upSrv := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return up }, nil))
+	defer func() { upSrv.CloseClientConnections(); upSrv.Close() }()
+	release := make(chan struct{})
+	hung := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer func() { close(release); hung.CloseClientConnections(); hung.Close() }()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "silent-srv"), []byte("#!/bin/sh\necho $$ > \"$0.pid\"\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The gateway stops it 5 s after the bound, in the background; the test ends before that, and the process holds
+	// the test's stderr.
+	defer func() {
+		if b, err := os.ReadFile(filepath.Join(dir, "silent-srv.pid")); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	}()
+	old := binPath
+	binPath = dir
+	defer func() { binPath = old }()
+
+	gw := mcp.NewServer(&mcp.Implementation{Name: "gw"}, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	ups := []upstream{{prefix: "good", e: entry{URL: upSrv.URL}}, {prefix: "hung", e: entry{URL: hung.URL}},
+		{prefix: "silent", e: entry{Cmd: []string{"silent-srv"}}}}
+	start := time.Now()
+	errc := make(chan error, 1)
+	go func() { errc <- connectAll(ctx, gw, ups) }()
+	var err error
+	select {
+	case err = <-errc:
+	case <-time.After(10 * time.Second):
+		t.Fatal("connectAll still waits on the silent servers 10 s after a 1 s bound")
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("connectAll took %s with a 1 s bound", d)
+	}
+	if err == nil || !strings.Contains(err.Error(), "hung: ") || !strings.Contains(err.Error(), "silent: ") ||
+		strings.Contains(err.Error(), "good: ") {
+		t.Fatalf("error: %v", err)
+	}
+
+	ct, st := mcp.NewInMemoryTransports()
+	ss, err := gw.Connect(context.Background(), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "c"}, nil).Connect(context.Background(), ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	lt, err := cs.ListTools(context.Background(), nil)
+	if err != nil || len(lt.Tools) != 1 || lt.Tools[0].Name != "good-echo" {
+		t.Fatalf("tools: %v %v", lt, err)
+	}
+}
+
+// TestHungListingClosesSession: a server that answers initialize but not tools/list fails within the bound, and the
+// gateway closes its session (DELETE) instead of keeping it for the sandbox's life.
+func TestHungListingClosesSession(t *testing.T) {
+	up := mcp.NewServer(&mcp.Implementation{Name: "up"}, nil)
+	release := make(chan struct{})
+	up.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if method == "tools/list" {
+				select {
+				case <-ctx.Done():
+				case <-release:
+				}
+			}
+			return next(ctx, method, req)
+		}
+	})
+	upH := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return up }, nil)
+	deleted := make(chan struct{})
+	var once sync.Once
+	upSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			once.Do(func() { close(deleted) })
+		}
+		upH.ServeHTTP(w, r)
+	}))
+	defer func() { close(release); upSrv.CloseClientConnections(); upSrv.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	err := connectAll(ctx, mcp.NewServer(&mcp.Implementation{Name: "gw"}, nil),
+		[]upstream{{prefix: "halfr", e: entry{URL: upSrv.URL}}})
+	if err == nil || !strings.Contains(err.Error(), "halfr: ") {
+		t.Fatalf("error: %v", err)
+	}
+	select {
+	case <-deleted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the upstream session is still open 2 s after the listing failed")
+	}
+}
+
+// TestIdleSessionEnds: a client's session that sees no request for sessionIdle is closed, so sessions do not pile up
+// for the sandbox's life.
+func TestIdleSessionEnds(t *testing.T) {
+	old := sessionIdle
+	sessionIdle = 500 * time.Millisecond
+	defer func() { sessionIdle = old }()
+	gwSrv := httptest.NewServer(handler(mcp.NewServer(&mcp.Implementation{Name: "gw"}, nil), "tok", &state{ready: true}))
+	defer func() { gwSrv.CloseClientConnections(); gwSrv.Close() }()
+	hc := &http.Client{Transport: headerRT{gwSrv.URL, map[string]string{"Authorization": "Bearer tok"}, http.DefaultTransport}}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "c"}, nil).Connect(context.Background(),
+		&mcp.StreamableClientTransport{Endpoint: gwSrv.URL + "/mcp", HTTPClient: hc}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	if err := cs.Ping(context.Background(), nil); err != nil {
+		t.Fatalf("fresh session: %v", err)
+	}
+	time.Sleep(2 * time.Second)
+	if err := cs.Ping(context.Background(), nil); err == nil {
+		t.Fatal("a session idle for 2 s still answers with a 500 ms idle limit")
+	}
+}
 
 func TestResolve(t *testing.T) {
 	raw := map[string]json.RawMessage{

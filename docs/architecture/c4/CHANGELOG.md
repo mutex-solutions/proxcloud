@@ -4,6 +4,114 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-12-05: the cluster read deletes a kept node group's replaced MachineDeployment (#714, refs #667)
+
+**What changed:** no container or component. `kamaji.Service.PruneMachineDeployments`
+(`internal/cloud/kamaji/service.go`) no longer deletes at once the MachineDeployment that the values do not render
+when its node group is still in the values: it waits until the group's rendered MachineDeployments have the group's
+count of ready replicas. The delete then comes from a second place: the read of a project's clusters
+(`kamaji.ClusterSyncProvider.List`, `pruneReplaced`), which the services sync (`syncjob.syncKamajiService`) and the
+tenant's list and read of a cluster (`refreshKamajiClusters`) run. So the relation of the API to the management
+cluster has a write on a read path: a `GET` of a cluster, or the sync, can delete a MachineDeployment of that
+cluster. A removed group's MachineDeployments are deleted as before, by `SET_NODE_GROUPS` and `UPGRADE` only. No new
+rule: the pass reads with `get` and `list` and deletes with the `delete` of chart `proxcloud-platform` 0.1.4. The row
+of Managed Kubernetes ([c3-components.md](c3-components.md)) says so.
+
+**Why:** an upgrade or an edit that moved a kept node group to an image on other Proxmox nodes drained every worker
+of the group with the answer, before one replacement existed. The object cannot be deleted by the request any more,
+because the request ends before the replacements are ready, and without a later pass the old workers would stay and
+be billed until the cluster's next edit: the defect of #667 again for this case. The sync is the pass that needs no
+request; the read makes it follow the tenant's own polling.
+
+**Files:** `internal/cloud/kamaji/service.go`, `internal/cloud/kamaji/syncprovider.go`, `docs/managed-k8s.md`,
+`docs/api.md`, `internal/platform/mcp/tools_client.go`.
+
+## 2026-12-05: the platform BOM pins platform chart 0.1.4 (#713)
+
+**What changed:** no container, component or relation. The BOM components `capi`, `capi-tenant` and `platform`
+name chart `proxcloud-platform` 0.1.4 by the digest the registry serves
+(`sha256:5351624ffd0a90ce2ba803760a5e018bb7c6e7bad4591ec3635552036ec97e7a`), and list 0.1.2 and 0.1.3 in
+`upgradeFrom`. The row of the chart in [c2-containers.md](c2-containers.md) says which BOMs pin which version.
+
+**Why:** the delete of a MachineDeployment the cluster's values no longer render (#686) needs `delete` on
+`machinedeployments.cluster.x-k8s.io` for the provider's service account. On a managed-services platform that
+ClusterRole comes from this chart, and the `platform` Application reverts a hand-applied one, so the rule reaches
+such a platform only through the BOM: at install, or with the upgrade to this BOM, whose plan has the chart's three
+rows and replaces no machine.
+
+**Files:** `deploy/platform/platform-bom.yaml`, `internal/platformlife/testdata/render-seed-argocd.golden.yaml`,
+`internal/platformlife/testdata/upgrade/*/plan.golden.json`, `internal/platformlife/{bom,plan,sandbox_run,sandbox_functions}_test.go`,
+`deploy/charts/README.md`, `docs/managed-k8s.md`.
+
+## 2026-12-05: PR #712 MCP answers are not held by a proxy; consoles answer 404 for the API's paths (no new element)
+
+**What changed**
+- MCP server (`internal/platform/mcp/mcp.go`): behaviour change. Every answer of `/mcp` carries
+  `X-Accel-Buffering: no` and `Cache-Control: no-cache, no-transform`, set by the gate on the writer itself (no
+  wrapper, so the library's flush of each event reaches the connection). Row `/mcp` of the API surface in
+  c2-containers.md.
+- MCP server: one more public route, `GET /.well-known/oauth-protected-resource/mcp`, the RFC 9728 path form of the
+  resource metadata, the same document as the root form (`pkg/auth/auth.go` lists it as public). Same row.
+- Consoles (`web/nginx.conf`, one file for `web/client` and `web/admin`): behaviour change. `/mcp`, `/mcp/...` and
+  `/.well-known/...` answer `404` in place of the single-page app's page; every other path is served as before.
+- No container, component or relation is added or removed.
+
+**Why**
+- A client of protocol version 2026-07-28 opens a `subscriptions/listen` stream at connect; the server sends one
+  event and keeps the stream open. Without the header, an nginx that buffers and speaks HTTP/1.0 to the API held
+  that event, and the client waited out its own limit (60 s measured) before the connect went on.
+- A client that builds the metadata URL from the resource's path was answered `401`, and a client pointed at a
+  console hostname read HTML as metadata.
+
+**Diagrams updated:** none (c2-containers.md, API surface table, row `/mcp`).
+
+## 2026-12-04: the portal deletes the MachineDeployments a cluster's values no longer render (#686, refs #667)
+
+**What changed:** no container or component. The relation of the API to the management cluster gains a second write on
+Cluster API objects: `kamaji.Service.PruneMachineDeployments` (`internal/cloud/kamaji/service.go`), called after the
+values change of the cluster actions `SET_NODE_GROUPS` and `UPGRADE` (`internal/platform/project/cloud_kamaji.go`),
+deletes each MachineDeployment of the cluster whose name the Application's values do not render. The provider's
+service account gets `delete` on `machinedeployments.cluster.x-k8s.io` (`deploy/mgmt-cluster/rbac.yaml`, chart
+`proxcloud-platform` 0.1.4, not tagged or pinned by the platform BOM yet). The rows of the chart
+([c2-containers.md](c2-containers.md)) and of Managed Kubernetes ([c3-components.md](c3-components.md)) say so.
+
+**Why:** a node group taken out of a cluster kept its workers, as servers of the project and on its bill, until the
+cluster was deleted. The removal was left to ArgoCD's prune, but Cluster API puts an owner reference on every
+MachineDeployment, and ArgoCD does not prune an owned object that left the manifests. The grant is cluster-wide,
+because the project namespaces are made at run time; the code confines it to the project's namespace, the cluster's
+name label and a node group label, a name the values do not render, and nothing when the values render none. A
+failed delete does not fail the action: the next edit or upgrade of the cluster sweeps again.
+
+**Files:** `internal/cloud/kamaji/service.go`, `internal/platform/project/cloud_kamaji.go`,
+`deploy/mgmt-cluster/rbac.yaml`, `deploy/charts/proxcloud-platform/{Chart.yaml,templates/provider-rbac.yaml}`,
+`internal/platformlife/testdata/proxcloud-platform-platform.golden.yaml`, `docs/managed-k8s.md`.
+
+## 2026-12-04: PR #682 SSO guard accepts the operator's realm-level providers (trust boundary, no new element)
+
+**What changed**
+- Trust boundary "Operator's realm-level IdP to customer realm": new row in c2-containers.md. A session whose `idp`
+  claim names a provider the operator added to the customer realm for everybody is accepted next to organization
+  providers and judged like a password session: enforced SSO applies, an account bound to an organization's provider
+  stays closed to it, first sign-in binds nothing and joins nothing.
+- Per-org SSO component (`internal/platform/sso/guard.go`): behaviour change. `Guard` asks the realm about an alias
+  that is no organization's (`realmProvider`: `GET identity-provider/instances/{alias}` through the existing Keycloak
+  Admin API client and service account, one answer kept a minute, three seconds at most; an answer counts as "on" only
+  when it names the alias asked about). It is the guard's first
+  call to Keycloak on the request path; the relation API to Keycloak Admin API already existed. Turned off or
+  deleted in Keycloak, or no answer: refused.
+- `internal/platform/user/user.go`: `users.ssoAlias` holds only an alias in the product's `org-` namespace
+  (`OrgIdPPrefix`, `OrgAlias`); a stored alias of another kind reads as no binding.
+
+**Why**
+- The self-hosting guide promises social sign-in for everybody as realm configuration. The guard accepted such an
+  alias only while no organization had a provider: on a site with one organization provider, people signed in through
+  Google or Microsoft got "Your organization's single sign-on is turned off" on every request. The realm is asked,
+  and no list is configured, so an operator does nothing after adding a provider; the `org-` namespace is excluded so
+  that an organization's provider a replica does not know yet never escapes the verified-domain rule.
+
+**Diagrams updated:** none (c2-containers.md trust-boundary table, c3-components.md Per-org SSO row, c4-code.md
+sequence (d) note).
+
 ## 2026-12-04: the nightly run can be started by hand (#652, CI only, no new element)
 
 **What changed:** no container, component, relation or behaviour of the product.

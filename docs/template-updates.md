@@ -56,7 +56,7 @@ Code: [`internal/templateupdates`](../internal/templateupdates), admin routes in
 
 ### VM templates
 
-Packages (source constant): `proxcloud-vm-{ubuntu-2404,ubuntu-2604,debian-12,debian-13}` and
+Packages (source constant): `proxcloud-vm-{ubuntu-2404,ubuntu-2604,debian-12,debian-13,debian-13-desktop}` and
 `proxcloud-vm-ubuntu-2604-k8s`. For each, `GET /orgs/mutex-solutions/packages/container/<pkg>/versions`
 (100 per page, following `Link: rel="next"` by page number — never a URL from the response — up to 20
 pages).
@@ -376,7 +376,7 @@ Steps (each PVE mutation right after a successful fence check; the template itse
    (`ide0` on a node image, any slot on an OS image) keeps it and gets no second one. The template itself is never changed.
 4. **Grow** `scsi0` by +8 GiB, then **start**.
 5. Guest agent **ping**, then **`guest-get-osinfo`** within 5 minutes; the reported `ID`/`VERSION_ID`
-   must match the artifact (`debian-13` → `debian`/`13`, `ubuntu-2604` → `ubuntu`/`26.04`).
+   must match the artifact (`debian-13` and `debian-13-desktop` → `debian`/`13`, `ubuntu-2604` → `ubuntu`/`26.04`).
 6. **cloud-init done**: `guest-exec` of `/usr/bin/cloud-init status --format json` (output bounded to
    64 KiB, plain `cloud-init status` as fallback for older cloud-init), polled for up to 10 minutes:
    `done` passes (`degraded done` passes with a warning), `error`/`disabled` fail. On a failure the

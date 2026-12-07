@@ -80,6 +80,7 @@ type Service struct {
 	snap     snapshotCache
 	seen     *ttlCache[bool] // de-duplicates audit events written from the request path
 	realm    *ttlCache[int]  // what the realm holds under an alias that is no organization's (realmProvider)
+	public   *ttlCache[[]PublicProvider]
 	reserved []string
 }
 
@@ -103,6 +104,7 @@ func NewService(repo *Repo, kc *KCAdmin, crypt *textcrypt.Encryptor, orgs *org.R
 		lookup:   lookup,
 		seen:     newTTLCache[bool](time.Hour),
 		realm:    newTTLCache[int](snapshotTTL),
+		public:   newTTLCache[[]PublicProvider](snapshotTTL),
 		reserved: reserved,
 	}
 }
@@ -409,13 +411,16 @@ func (s *Service) push(ctx context.Context, p *Provider, secret string) (created
 			}
 		}
 	}
-	rep := representation(p, imported, secret)
+	rep := representation(p, imported, secret, s.orgFirstLogin(ctx))
 	existing, found, err := s.kc.GetIdP(ctx, p.Alias)
 	if err != nil {
 		return false, keycloakError(err)
 	}
 	if found {
 		rep["internalId"] = existing["internalId"]
+		if existing["firstBrokerLoginFlowAlias"] == flowFirstLogin {
+			rep["firstBrokerLoginFlowAlias"] = flowFirstLogin // never back, also when the flows cannot be read
+		}
 		err = s.kc.UpdateIdP(ctx, p.Alias, rep)
 	} else {
 		err = s.kc.CreateIdP(ctx, rep)
@@ -436,10 +441,23 @@ func keycloakError(err error) error {
 	return httpx.NewError(http.StatusBadGateway, http.StatusBadGateway, "The identity service refused the change: "+err.Error())
 }
 
+// orgFirstLogin names the first-login flow of an organization's provider: the realm job's, which links an
+// existing account only after a sign-in to it (no mail link, no profile page, no automatic link), when the
+// realm has it. Keycloak refuses an instance that names a missing flow, so without it (realm job not run,
+// or the flows unreadable) a new provider gets Keycloak's stock flow, said in the log and in the operator's
+// list of providers for everybody; push keeps an instance already on the realm job's flow.
+func (s *Service) orgFirstLogin(ctx context.Context) string {
+	flows, err := s.kc.FlowAliases(ctx)
+	if err != nil || !flows[flowFirstLogin] {
+		s.log.Warn("sso: the realm has no flow "+flowFirstLogin+" or it cannot be read: organization providers get Keycloak's stock first-login flow", "err", err)
+		return stockFirstLogin
+	}
+	return flowFirstLogin
+}
+
 // representation builds the Keycloak instance. The IdP stays hidden from the shared login page and
-// goes through the stock first-broker-login flow, which never links an existing account without
-// re-authentication or an email round trip.
-func representation(p *Provider, imported map[string]string, secret string) map[string]any {
+// goes through firstLogin (orgFirstLogin).
+func representation(p *Provider, imported map[string]string, secret, firstLogin string) map[string]any {
 	cfg := map[string]string{}
 	for k, v := range imported {
 		cfg[k] = v
@@ -469,7 +487,7 @@ func representation(p *Provider, imported map[string]string, secret string) map[
 		"addReadTokenRoleOnCreate":  false,
 		"authenticateByDefault":     false,
 		"linkOnly":                  false,
-		"firstBrokerLoginFlowAlias": "first broker login",
+		"firstBrokerLoginFlowAlias": firstLogin,
 		"config":                    cfg,
 	}
 }
@@ -868,7 +886,7 @@ func (s *Service) OperatorSetDisabled(ctx context.Context, actorSub, orgID strin
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, "SSO deletion has started; retry deleting it before configuring a new provider")
 	}
 	p.OperatorDisabled = disabled
-	if err := s.syncEnabled(ctx, p); err != nil {
+	if err := s.syncInstance(ctx, p, ""); err != nil {
 		return keycloakError(err)
 	}
 	if err := s.repo.SaveProvider(ctx, p); err != nil {
@@ -911,7 +929,9 @@ func (s *Service) OperatorReleaseDomain(ctx context.Context, actorSub, raw strin
 	return nil
 }
 
-func (s *Service) syncEnabled(ctx context.Context, p *Provider) error {
+// syncInstance makes the instance's enabled match the database and, with firstLogin the realm job's flow,
+// moves an instance still on another flow (made before the realm had it) onto it. Never back.
+func (s *Service) syncInstance(ctx context.Context, p *Provider, firstLogin string) error {
 	rep, found, err := s.kc.GetIdP(ctx, p.Alias)
 	if err != nil {
 		return err
@@ -919,30 +939,38 @@ func (s *Service) syncEnabled(ctx context.Context, p *Provider) error {
 	if !found {
 		return errors.New("instance is missing")
 	}
-	if rep["enabled"] == p.Active() {
+	move := firstLogin == flowFirstLogin && rep["firstBrokerLoginFlowAlias"] != flowFirstLogin
+	if rep["enabled"] == p.Active() && !move {
 		return nil
 	}
 	rep["enabled"] = p.Active()
+	if move {
+		s.log.Info("sso: an organization provider moves to the flow "+flowFirstLogin, "alias", p.Alias, "from", rep["firstBrokerLoginFlowAlias"])
+		rep["firstBrokerLoginFlowAlias"] = flowFirstLogin
+	}
 	return s.kc.UpdateIdP(ctx, p.Alias, rep)
 }
 
-// Reconcile makes Keycloak match the database (instances lost in a Keycloak restore come back from
-// the stored secret) and removes the accounts foreign IdPs left behind.
+// Reconcile pins the safety fields of the providers for everybody, makes Keycloak match the database
+// (instances lost in a Keycloak restore come back from the stored secret, organization providers move to
+// the realm job's first-login flow once the realm has it) and removes the accounts
+// left behind that hold nothing.
 func (s *Service) Reconcile(ctx context.Context) error {
-	providers, err := s.repo.AllProviders(ctx)
-	if err != nil {
-		return err
-	}
-	retired, err := s.repo.retiredAliases(ctx)
-	if err != nil {
-		return err // never recreate a deletion-in-progress when its durable fence cannot be read
-	}
-	var firstErr error
+	platform, firstErr := s.pinPlatform(ctx)
 	keep := func(err error) {
 		if err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
+	providers, err := s.repo.AllProviders(ctx)
+	if err != nil {
+		return errors.Join(firstErr, err)
+	}
+	retired, err := s.repo.retiredAliases(ctx)
+	if err != nil {
+		return errors.Join(firstErr, err) // never recreate a deletion-in-progress when its durable fence cannot be read
+	}
+	firstLogin := ""
 	for i := range providers {
 		p := &providers[i]
 		if _, gone := retired[p.Alias]; gone || !p.Configured() {
@@ -957,48 +985,82 @@ func (s *Service) Reconcile(ctx context.Context) error {
 			s.log.Warn("sso: recreating a missing keycloak instance", "alias", p.Alias)
 			_, err = s.push(ctx, p, s.crypt.Decrypt(p.ClientSecretEnc))
 		default:
-			err = s.syncEnabled(ctx, p)
+			if firstLogin == "" {
+				firstLogin = s.orgFirstLogin(ctx)
+			}
+			err = s.syncInstance(ctx, p, firstLogin)
 		}
 		keep(err)
 	}
-	keep(s.SweepForeignUsers(ctx))
+	keep(s.SweepForeignUsers(ctx, platform))
 	return firstErr
 }
 
-// SweepForeignUsers deletes Keycloak accounts created when an IdP asserted an email outside its own
-// verified domains. The guard already refuses their tokens, but left alone such an account blocks
-// the address's real owner, whose own IdP would hit "account already exists". An account is only
-// removed when it has nothing else: no ProxCloud user, no credential, no second IdP link.
-func (s *Service) SweepForeignUsers(ctx context.Context) error {
+// SweepForeignUsers deletes the Keycloak accounts that can never be used and hold an address against
+// its real owner, whose own provider would hit "account already exists":
+//   - made when an organization's provider asserted an email outside its own verified domains (the
+//     guard refuses their tokens);
+//   - made by a provider for everybody (platform, the realm's aliases outside org-) for an address in
+//     the verified domain of an organization that enforces SSO (the guard answers sso_required).
+//
+// An account is only removed when it has nothing else: no ProxCloud user, no credential, no second link.
+func (s *Service) SweepForeignUsers(ctx context.Context, platform []string) error {
 	snap, err := s.snapshot(ctx)
 	if err != nil {
 		return err
 	}
 	for _, p := range snap.byAlias {
-		users, err := s.kc.UsersOfIdP(ctx, p.Alias)
-		if err != nil {
+		if err := s.sweep(ctx, p.Alias, func(email string) (string, bool) {
+			return p.OrganizationID, snap.domainOrg[domainOf(email)] != p.OrganizationID
+		}); err != nil {
 			return err
 		}
-		for _, ku := range users {
-			if snap.domainOrg[domainOf(ku.Email)] == p.OrganizationID {
-				continue
-			}
-			if existing, err := s.users.FindBySub(ctx, ku.ID); err != nil || existing != nil {
-				continue
-			}
-			ok, err := s.kc.IsDisposable(ctx, ku.ID, p.Alias)
-			if err != nil || !ok {
-				continue
-			}
-			if err := s.kc.DeleteUser(ctx, ku.ID); err != nil {
-				return err
-			}
-			ev := audit.SystemEvent()
-			ev.EventContext, ev.Action, ev.ResourceType, ev.ResourceID = audit.ContextOrganization, actionForeignRemoved, resourceSSO, p.Alias
-			ev.OrganizationID, ev.Outcome = p.OrganizationID, audit.OutcomeSuccess
-			ev.ResourceMetadata = map[string]any{"email": ku.Email}
-			s.audit.LogAsync(ev)
+	}
+	enforcing := map[string]bool{}
+	for _, p := range snap.enforcing {
+		enforcing[p.OrganizationID] = true
+	}
+	if len(enforcing) == 0 {
+		return nil
+	}
+	for _, alias := range platform {
+		if err := s.sweep(ctx, alias, func(email string) (string, bool) {
+			orgID := snap.domainOrg[domainOf(email)]
+			return orgID, enforcing[orgID]
+		}); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+// sweep removes the accounts linked to alias whose address stray picks (with the organization to audit
+// under) when they hold nothing.
+func (s *Service) sweep(ctx context.Context, alias string, stray func(email string) (string, bool)) error {
+	users, err := s.kc.UsersOfIdP(ctx, alias)
+	if err != nil {
+		return err
+	}
+	for _, ku := range users {
+		orgID, ok := stray(ku.Email)
+		if !ok {
+			continue
+		}
+		if existing, err := s.users.FindBySub(ctx, ku.ID); err != nil || existing != nil {
+			continue
+		}
+		ok, err := s.kc.IsDisposable(ctx, ku.ID, alias)
+		if err != nil || !ok {
+			continue
+		}
+		if err := s.kc.DeleteUser(ctx, ku.ID); err != nil {
+			return err
+		}
+		ev := audit.SystemEvent()
+		ev.EventContext, ev.Action, ev.ResourceType, ev.ResourceID = audit.ContextOrganization, actionForeignRemoved, resourceSSO, alias
+		ev.OrganizationID, ev.Outcome = orgID, audit.OutcomeSuccess
+		ev.ResourceMetadata = map[string]any{"email": ku.Email}
+		s.audit.LogAsync(ev)
 	}
 	return nil
 }

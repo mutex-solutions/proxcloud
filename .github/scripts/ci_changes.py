@@ -33,7 +33,7 @@ IMAGES = {
     "controlled-base-prototype": ("deploy/templates/base/Dockerfile.controlled", "deploy/templates", "", None),
 }
 SPA = ("client", "admin")
-JOBS = ("go_test", "go_guest", "installer", "template_images", "base_images")
+JOBS = ("go_test", "go_guest", "installer", "template_images", "base_images", "sso_drill")
 EVERYTHING = frozenset(JOBS) | {"filesystem"} | frozenset(IMAGES) | {"spa:" + app for app in SPA}
 
 GO_IMAGES = ("api", "sandbox-proxy", "sandbox-runtime")
@@ -78,6 +78,13 @@ RULES = (
     ("templates", TEMPLATES, ("controlled-base-prototype",)),
     # The upstream bases are the FROM lines of these files, and images.yaml names the external Python image.
     ("bases", r"deploy/templates/|deploy/[^/]*Dockerfile[^/]*$|web/Dockerfile[^/]*$", ("base_images",)),
+    # The sign-in drill (test/sso-drill, job sso-drill of test.yml): the Keycloak and realm job pins (Compose, chart,
+    # installer, the theme test), the realm files and the realm job's settings, the API's sign-in code and the drill.
+    # test_keycloak_pins_run_the_sign_in_drill fails when a file that pins Keycloak is not here.
+    ("sso", r"test/sso-drill/|deploy/compose/(compose\.yaml$|keycloak-config/|postgres-init/|seed/)"
+            r"|deploy/charts/proxcloud/(Chart\.(yaml|lock)$|values[^/]*\.yaml$|files/keycloak-sso\.json$)"
+            r"|installer/playbooks/group_vars/all/versions\.yml$|web/client/e2e-keycloak/compose\.yaml$"
+            r"|internal/platform/(sso|user|org|projectinvite|account)/|pkg/auth/", ("sso_drill",)),
     ("installer", r"installer/", TESTS),
     ("images", r"images/", ("installer", "filesystem")),
     ("web_client", r"web/client/", ("spa:client", "web-client", "filesystem")),

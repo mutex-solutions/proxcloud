@@ -58,7 +58,7 @@ from vm_export import capsule, coldboot_guest
 import vm_sanitize
 
 POOL = "pc-templates"
-OSES = {"ubuntu-2404": "24.04", "ubuntu-2604": "26.04"}  # cloud-init default user `ubuntu`; both ship snapd.
+OSES = tuple(vm_sanitize.OS)  # Every OS the sanitizer knows; guest_os() says what a clone of it must show.
 STATE, RESULT, KEY = "coldboot-state.json", "coldboot-result.json", "id_ed25519"
 KEY_COMMENT = "proxcloud-export-coldboot"
 NAME = "pc-export-test-%s-%s-%s"  # sha256[:8], run token, clone suffix
@@ -105,6 +105,13 @@ class ApiError(Exception):
 def need(ok, code):
     if not ok:
         raise Refused(code)
+
+
+def guest_os(os_name):
+    """(os-release ID, VERSION_ID, cloud-init default user, ships snapd) of a clone of this OS, from the sanitizer's
+    table: Ubuntu's VERSION_ID is "26.04" and Debian's "13"; only Ubuntu ships snapd."""
+    distro, major, minor, user = vm_sanitize.OS[os_name]
+    return distro, ("%d.%02d" % (major, minor) if distro == "ubuntu" else str(major)), user, distro == "ubuntu"
 
 
 class Client:
@@ -408,7 +415,7 @@ def keygen(sdir):
     return public
 
 
-def ssh(sdir, suffix, address, remote, stdin=b"", timeout=30):
+def ssh(sdir, suffix, user, address, remote, stdin=b"", timeout=30):
     """BatchMode SSH as the cloud-init user with the job key only. The per-clone known_hosts file starts
     empty: the first contact records the host key (accept-new) and every later one must match it. That is
     trust on first use: it proves one peer for the whole session, not that the peer is the clone."""
@@ -417,7 +424,7 @@ def ssh(sdir, suffix, address, remote, stdin=b"", timeout=30):
             "-o", "GlobalKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=accept-new",
             "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "PasswordAuthentication=no",
             "-o", "KbdInteractiveAuthentication=no", "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes",
-            "-o", "ConnectTimeout=10", "-o", "LogLevel=ERROR", "ubuntu@" + address, "--", *remote]
+            "-o", "ConnectTimeout=10", "-o", "LogLevel=ERROR", user + "@" + address, "--", *remote]
     # ponytail: stdout is held in memory until the timeout and size-checked after; the peer is this job's
     # own clone. Switch to a bounded pipe read if the guest ever becomes less trusted than the runner.
     return subprocess.run(argv, input=stdin, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout)
@@ -446,20 +453,21 @@ def guest_record(raw, variant):
 def guest_checks(sdir, cfg, clone, address, public):
     """Wait for SSH on the clone's test address, then run the read-only checks (piped, nothing written)."""
     suffix = clone["suffix"]
+    distro, version, user, _ = guest_os(cfg["os"])
     known = sdir / ("known_hosts-" + suffix)
     capsule.write_new(known, b"")  # Fresh: must not exist yet.
     end = time.monotonic() + SSH_DEADLINE
     while True:
         try:
-            if ssh(sdir, suffix, address, ["true"]).returncode == 0:
+            if ssh(sdir, suffix, user, address, ["true"]).returncode == 0:
                 break
         except subprocess.TimeoutExpired:
             pass
         need(time.monotonic() < end, "ssh_unreachable")
         time.sleep(5)
-    remote = ["sudo", "-n", "/usr/bin/python3", "-I", "-", cfg["variant"], OSES[cfg["os"]],
+    remote = ["sudo", "-n", "/usr/bin/python3", "-I", "-", cfg["variant"], distro, version, user,
               cfg["kubernetes_version"] or "-", hashlib.sha256(public.split()[1].encode()).hexdigest()]
-    done = ssh(sdir, suffix, address, remote, Path(coldboot_guest.__file__).read_bytes(), GUEST_DEADLINE)
+    done = ssh(sdir, suffix, user, address, remote, Path(coldboot_guest.__file__).read_bytes(), GUEST_DEADLINE)
     need(done.returncode == 0, "guest_checks_unreadable")
     row = guest_record(done.stdout, cfg["variant"])
     # The host key this job talked to is the one the record reports: both came from one peer.
@@ -472,15 +480,16 @@ def guest_checks(sdir, cfg, clone, address, public):
 SNAPD_IDENTITY = ("snapd_serial_sha256", "snapd_device_key_sha256")
 
 
-def distinct(a, b):
-    """Two cold boots of one image must not share an identity (hashes only). snapd must be present on both:
-    every supported OS ships it. Its serial and device key must differ, unless NEITHER clone is registered and
-    neither has a snap installed (a classic system registers at its first install): then no snapd identity
-    exists to share. One registered clone next to an unregistered one is refused."""
+def distinct(a, b, snapd):
+    """Two cold boots of one image must not share an identity (hashes only). snapd must be as the OS ships it
+    (`snapd`: Ubuntu does, Debian does not) on both: `snapd_present` is that proof. Its serial and device key must
+    differ, unless NEITHER clone is registered and neither has a snap installed (a classic system registers at its
+    first install; a system without snapd never does): then no snapd identity exists to share. One registered clone
+    next to an unregistered one is refused."""
     proof = {key: None not in (a[key], b[key]) and a[key] != b[key] for key in IDENTITY}
     if all(row[key] is None for row in (a, b) for key in SNAPD_IDENTITY) and a["snapd_snaps"] == b["snapd_snaps"] == 0:
         proof.update(dict.fromkeys(SNAPD_IDENTITY, True))
-    return dict(proof, snapd_present=a["snapd_present"] is True and b["snapd_present"] is True)
+    return dict(proof, snapd_present=a["snapd_present"] is snapd and b["snapd_present"] is snapd)
 
 
 def create_clone(api, cfg, sdir, state, suffix, address, public):
@@ -532,9 +541,10 @@ def create_clone(api, cfg, sdir, state, suffix, address, public):
     config = owned(api, cfg, clone, "stopped")[0]
     need("size=30G" in str(config.get("scsi0")).split(","), "resize_not_30g")
     ipconfig = "ip=%s,gw=%s" % (address, cfg["gateway"])
-    config = write(ciuser="ubuntu", sshkeys=urllib.parse.quote(public, safe=""), ipconfig0=ipconfig,
+    user = guest_os(cfg["os"])[2]  # The image's own cloud-init default user: no account is added.
+    config = write(ciuser=user, sshkeys=urllib.parse.quote(public, safe=""), ipconfig0=ipconfig,
                    nameserver=" ".join(cfg["nameservers"]))
-    need("cipassword" not in config and config.get("ciuser") == "ubuntu" and config.get("ipconfig0") == ipconfig
+    need("cipassword" not in config and config.get("ciuser") == user and config.get("ipconfig0") == ipconfig
          and urllib.parse.unquote(str(config.get("sshkeys"))).strip() == public, "cloudinit_readback")
     need({key for key in config if DISK_KEY.fullmatch(key)} == {"scsi0", "ide2"}, "unexpected_disk")
     mark("preboot")
@@ -724,7 +734,7 @@ def run(api, cfg, sdir):
         result["step"] = "guest_checks"
         for clone, address in zip(clones, cfg["addresses"]):
             result["clones"].append(guest_checks(sdir, cfg, clone, address.split("/")[0], public))
-        result["distinct_identity"] = distinct(*result["clones"])
+        result["distinct_identity"] = distinct(*result["clones"], snapd=guest_os(cfg["os"])[3])
         need(all(row["all_passed"] for row in result["clones"]), "guest_checks_failed")
         need(all(result["distinct_identity"].values()), "identity_not_distinct")
         result["step"] = "cleanup"

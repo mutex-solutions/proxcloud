@@ -25,3 +25,23 @@ for vlan in 0 29; do
     PKR_VAR_vlan="$vlan" packer validate -var-file="$vars" .
   done
 done
+
+# The ISO mode (iso/, build.py entries with "iso"): the same two branches. Its communicator reads the private
+# key at validation, so a throwaway one is made here; nothing else below is a credential.
+private="$(mktemp -d)"
+trap 'rm -rf -- "$private"' EXIT
+ssh-keygen -q -t ed25519 -N '' -f "$private/key"
+export PKR_VAR_ssh_private_key_file="$private/key"
+PKR_VAR_ssh_public_key="$(<"$private/key.pub")"
+export PKR_VAR_ssh_public_key
+export PKR_VAR_iso_storage=test-iso-store
+export PKR_VAR_iso_file=test-iso-store:iso/validation.iso
+export PKR_VAR_build_mac=02:50:43:00:02:28
+export PKR_VAR_build_password=validation-only-not-a-credential
+export PKR_VAR_build_password_hash=validation-only-not-a-hash
+cd iso
+packer init .
+for vlan in 0 29; do
+  printf '\nValidate iso/ with fixture VLAN %s\n' "$vlan"
+  PKR_VAR_vlan="$vlan" packer validate .
+done

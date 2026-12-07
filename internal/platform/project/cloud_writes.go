@@ -644,6 +644,20 @@ func detachedDelete(r *http.Request) (*http.Request, context.CancelFunc) {
 	return r.WithContext(ctx), cancel
 }
 
+// deleteType reads the optional ?type= of a cloud delete: the type the caller means to delete, "" when it names
+// none. The typed MCP delete tools send it, so that a wrong id of another type is refused (409) instead of destroying
+// that resource. A value that is not the name of a type is a 400, not a type that matches no row.
+func deleteType(q url.Values) (string, *httpx.HTTPError) {
+	if !q.Has("type") {
+		return "", nil
+	}
+	t := q.Get("type")
+	if !cloudTypeName.MatchString(t) {
+		return "", httpx.BadRequest("type must be a resource type in capitals, such as SERVER")
+	}
+	return t, nil
+}
+
 func (h *Handler) cloudDelete(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.principal(w, r)
 	if !ok {
@@ -662,6 +676,11 @@ func (h *Handler) cloudDelete(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, httpx.BadRequest("Project has no cloud service"))
 		return
 	}
+	wantType, herr := deleteType(r.URL.Query())
+	if herr != nil {
+		h.fail(w, herr)
+		return
+	}
 	// The FE passes the cloudResource CACHE id. §7: require an OWNED cache row and delete by ITS
 	// externalId — never fall back to the raw param, or a caller could delete another project's
 	// resource (WriteService.Delete resolves by {serviceId, externalId} with no project filter).
@@ -674,6 +693,10 @@ func (h *Handler) cloudDelete(w http.ResponseWriter, r *http.Request) {
 		cr, owned = h.ownedKeypair(r.Context(), resourceID, u)
 	}
 	if owned {
+		if wantType != "" && wantType != cr.Type {
+			h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "This resource is a "+cr.Type+", not a "+wantType+". Nothing was deleted"))
+			return
+		}
 		// A delete is not the client's to abandon half way: the backend destroys the resource whatever happens to
 		// the connection, and a row that is not archived after it goes on being billed for a VM that is gone. So
 		// the whole delete, the archive of the row included, runs on its own clock.

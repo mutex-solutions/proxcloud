@@ -451,7 +451,7 @@ func run() error {
 		}
 		s.FirewallLock = lock.New(pg).Hold // a cluster's release deletes its security group
 		return s, nil
-	}, publicIPRepo, csiGateway, projectH.LBReleaseCluster, cfg.CSIGateway.LBControllerImage)
+	}, publicIPRepo, csiGateway, projectH.LBReleaseCluster, cfg.CSIGateway.LBControllerImage, lock.New(pg).Hold)
 	projectH.SetKamaji(kamajiFactory)
 	projectH.SetSeeds(project.NewSeedRepo(pg, enc))
 

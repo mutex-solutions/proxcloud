@@ -384,7 +384,7 @@ Memberships and attached services are **embedded** JSON arrays.
 | `name`, `status` | string | status ∈ `ENABLED`/`DISABLED`/`SCHEDULED_FOR_DELETION`/`DELETE_IN_PROGRESS` |
 | `organizationId` | string FK → `organization` | |
 | `billingProfileId` | string FK → `billingProfile` | optional direct link (usually inherited via the org) |
-| `owner` | string FK → `users.sub` | deprecated but still stored: the creator, written once at create and never updated. A customer route that answers the project document (`/api/v1/project/...`; the list of projects carries no `owner`) carries the first `OWNER` membership in its place; when the project has none, the stored value while that user is still in `memberships`, and no `owner` key otherwise. The operator routes answer the stored row |
+| `owner` | string FK → `users.sub` | deprecated but still stored: the creator, written once at create and never updated. A customer route that answers the project document (`/api/v1/project/...`; the list of projects carries no `owner`) carries the stored value while that user holds `OWNER`, else the first `OWNER` membership; when the project has none, the stored value while that user is still in `memberships`, and no `owner` key otherwise. The operator routes answer the stored row |
 | `memberships` | array | embedded `{sub, role}` (role `OWNER`/`MEMBER`) |
 | `services` | array | embedded attached-service docs, one per provider. Proxmox: `{serviceId → externalService, provider: "proxmox", region, pool}` (`project/bootstrap.go`); ceph-s3: `{serviceId, provider: "ceph-s3", region, rgwUid}`. |
 | `scheduledForDeletionAt` | time | deletion grace timer |

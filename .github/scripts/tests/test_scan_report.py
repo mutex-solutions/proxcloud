@@ -214,8 +214,8 @@ class VexTests(unittest.TestCase):
         self.assertEqual(gate.vex, [])
         self.assertEqual([(f["id"], f["class"]) for f in gate.blocking], [(python_result(data)["Vulnerabilities"][0]["VulnerabilityID"], "blocking")])
 
-    def test_exactly_two_owner_vex_constants(self):
-        self.assertEqual(GATE.OWNER_VEX, (GATE.PIP_SBOM_VEX, GATE.NPM_TAR_VEX))
+    def test_exactly_one_owner_vex_constant(self):
+        self.assertEqual(GATE.OWNER_VEX, (GATE.PIP_SBOM_VEX,))
         self.assertEqual(GATE.PIP_SBOM_VEX[:5], ("CVE-2025-47273", "setuptools", "70.3.0", "pip", "26.3"))
         self.assertEqual(GATE.PIP_SBOM_VEX.expires, date(2026, 12, 31))
         self.assertEqual(GATE.VEX_EXPIRES, "2026-12-31")
@@ -224,7 +224,8 @@ class VexTests(unittest.TestCase):
                          "f3b60b20ffaadd4415ed7957212a38ac63fa4c5fa375bd0f4a797777940fad13",
                          "pip/_vendor/bom.cdx.json", "package_index.py"):
             self.assertIn(evidence, source)
-        self.assertEqual((source.count("OwnerVex("), source.count("NpmTarVex(")), (1, 1))
+        self.assertEqual(source.count("OwnerVex("), 1)
+        self.assertNotIn("NpmTarVex", source)
 
     def test_realistic_vendored_sbom_component_is_visible_vex(self):
         gate = self.assertVex(vex_report())
@@ -356,178 +357,24 @@ class VexTests(unittest.TestCase):
         return db, scan
 
 
-NEW_TAR_IDS = ["CVE-2026-140230", "CVE-2026-140231"]  # Approved by the owner on 2026-12-03.
-# 140243 is not a tar advisory; 140232 and 140233 were never approved.
-TAR_IDS = NEW_TAR_IDS + ["CVE-2026-1402" + str(n) for n in range(34, 53) if n != 43]
-NPM_TAR = "usr/local/lib/node_modules/npm/node_modules/tar/package.json"
-NODESOURCE_NPM_TAR = "usr/lib/node_modules/npm/node_modules/tar/package.json"
-TAR_TARGETS = ["controlled-base-prototype"] + ["template/" + name for name in (
-    "base", "mcp-gateway", "code-interpreter", "node", "codex", "opencode", "claude", "amp", "gemini")]
-
-
-def tar_report(path=NPM_TAR, ids=("CVE-2026-140252",)):
-    """Shape copied from the real Trivy 0.76.2 template reports of run 46809683574 (e23912e5)."""
+def tar_report(ids=("CVE-2026-140229", "CVE-2026-140252")):
+    """npm's own tar 7.5.22, shaped as in the real Trivy 0.76.2 template reports of run 46809683574 (e23912e5)."""
     data = report(True)
     data["Results"].append({"Target": "Node.js", "Class": "lang-pkgs", "Type": "node-pkg", "Vulnerabilities": [{
-        "VulnerabilityID": identifier, "PkgID": "tar@7.5.22", "PkgName": "tar", "PkgPath": path,
+        "VulnerabilityID": identifier, "PkgID": "tar@7.5.22", "PkgName": "tar",
+        "PkgPath": "usr/local/lib/node_modules/npm/node_modules/tar/package.json",
         "PkgIdentifier": {"PURL": "pkg:npm/tar@7.5.22", "UID": "6f7608956607843"},
         "InstalledVersion": "7.5.22", "FixedVersion": "8.0.0", "Status": "fixed", "Severity": "HIGH",
         "PrimaryURL": "https://avd.aquasec.com/nvd/" + identifier.lower()} for identifier in ids]})
     return data
 
 
-class NpmTarVexTests(unittest.TestCase):
-    def gate(self, data, target, now=NOW):
-        return GATE.validate_report(data, IMAGE_ID, now, target)
-
-    def assertBlocked(self, data, target="template/base", now=NOW):
-        gate = self.gate(data, target, now)
-        self.assertEqual(gate.vex, [])
-        self.assertEqual({f["class"] for f in gate.blocking}, {"blocking"})
-        self.assertEqual(len(gate.blocking), len(data["Results"][1]["Vulnerabilities"]))
-
-    def test_entry_is_scoped_as_the_owner_approved_it(self):
-        vex = GATE.NPM_TAR_VEX
-        self.assertEqual(list(vex.vulnerabilities), TAR_IDS)
-        self.assertEqual(len(TAR_IDS), 20)
-        self.assertEqual((vex.package, vex.installed, vex.purl), ("tar", "7.5.22", "pkg:npm/tar@7.5.22"))
-        self.assertEqual(vex.pkg_paths, (NPM_TAR, NODESOURCE_NPM_TAR))
-        self.assertEqual(list(vex.targets), TAR_TARGETS)
-        self.assertEqual(vex.expires, date(2026, 12, 31))
-        self.assertIn("approved by the owner on 2026-12-02", vex.summary)
-        self.assertIn("CVE-2026-140230 and CVE-2026-140231 on 2026-12-03", vex.summary)
-        self.assertIn("issues/611", SCRIPT.read_text(encoding="utf-8"))
-
-    def test_ids_outside_the_list_still_block(self):
-        for identifier in ("CVE-2026-140229", "CVE-2026-140232", "CVE-2026-140233", "CVE-2026-140243",
-                           "CVE-2026-140253", "cve-2026-140230", "CVE-2026-140230 "):
-            for target in ("template/base", "controlled-base-prototype"):
-                with self.subTest(identifier=identifier, target=target):
-                    data = tar_report()
-                    data["Results"][1]["Vulnerabilities"][0]["VulnerabilityID"] = identifier
-                    self.assertBlocked(data, target)
-
-    def test_new_ids_covered_only_at_npms_path_in_a_target_image(self):
-        for target in TAR_TARGETS:
-            for path in (NPM_TAR, NODESOURCE_NPM_TAR):
-                with self.subTest(target=target, path=path):
-                    gate = self.gate(tar_report(path, NEW_TAR_IDS), target)
-                    self.assertEqual((gate.blocking, gate.tracked), ([], []))
-                    self.assertEqual([f["id"] for f in gate.vex], NEW_TAR_IDS)
-        for path in ("usr/local/lib/node_modules/npm/node_modules/pacote/node_modules/tar/package.json",
-                     "usr/local/lib/node_modules/yarn/node_modules/tar/package.json",
-                     "opt/app/node_modules/tar/package.json"):
-            with self.subTest(path=path):
-                self.assertBlocked(tar_report(path, NEW_TAR_IDS))
-        for target in ("api", "web-client", "web-admin", "sandbox-proxy", "sandbox-runtime", "sandbox-import",
-                       "template/browser", "template/desktop", None):
-            with self.subTest(target=target):
-                self.assertBlocked(tar_report(NPM_TAR, NEW_TAR_IDS), target)
-        # Not an identified image (a lockfile/filesystem report): never covered.
-        data = report()
-        data["Results"] = tar_report(NPM_TAR, NEW_TAR_IDS)["Results"][1:]
-        gate = GATE.validate_report(data, None, NOW, "template/base")
-        self.assertEqual((len(gate.blocking), gate.vex), (2, []))
-        # On the expiry day they block again.
-        self.assertBlocked(tar_report(NPM_TAR, NEW_TAR_IDS), "template/base", EXPIRY)
-
-    def test_clears_exactly_npms_own_tar_in_template_and_base_targets(self):
-        for target in TAR_TARGETS:
-            for path in (NPM_TAR, NODESOURCE_NPM_TAR):
-                with self.subTest(target=target, path=path):
-                    gate = self.gate(tar_report(path, TAR_IDS), target)
-                    self.assertEqual((gate.blocking, gate.tracked), ([], []))
-                    self.assertEqual([f["id"] for f in gate.vex], TAR_IDS)
-                    self.assertEqual({f["class"] for f in gate.vex}, {"vex"})
-                    self.assertIn("owner-approved VEX (expires 2026-12-31)", gate.vex[0]["reason"])
-                    self.assertIn("approved by the owner on 2026-12-02", gate.vex[0]["reason"])
-        # Until the end of the day before expiry.
-        self.assertEqual(len(self.gate(tar_report(), "template/base", EXPIRY - timedelta(seconds=1)).vex), 1)
-
-    def test_other_targets_never_cleared(self):
-        for target in ("api", "web-client", "web-admin", "sandbox-proxy", "sandbox-runtime", "sandbox-import",
-                       "filesystem", "template/browser", "template/desktop", "base/mcp-node-donor",
-                       "base/template-node", "Template/base", "template/base ", "", None):
-            with self.subTest(target=target):
-                self.assertBlocked(tar_report(), target)
-        # A filesystem/lockfile report never matches, even when it names a target.
-        data = report()
-        data["Results"] = tar_report()["Results"][1:]
-        gate = GATE.validate_report(data, None, NOW, "template/base")
-        self.assertEqual((len(gate.blocking), gate.vex), (1, []))
-
-    def test_tar_outside_npms_own_folder_never_cleared(self):
-        for path in ("usr/local/lib/node_modules/yarn/node_modules/tar/package.json",
-                     "usr/local/lib/node_modules/npm/node_modules/pacote/node_modules/tar/package.json",
-                     "usr/local/lib/node_modules/npm/node_modules/tar", "opt/app/node_modules/tar/package.json",
-                     "/usr/local/lib/node_modules/npm/node_modules/tar/package.json",
-                     "root/.npm/_npx/1/node_modules/npm/node_modules/tar/package.json", "", None):
-            with self.subTest(path=path):
-                self.assertBlocked(tar_report(path))
-        data = tar_report()
-        del data["Results"][1]["Vulnerabilities"][0]["PkgPath"]
-        self.assertBlocked(data)
-
-    def test_same_cve_in_other_package_version_or_ecosystem_never_cleared(self):
-        mutations = {
-            "other package": lambda v: v.update(PkgName="tar-fs"),
-            "case": lambda v: v.update(PkgName="Tar"),
-            "older tar": lambda v: v.update(InstalledVersion="7.5.21"),
-            "newer tar": lambda v: v.update(InstalledVersion="7.5.24"),
-            "not listed (not a tar advisory)": lambda v: v.update(VulnerabilityID="CVE-2026-140243"),
-            "older tar advisory": lambda v: v.update(VulnerabilityID="CVE-2026-73566"),
-            "other PURL": lambda v: v["PkgIdentifier"].update(PURL="pkg:npm/tar-fs@7.5.22"),
-            "no PkgIdentifier": lambda v: v.pop("PkgIdentifier"),
-        }
-        for label, mutate in mutations.items():
-            with self.subTest(label):
-                data = tar_report()
-                mutate(data["Results"][1]["Vulnerabilities"][0])
-                self.assertBlocked(data)
-        for key, value in (("Type", "jar"), ("Type", "gobinary"), ("Class", "os-pkgs")):
-            with self.subTest(key=key, value=value):
-                data = tar_report()
-                data["Results"][1][key] = value
-                self.assertBlocked(data)
-
-    def test_clears_only_the_tar_findings_in_a_mixed_report(self):
-        # Next to a cleared tar finding, an unlisted tar advisory, another package in npm's own folder
-        # and an OS package finding in the same image all still block.
-        data = tar_report(NPM_TAR, ("CVE-2026-140252", "CVE-2026-140243"))
-        node = data["Results"][1]["Vulnerabilities"]
-        node.append(dict(node[0], VulnerabilityID="CVE-2026-137199", PkgID="cross-spawn@7.0.6", PkgName="cross-spawn",
-                         PkgPath="usr/local/lib/node_modules/npm/node_modules/cross-spawn/package.json",
-                         PkgIdentifier={"PURL": "pkg:npm/cross-spawn@7.0.6"}, InstalledVersion="7.0.6",
-                         FixedVersion="7.1.2", Severity="CRITICAL"))
-        data["Results"][0]["Vulnerabilities"] = [dict(finding(), VulnerabilityID="CVE-2026-124709", PkgName="libssl3")]
-        for target in TAR_TARGETS:
-            with self.subTest(target=target):
-                gate = self.gate(data, target)
-                self.assertEqual([f["id"] for f in gate.vex], ["CVE-2026-140252"])
-                self.assertEqual(sorted(f["id"] for f in gate.blocking),
-                                 ["CVE-2026-124709", "CVE-2026-137199", "CVE-2026-140243"])
-
-    def test_ignored_on_and_after_expiry(self):
-        for now in (EXPIRY, EXPIRY + timedelta(hours=12), datetime(2027, 1, 1, tzinfo=timezone.utc),
-                    datetime(2026, 12, 31, 7, 0, tzinfo=timezone(timedelta(hours=7)))):
-            for target in TAR_TARGETS:
-                with self.subTest(now=now, target=target):
-                    self.assertBlocked(tar_report(NPM_TAR, TAR_IDS), target, now)
-
-    def test_cli_needs_the_target_and_lists_the_match(self):
-        with tempfile.TemporaryDirectory() as temp:
-            db, scan = VexTests.write(Path(temp), tar_report())
-            base = ["--db-metadata", str(db), "--expected-image-id", IMAGE_ID, str(scan)]
-            for args, code, kind, count in ((["--target", "template/node"], 0, "vex", "VEX (expires 2026-12-31): 1"),
-                                            (["--target", "api"], 1, "blocking", "Blocking HIGH/CRITICAL: 1"),
-                                            ([], 1, "blocking", "Blocking HIGH/CRITICAL: 1")):
-                with self.subTest(args=args):
-                    out = io.StringIO()
-                    with redirect_stdout(out), redirect_stderr(io.StringIO()):
-                        self.assertEqual(GATE.main(args + base, now=NOW), code)
-                    lines = out.getvalue().splitlines()
-                    self.assertEqual((json.loads(lines[0])["class"], json.loads(lines[0])["id"]), (kind, "CVE-2026-140252"))
-                    self.assertIn(count, lines[-1])
+class NpmTarTests(unittest.TestCase):
+    def test_npms_own_tar_blocks(self):
+        # No exception for npm's tar 7.5.22 any more (#611): the images replace it with tar 8.
+        gate = GATE.validate_report(tar_report(), IMAGE_ID, NOW)
+        self.assertEqual((gate.vex, gate.tracked), ([], []))
+        self.assertEqual([f["id"] for f in gate.blocking], ["CVE-2026-140229", "CVE-2026-140252"])
 
 
 class DatabaseTests(unittest.TestCase):

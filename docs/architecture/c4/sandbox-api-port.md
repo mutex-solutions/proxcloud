@@ -76,7 +76,8 @@ truncation markers and a separately bounded terminal tail.
 Create, native create, resume, fork and wake use the same phased startup policy.
 The API retains an outer deadline and checks cancellation after readiness, cache
 persistence and access retrieval; no late `201` is published. Failed startup cleanup
-uses a detached but finite 30-second context. Resume ownership covers snapshot wait
+uses a detached but finite 30-second context, tries the delete up to three times, and
+does not read the sandbox before its row ends. Resume ownership covers snapshot wait
 plus the maximum startup budget. An ambiguous resume is not taken over merely
 because a lease elapsed, `Alive` succeeded, or a later GET returned not found.
 

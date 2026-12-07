@@ -1,6 +1,7 @@
-import { Suspense, lazy } from "react"
-import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom"
+import { Suspense, lazy, useEffect } from "react"
+import { BrowserRouter, Navigate, Route, Routes, useNavigate } from "react-router-dom"
 import { useAuth } from "@/lib/auth"
+import { takeReturnPath } from "@/lib/signin"
 import { AppShell } from "@/components/layout/AppShell"
 import { LoginPage } from "@/pages/Login"
 import { HomePage } from "@/pages/Home"
@@ -27,9 +28,23 @@ function Protected({ children }: { children: React.ReactNode }) {
   return <>{children}</>
 }
 
+// After a sign-in, back to the page that asked for it (an invitation link, a deep link). The sign-in callback keeps
+// it only when it is a path of this console (lib/signin.ts); the router navigates to it.
+function ReturnAfterSignIn() {
+  const auth = useAuth()
+  const navigate = useNavigate()
+  useEffect(() => {
+    if (!auth.isAuthenticated) return
+    const to = takeReturnPath()
+    if (to && to !== "/") navigate(to, { replace: true })
+  }, [auth.isAuthenticated, navigate])
+  return null
+}
+
 export default function App() {
   return (
     <BrowserRouter>
+      <ReturnAfterSignIn />
       <Routes>
         <Route
           path="/"

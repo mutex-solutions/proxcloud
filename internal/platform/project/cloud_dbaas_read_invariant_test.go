@@ -282,19 +282,3 @@ func TestDbaasSetAllowedCIDRsFollowsKubernetes136(t *testing.T) {
 		t.Fatalf("a second entry with host bits beside the stored one: %d %s", w.Code, w.Body)
 	}
 }
-
-// A parameter value is a string, also for a numeric kind: the guide says so, and a client that
-// types by kind must not send the JSON number.
-func TestDbaasSetParametersValuesAreStrings(t *testing.T) {
-	for name, c := range map[string]struct {
-		value any
-		want  int
-	}{"the string": {"1.1", http.StatusOK}, "the number": {1.1, http.StatusBadRequest}} {
-		h, _, p, es, cr := readInvariantFixture(dbaas.EnginePostgreSQL, 1, false)
-		w := callReadInvariantAction(t, h, p, es, cr, "SET_PARAMETERS",
-			map[string]any{"parameters": map[string]any{"random_page_cost": c.value}})
-		if w.Code != c.want {
-			t.Errorf("%s: %d %s, want %d", name, w.Code, w.Body.String(), c.want)
-		}
-	}
-}

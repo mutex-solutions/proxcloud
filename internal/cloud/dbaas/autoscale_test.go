@@ -92,6 +92,39 @@ func TestAutoscaleTick(t *testing.T) {
 		t.Fatalf("sizeGi = %v, want clamp 23", storage["sizeGi"])
 	}
 
+	// A ceiling above the provider's limit (stored before the limit was lowered, or before the default maximums)
+	// stops at the limit, for CPU, memory and disk.
+	api = newFakeAPI()
+	capped := testConfig()
+	capped.Limits = Limits{MaxCPU: 3, MaxMemoryGiB: 5, MaxStorageGiB: 22}
+	s = NewWithAPI(api, capped, "svc-dbaas")
+	mkDB(api, s, "pc-d-cap", map[string]any{"enabled": true, "maxCpu": 8, "maxMemoryGi": 16, "maxStorageGi": 100})
+	api.vpas[key("pc-db-p1", AutoscaleVPAName("pc-d-cap"))] = vpaRec("6", "12Gi")
+	bumped, err = s.AutoscaleTick(ctx, "p1", func(context.Context, string) (map[string]float64, error) {
+		return map[string]float64{"data-pc-d-cap-1": 0.9}, nil
+	})
+	if err != nil || bumped != 1 {
+		t.Fatalf("capped: bumped=%d err=%v", bumped, err)
+	}
+	storage = dig(api.apps[key("argocd", "pc-d-cap")], "spec", "source", "helm", "valuesObject", "storage").(map[string]any)
+	if res := resources(api, "pc-d-cap"); res["cpu"] != 3 || res["memoryGi"] != 5 || storage["sizeGi"] != 22 {
+		t.Fatalf("capped: resources = %v, sizeGi = %v (want 3, 5, 22)", res, storage["sizeGi"])
+	}
+
+	// A database already above the limit keeps its size on a leg that would only clamp it, while another leg grows.
+	api = newFakeAPI()
+	capped.Limits = Limits{MaxCPU: 3, MaxMemoryGiB: 8, MaxStorageGiB: 2048}
+	s = NewWithAPI(api, capped, "svc-dbaas")
+	mkDB(api, s, "pc-d-above", map[string]any{"enabled": true, "maxCpu": 8, "maxMemoryGi": 16, "maxStorageGi": 0})
+	resources(api, "pc-d-above")["cpu"] = 6
+	api.vpas[key("pc-db-p1", AutoscaleVPAName("pc-d-above"))] = vpaRec("7", "6Gi")
+	if bumped, err = s.AutoscaleTick(ctx, "p1", nil); err != nil || bumped != 1 {
+		t.Fatalf("above limit: bumped=%d err=%v", bumped, err)
+	}
+	if res := resources(api, "pc-d-above"); res["cpu"] != 6 || res["memoryGi"] != 6 {
+		t.Fatalf("above limit: resources = %v (want cpu 6 kept, mem 6)", res)
+	}
+
 	// Disabled database: VPA present but never consulted for a patch.
 	api = newFakeAPI()
 	s = NewWithAPI(api, testConfig(), "svc-dbaas")

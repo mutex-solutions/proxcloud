@@ -6,8 +6,9 @@ import { CheckCircle2, MailX } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
-import { apiFetch } from "@/lib/api"
+import { ApiError, apiFetch } from "@/lib/api"
 import { useAuth } from "@/lib/auth"
+import { rememberReturnPath } from "@/lib/signin"
 import { fmtDateTime, roleLabel } from "@/lib/format"
 
 // GET /project-invites/{token} or /organization-invites/{token} → the invite for the CALLER's
@@ -90,13 +91,17 @@ export default function JoinProjectPage() {
   const token = tokenParam || searchParams.get("invite-token") || ""
   const navigate = useNavigate()
   // /join-organization?invite-token=… is the organization invitation's link; the rest is the same flow.
-  const isOrg = useLocation().pathname.startsWith("/join-organization")
+  const location = useLocation()
+  const auth = useAuth()
+  const isOrg = location.pathname.startsWith("/join-organization")
   const kind = isOrg ? "organization" : "project"
 
   const { data: invite, isLoading, error } = useQuery({
     queryKey: [`${kind}-invite`, token],
     queryFn: () => apiFetch<Invite>(`/${kind}-invites/${encodeURIComponent(token)}`),
     enabled: !!token,
+    // A refusal (403) is an answer, not a failure: asking again counts against the lookup limit.
+    retry: (n, e) => !(e instanceof ApiError && e.status < 500) && n < 1,
   })
 
   const accept = useMutation({
@@ -132,6 +137,39 @@ export default function JoinProjectPage() {
           <CardContent className="space-y-3">
             <Skeleton className="h-28 w-full" />
             <Skeleton className="h-9 w-full" />
+          </CardContent>
+        </Card>
+      </BrandShell>
+    )
+  }
+
+  // 403: the signed-in account may not take this invitation. The API's sentence names the invited address masked
+  // (or says this account's address is not confirmed). "Switch account" ends the identity provider's session, so the
+  // next sign-in can be another account, and comes back to this link.
+  if (error instanceof ApiError && error.status === 403) {
+    return (
+      <BrandShell>
+        <Card data-testid="wrong-account">
+          <BrandCardHeader eyebrow="Invitation" title="Another account is needed" description={error.message} />
+          <CardContent className="space-y-4">
+            {auth.user?.profile.email ? (
+              <p className="text-sm text-muted-foreground">
+                You are signed in as <span className="font-medium text-foreground">{auth.user.profile.email}</span>.
+              </p>
+            ) : null}
+            <Button
+              className="w-full"
+              onClick={() => {
+                rememberReturnPath(location.pathname + location.search)
+                sessionStorage.removeItem("proxcloud.userInit")
+                void auth.signoutRedirect()
+              }}
+            >
+              Switch account
+            </Button>
+            <Button variant="outline" className="w-full" onClick={() => navigate("/")}>
+              Go to console
+            </Button>
           </CardContent>
         </Card>
       </BrandShell>

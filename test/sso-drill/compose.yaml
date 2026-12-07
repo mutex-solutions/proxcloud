@@ -1,0 +1,77 @@
+# The sign-in drill (run.sh): the product's own Compose file (deploy/compose/compose.yaml: the Keycloak and realm job
+# pins, the realm files, the seed, the API's settings) with only what a drill needs changed. Never used for a site.
+#   - Keycloak answers on http://localhost:18082 and trusts the drill's own CA.
+#   - Google's four host names lead to the fake identity providers (fake_idp.py), which also play an organization's
+#     own issuer on http://172.29.199.10; an http issuer on a private address is accepted only because the API runs
+#     with PROXCLOUD_SSO_ALLOW_INTERNAL_IDP (the development switch).
+#   - The API is the binary of this tree (run.sh builds it), its DNS the fake one (fake_dns.py).
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.29.199.0/24
+          ip_range: 172.29.199.128/25
+
+x-fake-google: &fake-google
+  - accounts.google.com:172.29.199.10
+  - oauth2.googleapis.com:172.29.199.10
+  - openidconnect.googleapis.com:172.29.199.10
+  - www.googleapis.com:172.29.199.10
+
+services:
+  fake-idp:
+    image: python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89
+    command: ["python3", "-I", "/drill/fake_idp.py"]
+    environment:
+      ORG_ISS: http://172.29.199.10
+    volumes:
+      - ${DRILL_SRC:?}/fake_idp.py:/drill/fake_idp.py:ro
+      - ${DRILL_DIR:?}/sign.key:/drill/sign.key:ro
+      - ${DRILL_DIR}/tls.crt:/drill/tls.crt:ro
+      - ${DRILL_DIR}/tls.key:/drill/tls.key:ro
+    ports:
+      - "127.0.0.1:18443:443"
+    networks:
+      default:
+        ipv4_address: 172.29.199.10
+
+  fake-dns:
+    image: python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89
+    command: ["python3", "-I", "/drill/fake_dns.py"]
+    volumes:
+      - ${DRILL_SRC}/fake_dns.py:/drill/fake_dns.py:ro
+      - ${DRILL_DIR}/dns:/drill/dns:ro
+    networks:
+      default:
+        ipv4_address: 172.29.199.53
+
+  keycloak:
+    environment:
+      KC_HOSTNAME: http://localhost:18082
+      KC_TRUSTSTORE_PATHS: /drill/ca.pem
+    extra_hosts: *fake-google
+    volumes:
+      - ${DRILL_DIR}/ca.pem:/drill/ca.pem:ro
+    ports:
+      - "127.0.0.1:18082:8080"
+
+  keycloak-config:
+    extra_hosts: *fake-google
+
+  seed:
+    image: postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+
+  api:
+    image: alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+    entrypoint: ["/drill/proxcloud-api"]
+    stop_grace_period: 20s
+    dns: [172.29.199.53]
+    environment:
+      AUTH_MAIN_OAUTH2_ISSUER_URI: http://localhost:18082/realms/clients
+      AUTH_ADMIN_OAUTH2_ISSUER_URI: http://localhost:18082/realms/master
+      AUTH_ADMIN_API_OAUTH2_ISSUER_URI: http://localhost:18082/realms/master
+      PROXCLOUD_SSO_ALLOW_INTERNAL_IDP: "true"
+    volumes:
+      - ${DRILL_DIR}/proxcloud-api:/drill/proxcloud-api:ro
+    ports:
+      - "127.0.0.1:18090:8080"

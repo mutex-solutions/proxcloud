@@ -230,7 +230,7 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.fail(w, err)
 			return true
 		}
-		if err := h.KamajiCheckNodeGroups(r.Context(), proj, compute, d, cr, groups); err != nil {
+		if err := h.KamajiCheckNodeGroups(r.Context(), proj, compute, d, ks, cr, groups); err != nil {
 			h.fail(w, err)
 			return true
 		}
@@ -550,11 +550,15 @@ func (h *Handler) refreshKamajiClusters(ctx context.Context, p *Project) {
 //	{name, version, ha, oidc:{issuerUrl,clientId,...}, allowedCidrs:[...],
 //	 nodeGroups:[{name, flavorId, count|min/max+autoscale, labels, taints}]}
 func kamajiSpecFromData(projectID string, d map[string]any) (kamaji.ClusterSpec, error) {
+	name, nerr := displayName(d["name"], "cluster")
 	spec := kamaji.ClusterSpec{
 		ID:          newClusterID(),
 		ProjectID:   projectID,
-		DisplayName: strAny(d["name"]),
+		DisplayName: name,
 		Version:     strAny(d["version"]),
+	}
+	if nerr != nil {
+		return spec, nerr
 	}
 	if spec.DisplayName == "" {
 		return spec, fmt.Errorf("name is required")

@@ -3,8 +3,10 @@ package server
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -35,6 +37,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/sse"
 	"github.com/mutex-solutions/proxcloud/internal/platform/sso"
 	"github.com/mutex-solutions/proxcloud/pkg/auth"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // TestMCPToolRoutesExist checks every MCP tool's method and path against the real app router: a
@@ -81,7 +84,8 @@ func appRouter(authn *auth.Authenticator, mcpH *mcp.Handler) http.Handler {
 }
 
 // TestMCPAnswersAreNotHeldByAProxy sends the requests of a connect to the real app router on a real listener. Every
-// answer of /mcp must tell a proxy not to buffer it, and the first event of a subscriptions/listen stream (protocol
+// answer of /mcp must tell a proxy not to buffer it, a request must answer with one application/json body, and the
+// first event of a subscriptions/listen stream (protocol
 // 2026-07-28) must reach the client while the handler still holds the stream open: the server sends nothing after
 // it, so an event that waits in a buffer, a proxy's or a middleware's that hides http.Flusher, is an event the client
 // waits its whole connect limit for (60 s measured behind nginx with buffering on and HTTP/1.0 to the API).
@@ -138,8 +142,22 @@ func TestMCPAnswersAreNotHeldByAProxy(t *testing.T) {
 		{key, "2025-06-18", "tools/list", `{}`, 200},
 		{key, "2026-07-28", "tools/list", `{` + meta + `}`, 200},
 	} {
-		if res := post(c.bearer, c.protocol, c.method, c.params); res.StatusCode != c.status {
+		res := post(c.bearer, c.protocol, c.method, c.params)
+		if res.StatusCode != c.status {
 			t.Errorf("%s with protocol %s: status %d, want %d", c.method, c.protocol, res.StatusCode, c.status)
+		}
+		if c.status != 200 {
+			continue
+		}
+		// A request answers with one JSON body, not an event stream an edge could hold back.
+		var answer struct {
+			ID     int
+			Result json.RawMessage
+		}
+		if ct := res.Header.Get("Content-Type"); ct != "application/json" ||
+			json.NewDecoder(res.Body).Decode(&answer) != nil || answer.ID != 1 || len(answer.Result) == 0 {
+			t.Errorf("%s with protocol %s: content type %q, answer %+v, want one application/json answer to id 1",
+				c.method, c.protocol, ct, answer)
 		}
 	}
 
@@ -165,6 +183,99 @@ func TestMCPAnswersAreNotHeldByAProxy(t *testing.T) {
 	}
 }
 
+// TestMCPToolListIsCompressedNotTheStream asks the real app router on a real listener for the tool list with and
+// without gzip. A client that accepts gzip gets the same JSON in under a quarter of the bytes; one that does not, or
+// refuses gzip with q=0, gets it as before. The subscriptions/listen stream is never compressed: its first event would
+// wait in the compressor, and the client would wait out its connect limit.
+func TestMCPToolListIsCompressedNotTheStream(t *testing.T) {
+	adminPK, adminSK := "pk"+strings.Repeat("c", 32), "sk"+strings.Repeat("d", 40)
+	hmacKeys := func(_ context.Context, id string) (string, bool) { return adminSK, id == adminPK }
+	authn := auth.New(slog.Default())
+	authn.SetHmacLookup(hmacKeys)
+	srv := httptest.NewServer(appRouter(authn, mcp.New(slog.Default(), hmacKeys, "", "", "https://api.example.com")))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// An Accept-Encoding set by hand turns off the transport's own gzip handling: the body is read as it was sent.
+	post := func(encoding, protocol, method, params string) *http.Response {
+		t.Helper()
+		body := `{"jsonrpc":"2.0","id":1,"method":"` + method + `","params":` + params + `}`
+		req, _ := http.NewRequestWithContext(ctx, "POST", srv.URL+"/mcp", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Accept-Encoding", encoding)
+		req.Header.Set("Mcp-Protocol-Version", protocol)
+		req.Header.Set("Mcp-Method", method)
+		req.Header.Set("Authorization", "Bearer "+adminPK+"."+adminSK)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("POST /mcp %s: %v", method, err)
+		}
+		t.Cleanup(func() { res.Body.Close() })
+		if res.StatusCode != 200 || !slices.Contains(res.Header.Values("Vary"), "Accept-Encoding") {
+			t.Errorf("%s with %q: status %d, Vary %q", method, encoding, res.StatusCode, res.Header.Values("Vary"))
+		}
+		return res
+	}
+	read := func(r io.Reader) []byte {
+		t.Helper()
+		b, err := io.ReadAll(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	const meta = `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",` +
+		`"io.modelcontextprotocol/clientInfo":{"name":"t","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}`
+	for _, c := range []struct{ protocol, params string }{{"2025-06-18", `{}`}, {"2026-07-28", `{` + meta + `}`}} {
+		plain := post("identity", c.protocol, "tools/list", c.params)
+		want := read(plain.Body)
+		var answer struct {
+			Result struct{ Tools []json.RawMessage }
+		}
+		if err := json.Unmarshal(want, &answer); err != nil || len(answer.Result.Tools) < 100 ||
+			plain.Header.Get("Content-Encoding") != "" {
+			t.Fatalf("%s without gzip: Content-Encoding %q, %d tools, %v", c.protocol, plain.Header.Get("Content-Encoding"),
+				len(answer.Result.Tools), err)
+		}
+		for _, enc := range []string{"gzip;q=0, identity", "gzip;Q=0"} {
+			refused := post(enc, c.protocol, "tools/list", c.params)
+			if ce := refused.Header.Get("Content-Encoding"); ce != "" || !bytes.Equal(read(refused.Body), want) {
+				t.Errorf("%s with %q: Content-Encoding %q or another body", c.protocol, enc, ce)
+			}
+		}
+
+		res := post("br, gzip", c.protocol, "tools/list", c.params)
+		if ce, ct := res.Header.Get("Content-Encoding"), res.Header.Get("Content-Type"); ce != "gzip" || ct != "application/json" {
+			t.Errorf("%s with gzip: Content-Encoding %q, Content-Type %q, want gzip, application/json", c.protocol, ce, ct)
+			continue
+		}
+		zipped := read(res.Body)
+		zr, err := gzip.NewReader(bytes.NewReader(zipped))
+		if err != nil {
+			t.Fatalf("%s: %v", c.protocol, err)
+		}
+		if got := read(zr); !bytes.Equal(got, want) {
+			t.Errorf("%s: the gzip body is not the plain answer (%d bytes, want %d)", c.protocol, len(got), len(want))
+		}
+		if len(zipped)*4 > len(want) {
+			t.Errorf("%s: %d bytes compressed of %d", c.protocol, len(zipped), len(want))
+		}
+		t.Logf("%s tools/list: %d tools, %d bytes, %d with gzip", c.protocol, len(answer.Result.Tools), len(want), len(zipped))
+	}
+
+	res := post("gzip", "2026-07-28", "subscriptions/listen", `{`+meta+`,"notifications":{"toolsListChanged":true}}`)
+	if ct, ce := res.Header.Get("Content-Type"), res.Header.Get("Content-Encoding"); ct != "text/event-stream" || ce != "" {
+		t.Fatalf("subscriptions/listen with gzip: Content-Type %q, Content-Encoding %q", ct, ce)
+	}
+	// The read ends with the request's 10 s when the event waits in a compressor or a buffer.
+	event, err := bufio.NewReader(res.Body).ReadString('}')
+	if err != nil || !strings.Contains(event, "notifications/subscriptions/acknowledged") {
+		t.Fatalf("first event of the listen stream: %q, %v", event, err)
+	}
+}
+
 // TestMCPResourceMetadataInBothForms asks for the RFC 9728 document without a credential, through the gate: the form
 // with the resource's path (/mcp) after the well-known name answers what the root form answers.
 func TestMCPResourceMetadataInBothForms(t *testing.T) {
@@ -184,9 +295,120 @@ func TestMCPResourceMetadataInBothForms(t *testing.T) {
 		t.Errorf("path form: %d %q %s\nwant the root form's: %s", withPath.Code, withPath.Header().Get("Content-Type"),
 			withPath.Body, root.Body)
 	}
-	// No other path under the name is opened by it.
-	if w := get("/.well-known/oauth-protected-resource/other"); w.Code != 401 {
-		t.Errorf("another path under the well-known name: %d, want 401", w.Code)
+	// No other path under the name is opened by it: no route serves one, so it answers 404.
+	if w := get("/.well-known/oauth-protected-resource/other"); w.Code != 404 {
+		t.Errorf("another path under the well-known name: %d, want 404", w.Code)
+	}
+}
+
+// TestMCPRefusedCredentialSaysWhy sends initialize through the real app router (Enforce, then the MCP gate) with
+// credentials the server refuses. Each gets 401 with a reason in the error body and no resource_metadata pointer, so
+// a client that sends a key and runs no sign-in of its own shows the reason, and none reaches a toolset. Only a
+// request without a credential gets the RFC 9728 challenge.
+func TestMCPRefusedCredentialSaysWhy(t *testing.T) {
+	const mainIssuer = "https://auth.example.com/realms/main"
+	readPK, fullPK, sk := "pk"+strings.Repeat("a", 32), "pk"+strings.Repeat("e", 32), "sk"+strings.Repeat("b", 40)
+	adminPK, adminSK := "pk"+strings.Repeat("c", 32), "sk"+strings.Repeat("d", 40)
+	hmacKeys := func(_ context.Context, id string) (string, bool) { return adminSK, id == adminPK }
+	authn := auth.New(slog.Default())
+	authn.SetRealms([]auth.Realm{{Name: "main", IssuerURI: mainIssuer}})
+	authn.SetHmacLookup(hmacKeys)
+	authn.SetClientKeyLookup(func(_ *http.Request, id string) (auth.ClientKey, bool) {
+		key := auth.ClientKey{Sub: "user-1", SecretHash: auth.HashClientKeySecret(sk)}
+		switch id {
+		case readPK:
+			key.Scope = auth.PATScopeRead
+		case fullPK:
+		default:
+			return auth.ClientKey{}, false
+		}
+		return key, true
+	})
+	router := appRouter(authn, mcp.New(slog.Default(), hmacKeys, mainIssuer, "https://auth.example.com/realms/admin",
+		"https://api.example.com"))
+	send := func(header, value string) *httptest.ResponseRecorder {
+		body := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18",` +
+			`"capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`
+		req := httptest.NewRequest("POST", "/mcp", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		if header != "" {
+			req.Header.Set(header, value)
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w
+	}
+
+	// The controls: the same personal access token with full scope, and the admin key, reach their toolsets.
+	if w := send("Authorization", "Bearer "+fullPK+"."+sk); w.Code != 200 || !strings.Contains(w.Body.String(), `"proxcloud"`) {
+		t.Fatalf("full-scope token: %d %s", w.Code, w.Body)
+	}
+	if w := send("Authorization", "Bearer "+adminPK+"."+adminSK); w.Code != 200 || !strings.Contains(w.Body.String(), "proxcloud-admin") {
+		t.Fatalf("admin key: %d %s", w.Code, w.Body)
+	}
+
+	// The words each kind of reason must hold.
+	key := []string{"key is not accepted", "another site", "read scope"}
+	token := []string{"token is not accepted", "expired", "another site"}
+	header := []string{"Authorization header", "Bearer"}
+	mistyped := []string{"key is not accepted", "mistyped"}
+	for _, c := range []struct {
+		name, header, value string
+		want                []string
+	}{
+		{"a read-scope token", "Authorization", "Bearer " + readPK + "." + sk, key},
+		{"another site's key", "Authorization", "Bearer pk" + strings.Repeat("f", 32) + ".sk" + strings.Repeat("0", 40), key},
+		{"a wrong secret of the admin key", "Authorization", "Bearer " + adminPK + "." + sk, key},
+		{"a key with a character lost", "Authorization", "Bearer " + adminPK[:33] + "." + adminSK, mistyped},
+		{"a key in upper-case hex", "Authorization", "Bearer pk" + strings.Repeat("C", 32) + "." + adminSK, mistyped},
+		{"a token that does not verify", "Authorization", "Bearer eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln", token},
+		{"the key in another header", "X-Api-Key", adminPK + "." + adminSK, header},
+		{"the key without the Bearer scheme", "Authorization", "Token " + adminPK + "." + adminSK, header},
+		{"a scheme the endpoint does not take", "Authorization", "Basic dXNlcjpwYXNz", header},
+	} {
+		checkRefused(t, c.name, send(c.header, c.value), c.want)
+	}
+
+	// A valid full-scope token is refused too while an organization's sign-in rules refuse it, and while the main
+	// realm is not discovered yet (the first seconds after a restart). The key reason names both.
+	authn.SetGuard(func(context.Context, *httpx.RequestContext) string { return sso.RefusedRequired })
+	checkRefused(t, "a token the sign-in rules refuse", send("Authorization", "Bearer "+fullPK+"."+sk),
+		[]string{"key is not accepted", "sign-in rules"})
+	authn.SetGuard(nil)
+	authn.SetRealms(nil)
+	checkRefused(t, "a token before the realm is discovered", send("Authorization", "Bearer "+fullPK+"."+sk),
+		[]string{"key is not accepted", "identity provider"})
+
+	// No credential: the challenge MCP clients start the OAuth flow from, as before.
+	w := send("", "")
+	if w.Code != 401 || w.Header().Get("WWW-Authenticate") !=
+		`Bearer resource_metadata="https://api.example.com/.well-known/oauth-protected-resource"` {
+		t.Errorf("no credential: %d %q", w.Code, w.Header().Get("WWW-Authenticate"))
+	}
+}
+
+// checkRefused fails unless w is 401 with an error body whose reason holds every word of want, and exactly
+// WWW-Authenticate: Bearer (no resource_metadata pointer).
+func checkRefused(t *testing.T, name string, w *httptest.ResponseRecorder, want []string) {
+	t.Helper()
+	var answer struct {
+		Errors struct {
+			Code    int
+			Message string
+		}
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil || w.Code != 401 || answer.Errors.Code != 401 {
+		t.Errorf("%s: %d %s, want 401 with an error body", name, w.Code, w.Body)
+		return
+	}
+	if got := w.Header().Values("WWW-Authenticate"); !slices.Equal(got, []string{"Bearer"}) {
+		t.Errorf("%s: WWW-Authenticate = %q, want one plain Bearer (no resource_metadata)", name, got)
+	}
+	for _, word := range want {
+		if !strings.Contains(answer.Errors.Message, word) {
+			t.Errorf("%s: reason %q does not say %q", name, answer.Errors.Message, word)
+		}
 	}
 }
 
@@ -260,7 +482,7 @@ func TestMCPToolCallsPassTheWriteLimit(t *testing.T) {
 	mcpH.Routes(r)
 	mcpH.SetRoot(r)
 
-	// rpc sends one JSON-RPC request to /mcp and decodes the result out of the answer's event.
+	// rpc sends one JSON-RPC request to /mcp and decodes the result out of its application/json answer.
 	rpc := func(t *testing.T, bearer, method string, params, result any) {
 		t.Helper()
 		body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
@@ -270,9 +492,9 @@ func TestMCPToolCallsPassTheWriteLimit(t *testing.T) {
 		req.Header.Set("Accept", "application/json, text/event-stream")
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
-		_, data, _ := strings.Cut(w.Body.String(), "data: ")
 		var msg struct{ Result json.RawMessage }
-		if w.Code != 200 || json.Unmarshal([]byte(data), &msg) != nil || json.Unmarshal(msg.Result, result) != nil {
+		if w.Code != 200 || w.Header().Get("Content-Type") != "application/json" ||
+			json.Unmarshal(w.Body.Bytes(), &msg) != nil || json.Unmarshal(msg.Result, result) != nil {
 			t.Fatalf("POST /mcp %s: %d %s", method, w.Code, w.Body)
 		}
 	}
@@ -280,8 +502,8 @@ func TestMCPToolCallsPassTheWriteLimit(t *testing.T) {
 	sample := map[string]any{"string": "x1", "integer": 1, "boolean": true, "object": map[string]any{}, "array": []any{}}
 	total := 0
 	for _, c := range []struct{ name, bearer, principal, countedReads string }{
-		{"a customer's token", userPK + "." + userSK, "u:" + mainIssuer + "|user-1", "get_kubeconfig get_sandbox_access " +
-			"get_sandbox_logs list_backups list_dns_records list_flavors list_public_images list_server_snapshots"},
+		{"a customer's token", userPK + "." + userSK, "u:" + mainIssuer + "|user-1", "get_database_connection get_kubeconfig get_sandbox_access " +
+			"get_sandbox_logs get_server_protection list_backups list_dns_records list_flavors list_public_images list_server_snapshots"},
 		{"an admin key", adminPK + "." + adminSK, "k:" + adminPK,
 			"get_sandbox_release_gates test_metrics_config test_object_store test_proxmox_connection"},
 	} {

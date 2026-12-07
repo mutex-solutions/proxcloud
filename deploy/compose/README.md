@@ -283,9 +283,9 @@ feature off. The last lines of `install` (also with `--dry-run`) say what is on.
   v0.9.0-rc.2 once (the same lab, 2026-11-19); not on those of v0.8.1, v0.8.2, v0.9.0, v0.9.1, v0.10.0, v0.10.1, v0.10.2, v0.11.0, v0.11.1, v0.12.0 or v0.13.0 (the other
   lab runs used `dev-<sha>` builds of main, [managed-services.md](../../docs/managed-services.md#not-verified-on-a-lab-yet)).
 
-  **Testing ahead of a release.** `--version dev-<sha>` and `upgrade dev-<sha>` take a build of main
-  (CI publishes the images `dev-<first 7 characters of the commit>` on every push to main that
-  changes them); `<sha>` is 7 to 40 lower-case hex digits and no other tag is accepted. The script
+  **Testing ahead of a release.** `--version dev-<sha>` and `upgrade dev-<sha>` take a development
+  build (CI publishes the images `dev-<first 7 characters of the commit>` on every push to main or
+  to a release branch that changes them); `<sha>` is 7 to 40 lower-case hex digits and no other tag is accepted. The script
   prints a warning each time: such a build is not a release, has no release notes and no tested
   upgrade path, and is not for production. `--managed-services` is allowed on it. `--scheduler` is
   not: a build without a release number cannot be placed after v0.6.0. Use this checkout at the same

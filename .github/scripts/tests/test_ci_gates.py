@@ -3,7 +3,8 @@
 nothing and opens no issue, the disarm workflow checks nothing out, and bom-verify.yml runs --release on
 a release pull request without becoming a check the queue could wait for. A release line (release/vX.Y) is checked
 as main is, and writes no cache; release-base.yml judges the base of a pull request into a line, after a change of
-the base too.
+the base too. The daily scan of main starts the scan of the newest line, and a chart version that is published is
+never replaced (publish_chart.sh, run here with a fake helm).
 
 Uses the installer lane's Python/PyYAML; no network, no GitHub API.
 """
@@ -11,6 +12,7 @@ import importlib.util
 from pathlib import Path
 import re
 import subprocess
+import tarfile
 import tempfile
 import unittest
 
@@ -41,7 +43,7 @@ ISSUE_BRANCHES = "(github.ref == 'refs/heads/main' || startsWith(github.ref, 're
 GATES = {
     "test.yml": ("test-gate", {"nightly-issue", "forward-notice"}),
     "docker.yml": ("docker-gate", {"release-issues"}),
-    "security-scan.yml": ("security-gate", {"full-scan-issue", "render-comment", "comment"}),
+    "security-scan.yml": ("security-gate", {"full-scan-issue", "render-comment", "comment", "scan-release-line"}),
 }
 
 
@@ -160,6 +162,9 @@ class MergeQueueTests(unittest.TestCase):
                          + ISSUE_BRANCHES + " && needs.security-gate.result == 'failure'")
         for job in ("render-comment", "comment"):
             self.assertIn("github.event_name == 'pull_request'", scan[job]["if"])
+        # The start of the release line's scan: on the schedule of main only.
+        self.assertEqual(scan["scan-release-line"]["if"], "${{ !cancelled() && github.event_name == 'schedule' && "
+                         "github.ref == 'refs/heads/main' }}")
         # test.yml: the only job with a write token is the nightly issue, on a nightly run of main or of a release
         # line only (schedule, or started by hand); the guest image cache is written on a push to main only.
         test = workflow("test.yml")["jobs"]
@@ -178,7 +183,7 @@ class MergeQueueTests(unittest.TestCase):
             for job_name, job in workflow(name)["jobs"].items():
                 if "write" in str(job.get("permissions", {})):
                     self.assertIn(job_name, {"nightly-issue", "build", "release", "release-issues",
-                                             "full-scan-issue", "comment"},
+                                             "full-scan-issue", "comment", "scan-release-line"},
                                   f"{name}: {job_name} writes; show here that a merge queue run cannot reach it")
 
     def test_the_nightly_issue_names_the_verdict_the_tag_gate_reads(self):
@@ -385,6 +390,171 @@ class BomVerifyReleaseTests(unittest.TestCase):
                 self.assertEqual(matched, dev, line)  # only a plain -dev release skips --release
         self.assertEqual((ROOT / "deploy/platform/platform-bom.yaml").read_text(encoding="utf-8").count("\nrelease: "), 1)
         self.assertNotIn("if", step)
+
+
+def run_with_fakes(script, fakes, env, *args):
+    """Run a bash script with fake commands (name -> Python source) first on PATH."""
+    with tempfile.TemporaryDirectory() as bindir:
+        for name, source in fakes.items():
+            path = Path(bindir, name)
+            path.write_text("#!/usr/bin/env python3\n" + source, encoding="utf-8")
+            path.chmod(0o755)
+        return subprocess.run(["bash", "-c", script, "script", *args], capture_output=True, text=True,
+                              env={"PATH": bindir + ":/usr/bin:/bin", **env})
+
+
+# Prints the branch names the job's `gh api` query asks for, and logs a `gh workflow run`.
+FAKE_GH = """import os, sys
+if sys.argv[1] == "api":
+    print(os.environ["FAKE_BRANCHES"])
+elif sys.argv[1:3] == ["workflow", "run"]:
+    open(os.environ["FAKE_LOG"], "a").write(" ".join(sys.argv[1:]) + "\\n")
+else:
+    sys.exit("unexpected gh " + " ".join(sys.argv[1:]))
+"""
+
+
+class ReleaseLineScanTests(unittest.TestCase):
+    """The daily scan of main starts the full scan of the newest release line (GitHub schedules main only)."""
+
+    def setUp(self):
+        self.flow = workflow("security-scan.yml")
+        self.job = self.flow["jobs"]["scan-release-line"]
+
+    def test_it_runs_after_the_scan_of_main_with_a_token_that_starts_runs_and_no_checkout(self):
+        self.assertEqual(needs_of(self.job), ["security-gate"])
+        self.assertEqual(self.job["permissions"], {"contents": "read", "actions": "write"})
+        self.assertNotIn("continue-on-error", self.job)
+        (step,) = self.job["steps"]
+        self.assertNotIn("uses", step)
+        self.assertNotIn("${{", step["run"], "event values go through env, never into the script")
+        self.assertEqual(step["env"], {"GH_TOKEN": "${{ github.token }}", "GH_REPO": "${{ github.repository }}"})
+        # The started run is a manual run of the line: it scans everything there, and a failure opens the issue
+        # that names the line (full-scan-issue, MergeQueueTests and test_the_issues_of_a_red_run_name_their_branch).
+        self.assertIn("workflow_dispatch", self.flow["on"])
+
+    def start(self, branches):
+        with tempfile.TemporaryDirectory() as tmp:
+            log, summary = Path(tmp, "log"), Path(tmp, "summary")
+            log.write_text("")
+            result = run_with_fakes(self.job["steps"][0]["run"], {"gh": FAKE_GH},
+                                    {"FAKE_BRANCHES": "\n".join(branches), "FAKE_LOG": str(log),
+                                     "GH_REPO": "o/r", "GITHUB_STEP_SUMMARY": str(summary)})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return log.read_text().splitlines()
+
+    def test_it_starts_the_scan_of_the_newest_line_by_version(self):
+        self.assertEqual(self.start(["release/v0.9", "release/v0.14", "release/v0.15", "release/v0.15-try",
+                                     "release/next"]),
+                         ["workflow run security-scan.yml --ref release/v0.15"])
+        self.assertEqual(self.start(["release/v0.15", "release/v1.0"]),
+                         ["workflow run security-scan.yml --ref release/v1.0"])
+
+    def test_without_a_line_it_starts_nothing(self):
+        self.assertEqual(self.start([]), [])
+        self.assertEqual(self.start(["release/next"]), [])
+
+
+# helm: `show chart` of a .tgz or of a published version, `pull --untar`, `push` (logged). The registry is a folder
+# of .tgz files named <name>-<version>.tgz; FAKE_ANSWER, when set, is the answer of every read of the registry.
+# Helm's answer for a version that is not published, measured with Helm 3.21.4 and 4.3.2 (CI) against GHCR.
+ABSENT = 'Error: failed to perform "FetchReference" on source: %s:%s: not found'
+FAKE_HELM = """import os, sys, tarfile
+args, registry = sys.argv[1:], os.environ["FAKE_REGISTRY"]
+def published(ref):
+    return os.path.join(registry, ref.rsplit("/", 1)[1] + "-" + args[args.index("--version") + 1] + ".tgz")
+if args[:2] == ["show", "chart"]:
+    path = args[2] if args[2].endswith(".tgz") else published(args[2])
+    if not args[2].endswith(".tgz") and os.environ.get("FAKE_ANSWER"):
+        sys.exit("Pulling ...\\n" + os.environ["FAKE_ANSWER"])
+    if not os.path.exists(path):
+        sys.exit(""" + repr(ABSENT) + """ % (args[2].removeprefix("oci://"), args[args.index("--version") + 1]))
+    with tarfile.open(path) as tgz:
+        print(next(tgz.extractfile(m).read().decode() for m in tgz if m.name.endswith("/Chart.yaml")), end="")
+elif args[0] == "pull":
+    with tarfile.open(published(args[1])) as tgz:
+        tgz.extractall(args[args.index("--untardir") + 1])
+elif args[0] == "push":
+    open(os.path.join(registry, "pushed"), "a").write(" ".join(args[1:]) + "\\n")
+else:
+    sys.exit("unexpected helm " + " ".join(args))
+"""
+
+
+class ChartPublishTests(unittest.TestCase):
+    """A chart version that exists is never replaced: the same content is skipped, other content fails."""
+
+    JOBS = ("publish", "publish-k8s-chart", "publish-db-chart", "publish-platform-chart", "publish-sandbox-chart")
+
+    def test_every_publish_job_pushes_through_the_script_only(self):
+        jobs = workflow("helm.yml")["jobs"]
+        self.assertEqual({name for name in jobs if name.startswith("publish")}, set(self.JOBS))
+        for name in self.JOBS:
+            with self.subTest(job=name):
+                runs = [step["run"] for step in jobs[name]["steps"] if "run" in step]
+                last = runs[-1].strip().splitlines()[-1]
+                self.assertRegex(last, r'^bash \.github/scripts/publish_chart\.sh "\$OCI_REPO" "/tmp/pkg/\$\w+-\$version\.tgz"$')
+                for run in runs:
+                    self.assertNotIn("helm push", run)
+                    self.assertNotIn("exit 0", run)  # the old skip of any published version, whatever its content
+
+    @staticmethod
+    def package(folder, name, template):
+        chart = Path(folder, "src", name)
+        (chart / "templates").mkdir(parents=True, exist_ok=True)
+        (chart / "Chart.yaml").write_text(f"apiVersion: v2\nname: {name}\nversion: 1.2.3\n", encoding="utf-8")
+        (chart / "templates" / "a.yaml").write_text(template, encoding="utf-8")
+        path = Path(folder, f"{name}-1.2.3.tgz")
+        with tarfile.open(path, "w:gz") as tgz:
+            tgz.add(chart, arcname=name)
+        return path
+
+    def publish(self, published_template, answer=""):
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = Path(tmp, "registry")
+            registry.mkdir()
+            if published_template is not None:
+                self.package(registry, "demo", published_template)
+            built = self.package(Path(tmp, "built"), "demo", "kind: A\n")
+            result = run_with_fakes((ROOT / ".github/scripts/publish_chart.sh").read_text(encoding="utf-8"),
+                                    {"helm": FAKE_HELM}, {"FAKE_REGISTRY": str(registry), "FAKE_ANSWER": answer},
+                                    "oci://ghcr.io/o/charts", str(built))
+            pushed = Path(registry, "pushed")
+            return result, (pushed.read_text().split() if pushed.exists() else [])
+
+    def test_a_new_version_is_pushed(self):
+        result, pushed = self.publish(None)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(pushed[1:], ["oci://ghcr.io/o/charts"])
+        # GHCR answers "denied" for a package that does not exist yet: the first version of a new chart.
+        result, pushed = self.publish(None, "Error: ... response status code 403: denied: requested access to the "
+                                            "resource is denied")
+        self.assertEqual((result.returncode, pushed[1:]), (0, ["oci://ghcr.io/o/charts"]), result.stderr)
+
+    def test_a_read_that_cannot_tell_pushes_nothing(self):
+        # A push over a published version replaces it; so does a push after a read that failed for another reason.
+        for answer in ("Error: ... response status code 502: Bad Gateway",
+                       "Error: failed to perform \"FetchReference\" on source: ghcr.io/o/charts/demo:1.2.4: not found",
+                       "Error: ... dial tcp: i/o timeout"):
+            with self.subTest(answer=answer):
+                result, pushed = self.publish(None, answer)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("::error::cannot tell whether chart demo 1.2.3 is published", result.stderr)
+                self.assertEqual(pushed, [])
+
+    def test_the_same_content_is_skipped(self):
+        # A new archive of the same files: helm package writes the time into it, so only the files are compared.
+        result, pushed = self.publish("kind: A\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("already published with the same content", result.stdout)
+        self.assertEqual(pushed, [])
+
+    def test_other_content_fails_and_pushes_nothing(self):
+        result, pushed = self.publish("kind: B\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("::error::chart demo 1.2.3 is already published with other content", result.stderr)
+        self.assertIn("< kind: B", result.stdout)  # the diff, published first
+        self.assertEqual(pushed, [])
 
 
 if __name__ == "__main__":

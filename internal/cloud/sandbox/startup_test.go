@@ -51,7 +51,9 @@ func TestStartupProgressReasons(t *testing.T) {
 	for _, tc := range []struct {
 		reason, phase string
 		terminal      bool
-	}{{"ImagePullBackOff", "image-pull", false}, {"InvalidImageName", "image-pull", true}, {"CreateContainerConfigError", "runtime", true}} {
+	}{{"ImagePullBackOff", "image-pull", false}, {"InvalidImageName", "image-pull", true}, {"CreateContainerConfigError", "runtime", true},
+		// A container that exited and waits for its restart is not "pulling image" (#721).
+		{"CrashLoopBackOff", "runtime", true}} {
 		pod := map[string]any{"spec": map[string]any{"nodeName": "secret-node"}, "status": map[string]any{"containerStatuses": []any{map[string]any{"state": map[string]any{"waiting": map[string]any{"reason": tc.reason, "message": "secret-password"}}}}}}
 		p := startupProgress(pod)
 		if p.Phase != tc.phase || p.Terminal != tc.terminal || strings.Contains(p.Reason, "secret") {
@@ -59,6 +61,23 @@ func TestStartupProgressReasons(t *testing.T) {
 		}
 	}
 }
+
+// A failed start's sandbox is deleted before the answer (#721), so no reason sends the caller to its logs.
+func TestStartupReasonsDoNotPointAtLogs(t *testing.T) {
+	onNode := func(state map[string]any) map[string]any {
+		return map[string]any{"spec": map[string]any{"nodeName": "n1"}, "status": map[string]any{"containerStatuses": []any{map[string]any{"state": state}}}}
+	}
+	for _, pod := range []map[string]any{
+		{"status": map[string]any{"phase": "Failed"}},
+		onNode(map[string]any{"terminated": map[string]any{"exitCode": 1}}),
+		onNode(map[string]any{"running": map[string]any{}}),
+	} {
+		if p := startupProgress(pod); p.Phase != "runtime" || strings.Contains(p.Reason, "logs") {
+			t.Errorf("%v: %+v", pod["status"], p)
+		}
+	}
+}
+
 func TestWaitReadyCancellationAndTerminal(t *testing.T) {
 	f := newFake()
 	s := newTestService(f)
@@ -114,5 +133,17 @@ func TestSavedStartupArmsNewTTL(t *testing.T) {
 	}
 	if got := digStr(clone, "spec", "shutdownTime"); got != time.Unix(1015, 0).UTC().Format(time.RFC3339) {
 		t.Fatal(got)
+	}
+}
+
+// A sandbox started from a saved CR may land on a node with another runtime: what the old one answered about
+// `sandbox-init -exec` does not travel with it.
+func TestSavedStartupForgetsTheRuntimesAnswer(t *testing.T) {
+	cfg := Config{Templates: map[string]Template{"python": {Image: "python:3.12", CPU: 1, MemoryGiB: 1}}}
+	saved := BuildCR(cfg, "svc", Spec{ID: "sbx-00000001", ProjectID: "p1", Template: "python", CPU: 1, MemoryGiB: 1}, time.Unix(0, 0))
+	saved["metadata"].(map[string]any)["annotations"].(map[string]any)[AnnotationExecKill] = "true"
+	ArmSavedStartup(saved, cfg, 60, time.Unix(100, 0))
+	if got := digStr(saved, "metadata", "annotations", AnnotationExecKill); got != "" {
+		t.Fatalf("the saved answer %q survived the start", got)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -28,20 +29,91 @@ import (
 
 const ssoIssuer = "https://id.test/realms/customers"
 
-// fakeKeycloak answers the small part of the Admin API the service uses and remembers instances.
+// fakeKeycloak answers the small part of the Admin API the service uses and remembers instances,
+// the realm's settings and flows, and the accounts with their links and credentials.
 type fakeKeycloak struct {
 	*httptest.Server
 	mu        sync.Mutex
 	instances map[string]map[string]any
+	realm     map[string]any // nil: Keycloak answers 404
+	flows     []string
+	flowsDeny bool // the flows answer 403 (no view-realm)
+	users     map[string]*fakeKCUser
+	puts      int // instance writes
+}
+
+type fakeKCUser struct {
+	email string
+	links []string // provider aliases
+	creds int
 }
 
 func newFakeKeycloak(t *testing.T) *fakeKeycloak {
-	f := &fakeKeycloak{instances: map[string]map[string]any{}}
+	f := &fakeKeycloak{instances: map[string]map[string]any{}, users: map[string]*fakeKCUser{}}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		const prefix = "/admin/realms/customers/identity-provider/instances"
+		const realm = "/admin/realms/customers"
+		const prefix = realm + "/identity-provider/instances"
 		switch {
+		case r.URL.Path == realm && r.Method == http.MethodGet:
+			if f.realm == nil {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(f.realm)
+		case r.URL.Path == realm+"/authentication/flows":
+			if f.flowsDeny {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			out := []map[string]any{}
+			for _, alias := range f.flows {
+				out = append(out, map[string]any{"alias": alias})
+			}
+			_ = json.NewEncoder(w).Encode(out)
+		case r.URL.Path == prefix && r.Method == http.MethodGet:
+			out := []map[string]any{}
+			for _, rep := range f.instances {
+				out = append(out, rep)
+			}
+			_ = json.NewEncoder(w).Encode(out)
+		case r.URL.Path == realm+"/users" && r.Method == http.MethodGet && r.URL.Query().Get("idpAlias") != "":
+			// Sorted (Keycloak sorts by username), the page first, max.
+			out := []map[string]any{}
+			for id, u := range f.users {
+				if slices.Contains(u.links, r.URL.Query().Get("idpAlias")) {
+					out = append(out, map[string]any{"id": id, "email": u.email})
+				}
+			}
+			slices.SortFunc(out, func(a, b map[string]any) int { return strings.Compare(a["email"].(string), b["email"].(string)) })
+			first, _ := strconv.Atoi(r.URL.Query().Get("first"))
+			out = out[min(first, len(out)):]
+			if n, err := strconv.Atoi(r.URL.Query().Get("max")); err == nil && n < len(out) {
+				out = out[:n]
+			}
+			_ = json.NewEncoder(w).Encode(out)
+		case strings.HasPrefix(r.URL.Path, realm+"/users/") && f.users[strings.Split(strings.TrimPrefix(r.URL.Path, realm+"/users/"), "/")[0]] != nil:
+			id, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, realm+"/users/"), "/")
+			u := f.users[id]
+			switch {
+			case r.Method == http.MethodDelete && rest == "":
+				delete(f.users, id)
+			case rest == "federated-identity":
+				out := []map[string]any{}
+				for _, l := range u.links {
+					out = append(out, map[string]any{"identityProvider": l})
+				}
+				_ = json.NewEncoder(w).Encode(out)
+			case rest == "credentials":
+				out := []map[string]any{}
+				for range u.creds {
+					out = append(out, map[string]any{"type": "password"})
+				}
+				_ = json.NewEncoder(w).Encode(out)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
 		case strings.HasSuffix(r.URL.Path, "/protocol/openid-connect/token"):
 			_, _ = w.Write([]byte(`{"access_token":"t","expires_in":300}`))
 		case strings.HasSuffix(r.URL.Path, "/.well-known/openid-configuration"):
@@ -55,6 +127,10 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 		case r.URL.Path == prefix && r.Method == http.MethodPost:
 			var rep map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&rep)
+			if !f.hasFlow(rep) {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
 			f.instances[rep["alias"].(string)] = rep
 		case strings.HasPrefix(r.URL.Path, prefix+"/"):
 			alias := strings.TrimPrefix(r.URL.Path, prefix+"/")
@@ -68,7 +144,12 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 			case http.MethodPut:
 				var rep map[string]any
 				_ = json.NewDecoder(r.Body).Decode(&rep)
+				if !f.hasFlow(rep) {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
 				f.instances[alias] = rep
+				f.puts++
 			case http.MethodDelete:
 				delete(f.instances, alias)
 			}
@@ -80,6 +161,13 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 	}))
 	t.Cleanup(f.Close)
 	return f
+}
+
+// hasFlow: Keycloak refuses (500) an instance that names a first-login flow the realm does not have. The
+// stock flow is always there.
+func (f *fakeKeycloak) hasFlow(rep map[string]any) bool {
+	flow, _ := rep["firstBrokerLoginFlowAlias"].(string)
+	return flow == "" || flow == "first broker login" || slices.Contains(f.flows, flow)
 }
 
 type ssoEnv struct {
@@ -639,6 +727,73 @@ func TestSSODiscoverReconcileDelete(t *testing.T) {
 	}
 	if u, _ := e.users.FindBySub(ctx, "bound"); u.SSOAlias != "" {
 		t.Fatalf("binding kept: %s", u.SSOAlias)
+	}
+}
+
+// An organization's provider goes through the realm job's first-login flow when the realm has it. Before the
+// realm job ran it gets Keycloak's stock flow (naming a missing flow would fail every save), and the reconcile
+// moves it once the flow exists, never back. Trust Email stays what the organization's form says.
+func TestSSOOrganizationProviderFirstLoginFlow(t *testing.T) {
+	e := newSSOEnv(t)
+	ctx := context.Background()
+	id := e.org(t, "Acme", "owner")
+	p := e.configure(t, id, nil) // the realm job has not run
+	instance := func() map[string]any {
+		e.kc.mu.Lock()
+		defer e.kc.mu.Unlock()
+		return e.kc.instances[p.Alias]
+	}
+	setFlows := func(flows ...string) {
+		e.kc.mu.Lock()
+		defer e.kc.mu.Unlock()
+		e.kc.flows = flows
+	}
+
+	if got := instance(); got["firstBrokerLoginFlowAlias"] != "first broker login" || got["trustEmail"] != true {
+		t.Fatalf("flow missing: %v %v", got["firstBrokerLoginFlowAlias"], got["trustEmail"])
+	}
+	if err := e.svc.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := instance()["firstBrokerLoginFlowAlias"]; got != "first broker login" {
+		t.Fatalf("named a missing flow: %v", got)
+	}
+
+	setFlows("first broker login", "proxcloud first login", "proxcloud post login")
+	if err := e.svc.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := instance(); got["firstBrokerLoginFlowAlias"] != "proxcloud first login" || got["trustEmail"] != true || got["postBrokerLoginFlowAlias"] != nil {
+		t.Fatalf("not moved: %v", got)
+	}
+
+	setFlows() // gone: never back to the stock flow
+	if err := e.svc.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := instance()["firstBrokerLoginFlowAlias"]; got != "proxcloud first login" {
+		t.Fatalf("moved back: %v", got)
+	}
+
+	setFlows("first broker login", "proxcloud first login")
+	e.kc.mu.Lock()
+	e.kc.flowsDeny = true // unreadable, then a save: never back to the stock flow
+	e.kc.mu.Unlock()
+	e.configure(t, id, nil)
+	if err := e.svc.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := instance()["firstBrokerLoginFlowAlias"]; got != "proxcloud first login" {
+		t.Fatalf("moved back by a save with the flows unreadable: %v", got)
+	}
+	e.kc.mu.Lock()
+	e.kc.flowsDeny = false
+	e.kc.mu.Unlock()
+
+	setFlows("first broker login", "proxcloud first login")
+	e.configure(t, id, func(r *sso.PutRequest) { r.TrustEmail = false })
+	if got := instance(); got["firstBrokerLoginFlowAlias"] != "proxcloud first login" || got["trustEmail"] != false {
+		t.Fatalf("a save: %v %v", got["firstBrokerLoginFlowAlias"], got["trustEmail"])
 	}
 }
 

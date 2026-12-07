@@ -104,7 +104,7 @@ func (s *Service) GetOrganization(ctx context.Context, id string) (*Organization
 }
 
 // FindOrganization returns the org by id, or (nil,nil) if absent — lets a caller supply
-// its own not-found message (e.g. the billing "has no organization associated" 404).
+// its own not-found answer (e.g. the order read, which answers 404 either way).
 func (s *Service) FindOrganization(ctx context.Context, id string) (*Organization, error) {
 	return s.repo.FindByID(ctx, id)
 }
@@ -125,25 +125,35 @@ func (s *Service) GetOrganizationForUser(ctx context.Context, id, userSub string
 	return o, nil
 }
 
-// GetOrganizationForBillingProfile resolves the org owning a billing profile:
-// find every org for the profile id → keep those the user is a member of → take the first → 404 otherwise. So a
-// missing profile AND a non-member BOTH yield 404 "Billing Profile not found" (capital
-// P, no 400) — there is no separate membership-400 here.
+// GetOrganizationForBillingProfile resolves the organization that owns a billing profile (the
+// profile's organizationId) for a caller who is a member of it: the one organization every route
+// of a profile asks. Another organization an operator has set to pay with the profile opens
+// nothing of it. A missing profile, a missing owner and a non-member all yield 404 "Billing
+// Profile not found" (capital P, no 400).
 func (s *Service) GetOrganizationForBillingProfile(ctx context.Context, bpID, userSub string) (*Organization, error) {
-	orgs, err := s.repo.FindAllByBillingProfileID(ctx, bpID)
+	notFound := httpx.NotFound("Billing Profile not found")
+	bp, err := s.billing.FindByIDReadOnly(ctx, bpID)
 	if err != nil {
 		return nil, err
 	}
-	for i := range orgs {
-		m, err := s.repo.FindMember(ctx, orgs[i].ID, userSub)
-		if err != nil {
-			return nil, err
-		}
-		if m != nil {
-			return &orgs[i], nil
-		}
+	if bp == nil || bp.OrganizationID == "" {
+		return nil, notFound
 	}
-	return nil, httpx.NotFound("Billing Profile not found")
+	o, err := s.repo.FindByID(ctx, bp.OrganizationID)
+	if err != nil {
+		return nil, err
+	}
+	if o == nil {
+		return nil, notFound
+	}
+	m, err := s.repo.FindMember(ctx, o.ID, userSub)
+	if err != nil {
+		return nil, err
+	}
+	if m == nil {
+		return nil, notFound
+	}
+	return o, nil
 }
 
 // Members returns an org's members (delegate for the billing-profile create flow,

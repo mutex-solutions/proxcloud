@@ -86,7 +86,9 @@ flowchart TD
     pub -->|no| authz{Authorization header}
     authz -->|Bearer JWT| jwt[Verify against realm verifiers]
     authz -->|AWS4-HMAC-SHA256| sigv4[Verify SigV4 vs hmac_keys]
-    authz -->|none / invalid| unauth[401 empty body + WWW-Authenticate: Bearer]
+    authz -->|none / invalid| routed{Path served by a route?}
+    routed -->|yes| unauth[401 empty body + WWW-Authenticate: Bearer]
+    routed -->|no| notfound[404 not_found envelope]
     jwt -->|ok| rc[RequestContext: sub, email, issuer, azp]
     sigv4 -->|ok| rck[RequestContext: SigV4KeyID]
     rc --> handler[Handler]
@@ -100,7 +102,12 @@ flowchart TD
 validates wins. Claims `sub`, `email`, `given_name`, `family_name`, `azp`, plus the
 issuer, are copied into the `RequestContext` (`pkg/httpx/context.go`). A missing or
 invalid token on a protected path returns `401` with an **empty body** and headers
-`WWW-Authenticate: Bearer` and `X-Content-Type-Options: nosniff`.
+`WWW-Authenticate: Bearer` and `X-Content-Type-Options: nosniff`. A path that no route of the
+API serves, under any method, answers `404` with the `not_found` envelope instead, as it does
+with a valid credential: a client that probes for a document (`/.well-known/...`, `/register`)
+is told it is not here, not asked to sign in. No handler runs for it. A path a route serves
+under another method still answers `401` (`TestNoCredentialProtectedRoutesAnd404` walks every
+route of the router without a credential).
 
 ### 2. AWS SigV4 — `/admin-api/v1` (machine-to-machine)
 
@@ -238,19 +245,23 @@ absence of `update`, `add_funds` and `manage_payment_methods`).
 The permission is the organization's, not a project's, and so is the billing profile: a `MEMBER`
 reads the organization's profile, its balance, its bills and its payment history, also where a
 bill covers a project they are not a member of, and changes none of it. That is one profile
-paying for one organization, the normal case. For a profile an operator has attached to a second
-organization the code has no single rule, and the routes name the organization in two ways: the
-read of the profile and the bill and transaction routes take any organization on the profile
-that the caller is a member of, under the role held there (`GetOrganizationForBillingProfile`),
-and the bills cover the projects of both organizations; the profile's `cost-info`, promotional
-credits, card list, bank transfers and savings ask for `billing_profile:read` on the profile's
-own organization (`requireBillingProfileRead`). An organization that
+paying for one organization, the normal case. Where an operator has set a profile to pay for a
+second organization as well, or has moved the owner organization to another profile, every route
+of the profile still asks only the profile's own organization (its `organizationId`;
+`GetOrganizationForBillingProfile`): its bills and transactions, its `cost-info`, credits, cards,
+bank transfers, savings and every change of it answer a member of the owner organization under
+the role held there, the read of the profile answers any member of it (below), and a person who
+is a member only of another organization that pays with the profile gets the profile's `404`,
+whatever their role. The profile list (`GET /billing-profile`) shows the profiles that the
+caller's organizations pay with now, each where the caller holds `billing_profile:read` in its
+owner: a profile its owner no longer pays with is not listed to the owner's members, who still
+open it by its id. The bills cover the projects of both organizations. An organization that
 wants members without those reads gives them a custom role without the `billing_profile:*`
 patterns: the organization's billing routes that read a profile's bills, transactions, cards,
 credits or savings then refuse them (`403`), the profile list (`GET /billing-profile`) answers empty, `cost-info` reads zeros and search returns no
 bill. Four reads stay open under such a role. The read of one profile
 (`GET /billing-profile/{billingProfileId}`) asks only that the caller is a member of the
-organization that holds the profile, so it answers the profile's summary with its balance and
+organization that owns the profile, so it answers the profile's summary with its balance and
 credits to every member of the organization, whatever their role. The project's billing summary
 (`GET /project/{id}/billing`, the MCP tool `get_project_billing`) asks only that the caller can
 open the project, so it answers the paying profile and its balance to every member of the project,
@@ -266,7 +277,10 @@ role and projects asked for, and answers the same whether or not an account has 
 It needs what giving the role needs (`organization:manage_members`, and for any role but
 `MEMBER` `organization:manage_roles` and a role within the caller's own), checked again for
 the sender when the invitation is accepted. Only an account whose address the identity
-provider has verified as the invited one sees and accepts it, within 7 days. The operator
+provider has verified as the invited one sees and accepts it, within 7 days. Holders of
+`organization:manage_members` list the pending ones and revoke one (`GET` and `DELETE
+/organizations/{id}/invites`); revoking an invitation takes what removing a member with its
+role takes, and a revoked token admits nobody. The operator
 console's and the Admin API's member add still add an account directly. Members added
 without consent before this remain, so what an organization can do to a member is still
 bounded by the SSO rule below.
@@ -371,7 +385,34 @@ accounts are then `sso_idp_mismatch` (the self-hosting page says what to do). Fi
 sign-in through a provider of the realm joins nothing: `Service.Provision` acts only
 on an organization's alias.
 Whether the address counts as verified comes from the token's `email_verified`
-alone, never from the provider's name. The operator's steps are in the self-hosting
+alone, never from the provider's name. The realm job (`files/keycloak-sso.json`) adds
+two flows for these providers: `proxcloud first login` links an address that already
+has an account only after a sign-in to that account (no automatic link, no mail link,
+no profile page), and `proxcloud post login` asks for the account's one-time code.
+Organizations' providers get `proxcloud first login` too (`orgFirstLogin` in
+`service.go`): on every save, and in the reconcile for an instance made before the
+realm had it. Without the flow they get Keycloak's stock `first broker login`, logged;
+no save or reconcile moves one back, also when the flows cannot be read. Their Trust Email stays the organization's. It
+also keeps the address fixed (username editing off, **Update Email** disabled) and gives
+the service account `view-realm`, read only.
+
+**Pins** (`platform.go` in `internal/platform/sso`). At API start and in the 5-minute
+reconcile, every instance of the kinds `google`, `microsoft` and `github` outside `org-`
+gets the two flows (each only when the realm has it), sync mode `IMPORT`, Trust Email
+(Google on, Microsoft and GitHub off), the essential claim `email_verified=true` on
+Google, **Pass login_hint** on, link-only and stored tokens off. Each write is audited
+(`sso.platform_provider_pinned`, the replaced values in `changes`). The tenant, the
+client and other kinds are not touched. With the realm's `verifyEmail` on, Microsoft
+and GitHub instances are turned off, audited: Keycloak would prove their unchecked
+addresses by mail. In between, `realmState` answers "off" for such an instance whose
+Trust Email or sync mode is not the pinned value. The sweep (`SweepForeignUsers`) also
+deletes an account a provider of the realm made for an address in the verified domain
+of an organization that enforces SSO, when it has no ProxCloud user, no credential and
+no second link. `GET /api/v1/auth/providers` (public) lists the Google instances that
+are on, not hidden, with Trust Email and sync mode at the pinned values, one answer a
+minute; `GET /api/v1/admin/sso/platform`
+(`admin:sso:manage`) is the operator's read-only list with its warnings. The operator's
+steps are in the self-hosting
 page [Single Sign-On](../web/client/src/docs/content/self-hosting/sso.md#sign-in-providers-for-everybody).
 
 **Provisioning** (`Service.Provision` in `internal/platform/sso/service.go`). With
@@ -487,34 +528,55 @@ start. A row that does not decrypt, because the key changed, fails authenticatio
 
 ## RFC 9728 discovery (MCP OAuth)
 
-An unauthenticated `/mcp` request returns:
+A `/mcp` request without a credential returns:
 
 ```
 401 Unauthorized
 WWW-Authenticate: Bearer resource_metadata="<api-base-url>/.well-known/oauth-protected-resource"
 ```
 
+A request that sends a credential the server refuses gets `401` with
+`WWW-Authenticate: Bearer` and the reason in the error body
+(`{"errors":{"code":401,"message":"..."}}`), and no `resource_metadata`: a sign-in
+does not mend a wrong key, and a client that followed the pointer would open a
+browser instead of showing the reason. The gate sees only the credential's shape
+(`Enforce` makes a refused one anonymous), so there are three reasons: a key
+(a `Bearer` value that starts with `pk`, so a mistyped key counts) that is
+mistyped, deleted, expired, of another site, a read-scope personal access token,
+refused by an organization's sign-in rules, or not checkable yet (the main realm
+is not discovered in the first seconds after a restart); a token that has
+expired, is of another site or realm, is refused by an organization's sign-in
+rules or cannot be checked yet; a credential outside `Authorization: Bearer`
+(another scheme, or a key in another header). A refused credential never reaches
+a toolset.
+
 That metadata document (served publicly, also at
 `/.well-known/oauth-protected-resource/mcp`, where a client that builds the URL
-from the resource's path asks) advertises the authorization servers a client
-should use:
+from the resource's path asks) advertises the one authorization server a client
+should use, the customer realm (none when `auth.main` is not set):
 
 ```json
 {
   "resource": "<api-base-url>/mcp",
-  "authorization_servers": ["<auth.main issuer>", "<auth.admin issuer>"],
+  "authorization_servers": ["<auth.main issuer>"],
   "bearer_methods_supported": ["header"]
 }
 ```
 
-Compliant MCP clients then run discovery + dynamic client registration + a PKCE
-localhost-redirect flow against the advertised Keycloak realm and return with a
-Bearer JWT. The chart creates no MCP client: dynamic registration must be allowed by
-the realm's client-registration policies, or an operator registers a public PKCE
-client with a localhost redirect URI. A client-realm token from such a client drives
-the client toolset. An admin-realm token from it does not drive the admin toolset:
-the admin routes still require `azp` = the admin console client (`adminContext`) and
-the Admin API `azp` = the admin-api client, so operators use an API key.
+Compliant MCP clients then run discovery and a PKCE loopback-redirect flow against
+that realm and return with a Bearer JWT. The realm job (chart `keycloakConfigCli`,
+the Docker Compose install, the development `docker-compose.yml`) creates the
+public client `proxcloud-mcp` there (`files/keycloak-sso.json`): PKCE S256
+required whatever `keycloakConfigCli.requirePkce` says, the standard flow only (no
+password grant, no implicit flow), redirect URIs `http://127.0.0.1/*` and
+`http://localhost/*` (Keycloak takes any port on these two, RFC 8252). The user
+gives that client id to the MCP client. A client that only registers itself needs
+the realm's client-registration policies to allow it; Keycloak's defaults refuse
+it. A client-realm token drives the client toolset. The admin realm is not
+advertised: an admin-realm token from an MCP client does not drive the admin
+toolset, because the admin routes still require `azp` = the admin console client
+(`adminContext`) and the Admin API `azp` = the admin-api client, so operators use
+an API key, and a client offered two realms takes the first.
 
 ### In-process tool dispatch
 

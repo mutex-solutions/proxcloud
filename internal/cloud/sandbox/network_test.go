@@ -13,7 +13,7 @@ import (
 
 func policyJSON(t *testing.T, n *Network) string {
 	t.Helper()
-	p, err := BuildEgressPolicy("sb-p1", "sbx-00000001", "uid-1", n)
+	p, err := BuildEgressPolicy("sb-p1", "sbx-00000001", LabelSandboxID, SandboxOwner("uid-1"), n)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ func TestValidIDAndLifecycle(t *testing.T) {
 // The whole policy of a sandbox with an allow list that names domains, as rendered. A change to what a sandbox may
 // reach shows here as a diff to review (`go test ./internal/cloud/sandbox -run TestEgressPolicyGolden -update`).
 func TestEgressPolicyGolden(t *testing.T) {
-	p, err := BuildEgressPolicy("sb-p1", "sbx-00000001", "uid-1",
+	p, err := BuildEgressPolicy("sb-p1", "sbx-00000001", LabelSandboxID, SandboxOwner("uid-1"),
 		&Network{DenyOut: []string{"0.0.0.0/0"}, AllowOut: []string{"8.8.4.0/24", "*.example.com", "api.x.io"}})
 	if err != nil {
 		t.Fatal(err)
@@ -165,5 +165,40 @@ func TestEgressPolicyGolden(t *testing.T) {
 	}
 	if string(got) != string(want) {
 		t.Errorf("policy differs from %s (review, then -update):\n%s", golden, got)
+	}
+}
+
+// A sandbox's policy for each shape of its rules, with an owner and without one, as rendered before
+// BuildEgressPolicy also served functions: the golden was written by the sandbox-only version, and what a sandbox
+// gets must not move with the generalising.
+func TestEgressPolicySandboxRenders(t *testing.T) {
+	closed, dns := false, []string{"1.1.1.1"}
+	var got []any
+	for _, c := range []struct {
+		uid string
+		n   *Network
+	}{
+		{"uid-1", nil},
+		{"", nil},
+		{"uid-1", &Network{AllowOut: []string{"203.0.113.8/29", "198.51.100.7"}, DenyOut: []string{"203.0.113.0/24", "192.0.2.0/24"}}},
+		{"uid-1", &Network{DenyOut: []string{"0.0.0.0/0"}, AllowOut: []string{"8.8.4.0/24", "*.example.com", "api.x.io"}, DNSServers: &dns}},
+		{"uid-1", &Network{AllowInternet: &closed}},
+	} {
+		p, err := BuildEgressPolicy("sb-p1", "sbx-00000001", LabelSandboxID, SandboxOwner(c.uid), c.n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, p)
+	}
+	b, _ := json.MarshalIndent(got, "", "  ")
+	b = append(b, '\n')
+	golden := filepath.Join("testdata", "egress-sandbox-renders.golden.json")
+	if *updateChart {
+		if err := os.WriteFile(golden, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want, err := os.ReadFile(golden); err != nil || string(b) != string(want) {
+		t.Errorf("a sandbox's policy differs from %s (err %v):\n%s", golden, err, b)
 	}
 }

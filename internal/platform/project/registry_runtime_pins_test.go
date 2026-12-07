@@ -80,6 +80,7 @@ type runtimeCreateAPI struct {
 	db, independent *pgdoc.DB
 	applies, calls  int
 	failApply       bool
+	badNonce        bool // the pod answers a wrong runtime nonce: the pin check after Ready fails
 	before          func(context.Context, map[string]any) error
 	podReads        chan<- struct{}
 	allowPodRead    <-chan struct{}
@@ -150,6 +151,9 @@ func (a *runtimeCreateAPI) ApplyCR(ctx context.Context, _, _, plural string, obj
 	pmd["ownerReferences"] = []any{map[string]any{"apiVersion": sandbox.CRGroup + "/" + sandbox.CRVersion, "kind": "Sandbox", "name": md["name"], "uid": md["uid"], "controller": true}}
 	image := runtimeDig(pt, "spec", "containers").([]any)[0].(map[string]any)["image"]
 	a.pod = map[string]any{"metadata": pmd, "spec": pt["spec"], "status": map[string]any{"phase": "Running", "containerStatuses": []any{map[string]any{"name": "main", "imageID": "docker-pullable://" + fmt.Sprint(image)}}}}
+	if a.badNonce {
+		runtimeDig(a.pod, "metadata", "annotations").(map[string]any)["proxcloud.io/runtime-nonce"] = "wrong"
+	}
 	if a.failApply {
 		return errors.New("lost apply response with secret fixture-payload")
 	}
@@ -364,6 +368,39 @@ func TestRuntimeCreatePostgresNativeAndE2BBindAndRetainAfterDelete(t *testing.T)
 			prune := registrypins.Operation{ID: uuid.NewString(), ProjectID: f.c.proj.ID, Owner: "test-prune", Generation: uuid.NewString()}
 			if _, err := f.store.BeginPrune(ctx, prune, f.image); !errors.Is(err, registrypins.ErrOperatorHold) {
 				t.Fatal("deleted consumer lost conservative hold", err)
+			}
+		})
+	}
+}
+
+// A create that saw its sandbox Ready but failed before it stored that Ready (here the runtime pin check) is not
+// billed: its row is archived without runningSince (docs/managed-sandbox.md section 3.1).
+func TestRuntimeCreatePostgresPinFailureAfterReadyIsNotBilled(t *testing.T) {
+	for _, mode := range []string{"native", "e2b"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newRuntimePGFixture(t)
+			f.api.badNonce = true
+			ctx := context.Background()
+			w := httptest.NewRecorder()
+			if mode == "native" {
+				f.h.sandboxCreate(w, httptest.NewRequest("POST", "/cloud", nil), f.c.user, f.c.proj, f.c.es, providers.CreateRequest{Type: cloud.TypeSandbox, Data: map[string]any{"template": "requested:stable"}})
+			} else {
+				r := httptest.NewRequest("POST", "/sandboxes", strings.NewReader(`{"templateID":"requested:stable"}`))
+				f.h.e2bCreate(w, r.WithContext(context.WithValue(ctx, e2bCtxKey{}, f.c)))
+			}
+			var rows []cloud.CloudResource
+			var archived []cloud.History
+			if err := f.a.C("cloudResource").Find(ctx, pgdoc.M{}, &rows); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.a.C("cloudResourceHistory").Find(ctx, pgdoc.M{}, &archived); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != 503 || f.api.applies != 1 || len(rows) != 0 || len(archived) != 1 {
+				t.Fatalf("answered %d %s; applies %d; rows %v; archived %v", w.Code, w.Body, f.api.applies, rows, archived)
+			}
+			if rs, _ := archived[0].Data["runningSince"].(string); rs != "" {
+				t.Fatalf("the failed create is billed from %s", rs)
 			}
 		})
 	}

@@ -194,7 +194,7 @@ class FakeHost:
 
     def __init__(self, pve):
         self.pve, self.argvs, self.rows, self.on_guest, self.guest_rc, self.down = pve, [], {}, None, 0, 0
-        self.expect = ("kubernetes", "26.04", "1.37.2")
+        self.expect = ("kubernetes", "ubuntu", "26.04", "ubuntu", "1.37.2")
         self.keygen_rc, self.key_mode, self.known = 0, 0o600, "%(address)s ssh-ed25519 %(key)s\n"
         self.key_public = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeJobKey %s\n" % coldboot.KEY_COMMENT
 
@@ -218,7 +218,9 @@ class FakeHost:
             Path(str(key) + ".pub").write_text(self.key_public)
             return subprocess.CompletedProcess(argv, self.keygen_rc)
         assert argv[0] == "ssh" and kwargs.get("stderr") == subprocess.DEVNULL
-        address = next(a for a in argv if a.startswith("ubuntu@")).split("@")[1]
+        user, address = argv[argv.index("--") - 1].split("@")  # The cloud-init user the guest checks run as.
+        if user != self.expect[3]:
+            return subprocess.CompletedProcess(argv, 255, b"")
         known = Path(next(a for a in argv if a.startswith("UserKnownHostsFile=")).split("=", 1)[1])
         remote = argv[argv.index("--") + 1:]
         public = Path(argv[argv.index("-i") + 1] + ".pub").read_text().strip()
@@ -394,10 +396,38 @@ class HappyPathTests(ColdBootCase):
 
     def test_os_variant_swaps_the_kubernetes_checks_for_the_os_ones(self):
         self.record(variant="os", os_name="ubuntu-2404", version=None)
-        self.host.expect = ("os", "24.04", "-")
+        self.host.expect = ("os", "ubuntu", "24.04", "ubuntu", "-")
         result = self.run_job(variant="os", os="ubuntu-2404", kubernetes_version=None)
         self.assertTrue(result["accepted"])
         self.assertEqual(set(result["clones"][1]["checks"]), set(coldboot_guest.COMMON + coldboot_guest.OS_ONLY))
+
+    def test_a_debian_clone_is_checked_as_debian_with_its_own_user_and_without_snapd(self):
+        self.assertEqual([coldboot.guest_os(name) for name in coldboot.OSES], [
+            ("ubuntu", "24.04", "ubuntu", True), ("ubuntu", "26.04", "ubuntu", True), ("debian", "12", "debian", False),
+            ("debian", "13", "debian", False), ("debian", "13", "debian", False)])
+        absent = {"snapd_present": False, "snapd_serial_sha256": None, "snapd_device_key_sha256": None, "snapd_snaps": 0}
+        for os_name, version in (("debian-13-desktop", "13"), ("debian-12", "12")):
+            with self.subTest(os=os_name):
+                self.setUp()
+                self.record(variant="os", os_name=os_name, version=None)
+                self.host.expect = ("os", "debian", version, "debian", "-")
+                self.host.rows = {a.split("/")[0]: absent for a in ADDRESSES}
+                result = self.run_job(variant="os", os=os_name, kubernetes_version=None)
+                self.assertEqual((result["accepted"], result["reason"]), (True, None))
+                self.assertEqual(result["distinct_identity"], dict.fromkeys(coldboot.IDENTITY + ("snapd_present",), True))
+                users = {m[2]["ciuser"] for m in self.pve.mutations if "ciuser" in m[2]}
+                self.assertEqual(users, {"debian"})
+                self.assertEqual({a[a.index("--") - 1].split("@")[0] for a in self.host.argvs if a[0] == "ssh"}, {"debian"})
+        # snapd where Debian ships none is not the image that was built: refused like a missing snapd on Ubuntu.
+        for rows in ({}, {"192.0.2.50": absent}):  # snapd on both clones, then on one of them.
+            with self.subTest(rows=rows):
+                self.setUp()
+                self.record(variant="os", os_name="debian-13", version=None)
+                self.host.expect = ("os", "debian", "13", "debian", "-")
+                self.host.rows = rows
+                result = self.run_job(variant="os", os="debian-13", kubernetes_version=None)
+                self.assertEqual((result["accepted"], result["reason"]), (False, "identity_not_distinct"))
+                self.assertIs(result["distinct_identity"]["snapd_present"], False)
 
     def test_the_import_must_have_the_artifacts_own_virtual_size_then_grow_to_30g(self):
         """8 GiB Kubernetes, 5 GiB native OS and the legacy 20 GiB of both: accepted only when PVE imports exactly
@@ -415,7 +445,7 @@ class HappyPathTests(ColdBootCase):
                 self.record(virtual=virtual, **facts)
                 self.pve.import_size = imported
                 if facts["variant"] == "os":
-                    self.host.expect = ("os", "24.04", "-")
+                    self.host.expect = ("os", "ubuntu", "24.04", "ubuntu", "-")
                 result = self.run_job(**job[facts["variant"]])
                 self.assertEqual((result["accepted"], result["reason"], result["virtual_size_bytes"]),
                                  (reason is None, reason, virtual))
@@ -427,7 +457,8 @@ class HappyPathTests(ColdBootCase):
                     self.assertEqual([m[2]["size"] for m in resized], ["30G", "30G"])
 
     def test_the_guest_script_gets_exactly_this_jobs_variant_version_and_key_hash(self):
-        for wrong in (("kubernetes", "26.04", "1.36.6"), ("os", "26.04", "1.37.2"), ("kubernetes", "24.04", "1.37.2")):
+        for wrong in (("kubernetes", "ubuntu", "26.04", "ubuntu", "1.36.6"), ("os", "ubuntu", "26.04", "ubuntu", "1.37.2"),
+                      ("kubernetes", "ubuntu", "24.04", "ubuntu", "1.37.2"), ("kubernetes", "debian", "26.04", "ubuntu", "1.37.2")):
             with self.subTest(expect=wrong):
                 self.setUp()
                 self.host.expect = wrong
@@ -455,7 +486,7 @@ class HappyPathTests(ColdBootCase):
         self.assertEqual(keygen[2:6], ["-t", "ed25519", "-N", ""])
         (self.sdir / "known_hosts-a").write_text("")  # A stale file is never reused.
         with self.assertRaises(FileExistsError):
-            coldboot.guest_checks(self.sdir, {}, {"suffix": "a"}, "192.0.2.50", "k")
+            coldboot.guest_checks(self.sdir, {"os": "ubuntu-2604"}, {"suffix": "a"}, "192.0.2.50", "k")
 
 
 class RefusalTests(ColdBootCase):
@@ -627,7 +658,8 @@ class RefusalTests(ColdBootCase):
                         {"vlan": 4095}, {"vlan": -1},
                         {"node": "pve1/../x"}, {"storage": "a:b"}, {"bridge": "vmbr0,firewall=0"}, {"pool": ""},
                         {"kubernetes_version": "1.30.0"}, {"kubernetes_version": None}, {"os": "ubuntu-2404"},
-                        {"variant": "os"}, {"os": "debian-13", "variant": "os", "kubernetes_version": None}):
+                        {"variant": "os"}, {"os": "cachyos", "variant": "os", "kubernetes_version": None},
+                        {"os": "debian-13", "kubernetes_version": "1.37.2"}):
             with self.subTest(changes=changes), self.assertRaises(coldboot.Refused):
                 coldboot.settings(self.args(**changes))
 
@@ -1642,6 +1674,7 @@ class FakeGuest:
 
     def __init__(self, variant="kubernetes"):
         self.variant, self.snap, self.snap_rc = variant, True, 0
+        self.os = ("ubuntu", "26.04", "ubuntu")  # os-release ID, VERSION_ID and the cloud-init user the parent passes.
         self.groups = {"builder": "1000(builder)", "packer": "1002(packer)"}
         self.sudo = "User %s is not allowed to run sudo on clone."
         self.units = {"qemu-guest-agent": "active", "snapd": "active", "containerd": "active", "kubelet": "enabled"}
@@ -1706,7 +1739,7 @@ class FakeGuest:
                 patch.object(coldboot_guest.os.path, "exists", lambda p: self.snap and p == "/usr/bin/snap"), \
                 patch.object(coldboot_guest.os, "statvfs", return_value=types.SimpleNamespace(f_blocks=self.root_blocks, f_frsize=4096)), \
                 contextlib.redirect_stdout(out):
-            coldboot_guest.main([self.variant, "26.04", "1.37.2" if self.variant == "kubernetes" else "-", sha(self.KEY)])
+            coldboot_guest.main([self.variant, *self.os, "1.37.2" if self.variant == "kubernetes" else "-", sha(self.KEY)])
         return coldboot.guest_record(out.getvalue().encode(), self.variant)  # What the guest prints passes the parent gate.
 
 
@@ -1735,6 +1768,23 @@ class GuestScriptTests(unittest.TestCase):
         row = native.record()
         self.assertEqual(row["checks"], dict.fromkeys(coldboot_guest.COMMON + coldboot_guest.OS_ONLY, True))
         self.assertEqual((row["snapd_present"], row["snapd_serial_sha256"], row["snapd_device_key_sha256"]), (False, None, None))
+        debian = FakeGuest("os")  # A Debian clone: its own ID, VERSION_ID and cloud-init user `debian`.
+        debian.os, debian.snap = ("debian", "13", "debian"), False
+        debian.files["/etc/os-release"] = 'PRETTY_NAME="Debian GNU/Linux 13 (trixie)"\nVERSION_ID="13"\nID=debian\n'
+        debian.files["/etc/passwd"] = "root:x:0:0:root:/root:/bin/bash\ndebian:x:1000:1000::/home/debian:/bin/bash\n"
+        debian.files["/home/debian/.ssh/authorized_keys"] = debian.files.pop("/home/ubuntu/.ssh/authorized_keys")
+        self.assertEqual(debian.record()["checks"], dict.fromkeys(coldboot_guest.COMMON + coldboot_guest.OS_ONLY, True))
+        for os_ids, check in ((("ubuntu", "13", "debian"), "os_release"), (("debian", "12", "debian"), "os_release"),
+                              (("debian", "13", "ubuntu"), "default_user_exactly_job_key")):
+            with self.subTest(os=os_ids):
+                debian.os = os_ids
+                if os_ids[2] == "ubuntu":
+                    debian.files["/home/ubuntu/.ssh/authorized_keys"] = ""  # The job key went to the image's user.
+                self.assertEqual({k for k, v in debian.record()["checks"].items() if not v}, {check})
+        for user in ("../root", "Debian", "", "debian x"):
+            with self.subTest(user=user), self.assertRaises(ValueError):
+                debian.os = ("debian", "13", user)
+                debian.record()
 
     def test_each_guest_check_fails_on_its_own_defect(self):
         def edit(path, old, new):
