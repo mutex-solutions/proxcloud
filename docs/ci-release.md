@@ -64,6 +64,7 @@ counts under both names and a deleted file under its own) and matches them again
 | of which `deploy/sandbox-*.Dockerfile` | the same | that image | also that image and `base-images` |
 | of which `deploy/templates/**` except `images.yaml` | the same | none | also `template-images`, controlled-base-prototype, `base-images` |
 | of which `deploy/templates/images.yaml` | the same | none | also `base-images` |
+| Sign-in: `internal/platform/{sso,user,org,projectinvite,account}/**`, `pkg/auth/**`, the Keycloak and realm job pins (`deploy/compose/compose.yaml`, the chart's `Chart.yaml`, `Chart.lock` and `values*.yaml`, `installer/playbooks/group_vars/all/versions.yml`, `web/client/e2e-keycloak/compose.yaml`), the realm files and seed of the Compose install, `deploy/charts/proxcloud/files/keycloak-sso.json`, `test/sso-drill/**` | also `sso-drill` | as their other rows | as their other rows |
 | `installer/**` | `go-test`, `installer` | none | filesystem |
 | `images/**` | `installer` | none | filesystem |
 | `web/client/**` (its bundled Markdown under `src/docs/content` included) | `spa-smoke (client)` | web | filesystem, web-client |
@@ -314,6 +315,44 @@ about 41 minutes, 30 of them the nine real-guest load balancer tests):
 - Locally: `make test-integration` runs all of `test/integration`, guest tests included
   (`-tags=integration,guest`); `go test -tags=integration ./test/integration/...` leaves the
   guest tests out.
+
+### The sign-in drill
+
+The job `sso-drill` of `test.yml` runs `test/sso-drill/run.sh`: the product's sign-in flows against a real Keycloak,
+in about 6 minutes. It starts the Compose install itself (`deploy/compose/compose.yaml`, so the Keycloak and realm job
+pins, the realm files, the seed and the API's settings are the product's), with the changes of
+`test/sso-drill/compose.yaml`: Keycloak on `http://localhost:18082` trusting a throwaway CA, the API built from the
+tree, a fake DNS server, and fake identity providers (`fake_idp.py`). The fake answers on Google's host names inside the
+drill's network, so Keycloak's own Google provider runs unchanged; it also plays an organization's own OIDC issuer on
+http and a private address, which the API accepts only because the drill sets the development switch
+`PROXCLOUD_SSO_ALLOW_INTERNAL_IDP`. `drill.py` then adds two providers of kind Google by hand, as an operator does,
+starts the API (whose reconcile pins them) and signs in with a scripted browser as the console does (client
+`proxcloud-ui`, PKCE, `kc_idp_hint`).
+
+| Scenario | Checked |
+|---|---|
+| A new person with Google | every answer of Keycloak is a redirect, never a page; the account is proven and holds one link; the API counts the address as proven |
+| An invited address | it sees its invitation and accepts it |
+| A second provider with the same address | a re-authentication page and no link; after signing in with the linked provider, the same `sub` with both links |
+| Another id of the same provider with the address | asked to re-authenticate, that provider is not offered; an identity the account does not hold links nothing and makes no account |
+| No address; Google with `email_verified` false | an error page, no loop, no account |
+| A password account whose address was never proven | Google does not enter it without the password; its holder links Google and the account stays unproven in Keycloak and the API, sees no invitation and cannot accept one |
+| The address stays fixed | a later sign-in with another address, the account REST API, `kc_action=UPDATE_EMAIL` and `UPDATE_PROFILE` change nothing; a link made in the account console changes neither the address nor the proven flag (Keycloak 26.8 still allows that link, see the sign-in providers page) |
+| OTP | asked after a Google sign-in, a wrong code refused; an account without OTP is not asked |
+| An organization that enforces its own provider | Google with an address of its domain is refused (`sso_required`) and the reconcile removes that account; a squatted address and the organization's first sign-in: no link by mail, only the squatter's password would link; the realm has no mail server |
+| Verify email | a provider that does not prove the address (GitHub) is turned off while Verify email is on; Google stays on |
+| The realm job | run again, it keeps a hand-made flow and the hand-added providers; killed while it changes a flow in use (it points the providers at Keycloak's stock flow for a moment), the API's reconcile puts the product's flow back |
+| Races, 50 times each | two tabs with one new identity, two providers with one new address: one account and one link each time. Each loop opens both legs at the same instant and counts the loops in which both reached the account's creation; the check fails if none did, and the outcome checks are first shown to catch an account without its link and an account with two links |
+
+- **When it runs.** On a pull request for the files of the sign-in row of [What runs when](#what-runs-when): a
+  change of the Keycloak pin always runs it (a Keycloak release can change what its first-login flow does), and `test_ci_changes.py` fails when a file that sets a Keycloak or realm job version is not
+  in that row. Also on every push to `main` and to a release line, in the merge queue and every night.
+- **Not in it.** The portal's own sign-in page (the drill sends the console's request itself), real Google, Microsoft
+  and GitHub (their hosts are not faked; the pins of those kinds have unit tests), the chart and installer paths (the
+  same realm file, kept equal by `deploy/tests/test_compose_production.py`).
+- **Locally**: `bash test/sso-drill/run.sh` (Docker with Compose, Go, openssl, python3; ports 18082, 18090 and 18443
+  of `127.0.0.1`). `DRILL_KEEP=1` leaves the stack up (project `proxcloud-sso-drill`), `DRILL_API_BIN` takes a built
+  API instead of building one.
 
 ### The nightly run
 
