@@ -263,6 +263,17 @@ func TestNetworkRestrictiveAndWithin(t *testing.T) {
 		{"a resolver beside a name", &Network{AllowInternet: &f, AllowOut: []string{"api.example.com"}, DNSServers: &[]string{"9.9.9.9"}}, allowName, false},
 		{"no resolver beside a name", &Network{AllowInternet: &f, AllowOut: []string{"api.example.com"}, DNSServers: &[]string{}}, allowName, false},
 		{"an allow list and the same CIDRs open", n(nil, []string{"203.0.113.0/24"}, nil), allowNet, false},
+		{"another name", allowWild, allowName, false},
+		{"one name more", n(&f, []string{"api.example.com", "b.example.com"}, nil), allowName, false},
+		{"names in another order, one twice", n(&f, []string{"b.example.com", "api.example.com", "b.example.com"}, nil), n(&f, []string{"api.example.com", "b.example.com"}, nil), true},
+		{"resolvers in another order", &Network{AllowInternet: &f, AllowOut: []string{"api.example.com"}, DNSServers: &[]string{"9.9.9.9", "1.1.1.1"}},
+			&Network{AllowInternet: &f, AllowOut: []string{"api.example.com"}, DNSServers: &[]string{"1.1.1.1", "9.9.9.9"}}, true},
+		{"a deny twice", n(nil, nil, []string{"198.51.100.0/24", "198.51.100.0/24"}), denyNet, true},
+		{"resolvers beside a name on the open internet", &Network{AllowOut: []string{"api.example.com"}, DNSServers: &[]string{"9.9.9.9"}}, n(nil, []string{"api.example.com"}, nil), true},
+		{"rules that do not parse and none", n(nil, nil, []string{"x"}), open, false},
+		{"rules that do not parse, twice", n(nil, nil, []string{"x"}), n(nil, nil, []string{"x"}), true},
+		{"rules that do not parse and others", n(nil, nil, []string{"x"}), n(nil, nil, []string{"y"}), false},
+		{"a network and its half in another order", n(&f, []string{"203.0.113.0/25", "203.0.113.0/24"}, nil), n(&f, []string{"203.0.113.0/24", "203.0.113.0/25"}, nil), true},
 	} {
 		if got := c.n.Same(c.m); got != c.want {
 			t.Errorf("%s: Same = %v, want %v", c.name, got, c.want)
