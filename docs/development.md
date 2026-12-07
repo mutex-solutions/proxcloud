@@ -192,6 +192,22 @@ realm (issuer, client id, PKCE) to point at your local API
 `PROXCLOUD_CORS_ALLOWED_ORIGINS`, so add your dev origin (`http://localhost:5173`)
 there when calling cross-origin.
 
+### Run the consoles with demo data
+
+Mock mode runs the console in the browser with sample resources. It needs Node.js and npm,
+not Docker, the API, Keycloak or Proxmox. From the repository root:
+
+```sh
+cd web/client
+npm ci
+npm run dev:mock
+```
+
+Open the customer console at `http://localhost:5273`. For the operator console, run the
+same commands in `web/admin` and open `http://localhost:5274`. Changes stay in memory
+and a reload resets them. See the [client mock guide](../web/client/src/mocks/README.md)
+and the [operator mock guide](../web/admin/src/mocks/README.md).
+
 ## The edit/run loop
 
 - Backend logic: `go test ./...` (+ `go vet`) on every change; add integration
@@ -232,4 +248,8 @@ there when calling cross-origin.
   management, DBaaS and sandbox clusters (`mgmt-cluster/`, `dbaas-cluster/`, `sandbox-cluster/`),
   the sandbox image Dockerfiles, and `seed/`.
 - `web/client`, `web/admin` — the two React SPAs.
+- `installer/` — the Ansible install and day-two operations (`make install` and related targets).
+- `images/` — the OS template build pipeline ([guide](../images/README.md)).
 - `test/integration` — the testcontainers suite (`-tags=integration`).
+
+For CI jobs, release builds and publication triggers, see [CI and releases](ci-release.md).
