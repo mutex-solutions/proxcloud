@@ -99,14 +99,14 @@ test("a return path that is not a path of the console goes to /", async ({ page 
   await page.goto("/docs")
   const out = await page.evaluate(async (mod) => {
     const s = await import(/* @vite-ignore */ mod)
-    const paths = ["//host", "/\\host", "https://host/x", "javascript:alert(1)", "/\t/host", "/.//host", "", "join", "/p/prj-aurora/servers?x=1#y"]
+    const paths = ["//host", "/\\host", "https://host/x", "javascript:alert(1)", "/\t/host", "/.//host", "", "join", "/p/prj-aurora/servers?x=1#y", "/?error=access_denied&state=s", "/join?invite-token=t&code=c&state=s&session_state=x&iss=i"]
     const viaState = paths.map((p) => {
       s.setReturnPath({ returnTo: p })
       return s.takeReturnPath()
     })
     return { direct: paths.map((p) => s.safeReturnPath(p)), viaState, nothing: (s.setReturnPath(undefined), s.takeReturnPath()) }
   }, "/src/lib/signin.ts")
-  const want = ["/", "/", "/", "/", "/", "/", "/", "/", "/p/prj-aurora/servers?x=1#y"]
+  const want = ["/", "/", "/", "/", "/", "/", "/", "/", "/p/prj-aurora/servers?x=1#y", "/", "/join?invite-token=t"]
   expect(out.direct).toEqual(want)
   expect(out.viaState).toEqual(want)
   expect(out.nothing).toBe("/")

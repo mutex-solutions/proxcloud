@@ -2,13 +2,19 @@
 // restored only as a path of this console: anything else goes to "/". Provider aliases are never read
 // from the URL: the sign-in page takes them from GET /auth/providers and /auth/sso/discover only.
 
+// A sign-in callback's own parameters. Kept in a return path, a failed callback URL would come back after the
+// next sign-in, and a reload there would run that callback again with a used state.
+const CALLBACK_PARAMS = ["code", "state", "session_state", "iss", "error", "error_description", "error_uri"]
+
 // safeReturnPath is raw when raw is a path on the console's own origin that starts with exactly one
-// "/", else "/".
+// "/", without the sign-in callback's parameters, else "/".
 export function safeReturnPath(raw: unknown): string {
   if (typeof raw !== "string" || !raw.startsWith("/") || raw.startsWith("//") || raw.startsWith("/\\")) return "/"
   try {
     const u = new URL(raw, window.location.origin)
     if (u.origin !== window.location.origin || u.pathname.startsWith("//")) return "/"
+    // Rewritten only when one is there, so any other query string stays as it was.
+    if (CALLBACK_PARAMS.some((p) => u.searchParams.has(p))) CALLBACK_PARAMS.forEach((p) => u.searchParams.delete(p))
     return u.pathname + u.search + u.hash
   } catch {
     return "/"
