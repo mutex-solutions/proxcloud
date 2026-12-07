@@ -88,8 +88,9 @@ This is the request path as it is built in `sandbox-proxy` (its function mode, o
   only `allowOut` (CIDRs, IPv4 addresses, domains such as `*.example.com`), `denyOut` blocks CIDRs on the open
   internet, and a key the rules do not know is refused. Absent, the function reaches the internet; `null` in an
   update removes the rules. They are the function's own policy, part of its deployment: a change is a new
-  deployment (the same rules written another way, such as `{}` for none or an empty list, are no change), and a
-  rollback brings back the rules of the deployment it goes to. Rules that keep anything out need
+  deployment (the same rules written another way are no change: `{}` for none, an empty list, another order, a
+  repeat, an address for its `/32`, an unmasked prefix, a name in capitals, `dnsServers` where no allow list names
+  a domain), and a rollback brings back the rules of the deployment it goes to. Rules that keep anything out need
   the function's own policy: a create, an update or a rollback that brings them is refused (`400`, no function is
   written) where the cluster refused a policy within the minute or refuses this one. A deny holds over every allow,
   the site-wide one too, as the guardrail's denies do, so `denyOut` rules are taken wherever the policy can be

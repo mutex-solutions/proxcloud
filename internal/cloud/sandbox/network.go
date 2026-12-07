@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/netip"
@@ -243,10 +244,37 @@ func (n *Network) AllowList() bool {
 	return err != nil || p.allowList
 }
 
-// Same reports whether n and m are the same rules, compared in the native form (View): nil, {} and
-// {"allowInternet":true} are all the open internet, and an empty list is no list.
+// Same reports whether n and m are the same rules, compared in one normal form (parse, then normal): nil, {} and
+// {"allowInternet":true} are all the open internet, an empty list is no list, an address is its /32, a prefix is
+// masked, a name is lower case, order and repeats do not count, and the resolvers count only where an allow list
+// names a domain. Rules that do not parse are compared as the native API shows them (View).
 func (n *Network) Same(m *Network) bool {
-	return reflect.DeepEqual(n.View(), m.View())
+	pn, errN := n.parse()
+	pm, errM := m.parse()
+	if errN != nil || errM != nil {
+		return reflect.DeepEqual(n.View(), m.View())
+	}
+	pn, pm = pn.normal(), pm.normal()
+	return pn.allowList == pm.allowList && slices.Equal(pn.allowCIDRs, pm.allowCIDRs) && slices.Equal(pn.allowDomains, pm.allowDomains) &&
+		slices.Equal(pn.denyCIDRs, pm.denyCIDRs) && slices.Equal(pn.dnsServers, pm.dnsServers)
+}
+
+// normal is p sorted and without repeats, and without resolvers where nothing uses them: BuildEgressPolicy renders
+// them only for an allow list that names a domain.
+func (p parsedNetwork) normal() parsedNetwork {
+	byAddr := func(a, b netip.Prefix) int {
+		return cmp.Or(a.Addr().Compare(b.Addr()), cmp.Compare(a.Bits(), b.Bits()))
+	}
+	slices.SortFunc(p.allowCIDRs, byAddr)
+	slices.SortFunc(p.denyCIDRs, byAddr)
+	slices.Sort(p.allowDomains)
+	slices.SortFunc(p.dnsServers, netip.Addr.Compare)
+	p.allowCIDRs, p.denyCIDRs = slices.Compact(p.allowCIDRs), slices.Compact(p.denyCIDRs)
+	p.allowDomains, p.dnsServers = slices.Compact(p.allowDomains), slices.Compact(p.dnsServers)
+	if !p.allowList || len(p.allowDomains) == 0 {
+		p.dnsServers = nil
+	}
+	return p
 }
 
 // Within reports whether everything n lets out m lets out too, as far as that can be shown from the CIDRs and names

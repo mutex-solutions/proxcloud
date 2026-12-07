@@ -249,9 +249,20 @@ func TestNetworkRestrictiveAndWithin(t *testing.T) {
 		{"allowInternet true and none", n(&tr, nil, nil), open, true},
 		{"an empty denyOut", n(&f, []string{"203.0.113.0/24"}, []string{}), allowNet, true},
 		{"allowInternet false and 0.0.0.0/0", n(nil, []string{"203.0.113.0/24"}, []string{"0.0.0.0/0"}), allowNet, true},
+		{"another order", n(&f, []string{"203.0.113.0/24", "198.51.100.0/24"}, nil), n(&f, []string{"198.51.100.0/24", "203.0.113.0/24"}, nil), true},
+		{"a repeat", n(&f, []string{"203.0.113.0/24", "203.0.113.0/24"}, nil), allowNet, true},
+		{"an address and its /32", n(&f, []string{"203.0.113.9/32"}, nil), allowHost, true},
+		{"an unmasked prefix", n(&f, []string{"203.0.113.77/24"}, nil), allowNet, true},
+		{"a name in upper case", n(&f, []string{"API.Example.com"}, nil), allowName, true},
+		{"denies in another order", n(nil, nil, []string{"198.51.100.7", "198.51.100.0/24"}), n(nil, nil, []string{"198.51.100.0/24", "198.51.100.7/32"}), true},
+		{"resolvers on the open internet", &Network{DNSServers: &[]string{"9.9.9.9"}}, open, true},
+		{"resolvers beside no name", &Network{AllowInternet: &f, AllowOut: []string{"203.0.113.0/24"}, DNSServers: &[]string{"9.9.9.9"}}, allowNet, true},
+		{"the default resolver named", &Network{AllowInternet: &f, AllowOut: []string{"api.example.com"}, DNSServers: &[]string{"8.8.8.8", "8.8.8.8"}}, allowName, true},
 		{"a deny and none", denyNet, open, false},
 		{"another allow list", allowHost, allowNet, false},
-		{"a resolver named", &Network{AllowInternet: &f, AllowOut: []string{"203.0.113.0/24"}, DNSServers: &[]string{"9.9.9.9"}}, allowNet, false},
+		{"a resolver beside a name", &Network{AllowInternet: &f, AllowOut: []string{"api.example.com"}, DNSServers: &[]string{"9.9.9.9"}}, allowName, false},
+		{"no resolver beside a name", &Network{AllowInternet: &f, AllowOut: []string{"api.example.com"}, DNSServers: &[]string{}}, allowName, false},
+		{"an allow list and the same CIDRs open", n(nil, []string{"203.0.113.0/24"}, nil), allowNet, false},
 	} {
 		if got := c.n.Same(c.m); got != c.want {
 			t.Errorf("%s: Same = %v, want %v", c.name, got, c.want)
