@@ -563,9 +563,16 @@ cache. The two guest images of the load balancer tests (above) follow the same r
 
 ## The merge flow
 
-A pull request is merged by GitHub, not by a person or an agent: a reviewer arms the merge, and
-GitHub's merge queue lands it once every required check is green on the tree that would become
-`main`.
+**Intended:** a pull request is merged by GitHub, not by a person or an agent: a reviewer arms
+the merge, and GitHub's merge queue lands it once every required check is green on the tree that
+would become `main`. The rules below describe that flow.
+
+**Current (read on 2026-12-07):** the merge queue is not on, and the ruleset on `main` requires
+`security-gate` alone ([Intended controls and the current
+settings](#intended-controls-and-the-current-settings)). Until the queue and the three required
+checks are applied, a reviewer who is not the author merges with a squash, after its review and
+once `security-gate`, `test-gate` and `docker-gate` are all green on the reviewed head; nobody
+merges with `--admin`.
 
 - **The reviewer arms the merge after its review**, at the head it reviewed:
   `gh pr merge <number> --auto --squash --match-head-commit <reviewed sha>`. On a branch that
@@ -1096,16 +1103,19 @@ an emergency fix the owner names, and that fix is merged forward into the new br
 
 No cut: the branch exists and its BOM says `X.Y.Z-dev` (set by the pull request after the previous
 tag). A patch `vX.Y.Z` (`Z` from 1) is cut with a candidate (`v0.14.1`) or without one (`v0.14.2`);
-the owner decides which. A final is cut only from an unchanged candidate: the branch since the
-candidate's tag holds nothing but the pull request after that tag, else a new candidate is cut.
+the owner decides which. When there is a candidate (always for a minor's final `vX.Y.0`, and for
+a patch when the owner chose one), the final is cut only from an unchanged candidate: the branch
+since the candidate's tag holds nothing but the pull request after that tag, else a new candidate
+is cut. A patch without a candidate goes straight to its release pull request.
 
 ### Before every tag: candidate, final or patch
 
 1. **Forward merge** until `git log origin/main..origin/release/vX.Y` prints nothing, so that the
    release pull request does not list a fix twice ([Change log fragments](#change-log-fragments)).
    For a tag of this branch this is the procedure, not a gate: `release_policy.py line` asks only
-   about older branches, and `forward-notice` only reports. When `main` is red or the forward
-   conflicts, the patch may still go out; the next minor cannot be tagged until the merge lands.
+   about older branches, and `forward-notice` only reports. The one exception to "before every
+   release pull request": when `main` is red or the forward conflicts, the patch may still go out
+   and the release report says so; the next minor cannot be tagged until the merge lands.
 2. **The release pull request into `release/vX.Y`**: a candidate as in [Release
    candidates](#release-candidates); a final or a patch joins the fragments
    ([The release step](#the-release-step)), moves the stable pins and writes
@@ -1144,7 +1154,8 @@ candidate's tag holds nothing but the pull request after that tag, else a new ca
 
 The details and the checks: [Older release branches and the forward
 merge](#older-release-branches-and-the-forward-merge). When: the same day a fix lands on the branch,
-before every release pull request, and after the pull request that follows each tag. Run `main`'s copy
+before every release pull request (except when `main` is red or the forward conflicts: step 1
+above), and after the pull request that follows each tag. Run `main`'s copy
 of `.github/scripts/forward_merge.sh`, from a clean checkout of `origin/main`:
 
 | Command | What it does |

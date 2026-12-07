@@ -322,7 +322,9 @@ The maintainers' steps, from the cut of a branch to each tag and the forward mer
   the release chain ([the procedure](docs/ci-release.md#the-release-procedure-on-a-release-branch)
   that also cuts the tags) merges the release branch
   into `main` as a real merge commit, never a squash, the same day a fix lands and
-  before every release pull request. Until then `main` lacks the fix. Before every
+  before every release pull request (a patch may still go out when `main` is red or the
+  forward conflicts: [step 1](docs/ci-release.md#before-every-tag-candidate-final-or-patch)).
+  Until then `main` lacks the fix. Before every
   release pull request, because that pull request joins the change log fragments: a
   fix picked from `main` would otherwise keep its fragment on `main` and be listed
   under the next minor too.
