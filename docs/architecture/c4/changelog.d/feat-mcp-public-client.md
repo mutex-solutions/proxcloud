@@ -1,4 +1,4 @@
-## 2026-12-07: PR #NNN a public MCP client in the customer realm, one authorization server in the MCP metadata
+## 2026-12-07: PR #776 a public MCP client in the customer realm, one authorization server in the MCP metadata
 
 **What changed**
 - Keycloak (container): the realm import (chart Job, Compose `keycloak-config`, the development `docker-compose.yml`)
