@@ -140,6 +140,10 @@ type Snapshot struct {
 	// RegistryAuth says which credentials Image is pulled with, when its registry is private.
 	// Absent for a public image.
 	RegistryAuth *RegistryAuth `json:"registryAuth,omitempty"`
+	// Network is what the function's instances may reach (its own egress policy, BuildEgressPolicy), the sandbox
+	// rules: allowOut, denyOut, allowInternet. nil: the internet. A change is a new deployment, and a rollback brings
+	// back the rules of the deployment it goes back to.
+	Network *sandbox.Network `json:"network,omitempty"`
 }
 
 // RegistryAuth is all a snapshot knows of the credentials its image is pulled with: the registry
@@ -361,6 +365,9 @@ func (s *Spec) Validate(fc sandbox.FunctionsConfig) error {
 		if err := s.PublicRateLimit.Check(); err != nil {
 			return fmt.Errorf("publicRateLimit: %w", err)
 		}
+	}
+	if err := s.Network.Validate(); err != nil {
+		return err
 	}
 	s.Exposure, s.Auth, s.GPU, s.Source = cmp.Or(s.Exposure, ExposurePrivate), cmp.Or(s.Auth, AuthToken), nil, nil
 	if !nameRe.MatchString(s.Name) {

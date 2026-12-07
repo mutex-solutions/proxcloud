@@ -33,6 +33,8 @@ type fakeAPI struct {
 	core       map[string]map[string]any // applied core objects, "plural/ns/name"
 	policies   map[string]map[string]any // CiliumNetworkPolicies, "ns/name"
 	policyErr  error                     // what a write or a delete of a policy fails with (nil: the role grants it)
+	siteWide   map[string]any            // the site-wide internet allow (nil: gone)
+	siteErr    error                     // what its read fails with
 	logErr     map[string]error          // pod name -> PodLogs error
 	selectors  []string
 	ops        []string // writes of Deployments and core objects, in order
@@ -265,6 +267,11 @@ func (f *fakeAPI) MergePatchCore(_ context.Context, plural, ns, name string, pat
 	f.ops = append(f.ops, "patch "+plural)
 	mergePatch(obj, patch)
 	return nil
+}
+
+func (f *fakeAPI) GetClusterScoped(_ context.Context, _, _, plural, _ string) (map[string]any, error) {
+	f.did("get", plural+" (cluster)")
+	return f.siteWide, f.siteErr
 }
 
 var _ K8sAPI = (*kamajik8s.Client)(nil)
@@ -896,10 +903,10 @@ func TestApplyEgress(t *testing.T) {
 	}
 	// A function made before: its policy alone, owned at once; none without a Deployment.
 	f.ops = nil
-	if err := s.ApplyEgress(ctx, fn); err != nil || !reflect.DeepEqual(f.ops, []string{"apply policy"}) || dig(f.policies[key], "metadata", "ownerReferences") == nil {
+	if err := s.ApplyEgress(ctx, fn, nil); err != nil || !reflect.DeepEqual(f.ops, []string{"apply policy"}) || dig(f.policies[key], "metadata", "ownerReferences") == nil {
 		t.Fatalf("ApplyEgress: err %v, ops %v, policy %v", err, f.ops, f.policies[key])
 	}
-	if err := s.ApplyEgress(ctx, Function{ID: "fn-0000000000000009", ProjectID: "p1"}); !errors.Is(err, ErrNotFound) {
+	if err := s.ApplyEgress(ctx, Function{ID: "fn-0000000000000009", ProjectID: "p1"}, nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("ApplyEgress without a Deployment: %v", err)
 	}
 	if err := s.Delete(ctx, "p1", testID); err != nil || f.policies[key] != nil {
@@ -909,6 +916,55 @@ func TestApplyEgress(t *testing.T) {
 	f.policyErr = &kamajik8s.APIError{Status: http.StatusForbidden}
 	if err := s.Delete(ctx, "p1", testID); err != nil || f.deps["fn-p1/"+testID] != nil {
 		t.Fatalf("delete where the role has no verb on policies: %v", err)
+	}
+}
+
+// The function's outbound rules (Snapshot.Network) are its policy: an apply and ApplyEgress render exactly them, and
+// a rule that does not parse is refused by Validate and writes nothing. The site-wide allow reads as gone on a 404
+// alone.
+func TestApplyEgressRules(t *testing.T) {
+	ctx := context.Background()
+	fn := testFunction()
+	fn.Egress = true
+	closed := false
+	snap := testSnap
+	snap.Network = &sandbox.Network{AllowInternet: &closed, AllowOut: []string{"203.0.113.0/24"}}
+	s, f := testService()
+	if err := s.Apply(ctx, fn, snap, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	pol := f.policies["fn-p1/"+testID+"-egress"]
+	if egress, _ := dig(pol, "spec", "egress").([]any); len(egress) != 2 || !reflect.DeepEqual(egress[1], map[string]any{"toCIDRSet": []any{map[string]any{"cidr": "203.0.113.0/24"}}}) || dig(pol, "spec", "egressDeny") != nil {
+		t.Fatalf("the policy of an allow list: %v", dig(pol, "spec"))
+	}
+	open := &sandbox.Network{DenyOut: []string{"198.51.100.0/24"}}
+	if err := s.ApplyEgress(ctx, fn, open); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(f.policies["fn-p1/"+testID+"-egress"])
+	if !strings.Contains(string(b), `"egressDeny":[{"toCIDRSet":[{"cidr":"198.51.100.0/24"}]}]`) || !strings.Contains(string(b), `"cidr":"0.0.0.0/0"`) {
+		t.Fatalf("the policy of a deny list: %s", b)
+	}
+	spec := Spec{Name: "api", Snapshot: Snapshot{Image: "nginx:1", Network: &sandbox.Network{DenyOut: []string{"example.com"}}}}
+	if err := spec.Validate(testConfig().Functions); err == nil || !strings.Contains(err.Error(), "network.denyOut") {
+		t.Fatalf("a deny of a name: %v", err)
+	}
+
+	for _, c := range []struct {
+		obj     map[string]any
+		err     error
+		present bool
+	}{
+		{obj: nil, present: false},
+		{obj: map[string]any{"metadata": map[string]any{"name": SiteWideEgress}}, present: true},
+		{obj: map[string]any{"major": "1", "minor": "30"}, present: true}, // anything that is not a 404
+		{err: &kamajik8s.APIError{Status: http.StatusForbidden}},
+		{err: context.DeadlineExceeded},
+	} {
+		f.siteWide, f.siteErr = c.obj, c.err
+		if present, err := s.SiteWideEgressPresent(ctx); present != c.present || !errors.Is(err, c.err) {
+			t.Errorf("site-wide allow %v / %v: present %v, err %v", c.obj, c.err, present, err)
+		}
 	}
 }
 
@@ -1057,7 +1113,8 @@ func lifecycle(t *testing.T, s *Service, f *fakeAPI) {
 	steps := []func() error{
 		func() error { return s.EnsureNamespace(ctx, "p1", testQuota) },
 		func() error { return s.Apply(ctx, testFunction(), snap, map[string]string{"TOKEN": "x"}, "hunter2") },
-		func() error { return s.ApplyEgress(ctx, egress) },                                             // the policy of a function made before
+		func() error { return s.ApplyEgress(ctx, egress, nil) },                                        // the policy of a function made before
+		func() error { _, err := s.SiteWideEgressPresent(ctx); return err },                            // before outbound rules are taken
 		func() error { return s.Apply(ctx, egress, snap, map[string]string{"TOKEN": "x"}, "hunter2") }, // and with a deploy
 		func() error { return s.Apply(ctx, testFunction(), testSnap, nil, "") },                        // secrets and credentials removed
 		func() error { return s.Apply(ctx, testFunction(), snap, map[string]string{"TOKEN": "y"}, "hunter3") },
@@ -1102,6 +1159,9 @@ func TestClusterCallsAreTheRolesVerbs(t *testing.T) {
 				// Shared: it may write RoleBindings, and the admission policy holds which.
 			case resource == "deployments (cluster)" && !shared && verb == "list":
 				// A cluster of its own: its rules hold cluster-wide there.
+			case call == "get ciliumclusterwidenetworkpolicies (cluster)":
+				// The identity's one cluster-wide rule for functions (sandbox chart 0.3.0): the get of the site-wide
+				// allow by name.
 			case !slices.Contains(roleVerbs[resource], verb):
 				t.Errorf("shared=%v: the service did %q, which the function role does not allow", shared, call)
 			}
@@ -1134,7 +1194,7 @@ func TestClusterCallsAreTheRolesVerbs(t *testing.T) {
 	for i := range typ.NumMethod() {
 		names = append(names, typ.Method(i).Name)
 	}
-	want := []string{"ApplyCR", "ApplyCore", "ApplyResourceQuota", "DeleteCR", "DeleteNamespace", "EnsureNamespace", "GetCR", "GetNamespace", "ListCRs",
+	want := []string{"ApplyCR", "ApplyCore", "ApplyResourceQuota", "DeleteCR", "DeleteNamespace", "EnsureNamespace", "GetCR", "GetClusterScoped", "GetNamespace", "ListCRs",
 		"ListCRsAllNamespaces", "ListNamespaces", "ListPods", "MergePatchCR", "MergePatchCore", "PodLogs", "SetScale"}
 	if !slices.Equal(names, want) {
 		t.Errorf("the cluster surface is %v, want %v: a new call is a new right of the portal's identity in every function namespace", names, want)

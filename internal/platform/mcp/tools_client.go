@@ -378,6 +378,9 @@ var (
 	publicRateLimitParam = param{name: "publicRateLimit", typ: "object", desc: "{rps, burst}: lowers the location's rate limit of the public endpoint (usually 20 requests a second, a burst of 40); it cannot raise it.", in: "body"}
 )
 
+// networkParam is a function's outbound rules, as create and update take them.
+var networkParam = param{name: "network", typ: "object", desc: "Outbound rules {allowInternet, allowOut, denyOut}: allowInternet false lets out only allowOut (CIDRs, IPv4 addresses or domains such as *.example.com); denyOut blocks CIDRs on the open internet. Absent: the internet (private ranges stay closed either way); null removes the rules. Rules that keep anything out are taken only where the location can enforce them, else refused with the reason. A change is a new deployment.", in: "body"}
+
 // clientFunctionTools are the tools of serverless functions (/api/v1/project/{id}/functions): a container image
 // behind a stable internal HTTPS URL that starts on a request and stops when idle. No tool takes a GPU, a source to
 // build from or a hostname of its own: the API refuses those, and there is nothing to call. No tool mints the caller
@@ -392,7 +395,7 @@ var clientFunctionTools = []toolDef{
 	},
 	{
 		name:   "get_function",
-		desc:   "Get one function: URL, status, live instance count, config, lastError of a failed deployment, and reason: while DEPLOYING what the rollout is waiting for, and while IDLE with an instance that was asked for and is not ready yet (after a resume, or a request) what that start is waiting for. reason is one of a fixed set of sentences, never the cluster's own text. Secrets are shown by name only (secretNames, and secretsSetAt: when each was last set); their values are never returned. Private registry credentials are shown as registryAuth {server, username, setAt}. exposure, auth and publicRateLimit are the member's choice of a public endpoint, and tokenSetAt when its caller token was minted; the token itself is never returned.",
+		desc:   "Get one function: URL, status, live instance count, config, lastError of a failed deployment, and reason: while DEPLOYING what the rollout is waiting for, and while IDLE with an instance that was asked for and is not ready yet (after a resume, or a request) what that start is waiting for. reason is one of a fixed set of sentences, never the cluster's own text. Secrets are shown by name only (secretNames, and secretsSetAt: when each was last set); their values are never returned. Private registry credentials are shown as registryAuth {server, username, setAt}. exposure, auth and publicRateLimit are the member's choice of a public endpoint, and tokenSetAt when its caller token was minted; the token itself is never returned. network is its outbound rules (absent: the internet).",
 		method: "GET",
 		path:   "/api/v1/project/{id}/functions/{fn}",
 		params: []param{projectID, functionID},
@@ -419,12 +422,12 @@ var clientFunctionTools = []toolDef{
 			{name: "idleSeconds", typ: "integer", desc: "Seconds without requests before the function stops (default 300, within the location's bounds, usually 60 to 3600). The idle time is billed.", in: "body"},
 			{name: "maxInstances", typ: "integer", desc: "Most instances the function is scaled to on load (default 1: one instance at most), up to the location's limit (usually 5). The project's quota counts the function at this many instances.", in: "body"},
 			{name: "concurrency", typ: "integer", desc: "Requests in flight one instance is meant to take, 1-1000 (default 50): the function runs ceil(requests in flight / concurrency) instances, up to maxInstances. A target for scaling, not a limit per instance.", in: "body"},
-			exposureParam, authParam, publicRateLimitParam,
+			exposureParam, authParam, publicRateLimitParam, networkParam,
 		},
 	},
 	{
 		name:   "update_function",
-		desc:   "Change a function. Pass only what changes. A new image, port, size, env, command or args, a secret set or removed, or registry credentials set, replaced or removed, is rolled out as a new deployment (status DEPLOYING; a failed rollout, for instance one that cannot pull the image with new credentials, goes back to the previous deployment with its secrets and registry credentials, and sets lastError); minInstances, idleSeconds, maxInstances, concurrency, exposure, auth and publicRateLimit apply without one (a change of exposure rolls the running instances once, one at a time). env, command and args replace the stored value as a whole; secrets are merged. While the status is DEPLOYING the function still shows the image and configuration that serve: the ones being rolled out are the newest entry of list_function_deployments. Answers 409 while a deployment is in progress, and 400 (the request body is empty) when it is called with nothing to change.",
+		desc:   "Change a function. Pass only what changes. A new image, port, size, env, command, args or network, a secret set or removed, or registry credentials set, replaced or removed, is rolled out as a new deployment (status DEPLOYING; a failed rollout, for instance one that cannot pull the image with new credentials, goes back to the previous deployment with its secrets and registry credentials, and sets lastError); minInstances, idleSeconds, maxInstances, concurrency, exposure, auth and publicRateLimit apply without one (a change of exposure rolls the running instances once, one at a time). env, command and args replace the stored value as a whole; secrets are merged. While the status is DEPLOYING the function still shows the image and configuration that serve: the ones being rolled out are the newest entry of list_function_deployments. Answers 409 while a deployment is in progress, and 400 (the request body is empty) when it is called with nothing to change.",
 		method: "PATCH",
 		path:   "/api/v1/project/{id}/functions/{fn}",
 		strict: true,
@@ -443,7 +446,7 @@ var clientFunctionTools = []toolDef{
 			{name: "idleSeconds", typ: "integer", desc: "Seconds without requests before the function stops.", in: "body"},
 			{name: "maxInstances", typ: "integer", desc: "Most instances the function is scaled to on load (1 = one at most).", in: "body"},
 			{name: "concurrency", typ: "integer", desc: "Requests in flight one instance is meant to take, 1-1000.", in: "body"},
-			exposureParam, authParam, publicRateLimitParam,
+			exposureParam, authParam, publicRateLimitParam, networkParam,
 		},
 	},
 	{
@@ -462,7 +465,7 @@ var clientFunctionTools = []toolDef{
 	},
 	{
 		name:   "rollback_function",
-		desc:   "Roll a function back to an earlier deployment (state SUPERSEDED, from list_function_deployments). Its image, config and env are rolled out again as a new deployment; one that ran a tag is deployed by the digest it ran then, whatever the tag points at since. Secrets and private registry credentials are not versioned: the rollback runs with the function's current ones. When that deployment's image is in another registry than the current credentials are for, the rollback is refused unless registryAuth or removeRegistryAuth is sent with it. The answer is the function as get_function shows it: while the status is DEPLOYING its image and configuration are still the ones that serve, and the deployment being rolled out is the newest entry of list_function_deployments.",
+		desc:   "Roll a function back to an earlier deployment (state SUPERSEDED, from list_function_deployments). Its image, config and env are rolled out again as a new deployment; one that ran a tag is deployed by the digest it ran then, whatever the tag points at since. Secrets and private registry credentials are not versioned: the rollback runs with the function's current ones. When that deployment's image is in another registry than the current credentials are for, the rollback is refused unless registryAuth or removeRegistryAuth is sent with it. Its outbound rules (network) come back with it; when they let the function reach more than its current ones, the answer's warning says so. The answer is the function as get_function shows it: while the status is DEPLOYING its image and configuration are still the ones that serve, and the deployment being rolled out is the newest entry of list_function_deployments.",
 		method: "POST",
 		path:   "/api/v1/project/{id}/functions/{fn}/rollback",
 		strict: true,

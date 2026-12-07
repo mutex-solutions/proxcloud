@@ -224,6 +224,83 @@ func (n *Network) AllowsInternet() bool {
 	return err != nil || !p.allowList || len(p.allowCIDRs)+len(p.allowDomains) > 0
 }
 
+// Restrictive reports whether the rules keep out anything the open internet lets through: the allow-list mode, or a
+// deny. A rule set that does not parse counts as restrictive: nothing is taken for open that is not.
+func (n *Network) Restrictive() bool {
+	p, err := n.parse()
+	return err != nil || p.allowList || len(p.denyCIDRs) > 0
+}
+
+// Within reports whether everything n lets out m lets out too, as far as that can be shown from the CIDRs and names
+// alone; false when it cannot (the caller then says the rules widen). A domain may resolve into any range, so a name
+// is within a set on the open internet only while that set denies nothing.
+func (n *Network) Within(m *Network) bool {
+	pn, errN := n.parse()
+	pm, errM := m.parse()
+	if errN != nil || errM != nil {
+		return false
+	}
+	if !pm.allowList { // m: everything but its denies, less the allowed CIDRs inside them
+		for _, d := range pm.denyCIDRs {
+			if !pn.shuts(d, pm.allowCIDRs) {
+				return false
+			}
+		}
+		return true
+	}
+	if !pn.allowList {
+		return false
+	}
+	for _, a := range pn.allowCIDRs {
+		if !slices.ContainsFunc(pm.allowCIDRs, func(b netip.Prefix) bool { return covers(b, a) }) {
+			return false
+		}
+	}
+	for _, d := range pn.allowDomains {
+		if !slices.ContainsFunc(pm.allowDomains, func(e string) bool { return e == d || namedBy(e, d) }) {
+			return false
+		}
+	}
+	if len(pn.allowDomains) > 0 { // n's resolvers, on port 53
+		for _, s := range pn.dnsServers {
+			if !(len(pm.allowDomains) > 0 && slices.Contains(pm.dnsServers, s)) && !slices.ContainsFunc(pm.allowCIDRs, func(b netip.Prefix) bool { return b.Contains(s) }) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// shuts reports whether p lets nothing out into d but what the allowed CIDRs of the other set (allowed) that lie
+// inside d let out: those are exceptions of that set's deny d.
+func (p parsedNetwork) shuts(d netip.Prefix, allowed []netip.Prefix) bool {
+	excepted := func(a netip.Prefix) bool {
+		return slices.ContainsFunc(allowed, func(e netip.Prefix) bool { return covers(d, e) && covers(e, a) })
+	}
+	if p.allowList {
+		if len(p.allowDomains) > 0 { // a name may resolve into d
+			return false
+		}
+		return !slices.ContainsFunc(p.allowCIDRs, func(a netip.Prefix) bool { return a.Overlaps(d) && !excepted(a) })
+	}
+	return slices.ContainsFunc(p.denyCIDRs, func(e netip.Prefix) bool { // a deny over d whose own exceptions stay out of it
+		return covers(e, d) && !slices.ContainsFunc(p.allowCIDRs, func(a netip.Prefix) bool { return covers(e, a) && a.Overlaps(d) && !excepted(a) })
+	})
+}
+
+// covers reports whether the prefix outer holds all of inner.
+func covers(outer, inner netip.Prefix) bool {
+	return outer.Bits() <= inner.Bits() && outer.Contains(inner.Addr())
+}
+
+// namedBy reports whether the pattern "*.<zone>" names the domain d: one label under the zone, as a Cilium pattern
+// matches it.
+func namedBy(pattern, d string) bool {
+	zone, ok := strings.CutPrefix(pattern, "*")
+	label, under := strings.CutSuffix(d, zone)
+	return ok && under && label != "" && !strings.ContainsAny(label, ".*")
+}
+
 // PolicyOwner is the object an egress policy is garbage-collected with: a sandbox's CR, or a function's Deployment.
 // It has the policy's id as its name. An empty UID is no owner (the object is not made yet).
 type PolicyOwner struct{ APIVersion, Kind, UID string }

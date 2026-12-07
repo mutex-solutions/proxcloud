@@ -202,3 +202,60 @@ func TestEgressPolicySandboxRenders(t *testing.T) {
 		t.Errorf("a sandbox's policy differs from %s (err %v):\n%s", golden, err, b)
 	}
 }
+
+// Restrictive is what needs the site-wide allow gone; Within is how a rollback tells that its rules widen. Within
+// says false whenever it cannot show the containment from CIDRs and names: a name may resolve anywhere.
+func TestNetworkRestrictiveAndWithin(t *testing.T) {
+	f := false
+	n := func(allowInternet *bool, allow, deny []string) *Network {
+		return &Network{AllowInternet: allowInternet, AllowOut: allow, DenyOut: deny}
+	}
+	open, wideOpen := (*Network)(nil), n(nil, []string{"203.0.113.9"}, nil)
+	denyNet, denyHost := n(nil, nil, []string{"198.51.100.0/24"}), n(nil, nil, []string{"198.51.100.7"})
+	denyExcept := n(nil, []string{"198.51.100.0/25"}, []string{"198.51.100.0/24"})
+	allowNet, allowHost := n(&f, []string{"203.0.113.0/24"}, nil), n(&f, []string{"203.0.113.9"}, nil)
+	allowName, allowWild := n(&f, []string{"api.example.com"}, nil), n(&f, []string{"*.example.com"}, nil)
+	nothing := n(&f, nil, nil)
+
+	for _, c := range []struct {
+		name string
+		n    *Network
+		want bool
+	}{{"nil", open, false}, {"allowOut alone", wideOpen, false}, {"a deny", denyNet, true}, {"an allow list", allowNet, true},
+		{"nothing out", nothing, true}, {"0.0.0.0/0 in denyOut", n(nil, nil, []string{"0.0.0.0/0"}), true}, {"unparsable", n(nil, nil, []string{"x"}), true}} {
+		if got := c.n.Restrictive(); got != c.want {
+			t.Errorf("Restrictive(%s) = %v", c.name, got)
+		}
+	}
+
+	for _, c := range []struct {
+		name string
+		n, m *Network
+		want bool
+	}{
+		{"anything within the open internet", allowName, open, true},
+		{"the open internet within a deny", open, denyNet, false},
+		{"allowOut alone is the open internet", wideOpen, open, true},
+		{"a wider deny within a narrower", denyNet, denyHost, true},
+		{"a narrower deny within a wider", denyHost, denyNet, false},
+		{"a deny with an exception within the deny", denyExcept, denyNet, false},
+		{"a deny within the deny with that exception", denyNet, denyExcept, true},
+		{"an allow list outside a deny", allowNet, denyNet, true},
+		{"an allow list into a deny", n(&f, []string{"198.51.100.0/26"}, nil), denyNet, false},
+		{"an allow list into a deny's exception", n(&f, []string{"198.51.100.0/26"}, nil), denyExcept, true},
+		{"a name beside a deny", allowName, denyNet, false},
+		{"a host within its network", allowHost, allowNet, true},
+		{"a network within one host", allowNet, allowHost, false},
+		{"the open internet within an allow list", open, allowNet, false},
+		{"a name within its wildcard", allowName, allowWild, true},
+		{"a wildcard within one name", allowWild, allowName, false},
+		{"two labels under a wildcard", n(&f, []string{"a.b.example.com"}, nil), allowWild, false},
+		{"a name within an allow list of CIDRs", allowName, allowNet, false},
+		{"nothing within an allow list", nothing, allowHost, true},
+		{"a name with another resolver", &Network{AllowInternet: &f, AllowOut: []string{"api.example.com"}, DNSServers: &[]string{"9.9.9.9"}}, allowName, false},
+	} {
+		if got := c.n.Within(c.m); got != c.want {
+			t.Errorf("%s: Within = %v, want %v", c.name, got, c.want)
+		}
+	}
+}

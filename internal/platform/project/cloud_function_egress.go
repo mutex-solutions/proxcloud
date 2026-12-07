@@ -4,16 +4,23 @@ package project
 // cluster lets the portal write one, every function has one, written before its Deployment and recorded after
 // (egressPolicyAt). Where it does not (the function role of chart 0.2.x has no verb on policies), functions are
 // created and updated without one, as in v0.13.0, and reach the internet by the site-wide allow alone.
+//
+// The policy carries the function's outbound rules (Snapshot.Network). Rules that keep anything out are taken only
+// where the location can enforce them (networkRefused), and a change of the rules is audited as SET_NETWORK.
 
 import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"sync"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // functionEgressRecheck is how long a provider whose cluster refused a policy with 403 is taken at its word: its
@@ -57,6 +64,55 @@ func (h *Handler) recordEgress(ctx context.Context, fn *functionDoc) {
 	fn.EgressPolicyAt = &now
 }
 
+// functionNetworkRead bounds the read of the site-wide allow (networkRefused).
+var functionNetworkRead = 10 * time.Second
+
+// The refusals of outbound rules the location cannot enforce (networkRefused).
+var (
+	errNetworkNoVerb = httpx.BadRequest("network: this location cannot enforce outbound rules per function yet: its cluster does not let the portal write them. Only the open internet is offered here")
+	errNetworkOpen   = httpx.BadRequest("network: this location cannot enforce outbound rules per function yet: its site-wide internet allow for functions is in place, and it lets every function reach the internet whatever its own rules say")
+	errNetworkUnread = httpx.BadRequest("network: this location cannot enforce outbound rules per function yet: the portal may not read the site-wide internet allow for functions, so it cannot tell that the allow is gone")
+	errNetworkNoRead = httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "network: the site-wide internet allow for functions could not be read, so outbound rules cannot be taken now. Try again later")
+)
+
+// networkRefused refuses outbound rules n that keep anything out (n.Restrictive) where the location cannot enforce
+// them (B16): its cluster refused a policy with 403 within the minute, or a read of the site-wide allow
+// (function.SiteWideEgress) did not answer 404. Cilium allows add up, so while that allow selects a function's pods
+// its own rules hold nothing. A 403, a timeout or anything but a 404 proves nothing; neither does a chart version,
+// which is never asked. The open internet, or rules that keep nothing out, need no check.
+func (h *Handler) networkRefused(ctx context.Context, fs *function.Service, serviceID string, n *sandbox.Network) error {
+	if !n.Restrictive() {
+		return nil
+	}
+	if !h.egressMayWrite(serviceID) {
+		return errNetworkNoVerb
+	}
+	read, cancel := context.WithTimeout(ctx, functionNetworkRead)
+	defer cancel()
+	present, err := fs.SiteWideEgressPresent(read)
+	var ae *kamajik8s.APIError
+	switch {
+	case errors.As(err, &ae) && ae.Status == http.StatusForbidden:
+		return errNetworkUnread
+	case err != nil:
+		slog.Warn("function: read the site-wide internet allow", "service", serviceID, "err", err)
+		return errNetworkNoRead
+	case present:
+		return errNetworkOpen
+	}
+	return nil
+}
+
+// networkAudit is the SET_NETWORK row of a change of the function's outbound rules to n: the rules, and widened when
+// they let out more than the ones in force until then (sandbox.Network.Within).
+func (h *Handler) networkAudit(c *fnCaller, fn *functionDoc, n *sandbox.Network) {
+	meta := map[string]any{"network": n}
+	if !n.Within(fn.Network) {
+		meta["widened"] = true
+	}
+	h.functionAudit(c, fn, nil, "CLOUD_RESOURCE_ACTION", "SET_NETWORK", meta)
+}
+
 // syncEgress writes the egress policy of each function of the provider that has its Deployment (live, as just
 // listed) and none on record, and records it: the functions made before the cluster let the portal write one. A
 // function with a rollout in progress is left to its apply.
@@ -69,7 +125,7 @@ func (h *Handler) syncEgress(ctx context.Context, fs *function.Service, serviceI
 		if !h.egressMayWrite(serviceID) {
 			return
 		}
-		err := fs.ApplyEgress(ctx, fn.identity())
+		err := fs.ApplyEgress(ctx, fn.identity(), fn.Network)
 		switch {
 		case errors.Is(err, function.ErrEgressForbidden):
 			h.egressRefused(serviceID, err)

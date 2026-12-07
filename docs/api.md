@@ -733,8 +733,10 @@ functions switched on in this release** (the gate below cannot hold), so a read 
 other route but `DELETE` answers `403 functions are not offered here` (`503 functions are not configured` in a
 portal without a function service; `503` for whatever starts usage while the job scheduler is off). The bodies, the statuses, what is refused as not offered (`gpu`, `source`, `domains`: `400`; `exposure: public`
 and `publicRateLimit` where the provider's `config.sandbox.functions.public` block is off or does not name the
-project: `400`), the public endpoint (`exposure`, `auth`, `publicRateLimit`, the mark on the Deployment), a key the
-route does not take and a number written as `0` (`400` both), the
+project: `400`), the public endpoint (`exposure`, `auth`, `publicRateLimit`, the mark on the Deployment), the
+outbound rules (`network {allowInternet, allowOut, denyOut}`: rules that keep anything out are refused with the
+reason, `400` or `503`, unless the cluster's site-wide internet allow for functions reads as gone; a rollback that
+widens them answers a `warning`), a key the route does not take and a number written as `0` (`400` both), the
 write-only `secrets` and `registryAuth` (`503` and nothing stored without the portal's encryption key), the quota (`429`) and the off states are in
 [managed-functions.md](managed-functions.md). The operator sets a project's function quota with
 `PUT /api/v1/admin/project/{id}/function-quota` (`{functions, vcpus, ramMb}`, each a non-negative integer and

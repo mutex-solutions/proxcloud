@@ -305,6 +305,9 @@ func TestClientFunctionTools(t *testing.T) {
 		if !has["exposure"] || !has["auth"] || !has["publicRateLimit"] {
 			t.Errorf("%s does not take the public endpoint: %v", name, has)
 		}
+		if !has["network"] {
+			t.Errorf("%s does not take the outbound rules: %v", name, has)
+		}
 	}
 	for _, d := range clientTools {
 		if strings.Contains(d.path, "/functions/{fn}/token") {

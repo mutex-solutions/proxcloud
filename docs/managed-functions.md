@@ -83,6 +83,23 @@ This is the request path as it is built in `sandbox-proxy` (its function mode, o
   as before, `egressPolicyAt` stays empty, and the portal asks again a minute later. On a cluster of the provider's
   own the portal's identity holds that right already (the sandbox rules), so there the policies are written from
   this release on.
+- **A function's outbound rules** are `network {allowInternet, allowOut, denyOut}`, the rules of a sandbox
+  ([managed-sandbox.md](managed-sandbox.md)) with their checks (`dnsServers` too): `allowInternet: false` lets out
+  only `allowOut` (CIDRs, IPv4 addresses, domains such as `*.example.com`), `denyOut` blocks CIDRs on the open
+  internet, and a key the rules do not know is refused. Absent, the function reaches the internet; `null` in an
+  update removes the rules. They are the function's own policy, part of its deployment: a change is a new
+  deployment, and a rollback brings back the rules of the deployment it goes to. Rules that keep anything out (the
+  allow-list mode or a deny) hold only where the site-wide allow no longer selects the function's pods, for Cilium
+  allows add up. So they are taken only after the portal read that allow by name on that cluster and got `404`; a
+  create, an update or a rollback that brings them is refused with the reason otherwise: `400` where the cluster
+  refused a policy within the minute or refuses this one (no function is written), where the allow is there, and
+  where the portal may not read it (`403`); `503` where the read failed or took more than 10 seconds. Nothing is
+  taken from a chart version. No chart grants that read yet: the portal's identity is to get it, and the function
+  role the policy verbs, with sandbox chart 0.3.0. Until a site runs that chart with the site-wide allow off, only
+  rules that keep nothing out are taken. A rollback whose rules let the function reach more than its current ones
+  says so in its answer (`warning`), and every change of the rules is audited as `SET_NETWORK` with the rules, and
+  `widened: true` when they let out more than before. Whether they do is read from the CIDRs and names alone: a
+  name may resolve anywhere, so where that cannot be shown the rules count as widened.
 
 ## The API
 
@@ -94,7 +111,7 @@ reads, `project:cloud_resource:manage` for everything else. No new permission.
 | `GET /functions` | The project's functions, with the live number of ready instances |
 | `POST /functions` | Create and deploy |
 | `GET /functions/{fn}` | One, with what an unfinished rollout or start is waiting for (`reason`) |
-| `PATCH /functions/{fn}` | Change it. `image`, `port`, `cpuMillis`, `memoryMi`, `env`, `command`, `args`, `secrets`, `registryAuth`: a new deployment. `minInstances`, `maxInstances`, `idleSeconds`, `concurrency`, `exposure`, `auth`, `publicRateLimit`: no deployment |
+| `PATCH /functions/{fn}` | Change it. `image`, `port`, `cpuMillis`, `memoryMi`, `env`, `command`, `args`, `network`, `secrets`, `registryAuth`: a new deployment. `minInstances`, `maxInstances`, `idleSeconds`, `concurrency`, `exposure`, `auth`, `publicRateLimit`: no deployment |
 | `DELETE /functions/{fn}` | Stop it and remove it (`202`) |
 | `GET /functions/{fn}/deployments` | Its deployments, newest first. Ten are kept, and the one that serves |
 | `POST /functions/{fn}/rollback` | `{deploymentId, registryAuth?}`: roll back to a deployment that once served |
@@ -124,8 +141,9 @@ answer `400` with their range (`minInstances` takes `0`).
 
 **A rollback runs the bits that ran.** A deployment records the digest its instances ran when it became active
 (`imageDigest`). A rollback to a deployment that named a tag deploys `<repository>@<that digest>`, whatever the
-tag points at since. Its secrets and registry credentials are the ones the function has now: they are not
-versioned. Like an update, it is held to the provider's per-function limits of today: one to a deployment whose
+tag points at since. Its outbound rules (`network`) are that deployment's too. Its secrets and registry
+credentials are the ones the function has now: they are not versioned. Like an update, it is held to the
+provider's per-function limits of today: one to a deployment whose
 `cpuMillis` or `memoryMi` is above them answers `400`. A LATER instance of the CURRENT deployment under a tag may still pull a tag that moved: name a digest
 where that matters.
 
@@ -499,8 +517,8 @@ Nine tools of the tenant toolset reach the nine routes above: `list_functions`, 
 `create_function`, `update_function`, `delete_function`, `list_function_deployments`, `rollback_function`,
 `function_action` (suspend, resume) and `get_function_logs`. They go through the same routes with the caller's
 own credential, so the same permissions, gates and quota apply. No tool takes a GPU, a source to build from or a
-hostname. `create_function` and `update_function` take `exposure`, `auth` and `publicRateLimit`; no tool mints a
-caller token, so none can return one. A secret value and a registry password given to a tool land in the agent's
+hostname. `create_function` and `update_function` take `exposure`, `auth`, `publicRateLimit` and `network`; no
+tool mints a caller token, so none can return one. A secret value and a registry password given to a tool land in the agent's
 conversation. The tool dispatch writes no log line of a call; the request it makes is logged like any API
 request (method and path), never its body.
 

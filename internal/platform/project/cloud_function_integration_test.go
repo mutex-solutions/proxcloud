@@ -87,6 +87,9 @@ type fnCluster struct {
 	// 403, as by the role of chart 0.2.x. A write is counted, and failed, as "ApplyPolicy".
 	policies   map[string]map[string]any
 	policyVerb bool
+	// siteWide answers the read of the site-wide internet allow (nil: it is there, as with every chart of this
+	// release).
+	siteWide func(context.Context) (map[string]any, error)
 }
 
 // barrier arms hold for n callers.

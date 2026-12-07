@@ -65,7 +65,7 @@ var fnClaimFields = []string{"deployingId", "pendingSecrets", "pendingRegistryPa
 
 // snapshotFields are the fields of a snapshot as a record holds them.
 func snapshotFields(s function.Snapshot) pgdoc.M {
-	return pgdoc.M{"image": s.Image, "port": s.Port, "cpuMillis": s.CPUMillis, "memoryMi": s.MemoryMi, "env": s.Env, "command": s.Command, "args": s.Args}
+	return pgdoc.M{"image": s.Image, "port": s.Port, "cpuMillis": s.CPUMillis, "memoryMi": s.MemoryMi, "env": s.Env, "command": s.Command, "args": s.Args, "network": s.Network}
 }
 
 // startDeployment rolls the function to snap as a new deployment and returns once the rollout is under way; the
@@ -215,7 +215,8 @@ func (h *Handler) registryPassword(fn *functionDoc, snap function.Snapshot) (str
 // The function's own egress policy is written before the Deployment wherever the cluster lets the portal write one
 // (egressMayWrite), and recorded after (recordEgress). A policy that cannot be written fails the apply with nothing
 // of it on the cluster; a 403 is a cluster whose role has no verb for it yet, where the function is applied without
-// one, as in v0.13.0.
+// one, as in v0.13.0. Not so a snapshot whose outbound rules keep anything out: its policy is always written, and
+// without it nothing is applied (ErrEgressForbidden), for those rules would hold nothing.
 func (h *Handler) applyFunction(ctx context.Context, fs *function.Service, fn *functionDoc, snap function.Snapshot) error {
 	secrets, err := h.secretValues(fn, snap)
 	if err != nil {
@@ -227,12 +228,15 @@ func (h *Handler) applyFunction(ctx context.Context, fs *function.Service, fn *f
 	}
 	f := fn.identity()
 	f.Public = h.markNow(ctx, fs, fn)
-	f.Egress = h.egressMayWrite(fn.ServiceID)
+	restrictive := snap.Network.Restrictive()
+	f.Egress = restrictive || h.egressMayWrite(fn.ServiceID)
 	aerr := fs.Apply(ctx, f, snap, secrets, password)
 	if errors.Is(aerr, function.ErrEgressForbidden) {
 		h.egressRefused(fn.ServiceID, aerr)
-		f.Egress = false
-		aerr = fs.Apply(ctx, f, snap, secrets, password)
+		if !restrictive {
+			f.Egress = false
+			aerr = fs.Apply(ctx, f, snap, secrets, password)
+		}
 	}
 	if aerr == nil && f.Egress && fn.EgressPolicyAt == nil {
 		h.recordEgress(ctx, fn)
