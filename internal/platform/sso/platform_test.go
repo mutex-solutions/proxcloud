@@ -159,6 +159,13 @@ func TestRealmStateRefusesAPinnedKindWithAChangedField(t *testing.T) {
 		}
 		return rep
 	}
+	fresh := func(kind string) map[string]any {
+		return map[string]any{"alias": "new-" + kind, "providerId": kind, "enabled": true, "trustEmail": false, "config": map[string]any{}}
+	}
+	pinFresh := func(rep map[string]any) map[string]any {
+		pin(rep, bothFlows, false)
+		return rep
+	}
 	for _, c := range []struct {
 		name string
 		rep  map[string]any
@@ -173,6 +180,10 @@ func TestRealmStateRefusesAPinnedKindWithAChangedField(t *testing.T) {
 		{"microsoft, no config", pinned("microsoft", func(r map[string]any) { delete(r, "config") }), realmOff},
 		{"google pinned but turned off", pinned("google", func(r map[string]any) { r["enabled"] = false }), realmOff},
 		{"another kind, Trust Email on, Force", hostile("oidc", nil), realmOn},
+		// As Keycloak adds a provider (Trust Email off): refused until the next check pins it.
+		{"google as Keycloak adds it", fresh("google"), realmOff},
+		{"google as Keycloak adds it, then pinned", pinFresh(fresh("google")), realmOn},
+		{"another kind as Keycloak adds it", fresh("oidc"), realmOn},
 	} {
 		alias := str(c.rep["alias"])
 		if got := realmState(c.rep, true, alias); got != c.want {

@@ -200,7 +200,7 @@ type PlatformProvider struct {
 	Alias          string   `json:"alias"`
 	Kind           string   `json:"kind"`
 	Name           string   `json:"name"`
-	State          string   `json:"state"` // on, off, or refused: on in Keycloak but a pinned field differs
+	State          string   `json:"state"` // on, off, or refused: on in Keycloak but Trust Email or sync mode differs from the pinned value
 	Pinned         bool     `json:"pinned"`
 	Button         bool     `json:"button"` // shown on the portal's sign-in page
 	RedirectURI    string   `json:"redirectUri"`
