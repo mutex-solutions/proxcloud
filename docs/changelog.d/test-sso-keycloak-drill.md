@@ -1,6 +1,6 @@
 ### Added
 
-- **CI: the sign-in flows drilled against a real Keycloak** (`test/sso-drill`, job `sso-drill` of `test.yml`,
+- **CI: the sign-in flows drilled against a real Keycloak** (#785, `test/sso-drill`, job `sso-drill` of `test.yml`,
   `.github/scripts/ci_changes.py`, `docs/ci-release.md`, "The sign-in drill"). The job starts the Compose install's
   Keycloak, realm job and seed, the API of the change and fake identity providers (Google's host names and an
   organization's own issuer), then signs in as the console does: a new person with Google never gets a Keycloak page;
