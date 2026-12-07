@@ -13,13 +13,14 @@ import (
 )
 
 // fakeMCPEdge answers as the API and its identity provider do behind one name. hold writes the first event of the
-// listen stream and never flushes it, as a hop that buffers holds it; silent is a path that never answers.
+// listen stream and never flushes it, as a hop that buffers holds it; silent is a path that never answers ("*": every
+// path but the resource metadata).
 func fakeMCPEdge(t *testing.T, hold bool, silent string) *httptest.Server {
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body) // the server sees the client leave only once it has read the body
 		switch {
-		case r.URL.Path == silent:
+		case r.URL.Path == silent, silent == "*" && r.URL.Path != "/.well-known/oauth-protected-resource":
 			<-r.Context().Done()
 		case r.URL.Path == "/.well-known/oauth-protected-resource":
 			fmt.Fprintf(w, `{"resource":%q,"authorization_servers":[%q]}`, srv.URL+"/mcp", srv.URL+"/realms/clients")
@@ -67,6 +68,10 @@ func TestMCPReach(t *testing.T) {
 		{name: "an identity provider URL is silent", silent: rootAS, bearer: "operator-token", wantFail: []string{rootAS}},
 		{name: "the API does not answer /mcp", silent: "/mcp", bearer: "operator-token", wantFail: []string{"mcp-401", "mcp-stream"}},
 		{name: "no bearer to open the stream", bearer: "", wantWarn: []string{"mcp-stream"}},
+		// Six silent rows: in turn they wait 6 x the limit, side by side one limit.
+		{name: "nothing after the metadata answers", silent: "*", bearer: "operator-token", wantFail: []string{
+			rootAS + "/realms/clients", rootAS, "/.well-known/openid-configuration/realms/clients",
+			"/realms/clients/.well-known/openid-configuration", "mcp-401", "mcp-stream"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			srv := fakeMCPEdge(t, tt.hold, tt.silent)
