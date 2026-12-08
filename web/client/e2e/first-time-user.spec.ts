@@ -76,6 +76,15 @@ const ORG_INVITES = "^GET /organizations/[^/]+/invites$"
 const orgInviteReads = (page: Page) =>
   page.evaluate((re) => ((globalThis as { __mockCalls?: string[] }).__mockCalls ?? []).filter((c) => new RegExp(re).test(c)).length, ORG_INVITES)
 
+// Runs in the page: from then on the mock refuses the list, as the API does to a caller without
+// organization:manage_members.
+const refuseOrgInvites = (re: string) => {
+  ;(globalThis as { __mockLatency?: (call: string) => number | undefined }).__mockLatency = (call) => {
+    if (new RegExp(re).test(call)) throw new Error("list refused")
+    return undefined
+  }
+}
+
 test("#798: the link of a pending organization invitation can be copied again after the dialog is closed", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"])
   await page.goto(`${SITE}/org/members`)
@@ -98,18 +107,57 @@ test("#798: the link of a pending organization invitation can be copied again af
 })
 
 test("#798: a member the list is refused to sees no organization invitations section and no error", async ({ page }) => {
-  await page.addInitScript((re) => {
-    ;(globalThis as { __mockLatency?: (call: string) => number | undefined }).__mockLatency = (call) => {
-      if (new RegExp(re).test(call)) throw new Error("list refused")
-      return undefined
-    }
-  }, ORG_INVITES)
+  await page.addInitScript(refuseOrgInvites, ORG_INVITES)
   await page.goto(`${SITE}/org/members`)
   await expect(page.getByTestId("pending-invites").getByRole("cell", { name: "pending@example.com", exact: true })).toBeVisible()
   await expect.poll(() => orgInviteReads(page)).toBe(1)
   // A refused list is asked once: the client's default is one more try after a second.
   await page.waitForTimeout(2500)
   expect(await orgInviteReads(page)).toBe(1)
+  await expect(page.getByTestId("pending-org-invites")).toHaveCount(0)
+  await expect(page.getByText("list refused")).toHaveCount(0)
+})
+
+// The dialog of "Invite to organization", from the button to Done.
+async function sendOrgInvite(page: Page, address: string) {
+  await page.getByRole("button", { name: "Invite to organization" }).click()
+  await page.getByRole("textbox", { name: "Email" }).fill(address)
+  await page.getByRole("button", { name: "Send invite" }).click()
+  await page.getByRole("dialog").getByRole("button", { name: "Done" }).click()
+}
+
+// Invites the address and waits for the good reread: the section shows the new row.
+async function inviteToOrg(page: Page, address: string) {
+  await sendOrgInvite(page, address)
+  await expect(page.getByTestId("pending-org-invites").getByRole("cell", { name: address, exact: true })).toBeVisible()
+}
+
+test("#822: the organization invitations leave the page when the list is refused on coming back to it", async ({ page }) => {
+  await page.goto(`${SITE}/org/members`)
+  await inviteToOrg(page, "kate@example.com")
+  expect(await orgInviteReads(page)).toBe(2)
+
+  await page.evaluate(refuseOrgInvites, ORG_INVITES)
+  // Away and back once the list is older than the 15 s it counts as fresh for (staleTime, main.tsx): it is read again.
+  await page.getByRole("link", { name: "Roles", exact: true }).click()
+  await expect(page.getByRole("heading", { name: "Roles", level: 1 })).toBeVisible()
+  await page.clock.setFixedTime(Date.now() + 16_000)
+  await page.getByRole("link", { name: "Members", exact: true }).click()
+  await expect.poll(() => orgInviteReads(page)).toBe(3)
+  await expect(page.getByTestId("pending-org-invites")).toHaveCount(0)
+  // No message for the refusal, and the rest of the page is there.
+  await expect(page.getByText("list refused")).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Invite to organization" })).toBeVisible()
+})
+
+test("#822: the organization invitations leave the page when the list is refused right after an invite", async ({ page }) => {
+  await page.goto(`${SITE}/org/members`)
+  await inviteToOrg(page, "kate@example.com")
+  expect(await orgInviteReads(page)).toBe(2)
+
+  await page.evaluate(refuseOrgInvites, ORG_INVITES)
+  await sendOrgInvite(page, "lee@example.com")
+  await expect.poll(() => orgInviteReads(page)).toBe(3)
   await expect(page.getByTestId("pending-org-invites")).toHaveCount(0)
   await expect(page.getByText("list refused")).toHaveCount(0)
 })

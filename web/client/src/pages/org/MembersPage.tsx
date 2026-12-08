@@ -112,6 +112,7 @@ export default function MembersPage() {
   })
 
   // Pending invitations of the organization. Anyone without organization:manage_members gets 403: no section.
+  // Nor after a later read that fails: the query keeps the rows of its last good read, hence isError at the section.
   const orgPending = useQuery({
     queryKey: ["org-invites", org?.id],
     queryFn: () => apiFetch<OrgInvite[]>(`/organizations/${org?.id}/invites`),
@@ -454,7 +455,7 @@ export default function MembersPage() {
       )}
 
       {/* Pending invitations of the organization: what "Invite to organization" made and nobody has accepted yet. */}
-      {orgPending.data ? (
+      {orgPending.data && !orgPending.isError ? (
         <div className="mt-8" data-testid="pending-org-invites">
           <div className="mb-3">
             <h2 className="font-display text-lg font-semibold">Pending organization invitations</h2>
