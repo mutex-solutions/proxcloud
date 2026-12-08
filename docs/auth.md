@@ -252,7 +252,9 @@ role and projects asked for, and answers the same whether or not an account has 
 It needs what giving the role needs (`organization:manage_members`, and for any role but
 `MEMBER` `organization:manage_roles` and a role within the caller's own), checked again for
 the sender when the invitation is accepted. Only an account whose address the identity
-provider has verified as the invited one sees and accepts it, within 7 days. The operator
+provider has verified as the invited one sees and accepts it, within 7 days. Holders of
+`organization:manage_members` list the pending ones, each with its link (`GET
+/organizations/{id}/invites`). The operator
 console's and the Admin API's member add still add an account directly. Members added
 without consent before this remain, so what an organization can do to a member is still
 bounded by the SSO rule below.

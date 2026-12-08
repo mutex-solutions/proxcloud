@@ -22,6 +22,8 @@ If the person is already part of your organization, skip the email round-trip: u
 
 To give someone a place in the organization itself, with an organization role and every project, use **Invite to organization** on the Members page: type their email address, pick a role, and click **Send invite**. They become a member only when they accept, signed in with that address, which their account must have verified. The invitation is valid for 7 days, and on a site without mail the dialog shows its link to copy, as above. The answer is the same whether or not someone already has an account with the address, and the person is not in the member list until they accept.
 
+Whoever may manage the organization's members also sees **Pending organization invitations** on the Members page: address, role and expiry of each, with **Copy link**, so the link can be copied again after the dialog is closed. An organization invitation cannot be revoked in this release: inviting the same address again replaces it, and the earlier link stops working.
+
 Giving a role other than member needs the right to manage roles, and nobody can give a role with more rights than their own. If the person who sent an invitation loses that right before it is accepted, accepting it fails: ask for a new invitation.
 
 ## Accepting an invitation
