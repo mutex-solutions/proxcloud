@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test"
+import { expect, test, type Page } from "@playwright/test"
 
 // What was left of the production acceptance on v0.8.0 for a first-time user: invitations that could be neither seen
 // nor taken back (D11), a key-only server nobody could reach, menu entries a site cannot serve, the security group
@@ -51,7 +51,10 @@ test("#592: inviting to the organization makes an invitation the person accepts,
   await page.getByRole("button", { name: "Send invite" }).click()
   await expect(page.getByTestId("org-invite-link")).toContainText("/join-organization?invite-token=")
   await page.getByRole("dialog").getByRole("button", { name: "Done" }).click()
-  await expect(page.getByRole("cell", { name: "someone@example.com", exact: true })).toHaveCount(0)
+  // Not a member: the address is in the pending organization invitations only.
+  const someone = { name: "someone@example.com", exact: true }
+  await expect(page.getByTestId("pending-org-invites").getByRole("cell", someone)).toBeVisible()
+  await expect(page.getByRole("cell", someone)).toHaveCount(1)
 
   await page.goto("/join-organization?invite-token=tok-org")
   await expect(page.getByText("Join organization")).toBeVisible()
@@ -66,6 +69,45 @@ test("#592: the start page lets the invited person decline, not only accept", as
   const row = page.locator("div.border", { hasText: "Partner Labs" }).last() // the row, not the card around it
   await row.getByRole("button", { name: "Decline" }).click()
   await expect(page.getByText("Invitation declined")).toBeVisible()
+})
+
+// How often the page has asked for the organization's pending invitations since it loaded.
+const ORG_INVITES = "^GET /organizations/[^/]+/invites$"
+const orgInviteReads = (page: Page) =>
+  page.evaluate((re) => ((globalThis as { __mockCalls?: string[] }).__mockCalls ?? []).filter((c) => new RegExp(re).test(c)).length, ORG_INVITES)
+
+test("#798: the link of a pending organization invitation can be copied again after the dialog is closed", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"])
+  await page.goto(`${SITE}/org/members`)
+  await page.getByRole("button", { name: "Invite to organization" }).click()
+  await page.getByRole("textbox", { name: "Email" }).fill("kate@example.com")
+  await page.getByRole("button", { name: "Send invite" }).click()
+  const link = (await page.getByTestId("org-invite-link").getByText(/\/join-organization\?invite-token=/).textContent()) ?? ""
+  expect(link).toContain("/join-organization?invite-token=tok-")
+  await page.getByRole("dialog").getByRole("button", { name: "Done" }).click()
+
+  const row = page.getByTestId("pending-org-invites").getByRole("row", { name: /kate@example.com/ })
+  await expect(row).toContainText("Member")
+  await row.getByRole("button", { name: "Copy link" }).click()
+  await expect(page.getByText("Invitation link copied")).toBeVisible()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(link)
+})
+
+test("#798: a member the list is refused to sees no organization invitations section and no error", async ({ page }) => {
+  await page.addInitScript((re) => {
+    ;(globalThis as { __mockLatency?: (call: string) => number | undefined }).__mockLatency = (call) => {
+      if (new RegExp(re).test(call)) throw new Error("list refused")
+      return undefined
+    }
+  }, ORG_INVITES)
+  await page.goto(`${SITE}/org/members`)
+  await expect(page.getByTestId("pending-invites").getByRole("cell", { name: "pending@example.com", exact: true })).toBeVisible()
+  await expect.poll(() => orgInviteReads(page)).toBe(1)
+  // A refused list is asked once: the client's default is one more try after a second.
+  await page.waitForTimeout(2500)
+  expect(await orgInviteReads(page)).toBe(1)
+  await expect(page.getByTestId("pending-org-invites")).toHaveCount(0)
+  await expect(page.getByText("list refused")).toHaveCount(0)
 })
 
 test("UX 1: the create form says a key-only server cannot be reached where there is no public network", async ({ page }) => {

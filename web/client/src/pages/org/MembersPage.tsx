@@ -36,6 +36,9 @@ type OrgRole = { id: string; name: string; builtIn: boolean }
 // gateway, not that it arrived.
 type PendingInvite = { id: string; email: string; expiresAt?: string; mailConfigured?: boolean; inviteUrl?: string }
 type PendingInvites = { mailConfigured: boolean; invites: PendingInvite[] }
+// GET /organizations/{id}/invites → the organization's pending invitations, for whoever may manage its members.
+// projectIds null: every project (an invitation made without a pick).
+type OrgInvite = PendingInvite & { role?: string; projectIds?: string[] | null }
 
 const NO_MAIL =
   "This site sends no email. Copy the invitation link and send it to your teammate yourself. They can also sign in with the invited address: the invitation is then waiting on their start page."
@@ -108,6 +111,14 @@ export default function MembersPage() {
     enabled: !!pid,
   })
 
+  // Pending invitations of the organization. Anyone without organization:manage_members gets 403: no section.
+  const orgPending = useQuery({
+    queryKey: ["org-invites", org?.id],
+    queryFn: () => apiFetch<OrgInvite[]>(`/organizations/${org?.id}/invites`),
+    enabled: !!org?.id,
+    retry: false,
+  })
+
   const [inviteOpen, setInviteOpen] = useState(false)
   const [email, setEmail] = useState("")
   // The invitation just made on a site without mail: the dialog stays open to hand over its link.
@@ -171,6 +182,7 @@ export default function MembersPage() {
         body: { email: addEmail.trim(), role: addRole },
       }),
     onSuccess: (inv) => {
+      void qc.invalidateQueries({ queryKey: ["org-invites", org?.id] })
       if (inv?.inviteUrl && !inv.mailConfigured) {
         setOrgCreated(inv)
         return
@@ -440,6 +452,48 @@ export default function MembersPage() {
           getRowId={(m) => m.sub}
         />
       )}
+
+      {/* Pending invitations of the organization: what "Invite to organization" made and nobody has accepted yet. */}
+      {orgPending.data ? (
+        <div className="mt-8" data-testid="pending-org-invites">
+          <div className="mb-3">
+            <h2 className="font-display text-lg font-semibold">Pending organization invitations</h2>
+            <p className="text-sm text-muted-foreground">
+              Invitations to the organization that are not accepted yet. An invitation expires 7 days after it is made.
+            </p>
+          </div>
+          {!orgPending.data.length ? (
+            <p className="border border-dashed p-6 text-center text-sm text-muted-foreground">No pending invitations.</p>
+          ) : (
+            <div className="overflow-hidden border bg-card">
+              <Table>
+                <TableHeader>
+                  <TableRow className="hover:bg-transparent">
+                    <TableHead>Email</TableHead>
+                    <TableHead>Role</TableHead>
+                    <TableHead>Expires</TableHead>
+                    <TableHead className="text-right">Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {orgPending.data.map((inv) => (
+                    <TableRow key={inv.id}>
+                      <TableCell className="text-sm">{inv.email}</TableCell>
+                      <TableCell className="text-sm">{roleLabel(inv.role ?? "")}</TableCell>
+                      <TableCell className="text-sm text-muted-foreground">{fmtDateTime(inv.expiresAt)}</TableCell>
+                      <TableCell>
+                        <div className="flex justify-end gap-2">
+                          {inv.inviteUrl ? <CopyLink url={inv.inviteUrl} /> : null}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </div>
+      ) : null}
 
       {/* Project members — membership of THIS project only. */}
       <div className="mt-8">
