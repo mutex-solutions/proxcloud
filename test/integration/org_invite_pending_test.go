@@ -128,4 +128,14 @@ func TestOrganizationPendingInvitationsAreListed(t *testing.T) {
 			t.Fatalf("other lists %+v, want lee alone", got)
 		}
 	})
+
+	// A new invitation replaces the earlier one of that address: the earlier link finds nothing, the address stays invited.
+	t.Run("inviting the same address again replaces the invitation and its link", func(t *testing.T) {
+		old := f.inviteToken("kate", o)
+		again := f.inviteTo("admin", o, "kate@example.invalid")
+		if got := f.pendingOrgInvites("owner", o); len(got) != 1 || got[0] != again || again.InviteURL == kate.InviteURL {
+			t.Fatalf("listed %+v, want the new invitation %+v alone", got, again)
+		}
+		f.want("kate", http.MethodPost, "/organization-invites/accept/"+old, "", http.StatusNotFound)
+	})
 }
