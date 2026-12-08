@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test"
+import { expect, test, type Page } from "@playwright/test"
 
 // What was left of the production acceptance on v0.8.0 for a first-time user: invitations that could be neither seen
 // nor taken back (D11), a key-only server nobody could reach, menu entries a site cannot serve, the security group
@@ -88,6 +88,30 @@ test("#592: the start page lets the invited person decline, not only accept", as
   const row = page.locator("div.border", { hasText: "Partner Labs" }).last() // the row, not the card around it
   await row.getByRole("button", { name: "Decline" }).click()
   await expect(page.getByText("Invitation declined")).toBeVisible()
+})
+
+// The mock API itself, asked as the page asks it: what a person who tries the Members page in mock mode gets.
+const mockOrgInvites = (page: Page, addresses: string[]) =>
+  page.evaluate(
+    async ([api, addresses]) => {
+      const { apiFetch } = await import(/* @vite-ignore */ api as string)
+      const made: string[] = []
+      for (const email of addresses) {
+        made.push((await apiFetch("/organizations/org-acme/member", { method: "POST", body: { email, role: "MEMBER" } })).inviteUrl)
+      }
+      const listed: { email: string; inviteUrl: string }[] = await apiFetch("/organizations/org-acme/invites")
+      return { made, listed: listed.map(({ email, inviteUrl }) => ({ email, inviteUrl })) }
+    },
+    ["/src/lib/api.ts", addresses] as const,
+  )
+
+test("#822: the mock replaces an organization invitation of the same address, as the API does", async ({ page }) => {
+  await page.goto(`${SITE}/org/members`)
+  await expect(page.getByTestId("pending-org-invites")).toContainText("No pending invitations.")
+  const { made, listed } = await mockOrgInvites(page, ["kate@example.com", " Kate@Example.com "])
+  // One address, whatever its case and the spaces around it: one row, with the link of the second invitation.
+  expect(made).toHaveLength(2)
+  expect(listed).toEqual([{ email: "kate@example.com", inviteUrl: made[1] }])
 })
 
 test("UX 1: the create form says a key-only server cannot be reached where there is no public network", async ({ page }) => {
