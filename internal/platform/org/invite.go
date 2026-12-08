@@ -215,6 +215,49 @@ func (h *Handler) invite(w http.ResponseWriter, r *http.Request, u *user.User, o
 	httpx.Raw(w, http.StatusAccepted, httpx.Response[map[string]any]{Data: &view})
 }
 
+// inviteManager is the organization of the list route when the caller holds
+// organization:manage_members there. Otherwise it writes the refusal: 400 for an organization the
+// caller is not in, as the other organization routes answer, else 403.
+func (h *Handler) inviteManager(w http.ResponseWriter, r *http.Request, u *user.User) (string, bool) {
+	orgID := chi.URLParam(r, "id")
+	if _, err := h.svc.GetOrganizationForUser(r.Context(), orgID, u.Sub); err != nil {
+		h.fail(w, err)
+		return "", false
+	}
+	if err := h.policy.RequirePermission(r.Context(), u.Sub, orgID, rbac.OrganizationManageMembers); err != nil {
+		h.fail(w, err)
+		return "", false
+	}
+	return orgID, true
+}
+
+// listInvites is GET /organizations/{id}/invites: the organization's pending invitations, each with
+// its link, since a mail that was sent has not always arrived. projectIds null: every project.
+func (h *Handler) listInvites(w http.ResponseWriter, r *http.Request) {
+	u, ok := h.principal(w, r)
+	if !ok {
+		return
+	}
+	orgID, ok := h.inviteManager(w, r, u)
+	if !ok {
+		return
+	}
+	invs := []Invite{}
+	if err := h.repo.invites.Find(r.Context(), pendingInvites(pgdoc.M{"organizationId": orgID}), &invs,
+		pgdoc.Sort(pgdoc.Asc("_id"))); err != nil {
+		h.fail(w, err)
+		return
+	}
+	mail := h.mailDelivers(r.Context())
+	out := make([]map[string]any, 0, len(invs))
+	for i := range invs {
+		inv := &invs[i]
+		out = append(out, map[string]any{"id": inv.ID, "email": inv.Email, "role": inv.Role, "projectIds": inv.ProjectIDs,
+			"invitedBy": inv.InvitedBy, "expiresAt": inv.ExpiresAt, "mailConfigured": mail, "inviteUrl": h.inviteURL(inv)})
+	}
+	httpx.List(w, out)
+}
+
 // inviteeView is an invitation as the invitee sees it.
 func (h *Handler) inviteeView(ctx context.Context, inv *Invite) map[string]any {
 	out := map[string]any{"token": inv.Token, "organizationId": inv.OrganizationID, "email": inv.Email,

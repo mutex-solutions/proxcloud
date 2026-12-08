@@ -58,6 +58,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Delete("/organizations/{id}/member/{sub}", h.removeMember)
 	r.Put("/organizations/{id}/member/{sub}/role", h.updateMemberRole)
 	r.Get("/organizations/{id}/members", h.getMembers)
+	r.Get("/organizations/{id}/invites", h.listInvites)
 	r.Get("/organization-invites/mine", h.myInvites)
 	r.Get("/organization-invites/{token}", h.getInvite)
 	r.Post("/organization-invites/accept/{token}", h.acceptInvite)
