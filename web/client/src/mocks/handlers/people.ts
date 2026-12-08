@@ -21,11 +21,13 @@ let orgInvites: OrgInvite[] = []
 on("POST /organizations/:orgId/member", ({ opts }) => {
   const body = opts.body as { email?: string; role?: string; projectIds?: string[] }
   const id = db.nextId("orginv")
+  // Stands for the form the API stores an address in (equal for ASCII); the same address again replaces its invitation.
   const inv = {
-    id, email: body.email ?? "", role: body.role ?? "MEMBER", projectIds: body.projectIds ?? null,
+    id, email: (body.email ?? "").trim().toLowerCase(), role: body.role ?? "MEMBER", projectIds: body.projectIds ?? null,
     expiresAt: new Date(Date.now() + 7 * 86400_000).toISOString(),
     mailConfigured: false, inviteUrl: `${window.location.origin}/join-organization?invite-token=tok-${id}`,
   }
+  orgInvites = orgInvites.filter((x) => x.email !== inv.email)
   orgInvites.push(inv)
   const { projectIds: _, ...answer } = inv
   return { data: answer }

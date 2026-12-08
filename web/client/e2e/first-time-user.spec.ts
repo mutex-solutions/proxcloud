@@ -114,6 +114,30 @@ test("#798: a member the list is refused to sees no organization invitations sec
   await expect(page.getByText("list refused")).toHaveCount(0)
 })
 
+// The mock API itself, asked as the page asks it: what a person who tries the Members page in mock mode gets.
+const mockOrgInvites = (page: Page, addresses: string[]) =>
+  page.evaluate(
+    async ([api, addresses]) => {
+      const { apiFetch } = await import(/* @vite-ignore */ api as string)
+      const made: string[] = []
+      for (const email of addresses) {
+        made.push((await apiFetch("/organizations/org-acme/member", { method: "POST", body: { email, role: "MEMBER" } })).inviteUrl)
+      }
+      const listed: { email: string; inviteUrl: string }[] = await apiFetch("/organizations/org-acme/invites")
+      return { made, listed: listed.map(({ email, inviteUrl }) => ({ email, inviteUrl })) }
+    },
+    ["/src/lib/api.ts", addresses] as const,
+  )
+
+test("#822: the mock replaces an organization invitation of the same address, as the API does", async ({ page }) => {
+  await page.goto(`${SITE}/org/members`)
+  await expect(page.getByTestId("pending-org-invites")).toContainText("No pending invitations.")
+  const { made, listed } = await mockOrgInvites(page, ["kate@example.com", " Kate@Example.com "])
+  // One address, whatever its case and the spaces around it: one row, with the link of the second invitation.
+  expect(made).toHaveLength(2)
+  expect(listed).toEqual([{ email: "kate@example.com", inviteUrl: made[1] }])
+})
+
 test("UX 1: the create form says a key-only server cannot be reached where there is no public network", async ({ page }) => {
   await page.goto(`${BARE}/servers/new`)
   const note = page.getByTestId("no-public-network")
