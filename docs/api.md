@@ -357,6 +357,16 @@ volume is under way, or the project's disks cannot be listed after the delete.
 `?deleteVolumes=true` destroys the data volumes with the server. If a volume
 cannot be kept the server is not deleted.
 
+**Reading one resource.** `GET /api/v1/project/{id}/cloud/{resourceId}` (the MCP tool
+`get_cloud_resource`) refreshes four types from their provider before it answers: a server
+(Proxmox), a bucket, a Kubernetes cluster and a managed database (`DATABASE_CLUSTER`). For
+these the answer has what the provider has now: for a database its status, endpoint and
+settings, as a list of the project's databases answers them. The refresh is best effort: when
+the provider cannot be read, the answer is the cached row, with `200`. A Kubernetes cluster or
+a database that is gone from its cluster is archived by that read and answers `404`
+(`Resource not found`), once its row is two minutes old. Every other type answers the cached
+row. A resource of another project answers `404` before any provider is asked.
+
 **Deleting a resource of one type (`?type=`).**
 `DELETE /api/v1/project/{id}/cloud/{resourceId}` deletes whatever resource the id
 names. With the optional query parameter `type` (a resource type, such as `SERVER`

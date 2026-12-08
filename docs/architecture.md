@@ -478,7 +478,8 @@ flowchart LR
   `KUBERNETES_CLUSTER` / `DATABASE_CLUSTER` (ArgoCD) and `SANDBOX` / `SANDBOX_SNAPSHOT` (the sandbox cluster).
 - **`syncjob`** — every 15 minutes walks every `ENABLED` project and, per attached
   provider and enabled service, reconciles the cache. Write paths update the cache
-  directly, and a GET of a server or a Kubernetes cluster does a best-effort live refresh.
+  directly, and a GET of a server, a bucket, a Kubernetes cluster or a managed database does a
+  best-effort live refresh.
 - **`client`** — the Ceph RGW (S3 and Admin Ops) client, built with
   `client.NewCephS3`; with `cephcred` it holds the per-project RGW user and keys.
 - **`metrics` / `metricsjob`** — opt-in traffic ingestion from a

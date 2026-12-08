@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -38,6 +39,9 @@ type dbKube struct {
 	// onList runs once, when the next list has taken its answer and before it gives it: what happens while a refresh
 	// is under way. onApply runs once, right after the next Application is applied: what happens inside a create.
 	onList, onApply func()
+	ip              string // the address of every load balancer Service; "" = none has one yet
+	down            bool   // the cluster cannot be read
+	asked           int    // lists of the Applications since the last change
 }
 
 func (k *dbKube) EnsureNamespace(context.Context, string, map[string]string, map[string]string) error {
@@ -60,6 +64,11 @@ func (k *dbKube) ApplyApplication(_ context.Context, app map[string]any) error {
 }
 func (k *dbKube) ListApplications(_ context.Context, _, selector string) ([]map[string]any, error) {
 	k.mu.Lock()
+	k.asked++
+	if k.down {
+		k.mu.Unlock()
+		return nil, errors.New("the database cluster does not answer")
+	}
 	var out []map[string]any
 	for _, app := range k.apps {
 		labels := app["metadata"].(map[string]any)["labels"].(map[string]any)
@@ -76,10 +85,28 @@ func (k *dbKube) ListApplications(_ context.Context, _, selector string) ([]map[
 	return out, nil
 }
 func (k *dbKube) GetService(context.Context, string, string) (map[string]any, error) {
-	return nil, nil
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.ip == "" {
+		return nil, nil
+	}
+	return map[string]any{"status": map[string]any{"loadBalancer": map[string]any{"ingress": []any{map[string]any{"ip": k.ip}}}}}, nil
 }
 func (k *dbKube) ListPods(context.Context, string, string) ([]map[string]any, error) {
 	return nil, nil
+}
+
+// change edits the cluster as its operators and ArgoCD would, behind the portal's back, and forgets what was asked.
+func (k *dbKube) change(f func()) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	f()
+	k.asked = 0
+}
+func (k *dbKube) askedNow() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.asked
 }
 
 // dbResource is a database as the routes answer it.
@@ -92,7 +119,7 @@ type dbResource struct {
 }
 
 // dbRig is project p1 with the named database services attached, each on a fake cluster of its own, behind the
-// project routes. call makes a request as the project's owner.
+// project routes. call makes a request as the project's owner, who owns project p2 on the same services too.
 func dbRig(t *testing.T, services ...string) (call func(method, path, body string) (int, string), kubes map[string]*dbKube, rows *cloud.Repo) {
 	t.Helper()
 	db := freshPG(t)
@@ -121,10 +148,12 @@ func dbRig(t *testing.T, services ...string) (call func(method, path, body strin
 		"users":                {"sub": owner, "email": "o@example.org"},
 		"organization":         {"_id": "o1", "name": "o", "billingProfileId": "bp1"},
 		"organization_members": {"organizationId": "o1", "sub": owner, "roles": []string{"OWNER"}},
-		"project": {"_id": "p1", "name": "p", "status": project.StatusEnabled, "organizationId": "o1",
-			"memberships": []pgdoc.M{{"sub": owner, "role": project.RoleOwner}}, "services": attached},
 	} {
 		mustInsert(t, db, coll, d)
+	}
+	for _, id := range []string{"p1", "p2"} {
+		mustInsert(t, db, "project", pgdoc.M{"_id": id, "name": id, "status": project.StatusEnabled, "organizationId": "o1",
+			"memberships": []pgdoc.M{{"sub": owner, "role": project.RoleOwner}}, "services": attached})
 	}
 	call = func(method, path, body string) (int, string) {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
