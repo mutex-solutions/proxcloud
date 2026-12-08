@@ -79,10 +79,10 @@ published artifacts of `v0.14.3` itself.
   the portal's identity pod reads only inside `sb-*` and `fn-*` namespaces. Chart 0.2.3 adds a Role
   `proxcloud-sandbox-prepull` in `sandbox-system` with one rule, `list` on `pods` (no `get`, no `watch`, no write, no
   Secret, no other namespace), bound to that identity. Placement `separate` and a site the installer set up hold the
-  read in their cluster-wide rules and were not affected. After the upgrade to a release whose BOM pins the chart an
-  operator does nothing: with `imageAdoption` `on` the templates `base` and `code-interpreter-v1` follow the new images
-  at the job's next run, within five minutes of the apply. The chart is not pinned by this change: it is tagged and
-  published first.
+  read in their cluster-wide rules and were not affected. After upgrading to a BOM that pins chart 0.2.3, with the
+  scheduler enabled and `imageAdoption` set to `on`, the job can read the prepull pods again. It checks for new
+  images for `base` and `code-interpreter-v1` every five minutes; that is not a deadline for pulls or adoption.
+  The chart was published separately; #792 pins it in the BOM.
 
 - **Image adoption on a platform with placement `shared` now reaches the platform: the BOM pins sandbox chart 0.2.3**
   (#792, #788, `deploy/platform/platform-bom.yaml`). Component `sandbox` goes from `proxcloud-sandbox` 0.2.2 to 0.2.3, by
