@@ -79,11 +79,15 @@ const orgInviteReads = (page: Page) =>
 test("#798: the link of a pending organization invitation can be copied again after the dialog is closed", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"])
   await page.goto(`${SITE}/org/members`)
+  await expect(page.getByTestId("pending-org-invites")).toContainText("No pending invitations.")
+  expect(await orgInviteReads(page)).toBe(1)
   await page.getByRole("button", { name: "Invite to organization" }).click()
   await page.getByRole("textbox", { name: "Email" }).fill("kate@example.com")
   await page.getByRole("button", { name: "Send invite" }).click()
   const link = (await page.getByTestId("org-invite-link").getByText(/\/join-organization\?invite-token=/).textContent()) ?? ""
   expect(link).toContain("/join-organization?invite-token=tok-")
+  // The list is read again once the invitation is made, not only when the page opens.
+  await expect.poll(() => orgInviteReads(page)).toBe(2)
   await page.getByRole("dialog").getByRole("button", { name: "Done" }).click()
 
   const row = page.getByTestId("pending-org-invites").getByRole("row", { name: /kate@example.com/ })
