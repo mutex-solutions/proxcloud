@@ -2,6 +2,7 @@ package kamaji
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -85,8 +86,8 @@ func lbGoldenValues(def bool) string {
 	return "loadBalancer: " + string(b) + "\n" // JSON is YAML
 }
 
-// elideGatewayAPIFiles puts a digest line in place of each pinned upstream Gateway API file the chart embeds verbatim
-// (1.2 MB, reviewed as files of their own), so a golden keeps the template's own bytes and still moves when a file does.
+// elideGatewayAPIFiles puts a digest marker in place of each encoded upstream Gateway API file.
+// Goldens keep the carrier shape and content hashes without inlining the large schema payloads.
 func elideGatewayAPIFiles(t *testing.T, out string) string {
 	t.Helper()
 	files, err := filepath.Glob("../../../deploy/charts/proxmox-kamaji-cluster/files/gateway-api/v1.6.3/*.yaml")
@@ -98,9 +99,9 @@ func elideGatewayAPIFiles(t *testing.T, out string) string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// What `indent 4` and the trimming `{{- end }}` of templates/gateway-api.yaml make of the file.
-		body := strings.TrimRight("    "+strings.ReplaceAll(string(b), "\n", "\n    "), " \n")
-		out = strings.ReplaceAll(out, body, fmt.Sprintf("    # %s sha256:%x", filepath.Base(f), sha256.Sum256(b)))
+		body := base64.StdEncoding.EncodeToString(b)
+		out = strings.ReplaceAll(out, `  gateway-api.yaml: "`+body+`"`,
+			fmt.Sprintf(`  gateway-api.yaml: "<%s sha256:%x>"`, filepath.Base(f), sha256.Sum256(b)))
 	}
 	return out
 }
