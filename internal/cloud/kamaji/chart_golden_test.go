@@ -94,14 +94,23 @@ func elideGatewayAPIFiles(t *testing.T, out string) string {
 	if err != nil || len(files) == 0 {
 		t.Fatalf("gateway-api files: %v", err)
 	}
+	markers := make(map[string]bool, len(files))
 	for _, f := range files {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
 		}
 		body := base64.StdEncoding.EncodeToString(b)
-		out = strings.ReplaceAll(out, `  gateway-api.yaml: "`+body+`"`,
-			fmt.Sprintf(`  gateway-api.yaml: "<%s sha256:%x>"`, filepath.Base(f), sha256.Sum256(b)))
+		marker := fmt.Sprintf(`  gateway-api.yaml: "<%s sha256:%x>"`, filepath.Base(f), sha256.Sum256(b))
+		markers[marker] = true
+		out = strings.ReplaceAll(out, `  gateway-api.yaml: "`+body+`"`, marker)
+	}
+	// Fail before comparison or -update if Helm changes the payload line's formatting.
+	for line := range strings.SplitSeq(out, "\n") {
+		key, _, ok := strings.Cut(strings.TrimSpace(line), ":")
+		if ok && strings.Trim(strings.TrimSpace(key), `"'`) == "gateway-api.yaml" && !markers[line] {
+			t.Fatal("unelided Gateway API payload; do not regenerate goldens with inline schema data")
+		}
 	}
 	return out
 }
