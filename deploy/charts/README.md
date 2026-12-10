@@ -144,6 +144,13 @@ Five charts live here:
   whose render is then what 0.1.19 gave. Published; the platform BOM pins it for new tenant clusters
   (`tenantCharts.kubernetes`, which also builds `pc-sandbox`).
 
+  0.1.21 syncs the eleven Gateway API schema carrier Secrets (rendered only with NGINX Gateway Fabric) with
+  server-side apply, `Prune=false,ServerSideApply=true` on those Secrets alone, and stores the schema in `data`
+  instead of `stringData` (#824; [managed-k8s-gateway-api.md](../../docs/managed-k8s-gateway-api.md)). The HTTPRoute
+  schema is larger than the 256 KiB a client-side apply can record in its annotation, so a tenant cluster with the
+  controller on stayed OutOfSync. The decoded schema bytes are unchanged; a cluster without Gateway Fabric renders
+  what 0.1.20 gave. Not published yet and not pinned by the platform BOM.
+
 ## Publishing
 
 `.github/workflows/helm.yml` gives each chart its own tag-driven release, because their
@@ -166,8 +173,9 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
-the matching tag. The current source versions are database `0.5.2`, Kubernetes `0.1.20`, platform
-`0.1.4` and sandbox `0.2.2`. All four are published and pinned by the platform BOM (sandbox: see above;
+the matching tag. The current source versions are database `0.5.2`, Kubernetes `0.1.21`, platform
+`0.1.4` and sandbox `0.2.2`. Kubernetes `0.1.21` is not published yet; the other three, and Kubernetes `0.1.20`,
+are published and pinned by the platform BOM (sandbox: see above;
 database `0.5.2`: no disruption budget for a PostgreSQL of one instance;
 Kubernetes `0.1.20` for new tenant clusters and `pc-sandbox`: where Cilium's operator and MetalLB's controller may
 run, on top of the load balancer controller's watch of `0.1.19`, and `0.1.19` for the platform cluster, on top of
