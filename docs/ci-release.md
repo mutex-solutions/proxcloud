@@ -859,7 +859,9 @@ be tagged until the next release commit dropped `-dev`: the release commit of `v
 BOMs). The pull request after the `v0.14.2` tag set the branch to `0.14.3-dev` and added
 `deploy/platform/previous/0.14.2.yaml`, so the branch could not be tagged until the next release commit dropped
 `-dev`: the release commit of `v0.14.3` sets the release to `0.14.3` (checked on 2026-12-07 on that commit:
-`--release` prints `all pins match`, on the BOM and on the thirty-five previous BOMs). The
+`--release` prints `all pins match`, on the BOM and on the thirty-five previous BOMs). The pull request after the
+`v0.14.3` tag set the branch to `0.14.4-dev` and added `deploy/platform/previous/0.14.3.yaml`, so the branch cannot be
+tagged until the next release commit drops `-dev`. The
 gate does not
 compare the BOM's release with the tag
 (below): a commit whose BOM has no `-dev` passes this part for any tag.
@@ -1580,7 +1582,12 @@ move to `0.14.3` / `v0.14.3`; the installer's k3s and Kubernetes pins stay at 1.
 when its release commit was prepared: before the tag, `test.yml` is started by hand on the branch while that commit
 is its head (every job, and every real-guest test of the `go-guest` shards 20 times) and a short lab round runs on
 CI's images of that commit (the portal upgrade from `v0.14.2` and the platform run from `0.14.2`), and the tag is pushed only if both
-pass.
+pass. Two pull requests came after the release commit: #825 (docs only) and #830 (the mcp-gateway template source,
+unzipper 0.12.5; the pinned image is still that of `v0.14.2`). The tag is on `a75c7b6a`, the head of `release/v0.14`
+after them: the hand run of `test.yml` on that commit (48526713848) succeeded on its first attempt, and the `docker`
+(48569447815) and `helm` (48569447748) runs of the tag succeeded on the first attempt. The GitHub Release is the
+latest (read on 2026-12-10): `v0.14.3` is the newest stable release. The pull request after it added
+`deploy/platform/previous/0.14.3.yaml` and set the BOM of the branch to `0.14.4-dev`, with the pins of the release.
 
 Not verified on a lab: anything on the published images of `v0.9.0` or `v0.9.1`, the move
 of a platform from a candidate's BOM to that of `0.9.0`, and any move to that of `0.9.1`.
@@ -1659,7 +1666,7 @@ that no later build carries, so its platform is refused after an upgrade
 been removed yet; when one is, the platforms of that release are refused again,
 so it needs a release note.
 
-The previous BOMs are `0.8.0`, `0.8.1`, `0.8.2`, `0.9.0-rc.1`, `0.9.0-rc.2`, `0.9.0`, `0.9.1`, `0.10.0-rc.1`, `0.10.0`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.1`, `0.10.2-rc.1`, `0.10.2`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.0`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.11.1`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.12.0`, `0.13.0-rc.1`, `0.13.0-rc.2`, `0.13.0`, `0.14.0-rc.1`, `0.14.0`, `0.14.1-rc.1`, `0.14.1` and `0.14.2`. `0.8.0` was added by hand from its tag
+The previous BOMs are `0.8.0`, `0.8.1`, `0.8.2`, `0.9.0-rc.1`, `0.9.0-rc.2`, `0.9.0`, `0.9.1`, `0.10.0-rc.1`, `0.10.0`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.1`, `0.10.2-rc.1`, `0.10.2`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.0`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.11.1`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.12.0`, `0.13.0-rc.1`, `0.13.0-rc.2`, `0.13.0`, `0.14.0-rc.1`, `0.14.0`, `0.14.1-rc.1`, `0.14.1`, `0.14.2` and `0.14.3`. `0.8.0` was added by hand from its tag
 (sha256 `8eb874987d3bbaf55f309295ee241ec320c0cf9e0805b3bd1812ef908b6600c6`, the
 value a platform installed by v0.8.0 records). `0.8.1` is the first one the
 procedure above added (sha256
@@ -2122,9 +2129,28 @@ placements, as on `0.14.1` (`TestSandboxIsOffered`), and it, `0.14.1`,
 are the eight kept BOMs under which `spec.sandbox.functions` is taken (placement
 `shared`; `TestFunctionsNeedTheChartThisBuildPins`).
 
+`0.14.3` has the pins of `0.14.2` but for the sandbox chart, 0.2.3 in place of
+0.2.2 (sha256 `70979d664fb9ce8120365220c2048fcc2e77b354fb547d76d2a35efc65119f6e`).
+The two files differ in the `release` line and the sandbox chart (its version,
+digest, `upgradeFrom` and comment) alone. It was copied from the tag `v0.14.3`
+(`a75c7b6a`, on `release/v0.14`), after the tag existed:
+`git show v0.14.3:deploy/platform/platform-bom.yaml | sha256sum` gives that
+hash. Its goldens equal the current goldens at the tag, file for file (`cmp`),
+and differ from the 0.14.2 ones in the release alone: its label and, in the
+seed golden, the one description that names it. They are the render of an
+installation without sandboxes, as those are, so no sandbox chart is in them.
+`bom_verify.py --release` printed `all pins match` on it on 2026-12-10, as on the
+thirty-five previous BOMs before it. It sorts before `0.8.0` too. A platform
+installed by `v0.14.3` or moved to its BOM records it, so a later build needs this
+file to go on with that platform. `spec.sandbox` is taken on it in both
+placements, as on `0.14.2` (`TestSandboxIsOffered`), and it, `0.14.2`, `0.14.1`,
+`0.14.1-rc.1`, `0.14.0`, `0.14.0-rc.1`, `0.13.0`, `0.13.0-rc.2` and `0.13.0-rc.1`
+are the nine kept BOMs under which `spec.sandbox.functions` is taken (placement
+`shared`; `TestFunctionsNeedTheChartThisBuildPins`).
+
 Not verified: an apply on a platform that `v0.8.1` or `v0.8.2`
 installed, an install by `v0.8.1` or `v0.8.2`, and an apply on a platform that
-is on the BOM `0.9.0-rc.1`, `0.9.0-rc.2`, `0.9.0`, `0.9.1`, `0.10.0-rc.1`, `0.10.0`, `0.10.1-rc.2`, `0.10.1`, `0.10.2-rc.1`, `0.10.2`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.0`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.11.1`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.12.0`, `0.13.0-rc.1`, `0.13.0-rc.2`, `0.13.0`, `0.14.0-rc.1`, `0.14.0`, `0.14.1-rc.1`, `0.14.1` or `0.14.2`, installed by that build or moved to it, and a whole move to `0.10.1-rc.1` (its drill on one lab, 2026-11-20, did part "seed" and stopped in part "platform").
+is on the BOM `0.9.0-rc.1`, `0.9.0-rc.2`, `0.9.0`, `0.9.1`, `0.10.0-rc.1`, `0.10.0`, `0.10.1-rc.2`, `0.10.1`, `0.10.2-rc.1`, `0.10.2`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.0`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.11.1`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.12.0`, `0.13.0-rc.1`, `0.13.0-rc.2`, `0.13.0`, `0.14.0-rc.1`, `0.14.0`, `0.14.1-rc.1`, `0.14.1`, `0.14.2` or `0.14.3`, installed by that build or moved to it, and a whole move to `0.10.1-rc.1` (its drill on one lab, 2026-11-20, did part "seed" and stopped in part "platform").
 One apply with a
 previous BOM was run on a lab (2026-11-18, a platform installed by the released
 `v0.8.0`, on the build `dev-751a190` of `main`): it succeeded and `status.bom`
@@ -2266,6 +2292,16 @@ What a release must do when it changes a pin, before its tag:
 5. Read the plan the release gives a platform of each earlier release: on a
    build of the release commit, `GET …/plan` of such an installation, or
    `PlanFor` in a test.
+
+The pairs of the BOM on `release/v0.14` after the release `v0.14.3` (the thirty-five below and 0.14.3 to it). The
+branch has the pins of the release `v0.14.3`, so the pair from 0.14.3 differs in the release line alone: `Classify`
+gives one change, the release, record only, with no `workload/sandbox` row, no `/tenantCharts.kubernetes` row, no seed
+part and no machine replaced, whether or not a run built sandboxes. The thirty-five older pairs are the ones the
+release had, below: from 0.14.2, 0.14.1 and 0.14.1-rc.1 the release and, where a run built sandboxes,
+`workload/sandbox` 0.2.2 to 0.2.3. `TestUpgradeRollsNoMachine` compares twenty-seven of the thirty-six and passes, none
+of them at step 0 of a roll, and `TestPreviousBOMsMoveAsTheirPinsDiffer` and `TestPreviousBOMsMoveCertManager` hold
+each pair to its answer (2026-12-10). A development BOM carries nothing, and on the branch the release gate refuses
+`-dev` alone.
 
 The pairs of the BOM of the release `v0.14.3`, on `release/v0.14` (the thirty-four below and 0.14.2 to it). It has
 the pins of `v0.14.2` but for the sandbox chart, 0.2.3 in place of 0.2.2 (`upgradeFrom` 0.1.0, 0.2.1 and 0.2.2). From
