@@ -94,7 +94,7 @@ Five charts live here:
   shared mode. Bare defaults do not render (`proxy.address`, `proxy.domain`); `examples/values-{shared,separate}.yaml`
   do. `internal/cloud/sandbox/chart_test.go` pins both renders and keeps what it shares with `deploy/sandbox-cluster`
   equal; `test/policy` runs its policies through the API server's CEL. The platform BOM pinned 0.1.0 up to 0.12.0,
-  0.2.1 in 0.13.0-rc.1, and pins 0.2.2 from 0.13.0.
+  0.2.1 in 0.13.0-rc.1, 0.2.2 from 0.13.0 to 0.14.2 and 0.2.3 in 0.14.3; the BOM of `main` pins 0.2.4.
 
   0.2.0 adds what serverless functions need on that cluster, behind `functions.enabled` (default `false`):
   ClusterRole `proxcloud-function-namespace` (Deployments, their scale, Secrets write-only, pod lists, logs, the
@@ -133,7 +133,10 @@ Five charts live here:
   changed, so the move from 0.2.2 restarts nothing; the render of mode separate, whose cluster-wide rules hold the pod
   read, is that of 0.2.2 (`TestSandboxChartPrepullRead`, `TestAdoptionOnASharedCluster`). Published
   (`proxcloud-sandbox-v0.2.3`, tagged on `release/v0.14`) and pinned by the platform BOM of 0.14.3, with
-  `upgradeFrom: ["0.1.0", "0.2.1", "0.2.2"]`.
+  `upgradeFrom: ["0.1.0", "0.2.1", "0.2.2"]`: from 0.2.2, the pin of every release from 0.13.0 to 0.14.2, the move adds
+  those two objects in mode shared and changes nothing in mode separate
+  (the two charts as published, `TestSandboxChartMoveFromTheReleaseAddsOnlyThePrepullRead` on `release/v0.14`); from 0.1.0 and 0.2.1 it
+  also replaces sandbox-proxy, as the move to 0.2.2 did.
 
   0.2.4 changes the runtime image and nothing else: the build of `main` `e039f984`, by digest
   (`dev-e039f98@sha256:dc04231a…`), the first chart pin whose `sandbox-init` kills a command at its exec timeout (#674;
@@ -194,7 +197,7 @@ own cadence). All five go to `oci://ghcr.io/mutex-solutions/charts`.
 | `proxcloud-platform` | `proxcloud-platform-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
 | `proxcloud-sandbox` | `proxcloud-sandbox-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
 
-The app chart/BOM selects the stable release `v0.14.2` (after the first stable
+The app chart/BOM selects the stable release `v0.14.3` (after the first stable
 `v0.4.0`); its tag publishes the app chart and images. Local
 rendering and a source pin are not proof that pull URLs exist. Use the
 source-build path until the required release images and chart are verified
@@ -212,7 +215,7 @@ the node deletion timeout of `0.1.16`, the version and the delete-first rollout 
 `0.1.15`, and the node groups' MachineHealthCheck, the VLAN tag and the control plane count of the platform
 cluster of `0.1.14`; platform `0.1.4`: `delete` on MachineDeployments for the provider's service account (a removed
 node group), on top of `delete` on Machines and read access to MachineHealthChecks of `0.1.3`);
-they are independent of the app's `0.14.2`. A published version is never replaced: a
+they are independent of the app's `0.14.3`. A published version is never replaced: a
 tag whose version is published with the same content is skipped, one whose version is
 published with other content fails its job. These are release operations, not commands
 to run during normal setup.

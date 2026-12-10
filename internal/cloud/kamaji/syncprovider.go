@@ -25,6 +25,11 @@ func (s *Service) SyncProvider(region, projectID string) *ClusterSyncProvider {
 func (p *ClusterSyncProvider) Type() string      { return cloud.TypeKubernetesCluster }
 func (p *ClusterSyncProvider) ProjectID() string { return p.projectID }
 
+// VanishGrace: the management cluster is listed before the rows are read, so a cluster created in between has its
+// row and is not in the list. Such a row is not archived while it is younger than the grace, and a row archived less
+// than the grace ago is not written again for being still listed. The figure is pve's providers'.
+func (p *ClusterSyncProvider) VanishGrace() time.Duration { return 2 * time.Minute }
+
 func (p *ClusterSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, error) {
 	s := p.svc
 	// Ownership marker in the selector: pre-proxcloud clusters on the same management cluster

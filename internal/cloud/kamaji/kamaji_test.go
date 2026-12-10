@@ -1195,6 +1195,14 @@ func TestSetChartVersionAndPins(t *testing.T) {
 	}
 }
 
+// The figure is in the API reference, the guides and a tool description (what the grace does to the rows:
+// TestClusterRowGraceIsTwoMinutes, test/integration).
+func TestSyncProviderVanishGrace(t *testing.T) {
+	if (&ClusterSyncProvider{}).VanishGrace() != 2*time.Minute {
+		t.Fatal("the KUBERNETES_CLUSTER reconcile must have the two-minute vanish grace")
+	}
+}
+
 func TestSyncProviderList(t *testing.T) {
 	api := newFakeAPI()
 	cfg := testCfg()

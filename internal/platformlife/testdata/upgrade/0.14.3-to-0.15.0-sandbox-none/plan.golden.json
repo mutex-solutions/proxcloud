@@ -1,0 +1,29 @@
+{
+  "from": {
+    "release": "0.14.3",
+    "sha256": "70979d664fb9ce8120365220c2048fcc2e77b354fb547d76d2a35efc65119f6e"
+  },
+  "to": {
+    "release": "0.15.0",
+    "sha256": ""
+  },
+  "allowed": true,
+  "confirm": "upgrade lab to 0.15.0",
+  "changes": [
+    {
+      "name": "release",
+      "from": "0.14.3",
+      "to": "0.15.0",
+      "class": "record only",
+      "impact": "Nothing is synced for it: the platform's record and the labels of its objects name the new release."
+    },
+    {
+      "name": "tenantCharts.kubernetes",
+      "from": "ghcr.io/mutex-solutions/charts/proxmox-kamaji-cluster:0.1.20@sha256:a7e187f8504e88e321a43cd9a96172050e58d0c267f5b49b95963f51006caf32",
+      "to": "ghcr.io/mutex-solutions/charts/proxmox-kamaji-cluster:0.1.21@sha256:0ff5d7e9efc2b84b5949d84397d2f8f75d5724ba561279532e3b7c77d550ebac",
+      "class": "record only",
+      "impact": "The run writes the chart on the provider: new tenants get it. An existing tenant keeps its chart until its own chart upgrade."
+    }
+  ],
+  "blocking": []
+}

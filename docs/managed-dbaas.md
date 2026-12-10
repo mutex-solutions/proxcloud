@@ -202,7 +202,19 @@ sequenceDiagram
   looks a database up by its name.
 - **Sync** — `syncjob.syncDbaasService` (every 15 minutes, gated on the `database` toggle)
   reconciles the project's `DATABASE_CLUSTER` rows from Applications labeled with the project
-  id, plus the LB Service address.
+  id, plus the LB Service address. A list of the project's databases and a read of one database
+  (`GET /project/{id}/cloud/{resourceId}`) run the same reconcile first, the read for the
+  database's own service only, so both answer the status, the endpoint and the settings the
+  cluster has now. It is best effort: when the database cluster cannot be read, the cached row is
+  the answer, and the API log has the warning `dbaas: live database list refresh` (a provider
+  whose configuration or kubeconfig does not load is skipped without that line). A row whose
+  database the cluster's list does not hold is archived, and a read of that database answers
+  `404`, once the row is two minutes old. The two minutes are there because the list is read
+  before the rows: a database created in between would lose the row, and the id, its create
+  answered. A database removed from the cluster by other means therefore stays listed while its
+  row is younger than two minutes, and one whose row was archived and that is on the cluster
+  again (put back by hand, for example) is listed again, under a new id, only at the first
+  refresh two minutes after the archive.
 - **Actions** — `GET_CONNECTION_INFO` (secret + LB read on demand, never stored),
   `RESIZE {cpu,memoryGiB}`, `RESIZE_STORAGE {storageGiB}` (grow-only), `SCALE_REPLICAS`,
   `UPGRADE {version}` (catalog-gated, upward-only vs live values; off for valkey),

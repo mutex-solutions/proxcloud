@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 )
@@ -16,6 +17,7 @@ type DatabaseSyncProvider struct {
 	svc       *Service
 	region    string
 	projectID string
+	unread    map[string]bool // databases whose writer Service the last List could not read
 }
 
 // SyncProvider builds the read-sync provider for one project (syncjob leg).
@@ -26,8 +28,20 @@ func (s *Service) SyncProvider(region, projectID string) *DatabaseSyncProvider {
 func (p *DatabaseSyncProvider) Type() string      { return cloud.TypeDatabaseCluster }
 func (p *DatabaseSyncProvider) ProjectID() string { return p.projectID }
 
+// VanishGrace: the cluster is listed before the rows are read, so a database created in between has its row and is
+// not in the list. Such a row is not archived while it is younger than the grace, and a row archived less than the
+// grace ago is not written again for being still listed. The figure is pve's providers'.
+func (p *DatabaseSyncProvider) VanishGrace() time.Duration { return 2 * time.Minute }
+
+// KeepUnread keeps the row of a database whose writer Service the list could not read: the database is there, what it
+// answers now is not known, so the row stays as it is.
+func (p *DatabaseSyncProvider) KeepUnread(cached *cloud.CloudResource) (keep, changed bool) {
+	return p.unread[cached.ExternalID], false
+}
+
 func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, error) {
 	s := p.svc
+	p.unread = map[string]bool{}
 	// Ownership marker in the selector: anything unlabelled on the DB cluster never enters the
 	// cache, so it never surfaces in the UI or billing.
 	apps, err := s.api.ListApplications(ctx, s.cfg.ArgoNamespace,
@@ -51,9 +65,12 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 		}
 		// Best-effort enrichment: a half-provisioned database still syncs (endpoint stays "").
 		engine := digStr(app, "spec", "source", "helm", "valuesObject", "engine")
+		// A failed read of one database's writer Service leaves that database out (its row is kept, KeepUnread): the
+		// others are still refreshed, and an endpoint of "" is not written over the one the row has.
 		host, err := s.lbHost(ctx, ns, LBServiceNameFor(engine, id))
 		if err != nil {
-			return nil, err
+			p.unread[id] = true
+			continue
 		}
 		values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
 		readerHost := ""

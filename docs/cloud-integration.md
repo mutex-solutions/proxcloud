@@ -27,13 +27,19 @@ cache. Three paths keep the cache honest:
   pool on the cluster and makes the cache match it. A change made directly in
   Proxmox appears after the next sync.
 - **Live refresh** — a server GET does a best-effort refresh of that one row
-  (`pveRefreshServerRow` in `cloud_writes.go`). A GET of a Kubernetes cluster runs
+  (`pveRefreshServerRow` in `cloud_writes_pve.go`), and a bucket GET of its size and
+  object count (`refreshBucketCache`). A GET of a Kubernetes cluster runs
   the read-through of the cluster list (`refreshKamajiClusters`), which reconciles
   the project's clusters, best effort as well. A cluster that is gone from the
-  management cluster is archived by that read, which then answers `404`. The same
+  management cluster is archived by that read, which then answers `404`, once its
+  row is two minutes old (`VanishGrace`). The same
   read deletes the MachineDeployment a kept node group no longer needs, once its
   workers on the other nodes are ready
-  ([managed-k8s.md](managed-k8s.md#a-node-group-that-is-removed)).
+  ([managed-k8s.md](managed-k8s.md#a-node-group-that-is-removed)). A GET of a
+  managed database runs the read-through of the database list for the database's
+  own service (`refreshDbaasService`): it reconciles the project's databases on
+  that service, best effort, and a database that is gone from the database cluster
+  is archived and answers `404`, once its row is two minutes old.
 
 A fourth path, **metrics** (`internal/cloud/metrics`, `internal/cloud/metricsjob`),
 reads traffic counters from a Prometheus-compatible source into per-server monthly
@@ -996,7 +1002,12 @@ Key behaviors, all in `providers/providers.go` + `cloud/repo.go`:
   VM number goes to the next VM of any project) is left as it is, with the warning
   `the id is held by a row of another project`. The update and the insert compare
   the project again on the row they find in their transaction (`UpdateOwn`,
-  `UpsertOwn`), so a row committed meanwhile is left too.
+  `UpsertOwn`), so a row committed meanwhile is left too. The list is read before
+  the rows, so a resource created in between has a row and is not in the list. A
+  provider with a `VanishGrace` (two minutes: the servers, images and floating
+  addresses of Proxmox, the managed databases and the Kubernetes clusters) keeps
+  such a row: a row younger than the grace is not archived for being absent, and a
+  row archived less than the grace ago is not written again for being still listed.
 - **Recreate guard** (`WasUserDeletedAfter`) — if the newest archive record for
   `(serviceId, externalId)` was deleted **after** this sync's snapshot time, the
   resource is *not* re-inserted from a stale read.
@@ -1039,7 +1050,8 @@ deletedAt`. History backs the recreate guard above.
 
 There is no event-driven ingestion: Proxmox has no notification webhook in this
 design. Freshness between syncs comes from the write paths and the live refresh
-on a GET of a server or a Kubernetes cluster (a list of clusters refreshes too).
+on a GET of a server, a bucket, a Kubernetes cluster or a managed database (a list
+of clusters, of databases or of sandboxes refreshes too).
 
 ---
 

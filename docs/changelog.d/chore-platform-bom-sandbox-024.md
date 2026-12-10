@@ -11,7 +11,8 @@
     writes the chart on the Kubernetes provider for new clusters; an existing tenant cluster, and a `pc-sandbox`
     already built, keeps its chart). Where a run built sandboxes it also gets `workload/sandbox` to 0.2.4 (class
     `chart`; wave 4 with placement `shared`, the add-on's version of `pc-sandbox` with `separate`), from 0.2.2 (0.13.0-rc.2
-    to 0.14.2), 0.2.3 (0.14.3), 0.2.1 (0.13.0-rc.1) or 0.1.0 (0.12.0).
+    to 0.14.2), 0.2.3 (0.14.3), 0.2.1 (0.13.0-rc.1) or 0.1.0 (0.12.0). The plans from 0.14.3 are files to review
+    (`internal/platformlife/testdata/upgrade/0.14.3-to-0.15.0-sandbox-*`).
   - **What the apply changes.** The DaemonSet `node-setup` gets the new runtime image and rolls one node at a time
     (`maxUnavailable: 1`) with the same script and containerd config; containerd is not restarted and running
     sandboxes stay. From 0.2.2 the Role and RoleBinding `proxcloud-sandbox-prepull` of 0.2.3 are added (mode `shared`).

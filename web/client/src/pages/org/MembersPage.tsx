@@ -113,6 +113,7 @@ export default function MembersPage() {
   })
 
   // Pending invitations of the organization. Anyone without organization:manage_members gets 403: no section.
+  // Nor after a later read that fails: the query keeps the rows of its last good read, hence isError at the section.
   const orgPending = useQuery({
     queryKey: ["org-invites", org?.id],
     queryFn: () => apiFetch<OrgInvite[]>(`/organizations/${org?.id}/invites`),
@@ -134,6 +135,9 @@ export default function MembersPage() {
   const [addRole, setAddRole] = useState("MEMBER")
   const [addProjects, setAddProjects] = useState<string[]>([])
   const [orgRevoking, setOrgRevoking] = useState<OrgInvite | null>(null)
+  // A failed read hides the section, and the confirmation of one of its rows goes with it: dropped, not only hidden,
+  // so the next good read does not bring it back.
+  if (orgRevoking && orgPending.isError) setOrgRevoking(null)
   // The organization invitation just made on a site without mail: the dialog stays open to hand over its link.
   const [orgCreated, setOrgCreated] = useState<PendingInvite | null>(null)
   const [removing, setRemoving] = useState<Member | null>(null)
@@ -479,7 +483,7 @@ export default function MembersPage() {
       )}
 
       {/* Pending invitations of the organization: what "Invite to organization" made and nobody has accepted yet. */}
-      {orgPending.data ? (
+      {orgPending.data && !orgPending.isError ? (
         <div className="mt-8" data-testid="pending-org-invites">
           <div className="mb-3">
             <h2 className="font-display text-lg font-semibold">Pending organization invitations</h2>
