@@ -369,7 +369,9 @@ func TestRemoteServerThroughTheSDKTransport(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return up }, nil))
 	mux.Handle("/sse", mcp.NewSSEHandler(func(*http.Request) *mcp.Server { return up }, nil))
-	mux.Handle("/moved/", http.StripPrefix("/moved", http.RedirectHandler("/mcp", http.StatusTemporaryRedirect)))
+	mux.Handle("/moved/", http.StripPrefix("/moved", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, r.URL.Path, http.StatusTemporaryRedirect)
+	})))
 	// localhost and 127.0.0.1 are different origins to the client
 	mux.Handle("/away", http.RedirectHandler(strings.Replace(otherSrv.URL, "127.0.0.1", "localhost", 1)+"/mcp", http.StatusTemporaryRedirect))
 	upSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -387,6 +389,7 @@ func TestRemoteServerThroughTheSDKTransport(t *testing.T) {
 		{"streamable", upSrv.URL + "/mcp", ""},
 		{"sse", upSrv.URL + "/sse", "sse"},
 		{"same-origin redirect", upSrv.URL + "/moved/mcp", ""},
+		{"sse same-origin redirect", upSrv.URL + "/moved/sse", "sse"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			gw := mcp.NewServer(&mcp.Implementation{Name: "gw"}, nil)
@@ -416,12 +419,14 @@ func TestRemoteServerThroughTheSDKTransport(t *testing.T) {
 	}
 	mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	err := connect(ctx, mcp.NewServer(&mcp.Implementation{Name: "gw"}, nil),
-		upstream{prefix: "k", e: entry{URL: upSrv.URL + "/away", Headers: key}})
-	if err == nil || !strings.Contains(err.Error(), "redirect not followed") {
-		t.Fatalf("cross-origin redirect: %v", err)
+	for _, transport := range []string{"", "sse"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err := connect(ctx, mcp.NewServer(&mcp.Implementation{Name: "gw"}, nil),
+			upstream{prefix: "k", e: entry{URL: upSrv.URL + "/away", Transport: transport, Headers: key}})
+		cancel()
+		if err == nil || !strings.Contains(err.Error(), "redirect not followed") {
+			t.Fatalf("cross-origin redirect (transport %q): %v", transport, err)
+		}
 	}
 	mu.Lock()
 	defer mu.Unlock()
