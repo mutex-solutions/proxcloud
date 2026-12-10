@@ -7,15 +7,15 @@
 # manifest, which the mirror copies alone.
 images:
   python: docker.io/library/python:3.12-slim@sha256:05a994d2344eb364cc186910f4fc8786a38215f39f00d0acc25bff33a08f4177
-  amp: ghcr.io/mutex-solutions/sandbox-amp:20261210-5a01697@sha256:78ea6f4556aa5de56304d2b6569353e24bd7203a39dc1cf0604cf8c305f6ddd6
-  base: ghcr.io/mutex-solutions/sandbox-base:20261210-5a01697@sha256:b6ad1a3c3b863f573e18283f4984c621c0c82a17cdfd591f9219b2032222a70f
-  browser: ghcr.io/mutex-solutions/sandbox-browser:20261210-5a01697@sha256:c144671f84043c1402c69911535aa397ec7f3c62d2345f70ace8ae42d0dfa4b8
-  claude: ghcr.io/mutex-solutions/sandbox-claude:20261210-5a01697@sha256:7cbb9044fb3868e98e47c37f0d33d0c99450c1e7ebf7135f3cbe83e219527be5
-  code-interpreter: ghcr.io/mutex-solutions/sandbox-code-interpreter:20261210-5a01697@sha256:9b87c86e6d8f4012518435fd0d9180d1b4e435a585a50917e5387a9c5a761f4c
-  code-interpreter-gpu: ghcr.io/mutex-solutions/sandbox-code-interpreter-gpu:20261210-5a01697@sha256:923a71832f9003d657f13ddf1eac50e836ab1c776223d574b908b5058b970229
-  codex: ghcr.io/mutex-solutions/sandbox-codex:20261210-5a01697@sha256:d9cc9bee4abbd7c33830d2f0afecbaf75f929327eabc583a8361f5eb33e7a40c
-  desktop: ghcr.io/mutex-solutions/sandbox-desktop:20261210-5a01697@sha256:1a2310e97846573556c99852b409dd84dd7258e70772069b9505a946b0257b4a
-  gemini: ghcr.io/mutex-solutions/sandbox-gemini:20261210-5a01697@sha256:6ef6dcb59a6780518df4cd64f5eef965cd68480bb0878615cec05a881248b26a
-  mcp-gateway: ghcr.io/mutex-solutions/sandbox-mcp-gateway:20261210-5a01697@sha256:16f5a28022348786836ee32cde06f47b1e7e7c1adf75d4d4ad5d55936a0d175a
-  node: ghcr.io/mutex-solutions/sandbox-node:20261210-5a01697@sha256:82ccf3343dd161385d7cb364f4c931eb37a91aba2b16b34bd927292fd6b7c1c2
-  opencode: ghcr.io/mutex-solutions/sandbox-opencode:20261210-5a01697@sha256:137de0edead46adf81810d7e108bca0781614f3cfd310dd6d230d2cccbccb265
+  amp: ghcr.io/mutex-solutions/sandbox-amp:20261210-a87bff3@sha256:27970fb18ffcc2071f981e93fc81939ab8435550698a1faf4c77619c2842bac8
+  base: ghcr.io/mutex-solutions/sandbox-base:20261210-a87bff3@sha256:ff997b5d371dd10fadb1f3ba9c4a62e3a1678d0a3431e54ce31d180b8be11432
+  browser: ghcr.io/mutex-solutions/sandbox-browser:20261210-a87bff3@sha256:407ef433c9f6cd7d457551c5cdfe8c705384cb38a39249a537e6490e2264a3b5
+  claude: ghcr.io/mutex-solutions/sandbox-claude:20261210-a87bff3@sha256:f5cdf09a27e2e8d945124d5ce7e0429c2337c6266d2e849999997ef2b49b5835
+  code-interpreter: ghcr.io/mutex-solutions/sandbox-code-interpreter:20261210-a87bff3@sha256:6122d4088e512281a8f06d4bd294244df6adc0e269481082936b15fdc0b40ae1
+  code-interpreter-gpu: ghcr.io/mutex-solutions/sandbox-code-interpreter-gpu:20261210-a87bff3@sha256:374a5cd357505b794120d67413f5cb02c760430be97c42bcfada38171cc8c4db
+  codex: ghcr.io/mutex-solutions/sandbox-codex:20261210-a87bff3@sha256:ad976b9d36e878fad34c501b966e4248536db28d3a296df35434be4cdf5fcfb6
+  desktop: ghcr.io/mutex-solutions/sandbox-desktop:20261210-a87bff3@sha256:2862ce41c3765346d01c634efcf2f11296ffe036151a483e63411b9fa9efd307
+  gemini: ghcr.io/mutex-solutions/sandbox-gemini:20261210-a87bff3@sha256:cd019df8bd35c9ab88279fcacad97e914c910d000c0a04b54cd1fa284a0e0333
+  mcp-gateway: ghcr.io/mutex-solutions/sandbox-mcp-gateway:20261210-a87bff3@sha256:291cc71567cf7a05751770b7c15c1671206fc390f9aba668f92d1dfd0057b7e7
+  node: ghcr.io/mutex-solutions/sandbox-node:20261210-a87bff3@sha256:97ab5d8594cf84006fa03b74a4236629625dc140c8a936f2da6b15979a99d8d3
+  opencode: ghcr.io/mutex-solutions/sandbox-opencode:20261210-a87bff3@sha256:cbc9f916ec7ea11fc83db5efe0aff412f82df2f69f96ee37ae2ddc1867c39fd1
