@@ -685,9 +685,11 @@ images use the raw tag and Docker tags cannot contain `+`.
 
 Managed charts use their own metadata versions and reject a mismatching tag.
 `database-cluster` `0.5.2` (no disruption budget for a database of one instance),
-`proxmox-kamaji-cluster` `0.1.20` for new tenant clusters and the sandbox cluster (where Cilium's operator and MetalLB's
-controller may run) and `0.1.19` for the platform cluster (the load balancer controller's watch),
-`proxcloud-platform` `0.1.4` (deleting the MachineDeployment of a removed node group) and `proxcloud-sandbox` `0.2.2`,
+`proxmox-kamaji-cluster` `0.1.21` for new tenant clusters and the sandbox cluster (the Gateway API schema carriers
+synced with server-side apply, #824, on top of where Cilium's operator and MetalLB's controller may run) and `0.1.19`
+for the platform cluster (the load balancer controller's watch),
+`proxcloud-platform` `0.1.4` (deleting the MachineDeployment of a removed node group) and `proxcloud-sandbox` `0.2.4`
+(the runtime whose `sandbox-init` kills a command at its exec timeout),
 all published from their own tags and pinned by digest in the platform BOM, need separate
 publication checks/tags; the app tag does not publish them or move existing
 provider pins or managed data. A published chart version is never replaced
@@ -699,14 +701,12 @@ pushes nothing: GHCR moves a tag on push, so a push after a misread would replac
 version. See the
 [chart overview](../deploy/charts/README.md).
 
-Two chart versions are published and not pinned yet (2026-12-10): `proxcloud-sandbox` `0.2.4` (the runtime whose
-`sandbox-init` kills a command at its exec timeout; tag `proxcloud-sandbox-v0.2.4` on `main` `0b7d1b2c`, `helm` run
-48527572734, digest `sha256:66e36fa6968c77a0be743b3b09a9674f3656417581434f2066945ee819d71f4b`) and
-`proxmox-kamaji-cluster` `0.1.21` (the Gateway API schema carriers synced with server-side apply, #824; tag
-`proxmox-kamaji-cluster-v0.1.21` on `main` `58ec323d`, `helm` run 48527573136, digest
-`sha256:0ff5d7e9efc2b84b5949d84397d2f8f75d5724ba561279532e3b7c77d550ebac`). Both runs succeeded on their first
-attempt. The platform BOM of `main` pins them in one pull request after the forward merge of `release/v0.14`, with
-the digests above and the sandbox chart's `upgradeFrom`, before `v0.15.0` is cut.
+The two newest chart versions were published on 2026-12-10 and are pinned by the platform BOM of `main` for
+`v0.15.0`: `proxcloud-sandbox` `0.2.4` (tag `proxcloud-sandbox-v0.2.4` on `main` `0b7d1b2c`, `helm` run 48527572734,
+digest `sha256:66e36fa6968c77a0be743b3b09a9674f3656417581434f2066945ee819d71f4b`, `upgradeFrom` `0.1.0`, `0.2.1`,
+`0.2.2` and `0.2.3`) and `proxmox-kamaji-cluster` `0.1.21` (tag `proxmox-kamaji-cluster-v0.1.21` on `main`
+`58ec323d`, `helm` run 48527573136, digest `sha256:0ff5d7e9efc2b84b5949d84397d2f8f75d5724ba561279532e3b7c77d550ebac`).
+Both runs succeeded on their first attempt.
 
 `make image` / `make push` build/push **only the API**. `make deploy` sets only
 `api.image.tag`; it does not roll matching frontend/sandbox images automatically.
