@@ -49,6 +49,9 @@ var (
 	// ErrEgressForbidden: the cluster refused the function's egress policy with 403. Where the function role holds no
 	// verb on policies (chart 0.2.x on a shared cluster) the function goes on without one (Function.Egress false).
 	ErrEgressForbidden = errors.New("function: the cluster does not let the portal write an egress policy")
+	// ErrEgressWritten wraps the error of an Apply that wrote the function's egress policy and failed after it: the
+	// policy of snap's rules is on the cluster, though the apply is not.
+	ErrEgressWritten = errors.New("function: egress policy written")
 )
 
 // Service drives the functions of one sandbox provider (one cluster).
@@ -162,17 +165,24 @@ func (s *Service) DeleteNamespace(ctx context.Context, projectID string) error {
 //
 // With f.Egress the function's egress policy is written first, the same way (owned by the Deployment, again after a
 // new one): a policy write that fails ends the apply before any Secret or Deployment is written, and a 403 is
-// ErrEgressForbidden.
+// ErrEgressForbidden. A step that fails after the policy was written is ErrEgressWritten.
 //
 // ponytail: one Secret of each kind per function, changed in place: an instance of the serving
 // snapshot that restarts while a rollout is in progress reads the new values. A Secret per
 // version when that window matters.
-func (s *Service) Apply(ctx context.Context, f Function, snap Snapshot, secrets map[string]string, registryPassword string) error {
+func (s *Service) Apply(ctx context.Context, f Function, snap Snapshot, secrets map[string]string, registryPassword string) (err error) {
+	wrote := false
+	defer func() {
+		if err != nil && wrote {
+			err = fmt.Errorf("%w: %w", ErrEgressWritten, err)
+		}
+	}()
 	apply := func(uid string) error {
 		if f.Egress {
 			if err := s.applyEgress(ctx, f, uid, snap.Network); err != nil {
 				return err
 			}
+			wrote = true
 		}
 		if snap.SecretsVersion != "" {
 			if err := s.api.ApplyCore(ctx, "secrets", BuildSecret(s.serviceID, f, uid, secrets)); err != nil {
@@ -186,7 +196,6 @@ func (s *Service) Apply(ctx context.Context, f Function, snap Snapshot, secrets 
 	}
 	owned, uid := f.Egress || snap.SecretsVersion != "" || snap.RegistryAuth != nil, ""
 	if owned {
-		var err error
 		if uid, err = s.deploymentUID(ctx, f); err == nil {
 			err = apply(uid)
 		}

@@ -14,12 +14,13 @@
 - Functions, portal side: the two writers of a function's policy no longer cross. The deploy sync reads the function
   again and writes under its record's lock, which a deployment's claim waits for; a deployment whose rules differ
   from the ones of the policy on record is applied only with that policy written (a 403 fails it, the function
-  keeps what it had); the claim of a deployment also holds the deployment that served when its request read the
-  function.
+  keeps what it had); an apply that failed after its policy write records that policy, so the way back writes the
+  serving rules over it before the claim goes; the claim of a deployment also holds the deployment that served when
+  its request read the function.
 - No new container or relation.
 
 **Why**
-- v0.15.0 per-function egress: a restriction is accepted only where the site can enforce it, and a rollback cannot
-  bring back wider rules without saying so.
+- Egress rules per function, after v0.15.0 (allow lists not offered until sandbox chart 0.3.0): a restriction is
+  accepted only where the site can enforce it, and a rollback cannot bring back wider rules without saying so.
 
 **Diagrams updated:** none (c3-components.md rows only)

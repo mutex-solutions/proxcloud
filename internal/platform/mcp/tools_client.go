@@ -379,7 +379,7 @@ var (
 )
 
 // networkParam is a function's outbound rules, as create and update take them.
-var networkParam = param{name: "network", typ: "object", desc: "Outbound rules {allowInternet, allowOut, denyOut}: allowInternet false lets out only allowOut (CIDRs, IPv4 addresses or domains such as *.example.com); denyOut blocks CIDRs on the open internet. Private ranges stay closed either way. In create_function, absent means the open internet. In update_function, absent keeps the rules and {} removes them (a null argument is not sent, so it keeps them too). Rules that keep anything out are taken only where the location can enforce them, else refused with the reason. A change is a new deployment.", in: "body"}
+var networkParam = param{name: "network", typ: "object", desc: "Outbound rules {allowInternet, allowOut, denyOut}: allowInternet false lets out only allowOut (CIDRs, IPv4 addresses or domains such as *.example.com); denyOut blocks CIDRs on the open internet. Private ranges stay closed either way. In create_function, absent means the open internet. In update_function, absent keeps the rules and {} removes them (a null argument is not sent, so it keeps them too). Rules that keep anything out are taken only where the location can enforce them, else refused with the reason; allowInternet false is not offered yet, so it is refused with 400. A change is a new deployment.", in: "body"}
 
 // clientFunctionTools are the tools of serverless functions (/api/v1/project/{id}/functions): a container image
 // behind a stable internal HTTPS URL that starts on a request and stops when idle. No tool takes a GPU, a source to

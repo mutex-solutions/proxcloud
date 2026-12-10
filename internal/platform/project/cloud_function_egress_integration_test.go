@@ -545,6 +545,65 @@ func TestFunctionEgressVerbTakenBack(t *testing.T) {
 	}
 }
 
+// A function with no policy on record (made where the cluster refused policies) and an update to a deny whose apply
+// wrote the policy and then failed at the Deployment. The way back writes the serving rules over that deny before it
+// lets the claim go, also within the minute after a refusal: applied without the write, the deny would stay in force
+// under a record that says the open internet, and the deploy sync would never look at it again.
+func TestFunctionEgressWrittenByAFailedApply(t *testing.T) {
+	e := newFnEnv(t)
+	e.set(map[string]any{"maxFunctions": 10})
+	clock := time.Now().UTC()
+	e.h.fnClock = func() time.Time { return clock }
+	d := e.ready(`{"name":"d","image":"nginx:1"}`)
+	if e.fn(d).EgressPolicyAt != nil || e.cluster.policy(d) != nil {
+		t.Fatal("a policy without the verb")
+	}
+	e.cluster.policyVerb = true
+	clock = clock.Add(functionEgressRecheck)
+	e.cluster.mu.Lock()
+	e.cluster.beforePolicy = func() {
+		e.h.egressRefused("svc", errors.New("refused a moment ago"))
+		e.cluster.mu.Lock()
+		e.cluster.failOnce = map[string]error{"ApplyCR": &kamajik8s.APIError{Status: http.StatusInternalServerError, Message: "etcd is down"}}
+		e.cluster.mu.Unlock()
+	}
+	e.cluster.mu.Unlock()
+	if code, body := e.raw("owner-p", "PATCH", "/project/p/functions/"+d, `{"network":{"denyOut":["198.51.100.0/24"]}}`); code == 200 {
+		t.Fatalf("an update whose Deployment write failed: %d %s", code, body)
+	}
+	if fn := e.fn(d); fn.DeployingID != "" || fn.Network != nil || fn.LastError == "" || e.cluster.policy(d) == nil || e.cluster.denies(d) {
+		t.Fatalf("after the failed update: claim %q, record %+v, lastError %q, policy %v", fn.DeployingID, fn.Network, fn.LastError, e.cluster.policy(d))
+	}
+}
+
+// An update of the rules and of the public endpoint whose mark cannot be written answers the error, but its deployment
+// runs and brings the rules: their SET_NETWORK row is written all the same.
+func TestFunctionNetworkAuditedBeforeTheMark(t *testing.T) {
+	e := newFnEnv(t)
+	e.set(map[string]any{"maxFunctions": 10})
+	e.cluster.policyVerb = true
+	x := e.ready(`{"name":"x","image":"nginx:1"}`)
+	e.cluster.mu.Lock()
+	e.cluster.fail = map[string]error{"MergePatchCR": &kamajik8s.APIError{Status: http.StatusInternalServerError, Message: "etcd is down"}}
+	e.cluster.mu.Unlock()
+	if code, body := e.raw("owner-p", "PATCH", "/project/p/functions/"+x, `{"auth":"none","network":{"denyOut":["198.51.100.0/24"]}}`); code == 200 || e.fn(x).DeployingID == "" {
+		t.Fatalf("an update whose mark failed: %d %s, claim %q", code, body, e.fn(x).DeployingID)
+	}
+	for range 50 {
+		var events []map[string]any
+		if err := e.db.C("auditEvent").Find(e.ctx, pgdoc.M{}, &events); err != nil {
+			t.Fatal(err)
+		}
+		for _, ev := range events {
+			if meta, _ := ev["resourceMetadata"].(map[string]any); meta["verb"] == "SET_NETWORK" && meta["functionId"] == x {
+				return
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("no SET_NETWORK row for the rules the deployment brings")
+}
+
 // A deployment is built on the function as its request read it, and its outbound rules were checked and audited
 // against the ones that served then. One built before another deployment's rules became the serving ones is refused at
 // its claim: it would bring the old rules back, over a deny too, with no check and no audit row.

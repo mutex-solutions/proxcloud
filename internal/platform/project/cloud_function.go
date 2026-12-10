@@ -1318,6 +1318,11 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		verb = "DEPLOY"
+		// Audited as soon as the deployment runs, before a later step can end the request: it brings its rules
+		// whatever the mark below does.
+		if network {
+			h.networkAudit(c, fn, spec.Network)
+		}
 	} else if err := h.fns.DB().WithTx(ctx, settle); err != nil {
 		h.functionFail(w, err)
 		return
@@ -1340,9 +1345,6 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if deploy || scale || !public {
 		h.functionAudit(c, fn, nil, "CLOUD_RESOURCE_ACTION", verb)
-	}
-	if network {
-		h.networkAudit(c, fn, spec.Network)
 	}
 	httpx.OK(w, h.functionLive(ctx, c, fn))
 }

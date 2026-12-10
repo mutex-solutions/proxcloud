@@ -222,7 +222,7 @@ func (h *Handler) registryPassword(fn *functionDoc, snap function.Snapshot) (str
 // The Deployment carries the public mark as the record and the location ask for it now (markNow).
 //
 // The function's own egress policy is written before the Deployment wherever the cluster lets the portal write one
-// (egressMayWrite), and recorded after (recordEgress). A policy that cannot be written fails the apply with nothing
+// (egressMayWrite), and recorded after (recordEgress), also when a later step of the apply failed. A policy that cannot be written fails the apply with nothing
 // of it on the cluster; a 403 is a cluster whose role has no verb for it (not yet, or no longer), where the function
 // is applied without that write, as in v0.13.0. That is right only while the cluster then enforces what the record
 // will say, so not when the policy has to change (must):
@@ -263,7 +263,11 @@ func (h *Handler) applyFunction(ctx context.Context, fs *function.Service, fn *f
 			aerr = fmt.Errorf("%w: %w", errNetworkKept, aerr)
 		}
 	}
-	if aerr == nil && f.Egress && fn.EgressPolicyAt == nil {
+	// Recorded also when the apply failed after its policy write: the policy of snap's rules is in force then, and the
+	// way back from a failed deployment (finishDeployment) must write the serving rules over it before it lets the
+	// claim go, as over any policy on record. Unrecorded, it would apply them without the write wherever the last
+	// refusal says no, and leave the failed deployment's rules in force under a record that says the serving ones.
+	if f.Egress && fn.EgressPolicyAt == nil && (aerr == nil || errors.Is(aerr, function.ErrEgressWritten)) {
 		h.recordEgress(ctx, fn)
 	}
 	if exists, err := h.fns.Exists(ctx, pgdoc.M{"_id": fn.ID}); err != nil || exists {
