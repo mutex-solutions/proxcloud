@@ -103,7 +103,7 @@ Rules behind the table:
 - **`go-test` in the table stands for the three Go jobs** `go-test`, `go-platform` and `go-guest`:
   one output of `changes` (`go_test`) selects the first two, and on a pull request `go_guest` is set
   whenever `go_test` is ([The Go test jobs](#the-go-test-jobs)).
-- **`go-guest` (the nine real-guest load balancer tests, three shards of about 13 minutes) runs on
+- **`go-guest` (the nine real-guest load balancer tests, five shards of at most about 11 minutes) runs on
   every pull request that runs `go-test`**, and on a release pull request (a file under
   `docs/releases/`). It always runs in the merge queue, on `main`, in a full run and every night
   (20 times, [The nightly run](#the-nightly-run)). Running it on a pull request only for the files
@@ -314,17 +314,31 @@ about 41 minutes, 30 of them the nine real-guest load balancer tests):
 | Job | What it runs |
 |---|---|
 | `go-test` | `gofmt`, `govulncheck` (with the release toolchain), the unit tests (`go test ./...`), the Compose install test, the prepull policy module, and the integration tests of `test/integration` that start no guest, with `cmd/api` |
-| `go-guest (udp-stop-start)`, `go-guest (udp)`, `go-guest (other)` | the nine real-guest load balancer tests (build tags `integration && guest`), each shard on its own runner, with the four guest images (below) |
+| `go-guest (udp-stop-start)`, `go-guest (udp-a)`, `go-guest (udp-b)`, `go-guest (other-a)`, `go-guest (other-b)` | the nine real-guest load balancer tests (build tags `integration && guest`), each shard on its own runner, with the four guest images (below) |
 | `go-platform` | the integration tests of `internal/platform/project` (one PostgreSQL per test, the function tests under `-race`) and the one of `internal/platform/admin` |
 
 - **Every guest test runs in exactly one shard, by construction.** The shards are `-run` / `-skip`
-  pairs over the names that start with `TestLB`: a name with `UDPStopStart`; a name with `UDP`
-  and without `UDPStopStart`; a name without `UDP`. A new guest test lands in one of them
-  whatever its name. `.github/scripts/tests/test_go_test_split.py` (job `installer`) fails when a
+  pairs over the names that start with `TestLB`:
+
+  | Shard | `-run` | `-skip` | Tests (seconds on 2026-12-07) |
+  |---|---|---|---|
+  | `udp-stop-start` | `^TestLB.*UDPStopStart` | | `TestLBApplianceUDPStopStart` (492) |
+  | `udp-a` | `^TestLBApplianceUDP$` | | `TestLBApplianceUDP` (285) |
+  | `udp-b` | `^TestLB.*UDP` | `UDPStopStart\|^TestLBApplianceUDP$` | `TestLBApplianceUDPChanges` (269), `TestLBApplianceUDPClientBeforeListener` (125) |
+  | `other-a` | `^TestLBApplianceServesWhatIsRecorded$` | | `TestLBApplianceServesWhatIsRecorded` (301) |
+  | `other-b` | `^TestLB` | `UDP\|^TestLBApplianceServesWhatIsRecorded$` | `TestLBFirstApplianceServesAlone` (145), `TestLBApplianceTLS` (138), `TestLBPairConfigsPassTheirChecks` (25), `TestLBSingleApplianceInstalls` (21) |
+
+  A shard of one test names it anchored at both ends, and the shard of the rest skips it by the
+  same anchored name, so a new guest test lands in exactly one shard whatever its name: one with
+  `UDP` in `udp-b` (or `udp-stop-start`), any other in `other-b`. Until 2026-12-10 there were
+  three shards (`udp`, `other`, `udp-stop-start`) and the round waited for `udp`, about 12.5
+  minutes; with five it waits for `udp-stop-start`, about 10.
+  `.github/scripts/tests/test_go_test_split.py` (job `installer`) fails when a
   file with the `guest` tag holds a test whose name does not start with `TestLB` (no shard would
-  run it), when a guest test matches no shard or two, and when the list `expect` of a shard is
-  not exactly the guest tests it runs. The plain `TestLBCertificateRoutes` also matches the
-  pattern of `other` and runs there as well as in `go-test`.
+  run it), when a guest test or a name that does not exist yet matches no shard or two, and when
+  the list `expect` of a shard is not exactly the guest tests it runs. The plain
+  `TestLBCertificateRoutes` also matches the pattern of `other-b` and runs there as well as in
+  `go-test`.
 - **A shard cannot turn green with nothing tested.** Each shard passes its `expect` list to the
   report script, which fails unless every test on it passed with no subtest skipped: a pattern
   that matches nothing, a test that skips, or a test whose subtests skip (the UDP tests skip
@@ -484,7 +498,7 @@ so that no test installs from a distribution mirror while it runs:
   "What the appliance test images hold" prints the versions in every run.
 - **The cache is not a promise.** GitHub keeps 10 GB of cache per repository and
   evicts the least recently used entries first. Only a push to `main` writes these
-  four entries (from the shard `other` of `go-guest`), and every run of every pull request
+  four entries (from the shard `other-b` of `go-guest`), and every run of every pull request
   reads them, which keeps them in use. A run that finds no layer installs from the mirror (about 70 seconds for the
   two appliance images, 12 from the cache): after an eviction, in the first days of a week until
   `main` moves, and in a pull request that changes the Dockerfiles. On 2026-11-26, a

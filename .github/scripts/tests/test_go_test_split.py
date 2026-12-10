@@ -70,9 +70,22 @@ class GuestShardTests(unittest.TestCase):
     def test_the_patterns_partition_TestLB_by_construction(self):
         # Names that do not exist yet: whatever a new guest test is called, one shard and only one runs it.
         for name in ("TestLB", "TestLBNew", "TestLBNewUDP", "TestLBUDPStopStart", "TestLBUDPStopStartTwice",
-                     "TestLBApplianceUDPStopStartUDP", "TestLBApplianceTLSUDPX"):
+                     "TestLBApplianceUDPStopStartUDP", "TestLBApplianceTLSUDPX", "TestLBApplianceUDPX",
+                     "TestLBXApplianceUDP", "TestLBApplianceServesWhatIsRecordedTwice",
+                     "TestLBApplianceServesWhatIsRecordedUDP", "TestLBXApplianceServesWhatIsRecorded"):
             self.assertEqual(len(shards_of(name)), 1, f"{name} matches the shards {shards_of(name)}")
         self.assertEqual(shards_of("TestPVEUDP"), [])
+        # A shard of one test names it anchored at both ends, so that a longer name falls to the shard of the rest.
+        self.assertEqual(shards_of("TestLBApplianceUDP"), ["udp-a"])
+        self.assertEqual(shards_of("TestLBApplianceUDPX"), ["udp-b"])
+        self.assertEqual(shards_of("TestLBApplianceServesWhatIsRecorded"), ["other-a"])
+        self.assertEqual(shards_of("TestLBApplianceServesWhatIsRecordedTwice"), ["other-b"])
+        for shard in SHARDS:
+            # go test splits a pattern at every unbracketed slash into one pattern per subtest level: none here.
+            self.assertNotIn("/", shard["run"] + shard["skip"], shard["shard"])
+            self.assertTrue(shard["run"].startswith("^TestLB"), shard["shard"])
+            if len(shard["expect"].split()) == 1 and shard["run"].endswith("$"):
+                self.assertEqual(shard["run"], "^%s$" % shard["expect"], shard["shard"])
 
     def test_go_guest_requires_ipvs_and_counts_its_passes(self):
         job = WORKFLOW["jobs"]["go-guest"]
