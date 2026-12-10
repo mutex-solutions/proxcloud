@@ -544,8 +544,8 @@ Nine tools of the tenant toolset reach the nine routes above: `list_functions`, 
 `create_function`, `update_function`, `delete_function`, `list_function_deployments`, `rollback_function`,
 `function_action` (suspend, resume) and `get_function_logs`. They go through the same routes with the caller's
 own credential, so the same permissions, gates and quota apply. No tool takes a GPU, a source to build from or a
-hostname. `create_function` and `update_function` take `exposure`, `auth` and `publicRateLimit`, which the route
-refuses as not offered while public endpoints are not offered (the default); no tool mints a
+hostname. `create_function` and `update_function` take `exposure`, `auth` and `publicRateLimit`. While public endpoints
+are not offered (the default), the route refuses `exposure: "public"` and a non-null `publicRateLimit`; no tool mints a
 caller token, so none can return one. A secret value and a registry password given to a tool land in the agent's
 conversation. The tool dispatch writes no log line of a call; the request it makes is logged like any API
 request (method and path), never its body.
