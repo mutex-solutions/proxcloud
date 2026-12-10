@@ -12,7 +12,8 @@ alone. Mode shared runs them next to kamaji-etcd and every tenant's control plan
 cluster-wide only namespaces, RoleBindings and the right to bind ONE ClusterRole (proxcloud-sandbox-namespace, every
 namespaced right above), which the portal binds in each sb-* namespace when it creates it; the policies below keep the
 namespaces, the RoleBindings and the firewall identity's node writes to the sandbox side. A stolen token then reads,
-execs and writes inside sb-* namespaces only.
+execs and writes inside sb-* namespaces only, and lists the pods of this namespace (Role proxcloud-sandbox-prepull,
+below).
 
 In both modes the pod policy holds every pod of a tenant namespace (label proxcloud.io/tenant=true), whoever creates it
 (the agent-sandbox controller, from a Sandbox CR), to the RuntimeClass, so the RuntimeClass's scheduling keeps it on a
@@ -115,6 +116,26 @@ kind: ClusterRoleBinding
 metadata: {name: proxcloud-sandbox}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: proxcloud-sandbox}
 subjects: [{kind: ServiceAccount, name: proxcloud-sandbox, namespace: {{ $ns }}}]
+{{- if $shared }}
+---
+{{- /* Image adoption (job sandboxTemplateAdopt, internal/cloud/sandbox TemplateAdoptions) lists the prepull pods of
+this namespace to see which digest every node has pulled. The identity holds that one call and no more of it: a list of
+pods, in this namespace alone (a Role, not a rule of its ClusterRole). RBAC narrows a list neither by label nor by
+name, so the list is of every pod here: the prepull, node-setup, telemetry and sandbox-proxy, none of which carries a
+secret in its spec. No get, no watch, no log, no exec, no write, no Secret. Mode separate needs no such Role: its
+cluster-wide rules hold the pod read already. */}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: proxcloud-sandbox-prepull, namespace: {{ $ns }}}
+rules:
+  - {apiGroups: [""], resources: [pods], verbs: [list]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: proxcloud-sandbox-prepull, namespace: {{ $ns }}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: proxcloud-sandbox-prepull}
+subjects: [{kind: ServiceAccount, name: proxcloud-sandbox, namespace: {{ $ns }}}]
+{{- end }}
 ---
 apiVersion: v1
 kind: ServiceAccount

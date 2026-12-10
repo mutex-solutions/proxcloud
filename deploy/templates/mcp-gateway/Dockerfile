@@ -25,7 +25,9 @@ COPY --from=node /usr/local/bin/node /opt/mcp/node/bin/node
 # /opt/mcp/bin; the gateway puts all three first on its servers' PATH.
 # The npm servers are a private npm project rooted at /opt/mcp/npm/lib, not `npm install -g`: only a project root can
 # apply "overrides", which lift the transitive @modelcontextprotocol/sdk (exact 1.26.0/1.30.0 pins in tavily-mcp,
-# brave and exa's mcp-handler peer) and basic-ftp (mongodb-mcp-server -> ... -> get-uri ^5) to fixed releases.
+# brave and exa's mcp-handler peer), basic-ftp (mongodb-mcp-server -> ... -> get-uri ^5) and unzipper to fixed releases.
+# unzipper (desktop-commander -> exceljs 4.4.0 -> unzipper ^0.10.11, CVE-2026-59972 up to 0.12.3) goes past the range
+# exceljs declares: remove that override once a released exceljs accepts unzipper ^0.12.4.
 # --install-strategy=shallow is the layout `-g` uses: each server at lib/node_modules/<name> with its own dependency
 # tree, and only the servers' own bins in lib/node_modules/.bin, which /opt/mcp/npm/bin links to (the gateway's PATH).
 # package.json and package-lock.json are committed next to this file and installed with `npm ci`, so every build gets
@@ -42,9 +44,10 @@ npm cache clean --force
 ln -s lib/node_modules/.bin /opt/mcp/npm/bin
 # Fail unless every installed copy has the overridden version (and each package is present at all).
 find /opt/mcp/npm/lib/node_modules -path '*/node_modules/@modelcontextprotocol/sdk/package.json' \
-  -o -path '*/node_modules/basic-ftp/package.json' | /opt/mcp/node/bin/node -e '
+  -o -path '*/node_modules/basic-ftp/package.json' -o -path '*/node_modules/unzipper/package.json' \
+  | /opt/mcp/node/bin/node -e '
 const fs = require("fs");
-const want = { "@modelcontextprotocol/sdk": "1.32.2", "basic-ftp": "6.2.6" };
+const want = { "@modelcontextprotocol/sdk": "1.32.2", "basic-ftp": "6.2.6", "unzipper": "0.12.5" };
 const seen = {};
 for (const f of fs.readFileSync(0, "utf8").split("\n").filter(Boolean)) {
   const p = JSON.parse(fs.readFileSync(f, "utf8"));

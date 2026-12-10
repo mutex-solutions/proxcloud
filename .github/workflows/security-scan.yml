@@ -470,8 +470,15 @@ jobs:
             const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
               ...context.repo, run_id: context.runId, per_page: 100
             });
-            const selected = artifacts.filter(a => expected.has(a.name) && !a.expired);
-            if (selected.length > 10 || new Set(selected.map(a => a.name)).size !== selected.length) throw new Error('Duplicate report artifacts');
+            // "Re-run failed jobs" keeps the earlier attempt's artifacts in this run, and the rerun leg uploads one
+            // of the same name (upload-artifact refuses a second one within an attempt). Keep the newest per name.
+            const latest = new Map();
+            for (const a of artifacts) {
+              if (!expected.has(a.name) || a.expired) continue;
+              const prev = latest.get(a.name);
+              if (!prev || a.created_at > prev.created_at || (a.created_at === prev.created_at && a.id > prev.id)) latest.set(a.name, a);
+            }
+            const selected = [...latest.values()];
             if (selected.some(a => a.size_in_bytes > 128 * 1024 * 1024) || selected.reduce((n, a) => n + a.size_in_bytes, 0) > 512 * 1024 * 1024) throw new Error('Report archive byte budget');
             core.setOutput('ids', selected.map(a => String(a.id)).join(','));
             core.setOutput('count', String(selected.length));
