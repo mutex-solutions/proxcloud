@@ -7,6 +7,1509 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-11
+
+The minor release after `v0.14.3`, and the first one cut on a release branch of its own, `release/v0.15`, made from
+`main`. It was prepared by the release candidate `v0.15.0-rc.1`, whose section below is kept and whose code a lab ran
+on 2026-12-10. Everything it held is in this section, and the code is that of `v0.15.0-rc.1`: `git diff
+v0.15.0-rc.1` over the product's files (everything but `docs`, this file, `deploy/platform/previous` and
+`internal/platformlife/testdata/previous`) shows the version lines of this release, the test lines that the kept
+BOM of `0.15.0-rc.1` needed, and a test of the login theme that skips the fragment the join deleted, and nothing
+else. The entries under Upgrade notes, Added, Changed, Fixed and Security were written when each change merged, before
+the lab rounds: where one says "not run on a lab" or "not verified on a lab", the lists below are the current state. `docs/releases/v0.15.0.md` lists the upgrade steps and every answer of
+the API that changes.
+
+- **Sign-in**: Google on the console's own page for a provider the operator adds, the product's first-login and
+  post-login flows in the customer realm, the safety fields of the realm's providers set by the API, the account's
+  sign-in methods, and Keycloak's pages in the console's look.
+- **Organizations and billing**: pending invitations listed, copied and revoked; invitations bound to the proven
+  address that accepts them; one gate for a billing profile.
+- **Managed databases and Kubernetes**: default maximums for databases, stricter checks of names and parameters, a
+  read of one database that follows the cluster, node group fixes, and tenant cluster chart 0.1.21 (the Gateway API
+  carriers, #824) for new clusters.
+- **Sandboxes and functions**: sandbox chart 0.2.4, whose runtime kills a command at its exec timeout; cleaner failed
+  starts; an operator certificate for `sandbox-proxy`; rebuilt template images. A function's own egress policy is
+  written only on a cluster of the provider's own: on a managed platform (placement `shared`, sandbox chart 0.2.x) the
+  cluster refuses it with `403`, and functions run under the site-wide allow and the guardrail, as before. Managed
+  public function endpoints are built and not offered.
+- **MCP**: tools to delete, detach, attach and connect, the OAuth client `proxcloud-mcp`, JSON answers, gzip and a
+  reach check.
+- **Requests checked more strictly**: functions, volumes, `serverId`, database parameters and names answer `400` where
+  they were taken and read wrongly.
+- **The lab rounds found no defect of the product.** They found that the sandbox chart move also replaces
+  `template-prepull`, which the candidate's notes did not say, and that the per-function egress policy is never written
+  on a managed platform; both are said below and in the release notes.
+
+The platform BOM of this release is `0.15.0`. It pins what `0.15.0-rc.1` pins and differs from it in the `release` line
+alone. Against `0.14.3` two pins move: the sandbox chart `proxcloud-sandbox` 0.2.3 to 0.2.4 and the tenant cluster chart
+`proxmox-kamaji-cluster` 0.1.20 to 0.1.21 (#848). No k3s, Kubernetes version, node image, other chart, Cluster API
+provider or clusterctl image moves. The release carries the BOMs of `0.8.0` to `0.15.0-rc.1` (thirty-seven) for the
+platforms those builds installed.
+
+Upgrading from `v0.14.3`. From an older release, read the sections of `v0.14.3` back to the release you run as well:
+their steps still apply. The release notes give the steps in order, and the Upgrade notes below give each point in
+full.
+
+- **The platform run from `0.14.3`**, phrase `upgrade <name> to 0.15.0`, allowed, with no part, no seed backup and no
+  machines row: `release` and `tenantCharts.kubernetes` 0.1.20 to 0.1.21, both record only, and, where a run built
+  sandboxes, `workload/sandbox` 0.2.3 to 0.2.4, class `chart`. The apply rolls `node-setup` one node at a time
+  (containerd is not restarted) and replaces `template-prepull`, which pulls the rebuilt template images that the new
+  portal renders into the chart's values; the run waits for it, about 5 minutes on the lab. From `0.15.0-rc.1` the run
+  has one row, `release`, record only. From older BOMs the rows the release notes list; from the nine BOMs on
+  Kubernetes 1.35.10 a refusal, as by `v0.14.3`.
+- **The portal upgrade recreates the API, seed, web and admin containers, and Keycloak** (its new read-only mount of
+  the login theme). Sign-in is away while Keycloak restarts: 54 s on the lab, and the API 7 s. The realm job applies
+  the theme, the client `proxcloud-mcp` and, with SSO, the product's flows.
+- The app chart is `0.15.0` with appVersion `v0.15.0`, and `pc_versions.proxcloud` and `DEFAULT_VERSION` of
+  `proxcloud-up.sh` name `v0.15.0`. The installer's k3s and Kubernetes pins stay at 1.35.10.
+
+Verified on a lab. On 2026-12-10 (UTC), on a lab of three Proxmox VE nodes with the Docker Compose portal and a
+managed-services platform with one sandbox node. Two rounds ran on the code of `v0.15.0-rc.1`: first on CI's images
+of the commit the candidate was tagged on, then on the published `v0.15.0-rc.1` images. `v0.15.0` has the same
+product code.
+
+- **The portal upgrade from `v0.14.3`** (from the images of its release commit, the same portal source): 103.8 s,
+  backup first; Keycloak (same image, for the mount), API, web, admin and the seed recreated, PostgreSQL and Traefik
+  not; API away 7.1 s, sign-in 54.0 s; both realms themed and a browser sign-in to each console. Then to the published
+  images: 33.7 s, backup first, the digests the registry serves, and `install --scheduler` accepted.
+- **The platform run from `0.14.3` with sandboxes built (`shared`)**: the plan had exactly the three rows, no machine
+  row; the run succeeded with no retry; `node-setup` was replaced once on the sandbox node, containerd was not
+  restarted, and only `sandbox-init` changed on the node; `template-prepull` took 5 min 4 s; no other pod, node,
+  machine or Proxmox guest changed.
+- **The exec-timeout kill** on a chart-managed node: 10 of 10 rounds answered `504` after 5.26 to 5.65 s with the
+  command's output, and the process was gone each time.
+- **Function egress** before and after a second deploy: allowed targets reached 10 of 10 times, TCP 25, the platform's
+  gateway and the portal 0 of 10 times. The function's own policy was not written (`403`): this shows the site-wide
+  allow and the guardrail.
+- **A new tenant cluster on chart 0.1.21 with NGINX Gateway Fabric (#824)**: the Argo CD Application Synced 33 s after
+  the create and in all 42 reads after; 11 of 11 carriers synced; the GatewayClass accepted.
+- **One check each** for #744, #670, #766, #763, #818, #781, #771, #736, #748, #776, #775, #774 and the client
+  `proxcloud-mcp`.
+- **CI**: the nightly run on the candidate's commit, with the real-guest tests 20 times over, succeeded on its first
+  attempt; the candidate's tag runs succeeded and its artifacts were read back.
+
+Not verified on a lab:
+
+- **A running sandbox through the sandbox chart move**: no sandbox ran during the lab's move; it rests on containerd
+  not being restarted and on the chart renders.
+- **The per-function egress policy on any cluster**, and `node-setup` one node at a time on more than one node.
+- **The upgrade from the published `v0.14.3` images**, the request checks of functions and native sandboxes (#672,
+  #674, #765), #762, #691, #704, #715, #738, #773, #739, #731, the load balancer `dhcp: 0`, the operator certificate
+  for `sandbox-proxy`, the new OS templates, and traffic through a Gateway.
+- **The move from `0.15.0-rc.1` to `0.15.0`, the plan from a BOM other than `0.14.3`, a portal rollback, the installer
+  path and the `separate` sandbox placement.** Read from the code and the tests, not run.
+
+Owner acceptance: pending (Google sign-in through the portal's own page, LK1/L10, on the published candidate).
+
+Where an entry below says the BOM on `main` is `0.15.0-dev`, or that of `release/v0.15` is `0.15.0-rc.1`, that was the
+state at that merge: this release's BOM is `0.15.0`, and `main` is at `0.16.0-dev`.
+
+### Upgrade notes
+
+- **A volume attach that names a server id no server has answers `404`, where it answered `409`** (#704, refs #693,
+  `internal/cloud/pve/volume.go`). The message is `Server not found`; it was `Server <id> not found`. A client that
+  told a missing target from another refusal by the `409` now reads the `404`. No request that was accepted is refused,
+  no stored data changes, and nothing is to be done at the upgrade.
+
+- **An operation on a server that is still being built answers `409` with `Retry-After`, where it answered `404`**
+  (#691, refs #689, `internal/platform/project/cloud_zones.go`, `handler.go`, `cloud_writes_pve.go`,
+  `cloud_network_pve.go`, `cloud_protect_pve.go`, `cloud_egress_pve.go`, `internal/platform/mcp/tools_client.go`). This
+  is for a server of the caller's own project whose create has not finished. The message is `The server is still being
+  created. Try again in a moment` and the header is `Retry-After: 10`. A client that waited for a new server by trying
+  again on `404` `Server not found` now has to try again on this `409`: wait the seconds the header gives, send the same
+  request, and do so again while the answer stays this one. A server in another project, and an unknown resource id,
+  answer `404` as before. No stored data changes, and nothing is to be done at the upgrade.
+
+- **Project cloud routes: a request that sends `?serviceId=` without a value is refused after the upgrade** (#670, refs
+  #661, `internal/platform/project/cloud_writes.go`). It was read as a request that names no service in the parameter:
+  the service of the `x-service-id` header served it where one was sent, else the project's default service. It now
+  answers `400 serviceId must not be empty`, with or without the header, on the create, the delete, the action and the
+  bulk action of `/project/{id}/cloud` and on `quota-usage`, `gpu-capacity` and `public-networks`. A client that sends
+  the parameter empty must name the service in it or leave the parameter out: without the parameter the header, else
+  the default, decides as before. The consoles are not concerned, they name the service in the `x-service-id` header
+  and send no empty parameter. Not verified on a lab.
+
+- **Invitations: a project invitation the operator console sent in the 24 hours before the upgrade cannot be accepted**
+  (#731). Such an invitation carries no mark of the operator, so its acceptance checks the right of the stored
+  sender, which it never had: send it again from the operator console. A token of the operator realm on a customer
+  route now answers `403` instead of making or reading a customer row.
+
+- **The bundled Keycloak gets the `proxcloud` login theme.** With the chart's Keycloak (`keycloakx.enabled`), the
+  Docker Compose install and the installer, the realm job sets the login theme of the realms it writes to `proxcloud`
+  when it applies a changed realm file: at install, at this upgrade (the theme is new in the file) and at a later
+  upgrade that changes the file. keycloak-config-cli skips a realm file it has already imported unchanged, so a login
+  theme chosen there by hand is replaced at this upgrade and then stays until the realm file changes again. An
+  external Keycloak is not touched; to use the theme there, copy
+  `deploy/charts/proxcloud/files/keycloak-theme/proxcloud` to `/opt/keycloak/themes/` and choose it. The chart now
+  sets `keycloakx.extraVolumes` and `extraVolumeMounts`, and the two go together: an install's own value replaces
+  the chart's whole. Own `extraVolumes` without own
+  `extraVolumeMounts` leaves the chart's mount without its volume, and Kubernetes refuses the upgraded StatefulSet
+  (`volumeMounts[0].name: Not found: "proxcloud-theme"`): set both. Without the theme's entries from the chart's
+  `values.yaml` in them, Keycloak falls back to its own look. A theme of your own mounted at
+  `/opt/keycloak/themes/proxcloud` (admin docs, Login branding) takes their place instead, not a place beside them:
+  Kubernetes refuses two mounts on one path.
+
+- **Functions: a create, an update and a rollback refuse requests they used to take** (#672, refs #662,
+  `internal/platform/project/cloud_function.go`, `internal/cloud/function/function.go`,
+  `internal/platform/mcp/mcp.go`, `internal/platform/mcp/tools_client.go`). Before the upgrade, check what an API
+  client or a script sends to the function routes. A body must hold only the keys its route documents, each written
+  once and in its exact letter case: a client that sends back the function object it read gets `400`. `port`,
+  `cpuMillis`, `memoryMi`, `idleSeconds`, `maxInstances` and `concurrency` must not be written as `0`. On a create,
+  leave the field out or send `null` for the default. On an update a field left out or `null` keeps the stored value,
+  so a client that sent `0` to get the default back must send the default value itself. An MCP client must pass
+  `create_function`, `update_function` and `rollback_function` only the arguments they declare. The customer console
+  sends none of these. What each request answers now is under "Fixed": "a field the API does not know is refused" and
+  "a number written as `0` is refused".
+
+- **A timed-out sandbox command is killed only on nodes whose sandbox runtime has the new mode** (#674, refs #665,
+  `cmd/sandbox-init/exec.go`, `internal/cloud/sandbox/service.go`). The kill is done by `sandbox-init -exec`, which is
+  part of the image `proxcloud-sandbox-runtime` that `node-setup` copies to every sandbox node. It takes effect on a
+  node once that image is built from a release that contains this change. On the installer path that is
+  `sandbox.runtime_image` of stage 55 (`installer/playbooks/55-sandbox-cluster.yml`; its default is
+  `<images.registry>/proxcloud-sandbox-runtime:<release>`, so `make upgrade` to such a release rolls it; a site that set
+  the image itself moves it). On a sandbox cluster built from the chart `proxcloud-sandbox` it is the value
+  `images.runtime` (`deploy/charts/proxcloud-sandbox/values.yaml`), which charts 0.2.3 and older pin by digest to an
+  older build; chart 0.2.4 pins one with the mode (#665, below). Until then nothing
+  changes on that node: the portal asks each sandbox once, with `sandbox-init -ready -exec`, whether its runtime has the
+  mode, a question every runtime answers without side effects, and where it has not, a command runs once, as before, and
+  is not killed at its timeout. A sandbox keeps the answer until it ends, so the kill starts with the sandboxes that run
+  their first command after their node has the newer runtime. If the runtime is rolled back under running sandboxes, the
+  next `EXEC` in each sandbox that had the mode answers 503 once without running anything, and from the one after that
+  its commands run as before and are not killed.
+
+- **MCP: `delete_volume` and `delete_sandbox` refuse an id of another type from the upgrade on** (#668, refs #664,
+  `internal/platform/mcp/tools_client.go`). `delete_volume` shipped as "Delete a cloud resource (e.g. a volume)" and
+  deleted whatever resource the id named. After the upgrade the two tools answer `409` and delete nothing for an id
+  that is not a volume, or not a sandbox. A resource of a type with no delete tool of its own, such as a network, a
+  security group or a floating IP, can no longer be deleted through MCP: delete it in the console or through the REST
+  route (`DELETE /api/v1/project/{id}/cloud/{resourceId}`), which is unchanged.
+
+- **Billing: a billing profile that pays for a second organization answers only its own organization** (#739). The
+  members of the second organization no longer read or change the profile (`404`): to give one of them its bills,
+  add them to the organization that owns the profile. Where an operator moved the owner organization to another
+  profile, its members reach the old profile again under their role: the read of it, its bills, transactions,
+  payments and changes (`404` before); the organizations that pay with the old profile now get `404` on it.
+
+- **MCP: a request to `/mcp` is answered as `application/json`** (#748). A script that sends JSON-RPC to `/mcp` by
+  hand and reads the answer out of the `data:` line of an event stream must read the JSON body instead. MCP clients
+  accept both forms; the `subscriptions/listen` stream stays an event stream.
+
+- **Load balancer appliances made before this release keep `dhcp: 1` in their VM firewall options** (#751). No pass of
+  the API writes these options again; a new appliance (a new balancer, an appliance of `REPLACE_APPLIANCES`) gets
+  `dhcp: 0`. To set it on an existing one, run on a Proxmox node, for each VM with a tag `pc-lb-<id>`:
+  `pvesh set /nodes/<node>/qemu/<vmid>/firewall/options --dhcp 0`. The appliance keeps serving: its addresses are
+  fixed.
+
+- **A snapshot rollback or delete without a `name` answers `400`, where it answered `404`** (#762, refs #721,
+  `internal/platform/project/snapshot_pve.go`). The message is `name is required`. No request that was accepted is
+  refused, no stored data changes, and nothing is to be done at the upgrade.
+
+- **A managed database has default maximums: 32 vCPU, 128 GiB memory and 2048 GiB storage** (#763, refs #661,
+  `internal/platform/externalservice/dbaas.go`, `docs/managed-dbaas.md`). A key of `config.database.limits` that is
+  absent or 0 now takes its default instead of setting no maximum, and the installer registers the provider without
+  the block. A database already above a limit keeps running, but it cannot be resized upward, by `RESIZE`,
+  `RESIZE_STORAGE` or the autoscale tick, until the operator raises the limit: set `maxCpu`, `maxMemoryGiB` or
+  `maxStorageGiB` on the database provider.
+
+- **Managed databases: `SET_PARAMETERS` refuses a request without `parameters` and reads numbers strictly** (#767,
+  refs #721, `internal/platform/project/cloud_dbaas.go`, `internal/cloud/dbaas/parameters.go`). A request without the
+  `parameters` key, or with `null` or a list, answers `400` where it answered `200` and cleared every setting; send
+  `{"parameters": {}}` to clear them. A number in a string that is not a plain decimal (`NaN`, `Inf`, `1_0`, `1e3`,
+  `+5`, `.5`, `010`, hex) answers `400`, and so do a fraction for an `int` or a `duration` (`200.5`, `"200.0"`) and a
+  `bytes` size written that way (`NaNMB`, `1e1MB`, `010MB`). A JSON number is taken by its value (`1e3` as `1000`,
+  `200.0` as `200`, `1e-400` as `0`). A database whose stored set holds such a value keeps running; the next change of
+  its settings is refused until that value is written as a plain decimal. Nothing is to be done at the upgrade.
+
+- **The customer realm gets the product's sign-in flows and four settings** (#768). With `auth.sso.enabled`, the
+  realm job of the chart, the Docker Compose install and the installer applies them at this upgrade, on every site:
+  the flows `proxcloud first login` and `proxcloud post login`; first and last name optional; username editing off
+  and the **Update Email** required action disabled (Keycloak 26.8.2's defaults: only a value changed by hand is set
+  back); `view-realm` for the `proxcloud-idp-admin` service account; `manage-account-links` taken out of the account
+  role `manage-account`. No identity provider is changed and no flow is deleted
+  (`IMPORT_MANAGED_AUTHENTICATION_FLOW=no-delete`, new): a provider added for everybody keeps its flows until you
+  select the new ones on it (self-hosting docs, Single Sign-On, "Adding one"). Keycloak's account console keeps
+  **Linked accounts**: in Keycloak 26.8 `manage-account` alone allows a link there. With
+  `keycloakConfigCli.enabled: false`, apply `files/keycloak-sso.json` yourself.
+
+- **The customer realm gets the client `proxcloud-mcp`, and the MCP metadata names the customer realm only** (#776).
+  The realm job of the chart, the Docker Compose install and the installer creates the client at this upgrade, with or
+  without `auth.sso.enabled`; a client of that name made by hand is set to these settings. With
+  `keycloakConfigCli.enabled: false`, create it yourself from `files/keycloak-sso.json`. The document at
+  `/.well-known/oauth-protected-resource` no longer lists the operator realm: an MCP client that signs in by OAuth goes
+  to the customer realm, as before for clients that took the first entry. Operators keep using an Admin API key.
+
+- **The API sets the safety fields of the customer realm's Google, Microsoft and GitHub providers** (#775). With
+  `auth.sso.enabled`, at API start and every 5 minutes, every provider of these three kinds outside `org-` gets the
+  flows `proxcloud first login` and `proxcloud post login` (each only when the realm has it), sync mode Import, Trust
+  Email on for Google and off for Microsoft and GitHub, the essential claim `email_verified=true` on Google, Pass
+  login_hint on, and link-only and stored tokens off. Each change is audited with the value it replaced
+  (`sso.platform_provider_pinned`). Client ID, secret, enabled, hidden and the Microsoft tenant stay as you set them;
+  other kinds are not touched. With **Verify email** on in the customer realm, Microsoft and GitHub providers are turned
+  off, audited. Accounts a hand-added Microsoft or GitHub provider with Trust Email on already made keep their verified
+  flag: look at them in the user list. The two flows need the realm job of v0.15.0 (`view-realm` for the service
+  account); without them the providers keep their flows and **System, Sign-in providers** says so.
+
+- **Organization providers move to the realm's first-login flow `proxcloud first login`** (#787). With
+  `auth.sso.enabled`, an organization's provider gets the flow when the organization saves it, and the API's 5-minute
+  reconcile moves every older one, once the realm has the flow (the realm job of v0.15.0). Until then they keep
+  Keycloak's stock `first broker login`, the API logs it and **System, Sign-in providers** shows the missing flow. The
+  API never moves a provider back, also when it cannot read the flows. Trust Email stays what each organization set.
+
+- **A database or Kubernetes cluster create whose name is over 64 characters or holds a control character is refused
+  after the upgrade** (#766, refs #661, #667, `internal/platform/project/cloud_dbaas.go`, `cloud_kamaji.go`). It
+  answers `400 The database name must be at most 64 characters, without control characters` (`cluster` for a
+  cluster), and a name of spaces only answers `400 name is required`. Databases and clusters that exist keep their
+  names, and nothing is to be done at the upgrade. Not verified on a lab.
+
+- **A `serverId` that is not a JSON string is refused with `400`, where a volume attach and a volume create answered
+  `200`** (#781, refs #778, `internal/platform/project/cloud_writes_pve.go`). This is for the volume action `ATTACH`, a
+  create of type `VOLUME` and a create of type `IMAGE` from a server, on a Proxmox provider. The message is `serverId
+  must be a string`. A client that sends a server's VM number as a JSON number (`113`) has to send it as a string
+  (`"113"`), or send the id of the server's row. A client that sends `"serverId": null` to name no server has to leave
+  the field out: `null` is refused too. A request without the field, and one with an empty string, are answered as
+  before. The customer console sends a string or leaves the field out, and the operator console sends none of the three
+  requests. The MCP tools `attach_volume` and `create_volume` pass `data` on as their caller wrote it: their
+  descriptions say that `serverId` is a string, and a caller that writes a number or `null` there gets the `400`. No
+  stored data changes, and nothing is to be done at the upgrade.
+
+- **A volume create whose `type`, `name` or `availabilityZone` is not a JSON string is refused with `400`, where it
+  answered `200`** (#818, refs #800, `internal/platform/project/cloud_writes_pve.go`). This is for a create of type
+  `VOLUME` on a Proxmox provider. The message names the field: `type must be a string`, `name must be a string` or
+  `availabilityZone must be a string`. A client that sends a number, a boolean, an array or an object there has to send
+  a string, and one that sends `null` to leave a field out has to leave it out: `null` is refused too. An
+  `availabilityZone` that is not a string is refused also when the request names a `serverId`, where the field is not
+  used. A request without the field, and one with an empty string, are answered as before. The customer console sends
+  strings or leaves the fields out, and the operator console does not send this request. The MCP tool `create_volume`
+  passes `data` on as its caller wrote it: its description says the three are strings. No stored data changes, and
+  nothing is to be done at the upgrade.
+
+- **A database or a Kubernetes cluster that is removed from the database cluster or the management cluster by other
+  means stays listed while its row is younger than two minutes** (#801, refs #780,
+  `internal/cloud/dbaas/syncprovider.go`, `internal/cloud/kamaji/syncprovider.go`). The row of a database that the
+  database cluster's list does not hold, or of a Kubernetes cluster that the management cluster's list does not hold,
+  was archived by the next list, read of one Kubernetes cluster or services sync, whatever its age, and a read of such a
+  Kubernetes cluster answered `404` from then on. A row created less than two minutes ago is now kept: the list shows
+  it, and a read of the one Kubernetes cluster answers `200` with the cached row, until the first refresh after the row
+  is two minutes old. The two minutes count from the creation of the row, which is the create, or the refresh that found
+  a database or a Kubernetes cluster with no row. The other side of the same rule: a database or a Kubernetes cluster
+  whose row was archived and that is on the database cluster or the management cluster again, for example put back by
+  hand, is listed again at the first refresh two minutes after the archive, where it was listed again at the next
+  refresh. It gets a new id, as before. A delete through ProxCloud archives the row at once, as before. Nothing is
+  migrated, and nothing is to be done at the upgrade.
+- **A read of one database that is gone from the database cluster answers `404`, where it answered `200`** (#801, refs
+  #777, `internal/platform/project/cloud_writes.go`). `GET /project/{id}/cloud/{resourceId}` answered the cached row of
+  such a database until a list of the project's databases or the 15-minute services sync archived the row, and `404`
+  after that. The read now archives the row itself, as the list does, and answers `404` (`Resource not found`), once the
+  row is two minutes old (the note above). A database deleted through ProxCloud answered `404` at once before and still
+  does. Nothing is migrated, and nothing is to be done at the upgrade.
+
+- **The platform BOM pins sandbox chart 0.2.4 and tenant cluster chart 0.1.21** (#848, refs #665, refs #824,
+  `deploy/platform/platform-bom.yaml`). Component `sandbox` moves to `proxcloud-sandbox` 0.2.4 by the digest its tag
+  `proxcloud-sandbox-v0.2.4` published (`sha256:66e36fa6968c77a0be743b3b09a9674f3656417581434f2066945ee819d71f4b`),
+  with `upgradeFrom: ["0.1.0", "0.2.1", "0.2.2", "0.2.3"]`. `tenantCharts.kubernetes` moves to
+  `proxmox-kamaji-cluster` 0.1.21 (`sha256:0ff5d7e9efc2b84b5949d84397d2f8f75d5724ba561279532e3b7c77d550ebac`). A chart
+  reaches a platform only through the BOM that pins it, so this pin is what brings the exec-timeout kill to
+  chart-managed sandbox nodes and the Gateway API carrier fix to new tenant clusters.
+  - **The upgrade plan.** Every platform gets the release row and `tenantCharts.kubernetes` (record only: the run
+    writes the chart on the Kubernetes provider for new clusters; an existing tenant cluster, and a `pc-sandbox`
+    already built, keeps its chart). Where a run built sandboxes it also gets `workload/sandbox` to 0.2.4 (class
+    `chart`; wave 4 with placement `shared`, the add-on's version of `pc-sandbox` with `separate`), from 0.2.2 (0.13.0-rc.2
+    to 0.14.2), 0.2.3 (0.14.3), 0.2.1 (0.13.0-rc.1) or 0.1.0 (0.12.0). The plans from 0.14.3 are files to review
+    (`internal/platformlife/testdata/upgrade/0.14.3-to-0.15.0-sandbox-*`).
+  - **What the apply changes.** The DaemonSet `node-setup` gets the new runtime image and rolls one node at a time
+    (`maxUnavailable: 1`) with the same script and containerd config; containerd is not restarted and running
+    sandboxes stay. From 0.2.2 the Role and RoleBinding `proxcloud-sandbox-prepull` of 0.2.3 are added (mode `shared`).
+    From 0.2.1 and 0.1.0 `sandbox-proxy` is replaced one replica at a time as well, and a connection open through a
+    replaced replica is cut once (`TestSandboxChartMoveFrom022And023ChangesOnlyTheRuntime` and the move tests before
+    it, on the charts as published).
+  - **After it.** A sandbox that already asked its runtime whether it kills a timed-out command keeps that answer
+    (`proxcloud.io/exec-kill`) until it ends: the kill starts with sandboxes that run their first command after their
+    node has the new runtime ([managed-sandbox.md §3.1](docs/managed-sandbox.md#31-the-native-api)). Not run on a
+    cluster.
+
+### Added
+
+- **Kubernetes node templates: a dispatch can build on a second Proxmox cluster** (#706,
+  `.github/workflows/k8s-node-templates.yml`). The optional `environment` input names a GitHub environment whose
+  secrets replace the repository's for that build; a blank input is the build as it was, on the repository secrets.
+  The name is checked in the first step and reaches no script as text. A named target runs in its own concurrency
+  group, `vm-templates-<name>`, so it does not wait behind a build on the repository's cluster; with no name the
+  group stays `vm-templates`, shared with the OS template workflow and the image export. Both jobs still ask for the
+  one runner label `proxcloud-pve`: the two builds run at the same time only once a second runner carries it
+  ([images/README.md](images/README.md), "A second build target").
+
+- **OS templates: Debian with a desktop, CachyOS, and CachyOS with a desktop** (#673; `images/build.py`,
+  `images/packer/`, `.github/workflows/vm-templates.yml`, [images/README.md](images/README.md)). Three catalog slugs
+  join the four server images. `debian-13-desktop` is the Debian `generic` cloud image (the `genericcloud` kernel
+  has no display or pointer driver) with Xfce and LightDM. `cachyos` is the official CachyOS Server Edition image,
+  tag 2026.11.30, generic x86-64, with its SHA256 pinned in the builder: a build stops when upstream's sums file
+  no longer names the reviewed digest. `cachyos-desktop` is that image with KDE Plasma and SDDM. A desktop is used
+  through the graphical tab of the server console and needs a password at the greeter. The desktop templates have a
+  20 GiB disk: the smallest root disk of a desktop server, and what the quota counts for it. The disk does not limit
+  the flavor: a desktop server on a flavor with 1 GiB of memory is accepted, so the user picks the flavor by its
+  memory (Xfce is expected to need 2 GiB, Plasma 4 GiB). A desktop build stops
+  unless the display manager runs and the kernel has a driver for the display. The login user of a CachyOS server
+  is `cachyos`, so Set password changes that account (`internal/cloud/pve/write.go`). All three are opt-in: the
+  workflow builds one only when it is chosen by name, `all` stays the four server images, and the scheduled build
+  and the installer defaults are unchanged. The Debian desktop installs `ssl-cert` (through `cups`), which makes a
+  self-signed TLS key in the build VM; the template cleanup removes that key, its certificate and the hash link, so
+  no two servers share one. **Source-supported only: none of the three has been built, their first
+  builds and the checks by hand are owed** ([template-os-baseline.md](docs/template-os-baseline.md)). They are not
+  exported as public images.
+- **OS templates: a dispatch can build on a second Proxmox cluster** (#673, `.github/workflows/vm-templates.yml`).
+  The optional `environment` input names a GitHub environment whose secrets replace the repository's for that
+  build; blank, scheduled and push runs are unchanged ([images/README.md](images/README.md), "A second build target").
+  A named target runs in its own concurrency group, `vm-templates-<name>`, so its build does not wait behind one on
+  the repository's cluster; it is the group of a node build on the same target (#706), so the two never run
+  together there. With no name the group stays `vm-templates`. Both jobs still ask for the one runner label
+  `proxcloud-pve`, so with one such runner the builds still run one after the other.
+
+- **The E2B compatibility suite checks outbound allow lists, and the guide says what a domain rule does**
+  (#565; `test/e2b-compat/compat.py`, `docs/e2b-compat.md`; no product code). Until now the suite ran one outbound
+  rule end to end, "no internet", and had no check of an allow list. Three checks more, each in a sandbox of its own
+  in allow-list mode:
+  - by address: the listed address opens, another one stays blocked;
+  - by domain: the listed name opens; an address nobody looked up, a name that is not listed and port 443 of the
+    rule's resolver stay blocked, while the resolver answers on port 53; a listed name that resolves to a private
+    address stays blocked;
+  - by wildcard: `*.zone` opens a name one label deep, not the apex and not a name two labels deep.
+
+  A target counts as blocked only when the suite's open sandbox reaches it and the restricted sandbox resolves it,
+  so a dead target or a name without an answer fails the run. The guide's item on network rules now lists the limits
+  of a domain in `allowOut`: it allows the addresses a name resolved to, not the name; a wildcard is one label deep;
+  only a lookup through the cluster DNS opens a name, and any such lookup on the sandbox's machine does (the known
+  issue of 0.14.0); IPv4 only; the resolvers are open on port 53 alone; and DNS answers for every name, so an allow
+  list is not proof against data leaving through DNS.
+
+  *Test.* The checks run against a live location only. They passed on a lab when run from this pull request for
+  0.14.0; the two lines added since (the resolver answers on port 53, a blocked name must resolve) have not run on
+  one. `test_egress_checks.py` is a self-test of the checker, not of the product: it runs the checks against a model
+  of the policy written in the test, with one rule taken out at a time, and each check fails for its rule. No change
+  to the product can fail it. The policy the product renders is held by the Go tests `TestEgressPolicy`,
+  `TestEgressPolicyGolden`, `TestNativeNetworkOnCreateAndReplace` and `TestNativeAndSDKCreateRenderTheSamePolicy`.
+  The `installer` job of `test.yml` now runs the self-tests of `test/e2b-compat`, which no job ran before.
+
+- **Functions: `sandbox-proxy` can keep function hosts to a list of source ranges** (#730,
+  `internal/sandboxproxy/fn.go`, `cmd/sandbox-proxy/main.go`, `docs/managed-functions.md`). `FUNCTION_INTERNAL_SOURCES`
+  (CIDR ranges separated by commas, read at start) serves a function host only to a caller whose address is inside
+  them; any other caller gets the answer of a host nobody has, and nothing is looked up or woken. The address is the
+  peer's (the Service keeps it with `externalTrafficPolicy: Local`), never a forwarded header. Empty, the default,
+  serves every caller as before, so an upgrade changes nothing; a list that does not parse turns function hosts off.
+  Sandbox hosts are not affected. The sandbox chart does not set it yet.
+
+- **Managed services: sandbox-proxy can serve the operator's own certificate** (#734,
+  `internal/platformlife/certificate.go`, `internal/platformlife/sandbox_run.go`,
+  `internal/platform/admin/platform_cert.go`, `web/admin`). `spec.sandbox.tls.mode: secret` is no longer refused at the
+  save once a certificate is stored: `PUT /api/v1/admin/platform/installations/{id}/certificates/sandbox` takes the
+  chain and the key (PEM), checks them as a load balancer certificate is checked, and refuses too a certificate that
+  has expired or is not valid yet, one whose first certificate is an authority's, and one that does not name the hosts
+  under the sandbox domain, each with its reason; a refused upload leaves the stored certificate as it was. The chain
+  and the key are sealed with the data key, bound to the installation, and no answer, log line or audit entry holds the
+  key (the audit entry holds the fingerprints). The save refuses `secret` while no certificate for `*.<domain>` is
+  stored. The next apply checks it again, writes it into the Secret `sandbox-system/sandbox-proxy-tls` (only
+  sandbox-proxy mounts it, on the system machines) and takes the self-signed certificate out of the record and
+  `status.sandbox.certificate`; a certificate that expired since stops the run and the proxy keeps the one it serves.
+  A replacement changes the Secret and no pod template: sandbox-proxy reads it within a few minutes without a restart.
+  The Managed services page offers the choice and the upload under Sandboxes. Tested in CI: the checks
+  (`TestOperatorCertificateChecks`, `TestSandboxTLSProblems`), a run against fake clusters
+  (`TestApplyServesTheOperatorsCertificate`) and the route against PostgreSQL (`TestPlatformSandboxCertificate`); not
+  verified on a lab.
+
+- **Functions: the portal's side of public endpoints, not offered yet** (#733,
+  `internal/platform/project/cloud_function_public.go`,
+  `cloud_function{,_deploy,_scale,_proxies}.go`, `internal/cloud/function`, `internal/cloud/sandbox/config.go`,
+  `internal/platform/admin`, `internal/platform/mcp/tools_client.go`). A function takes `exposure` (`private` or
+  `public`), `auth` (`token` or `none`) and `publicRateLimit` (`{rps, burst}`, lower than the provider's only).
+  The operator offers public endpoints per sandbox provider with `config.sandbox.functions.public`
+  `{enabled, allowedProjects, rateLimit}`: project ids one by one, no entry for every project. Asked for where the
+  block is off or does not name the project, a public endpoint is still `400` "not offered". The function's
+  Deployment carries the mark (label `proxcloud.io/function-exposure=public`, annotations
+  `proxcloud.io/function-rate-limit` and `proxcloud.io/function-auth-sha256`, written by one patch; the same label
+  on the pod template, which the function's own rolling update carries) only while the project is allowed, the
+  function is not suspended and its project can be billed; the member's update, a suspend, the provider's save and
+  the deploy sync strip it. `POST /api/v1/project/{id}/functions/{fn}/token` mints a caller token (32 random
+  bytes, kept as its SHA-256, shown once). The proxy routes take the public proxy's own token
+  (`secret.functionPublicWakeToken`, stored by a platform run only) for those functions alone, and keep its reports
+  apart from the private proxy's records. Audit verbs
+  `SET_EXPOSURE` and `SET_TOKEN`. Public endpoints are not offered in this release: the provider's block is off by
+  default and no console form switches it on, so a request for one answers `400` "not offered". The public proxy, its
+  chart and the platform settings come later: until then a function is served on no public address.
+
+- **Sign-in: Keycloak's remaining pages in the console's look** (#735, `deploy/charts/proxcloud/files/keycloak-theme/`,
+  `templates/keycloak/theme-configmap.yaml`, `templates/keycloak/config-cli.yaml`, `values.yaml`,
+  `deploy/compose/compose.yaml`, `deploy/compose/keycloak-config/`, `web/client/e2e-keycloak/`). The password,
+  one-time code, "this address already has an account", error and expired pages use a `proxcloud` theme: Keycloak's
+  `keycloak.v2` pages with one stylesheet, the logo and the title, in the light and dark schemes. No page template is
+  copied, so a Keycloak upgrade brings its pages, and the fixes in them, unchanged. `npm run test:keycloak-theme` in
+  `web/client` checks the five pages on Keycloak 26.8.2 and keeps their screenshots.
+
+- **MCP tools to delete a server, a Kubernetes cluster, a database and a DNS zone, and to detach a volume** (#668, refs
+  #664, `internal/platform/mcp/tools_client.go`, `internal/platform/project/cloud_writes.go`). The client toolset could
+  create these and remove them only through `delete_volume`, which sent whatever id it was given, and a volume on a
+  server could not be deleted through MCP at all: `delete_volume` answers `409` until the volume is detached, and no
+  tool detached one. `delete_server`, `delete_kubernetes_cluster`, `delete_database` and `delete_dns_zone` call `DELETE
+  /api/v1/project/{id}/cloud/{resourceId}` with the new optional `?type=`: the route answers `409` and deletes nothing
+  when the row is of another type, so a wrong id given to `delete_server` cannot delete a database, and `400` for a
+  `type` that is empty or not a type name in capitals ([api.md](docs/api.md#route-groups)). Without `type` the route is
+  unchanged. `delete_server` keeps the server's data volumes, detached and still billed, unless `deleteVolumes` is
+  true, like the console's delete dialog. `delete_dns_zone` deletes the zone with every record left in it.
+  `detach_volume` is the volume action `DETACH` the console uses and is annotated destructive; `attach_volume` (#759)
+  attaches the volume again. `TestTypedDeleteTools` and `TestDeleteType` check what the tools send and
+  what the route takes as a type, `TestCloudDeleteRefusesAnotherType` (integration) the refusal, and that an id of
+  another project answers `404` whatever type is named. Not verified on a lab.
+
+- **MCP tools to connect to a database, set its users and settings, read a server's protection and attach a volume**
+  (#759, refs #661, #663, `internal/platform/mcp/tools_client.go`). A database made through MCP could not be used
+  through MCP: no tool returned its credentials. `get_database_connection` is the action `GET_CONNECTION_INFO` (host,
+  port, database, user, password and URI of the built-in user); like `get_kubeconfig`, it puts a credential into the
+  agent's conversation, and its description says so. `set_database_access` is `MANAGE_ACCESS` (the logical databases
+  and users, the password of each new user returned once) and is annotated destructive: the lists are the whole set,
+  and a database left out is dropped with its data. `set_database_parameters` is `SET_PARAMETERS` (the whole set of
+  runtime settings; the catalog is `databaseParameters` in `list_project_services`). `get_server_protection` is
+  `GET_PROTECTION`, the state and availability of the Protected add-on, which `get_cloud_resource` shows only while it
+  is on. `attach_volume` is `ATTACH`: a volume detached with `detach_volume` goes back to its server, or to another,
+  through MCP too. The routes and their answers are unchanged. `TestClientComputeTools` and `TestClientManagedTools`
+  check the action each tool sends, `TestMCPToolCallsPassTheWriteLimit` the two new read tools. Not verified on a lab.
+
+- **Organization invitations: list and revoke the pending ones, and pick the projects in the invite dialog** (#771,
+  `internal/platform/org/invite.go`, `web/client/src/pages/org/MembersPage.tsx`). `GET /organizations/{id}/invites`
+  answers the organization's pending invitations with their links, and `DELETE /organizations/{id}/invites/{inviteId}`
+  revokes one: its token then admits nobody. Both need `organization:manage_members`; revoking also takes what
+  removing a member with the invitation's role takes, so an invitation to `OWNER` is revoked by an `OWNER` only. The
+  Members page lists them under "Pending organization invitations" with Copy link and Revoke, and "Invite to
+  organization" sends the projects ticked (the page's project by default) in place of every project. The section is
+  shown only while the last read of the list succeeded: after a read that is refused or fails it is not shown, as on a
+  first read that fails, and a Revoke confirmation open at that moment closes (see #822). The audit log records
+  `REVOKE_INVITE`. `TestOrganizationInvitationsListAndRevoke` checks the scope, the role checks and the revoked token.
+  The console's `first-time-user` flow, which checks the section and the confirmation after a refused read, was run
+  locally: no CI job runs the console's flows. Not verified on a lab.
+
+- **Functions: an egress policy of each function's own where the cluster allows it** (#770,
+  `internal/platform/project/cloud_function_egress.go`, `cloud_function{,_deploy}.go`, `internal/cloud/function`,
+  `internal/cloud/sandbox/network.go`). Each function gets the CiliumNetworkPolicy `<function id>-egress` in
+  `fn-<project>`, owned by its Deployment and selecting `proxcloud.io/function-id`: DNS and the internet, the same
+  as the site-wide allow, so nothing is cut. It is written before the Deployment on every create and deploy, and by
+  the deploy sync for functions made before; the record then holds `egressPolicyAt`. A refused write fails the
+  create or the update, with nothing of the function written. Where the cluster answers 403 (the function role of
+  sandbox chart 0.2.x on a shared cluster), functions are created and updated without a policy as before, and the
+  portal asks again after a minute. On a cluster of the provider's own the portal already holds the right, so
+  policies are written there from this release on. `BuildEgressPolicy` takes the selector label and the owner; a
+  sandbox's policy renders byte for byte as before. Rules of a member's own for a function are not offered: the
+  policy allows what the site-wide allow does.
+
+- **MCP: a ready OAuth client for agents** (#776, `deploy/charts/proxcloud/files/keycloak-sso.json`,
+  `templates/keycloak/config-cli.yaml`, `deploy/compose/keycloak-config/clients.json`, `docker-compose.yml` through the
+  realm file). An MCP client that signs in to `/mcp` takes `proxcloud-mcp` as its client id, so the sign-in reaches
+  the browser on a realm that refuses dynamic client registration (Keycloak's default): before, it ended there with
+  "registration refused". The client is public (no secret), requires PKCE (S256) also where
+  `keycloakConfigCli.requirePkce` is off, takes the standard flow only (no password grant, no implicit flow, no service
+  account) and redirects only to `http://127.0.0.1` and `http://localhost` (any port). With per-organization SSO its
+  tokens carry the `proxcloud-sso` scope. Checked by `deploy/tests/test_compose_production.py` (realm render, with and
+  without SSO, with `requirePkce` off). The browser step of a stdio bridge is left to the release candidate's drill.
+
+- **System, Sign-in providers in the operator console, and the portal's list of sign-in buttons** (#775,
+  `internal/platform/sso/platform.go`, `handler.go`, `kcadmin.go`,
+  `web/admin/src/pages/system/SignInProvidersPage.tsx`). `GET /api/v1/admin/sso/platform` (`admin:sso:manage`, read
+  only) lists the realm's providers for everybody: kind, state, whether it has a portal button, the redirect URI to
+  register, the number of linked accounts and warnings (a flow missing, fields set back in the last 24 hours, Microsoft
+  on a tenant other than `consumers`, a provider turned off for **Verify email**, password registration with no mail
+  server, a mail server next to an organization provider on the stock first-login flow). `GET /api/v1/auth/providers`
+  (public) lists the Google providers that are on, not hidden, with Trust Email and sync mode at the pinned values, as
+  `[{alias, name, kind}]`.
+
+- **VM image export: Debian images and three more Kubernetes versions** (#783,
+  `.github/workflows/vm-artifact-export.yml`, `images/vm_export/`, `images/vm_sanitize.py`). The export workflow offers
+  `debian-12`, `debian-13` and `debian-13-desktop` beside the two Ubuntu releases, each published to its own package
+  `ghcr.io/mutex-solutions/proxcloud-vm-<os>`, and the Kubernetes node versions 1.35.11, 1.36.7 and 1.37.3 beside the
+  three it had. The cold boot logs in as the image's own cloud-init user (`debian` on Debian), compares
+  `/etc/os-release` with the OS and expects snapd only on Ubuntu; the copy step takes Debian's sha512 vendor checksum
+  and counts only the vendor download of its own slug (`pc-debian-13-` is also how `debian-13-desktop`'s starts).
+  `cachyos` and `cachyos-desktop` are not offered: the sanitizer refuses their layout (the ESP mounted at `/boot`) and
+  does not know their pacman keyring. No Debian image and none of the three versions has been exported yet
+  ([docs/vm-artifact-publishing.md](docs/vm-artifact-publishing.md)).
+- **VM image export: a dispatch can name the cluster that holds the template** (#783,
+  `.github/workflows/vm-artifact-export.yml`, `images/vm_export/pipeline.py`). The optional `environment` input works as
+  in the two template workflows: blank is the export as it was, with the environment `vm-artifact-export` and the
+  concurrency group `vm-templates`; a name uses that GitHub environment's secrets and variables and the group
+  `vm-templates-<name>`. The plan stage checks the name as data before any secret is read and refuses
+  `vm-artifact-export` itself. A target needs its templates on a directory storage mounted read-only on the export
+  runner: the second cluster keeps them on `local-lvm`, so an export from it refuses at the template guard for now
+  ([docs/vm-artifact-publishing.md](docs/vm-artifact-publishing.md#build-target)).
+- **Template updates: the Debian desktop line** (#783, `internal/templateupdates/`). The portal discovers
+  `proxcloud-vm-debian-13-desktop`, accepts its tags and its artifact contract, and its import smoke test expects Debian
+  13 from the guest: an edition suffix of the slug is no longer read as part of the version.
+
+- **CI: the sign-in flows drilled against a real Keycloak** (#785, `test/sso-drill`, job `sso-drill` of `test.yml`,
+  `.github/scripts/ci_changes.py`, `docs/ci-release.md`, "The sign-in drill"). The job starts the Compose install's
+  Keycloak, realm job and seed, the API of the change and fake identity providers (Google's host names and an
+  organization's own issuer), then signs in as the console does: a new person with Google never gets a Keycloak page;
+  an invited address accepts; a second provider with the same address joins the same account only after a sign-in to
+  it; another identity, an identity with no address or an unproven Google address makes no account and links
+  nothing; a password account whose holder links Google stays unproven; the address cannot be changed from Keycloak's
+  account pages; OTP is asked after a Google sign-in; an organization that enforces its own provider refuses Google
+  for its domain and a squatted address is never linked by mail; GitHub is turned off while Verify email is on; the
+  realm job run again keeps hand-made flows and providers, and killed half way the API's reconcile puts the product's
+  flow back. Two races (two tabs with one new identity, two providers with one new address) run 50 times each and
+  must end with one account and one link. On a pull request the job runs for a change of a Keycloak or realm job pin,
+  the realm files, the API's sign-in code or the drill; it runs in every full run and every night.
+
+- **OS templates: Omarchy, experimental** (#676; `images/build.py`, `images/packer/iso/`,
+  `.github/workflows/vm-templates.yml`, [images/README.md](images/README.md)). The catalog slug `omarchy` is a
+  desktop: Omarchy has no server edition and no cloud image. It is built in a second mode of the same builder: the
+  official 4.5.0 release ISO, with its SHA256 pinned, installs itself from a `cidata` drive (upstream's unattended
+  install) through a second Packer template with the same pinned Proxmox plugin; the build then adds the guest
+  agent and cloud-init, and the smoke test, tags, pool, prune and manifest are the shared ones. No DHCP is
+  needed: the same `cidata` drive seeds the live ISO's own cloud-init, which writes a static NetworkManager
+  profile for the build address, bound to the build MAC, into the installed system (deleted again by the build).
+  The build needs what the other slugs do not: `iso` content on the import store, and `xorriso`, `openssl` and
+  `ssh-keygen` on the runner. A server from it logs in as `omarchy` (Set password changes that account,
+  `internal/cloud/pve/write.go`) and needs a password at the greeter. Its root disk is at least 40 GiB, whatever
+  the flavor says, and the quota counts that; the flavor is not limited. Differences from the template contract are listed in the
+  README: the build does not upgrade the system and cloud-init's first-boot upgrade is off (Omarchy accepts
+  upgrades from its own updater only), the disk is not encrypted, the ACPI power key powers a server off (stock
+  Omarchy ignores it, and Proxmox could not stop the build VM), and Omarchy's factory reset removes the guest
+  agent and cloud-init. Opt-in: the workflow builds it only when it is chosen by name; `all`, the scheduled build
+  and the installer defaults are unchanged. **Source-supported only: it has never been built, and its first build
+  and the checks by hand are owed** ([template-os-baseline.md](docs/template-os-baseline.md)). No Omarchy image
+  is exported or published: the slug is offered on the operator's own site.
+
+- **An operator check of whether the MCP endpoint is usable from outside** (#774, `internal/platform/admin/mcpreach.go`,
+  `web/admin/src/pages/system/HmacKeysPage.tsx`). `GET /api/v1/admin/mcp/reach` (permission `admin:hmac_key:manage`,
+  the button "Check" under "MCP endpoint" on the API keys page) asks the API's own public URL as an MCP client does, so
+  every request passes the edge in front of it: the RFC 9728 metadata document, the four metadata URLs of each identity
+  provider it names (a discovering client, a bridge command too, waits 5 s on each URL that does not answer), `/mcp`
+  without a credential (`401` with the pointer) and the time to the first byte of a `subscriptions/listen` stream (a
+  proxy or CDN that buffers the stream holds that byte, and a client of protocol 2026-07-28 waits its own limit). One
+  row per request; each waits at most 5 s, a slower answer than 1 s is a warning. The stream is opened with the
+  caller's own bearer token, sent only to that URL. It runs from the API's network, not from the agent's machine.
+  `TestMCPReach` runs it against a fake that holds the stream and one that does not, `TestMCPReachAnswers` against
+  answers that are not the expected ones, `TestMCPReachThroughTheAppRouter` on the real router with signed tokens. Not
+  verified on a lab.
+
+- **Functions: `sandbox-proxy` has a public mode for function hosts, which nothing runs yet** (#769,
+  `internal/sandboxproxy/fn_public.go`, `internal/sandboxproxy/fn.go`, `cmd/sandbox-proxy/main.go`,
+  `docs/managed-functions.md`). Started with
+  `FUNCTION_PUBLIC_DOMAIN` (the public zone), the proxy serves only the functions whose Deployment carries the public
+  mark, from one list read at most every 2 s (`502` while it cannot be read again), by the `Host` header alone. It
+  checks the host, the mark, the `Proxcloud-Function-Token` (against the hash on the Deployment, in constant time;
+  the header never reaches the instance) and the function's rate limit (never above the provider's; failed tokens
+  take from a bucket of their own) before it wakes, reports or counts anything, and talks to the portal with
+  `PROXCLOUD_FUNCTION_PUBLIC_WAKE_TOKEN`. Limits: a 32 MiB body (`413`), 10 s for the headers of an HTTP/1 request,
+  60 s for an instance to start its answer (`504`), 120 s idle, 1000 connections per replica; a served request ends
+  within about 5 s of the mark going. A setting of the private proxy, or no certificate, wake URL or token, ends
+  the process at start. No chart runs it yet, and public endpoints are not offered in this release; the private
+  proxy is unchanged, except that a report the portal refuses with `403` is sent again in halves without the
+  functions it refuses.
+
+- **Sign in with Google on the portal's own page** (#789, `web/client/src/pages/Login.tsx`, `src/lib/signin.ts`). The
+  sign-in page shows **Continue with Google** for each provider of `GET /api/v1/auth/providers` and goes straight to
+  Google with that alias as `kc_idp_hint`; an alias in the page's URL is never used. **Continue** with an address
+  whose domain has no organization SSO stays on the page and offers the buttons for that address (`login_hint`) and
+  **Use a password**. With no provider listed the page is as before. A sign-in that starts from an invitation link
+  offers only Google and the password page, and comes back to the invitation.
+- **Create your organization in one click** (#789, `web/client/src/pages/Home.tsx`): the first-run form comes filled in
+  with "<name>'s organization" and a project named `default`.
+
+- **Console: the account page shows a person's sign-in methods and tells them when one was added** (#736,
+  `internal/platform/account/signin_methods.go`, `internal/platform/sso/kcadmin.go`, `cmd/api/main.go`,
+  `web/client/src/pages/account/AccountPage.tsx`, `web/client/src/lib/auth.tsx`, `docs/auth.md`). A new card lists the
+  identity-provider links Keycloak holds for the account (`GET /api/v1/account/sign-in-methods`, read with the SSO
+  service account): provider, the account's name there, and when it was added. The first read records the links; a link
+  the previous read did not have writes one `SIGN_IN_METHOD` line in the person's security log and a notice on the page
+  for 30 days. The read also runs at the console's sign-in, so a link attached during a sign-in is logged then: the
+  console now posts `/user` at each sign-in, not once per browser tab. A method is known by the provider's fixed id,
+  never by email. See only: removing a method comes later. Keycloak's own "Linked accounts" page is going away, and this
+  is where a person sees their methods from now on. Without the SSO service account the route answers `501`.
+
+- **Both consoles serve the licenses of the npm packages they bundle at `/third-party-licenses.txt`** (#835,
+  `web/admin/vite.config.ts`, `web/client/vite.config.ts`). The build writes the file with each bundled package's name,
+  version, SPDX identifier and license text, and the image serves it next to the bundle. Until now the bundles carried
+  no third-party notices apart from the Tailwind CSS banner, while MIT, ISC and BSD-3-Clause ask for the notice to go
+  with redistributed code. The admin console's file holds 156 packages, the client console's 165.
+
+### Changed
+
+- **The platform BOM on `main` is `0.15.0-dev`, and the build carries the BOM of `0.14.0`**
+  (#698, `deploy/platform/platform-bom.yaml`, `deploy/platform/previous/0.14.0.yaml`, sha256
+  `1c63049c158fb370ff9a2312b6c3d75e3d585ae45c79406a5f7237b49fae1e75`, the file of the tag byte for byte). The
+  `v0.14.0` release commit left the BOM at `0.14.0`, and the release gate refuses only `-dev`. For an upgrade: a
+  platform installed by `v0.14.0` or moved to its BOM is not refused (`bom_unsupported`) under a later build while
+  the file is carried, and its pins are those of `main`, which are those of `0.14.0-rc.1` and `0.13.0`, sandbox chart
+  0.2.2 among them, so the plan from it has one change, the release, record only, whether or not a run built
+  sandboxes: no `workload/sandbox` row, no seed part, no machine replaced. `TestPreviousBOMsMoveCertManager` states
+  that answer, and `TestUpgradeRollsNoMachine` compares twenty-three of the thirty-two previous BOMs with the BOM on
+  `main`, none of them rolling. It pins tenant cluster chart 0.1.20 and sandbox chart 0.2.2, so `TestSandboxIsOffered`
+  holds that a platform on it is taken `spec.sandbox` in both placements, and `TestFunctionsNeedTheChartThisBuildPins`
+  that it, `0.14.0-rc.1`, `0.13.0`, `0.13.0-rc.2` and `0.13.0-rc.1` are the five kept BOMs under which
+  `spec.sandbox.functions` is taken (placement `shared`). No move to that BOM and no apply on such a platform was run
+  on a lab by this change.
+
+- **A pull request from a fork shows its security-scan summary, and Helm lint needs no registry login** (#717,
+  `.github/workflows/security-scan.yml`, `.github/workflows/helm.yml`). The job `security-summary` also writes the
+  text of the pull request comment to the run's summary page: the comment job is skipped for a fork, whose token
+  cannot write, so that contributor had no summary. The `lint` job of `helm.yml` no longer logs in to `ghcr.io` and no
+  longer asks for `packages: read`: the chart's dependencies come from Docker Hub and two https repositories, read
+  anonymously.
+- **Contributing from a fork is described** (#717, `CONTRIBUTING.md`, `docs/ci-release.md`, `SECURITY.md`,
+  `.github/CODEOWNERS`). `CONTRIBUTING.md` says what a first pull request from a fork meets: a maintainer approves
+  every run, the checks run with a read-only token and no secret, and what is skipped there by design.
+  `docs/ci-release.md`, "Pull requests from outside the organisation", holds the maintainers' checklist before a run
+  is approved. `.github/CODEOWNERS` requests the maintainers' review for `.github/` and `images/` on a pull request
+  that is not a draft and whose base branch holds the file; no rule requires that review yet. A report about the CI
+  or the build runners goes the private way of `SECURITY.md`.
+
+- **Functions: a host label is never issued again, under any domain** (#733,
+  `internal/platform/project/cloud_function.go`). `function_hosts` keeps the first label of every host ever issued
+  and its date, nothing else; the records of an earlier release (the whole host, its function and project) are
+  turned into that at start. A create whose draw gives a released label draws again, also when the provider's
+  domain changed since.
+
+- **Project cloud routes: `?serviceId=` without a value is refused** (#670, refs #661,
+  `internal/platform/project/cloud_writes.go`). An empty `serviceId` was read as no service named, so the call went to
+  the project's Proxmox service: a database create sent that way answered `resource type "DATABASE_CLUSTER" is not
+  supported on a Proxmox provider`. It now answers `400 serviceId must not be empty` before any provider is looked up,
+  on the create, the delete, the action and the bulk action of `/project/{id}/cloud`, and on `quota-usage`,
+  `gpu-capacity` and `public-networks`: a request that sent the parameter empty and was served by the service of its
+  `x-service-id` header, or by the default service, is now refused. A request that sends no `serviceId` at all is
+  resolved as before, and the consoles name the service in the `x-service-id` header. Not verified on a lab.
+
+- **Sandboxes: an explicit 0 for a create's size or timeout is refused** (#674, refs #665,
+  `internal/cloud/sandbox/spec.go`). `cpu: 0`, `memoryGiB: 0` and `timeoutSeconds: 0` on the native create were read as
+  "not given": the sandbox started with the template's size and the default timeout of an hour, while `SET_TIMEOUT`
+  refused the same 0. They now answer 400; a field left out takes the default as before. The E2B-compatible create is
+  unchanged.
+- **Sandboxes: the docs say what `nproc` shows in a sandbox** (#674, refs #665, `docs/managed-sandbox.md`). A sandbox's
+  `cpu` is a limit on CPU time and `node-setup` sets no CPU count for runsc, so `nproc` inside shows runsc's default,
+  which need not equal `cpu` (2 for `cpu: 1` by the default of the pinned runsc 20261116.0). No product code. Read from
+  runsc's source, not verified on a lab.
+
+- **The MCP tools `delete_volume` and `delete_sandbox` delete only a volume and only a sandbox** (#668, refs #664,
+  `internal/platform/mcp/tools_client.go`). They sent no type, so the id decided what was deleted, and `delete_volume`
+  read "Delete a cloud resource (e.g. a volume)", which made it the tool for everything without a delete of its own.
+  Both now send `?type=` like the four new delete tools: an id of another type answers `409` and nothing is deleted. A
+  resource of a type with no delete tool of its own, such as a network, a security group or a floating IP, can no
+  longer be deleted through MCP; the console and the REST route delete it as before (see the upgrade note).
+  `TestTypedDeleteTools` checks the type each of the six tools sends. Not verified on a lab.
+
+- **Go: `go.mod` names the release toolchain, and CI runs govulncheck** (#749, refs #597, `go.mod`,
+  `.github/workflows/test.yml`, `docs/ci-release.md`). `toolchain go1.27.4` is the Go the images build with. The job
+  `go-test` runs govulncheck v1.10.0 with it: a known vulnerability of the standard library or of a module the code
+  calls fails the job. A local build with an older Go fetches go1.27.4 (`GOTOOLCHAIN=auto`, Go's default).
+- **The development stack's Keycloak realm returns a sign-in to the dev ports only** (#749, refs #597,
+  `deploy/dev/keycloak-realm.json`, `docker-compose.yml`, `docs/development.md`). The two console clients took any
+  redirect URI, web origin and post-logout URI (`*`). They now take their console's port (8082, 8083) on `localhost`
+  and on `PROXCLOUD_HOST`, and Vite's (5173, 5174) on `localhost`; origins and post-logout URIs follow them (`+`).
+  `sslRequired` stays `none`: the stack is plain http. The compose file and the guide say to never import the file
+  into a Keycloak anyone else can reach. Checked with Keycloak 26.8.2: an outside redirect or post-logout URI answers
+  `400`, the dev ones and an address set as `PROXCLOUD_HOST` reach the login page. `DevRealmTests`.
+
+- **The pull request that pins the sandbox template images passes the change log fragment check** (#760,
+  `.github/scripts/assemble_changelog.py`, `docs/ci-release.md`). `sandbox-templates.yml` opens it as
+  `github-actions[bot]` and it changes `deploy/templates/images.yaml` alone; the check asked it for a fragment and
+  failed the job `rebrand-gate` of `test.yml` on every such pull request (#719, #756). It is now exempt like a
+  Dependabot pull request: the change that rebuilt the templates writes the entry. A person's change to the pin file,
+  and the bot's change to any other file, still need a fragment.
+
+- **A database's CPU, memory and storage are bounded when the provider sets no limits** (#763, refs #661,
+  `internal/platform/externalservice/dbaas.go`, `internal/cloud/dbaas/autoscale.go`, `docs/managed-dbaas.md`,
+  `docs/managed-services.md`). A provider without `config.database.limits` let a tenant ask for any number of CPUs and
+  any volume size, and the project quota does not count databases. A limit left out or 0 now takes 32 vCPU, 128 GiB
+  or 2048 GiB, as a sandbox limit takes its default. The limits bound the create, `RESIZE`, `RESIZE_STORAGE`, the
+  `SET_AUTOSCALE` ceilings and the `databaseLimits` the database service shows; above them the answer is `400`. The
+  autoscale tick now also stops at the provider's limit when a database's own ceiling was stored above it.
+  `TestDbaasConfigDefaultLimits` and `TestAutoscaleTick` check it. Not verified on a lab.
+
+- **Sandboxes: a create whose sandbox is deleted while it starts answers 503 on both routes** (#765, refs #721,
+  `internal/platform/project/cloud_sandbox.go`; [managed-sandbox.md](docs/managed-sandbox.md#31-the-native-api)). The
+  native create (the API, the customer console, the MCP tool `create_sandbox`) answered 404 `sandbox not found`, the
+  SDK-compatible create 503 for the same event. Both now answer 503 `sandbox startup control-plane: sandbox disappeared
+  during startup`, like every other start that does not succeed. Integration test
+  `TestBothCreatesAnswerOneWayWhenTheSandboxGoesWhileItStarts`.
+
+- **MCP: answers are gzip-compressed for a client that accepts it** (#772, `internal/platform/mcp/mcp.go`). The tool list
+  went over the wire as 62,517 bytes of JSON for the operator toolset (125 tools) and 56,286 for the customer toolset
+  (78 tools), on every connect. A client that sends `Accept-Encoding: gzip` now gets each `application/json` answer
+  to an accepted credential compressed: 12,113 and 12,706 bytes. The `subscriptions/listen` event stream is never compressed, so its events
+  are not held back; a client that does not ask for gzip, or refuses it with `q=0`, gets the answers as before.
+  `TestMCPToolListIsCompressedNotTheStream` checks both. The MCP TypeScript SDK, the Python SDK,
+  `@modelcontextprotocol/client` and `mcp-remote` ask for gzip and connect, list and call tools as before. The
+  number of tokens a model reads for the tool list does not change. Not run on a lab.
+
+- **MCP: the resource metadata names one authorization server** (#776, `internal/platform/mcp/mcp.go`). It named
+  the customer realm and then the operator realm; MCP clients take the first, and an operator's token from an MCP
+  client gets `403` on every admin tool. It now names the customer realm only (none when `auth.main` is not set).
+  `TestResourceMetadataNamesOneServerPerAudience` checks it.
+
+- **Single Sign-On (self-hosting docs)** (#775, `web/client/src/docs/content/self-hosting/sso.md`, `docs/auth.md`): the
+  pinned fields, the operator's list, the table of what each provider proves; an unverified address is let in by
+  **Create user**, never by ticking **Email verified**; no realm mail server or **Verify email**; the known issue of an
+  invited address Google does not vouch for; what enforcement does not cover (sandbox API keys, an outside member with
+  `organization:manage_roles`) and that a break-glass owner's API tokens pass it.
+
+- **The reviewed baseline of the Ubuntu 26.04 Kubernetes node image names the December Ubuntu updates**
+  (`images/vm_export/baselines/ubuntu-2604-k8s.json`): `cloud-init` `26.2-0ubuntu1~26.04.2` (was
+  `26.2-0ubuntu1~26.04.1`; in `resolute-security` since 2026-11-18,
+  [USN-9153-1](https://ubuntu.com/security/notices/USN-9153-1)) and `qemu-guest-agent` `1:10.2.1+ds-1ubuntu3.4` (was
+  `1:10.2.1+ds-1ubuntu3.3`; in `resolute-updates` since 2026-12-03). The exports of the node templates 1.35.11, 1.36.7
+  and 1.37.3 built on 2026-12-05 stopped at the review with `review refused: packages.cloud-init,
+  packages.qemu-guest-agent` and published nothing, as the gate is meant to: a changed package set needs a reviewed
+  baseline. The comparison is unchanged: both versions stay exact, no field left the diff, and a template with the
+  November versions is now the one refused (`ReviewTests`). The review prints field names only and the inventory stays
+  private, so the two versions come from the Ubuntu archive (the only newer ones published before the builds), not
+  from a reading of the templates: the next export of each template is the check, and it refuses again if a template
+  holds anything else. No export was run by this change.
+
+- **Managed databases and Kubernetes clusters: the name is bounded as a volume's** (#766, refs #661, #667,
+  `internal/platform/project/cloud_dbaas.go`, `cloud_kamaji.go`, `cloud_writes_pve.go`). The name is a label for
+  people, and any text passed: any length, a line break, spaces only. A create now trims it and refuses one over 64
+  characters or with a control character, with the rule and the words of a volume's name (one helper for the three).
+  Upper case, spaces and other characters stay allowed: no object is named after it. The `create_database` and
+  `create_kubernetes_cluster` tools, the MCP server page, `docs/managed-dbaas.md` and `docs/managed-k8s.md` say so.
+
+- **Invitation pages** (#789, `web/client/src/pages/JoinProjectPage.tsx`, `Home.tsx`): an invitation for another
+  address shows the API's sentence with the address partly hidden and **Switch account**, which ends the sign-in
+  service's session and brings the next sign-in back to the link. The start page of an account whose address is not
+  confirmed says why it shows no invitation.
+
+- **The forward merge script stops where a reviewer needs it and checks what it could not** (#755;
+  `.github/scripts/forward_merge.sh`, `.github/scripts/tests/test_release_policy.py`,
+  [ci-release.md](docs/ci-release.md#older-release-branches-and-the-forward-merge); no product code). In the merge of
+  `release/v0.14` into `main` (#720) the text merged in silence, a test of `main` failed on the merged tree only after
+  the commit, and the fix went into the merge commit by an amend.
+  - It runs every test under `.github/scripts/tests` on the merged tree before the commit; a failure stops with the
+    `--continue` message. Changes that are not staged and untracked files that are not ignored stop it before the
+    tests, since they read the work tree; the start check also counts untracked files. `--no-commit` stops before
+    the commit with the merged tree staged, also when Git reports no conflict.
+  - A fourth check: no message `main` would take holds a closing word before an issue number.
+  - `forward_merge.sh release/vX.Y --check <merge commit>` runs the four checks alone on an existing merge commit,
+    against `main` and the release branch as they are then, read once as `refs/remotes/origin/...`. Before them it
+    checks the direction, also after the script's own commit: two parents, the first on `main` and not on the
+    release branch, the second on the release branch. A merge of `main` into the release branch is refused also
+    after a forward merge landed, when it would be a fast-forward of `main` with the branch's release value. The
+    script stops before the merge while `main` has no commit of its own since the cut.
+  - The draft's body lists the files where the commit differs from Git's own merge and holds the remerge-diff;
+    `--body=<file>` puts the hand resolutions and their reasons first.
+  - A number whose branch exists here or on `origin` stops and names the next free number, since a pushed branch is
+    never rewritten.
+  - The guide says to run `main`'s copy of the script.
+
+  *Test.* Temporary Git repositories: a test of `main` that a change of the release branch breaks stops before the
+  commit, also on `--continue` until the fix is staged, whether the fix changes a file or is a new file not added
+  yet, and an untracked file stops the start; `--no-commit` leaves the merged tree staged and a change by hand lands
+  in the merge commit; the check mode passes on the script's commit and refuses a moved release value, a commit that
+  is not a merge, a release branch that moved on, a first parent not on `main` (`main` merged into the release
+  branch, `origin/main` merged into the forward branch), a first parent on the release branch (`main` merged into
+  it, before and after a landed forward merge), a second parent not on the release branch, three parents, and a
+  tag or local branch named like `origin/main` or `origin/release/v0.14`; the next forward merge after a landing
+  passes in the intended order and is refused with its parents swapped; a `main` with no commit since the cut stops
+  before the merge; closing words in three forms stop, `Refs` and other words do
+  not; the body holds the notes, the files and the remerge-diff; a taken number names the next free one. The
+  script was also run on this repository without pushing: the merge of `release/v0.14` stopped on the one real
+  conflict, ran the 304 tests on the merged tree, stopped before the commit with `--no-commit`, and `--check` passed.
+
+- **tailwind-merge 3.7.3 in both consoles and recharts 3.11.3 in the admin console** (#835, `web/admin/package.json`,
+  `web/client/package.json` and their lock files). tailwind-merge 3.7.3 brings back the rule of 3.7.0 that a text size
+  drops an earlier `leading-*` class (3.7.1 had removed it), and `truncate` now drops an earlier `overflow-*` or
+  `whitespace-*` class. Four `cn()` results change, three badges and one table cell; their computed line height,
+  overflow and white space are the same and the rendered pixels are identical. recharts 3.11.3 moves its d3 code to
+  victory-vendor 38.1.1, which declares `MIT AND ISC AND BSD-3-Clause`; the new license file carries its text.
+
+- **The MCP tool texts of managed Kubernetes say how a cluster is named and what `get_kubeconfig` returns** (#826,
+  refs #667, `internal/platform/mcp/tools_client.go`; text only). `create_kubernetes_cluster` says the name is a
+  display label (trimmed, at most 64 characters, no control characters, need not be unique) and that the cluster's
+  `externalId` (`pc-c-…`) never changes and names its workers: they are the servers whose name starts with it.
+  `get_kubeconfig` says it returns `{data: {result: {kubeconfig}}}`: like every action's answer, it sits under
+  `result` in the `data` envelope.
+
+- **The MCP gateway is built with MCP Go SDK 1.9.0** (#833, was 1.8.0; `go.mod`, `go.sum`,
+  `cmd/mcp-gateway/main_test.go`). The gateway now follows a redirect of a remote server only within the origin of the
+  request and only when it keeps the method: a redirect to another host, port or scheme (http to https on the same host
+  aside), or one that turns the POST into a GET, fails that server's start with `redirect not followed`. A remote server
+  must be in the catalog at its final URL. Of the 30 remote servers in `cmd/mcp-gateway/catalog.json` only
+  `mercadoLibre` answers with a redirect (to a documentation page on another host), so it did not serve MCP before
+  either. Other behaviour changes of the SDK (standard JSON-RPC error codes, exact number decoding in structured tool
+  results, bounded client caches) need nothing from the gateway. New test `TestRemoteServerThroughTheSDKTransport` runs
+  initialize and tools/list through the real SDK transports (streamable HTTP and SSE) against a mock upstream, with the
+  server's key on every request, after a same-origin redirect, and refuses a cross-origin redirect. Sandboxes get it
+  with the next rebuilt `mcp-gateway` template and its pin (`docs/managed-sandbox.md` §9).
+
+- **Sandbox chart 0.2.4 pins a sandbox runtime that kills a command at its exec timeout** (refs #665,
+  `deploy/charts/proxcloud-sandbox/values.yaml`, `Chart.yaml`; [charts README](deploy/charts/README.md)). `images.runtime`
+  moves from the build of `d26edd2e` (`dev-d26edd2@sha256:cd4173be…`), which 0.1.0 to 0.2.3 pin and which lacks
+  `sandbox-init -exec` (#674), to the build of `main` `e039f984`
+  (`dev-e039f98@sha256:dc04231a62021431cb36b2ab1ce86dfa4c85a199798ae90da1ab656b631bd82d`, linux/amd64), whose scan
+  before push found no blocking HIGH or CRITICAL. The tag and the digest were read back from the registry and match the
+  build's push. Nothing else of the chart changes: every render is that of 0.2.3 but for the image line of
+  `node-setup`'s init container, so the move from 0.2.3 rolls `node-setup` one node at a time with the same script and
+  containerd config. 0.2.4 also carries 0.2.3's Role `proxcloud-sandbox-prepull` (mode shared), which `main` had not had
+  yet. The chart is published from the tag `proxcloud-sandbox-v0.2.4` on `main` (2026-12-10, digest
+  `sha256:66e36fa6968c77a0be743b3b09a9674f3656417581434f2066945ee819d71f4b`) and pinned by the platform BOM
+  of this release (under Upgrade notes). Not run on a cluster.
+
+- **Twelve dependency updates merged on 2026-12-10 without a batch pull request**, the Dependabot pull requests #803,
+  #804, #805, #807 to #813, #816 and #817, merged into `main` directly; the batch pull request of that day (#845)
+  writes their entry. Go modules (`go.mod`, `go.sum`): `github.com/aws/smithy-go` 1.28.13 (#816, was 1.28.10),
+  `github.com/aws/aws-sdk-go-v2/service/ecr` 1.70.1 (#813, was 1.69.1, with `github.com/aws/aws-sdk-go-v2` 1.49.0) and
+  `github.com/coder/websocket` 1.8.16 (#817, was 1.8.15). Customer console (`web/client/package.json` and its lock
+  file): `lucide-react` 1.88.0 (#805, was 1.73.0), `@stripe/stripe-js` 10.5.0 (#811, was 10.4.0), `oxlint` 1.96.0
+  (#807, was 1.95.0) and `@playwright/test` 1.65.2 (#809, was 1.65.1). Operator console (`web/admin/package.json` and
+  its lock file): `radix-ui` 1.8.2 (#804, was 1.8.1), `vite` 8.4.1 (#812, was 8.3.8), `oxlint` 1.96.0 (#808) and
+  `@playwright/test` 1.65.2 (#810). The integration test image `test/integration/images/ubuntu-26.04.Dockerfile`
+  moves to the newer `ubuntu:26.04` digest `a8417de` (#803, was `d66b366`).
+
+- **Twenty-two dependency updates (2026-12-10)**, the open Dependabot group pull requests #837, #838 and #841 taken
+  together (#845). Go modules (`go.mod`, `go.sum`): `github.com/google/go-containerregistry` 0.22.1 (was 0.20.3),
+  `github.com/coreos/go-oidc/v3` 3.22.0 (was 3.21.0), `golang.org/x/crypto` 0.60.0 (was 0.59.0),
+  `github.com/aws/aws-sdk-go-v2/credentials` 1.21.7 (was 1.21.4) and `service/s3` 1.117.1 (was 1.116.1); the module
+  minimum stays `go 1.26.0`, and go-containerregistry no longer pulls in `docker/distribution`,
+  `stargz-snapshotter/estargz`, `go-homedir` and `tar-split`. Customer console (`web/client`): `radix-ui` 1.8.3,
+  `recharts` 3.11.3, `vite` 8.4.1, `shadcn` 4.24.1, `@tanstack/react-query` 5.108.6, `@vitejs/plugin-react` 6.3.1,
+  `@axe-core/playwright` 4.14.1, `@types/node` 26.6.11, `@fontsource-variable/ibm-plex-sans` 5.3.1 and
+  `@fontsource/ibm-plex-mono` 5.3.2. Operator console (`web/admin`): `radix-ui` 1.8.3, `lucide-react` 1.88.0,
+  `shadcn` 4.24.1, `@tanstack/react-query` 5.108.6, `@vitejs/plugin-react` 6.3.1 and the two fonts as above. No
+  runtime minimum moved. The only packages new to a lock file are `@radix-ui/utils` (MIT, both consoles) and
+  `napi-windows-process-start-time` (MIT, `web/client`). recharts 3.11.3 brings `victory-vendor` 38.1.1 to the
+  customer console as #835 did to the operator console, so its `/third-party-licenses.txt` now carries the
+  BSD-3-Clause text too. What changes with them:
+  - **go-containerregistry 0.22.1 reads the scheme of a registry from the request its answer carries**
+    (`resp.Request`): a ping answered for an `http` request marks the registry insecure, and an upload `Location`
+    that points to another host at a private or link-local address is refused. The import guard
+    (`internal/sandboximport`) hands the request unchanged to the real transport, which sets that field, so imports
+    and mirrors behave as before and the guard is unchanged. The test transports of `import_test.go` and
+    `transport_test.go`, which rewrite requests to a local `http` server, now put the caller's request back on the
+    response, as `mirror_test.go` already did.
+
+- **The build carries the BOM of `0.14.3`** (#847, `deploy/platform/previous/0.14.3.yaml`, sha256
+  `70979d664fb9ce8120365220c2048fcc2e77b354fb547d76d2a35efc65119f6e`, the file of the tag byte for byte): a platform
+  that `0.14.3` installed, or one moved to its BOM, is not refused (`bom_unsupported`) by a later build while the file
+  is carried. Its pins are those of the branch, so from it the plan to a BOM with those pins has one change, the
+  release, record only, whether or not a run built sandboxes: no `workload/sandbox` row, no seed part, no machine
+  replaced. It pins tenant cluster chart 0.1.20 and sandbox chart 0.2.3, so a platform on it is taken `spec.sandbox`
+  in both placements (`TestSandboxIsOffered`) and `spec.sandbox.functions` with placement `shared`
+  (`TestFunctionsNeedTheChartThisBuildPins`). No move to that BOM and no apply on such a platform was run on a lab by
+  this change.
+
+- **The build carries the BOM of the candidate `0.15.0-rc.1`** (`deploy/platform/previous/0.15.0-rc.1.yaml`, sha256
+  `c2a46c54f7717afd356a3137204f21dcc7090c0a60737946fc2fbc4ac5b370e8`, the file of the tag byte for byte, with its
+  eight goldens). A platform moved to that BOM (the candidate's lab rounds) is not refused (`bom_unsupported`) under a
+  later build while the file is carried. Its pins are those of `0.15.0`, so the plan from it has one change, the
+  release, record only, whether or not a run built sandboxes: no `workload/sandbox` row, no seed part, no machine
+  replaced (`TestPreviousBOMsMoveCertManager`). It pins tenant cluster chart 0.1.21 and sandbox chart 0.2.4, so a
+  platform on it is taken `spec.sandbox` in both placements (`TestSandboxIsOffered`) and `spec.sandbox.functions` with
+  placement `shared` (`TestFunctionsNeedTheChartThisBuildPins`, the tenth kept BOM that is). The candidate's commit
+  left the BOM of `release/v0.15` at `0.15.0-rc.1`; the release pull request of `0.15.0` adds the file together with
+  the release line, so the branch never carried `0.15.0-dev` again in between.
+
+### Fixed
+
+- **Kubernetes node templates: the first build on a cluster started before the installer ISO was there** (#706,
+  `images/k8s-node-template.sh`). The builder asked the node to download the ISO and went on without waiting, so a
+  cluster that had never built that OS reached image-builder with no ISO, unless someone had put the file on the
+  store by hand. It now waits for the download task (up to an hour) and requires the file on the ISO store before
+  image-builder makes a VM; without the file the build stops and nothing is created. Checked against a fake Proxmox
+  API; the test fails with the previous script.
+
+- **The `owner` of a project answer is an `OWNER` member: the creator while they hold `OWNER`, else the first one**
+  (#669, #740, refs #660, `internal/platform/project/domain.go`, `internal/platform/project/handler.go`,
+  `internal/platform/admin/user.go`). `owner` is the deprecated creator field: it is written once at create, and
+  nothing that changes memberships updates it (a role change, removing a member from the project or from its
+  organization, moving the project to another organization). `GET /project/{id}` and the other customer routes that
+  answer a project therefore named an `owner` that was a plain `MEMBER`, or no longer in `memberships` at all, next to
+  an `OWNER` membership of somebody else. A customer route that answers the project document (`/api/v1/project/...`;
+  the list of projects carries no `owner`) now carries the stored value while that user holds `OWNER`, and the first
+  `OWNER` membership once they do not. A project with no `OWNER` membership (a `MEMBER` can create one for selected
+  members) answers the stored value while that user is still in `memberships`, and no `owner` key once they are not:
+  an answer never names an `owner` who is not in `memberships`. The operator side finds a project's owner
+  (`GET /admin/user/project/{projectId}`) by the same rule: both call the same function (`Project.OwnerSub`), and the
+  operator side keeps a stored value that is not a member. It used the first `OWNER` membership, else the stored
+  value, so for a creator who holds `OWNER` after another `OWNER` member it now answers the creator. The operator routes
+  (`GET /admin/project/{id}`, the operator's project lists) answer the stored row, so their `owner` stays the creator.
+  **For API clients the value of `owner` can change**: a project whose creator does not hold `OWNER` answers its first
+  `OWNER` member, a project created by an operator, which stores no `owner` and answered none, now answers its `OWNER`
+  member, and a project with no `OWNER` member whose creator left answers no `owner`. The stored field is not
+  rewritten: it stays the creator. `TestAnswerProject_ownerFollowsMemberships` checks the answer (four of its seven
+  cases fail when the answer carries the stored value, as on v0.14.1, and the case of a creator who is the second
+  `OWNER` fails when the first `OWNER` membership wins), `TestProjectOwnerSub` the operator side and
+  `TestProjectStoredOwnerStaysTheCreator` the stored document. Not verified on a lab.
+
+- **OS templates: a build of one slug removed the downloads and unpublished templates of a slug that starts with
+  its name** (#673, `images/build.py`). The builder removed every import named `pc-<slug>-…` and destroyed every
+  unpublished VM named `pc-<slug>-…`. No two of the four slugs so far began alike; with `debian-13-desktop` beside
+  `debian-13`, a `debian-13` build would have deleted the desktop slug's download and destroyed its half-built
+  template. Both now match the exact names a build of the slug makes (`pc-<slug>-<12 hex>.qcow2`,
+  `pc-<slug>-<12 digits>`). Checked against a fake Proxmox API; the test fails with the previous matching.
+
+- **Servers: a server that is still being built answers `409` "still being created" with `Retry-After`, not `404`**
+  (#691, refs #689, `internal/platform/project/cloud_zones.go`, `handler.go`, `cloud_writes_pve.go`,
+  `cloud_network_pve.go`, `cloud_protect_pve.go`, `cloud_egress_pve.go`, `internal/platform/mcp/tools_client.go`). A
+  server is built under a build name and gets the tenant's name at the end of its create, before the create answers. The
+  lookup every server operation shares (`ResolveVM`) refuses a VM whose node still reports a build name, or, when the
+  node cannot be asked (it is down, its status read fails, or its answer has no name), one the cluster list still shows
+  under its build name. That refusal was answered `404` `Server not found`, the answer of a server that is gone, so a
+  caller had no reason to try again. It is now `409` `The server is still being created. Try again in a moment` with
+  `Retry-After: 10`. A server whose create has answered is not refused while only the list lags (#694): its operations
+  answer `200` or `202`, as in v0.14.1. The 10 seconds say when to ask again, not that the server is built by then: a
+  build can take minutes. The one function that maps Proxmox errors to answers (`upstreamErr`) gives the answer, so a
+  snapshot, a backup, a power action, a delete, a volume attach and a security group attach have it. The handlers that
+  looked the server up themselves and discarded the lookup's error have it too: rebuild, a volume created on a server, a
+  volume retype, an image from a server, the public network actions, the read after a protection action, the egress
+  policy, and `GET_CONSOLE_STATE`, which keeps its own `409` `The server cannot be read right now` for a server that
+  cannot be read. Nothing is changed or deleted by a refused request. The pool is still checked first: a VM in another
+  project's pool answers `404` `Server not found`, also while it is being built. The error model in
+  [api.md](docs/api.md#error-model), [cloud-integration.md](docs/cloud-integration.md) and the description of the
+  `create_server` tool say what the `409` means. Checked through the router with a fake Proxmox API against PostgreSQL
+  (`TestServerStillBeingBuiltAnswersRetry`: eleven operations on a server that is being built, a server that cannot be
+  read, a VM in another project's pool and an unknown resource id) and in `TestPVEVolumeErr`, `TestServerLookupErr` and
+  `TestStillBeingCreatedAnswersRetryAfter`; the eleven operations fail on the previous `main`. The public network
+  actions have no test through the router, because the test site has no public address store: there the answer is held
+  by the unit test of the helper they call (`TestServerLookupErr`) alone. Not verified on a lab.
+
+- **Proxmox: a volume that outlives its server keeps its row** (#675, refs #663, `internal/cloud/pve/holder.go`,
+  `internal/cloud/pve/backup.go`, `internal/cloud/repo.go`, `internal/cloud/resource.go`,
+  `internal/platform/project/cloud_writes_pve.go`, `docs/api.md`, `docs/cloud-integration.md`,
+  `docs/vm-inventory-safety.md`). Deleting a server without `?deleteVolumes=true` keeps its data volumes: each moves
+  to the project's holder VM, where Proxmox gives it a new volid named after the holder. The delete archived the
+  volume's row and the sync inserted one for the new volid, so after the delete the tenant found a new volume under a
+  new id, named `vm-<holder vmid>-disk-N` whatever name it had been given, with a new creation date and a new bill
+  item. A holder takes the lowest free vmid, so that volid can be the very one a standalone volume deleted just before
+  had, and the new row then read as the deleted volume coming back. No deleted disk came back: the row was the
+  server's own data volume. The row now follows the disk to the holder, as it does after an attach to another server
+  and after a retype: same id, creation date and bill item, with the status `available` and the name the tenant gave
+  it. A volume that was never named still shows a derived name, now the disk's file name (`vm-<holder vmid>-disk-N`)
+  where it was `<server>-<slot>`. Before the retire, with the provider's seed lock held, the delete marks the rows of
+  the server's data volumes as moving, as an attach to another server does, and holds the marks until its follow is
+  over. A sync that runs during the delete then keeps the rows: the task poller runs one after the tasks the delete
+  itself makes, and without the mark that sync archived the row before it could follow. The delete marks only a row
+  that has no mark or one older than 3 hours, and its clear, on every way out, removes only the mark it set. A retype
+  or an attach of the same volume holds no lock the delete holds and marks without that condition: one that read the
+  row before the delete marked it can write its own mark over the delete's and clear it early, and a row that follows
+  loses whatever mark it has. A sync can then archive the row and the volume gets a new row, as before; no mark is
+  left by that. The follow removes a row the new volid already has only when that is this project's volume row made
+  since the delete marked, a sync's early sighting of the same disk; any other row there, a stale one or another
+  project's on a reused vmid, stays, and the row does not follow. The volume gets a new row as before, and a warning
+  names the reason, when another move's mark is on its row, when the project's disks cannot be listed after the delete
+  (asked up to six times, 2 s apart, since a new holder is listed late), or when the disk in the holder's slot has
+  another storage or size than the row. Known limit: an API process that dies during such a delete leaves its marks,
+  as a retype or an attach that dies leaves its own. So does a delete whose clear fails after the follow and again
+  when the delete returns, with the process alive; each failure is logged as `pve delete: clear the move mark`.
+  Nothing ends such a mark by itself, at any age. While a volume row is marked the project is unproved at every sync:
+  its volume reconcile is refused, and with it what `docs/vm-inventory-safety.md` lists under "What an unproved
+  inventory holds back", the provider's seed sweep included. Deleting the server again ends the mark if that delete
+  succeeds, and once the mark is 3 hours old also if it fails after its own marking; `docs/vm-inventory-safety.md` ("A
+  volume row left marked as moving") says what to check and what ends a mark when nobody repeats the delete. What a
+  server's delete keeps and destroys is unchanged; `docs/api.md` now says that a kept volume keeps its id and its
+  name. Checked against a fake Proxmox API (`TestKeepServerVolumesAnswersWhereEachDiskWent`) and, for the whole delete,
+  against a fake Proxmox API with PostgreSQL (`TestVolumeActionsKeepRowsEqualDisks`, the cases named "DELETE ...": a
+  sync during the delete, a delete that fails after the move, another move's mark, the mark a dead delete left, a row of
+  another project or an older one under the new volid; `TestMarkMovingIfUnchanged`), which run in the integration step
+  of the CI job `go-test`. Not verified on a lab.
+- **Proxmox: a rollback or a backup the server does not have answers 404** (#675, refs #663,
+  `internal/cloud/pve/snapshot.go`, `internal/cloud/pve/backup.go`). `ROLLBACK_SNAPSHOT` with a name the server does
+  not have, and `RESTORE_BACKUP` or `DELETE_BACKUP` with a backup that is not the server's, answered `409`; they answer
+  `404` now, as `DELETE_SNAPSHOT` does since v0.14.1. Checked against a fake Proxmox API (`TestSnapshotGuards`,
+  `TestBackupOwnership`). Not verified on a lab.
+
+- **Managed databases: `LIST_BACKUPS` answers an empty list on a provider without a backup object store** (#670, refs
+  #661, `internal/platform/project/cloud_dbaas.go`). It answered `400 this location has no backup object store
+  configured`, so a caller that lists before it decides (the MCP tool `list_backups`) read a failure where there is
+  nothing to list. `SET_BACKUP` and `CREATE_BACKUP` keep the `400`, and an engine without backups keeps its own. The
+  `list_backups` tool and the MCP server page say so. Not verified on a lab.
+
+- **Functions: a field the API does not know is refused, not taken and ignored** (#672, refs #662,
+  `internal/platform/project/cloud_function.go`, `internal/platform/mcp/mcp.go`,
+  `internal/platform/mcp/tools_client.go`). A create or an update refused `gpu`, `source` and `domains` by name, and
+  took every other key it did not know: `hostname`, `repository`, `publicEndpoint` or `gpus` came back as a plain
+  function from an image. A create, an update and a rollback now answer `400` "`<key>`: unknown field" for a top-level
+  key that is not one of theirs, and "`<key>`: field written twice" for one that is repeated; a key that is no short
+  identifier is refused without being repeated. Keys are now matched in their exact letter case: `"Image"` or `"Port"`
+  used to be taken and now get `400`, as does a caller that sent the whole function object back. Before, an update with
+  `"Env"` merged into the stored environment instead of replacing it. Two keys are still taken and dropped,
+  `secretNames` and `secretsVersion`, and a key inside `registryAuth` that the route does not read is still ignored.
+  Through MCP the field never reached the API: the tool dispatch drops an argument a tool does not declare, so
+  `create_function` with `gpu: 1` deployed a plain function while its description said "is refused". `create_function`,
+  `update_function` and `rollback_function` now refuse such an argument by name before any request is made; the other
+  tools drop it as before. Not verified on a lab.
+- **Functions: a number written as `0` is refused with its range, not read as the default** (#672, refs #662,
+  `internal/cloud/function/function.go`, `internal/platform/project/cloud_function.go`). `port: 0` was stored as 8080,
+  so an image listening on another port never became ready; `maxInstances: 0` became 1, `concurrency: 0` 50, and
+  `cpuMillis`, `memoryMi` and `idleSeconds` their defaults, on a create and on an update. An explicit `0` in one of
+  these six now answers `400` with the field's range, also from a caller that sent `0` to get a default back. Left out
+  or `null` they are still the default (an update keeps what is stored), and `minInstances: 0` is still scale to zero.
+  Not verified on a lab.
+
+- **Kubernetes: a node group edit made while a group replaces its workers could leave the project over its quota**
+  (#715, refs #667, `internal/platform/project/cloud_kamaji_create.go`). A group holds more workers than its count for a
+  time: one more while it replaces its workers one by one (after an upgrade, for example), the old ones next to the new
+  ones while it moves to another Proxmox node, and those of a scale-down that are not gone yet. They are servers and are
+  in the replicas the cluster reports, so an edit to that many workers asked the quota for nothing: with a limit of 3
+  servers, a group of 3 that was replacing a worker could be edited to 4. Such an edit is now counted as what the
+  project holds once it has settled, the usage less the cluster's workers plus the new groups, each of the cluster's
+  workers once. **A refusal that is new:** an edit to more workers than the count its node groups hold, and no more than
+  the cluster holds as servers and reports as replicas, answers `409 Quota exceeded for <key>` when the project would
+  end over a limit; `in use` in that answer leaves out the workers that are leaving. The workers another cluster of the
+  project is replacing stay in the usage until they are gone, as for any create: with two clusters of 3 that both
+  replace a worker and a limit of 7 servers, an edit of the first to 4 is refused, though the project ends at 7 once the
+  second has its three workers again. The same edit within the limits passes as before, and so does an edit to no more
+  workers than the node groups' count, than the cluster holds as servers and than the replicas it last reported, over a
+  limit too, unless some of those servers are the workers of a removed group whose MachineDeployment stands (#773). An
+  edit that was refused before is refused with the same answer. The new check reads the project's usage:
+  while that cannot be read, an edit it checks answers `503 Quota usage is temporarily unavailable`, like every edit
+  that asks for something; before, it passed. One case to know: the count is read from the cluster's row, which is up to
+  15 minutes old. While the row is older than a scale-up and was read while the group held more replicas than its count,
+  an edit to more workers than that old count, one that changes nothing or scales down too, is taken for one that adds
+  workers, and is refused if the project would end over a limit (for example after a limit was lowered, or after a
+  server was created while the cluster's new workers were no servers yet): with a row of count 3 and 4 replicas, a group
+  scaled to 5 since and a limit lowered to 3, an edit down to 4 answers 409, and passes once the row is refreshed; a
+  list of the project's clusters refreshes the row.
+
+- **Sandboxes: a command that reaches its exec timeout is killed** (#674, refs #665, `cmd/sandbox-init/exec.go`,
+  `internal/sandboxenv/exec.go`, `internal/cloud/sandbox/service.go`, `internal/platform/project/cloud_sandbox.go`;
+  [managed-sandbox.md](docs/managed-sandbox.md#31-the-native-api)). `EXEC` answered 504 at the timeout and the command
+  went on running in the sandbox: the exec API of Kubernetes ends a call without ending its process, so `sleep 20; echo
+  late > /tmp/late` with a 2 s timeout still wrote the file. Where the sandbox's runtime has the mode (upgrade note
+  above), the command now runs under `sandbox-init -exec <timeout>`, which at the timeout kills the command's process
+  group, and the 504 carries what the command wrote until then as `errors.details: {stdout, stderr, truncated}`. A
+  command that cannot be started is a 400 as before. Two limits: a process that left the group (`setsid`, `setpgid`, for
+  example a command under `timeout` in a shell line) is not killed, and a command that itself exits 124 at the very
+  limit reads as killed. Unit tests cover the kill of a child of the command, the question to the runtime and the 504
+  body; not verified on a cluster.
+
+- **A project's sync no longer writes a row of another project** (#737, refs #721,
+  `internal/cloud/providers/providers.go`, `internal/cloud/repo.go`). The scheduled sync found the row of a listed id by the service and the id alone, and its
+  update or insert wrote whatever row held that id, with the lister's project. The Proxmox servers, volumes, images and
+  networks prove their inventory and so only ever wrote rows of the project; the other syncs of a project did not
+  compare: the disks of tenant clusters, Kubernetes clusters, databases, sandboxes, security groups, floating
+  addresses, DNS zones, buckets and shares. A volume id names its VM's number (`<storage>:vm-<vmid>-disk-<n>`), and
+  Proxmox gives a freed number to the next VM of any project, so another project's row could hold an id a tenant
+  cluster's disk is listed under; no path to such a row was found (the CSI gateway refuses a disk name another cluster
+  holds). Every sync of a project now leaves a row of another project as it is, with the warning `the id is held by a
+  row of another project` in the log, the same text as the writes of #697. It compares on the read, and the update and
+  the insert compare again on the row they find in their own transaction, so a row committed while the sync is on its
+  way is left too. The listed resource gets its row once the other project's sync has retired the stale one. Until
+  then the lister's reads do not show the resource, and the other project's reads still show the stale row; before,
+  the sync moved that row into the lister's project. *Test.* `TestReconcileWritesNoRowOfAnotherProject`
+  (`test/integration/cloud_reconcile_test.go`, PostgreSQL): a row of another project under a listed id, one committed
+  between the read and the update, and one committed between the read and the insert keep their project, data and
+  date (the first, seeded without `createdAt`, also gets none), and the project's own row is updated. Without the fix
+  all three are written.
+
+- **The customer docs page of the Functions API no longer calls the function's URL itself not offered** (#741,
+  `web/client/src/docs/content/api/functions.md`; text only). Every function has an internal HTTPS URL. What this
+  release does not offer is a public endpoint: the page says public endpoints are not offered yet, and that
+  `exposure: "public"` and `publicRateLimit` are refused with `400`, as its error table says.
+
+- **Kubernetes: two changes of one cluster no longer undo each other** (#738, refs #721,
+  `internal/cloud/kamaji/service.go`, `internal/platform/project/cloud_kamaji_create.go`,
+  `internal/platform/project/cloud_lb_cluster_pve.go`, `internal/platform/project/cloud_kamaji_csimigrate.go`,
+  `cmd/api/main.go`). Every change of a cluster reads its Application and writes all of it back, and only node group
+  edits and upgrades waited for each other: a change that crossed another one (an OIDC change and an upgrade, for
+  example) wrote back the values it had read, and the other change was lost. One that read the values before a node
+  group was removed, and wrote after the delete, put the group back, and new workers were made in place of the drained
+  ones. The later pass of the sync and of a read of the clusters could delete the old MachineDeployment of a moved group
+  that an edit had just put back on that node. The read and the write of a change, and the reads and the deletes of a
+  prune, now run under one lock of the cluster (`k8s-app-<provider id>-<cluster id>` in the `shedLock` table, so across
+  API replicas): `UPGRADE`, `SET_NODE_GROUPS`, `SET_OIDC`, `SET_ADDONS`, `APPLY_PLATFORM_UPDATE` and the operator's
+  changes of one cluster run one after the other. A change waits up to 30 s for another change of the same cluster, then
+  answers `409 Another change of this cluster is running. Try again in a moment.` and changes nothing; the operator's
+  switch to the CSI gateway and load balancer controller enable take the lock before their first write (disk rows,
+  credential, Secrets), so their 409 leaves those as they were. The later pass does not wait and leaves the cluster to
+  the next pass. Changes of different clusters do not wait for each other. Proven by tests that run each crossing 50
+  times with the lock and 50 times without it as the control (`docs/managed-k8s.md`, "A node group that is removed");
+  not run on a lab.
+
+- **The onboarding guides now say every case in which a server gets a seed CD** (#747, refs #651, `docs/onboarding.md`,
+  `docs/onboarding-with-an-agent.md`; text only). Both named only a password, user-data or metadata, and only a
+  network without DHCP or seeds on an ISO. They now also name the provider's `config.metadata.vendorData`, which gives
+  every server a seed, and a site with no seed URL (neither `config.metadata.url` nor `PROXCLOUD_SELF_API_BASE_URL`),
+  where every seed goes on a CD, as the table under Server seeds in `docs/cloud-integration.md` says. The E2B SDK
+  step of the agent guide now starts with `. ~/proxcloud-setup/env` like every other command that writes a file in
+  `~/proxcloud-setup`.
+
+- **API: a path no route serves answers 404 without a credential too** (#744, refs #721, `pkg/auth/auth.go`,
+  `docs/auth.md`, `docs/api.md`). Without a valid credential, every path outside the public list answered `401`
+  with `WWW-Authenticate: Bearer`, also a path the API has no route for, which answered `404` once a credential was
+  sent. An MCP client that probes `/.well-known/oauth-authorization-server`, `/.well-known/openid-configuration`,
+  `/register` or `/sse` on the API host read that `401` as a sign-in request or a failure and spent a round trip on
+  each. Such a path now answers `404` with the `not_found` envelope, with or without a credential, and no handler
+  runs for it. A path a route serves, under any method, still answers `401` without a credential: the walk of every
+  route of the router in `TestNoCredentialProtectedRoutesAnd404` holds this.
+
+- **MCP: a request is answered with one JSON body, not an event stream** (#748, `internal/platform/mcp/mcp.go`).
+  Every answer to a request came as a `text/event-stream` with one event: a form an edge may buffer or treat as a
+  long-lived stream, and one a simple client must parse as a stream. The stream ended after its event, so no delay was
+  measured. Such a request now gets one `application/json` body. `subscriptions/listen` (protocol 2026-07-28) still
+  answers `text/event-stream` and stays open, and every answer still carries `X-Accel-Buffering: no` and
+  `Cache-Control: no-cache, no-transform`. `TestMCPAnswersAreNotHeldByAProxy` and `TestMCPToolCallsPassTheWriteLimit`
+  check the form. The MCP TypeScript SDK 1.32.2, the Python SDK 2.3.0, `@modelcontextprotocol/client` 2.2.0 (protocol
+  2026-07-28 and 2025-11-25) and `mcp-remote` 0.17.4 connect, list and call tools as before. Not run on a lab.
+
+- **A refused MCP credential gets a reason, not the pointer to the sign-in** (#743, refs #721,
+  `internal/platform/mcp/mcp.go`, `docs/auth.md`, `docs/api.md`, `web/admin/src/docs/content/reference/mcp-server.md`).
+  Every `401` of `/mcp` carried the RFC 9728 `resource_metadata` pointer and an empty body, also when a key or token was
+  sent and refused: a read-scope personal access token, a key of another site, a key in another header. A client then
+  started the OAuth sign-in (a browser window, or a client registration that fails) instead of saying what was wrong. A
+  request that sends a credential the server refuses now gets `401` with `WWW-Authenticate: Bearer` and the reason in
+  `errors.message`, by the credential's shape: a key (a `Bearer` value that starts with `pk`) that is mistyped, deleted,
+  expired, of another site, a read-scope token, refused by an organization's sign-in rules, or not checkable yet in the
+  first seconds after a restart; a token that has expired, is of another site or realm, is refused by an organization's
+  sign-in rules or cannot be checked yet; a credential outside `Authorization: Bearer` (another scheme, or a key in
+  another header). Only a request without a credential gets the pointer, as before. A client signed in by OAuth whose
+  token has expired still finds the metadata at the well-known URLs, both forms of which are served. Nothing that was
+  accepted is refused, and a refused credential reaches no toolset. *Test.* `TestMCPRefusedCredentialSaysWhy` (the real
+  app router: a read-scope token, another site's key, a wrong admin secret, a key with a character lost, a key in
+  upper-case hex, a token that does not verify, a key in `X-Api-Key`, the `Token` and `Basic` schemes, a full-scope
+  token refused by a sign-in rule and the same before the main realm is discovered: each `401` with its reason and no
+  pointer, and each fails without the change; the same token with full scope and the admin key reach their toolsets; no
+  credential gets the challenge).
+
+- **Sandbox MCP gateway: a server that never answers no longer holds the start** (#746,
+  `cmd/mcp-gateway/main.go`, `docs/managed-sandbox.md`). The 45 s bound of the start did not cover a server's `initialize`, so one silent server
+  kept the gateway "starting" and `--config` ended at 50 s without naming it. Now such a server fails the start within
+  the 45 s with its name, the others still connect, and the silent one is stopped in the background. A client's session
+  without a request for an hour is now closed (before, every session stayed for the sandbox's life); the client gets
+  404 for it and must start a new one.
+
+- **Compose: a `dev-<sha>` build is called a development build, not a build of main** (#758,
+  `deploy/compose/proxcloud-up.sh`, `deploy/compose/README.md`; text only). CI also publishes `dev-<sha>` images from
+  release branches, and the script cannot tell the branch from the tag. The warning now reads "a development build,
+  not a release"; what the script accepts or refuses is unchanged.
+
+- **Proxmox: two refusals say what was wrong with the request** (#762, refs #721,
+  `internal/platform/project/snapshot_pve.go`, `internal/platform/project/cloud_writes_pve.go`,
+  `docs/cloud-integration.md`). A `ROLLBACK_SNAPSHOT` or `DELETE_SNAPSHOT` without a `name` read the server's snapshots
+  and answered `404` "Server web has no snapshot named " with nothing after "named"; it now answers `400`
+  `name is required` before Proxmox is asked. A volume attach whose `serverId` is not a number and reads like a Proxmox
+  lock message (`VM is locked`, `can't lock file`) answered `409` "The server is busy with another operation"; the
+  mapping of a volume error now looks for a server outside the project before the lock phrases, so it answers `404`
+  "Server not found" like any other server the project cannot use. *Test.* `TestRefusalsNameWhatWasSent`
+  (`internal/platform/project/cloud_writes_pve_test.go`): both server ids through the real lookup, and four snapshot
+  requests without a usable name; each row fails without the change. Not verified on a lab.
+
+- **Sandboxes: the delete after a failed start is tried up to three times** (#765, refs #721,
+  `internal/platform/project/e2b_startup.go`). It was one try with its error only logged: a moment without the cluster
+  left the sandbox in the list, billed once it became ready. The tries are 1 s and then 2 s apart, each at most 10 s,
+  all within 30 s, on every create, resume and fork that fails. Integration test `TestFailedStartDeleteIsTriedAgain`.
+- **Sandboxes: a failed create is not billed when its pod turns ready just as the create gives up** (#765, refs #721,
+  `internal/platform/project/cloud_sandbox.go`). The cleanup read the sandbox before it ended the row, and a pod Ready
+  by then left the row `DELETED` with `runningSince`: one billed minute. The cleanup no longer reads it; only a Ready
+  the start itself stored is billed, also when a check after Ready (the runtime pin of a template built in the project)
+  fails first. Integration test `TestFailedCreateIsNotBilledWhenItsPodTurnsReadyAtTheCleanup`, on PostgreSQL;
+  `TestRuntimeCreatePostgresPinFailureAfterReadyIsNotBilled` with `RUNTIME_CREATE_TEST_POSTGRES`.
+- **Sandboxes: no startup reason points at the sandbox's logs, and a container in `CrashLoopBackOff` fails the start
+  at once** (#765, refs #721, `internal/cloud/sandbox/startup.go`). The failed sandbox is deleted before the 503, so
+  "inspect sandbox logs" sent the caller to logs that no longer exist; the reasons now name the template's start and
+  ready commands, or say to try again. A container that exited and waits to be started again was reported as
+  `image-pull: pulling image` until the pull budget ran out; it is now the terminal `runtime: container exited before
+  readiness`, as an exit already was. Unit tests `TestStartupProgressReasons`, `TestStartupReasonsDoNotPointAtLogs`;
+  the kubelet's `CrashLoopBackOff` status is planted, not seen on a cluster.
+
+- **Managed databases: `SET_PARAMETERS` takes a number, refuses an absent set and checks numbers strictly** (#767, refs
+  #721, `internal/platform/project/cloud_dbaas.go`, `internal/cloud/dbaas/parameters.go`,
+  `internal/platform/mcp/tools_client.go`, `docs/managed-dbaas.md`). An `int`, `float` or `duration` setting also
+  takes a JSON number (`{"random_page_cost": 1.1}` is stored as `"1.1"`); a `bytes`, `enum`, `bool` or `string`
+  setting still takes a string only. A request without `parameters` was read as an empty set and cleared every
+  setting; it is now refused. The value check read numbers with `strconv.ParseFloat`, which takes `NaN` (passes every
+  bound), `1_0` (as 10), `1e-400` (as 0), exponents, hex and a leading zero (`010`, octal 8 to postgres), and it took a
+  fraction for an `int`: a value an operator then refused or read as another number. A number in a string is now a
+  plain decimal, `-` the only sign, and whole for an `int` or a `duration`; a JSON number is taken by its value. The
+  `set_database_parameters` tool and the guide say so. *Test.* `TestValidateParametersNumbers`
+  (`internal/cloud/dbaas/dbaas_test.go`, a table of values) and `TestDbaasSetParametersData`
+  (`internal/platform/project/cloud_dbaas_test.go`); each fails without the change. Not verified on a lab.
+
+- **Kubernetes: a node group edit counts the workers a removed node group left behind as the project's** (#773, refs
+  #721, refs #667, `internal/platform/project/cloud_kamaji_create.go`, `internal/cloud/kamaji/service.go`). Where the
+  portal could not delete a removed group's MachineDeployment (a management cluster whose ClusterRole has no `delete` on
+  them, or a delete that failed), the group's workers stay, and a node group edit took them for workers of the cluster
+  that the new groups replace while the cluster's row was out of date (it is up to 15 minutes old): with a limit of 5
+  servers, 1 worker of `w`, 4 of such a group and a row that still said `w` has 5, an edit of `w` to 5 asked for
+  nothing and the project ended at 9 servers. With an up-to-date row (`w` 1) the same edit already answered `409 Quota
+  exceeded for servers: 5 in use, 4 requested, limit 5`. A node group edit under a limit now reads the cluster's
+  MachineDeployments: the workers of a group that neither the cluster's row nor the edit names count as the project's
+  while the group's object stands, and the edit answers that 409 with the out-of-date row too. Once the object is being
+  deleted or gone, the workers are leaving and stand in for the cluster's own as before: an edit that changes nothing or
+  scales down in the minutes after one node group took the place of another still passes, and so does an edit that
+  removes a group and gives its workers to another. Where that edit's own delete of the object fails (a 403 from an
+  older ClusterRole), the workers stay and the edit can leave the project over its limit: row `w` 1 and the group 4,
+  limit 5, an edit that removes the group and sets `w` to 5 passes and the project ends at 9. **Refusals that are
+  new:** while such workers stand, an edit to no more workers than the row's count and replicas can be refused: with the
+  out-of-date row above an edit of `w` to 4 answers 409, and while a scale-up is still cloning (row `w` 3 with 3
+  replicas, 1 worker of `w` a server, 4 of such a group, limit 5) an edit of `w` to 3 answers `409 Quota exceeded for
+  servers: 5 in use, 2 requested, limit 5`. Such an edit is refused also where its own delete of the object would have
+  removed the workers, since that delete runs only after an edit that passes. An edit to no more workers than the row's
+  count and replicas and than the cluster's other workers that are servers asks for nothing, passes and deletes the
+  object, and once that delete has gone through the workers are leaving. While the management cluster cannot be read,
+  an edit under a limit answers `503 Quota usage is temporarily unavailable`. The Quota row of `docs/managed-k8s.md`
+  and `docs/api.md` say so. Proven by tests (`test/integration/kamaji_node_groups_test.go`), not run on a lab.
+
+- **The 5-minute sweep reads every account linked to a provider, not the first 1000** (#775,
+  `internal/platform/sso/kcadmin.go`). An account an organization's provider made for an address outside its domains
+  stayed when Keycloak listed it after the first 1000 accounts of that provider.
+
+- **Volumes: a `serverId` sent as a JSON number is refused, not read as no server** (#781, refs #778,
+  `internal/platform/project/cloud_writes_pve.go`). A server's `externalId` is a number written as a string, and
+  `LIST_ATTACH_TARGETS` answers it that way. Three requests read the `serverId` of their body with a helper that answers
+  the empty string for any value that is not a string, so such a value meant "no server named", and the request went on
+  with another target than the one written. A volume `ATTACH` answered `200` and put the volume back on the server it
+  had been detached from, not on the server named. A volume create answered `200` and made a standalone volume. An image
+  create from a server answered `400` `name and serverId are required` for a field that was sent. Each now answers the
+  `400` of the upgrade note before the server is looked up and before anything is written, an attach also for a volume
+  that is moving: nothing is attached, created or moved ([cloud-integration.md](docs/cloud-integration.md)). The same
+  code is in v0.13.0, v0.14.0 and v0.14.1. The helper is unchanged for the other fields it reads; whether one of them
+  has the same weakness was not looked at. Checked through the router with a fake Proxmox API against PostgreSQL
+  (`TestServerIDMustBeAString`, `test/integration/server_id_type_test.go`) with a number, a boolean, an array, an object
+  and `null` in each of the three requests. After each refused attach and volume create the volume's row, the count of
+  volume rows and the writes to Proxmox are compared; after each refused image create, the count of images and the
+  writes. A moving volume's refused attach also leaves its move mark. These cases fail on the previous `main`. The same
+  test holds the requests that keep their answer: an attach with no `data`, with no `serverId` and with an empty one, an
+  image create with no `serverId` and with an empty one, and each of the three with the server named by its row's id and
+  by its VM number as a string. `TestClientComputeTools` holds that the two MCP tools pass a number and `null` on. Not
+  verified on a lab.
+
+- **Volumes: a `type`, `name` or `availabilityZone` that is not a string is refused, not read as not sent** (#818, refs
+  #800, `internal/platform/project/cloud_writes_pve.go`). A volume create read the three with a helper that answers the
+  empty string for any value that is not a string. So `"type": 7` made a volume of the default volume type, which can
+  have another price, `"name": 12345` one under a derived name, and `"availabilityZone": 7` one on a node the scheduler
+  picked, each with `200`, while a string that names nothing was refused. Each now answers the `400` of the upgrade
+  note. The size is still read first, and a `serverId` that is not a string still gets its own `400` (#781) ahead of the
+  three. The three are judged before the server, the quota and the volume type are looked up and before Proxmox is
+  asked: nothing is created ([cloud-integration.md](docs/cloud-integration.md)). The same reads are in v0.13.0 and in
+  every v0.14 release up to v0.14.2. The three and `serverId` are read by one helper now. Nothing else is changed: the
+  size of this request is read as it was, and the fields that other requests read with the old helper still take a value
+  that is not a string as not sent. Checked through the router with a fake Proxmox API against PostgreSQL
+  (`TestVolumeCreateFieldsMustBeStrings`, `test/integration/volume_create_types_test.go`) with a number, a boolean, an
+  array, an object and `null` in each of the three fields: after each refused create the count of volume rows and the
+  writes to Proxmox are compared. These cases fail on the previous `main`. The same test holds the requests that keep
+  their answer: a standalone volume's create with none of the three, with each as an empty string, with each as a string
+  that names something and with a volume type that is not the default, one on a server with the three, `400` `Unknown
+  volume type` for a type the provider does not have, `409` for an `availabilityZone` that is no node, the size's `400`
+  for a body with no size and a `type` that is a number, and the `serverId` message for a body where all four are
+  numbers. `TestPVEVolumeName` holds the name's refusal without a database. `TestServerIDMustBeAString` passes
+  unchanged. Not verified on a lab.
+
+- **Functions: an idle-stopped function shows no instance** (#827, refs #662,
+  `internal/platform/project/cloud_function.go`). Right after the idle rule stopped a function, a read answered
+  `READY` with `instances: 1`, the count the cluster keeps while the instance stops, though the record already held
+  0. A function whose record is at zero and that has no rollout in progress now shows `IDLE` with `instances: 0`, as
+  a suspended one already did. A rollout keeps the cluster's count.
+
+- **Kubernetes: sync the Gateway API schema carriers when NGINX Gateway Fabric is enabled** (refs #824). Tenant cluster chart `proxmox-kamaji-cluster` 0.1.21 uses server-side apply only for the schema carrier Secrets so Argo CD no longer puts the oversized HTTPRoute schema in a client-side apply annotation. The tenant schema bytes, non-pruning behavior, and other add-on settings stay unchanged. The chart is published from the tag `proxmox-kamaji-cluster-v0.1.21` on `main` (2026-12-10) and pinned by the platform BOM of this release for new tenant clusters; existing clusters keep their chart pin.
+
+- **SSO reconcile logs distinguish an unreadable flow list from an incomplete one.** A successful read lists only the
+  fixed, expected aliases that are missing; an unsuccessful read reports a failure category instead. Provider
+  bindings and reconcile timing are unchanged (`internal/platform/sso/platform.go`, `internal/platform/sso/kcadmin.go`).
+
+- **Databases and clusters: one created while a list of the project is under way keeps its row and its id** (#801, refs
+  #780, `internal/cloud/dbaas/syncprovider.go`, `internal/cloud/kamaji/syncprovider.go`). The refresh behind a list of
+  the project's databases or Kubernetes clusters, a read of one Kubernetes cluster and the 15-minute services sync reads
+  the database cluster or the management cluster first and the project's rows afterwards, and archives a row whose
+  database or Kubernetes cluster that first read does not hold. A create applies its Application and then inserts its
+  row: when both fell between the two reads of a refresh, the refresh archived the new row. The id the create had
+  answered then answered `404`, and the next refresh wrote a new row for the database or Kubernetes cluster, with
+  another id and another creation date. The customer console lists the databases every 15 seconds while one is not
+  settled, which is when a second create could meet a refresh. The two providers of the refresh now say, as the Proxmox
+  ones do, that a row is kept for two minutes from its creation (`VanishGrace`); an older row whose database or
+  Kubernetes cluster is not there is archived as before. The other order needs no change and is held by a test too: a
+  refresh that runs between a create's apply and its insert writes a row, and the create's insert lands on that row.
+  Proven by tests through the list and the create routes, with a fake database cluster, a fake management cluster and a
+  fake Proxmox (`test/integration/dbaas_refresh_grace_test.go`, `kamaji_refresh_grace_test.go`); they hold the two
+  minutes too. Not seen on a deployment, and not verified on a lab.
+- **Databases: a read of one database follows the database cluster** (#801, refs #777,
+  `internal/platform/project/cloud_writes.go`, `cloud_dbaas.go`, `handler.go`, `internal/platform/mcp/tools_client.go`).
+  `GET /project/{id}/cloud/{resourceId}` (the MCP tool `get_cloud_resource`) answered a database from the cached row,
+  which after the create only a list of the project's databases and the 15-minute services sync brought up to date. A
+  caller that created a database and waited for it with reads of that one database read `PENDING` with no endpoint until
+  one of the two ran, and after `SET_PARAMETERS` it read the settings of before the change. The read now runs the list's
+  read-through first, as a read of one Kubernetes cluster does, and answers the status, the endpoint and the settings
+  the database cluster has now. It refreshes from the database's own service only: the clusters of the project's other
+  database services are not asked. When the database cluster cannot be read, the cached row is the answer with `200`, as
+  before; when it is the list of the database cluster that fails, the API log has the warning `dbaas: live database list
+  refresh`. A database of another project answers `404` before the database cluster is asked. There is no minimum
+  interval between refreshes and the read has no deadline of its own: what bounds it today is the cluster client's
+  timeout of 30 seconds per call, so a read made while the database cluster does not answer can take that long. The
+  description of `get_cloud_resource` and the comment of the route said "live-refreshed" for every type: they now name
+  the four types that are refreshed from their provider (a server, a bucket, a Kubernetes cluster, a managed database).
+  `docs/api.md` ("Reading one resource"), `docs/cloud-integration.md` and `docs/architecture.md` name the same four, and
+  `docs/managed-dbaas.md` says what a read of one database does. A read of one sandbox is unchanged. Proven by tests
+  with a fake database cluster (`test/integration/dbaas_read_test.go`). Not verified on a lab.
+- **Databases: a database whose load balancer Service cannot be read no longer holds up the refresh of the others**
+  (#801, refs #777, `internal/cloud/dbaas/syncprovider.go`). The refresh read the writer Service of every database of
+  the project on that service, and one failed read failed the whole refresh: a list and a read of one database then
+  answered the cached rows of all of them. The database whose Service cannot be read is now left out of that refresh
+  and its row is kept as it is, neither changed nor archived, whatever its age; the others follow the database cluster.
+  Proven by a test with a fake database cluster (`test/integration/dbaas_read_test.go`). Not verified on a lab.
+- **Resources: a delete archives a row and takes it away in one commit** (#801, refs #780, `internal/cloud/repo.go`).
+  `DeleteAndArchive` took the row away and wrote its history in two writes. A refresh whose list was taken before the
+  delete and that read between the two found neither the row nor the history its recreate guard reads, and wrote the
+  row back under a new id; with the two-minute grace above, a database or a Kubernetes cluster written back that way
+  stayed listed for two minutes after its delete. The two writes now commit together. Proven by tests on PostgreSQL: a
+  delete and a create made while a refresh is under way, through two more refreshes (the deleted row stays away, the
+  created one keeps its id), and a reader that watches each of a hundred deletes (`test/integration/
+  reconcile_delete_grace_test.go`). Not seen on a deployment.
+
+- **Organizations: the list of pending invitations is not stored by a cache** (#846, refs #771,
+  `internal/platform/org/invite.go`, [api.md](docs/api.md)). `GET /organizations/{id}/invites` answers each pending
+  invitation with its `inviteUrl`, a secret link, and set no cache header. It now answers with `Cache-Control:
+  no-store`. `TestOrganizationInvitationsListAndRevoke` checks the header.
+
+### Security
+
+- **Volumes: an attach that names a server the project cannot use gets one answer** (#704, refs #693,
+  `internal/cloud/pve/volume.go`). An attach to another server looks its target up in the project's pool. A server that
+  is not there now gets `404` "Server not found" whether another project has it or no server has that id; the second
+  case answered `409` with a message of its own. The pool check still runs before anything else of the target is read,
+  and a server of the project that cannot be used for another reason keeps its own answer. A volume created on a server
+  already answered the one `404`. Checked against a fake Proxmox API, in the Proxmox service
+  (`TestAttachVolumeOutsideTheProject`, `internal/cloud/pve/volume_test.go`) and through the HTTP router with PostgreSQL
+  (`TestAttachAnswersTheSameForAServerOutsideTheProject`, `test/integration/volume_attach_answer_test.go`): both fail on
+  the previous `main` for a server id that no server has, and an attach to a server of the project works as before
+  ([cloud-integration.md](docs/cloud-integration.md)). Not verified on a lab.
+
+- **The workflow files are tested for what a pull request from outside may reach** (#717,
+  `.github/scripts/tests/test_ci_outside.py`, run by the job `installer` of `test.yml`). The test reads every
+  workflow and fails when one starts on an event that runs with the repository's rights on outside input
+  (`pull_request_target`, `workflow_run`, `issue_comment` and the like); when a workflow that runs for a pull request
+  names a runner that is not GitHub-hosted, declares an environment, reads a secret other than `GITHUB_TOKEN`, or has
+  a job with a write token that no condition keeps away from a pull request and from the merge queue; and when one
+  of the three image build workflows gets a trigger other than a dispatch, the schedule and its one push filter. It
+  guards against a mistake in this repository's own files. A fork can change its copy of the workflows and of the
+  test, so the maintainer's approval of each run stays the control for those.
+- **Actions in the jobs that publish or hold the build secrets are pinned to a commit** (#717, `docker.yml` jobs
+  `build` and `release`, the five publish jobs of `helm.yml`, `sandbox-templates.yml`, `vm-templates.yml`,
+  `k8s-node-templates.yml`). `actions/checkout`, `actions/upload-artifact`, `docker/setup-buildx-action`,
+  `docker/build-push-action`, `docker/login-action` and `azure/setup-helm` were named by a major tag, which its owner
+  can move; each is now the commit that tag pointed to on 2026-12-05, with the version in a comment. No version
+  changes. Dependabot keeps the pins current. The jobs with a read-only token keep their tags for now.
+
+- **Invitations bind to the proven address that accepts them** (#731, `internal/platform/user/user.go`,
+  `internal/platform/org/invite.go`, `internal/platform/projectinvite/projectinvite.go`,
+  `internal/platform/sso/service.go`). Organization and project invitations now follow one rule: the token finds the
+  invitation, and only an account whose proven address is the invited one may see, accept or decline it. Both
+  addresses are compared in one form, ASCII white space trimmed with ASCII letters in lower case and every other
+  byte as it is: an organization invitation no longer folds Unicode case, so a look-alike such as the Kelvin sign for
+  a `k` no longer reaches another person's invitation, and a project invitation to `Kate@Example.com` now reaches
+  `kate@example.com`. An account with another address gets `403` with the invited address masked
+  (`k***@example.com`), and an account looks up at most 30 invitation tokens a minute (`429`). A project invitation
+  is checked again for its sender at accept (`project:manage_members`), and accepting it adds the organization and
+  the project membership together or neither: a suspended project used to leave the person in the organization
+  only. In an organization that requires SSO a project invitation to an address outside its verified domains needs
+  `organization:manage_members`, when it is sent and when it is accepted. The accept records how the account signed
+  in, in the audit event and on the new membership (`joined` in `GET /organizations/{id}/members`), with the sender (`invitedBy`) unless the
+  operator console sent it. User rows are made
+  only for tokens of the customer realm: a token of the operator realm made a second customer row with a proven
+  address. `docs/auth.md` ("Invitation binding"), `docs/api.md` and the guide "Teammates and Invitations" say so.
+  Checked by unit and integration tests; not run on a lab.
+
+- **Billing: one gate for a billing profile that pays for two organizations** (#739, refs #721,
+  `internal/platform/org/service.go`, `internal/platform/org/billing_handler.go`, `internal/platform/org/policy.go`).
+  Every route of a billing profile now asks the profile's own organization (its `organizationId`) and the caller's
+  role there. The bill, transaction, payment and change routes took any organization an operator had set to pay
+  with the profile, so an `OWNER` of that second organization could pay bills from, add cards to, change or delete
+  the profile of another organization, while the credit, card, savings and bank-transfer reads asked the owner.
+  The profile list, the read of one profile and the redeem of a promotion code follow the same rule. A member of
+  the owner organization gets the answers of before while the owner pays with the profile; where an operator moved
+  the owner to another profile, its members now reach the old profile's read, bills, transactions, payments and
+  changes under their role, which answered them `404` before. A member of a second organization only gets `404`,
+  as a stranger does (the credit, card, savings and bank-transfer reads answered a stranger `403`); a person in
+  both gets the answers of their role in the owner. `docs/auth.md` says so. Checked by an integration test; not run
+  on a lab.
+
+- **Load balancer: an appliance takes no DHCP** (#751, `internal/cloud/pve/firewallsvc.go`). Both NICs of an
+  appliance have addresses the platform assigns: a tenant network with DHCP is refused for a load balancer, and the
+  public NIC has a fixed address or, in a pair, the VIPs keepalived adds. Its VM firewall options now say `dhcp: 0`
+  instead of `dhcp: 1`, and its ip filter sets hold no `0.0.0.0`. `SecureVM` reads the VM's tag, so every path that
+  secures a VM writes the same options. A server's options do not change.
+
+  *Test.* `TestCreateServerApplianceTakesNoDHCP`: on a fake Proxmox, a create for a load balancer writes `dhcp=0` and
+  no `0.0.0.0`, a server's create on the same network `dhcp=1` and `0.0.0.0`. Not verified on a lab.
+
+- **SSO discovery counts a caller by its own address unless the peer is a proxy** (#749, refs #597,
+  `internal/platform/sso/handler.go`). The limit of `POST /api/v1/auth/sso/discover` (30 a minute per address) took
+  the last `X-Forwarded-For` hop from any peer, so a caller that reached the API without a proxy chose its own
+  bucket. The header is now read only when the peer is on a private or loopback address, where the chart's gateway,
+  the Compose install's Traefik and the development stack put the proxy; any other peer is counted by its own
+  address. Nothing changes for those installs. `TestClientIPIgnoresForwardedForFromAPublicPeer`.
+- **The customer console no longer sends its ID token to `POST /user`** (#749, refs #597,
+  `internal/platform/account/account.go`, `web/client/src/lib/auth.tsx`). It sent the token in the form field
+  `id_token`, which the API only checked for presence; it now sends the marker `init=1`. The API reads the field from
+  the body only (`init`, or `id_token` from a console page loaded before the upgrade). A field in the query string,
+  which access logs keep, is not read: such a call answers like a call without the field (the user, created on first
+  sight, not refreshed from the token). `TestUserInitReadsTheBodyOnly` (integration step of the CI job `go-test`).
+
+- **A job whose token may write must name its actions by commit** (#752, `.github/scripts/tests/test_ci_outside.py`, run
+  by the job `installer` of `test.yml`, `docs/ci-release.md`). The test now fails when, in any workflow, a job with a
+  write permission, or with no `permissions` at all, names an action or a called workflow by a tag or a branch instead
+  of a full commit hash. Before, no test checked the pin: a merge brought the issue job of a release back with a tag,
+  and once the job was listed in `KEPT_OFF` the tag passed. A local action or workflow (`./`) and a job with a read-only
+  token may keep a tag. No workflow changes.
+
+- **Sign-in through a provider for everybody: no silent link, and the account's one-time code is asked** (#768,
+  `deploy/charts/proxcloud/files/keycloak-sso.json`, `templates/keycloak/config-cli.yaml`,
+  `deploy/compose/compose.yaml`, `deploy/compose/keycloak-config/clients.json`, `docker-compose.yml`).
+  `proxcloud first login` creates an account for a new address, and links an address that already has an account
+  only after a sign-in to that account with a method it has, its one-time code included. It has no automatic link,
+  no link by mail and no profile page; a provider that sends no address ends on an error page, with no account.
+  `proxcloud post login` asks for the account's one-time code after every sign-in through the provider, which
+  Keycloak's stock setup skips. The two settings that keep a person from changing the address of their account in
+  Keycloak are pinned, and a provider that sends no name shows no Keycloak page. The realm file sets no mail server and names no provider; the
+  password grant stays off. Checked by `deploy/tests/test_compose_production.py` (realm render). The same realm
+  file was imported and its flows run on Keycloak 26.8.2 with keycloak-config-cli 6.5.1-26.5.5 on a lab.
+
+- **Providers for everybody: the fields that decide what an address proves are no longer the operator's hand** (#775,
+  `internal/platform/sso/platform.go`, `guard.go`, `service.go`). Between two checks the guard refuses the sessions of a
+  Google, Microsoft or GitHub provider whose Trust Email or sync mode differs from the pinned value
+  (`sso_idp_disabled`). The 5-minute sweep also removes an account a provider for everybody made for an address in the
+  verified domain of an organization that enforces SSO, when it has no ProxCloud user, no credential and no second link.
+  Checked by `internal/platform/sso/platform_test.go` (the linking table, one row per cell; the pins; the guard's
+  pinned-field refusals) and `test/integration/sso_platform_test.go` (pins written back and audited,
+  tenant and other kinds untouched, flow missing, **Verify email**, guard rows next to and without an organization
+  provider, sweep rows, the operator's list and the public list).
+
+- **An organization's first sign-in no longer goes through Keycloak's stock first-login flow** (#787,
+  `internal/platform/sso/service.go`). That flow has a profile page and, once the realm has a mail server, links an
+  existing account by a mail link: a person who squatted an employee's address would get the employee's organization
+  identity on their account. The product's flow links an existing account only after a sign-in to it, sends no mail
+  and shows no profile page. Checked by `TestRepresentationNeverAutoLinks` (the flow named and what it runs in both
+  realm files), `TestSSOOrganizationProviderFirstLoginFlow` (flow missing, moved by the reconcile, never back, also
+  by a save with the flows unreadable, Trust Email kept) and the sign-in drill (a squatted address and the organization's first sign-in: no confirm page, no mail
+  link, no link).
+
+- **The page a sign-in comes back to is a path of the console only** (#789, `web/client/src/lib/signin.ts`,
+  `src/App.tsx`): it travels in the sign-in's state, must start with exactly one `/` and parse on the console's own
+  origin, and is navigated by the router; anything else goes to `/`. Checked by `web/client/e2e/login.spec.ts`.
+
+- **Sandbox templates: the mcp-gateway image ships unzipper 0.12.5** (#829, #830, refs #820, #821,
+  `deploy/templates/mcp-gateway/package.json`, `package-lock.json`, `Dockerfile`). desktop-commander 0.3.1 pulled
+  exceljs 4.4.0 and with it unzipper 0.10.14 (CVE-2026-59972, Zip Slip, fixed in 0.12.4); no released
+  desktop-commander or exceljs accepts a fixed unzipper, so an override lifts it, past the range exceljs declares,
+  until exceljs supports `^0.12.4`. The image build fails unless every installed unzipper is 0.12.5. Checked by
+  building the image: every catalog server starts and lists its tools, and exceljs writes and reads a workbook, also
+  through its streaming reader. Not verified on a lab.
+
+### Known issues
+
+The release notes (`docs/releases/v0.15.0.md`) hold this list, with what to do. It is the list of `v0.15.0-rc.1`,
+whose code this is, with what its lab rounds found.
+
+- **Managed public function endpoints are not offered.** Every request for a public endpoint answers `400` while the
+  provider's block is off, its default; no chart runs the public proxy. A function's endpoint is internal and has no
+  caller authentication: do not expose the sandbox proxy's address to the internet.
+- **On a managed platform no function has an egress policy of its own** (`403`); functions run under the site-wide
+  allow and the guardrail.
+- **An existing tenant cluster keeps chart 0.1.20**, and so the Gateway API carrier issue (#824), until its own chart
+  upgrade.
+- **The exec-timeout kill has limits.** A sandbox that ran a command before its node had the new runtime is not killed
+  at the timeout until it ends; a process that left the command's process group is not killed, and if it holds the
+  command's output the call stays open until 5 s past the timeout and its `504` carries no output; a command that
+  itself exits 124 at the limit reads as killed; after a runtime rollback under running sandboxes the next `EXEC` of
+  each sandbox that had the kill answers `503` once.
+- **Load balancer appliances made before this release keep `dhcp: 1`** until it is set by hand.
+- **Removing a sign-in method from the account page is not offered yet.**
+- **The answer to a function update shows the function as it was** (old `env` and deployment); the next read shows the
+  change.
+- **The known issues of 0.14.1 to 0.14.3 still hold**, but for those this release fixes: the `mcp-gateway` image with
+  unzipper 0.10.14, the pending organization invitations that could not be listed or revoked, and the node group
+  issues of #715, #738 and #773.
+
 ## [0.15.0-rc.1] - 2026-12-10
 
 The first release candidate of 0.15.0, published as a prerelease and never as `latest`. It is not the release:
