@@ -377,7 +377,7 @@ starts the API (whose reconcile pins them) and signs in with a scripted browser 
 | OTP | asked after a Google sign-in, a wrong code refused; an account without OTP is not asked |
 | An organization that enforces its own provider | Google with an address of its domain is refused (`sso_required`) and the reconcile removes that account; a squatted address and the organization's first sign-in: no link by mail, only the squatter's password would link; the realm has no mail server |
 | Verify email | a provider that does not prove the address (GitHub) is turned off while Verify email is on; Google stays on |
-| The realm job | run again, it keeps a hand-made flow and the hand-added providers; killed while it changes a flow in use (it points the providers at Keycloak's stock flow for a moment), the API's reconcile puts the product's flow back |
+| The realm job | run again, it keeps a hand-made flow and the hand-added providers; killed while it changes a flow in use (it points the providers at Keycloak's stock flow for a moment), the job run again without its import cache makes the flow again and the API's reconcile puts the product's flow back |
 | Races, 50 times each | two tabs with one new identity, two providers with one new address: one account and one link each time. Each loop opens both legs at the same instant and counts the loops in which both reached the account's creation; the check fails if none did, and the outcome checks are first shown to catch an account without its link and an account with two links |
 
 - **When it runs.** On a pull request for the files of the sign-in row of [What runs when](#what-runs-when): a

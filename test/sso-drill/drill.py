@@ -801,8 +801,15 @@ def killed_realm_job():
     if not check("the realm job killed while it changes a flow leaves the providers off the product's flow",
                  any(first != FIRST for first, post in mid.values()), "%s after %d attempts" % (mid, attempt + 1)):
         return
-    if FIRST not in ADMIN_API.flows():
-        compose("run", "--rm", "keycloak-config")  # the flow itself was half made: the next run of the job makes it
+    # The next run of the job makes the flow again if the kill left it half made. Without the import cache: the killed
+    # run never stored its checksum (the last step of an import), so the realm still holds the checksum of the files
+    # the job runs with now and a cached run would skip the realm.
+    rerun = subprocess.run(COMPOSE + ["run", "--rm", "-e", "IMPORT_CACHE_ENABLED=false", "keycloak-config"],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    print(rerun.stdout, end="", flush=True)
+    if not check("the realm job run again after the kill makes the product's flow", rerun.returncode == 0
+                 and FIRST in ADMIN_API.flows(), "exit %d" % rerun.returncode):
+        return
     restart_api()
     restored = eventually(lambda: all(first == FIRST for first, post in flow_pointers().values()))
     check("the API's reconcile puts the product's flow back on every provider", restored, "%s -> %s" % (mid, flow_pointers()))
