@@ -453,9 +453,12 @@ active / total / avail. A node outside the storage's `nodes` list is ignored and
   the id of the server's row, or its VM number written as one (`"113"`). An attach, a volume create and an image
   made from a server refuse any other type, `null` included, with 400 `serverId must be a string`, and change
   nothing (before v0.15.0 such a value was read as no server named: the attach went to the volume's own server and
-  the volume create made a standalone volume). An attach to another server
-  gives the disk a new
-  volid; its VOLUME row follows it and keeps its id, the name the tenant gave it, its creation date and its
+  the volume create made a standalone volume). A volume create reads its `type`, `name` and `availabilityZone` as
+  JSON strings too: a value that is not a string, `null` included, gets 400 `<field> must be a string`, and nothing
+  is created. An `availabilityZone` that is not a string is refused also when a `serverId` is sent, where the volume
+  takes the server's node and the field is not used (before v0.15.0 such a value was read as not sent: the volume got
+  the default volume type, a derived name or a node the scheduler picked). An attach to another server gives the disk
+  a new volid; its VOLUME row follows it and keeps its id, the name the tenant gave it, its creation date and its
   bill item (before v0.8.1 the row was archived and a new one made: the volume lost its name and its charge
   was split). An attach that answers an error after the disk moved (a task wait that ran out) is followed
   too and is a success. The follow lists the project's disks, which fails while the VM inventory cannot be proved.
