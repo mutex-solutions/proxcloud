@@ -7,6 +7,69 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0-rc.1] - 2026-12-10
+
+The first release candidate of 0.15.0, published as a prerelease and never as `latest`. It is not the release:
+`v0.14.3` stays the current stable release, and the chart, the installer's ProxCloud pin and the Compose default still
+name it. The candidate holds what `main` held when the release branch `release/v0.15` was cut from it. Its entries are
+the fragments of `docs/changelog.d/` and `docs/architecture/c4/changelog.d/` (a candidate keeps them, and the release
+pull request of 0.15.0 joins them). In short: sign-in (Google on the console's own page, the product's first-login and
+post-login flows in the customer realm, the safety fields of the providers for everybody, the account's sign-in
+methods, Keycloak's pages in the console's look); organization invitations listed and revoked; default maximums for
+managed databases; MCP tools to delete, detach, attach and connect, a ready OAuth client `proxcloud-mcp`, gzip and a
+reach check; sandbox chart 0.2.4, whose runtime kills a command at its exec timeout, and tenant cluster chart 0.1.21
+for new clusters, both pinned by the platform BOM; a per-function egress policy and an operator certificate for
+`sandbox-proxy`; stricter checks of request fields (functions, volumes, `serverId`, database parameters, names); and
+fixes to servers, volumes, databases, Kubernetes clusters, billing and invitations. Managed public function endpoints
+are not offered in this release: the portal's side and the proxy's public mode are built and off, and no chart runs
+the public proxy. `docs/releases/v0.15.0-rc.1.md` lists the upgrade steps and every answer of the API that changes.
+Not for a production site.
+
+### Changed
+
+- **The platform BOM's release is `0.15.0-rc.1`** (`deploy/platform/platform-bom.yaml`), with the pins of
+  `release/v0.15`. Against `0.14.3` two pins differ: sandbox chart `proxcloud-sandbox` 0.2.3 to 0.2.4 (`upgradeFrom`
+  0.1.0, 0.2.1, 0.2.2 and 0.2.3) and `tenantCharts.kubernetes` `proxmox-kamaji-cluster` 0.1.20 to 0.1.21 (#848). No
+  chart of the product differs from its newest tag (`git diff` against `proxmox-kamaji-cluster-v0.1.21`,
+  `database-cluster-v0.5.2`, `proxcloud-platform-v0.1.4` and `proxcloud-sandbox-v0.2.4` prints nothing), so no chart
+  tag is owed. It is a release BOM: `bom-verify.yml` compares it with `--release`. The two goldens that carry the
+  release label (`render-secrets`, `render-seed-argocd`) follow; nothing else of the product changes.
+- **The plan from `0.14.3`**: the release and `tenantCharts.kubernetes` 0.1.20 to 0.1.21, both record only, and, where
+  a run built sandboxes, `workload/sandbox` 0.2.3 to 0.2.4, class `chart`; no seed part and no machine replaced
+  (`internal/platformlife/testdata/upgrade/0.14.3-to-0.15.0-sandbox-*`, phrase `upgrade <name> to 0.15.0-rc.1`). The
+  apply rolls the DaemonSet `node-setup` one node at a time for its new runtime image, with the same script and
+  containerd config: containerd is not restarted and running sandboxes go on. A sandbox that already ran a command
+  keeps its runtime's answer until it ends, so the exec-timeout kill starts with sandboxes whose first command comes
+  after their node has the new runtime. The tenant chart reaches new clusters only: an existing cluster keeps its
+  chart. From an older kept BOM the rows are those `TestPreviousBOMsMoveCertManager` lists.
+- **A candidate moves nothing a final moves.** The app chart, the installer's ProxCloud pin and `DEFAULT_VERSION`
+  stay on `v0.14.3`.
+
+### Verified on a lab
+
+Nothing when this section was written: it is part of the commit the tag sits on. The lab runs its rounds on CI's
+images of exactly that commit before the tag is pushed, and the tag is pushed only if they pass: the portal upgrade
+from `v0.14.3`, the platform run from `0.14.3` with sandboxes, the exec-timeout kill on a chart-managed node, the
+function egress policy, a new tenant cluster on chart 0.1.21 with NGINX Gateway Fabric, and one scenario for each
+other fix. Their figures belong to the section of 0.15.0.
+
+### Not verified
+
+- Everything of this candidate on a lab or a site, at the time of writing. Each change rests on tests with fakes of the
+  Proxmox and Keycloak APIs, PostgreSQL and chart renders, and the sign-in flows on the CI drill against a real
+  Keycloak. Each fragment says what its own change was checked with.
+- Sign-in with Google against Google itself, the installer path, the `separate` sandbox placement on a lab, and a
+  portal rollback.
+- The candidate's images and its tag's workflows: they do not exist before the tag.
+
+### Known issues
+
+- Managed public function endpoints are not offered (above). A function's endpoint is internal and has no caller
+  authentication.
+- An existing tenant cluster keeps tenant cluster chart 0.1.20 and so the Gateway API carrier sync issue (#824) until
+  its own chart upgrade.
+- The known issues of 0.14.3 that are still true; `docs/releases/v0.15.0-rc.1.md` lists those of this candidate.
+
 ## [0.14.3] - 2026-12-07
 
 The third patch release of `v0.14`, made on the release branch `release/v0.14` without a release candidate. It
