@@ -543,7 +543,7 @@ Organization invitations (customer realm):
 | Call | Who | Answer |
 |---|---|---|
 | `POST /organizations/{id}/member` `{email, role, projectIds}` | `organization:manage_members`; for a role other than `MEMBER` also `organization:manage_roles` and a role within the caller's own (`OWNER` from an `OWNER` only) | `202` with the invitation: `id`, `email`, `role`, `expiresAt` (7 days), `mailConfigured`, `inviteUrl`. The same answer whether or not an account has the address. `projectIds` omitted: every project of the organization; listed: those, each a project of the organization (`400` otherwise) |
-| `GET /organizations/{id}/invites` | `organization:manage_members` (`400` for a caller outside the organization) | the organization's pending invitations, oldest first: `id`, `email`, `role`, `projectIds` (`null`: every project), `invitedBy`, `expiresAt`, `mailConfigured`, `inviteUrl` |
+| `GET /organizations/{id}/invites` | `organization:manage_members` (`400` for a caller outside the organization) | the organization's pending invitations, oldest first: `id`, `email`, `role`, `projectIds` (`null`: every project), `invitedBy`, `expiresAt`, `mailConfigured`, `inviteUrl`; `Cache-Control: no-store` |
 | `GET /organization-invites/mine` | the invitee | the pending invitations of the caller's verified email: `token`, `organizationId`, `organizationName`, `role`, `expiresAt` |
 | `GET /organization-invites/{token}`, `POST /organization-invites/accept/{token}`, `POST /organization-invites/decline/{token}` | the invitee | accept and decline need an account whose email the identity provider has verified as the invited one. Accept is `403` when the sender can no longer give the role, and keeps the role of someone who is already a member |
 

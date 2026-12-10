@@ -6,12 +6,14 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // madeInvite is what the create and the list answer of an invitation that the tests compare.
@@ -84,6 +86,16 @@ func TestOrganizationPendingInvitationsAreListed(t *testing.T) {
 		got, _ := json.Marshal(inv)
 		if want := `{"email":"kate@example.invalid","expiresAt":"*","id":"*","inviteUrl":"*","invitedBy":"owner","mailConfigured":false,"projectIds":null,"role":"MEMBER"}`; string(got) != want {
 			t.Fatalf("answer %s, want %s", got, want)
+		}
+	})
+
+	t.Run("the answer is not stored by a cache", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, list, nil)
+		req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: "owner"}))
+		w := httptest.NewRecorder()
+		f.router.ServeHTTP(w, req)
+		if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("list: %d Cache-Control %q", w.Code, w.Header().Get("Cache-Control"))
 		}
 	})
 

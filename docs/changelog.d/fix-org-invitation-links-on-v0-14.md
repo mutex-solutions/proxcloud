@@ -7,7 +7,8 @@
   before copying it had nothing to send, and on a site without mail the link is how the invitation reaches the invitee.
   Now `GET /organizations/{id}/invites` answers the organization's pending invitations, oldest first, each with its
   link: `id`, `email`, `role`, `projectIds` (`null`: every project), `invitedBy`, `expiresAt`, `mailConfigured`,
-  `inviteUrl`. It needs `organization:manage_members`: a member without it gets `403`, and a caller outside the
+  `inviteUrl`, with `Cache-Control: no-store` since the links are secrets. It needs `organization:manage_members`: a
+  member without it gets `403`, and a caller outside the
   organization `400`, as the other organization routes answer. An invitation that was accepted or declined, or is past
   its end, is not listed. The Members page shows them under "Pending organization invitations" with Copy link, to a
   caller the route answers, and reads the list again after an invitation is made. The section is shown only while the
