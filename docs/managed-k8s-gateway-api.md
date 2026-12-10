@@ -97,6 +97,13 @@ carried in a separate resource-set Secret below Kubernetes' decoded Secret size
 limit; the safe-upgrade file preserves both admission-policy documents. No remote
 shell Job or runtime schema URL is introduced. The Gateway API carriers and CRS
 have `Prune=false`, so disabling the controller cannot remove shared CRDs/routes.
+The [carrier sync fix](https://github.com/mutex-solutions/proxcloud/issues/824)
+is separate from the initial Gateway Fabric support in chart `0.1.10`: it is in
+chart `0.1.21`, not in the published `0.1.20`. Only the carrier Secrets opt into server-side
+apply: the HTTPRoute schema alone is larger than Kubernetes' 256 KiB annotation
+limit, so client-side apply cannot record it in `last-applied-configuration`.
+The carrier uses base64 `data` rather than `stringData` for stable field ownership;
+CAPI receives the same schema bytes. Existing Applications keep their chart pin.
 CAPI resource-set removal does not itself delete applied tenant schemas either.
 Schema retirement is a separate explicit operation, never addon cleanup.
 

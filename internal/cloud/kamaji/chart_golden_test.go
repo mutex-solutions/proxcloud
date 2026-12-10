@@ -2,6 +2,7 @@ package kamaji
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -85,22 +86,31 @@ func lbGoldenValues(def bool) string {
 	return "loadBalancer: " + string(b) + "\n" // JSON is YAML
 }
 
-// elideGatewayAPIFiles puts a digest line in place of each pinned upstream Gateway API file the chart embeds verbatim
-// (1.2 MB, reviewed as files of their own), so a golden keeps the template's own bytes and still moves when a file does.
+// elideGatewayAPIFiles puts a digest marker in place of each encoded upstream Gateway API file.
+// Goldens keep the carrier shape and content hashes without inlining the large schema payloads.
 func elideGatewayAPIFiles(t *testing.T, out string) string {
 	t.Helper()
 	files, err := filepath.Glob("../../../deploy/charts/proxmox-kamaji-cluster/files/gateway-api/v1.6.3/*.yaml")
 	if err != nil || len(files) == 0 {
 		t.Fatalf("gateway-api files: %v", err)
 	}
+	markers := make(map[string]bool, len(files))
 	for _, f := range files {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
 		}
-		// What `indent 4` and the trimming `{{- end }}` of templates/gateway-api.yaml make of the file.
-		body := strings.TrimRight("    "+strings.ReplaceAll(string(b), "\n", "\n    "), " \n")
-		out = strings.ReplaceAll(out, body, fmt.Sprintf("    # %s sha256:%x", filepath.Base(f), sha256.Sum256(b)))
+		body := base64.StdEncoding.EncodeToString(b)
+		marker := fmt.Sprintf(`  gateway-api.yaml: "<%s sha256:%x>"`, filepath.Base(f), sha256.Sum256(b))
+		markers[marker] = true
+		out = strings.ReplaceAll(out, `  gateway-api.yaml: "`+body+`"`, marker)
+	}
+	// Fail before comparison or -update if Helm changes the payload line's formatting.
+	for line := range strings.SplitSeq(out, "\n") {
+		key, _, ok := strings.Cut(strings.TrimSpace(line), ":")
+		if ok && strings.Trim(strings.TrimSpace(key), `"'`) == "gateway-api.yaml" && !markers[line] {
+			t.Fatal("unelided Gateway API payload; do not regenerate goldens with inline schema data")
+		}
 	}
 	return out
 }

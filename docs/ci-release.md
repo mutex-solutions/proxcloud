@@ -103,7 +103,7 @@ Rules behind the table:
 - **`go-test` in the table stands for the three Go jobs** `go-test`, `go-platform` and `go-guest`:
   one output of `changes` (`go_test`) selects the first two, and on a pull request `go_guest` is set
   whenever `go_test` is ([The Go test jobs](#the-go-test-jobs)).
-- **`go-guest` (the nine real-guest load balancer tests, three shards of about 13 minutes) runs on
+- **`go-guest` (the nine real-guest load balancer tests, five shards of at most about 11 minutes) runs on
   every pull request that runs `go-test`**, and on a release pull request (a file under
   `docs/releases/`). It always runs in the merge queue, on `main`, in a full run and every night
   (20 times, [The nightly run](#the-nightly-run)). Running it on a pull request only for the files
@@ -314,17 +314,31 @@ about 41 minutes, 30 of them the nine real-guest load balancer tests):
 | Job | What it runs |
 |---|---|
 | `go-test` | `gofmt`, `govulncheck` (with the release toolchain), the unit tests (`go test ./...`), the Compose install test, the prepull policy module, and the integration tests of `test/integration` that start no guest, with `cmd/api` |
-| `go-guest (udp-stop-start)`, `go-guest (udp)`, `go-guest (other)` | the nine real-guest load balancer tests (build tags `integration && guest`), each shard on its own runner, with the four guest images (below) |
+| `go-guest (udp-stop-start)`, `go-guest (udp-a)`, `go-guest (udp-b)`, `go-guest (other-a)`, `go-guest (other-b)` | the nine real-guest load balancer tests (build tags `integration && guest`), each shard on its own runner, with the four guest images (below) |
 | `go-platform` | the integration tests of `internal/platform/project` (one PostgreSQL per test, the function tests under `-race`) and the one of `internal/platform/admin` |
 
 - **Every guest test runs in exactly one shard, by construction.** The shards are `-run` / `-skip`
-  pairs over the names that start with `TestLB`: a name with `UDPStopStart`; a name with `UDP`
-  and without `UDPStopStart`; a name without `UDP`. A new guest test lands in one of them
-  whatever its name. `.github/scripts/tests/test_go_test_split.py` (job `installer`) fails when a
+  pairs over the names that start with `TestLB`:
+
+  | Shard | `-run` | `-skip` | Tests (seconds on 2026-12-07) |
+  |---|---|---|---|
+  | `udp-stop-start` | `^TestLB.*UDPStopStart` | | `TestLBApplianceUDPStopStart` (492) |
+  | `udp-a` | `^TestLBApplianceUDP$` | | `TestLBApplianceUDP` (285) |
+  | `udp-b` | `^TestLB.*UDP` | `UDPStopStart\|^TestLBApplianceUDP$` | `TestLBApplianceUDPChanges` (269), `TestLBApplianceUDPClientBeforeListener` (125) |
+  | `other-a` | `^TestLBApplianceServesWhatIsRecorded$` | | `TestLBApplianceServesWhatIsRecorded` (301) |
+  | `other-b` | `^TestLB` | `UDP\|^TestLBApplianceServesWhatIsRecorded$` | `TestLBFirstApplianceServesAlone` (145), `TestLBApplianceTLS` (138), `TestLBPairConfigsPassTheirChecks` (25), `TestLBSingleApplianceInstalls` (21) |
+
+  A shard of one test names it anchored at both ends, and the shard of the rest skips it by the
+  same anchored name, so a new guest test lands in exactly one shard whatever its name: one with
+  `UDP` in `udp-b` (or `udp-stop-start`), any other in `other-b`. Until 2026-12-10 there were
+  three shards (`udp`, `other`, `udp-stop-start`) and the round waited for `udp`, about 12.5
+  minutes; with five it waits for `udp-stop-start`, about 10.
+  `.github/scripts/tests/test_go_test_split.py` (job `installer`) fails when a
   file with the `guest` tag holds a test whose name does not start with `TestLB` (no shard would
-  run it), when a guest test matches no shard or two, and when the list `expect` of a shard is
-  not exactly the guest tests it runs. The plain `TestLBCertificateRoutes` also matches the
-  pattern of `other` and runs there as well as in `go-test`.
+  run it), when a guest test or a name that does not exist yet matches no shard or two, and when
+  the list `expect` of a shard is not exactly the guest tests it runs. The plain
+  `TestLBCertificateRoutes` also matches the pattern of `other-b` and runs there as well as in
+  `go-test`.
 - **A shard cannot turn green with nothing tested.** Each shard passes its `expect` list to the
   report script, which fails unless every test on it passed with no subtest skipped: a pattern
   that matches nothing, a test that skips, or a test whose subtests skip (the UDP tests skip
@@ -377,7 +391,7 @@ starts the API (whose reconcile pins them) and signs in with a scripted browser 
 | OTP | asked after a Google sign-in, a wrong code refused; an account without OTP is not asked |
 | An organization that enforces its own provider | Google with an address of its domain is refused (`sso_required`) and the reconcile removes that account; a squatted address and the organization's first sign-in: no link by mail, only the squatter's password would link; the realm has no mail server |
 | Verify email | a provider that does not prove the address (GitHub) is turned off while Verify email is on; Google stays on |
-| The realm job | run again, it keeps a hand-made flow and the hand-added providers; killed while it changes a flow in use (it points the providers at Keycloak's stock flow for a moment), the API's reconcile puts the product's flow back |
+| The realm job | run again, it keeps a hand-made flow and the hand-added providers; killed while it changes a flow in use (it points the providers at Keycloak's stock flow for a moment), the job run again without its import cache makes the flow again and the API's reconcile puts the product's flow back |
 | Races, 50 times each | two tabs with one new identity, two providers with one new address: one account and one link each time. Each loop opens both legs at the same instant and counts the loops in which both reached the account's creation; the check fails if none did, and the outcome checks are first shown to catch an account without its link and an account with two links |
 
 - **When it runs.** On a pull request for the files of the sign-in row of [What runs when](#what-runs-when): a
@@ -398,12 +412,25 @@ starts the API (whose reconcile pins them) and signs in with a scripted browser 
 late under load, or skip it: the first slot, 2026-12-03 19:41 UTC, never started, and the tag of
 v0.14.0-rc.1 waited for it. The same run can be started by hand
 ([Starting the nightly run by hand](#starting-the-nightly-run-by-hand)). It runs every job, as a
-push to `main` does, and `go-guest` runs each test of its three shards 20 times in one `go test`
-(`-count=20`): about 140 runs of every guest test a week. That loop adds a sized loop to what the
-guest tests on every pull request round do by chance (the stop/start race of v0.11.1 failed one
-run in 20). Its limits are its own: 320 minutes for the tests and 330 for the job (GitHub stops a
-job at 6 hours); the longest shard takes about 3.5 to 4 hours today.
-A nightly shard that no longer fits fails, and is split like a daytime one, never shortened.
+push to `main` does, and `go-guest` runs every test of its shards 20 times: each shard on four
+runners (the matrix value `rep`, jobs named `go-guest (<shard> <rep>/4)`), each runner running
+every test of the shard 5 times in one `go test` (`-count=5`). That is about 140 runs of every
+guest test a week. That loop adds a sized loop to what the guest tests on every pull request
+round do by chance (the stop/start race of v0.11.1 failed one run in 20). Until 2026-12 one
+runner per shard ran `-count=20`, and the run took about 4 hours (on 2026-12-10: 235 minutes for
+`other`, 228 for `udp`, 175 for `udp-stop-start`); a replica takes about a quarter of a shard's
+loop, and the run about 80 minutes. Its limits are its own: 90 minutes for the tests and 100 for
+a replica's job. At most 10 replicas run at once (`max-parallel`), so that a night leaves half of
+the organisation's 20 concurrent jobs to pull requests.
+A nightly replica that no longer fits fails, and its shard is split like a daytime one, never
+shortened.
+
+- **The evidence is the same 20 runs.** Every replica is a job of the matrix `go-guest`, and
+  `test-gate` judges the matrix as one result: it is green only when every replica of every
+  shard is, each with every test on its `expect` list passing all 5 times. A run green on its
+  first attempt (what `release_policy.py nightly` reads) therefore still stands for 20 passes of
+  every guest test on one commit. `test_go_test_split.py` fails when the replicas times `COUNT`
+  is not 20, or when a shard of the matrix has no `expect` list.
 
 - **A red night opens one issue.** When `test-gate` of a nightly run of `main` or of a release
   branch is not green, the job `nightly-issue` (the only job of `test.yml` with a write token,
@@ -441,8 +468,8 @@ gh workflow run test.yml --ref release/vX.Y
 gh run list --workflow test.yml --event workflow_dispatch --branch release/vX.Y --limit 1   # its id, state and commit
 ```
 
-It takes no inputs and runs exactly as the scheduled run: every job, `go-guest` 20 times with
-the limits of 320 and 330 minutes, and `nightly-issue` when it is red. A red one needs a triage
+It takes no inputs and runs exactly as the scheduled run: every job, `go-guest` 20 times (4
+replicas of `-count=5`) with the limits of 90 and 100 minutes, and `nightly-issue` when it is red. A red one needs a triage
 verdict that names its id, and a later green run does not replace that verdict. A run still in
 progress does not count. Started on `main`, it stands in for a skipped or late scheduled slot and
 opens the issue of `main` when red; it does not count for a tag. Started on any other branch
@@ -471,7 +498,7 @@ so that no test installs from a distribution mirror while it runs:
   "What the appliance test images hold" prints the versions in every run.
 - **The cache is not a promise.** GitHub keeps 10 GB of cache per repository and
   evicts the least recently used entries first. Only a push to `main` writes these
-  four entries (from the shard `other` of `go-guest`), and every run of every pull request
+  four entries (from the shard `other-b` of `go-guest`), and every run of every pull request
   reads them, which keeps them in use. A run that finds no layer installs from the mirror (about 70 seconds for the
   two appliance images, 12 from the cache): after an eviction, in the first days of a week until
   `main` moves, and in a pull request that changes the Dockerfiles. On 2026-11-26, a

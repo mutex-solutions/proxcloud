@@ -61,12 +61,13 @@ kind: Secret
 metadata:
   name: pc-c-abcd1234-gateway-api-backendtlspolicies
   annotations:
-    # Schema lifecycle is independent of toggling the controller; never prune CRDs with live routes.
-    argocd.argoproj.io/sync-options: Prune=false
+    # Keep schemas when toggling the controller. Scope server-side apply to these Secrets:
+    # the HTTPRoute schema is too large for the client-side last-applied annotation.
+    argocd.argoproj.io/sync-options: Prune=false,ServerSideApply=true
 type: addons.cluster.x-k8s.io/resource-set
-stringData:
-  gateway-api.yaml: |
-    # gateway.networking.k8s.io_backendtlspolicies.yaml sha256:d9824b82db284bdea67d2eb0297952be51e0e7a394f02daef0d6f3fefa5d01c0
+# Persisted data, not the write-only stringData alias, gives apply a stable field to own.
+data:
+  gateway-api.yaml: "<gateway.networking.k8s.io_backendtlspolicies.yaml sha256:d9824b82db284bdea67d2eb0297952be51e0e7a394f02daef0d6f3fefa5d01c0>"
 ---
 # Source: proxmox-kamaji-cluster/templates/gateway-api.yaml
 apiVersion: v1
@@ -74,12 +75,13 @@ kind: Secret
 metadata:
   name: pc-c-abcd1234-gateway-api-gatewayclasses
   annotations:
-    # Schema lifecycle is independent of toggling the controller; never prune CRDs with live routes.
-    argocd.argoproj.io/sync-options: Prune=false
+    # Keep schemas when toggling the controller. Scope server-side apply to these Secrets:
+    # the HTTPRoute schema is too large for the client-side last-applied annotation.
+    argocd.argoproj.io/sync-options: Prune=false,ServerSideApply=true
 type: addons.cluster.x-k8s.io/resource-set
-stringData:
-  gateway-api.yaml: |
-    # gateway.networking.k8s.io_gatewayclasses.yaml sha256:d32070cb6930273a07c5ca183135712b1918cc140c6d9b6cef441cdf0e562345
+# Persisted data, not the write-only stringData alias, gives apply a stable field to own.
+data:
+  gateway-api.yaml: "<gateway.networking.k8s.io_gatewayclasses.yaml sha256:d32070cb6930273a07c5ca183135712b1918cc140c6d9b6cef441cdf0e562345>"
 ---
 # Source: proxmox-kamaji-cluster/templates/gateway-api.yaml
 apiVersion: v1
@@ -87,12 +89,13 @@ kind: Secret
 metadata:
   name: pc-c-abcd1234-gateway-api-gateways
   annotations:
-    # Schema lifecycle is independent of toggling the controller; never prune CRDs with live routes.
-    argocd.argoproj.io/sync-options: Prune=false
+    # Keep schemas when toggling the controller. Scope server-side apply to these Secrets:
+    # the HTTPRoute schema is too large for the client-side last-applied annotation.
+    argocd.argoproj.io/sync-options: Prune=false,ServerSideApply=true
 type: addons.cluster.x-k8s.io/resource-set
-stringData:
-  gateway-api.yaml: |
-    # gateway.networking.k8s.io_gateways.yaml sha256:905c89d8fefaab9088bf9d0a8d47ebd7ec4e653a914d4bfaa575a7716f07a828
+# Persisted data, not the write-only stringData alias, gives apply a stable field to own.
+data:
+  gateway-api.yaml: "<gateway.networking.k8s.io_gateways.yaml sha256:905c89d8fefaab9088bf9d0a8d47ebd7ec4e653a914d4bfaa575a7716f07a828>"
 ---
 # Source: proxmox-kamaji-cluster/templates/gateway-api.yaml
 apiVersion: v1
@@ -100,12 +103,13 @@ kind: Secret
 metadata:
   name: pc-c-abcd1234-gateway-api-grpcroutes
   annotations:
-    # Schema lifecycle is independent of toggling the controller; never prune CRDs with live routes.
-    argocd.argoproj.io/sync-options: Prune=false
+    # Keep schemas when toggling the controller. Scope server-side apply to these Secrets:
+    # the HTTPRoute schema is too large for the client-side last-applied annotation.
+    argocd.argoproj.io/sync-options: Prune=false,ServerSideApply=true
 type: addons.cluster.x-k8s.io/resource-set
-stringData:
-  gateway-api.yaml: |
-    # gateway.networking.k8s.io_grpcroutes.yaml sha256:a96b307008290c194ad346f9bb9346dd560c12e4d4e7dfbdbe7d2fb5e812d62e
+# Persisted data, not the write-only stringData alias, gives apply a stable field to own.
+data:
+  gateway-api.yaml: "<gateway.networking.k8s.io_grpcroutes.yaml sha256:a96b307008290c194ad346f9bb9346dd560c12e4d4e7dfbdbe7d2fb5e812d62e>"
 ---
 # Source: proxmox-kamaji-cluster/templates/gateway-api.yaml
 apiVersion: v1
@@ -113,12 +117,13 @@ kind: Secret
 metadata:
   name: pc-c-abcd1234-gateway-api-httproutes
   annotations:
-    # Schema lifecycle is independent of toggling the controller; never prune CRDs with live routes.
-    argocd.argoproj.io/sync-options: Prune=false
+    # Keep schemas when toggling the controller. Scope server-side apply to these Secrets:
+    # the HTTPRoute schema is too large for the client-side last-applied annotation.
+    argocd.argoproj.io/sync-options: Prune=false,ServerSideApply=true
 type: addons.cluster.x-k8s.io/resource-set
-stringData:
-  gateway-api.yaml: |
-    # gateway.networking.k8s.io_httproutes.yaml sha256:a89d17ff5ed060fa0eac015524f9252bb291f616412c13ac8cb952ed9c25c5ad
+# Persisted data, not the write-only stringData alias, gives apply a stable field to own.
+data:
+  gateway-api.yaml: "<gateway.networking.k8s.io_httproutes.yaml sha256:a89d17ff5ed060fa0eac015524f9252bb291f616412c13ac8cb952ed9c25c5ad>"
 ---
 # Source: proxmox-kamaji-cluster/templates/gateway-api.yaml
 apiVersion: v1
@@ -126,12 +131,13 @@ kind: Secret
 metadata:
   name: pc-c-abcd1234-gateway-api-listenersets
   annotations:
-    # Schema lifecycle is independent of toggling the controller; never prune CRDs with live routes.
-    argocd.argoproj.io/sync-options: Prune=false
+    # Keep schemas when toggling the controller. Scope server-side apply to these Secrets:
+    # the HTTPRoute schema is too large for the client-side last-applied annotation.
+    argocd.argoproj.io/sync-options: Prune=false,ServerSideApply=true
 type: addons.cluster.x-k8s.io/resource-set
-stringData:
-  gateway-api.yaml: |
-    # gateway.networking.k8s.io_listenersets.yaml sha256:b81f1771dcd96dfb3bb500e07dafef79a2aa58c4a9b4b366d54ca29e8ecccb5e
+# Persisted data, not the write-only stringData alias, gives apply a stable field to own.
+data:
+  gateway-api.yaml: "<gateway.networking.k8s.io_listenersets.yaml sha256:b81f1771dcd96dfb3bb500e07dafef79a2aa58c4a9b4b366d54ca29e8ecccb5e>"
 ---
 # Source: proxmox-kamaji-cluster/templates/gateway-api.yaml
 apiVersion: v1
@@ -139,12 +145,13 @@ kind: Secret
 metadata:
   name: pc-c-abcd1234-gateway-api-referencegrants
   annotations:
-    # Schema lifecycle is independent of toggling the controller; never prune CRDs with live routes.
-    argocd.argoproj.io/sync-options: Prune=false
+    # Keep schemas when toggling the controller. Scope server-side apply to these Secrets:
+    # the HTTPRoute schema is too large for the client-side last-applied annotation.
+    argocd.argoproj.io/sync-options: Prune=false,ServerSideApply=true
 type: addons.cluster.x-k8s.io/resource-set
-stringData:
-  gateway-api.yaml: |
-    # gateway.networking.k8s.io_referencegrants.yaml sha256:ff8db85aaacc91fb4096975afb5782540572bf2f04842a258094cd7f50c7f38a
+# Persisted data, not the write-only stringData alias, gives apply a stable field to own.
+data:
+  gateway-api.yaml: "<gateway.networking.k8s.io_referencegrants.yaml sha256:ff8db85aaacc91fb4096975afb5782540572bf2f04842a258094cd7f50c7f38a>"
 ---
 # Source: proxmox-kamaji-cluster/templates/gateway-api.yaml
 apiVersion: v1
@@ -152,12 +159,13 @@ kind: Secret
 metadata:
   name: pc-c-abcd1234-gateway-api-tcproutes
   annotations:
-    # Schema lifecycle is independent of toggling the controller; never prune CRDs with live routes.
-    argocd.argoproj.io/sync-options: Prune=false
+    # Keep schemas when toggling the controller. Scope server-side apply to these Secrets:
+    # the HTTPRoute schema is too large for the client-side last-applied annotation.
+    argocd.argoproj.io/sync-options: Prune=false,ServerSideApply=true
 type: addons.cluster.x-k8s.io/resource-set
-stringData:
-  gateway-api.yaml: |
-    # gateway.networking.k8s.io_tcproutes.yaml sha256:5d2891484c870865e9ae61402b412a8b81eea381fbb71fdc56406e533c9643f1
+# Persisted data, not the write-only stringData alias, gives apply a stable field to own.
+data:
+  gateway-api.yaml: "<gateway.networking.k8s.io_tcproutes.yaml sha256:5d2891484c870865e9ae61402b412a8b81eea381fbb71fdc56406e533c9643f1>"
 ---
 # Source: proxmox-kamaji-cluster/templates/gateway-api.yaml
 apiVersion: v1
@@ -165,12 +173,13 @@ kind: Secret
 metadata:
   name: pc-c-abcd1234-gateway-api-tlsroutes
   annotations:
-    # Schema lifecycle is independent of toggling the controller; never prune CRDs with live routes.
-    argocd.argoproj.io/sync-options: Prune=false
+    # Keep schemas when toggling the controller. Scope server-side apply to these Secrets:
+    # the HTTPRoute schema is too large for the client-side last-applied annotation.
+    argocd.argoproj.io/sync-options: Prune=false,ServerSideApply=true
 type: addons.cluster.x-k8s.io/resource-set
-stringData:
-  gateway-api.yaml: |
-    # gateway.networking.k8s.io_tlsroutes.yaml sha256:b9277b755ee0f33dd245d3497ba842922ff2e2efe5070b0911e58d072d55ed9c
+# Persisted data, not the write-only stringData alias, gives apply a stable field to own.
+data:
+  gateway-api.yaml: "<gateway.networking.k8s.io_tlsroutes.yaml sha256:b9277b755ee0f33dd245d3497ba842922ff2e2efe5070b0911e58d072d55ed9c>"
 ---
 # Source: proxmox-kamaji-cluster/templates/gateway-api.yaml
 apiVersion: v1
@@ -178,12 +187,13 @@ kind: Secret
 metadata:
   name: pc-c-abcd1234-gateway-api-udproutes
   annotations:
-    # Schema lifecycle is independent of toggling the controller; never prune CRDs with live routes.
-    argocd.argoproj.io/sync-options: Prune=false
+    # Keep schemas when toggling the controller. Scope server-side apply to these Secrets:
+    # the HTTPRoute schema is too large for the client-side last-applied annotation.
+    argocd.argoproj.io/sync-options: Prune=false,ServerSideApply=true
 type: addons.cluster.x-k8s.io/resource-set
-stringData:
-  gateway-api.yaml: |
-    # gateway.networking.k8s.io_udproutes.yaml sha256:a552a9aa3726367c392000a45d13e6ba07985117a5e6826364640bedfeb5e922
+# Persisted data, not the write-only stringData alias, gives apply a stable field to own.
+data:
+  gateway-api.yaml: "<gateway.networking.k8s.io_udproutes.yaml sha256:a552a9aa3726367c392000a45d13e6ba07985117a5e6826364640bedfeb5e922>"
 ---
 # Source: proxmox-kamaji-cluster/templates/gateway-api.yaml
 apiVersion: v1
@@ -191,12 +201,13 @@ kind: Secret
 metadata:
   name: pc-c-abcd1234-gateway-api-vap-safeupgrades
   annotations:
-    # Schema lifecycle is independent of toggling the controller; never prune CRDs with live routes.
-    argocd.argoproj.io/sync-options: Prune=false
+    # Keep schemas when toggling the controller. Scope server-side apply to these Secrets:
+    # the HTTPRoute schema is too large for the client-side last-applied annotation.
+    argocd.argoproj.io/sync-options: Prune=false,ServerSideApply=true
 type: addons.cluster.x-k8s.io/resource-set
-stringData:
-  gateway-api.yaml: |
-    # gateway.networking.k8s.io_vap_safeupgrades.yaml sha256:66b1d7b2c392c0e4dd4b2950e2af62811f8288a65e50708e2b3d26d4433af84c
+# Persisted data, not the write-only stringData alias, gives apply a stable field to own.
+data:
+  gateway-api.yaml: "<gateway.networking.k8s.io_vap_safeupgrades.yaml sha256:66b1d7b2c392c0e4dd4b2950e2af62811f8288a65e50708e2b3d26d4433af84c>"
 ---
 # Source: proxmox-kamaji-cluster/templates/lb-controller.yaml
 apiVersion: apps/v1
