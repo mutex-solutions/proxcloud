@@ -143,6 +143,18 @@ class BuildTests(unittest.TestCase):
                   and "pacman -R --noconfirm cachyos-server-settings;" in line]
         install = [i for i, line in enumerate(desktop) if line.startswith("pacman -S ") and "cachyos-kde-settings" in line]
         self.assertTrue(remove and install and remove[0] < install[0], desktop)
+        # cachyos-settings brings zram-generator and a vendor zram0; the export's cold boot refuses any active swap
+        # (run 48667401787). After the install: an empty /etc config, the xswap generator masked, a reload, then the
+        # build stops unless no swap unit is loaded and /proc/swaps lists nothing.
+        steps = [desktop.index(line) for line in (
+            ": > /etc/systemd/zram-generator.conf",
+            "ln -sf /dev/null /etc/systemd/system-generators/xswap-generator",
+            "systemctl daemon-reload")]
+        check = [i for i, line in enumerate(desktop) if "systemctl list-units --all --type=swap --plain --no-legend" in line
+                 and '"$(wc -l < /proc/swaps)" -eq 1' in line and line.endswith("|| {")]
+        self.assertTrue(check and install[0] < steps[0] < steps[1] < steps[2] < check[0] < desktop.index("systemctl enable sddm"),
+                        desktop)
+        self.assertIn("exit 1; }", desktop[check[0] + 2])
         # Omarchy is installed from its release ISO: one template of its own under packer/iso, no var file.
         self.assertEqual(build.IMAGES["omarchy"], {
             "url": "https://iso.omarchy.org/omarchy-4.5.0-x86.iso", "sums": "https://iso.omarchy.org/omarchy-4.5.0-x86.iso.sha256",
