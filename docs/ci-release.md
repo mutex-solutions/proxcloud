@@ -398,12 +398,25 @@ starts the API (whose reconcile pins them) and signs in with a scripted browser 
 late under load, or skip it: the first slot, 2026-12-03 19:41 UTC, never started, and the tag of
 v0.14.0-rc.1 waited for it. The same run can be started by hand
 ([Starting the nightly run by hand](#starting-the-nightly-run-by-hand)). It runs every job, as a
-push to `main` does, and `go-guest` runs each test of its three shards 20 times in one `go test`
-(`-count=20`): about 140 runs of every guest test a week. That loop adds a sized loop to what the
-guest tests on every pull request round do by chance (the stop/start race of v0.11.1 failed one
-run in 20). Its limits are its own: 320 minutes for the tests and 330 for the job (GitHub stops a
-job at 6 hours); the longest shard takes about 3.5 to 4 hours today.
-A nightly shard that no longer fits fails, and is split like a daytime one, never shortened.
+push to `main` does, and `go-guest` runs every test of its shards 20 times: each shard on four
+runners (the matrix value `rep`, jobs named `go-guest (<shard> <rep>/4)`), each runner running
+every test of the shard 5 times in one `go test` (`-count=5`). That is about 140 runs of every
+guest test a week. That loop adds a sized loop to what the guest tests on every pull request
+round do by chance (the stop/start race of v0.11.1 failed one run in 20). Until 2026-12 one
+runner per shard ran `-count=20`, and the run took about 4 hours (on 2026-12-10: 235 minutes for
+`other`, 228 for `udp`, 175 for `udp-stop-start`); a replica takes about a quarter of a shard's
+loop, and the run about 80 minutes. Its limits are its own: 90 minutes for the tests and 100 for
+a replica's job. At most 10 replicas run at once (`max-parallel`), so that a night leaves half of
+the organisation's 20 concurrent jobs to pull requests.
+A nightly replica that no longer fits fails, and its shard is split like a daytime one, never
+shortened.
+
+- **The evidence is the same 20 runs.** Every replica is a job of the matrix `go-guest`, and
+  `test-gate` judges the matrix as one result: it is green only when every replica of every
+  shard is, each with every test on its `expect` list passing all 5 times. A run green on its
+  first attempt (what `release_policy.py nightly` reads) therefore still stands for 20 passes of
+  every guest test on one commit. `test_go_test_split.py` fails when the replicas times `COUNT`
+  is not 20, or when a shard of the matrix has no `expect` list.
 
 - **A red night opens one issue.** When `test-gate` of a nightly run of `main` or of a release
   branch is not green, the job `nightly-issue` (the only job of `test.yml` with a write token,
@@ -441,8 +454,8 @@ gh workflow run test.yml --ref release/vX.Y
 gh run list --workflow test.yml --event workflow_dispatch --branch release/vX.Y --limit 1   # its id, state and commit
 ```
 
-It takes no inputs and runs exactly as the scheduled run: every job, `go-guest` 20 times with
-the limits of 320 and 330 minutes, and `nightly-issue` when it is red. A red one needs a triage
+It takes no inputs and runs exactly as the scheduled run: every job, `go-guest` 20 times (4
+replicas of `-count=5`) with the limits of 90 and 100 minutes, and `nightly-issue` when it is red. A red one needs a triage
 verdict that names its id, and a later green run does not replace that verdict. A run still in
 progress does not count. Started on `main`, it stands in for a skipped or late scheduled slot and
 opens the issue of `main` when red; it does not count for a tag. Started on any other branch

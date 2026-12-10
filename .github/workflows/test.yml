@@ -137,19 +137,26 @@ jobs:
   # exactly the guest tests its shard runs. TestLBApplianceUDPStopStart loops 120 stops and starts of the UDP
   # service in each of two guests (about 10 minutes): that count is the evidence of the fix of #477 and is not
   # lowered to fit the budget; a shard that cannot finish in 20 minutes is split.
-  # The nightly run (schedule or workflow_dispatch) runs every test of each shard 20 times in one go test
-  # (-count=20): about 3.5 to 4 hours for the longest shard today, so its limits are 320 minutes for the tests and 330
-  # for the job, under the 6 hours GitHub allows a job. A nightly shard that no longer fits fails, and is split like a
-  # daytime one.
+  # The nightly run (schedule or workflow_dispatch) runs each shard on four runners (`rep` 1 to 4), each running
+  # every test of the shard 5 times in one go test (-count=5): 20 runs of every guest test, as one go test of
+  # -count=20 did in about 3 to 4 hours for the longest shard. A replica takes about a quarter of that (the longest,
+  # udp-stop-start, about 45 minutes), so its limits are 90 minutes for the tests and 100 for the job. At most 10
+  # replicas run at once, so a night leaves half of the organisation's 20 concurrent jobs to pull requests. Each
+  # replica is a job of the matrix: test-gate (needs.go-guest) is green only when all of them are, so a tag's
+  # nightly evidence (release_policy.py nightly: the run green on its first attempt) still means 20 passes of every
+  # guest test. A nightly replica that no longer fits fails, and its shard is split like a daytime one.
   go-guest:
-    name: go-guest (${{ matrix.shard }})
+    name: go-guest (${{ matrix.shard }}${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && format(' {0}/4', matrix.rep) || '' }})
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go_guest == 'true') }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 330 || 20 }}
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 100 || 20 }}
     strategy:
       fail-fast: false
+      max-parallel: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 10 || 20 }}
       matrix:
+        shard: [udp-stop-start, udp, other]
+        rep: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '[1, 2, 3, 4]' || '[1]') }}
         include:
           - shard: udp-stop-start
             run: '^TestLB.*UDPStopStart'
@@ -166,8 +173,8 @@ jobs:
     # The UDP tests fail instead of skipping when the guest has no IPVS.
     env:
       LB_UDP_REQUIRE_IPVS: "1"
-      COUNT: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 20 || 1 }}
-      GO_TIMEOUT: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '320m' || '17m' }}
+      COUNT: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 5 || 1 }}
+      GO_TIMEOUT: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '90m' || '17m' }}
     defaults:
       run:
         shell: bash
