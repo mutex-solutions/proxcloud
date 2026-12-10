@@ -421,9 +421,9 @@ A tag that cannot be pulled leaves the running install untouched.
 **Upgrade or restart when no rebuild, image or load balancer is being made.** The API stops in order:
 5 s after it is told to stop it reports not ready, and it then waits for the requests that run, up to
 16 minutes (`stop_grace_period: 17m` in `compose.yaml`). The portal answers `502` to new requests
-meanwhile. A server create is not waited for: it builds in a durable job, which the API resumes when it
-is back. A rebuild, an image made from a server or a load balancer create still runs inside its request
-(up to 15 minutes), and the stop waits for it.
+meanwhile. A server create builds in a durable job: the API cancels it, waits for it to undo what it made
+(seconds), and resumes it when it is back. A rebuild, an image made from a server or a load balancer create still
+runs inside its request (up to 15 minutes), and the stop waits for it.
 
 To go back to the previous release, restore the backup the upgrade took, with its own `.env`:
 

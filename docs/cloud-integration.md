@@ -1222,14 +1222,19 @@ server behind (`internal/cloud/pve/building.go`):
 
 **A create job resumes** (`cloud_server_job_pve.go`, `durablejobs.ServerCreate`). The job records each run's build
 name before the clone and the clone's vmid once PVE accepted it. The process that runs it renews its lease while it
-builds and is not waited for at a stop: once the lease has run out (`PROXCLOUD_JOBS_LEASE_DURATION`, a minute),
-another process takes the job and looks at what the stopped run left:
+builds (each renewal bounded by a third of the lease), and stops the build two thirds of a lease after the last
+renewal that held, or as soon as one finds the lease lost: before another process may take the job. At a stop the
+process cancels its builds and waits for them to undo what they made, within the shutdown grace. Once the lease has
+run out (`PROXCLOUD_JOBS_LEASE_DURATION`, a minute), another process takes the job and looks at what the stopped run
+left:
 
 - a VM of the pool under the run's build name: still locked (PVE goes on with a clone task whatever became of the
-  process) the job waits, 15 s at a time, for up to an hour; then the VM is destroyed with its address and seed
+  process) the job waits, 15 s at a time, for up to an hour; then the VM is destroyed with its address, seed and egress record
   (`RemoveBuild`), and the build runs again under a new build name;
 - the vmid holding the server's name with the `proxcloud` tag (the run stopped after the rename): that server is
-  taken as it is, started if it is not running (`ResumedServer`); no second clone is made;
+  taken as it is, started if it is not running and the project still takes new usage (a project suspended or being
+  deleted since keeps it stopped; `ResumedServer`); no second clone is made. A vmid on a node that is down is waited
+  for, 15 s at a time, as a locked clone is: whether it holds the server cannot be told;
 - nothing: the build runs again.
 
 Before each clone the run resolves the image again and clones only if it still names the same vmid on the same node

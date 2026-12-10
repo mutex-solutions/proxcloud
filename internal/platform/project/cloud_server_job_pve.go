@@ -11,13 +11,17 @@ package project
 // the row, quota and billing skip it, and the reservation holds the quota. The job's record (collection
 // pveServerBuild) keeps the plan and, for the run in flight, its clone: the build name before the clone, the vmid once
 // PVE accepted it. A run that finds what a stopped run left:
-//   - a clone still under its build name: removes it, with its address and seed, then builds again;
-//   - the server already named (the run stopped between the rename and its row): takes it as it is;
+//   - a clone still under its build name: removes it, with its address, seed and egress record, then builds again;
+//   - the server already named (the run stopped between the rename and its row): takes it as it is, and starts it
+//     only if the project still takes new usage (StillWanted);
 //   - nothing: builds again.
+//
+// A clone or a server that is locked, or whose node is down, is waited for (Defer), up to serverJobGiveUp.
 //
 // At the end the row moves to the vmid and takes the server's data. A build that fails leaves the row in ERROR with
 // what went wrong, frees the create's Idempotency-Key as a failed request does, and is not retried. Either way the
-// reservation is released and the job ends. A job that died without ending (its last run's process stopped) is ended
+// reservation is released, the create's audit event is written (CLOUD_RESOURCE_CREATE: SUCCESS under the vmid, or
+// FAILURE with the reason) and the job ends. A job that died without ending (its last run's process stopped) is ended
 // the same way by the runner's dead-job pass (CleanupDead).
 //
 // The quota reservation is held for as long as the row may stay pending (pve.PendingRowKeep), not for a build's
@@ -25,6 +29,7 @@ package project
 // counts in the quota only through its reservation.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,6 +37,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -40,6 +46,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -152,6 +159,40 @@ func (h *Handler) pveEnqueueServer(ctx context.Context, proj *Project, es *exter
 	return saved, err
 }
 
+// pveQueuedServers stands for the servers of the provider's create jobs whose VM is not in vms yet: a 202 answers
+// before the clone, so creates sent one after the other would all take the node the first one found the emptiest, and
+// several members of a strict spread group one node. Each counts on the node it was placed on, as PlaceReplicas counts
+// its picks. A read that fails counts none (the creates sent together before the jobs existed never counted either).
+// ponytail: CPU, memory and spread group; a queued disk is not taken off its storage's free space.
+func (h *Handler) pveQueuedServers(ctx context.Context, ps *pve.Service, serviceID string, vms []pve.ClusterResource) []pve.ClusterResource {
+	if h.serverBuilds == nil {
+		return nil
+	}
+	var builds []pveServerBuild
+	if err := h.serverBuilds.Find(ctx, pgdoc.M{"serviceId": serviceID}, &builds); err != nil {
+		slog.Warn("pve create: read the queued creates for placement", "serviceId", serviceID, "err", err)
+		return nil
+	}
+	listed := map[int]bool{}
+	for _, vm := range vms {
+		listed[vm.VMID] = true
+	}
+	var out []pve.ClusterResource
+	for _, b := range builds {
+		if b.VMID != 0 && listed[b.VMID] {
+			continue // its clone is counted already
+		}
+		req := b.Plan.Req
+		vm := pve.ClusterResource{Type: "qemu", Node: req.TargetNode, Status: "running", Pool: ps.PoolFor(req.ProjectID),
+			MaxCPU: float64(req.Spec.VCPUs), MaxMem: int64(req.Spec.RAMMb) << 20}
+		if req.SpreadGroup != "" {
+			vm.Tags = pve.SpreadTag(req.SpreadGroup)
+		}
+		out = append(out, vm)
+	}
+	return out
+}
+
 // pendingServerData is the row of a server that does not exist yet: what was asked for, in the server's shape. It
 // names no vCPUs, memory or GPUs: what it will take is held by its reservation, not by its row.
 func pendingServerData(req pve.CreateServerReq, status, fault string) map[string]any {
@@ -186,12 +227,14 @@ type ServerJobRunner struct {
 	Log   *slog.Logger
 }
 
-// Run claims jobs until ctx ends and returns then, without waiting for the builds that run: their leases are no
-// longer renewed, and the next process takes their jobs up where they stopped. So ctx ends as the process exits, not
-// before (cmd/api stops the runner when run returns, after the drain). A build is not undone at a stop: the next run
-// finishes or removes it. Once a lease, it also ends the creates whose job died (CleanupDead).
+// Run claims jobs until ctx ends. It then cancels the builds it runs and returns once they returned: a build that is
+// cancelled undoes what it made before its server got its name, and is not cut by the process's exit half way, least
+// of all in its seed write, whose claim on the provider only its own process removes (the seed write itself is not
+// cancelled). The next process takes the job of a build that stopped once its lease ran out. cmd/api bounds the wait
+// by the shutdown grace. Once a lease, it also ends the creates whose job died (CleanupDead).
 func (r *ServerJobRunner) Run(ctx context.Context) {
-	go func() {
+	var workers sync.WaitGroup
+	workers.Go(func() {
 		t := time.NewTicker(r.Lease)
 		defer t.Stop()
 		for {
@@ -210,9 +253,9 @@ func (r *ServerJobRunner) Run(ctx context.Context) {
 				}
 			}
 		}
-	}()
+	})
 	for range r.Workers {
-		go func() {
+		workers.Go(func() {
 			for ctx.Err() == nil {
 				did, err := r.RunOnce(ctx)
 				if err != nil && ctx.Err() == nil {
@@ -228,42 +271,61 @@ func (r *ServerJobRunner) Run(ctx context.Context) {
 				case <-t.C:
 				}
 			}
-		}()
+		})
 	}
-	<-ctx.Done()
+	workers.Wait()
 }
 
 // RunOnce claims at most one server create and runs it; did reports whether one was claimed.
 func (r *ServerJobRunner) RunOnce(ctx context.Context) (did bool, err error) {
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
 	j, err := r.Jobs.ClaimKinds(ctx, r.Lease, []string{durablejobs.ServerCreate})
 	if err != nil || j == nil {
 		return false, err
 	}
-	// The build outlives ctx and ends with the lease: once another process may own the job, this one stops.
-	work, lost := context.WithCancel(context.WithoutCancel(ctx))
-	defer lost()
+	renew := func(ctx context.Context) error { return r.Jobs.Renew(ctx, j, r.Lease) }
+	return true, withLease(ctx, r.Lease, renew, func(work context.Context) error { return r.Handler.runServerJob(work, r.Jobs, j) })
+}
+
+// withLease runs fn while its job's lease is held: renewed every third of lease, each renewal given that third at
+// most, for as long as fn runs (its undo after a stop too). fn's context ends with ctx, when a renewal finds the lease
+// lost, and two thirds of a lease after the start of the last renewal that held, whatever a renewal that hangs does:
+// before another process may take the job, this one stops changing what the job owns.
+func withLease(ctx context.Context, lease time.Duration, renew func(context.Context) error, fn func(context.Context) error) error {
+	work, cancel := context.WithCancel(ctx)
+	defer cancel()
+	expire := time.AfterFunc(lease*2/3, cancel)
+	defer expire.Stop()
+	done, stopped := make(chan struct{}), make(chan struct{})
 	go func() {
-		t := time.NewTicker(r.Lease / 3)
+		defer close(stopped)
+		t := time.NewTicker(lease / 3)
 		defer t.Stop()
-		renewed := time.Now()
 		for {
 			select {
-			case <-ctx.Done():
-				return
-			case <-work.Done():
+			case <-done:
 				return
 			case <-t.C:
-				err := r.Jobs.Renew(work, j, r.Lease)
-				if err == nil {
-					renewed = time.Now()
-				} else if errors.Is(err, durablejobs.ErrLeaseLost) || time.Since(renewed) > r.Lease*2/3 {
-					lost()
-					return
-				}
+			}
+			began := time.Now()
+			rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), lease/3)
+			err := renew(rctx)
+			rcancel()
+			switch {
+			case errors.Is(err, durablejobs.ErrLeaseLost):
+				cancel()
+				return
+			case err == nil:
+				expire.Reset(lease*2/3 - time.Since(began))
 			}
 		}
 	}()
-	return true, r.Handler.runServerJob(work, r.Jobs, j)
+	err := fn(work)
+	close(done)
+	<-stopped
+	return err
 }
 
 // CleanupDead ends one create whose job died before it ended the create: its last run's process stopped, so the job
@@ -364,7 +426,14 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 
 	// What a run that stopped left.
 	if b.BuildName != "" {
+		began := time.Now().UTC()
 		vmid, err := ps.RemoveBuild(ctx, b.ProjectID, b.BuildName, b.VMID)
+		var cr *cloud.CloudResource
+		if err == nil && vmid == 0 && b.VMID != 0 {
+			req := b.Plan.Req
+			req.StillWanted = h.stillWanted(proj.ID) // a project suspended or deleted since gets its server stopped
+			cr, err = ps.ResumedServer(ctx, req, b.VMID)
+		}
 		switch {
 		case errors.Is(err, pve.ErrBuildBusy) && time.Since(b.Started) < serverJobGiveUp:
 			return jobs.Defer(ctx, j, serverJobBusyWait, "clone_busy")
@@ -373,27 +442,10 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 		case err != nil:
 			return retry("resume_failed", err)
 		case vmid != 0:
-			// The clone was this create's, and it is gone: what it held goes too.
-			if h.publicIPs != nil && b.Plan.Pool != nil {
-				if err := h.publicIPs.ReleaseNIC(ctx, es.ID, strconv.Itoa(vmid), "net0"); err != nil {
-					slog.Error("pve create job: release the address of a removed clone", "vmid", vmid, "err", err)
-				}
-			}
-			if b.Plan.Seed != nil {
-				h.pveReleaseSeed(ctx, ps, es.ID, strconv.Itoa(vmid))
-			}
-			if b.Plan.Req.EgressDeny {
-				h.forgetEgress(ctx, es.ID, strconv.Itoa(vmid))
-			}
-		case b.VMID != 0:
-			cr, err := ps.ResumedServer(ctx, b.Plan.Req, b.VMID)
-			if err != nil {
-				return retry("resume_failed", err)
-			}
-			if cr != nil {
-				cr.ServiceID = es.ID
-				return h.finishServerJob(ctx, jobs, j, &b, row, cr, es, proj)
-			}
+			h.releaseRemovedBuild(ctx, ps, es, &b, vmid, began)
+		case cr != nil:
+			cr.ServiceID = es.ID
+			return h.finishServerJob(ctx, jobs, j, &b, row, cr, es, proj)
 		}
 	}
 	if row == nil {
@@ -512,20 +564,34 @@ func (h *Handler) finishServerJob(ctx context.Context, jobs *durablejobs.Store, 
 		return err
 	}
 	h.pveSyncVolumes(ctx, es, proj)
+	made := *cr
+	if row != nil {
+		made.ID = row.ID
+	}
+	h.serverJobAudit(b, proj, &made, "")
 	slog.Info("pve create job: server created", "job", j.ID, "project", b.ProjectID, "vmid", cr.ExternalID)
 	return jobs.Complete(ctx, j, nil)
 }
 
 // failServerJob ends a create that did not make its server: its row shows ERROR and fault (row nil or fault "":
-// nothing to show), the reservation and the record go, the Idempotency-Key is free again, and the job is dead with
-// code.
+// nothing to show), the reservation, the record and the Idempotency-Key go with it, the create's FAILURE event is
+// written, and the job is dead with code. The row is written by its id, while it still has its build name: an
+// updatedAt the request's process stamped ahead of this one's clock must not keep it in BUILD.
 func (h *Handler) failServerJob(ctx context.Context, jobs *durablejobs.Store, j *durablejobs.Job, b *pveServerBuild, row *cloud.CloudResource, fault, code string) error {
+	if h.idempotency != nil {
+		// Its table appears with the first keyed create, and a missing one would fail the transaction below.
+		if err := h.idempotency.Ensure(ctx); err != nil {
+			return err
+		}
+	}
 	if err := jobs.Checkpoint(ctx, j, func(tc context.Context) error {
 		if row != nil && fault != "" && b != nil {
-			now := time.Now().UTC()
-			failed := *row
-			failed.Data, failed.UpdatedAt = pendingServerData(b.Plan.Req, "ERROR", fault), &now
-			if _, err := h.cloud.Update(tc, &failed); err != nil {
+			if _, err := h.cloud.SetPendingData(tc, row, pendingServerData(b.Plan.Req, "ERROR", fault), time.Now().UTC()); err != nil {
+				return err
+			}
+		}
+		if h.idempotency != nil {
+			if _, err := h.idempotency.DeleteMany(tc, pgdoc.M{"jobId": j.ID}); err != nil {
 				return err
 			}
 		}
@@ -536,12 +602,50 @@ func (h *Handler) failServerJob(ctx context.Context, jobs *durablejobs.Store, j 
 	}); err != nil {
 		return err
 	}
-	if h.idempotency != nil {
-		if _, err := h.idempotency.DeleteMany(ctx, pgdoc.M{"jobId": j.ID}); err != nil {
-			slog.Warn("pve create job: free the Idempotency-Key of a failed create", "job", j.ID, "err", err)
+	if b != nil {
+		proj, err := h.svc.GetProjectByID(ctx, b.ProjectID)
+		if err != nil {
+			proj = &Project{ID: b.ProjectID} // gone, or not read: the event still names it
 		}
+		failed := row
+		if failed == nil {
+			failed = &cloud.CloudResource{ID: b.RowID, ServiceID: b.ServiceID, ProjectID: b.ProjectID, Type: cloud.TypeServer, ExternalID: b.ID,
+				Data: pendingServerData(b.Plan.Req, "ERROR", fault)}
+		}
+		h.serverJobAudit(b, proj, failed, cmp.Or(fault, serverCreateFailed))
 	}
 	return jobs.Fail(ctx, j, 0, true, code)
+}
+
+// serverJobAudit writes the create's CLOUD_RESOURCE_CREATE event once its job ends, in the name of who asked: SUCCESS
+// under the server's vmid, or FAILURE with fault, what its row tells the tenant.
+func (h *Handler) serverJobAudit(b *pveServerBuild, proj *Project, cr *cloud.CloudResource, fault string) {
+	if h.audit == nil {
+		return
+	}
+	ev := newCloudResourceEvent(&user.User{Sub: b.Plan.By, FirstName: b.Plan.ByName}, proj, "CLOUD_RESOURCE_CREATE", "", cr)
+	ev.ResourceMetadata["jobId"] = b.JobID
+	if fault != "" {
+		ev.Outcome, ev.ErrorMessage = audit.OutcomeFailure, fault
+	}
+	h.audit.LogAsync(ev)
+}
+
+// releaseRemovedBuild frees what the clone of a stopped run held, which RemoveBuild destroyed after removed: its
+// address and egress record made before then (from the destroy on, its vmid may be another create's), and its seed.
+func (h *Handler) releaseRemovedBuild(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, b *pveServerBuild, vmid int, removed time.Time) {
+	id := strconv.Itoa(vmid)
+	if h.publicIPs != nil && b.Plan.Pool != nil {
+		if err := h.publicIPs.ReleaseServerBefore(ctx, es.ID, b.ProjectID, id, removed); err != nil {
+			slog.Error("pve create job: release the address of a removed clone", "vmid", vmid, "err", err)
+		}
+	}
+	if b.Plan.Seed != nil {
+		h.pveReleaseSeed(ctx, ps, es.ID, id)
+	}
+	if b.Plan.Req.EgressDeny {
+		h.forgetStaleEgress(ctx, es.ID, id, removed)
+	}
 }
 
 // endServerBuild drops what a create held while it built: its reservation and its record.

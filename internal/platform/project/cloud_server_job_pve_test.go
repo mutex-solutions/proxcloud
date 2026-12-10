@@ -1,11 +1,17 @@
 package project
 
 import (
+	"context"
+	"errors"
 	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 )
 
 // The row a server create answers with takes nothing until its server exists: not the quota (the reservation holds
@@ -30,5 +36,87 @@ func TestPendingServerRow(t *testing.T) {
 	}
 	if pendingServerErr(&failed, true) != nil || pendingServerErr(&failed, false) == nil {
 		t.Fatal("a failed create's row: delete only")
+	}
+}
+
+// A write on the row of a server still being created answers 409 with Retry-After, as one on a VM still under its build
+// name does; the row of a failed create answers 409 without it, and may only be deleted.
+func TestPendingServerRowAnswers(t *testing.T) {
+	req := pve.CreateServerReq{Name: "web-1"}
+	h := &Handler{}
+	for _, c := range []struct {
+		status, retryAfter string
+		deletable          bool
+	}{{"BUILD", "10", false}, {"ERROR", "", true}} {
+		row := &cloud.CloudResource{Type: cloud.TypeServer, ExternalID: pve.NewBuildName(), Data: pendingServerData(req, c.status, "")}
+		w := httptest.NewRecorder()
+		if !h.pveAction(w, httptest.NewRequest(http.MethodPost, "/", nil), nil, &Project{ID: "p1"}, nil, row, "STOP", nil) {
+			t.Fatalf("%s: the action was not answered", c.status)
+		}
+		if w.Code != http.StatusConflict || w.Header().Get("Retry-After") != c.retryAfter {
+			t.Fatalf("%s: an action answered %d Retry-After %q, want 409 and %q", c.status, w.Code, w.Header().Get("Retry-After"), c.retryAfter)
+		}
+		err := h.pveDeleteResource(context.Background(), nil, &Project{ID: "p1"}, row, false)
+		if (err == nil) != c.deletable {
+			t.Fatalf("%s: delete answered %v", c.status, err)
+		}
+	}
+}
+
+// A build runs under its job's lease and stops before another process may take the job: when a renewal finds the lease
+// lost, and two thirds of a lease after the last renewal that held, even while a renewal hangs. A shutdown stops it
+// too, and the lease is still renewed while it undoes what it made.
+func TestWithLease(t *testing.T) {
+	const lease = time.Second
+	// stops answers how long a build ran before it was stopped.
+	stops := func(renew func(context.Context) error) (ran time.Duration) {
+		t.Helper()
+		began := time.Now()
+		err := withLease(context.Background(), lease, renew, func(ctx context.Context) error {
+			select {
+			case <-ctx.Done():
+				ran = time.Since(began)
+				return ctx.Err()
+			case <-time.After(10 * lease):
+				return errors.New("the build outlived its lease")
+			}
+		})
+		if err == nil || !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		return ran
+	}
+	if took := stops(func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }); took >= lease {
+		t.Fatalf("a hanging renewal let the build run %v, past its lease of %v", took, lease)
+	}
+	var lost atomic.Int32
+	stops(func(context.Context) error { lost.Add(1); return durablejobs.ErrLeaseLost })
+	if lost.Load() != 1 {
+		t.Fatalf("%d renewals after the lease was lost", lost.Load())
+	}
+
+	var renewed atomic.Int32
+	err := withLease(context.Background(), lease, func(context.Context) error { renewed.Add(1); return nil }, func(ctx context.Context) error {
+		select {
+		case <-ctx.Done():
+			return errors.New("the build was stopped while its lease held")
+		case <-time.After(3 * lease):
+			return nil
+		}
+	})
+	if err != nil || renewed.Load() < 5 {
+		t.Fatalf("%v, %d renewals", err, renewed.Load())
+	}
+
+	ctx, stop := context.WithCancel(context.Background())
+	renewed.Store(0)
+	err = withLease(ctx, lease, func(context.Context) error { renewed.Add(1); return nil }, func(ctx context.Context) error {
+		stop()
+		<-ctx.Done()
+		time.Sleep(lease) // undoing the build
+		return ctx.Err()
+	})
+	if !errors.Is(err, context.Canceled) || renewed.Load() == 0 {
+		t.Fatalf("%v, %d renewals while the stopped build undid itself", err, renewed.Load())
 	}
 }

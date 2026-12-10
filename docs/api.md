@@ -83,13 +83,20 @@ The row answered with keeps its `id`. Until the server exists:
 
 - `data.server.status` is `BUILD` and `externalId` is `pc-build-<unix>-<nonce>`, not a vmid; `data.jobId` names the
   job. The row is not billed and does not count in the quota twice (the create's reservation holds it).
-- Actions and a delete answer `409` ("still being created").
+- Actions and a delete answer `409` "The server is still being created. Try again in a moment", with
+  `Retry-After: 10`, as for a VM still being built. So does a volume create, an image or a volume attach that names
+  the row's `id` as its `serverId`.
 - Once built, the row takes the server's data: `externalId` is the vmid, `data.server.status` its state (`ACTIVE`;
-  `SHUTOFF` with `data.createWarning` for one that did not start).
+  `SHUTOFF` for one that did not start: start it from its page). A server whose project was suspended or started its
+  deletion while a stopped process's job resumed it is taken as it is and left stopped.
 - A build that fails sets `data.server.status` to `ERROR` and `data.server.fault.message` to the reason. A refusal
   the build itself meets arrives this way, not as the create's status: a privilege the provider's token lacks (the
   seed's `Datastore.AllocateTemplate`), an image deleted while the create waited ("Image … is no longer available").
-  Such a row may only be deleted (`DELETE` removes the row; there is no VM). It is kept for 24 hours.
+  Such a row may only be deleted (`DELETE` removes the row; there is no VM); an action on it answers `409` "The create
+  of this server failed. Delete it and create it again". It is kept for 24 hours.
+- The create's audit event (`CLOUD_RESOURCE_CREATE`) is written when the job ends, in the name of who asked:
+  `SUCCESS` under the vmid, or `FAILURE` with the reason the row shows. A refusal of the request itself is audited at
+  once, as for any create.
 
 Read the row (`GET /api/v1/project/{id}/cloud/{resourceId}`) until its status is no longer `BUILD`; the console's
 Servers page and server page refresh every 5 s while a server builds. A restart of the API during the build does not

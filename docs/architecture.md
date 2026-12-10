@@ -212,13 +212,16 @@ On `SIGTERM` (`cmd/api/main.go`, the end of `run`), in the order that loses noth
 1. Readiness answers `DOWN` (`health.Handler.Drain`; liveness stays `UP`), and the pod waits
    `PROXCLOUD_SERVER_SHUTDOWN_DELAY` (5 s) while it still serves, so the endpoint removal reaches every proxy
    before a connection is refused.
-2. The platform runner hands its job back.
+2. The platform runner hands its job back, and the server create runner (`project.ServerJobRunner`) stops claiming
+   jobs and cancels the builds it runs.
 3. Within one budget, `PROXCLOUD_SERVER_SHUTDOWN_GRACE` (16 minutes: a rebuild, an image made from a server and a
    load balancer create still run inside their request), side by side: the API and CSI gateway
-   listeners stop taking connections and let running requests finish; the scheduler stops firing, gives its running
-   jobs 30 seconds, then cancels their contexts and waits for them to return. Requests still running when the
-   budget ends are closed. A server create is not a request that runs: it builds in a durable job
-   (`project.ServerJobRunner`), whose lease this process stops renewing as it exits, and another process resumes it.
+   listeners stop taking connections and let running requests finish; the server create runner waits for its
+   cancelled builds to undo what they made (a clone not yet named is destroyed, its address, seed and egress record
+   given back; a seed write in progress finishes first), seconds as a rule, while it still renews their leases;
+   the scheduler stops firing, gives its running jobs 30 seconds, then cancels their contexts and waits for them to
+   return. Requests still running when the budget ends are closed. A server create is not a request that runs: its
+   job is taken up by another process once its lease has run out (a minute).
 4. The management listener closes last, so the probes answer throughout; the deferred stops (the durable job
    worker, the runners) and the database close follow.
 

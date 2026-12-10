@@ -891,14 +891,15 @@ sequenceDiagram
   H->>H: profile nodes = nodes where its storage is active (409 when none)
   H->>H: local template or local profile storage: pin to the template node (409 when the profile is not active there)
   H->>PVE: nodes, cluster resources (vm)
+  H->>R: the provider's queued creates (pveServerBuild) whose VM is not listed yet: counted on their node
   H->>H: PickNode (capacity, allowed nodes, free GPUs, profile storage free >= disk + headroom)
   H->>PS: ServerSecurityGroups (ensure default group)
   H->>R: one transaction: row in BUILD (externalId pc-build-…), job pve.server.create/v1, its record (pveServerBuild)
   H-->>SPA: 202 the row (the idempotency record keeps its id and the job's)
-  J->>R: claim the job (lease renewed every third of it while it builds)
+  J->>R: claim the job (lease renewed every third of it, each renewal bounded by a third; the build is cancelled 2/3 of a lease after the last renewal that held, or at a lost lease)
   opt a run that stopped left something
-    J->>PS: RemoveBuild: its clone still under the build name is destroyed (locked: Defer 15 s), address and seed freed
-    J->>PS: ResumedServer: its vmid already holds the server's name: started if needed, read back, no new clone
+    J->>PS: RemoveBuild: its clone still under the build name is destroyed (locked or node down: Defer 15 s), address, seed and egress record freed
+    J->>PS: ResumedServer: its vmid already holds the server's name: started if needed and StillWanted passes, read back, no new clone (node down: Defer 15 s)
   end
   J->>PVE: the image resolved again: same vmid and node, still a template (otherwise ERROR "Image … is no longer available")
   J->>R: Checkpoint: the run's build name
@@ -918,16 +919,16 @@ sequenceDiagram
     PS->>PVE: destroy VM
     PS-->>J: error: the row shows ERROR with the reason, the reservation goes, the Idempotency-Key is freed, the job is dead
   end
-  PS->>H: StillWanted: the project's gate read again (deleting, suspended, gone)
+  PS->>J: StillWanted: the project's gate read again (deleting, suspended, gone)
   alt refused
     PS->>PVE: destroy VM
-    PS-->>H: the gate's error (409); H releases address and seed, writes no row
+    PS-->>J: the gate's error: J releases address, seed and egress record (also after a lost lease), the row shows ERROR
   end
   PS->>PVE: set config: name (the build is whole)
   PS->>PVE: start VM (a failed start keeps the server, createWarning on the row)
   PS-->>J: cache row
   J->>R: Checkpoint: the row moves to the vmid (ChangeExternalID) and takes the server's data, reservation and record deleted
-  J->>R: Complete the job
+  J->>R: Complete the job; audit CLOUD_RESOURCE_CREATE SUCCESS under the vmid (a failed build: FAILURE with the reason, the ERROR row written by id, key freed in the same transaction)
   SPA->>R: GET the row every 5 s while it reads BUILD
   SJ->>PVE: every 15 min, per project: RemoveStaleBuilds (build-named VMs older than 25 min are destroyed; rebuild donors older than 25 min too, they hold no address; one still locked is logged)
   SJ->>SJ: right after each destroy, PublicIPRepo.ReleaseServerBefore: the project's addresses of that vmid made before it (own 30 s context)

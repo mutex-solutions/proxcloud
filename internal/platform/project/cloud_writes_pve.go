@@ -119,7 +119,9 @@ func (h *Handler) pveCreateServer(w http.ResponseWriter, r *http.Request, u *use
 		h.fail(w, err)
 		return
 	}
-	h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_CREATE", "", saved)
+	if status == http.StatusOK { // a job writes its create's event once it ends, under the server's vmid
+		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_CREATE", "", saved)
+	}
 	httpx.Raw(w, status, httpx.Response[cloud.CloudResource]{Data: saved})
 }
 
@@ -174,8 +176,9 @@ type pveServerPlan struct {
 	StaticSeed bool          `json:"staticSeed,omitempty"`
 	// ReservationID is the create's hold on its project's quota ("" without a reservation store).
 	ReservationID string `json:"reservationId,omitempty"`
-	// By is who asked: the egress record of a create with Req.EgressDeny names them.
-	By string `json:"by,omitempty"`
+	// By and ByName are who asked: the egress record (Req.EgressDeny) and a job's audit event name them.
+	By     string `json:"by,omitempty"`
+	ByName string `json:"byName,omitempty"`
 }
 
 // pvePlanServer checks a server create, places it and holds its quota: everything before the clone, a few reads of
@@ -310,6 +313,7 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	if rerr != nil {
 		return nil, nil, nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox cluster unavailable")
 	}
+	vms = append(vms, h.pveQueuedServers(ctx, ps, es.ID, vms)...)
 	spreadGroup, strictSpread := pve.SpreadGroupSlug(strAny(data["spreadGroup"])), false
 	if strAny(data["spreadGroup"]) != "" && spreadGroup == "" {
 		return nil, nil, nil, httpx.BadRequest("Spread group names use letters, digits and dashes")
@@ -379,7 +383,7 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 		return nil, nil, nil, upstreamErr(computeBackend, gerr)
 	}
 	// A vnet whose zone has no DHCP (EVPN, VLAN): the platform allocates net0's address.
-	plan := &pveServerPlan{ReservationID: reservation, By: u.Sub}
+	plan := &pveServerPlan{ReservationID: reservation, By: u.Sub, ByName: u.FullName()}
 	cidr, gateway, first, last, static, serr := ps.VnetStaticPoolFor(ctx, bridge, pveWantedSubnet(data))
 	if serr != nil {
 		return nil, nil, nil, upstreamErr(computeBackend, serr)
@@ -456,7 +460,8 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 }
 
 // pveRunPlan builds the planned server: the clone and all that follows, minutes. What it allocated for a server that
-// is not made (its address, its seed) is given back; a VM that may still be there keeps them (VMLeftError).
+// is not made (its address, its seed, its egress record) is given back, even once ctx ended (a job's lost lease): the
+// next run allocates again. A VM that may still be there keeps them (VMLeftError).
 func (h *Handler) pveRunPlan(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, plan *pveServerPlan, ap *pveAppliance) (*cloud.CloudResource, error) {
 	req := plan.Req
 	req.StillWanted = h.stillWanted(proj.ID)
@@ -488,7 +493,8 @@ func (h *Handler) pveRunPlan(ctx context.Context, ps *pve.Service, es *externals
 					return err
 				}
 			}
-			return write(ctx, node, vmid)
+			// Not cut half way by a job's stop: the write holds the provider's seed claim, which it removes as it ends.
+			return write(context.WithoutCancel(ctx), node, vmid)
 		}
 	} else if ap != nil {
 		req.Seed = func(ctx context.Context, node string, vmid int) error { return ap.beforeBoot(ctx, ps, node, vmid) }
@@ -502,14 +508,17 @@ func (h *Handler) pveRunPlan(ctx context.Context, ps *pve.Service, es *externals
 				ap.left = left
 			}
 		} else {
+			rctx := context.WithoutCancel(ctx)
 			if allocatedVMID != "" {
-				_ = h.publicIPs.ReleaseNIC(ctx, es.ID, allocatedVMID, "net0")
+				if err := h.publicIPs.ReleaseNIC(rctx, es.ID, allocatedVMID, "net0"); err != nil {
+					slog.Error("pve create: release the address of a server that was not made", "project", proj.ID, "vmid", allocatedVMID, "err", err)
+				}
 			}
 			if seededVMID != 0 {
-				h.pveReleaseSeed(ctx, ps, es.ID, strconv.Itoa(seededVMID))
+				h.pveReleaseSeed(rctx, ps, es.ID, strconv.Itoa(seededVMID))
 			}
 			if egressVMID != 0 {
-				h.forgetEgress(ctx, es.ID, strconv.Itoa(egressVMID))
+				h.forgetEgress(rctx, es.ID, strconv.Itoa(egressVMID))
 			}
 		}
 		var he *httpx.HTTPError
@@ -930,7 +939,7 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 func pendingServerErr(cr *cloud.CloudResource, deleting bool) *httpx.HTTPError {
 	switch {
 	case !serverCreateFailedRow(cr):
-		return httpx.NewError(http.StatusConflict, http.StatusConflict, "This server is still being created. Try again when it is ready")
+		return errServerBuilding // the answer of a VM still under its build name, with its Retry-After
 	case deleting:
 		return nil
 	}
@@ -1602,10 +1611,10 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 		h.fail(w, zerr)
 		return
 	}
-	// Accept the cache id or the vmid.
-	serverExt := serverRef
-	if cr, err := h.cloud.FindByID(ctx, serverRef); err == nil && cr != nil && cr.Type == cloud.TypeServer && cr.ProjectID == proj.ID {
-		serverExt = cr.ExternalID
+	serverExt, herr := h.pveServerRef(ctx, proj, serverRef)
+	if herr != nil {
+		h.fail(w, herr)
+		return
 	}
 	if err := h.enforcePVEQuota(ctx, proj, es, pveQuotaDemand{DiskGb: sizeGiB}); err != nil {
 		h.fail(w, err)
@@ -1717,6 +1726,19 @@ func displayName(v any, what string) (string, *httpx.HTTPError) {
 		return "", httpx.BadRequest("The " + what + " name must be at most 64 characters, without control characters")
 	}
 	return name, nil
+}
+
+// pveServerRef is the vmid of the server a request names by its row's id (of this project) or by its vmid. The row of a
+// server still being created, or whose create failed, answers its 409 (pendingServerErr): it has no VM yet.
+func (h *Handler) pveServerRef(ctx context.Context, proj *Project, ref string) (string, *httpx.HTTPError) {
+	cr, err := h.cloud.FindByID(ctx, ref)
+	if err != nil || cr == nil || cr.Type != cloud.TypeServer || cr.ProjectID != proj.ID {
+		return ref, nil
+	}
+	if cr.PendingCreate() {
+		return "", pendingServerErr(cr, false)
+	}
+	return cr.ExternalID, nil
 }
 
 // serverIDOf reads the server a request names: "" when it has no serverId.
@@ -2051,8 +2073,10 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 			return true
 		}
 		if target != "" {
-			if scr, err := h.cloud.FindByID(ctx, target); err == nil && scr != nil && scr.Type == cloud.TypeServer && scr.ProjectID == proj.ID {
-				target = scr.ExternalID
+			var herr *httpx.HTTPError
+			if target, herr = h.pveServerRef(ctx, proj, target); herr != nil {
+				h.fail(w, herr)
+				return true
 			}
 		}
 		aerr = h.AttachVolumeRow(ctx, ps, es, proj, cr, vmid, target)
@@ -2239,9 +2263,10 @@ func (h *Handler) pveCreateImage(w http.ResponseWriter, r *http.Request, u *user
 		h.fail(w, herr)
 		return
 	}
-	serverExt := serverRef
-	if cr, err := h.cloud.FindByID(ctx, serverRef); err == nil && cr != nil && cr.Type == cloud.TypeServer && cr.ProjectID == proj.ID {
-		serverExt = cr.ExternalID
+	serverExt, herr := h.pveServerRef(ctx, proj, serverRef)
+	if herr != nil {
+		h.fail(w, herr)
+		return
 	}
 	ps, ok := h.pveService(w, es)
 	if !ok {

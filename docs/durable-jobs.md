@@ -124,8 +124,14 @@ whose template is gone or changed since the request, `image_gone`; a project tha
 longer exists, `project_gone`). Both release the quota reservation, which the request
 set to last as long as the row may stay pending (24 hours). A store or provider that
 cannot be read retries after 30 s and spends an attempt (10): the last one fails the
-create. A process that stops is not waited for: its lease runs out and another process
-resumes the job. A job that died without ending its create (`lease_expired` on its last
+create. A run stops changing the cluster before another process may take its job: when
+a renewal finds the lease lost, and two thirds of a lease after the last renewal that held,
+even while a renewal hangs (each one gets a third of a lease). What it allocated for a clone
+it undid (address, seed, egress record) is given back all the same. A process that stops
+cancels its builds and waits, within the shutdown grace, for them to undo what they made;
+their leases run out and another process resumes the jobs. A clone or a named server
+on a node that is down is waited for like a locked clone (`clone_busy`), never built a
+second time. A job that died without ending its create (`lease_expired` on its last
 attempt) is ended by the runner's dead-job pass, once a lease: `Store.ClaimDead`, the
 row in `ERROR`, the reservation, record and `Idempotency-Key` released, last result
 `cleaned_up`. Never replayed (`409`): the tenant creates the server again.

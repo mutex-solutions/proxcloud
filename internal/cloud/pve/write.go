@@ -312,8 +312,10 @@ const DataCreateWarning = "createWarning"
 const createNotStarted = "The server was created but could not be started. Start it from its page; if it does not start, contact support."
 
 // ResumedServer is the server a create made whole before its run stopped (a restart after the rename): vmid holds
-// req.Name, with the portal's tag, in the project's pool. It is started if it does not run, and read back as
-// CreateServer answers. nil = vmid holds no such server, so nothing of that run is left there.
+// req.Name, with the portal's tag, in the project's pool. It is started if it does not run and req.StillWanted lets
+// it (a project suspended or being deleted since keeps it stopped), and read back as CreateServer answers. nil = vmid
+// holds no such server, so nothing of that run is left there. ErrBuildBusy: vmid is on a node that is down, so
+// whether it holds the server cannot be told yet.
 func (s *Service) ResumedServer(ctx context.Context, req CreateServerReq, vmid int) (*cloud.CloudResource, error) {
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
@@ -325,8 +327,11 @@ func (s *Service) ResumedServer(ctx context.Context, req CreateServerReq, vmid i
 		if r.Type != "qemu" || r.VMID != vmid {
 			continue
 		}
-		if r.Pool != s.PoolFor(req.ProjectID) || r.Template == 1 || r.NodeDown {
+		if r.Pool != s.PoolFor(req.ProjectID) || r.Template == 1 {
 			return nil, nil
+		}
+		if r.NodeDown {
+			return nil, ErrBuildBusy
 		}
 		cfg, err := s.C.GetVMConfig(ctx, r.Node, vmid)
 		if err != nil {
@@ -341,7 +346,7 @@ func (s *Service) ResumedServer(ctx context.Context, req CreateServerReq, vmid i
 			return nil, err
 		}
 		var startErr error
-		if st.Status != "running" {
+		if st.Status != "running" && (req.StillWanted == nil || req.StillWanted(ctx) == nil) {
 			if up, err := s.C.StartVM(ctx, r.Node, vmid); err != nil {
 				startErr = err
 			} else {

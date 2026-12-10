@@ -304,6 +304,13 @@ func (r *Repo) MarkMovingIfUnchanged(ctx context.Context, res *CloudResource, t 
 	return ok, err
 }
 
+// SetPendingData replaces the data of res's row, by its id, while the row still has res's external id (a server create's
+// build name): false when it is gone or moved on. No updatedAt compare: the row was stamped by another process, whose
+// clock may run ahead of this one's.
+func (r *Repo) SetPendingData(ctx context.Context, res *CloudResource, data map[string]any, t time.Time) (bool, error) {
+	return r.resources.SetFieldsOne(ctx, pgdoc.M{"_id": res.ID, "externalId": res.ExternalID}, pgdoc.M{"data": data, "updatedAt": t}, nil)
+}
+
 // SetDataSince records how old the resource's data is (CloudResource.DataSince).
 func (r *Repo) SetDataSince(ctx context.Context, res *CloudResource, t time.Time) error {
 	if _, err := r.resources.SetByID(ctx, res.ID, pgdoc.M{"dataSince": t}, nil); err != nil {
