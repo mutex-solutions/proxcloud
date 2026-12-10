@@ -1,6 +1,6 @@
 ### Upgrade notes
 
-- **The platform BOM pins sandbox chart 0.2.4 and tenant cluster chart 0.1.21** (refs #665, refs #824,
+- **The platform BOM pins sandbox chart 0.2.4 and tenant cluster chart 0.1.21** (#848, refs #665, refs #824,
   `deploy/platform/platform-bom.yaml`). Component `sandbox` moves to `proxcloud-sandbox` 0.2.4 by the digest its tag
   `proxcloud-sandbox-v0.2.4` published (`sha256:66e36fa6968c77a0be743b3b09a9674f3656417581434f2066945ee819d71f4b`),
   with `upgradeFrom: ["0.1.0", "0.2.1", "0.2.2", "0.2.3"]`. `tenantCharts.kubernetes` moves to

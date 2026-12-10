@@ -1,4 +1,4 @@
-## 2026-12-10: the platform BOM pins sandbox chart 0.2.4 and tenant cluster chart 0.1.21 (no new element)
+## 2026-12-10: the platform BOM pins sandbox chart 0.2.4 and tenant cluster chart 0.1.21 (#848, no new element)
 
 **What changed:** no component, container, route or relation. `deploy/platform/platform-bom.yaml` pins
 `proxcloud-sandbox` 0.2.4 (`upgradeFrom` 0.1.0, 0.2.1, 0.2.2, 0.2.3) and `tenantCharts.kubernetes`
