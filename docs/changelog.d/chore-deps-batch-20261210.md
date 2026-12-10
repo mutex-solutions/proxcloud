@@ -1,7 +1,7 @@
 ### Changed
 
 - **Twelve dependency updates merged on 2026-12-10 without a batch pull request**, the Dependabot pull requests #803,
-  #804, #805, #807 to #813, #816 and #817, merged into `main` directly; the batch pull request of that day (#PRNUM)
+  #804, #805, #807 to #813, #816 and #817, merged into `main` directly; the batch pull request of that day (#845)
   writes their entry. Go modules (`go.mod`, `go.sum`): `github.com/aws/smithy-go` 1.28.13 (#816, was 1.28.10),
   `github.com/aws/aws-sdk-go-v2/service/ecr` 1.70.1 (#813, was 1.69.1, with `github.com/aws/aws-sdk-go-v2` 1.49.0) and
   `github.com/coder/websocket` 1.8.16 (#817, was 1.8.15). Customer console (`web/client/package.json` and its lock
@@ -12,7 +12,7 @@
   moves to the newer `ubuntu:26.04` digest `a8417de` (#803, was `d66b366`).
 
 - **Seventeen dependency updates (2026-12-10)**, the open Dependabot group pull requests #837, #838 and #841 taken
-  together (#PRNUM). Go modules (`go.mod`, `go.sum`): `github.com/google/go-containerregistry` 0.22.1 (was 0.20.3),
+  together (#845). Go modules (`go.mod`, `go.sum`): `github.com/google/go-containerregistry` 0.22.1 (was 0.20.3),
   `github.com/coreos/go-oidc/v3` 3.22.0 (was 3.21.0), `golang.org/x/crypto` 0.60.0 (was 0.59.0),
   `github.com/aws/aws-sdk-go-v2/credentials` 1.21.7 (was 1.21.4) and `service/s3` 1.117.1 (was 1.116.1); the module
   minimum stays `go 1.26.0`, and go-containerregistry no longer pulls in `docker/distribution`,
