@@ -32,7 +32,7 @@ class FakeGuestFS:
     """A deliberately small offline FILE API fake; no target-command API exists."""
     def __init__(self, selected="ubuntu-2604"):
         self.nodes = {"/": ("dir", None)}
-        self.calls, self.modes = [], {}
+        self.calls, self.modes, self.nlinks = [], {}, {}
         self.distro, self.major, self.minor, self.user = s.OS[selected]
         self.devices, self.volumes = ["/dev/sda"], []
         self.mounts = {"/": "/dev/sda1", "/boot": "/dev/sda13", "/boot/efi": "/dev/sda15"}
@@ -96,7 +96,8 @@ class FakeGuestFS:
             self.put("/var/lib/pacman/local/%s-%s/desc" % (name, version),
                      ("%%NAME%%\n%s\n\n%%VERSION%%\n%s\n\n%%BASE%%\n%s\n\n" % (name, version, name)).encode())
         for path in ("/var/lib/pacman/sync/core.db", "/var/lib/pacman/db.lck", "/var/lib/systemd/credential.secret",
-                     "/var/lib/systemd/coredump/core.1", "/var/lib/dhclient/dhclient.leases"):
+                     "/var/lib/systemd/coredump/core.1", "/var/lib/dhclient/dhclient.leases",
+                     "/var/lib/lastlog/lastlog2.db"):  # pam_lastlog2: the build's SSH login, from the runner.
             self.put(path, b"SYNTHETIC BUILD STATE 10.200.1.2\n")
         self.put("/boot/grub/grub.cfg", b"linux /vmlinuz-linux-cachyos-server root=UUID=x rw\n")
 
@@ -110,6 +111,9 @@ class FakeGuestFS:
         self.nodes[path] = ("file", data)
     def is_symlink(self, path): return self.nodes.get(path, (None,))[0] == "link"
     def exists(self, path): return path in self.nodes
+    def lstatns(self, path):
+        assert path in self.nodes
+        return {"st_nlink": self.nlinks.get(path, 1)}
     def is_file(self, path, followsymlinks=True): return self.nodes.get(path, (None,))[0] == "file"
     def is_dir(self, path, followsymlinks=True): return self.nodes.get(path, (None,))[0] == "dir"
     def filesize(self, path): return len(self.nodes[path][1])
@@ -201,6 +205,16 @@ class SanitizeTests(unittest.TestCase):
         self.assertEqual(g.read_file("/etc/cloud/cloud.cfg"), b"users: [default]\n")
         self.assertNotIn("/etc/sudoers.d/90-cloud", g.nodes)
 
+    def test_debian_login_records_of_the_build_are_removed(self):
+        # Debian 13's sshd links libwtmpdb (it records once wtmpdb is installed); pam_lastlog2 is libpam-lastlog2's.
+        g = FakeGuestFS("debian-13")
+        for path in ("/var/lib/wtmpdb/wtmp.db", "/var/lib/lastlog/lastlog2.db"):
+            g.put(path, b"SYNTHETIC LOGIN 10.200.1.2\n")
+        s.sanitize(g, "debian-13")
+        self.assertEqual((g.ls("/var/lib/wtmpdb"), g.ls("/var/lib/lastlog")), ([], []))
+        g.put("/var/lib/wtmpdb/wtmp.db", b"synthetic")
+        with self.assertRaises(ValueError): s.native_verify(g, "debian-13", "debian")
+
     def test_native_os_metadata_and_simple_layout_only(self):
         for selected in s.OS:
             with self.subTest(selected=selected):
@@ -262,8 +276,10 @@ class SanitizeTests(unittest.TestCase):
         for path in ("/etc/pacman.d/gnupg", "/etc/systemd/network/10-cloud-init-ens18.network", "/var/lib/pacman/sync",
                      "/var/lib/pacman/db.lck", "/var/lib/systemd/credential.secret", "/var/lib/systemd/coredump/core.1",
                      "/var/lib/dhclient/dhclient.leases", "/etc/cloud/cloud.cfg.d/90-build.cfg", "/var/lib/cloud",
-                     "/etc/ssh/ssh_host_ed25519_key", "/home/cachyos/.ssh", "/etc/network/interfaces", "/var/lib/apt"):
+                     "/etc/ssh/ssh_host_ed25519_key", "/home/cachyos/.ssh", "/etc/network/interfaces", "/var/lib/apt",
+                     "/var/lib/lastlog/lastlog2.db"):
             self.assertNotIn(path, g.nodes)
+        self.assertTrue(g.is_dir("/var/lib/lastlog"))
         self.assertEqual(g.ls("/etc/cloud/cloud.cfg.d"), sorted(s.PACMAN_DROPINS))
         for path in ("/etc/systemd/network/20-ethernet.network", "/var/lib/pacman/local/openssh-10.6p2-1/desc",
                      "/etc/pacman.d/mirrorlist", s.PACMAN_INIT, "/boot/grub/grub.cfg"):
@@ -285,6 +301,28 @@ class SanitizeTests(unittest.TestCase):
         s.sanitize(g, "cachyos")
         g.put("/etc/pacman.d/gnupg/private-keys-v1.d/AB.key", b"(private-key)")  # A keyring left in the sealed disk.
         with self.assertRaises(ValueError): s.native_verify(g, "cachyos", "cachyos")
+        g = FakeGuestFS("cachyos")
+        s.sanitize(g, "cachyos")
+        g.put("/var/lib/lastlog/lastlog2.db", b"synthetic")  # A login record left in the sealed disk.
+        with self.assertRaises(ValueError): s.native_verify(g, "cachyos", "cachyos")
+
+    def test_cachyos_refuses_a_keyring_whose_removal_leaves_a_copy(self):
+        key = s.PACMAN_KEYRING + "/private-keys-v1.d/0A1B.key"
+
+        def keyring_link(g):  # The keyring itself a link: remove() would drop only the link.
+            for path in [p for p in g.nodes if p.startswith(s.PACMAN_KEYRING + "/")]:
+                g.nodes["/var/lib/.gnupg" + path[len(s.PACMAN_KEYRING):]] = g.nodes.pop(path)
+            g.nodes[s.PACMAN_KEYRING] = ("link", "/var/lib/.gnupg")
+
+        for name, change in (("keyring link", keyring_link),
+                             ("entry link", lambda g: g.nodes.update({key: ("link", "/var/lib/.key")})),
+                             ("hardlinked key", lambda g: g.nlinks.__setitem__(key, 2))):
+            g = FakeGuestFS("cachyos")
+            change(g)
+            self.assertGreater(s.pacman_keyring_unwipeable(g), 0)
+            with self.subTest(name), self.assertRaises(ValueError): s.sanitize(g, "cachyos")
+            self.assertFalse([c for c in g.calls if c[0] in ("rm", "rm_rf")])  # Refused before any write.
+        self.assertEqual(s.pacman_keyring_unwipeable(FakeGuestFS("cachyos")), 0)
 
     def test_pacman_packages_read_the_local_database_like_pacman_q(self):
         g = FakeGuestFS("cachyos")
@@ -525,7 +563,7 @@ class FakeK8sGuestFS(FakeGuestFS):
         for path in [p for p in self.nodes if p == "/home/ubuntu" or p.startswith("/home/ubuntu/")]:
             del self.nodes[path]
         self.uuids = {UUID: "/dev/sda1"}  # Filesystem uuid -> device, as findfs_uuid resolves it.
-        self.readonly, self.nlinks = False, {}
+        self.readonly = False
         self.mounts = {"/": "/dev/sda1"}
         self.filesystems = {"/dev/sda1": "ext4"}
         self.features = {"/dev/sda1": "has_journal extents"}
@@ -563,9 +601,6 @@ class FakeK8sGuestFS(FakeGuestFS):
     def part_get_parttype(self, device): return self.parttype
     def part_list(self, device): return self.partitions
     def readlink(self, path): return self.nodes[path][1]
-    def lstatns(self, path):
-        assert path in self.nodes
-        return {"st_nlink": self.nlinks.get(path, 1)}
     # Read-only mount: any guest mutation while mounted "ro" is a test failure.
     def mount_options(self, options, device, path):
         self.readonly = options == "ro"
@@ -1383,15 +1418,11 @@ class FakeSnapdGuestFS(FakeGuestFS):
     """Native Ubuntu layout plus a registered snapd identity from image seeding (synthetic values)."""
     def __init__(self, selected="ubuntu-2404"):
         super().__init__(selected)
-        self.nlinks = {}
         self.put(s.K8S_SNAPD_KEYS + "/synthetic-device-key-id", b"synthetic device key bytes\n")
         self.put(SERIAL + "/generic/generic-classic/synthetic-serial/active", b"type: serial\n")
         self.put(s.K8S_SNAPD_STATE, SNAPD_STATE)
         self.put("/var/lib/snapd/seed/seed.yaml", b"snaps: []\n")
         self.calls.clear()
-    def lstatns(self, path):
-        assert path in self.nodes
-        return {"st_nlink": self.nlinks.get(path, 1)}
 
 
 class NativeSnapdResetTests(unittest.TestCase):

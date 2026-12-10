@@ -1038,7 +1038,7 @@ class NativeProbeTests(unittest.TestCase):
         self.assertTrue(inventory.valid_os(dict(record, close_error=None)) and record["sanitize_eligible"])
         self.assertEqual(record["pacman"], {"packages": {"openssh": "10.6p2-1", "archlinux-keyring": "1:20260909-1",
                                                          "pacman": "7.1.0.r9.g54d9411-6"},
-                                            "keyring": True, "init_enabled": True})
+                                            "keyring": True, "keyring_unwipeable": 0, "init_enabled": True})
         self.assertEqual(record["layout"], {"mountpoints": ["/", "/boot"], "default_user": "cachyos"})
         self.assertNotIn("private-key", json.dumps(record))
         self.assertFalse([c for c in g.calls if c[0] in ("rm", "rm_rf", "write")])
@@ -1047,6 +1047,17 @@ class NativeProbeTests(unittest.TestCase):
         record = inspect_os.os_inventory(vm_sanitize, g, "cachyos")[1]
         self.assertEqual((record["pacman"]["init_enabled"], record["sanitize_eligible"]), (False, False))
         self.assertIsNone(inspect_os.os_inventory(vm_sanitize, fakes.FakeGuestFS("debian-13"), "debian-13")[1]["pacman"])
+
+    def test_cachyos_keyring_whose_removal_leaves_a_copy_is_ineligible(self):
+        key = vm_sanitize.PACMAN_KEYRING + "/private-keys-v1.d/0A1B.key"
+        for name, change in (("keyring link", lambda g: g.nodes.update({vm_sanitize.PACMAN_KEYRING: ("link", "/var/lib/.gnupg")})),
+                             ("entry link", lambda g: g.nodes.update({key: ("link", "/var/lib/.key")})),
+                             ("hardlinked key", lambda g: g.nlinks.__setitem__(key, 2))):
+            g = fakes.FakeGuestFS("cachyos")
+            change(g)
+            record = inspect_os.os_inventory(vm_sanitize, g, "cachyos")[1]
+            with self.subTest(name):
+                self.assertEqual((record["pacman"]["keyring_unwipeable"], record["sanitize_eligible"]), (1, False))
 
     def test_cachyos_postscan_reverifies_the_keyring_removal(self):
         g = fakes.FakeGuestFS("cachyos")

@@ -53,7 +53,10 @@ REMOVE = ("/var/lib/cloud", "/var/log/installer", "/var/lib/curtin", "/var/lib/s
           "/etc/udev/rules.d/70-persistent-net.rules", "/etc/cloud/cloud-init.disabled",
           "/etc/cloud/cloud.cfg.d/*",  # Discard build overrides; keep packaged cloud.cfg/modules.
           "/etc/passwd-", "/etc/group-", "/etc/shadow-", "/etc/gshadow-",
-          "/var/backups/*", "/etc/sudoers.d/*builder*", "/etc/sudoers.d/*packer*")
+          "/var/backups/*", "/etc/sudoers.d/*builder*", "/etc/sudoers.d/*packer*",
+          # Login records of the build's SSH sessions (the runner's address); the directories stay. lastlog2.db:
+          # pam_lastlog2 (CachyOS system-login). wtmp.db: Debian 13's sshd links libwtmpdb, recording once wtmpdb is in.
+          "/var/lib/lastlog/*", "/var/lib/wtmpdb/*")
 RECREATE = {"/root": 0o700, "/var/log": 0o755, "/var/cache": 0o755,
             "/var/lib/apt/lists": 0o755, "/tmp": 0o1777, "/var/tmp": 0o1777}
 SCAN = ("/etc/cloud", "/etc/netplan", "/etc/network", "/etc/systemd/network",
@@ -436,6 +439,20 @@ def native_verify(g, selected, user):
             read(g, DROPINS + name)  # Regular files only: the scan of /etc/cloud skips a link.
 
 
+def pacman_keyring_unwipeable(g):
+    """Keyring entries whose removal would leave a copy elsewhere, as k8s_snapd_unwipeable: the keyring itself as a
+    link (only the link goes), and under it a link or a hardlinked file (another name keeps the bytes)."""
+    if not exists(g, PACMAN_KEYRING):
+        return 0
+    if g.is_symlink(PACMAN_KEYRING):
+        return 1
+    paths = [PACMAN_KEYRING] + ([PACMAN_KEYRING + "/" + p for p in g.find(PACMAN_KEYRING)]
+                                if g.is_dir(PACMAN_KEYRING, followsymlinks=False) else [])
+    require(len(paths) <= 20000)
+    return sum(bool(g.is_symlink(safe(g, p)) or (g.is_file(p, followsymlinks=False) and g.lstatns(p)["st_nlink"] != 1))
+               for p in paths)
+
+
 def pacman_init_enabled(g):
     """cachyos-pacman-init.service is a unit file of its own and enabled: it makes the keyring the sanitizer removes."""
     if not (exists(g, PACMAN_INIT) and exists(g, PACMAN_INIT_WANTS) and g.is_symlink(PACMAN_INIT_WANTS)):
@@ -479,6 +496,7 @@ def sanitize(g, selected):
     mount_all(g, mounts)
     # snapd identity reset, same owner decision as variant=kubernetes; computed BEFORE any write.
     state_before, state_reset = snapd_reset_plan(g)
+    require(not pacman(selected) or pacman_keyring_unwipeable(g) == 0)  # Refused before any write.
     cleanup(g, user, native_patterns(selected), ifupdown=not pacman(selected))
     if pacman(selected):
         for path in pacman_other_dropins(g):
