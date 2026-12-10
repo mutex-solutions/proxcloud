@@ -22,6 +22,8 @@ and the template images are those of `v0.14.2`.
 - **The BOM pins it** (#792), by the digest its tag `proxcloud-sandbox-v0.2.3` published, with `upgradeFrom` 0.1.0,
   0.2.1 and 0.2.2.
 - **The release branch** (#782): the kept BOM of `0.14.2`.
+- **The mcp-gateway template source** (#830): unzipper 0.12.5 (CVE-2026-59972). The pinned image is still that of
+  `v0.14.2` and carries unzipper 0.10.14; a fixed image comes with a later pin from `main`.
 
 The platform BOM of this release is `0.14.3`. It differs from `0.14.2` in the `release` line and the sandbox chart
 (0.2.2 to 0.2.3, its digest, its `upgradeFrom` and its comment) alone; every other pin is that of `0.14.2`. The release
@@ -111,7 +113,9 @@ published artifacts of `v0.14.3` itself.
   exceljs 4.4.0 and with it unzipper 0.10.14 (CVE-2026-59972, Zip Slip, fixed in 0.12.4); no released
   desktop-commander or exceljs accepts a fixed unzipper, so an override lifts it, past the range exceljs declares,
   until exceljs supports `^0.12.4`. The template images are built and pinned from `main`, so no published artifact
-  of this release changes; the change keeps the release branch's full security scan clean.
+  of this release changes: the pinned `sandbox-mcp-gateway:20261206-217e316` image still carries unzipper 0.10.14,
+  and a fixed image comes with a later pin from `main`. The change makes the release branch's full security scan
+  clean again.
 
 ## [0.14.2] - 2026-12-07
 
