@@ -128,7 +128,11 @@ func TestImportRegistryIntegration(t *testing.T) {
 		copy.URL.Scheme = "http"
 		copy.URL.Host = strings.TrimPrefix(server.URL, "http://")
 		copy.Host = copy.URL.Host
-		return http.DefaultTransport.RoundTrip(copy)
+		resp, err := http.DefaultTransport.RoundTrip(copy)
+		if resp != nil {
+			resp.Request = r // as a real transport answers: the client derives the scheme and Locations from the guarded request
+		}
+		return resp, err
 	})
 	srcRepo := "registry.example.test/migration/app"
 	dstRepo := Registry + "/" + project + "/" + template
