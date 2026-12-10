@@ -22,6 +22,8 @@ and the template images are those of `v0.14.2`.
 - **The BOM pins it** (#792), by the digest its tag `proxcloud-sandbox-v0.2.3` published, with `upgradeFrom` 0.1.0,
   0.2.1 and 0.2.2.
 - **The release branch** (#782): the kept BOM of `0.14.2`.
+- **The mcp-gateway template source** (#830): unzipper 0.12.5 (CVE-2026-59972). The pinned image is still that of
+  `v0.14.2` and carries unzipper 0.10.14; a fixed image comes with a later pin from `main`.
 
 The platform BOM of this release is `0.14.3`. It differs from `0.14.2` in the `release` line and the sandbox chart
 (0.2.2 to 0.2.3, its digest, its `upgradeFrom` and its comment) alone; every other pin is that of `0.14.2`. The release
@@ -40,7 +42,8 @@ Upgrading from `v0.14.2`. From an older release, read the sections of `v0.14.2`,
 - **What the apply changes.** With `shared`, ArgoCD creates the Role and its RoleBinding; no other object of the
   sandbox chart changes, so no pod of it restarts and no sandbox ends. With `separate` both chart versions render the
   same objects. This describes the chart move; the portal upgrade itself recreates the API, seed, web and admin
-  containers, as at every release.
+  containers, as at every release, and Compose can recreate a dependency such as Keycloak when its image changes under
+  the same tag.
 - **Image adoption after it.** In `v0.14.2` the documented `imageAdoption` switch could not work on this layout. Keep
   the scheduler on and set `imageAdoption` to `on` on the sandbox provider for automatic adoption. The job checks
   every five minutes and adopts a new image only after the prepull pods on every Ready node have pulled it; the
@@ -79,10 +82,10 @@ published artifacts of `v0.14.3` itself.
   the portal's identity pod reads only inside `sb-*` and `fn-*` namespaces. Chart 0.2.3 adds a Role
   `proxcloud-sandbox-prepull` in `sandbox-system` with one rule, `list` on `pods` (no `get`, no `watch`, no write, no
   Secret, no other namespace), bound to that identity. Placement `separate` and a site the installer set up hold the
-  read in their cluster-wide rules and were not affected. After the upgrade to a release whose BOM pins the chart an
-  operator does nothing: with `imageAdoption` `on` the templates `base` and `code-interpreter-v1` follow the new images
-  at the job's next run, within five minutes of the apply. The chart is not pinned by this change: it is tagged and
-  published first.
+  read in their cluster-wide rules and were not affected. After upgrading to a BOM that pins chart 0.2.3, with the
+  scheduler enabled and `imageAdoption` set to `on`, the job can read the prepull pods again. It checks for new
+  images for `base` and `code-interpreter-v1` every five minutes; that is not a deadline for pulls or adoption.
+  The chart was published separately; #792 pins it in the BOM.
 
 - **Image adoption on a platform with placement `shared` now reaches the platform: the BOM pins sandbox chart 0.2.3**
   (#792, #788, `deploy/platform/platform-bom.yaml`). Component `sandbox` goes from `proxcloud-sandbox` 0.2.2 to 0.2.3, by
@@ -102,6 +105,17 @@ published artifacts of `v0.14.3` itself.
   - **After it.** With the scheduler enabled and `imageAdoption` set to `on`, `sandboxTemplateAdopt` can read
     prepull pods again. The job checks every five minutes and adopts a new image only after the prepull pods on
     every Ready node have pulled it. The schedule is not a deadline for image pulls or adoption.
+
+### Security
+
+- **Source of the mcp-gateway sandbox template: unzipper 0.12.5** (#830, refs #821, from #829 on `main`;
+  `deploy/templates/mcp-gateway/package.json`, `package-lock.json`, `Dockerfile`). desktop-commander 0.3.1 pulled
+  exceljs 4.4.0 and with it unzipper 0.10.14 (CVE-2026-59972, Zip Slip, fixed in 0.12.4); no released
+  desktop-commander or exceljs accepts a fixed unzipper, so an override lifts it, past the range exceljs declares,
+  until exceljs supports `^0.12.4`. The template images are built and pinned from `main`, so no published artifact
+  of this release changes: the pinned `sandbox-mcp-gateway:20261206-217e316` image still carries unzipper 0.10.14,
+  and a fixed image comes with a later pin from `main`. The change makes the release branch's full security scan
+  clean again.
 
 ## [0.14.2] - 2026-12-07
 
