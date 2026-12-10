@@ -2,10 +2,13 @@ package sso
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -123,19 +126,68 @@ func TestFetcherLimitsDocumentSize(t *testing.T) {
 	}
 }
 
+// An organization's provider goes through the realm job's first-login flow, and that flow, in the chart's
+// realm file and in the Compose one, links an existing account only after a sign-in to it: no automatic
+// link, no mail link, no profile page, no "confirm link" page.
 func TestRepresentationNeverAutoLinks(t *testing.T) {
 	p := &Provider{Alias: "org-1", Protocol: protoOIDC, ClientID: "c", ProviderName: "N", Scopes: defaultScopes, Enabled: true, TrustEmail: true}
-	rep := representation(p, map[string]string{"tokenUrl": "https://x/t"}, "s3cret")
-	if rep["firstBrokerLoginFlowAlias"] != "first broker login" || rep["hideOnLogin"] != true || rep["enabled"] != true {
+	rep := representation(p, map[string]string{"tokenUrl": "https://x/t"}, "s3cret", flowFirstLogin)
+	if rep["firstBrokerLoginFlowAlias"] != "proxcloud first login" || rep["hideOnLogin"] != true || rep["enabled"] != true || rep["trustEmail"] != true {
 		t.Fatalf("rep: %v", rep)
+	}
+	if representation(p, nil, "s", stockFirstLogin)["firstBrokerLoginFlowAlias"] != "first broker login" {
+		t.Fatal("without the realm job's flow the stock one is named")
 	}
 	cfg := rep["config"].(map[string]string)
 	if cfg["clientSecret"] != "s3cret" || cfg["syncMode"] != "FORCE" || cfg["validateSignature"] != "true" || cfg["tokenUrl"] != "https://x/t" {
 		t.Fatalf("cfg: %v", cfg)
 	}
 	p.OperatorDisabled = true
-	if representation(p, nil, "s")["enabled"] != false {
+	if representation(p, nil, "s", flowFirstLogin)["enabled"] != false {
 		t.Fatal("an operator-disabled provider must be off in Keycloak")
+	}
+
+	type execution struct {
+		Authenticator string `json:"authenticator"`
+		FlowAlias     string `json:"flowAlias"`
+		Priority      int    `json:"priority"`
+	}
+	type flow struct {
+		Alias      string      `json:"alias"`
+		Executions []execution `json:"authenticationExecutions"`
+	}
+	for _, file := range []string{"../../../deploy/charts/proxcloud/files/keycloak-sso.json", "../../../deploy/compose/keycloak-config/clients.json"} {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var realm struct {
+			AuthenticationFlows []flow `json:"authenticationFlows"`
+		}
+		if err := json.Unmarshal(raw, &realm); err != nil {
+			t.Fatal(file, err)
+		}
+		var steps func(alias string) []string
+		steps = func(alias string) []string {
+			i := slices.IndexFunc(realm.AuthenticationFlows, func(f flow) bool { return f.Alias == alias })
+			if i < 0 {
+				t.Fatalf("%s: no flow %q", file, alias)
+			}
+			ex := slices.SortedFunc(slices.Values(realm.AuthenticationFlows[i].Executions), func(a, b execution) int { return a.Priority - b.Priority })
+			var out []string
+			for _, e := range ex {
+				if e.FlowAlias != "" {
+					out = append(out, steps(e.FlowAlias)...)
+				} else {
+					out = append(out, e.Authenticator)
+				}
+			}
+			return out
+		}
+		got := steps(rep["firstBrokerLoginFlowAlias"].(string))
+		if want := []string{"idp-create-user-if-unique", "idp-username-password-form", "conditional-user-configured", "auth-otp-form"}; !slices.Equal(got, want) {
+			t.Fatalf("%s: the flow runs %v, want %v", file, got, want)
+		}
 	}
 }
 

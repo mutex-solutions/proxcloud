@@ -1,0 +1,80 @@
+import { expect, test, type Page } from "@playwright/test"
+
+// The sign-in callback on the production build. The identity provider and the API are the defaults of
+// src/lib/config.ts, answered here: the provider sends the browser back with a code, the token endpoint
+// answers with an unsigned id token (the client does not check signatures, the API does).
+const ISSUER = "http://localhost:8090/realms/proxcloud"
+const API = "http://localhost:8080/api/v1"
+const CORS = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-headers": "authorization, content-type",
+  "access-control-allow-methods": "GET, POST, OPTIONS",
+}
+
+const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url")
+const now = Math.floor(Date.now() / 1000)
+const idToken = [
+  b64({ alg: "none", typ: "JWT" }),
+  b64({ iss: ISSUER, aud: "proxcloud-ui", sub: "u-1", email: "pat@example.com", iat: now, exp: now + 3600 }),
+  "",
+].join(".")
+
+async function fakeProviderAndApi(page: Page) {
+  await page.route(`${ISSUER}/**`, async (route) => {
+    const url = new URL(route.request().url())
+    if (url.pathname.endsWith("/.well-known/openid-configuration")) {
+      return route.fulfill({
+        headers: CORS,
+        json: {
+          issuer: ISSUER,
+          authorization_endpoint: `${ISSUER}/protocol/openid-connect/auth`,
+          token_endpoint: `${ISSUER}/protocol/openid-connect/token`,
+          end_session_endpoint: `${ISSUER}/protocol/openid-connect/logout`,
+          jwks_uri: `${ISSUER}/protocol/openid-connect/certs`,
+        },
+      })
+    }
+    if (url.pathname.endsWith("/auth")) {
+      const back = new URL(url.searchParams.get("redirect_uri")!)
+      back.searchParams.set("code", "good-code")
+      back.searchParams.set("state", url.searchParams.get("state")!)
+      return route.fulfill({ status: 302, headers: { location: back.toString() } })
+    }
+    if (url.pathname.endsWith("/token")) {
+      if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers: CORS })
+      return route.fulfill({
+        headers: CORS,
+        json: { access_token: "at", id_token: idToken, token_type: "Bearer", expires_in: 3600, scope: "openid profile email" },
+      })
+    }
+    return route.fulfill({ status: 404, headers: CORS })
+  })
+  await page.route(`${API}/**`, async (route) => {
+    if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers: CORS })
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith("/auth/providers")) return route.fulfill({ headers: CORS, json: { data: [{ alias: "google", name: "Google", kind: "google" }] } })
+    if (path.endsWith("/user")) return route.fulfill({ headers: CORS, json: { data: {} } })
+    return route.fulfill({ status: 404, headers: CORS, json: { errors: { code: 404, message: "not found" } } })
+  })
+}
+
+test("a sign-in from an invitation link comes back to the link", async ({ page }) => {
+  await fakeProviderAndApi(page)
+  await page.goto("/join-organization?invite-token=tok-org")
+  await page.getByRole("button", { name: "Continue with Google" }).click()
+  await expect(page).toHaveURL("/join-organization?invite-token=tok-org")
+  await expect(page.getByRole("button", { name: "Continue with Google" })).toHaveCount(0)
+})
+
+test("a failed callback does not become the page to come back to", async ({ page }) => {
+  await fakeProviderAndApi(page)
+  await page.goto("/?error=access_denied&state=used-state")
+  await expect(page.getByRole("alert")).toContainText("The sign-in did not finish.")
+  await page.getByRole("button", { name: "Continue with Google" }).click()
+  await expect(page).toHaveURL("/")
+  await expect(page.getByRole("button", { name: "Continue with Google" })).toHaveCount(0)
+  // A reload keeps the session: no callback runs again.
+  await page.reload()
+  await expect(page).toHaveURL("/")
+  await expect(page.getByRole("button", { name: "Continue with Google" })).toHaveCount(0)
+})

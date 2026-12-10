@@ -1486,8 +1486,9 @@ func (h *Handler) emitPVEConsole(w http.ResponseWriter, r *http.Request, u *user
 var errPVENetworkDelete = fmt.Errorf("pve network delete needs the sdn lock")
 
 // pveCreateVolume adds a data disk to a server, or with no serverId a standalone volume (on a holder VM, see
-// pve/holder.go). Body: {serverId?, availabilityZone?, sizeGiB, type?} — serverId is the SERVER cache id or vmid;
-// availabilityZone the node for a standalone volume; type a storage-profile slug.
+// pve/holder.go). Body: {sizeGiB, serverId?, name?, type?, availabilityZone?} — serverId is the SERVER cache id or
+// vmid; availabilityZone the node for a standalone volume; type a storage-profile slug. The last four are strings: a
+// value of another JSON type is refused, not read as not sent (stringOf).
 func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, es *externalservice.ExternalService, data map[string]any) {
 	ctx := r.Context()
 	sizeGiB := intAny(data["sizeGiB"])
@@ -1498,12 +1499,26 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 		h.fail(w, httpx.BadRequest("sizeGiB is required: a whole number of at least 1"))
 		return
 	}
+	serverRef, serr := serverIDOf(data)
+	if serr != nil {
+		h.fail(w, serr)
+		return
+	}
 	name, nerr := pveVolumeName(data)
 	if nerr != nil {
 		h.fail(w, nerr)
 		return
 	}
-	serverRef := strAny(data["serverId"])
+	slug, terr := stringOf(data, "type")
+	if terr != nil {
+		h.fail(w, terr)
+		return
+	}
+	zone, zerr := stringOf(data, "availabilityZone")
+	if zerr != nil {
+		h.fail(w, zerr)
+		return
+	}
 	// Accept the cache id or the vmid.
 	serverExt := serverRef
 	if cr, err := h.cloud.FindByID(ctx, serverRef); err == nil && cr != nil && cr.Type == cloud.TypeServer && cr.ProjectID == proj.ID {
@@ -1514,7 +1529,6 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 		return
 	}
 	profiles := es.PVEStorageProfiles()
-	slug := strAny(data["type"])
 	if slug == "" {
 		slug = es.PVEDefaultStorageProfile()
 	}
@@ -1528,7 +1542,7 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 		return
 	}
 	if serverRef == "" {
-		node, storage, err := ps.PlaceVolume(ctx, profile.StorageFor, strAny(data["availabilityZone"]), int64(sizeGiB)<<30, es.PVEStorageHeadroomPct())
+		node, storage, err := ps.PlaceVolume(ctx, profile.StorageFor, zone, int64(sizeGiB)<<30, es.PVEStorageHeadroomPct())
 		volID := ""
 		if err == nil {
 			volID, err = ps.CreateDetachedVolume(ctx, proj.ID, node, storage, sizeGiB, es.PVEStorageHeadroomPct())
@@ -1602,13 +1616,43 @@ func detachedVolumeName(volID string) string {
 	return strings.TrimSuffix(name, path.Ext(name))
 }
 
-// pveVolumeName reads the name a tenant gives a new volume; "" leaves the derived one (server name and slot).
+// pveVolumeName reads the name a tenant gives a new volume; "" leaves the derived one (server name and slot). A name
+// that is not a string is refused (stringOf).
 func pveVolumeName(data map[string]any) (string, *httpx.HTTPError) {
-	name := strings.TrimSpace(strAny(data["name"]))
+	name, err := stringOf(data, "name")
+	if err != nil {
+		return "", err
+	}
+	return displayName(name, "volume")
+}
+
+// displayName reads a name a tenant gives a resource for people (a volume, a database, a cluster): trimmed, at most 64
+// characters, no control characters (#661, #667). "" = none sent; what names the resource in the refusal.
+func displayName(v any, what string) (string, *httpx.HTTPError) {
+	name := strings.TrimSpace(strAny(v))
 	if utf8.RuneCountInString(name) > 64 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
-		return "", httpx.BadRequest("The volume name must be at most 64 characters, without control characters")
+		return "", httpx.BadRequest("The " + what + " name must be at most 64 characters, without control characters")
 	}
 	return name, nil
+}
+
+// serverIDOf reads the server a request names: "" when it has no serverId.
+func serverIDOf(data map[string]any) (string, *httpx.HTTPError) {
+	return stringOf(data, "serverId")
+}
+
+// stringOf reads a field of a request that holds a string: "" when it is not sent. A value that is not a string is
+// refused, null too: read as not sent, the request would go on with another target or a default nobody asked for.
+func stringOf(data map[string]any, field string) (string, *httpx.HTTPError) {
+	v, sent := data[field]
+	if !sent {
+		return "", nil
+	}
+	s, ok := v.(string)
+	if !ok {
+		return "", httpx.BadRequest(field + " must be a string")
+	}
+	return s, nil
 }
 
 // pveCreatedVolume reads back the new volume's row (is picks it), the answer to its create (#218: the create answered no
@@ -1913,12 +1957,16 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 	case "DETACH":
 		aerr = ps.DetachVolume(ctx, proj.ID, vmid, cr.ExternalID)
 	case "ATTACH":
+		target, terr := serverIDOf(data)
+		if terr != nil {
+			h.fail(w, terr)
+			return true
+		}
 		// Its failure path clears the move mark, which would be a running retype's.
 		if cr.Moving(time.Now().UTC()) {
 			h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "This volume is still moving. Try again when it is done"))
 			return true
 		}
-		target := strAny(data["serverId"])
 		if target != "" {
 			if scr, err := h.cloud.FindByID(ctx, target); err == nil && scr != nil && scr.Type == cloud.TypeServer && scr.ProjectID == proj.ID {
 				target = scr.ExternalID
@@ -2094,7 +2142,11 @@ func (h *Handler) pveCreateImage(w http.ResponseWriter, r *http.Request, u *user
 	}
 	ctx := r.Context()
 	name := strAny(data["name"])
-	serverRef := strAny(data["serverId"])
+	serverRef, serr := serverIDOf(data)
+	if serr != nil {
+		h.fail(w, serr)
+		return
+	}
 	if name == "" || serverRef == "" {
 		h.fail(w, httpx.BadRequest("name and serverId are required"))
 		return

@@ -822,13 +822,17 @@ var errDbaasReadOnly = fmt.Errorf("dbaas: read-only")
 // into "replicas 0" and a confusing catalog error); unknown keys are ignored like every other
 // create body.
 func dbaasSpecFromData(projectID string, d map[string]any) (dbaas.DatabaseSpec, error) {
+	name, nerr := displayName(d["name"], "database")
 	spec := dbaas.DatabaseSpec{
 		ID:           newDatabaseID(),
 		ProjectID:    projectID,
-		DisplayName:  strAny(d["name"]),
+		DisplayName:  name,
 		Engine:       strAny(d["engine"]),
 		Version:      strAny(d["version"]),
 		StorageClass: strAny(d["storageClass"]),
+	}
+	if nerr != nil {
+		return spec, nerr
 	}
 	if spec.DisplayName == "" {
 		return spec, fmt.Errorf("name is required")

@@ -37,6 +37,7 @@ type fakeKeycloak struct {
 	instances map[string]map[string]any
 	realm     map[string]any // nil: Keycloak answers 404
 	flows     []string
+	flowsDeny bool // the flows answer 403 (no view-realm)
 	users     map[string]*fakeKCUser
 	puts      int // instance writes
 }
@@ -62,6 +63,10 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 			}
 			_ = json.NewEncoder(w).Encode(f.realm)
 		case r.URL.Path == realm+"/authentication/flows":
+			if f.flowsDeny {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
 			out := []map[string]any{}
 			for _, alias := range f.flows {
 				out = append(out, map[string]any{"alias": alias})
@@ -122,6 +127,10 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 		case r.URL.Path == prefix && r.Method == http.MethodPost:
 			var rep map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&rep)
+			if !f.hasFlow(rep) {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
 			f.instances[rep["alias"].(string)] = rep
 		case strings.HasPrefix(r.URL.Path, prefix+"/"):
 			alias := strings.TrimPrefix(r.URL.Path, prefix+"/")
@@ -135,6 +144,10 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 			case http.MethodPut:
 				var rep map[string]any
 				_ = json.NewDecoder(r.Body).Decode(&rep)
+				if !f.hasFlow(rep) {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
 				f.instances[alias] = rep
 				f.puts++
 			case http.MethodDelete:
@@ -148,6 +161,13 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 	}))
 	t.Cleanup(f.Close)
 	return f
+}
+
+// hasFlow: Keycloak refuses (500) an instance that names a first-login flow the realm does not have. The
+// stock flow is always there.
+func (f *fakeKeycloak) hasFlow(rep map[string]any) bool {
+	flow, _ := rep["firstBrokerLoginFlowAlias"].(string)
+	return flow == "" || flow == "first broker login" || slices.Contains(f.flows, flow)
 }
 
 type ssoEnv struct {
@@ -707,6 +727,73 @@ func TestSSODiscoverReconcileDelete(t *testing.T) {
 	}
 	if u, _ := e.users.FindBySub(ctx, "bound"); u.SSOAlias != "" {
 		t.Fatalf("binding kept: %s", u.SSOAlias)
+	}
+}
+
+// An organization's provider goes through the realm job's first-login flow when the realm has it. Before the
+// realm job ran it gets Keycloak's stock flow (naming a missing flow would fail every save), and the reconcile
+// moves it once the flow exists, never back. Trust Email stays what the organization's form says.
+func TestSSOOrganizationProviderFirstLoginFlow(t *testing.T) {
+	e := newSSOEnv(t)
+	ctx := context.Background()
+	id := e.org(t, "Acme", "owner")
+	p := e.configure(t, id, nil) // the realm job has not run
+	instance := func() map[string]any {
+		e.kc.mu.Lock()
+		defer e.kc.mu.Unlock()
+		return e.kc.instances[p.Alias]
+	}
+	setFlows := func(flows ...string) {
+		e.kc.mu.Lock()
+		defer e.kc.mu.Unlock()
+		e.kc.flows = flows
+	}
+
+	if got := instance(); got["firstBrokerLoginFlowAlias"] != "first broker login" || got["trustEmail"] != true {
+		t.Fatalf("flow missing: %v %v", got["firstBrokerLoginFlowAlias"], got["trustEmail"])
+	}
+	if err := e.svc.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := instance()["firstBrokerLoginFlowAlias"]; got != "first broker login" {
+		t.Fatalf("named a missing flow: %v", got)
+	}
+
+	setFlows("first broker login", "proxcloud first login", "proxcloud post login")
+	if err := e.svc.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := instance(); got["firstBrokerLoginFlowAlias"] != "proxcloud first login" || got["trustEmail"] != true || got["postBrokerLoginFlowAlias"] != nil {
+		t.Fatalf("not moved: %v", got)
+	}
+
+	setFlows() // gone: never back to the stock flow
+	if err := e.svc.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := instance()["firstBrokerLoginFlowAlias"]; got != "proxcloud first login" {
+		t.Fatalf("moved back: %v", got)
+	}
+
+	setFlows("first broker login", "proxcloud first login")
+	e.kc.mu.Lock()
+	e.kc.flowsDeny = true // unreadable, then a save: never back to the stock flow
+	e.kc.mu.Unlock()
+	e.configure(t, id, nil)
+	if err := e.svc.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := instance()["firstBrokerLoginFlowAlias"]; got != "proxcloud first login" {
+		t.Fatalf("moved back by a save with the flows unreadable: %v", got)
+	}
+	e.kc.mu.Lock()
+	e.kc.flowsDeny = false
+	e.kc.mu.Unlock()
+
+	setFlows("first broker login", "proxcloud first login")
+	e.configure(t, id, func(r *sso.PutRequest) { r.TrustEmail = false })
+	if got := instance(); got["firstBrokerLoginFlowAlias"] != "proxcloud first login" || got["trustEmail"] != false {
+		t.Fatalf("a save: %v %v", got["firstBrokerLoginFlowAlias"], got["trustEmail"])
 	}
 }
 

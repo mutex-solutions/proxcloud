@@ -70,9 +70,22 @@ class GuestShardTests(unittest.TestCase):
     def test_the_patterns_partition_TestLB_by_construction(self):
         # Names that do not exist yet: whatever a new guest test is called, one shard and only one runs it.
         for name in ("TestLB", "TestLBNew", "TestLBNewUDP", "TestLBUDPStopStart", "TestLBUDPStopStartTwice",
-                     "TestLBApplianceUDPStopStartUDP", "TestLBApplianceTLSUDPX"):
+                     "TestLBApplianceUDPStopStartUDP", "TestLBApplianceTLSUDPX", "TestLBApplianceUDPX",
+                     "TestLBXApplianceUDP", "TestLBApplianceServesWhatIsRecordedTwice",
+                     "TestLBApplianceServesWhatIsRecordedUDP", "TestLBXApplianceServesWhatIsRecorded"):
             self.assertEqual(len(shards_of(name)), 1, f"{name} matches the shards {shards_of(name)}")
         self.assertEqual(shards_of("TestPVEUDP"), [])
+        # A shard of one test names it anchored at both ends, so that a longer name falls to the shard of the rest.
+        self.assertEqual(shards_of("TestLBApplianceUDP"), ["udp-a"])
+        self.assertEqual(shards_of("TestLBApplianceUDPX"), ["udp-b"])
+        self.assertEqual(shards_of("TestLBApplianceServesWhatIsRecorded"), ["other-a"])
+        self.assertEqual(shards_of("TestLBApplianceServesWhatIsRecordedTwice"), ["other-b"])
+        for shard in SHARDS:
+            # go test splits a pattern at every unbracketed slash into one pattern per subtest level: none here.
+            self.assertNotIn("/", shard["run"] + shard["skip"], shard["shard"])
+            self.assertTrue(shard["run"].startswith("^TestLB"), shard["shard"])
+            if len(shard["expect"].split()) == 1 and shard["run"].endswith("$"):
+                self.assertEqual(shard["run"], "^%s$" % shard["expect"], shard["shard"])
 
     def test_go_guest_requires_ipvs_and_counts_its_passes(self):
         job = WORKFLOW["jobs"]["go-guest"]
@@ -86,28 +99,46 @@ class GuestShardTests(unittest.TestCase):
             self.assertIn(part, run)
 
     def test_the_nightly_loops_every_guest_test_20_times_inside_6_hours(self):
-        # A pull request, the merge queue and main run each guest test once, from no test cache; the nightly run
-        # (schedule, or the same run started by hand: workflow_dispatch, no inputs) 20 times in the same three shards,
-        # and its own limits stay under GitHub's 6 hours for a job.
+        # A pull request, the merge queue and main run each guest test once, from no test cache, on one replica; the
+        # nightly run (schedule, or the same run started by hand: workflow_dispatch, no inputs) runs every shard on 4
+        # replicas of -count=5: 20 runs of every guest test, each replica a job that test-gate needs green, with its
+        # own limits under GitHub's 6 hours for a job.
         self.assertEqual(WORKFLOW[True]["schedule"], [{"cron": "41 19 * * *"}])
         self.assertIsNone(WORKFLOW[True]["workflow_dispatch"])
         nightly = "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')"
         job = WORKFLOW["jobs"]["go-guest"]
-        self.assertEqual(job["env"]["COUNT"], "${{ %s && 20 || 1 }}" % nightly)
-        self.assertEqual(job["env"]["GO_TIMEOUT"], "${{ %s && '320m' || '17m' }}" % nightly)
-        self.assertEqual(job["timeout-minutes"], "${{ %s && 330 || 20 }}" % nightly)  # < 360
+        matrix = job["strategy"]["matrix"]
+        self.assertEqual(matrix["rep"], "${{ fromJSON(%s && '[1, 2, 3, 4]' || '[1]') }}" % nightly)
+        self.assertEqual(job["env"]["COUNT"], "${{ %s && 5 || 1 }}" % nightly)
+        # Replicas x COUNT: the 20 runs of every guest test a tag's nightly evidence stands for.
+        reps = json.loads(re.search(r"&& '(\[.*?\])'", matrix["rep"]).group(1))
+        count = int(re.search(r"&& (\d+) \|\|", job["env"]["COUNT"]).group(1))
+        self.assertEqual((len(reps), len(set(reps)), len(reps) * count), (4, 4, 20))
+        self.assertEqual(job["env"]["GO_TIMEOUT"], "${{ %s && '90m' || '17m' }}" % nightly)
+        self.assertEqual(job["timeout-minutes"], "${{ %s && 100 || 20 }}" % nightly)  # < 360
+        self.assertEqual(job["strategy"]["max-parallel"], "${{ %s && 10 || 20 }}" % nightly)
+        # A replica's name tells it apart from the others of its shard; by day the name is the shard's alone.
+        self.assertEqual(job["name"], "go-guest (${{ matrix.shard }}${{ %s && format(' {0}/4', matrix.rep) || '' }})"
+                         % nightly)
+        # Every shard is a value of the matrix, so its include entry adds run/skip/expect to each of its replicas
+        # and never makes a combination of its own.
+        self.assertEqual(matrix["shard"], [s["shard"] for s in SHARDS])
+        for shard in SHARDS:
+            self.assertNotIn("rep", shard)
         # No other condition of the file names one of the two events without the other.
         text = (ROOT / ".github/workflows/test.yml").read_text(encoding="utf-8")
         self.assertEqual(text.count("github.event_name == 'schedule'"), text.count(nightly))
         self.assertEqual(text.count("github.event_name == 'workflow_dispatch'"), text.count(nightly))
         self.assertIn("needs.changes.outputs.go_guest == 'true'", job["if"])
+        # test-gate judges go-guest as one result: every replica of every shard must be green.
+        self.assertIn("go-guest", WORKFLOW["jobs"]["test-gate"]["needs"])
 
     def test_every_go_test_reports_and_every_job_has_a_budget(self):
         for name, job in WORKFLOW["jobs"].items():
             budget = job.get("timeout-minutes", 999)
             if name == "go-guest":  # 20 by day; the nightly limit is checked by the nightly test above
                 budget = int(re.fullmatch(r"\$\{\{ \(github\.event_name == 'schedule' \|\| github\.event_name == "
-                                          r"'workflow_dispatch'\) && 330 \|\| (\d+) \}\}", budget).group(1))
+                                          r"'workflow_dispatch'\) && 100 \|\| (\d+) \}\}", budget).group(1))
             self.assertLessEqual(budget, 20, f"job {name}: timeout-minutes")
             for step in job.get("steps", []):
                 for line in step.get("run", "").splitlines():

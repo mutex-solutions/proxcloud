@@ -615,6 +615,19 @@ echo "$*" >> "$STUB_LOG"
 case "$*" in *-update*) echo "bom-release: $(awk '/^release:/{print $2; exit}' deploy/platform/platform-bom.yaml)" > %s ;; esac
 """ % GOLDEN
 GH_STUB = '#!/bin/sh\necho "gh $*" >> "$STUB_LOG"\n'
+# The script runs the tests under .github/scripts/tests on the merged tree; the fixture's own.
+PASSING_TEST = "import unittest\n\n\nclass Passing(unittest.TestCase):\n    def test_it(self):\n        pass\n"
+# A rule of main that a change of the release branch breaks: each side passes alone, the merged tree does not.
+WORDS_TEST = """import pathlib
+import unittest
+
+
+class Words(unittest.TestCase):
+    def test_no_note_is_unpinned(self):
+        root = pathlib.Path(__file__).resolve().parents[3]
+        self.assertEqual([p.name for p in root.glob("*.txt")
+                          if "unpinned" in p.read_text() and not p.with_suffix(".pin").exists()], [])
+"""
 
 
 class ForwardMergeTests(unittest.TestCase):
@@ -639,6 +652,8 @@ class ForwardMergeTests(unittest.TestCase):
         for name in ("assemble_changelog.py", "ci_changes.py"):  # the script checks the merged fragments
             self.write(seed, ".github/scripts/" + name, (ROOT / ".github/scripts" / name).read_text(encoding="utf-8"))
         self.write(seed, "CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n\n## [0.14.0] - 2026-12-04\n\n- old\n")
+        self.write(seed, ".github/scripts/tests/test_passing.py", PASSING_TEST)
+        self.write(seed, ".gitignore", "__pycache__/\n")  # as in this repository: the tests leave it behind
         self.bom(seed, "0.14.0")
         git(seed, "branch", "release/v0.14")
         self.bom(seed, "0.15.0-dev")
@@ -665,9 +680,13 @@ class ForwardMergeTests(unittest.TestCase):
         self.bom(self.seed, release, **pins)
         git(self.seed, "push", "--quiet", str(self.tmp / "origin.git"), branch)
 
-    def forward(self, *flags):
-        return subprocess.run(["bash", str(ROOT / ".github/scripts/forward_merge.sh"), "release/v0.14", "3", *flags],
+    def forward(self, *flags, number="3"):
+        return subprocess.run(["bash", str(ROOT / ".github/scripts/forward_merge.sh"), "release/v0.14", number, *flags],
                               cwd=self.root, env=self.env, capture_output=True, text=True)
+
+    def check(self, commit):
+        return subprocess.run(["bash", str(ROOT / ".github/scripts/forward_merge.sh"), "release/v0.14", "--check",
+                               commit], cwd=self.root, env=self.env, capture_output=True, text=True)
 
     def read(self, path):
         return (self.root / path).read_text(encoding="utf-8")
@@ -775,9 +794,267 @@ class ForwardMergeTests(unittest.TestCase):
         code = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))
         self.assertNotRegex(code, r"--force|\s-f\b|\+refs|push[^\n]*\bmain\b(?!\")", "no force flag, no push of main")
         self.assertEqual(code.count("git push"), 2)  # the forward branch, and the landing command it only prints
-        for bad in (["release/v0.14"], ["main", "3"], ["release/v0.14", "x"], ["release/v0.14", "3", "--force"]):
+        for bad in (["release/v0.14"], ["main", "3"], ["release/v0.14", "x"], ["release/v0.14", "3", "--force"],
+                    ["release/v0.14", "3", "--body=notes.md"], ["release/v0.14", "3", "--pr", "--body="],
+                    ["release/v0.14", "--check"], ["release/v0.14", "--check", "HEAD", "--pr"]):
             self.assertEqual(subprocess.run(["bash", str(ROOT / ".github/scripts/forward_merge.sh"), *bad],
                                             cwd=self.root, env=self.env, capture_output=True).returncode, 2, bad)
+
+    def break_a_test_of_main(self):
+        """main gets WORDS_TEST, the release branch an unpinned note: returns origin's main and release branch."""
+        git(self.seed, "switch", "--quiet", "main")
+        self.write(self.seed, ".github/scripts/tests/test_words.py", WORDS_TEST)
+        git(self.seed, "push", "--quiet", str(self.tmp / "origin.git"), "main")
+        git(self.seed, "switch", "--quiet", "release/v0.14")
+        self.write(self.seed, "note.txt", "unpinned\n")
+        git(self.seed, "push", "--quiet", str(self.tmp / "origin.git"), "release/v0.14")
+        return self.origin("main"), self.origin("release/v0.14")
+
+    def test_a_test_of_one_branch_that_the_other_breaks_stops_before_the_commit(self):
+        main, line = self.break_a_test_of_main()
+        for attempt in (self.forward, lambda: self.forward("--continue")):  # nothing resolved: the same stop
+            stopped = attempt()
+            self.assertEqual(stopped.returncode, 1, stopped.stderr)
+            self.assertIn("test_no_note_is_unpinned", stopped.stderr)
+            self.assertTrue(stopped.stderr.rstrip().endswith(
+                "the tests under .github/scripts/tests fail on the merged tree: resolve it by hand, 'git add' it, "
+                "then run: forward_merge.sh release/v0.14 3 --continue"), stopped.stderr)
+            self.assertEqual((git(self.root, "rev-parse", "HEAD"), git(self.root, "rev-parse", "MERGE_HEAD")),
+                             (main, line))  # no commit; the merge goes on
+        # The tests read the work tree: a fix that is not staged would be tested and not committed.
+        (self.root / "note.txt").write_text("pinned\n", encoding="utf-8")
+        unstaged = self.forward("--continue")
+        self.assertEqual(unstaged.returncode, 1)
+        self.assertIn("changes that are not staged", unstaged.stderr)
+        git(self.root, "add", "note.txt")
+        done = self.forward("--continue")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(git(self.root, "log", "-1", "--format=%P"), "%s %s" % (main, line))
+        self.assertEqual(git(self.root, "show", "HEAD:note.txt"), "pinned")
+
+    def test_an_untracked_file_stops_at_the_start_and_before_the_commit(self):
+        main, line = self.break_a_test_of_main()
+        (self.root / "stray.txt").write_text("stray\n", encoding="utf-8")
+        dirty = self.forward()
+        self.assertEqual(dirty.returncode, 1)
+        self.assertIn("this checkout has changes or untracked files", dirty.stderr)
+        (self.root / "stray.txt").unlink()
+        self.assertEqual(self.forward().returncode, 1)  # the test of main fails on the merged tree
+        # The fix in a new file that is not added: the tests would pass on the work tree, the commit would lack it.
+        (self.root / "note.pin").write_text("pinned\n", encoding="utf-8")
+        untracked = self.forward("--continue")
+        self.assertEqual(untracked.returncode, 1, untracked.stderr)
+        self.assertTrue(untracked.stderr.rstrip().endswith(
+            "changes that are not staged or untracked files: 'git add' them or remove them, "
+            "then run: forward_merge.sh release/v0.14 3 --continue\nnote.pin"), untracked.stderr)
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), main)
+        git(self.root, "add", "note.pin")
+        done = self.forward("--continue")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(git(self.root, "log", "-1", "--format=%P"), "%s %s" % (main, line))
+        self.assertEqual(git(self.root, "show", "HEAD:note.pin"), "pinned")
+
+    def test_the_flag_stops_before_the_commit_with_the_merged_tree_staged(self):
+        main, line = self.origin("main"), self.origin("release/v0.14")
+        held = self.forward("--no-commit")
+        self.assertEqual(held.returncode, 0, held.stderr)
+        self.assertTrue(held.stdout.rstrip().endswith(
+            "stopped before the commit, the merged tree staged: change what needs a hand, 'git add' it, "
+            "then run: forward_merge.sh release/v0.14 3 --continue"), held.stdout)
+        self.assertEqual((git(self.root, "rev-parse", "HEAD"), git(self.root, "rev-parse", "MERGE_HEAD")), (main, line))
+        # Staged as the commit would take it: main's release value, the golden made again, nothing left unstaged.
+        self.assertEqual(git(self.root, "show", ":" + policy.BOM),
+                         BOM_FIXTURE.format(release="0.15.0-dev", api="1.0.1", left="1", right="1").strip())
+        self.assertEqual(git(self.root, "show", ":" + GOLDEN), "bom-release: 0.15.0-dev")
+        self.assertEqual(git(self.root, "diff", "--name-only"), "")
+        # A change by hand in a file Git merged in silence goes into the merge commit, not into a second commit.
+        (self.root / "fix.txt").write_text("fixed by hand\n", encoding="utf-8")
+        git(self.root, "add", "fix.txt")
+        done = self.forward("--continue")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(git(self.root, "log", "-1", "--format=%P"), "%s %s" % (main, line))
+        self.assertIn("+fixed by hand", git(self.root, "show", "--remerge-diff", "--format=", "HEAD"))
+
+    def test_the_check_mode_judges_an_existing_merge_commit_and_changes_nothing(self):
+        main = self.origin("main")
+        done = self.forward()
+        merge = git(self.root, "rev-parse", "HEAD")
+        self.assertIn("forward_merge.sh release/v0.14 --check %s" % merge, done.stdout)
+        passed = self.check(merge)
+        self.assertEqual(passed.returncode, 0, passed.stderr)
+        self.assertIn("the checks of %s pass against origin/main at %s and origin/release/v0.14 at %s"
+                      % (merge, main, self.origin("release/v0.14")), passed.stdout)
+        self.assertEqual((git(self.root, "rev-parse", "HEAD"), git(self.root, "status", "--porcelain", "-uno")),
+                         (merge, ""))
+        # A change by hand after the commit (an amend of the local merge commit) that moved main's release value.
+        (self.root / policy.BOM).write_text(BOM_FIXTURE.format(release="0.14.1-dev", api="1.0.1", left="1", right="1"),
+                                            encoding="utf-8")
+        git(self.root, "commit", "--quiet", "--amend", "--no-edit", "--all")
+        moved = self.check("HEAD")
+        self.assertEqual(moved.returncode, 1)
+        self.assertIn("the merge moved main's release value", moved.stderr)
+        not_merge = self.check(main)
+        self.assertEqual(not_merge.returncode, 1)
+        self.assertIn("%s is not a merge commit" % main, not_merge.stderr)
+        # The release branch moved on after the merge: the reviewer is told what the merge lacks.
+        self.push("release/v0.14", "0.14.1-dev", api="1.0.2")
+        late = self.check(merge)
+        self.assertEqual(late.returncode, 1)
+        added = git(self.root, "log", "--oneline", "-1", "origin/release/v0.14")
+        self.assertIn("the merge commit lacks commits of release/v0.14:\n%s" % added, late.stderr)
+
+    def test_the_check_mode_refuses_a_merge_whose_first_parent_is_not_on_main(self):
+        # main merged into the release branch, the branch's BOM kept: landing it would move main's release value.
+        into_line = git(self.root, "commit-tree", "-p", "origin/release/v0.14", "-p", "origin/main", "-m", "merge main",
+                        "origin/release/v0.14^{tree}")
+        # origin/main merged into the forward branch after main moved on: <m>^1..<m> would be main's new commits.
+        self.assertEqual(self.forward().returncode, 0)
+        git(self.seed, "switch", "--quiet", "main")
+        self.write(self.seed, "later.txt", "later\n")
+        git(self.seed, "push", "--quiet", str(self.tmp / "origin.git"), "main")
+        git(self.root, "fetch", "--quiet", "origin")
+        git(self.root, "merge", "--quiet", "--no-edit", "origin/main")
+        for merge in (into_line, git(self.root, "rev-parse", "HEAD")):
+            refused = self.check(merge)
+            self.assertEqual(refused.returncode, 1, refused.stdout)
+            self.assertIn("the first parent of %s is not on origin/main" % merge, refused.stderr)
+
+    def wrong_way(self, line, main):
+        """A merge of `main` into the release branch: first parent `line`, second `main`, the branch's tree kept."""
+        return git(self.root, "commit-tree", "-p", line, "-p", main, "-m", "merge main", line + "^{tree}")
+
+    def test_the_check_mode_requires_main_first_and_the_release_branch_second_after_a_landing(self):
+        before = self.wrong_way(self.origin("release/v0.14"), self.origin("main"))  # while the branch has commits
+        # The script's forward merge lands: the tip of the release branch is on main from now on.
+        self.assertEqual(self.forward().returncode, 0)
+        git(self.root, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+        git(self.root, "fetch", "--quiet", "origin")
+        line, main = self.origin("release/v0.14"), self.origin("main")
+        self.assertEqual(git(self.root, "merge-base", "--is-ancestor", line, main), "")
+        after = self.wrong_way(line, main)  # it would land as a fast-forward of main, with the branch's release value
+        self.assertEqual(git(self.root, "merge-base", "--is-ancestor", main, after), "")
+        for merge in (before, after):
+            refused = self.check(merge)
+            self.assertEqual(refused.returncode, 1, refused.stdout)
+            self.assertIn("the first parent of %s is on origin/release/v0.14: the merge goes the wrong way" % merge,
+                          refused.stderr)
+        # main first, but the second parent a commit of main only, not of the release branch.
+        git(self.seed, "fetch", "--quiet", str(self.tmp / "origin.git"), "main")
+        git(self.seed, "switch", "--quiet", "--detach", "FETCH_HEAD")
+        self.write(self.seed, "main-only.txt", "main\n")
+        side = git(self.seed, "rev-parse", "HEAD")
+        git(self.seed, "push", "--quiet", str(self.tmp / "origin.git"), "HEAD:refs/heads/side")
+        git(self.root, "fetch", "--quiet", "origin")
+        second = git(self.root, "commit-tree", "-p", main, "-p", side, "-m", "merge side", main + "^{tree}")
+        refused = self.check(second)
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertIn("the second parent of %s is not on origin/release/v0.14" % second, refused.stderr)
+        # Three parents are refused, whatever their order.
+        octopus = git(self.root, "commit-tree", "-p", main, "-p", line, "-p", side, "-m", "octopus", main + "^{tree}")
+        self.assertIn("%s has more than two parents" % octopus, self.check(octopus).stderr)
+        # The intended order still passes on the next forward merge, made after the landing.
+        self.push("release/v0.14", "0.14.1-dev", api="1.0.2")
+        git(self.root, "switch", "--quiet", "--detach", "origin/main")
+        done = self.forward(number="4")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        merge = git(self.root, "rev-parse", "HEAD")
+        self.assertEqual(git(self.root, "log", "-1", "--format=%P", merge),
+                         "%s %s" % (self.origin("main"), self.origin("release/v0.14")))
+        passed = self.check(merge)
+        self.assertEqual(passed.returncode, 0, passed.stderr)
+        self.assertIn("against origin/main at %s and origin/release/v0.14 at %s"
+                      % (self.origin("main"), self.origin("release/v0.14")), passed.stdout)
+        # The same two parents the other way round are refused (the new tip of the branch is not on main yet).
+        reversed_ = git(self.root, "commit-tree", "-p", self.origin("release/v0.14"), "-p", self.origin("main"),
+                        "-m", "reversed", merge + "^{tree}")
+        refused = self.check(reversed_)
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertIn("the first parent of %s is not on origin/main" % reversed_, refused.stderr)
+
+    def test_the_check_mode_reads_the_remote_branches_not_names_that_shadow_them(self):
+        line, main = self.origin("release/v0.14"), self.origin("main")
+        merge = self.wrong_way(line, main)
+        # A tag and a local branch whose names make the wrong way look right if `origin/...` were resolved loosely:
+        # Git reads refs/tags/<name> and refs/heads/<name> before refs/remotes/<name>.
+        git(self.root, "tag", "origin/main", line)
+        git(self.root, "branch", "origin/release/v0.14", main)
+        refused = self.check(merge)
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertIn("the first parent of %s is not on origin/main" % merge, refused.stderr)
+        # The script's own merge still passes, judged against the remote branches.
+        git(self.root, "tag", "-d", "origin/main")
+        git(self.root, "branch", "-D", "origin/release/v0.14")
+        self.assertEqual(self.forward().returncode, 0)
+        git(self.root, "tag", "origin/main", line)
+        git(self.root, "branch", "origin/release/v0.14", main)
+        passed = self.check("HEAD")
+        self.assertEqual(passed.returncode, 0, passed.stderr)
+        self.assertIn("against origin/main at %s and origin/release/v0.14 at %s" % (main, line), passed.stdout)
+
+    def test_it_stops_before_the_merge_while_main_has_no_commit_of_its_own_since_the_cut(self):
+        cut = git(self.root, "merge-base", "origin/main", "origin/release/v0.14")
+        git(self.tmp / "origin.git", "update-ref", "refs/heads/main", cut)  # main as on the day of the cut
+        git(self.root, "fetch", "--quiet", "origin")
+        git(self.root, "switch", "--quiet", "--detach", "origin/main")
+        stopped = self.forward()
+        self.assertEqual(stopped.returncode, 1)
+        self.assertIn("origin/main is on origin/release/v0.14: main has no commit of its own since the cut",
+                      stopped.stderr)
+        self.assertEqual((git(self.root, "rev-parse", "HEAD"), git(self.root, "branch", "--list", "forward/*")),
+                         (cut, ""))
+
+    def test_a_closing_word_before_an_issue_number_in_a_message_main_would_take_stops(self):
+        git(self.seed, "switch", "--quiet", "release/v0.14")
+        messages = ("fix(api): one fix\n\nRefs #12", "fix: another\n\nFixes #13", "docs: the prefix #14 stays",
+                    "chore: one more\n\nCloses: mutex-solutions/proxcloud#15",
+                    "chore: two\n\nresolved https://github.com/o/r/issues/16", "test: what was fixed in #17")
+        for number, message in enumerate(messages):
+            self.write(self.seed, "note-%d.md" % number, message, message)
+        git(self.seed, "push", "--quiet", str(self.tmp / "origin.git"), "release/v0.14")
+        closes = ("a message main would take closes an issue when it reaches main (a closing word before the number):\n"
+                  "resolved https://github.com/o/r/issues/16\nCloses: mutex-solutions/proxcloud#15\nFixes #13")
+        stopped = self.forward()
+        self.assertEqual(stopped.returncode, 1)
+        self.assertTrue(stopped.stderr.rstrip().endswith(closes), stopped.stderr)
+        self.assertNotIn("gh ", self.log.read_text(encoding="utf-8"))
+        checked = self.check("HEAD")
+        self.assertEqual(checked.returncode, 1)
+        self.assertTrue(checked.stderr.rstrip().endswith(closes), checked.stderr)
+
+    def test_the_pull_request_body_holds_the_notes_the_remerge_diff_and_the_files_changed_by_hand(self):
+        notes = self.tmp / "notes.md"
+        notes.write_text("Resolved by hand: `fix.txt`, because the fix needed a second word.\n", encoding="utf-8")
+        self.forward("--no-commit")
+        (self.root / "fix.txt").write_text("fixed by hand\n", encoding="utf-8")
+        git(self.root, "add", "fix.txt")
+        done = self.forward("--continue", "--pr", "--body=%s" % notes)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        body = self.log.read_text(encoding="utf-8").split("gh pr create ", 1)[1]
+        self.assertIn("--body Resolved by hand: `fix.txt`, because the fix needed a second word.\n\nOne merge commit",
+                      body)
+        self.assertIn("(the BOM's `release:` line and the goldens by rule, the rest by hand): %s, fix.txt, %s\n"
+                      % (policy.BOM, GOLDEN), body)
+        self.assertIn("~~~diff\ndiff --git a/%s" % policy.BOM, body)
+        self.assertIn("\n+fixed by hand\n", body)
+        unreadable = self.forward("--pr", "--body=%s" % (self.tmp / "missing.md"))
+        self.assertEqual(unreadable.returncode, 1)
+        self.assertIn("missing.md cannot be read", unreadable.stderr)
+
+    def test_a_new_attempt_takes_the_next_free_number(self):
+        self.forward()
+        git(self.root, "push", "--quiet", "origin", "HEAD:refs/heads/forward/v0.14-4")  # an attempt pushed before
+        git(self.root, "switch", "--quiet", "--detach", "origin/main")
+        main = git(self.root, "rev-parse", "HEAD")
+        taken = self.forward()
+        self.assertEqual(taken.returncode, 1)
+        self.assertIn("forward/v0.14-3 exists here or on origin: a new attempt takes the next free number: "
+                      "forward_merge.sh release/v0.14 5", taken.stderr)
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), main)
+        self.assertEqual(subprocess.run(["git", "rev-parse", "--verify", "--quiet", "MERGE_HEAD"], cwd=self.root,
+                                        capture_output=True).returncode, 1)
+        done = self.forward(number="5")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(git(self.root, "branch", "--show-current"), "forward/v0.14-5")
 
 
 class ReleasePolicyTests(unittest.TestCase):
@@ -894,8 +1171,8 @@ class ReleaseContractTests(unittest.TestCase):
 
     def test_managed_chart_versions_stay_independent(self):
         self.assertEqual(read_yaml("deploy/charts/database-cluster/Chart.yaml")["version"], "0.5.2")
-        self.assertEqual(read_yaml("deploy/charts/proxmox-kamaji-cluster/Chart.yaml")["version"], "0.1.20")
-        self.assertEqual(read_yaml("deploy/charts/proxcloud-sandbox/Chart.yaml")["version"], "0.2.2")
+        self.assertEqual(read_yaml("deploy/charts/proxmox-kamaji-cluster/Chart.yaml")["version"], "0.1.21")
+        self.assertEqual(read_yaml("deploy/charts/proxcloud-sandbox/Chart.yaml")["version"], "0.2.4")
 
     def test_charts_readme_names_the_source_versions(self):
         # deploy/charts/README.md's "current source versions" sentence is the operator's reading of Chart.yaml.

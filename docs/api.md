@@ -733,12 +733,13 @@ functions switched on in this release** (the gate below cannot hold), so a read 
 other route but `DELETE` answers `403 functions are not offered here` (`503 functions are not configured` in a
 portal without a function service; `503` for whatever starts usage while the job scheduler is off). The bodies, the statuses, what is refused as not offered (`gpu`, `source`, `domains`: `400`; `exposure: public`
 and `publicRateLimit` where the provider's `config.sandbox.functions.public` block is off or does not name the
-project: `400`), the public endpoint (`exposure`, `auth`, `publicRateLimit`, the mark on the Deployment), the
-outbound rules (`network {allowInternet, allowOut, denyOut}`: rules that keep anything out are refused with the
-reason where the cluster cannot take the function's policy, `400`, and `allowInternet: false` also unless the
-cluster's site-wide internet allow for functions reads as gone, `400` or `503`; a change of the rules of a function
-that has its policy is refused, `400`, where the cluster no longer takes it; a rollback that widens them answers a
-`warning`), a key the route does not take and a number written as `0` (`400` both), the
+project: `400`; public endpoints are not offered yet, and the block is off by default), the public endpoint (`exposure`,
+`auth`, `publicRateLimit`, the mark on the Deployment), the outbound rules (`network {allowInternet, allowOut,
+denyOut}`: rules that keep anything out are refused with the reason where the cluster cannot take the function's
+policy, `400`, and `allowInternet: false` also unless the cluster's site-wide internet allow for functions reads as
+gone, `400` or `503`; a change of the rules of a function that has its policy is refused, `400`, where the cluster no
+longer takes it; a rollback that widens them answers a `warning`), a key the route does not take and a number written
+as `0` (`400` both), the
 write-only `secrets` and `registryAuth` (`503` and nothing stored without the portal's encryption key), the quota (`429`) and the off states are in
 [managed-functions.md](managed-functions.md). The operator sets a project's function quota with
 `PUT /api/v1/admin/project/{id}/function-quota` (`{functions, vcpus, ramMb}`, each a non-negative integer and
@@ -1776,6 +1777,23 @@ may open a `subscriptions/listen` stream: it gets one event at once and then
 stays open and silent, so a proxy that buffered the answer would hold that event
 until the client gives up waiting (`TestMCPAnswersAreNotHeldByAProxy`). No
 keep-alive is sent on the stream, so an edge with an idle timeout ends it.
+
+`GET /api/v1/admin/mcp/reach` (`admin:hmac_key:manage`; the console's API keys
+page, "MCP endpoint") checks whether `/mcp` is usable from outside. The API asks
+its own public URL (`PROXCLOUD_SELF_API_BASE_URL`) as a client does, so every
+request passes the edge in front of it, and answers `{ok, checks}` with one row
+`{id, status, message}` (`ok`, `warn` or `fail`) per request: `resource-metadata`
+(the RFC 9728 document and the identity provider it names), one row per
+metadata URL of that identity provider (id = the URL; the four a discovering
+client tries; any answer passes, silence fails), `mcp-401` (`POST /mcp` without a
+credential answers `401` with the `resource_metadata` pointer) and `mcp-stream`
+(the time to the first byte of a `subscriptions/listen` stream, opened with the
+caller's own bearer token, which goes only to that URL; a hop that buffers the
+stream, or ends it before a byte, fails it). Each request waits at most 5 s; an answer slower than 1 s is a
+warning. A caller without a bearer token (a signed request) gets `mcp-stream` as
+a warning, not measured. No redirect is followed, and no key is tried. It runs
+from the API's network, not from the agent's machine (`TestMCPReach`,
+`TestMCPReachAnswers`, `TestMCPReachThroughTheAppRouter`).
 
 The tools `delete_server`, `delete_volume`, `delete_kubernetes_cluster`,
 `delete_database`, `delete_dns_zone` and `delete_sandbox` send `?type=` with their

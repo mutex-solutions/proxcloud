@@ -153,6 +153,21 @@ never the secret.
 The store keeps only a SHA-256 of the secret half; tokens from before that are converted at boot. A token cannot
 mint another: `POST /user/api-keys` needs a signed-in session, so a token cannot outlive its own expiry.
 
+## Sign-in methods on the account page
+
+The account page lists the identity-provider links Keycloak holds for the account (`GET /api/v1/account/sign-in-methods`):
+provider alias, the account's name at that provider, and when it was added. The API reads them with the SSO service
+account (`proxcloud-idp-admin`, Admin API `federated-identity`); without that account configured the route answers
+`501`. A method is known by the provider and the provider's fixed id, never by the email address.
+
+The API keeps the links it last saw per account (table `accountSignInMethods`). The first read only records them. A link
+that was not there at the previous read is answered with `attachedAt` and writes a `CREATE` `SIGN_IN_METHOD` line in the
+person's security log, once; the line is written in the same transaction as the record, so a link is never taken as
+known without its line (if the line cannot be written, the read fails and the next one tries again). The page shows a
+notice for such a link for 30 days. The read runs on the account page and at each sign-in to the console (`POST /api/v1/user`, posted once per Keycloak session), so the line of a link attached
+during a sign-in is written at that sign-in. A removed link is forgotten, and attached again it counts as new. The page
+only shows the methods: removing one is not offered yet.
+
 ## Sandbox API keys (E2B)
 
 The E2B-compatible API under `/e2b/` (see [e2b-compat.md](e2b-compat.md)) is outside
@@ -374,7 +389,11 @@ Whether the address counts as verified comes from the token's `email_verified`
 alone, never from the provider's name. The realm job (`files/keycloak-sso.json`) adds
 two flows for these providers: `proxcloud first login` links an address that already
 has an account only after a sign-in to that account (no automatic link, no mail link,
-no profile page), and `proxcloud post login` asks for the account's one-time code. It
+no profile page), and `proxcloud post login` asks for the account's one-time code.
+Organizations' providers get `proxcloud first login` too (`orgFirstLogin` in
+`service.go`): on every save, and in the reconcile for an instance made before the
+realm had it. Without the flow they get Keycloak's stock `first broker login`, logged;
+no save or reconcile moves one back, also when the flows cannot be read. Their Trust Email stays the organization's. It
 also keeps the address fixed (username editing off, **Update Email** disabled) and gives
 the service account `view-realm`, read only.
 
@@ -396,6 +415,11 @@ minute; `GET /api/v1/admin/sso/platform`
 (`admin:sso:manage`) is the operator's read-only list with its warnings. The operator's
 steps are in the self-hosting
 page [Single Sign-On](../web/client/src/docs/content/self-hosting/sso.md#sign-in-providers-for-everybody).
+In the API log, `could not read the realm's flow list` means the list itself failed;
+its `reason` distinguishes a missing endpoint, timeout, cancellation, or another
+request failure. Only `flow list read successfully but expected flows are missing`
+means Keycloak returned a list without the expected aliases named in `missing`.
+These messages do not change how provider bindings are reconciled.
 
 **Provisioning** (`Service.Provision` in `internal/platform/sso/service.go`). With
 `autoProvision` on, the first sign-in through an organization's IdP of someone not yet in

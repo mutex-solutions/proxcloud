@@ -41,6 +41,7 @@ const (
 	ResourceSuspension       = "SUSPENSION"
 	ResourceProjectInvite    = "PROJECT_INVITE"
 	ResourceCSIVolume        = "CSI_VOLUME"
+	ResourceSignInMethod     = "SIGN_IN_METHOD"
 	ResourceLoadBalancer     = "LOAD_BALANCER"
 
 	OutcomeSuccess = "SUCCESS"

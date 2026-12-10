@@ -101,17 +101,32 @@ func pin(rep map[string]any, flows map[string]bool, verifyEmail bool) []audit.Pr
 
 // realmFacts reads which flows the realm has and whether "Verify email" is on. Both need view-realm,
 // which the realm job gives: without it no flow is named and nothing is turned off (the operator's list
-// says so).
-func (s *Service) realmFacts(ctx context.Context) (flows map[string]bool, verifyEmail bool) {
-	flows, err := s.kc.FlowAliases(ctx)
-	if err != nil {
-		s.log.Warn("sso: reading the realm's flows", "err", err)
+// says so). Keep a failed listing distinct from a successful listing that lacks an expected alias.
+func (s *Service) realmFacts(ctx context.Context) (flows map[string]bool, flowErr error, verifyEmail bool) {
+	flows, flowErr = s.kc.FlowAliases(ctx)
+	if flowErr != nil {
+		s.log.Warn("sso: could not read the realm's flow list", "reason", flowListFailure(flowErr))
 	}
 	realm, err := s.kc.Realm(ctx)
 	if err != nil {
 		s.log.Warn("sso: reading the realm's settings", "err", err)
 	}
-	return flows, realm["verifyEmail"] == true
+	return flows, flowErr, realm["verifyEmail"] == true
+}
+
+// missingPlatformFlows reports only fixed, expected aliases and only after a successful listing.
+// A read error says nothing about which flows actually exist in the realm.
+func missingPlatformFlows(flows map[string]bool, flowErr error) []string {
+	if flowErr != nil {
+		return nil
+	}
+	var missing []string
+	for _, alias := range [...]string{flowFirstLogin, flowPostLogin} {
+		if !flows[alias] {
+			missing = append(missing, alias)
+		}
+	}
+	return missing
 }
 
 // pinPlatform pins every instance of the three kinds among the providers for everybody and returns the
@@ -121,7 +136,8 @@ func (s *Service) pinPlatform(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	flows, verifyEmail := s.realmFacts(ctx)
+	flows, flowErr, verifyEmail := s.realmFacts(ctx)
+	missing := missingPlatformFlows(flows, flowErr)
 	var aliases []string
 	var firstErr error
 	warned := false
@@ -134,9 +150,9 @@ func (s *Service) pinPlatform(ctx context.Context) ([]string, error) {
 		if _, ok := pinnedKinds[kind]; !ok {
 			continue
 		}
-		if !warned && (!flows[flowFirstLogin] || !flows[flowPostLogin]) {
+		if !warned && len(missing) != 0 {
 			warned = true
-			s.log.Warn("sso: a flow of the realm job is missing or unreadable: the providers for everybody keep the flows they have")
+			s.log.Warn("sso: flow list read successfully but expected flows are missing; their bindings are left unchanged", "missing", missing)
 		}
 		changes := pin(rep, flows, verifyEmail)
 		if len(changes) == 0 {

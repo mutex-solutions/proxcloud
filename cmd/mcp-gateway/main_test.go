@@ -347,3 +347,90 @@ func TestProbeRefusesAServerThatDoesNotStart(t *testing.T) {
 		t.Fatal("probe accepted a server that exits at once")
 	}
 }
+
+// TestRemoteServerThroughTheSDKTransport: connect runs initialize and tools/list through the transport transportFor
+// builds (streamable HTTP and SSE), with the server's key on every request, at the configured URL and after a redirect
+// within its origin. A redirect to another origin is not followed: the start fails and the other host gets nothing.
+func TestRemoteServerThroughTheSDKTransport(t *testing.T) {
+	up := mcp.NewServer(&mcp.Implementation{Name: "up"}, nil)
+	mcp.AddTool(up, &mcp.Tool{Name: "echo"}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{}, nil, nil
+	})
+	var mu sync.Mutex
+	var otherHits int
+	otherSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		otherHits++
+		mu.Unlock()
+		w.WriteHeader(http.StatusTeapot)
+	}))
+	defer otherSrv.Close()
+	var keyless []string
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return up }, nil))
+	mux.Handle("/sse", mcp.NewSSEHandler(func(*http.Request) *mcp.Server { return up }, nil))
+	mux.Handle("/moved/", http.StripPrefix("/moved", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, r.URL.Path, http.StatusTemporaryRedirect)
+	})))
+	// localhost and 127.0.0.1 are different origins to the client
+	mux.Handle("/away", http.RedirectHandler(strings.Replace(otherSrv.URL, "127.0.0.1", "localhost", 1)+"/mcp", http.StatusTemporaryRedirect))
+	upSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Api-Key") != "key-1" {
+			mu.Lock()
+			keyless = append(keyless, r.Method+" "+r.URL.Path)
+			mu.Unlock()
+		}
+		mux.ServeHTTP(w, r)
+	}))
+	defer func() { upSrv.CloseClientConnections(); upSrv.Close() }()
+
+	key := map[string]string{"X-Api-Key": "key-1"}
+	for _, c := range []struct{ name, url, transport string }{
+		{"streamable", upSrv.URL + "/mcp", ""},
+		{"sse", upSrv.URL + "/sse", "sse"},
+		{"same-origin redirect", upSrv.URL + "/moved/mcp", ""},
+		{"sse same-origin redirect", upSrv.URL + "/moved/sse", "sse"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			gw := mcp.NewServer(&mcp.Implementation{Name: "gw"}, nil)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := connect(ctx, gw, upstream{prefix: "k", e: entry{URL: c.url, Transport: c.transport, Headers: key}}); err != nil {
+				t.Fatal(err)
+			}
+			ct, st := mcp.NewInMemoryTransports()
+			if _, err := gw.Connect(ctx, st, nil); err != nil {
+				t.Fatal(err)
+			}
+			cs, err := mcp.NewClient(&mcp.Implementation{Name: "c"}, nil).Connect(ctx, ct, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cs.Close()
+			lt, err := cs.ListTools(ctx, nil)
+			if err != nil || len(lt.Tools) != 1 || lt.Tools[0].Name != "k-echo" {
+				t.Fatalf("tools: %v %v", lt, err)
+			}
+		})
+	}
+	mu.Lock()
+	if len(keyless) > 0 {
+		t.Errorf("requests without the key: %v", keyless)
+	}
+	mu.Unlock()
+
+	for _, transport := range []string{"", "sse"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err := connect(ctx, mcp.NewServer(&mcp.Implementation{Name: "gw"}, nil),
+			upstream{prefix: "k", e: entry{URL: upSrv.URL + "/away", Transport: transport, Headers: key}})
+		cancel()
+		if err == nil || !strings.Contains(err.Error(), "redirect not followed") {
+			t.Fatalf("cross-origin redirect (transport %q): %v", transport, err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if otherHits != 0 {
+		t.Fatalf("the other origin got %d requests", otherHits)
+	}
+}

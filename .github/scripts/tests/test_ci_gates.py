@@ -10,7 +10,9 @@ Uses the installer lane's Python/PyYAML; no network, no GitHub API.
 """
 import importlib.util
 from pathlib import Path
+import json
 import re
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -555,6 +557,37 @@ class ChartPublishTests(unittest.TestCase):
         self.assertIn("::error::chart demo 1.2.3 is already published with other content", result.stderr)
         self.assertIn("< kind: B", result.stdout)  # the diff, published first
         self.assertEqual(pushed, [])
+
+
+@unittest.skipUnless(shutil.which("node"), "Node.js required")
+class SecuritySummaryArtifactTests(unittest.TestCase):
+    """The security summary picks one report artifact per name: after "Re-run failed jobs" the run lists the failed
+    attempt's artifact next to the rerun's, of the same name, and the newer one is the report."""
+    SHA = "a" * 40
+
+    def select(self, artifacts):
+        steps = workflow("security-scan.yml")["jobs"]["render-comment"]["steps"]
+        script = next(s for s in steps if s.get("id") == "artifacts")["with"]["script"]
+        harness = (
+            "const out = {}; const core = {setOutput: (k, v) => { out[k] = v; }};"
+            f"const context = {{payload: {{pull_request: {{head: {{sha: '{self.SHA}'}}}}}}, repo: {{}}, runId: 1}};"
+            f"const github = {{paginate: async () => {json.dumps(artifacts)}, rest: {{actions: {{}}}}}};"
+            "(async () => {" + script + "})().then(() => console.log(JSON.stringify(out)),"
+            " e => { console.error(e.message); process.exit(1); });")
+        done = subprocess.run(["node", "-e", harness], capture_output=True, text=True, check=True)
+        return json.loads(done.stdout)
+
+    def test_a_rerun_leg_replaces_the_report_of_its_failed_attempt(self):
+        name = f"security-sandbox-runtime-{self.SHA}"
+        out = self.select([
+            {"id": 7, "name": name, "created_at": "2026-12-10T09:03:34Z", "size_in_bytes": 1, "expired": False},
+            {"id": 9, "name": name, "created_at": "2026-12-10T08:50:02Z", "size_in_bytes": 1, "expired": False},
+            {"id": 5, "name": f"security-api-{self.SHA}", "created_at": "2026-12-10T08:35:13Z", "size_in_bytes": 1,
+             "expired": False},
+            {"id": 6, "name": "unrelated", "created_at": "2026-12-10T09:00:00Z", "size_in_bytes": 1, "expired": False},
+        ])
+        self.assertEqual(sorted(out["ids"].split(",")), ["5", "7"])
+        self.assertEqual(out["count"], "2")
 
 
 if __name__ == "__main__":

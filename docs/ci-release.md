@@ -10,7 +10,9 @@ the `v0.7.0-rc.1` prerelease and the stable `v0.7.0` (tags 2026-11-15), the stab
 creation.
 This source change does none of those operations, and installation from released
 artifacts and later controlled PVE template canaries remain separate steps. Read
-[release readiness](release-readiness.md) before publication or evaluation.
+[release readiness](release-readiness.md) before publication or evaluation. The steps of a
+release, from the cut of its branch to the tag: [The release procedure on a release
+branch](#the-release-procedure-on-a-release-branch).
 
 ## Workflow map
 
@@ -64,6 +66,7 @@ counts under both names and a deleted file under its own) and matches them again
 | of which `deploy/sandbox-*.Dockerfile` | the same | that image | also that image and `base-images` |
 | of which `deploy/templates/**` except `images.yaml` | the same | none | also `template-images`, controlled-base-prototype, `base-images` |
 | of which `deploy/templates/images.yaml` | the same | none | also `base-images` |
+| Sign-in: `internal/platform/{sso,user,org,projectinvite,account}/**`, `pkg/auth/**`, the Keycloak and realm job pins (`deploy/compose/compose.yaml`, the chart's `Chart.yaml`, `Chart.lock` and `values*.yaml`, `installer/playbooks/group_vars/all/versions.yml`, `web/client/e2e-keycloak/compose.yaml`), the realm files and seed of the Compose install, `deploy/charts/proxcloud/files/keycloak-sso.json`, `test/sso-drill/**` | also `sso-drill` | as their other rows | as their other rows |
 | `installer/**` | `go-test`, `installer` | none | filesystem |
 | `images/**` | `installer` | none | filesystem |
 | `web/client/**` (its bundled Markdown under `src/docs/content` included) | `spa-smoke (client)` | web | filesystem, web-client |
@@ -100,7 +103,7 @@ Rules behind the table:
 - **`go-test` in the table stands for the three Go jobs** `go-test`, `go-platform` and `go-guest`:
   one output of `changes` (`go_test`) selects the first two, and on a pull request `go_guest` is set
   whenever `go_test` is ([The Go test jobs](#the-go-test-jobs)).
-- **`go-guest` (the nine real-guest load balancer tests, three shards of about 13 minutes) runs on
+- **`go-guest` (the nine real-guest load balancer tests, five shards of at most about 11 minutes) runs on
   every pull request that runs `go-test`**, and on a release pull request (a file under
   `docs/releases/`). It always runs in the merge queue, on `main`, in a full run and every night
   (20 times, [The nightly run](#the-nightly-run)). Running it on a pull request only for the files
@@ -171,7 +174,7 @@ change reports, and that run fails for a branch of `main`.
 
 - **The setting** (repository owner, not in this repository): the ruleset `release-lines` requires
   the check context `release-base-check` of GitHub Actions, next to `security-gate`, `test-gate`
-  and `docker-gate`. Until then the check reports and holds no merge.
+  and `docker-gate` (applied; read on 2026-12-07).
 - **`edited` is not added to the three gate workflows.** An edit of a title or of a body would
   start their whole runs again, and jobs skipped for an edit that changed no base would put a
   passing gate over a red one of the same head. `release-base-check` has no `if`: every edit
@@ -233,18 +236,46 @@ ancestors of `main`. A rule, a notice and a script keep that merge from being fo
   request of a forward merge shows none. It is not a check: it runs after `test-gate`, no job
   needs it, the script exits 0 whatever it finds, and the job may fail without failing the run.
   After a forward that was squashed the notice stays; one more forward merge repairs it.
-- **The script.** `.github/scripts/forward_merge.sh release/vX.Y <number>`, in a clean checkout
-  with Go and Helm. It makes the branch `forward/vX.Y-<number>` from `origin/main`, merges the
-  release branch with `--no-ff`, keeps `main`'s `release:` value in the BOM and merges the rest
-  of the BOM three ways, takes `main`'s goldens where they conflict and regenerates them
-  (`go test ./internal/platformlife -update`), and commits `chore(release): merge release/vX.Y
-  into main`. Then it checks that the merge commit lacks no commit of the release branch, that
-  `main`'s release value did not move, and that the previous BOMs equal those of the release
-  branch. It stops with a message on a real conflict (a pin both branches moved, or any other
-  file) and on a fragment a release already listed; after the resolution by hand and `git add`,
-  `--continue` goes on. `--pr` also pushes the branch and opens the draft pull request. It never
-  pushes to `main` and uses no force flag: the landing is the command it prints, a fast-forward
-  push of the reviewed merge commit after green checks, never the merge button, which squashes.
+- **The script.** `.github/scripts/forward_merge.sh release/vX.Y <number>`. Run `main`'s copy: start
+  in a clean checkout of `origin/main` (`git switch --detach origin/main`), with Go, Helm and the
+  Python of `.github/scripts/tests` (PyYAML). The copy the command starts is the one that runs, and a
+  release branch's copy can be older. It makes the branch `forward/vX.Y-<number>` from `origin/main`,
+  merges the release branch with `--no-ff`, keeps `main`'s `release:` value in the BOM and merges the
+  rest of the BOM three ways, takes `main`'s goldens where they conflict and regenerates them
+  (`go test ./internal/platformlife -update`), checks the fragments, and runs every test under
+  `.github/scripts/tests` on the merged tree: a test of one branch that a change of the other breaks
+  (the text merged, the meaning did not) stops before the commit. Then it commits
+  `chore(release): merge release/vX.Y into main` and checks that the merge commit lacks no commit of
+  the release branch, that `main`'s release value did not move, that the previous BOMs equal those of
+  the release branch, and that no message `main` would take (`git log --format=%B <merge>^1..<merge>`)
+  has a closing word before an issue number: GitHub would close the issue when the commit reaches
+  `main`.
+  - **Stops.** On a real conflict (a pin both branches moved, or any other file), a fragment a
+    release already listed, a failing test, and changes that are not staged or untracked files that
+    are not ignored: the tests read the work tree, so it must be what the commit takes. After the
+    resolution by hand and `git add`, `--continue` goes on. `--no-commit` stops before the commit
+    with the merged tree staged, also when Git reports no conflict, so that a resolution by hand goes
+    into the merge commit and never needs an amend.
+  - **A new attempt takes the next number.** A pushed branch is never rewritten: on a number whose
+    branch exists here or on `origin`, the script stops and names the next free number.
+  - **The pull request.** `--pr` also pushes the branch and opens the draft pull request. Its body
+    lists the files where the commit differs from Git's own merge and holds the output of
+    `git show --remerge-diff`; `--body=<file>` puts the text of a file first: say there what was
+    resolved by hand and why.
+  - **The review.** `forward_merge.sh release/vX.Y --check <merge commit>` runs the four checks alone
+    on an existing merge commit, against `origin/main` and `origin/release/vX.Y` as they are then
+    (it fetches; it changes nothing in the checkout). It reads the two as `refs/remotes/origin/...`
+    once, so a local branch or tag of the same name counts for nothing. It first checks the
+    direction, since the checks read the first parent as `main`: the commit has two parents, the
+    first is on `origin/main` and not on the release branch, the second is on the release branch.
+    The middle condition matters once a forward merge has landed: the tip of the release branch is
+    then on `main`, and a merge of `main` into the release branch would land as a fast-forward of
+    `main` with the release branch's `release:` value. The script itself runs the same checks after
+    its commit, and stops before the merge while `origin/main` has no commit of its own since the
+    cut.
+  - It never pushes to `main` and uses no force flag: the landing is the command it prints, a
+    fast-forward push of the reviewed merge commit after green checks, never the merge button, which
+    squashes.
 
 ### What still scans everything
 
@@ -283,17 +314,31 @@ about 41 minutes, 30 of them the nine real-guest load balancer tests):
 | Job | What it runs |
 |---|---|
 | `go-test` | `gofmt`, `govulncheck` (with the release toolchain), the unit tests (`go test ./...`), the Compose install test, the prepull policy module, and the integration tests of `test/integration` that start no guest, with `cmd/api` |
-| `go-guest (udp-stop-start)`, `go-guest (udp)`, `go-guest (other)` | the nine real-guest load balancer tests (build tags `integration && guest`), each shard on its own runner, with the four guest images (below) |
+| `go-guest (udp-stop-start)`, `go-guest (udp-a)`, `go-guest (udp-b)`, `go-guest (other-a)`, `go-guest (other-b)` | the nine real-guest load balancer tests (build tags `integration && guest`), each shard on its own runner, with the four guest images (below) |
 | `go-platform` | the integration tests of `internal/platform/project` (one PostgreSQL per test, the function tests under `-race`) and the one of `internal/platform/admin` |
 
 - **Every guest test runs in exactly one shard, by construction.** The shards are `-run` / `-skip`
-  pairs over the names that start with `TestLB`: a name with `UDPStopStart`; a name with `UDP`
-  and without `UDPStopStart`; a name without `UDP`. A new guest test lands in one of them
-  whatever its name. `.github/scripts/tests/test_go_test_split.py` (job `installer`) fails when a
+  pairs over the names that start with `TestLB`:
+
+  | Shard | `-run` | `-skip` | Tests (seconds on 2026-12-07) |
+  |---|---|---|---|
+  | `udp-stop-start` | `^TestLB.*UDPStopStart` | | `TestLBApplianceUDPStopStart` (492) |
+  | `udp-a` | `^TestLBApplianceUDP$` | | `TestLBApplianceUDP` (285) |
+  | `udp-b` | `^TestLB.*UDP` | `UDPStopStart\|^TestLBApplianceUDP$` | `TestLBApplianceUDPChanges` (269), `TestLBApplianceUDPClientBeforeListener` (125) |
+  | `other-a` | `^TestLBApplianceServesWhatIsRecorded$` | | `TestLBApplianceServesWhatIsRecorded` (301) |
+  | `other-b` | `^TestLB` | `UDP\|^TestLBApplianceServesWhatIsRecorded$` | `TestLBFirstApplianceServesAlone` (145), `TestLBApplianceTLS` (138), `TestLBPairConfigsPassTheirChecks` (25), `TestLBSingleApplianceInstalls` (21) |
+
+  A shard of one test names it anchored at both ends, and the shard of the rest skips it by the
+  same anchored name, so a new guest test lands in exactly one shard whatever its name: one with
+  `UDP` in `udp-b` (or `udp-stop-start`), any other in `other-b`. Until 2026-12-10 there were
+  three shards (`udp`, `other`, `udp-stop-start`) and the round waited for `udp`, about 12.5
+  minutes; with five it waits for `udp-stop-start`, about 10.
+  `.github/scripts/tests/test_go_test_split.py` (job `installer`) fails when a
   file with the `guest` tag holds a test whose name does not start with `TestLB` (no shard would
-  run it), when a guest test matches no shard or two, and when the list `expect` of a shard is
-  not exactly the guest tests it runs. The plain `TestLBCertificateRoutes` also matches the
-  pattern of `other` and runs there as well as in `go-test`.
+  run it), when a guest test or a name that does not exist yet matches no shard or two, and when
+  the list `expect` of a shard is not exactly the guest tests it runs. The plain
+  `TestLBCertificateRoutes` also matches the pattern of `other-b` and runs there as well as in
+  `go-test`.
 - **A shard cannot turn green with nothing tested.** Each shard passes its `expect` list to the
   report script, which fails unless every test on it passed with no subtest skipped: a pattern
   that matches nothing, a test that skips, or a test whose subtests skip (the UDP tests skip
@@ -321,41 +366,92 @@ about 41 minutes, 30 of them the nine real-guest load balancer tests):
   (`-tags=integration,guest`); `go test -tags=integration ./test/integration/...` leaves the
   guest tests out.
 
+### The sign-in drill
+
+The job `sso-drill` of `test.yml` runs `test/sso-drill/run.sh`: the product's sign-in flows against a real Keycloak,
+in about 6 minutes. It starts the Compose install itself (`deploy/compose/compose.yaml`, so the Keycloak and realm job
+pins, the realm files, the seed and the API's settings are the product's), with the changes of
+`test/sso-drill/compose.yaml`: Keycloak on `http://localhost:18082` trusting a throwaway CA, the API built from the
+tree, a fake DNS server, and fake identity providers (`fake_idp.py`). The fake answers on Google's host names inside the
+drill's network, so Keycloak's own Google provider runs unchanged; it also plays an organization's own OIDC issuer on
+http and a private address, which the API accepts only because the drill sets the development switch
+`PROXCLOUD_SSO_ALLOW_INTERNAL_IDP`. `drill.py` then adds two providers of kind Google by hand, as an operator does,
+starts the API (whose reconcile pins them) and signs in with a scripted browser as the console does (client
+`proxcloud-ui`, PKCE, `kc_idp_hint`).
+
+| Scenario | Checked |
+|---|---|
+| A new person with Google | every answer of Keycloak is a redirect, never a page; the account is proven and holds one link; the API counts the address as proven |
+| An invited address | it sees its invitation and accepts it |
+| A second provider with the same address | a re-authentication page and no link; after signing in with the linked provider, the same `sub` with both links |
+| Another id of the same provider with the address | asked to re-authenticate, that provider is not offered; an identity the account does not hold links nothing and makes no account |
+| No address; Google with `email_verified` false | an error page, no loop, no account |
+| A password account whose address was never proven | Google does not enter it without the password; its holder links Google and the account stays unproven in Keycloak and the API, sees no invitation and cannot accept one |
+| The address stays fixed | a later sign-in with another address, the account REST API, `kc_action=UPDATE_EMAIL` and `UPDATE_PROFILE` change nothing; a link made in the account console changes neither the address nor the proven flag (Keycloak 26.8 still allows that link, see the sign-in providers page) |
+| OTP | asked after a Google sign-in, a wrong code refused; an account without OTP is not asked |
+| An organization that enforces its own provider | Google with an address of its domain is refused (`sso_required`) and the reconcile removes that account; a squatted address and the organization's first sign-in: no link by mail, only the squatter's password would link; the realm has no mail server |
+| Verify email | a provider that does not prove the address (GitHub) is turned off while Verify email is on; Google stays on |
+| The realm job | run again, it keeps a hand-made flow and the hand-added providers; killed while it changes a flow in use (it points the providers at Keycloak's stock flow for a moment), the job run again without its import cache makes the flow again and the API's reconcile puts the product's flow back |
+| Races, 50 times each | two tabs with one new identity, two providers with one new address: one account and one link each time. Each loop opens both legs at the same instant and counts the loops in which both reached the account's creation; the check fails if none did, and the outcome checks are first shown to catch an account without its link and an account with two links |
+
+- **When it runs.** On a pull request for the files of the sign-in row of [What runs when](#what-runs-when): a
+  change of the Keycloak pin always runs it (a Keycloak release can change what its first-login flow does), and `test_ci_changes.py` fails when a file that sets a Keycloak or realm job version is not
+  in that row. It finds the version in three forms: an image reference (`keycloak/keycloak:26…`,
+  `keycloak-config-cli:6…`), the installer's `keycloak: "26…"`, and a `tag:` with a version under a `keycloakx:` key
+  (`keycloakx.image.tag`). Also on every push to `main` and to a release line, in the merge queue and every night.
+- **Not in it.** The portal's own sign-in page (the drill sends the console's request itself), real Google, Microsoft
+  and GitHub (their hosts are not faked; the pins of those kinds have unit tests), the chart and installer paths (the
+  same realm file, kept equal by `deploy/tests/test_compose_production.py`).
+- **Locally**: `bash test/sso-drill/run.sh` (Docker with Compose, Go, openssl, python3; ports 18082, 18090 and 18443
+  of `127.0.0.1`). `DRILL_KEEP=1` leaves the stack up (project `proxcloud-sso-drill`), `DRILL_API_BIN` takes a built
+  API instead of building one.
+
 ### The nightly run
 
 `test.yml` runs every night on `main` (`schedule`, 19:41 UTC). GitHub may start a scheduled run
 late under load, or skip it: the first slot, 2026-12-03 19:41 UTC, never started, and the tag of
 v0.14.0-rc.1 waited for it. The same run can be started by hand
 ([Starting the nightly run by hand](#starting-the-nightly-run-by-hand)). It runs every job, as a
-push to `main` does, and `go-guest` runs each test of its three shards 20 times in one `go test`
-(`-count=20`): about 140 runs of every guest test a week. That loop adds a sized loop to what the
-guest tests on every pull request round do by chance (the stop/start race of v0.11.1 failed one
-run in 20). Its limits are its own: 320 minutes for the tests and 330 for the job (GitHub stops a
-job at 6 hours); the longest shard takes about 3.5 to 4 hours today.
-A nightly shard that no longer fits fails, and is split like a daytime one, never shortened.
+push to `main` does, and `go-guest` runs every test of its shards 20 times: each shard on four
+runners (the matrix value `rep`, jobs named `go-guest (<shard> <rep>/4)`), each runner running
+every test of the shard 5 times in one `go test` (`-count=5`). That is about 140 runs of every
+guest test a week. That loop adds a sized loop to what the guest tests on every pull request
+round do by chance (the stop/start race of v0.11.1 failed one run in 20). Until 2026-12 one
+runner per shard ran `-count=20`, and the run took about 4 hours (on 2026-12-10: 235 minutes for
+`other`, 228 for `udp`, 175 for `udp-stop-start`); a replica takes about a quarter of a shard's
+loop, and the run about 80 minutes. Its limits are its own: 90 minutes for the tests and 100 for
+a replica's job. At most 10 replicas run at once (`max-parallel`), so that a night leaves half of
+the organisation's 20 concurrent jobs to pull requests.
+A nightly replica that no longer fits fails, and its shard is split like a daytime one, never
+shortened.
 
-- **A red night opens one issue.** When `test-gate` of a nightly run is not green, the job
-  `nightly-issue` (the only job of `test.yml` with a write token, `issues: write`, no checkout)
-  opens the issue `test: the nightly run of main fails` with the run's link and id, or comments
-  on it while it is open. A person closes it when the nights are green again. A run started by
-  hand on another branch opens no issue.
-- **A red night refuses the next tag until a triage verdict.** `release_policy.py nightly`, a step
-  of the job `bom-verify` of `docker.yml` (which every image build and the GitHub Release wait
-  for) and of the job `publish` of `helm.yml` (before the registry login), judges the completed
-  nightly runs of `test.yml` on `main` since the newest scheduled one: the newest completed
-  scheduled run and every completed run started by hand (`workflow_dispatch`) created at or after
-  it, or every run started by hand while no scheduled run has completed. A run started by hand on
-  another branch never counts. The tag goes on when that set is not empty and every run in it is
-  green on its first attempt or named by a triage verdict: a comment, on the issue or on the pull
-  request of the fix, by an owner, member or collaborator of the repository (not a bot), with a
-  line that starts `triage-verdict: <run id> ` followed by what it was and why the tag may go on.
-  Without one for each red run the step fails and nothing is published; with no completed nightly
-  run yet, it fails too, and with more runs by hand to judge than one page of the API (100) it
-  fails and asks for a look by hand.
-- **Only a newer scheduled run clears a red run.** A red run leaves the set when a newer
-  scheduled run completes; until then it needs its verdict. A run started by hand never clears a
-  red one, green or not: it only adds a run that must be green or triaged. Starting runs by hand
-  until one is green is a rerun by another name.
+- **The evidence is the same 20 runs.** Every replica is a job of the matrix `go-guest`, and
+  `test-gate` judges the matrix as one result: it is green only when every replica of every
+  shard is, each with every test on its `expect` list passing all 5 times. A run green on its
+  first attempt (what `release_policy.py nightly` reads) therefore still stands for 20 passes of
+  every guest test on one commit. `test_go_test_split.py` fails when the replicas times `COUNT`
+  is not 20, or when a shard of the matrix has no `expect` list.
+
+- **A red night opens one issue.** When `test-gate` of a nightly run of `main` or of a release
+  branch is not green, the job `nightly-issue` (the only job of `test.yml` with a write token,
+  `issues: write`, no checkout) opens the issue `test: the nightly run of <branch> fails` with the
+  run's link and id, or comments on it while it is open. A person closes it when the nights are
+  green again. A run started by hand on any other branch opens no issue.
+- **A tag needs a nightly run of its release branch at the tagged commit.**
+  `release_policy.py nightly`, a step of the job `bom-verify` of `docker.yml` (which every image
+  build and the GitHub Release wait for) and of the job `publish` of `helm.yml` (before the
+  registry login), judges the completed runs of `test.yml` started by hand (`workflow_dispatch`)
+  on the release branch of the tag (`release/vX.Y` for `vX.Y.Z` and `vX.Y.Z-rc.N`) whose head was
+  the tagged commit. The scheduled run of `main`, a run of another branch and a run of another
+  commit never count. The tag goes on when that set is not empty and every run in it is green on
+  its first attempt or named by a triage verdict: a comment, on the issue or on the pull request
+  of the fix, by an owner, member or collaborator of the repository (not a bot), with a line that
+  starts `triage-verdict: <run id> ` followed by what it was and why the tag may go on. Without
+  one for each red run the step fails and nothing is published; with no such run, it fails too,
+  and with more runs to judge than one page of the API (100) it fails and asks for a look by hand.
+- **Nothing clears a red run but its verdict.** A second run started by hand at the same commit,
+  green or not, only adds a run that must be green or triaged. Starting runs by hand until one is
+  green is a rerun by another name.
 - **A rerun is not a verdict.** A nightly run made green by re-running its jobs (attempt 2 or
   later) still needs a verdict. A failed test is a finding, never a rerun: the triage names the
   cause with evidence (a product defect whose fix is in the tagged commit, a test defect with its
@@ -363,21 +459,22 @@ A nightly shard that no longer fits fails, and is split like a daytime one, neve
 
 #### Starting the nightly run by hand
 
-When a scheduled slot was skipped or is late, or the newest nightly run is older than a change it
-should have looped before a tag, a maintainer starts the same run on `main` (a red run before it
-still needs its verdict: a run started by hand never clears a red one):
+Before every tag, candidate, final or patch, the release chain starts the same run on the release
+branch while the commit to be tagged is its head, and nothing merges into the branch before the
+run has started (step 4 of [the release procedure](#the-release-procedure-on-a-release-branch)):
 
 ```sh
-gh workflow run test.yml --ref main
-gh run list --workflow test.yml --event workflow_dispatch --branch main --limit 1   # its id and state
+gh workflow run test.yml --ref release/vX.Y
+gh run list --workflow test.yml --event workflow_dispatch --branch release/vX.Y --limit 1   # its id, state and commit
 ```
 
-It takes no inputs and runs exactly as the scheduled run: every job, `go-guest` 20 times with
-the limits of 320 and 330 minutes, and `nightly-issue` when it is red. Once it has completed it
-is judged for every tag until the next scheduled run completes; a red one needs a triage verdict
-that names its id, and a later green run by hand does not replace that verdict. A run still in
-progress does not count. Started on another branch (`--ref <branch>`), it runs the same loop for
-that branch, opens no issue and does not count for a tag.
+It takes no inputs and runs exactly as the scheduled run: every job, `go-guest` 20 times (4
+replicas of `-count=5`) with the limits of 90 and 100 minutes, and `nightly-issue` when it is red. A red one needs a triage
+verdict that names its id, and a later green run does not replace that verdict. A run still in
+progress does not count. Started on `main`, it stands in for a skipped or late scheduled slot and
+opens the issue of `main` when red; it does not count for a tag. Started on any other branch
+(`--ref <branch>`), it runs the same loop for that branch, opens no issue and does not count for a
+tag.
 
 ### The guest images of the load balancer tests
 
@@ -401,7 +498,7 @@ so that no test installs from a distribution mirror while it runs:
   "What the appliance test images hold" prints the versions in every run.
 - **The cache is not a promise.** GitHub keeps 10 GB of cache per repository and
   evicts the least recently used entries first. Only a push to `main` writes these
-  four entries (from the shard `other` of `go-guest`), and every run of every pull request
+  four entries (from the shard `other-b` of `go-guest`), and every run of every pull request
   reads them, which keeps them in use. A run that finds no layer installs from the mirror (about 70 seconds for the
   two appliance images, 12 from the cache): after an eviction, in the first days of a week until
   `main` moves, and in a pull request that changes the Dockerfiles. On 2026-11-26, a
@@ -493,9 +590,16 @@ cache. The two guest images of the load balancer tests (above) follow the same r
 
 ## The merge flow
 
-A pull request is merged by GitHub, not by a person or an agent: a reviewer arms the merge, and
-GitHub's merge queue lands it once every required check is green on the tree that would become
-`main`.
+**Intended:** a pull request is merged by GitHub, not by a person or an agent: a reviewer arms
+the merge, and GitHub's merge queue lands it once every required check is green on the tree that
+would become `main`. The rules below describe that flow.
+
+**Current (read on 2026-12-07):** the merge queue is not on, and the ruleset on `main` requires
+`security-gate` alone ([Intended controls and the current
+settings](#intended-controls-and-the-current-settings)). Until the queue and the three required
+checks are applied, a reviewer who is not the author merges with a squash, after its review and
+once `security-gate`, `test-gate` and `docker-gate` are all green on the reviewed head; nobody
+merges with `--admin`.
 
 - **The reviewer arms the merge after its review**, at the head it reviewed:
   `gh pr merge <number> --auto --squash --match-head-commit <reviewed sha>`. On a branch that
@@ -541,9 +645,9 @@ GitHub's merge queue lands it once every required check is green on the tree tha
   `refs/heads/main`) and writes no pull
   request comment (`pull_request` only). `test_ci_gates.py` reads those conditions.
 - **No merging step waits for `main`'s run any more.** `main`'s head is a tree the queue tested
-  before it landed. The tag step still waits for `main`'s own runs of `test.yml`, `docker.yml`
-  and `security-scan.yml` on the release commit, and for a green or triaged nightly run
-  ([The nightly run](#the-nightly-run)).
+  before it landed. The tag step still waits for the release branch's own push runs of
+  `test.yml`, `docker.yml` and `security-scan.yml` on the release commit, and for a green or
+  triaged nightly run of the release branch at that commit ([The nightly run](#the-nightly-run)).
 - **The settings** (repository owner, not in this repository): the ruleset on `main` requires
   `security-gate`, `test-gate` and `docker-gate`, and the merge queue with squash merges, only
   non-failing pull requests merged (`ALLGREEN`), one entry built at a time, at least one entry per
@@ -581,10 +685,10 @@ images use the raw tag and Docker tags cannot contain `+`.
 
 Managed charts use their own metadata versions and reject a mismatching tag.
 `database-cluster` `0.5.2` (no disruption budget for a database of one instance),
-`proxmox-kamaji-cluster` `0.1.19` for new tenant clusters (the load balancer controller, which watches from this version) and `0.1.16` for the
-platform cluster (the node deletion timeout of the control plane's and the node groups' machines) and
-`proxcloud-platform` `0.1.4` (deleting the MachineDeployment of a removed node group), all published from their own tags
-and pinned by digest in the platform BOM, need separate
+`proxmox-kamaji-cluster` `0.1.20` for new tenant clusters and the sandbox cluster (where Cilium's operator and MetalLB's
+controller may run) and `0.1.19` for the platform cluster (the load balancer controller's watch),
+`proxcloud-platform` `0.1.4` (deleting the MachineDeployment of a removed node group) and `proxcloud-sandbox` `0.2.2`,
+all published from their own tags and pinned by digest in the platform BOM, need separate
 publication checks/tags; the app tag does not publish them or move existing
 provider pins or managed data. A published chart version is never replaced
 (`.github/scripts/publish_chart.sh`): when the version exists, the job compares the
@@ -594,6 +698,15 @@ job run again), other content fails the job. A read of the registry that does no
 pushes nothing: GHCR moves a tag on push, so a push after a misread would replace the
 version. See the
 [chart overview](../deploy/charts/README.md).
+
+Two chart versions are published and not pinned yet (2026-12-10): `proxcloud-sandbox` `0.2.4` (the runtime whose
+`sandbox-init` kills a command at its exec timeout; tag `proxcloud-sandbox-v0.2.4` on `main` `0b7d1b2c`, `helm` run
+48527572734, digest `sha256:66e36fa6968c77a0be743b3b09a9674f3656417581434f2066945ee819d71f4b`) and
+`proxmox-kamaji-cluster` `0.1.21` (the Gateway API schema carriers synced with server-side apply, #824; tag
+`proxmox-kamaji-cluster-v0.1.21` on `main` `58ec323d`, `helm` run 48527573136, digest
+`sha256:0ff5d7e9efc2b84b5949d84397d2f8f75d5724ba561279532e3b7c77d550ebac`). Both runs succeeded on their first
+attempt. The platform BOM of `main` pins them in one pull request after the forward merge of `release/v0.14`, with
+the digests above and the sandbox chart's `upgradeFrom`, before `v0.15.0` is cut.
 
 `make image` / `make push` build/push **only the API**. `make deploy` sets only
 `api.image.tag`; it does not roll matching frontend/sandbox images automatically.
@@ -987,6 +1100,124 @@ Not verified:
 - Whether a pinned version is still the wanted one. The check proves a pin is
   still served, not that it is current.
 
+## The release procedure on a release branch
+
+From `v0.14` on, every app tag of a minor (`vX.Y.0-rc.N`, `vX.Y.0`, `vX.Y.1`, ...) is on its release
+branch `release/vX.Y`, and `main` holds the next minor at `X.(Y+1).0-dev`. The release branch is the
+only source of app tags: `release_policy.py line` (the first step of the tag gate in `docker.yml` and
+`helm.yml`) refuses a `v*` tag whose commit is not on `origin/release/vX.Y` of its version, or whose
+BOM `release:` is not the tag's version, and nothing is built or published. The tags `v0.14.0` and
+older were cut from `main`; the sections below that say "cut from `main`" are their record. The
+contributors' side (where a fix goes, who merges into a release branch): [CONTRIBUTING.md](../CONTRIBUTING.md#release-branches).
+The steps below are the release chain: the owner runs them or names who does.
+
+### The first release of a minor: the cut
+
+A minor's release branch is cut at the release pull request of its first candidate `vX.Y.0-rc.1`,
+from a commit of `main` whose push runs are green. The cut is the feature freeze of `X.Y`; `main` is
+never frozen. (`release/v0.14` was the one exception: it was cut at the tag `v0.14.0`, which had
+been made from `main`.)
+
+1. **The older branch is in `main`.** `git log origin/main..origin/release/vA.B` prints nothing for
+   the newest older branch; if not, [forward merge](#older-release-branches-and-the-forward-merge)
+   first. A cut that lacks one of its commits turns the push run of `test.yml` of the new branch red
+   (`release_policy.py older`, job `base-check`), and every tag of the new minor is refused until the
+   older branch is merged into it.
+2. **The cut.** The branch is made at the chosen commit of `main`:
+   `git push origin <commit>:refs/heads/release/vX.Y`. Its first push runs build and scan every image
+   (`dev-<short-sha>`) and run every test.
+3. **`main` moves on.** In the same hour, one small pull request into `main` sets its BOM to
+   `X.(Y+1).0-dev` (the release line and the regenerated goldens). Until `main` has a commit of its
+   own, `forward_merge.sh` stops ("main has no commit of its own since the cut").
+4. **The release pull request of `vX.Y.0-rc.1`** is the first pull request into the new branch; then
+   [before every tag](#before-every-tag-candidate-final-or-patch).
+
+The older branch ends when the final `vX.Y.0` is tagged; between the cut and that final it takes only
+an emergency fix the owner names, and that fix is merged forward into the new branch and into `main`.
+
+### A patch, a later candidate or the final
+
+No cut: the branch exists and its BOM says `X.Y.Z-dev` (set by the pull request after the previous
+tag). A patch `vX.Y.Z` (`Z` from 1) is cut with a candidate (`v0.14.1`) or without one (`v0.14.2`);
+the owner decides which. When there is a candidate (always for a minor's final `vX.Y.0`, and for
+a patch when the owner chose one), the final is cut only from an unchanged candidate: the branch
+since the candidate's tag holds nothing but the pull request after that tag, else a new candidate
+is cut. A patch without a candidate goes straight to its release pull request.
+
+### Before every tag: candidate, final or patch
+
+1. **Forward merge** until `git log origin/main..origin/release/vX.Y` prints nothing, so that the
+   release pull request does not list a fix twice ([Change log fragments](#change-log-fragments)).
+   For a tag of this branch this is the procedure, not a gate: `release_policy.py line` asks only
+   about older branches, and `forward-notice` only reports. The one exception to "before every
+   release pull request": when `main` is red or the forward conflicts, the patch may still go out
+   and the release report says so; the next minor cannot be tagged until the merge lands.
+2. **The release pull request into `release/vX.Y`**: a candidate as in [Release
+   candidates](#release-candidates); a final or a patch joins the fragments
+   ([The release step](#the-release-step)), moves the stable pins and writes
+   `docs/releases/vX.Y.Z.md` ([Release notes](#release-notes)). Its head gets the `--release` run of
+   `bom-verify.yml`. An independent reviewer reviews it and someone other than its author merges it,
+   with `security-gate`, `test-gate`, `docker-gate` and `release-base-check` green against the
+   branch: the release commit `C`.
+3. **The push runs of `C`** on the branch (`test.yml`, `docker.yml`, `security-scan.yml`) are green:
+   `gh run list --branch release/vX.Y --commit C`.
+4. **The 20-times run.** `gh workflow run test.yml --ref release/vX.Y` while `C` is the branch's head;
+   nothing merges into the branch before it has started. It must be green on its first attempt or
+   named by a triage verdict ([The nightly run](#the-nightly-run)); the tag's runs refuse otherwise.
+5. **The lab round** on CI's `dev-<short-sha>` images of `C`, or on the candidate's published images:
+   its scope is the owner's ([release readiness](release-readiness.md#minimum-gate-for-a-release)).
+   The tag is pushed only if it passes.
+6. **The tag gate, before the tag**, from a full checkout of `C` (`git switch --detach C`, with
+   `origin/release/vX.Y` and the older branches fetched), as the tag's runs will run it:
+
+   ```sh
+   export GITHUB_REF_NAME=vX.Y.Z   # or vX.Y.Z-rc.N
+   python3 .github/scripts/release_policy.py         # the flags: --latest, or --prerelease --latest=false
+   python3 .github/scripts/release_policy.py line
+   python3 .github/scripts/bom_verify.py --release
+   for bom in deploy/platform/previous/*.yaml; do python3 .github/scripts/bom_verify.py --release --bom "$bom"; done
+   GITHUB_REPOSITORY=mutex-solutions/proxcloud GH_TOKEN="$(gh auth token)" python3 .github/scripts/release_policy.py nightly
+   ```
+
+7. **The tag**: `git tag vX.Y.Z C && git push origin vX.Y.Z`. The tag's runs gate again, then publish
+   the five images, the app chart and the GitHub Release; read the `docker` and `helm` runs and the
+   Release before telling anyone to install. A tag is never moved or deleted.
+8. **After the tag**, one pull request into the branch keeps the tag's BOM under `previous/` and sets
+   the next `-dev` ([Previous BOMs](#previous-boms)); then a forward merge brings the tag, its notes
+   and that change to `main`.
+
+### The forward merge in short
+
+The details and the checks: [Older release branches and the forward
+merge](#older-release-branches-and-the-forward-merge). When: the same day a fix lands on the branch,
+before every release pull request (except when `main` is red or the forward conflicts: step 1
+above), and after the pull request that follows each tag. Run `main`'s copy
+of `.github/scripts/forward_merge.sh`, from a clean checkout of `origin/main`:
+
+| Command | What it does |
+|---|---|
+| `forward_merge.sh release/vX.Y <number>` | Makes `forward/vX.Y-<number>` from `origin/main`, merges the branch, runs the tests and commits; stops on a real conflict, a fragment a release already lists, a failing test or a loose file. `<number>` names the attempt: a used one stops with the next free number |
+| `... <number> --no-commit` | Stops before the commit with the merged tree staged, also when Git reports no conflict |
+| `... <number> --continue` | Goes on after a stop, once the resolution is staged with `git add` |
+| `... <number> --pr [--body=<file>]` | Also pushes the branch and opens the draft pull request into `main`; the file's text opens its body (what was resolved by hand and why) |
+| `forward_merge.sh release/vX.Y --check <merge commit>` | Runs the checks alone on an existing merge commit (direction, no commit of the branch lacking, `main`'s release value kept, previous BOMs equal, no closing word): for a review |
+
+The merge lands as a fast-forward push of the reviewed merge commit to `main`, after green checks on
+its draft pull request and an independent review of `git show --remerge-diff`, never by the merge
+button, which squashes. The script prints that command and never pushes to `main` itself.
+
+### Intended controls and the current settings
+
+The repository settings are the owner's and are not in this repository. Read on 2026-12-07:
+
+| Control | Intended | Current setting |
+|---|---|---|
+| Merges into `main` | `security-gate`, `test-gate` and `docker-gate` required, through the merge queue ([The merge flow](#the-merge-flow)) | Ruleset `require-security-gate` requires `security-gate` alone; `protect-main` refuses deletion and force pushes; no merge queue |
+| Merges into `release/**` | The four checks required, squash only | Ruleset `release-lines` requires `security-gate`, `test-gate`, `docker-gate` and `release-base-check`, and refuses deletion and force pushes. The repository allows squash merges only |
+| Release tags (`v*` and the four chart prefixes) | Never moved or deleted | Ruleset `release-tags` refuses updates and deletion |
+| Who may create `release/**` and push a release tag | Restricted to named people: an open owner decision, to be taken before `release/v0.15` is cut | No rule restricts it yet; the guards meanwhile are the tag gate above and that a tag never moves |
+| The forward merge | A real merge commit on `main`, by a fast-forward push after green checks and a review | The push meets the rules of `main` above like any other; that the commit was reviewed and green is the procedure's, no setting checks it |
+
 ## Release candidates
 
 A candidate `vX.Y.Z-rc.N` is a prerelease for a lab, not the stable release. Its first
@@ -1007,8 +1238,8 @@ The tag publishes the five images as `vX.Y.Z-rc.N` and the app chart as `X.Y.Z-r
 creates the GitHub Release with `--prerelease --latest=false`
 (`GITHUB_REF_NAME=vX.Y.Z-rc.N python3 .github/scripts/release_policy.py` prints the flags).
 
-After the tag, the pull request that sets the BOM on `main` back to `-dev` keeps the
-candidate's BOM as a previous BOM, exactly as after a release
+After the tag, the pull request that sets the BOM of the release branch back to `-dev` (up to
+`v0.14.0`: of `main`) keeps the candidate's BOM as a previous BOM, exactly as after a release
 ([Previous BOMs](#previous-boms), with `X.Y.Z-rc.N` as the name). A platform that a lab
 moved to the candidate's BOM is applied by later builds only while they carry that file;
 from it to the BOM of the release is one more upgrade run. `Previous` takes any name
@@ -1707,8 +1938,8 @@ refuses every apply on the platforms that release installed
 than the one before it, so this holds for a patch release that changes no pin
 too.
 
-After each release tag `vX.Y.Z` (and each candidate tag, [Release candidates](#release-candidates)), in the pull request that sets the BOM on `main`
-back to `-dev`:
+After each release tag `vX.Y.Z` (and each candidate tag, [Release candidates](#release-candidates)), in the pull request that sets the BOM of
+the release branch back to `-dev` (up to `v0.14.0`: of `main`; `main` gets the file by the forward merge):
 
 1. Copy the BOM of the tag, byte for byte:
    `git show vX.Y.Z:deploy/platform/platform-bom.yaml > deploy/platform/previous/X.Y.Z.yaml`.
@@ -3389,7 +3620,7 @@ review checks it, as before.
 ### The release step
 
 In the release pull request of a final, before the release notes, from a checkout of
-`main` (the order below reads the Git history):
+the release branch `release/vX.Y` (the order below reads the Git history):
 
 ```sh
 python3 .github/scripts/assemble_changelog.py join X.Y.Z YYYY-MM-DD
@@ -3420,7 +3651,7 @@ A candidate keeps the fragments: its release pull request adds the short
 `## [X.Y.Z-rc.N]` section ([Release candidates](#release-candidates)) and writes it,
 and `docs/releases/vX.Y.Z-rc.N.md`, from the fragments. To read them as the final will
 show them, run the join on a scratch copy in a folder of its own:
-`d=$(mktemp -d) && git worktree add --detach "$d/cl" origin/main`, then
+`d=$(mktemp -d) && git worktree add --detach "$d/cl" origin/release/vX.Y`, then
 `python3 "$d/cl/.github/scripts/assemble_changelog.py" join 9.9.9 2099-01-01` and read
 `"$d/cl/CHANGELOG.md"`; remove the worktree after (`git worktree remove --force "$d/cl"`).
 
@@ -3625,8 +3856,9 @@ The workflows currently **do not** provide a single atomic release gate:
   pushes run no tests and not `security-scan.yml`; the checks they run are the
   platform BOM gate above and [the nightly gate](#the-nightly-run), before the
   image builds and the chart, and the image scan of `docker.yml`, before each
-  push. Choose an exact commit whose tests and security gate completed
-  successfully on `main`.
+  push. Choose an exact commit of the release branch whose push runs of the tests
+  and the security gate completed successfully there
+  ([The release procedure on a release branch](#the-release-procedure-on-a-release-branch)).
 - GitHub Release creation waits for all five image builds, but not for the
   separate Helm publication workflow (which runs the platform BOM gate itself). Verify both before telling users to install.
 - The Release job validates the tag from the environment with the stdlib

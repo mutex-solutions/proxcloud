@@ -13,4 +13,7 @@ type: application
 # 0.2.0: the function objects, behind functions.enabled (off: the render of 0.1.0 but for the proxy image).
 # 0.2.1: sandbox-proxy drains when it stops (preStop, DRAIN_TIMEOUT, grace period; templates/proxy.yaml).
 # 0.2.2: the proxy image only (values.yaml images.proxy): a request is held while a function's only instance restarts.
-version: 0.2.2
+# 0.2.3: mode shared lets the portal's identity list the pods of the release namespace (templates/identities.yaml), which
+# image adoption reads; the render of mode separate is that of 0.2.2.
+# 0.2.4: the runtime image only (values.yaml images.runtime): sandbox-init kills a command at its exec timeout (#674).
+version: 0.2.4

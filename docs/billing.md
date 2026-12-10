@@ -4,6 +4,9 @@ A deep guide to ProxCloud billing — the metering, rating, invoicing, payment, 
 dunning engine that turns Proxmox VE and object-storage usage into money owed and money
 collected. Audience: contributors working anywhere in the billing code.
 
+For a shorter operator guide to idle resources, failed starts and reconciliation, see
+[Billing accuracy](billing-accuracy.md).
+
 Everything here is grounded in the Go source. Money is **never** a float; all
 arithmetic is exact decimal.
 

@@ -247,17 +247,17 @@ var clientManagedTools = []toolDef{
 	listOf("list_kubernetes_clusters", "List the project's managed Kubernetes clusters with their status (refreshed on read).", "KUBERNETES_CLUSTER"),
 	{
 		name:   "create_kubernetes_cluster",
-		desc:   "Create a managed Kubernetes cluster. The versions are on the Kubernetes service in list_project_services (kubernetesVersions), with, only when the provider sets them, the image variants per version (kubernetesImageVariants) and the flavors a node group may use (kubernetesFlavorIds); without that list a flavorId is any id of list_flavors. Its worker nodes are billed as servers; quota and GPU quota apply.",
+		desc:   "Create a managed Kubernetes cluster. The versions are on the Kubernetes service in list_project_services (kubernetesVersions), with, only when the provider sets them, the image variants per version (kubernetesImageVariants) and the flavors a node group may use (kubernetesFlavorIds); without that list a flavorId is any id of list_flavors. Its worker nodes are billed as servers; quota and GPU quota apply. The name is a display label for people: it need not be unique and no object is named after it. The cluster's externalId (pc-c-…) never changes and names its objects: its workers are the servers of list_servers whose name starts with that externalId.",
 		method: "POST",
 		path:   "/api/v1/project/{id}/cloud",
 		params: []param{
 			projectID,
 			serviceIDParam("Kubernetes"),
 			{name: "type", in: "body", fixed: "KUBERNETES_CLUSTER"},
-			dataParam("Cluster spec: {\"name\": string (required), \"version\": string, \"ha\": boolean, \"networkId\": string, \"allowedCidrs\": [string], \"nodeGroups\": [{\"name\": string, \"flavorId\": string, \"count\": integer, \"autoscale\": boolean, \"min\": integer, \"max\": integer, \"imageVariant\": string, \"rootVolumeGiB\": integer, \"labels\": {string: string}, \"taints\": [\"key=value:Effect\"]}] (required)}.", true),
+			dataParam("Cluster spec: {\"name\": string (required, a display label: trimmed, at most 64 characters, no control characters, need not be unique), \"version\": string, \"ha\": boolean, \"networkId\": string, \"allowedCidrs\": [string], \"nodeGroups\": [{\"name\": string, \"flavorId\": string, \"count\": integer, \"autoscale\": boolean, \"min\": integer, \"max\": integer, \"imageVariant\": string, \"rootVolumeGiB\": integer, \"labels\": {string: string}, \"taints\": [\"key=value:Effect\"]}] (required)}.", true),
 		},
 	},
-	action("get_kubeconfig", "Get a cluster's admin kubeconfig. It is a cluster-admin credential: it lands in this conversation, so handle it like a password.", "GET_KUBECONFIG",
+	action("get_kubeconfig", "Get a cluster's admin kubeconfig. Returns {data: {result: {kubeconfig}}}: like every action's answer, it sits under result in the data envelope. It is a cluster-admin credential: it lands in this conversation, so handle it like a password.", "GET_KUBECONFIG",
 		"Kubernetes cluster resource id."),
 	destructive(action("set_kubernetes_node_groups", "Replace a cluster's node groups (add, remove, resize). The list is the whole new set: a group left out is deleted with its nodes. Its workers are drained and deleted after the answer: until a worker's VM is gone it stays in list_servers and is billed.", "SET_NODE_GROUPS",
 		"Kubernetes cluster resource id.", dataParam("{\"nodeGroups\": [ ...same shape as create_kubernetes_cluster... ]}.", true))),
@@ -275,7 +275,7 @@ var clientManagedTools = []toolDef{
 			projectID,
 			serviceIDParam("database"),
 			{name: "type", in: "body", fixed: "DATABASE_CLUSTER"},
-			dataParam("Database spec: {\"name\": string (required), \"engine\": string (required), \"version\": string, \"replicas\": integer, \"cpu\": integer, \"memoryGiB\": integer, \"storageGiB\": integer, \"storageClass\": string, \"allowedCidrs\": [string]}.", true),
+			dataParam("Database spec: {\"name\": string (required, at most 64 characters), \"engine\": string (required), \"version\": string, \"replicas\": integer, \"cpu\": integer, \"memoryGiB\": integer, \"storageGiB\": integer, \"storageClass\": string, \"allowedCidrs\": [string]}.", true),
 		},
 	},
 	deleteOf("delete_database", "Delete a managed database. Irreversible: the instance and all data stored in it are destroyed. An id that is not a database is refused (409).", "DATABASE_CLUSTER",
@@ -373,9 +373,9 @@ var (
 
 // The public endpoint of a function, as create and update take it.
 var (
-	exposureParam        = param{name: "exposure", typ: "string", desc: "\"private\" (default) or \"public\". public also serves the function on the location's public address, from the internet, where the operator offers public endpoints to this project (else the request is refused); with auth \"token\" a caller must send the function's token, which is minted by POST /api/v1/project/{id}/functions/{fn}/token and never shown by any tool.", in: "body", enum: []string{"private", "public"}}
+	exposureParam        = param{name: "exposure", typ: "string", desc: "\"private\" (default) or \"public\". Public endpoints are not offered yet: \"public\" is refused with 400 (\"not offered\"), so leave this out or send \"private\".", in: "body", enum: []string{"private", "public"}}
 	authParam            = param{name: "auth", typ: "string", desc: "How callers of the public endpoint prove themselves: \"token\" (default: the header Proxcloud-Function-Token with the function's token; until one is minted every public request is refused) or \"none\" (anyone on the internet can call the function, and each call keeps it running at its owner's cost).", in: "body", enum: []string{"token", "none"}}
-	publicRateLimitParam = param{name: "publicRateLimit", typ: "object", desc: "{rps, burst}: lowers the location's rate limit of the public endpoint (usually 20 requests a second, a burst of 40); it cannot raise it.", in: "body"}
+	publicRateLimitParam = param{name: "publicRateLimit", typ: "object", desc: "{rps, burst}: the rate limit of a public endpoint. Public endpoints are not offered yet, so any value is refused with 400.", in: "body"}
 )
 
 // networkParam is a function's outbound rules, as create and update take them.
@@ -402,7 +402,7 @@ var clientFunctionTools = []toolDef{
 	},
 	{
 		name:   "create_function",
-		desc:   "Deploy a container image as a serverless function. It gets a stable internal HTTPS URL (https://<name>-<6 hex>.<the location's sandbox domain>), starts on the first request, scales out to maxInstances on load and to zero when idle, and is billed per minute only while instances run. The container must listen for HTTP on the port (also given to it as PORT). It returns at once with status DEPLOYING; poll get_function every few seconds until READY, or FAILED with lastError: a deployment whose instance does not become ready fails after about two minutes, and until then reason says what it is waiting for. The internal URL has no caller authentication and no rate limit: whoever reaches the platform network's proxy address and knows the host name can call the function, each call keeps it running, and its owner pays for that. exposure \"public\" also serves it on the location's public address, where the operator offers that to the project. A GPU, a build from a repository and a hostname of its own are not offered: a request that names one is refused, as is any argument this tool does not declare. A number is left out for its default: 0 is refused.",
+		desc:   "Deploy a container image as a serverless function. It gets a stable internal HTTPS URL (https://<name>-<6 hex>.<the location's sandbox domain>), starts on the first request, scales out to maxInstances on load and to zero when idle, and is billed per minute only while instances run. The container must listen for HTTP on the port (also given to it as PORT). It returns at once with status DEPLOYING; poll get_function every few seconds until READY, or FAILED with lastError: a deployment whose instance does not become ready fails after about two minutes, and until then reason says what it is waiting for. The internal URL has no caller authentication and no rate limit: whoever reaches the platform network's proxy address and knows the host name can call the function, each call keeps it running, and its owner pays for that. A public endpoint is not offered yet: exposure \"public\" or a publicRateLimit is refused with 400. A GPU, a build from a repository and a hostname of its own are not offered: a request that names one is refused, as is any argument this tool does not declare. A number is left out for its default: 0 is refused.",
 		method: "POST",
 		path:   "/api/v1/project/{id}/functions",
 		strict: true,

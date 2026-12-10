@@ -74,6 +74,34 @@ func TestDbaasSpecFromData(t *testing.T) {
 	}
 }
 
+// TestDisplayNameBounded: the name of a database and of a cluster is a label, trimmed, at most 64 characters and
+// without control characters, as a volume's (#661, #667).
+func TestDisplayNameBounded(t *testing.T) {
+	db := func(name string) (string, error) {
+		spec, err := dbaasSpecFromData("p1", map[string]any{"name": name, "engine": "postgresql", "version": "17",
+			"replicas": float64(1), "cpu": float64(1), "memoryGiB": float64(1), "storageGiB": float64(1)})
+		return spec.DisplayName, err
+	}
+	cluster := func(name string) (string, error) {
+		spec, err := kamajiSpecFromData("p1", map[string]any{"name": name, "version": "1.35.4",
+			"nodeGroups": []any{map[string]any{"name": "w", "flavorId": "f", "count": 1}}})
+		return spec.DisplayName, err
+	}
+	for kind, create := range map[string]func(string) (string, error){"database": db, "cluster": cluster} {
+		bound := "The " + kind + " name must be at most 64 characters, without control characters"
+		for bad, want := range map[string]string{"  ": "name is required", strings.Repeat("x", 65): bound, "a\nb": bound} {
+			if _, err := create(bad); err == nil || err.Error() != want {
+				t.Errorf("%s: name %q = %v; want %q", kind, bad, err, want)
+			}
+		}
+		for in, want := range map[string]string{"MCP-Test-DB Bad Name": "MCP-Test-DB Bad Name", " orders ": "orders", strings.Repeat("é", 64): strings.Repeat("é", 64)} {
+			if got, err := create(in); err != nil || got != want {
+				t.Errorf("%s: name %q = %q, %v; want %q", kind, in, got, err, want)
+			}
+		}
+	}
+}
+
 // A provider without a backup object store has no backups: the list is empty, and taking one is still refused.
 func TestDbaasListBackupsWithoutStore(t *testing.T) {
 	h, a, p, es, cr := readInvariantFixture(dbaas.EnginePostgreSQL, 1, false)

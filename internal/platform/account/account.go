@@ -12,6 +12,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/sso"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -21,6 +22,8 @@ type Handler struct {
 	audit *audit.Service
 	pat   *pgdoc.Store // client_api_keys collection — self-service API tokens (see account_apikeys.go)
 	jit   Provisioner  // nil when per-organization SSO is off
+	kc    *sso.KCAdmin // nil when the customer realm's service account is not configured
+	seen  *pgdoc.Store // accountSignInMethods: the provider links last seen per account
 }
 
 // Provisioner adds a person who signed in through an organization's IdP to that organization.
@@ -55,6 +58,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Get("/account/details", h.accountDetails)
 	r.Post("/account/name", h.updateName)
 	r.Get("/account/audit", h.accountAudit)
+	r.Get("/account/sign-in-methods", h.listSignInMethods)
 	// Self-service API tokens (PATs) — auth the client API + client MCP toolset without SSO.
 	r.Get("/user/api-keys", h.listAPIKeys)
 	r.Post("/user/api-keys", h.createAPIKey)
@@ -123,6 +127,11 @@ func (h *Handler) getCustomer(w http.ResponseWriter, r *http.Request) {
 		if err != nil || u == nil {
 			httpx.Err(w, http.StatusInternalServerError, 500, "user.create.failed")
 			return
+		}
+		if h.kc != nil {
+			// A link is attached during a sign-in, so its audit line is written at the next one; a failed
+			// read is retried by the account page.
+			_, _ = h.signInMethods(r.Context(), u)
 		}
 		h.provision(w, r, u)
 		return

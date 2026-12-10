@@ -9,7 +9,7 @@
 - No new container or relation.
 
 **Why**
-- v0.15.0 per-function egress: every function needs a policy of its own before the site-wide allow can go, and the
-  portal must keep working on clusters whose function role cannot write one yet.
+- Groundwork for egress rules per function, not offered in v0.15.0: every function needs a policy of its own before the
+  site-wide allow can go, and the portal must keep working on clusters whose function role cannot write one yet.
 
 **Diagrams updated:** none (c3-components.md rows only)

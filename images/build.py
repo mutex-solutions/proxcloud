@@ -5,16 +5,23 @@ point serves the pipeline (.github/workflows/vm-templates.yml) and the installer
     build.py build --os debian-13 --node pve1   base image -> Packer -> tags -> smoke test -> prune
     build.py base  --os debian-13 --node pve1   keep just a base template (a mgmt VM clones it), print its vmid
 
+An OS without a cloud image (a catalog entry with "iso") is installed from its release ISO instead of cloned:
+ISO -> Packer (packer/iso) -> tags -> smoke test -> prune.
+
 Reads PVE_URL, PVE_TOKEN_ID, PVE_TOKEN_SECRET; the rest comes from flags, see --help.
 """
 import argparse
 import datetime
+import ipaddress
 import json
 import os
 import re
+import secrets
+import shutil
 import ssl
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -34,7 +41,11 @@ DEFAULT_BUILD_DISK_GIB = 5
 # never smaller than its template, so 20 GiB is also the smallest root disk of a desktop server and what the quota
 # counts for it; it does not limit the flavor (the catalog has no minimum-memory field, and a create with a
 # 10 GiB, 1 GiB flavor is accepted). An estimate until their first builds print `df -Pk /`.
-BUILD_DISK_GIB_BY_OS = {"ubuntu-2604": 6, "debian-13-desktop": 20, "cachyos-desktop": 20}
+# Omarchy: 40 GiB is the disk of upstream's own unattended-install example (its wizard's minimum beside another
+# system is 32 GiB), and so the smallest root disk of an Omarchy server; it does not limit the flavor either. The
+# size is also written in packer/iso: the disk, and the partition table the installer is given. It is not an
+# export size, and no ISO-installed OS is exported.
+BUILD_DISK_GIB_BY_OS = {"ubuntu-2604": 6, "debian-13-desktop": 20, "cachyos-desktop": 20, "omarchy": 40}
 
 
 def build_disk_gib(os_slug):
@@ -87,6 +98,17 @@ IMAGES = {
     # and the v3 build does not boot on a node without AVX2. The desktop slug adds its packages to the same image.
     "cachyos": CACHYOS,
     "cachyos-desktop": CACHYOS,
+    # Omarchy publishes no cloud image: the supported install is its release ISO, which installs itself from a
+    # `cidata` drive (packer/iso). "iso" selects that mode; the other keys mean what they mean above, and the sums
+    # file is the one-line `.sha256` beside the ISO. Desktop only: there is no server edition.
+    "omarchy": {
+        "url": "https://iso.omarchy.org/omarchy-4.5.0-x86.iso",
+        "sums": "https://iso.omarchy.org/omarchy-4.5.0-x86.iso.sha256",
+        "algorithm": "sha256",
+        "user": "omarchy",
+        "checksum": "5d6288bc57f96f6231719830457582c846a2291985201c36a9a7d1216978b00f",
+        "iso": True,
+    },
 }
 
 
@@ -135,20 +157,23 @@ def checksum_of(img):
 def ensure_cloud_image(pve, a, img):
     """Download the vendor image once per upstream version: Proxmox refuses to overwrite a file, so the
     checksum is in the name, and superseded downloads of this OS are removed. Only this slug's own names: a
-    bare `pc-debian-13-` prefix would also take the downloads of `debian-13-desktop`."""
+    bare `pc-debian-13-` prefix would also take the downloads of `debian-13-desktop`. An installer ISO is `iso`
+    content on the ISO store; everything else is the same."""
     checksum = checksum_of(img)
-    name = "pc-%s-%s.qcow2" % (a.os, checksum[:12])  # `import` content wants a known extension; a Ubuntu .img is a qcow2
-    mine = re.compile(r"%s:import/pc-%s-[0-9a-f]{12}\.qcow2" % (re.escape(a.import_storage), re.escape(a.os)))
-    volid = "%s:import/%s" % (a.import_storage, name)
-    content = "/nodes/%s/storage/%s/content" % (a.node, a.import_storage)
-    have = [v["volid"] for v in pve.call("GET", content + "?content=import")]
+    # `import` content wants a known extension; a Ubuntu .img is a qcow2.
+    kind, store, ext = ("iso", a.iso_storage or a.import_storage, "iso") if img.get("iso") else ("import", a.import_storage, "qcow2")
+    name = "pc-%s-%s.%s" % (a.os, checksum[:12], ext)
+    mine = re.compile(r"%s:%s/pc-%s-[0-9a-f]{12}\.%s" % (re.escape(store), kind, re.escape(a.os), ext))
+    volid = "%s:%s/%s" % (store, kind, name)
+    content = "/nodes/%s/storage/%s/content" % (a.node, store)
+    have = [v["volid"] for v in pve.call("GET", content + "?content=" + kind)]
     for old in have:
         if old != volid and mine.fullmatch(old):
             pve.call("DELETE", "%s/%s" % (content, urllib.parse.quote(old, safe="")))
     if volid not in have:
         pve.wait(a.node, pve.call(
-            "POST", "/nodes/%s/storage/%s/download-url" % (a.node, a.import_storage),
-            content="import", filename=name, url=img["url"], checksum=checksum, **{"checksum-algorithm": img["algorithm"]},
+            "POST", "/nodes/%s/storage/%s/download-url" % (a.node, store),
+            content=kind, filename=name, url=img["url"], checksum=checksum, **{"checksum-algorithm": img["algorithm"]},
         ))
     return volid
 
@@ -294,14 +319,34 @@ def prune_candidates(vms, os_slug, node, keep):
     return [vm for _, vm in versions_of(vms, os_slug, node, prunable=True)[:-keep]]
 
 
-def packer(a, base_vmid, vmid, name, version):
+def build_mac(build_ip):
+    """The MAC of an ISO build's NIC. The installer gives the installed system a static profile for --build-ip
+    bound to this MAC (packer/iso), so no clone ever uses it. Locally administered, and made from the address, so
+    two build targets on one network never share it: 02:50:43 + its last three bytes."""
+    return "02:50:43:%02X:%02X:%02X" % tuple(ipaddress.ip_interface(build_ip).ip.packed[-3:])
+
+
+def iso_login(directory):
+    """The login of one ISO build, as PKR_VAR_*: an SSH key and a random password, made here and gone with the
+    directory. The installer wants a password hash and a key; sudo wants the password until the first script
+    locks it. Neither reaches the template."""
+    key = os.path.join(directory, "key")
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "proxcloud-build", "-f", key], check=True, stdout=sys.stderr)
+    password = secrets.token_hex(24)
+    hashed = subprocess.run(["openssl", "passwd", "-6", "-stdin"], input=password + "\n", text=True, capture_output=True, check=True)
+    with open(key + ".pub") as public:
+        return dict(PKR_VAR_ssh_private_key_file=key, PKR_VAR_ssh_public_key=public.read().strip(),
+                    PKR_VAR_build_password=password, PKR_VAR_build_password_hash=hashed.stdout.strip())
+
+
+def packer(a, base_vmid, vmid, name, version, iso=None):
+    """Clone mode: the base template and the scripts of the OS. ISO mode (iso = the installer's volume): packer/iso."""
     env = dict(
         os.environ,
         PKR_VAR_proxmox_url=os.environ["PVE_URL"].rstrip("/") + "/api2/json",
         PKR_VAR_token_id=os.environ["PVE_TOKEN_ID"],
         PKR_VAR_token_secret=os.environ["PVE_TOKEN_SECRET"],
         PKR_VAR_node=a.node,
-        PKR_VAR_base_vmid=str(base_vmid),
         PKR_VAR_vmid=str(vmid),
         PKR_VAR_name=name,
         PKR_VAR_tags="proxcloud;pc-building;pc-img-%s;pc-v-%s" % (a.os, version),
@@ -312,12 +357,20 @@ def packer(a, base_vmid, vmid, name, version):
         PKR_VAR_build_gateway=a.build_gateway,
         PKR_VAR_nameserver=a.nameserver or a.build_gateway,
     )
+
+    def run(directory, variables, *options):
+        subprocess.run(["packer", "init", "."], cwd=directory, env=variables, check=True)
+        subprocess.run(["packer", "build", *options, "."], cwd=directory, env=variables, check=True, stdout=sys.stderr)
+
     d = os.path.join(HERE, "packer")
-    subprocess.run(["packer", "init", "."], cwd=d, env=env, check=True)
-    subprocess.run(
-        ["packer", "build", "-force", "-var-file", "os/%s.pkrvars.hcl" % a.os, "."],
-        cwd=d, env=env, check=True, stdout=sys.stderr,
-    )
+    if iso:
+        # Without -force: in this mode it would let Packer destroy a VM that already has the new ID.
+        with tempfile.TemporaryDirectory() as private:
+            run(os.path.join(d, "iso"), dict(env, PKR_VAR_iso_file=iso, PKR_VAR_iso_storage=iso.split(":")[0],
+                                             PKR_VAR_build_mac=build_mac(a.build_ip), **iso_login(private)),
+                "-only", "proxmox-iso." + a.os)
+    else:
+        run(d, dict(env, PKR_VAR_base_vmid=str(base_vmid)), "-force", "-var-file", "os/%s.pkrvars.hcl" % a.os)
 
 
 def smoke_test(pve, a, vmid, name):
@@ -373,12 +426,18 @@ def cmd_build(pve, a, img):
                 or (half_built.fullmatch(str(v.get("name", ""))) and "pc-public" not in str(v.get("tags", "")))):
             pve.destroy(a.node, v["vmid"])
     name = "pc-%s-%s" % (a.os, version)
-    base = create_base(pve, a, img, base_name)
-    vmid = next_vmid(pve, pve.vms(), base + 1)
-    try:
-        packer(a, base, vmid, name, version)
-    finally:
-        pve.destroy(a.node, base)
+    if img.get("iso"):
+        # No vendor image to clone: Packer creates the VM and the ISO installs into it. The steps after Packer are shared.
+        iso = ensure_cloud_image(pve, a, img)
+        vmid = next_vmid(pve, pve.vms())
+        packer(a, None, vmid, name, version, iso)
+    else:
+        base = create_base(pve, a, img, base_name)
+        vmid = next_vmid(pve, pve.vms(), base + 1)
+        try:
+            packer(a, base, vmid, name, version)
+        finally:
+            pve.destroy(a.node, base)
     # Packer leaves its build identity on the template; a clone must not inherit it.
     pve.wait(a.node, pve.call(
         "POST", "/nodes/%s/qemu/%s/config" % (a.node, vmid), agent=1,
@@ -398,6 +457,9 @@ def cmd_build(pve, a, img):
         "POST", "/nodes/%s/qemu/%s/config" % (a.node, vmid),
         tags="proxcloud;pc-public;pc-img-%s;pc-v-%s" % (a.os, version),
     ))
+    if img.get("iso"):
+        # Gigabytes only the next build would use. A build that fails before this line keeps the ISO for its retry.
+        pve.call("DELETE", "/nodes/%s/storage/%s/content/%s" % (a.node, iso.split(":")[0], urllib.parse.quote(iso, safe="")))
     # Safe: customer VMs are full clones, nothing references an old template.
     pruned = prune_candidates(pve.vms(), a.os, a.node, a.keep)
     for vm in pruned:
@@ -426,6 +488,7 @@ def main():
     p.add_argument("--node", required=True)
     p.add_argument("--storage", required=True, help="where the template disk lives")
     p.add_argument("--import-storage", required=True, help="a store with `import` content for the vendor image")
+    p.add_argument("--iso-storage", help="a store with `iso` content for an OS installed from its ISO (default: --import-storage)")
     p.add_argument("--bridge", default="vmbr0")
     p.add_argument("--vlan", type=vlan_arg, default=0, help="build-guest VLAN: 0 untagged (default), 1..4094 tagged")
     p.add_argument("--build-ip", help="free CIDR on the bridge for the build and smoke VMs")
@@ -436,6 +499,12 @@ def main():
     a = p.parse_args()
     if a.command == "build" and not (a.build_ip and a.build_gateway):
         p.error("build needs --build-ip and --build-gateway (vendor images ship no guest agent to discover DHCP with)")
+    if IMAGES[a.os].get("iso"):
+        if a.command == "base":
+            p.error("%s is installed from its ISO: it has no base template" % a.os)
+        missing = [tool for tool in ("xorriso", "openssl", "ssh-keygen") if not shutil.which(tool)]
+        if missing:
+            p.error("an ISO build needs %s on this machine" % ", ".join(missing))
     {"build": cmd_build, "base": cmd_base}[a.command](PVE(), a, IMAGES[a.os])
 
 

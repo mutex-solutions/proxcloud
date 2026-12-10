@@ -106,6 +106,9 @@ func TestClientComputeTools(t *testing.T) {
 		// Without a server the disk goes back to the server it was detached from.
 		{"attach_volume", pr, sent{"POST", actionURI, map[string]any{"action": "ATTACH"}}},
 		{"attach_volume", with(pr, "data", map[string]any{"serverId": "s1"}), sent{"POST", actionURI, map[string]any{"action": "ATTACH", "data": map[string]any{"serverId": "s1"}}}},
+		// data goes on as the caller wrote it: a serverId that is not a string reaches the API, which refuses it (#778).
+		{"attach_volume", with(pr, "data", map[string]any{"serverId": float64(113)}), sent{"POST", actionURI, map[string]any{"action": "ATTACH", "data": map[string]any{"serverId": float64(113)}}}},
+		{"create_volume", map[string]any{"id": "p1", "data": map[string]any{"sizeGiB": float64(1), "serverId": nil}}, sent{"POST", "/api/v1/project/p1/cloud", map[string]any{"type": "VOLUME", "data": map[string]any{"sizeGiB": float64(1), "serverId": nil}}}},
 	})
 	for _, d := range clientTools {
 		// Its name does not say it: the server loses the disk at once.

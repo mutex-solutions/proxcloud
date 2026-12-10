@@ -37,8 +37,8 @@ def workflow_run(name, step):
 
 def arguments(vlan=29):
     return argparse.Namespace(os="debian-13", node="test-node", storage="disk-store", import_storage="import-store",
-                              bridge="test-bridge", vlan=vlan, build_ip="192.0.2.40/24", build_gateway="192.0.2.1",
-                              nameserver="", keep=2, if_missing=False)
+                              iso_storage=None, bridge="test-bridge", vlan=vlan, build_ip="192.0.2.40/24",
+                              build_gateway="192.0.2.1", nameserver="", keep=2, if_missing=False)
 
 
 class FakePVE:
@@ -66,8 +66,8 @@ class FakePVE:
         vmid = int(vm[1]) if vm else params.get("vmid")
         if path == "/pools/" + build.POOL:
             return {"members": [dict(value, vmid=key, type="qemu") for key, value in self.rows.items() if value.get("pool") == build.POOL]}
-        if path.endswith("/content?content=import"):
-            return [{"volid": volid} for volid in self.imports]
+        if "/content?content=" in path:  # One list for both kinds; a volume ID says which it is.
+            return [{"volid": volid} for volid in self.imports if ":%s/" % path.rsplit("=", 1)[1] in volid]
         if method == "DELETE" and "/content/" in path:
             self.imports.remove(build.urllib.parse.unquote(path.rsplit("/", 1)[1]))
         elif path.endswith("/qemu"):
@@ -120,7 +120,7 @@ class BuildTests(unittest.TestCase):
             "cachyos": (cachyos, "sha256", "cachyos"),
             "cachyos-desktop": (cachyos, "sha256", "cachyos"),
         }
-        self.assertEqual(set(build.IMAGES), set(expected) | set(added))
+        self.assertEqual(set(build.IMAGES), set(expected) | set(added) | {"omarchy"})
         for os_slug, (url, algorithm, user) in (expected | added).items():
             image = build.IMAGES[os_slug]
             self.assertEqual((image["url"], image["algorithm"], image["user"]), (url, algorithm, user))
@@ -136,8 +136,14 @@ class BuildTests(unittest.TestCase):
             self.assertEqual("scripts/desktop-check.sh" in scripts, os_slug.endswith("-desktop"))
             for script in scripts:
                 self.assertTrue((ROOT / "images/packer" / script).is_file(), script)
-        # Only the release-asset source is pinned, and both CachyOS slugs build from the same reviewed image.
-        self.assertEqual({o for o, image in build.IMAGES.items() if "checksum" in image}, {"cachyos", "cachyos-desktop"})
+        # Omarchy is installed from its release ISO: one template of its own under packer/iso, no var file.
+        self.assertEqual(build.IMAGES["omarchy"], {
+            "url": "https://iso.omarchy.org/omarchy-4.5.0-x86.iso", "sums": "https://iso.omarchy.org/omarchy-4.5.0-x86.iso.sha256",
+            "algorithm": "sha256", "user": "omarchy", "iso": True,
+            "checksum": "5d6288bc57f96f6231719830457582c846a2291985201c36a9a7d1216978b00f"})
+        self.assertFalse((ROOT / "images/packer/os/omarchy.pkrvars.hcl").exists())
+        # Only a source upstream can replace is pinned, and both CachyOS slugs build from the same reviewed image.
+        self.assertEqual({o for o, image in build.IMAGES.items() if "checksum" in image}, {"cachyos", "cachyos-desktop", "omarchy"})
         self.assertRegex(build.IMAGES["cachyos"]["checksum"], r"^[0-9a-f]{64}$")
         self.assertEqual(build.IMAGES["cachyos"]["checksum"], build.IMAGES["cachyos-desktop"]["checksum"])
         defaults = (ROOT / "installer/playbooks/group_vars/all/defaults.yml").read_text()
@@ -185,6 +191,210 @@ class BuildTests(unittest.TestCase):
                 self.assertEqual(downloads, ["pc-%s-aaaaaaaaaaaa.qcow2" % os_slug])
                 self.assertIn(9300, pve.rows, "the unpublished template of the longer slug was destroyed")
                 self.assertNotIn(9301, pve.rows, "this slug's own half-built template was left behind")
+
+    def run_iso_build(self, pve, fail_packer=False, keep=2):
+        a = arguments()
+        a.os, a.keep = "omarchy", keep
+        image = build.IMAGES["omarchy"]
+
+        def packer_stub(args, base, vmid, name, version, iso):
+            pve.events.append(("packer", base, vmid, iso))
+            if fail_packer:
+                raise SystemExit("packer failed")
+            pve.rows[vmid] = {"node": "test-node", "pool": build.POOL, "name": name, "tags": "pc-building", "template": 1,
+                              "net0": "virtio,bridge=test-bridge,tag=29"}
+
+        def download(method, path, **params):  # What Proxmox does with a download-url call: the volume appears.
+            if path.endswith("/download-url"):
+                pve.imports.append("%s:%s/%s" % (path.split("/")[4], params["content"], params["filename"]))
+            return FakePVE.call(pve, method, path, **params)
+        response = contextlib.closing(io.BytesIO(json.dumps({"data": {"ip": "192.0.2.40"}}).encode()))
+        with patch.object(build, "checksum_of", return_value=image["checksum"]), \
+             patch.object(build, "create_base", side_effect=AssertionError("an ISO build has no base template")), \
+             patch.object(build, "packer", side_effect=packer_stub), patch.object(pve, "call", side_effect=download), \
+             patch.object(build.urllib.request, "urlopen", return_value=response), \
+             contextlib.redirect_stdout(io.StringIO()) as out:
+            build.cmd_build(pve, a, image)
+        return json.loads(out.getvalue())
+
+    def test_iso_build_shares_smoke_cleanup_tags_and_prune_and_makes_no_base(self):
+        pve = FakePVE()
+        iso = "import-store:iso/pc-omarchy-5d6288bc57f9.iso"
+        pve.imports = ["import-store:iso/pc-omarchy-000000000000.iso", "import-store:iso/ubuntu-26.04.1-live-server-amd64.iso",
+                       "import-store:import/pc-debian-13-111111111111.qcow2"]
+        for vmid, version in ((9300, "202601010000"), (9301, "202601020000")):
+            pve.rows[vmid] = {"node": "test-node", "pool": build.POOL, "template": 1, "name": "pc-omarchy-" + version,
+                              "tags": "proxcloud;pc-public;pc-img-omarchy;pc-v-" + version}
+        manifest = self.run_iso_build(pve)
+        posts = [e for e in pve.events if e[0] == "POST"]
+        # The pinned ISO goes to the ISO store (by default the import store) under this slug's own name, with the
+        # reviewed digest for Proxmox to check; only this slug's superseded ISO is removed before it.
+        self.assertEqual([e[2] for e in posts if e[1].endswith("/download-url")], [{
+            "content": "iso", "filename": "pc-omarchy-5d6288bc57f9.iso", "url": "https://iso.omarchy.org/omarchy-4.5.0-x86.iso",
+            "checksum": build.IMAGES["omarchy"]["checksum"], "checksum-algorithm": "sha256"}])
+        # No VM is created or imported by build.py: Packer gets the ISO and a free ID, and no base.
+        self.assertFalse([e for e in posts if e[1].endswith("/qemu") or "import-from" in str(e[2])])
+        self.assertEqual([e for e in pve.events if e[0] == "packer"], [("packer", None, 9200, iso)])
+        # Then the shared steps, in the shared order.
+        identity = next(i for i, e in enumerate(pve.events) if e[0] == "POST" and e[2].get("agent") == 1)
+        smoke = next(i for i, e in enumerate(pve.events) if e[0] == "smoke-start")
+        clean = next(i for i, e in enumerate(pve.events) if e[0] == "POST" and e[2].get("delete") == "net0")
+        publish = next(i for i, e in enumerate(pve.events) if e[0] == "POST" and "pc-public" in e[2].get("tags", ""))
+        self.assertLess(identity, smoke)
+        self.assertLess(smoke, clean)
+        self.assertLess(clean, publish)
+        self.assertNotIn("net0", pve.rows[9200])
+        self.assertRegex(pve.rows[9200]["tags"], r"^proxcloud;pc-public;pc-img-omarchy;pc-v-[0-9]{12}$")
+        self.assertEqual((manifest["os"], manifest["built"], manifest["vmid"], manifest["pruned"]), ("omarchy", True, 9200, [9300]))
+        self.assertEqual(set(pve.rows), {9200, 9301})
+        # The installer ISO of a finished build leaves the store; the other volumes there are not this build's.
+        self.assertEqual(pve.imports, ["import-store:iso/ubuntu-26.04.1-live-server-amd64.iso",
+                                       "import-store:import/pc-debian-13-111111111111.qcow2"])
+
+    def test_failed_iso_build_publishes_nothing_and_keeps_the_iso_for_the_retry(self):
+        pve = FakePVE()
+        with self.assertRaisesRegex(SystemExit, "packer failed"):
+            self.run_iso_build(pve, fail_packer=True)
+        self.assertEqual(pve.imports, ["import-store:iso/pc-omarchy-5d6288bc57f9.iso"])
+        self.assertFalse([e for e in pve.events if e[0] in ("smoke-start", "destroy", "DELETE")])
+        self.assertFalse([e for e in pve.events if e[0] == "POST" and not e[1].endswith("/download-url")])
+
+    def test_iso_build_that_fails_its_smoke_test_keeps_the_iso_for_the_retry(self):
+        pve = FakePVE(fail_smoke=True)
+        with self.assertRaisesRegex(SystemExit, "smoke boot failed"):
+            self.run_iso_build(pve)
+        self.assertFalse(any(e[0] == "POST" and "pc-public" in e[2].get("tags", "") for e in pve.events))
+        self.assertEqual(pve.imports, ["import-store:iso/pc-omarchy-5d6288bc57f9.iso"])
+
+    def test_iso_build_packer_environment_login_and_address(self):
+        """The NIC gets a MAC made from the build address, which the build's static profile is bound to, and
+        the gateway and nameserver of that profile; the login is made for one build and its key is gone when
+        Packer returns."""
+        self.assertEqual(build.build_mac("192.0.2.40/24"), "02:50:43:00:02:28")
+        self.assertEqual(build.build_mac("10.20.30.249/24"), "02:50:43:14:1E:F9")
+        a = arguments()
+        a.os = "omarchy"
+        seen = {}
+
+        def run(command, **kwargs):
+            if command[0] == "ssh-keygen":
+                key = Path(command[command.index("-f") + 1])
+                key.write_text("private\n")
+                Path(str(key) + ".pub").write_text("ssh-ed25519 AAAA proxcloud-build\n")
+            elif command[0] == "openssl":
+                self.assertEqual(command, ["openssl", "passwd", "-6", "-stdin"])
+                seen["password"] = kwargs["input"].strip()
+                return subprocess.CompletedProcess(command, 0, stdout="$6$salt$hash\n")
+            elif command[:2] == ["packer", "build"]:
+                seen.update(command=command, cwd=kwargs["cwd"], env=kwargs["env"],
+                            key_exists=Path(kwargs["env"]["PKR_VAR_ssh_private_key_file"]).is_file())
+            return subprocess.CompletedProcess(command, 0)
+        env = {"PVE_URL": "https://pve.invalid", "PVE_TOKEN_ID": "fake", "PVE_TOKEN_SECRET": "fake"}
+        with patch.dict(os.environ, env), patch.object(build.subprocess, "run", side_effect=run):
+            build.packer(a, None, 9200, "pc-omarchy-202612040000", "202612040000", "iso-store:iso/pc-omarchy-5d6288bc57f9.iso")
+        self.assertEqual(seen["cwd"], str(ROOT / "images/packer/iso"))
+        # Never -force here: it would let Packer destroy a VM that already has the ID.
+        self.assertEqual(seen["command"], ["packer", "build", "-only", "proxmox-iso.omarchy", "."])
+        variables = {k[8:]: v for k, v in seen["env"].items() if k.startswith("PKR_VAR_")}
+        self.assertTrue(seen["key_exists"])
+        self.assertFalse(Path(variables.pop("ssh_private_key_file")).exists())
+        self.assertRegex(variables.pop("build_password"), r"^[0-9a-f]{48}$")
+        self.assertEqual(seen["env"]["PKR_VAR_build_password"], seen["password"])
+        self.assertEqual(variables, {
+            "proxmox_url": "https://pve.invalid/api2/json", "token_id": "fake", "token_secret": "fake", "node": "test-node",
+            "vmid": "9200", "name": "pc-omarchy-202612040000", "tags": "proxcloud;pc-building;pc-img-omarchy;pc-v-202612040000",
+            "storage": "disk-store", "bridge": "test-bridge", "vlan": "29", "build_ip": "192.0.2.40/24",
+            "build_gateway": "192.0.2.1", "nameserver": "192.0.2.1", "iso_file": "iso-store:iso/pc-omarchy-5d6288bc57f9.iso", "iso_storage": "iso-store", "build_mac": "02:50:43:00:02:28",
+            "ssh_public_key": "ssh-ed25519 AAAA proxcloud-build", "build_password_hash": "$6$salt$hash"})
+        # Every variable the template declares is one build.py passes, and the other way round.
+        template = (ROOT / "images/packer/iso/omarchy.pkr.hcl").read_text()
+        self.assertEqual(set(re.findall(r'(?m)^variable "([a-z_]+)"', template)), set(variables) | {"ssh_private_key_file", "build_password"})
+
+    def test_iso_template_is_pinned_unattended_and_ends_in_the_shared_cleanup(self):
+        template = (ROOT / "images/packer/iso/omarchy.pkr.hcl").read_text()
+        clone = (ROOT / "images/packer/template.pkr.hcl").read_text()
+        plugin = re.search(r"(?s)packer \{.*?\n\}\n", clone)[0]
+        self.assertIn('version = "1.2.4"', plugin)
+        self.assertIn(plugin, template)  # the same pinned plugin as the clone mode
+        self.assertEqual(re.findall(r'(?m)^source "([a-z-]+)" "([a-z0-9-]+)"', template), [("proxmox-iso", "omarchy")])
+        settings = {" ".join(line.split()) for line in template.splitlines()}
+        for line in ('pool = "pc-templates"', 'cpu_type = "host"', 'scsi_controller = "virtio-scsi-single"',
+                     'serials = ["socket"]', 'qemu_agent = false', 'cloud_init = true',
+                     'cloud_init_disable_upgrade_packages = true', 'boot = "order=scsi0;ide2"', 'type = "std"',
+                     'iso_file = var.iso_file', 'cd_label = "cidata"', 'mac_address = var.build_mac',
+                     'ssh_username = "omarchy"', 'ssh_host = split("/", var.build_ip)[0]'):
+            self.assertIn(line, settings)
+        # No firmware, machine type or raw QEMU argument: a server from this template needs no setting of its own,
+        # and `args` is a root-only key in Proxmox.
+        self.assertNotRegex(template, r"(?m)^\s*(bios|machine|efi_config|efidisk|qemu_additional_args|tpm_config)\b")
+        # Both ISOs leave the template, and nothing is fetched by a URL the builder did not check.
+        self.assertEqual(len(re.findall(r"(?m)^    unmount +=", template)), 2)
+        self.assertEqual(len(re.findall(r"(?m)^    unmount += true$", template)), 2)
+        self.assertNotRegex(template, r"iso_url|iso_download_pve|http_directory|https?://")
+        # The installer's three files, then the live ISO's own cloud-init seed (no DHCP on the build network: the
+        # installed system gets a static profile for the build address, bound to the build MAC), and no fixed
+        # credential: the hash and the key are this build's.
+        self.assertEqual(re.findall(r'(?m)^      "([a-z_.-]+)"\s+=', template),
+                         ["user_configuration.json", "user_credentials.json", "authorized_keys", "meta-data", "network-config", "user-data"])
+        for line in ('match = { macaddress = lower(var.build_mac) }', 'addresses = [var.build_ip]',
+                     'routes = [{ to = "default", via = var.build_gateway }]', 'mac-address=${var.build_mac}',
+                     'address1=${var.build_ip},${var.build_gateway}', 'users = []',
+                     'exec install -D -m 0600 /run/proxcloud/build.nmconnection /mnt/etc/NetworkManager/system-connections/proxcloud-build.nmconnection'):
+            self.assertIn(line, settings)
+        self.assertIn('p.get("name") == "Installing Arch + Omarchy" and p.get("status") == "ok"', template)
+        self.assertNotRegex(template, r"(?i)(password|key)\s*=\s*\"[^$\"]")
+        # The password is used by the first script alone, which locks it; the rest runs as on every other template.
+        blocks = re.findall(r'(?s)provisioner "shell" \{\n    execute_command = "(.*?)"\n    scripts         = \[(.*?)\]\n  \}', template)
+        self.assertEqual(blocks, [
+            ("echo '${var.build_password}' | sudo -S -p '' sh -eu {{ .Path }}", '"${path.root}/../scripts/base-omarchy.sh"'),
+            ("sudo -n sh -eu {{ .Path }}", '"${path.root}/../scripts/desktop-check.sh", "${path.root}/../scripts/cleanup.sh"')])
+        base = (ROOT / "images/packer/scripts/base-omarchy.sh").read_text()
+        self.assertTrue(base.endswith("passwd -l omarchy\npasswd -l root\n"))
+        self.assertIn("\nrm -f /etc/NetworkManager/system-connections/proxcloud-build.nmconnection\n", base)
+        self.assertIn("snapper -c root delete --sync", base)
+        self.assertIn("systemctl enable proxcloud-pacman-keyring.service\n", base)
+        # `qemu_agent = false` above makes Packer's "Stopping VM" the ACPI power key, and Omarchy ships
+        # logind.conf.d/10-ignore-power-button.conf: a drop-in that sorts after it must undo that, the running
+        # logind must read it, and the build must stop when it did not.
+        drop_in = re.search(r"(?m)^printf '\[Login\]\\nHandlePowerKey=poweroff\\n' > /etc/systemd/logind\.conf\.d/(\S+\.conf)$", base)[1]
+        self.assertGreater(drop_in, "10-ignore-power-button.conf")
+        self.assertRegex(base, r"(?s)/logind\.conf\.d/%s\nsystemctl kill -s HUP systemd-logind\.service\n.*"
+                               r"\nbusctl get-property \S+ \S+ \S+ HandlePowerKey \| grep poweroff\n" % re.escape(drop_in))
+
+    def test_iso_installer_answers_are_what_the_installer_writes_for_this_disk(self):
+        """user_configuration.json is the file Omarchy's own wizard writes for a full-disk install without
+        encryption; the numbers are its arithmetic for the disk Packer creates: 1 MiB, a 2 GiB boot partition, the
+        rest less 1 MiB for the backup partition table."""
+        answers = json.loads((ROOT / "images/packer/iso/user_configuration.json").read_text())
+        disk = build.build_disk_gib("omarchy") << 30
+        self.assertIn('    disk_size    = "%dG"\n' % build.build_disk_gib("omarchy"), (ROOT / "images/packer/iso/omarchy.pkr.hcl").read_text())
+        (device,) = answers["disk_config"]["device_modifications"]
+        boot, root = device["partitions"]
+        self.assertEqual((device["device"], device["wipe"]), ("/dev/sda", True))  # scsi0 on virtio-scsi-single
+        self.assertEqual((boot["start"]["value"], boot["size"]["value"], boot["mountpoint"], boot["fs_type"]), (1 << 20, 2 << 30, "/boot", "fat32"))
+        self.assertEqual((root["start"]["value"], root["size"]["value"], root["fs_type"]),
+                         ((2 << 30) + (1 << 20), disk - (2 << 30) - (2 << 20), "btrfs"))
+        self.assertNotIn("disk_encryption", answers["disk_config"])  # a shared passphrase would protect nothing
+        self.assertEqual((answers["omarchy_install"]["mode"], answers["omarchy_install"]["defer_provisioning"]), ("full_disk", False))
+        self.assertEqual(answers["network_config"], {"type": "iso"})
+        self.assertEqual(answers["custom_commands"], [])
+        self.assertEqual(answers["packages"], ["base-devel", "git", "omarchy-keyring", "omarchy-settings", "omarchy"])
+
+    def test_cli_refuses_a_base_of_an_iso_os_and_a_machine_without_the_tools(self):
+        argv = ["build.py", "build", "--os", "omarchy", "--node", "n", "--storage", "s", "--import-storage", "i",
+                "--build-ip", "192.0.2.40/24", "--build-gateway", "192.0.2.1"]
+        for command, tools, message in (("base", True, "it has no base template"), ("build", False, "an ISO build needs xorriso, openssl, ssh-keygen")):
+            with self.subTest(command=command), patch.object(build.sys, "argv", [argv[0], command] + argv[2:]), \
+                 patch.object(build.shutil, "which", return_value="/usr/bin/tool" if tools else None), \
+                 patch.object(build, "PVE") as api, contextlib.redirect_stderr(io.StringIO()) as err:
+                with self.assertRaises(SystemExit):
+                    build.main()
+                api.assert_not_called()
+                self.assertIn(message, err.getvalue())
+        with patch.object(build.sys, "argv", argv + ["--iso-storage", "isos"]), patch.object(build, "PVE"), \
+             patch.object(build.shutil, "which", return_value="/usr/bin/tool"), patch.object(build, "cmd_build") as run:
+            build.main()
+        self.assertEqual((run.call_args.args[1].iso_storage, run.call_args.args[2]), ("isos", build.IMAGES["omarchy"]))
 
     def run_build(self, pve):
         a = arguments()
@@ -323,7 +533,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_os_workflow_choice_defaults_and_bounded_serial_selection(self):
         workflow = (ROOT / ".github/workflows/vm-templates.yml").read_text()
-        self.assertIn("options: [debian-13, debian-12, ubuntu-2404, ubuntu-2604, debian-13-desktop, cachyos, cachyos-desktop, all]", workflow)
+        self.assertIn("options: [debian-13, debian-12, ubuntu-2404, ubuntu-2604, debian-13-desktop, cachyos, cachyos-desktop, omarchy, all]", workflow)
         self.assertIn("default: debian-13", workflow)
         with tempfile.TemporaryDirectory() as tmp:
             stub = Path(tmp) / "python3"
@@ -332,7 +542,9 @@ class WorkflowTests(unittest.TestCase):
             for choice, expected in (("", ["debian-13", "ubuntu-2404"]), ("all", ["debian-13", "debian-12", "ubuntu-2404", "ubuntu-2604"]), ("debian-12", ["debian-12"]), ("ubuntu-2604", ["ubuntu-2604"]), ("ubuntu-2604\n", []), ("debian-12 ubuntu-2604", []),
                                      # A desktop or CachyOS slug builds only when chosen by name: never with `all`, never on a schedule.
                                      ("debian-13-desktop", ["debian-13-desktop"]), ("cachyos", ["cachyos"]), ("cachyos-desktop", ["cachyos-desktop"]),
-                                     ("cachyos cachyos-desktop", []), ("omarchy", [])):
+                                     ("cachyos cachyos-desktop", []),
+                                     # Omarchy the same: by name only.
+                                     ("omarchy", ["omarchy"]), ("omarchy cachyos", []), ("Omarchy", [])):
                 capture = Path(tmp) / "captured"
                 capture.write_text("")
                 env = self.env() | dict(PATH=tmp + ":" + os.environ["PATH"], CAPTURE=str(capture), OS_CHOICE=choice)
