@@ -40,7 +40,8 @@ Upgrading from `v0.14.2`. From an older release, read the sections of `v0.14.2`,
 - **What the apply changes.** With `shared`, ArgoCD creates the Role and its RoleBinding; no other object of the
   sandbox chart changes, so no pod of it restarts and no sandbox ends. With `separate` both chart versions render the
   same objects. This describes the chart move; the portal upgrade itself recreates the API, seed, web and admin
-  containers, as at every release.
+  containers, as at every release, and Compose can recreate a dependency such as Keycloak when its image changes under
+  the same tag.
 - **Image adoption after it.** In `v0.14.2` the documented `imageAdoption` switch could not work on this layout. Keep
   the scheduler on and set `imageAdoption` to `on` on the sandbox provider for automatic adoption. The job checks
   every five minutes and adopts a new image only after the prepull pods on every Ready node have pulled it; the
