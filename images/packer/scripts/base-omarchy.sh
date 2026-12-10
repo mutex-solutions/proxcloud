@@ -5,10 +5,14 @@ timeout 600 systemctl is-system-running --wait || true
 # The hosts this system takes packages from, for the build log: the installer's last step puts the release's
 # channel (`stable` on the release ISO) in place of the mirror named in user_configuration.json.
 grep -h '^Server' /etc/pacman.conf /etc/pacman.d/mirrorlist || true
-# No system upgrade here: Omarchy refuses one that does not come from `omarchy update`, and that ends by asking
-# for a reboot. The template is the pinned release plus these three packages. When the release's package lists
-# no longer match its mirror, pacman stops the build here: the pin then needs a newer release.
+# The installer names the channel without syncing it: the system has no package database yet. A sync followed by
+# `pacman -S` alone would be a partial upgrade (new packages against the release's old libraries), so the whole
+# system is upgraded to the channel first and the template is the current `stable` channel, not the ISO's release.
+# Omarchy's pacman hook aborts a direct `-Syu` unless OMARCHY_ALLOW_DIRECT_PACMAN=1 (its documented bypass;
+# `omarchy update` itself is interactive and ends by asking for a reboot). A failed sync or upgrade stops the
+# build here (`sh -eu`) with pacman's own error, before any package is added.
 df -Pk /
+OMARCHY_ALLOW_DIRECT_PACMAN=1 pacman -Syu --noconfirm
 pacman -S --noconfirm --needed qemu-guest-agent cloud-init cloud-guest-utils
 df -Pk /
 # Omarchy ships logind.conf.d/10-ignore-power-button.conf (HandlePowerKey=ignore; its power menu is bound in a

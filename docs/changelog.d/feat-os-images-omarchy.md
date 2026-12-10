@@ -12,10 +12,12 @@
   `ssh-keygen` on the runner. A server from it logs in as `omarchy` (Set password changes that account,
   `internal/cloud/pve/write.go`) and needs a password at the greeter. Its root disk is at least 40 GiB, whatever
   the flavor says, and the quota counts that; the flavor is not limited. Differences from the template contract are listed in the
-  README: the build does not upgrade the system and cloud-init's first-boot upgrade is off (Omarchy accepts
-  upgrades from its own updater only), the disk is not encrypted, the ACPI power key powers a server off (stock
-  Omarchy ignores it, and Proxmox could not stop the build VM), and Omarchy's factory reset removes the guest
-  agent and cloud-init. Opt-in: the workflow builds it only when it is chosen by name; `all`, the scheduled build
-  and the installer defaults are unchanged. **Source-supported only: it has never been built, and its first build
-  and the checks by hand are owed** ([template-os-baseline.md](docs/template-os-baseline.md)). No Omarchy image
-  is exported or published: the slug is offered on the operator's own site.
+  README: the build upgrades the whole system to the `stable` channel before it adds its packages (the installer
+  leaves that channel unsynced; the build passes Omarchy's guard against a direct `pacman -Syu` with its documented
+  bypass), cloud-init's first-boot upgrade is off (that guard would abort it), the disk is not encrypted, the ACPI
+  power key powers a server off (stock Omarchy ignores it, and Proxmox could not stop the build VM), and Omarchy's
+  factory reset removes the guest agent and cloud-init. Opt-in: the workflow builds it only when it is chosen by
+  name; `all`, the scheduled build and the installer defaults are unchanged. **Source-supported only: it has never
+  been built, and its first build and the checks by hand are owed**
+  ([template-os-baseline.md](docs/template-os-baseline.md)). No Omarchy image is exported or published: the slug is
+  offered on the operator's own site.

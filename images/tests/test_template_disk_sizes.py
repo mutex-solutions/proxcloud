@@ -96,11 +96,15 @@ class TemplateDiskSizeTests(unittest.TestCase):
         self.assertRegex(arch, r"(?m)^df -Pk /\npacman -Syu --noconfirm\npacman -S .*\ndf -Pk /$")
         # `cipassword` alone must log in: the build stops when password SSH is still off, whatever turned it off.
         self.assertRegex(arch, r"(?m)^sshd -T \| grep -qix 'passwordauthentication yes'$")
-        # Omarchy: the three contract packages and nothing else from pacman (a direct system upgrade is refused by
-        # the system itself), and the same password-login gate.
+        # Omarchy: a full upgrade to the channel the installer names (it leaves no package database, and a sync
+        # alone would be a partial upgrade) past Omarchy's own guard, then the three contract packages; nothing
+        # else from pacman, and the same password-login gate.
         omarchy = scripts["base-omarchy.sh"]
-        self.assertRegex(omarchy, r"(?m)^df -Pk /\npacman -S --noconfirm --needed qemu-guest-agent cloud-init cloud-guest-utils\ndf -Pk /$")
-        self.assertEqual(re.findall(r"(?m)^pacman -S\S*", omarchy), ["pacman -S"])
+        self.assertRegex(omarchy, r"(?m)^df -Pk /\nOMARCHY_ALLOW_DIRECT_PACMAN=1 pacman -Syu --noconfirm\n"
+                                  r"pacman -S --noconfirm --needed qemu-guest-agent cloud-init cloud-guest-utils\ndf -Pk /$")
+        self.assertEqual(re.findall(r"(?m)^(?:\S+=\S+ )*pacman -S\S*", omarchy),
+                         ["OMARCHY_ALLOW_DIRECT_PACMAN=1 pacman -Syu", "pacman -S"])
+        self.assertNotRegex(omarchy, r"(?m)^\S+=\S+ pacman .*(\|\||;|&&|2>)")
         self.assertRegex(omarchy, r"(?m)^sshd -T \| grep -qix 'passwordauthentication yes'$")
         cleanup = scripts["cleanup.sh"]
         self.assertRegex(cleanup, r"(?m)^if command -v apt-get >/dev/null; then\n  apt-get -y -qq autoremove --purge\n"
