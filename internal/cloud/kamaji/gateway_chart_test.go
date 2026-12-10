@@ -1,7 +1,9 @@
 package kamaji
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -96,28 +98,37 @@ func TestGatewayChartEnabledRendersPinnedTenantProxyAndSchemaCarriers(t *testing
 			t.Errorf("duplicate schema carrier %s", name)
 		}
 		carriers[name] = true
-		if doc["type"] != "addons.cluster.x-k8s.io/resource-set" || dig(doc, "metadata", "annotations", "argocd.argoproj.io/sync-options") != "Prune=false" {
-			t.Errorf("schema carrier %s lost its resource-set type or independent lifecycle", name)
+		if doc["type"] != "addons.cluster.x-k8s.io/resource-set" || dig(doc, "metadata", "annotations", "argocd.argoproj.io/sync-options") != "Prune=false,ServerSideApply=true" {
+			t.Errorf("schema carrier %s lost its resource-set type, retention or resource-scoped apply mode", name)
 		}
-		data, ok := doc["stringData"].(map[string]any)
+		if _, ok := doc["stringData"]; ok {
+			t.Errorf("schema carrier %s must use persisted data for server-side apply", name)
+		}
+		if dig(doc, "metadata", "annotations", "kubectl.kubernetes.io/last-applied-configuration") != nil {
+			t.Errorf("schema carrier %s must not render a last-applied annotation", name)
+		}
+		data, ok := doc["data"].(map[string]any)
 		if !ok || len(data) != 1 {
-			t.Fatalf("schema carrier %s must hold one payload, got %#v", name, doc["stringData"])
+			t.Fatalf("schema carrier %s must hold exactly one encoded payload", name)
 		}
-		payload, ok := data["gateway-api.yaml"].(string)
+		encoded, ok := data["gateway-api.yaml"].(string)
 		if !ok {
-			t.Fatalf("schema carrier %s has no gateway-api.yaml string", name)
+			t.Fatalf("schema carrier %s has no gateway-api.yaml entry", name)
 		}
-		if len([]byte(payload)) >= 1<<20 {
-			t.Errorf("schema carrier %s exceeds the decoded Secret 1 MiB budget: %d bytes", name, len([]byte(payload)))
+		payload, err := base64.StdEncoding.Strict().DecodeString(encoded)
+		if err != nil {
+			t.Fatalf("schema carrier %s has invalid base64 data: %v", name, err)
+		}
+		if len(payload) >= 1<<20 {
+			t.Errorf("schema carrier %s exceeds the decoded Secret 1 MiB budget: %d bytes", name, len(payload))
 		}
 		original, ok := expectedCarriers[name]
 		if !ok {
 			t.Errorf("unexpected schema carrier %s", name)
-		} else if strings.TrimRight(payload, "\n") != strings.TrimRight(string(original), "\n") {
-			// YAML literal scalars normalize the final line break; every schema byte before it is retained.
-			t.Errorf("carrier %s changed its pinned upstream schema", name)
+		} else if !bytes.Equal(payload, original) {
+			t.Errorf("carrier %s changed its pinned upstream schema bytes", name)
 		}
-		tenantDocs = append(tenantDocs, gatewayChartDocuments(t, payload)...)
+		tenantDocs = append(tenantDocs, gatewayChartDocuments(t, string(payload))...)
 	}
 	if len(carriers) != 11 || len(expectedCarriers) != 11 {
 		t.Errorf("schema carriers = %d, pinned sources = %d; want exactly 11", len(carriers), len(expectedCarriers))
@@ -151,6 +162,86 @@ func TestGatewayChartEnabledRendersPinnedTenantProxyAndSchemaCarriers(t *testing
 		referenced[name] = true
 	}
 	gatewayAssertStandardResources(t, tenantDocs)
+}
+
+func TestGatewayChartSchemaCarrierSyncModes(t *testing.T) {
+	const annotationLimit = 256 * 1024
+	const lastAppliedKey = "kubectl.kubernetes.io/last-applied-configuration"
+	const syncOptionsKey = "argocd.argoproj.io/sync-options"
+	const serverSideApply = "ServerSideApply=true"
+	hasSSA := func(options string) bool {
+		for _, option := range strings.Split(options, ",") {
+			if strings.TrimSpace(option) == serverSideApply {
+				return true
+			}
+		}
+		return false
+	}
+	for _, tc := range []struct {
+		name          string
+		gateway, cert bool
+	}{
+		{name: "neither"},
+		{name: "cert-manager only", cert: true},
+		{name: "Gateway Fabric only", gateway: true},
+		{name: "both", gateway: true, cert: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := testSpec()
+			spec.Version = "1.36.6"
+			spec.Addons = map[string]bool{GatewayFabricAddon: tc.gateway, "certManager": tc.cert}
+			docs := gatewayChartDocuments(t, renderChart(t, spec))
+			cp := gatewayFindChartDocument(t, docs, "KamajiControlPlane", spec.ID+"-kamaji-cp")
+			if konnectivity, ok := dig(cp, "spec", "addons", "konnectivity").(map[string]any); !ok || len(konnectivity) != 0 {
+				t.Error("optional add-ons must not change the default Konnectivity declaration")
+			}
+			var gateway, cert, oversizedHTTPRoute bool
+			carriers := 0
+			for _, doc := range docs {
+				if doc["kind"] == "HelmChartProxy" {
+					switch digStr(doc, "spec", "chartName") {
+					case "nginx-gateway-fabric":
+						gateway = true
+					case "cert-manager":
+						cert = true
+					}
+				}
+				name := digStr(doc, "metadata", "name")
+				options := digStr(doc, "metadata", "annotations", syncOptionsKey)
+				if doc["kind"] != "Secret" || !strings.HasPrefix(name, spec.ID+"-gateway-api-") {
+					if hasSSA(options) {
+						t.Errorf("unrelated %s/%s opts into server-side apply", doc["kind"], name)
+					}
+					continue
+				}
+				carriers++
+				if name != spec.ID+"-gateway-api-httproutes" {
+					continue
+				}
+				// Client-side apply would serialize the desired object in this
+				// annotation. Count only this entry; other annotations add bytes.
+				serialized, err := json.Marshal(doc)
+				if err != nil {
+					t.Fatal(err)
+				}
+				entryBytes := len(lastAppliedKey) + len(serialized)
+				oversizedHTTPRoute = entryBytes > annotationLimit
+				if oversizedHTTPRoute && !hasSSA(options) {
+					t.Errorf("HTTPRoute carrier requires resource-scoped server-side apply: last-applied alone is %d bytes (limit %d)", entryBytes, annotationLimit)
+				}
+			}
+			if gateway != tc.gateway || cert != tc.cert {
+				t.Errorf("rendered add-ons gateway=%t, cert-manager=%t; want %t, %t", gateway, cert, tc.gateway, tc.cert)
+			}
+			wantCarriers := 0
+			if tc.gateway {
+				wantCarriers = 11
+			}
+			if carriers != wantCarriers || oversizedHTTPRoute != tc.gateway {
+				t.Errorf("schema carrier fixture count=%d, oversized HTTPRoute=%t; want %d, %t", carriers, oversizedHTTPRoute, wantCarriers, tc.gateway)
+			}
+		})
+	}
 }
 
 func TestGatewayChartLegacyProxySurvivesUnrelatedAddonEdits(t *testing.T) {

@@ -101,7 +101,8 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 		data := func(v any) { _ = json.NewEncoder(w).Encode(map[string]any{"data": v}) }
 		switch {
 		case path == "/cluster/resources" && r.URL.Query().Get("type") == "storage":
-			data([]map[string]any{{"type": "storage", "storage": "local-zfs", "node": "pve1", "status": "available", "maxdisk": 1 << 40, "disk": 0}})
+			data([]map[string]any{{"type": "storage", "storage": "local-zfs", "node": "pve1", "status": "available", "maxdisk": 1 << 40, "disk": 0},
+				{"type": "storage", "storage": "nas", "node": "pve1", "status": "available", "maxdisk": 1 << 40, "disk": 0}})
 		case path == "/cluster/resources":
 			out := []map[string]any{}
 			if f.foreign != 0 {
@@ -135,7 +136,7 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 		case path == "/access/permissions":
 			data(map[string]any{r.URL.Query().Get("path"): map[string]int{"VM.Audit": 1, "Sys.Audit": 1}})
 		case path == "/storage":
-			data([]map[string]any{{"storage": "local-zfs", "type": "zfspool", "content": "images"}})
+			data([]map[string]any{{"storage": "local-zfs", "type": "zfspool", "content": "images"}, {"storage": "nas", "type": "zfspool", "content": "images"}})
 		case r.Method == http.MethodGet && len(parts) == 6 && parts[2] == "qemu" && parts[4] == "status":
 			data(map[string]any{"status": "stopped", "name": "srv" + parts[3]})
 		case r.Method == http.MethodPost && len(parts) == 6 && parts[2] == "qemu" && parts[4] == "status":
@@ -262,7 +263,8 @@ func rowsSite(t *testing.T, f *rowsPVE, vms map[int]map[string]string) (repo *cl
 		"organization":         {"_id": "o1", "name": "o"},
 		"organization_members": {"organizationId": "o1", "sub": sub, "roles": []string{"OWNER"}},
 		"externalService": {"_id": "svc", "name": "pve", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,
-			"config": pgdoc.M{"provider": "proxmox", "storageProfiles": pgdoc.M{"standard": pgdoc.M{"storages": pgdoc.M{"pve1": "local-zfs"}}}}},
+			"config": pgdoc.M{"provider": "proxmox", "defaultStorageProfile": "standard", "storageProfiles": pgdoc.M{
+				"standard": pgdoc.M{"storages": pgdoc.M{"pve1": "local-zfs"}}, "bulk": pgdoc.M{"storages": pgdoc.M{"pve1": "nas"}}}}},
 		"project": {"_id": "p1", "name": "p", "status": project.StatusEnabled, "organizationId": "o1",
 			"memberships": []pgdoc.M{{"sub": sub, "role": project.RoleOwner}},
 			"services":    []any{pgdoc.M{"serviceId": "svc", "provider": "proxmox", "region": "r", "pool": "pc-p1"}}},

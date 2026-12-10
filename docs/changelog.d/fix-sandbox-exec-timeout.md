@@ -7,8 +7,8 @@
   `sandbox.runtime_image` of stage 55 (`installer/playbooks/55-sandbox-cluster.yml`; its default is
   `<images.registry>/proxcloud-sandbox-runtime:<release>`, so `make upgrade` to such a release rolls it; a site that set
   the image itself moves it). On a sandbox cluster built from the chart `proxcloud-sandbox` it is the value
-  `images.runtime` (`deploy/charts/proxcloud-sandbox/values.yaml`), which chart 0.2.2 pins by digest to an older build
-  and this change does not move: set it to a newer image, or take a chart version that pins one. Until then nothing
+  `images.runtime` (`deploy/charts/proxcloud-sandbox/values.yaml`), which charts 0.2.3 and older pin by digest to an
+  older build; chart 0.2.4 pins one with the mode (#665, below). Until then nothing
   changes on that node: the portal asks each sandbox once, with `sandbox-init -ready -exec`, whether its runtime has the
   mode, a question every runtime answers without side effects, and where it has not, a command runs once, as before, and
   is not killed at its timeout. A sandbox keeps the answer until it ends, so the kill starts with the sandboxes that run

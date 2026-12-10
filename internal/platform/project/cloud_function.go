@@ -509,9 +509,11 @@ func (c *fnCaller) env(env map[string]string) map[string]string {
 }
 
 func (c *fnCaller) view(fn *functionDoc, ready int) functionView {
-	if fn.Suspended && fn.Instances == 0 {
-		// Stopped on record: the cluster still counts its instances ready while they stop. A suspend that failed
-		// before the stop keeps its count on record, and an instance that runs and is billed is shown.
+	if fn.Instances == 0 && (fn.Suspended || fn.DeployingID == "") {
+		// Stopped on record (a suspend, an idle stop): the cluster still counts its instances ready while they stop,
+		// for a stop takes the cluster down before the record and a start writes the record first. A stop that failed
+		// before the record keeps its count, and an instance that runs and is billed is shown. A rollout keeps the
+		// cluster's count: its instances are not the record's.
 		ready = 0
 	}
 	v := functionView{

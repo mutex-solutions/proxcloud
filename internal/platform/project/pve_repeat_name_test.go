@@ -3,6 +3,7 @@ package project
 import (
 	"bytes"
 	"encoding/binary"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -64,6 +65,12 @@ func TestPVEVolumeName(t *testing.T) {
 	for _, bad := range []string{strings.Repeat("x", 65), "a\nb"} {
 		if _, err := pveVolumeName(map[string]any{"name": bad}); err == nil {
 			t.Fatalf("%q accepted", bad)
+		}
+	}
+	// Not a string: refused, not read as no name (#800).
+	for _, bad := range []any{float64(12345), nil} {
+		if _, err := pveVolumeName(map[string]any{"name": bad}); err == nil || err.Status != http.StatusBadRequest || err.Msg != "name must be a string" {
+			t.Fatalf("%v: %+v, want 400 name must be a string", bad, err)
 		}
 	}
 	// A sync re-reads the disk with its derived name; the label wins.

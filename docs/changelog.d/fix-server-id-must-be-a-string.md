@@ -30,5 +30,5 @@
   writes. A moving volume's refused attach also leaves its move mark. These cases fail on the previous `main`. The same
   test holds the requests that keep their answer: an attach with no `data`, with no `serverId` and with an empty one, an
   image create with no `serverId` and with an empty one, and each of the three with the server named by its row's id and
-  by its VM number as a string. `TestClientComputeTools` holds that the two MCP tools pass a number and `null` on. A
-  standalone volume's create has no test through the router. Not verified on a lab.
+  by its VM number as a string. `TestClientComputeTools` holds that the two MCP tools pass a number and `null` on. Not
+  verified on a lab.

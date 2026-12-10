@@ -1,6 +1,7 @@
 ### Added
 
-- **Functions: the portal's side of public endpoints** (#733, `internal/platform/project/cloud_function_public.go`,
+- **Functions: the portal's side of public endpoints, not offered yet** (#733,
+  `internal/platform/project/cloud_function_public.go`,
   `cloud_function{,_deploy,_scale,_proxies}.go`, `internal/cloud/function`, `internal/cloud/sandbox/config.go`,
   `internal/platform/admin`, `internal/platform/mcp/tools_client.go`). A function takes `exposure` (`private` or
   `public`), `auth` (`token` or `none`) and `publicRateLimit` (`{rps, burst}`, lower than the provider's only).
@@ -15,8 +16,9 @@
   bytes, kept as its SHA-256, shown once). The proxy routes take the public proxy's own token
   (`secret.functionPublicWakeToken`, stored by a platform run only) for those functions alone, and keep its reports
   apart from the private proxy's records. Audit verbs
-  `SET_EXPOSURE` and `SET_TOKEN`. The public proxy, its chart and the platform settings come later: until then a
-  public function is served on no public address.
+  `SET_EXPOSURE` and `SET_TOKEN`. Public endpoints are not offered in this release: the provider's block is off by
+  default and no console form switches it on, so a request for one answers `400` "not offered". The public proxy, its
+  chart and the platform settings come later: until then a function is served on no public address.
 
 ### Changed
 
