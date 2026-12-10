@@ -11,7 +11,7 @@
   `@playwright/test` 1.65.2 (#810). The integration test image `test/integration/images/ubuntu-26.04.Dockerfile`
   moves to the newer `ubuntu:26.04` digest `a8417de` (#803, was `d66b366`).
 
-- **Seventeen dependency updates (2026-12-10)**, the open Dependabot group pull requests #837, #838 and #841 taken
+- **Twenty-two dependency updates (2026-12-10)**, the open Dependabot group pull requests #837, #838 and #841 taken
   together (#845). Go modules (`go.mod`, `go.sum`): `github.com/google/go-containerregistry` 0.22.1 (was 0.20.3),
   `github.com/coreos/go-oidc/v3` 3.22.0 (was 3.21.0), `golang.org/x/crypto` 0.60.0 (was 0.59.0),
   `github.com/aws/aws-sdk-go-v2/credentials` 1.21.7 (was 1.21.4) and `service/s3` 1.117.1 (was 1.116.1); the module
