@@ -128,10 +128,8 @@ func TestErrors(t *testing.T) {
 	if code != 502 || !strings.Contains(body, "The sandbox was not found") || !strings.Contains(body, `"sandboxId":"sbx-00000000"`) {
 		t.Fatalf("%d %s", code, body)
 	}
-	// closed port: grab a free port then close it
-	l, _ := net.Listen("tcp", "127.0.0.1:0")
-	port := l.Addr().(*net.TCPAddr).Port
-	l.Close()
+	// closed port: one no test server can take (a port freed from a closed listener can be given to another test's)
+	port := closedPort
 	code, body = get(t, s, fmt.Sprintf("%d-sbx-1a2b3c4d.%s", port, dom), "/", nil)
 	if code != 502 || !strings.Contains(body, "port is not open") || !strings.Contains(body, fmt.Sprintf(`"port":%d`, port)) {
 		t.Fatalf("%d %s", code, body)

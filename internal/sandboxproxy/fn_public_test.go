@@ -692,12 +692,7 @@ func TestFnPublicHeldRequestEndsWhenTheMarkGoes(t *testing.T) {
 // in flight: while the portal is asked for an instance, on its way to an instance that has not started its answer,
 // and while it waits for an instance that refuses the dial.
 func TestFnPublicWaitingRequestEndsWhenTheMarkGoes(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dead := ln.Addr().String() // nothing listens there
-	_ = ln.Close()
+	dead := fmt.Sprintf("127.0.0.1:%d", closedPort) // nothing listens there, and no test server can take it
 	for name, tc := range map[string]struct {
 		portalWaits, instanceWaits bool
 		pods                       FnPods

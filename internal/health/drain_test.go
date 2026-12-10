@@ -39,8 +39,7 @@ func TestLivenessAsksTheAPI(t *testing.T) {
 	wedged := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-stuck }))
 	defer wedged.Close()
 	defer close(stuck)
-	gone := httptest.NewServer(http.NotFoundHandler())
-	gone.Close()
+	gone := "http://127.0.0.1:1" // nothing listens on port 1, and no test server can take it
 
 	probe := func(h *Handler) *httptest.ResponseRecorder {
 		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
@@ -52,7 +51,7 @@ func TestLivenessAsksTheAPI(t *testing.T) {
 	for _, c := range []struct {
 		url  string
 		code int
-	}{{ok.URL, http.StatusOK}, {wedged.URL, http.StatusServiceUnavailable}, {gone.URL, http.StatusServiceUnavailable}} {
+	}{{ok.URL, http.StatusOK}, {wedged.URL, http.StatusServiceUnavailable}, {gone, http.StatusServiceUnavailable}} {
 		h := New()
 		h.Live(Checker{Name: "api", Check: Answers(c.url)})
 		if w := probe(h); w.Code != c.code || !strings.Contains(w.Body.String(), `"api"`) {

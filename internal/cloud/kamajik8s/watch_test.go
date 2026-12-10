@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/url"
 	"sync"
@@ -236,12 +235,7 @@ func attempts(t *testing.T, got *calls, d time.Duration) (n int, lastGap time.Du
 // An API server that is down is asked again after a wait that doubles up to the longest one, not in a loop: with
 // waits of 20 ms to 160 ms that is 8 or 9 attempts in a second, where a constant 20 ms would be 50.
 func TestWatchDeadServerBacksOff(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := l.Addr().String()
-	l.Close()
+	addr := "127.0.0.1:1" // nothing listens on port 1, and no test server can take it (a freed port can be given to one)
 	c := &Client{rc: &restConfig{server: "https://" + addr, tlsCfg: &tls.Config{MinVersion: tls.VersionTLS12}, timeout: time.Second}}
 	got := startWatch(t, c, 20*time.Millisecond, 160*time.Millisecond)
 	n, lastGap := attempts(t, got, time.Second)

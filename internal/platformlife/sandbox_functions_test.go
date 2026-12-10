@@ -1605,8 +1605,7 @@ func TestFunctionsPortalCheck(t *testing.T) {
 	traefik.TLS = &tls.Config{Certificates: []tls.Certificate{pair}}
 	traefik.StartTLS()
 	t.Cleanup(traefik.Close)
-	gone := httptest.NewTLSServer(http.NotFoundHandler())
-	gone.Close()
+	gone := "https://127.0.0.1:1" // nothing listens on port 1, and no test server can take it
 	spec := func(url, ca string) Spec {
 		in := validInstallation(t)
 		in.Spec.Sandbox = withFunctions(sharedSandbox(), url)
@@ -1623,7 +1622,7 @@ func TestFunctionsPortalCheck(t *testing.T) {
 		"no portalCA for a private authority": {spec(portal.URL, ""), CheckFail, []string{"cannot verify", "unknown authority", "acme-http", "portalCA"}},
 		"a certificate for another name, its own CA given": {spec(traefik.URL, certPEM), CheckFail,
 			[]string{"cannot verify", "127.0.0.1", "names 127.0.0.1", "TLS mode acme-http or acme-dns-cloudflare", "mode internal with its site CA portal-ca.crt"}},
-		"nothing answers": {spec(gone.URL, ""), CheckWarn, []string{"got no certificate", "sandbox system machines"}},
+		"nothing answers": {spec(gone, ""), CheckWarn, []string{"got no certificate", "sandbox system machines"}},
 	} {
 		c, ok := tc.spec.FunctionsPortalCheck(ctx)
 		if !ok || c.ID != "functions-portal" || c.Status != tc.status {

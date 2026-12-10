@@ -2,21 +2,14 @@ package pve
 
 import (
 	"context"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 )
 
-func deadURL(t *testing.T) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	return "http://" + l.Addr().String()
-}
+// deadURL is an endpoint nothing listens on: port 1 (tcpmux), which no unprivileged test server can bind. Not a port
+// freed from a closed listener: another test's server can be given that port and answer in its place.
+func deadURL(*testing.T) string { return "http://127.0.0.1:1" }
 
 func TestFailsOverToAnotherEndpointAndRemembersIt(t *testing.T) {
 	hits := 0
