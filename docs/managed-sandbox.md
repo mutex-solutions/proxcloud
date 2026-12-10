@@ -800,6 +800,15 @@ runtime again and runs as on an older runtime. A command that itself writes that
 once. A runtime from before 2026-11-08 has no such answer (it starts a second init for any mode it does not know):
 do not put one back under sandboxes that run.
 
+Where a node's runtime comes from: on a site the installer set up, `sandbox.runtime_image` of stage 55 (its default
+follows the release, so `make upgrade` to a release with the mode rolls it); on a managed platform, `images.runtime`
+of the sandbox chart, which node-setup copies to every sandbox node. Sandbox chart 0.2.3 and older pin the build of
+`d26edd2e` (2026-11-22), which lacks the mode and has the "unknown arguments" answer; 0.2.4 pins the build of
+`e039f984`, which has it. A platform gets the mode on its nodes from the apply of a BOM that pins 0.2.4: node-setup
+rolls one node at a time, and the kill starts with the sandboxes that run their first command after their node has
+the new runtime. Back to 0.2.3 is the rollback above (a 503 once per sandbox that had the mode), never to a runtime
+from before 2026-11-08.
+
 ### 3.2 Billing
 
 `sandbox` is billed per minute from the moment the sandbox was Ready (`runningSince`, never the create: an image pull

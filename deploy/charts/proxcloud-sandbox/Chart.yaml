@@ -15,4 +15,5 @@ type: application
 # 0.2.2: the proxy image only (values.yaml images.proxy): a request is held while a function's only instance restarts.
 # 0.2.3: mode shared lets the portal's identity list the pods of the release namespace (templates/identities.yaml), which
 # image adoption reads; the render of mode separate is that of 0.2.2.
-version: 0.2.3
+# 0.2.4: the runtime image only (values.yaml images.runtime): sandbox-init kills a command at its exec timeout (#674).
+version: 0.2.4

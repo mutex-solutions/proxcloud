@@ -1,0 +1,13 @@
+### Changed
+
+- **Sandbox chart 0.2.4 pins a sandbox runtime that kills a command at its exec timeout** (refs #665,
+  `deploy/charts/proxcloud-sandbox/values.yaml`, `Chart.yaml`; [charts README](deploy/charts/README.md)). `images.runtime`
+  moves from the build of `d26edd2e` (`dev-d26edd2@sha256:cd4173be…`), which 0.1.0 to 0.2.3 pin and which lacks
+  `sandbox-init -exec` (#674), to the build of `main` `e039f984`
+  (`dev-e039f98@sha256:dc04231a62021431cb36b2ab1ce86dfa4c85a199798ae90da1ab656b631bd82d`, linux/amd64), whose scan
+  before push found no blocking HIGH or CRITICAL. The tag and the digest were read back from the registry and match the
+  build's push. Nothing else of the chart changes: every render is that of 0.2.3 but for the image line of
+  `node-setup`'s init container, so the move from 0.2.3 rolls `node-setup` one node at a time with the same script and
+  containerd config. 0.2.4 also carries 0.2.3's Role `proxcloud-sandbox-prepull` (mode shared), which `main` had not had
+  yet. The chart is not published and no platform BOM pins it here: its tag comes first, then a BOM pin with its digest
+  and `upgradeFrom`. Not run on a cluster.
