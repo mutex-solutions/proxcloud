@@ -38,6 +38,7 @@ class FakeGuestFS:
         self.mounts = {"/": "/dev/sda1", "/boot": "/dev/sda13", "/boot/efi": "/dev/sda15"}
         self.filesystems = {"/dev/sda1": "ext4", "/dev/sda13": "ext4", "/dev/sda14": "unknown", "/dev/sda15": "vfat"}
         self.features = {dev: "has_journal extents" for dev in ("/dev/sda1", "/dev/sda13")}
+        self.root, self.guids = "/dev/sda1", {}
         self.mounted = set()
         self.orphan_inum, self.fsck_clean = 0, True
         self.guid = s.BIOS_GUID
@@ -64,7 +65,40 @@ class FakeGuestFS:
                      "/var/lib/systemd/random-seed", "/var/lib/dbus/machine-id", "/var/backups/passwd.bak"):
             self.put(path, b"PRIVATE SYNTHETIC LAB 10.200.1.2\n")
         self.put("/etc/machine-id", b"old identity\n")
+        if self.distro == "archlinux":
+            self.cachyos()
         self.calls.clear()
+
+    def cachyos(self):
+        """The CachyOS Server Edition layout (BIOS boot, the ESP at /boot, the root found by its GPT type) and what a
+        template built from it holds: the vendor's drop-ins and networkd fallback, the pacman keyring of the build
+        VM and the unit that makes a new one, the local package database, and build leftovers."""
+        self.mounts = {"/boot": "/dev/sda2"}
+        self.filesystems = {"/dev/sda1": "unknown", "/dev/sda2": "vfat", "/dev/sda3": "ext4"}
+        self.features = {"/dev/sda3": "has_journal extents"}
+        self.root, self.guids = "/dev/sda3", {1: s.BIOS_GUID, 3: s.ROOT_X86_64_GUID.upper()}
+        for path in ("/etc/cloud/cloud.cfg.d/99-disable-network-config.cfg", "/var/lib/apt/lists", "/var/lib/apt",
+                     "/var/cache/apt"):
+            self.nodes.pop(path)
+        for name in s.PACMAN_DROPINS:
+            self.put("/etc/cloud/cloud.cfg.d/" + name, b"# synthetic vendor drop-in\n")
+        self.put("/etc/cloud/cloud.cfg.d/90-build.cfg", b"datasource_list: [NoCloud]\n")
+        self.put("/etc/systemd/network/20-ethernet.network", b"[Match]\nName=en* eth*\n[Network]\nDHCP=yes\n")
+        self.put("/etc/systemd/network/10-cloud-init-ens18.network", b"[Network]\nAddress=10.200.242.50/24\n")
+        self.put("/etc/pacman.d/mirrorlist", b"Server = https://mirror.example/$repo/os/$arch\n")
+        self.put("/etc/pacman.d/gnupg/private-keys-v1.d/0A1B.key", b"(private-key synthetic build master key)\n")
+        self.put("/etc/pacman.d/gnupg/trustdb.gpg", b"synthetic")
+        self.put(s.PACMAN_INIT, b"[Unit]\nConditionPathExists=!/etc/pacman.d/gnupg/trustdb.gpg\n")
+        self.mkdir_p(s.PACMAN_INIT_WANTS.rsplit("/", 1)[0])
+        self.nodes[s.PACMAN_INIT_WANTS] = ("link", s.PACMAN_INIT)
+        self.put("/var/lib/pacman/local/ALPM_DB_VERSION", b"9\n")
+        for name, version in (("openssh", "10.6p2-1"), ("archlinux-keyring", "1:20260909-1"), ("pacman", "7.1.0.r9.g54d9411-6")):
+            self.put("/var/lib/pacman/local/%s-%s/desc" % (name, version),
+                     ("%%NAME%%\n%s\n\n%%VERSION%%\n%s\n\n%%BASE%%\n%s\n\n" % (name, version, name)).encode())
+        for path in ("/var/lib/pacman/sync/core.db", "/var/lib/pacman/db.lck", "/var/lib/systemd/credential.secret",
+                     "/var/lib/systemd/coredump/core.1", "/var/lib/dhclient/dhclient.leases"):
+            self.put(path, b"SYNTHETIC BUILD STATE 10.200.1.2\n")
+        self.put("/boot/grub/grub.cfg", b"linux /vmlinuz-linux-cachyos-server root=UUID=x rw\n")
 
     def mkdir_p(self, path):
         current = ""
@@ -105,14 +139,15 @@ class FakeGuestFS:
     def ln_s(self, target, path): self.nodes[path] = ("link", target)
     def list_devices(self): return self.devices
     def lvs(self): return self.volumes
-    def inspect_os(self): return ["/dev/sda1"]
+    def inspect_os(self): return [self.root]
     def inspect_get_type(self, root): return "linux"
     def inspect_get_distro(self, root): return self.distro
     def inspect_get_major_version(self, root): return self.major
     def inspect_get_minor_version(self, root): return self.minor
     def inspect_get_mountpoints(self, root): return self.mounts
     def list_filesystems(self): return self.filesystems
-    def part_get_gpt_type(self, device, part): return self.guid
+    def part_get_gpt_type(self, device, part): return self.guids.get(part, self.guid)
+    def readlink(self, path): return self.nodes[path][1]
     def mount_options(self, options, device, path):
         self.calls.append(("mount", device, path))
         self.mounted.add(device)
@@ -170,7 +205,7 @@ class SanitizeTests(unittest.TestCase):
         for selected in s.OS:
             with self.subTest(selected=selected):
                 g = FakeGuestFS(selected)
-                self.assertEqual(s.layout(g, selected), (g.mounts, g.user))
+                self.assertEqual(s.layout(g, selected), (dict({"/": g.root}, **g.mounts), g.user))
         for change in (lambda g: setattr(g, "major", 99), lambda g: setattr(g, "minor", 10),
                        lambda g: setattr(g, "distro", "alpine"), lambda g: setattr(g, "devices", ["/dev/sda", "/dev/sdb"]),
                        lambda g: setattr(g, "volumes", ["/dev/vg/root"]), lambda g: setattr(g, "guid", "not-bios"),
@@ -189,7 +224,7 @@ class SanitizeTests(unittest.TestCase):
             "/dev/sda1": "ext4", "/dev/sda14": "unknown", "/dev/sda15": "vfat"}
         self.assertEqual(s.layout(g, "debian-13-desktop"), (g.mounts, "debian"))
         self.assertEqual(s.OS["debian-13-desktop"], s.OS["debian-13"])
-        # CachyOS mounts its ESP at /boot (vfat): not a layout this sanitizer knows, so it is no export choice.
+        # The ESP at /boot (vfat) is CachyOS's layout only: on Debian it still refuses, whatever libguestfs says.
         g = FakeGuestFS("debian-13")
         g.mounts, g.filesystems = {"/": "/dev/sda3", "/boot": "/dev/sda2"}, {
             "/dev/sda1": "unknown", "/dev/sda2": "vfat", "/dev/sda3": "ext4"}
@@ -197,11 +232,74 @@ class SanitizeTests(unittest.TestCase):
         g.filesystems["/dev/sda2"] = "ext4"
         self.assertEqual(s.layout(g, "debian-13")[0], g.mounts)  # The same shape with an ext4 /boot passes ...
         g.filesystems["/dev/sda2"] = "vfat"
-        for distro in ("archlinux", "debian"):  # ... the ESP as /boot does not, whatever the distribution says.
+        for distro in ("archlinux", "debian"):  # ... the ESP as /boot does not.
             with self.subTest(cachyos_layout=distro), self.assertRaises(ValueError):
                 g.distro = distro
                 s.layout(g, "debian-13")
-        self.assertNotIn("cachyos", s.OS)
+
+    def test_cachyos_layout_esp_at_boot_and_root_by_its_gpt_type(self):
+        # The vendor image as libguestfs 1.48 reports it: Arch 0.0, fstab names only LABEL=ESP at /boot, the root is
+        # mounted by systemd-gpt-auto-generator from its partition type.
+        for selected in ("cachyos", "cachyos-desktop"):
+            g = FakeGuestFS(selected)
+            self.assertEqual(g.mounts, {"/boot": "/dev/sda2"})
+            self.assertEqual(s.layout(g, selected), ({"/boot": "/dev/sda2", "/": "/dev/sda3"}, "cachyos"))
+        g = FakeGuestFS("cachyos")
+        g.mounts = {"/": "/dev/sda3", "/boot": "/dev/sda2"}  # An fstab that names the root as well.
+        self.assertEqual(s.layout(g, "cachyos")[0], g.mounts)
+        for change in (lambda g: g.guids.update({3: "0fc63daf-8483-4772-8e79-3d69d8477de4"}),  # Generic Linux data.
+                       lambda g: g.filesystems.update({"/dev/sda2": "ext4"}),  # /boot is the ESP: vfat.
+                       lambda g: g.mounts.update({"/": "/dev/sda2"}),
+                       lambda g: g.mounts.update({"/boot/efi": "/dev/sda4"}) or g.filesystems.update({"/dev/sda4": "vfat"}),
+                       lambda g: setattr(g, "distro", "unknown"), lambda g: setattr(g, "major", 2026)):
+            g = FakeGuestFS("cachyos")
+            change(g)
+            with self.assertRaises(ValueError): s.layout(g, "cachyos")
+
+    def test_cachyos_sanitize_removes_the_pacman_keyring_and_keeps_the_vendor_config(self):
+        g = FakeGuestFS("cachyos")
+        s.sanitize(g, "cachyos")
+        for path in ("/etc/pacman.d/gnupg", "/etc/systemd/network/10-cloud-init-ens18.network", "/var/lib/pacman/sync",
+                     "/var/lib/pacman/db.lck", "/var/lib/systemd/credential.secret", "/var/lib/systemd/coredump/core.1",
+                     "/var/lib/dhclient/dhclient.leases", "/etc/cloud/cloud.cfg.d/90-build.cfg", "/var/lib/cloud",
+                     "/etc/ssh/ssh_host_ed25519_key", "/home/cachyos/.ssh", "/etc/network/interfaces", "/var/lib/apt"):
+            self.assertNotIn(path, g.nodes)
+        self.assertEqual(g.ls("/etc/cloud/cloud.cfg.d"), sorted(s.PACMAN_DROPINS))
+        for path in ("/etc/systemd/network/20-ethernet.network", "/var/lib/pacman/local/openssh-10.6p2-1/desc",
+                     "/etc/pacman.d/mirrorlist", s.PACMAN_INIT, "/boot/grub/grub.cfg"):
+            self.assertIn(path, g.nodes)
+        self.assertEqual(g.nodes[s.PACMAN_INIT_WANTS], ("link", s.PACMAN_INIT))
+        self.assertEqual(g.read_file("/etc/machine-id"), b"")
+        # The vfat ESP at /boot is zeroed, never given a journal.
+        self.assertEqual([c for c in g.calls if c[0] in ("journal", "zero")],
+                         [("journal", "/dev/sda3", False), ("zero", "/boot"), ("zero", "/"), ("journal", "/dev/sda3", True)])
+
+    def test_cachyos_refuses_without_the_unit_that_makes_the_keyring_again(self):
+        for change in (lambda g: g.nodes.pop(s.PACMAN_INIT_WANTS), lambda g: g.nodes.pop(s.PACMAN_INIT),
+                       lambda g: g.nodes.update({s.PACMAN_INIT_WANTS: ("link", "/dev/null")}),
+                       lambda g: g.nodes.update({"/etc/cloud/cloud.cfg.d/99-cachyos.cfg": ("link", "/etc/passwd")})):
+            g = FakeGuestFS("cachyos")
+            change(g)
+            with self.assertRaises(ValueError): s.sanitize(g, "cachyos")
+        g = FakeGuestFS("cachyos")
+        s.sanitize(g, "cachyos")
+        g.put("/etc/pacman.d/gnupg/private-keys-v1.d/AB.key", b"(private-key)")  # A keyring left in the sealed disk.
+        with self.assertRaises(ValueError): s.native_verify(g, "cachyos", "cachyos")
+
+    def test_pacman_packages_read_the_local_database_like_pacman_q(self):
+        g = FakeGuestFS("cachyos")
+        self.assertEqual(s.pacman_packages(g), {"openssh": "10.6p2-1", "archlinux-keyring": "1:20260909-1",
+                                                "pacman": "7.1.0.r9.g54d9411-6"})
+        bad = (b"%NAME%\nopenssh\n\n%VERSION%\n10.7p1-1\n",  # Not the version its directory names.
+               b"%NAME%\nopenssh\n\n%VERSION%\n10.6p2-1\nextra\n", b"%NAME%\nopenssh\n",
+               b"%NAME%\nopenssh\n\n%VERSION%\n10.6p2\n", "%NAME%\nopenssh\n\n%VERSION%\n10.6p2-1\u00e9\n".encode())
+        for desc in bad:
+            g = FakeGuestFS("cachyos")
+            g.put("/var/lib/pacman/local/openssh-10.6p2-1/desc", desc)
+            with self.subTest(desc=desc), self.assertRaises(ValueError): s.pacman_packages(g)
+        g = FakeGuestFS("cachyos")
+        g.nodes["/var/lib/pacman/local"] = ("link", "/tmp")
+        with self.assertRaises(ValueError): s.pacman_packages(g)
 
     def test_journal_removal_zero_every_filesystem_then_restore_order(self):
         g = FakeGuestFS()

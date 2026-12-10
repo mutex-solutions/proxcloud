@@ -199,7 +199,7 @@ class FakeHost:
         self.key_public = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeJobKey %s\n" % coldboot.KEY_COMMENT
 
     def row(self, variant, address):
-        names = coldboot_guest.COMMON + (coldboot_guest.K8S if variant == "kubernetes" else coldboot_guest.OS_ONLY)
+        names = coldboot_guest.names(variant, self.expect[1])
         return {"checks": {name: True for name in names}, "machine_id_sha256": sha("machine" + address),
                 "host_key_sha256": sha(self.host_key(address)), "snapd_present": True,
                 "snapd_serial_sha256": sha("serial" + address), "snapd_device_key_sha256": sha("key" + address),
@@ -404,7 +404,8 @@ class HappyPathTests(ColdBootCase):
     def test_a_debian_clone_is_checked_as_debian_with_its_own_user_and_without_snapd(self):
         self.assertEqual([coldboot.guest_os(name) for name in coldboot.OSES], [
             ("ubuntu", "24.04", "ubuntu", True), ("ubuntu", "26.04", "ubuntu", True), ("debian", "12", "debian", False),
-            ("debian", "13", "debian", False), ("debian", "13", "debian", False)])
+            ("debian", "13", "debian", False), ("debian", "13", "debian", False), ("cachyos", "rolling", "cachyos", False),
+            ("cachyos", "rolling", "cachyos", False)])
         absent = {"snapd_present": False, "snapd_serial_sha256": None, "snapd_device_key_sha256": None, "snapd_snaps": 0}
         for os_name, version in (("debian-13-desktop", "13"), ("debian-12", "12")):
             with self.subTest(os=os_name):
@@ -428,6 +429,25 @@ class HappyPathTests(ColdBootCase):
                 result = self.run_job(variant="os", os="debian-13", kubernetes_version=None)
                 self.assertEqual((result["accepted"], result["reason"]), (False, "identity_not_distinct"))
                 self.assertIs(result["distinct_identity"]["snapd_present"], False)
+
+    def test_a_cachyos_clone_is_checked_with_pacman_as_its_own_user_and_without_snapd(self):
+        absent = {"snapd_present": False, "snapd_serial_sha256": None, "snapd_device_key_sha256": None, "snapd_snaps": 0}
+        for os_name in ("cachyos", "cachyos-desktop"):
+            with self.subTest(os=os_name):
+                self.setUp()
+                self.record(variant="os", os_name=os_name, version=None)
+                self.host.expect = ("os", "cachyos", "rolling", "cachyos", "-")  # Rolling: BUILD_ID, no VERSION_ID.
+                self.host.rows = {a.split("/")[0]: absent for a in ADDRESSES}
+                result = self.run_job(variant="os", os=os_name, kubernetes_version=None)
+                self.assertEqual((result["accepted"], result["reason"]), (True, None))
+                self.assertEqual(set(result["clones"][0]["checks"]), set(coldboot_guest.COMMON + coldboot_guest.PACMAN_ONLY))
+                self.assertEqual({m[2]["ciuser"] for m in self.pve.mutations if "ciuser" in m[2]}, {"cachyos"})
+        # A record with apt's checks is not a CachyOS record: the parent gate refuses it.
+        self.host.expect = ("os", "debian", "13", "debian", "-")
+        line = json.dumps(self.host.row("os", "192.0.2.50")).encode()
+        self.assertTrue(coldboot.guest_record(line, "os", "debian")["checks"]["apt_metadata_available"])
+        with self.assertRaises(coldboot.Refused):
+            coldboot.guest_record(line, "os", "cachyos")
 
     def test_the_import_must_have_the_artifacts_own_virtual_size_then_grow_to_30g(self):
         """8 GiB Kubernetes, 5 GiB native OS and the legacy 20 GiB of both: accepted only when PVE imports exactly
@@ -658,7 +678,8 @@ class RefusalTests(ColdBootCase):
                         {"vlan": 4095}, {"vlan": -1},
                         {"node": "pve1/../x"}, {"storage": "a:b"}, {"bridge": "vmbr0,firewall=0"}, {"pool": ""},
                         {"kubernetes_version": "1.30.0"}, {"kubernetes_version": None}, {"os": "ubuntu-2404"},
-                        {"variant": "os"}, {"os": "cachyos", "variant": "os", "kubernetes_version": None},
+                        {"variant": "os"}, {"os": "cachyos", "variant": "kubernetes"},
+                        {"os": "omarchy", "variant": "os", "kubernetes_version": None},
                         {"os": "debian-13", "kubernetes_version": "1.37.2"}):
             with self.subTest(changes=changes), self.assertRaises(coldboot.Refused):
                 coldboot.settings(self.args(**changes))
@@ -820,11 +841,11 @@ class FailureCleanupTests(ColdBootCase):
                 self.host.known = known  # The last one: ssh recorded nothing at all.
                 self.assertEqual(self.run_job()["reason"], "host_key_mismatch")
         line = json.dumps(good).encode()
-        self.assertEqual(coldboot.guest_record(line + b" " * (65536 - len(line)), "kubernetes"), good)
+        self.assertEqual(coldboot.guest_record(line + b" " * (65536 - len(line)), "kubernetes", "ubuntu"), good)
         with self.assertRaises(coldboot.Refused):  # Valid, and one byte over the bound.
-            coldboot.guest_record(line + b" " * (65537 - len(line)), "kubernetes")
+            coldboot.guest_record(line + b" " * (65537 - len(line)), "kubernetes", "ubuntu")
         with self.assertRaises(coldboot.Refused):
-            coldboot.guest_record(b"\xff{", "os")
+            coldboot.guest_record(b"\xff{", "os", "ubuntu")
 
     def test_unreachable_guest_and_failed_tasks_clean_up(self):
         self.host.down = 10 ** 9
@@ -1735,12 +1756,27 @@ class FakeGuest:
                 patch.object(path, "is_file", lambda p: str(p) in self.files), \
                 patch.object(path, "exists", lambda p, **k: str(p) in self.files or str(p) in self.dirs), \
                 patch.object(path, "is_dir", lambda p: str(p) in self.dirs), \
-                patch.object(path, "iterdir", lambda p: iter(self.dirs[str(p)])), \
+                patch.object(path, "iterdir", lambda p: (p / name for name in self.dirs[str(p)])), \
                 patch.object(coldboot_guest.os.path, "exists", lambda p: self.snap and p == "/usr/bin/snap"), \
                 patch.object(coldboot_guest.os, "statvfs", return_value=types.SimpleNamespace(f_blocks=self.root_blocks, f_frsize=4096)), \
                 contextlib.redirect_stdout(out):
             coldboot_guest.main([self.variant, *self.os, "1.37.2" if self.variant == "kubernetes" else "-", sha(self.KEY)])
-        return coldboot.guest_record(out.getvalue().encode(), self.variant)  # What the guest prints passes the parent gate.
+        # What the guest prints passes the parent gate.
+        return coldboot.guest_record(out.getvalue().encode(), self.variant, self.os[0])
+
+
+def cachyos_guest():
+    """A clean CachyOS clone: the image's user `cachyos`, no snapd, no build account, pacman and a fresh keyring."""
+    guest = FakeGuest("os")
+    guest.os, guest.snap = ("cachyos", "rolling", "cachyos"), False
+    guest.files["/etc/os-release"] = 'NAME="CachyOS Linux"\nID=cachyos\nID_LIKE=arch\nBUILD_ID=rolling\n'
+    guest.files["/etc/passwd"] = "root:x:0:0::/root:/usr/bin/bash\ncachyos:x:1000:1000::/home/cachyos:/bin/bash\n"
+    guest.files["/home/cachyos/.ssh/authorized_keys"] = guest.files.pop("/home/ubuntu/.ssh/authorized_keys")
+    guest.files[coldboot_guest.PACMAN_KEYRING + "/trustdb.gpg"] = ""
+    guest.dirs = {coldboot_guest.PACMAN_KEYRING + "/private-keys-v1.d": ["0A1B2C.key"]}
+    guest.units["cachyos-pacman-init"] = "active"
+    guest.tools["/usr/bin/pacman"] = "cloud-init 26.2-1\nqemu-guest-agent 11.1.4-1\nopenssh 10.6p2-1\n"
+    return guest
 
 
 class GuestScriptTests(unittest.TestCase):
@@ -1785,6 +1821,10 @@ class GuestScriptTests(unittest.TestCase):
             with self.subTest(user=user), self.assertRaises(ValueError):
                 debian.os = ("debian", "13", user)
                 debian.record()
+        cachyos = cachyos_guest()  # CachyOS: no VERSION_ID (BUILD_ID=rolling), pacman, a keyring made at its boot.
+        self.assertEqual(cachyos.record()["checks"], dict.fromkeys(coldboot_guest.COMMON + coldboot_guest.PACMAN_ONLY, True))
+        cachyos.files["/etc/os-release"] += 'VERSION_ID="2026.11.30"\n'  # A version where none is expected.
+        self.assertEqual({k for k, v in cachyos.record()["checks"].items() if not v}, {"os_release"})
 
     def test_each_guest_check_fails_on_its_own_defect(self):
         def edit(path, old, new):
@@ -1844,11 +1884,22 @@ class GuestScriptTests(unittest.TestCase):
                                      lambda g: g.blocks[1]["children"][0].update(mountpoints=["/boot"])],
         }
         self.assertEqual(set(os_defects), set(coldboot_guest.OS_ONLY))
-        for variant, table in (("kubernetes", defects), ("os", os_defects)):
+        keyring = coldboot_guest.PACMAN_KEYRING
+        pacman_defects = {
+            "pacman_db_available": [tool("/usr/bin/pacman", rc=1), tool("/usr/bin/pacman", "cloud-init 26.2-1\n")],
+            # The unit did not run (its condition saw a keyring), no trust database, no key or a second key.
+            "pacman_keyring_initialised": [lambda g: g.units.update({"cachyos-pacman-init": "inactive"}),
+                                           lambda g: g.files.pop(keyring + "/trustdb.gpg"),
+                                           lambda g: g.dirs.pop(keyring + "/private-keys-v1.d"),
+                                           lambda g: g.dirs[keyring + "/private-keys-v1.d"].append("BUILD.key")],
+            "root_partition_grown": [lambda g: g.blocks[1]["children"][0].update(size=20 << 30)],
+        }
+        self.assertEqual(set(pacman_defects), set(coldboot_guest.PACMAN_ONLY))
+        for variant, table in (("kubernetes", defects), ("os", os_defects), ("cachyos", pacman_defects)):
             for check, cases in table.items():
                 for index, defect in enumerate(cases):
-                    with self.subTest(check=check, case=index):
-                        guest = FakeGuest(variant)
+                    with self.subTest(variant=variant, check=check, case=index):
+                        guest = cachyos_guest() if variant == "cachyos" else FakeGuest(variant)
                         defect(guest)
                         row = guest.record()
                         self.assertEqual({name for name, ok in row["checks"].items() if not ok}, {check})
@@ -1894,7 +1945,8 @@ class GuestScriptTests(unittest.TestCase):
         self.assertEqual(imports, {"hashlib", "json", "os", "pathlib", "re", "subprocess", "sys", "time"})
         self.assertNotIn("from ", source.split('"""', 2)[2].split("def ", 1)[0])
         produced = set(re.findall(r'(?m)^\s+"([a-z0-9_]+)": ', source.split("checks = {", 1)[1].split("print(", 1)[0]))
-        self.assertEqual(produced, set(coldboot_guest.COMMON + coldboot_guest.K8S + coldboot_guest.OS_ONLY))
+        self.assertEqual(produced, set(coldboot_guest.COMMON + coldboot_guest.K8S + coldboot_guest.OS_ONLY
+                                       + coldboot_guest.PACMAN_ONLY))
         self.assertEqual(coldboot.GUEST_KEYS, set(re.findall(r'"([a-z0-9_]+)": ', source.split("print(json.dumps({", 1)[1])) | {"checks"})
         for word in ("write_text", "write_bytes", "unlink", "open("):  # Read-only in the guest.
             self.assertNotIn(word, source)

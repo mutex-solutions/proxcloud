@@ -10,7 +10,8 @@ the earlier ones did):
     tools      pull the pinned tool image by registry digest, with an empty Docker client configuration
     copy       PVE template guard, read-only copy from the read-only storage mount, guard again
     inventory  read-only inventory capsule over the private copy
-    review     kubernetes: derive the review from the committed baseline; os: the eligibility gate
+    review     kubernetes: derive the review from the committed baseline; os: the eligibility gate, and on
+               CachyOS the packages and cloud-init drop-ins against vm_export/baselines/cachyos.json
     sanitize   offline sanitizer capsule, sealed disk
     postscan   independent read-only capsule over the sealed disk
     coldboot   two clones through the PVE API, guest checks, guarded cleanup
@@ -187,7 +188,10 @@ def k8s_images():
 
 
 def baseline(selected):
-    return HERE / "baselines" / (selected["os"] + "-k8s.json")
+    """The committed review baseline of this export, or None: Kubernetes, and the native CachyOS slugs."""
+    if selected["kubernetes_version"]:
+        return HERE / "baselines" / (selected["os"] + "-k8s.json")
+    return HERE / "baselines" / "cachyos.json" if vm_sanitize.pacman(selected["os"]) else None
 
 
 def template_identity(selected, client, node):
@@ -327,6 +331,12 @@ class Run:
                                 "--inventory-run", str(records / "inventory-run.json"), "--copy-receipt", str(self.receipt),
                                 "--out", str(self.review), "--inventory", str(records / "inventory.json")])
         os_gate((records / "inventory.json").read_bytes(), load(records / "inventory-run.json"), load(self.receipt))
+        if baseline(self.plan):
+            try:
+                review.os_review(load(records / "inventory.json"), load(baseline(self.plan)), self.plan["os"])
+            except review.ReviewRefused as exc:
+                print(str(exc), file=sys.stderr)  # Field names only.
+                return 1
         print(json.dumps({"sanitize_eligible": True}))
         return 0
 
@@ -413,7 +423,8 @@ class Run:
         record = evidence.build(
             dict(self.plan, tool_image_id=load(self.work / "tools.json")["local_id"]), load(self.work / "source.json"),
             load(self.receipt), load(self.work / "inventory" / "inventory-run.json"),
-            self.review.read_bytes() if self.k8s else None, baseline(self.plan).read_bytes() if self.k8s else None,
+            self.review.read_bytes() if self.k8s else None,
+            baseline(self.plan).read_bytes() if baseline(self.plan) else None,
             load(self.sanitize_run), load(self.work / "postscan" / "postscan-run.json"), result,
             vm_artifact.decode(manifest_bytes), manifest_bytes)
         data = evidence.encode(record)

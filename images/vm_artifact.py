@@ -89,7 +89,8 @@ def disk_hash(fd):
 def request_valid(q):
     keys(q, META, OPTIONAL)
     require(q["kind"] == "vm-template" and q["arch"] == "amd64")
-    require(q["os"] in ("ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13", "debian-13-desktop"))
+    require(q["os"] in ("ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13", "debian-13-desktop", "cachyos",
+                        "cachyos-desktop"))
     require(q["variant"] in ("os", "kubernetes") and match(r"[0-9a-f]{40}", q["source_commit"]))
     require(match(r"(?:[0-9a-f]{64}|[0-9a-f]{128})", q["upstream_checksum"]))
     require(match(r"[0-9]{14}", q["build_version"]))
@@ -100,7 +101,9 @@ def request_valid(q):
         require("kubernetes_version" not in q)
     if "provenance" in q:
         keys(q["provenance"], {"upstream_url"})
-        host = r"(?:cloud-images\.ubuntu\.com|releases\.ubuntu\.com)" if q["os"].startswith("ubuntu-") else r"cloud\.debian\.org"
+        host = (r"(?:cloud-images\.ubuntu\.com|releases\.ubuntu\.com)" if q["os"].startswith("ubuntu-")
+                else r"github\.com/CachyOS/Server-Edition/releases/download" if q["os"].startswith("cachyos")
+                else r"cloud\.debian\.org")
         url = q["provenance"]["upstream_url"]
         require(match(r"https://" + host + r"/[A-Za-z0-9._/-]+", url) and ".." not in url and len(url) <= 2048)
 

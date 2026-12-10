@@ -977,7 +977,92 @@ class CapsuleUidTests(unittest.TestCase):
                     run.assert_not_called()
 
 
+class CachyOSReviewTests(unittest.TestCase):
+    """The native CachyOS review: package floors in pacman's version order, and the vendor drop-ins' bytes."""
+    BASELINE = json.loads((IMAGES / "vm_export" / "baselines" / "cachyos.json").read_text())
+
+    def inventory(self, **packages):
+        return {"pacman": {"packages": dict(self.BASELINE["minimum_versions"], **packages)},
+                "cloud_dropins": [{"name": n, "sha256": d} for n, d in self.BASELINE["cloud_dropins"].items()]
+                + [{"name": "90-build.cfg", "sha256": "0" * 64}]}  # A build override: the sanitizer removes it.
+
+    def test_vercmp_is_pacmans_order(self):
+        # man vercmp(8): 1.0a < 1.0b < 1.0beta < 1.0p < 1.0pre < 1.0rc < 1.0 < 1.0.a < 1.0.1; 1 < 1.0 < 1.1 < 1.1.1 < 1.2.
+        for chain in ("1.0a 1.0b 1.0beta 1.0p 1.0pre 1.0rc 1.0 1.0.a 1.0.1", "1 1.0 1.1 1.1.1 1.2 2.0 3.0.0",
+                      "7.3.5-2 7.3.7-2 7.10.0-1", "10.6p1-3 10.6p2-1 10.7p1-1", "2.0 1:1.0 1:20260909-1 2:0.1",
+                      "7.1.0.r9.g54d9411-6 7.1.0.r10.g0000000-1 7.1.1-1"):
+            versions = chain.split()
+            for a, b in zip(versions, versions[1:]):
+                with self.subTest(a=a, b=b):
+                    self.assertEqual((review.vercmp(a, b), review.vercmp(b, a)), (-1, 1))
+        for a, b in (("1.0-1", "1.0"), ("1.0", "1.0"), ("0:1.0-1", "1.0-1"), ("1.001", "1.1")):
+            self.assertEqual(review.vercmp(a, b), 0)
+
+    def test_floors_pass_equal_or_newer_and_refuse_older_or_missing(self):
+        for selected in ("cachyos", "cachyos-desktop"):
+            review.os_review(self.inventory(), self.BASELINE, selected)
+        review.os_review(self.inventory(openssh="10.7p1-1", **{"linux-cachyos-server": "7.3.7-2"}), self.BASELINE, "cachyos")
+        inventory = self.inventory(openssh="10.5p1-9", sudo="1.9.17.p2-6")
+        inventory["pacman"]["packages"].pop("cloud-init")
+        with self.assertRaises(review.ReviewRefused) as caught:
+            review.os_review(inventory, self.BASELINE, "cachyos")
+        self.assertEqual(caught.exception.fields, ["pacman.packages.cloud-init", "pacman.packages.openssh",
+                                                   "pacman.packages.sudo"])
+        self.assertNotIn("10.5p1", str(caught.exception))  # Field names, never values.
+        bad = self.inventory()
+        bad["cloud_dropins"][1]["sha256"] = "1" * 64  # 99-cachyos.cfg with other bytes than the reviewed ones.
+        with self.assertRaises(review.ReviewRefused) as caught:
+            review.os_review(bad, self.BASELINE, "cachyos")
+        self.assertEqual(caught.exception.fields, ["cloud_dropins"])
+        for baseline, selected in ((dict(self.BASELINE, os=["cachyos"]), "cachyos-desktop"),
+                                   (dict(self.BASELINE, kind="K8sReviewBaseline"), "cachyos"),
+                                   (dict(self.BASELINE, minimum_versions={"openssh": "10.6p2"}), "cachyos")):
+            with self.assertRaises(review.ReviewRefused) as caught:
+                review.os_review(self.inventory(), baseline, selected)
+            self.assertEqual(caught.exception.fields, ["baseline"])
+        with self.assertRaises(review.ReviewRefused):
+            review.os_review({"pacman": None, "cloud_dropins": []}, self.BASELINE, "cachyos")
+
+    def test_the_baseline_keeps_exactly_the_drop_ins_the_sanitizer_keeps(self):
+        self.assertEqual(sorted(self.BASELINE["cloud_dropins"]), sorted(vm_sanitize.PACMAN_DROPINS))
+        self.assertEqual(self.BASELINE["os"], [name for name in vm_sanitize.OS if vm_sanitize.pacman(name)])
+        for version in self.BASELINE["minimum_versions"].values():
+            self.assertIsNotNone(vm_sanitize.PACMAN_VERSION.fullmatch(version))
+
+
 class NativeProbeTests(unittest.TestCase):
+    def test_cachyos_inventory_lists_packages_and_needs_the_keyring_unit(self):
+        g = fakes.FakeGuestFS("cachyos")
+        code, record = inspect_os.os_inventory(vm_sanitize, g, "cachyos")
+        self.assertEqual(code, 0)
+        self.assertTrue(inventory.valid_os(dict(record, close_error=None)) and record["sanitize_eligible"])
+        self.assertEqual(record["pacman"], {"packages": {"openssh": "10.6p2-1", "archlinux-keyring": "1:20260909-1",
+                                                         "pacman": "7.1.0.r9.g54d9411-6"},
+                                            "keyring": True, "init_enabled": True})
+        self.assertEqual(record["layout"], {"mountpoints": ["/", "/boot"], "default_user": "cachyos"})
+        self.assertNotIn("private-key", json.dumps(record))
+        self.assertFalse([c for c in g.calls if c[0] in ("rm", "rm_rf", "write")])
+        g = fakes.FakeGuestFS("cachyos")
+        g.nodes.pop(vm_sanitize.PACMAN_INIT_WANTS)
+        record = inspect_os.os_inventory(vm_sanitize, g, "cachyos")[1]
+        self.assertEqual((record["pacman"]["init_enabled"], record["sanitize_eligible"]), (False, False))
+        self.assertIsNone(inspect_os.os_inventory(vm_sanitize, fakes.FakeGuestFS("debian-13"), "debian-13")[1]["pacman"])
+
+    def test_cachyos_postscan_reverifies_the_keyring_removal(self):
+        g = fakes.FakeGuestFS("cachyos")
+        vm_sanitize.sanitize(g, "cachyos")
+        for path in ("/usr/bin/cloud-init", "/usr/sbin/sshd", "/usr/bin/qemu-ga"):
+            g.put(path, b"x")
+        postscan_probe.check_os(vm_sanitize, g, "cachyos")
+        self.assertEqual(postscan_probe.parse(["--os", "cachyos-desktop"]), ("os", "cachyos-desktop"))
+        for change in (lambda g: g.put("/etc/pacman.d/gnupg/pubring.gpg", b"x"),
+                       lambda g: g.put("/etc/cloud/cloud.cfg.d/90-build.cfg", b"x"),
+                       lambda g: g.put("/etc/systemd/network/10-cloud-init-ens18.network", b"[Network]\n")):
+            bad = copy_module.deepcopy(g)
+            change(bad)
+            with self.assertRaises(ValueError):
+                postscan_probe.check_os(vm_sanitize, bad, "cachyos")
+
     def test_unwipeable_snapd_key_makes_the_os_inventory_ineligible(self):
         g = fakes.FakeSnapdGuestFS("ubuntu-2404")
         g.put(vm_sanitize.K8S_SNAPD_KEYS + "/.hidden", b"synthetic")

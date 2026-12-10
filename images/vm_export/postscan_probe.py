@@ -16,7 +16,7 @@ import re
 import sys
 
 SOURCE = "/input/source.qcow2"
-OSES = ("ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13", "debian-13-desktop")
+OSES = ("ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13", "debian-13-desktop", "cachyos", "cachyos-desktop")
 
 
 def expected(variant, value):
@@ -83,8 +83,7 @@ def check_k8s(vs, k8s, g, review, version):
 def check_os(vs, g, selected):
     mounts, user = vs.layout(g, selected)
     vs.mount_all(g, mounts, "ro")
-    vs.verify(g, user, vs.REMOVE + vs.SNAPD_WIPE)
-    vs.snapd_unregistered(g)
+    vs.native_verify(g, selected, user)  # On CachyOS also: no pacman keyring, its unit enabled, vendor drop-ins only.
     shadow = [r.split(b":") for r in vs.read(g, "/etc/shadow").splitlines()]
     assert shadow and all(len(r) == 9 and r[1] == b"!" for r in shadow)
     assert vs.read(g, "/etc/machine-id") == b"" and not g.glob_expand("/etc/ssh/ssh_host_*")
@@ -93,8 +92,9 @@ def check_os(vs, g, selected):
     for path in ("/usr/bin/cloud-init", "/usr/sbin/sshd"):
         assert g.is_file(path), path
     assert any(g.is_file(p) for p in ("/usr/sbin/qemu-ga", "/usr/bin/qemu-ga"))
-    for mount, device in mounts.items():
-        if mount != "/boot/efi":
+    kinds = g.list_filesystems()
+    for device in mounts.values():
+        if kinds[device] != "vfat":  # The ESP: /boot/efi, or CachyOS's /boot.
             assert "has_journal" in g.tune2fs_l(device)["Filesystem features"].split()
 
 

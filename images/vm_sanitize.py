@@ -26,7 +26,11 @@ OS = {"ubuntu-2404": ("ubuntu", 24, 4, "ubuntu"),
       "debian-12": ("debian", 12, 0, "debian"),
       "debian-13": ("debian", 13, 0, "debian"),
       # Debian's `generic` image with Xfce (images/build.py): the layout and the accounts of debian-13.
-      "debian-13-desktop": ("debian", 13, 0, "debian")}
+      "debian-13-desktop": ("debian", 13, 0, "debian"),
+      # CachyOS Server Edition (images/build.py). libguestfs has no os-release ID `cachyos` and names it from
+      # /etc/arch-release: Arch, a rolling release without a version. The desktop slug is the same image + KDE Plasma.
+      "cachyos": ("archlinux", 0, 0, "cachyos"),
+      "cachyos-desktop": ("archlinux", 0, 0, "cachyos")}
 # Accepted template virtual disk sizes per variant: an explicit allowlist, deliberately narrower than the artifact
 # contract. First the size the builders make now (images/build.py DEFAULT_BUILD_DISK_GIB, images/k8s-build-config.py
 # K8S_BUILD_DISK_GIB), then the per-OS sizes of build.py BUILD_DISK_GIB_BY_OS (6 GiB: Ubuntu 26.04), then the 20 GiB
@@ -38,6 +42,7 @@ MAX_BYTES = 8 << 30
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/scratch", "TMPDIR": "/scratch",
        "LC_ALL": "C", "LIBGUESTFS_BACKEND": "direct", "LIBGUESTFS_BACKEND_SETTINGS": "force_tcg"}
 BIOS_GUID = "21686148-6449-6e6f-744e-656564454649"
+ROOT_X86_64_GUID = "4f68bce3-e8cd-4db1-96e7-fbcaf984b709"  # Discoverable Partitions: the x86-64 root.
 REMOVE = ("/var/lib/cloud", "/var/log/installer", "/var/lib/curtin", "/var/lib/subiquity",
           "/autoinstall.yaml", "/autoinstall.yml", "/root", "/var/log", "/var/cache",
           "/var/lib/apt/lists", "/tmp", "/var/tmp", "/var/lib/dhcp", "/var/lib/dhcpcd",
@@ -54,6 +59,26 @@ RECREATE = {"/root": 0o700, "/var/log": 0o755, "/var/cache": 0o755,
 SCAN = ("/etc/cloud", "/etc/netplan", "/etc/network", "/etc/systemd/network",
         "/etc/NetworkManager", "/etc/ssh", "/etc/sudoers", "/etc/sudoers.d",
         "/boot/grub/grub.cfg", "/etc/default/grub")
+# --- pacman family (CachyOS) ---
+# Its fstab names only the ESP, mounted at /boot (GRUB and the kernels live there); systemd-gpt-auto-generator mounts
+# the root by its GPT type. Removed beside REMOVE: the pacman keyring (/etc/pacman.d/gnupg: its master key is the
+# build VM's private key; cachyos-pacman-init.service makes a new one at each clone's first boot, before cloud-init's
+# final stage), the repository databases (as apt's lists), dhclient leases, systemd's host credential secret and
+# core dumps. cloud.cfg.d keeps the vendor's own drop-ins (99-cachyos.cfg holds the default user `cachyos`; without it
+# cloud-init's would be `arch`) and loses any other; networkd keeps the vendor's DHCP fallback and loses cloud-init's
+# rendered files, which hold the build address. Nothing of apt is recreated.
+PACMAN_KEYRING = "/etc/pacman.d/gnupg"
+PACMAN_LOCAL = "/var/lib/pacman/local"
+PACMAN_DROPINS = ("05_logging.cfg", "99-cachyos.cfg", "README")
+PACMAN_INIT = "/usr/lib/systemd/system/cachyos-pacman-init.service"
+PACMAN_INIT_WANTS = "/etc/systemd/system/multi-user.target.wants/cachyos-pacman-init.service"
+PACMAN_REMOVE = tuple(p for p in REMOVE if p not in ("/etc/cloud/cloud.cfg.d/*", "/etc/systemd/network/*",
+                                                       "/var/lib/apt/lists")) + (
+    "/etc/systemd/network/10-cloud-init-*", PACMAN_KEYRING, "/var/lib/pacman/sync", "/var/lib/pacman/db.lck",
+    "/var/lib/dhclient/*", "/var/lib/systemd/credential.secret", "/var/lib/systemd/coredump/*")
+# `pacman -Q` from the local database: <name>-<version> directories, version [epoch:]pkgver-pkgrel.
+PACMAN_NAME = re.compile(r"[a-z0-9@_+][a-z0-9@._+-]{0,127}", re.ASCII)
+PACMAN_VERSION = re.compile(r"(?:[0-9]{1,10}:)?[A-Za-z0-9._+~]{1,64}-[0-9]{1,6}(?:\.[0-9]{1,6})?", re.ASCII)
 BAD = re.compile(rb"10\.200\.|(?:BEGIN [A-Z0-9 ]*PRIVATE KEY)|(?:ssh-(?:rsa|ed25519) |ecdsa-sha2-)|(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}")
 # --- variant=kubernetes only (Ubuntu 26.04 accepted template; see k8s_copy_policy) ---
 K8S_OS = ("ubuntu-2604",)
@@ -228,6 +253,11 @@ def write(g, path, data):
     g.write(path, data)
 
 
+def pacman(selected):
+    """The CachyOS slugs: pacman, an ESP at /boot, a pacman keyring (see PACMAN_REMOVE)."""
+    return OS[selected][0] == "archlinux"
+
+
 def layout(g, selected):
     require(selected in OS and g.list_devices() == ["/dev/sda"] and not g.lvs())
     roots = g.inspect_os()
@@ -237,13 +267,20 @@ def layout(g, selected):
     require(g.inspect_get_type(root) == "linux" and g.inspect_get_distro(root) == distro)
     require(g.inspect_get_major_version(root) == major)
     require(distro == "debian" or g.inspect_get_minor_version(root) == minor)
-    mounts = g.inspect_get_mountpoints(root)  # Python API returns mountpoint -> device.
+    mounts = dict(g.inspect_get_mountpoints(root))  # Python API returns mountpoint -> device.
+    esp = "/boot/efi"
+    if pacman(selected):
+        esp = "/boot"
+        if "/" not in mounts:  # Mounted by its GPT type: only a root partition of that type is the root.
+            require(re.fullmatch(r"/dev/sda[1-9][0-9]?", root) is not None)
+            require(g.part_get_gpt_type("/dev/sda", int(root[8:])).lower() == ROOT_X86_64_GUID)
+            mounts["/"] = root
     require(mounts.get("/") == root and set(mounts) <= {"/", "/boot", "/boot/efi"})
     require(len(set(mounts.values())) == len(mounts))
     filesystems = g.list_filesystems()
     for mount, device in mounts.items():
         require(re.fullmatch(r"/dev/sda[1-9][0-9]?", device) is not None)
-        require(filesystems.get(device) == ("vfat" if mount == "/boot/efi" else "ext4"))
+        require(filesystems.get(device) == ("vfat" if mount == esp else "ext4"))
     for device, kind in filesystems.items():
         if device not in mounts.values():
             require(re.fullmatch(r"/dev/sda[1-9][0-9]?", device) is not None and kind == "unknown")
@@ -272,7 +309,7 @@ def lock_table(g, path, fields):
     write(g, path, ("\n".join(result) + "\n").encode())
 
 
-def cleanup(g, user, remove_patterns=REMOVE):
+def cleanup(g, user, remove_patterns=REMOVE, ifupdown=True):
     passwd = read(g, "/etc/passwd").decode("utf-8").splitlines()
     users = [row.split(":") for row in passwd]
     require(all(len(row) == 7 and row[1] in ("x", "!", "*", "!!")
@@ -300,6 +337,8 @@ def cleanup(g, user, remove_patterns=REMOVE):
         for name in g.ls(home):
             remove(g, home + "/" + name)
     for path, mode in RECREATE.items():
+        if path not in remove_patterns:
+            continue  # Only what this OS had removed: an Arch image gets no apt directory.
         safe(g, path)
         require(not g.is_symlink(path))
         g.mkdir_p(path)
@@ -315,9 +354,10 @@ def cleanup(g, user, remove_patterns=REMOVE):
     write(g, "/etc/machine-id", b"")
     write(g, "/etc/hostname", b"localhost\n")
     write(g, "/etc/hosts", b"127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n")
-    safe(g, "/etc/network/interfaces")
-    g.mkdir_p("/etc/network")
-    write(g, "/etc/network/interfaces", b"auto lo\niface lo inet loopback\n")
+    if ifupdown:  # Debian/Ubuntu; pacman systems have no ifupdown.
+        safe(g, "/etc/network/interfaces")
+        g.mkdir_p("/etc/network")
+        write(g, "/etc/network/interfaces", b"auto lo\niface lo inet loopback\n")
     remove(g, "/etc/resolv.conf")
     g.ln_s("../run/systemd/resolve/stub-resolv.conf", "/etc/resolv.conf")
     # Remove boot-command-line network/cloud-init disable overrides by refusal, never guest execution.
@@ -382,18 +422,71 @@ def ext4_clean(g, device):
     require(out.strip() == "ext4-clean")
 
 
+def native_patterns(selected):
+    return (PACMAN_REMOVE if pacman(selected) else REMOVE) + SNAPD_WIPE
+
+
+def native_verify(g, selected, user):
+    """The final guards of a native OS image (the sanitizer's, and the postscan's over the sealed disk)."""
+    verify(g, user, native_patterns(selected))
+    snapd_unregistered(g)
+    if pacman(selected):
+        require(not exists(g, PACMAN_KEYRING) and pacman_init_enabled(g) and pacman_other_dropins(g) == [])
+        for name in g.ls(DROPINS.rstrip("/")):
+            read(g, DROPINS + name)  # Regular files only: the scan of /etc/cloud skips a link.
+
+
+def pacman_init_enabled(g):
+    """cachyos-pacman-init.service is a unit file of its own and enabled: it makes the keyring the sanitizer removes."""
+    if not (exists(g, PACMAN_INIT) and exists(g, PACMAN_INIT_WANTS) and g.is_symlink(PACMAN_INIT_WANTS)):
+        return False
+    target = g.readlink(PACMAN_INIT_WANTS)  # As kubelet_enabled: the link names the unit, never /dev/null.
+    return bool(not g.is_symlink(PACMAN_INIT) and g.is_file(PACMAN_INIT, followsymlinks=False) and type(target) is str
+                and target.rsplit("/", 1)[-1] == "cachyos-pacman-init.service")
+
+
+def pacman_other_dropins(g):
+    """cloud.cfg.d entries that are not the vendor's (PACMAN_DROPINS): build overrides, removed."""
+    base = DROPINS.rstrip("/")
+    return [DROPINS + name for name in g.ls(base) if name not in PACMAN_DROPINS] if exists(g, base) else []
+
+
+def pacman_packages(g):
+    """`pacman -Q` read from the image's local database, never by running pacman: {name: version}. A malformed,
+    duplicate or misnamed entry refuses."""
+    require(not g.is_symlink(safe(g, PACMAN_LOCAL)) and g.is_dir(PACMAN_LOCAL, followsymlinks=False))
+    names = g.ls(PACMAN_LOCAL)
+    require(len(names) <= 10000)
+    found = {}
+    for entry in names:
+        if entry == "ALPM_DB_VERSION":
+            continue
+        fields = {}
+        for block in read(g, PACMAN_LOCAL + "/" + entry + "/desc").split(b"\n\n"):
+            lines = block.strip(b"\n").split(b"\n")
+            fields[lines[0]] = lines[1:]
+        name, version = fields.get(b"%NAME%"), fields.get(b"%VERSION%")
+        require(type(name) is list and type(version) is list and len(name) == len(version) == 1)
+        name, version = name[0].decode("ascii"), version[0].decode("ascii")
+        require(PACMAN_NAME.fullmatch(name) is not None and PACMAN_VERSION.fullmatch(version) is not None)
+        require(entry == name + "-" + version and name not in found)
+        found[name] = version
+    return found
+
+
 def sanitize(g, selected):
     mounts, user = layout(g, selected)
     mount_all(g, mounts)
     # snapd identity reset, same owner decision as variant=kubernetes; computed BEFORE any write.
     state_before, state_reset = snapd_reset_plan(g)
-    patterns = REMOVE + SNAPD_WIPE
-    cleanup(g, user, patterns)
+    cleanup(g, user, native_patterns(selected), ifupdown=not pacman(selected))
+    if pacman(selected):
+        for path in pacman_other_dropins(g):
+            remove(g, path)
     snapd_write_reset(g, state_before, state_reset)
 
     def check():
-        verify(g, user, patterns)
-        snapd_unregistered(g)
+        native_verify(g, selected, user)
     check()
     reset_and_zero(g, mounts, check)
 
@@ -426,9 +519,10 @@ def snapd_unregistered(g):
 
 
 def reset_and_zero(g, mounts, final_check):
+    kinds = g.list_filesystems()  # layout() checked every mount: ext4, or the vfat ESP.
     g.sync()
     g.umount_all()
-    ext4 = [dev for path, dev in mounts.items() if path != "/boot/efi"]
+    ext4 = [dev for dev in mounts.values() if kinds.get(dev) == "ext4"]
     for device in ext4:
         journal(g, device, False)
     mount_all(g, mounts)

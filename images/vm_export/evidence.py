@@ -80,10 +80,11 @@ def schema(plan):
         return {"check_id": exactly(check), "image": exactly(plan["tool_image_id"]), "exit_code": exactly(0),
                 "attach_exit_code": exactly(0), "stop_reason": none, "cgroup_empty_or_absent": true,
                 "cleanup_errors": exactly([]), "stderr_bytes_discarded": count, "pins": dict.fromkeys(pins, HEX)}
-    guest = coldboot_guest.COMMON + (coldboot_guest.K8S if k8s else coldboot_guest.OS_ONLY)
-    # The OS is one the pipeline exports; its vendor host and whether it ships snapd follow from it.
+    # The OS is one the pipeline exports; its checks, vendor host and whether it ships snapd follow from it.
     distro, _, _, snapd = coldboot.guest_os(plan["os"]) if plan["os"] in coldboot.OSES else (None, None, None, None)
-    vendor = r"cloud\.debian\.org" if distro == "debian" else r"(?:cloud-images|releases)\.ubuntu\.com"
+    guest = coldboot_guest.names("kubernetes" if k8s else "os", distro)
+    vendor = {"debian": r"cloud\.debian\.org", "cachyos": r"github\.com/CachyOS/Server-Edition/releases/download"}.get(
+        distro, r"(?:cloud-images|releases)\.ubuntu\.com")
     clone = {"suffix": r"[ab]", "all_passed": true, "checks": dict.fromkeys(guest, true), "snapd_present": exactly(snapd),
              "snapd_changes_error_lines": count, "snapd_snaps": count, "cloud_init_recoverable_warnings": count}
     return {
@@ -105,7 +106,7 @@ def schema(plan):
         "inventory": dict(run(ids["inventory"], (source, "inspect_k8s.py" if k8s else "inspect_os.py", *shared)),
                           clean=true, accepted=true, inventory_sha256=HEX),
         "review": ({"sha256": HEX, "package_policy_sha256": HEX, "baseline_sha256": HEX} if k8s
-                   else {"sanitize_eligible": true}),
+                   else dict(sanitize_eligible=true, **({"baseline_sha256": HEX} if distro == "cachyos" else {}))),
         "sanitize": dict(run(ids["sanitize"], (source, "stream_sanitized.py", *shared, *review)),
                          sealed_after_cgroup_stop=true, disk_sha256=HEX, disk_bytes=size, virtual_size_bytes=size,
                          checks=dict.fromkeys(vm_artifact.CHECKS, true)),
@@ -178,8 +179,9 @@ def capsule_run(row, *more):
 def build(plan, source, receipt, inventory_run, review, baseline, sanitize_run, postscan_run, coldboot, manifest,
           manifest_bytes):
     """plan: the pipeline plan plus tool_image_id. review/baseline: the bytes of the derived k8s-review.json
-    and of its committed baseline (None for a native export). Raises EvidenceRefused (field names only)
-    when a record is missing a field, the records do not name the same bytes, or the result fails check()."""
+    and of its committed baseline (review None for a native export; baseline None unless CachyOS's). Raises
+    EvidenceRefused (field names only) when a record is missing a field, the records do not name the same bytes,
+    or the result fails check()."""
     try:
         k8s = plan["kubernetes_version"]
         facts = sanitize_run["facts"]
@@ -201,6 +203,8 @@ def build(plan, source, receipt, inventory_run, review, baseline, sanitize_run, 
                         "baseline_sha256": hashlib.sha256(baseline).hexdigest()}
         else:
             reviewed = {"sanitize_eligible": inventory_run["accepted"]}
+            if baseline is not None:
+                reviewed["baseline_sha256"] = hashlib.sha256(baseline).hexdigest()
         evidence = {
             "kind": "VmExportEvidence", "schema_version": 1, "repository": vm_publish_stage.REPOSITORY,
             **pick(plan, "source_commit", "run_id", "run_attempt", "variant", "os", "kubernetes_version", "build_version",

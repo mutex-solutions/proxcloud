@@ -4,8 +4,10 @@
 Usage (in capsule): python3 -I /bootstrap/inspect_os.py <os>
 
 Reports layout, snapd identity PRESENCE/counts, accounts (names, uids, shells, marker classes),
-cloud drop-in names/hashes and hygiene COUNTS. Never file contents, password hashes, keys, tokens,
-IPs, hostnames, UUIDs or labels. Exit 0 = inventory, 3 = message-free probe_error, 4 = layout_refused.
+cloud drop-in names/hashes and hygiene COUNTS; on CachyOS also the installed packages (`pacman -Q`, read from
+the local database), whether the pacman keyring is there and whether the unit that makes it again is enabled.
+Never file contents, password hashes, keys, tokens, IPs, hostnames, UUIDs or labels.
+Exit 0 = inventory, 3 = message-free probe_error, 4 = layout_refused.
 """
 import hashlib
 import json
@@ -16,7 +18,7 @@ import sys
 
 PHASE = "os-readonly-inventory-v1"
 SOURCE = "/input/source.qcow2"
-OSES = ("ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13", "debian-13-desktop")
+OSES = ("ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13", "debian-13-desktop", "cachyos", "cachyos-desktop")
 
 
 def marker(value):
@@ -59,10 +61,13 @@ def os_inventory(vs, g, selected):
                "ssh_host_keys": len(g.glob_expand("/etc/ssh/ssh_host_*")),
                "machine_id_set": bool(vs.exists(g, "/etc/machine-id") and vs.read(g, "/etc/machine-id").strip()),
                "cloud_state": bool(vs.exists(g, "/var/lib/cloud"))}
+    pacman = ({"packages": vs.pacman_packages(g), "keyring": bool(vs.exists(g, vs.PACMAN_KEYRING)),
+               "init_enabled": vs.pacman_init_enabled(g)} if vs.pacman(selected) else None)
     eligible = (not snapd["snapd_session_macaroon"] and snapd["snapd_users"] == 0
-                and snapd["unwipeable_key_entries"] == 0 and any(a["name"] == user for a in accounts))
+                and snapd["unwipeable_key_entries"] == 0 and any(a["name"] == user for a in accounts)
+                and (pacman is None or (pacman["init_enabled"] is True and bool(pacman["packages"]))))
     return 0, {"phase": PHASE, "os": selected, "layout": {"mountpoints": sorted(mounts), "default_user": user},
-               "accounts": accounts, "cloud_dropins": dropins, "snapd": snapd, "hygiene": hygiene,
+               "accounts": accounts, "cloud_dropins": dropins, "snapd": snapd, "hygiene": hygiene, "pacman": pacman,
                "sanitize_eligible": eligible, "readonly_no_guest_code_or_mutation": True,
                "publication_eligible": False}
 

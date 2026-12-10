@@ -27,7 +27,7 @@ K8S_TOP = {"phase", "policy_result", "observed_backend", "facts", "shadow_marker
            "swap", "hygiene_detail", "packages", "package_status_word", "runtime", "cloud_base_default_user",
            "dropin_default_users", "snapd", "token_files", "sudoers", "readonly_no_guest_code_or_mutation",
            "publication_eligible", "close_error"}
-OS_TOP = {"phase", "os", "layout", "accounts", "cloud_dropins", "snapd", "hygiene", "sanitize_eligible",
+OS_TOP = {"phase", "os", "layout", "accounts", "cloud_dropins", "snapd", "hygiene", "pacman", "sanitize_eligible",
           "readonly_no_guest_code_or_mutation", "publication_eligible", "close_error"}
 VERSION = r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}"
 

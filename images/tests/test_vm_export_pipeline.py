@@ -178,6 +178,12 @@ class Lab:
         out = Path(self.option(argv, "--out-dir"))
         row = {"phase": "k8s-readonly-inventory-v1" if self.k8s else "os-readonly-inventory-v1", "sanitize_eligible": True,
                "guest_account": "builder"}
+        if vm_sanitize.pacman(self.os):  # What os_review reads: the packages and the drop-ins, here the baseline's own.
+            reviewed = json.loads((IMAGES / "vm_export" / "baselines" / "cachyos.json").read_text())
+            row.update(pacman={"packages": dict(reviewed["minimum_versions"], **getattr(self, "packages", {})),
+                               "keyring": True, "init_enabled": True},
+                       cloud_dropins=[{"name": name, "sha256": digest, "regular_no_symlinks": True}
+                                      for name, digest in reviewed["cloud_dropins"].items()])
         data = (json.dumps(row, sort_keys=True) + "\n").encode()
         (out / "inventory.json").write_bytes(data)
         check = "k8s-inventory-" + self.k8s if self.k8s else self.os + "-inventory"
@@ -237,7 +243,7 @@ class Lab:
         state = Path(self.option(argv, "--state-dir"))
         self.case.assertEqual((state.parent, state.stat().st_mode & 0o777, os.listdir(state)), (self.states, 0o700, []))
         run = pipeline.load(self.option(argv, "--sanitize-run"))
-        names = coldboot_guest.COMMON + (coldboot_guest.K8S if self.k8s else coldboot_guest.OS_ONLY)
+        names = coldboot_guest.names("kubernetes" if self.k8s else "os", coldboot.guest_os(self.os)[0])
         snapd = coldboot.guest_os(self.os)[3]  # Ubuntu ships snapd, Debian does not.
 
         def clone(suffix):
@@ -294,7 +300,8 @@ class PlanTests(unittest.TestCase):
         for selected in (k8s, native):
             self.assertEqual(vm_publish_stage.selector(selected["artifact_name"]),
                              (selected["os"], "20261114120000", SHA[:12], selected["variant"]))
-        self.assertEqual(pipeline.OSES, ("ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13", "debian-13-desktop"))
+        self.assertEqual(pipeline.OSES, ("ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13", "debian-13-desktop",
+                                         "cachyos", "cachyos-desktop"))
         self.assertEqual(pipeline.OSES, tuple(vm_sanitize.OS))
         # The capsule scripts run alone and repeat the list; the artifact contract and the cold boot take the same.
         from vm_export import inspect_os, stream_sanitized
@@ -751,6 +758,40 @@ class ChainTests(unittest.TestCase):
                 else:
                     bad.update(change)
                 evidence.check(bad, plan)
+
+    def test_cachyos_is_reviewed_against_its_baseline_and_names_its_own_package(self):
+        for os_name in ("cachyos", "cachyos-desktop"):
+            with self.subTest(os=os_name):
+                lab = Lab(self, EXPORT_VARIANT="os", EXPORT_OS=os_name, EXPORT_KUBERNETES_VERSION="")
+                lab.through("evidence")
+                argv = dict(lab.calls)
+                self.assertEqual(argv["sanitize"][:3], ["os", "--os", os_name])
+                self.assertEqual(lab.printed["review"], '{"sanitize_eligible": true}\n')
+                manifest = json.loads((lab.work / "bundle" / "manifest.json").read_bytes())
+                self.assertEqual((manifest["os"], manifest["provenance"]["upstream_url"]), (os_name,
+                                 "https://github.com/CachyOS/Server-Edition/releases/download/2026.11.30/cachyos-server-x86-64.qcow2"))
+                record = json.loads((lab.work / "evidence" / "vm-export-evidence.json").read_text())
+                baseline = (IMAGES / "vm_export" / "baselines" / "cachyos.json").read_bytes()
+                self.assertEqual(record["review"], {"sanitize_eligible": True, "baseline_sha256": hashlib.sha256(baseline).hexdigest()})
+                self.assertEqual(record["reference"], "ghcr.io/mutex-solutions/proxcloud-vm-%s:%s-os-20261114120000-cccccccccccc"
+                                 % (os_name, os_name))
+                self.assertEqual(set(record["coldboot"]["clones"][0]["checks"]),
+                                 set(coldboot_guest.COMMON + coldboot_guest.PACMAN_ONLY))
+                plan = dict(pipeline.load(lab.work / "plan.json"), tool_image_id=capsule.IMAGE_IDS[0])
+                for change in ({"review": {"sanitize_eligible": True}}, {"upstream_url": "https://github.com/other/x.qcow2"}):
+                    with self.assertRaises(evidence.EvidenceRefused):
+                        bad = copy_module.deepcopy(record)
+                        bad.update(change) if "review" in change else bad["source"].update(change)
+                        evidence.check(bad, plan)
+        # A package older than the reviewed floor, or missing: refused at the review, by field name only.
+        for packages, field in (({"openssh": "10.5p1-1"}, "pacman.packages.openssh"), ({"cloud-init": "x"}, "pacman.packages.cloud-init")):
+            with self.subTest(packages=packages):
+                lab = Lab(self, EXPORT_VARIANT="os", EXPORT_OS="cachyos", EXPORT_KUBERNETES_VERSION="")
+                lab.packages = packages
+                lab.through("inventory")
+                self.assertEqual(lab.stage("review"), 1)
+                self.assertEqual(lab.stderr, "review refused: %s\n" % field)
+                self.assertNotIn("10.5p1", lab.stderr)
 
     def test_native_disk_file_is_bounded_as_the_sanitizer_bounds_it(self):
         self.assertEqual(vm_sanitize.NATIVE_SOURCE_MAX_BYTES, 24 << 30)

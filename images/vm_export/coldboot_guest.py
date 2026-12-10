@@ -3,8 +3,9 @@
 
     sudo -n /usr/bin/python3 -I - <os|kubernetes> <ID> <VERSION_ID> <default user> <kubernetes version|-> <sha256 of the job key>
 
-(ID and VERSION_ID as /etc/os-release names them, e.g. `ubuntu 26.04` or `debian 13`; the default user is the
-image's cloud-init user, `ubuntu` or `debian`.)
+(ID and VERSION_ID as /etc/os-release names them, e.g. `ubuntu 26.04` or `debian 13`; CachyOS is rolling and has
+no VERSION_ID, so its BUILD_ID stands in: `cachyos rolling`. The default user is the image's cloud-init user,
+`ubuntu`, `debian` or `cachyos`.)
 
 Prints ONE line of bounded facts: booleans, counters and identities as sha256 only. No credential, raw
 log or guest text, and no package or configuration write. Stdlib only; never imported inside a guest.
@@ -23,6 +24,11 @@ COMMON = ("os_release", "cloud_init_done_no_errors", "default_user_exactly_job_k
           "qemu_guest_agent_active", "snapd_active", "snapd_reregistered_new_key", "snapd_no_change_errors",
           "no_active_swap", "disk_30g", "root_grown")
 OS_ONLY = ("apt_metadata_available", "root_partition_grown")
+# CachyOS: pacman's local database instead of apt metadata, and the pacman keyring the sanitizer removed, made again
+# on this clone by cachyos-pacman-init.service (active, so its condition held: no keyring at boot) with exactly one
+# private key, its own master key. Read as files: gpg would start an agent in the keyring directory.
+PACMAN_ONLY = ("pacman_db_available", "pacman_keyring_initialised", "root_partition_grown")
+PACMAN_KEYRING = "/etc/pacman.d/gnupg"
 K8S = ("builder_account_retained", "kubelet_enabled", "containerd_active", "k8s_binaries_exact",
        "crictl_talks_to_containerd", "container_signals_not_stacked")
 # Ubuntu 26.04 sets this to 1. Since kernel 7.0.0-42 that forces a "//&unconfined" stack on container tasks, and
@@ -33,6 +39,11 @@ K8S = ("builder_account_retained", "kubelet_enabled", "containerd_active", "k8s_
 APPARMOR_STACK = "/proc/sys/kernel/apparmor_restrict_unprivileged_unconfined"
 BUILD_USERS = ("builder", "packer")
 SERIAL_WAIT = 300  # snapd asks for its new serial asynchronously after first boot.
+
+
+def names(variant, os_id):
+    """The checks a clone reports: by variant, and for a native OS by its package manager."""
+    return COMMON + (K8S if variant == "kubernetes" else PACMAN_ONLY if os_id == "cachyos" else OS_ONLY)
 
 
 def run(args, timeout=60):
@@ -111,7 +122,8 @@ def main(argv):
     disk = disks[0] if disks else {}
     root = os.statvfs("/")
     checks = {
-        "os_release": osr.get("ID") == os_id and osr.get("VERSION_ID", "").strip('"') == version_id,
+        "os_release": osr.get("ID") == os_id
+        and osr.get("VERSION_ID", osr.get("BUILD_ID", "")).strip('"') == version_id,
         "cloud_init_done_no_errors": cloud.get("status") == "done" and not errors,
         "default_user_exactly_job_key": len(lines) == 1 and len(lines[0]) >= 2 and lines[0][0] == "ssh-ed25519"
         and sha(lines[0][1]) == key_sha256,
@@ -136,11 +148,24 @@ def main(argv):
     }
     if variant == "os":
         parts = [row for d in disks for row in d.get("children", []) if "/" in (row.get("mountpoints") or [])]
+        checks.update({
+            "root_partition_grown": len(parts) == 1 and parts[0].get("size", 0) >= 28 << 30,
+        })
+    if variant == "os" and os_id == "cachyos":
+        listed = run(["/usr/bin/pacman", "-Q", "cloud-init", "qemu-guest-agent", "openssh"])
+        keyring = pathlib.Path(PACMAN_KEYRING)
+        private = keyring / "private-keys-v1.d"
+        secret = [path for path in private.iterdir() if path.name.endswith(".key")] if private.is_dir() else []
+        checks.update({
+            "pacman_db_available": listed.returncode == 0 and len(listed.stdout.splitlines()) == 3,
+            "pacman_keyring_initialised": active("cachyos-pacman-init") and (keyring / "trustdb.gpg").is_file()
+            and len(secret) == 1,
+        })
+    elif variant == "os":
         apt = run(["/usr/bin/apt-cache", "policy", "cloud-init", "qemu-guest-agent", "openssh-server"])
         checks.update({
             "apt_metadata_available": apt.returncode == 0 and all(
                 name in apt.stdout for name in ("cloud-init:", "qemu-guest-agent:", "openssh-server:")),
-            "root_partition_grown": len(parts) == 1 and parts[0].get("size", 0) >= 28 << 30,
         })
     if variant == "kubernetes":
         want = "v" + k8s_version

@@ -1,0 +1,28 @@
+{
+ "basis": "CachyOS Server Edition 2026.11.30, cachyos-server-x86-64.qcow2 sha256 4209204896f9776d22c4e6828ac3dadb6676471b2b8ff8b08425f7e95f8c2e49 (the image images/build.py pins for both slugs). minimum_versions = the versions in that image's own pacman database, read offline with the export tool image (vm_export.inspect_os). A template is built from it with `pacman -Syu` (images/packer/scripts/base-arch.sh), so a template may carry newer versions and never older ones: a missing or older package refuses. cloud_dropins = the drop-ins the sanitizer keeps (vm_sanitize.PACMAN_DROPINS) as a template has them: 05_logging.cfg and README as the image ships them, 99-cachyos.cfg after base-arch.sh deleted its ssh_pwauth line. Move with the pin in images/build.py: a new CachyOS release means new floors and, if the vendor files changed, new drop-in hashes.",
+ "cloud_dropins": {
+  "05_logging.cfg": "b4b8674e13cf47acc4c21b77839cd6b980288376b4a7a550232ccf2a17f61469",
+  "99-cachyos.cfg": "e872883f89e1422eea574da482af17e3db1e5f3ef53adf892ba723e2126bb0b9",
+  "README": "1c80199250aeabaa9ced4990d3e222ae83859a983e781c4d6b4c64808fc5a6c2"
+ },
+ "kind": "OSReviewBaseline",
+ "minimum_versions": {
+  "archlinux-keyring": "1:20260909-1",
+  "cachyos-keyring": "20240331-1",
+  "cloud-guest-utils": "0.34-1",
+  "cloud-init": "26.2-1",
+  "glibc": "2.44+r78+gfcfb867c58ab-1",
+  "grub": "2:2.16-1",
+  "linux-cachyos-server": "7.3.5-2",
+  "openssh": "10.6p2-1",
+  "openssl": "4.1.0-1",
+  "pacman": "7.1.0.r9.g54d9411-6",
+  "qemu-guest-agent": "11.1.3-1",
+  "sudo": "1.9.17.p2-7",
+  "systemd": "262.2-1"
+ },
+ "os": [
+  "cachyos",
+  "cachyos-desktop"
+ ]
+}

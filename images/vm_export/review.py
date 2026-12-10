@@ -14,6 +14,9 @@ only (never values or guest-chosen names). package_policy_sha256 = sha256 of the
 the package policy. The source sha256 and the stopped-template fact come from the evidence chain only:
 the inventory bytes must be the ones its clean, accepted inventory run recorded, and that run's source
 pin must be the raw of a guarded copy receipt (template stopped and unchanged before == after).
+
+A native CachyOS export has a baseline too (vm_export/baselines/cachyos.json, read by vm_export.pipeline's review
+stage, see os_review): reviewed minimum package versions and the vendor's cloud-init drop-ins.
 """
 import argparse
 import copy
@@ -23,7 +26,7 @@ from pathlib import Path
 import re
 import sys
 
-from vm_sanitize import K8S_DEB_RELEASE, K8S_VERSIONS, VIRTUAL_BYTES
+from vm_sanitize import K8S_DEB_RELEASE, K8S_VERSIONS, PACMAN_VERSION, VIRTUAL_BYTES
 
 K8S_PACKAGES = ("kubeadm", "kubelet", "kubectl")
 # Inventory paths that may differ between reviewed builds; each is checked separately below.
@@ -146,6 +149,86 @@ def derive(inventory, baseline, k8s_version, source_raw_sha256):
                   source_hash_verified=True, source_stopped=True,
                   package_policy_sha256=hashlib.sha256(compact(policy).encode()).hexdigest())
     return review, policy
+
+
+# A native OS baseline (CachyOS): what os_review compares the inventory with.
+OS_BASELINE_KEYS = {"kind", "os", "basis", "minimum_versions", "cloud_dropins"}
+VERSION = PACMAN_VERSION
+
+
+def rpmvercmp(a, b):
+    """libalpm's rpmvercmp on one version part: -1, 0 or 1 (ASCII; the callers check the characters)."""
+    if a == b:
+        return 0
+    i = j = 0
+    while i < len(a) and j < len(b):
+        si, sj = i, j
+        while i < len(a) and not a[i].isalnum():
+            i += 1
+        while j < len(b) and not b[j].isalnum():
+            j += 1
+        if i == len(a) or j == len(b):
+            break
+        if i - si != j - sj:  # Separators of different lengths.
+            return -1 if i - si < j - sj else 1
+        kind = str.isdigit if a[i].isdigit() else str.isalpha
+        ei, ej = i, j
+        while ei < len(a) and kind(a[ei]):
+            ei += 1
+        while ej < len(b) and kind(b[ej]):
+            ej += 1
+        x, y = a[i:ei], b[j:ej]
+        if not y:  # A number is newer than letters.
+            return 1 if kind is str.isdigit else -1
+        if kind is str.isdigit:
+            x, y = x.lstrip("0"), y.lstrip("0")
+            if len(x) != len(y):
+                return 1 if len(x) > len(y) else -1
+        if x != y:
+            return 1 if x > y else -1
+        i, j = ei, ej
+    if i >= len(a) and j >= len(b):
+        return 0
+    # Letters left over never beat an end: 1.0a < 1.0, and 1.0 < 1.0.1.
+    return -1 if (i >= len(a) and not b[j].isalpha()) or (i < len(a) and a[i].isalpha()) else 1
+
+
+def vercmp(a, b):
+    """pacman's vercmp of two [epoch:]pkgver[-pkgrel]: the release counts only when both have one."""
+    def evr(v):
+        digits = len(v) - len(v.lstrip("0123456789"))
+        epoch, v = (v[:digits] or "0", v[digits + 1:]) if v[digits:digits + 1] == ":" else ("0", v)
+        version, dash, release = v.rpartition("-")
+        return (epoch, version, release) if dash else (epoch, v, None)
+    if a == b:
+        return 0
+    (e1, v1, r1), (e2, v2, r2) = evr(a), evr(b)
+    return rpmvercmp(e1, e2) or rpmvercmp(v1, v2) or (rpmvercmp(r1, r2) if r1 is not None and r2 is not None else 0)
+
+
+def os_review(inventory, baseline, os_name):
+    """A CachyOS inventory against its baseline. A rolling release moves between two builds, so a package is held to
+    a floor, not to one version: every package the baseline names is installed at its reviewed version or a newer
+    one (pacman's order). The vendor's cloud-init drop-ins the sanitizer keeps must have the reviewed bytes; any
+    other drop-in is removed by the sanitizer. Refusals name fields, never values."""
+    if not (type(baseline) is dict and set(baseline) == OS_BASELINE_KEYS and baseline["kind"] == "OSReviewBaseline"
+            and type(baseline["os"]) is list and os_name in baseline["os"]
+            and type(baseline["minimum_versions"]) is dict and type(baseline["cloud_dropins"]) is dict
+            and all(type(v) is str and VERSION.fullmatch(v) for v in baseline["minimum_versions"].values())):
+        raise ReviewRefused(["baseline"])
+    try:
+        installed = inventory["pacman"]["packages"]
+        refused = ["pacman.packages." + name for name, floor in sorted(baseline["minimum_versions"].items())
+                   if type(installed.get(name)) is not str or VERSION.fullmatch(installed[name]) is None
+                   or vercmp(installed[name], floor) < 0]
+        kept = {row["name"]: row["sha256"] for row in inventory["cloud_dropins"]
+                if row["name"] in baseline["cloud_dropins"]}
+    except (KeyError, TypeError, AttributeError):
+        raise ReviewRefused(["inventory"]) from None
+    if kept != baseline["cloud_dropins"]:
+        refused.append("cloud_dropins")
+    if refused:
+        raise ReviewRefused(refused)
 
 
 def load(path):

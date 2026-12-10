@@ -545,10 +545,12 @@ class WorkflowNameRegexTests(unittest.TestCase):
         text = (WORKFLOWS / "vm-artifacts.yml").read_text()
         found = re.findall(r"match\(r'([^']+)', os\.environ\['EXPORT_OS'\]\)", text)
         self.assertEqual(len(found), 1)
-        for value in (*vm_sanitize.OS, "debian-14", "cachyos", "debian-13-desktopx", "ubuntu-2604-k8s", "", "debian-13\n"):
+        for value in (*vm_sanitize.OS, "debian-14", "omarchy", "cachyos-server", "debian-13-desktopx", "ubuntu-2604-k8s", "",
+                      "debian-13\n"):
             with self.subTest(value=value):
                 self.assertEqual(re.fullmatch(found[0], value, flags=re.ASCII) is not None, value in vm_sanitize.OS)
-        self.assertEqual(tuple(vm_sanitize.OS), ("ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13", "debian-13-desktop"))
+        self.assertEqual(tuple(vm_sanitize.OS), ("ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13", "debian-13-desktop",
+                                                 "cachyos", "cachyos-desktop"))
 
 
 class WorkflowSourceTests(unittest.TestCase):
