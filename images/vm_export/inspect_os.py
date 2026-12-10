@@ -31,9 +31,14 @@ def os_inventory(vs, g, selected):
     """All facts from an attached read-only drive. Returns (exit_code, record)."""
     try:
         mounts, user = vs.layout(g, selected)
-    except ValueError:
-        return 4, {"phase": "layout_refused", "layout": {"filesystems": g.list_filesystems(),
-                                                         "devices": g.list_devices(), "roots": g.inspect_os()}}
+    except ValueError as exc:
+        roots = g.inspect_os()
+        return 4, {"phase": "layout_refused", "layout": {
+            "filesystems": g.list_filesystems(), "devices": g.list_devices(), "roots": roots,
+            # What libguestfs resolved from fstab (mountpoint -> device) and the check that refused, as a source
+            # frame: names and line numbers only, never a file's contents.
+            "mountpoints": {r: dict(g.inspect_get_mountpoints(r)) for r in roots},
+            "refused_at": refused_at(exc)}}
     vs.mount_all(g, mounts, "ro")
     shadow = {r.split(b":")[0]: r.split(b":")[1] for r in vs.read(g, "/etc/shadow").splitlines() if r.count(b":") == 8}
     accounts = []
@@ -81,6 +86,13 @@ def emit(record, code):
     sys.stdout.write(line + "\n")
     sys.stdout.flush()
     os._exit(code)
+
+
+def refused_at(exc):
+    """[file, line, function] of the require() call that refused (the frame above require itself)."""
+    import traceback
+    frames = [f for f in traceback.extract_tb(exc.__traceback__) if f.name != "require"]
+    return [pathlib.Path(frames[-1].filename).name, frames[-1].lineno, frames[-1].name] if frames else None
 
 
 def frames_only(exc):

@@ -487,7 +487,12 @@ class ProbeTests(unittest.TestCase):
         self.assertFalse(inspect_os.os_inventory(vm_sanitize, g, "ubuntu-2404")[1]["sanitize_eligible"])
         g = fakes.FakeGuestFS("ubuntu-2604")
         g.devices = ["/dev/sda", "/dev/sdb"]
-        self.assertEqual(inspect_os.os_inventory(vm_sanitize, g, "ubuntu-2604")[0], 4)
+        code, record = inspect_os.os_inventory(vm_sanitize, g, "ubuntu-2604")
+        self.assertEqual((code, record["layout"]["refused_at"][::2]), (4, ["vm_sanitize.py", "layout"]))
+        self.assertEqual(record["layout"]["mountpoints"], {"/dev/sda1": g.mounts})
+        t4 = {"exit_code": 4, "attach_exit_code": 4, "stop_reason": None, "known_cgroup": "/x",
+              "cleanup_errors": [], "cgroup_empty_or_absent": True}
+        self.assertEqual(capsule.gate_json(t4, json.dumps(record).encode() + b"\n", None), (False, record))
         self.assertFalse([c for c in g.calls if c[0] in ("rm", "rm_rf", "write")])
 
     def test_probes_import_without_guestfs_or_side_effects(self):
@@ -741,6 +746,24 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(self.inventory(dict(row, policy_result="PASS_WITH_PLACEHOLDER_REVIEW"), []), 0)
         self.assertTrue(inventory.accepted_os({"sanitize_eligible": True}))
         self.assertFalse(inventory.accepted_os({"sanitize_eligible": False}))
+
+    def test_inventory_prints_the_gated_layout_refusal(self):
+        lay = {"phase": "layout_refused", "layout": {
+            "devices": ["/dev/sda"], "roots": ["/dev/sda1"], "mountpoints": {"/dev/sda1": {"/": "/dev/sda1"}},
+            "filesystems": {"/dev/sda1": "ext4", "/dev/sda14": "unknown", "/dev/sda15": "vfat"},
+            "refused_at": ["vm_sanitize.py", 316, "layout"]}}
+        term = {"container_id": CID, "exit_code": 4, "attach_exit_code": 4, "stop_reason": None,
+                "known_cgroup": "/x", "cgroup_empty_or_absent": True, "cleanup_errors": [], "stderr_bytes_discarded": 0}
+        out = io.StringIO()
+        with patch.object(capsule, "prepare_scratch", return_value=self.root / "scratch"), \
+                patch.object(capsule, "remove_scratch"), contextlib.redirect_stdout(out), \
+                patch.object(capsule, "run", side_effect=lambda s, sink, pins: sink(json.dumps(lay).encode() + b"\n") or term):
+            self.assertEqual(inventory.launch("debian-13-inventory", str(self.src), str(self.receipt), "/input/source.raw",
+                                              "inspect_os.py", ["debian-13"], inventory.valid_os, inventory.accepted_os,
+                                              str(self.root), str(self.out), 60), 1)
+        printed = json.loads(out.getvalue())
+        self.assertEqual((printed["clean"], printed["exit_code"], printed["refusal"]), (False, 4, lay))
+        self.assertFalse((self.out / "inventory.json").exists())
 
     def test_inventory_refuses_another_disk_and_keeps_scratch_when_unresolved(self):
         self.receipt.write_text(json.dumps(receipt_for(self.src, b"another disk")))

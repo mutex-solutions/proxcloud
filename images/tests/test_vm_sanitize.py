@@ -65,8 +65,13 @@ class FakeGuestFS:
                      "/var/lib/systemd/random-seed", "/var/lib/dbus/machine-id", "/var/backups/passwd.bak"):
             self.put(path, b"PRIVATE SYNTHETIC LAB 10.200.1.2\n")
         self.put("/etc/machine-id", b"old identity\n")
+        self.put("/etc/fstab", b"LABEL=cloudimg-rootfs / ext4 defaults 0 1\nLABEL=BOOT /boot ext4 defaults 0 2\n"
+                               b"LABEL=UEFI /boot/efi vfat umask=0077 0 1\n")
+        self.partuuids = {}
         if self.distro == "archlinux":
             self.cachyos()
+        if self.distro == "debian":
+            self.debian_cloud()
         self.calls.clear()
 
     def cachyos(self):
@@ -100,6 +105,19 @@ class FakeGuestFS:
                      "/var/lib/lastlog/lastlog2.db"):  # pam_lastlog2: the build's SSH login, from the runner.
             self.put(path, b"SYNTHETIC BUILD STATE 10.200.1.2\n")
         self.put("/boot/grub/grub.cfg", b"linux /vmlinuz-linux-cachyos-server root=UUID=x rw\n")
+
+    def debian_cloud(self):
+        """Debian's cloud images (genericcloud for debian-12/13, generic for debian-13-desktop) as libguestfs 1.48
+        reports them: sda1 ext4 root, sda14 BIOS boot, sda15 the vfat ESP. fstab names / and the ESP by PARTUUID=,
+        which libguestfs does not resolve, so its mountpoints hold only the root it found."""
+        self.mounts = {"/": "/dev/sda1"}
+        self.filesystems = {"/dev/sda1": "ext4", "/dev/sda14": "unknown", "/dev/sda15": "vfat"}
+        self.features = {"/dev/sda1": "has_journal extents"}
+        self.partuuids = {1: "F9065ED7-F78E-422B-8648-8CFB8FE6377F", 14: "0AE0D5B4-8D0F-4B5C-9A1E-6C1F3F2B6E14",
+                          15: "083B0276-E603-4F0B-A94E-727E30DCF611"}
+        self.put("/etc/fstab", b"PARTUUID=f9065ed7-f78e-422b-8648-8cfb8fe6377f / ext4 rw,discard,errors=remount-ro,"
+                               b"x-systemd.growfs 0 1\nPARTUUID=083b0276-e603-4f0b-a94e-727e30dcf611 /boot/efi vfat "
+                               b"defaults,umask=077 0 2\n")
 
     def mkdir_p(self, path):
         current = ""
@@ -151,6 +169,11 @@ class FakeGuestFS:
     def inspect_get_mountpoints(self, root): return self.mounts
     def list_filesystems(self): return self.filesystems
     def part_get_gpt_type(self, device, part): return self.guids.get(part, self.guid)
+    def part_list(self, device): return [{"part_num": int(d[8:])} for d in sorted(self.filesystems)]
+    def part_get_gpt_guid(self, device, part): return self.partuuids.get(part, "00000000-0000-4000-8000-%012d" % part)
+    def mount_ro(self, device, path):
+        self.calls.append(("mount_ro", device, path))
+        self.mounted.add(device)
     def readlink(self, path): return self.nodes[path][1]
     def mount_options(self, options, device, path):
         self.calls.append(("mount", device, path))
@@ -219,7 +242,8 @@ class SanitizeTests(unittest.TestCase):
         for selected in s.OS:
             with self.subTest(selected=selected):
                 g = FakeGuestFS(selected)
-                self.assertEqual(s.layout(g, selected), (dict({"/": g.root}, **g.mounts), g.user))
+                esp = {"/boot/efi": "/dev/sda15"} if g.distro == "debian" else {}  # Debian: by PARTUUID, see below.
+                self.assertEqual(s.layout(g, selected), (dict({"/": g.root}, **g.mounts, **esp), g.user))
         for change in (lambda g: setattr(g, "major", 99), lambda g: setattr(g, "minor", 10),
                        lambda g: setattr(g, "distro", "alpine"), lambda g: setattr(g, "devices", ["/dev/sda", "/dev/sdb"]),
                        lambda g: setattr(g, "volumes", ["/dev/vg/root"]), lambda g: setattr(g, "guid", "not-bios"),
@@ -243,6 +267,7 @@ class SanitizeTests(unittest.TestCase):
         g.mounts, g.filesystems = {"/": "/dev/sda3", "/boot": "/dev/sda2"}, {
             "/dev/sda1": "unknown", "/dev/sda2": "vfat", "/dev/sda3": "ext4"}
         g.inspect_os = lambda: ["/dev/sda3"]
+        g.put("/etc/fstab", b"UUID=x / ext4 defaults 0 1\nUUID=y /boot ext4 defaults 0 2\n")
         g.filesystems["/dev/sda2"] = "ext4"
         self.assertEqual(s.layout(g, "debian-13")[0], g.mounts)  # The same shape with an ext4 /boot passes ...
         g.filesystems["/dev/sda2"] = "vfat"
@@ -250,6 +275,42 @@ class SanitizeTests(unittest.TestCase):
             with self.subTest(cachyos_layout=distro), self.assertRaises(ValueError):
                 g.distro = distro
                 s.layout(g, "debian-13")
+
+    def test_debian_cloud_layout_esp_by_partuuid(self):
+        # The real vendor images (debian-12/13 genericcloud, debian-13 generic), as libguestfs 1.48 reports them:
+        # only / in the mountpoints, because fstab names the ESP by PARTUUID=. The ESP is found from fstab and
+        # the GPT partition GUIDs, read-only, and then checked like any mount: vfat at /boot/efi.
+        for selected in ("debian-12", "debian-13", "debian-13-desktop"):
+            g = FakeGuestFS(selected)
+            self.assertEqual(g.mounts, {"/": "/dev/sda1"})
+            self.assertEqual(s.layout(g, selected), ({"/": "/dev/sda1", "/boot/efi": "/dev/sda15"}, "debian"))
+            self.assertEqual(g.calls, [("mount_ro", "/dev/sda1", "/"), ("umount_all",)])
+            self.assertEqual(g.mounted, set())
+        fstab = FakeGuestFS("debian-13").read_file("/etc/fstab")
+        esp_row = b"PARTUUID=083b0276-e603-4f0b-a94e-727e30dcf611 /boot/efi vfat defaults,umask=077 0 2\n"
+        for name, change in (
+                ("unknown PARTUUID", lambda g: g.partuuids.update({15: "11111111-2222-4333-8444-555555555555"})),
+                ("duplicate GPT GUIDs", lambda g: g.partuuids.update({14: g.partuuids[15]})),
+                ("ESP not vfat", lambda g: g.filesystems.update({"/dev/sda15": "ext4"})),
+                ("PARTUUID root is not the inspected root",
+                 lambda g: g.put("/etc/fstab", fstab.replace(b"f9065ed7-f78e-422b-8648-8cfb8fe6377f",
+                                                             b"0ae0d5b4-8d0f-4b5c-9a1e-6c1f3f2b6e14"))),
+                ("ESP twice", lambda g: g.put("/etc/fstab", fstab + esp_row)),
+                ("extra mount", lambda g: g.put("/etc/fstab", fstab + esp_row.replace(b"/boot/efi", b"/srv"))),
+                ("short row", lambda g: g.put("/etc/fstab", fstab + b"PARTUUID=083b0276-e603-4f0b-a94e-727e30dcf611\n")),
+                ("no fstab", lambda g: g.nodes.pop("/etc/fstab")),
+                ("fstab a symlink", lambda g: g.ln_s("/proc/mounts", "/etc/fstab")),
+                ("no PARTUUID rows: an unmounted vfat ESP", lambda g: g.put("/etc/fstab", b"UUID=x / ext4 defaults 0 1\n"))):
+            g = FakeGuestFS("debian-13")
+            change(g)
+            with self.subTest(refused=name), self.assertRaises(ValueError):
+                s.layout(g, "debian-13")
+            self.assertEqual(g.mounted, set())  # The read-only root mount never outlives layout().
+        # A non-ext4 root is never mounted to read fstab.
+        g = FakeGuestFS("debian-13")
+        g.filesystems["/dev/sda1"] = "xfs"
+        with self.assertRaises(ValueError): s.layout(g, "debian-13")
+        self.assertEqual(g.calls, [])
 
     def test_cachyos_layout_esp_at_boot_and_root_by_its_gpt_type(self):
         # The vendor image as libguestfs 1.48 reports it: Arch 0.0, fstab names only LABEL=ESP at /boot, the root is

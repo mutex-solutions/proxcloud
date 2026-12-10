@@ -8,7 +8,8 @@
 The source must be the file of the copy receipt (same sha256 and size). Writes <out-dir>/inventory.json
 (the gated single probe line, only on a clean run) and <out-dir>/inventory-run.json (termination record,
 pins, inventory sha256, fixed reason codes). Exit 0 only when the inventory is also accepted
-(k8s PASS_WITH_PLACEHOLDER_REVIEW, native sanitize_eligible). Never prints guest data.
+(k8s PASS_WITH_PLACEHOLDER_REVIEW, native sanitize_eligible). Never prints guest data: on a refusal only the
+gated, message-free refusal record (capsule.gate_json), so a failed run says which check refused.
 """
 import argparse
 import hashlib
@@ -83,8 +84,10 @@ def launch(check, source, receipt, guest_source, probe, probe_args, validator, a
     if clean:  # Written even when not accepted: the record names what refused.
         capsule.write_new(out_dir / "inventory.json", data)
     capsule.write_new(out_dir / "inventory-run.json", (json.dumps(report, indent=2, sort_keys=True) + "\n").encode())
+    # A refusal prints the record the gate let through: layout_refused (device names, filesystem types,
+    # mountpoints, the refusing source line), probe_error (source frames) or inspection_refused. Not guest data.
     print(json.dumps({"check_id": check, "clean": clean, "accepted": ok, "stop_reason": term["stop_reason"],
-                      "exit_code": term["exit_code"]}, sort_keys=True))
+                      "exit_code": term["exit_code"], "refusal": None if clean else record}, sort_keys=True))
     return 0 if ok else 1
 
 

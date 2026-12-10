@@ -261,6 +261,29 @@ def pacman(selected):
     return OS[selected][0] == "archlinux"
 
 
+def partuuid_mounts(g, root):
+    """The fstab rows named by PARTUUID=, as mountpoint -> partition. libguestfs 1.48 resolves LABEL= and UUID=
+    but silently drops PARTUUID= rows, and Debian's cloud images name both / and the ESP that way: without this
+    the ESP is an unmounted vfat partition and layout() refuses. Only the ext4 root is mounted, read-only, to read
+    /etc/fstab; every row must name exactly one GPT partition of /dev/sda and every mountpoint at most once. The
+    caller checks the result like any mount libguestfs reported."""
+    parts = [p["part_num"] for p in g.part_list("/dev/sda")]
+    guids = {g.part_get_gpt_guid("/dev/sda", n).lower(): "/dev/sda%d" % n for n in parts}
+    require(len(guids) == len(parts))
+    g.mount_ro(root, "/")
+    try:
+        rows = read(g, "/etc/fstab").decode("utf-8").splitlines()
+    finally:
+        g.umount_all()
+    found = {}
+    for row in rows:
+        fields = row.split()
+        if fields and fields[0].startswith("PARTUUID="):
+            require(len(fields) >= 3 and fields[0][9:].lower() in guids and fields[1] not in found)
+            found[fields[1]] = guids[fields[0][9:].lower()]
+    return found
+
+
 def layout(g, selected):
     require(selected in OS and g.list_devices() == ["/dev/sda"] and not g.lvs())
     roots = g.inspect_os()
@@ -278,9 +301,12 @@ def layout(g, selected):
             require(re.fullmatch(r"/dev/sda[1-9][0-9]?", root) is not None)
             require(g.part_get_gpt_type("/dev/sda", int(root[8:])).lower() == ROOT_X86_64_GUID)
             mounts["/"] = root
+    filesystems = g.list_filesystems()
+    if not pacman(selected) and esp not in mounts and filesystems.get(root) == "ext4":
+        for mount, device in partuuid_mounts(g, root).items():
+            require(mounts.setdefault(mount, device) == device)  # Never contradicts what libguestfs resolved.
     require(mounts.get("/") == root and set(mounts) <= {"/", "/boot", "/boot/efi"})
     require(len(set(mounts.values())) == len(mounts))
-    filesystems = g.list_filesystems()
     for mount, device in mounts.items():
         require(re.fullmatch(r"/dev/sda[1-9][0-9]?", device) is not None)
         require(filesystems.get(device) == ("vfat" if mount == esp else "ext4"))
