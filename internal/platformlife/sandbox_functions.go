@@ -596,7 +596,8 @@ func (in *Installation) featureRows(changes []PlanChange, to *BOM) []PlanChange 
 			continue
 		}
 		const proxy = " Where the new chart changes sandbox-proxy (its image or its settings), its replicas are replaced one at a time, and a connection open through the " +
-			"replaced replica, to a sandbox or to a function, is cut once. Running sandboxes stay, and no machine is replaced."
+			"replaced replica, to a sandbox or to a function, is cut once. Where it changes node-setup (the sandbox runtime), node-setup's pods are " +
+			"replaced one node at a time. Running sandboxes stay, and no machine is replaced."
 		switch mode {
 		case SandboxShared:
 			row.Impact = "The Application " + ClusterName + "-" + c.Name + " moves to the new chart version. ArgoCD syncs only the objects the new chart renders differently." + proxy

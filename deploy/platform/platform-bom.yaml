@@ -39,7 +39,7 @@ capi:
   seed:     {core: "cluster-api:v1.14.4", bootstrap: "kubeadm:v1.14.4", controlPlane: "kubeadm:v1.14.4", infrastructure: "proxmox:v0.9.2", ipam: "in-cluster:v1.1.1"}
   workload: {core: "cluster-api:v1.14.4", bootstrap: "kubeadm:v1.14.4", controlPlane: "kamaji:v0.22.0", infrastructure: "proxmox:v0.9.2", ipam: "in-cluster:v1.1.1", addon: "helm:v0.6.4"}
 tenantCharts:                      # what the providers pin for new tenant clusters and databases
-  kubernetes: {repo: ghcr.io/mutex-solutions/charts, name: proxmox-kamaji-cluster, version: 0.1.20, digest: "sha256:a7e187f8504e88e321a43cd9a96172050e58d0c267f5b49b95963f51006caf32"}
+  kubernetes: {repo: ghcr.io/mutex-solutions/charts, name: proxmox-kamaji-cluster, version: 0.1.21, digest: "sha256:0ff5d7e9efc2b84b5949d84397d2f8f75d5724ba561279532e3b7c77d550ebac"}
   database:   {repo: ghcr.io/mutex-solutions/charts, name: database-cluster, version: 0.5.2, digest: "sha256:8cd4be2e57f0b548767fe8fcb802240e78d23258b78c556031d8cb63c94a939c"}
 # Per component: cluster seed | workload; wave: applied and health-gated in ascending order per cluster (also the
 # upgrade order); install: application (default) | helmchart (the seed's ArgoCD only, the bootstrap exception);
@@ -58,7 +58,9 @@ tenantCharts:                      # what the providers pin for new tenant clust
 # sandbox cluster's tainted system machine (pc-platform stays at 0.1.19: shared needs nothing of 0.1.20).
 # Functions (spec.sandbox.functions, off unless the settings tick them, placement shared only) need the sandbox chart
 # at 0.2.0 or newer, the first with the function objects; 0.2.1 is the first whose sandbox-proxy drains when it stops;
-# 0.2.2 is the first whose sandbox-proxy holds a request while a function's only instance restarts;
+# 0.2.2 is the first whose sandbox-proxy holds a request while a function's only instance restarts; 0.2.3 is the first
+# that lets image adoption read the prepull pods with placement shared (a Role and its binding, no other object);
+# 0.2.4 is the first whose runtime kills a timed-out exec (sandbox-init -exec, the node-setup init image alone);
 # values: Helm values the component always gets.
 components:
   - name: argocd
@@ -166,6 +168,6 @@ components:
     cluster: workload
     wave: 4
     namespace: sandbox-system
-    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-sandbox, version: 0.2.2, digest: "sha256:7888b58afa87a6f3996e49df75cded1655b6b28c97d90b33d802ec897d4e993a"}
-    upgradeFrom: ["0.1.0", "0.2.1"]
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-sandbox, version: 0.2.4, digest: "sha256:66e36fa6968c77a0be743b3b09a9674f3656417581434f2066945ee819d71f4b"}
+    upgradeFrom: ["0.1.0", "0.2.1", "0.2.2", "0.2.3"]
     feature: sandbox

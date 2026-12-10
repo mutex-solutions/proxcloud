@@ -1147,20 +1147,26 @@ func dbaasCIDRs(v, stored any) ([]any, error) {
 // refreshDbaasClusters live-reconciles the project's DATABASE_CLUSTER cache off the DB cluster —
 // the client list's read-through (refreshKamajiClusters precedent). Best-effort.
 func (h *Handler) refreshDbaasClusters(ctx context.Context, p *Project) {
-	if h.dbaasFor == nil {
-		return
-	}
 	for _, svcID := range p.ServiceIDs() {
 		es, err := h.esSvc.Get(ctx, svcID)
 		if err != nil || es == nil || !es.IsDbaas() {
 			continue
 		}
-		ds, err := h.dbaasFor(es)
-		if err != nil {
-			continue
-		}
-		if _, err := providers.Reconcile(ctx, ds.SyncProvider(es.DbaasRegion(), p.ID), h.cloud, es.ID, time.Now().UTC()); err != nil {
-			slog.Warn("dbaas: live database list refresh", "project", p.ID, "service", svcID, "err", err)
-		}
+		h.refreshDbaasService(ctx, p, es)
+	}
+}
+
+// refreshDbaasService is refreshDbaasClusters for one database service: the read-through of a read of one database,
+// which must not wait for the clusters of the project's other database services.
+func (h *Handler) refreshDbaasService(ctx context.Context, p *Project, es *externalservice.ExternalService) {
+	if h.dbaasFor == nil {
+		return
+	}
+	ds, err := h.dbaasFor(es)
+	if err != nil {
+		return
+	}
+	if _, err := providers.Reconcile(ctx, ds.SyncProvider(es.DbaasRegion(), p.ID), h.cloud, es.ID, time.Now().UTC()); err != nil {
+		slog.Warn("dbaas: live database list refresh", "project", p.ID, "service", es.ID, "err", err)
 	}
 }

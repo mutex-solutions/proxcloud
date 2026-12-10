@@ -111,12 +111,16 @@ func separateSandbox() *SandboxSpec {
 
 // This build's BOM offers sandboxes: it names the sandbox chart, published and marked with the feature, after every
 // other component of the platform cluster, and cluster charts that give a node group a pool and a range of its own.
-// From 0.13.0 the chart is 0.2.2, the one with the function objects, the proxy's drain and the hold of a request while
-// a function's only instance restarts, and a platform moves to it from 0.1.0 (TestSandboxChartMovePlansByPlacement) and
-// from 0.2.1, the pin of 0.13.0-rc.1 (TestSandboxChartMoveFromTheCandidateChangesOnlyTheProxyImage).
+// From 0.13.0 the chart was 0.2.2, the one with the function objects, the proxy's drain and the hold of a request
+// while a function's only instance restarts; this build's is 0.2.4, which adds the read of the prepull pods with
+// placement shared (0.2.3) and the runtime that kills a timed-out exec. A platform moves to it from 0.1.0
+// (TestSandboxChartMovePlansByPlacement), from 0.2.1, the pin of 0.13.0-rc.1
+// (TestSandboxChartMoveFromTheCandidateChangesOnlyTheProxyImage), and from 0.2.2 and 0.2.3
+// (TestSandboxChartMoveFrom022And023ChangesOnlyTheRuntime).
 // An installation on it is taken the block in both placements, and so is one on a kept BOM that offers them too
 // (0.12.0-rc.1, the first, 0.12.0-rc.2, 0.12.0-rc.3, 0.12.0, 0.13.0-rc.1, 0.13.0-rc.2, 0.13.0, 0.14.0-rc.1, 0.14.0,
-// 0.14.1-rc.1, 0.14.1 and 0.14.2). No BOM of a release before 0.12.0 names the chart, so a platform one of them installed is
+// 0.14.1-rc.1, 0.14.1, 0.14.2 and 0.14.3). No BOM of a release before 0.12.0 names the chart, so a platform one of them
+// installed is
 // refused the block at the save and in the Check's spec row until an upgrade has moved it to this one, and the sentence
 // names that upgrade. A build whose BOM takes the offer away fails here: its release notes must then say so.
 //
@@ -124,13 +128,13 @@ func separateSandbox() *SandboxSpec {
 // cluster's tainted nodes (0.1.20): a platform that 0.12.0-rc.1 or 0.12.0-rc.2 installed (chart 0.1.19) is refused it
 // at the save, with the order that works (off or shared, the upgrade, then separate), where a run of rc.2 built the
 // machines and then waited for a cluster that could not come up (drill E4-A). One that 0.12.0-rc.3, 0.12.0,
-// 0.13.0-rc.1, 0.13.0-rc.2, 0.13.0, 0.14.0-rc.1, 0.14.0, 0.14.1-rc.1, 0.14.1 or 0.14.2 installed (chart 0.1.20) is
-// taken it.
+// 0.13.0-rc.1, 0.13.0-rc.2, 0.13.0, 0.14.0-rc.1, 0.14.0, 0.14.1-rc.1, 0.14.1, 0.14.2 or 0.14.3 installed (chart 0.1.20)
+// is taken it.
 func TestSandboxIsOffered(t *testing.T) {
 	cur := separateChart(t)
 	c := cur.Feature(FeatureSandbox)
-	if c.Name != "sandbox" || c.Chart.Name != "proxcloud-sandbox" || c.Chart.Version != "0.2.2" || !strings.HasPrefix(c.Chart.Digest, "sha256:") || c.Namespace != sandboxNamespace ||
-		!slices.Equal(c.UpgradeFrom, []string{"0.1.0", "0.2.1"}) {
+	if c.Name != "sandbox" || c.Chart.Name != "proxcloud-sandbox" || c.Chart.Version != "0.2.4" || !strings.HasPrefix(c.Chart.Digest, "sha256:") || c.Namespace != sandboxNamespace ||
+		!slices.Equal(c.UpgradeFrom, []string{"0.1.0", "0.2.1", "0.2.2", "0.2.3"}) {
 		t.Fatalf("the sandbox component: %+v", c)
 	}
 	for _, o := range cur.Components {
@@ -195,8 +199,8 @@ func TestSandboxIsOffered(t *testing.T) {
 		}
 	}
 	// 0.12.0-rc.1 and 0.12.0-rc.2 are kept and pin chart 0.1.19: both were refused separate above, and no other kept
-	// BOM was (0.12.0-rc.3, 0.12.0, 0.13.0-rc.1, 0.13.0-rc.2, 0.13.0, 0.14.0-rc.1, 0.14.0, 0.14.1-rc.1, 0.14.1 and
-	// 0.14.2 pin 0.1.20).
+	// BOM was (0.12.0-rc.3, 0.12.0, 0.13.0-rc.1, 0.13.0-rc.2, 0.13.0, 0.14.0-rc.1, 0.14.0, 0.14.1-rc.1, 0.14.1,
+	// 0.14.2 and 0.14.3 pin 0.1.20).
 	if refusedSeparate != 2 {
 		t.Errorf("placement separate was refused on %d kept BOMs, want the two candidates that pin tenant chart 0.1.19", refusedSeparate)
 	}

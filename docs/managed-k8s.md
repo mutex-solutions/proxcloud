@@ -189,6 +189,13 @@ sequenceDiagram
   id, enriched from the TenantControlPlane and MachineDeployments. The same pass,
   and a read of the project's clusters, deletes the MachineDeployment a kept node
   group no longer needs ([a node group that is removed](#a-node-group-that-is-removed)).
+  A row whose cluster the management cluster's list does not hold is archived, and a read of
+  that cluster answers `404`, once the row is two minutes old. The two minutes are there
+  because the list is read before the rows: a cluster created in between would lose its row
+  and the id its create answered. A cluster removed from the management cluster by other means
+  therefore stays listed while its row is younger than two minutes, and one whose row was
+  archived and that is on the management cluster again (put back by hand, for example) is
+  listed again, under a new id, only at the first refresh two minutes after the archive.
 - **Post-create changes** (k8s upgrade, node groups, OIDC, add-ons, kubeconfig
   rotation, platform update) all mutate the stored desired spec and re-apply the
   whole Application. Every cluster pins the chart version it was created with;
