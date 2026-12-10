@@ -1816,6 +1816,16 @@ SDK ──POST /e2b/sandboxes {templateID: mcp-gateway, mcp: {...}}──► por
   `memory`, `sequentialthinking`, `duckduckgo`, `wikipedia`, `markitdown`, `desktopCommander`, `notion`, `brave`,
   `exa`, `firecrawl`, `tavily`, `mongodb`, `perplexityAsk`) are baked into the template, pinned. E2B servers that only
   exist as Docker images are not offered; an unknown name fails the create.
+- **Final URLs**: a remote server must be in the catalog at its final URL. Since 0.15.0 (MCP Go SDK 1.9.0) the
+  gateway follows a redirect only within the origin of the request (same scheme, host and port; http to https on the
+  same host is allowed) and only when it keeps the method; a redirect to another origin, or a 301/302/303 that turns
+  the POST into a GET, fails that server's start with `redirect not followed`. Before, the gateway followed every
+  redirect, with the request body (the server's key stayed on its own origin either way, `headerRT`). The SDK's
+  `MCPGODEBUG=followallredirects=1` would restore that until SDK 1.11; the gateway does not set it.
+  `TestRemoteServerThroughTheSDKTransport` covers both transports and both cases. Checked on 2026-12-10 without keys:
+  of the 30 remote servers only `mercadoLibre` answers with a redirect (301 to a documentation page on another host,
+  for `/` and `/mcp` alike), so it did not serve MCP before this change either. A change of the SDK reaches sandboxes
+  only with a rebuilt `mcp-gateway` template and its new pin in `deploy/templates/images.yaml`.
 - **The template** (`deploy/templates/mcp-gateway`, built by `build.sh` and the `sandbox-templates` workflow, which
   now also runs on changes under `cmd/mcp-gateway/`): the base template, the gateway binary, the npm servers under
   `/opt/mcp/npm` and the Python ones as uv tools under `/opt/mcp/bin`. The npm servers and all their dependencies are
