@@ -12,15 +12,15 @@ import (
 )
 
 const (
-	supportedGoBuildVersion  = "1.27.4"
+	supportedGoBuildVersion  = "1.27.5"
 	supportedGoModuleMinimum = "1.26.0"
 )
 
 // TestSupportedGoVersionPolicy keeps the selected stable compiler and the
 // dependency-driven module minimum explicit, valid, and intentionally distinct.
 func TestSupportedGoVersionPolicy(t *testing.T) {
-	if supportedGoBuildVersion != "1.27.4" {
-		t.Errorf("build compiler = %q; want selected stable release 1.27.4", supportedGoBuildVersion)
+	if supportedGoBuildVersion != "1.27.5" {
+		t.Errorf("build compiler = %q; want selected stable release 1.27.5", supportedGoBuildVersion)
 	}
 	if supportedGoModuleMinimum != "1.26.0" {
 		t.Errorf("module minimum = %q; want dependency-driven minimum 1.26.0", supportedGoModuleMinimum)
