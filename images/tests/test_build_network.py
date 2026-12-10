@@ -136,6 +136,13 @@ class BuildTests(unittest.TestCase):
             self.assertEqual("scripts/desktop-check.sh" in scripts, os_slug.endswith("-desktop"))
             for script in scripts:
                 self.assertTrue((ROOT / "images/packer" / script).is_file(), script)
+        # The server image's cachyos-server-settings conflicts with cachyos-settings (needed by cachyos-kde-settings)
+        # and --noconfirm refuses to remove it: run 48659112422 stopped there. The script removes it before the install.
+        desktop = (ROOT / "images/packer/scripts/desktop-cachyos.sh").read_text().splitlines()
+        remove = [i for i, line in enumerate(desktop) if line.startswith("if pacman -Q cachyos-server-settings ")
+                  and "pacman -R --noconfirm cachyos-server-settings;" in line]
+        install = [i for i, line in enumerate(desktop) if line.startswith("pacman -S ") and "cachyos-kde-settings" in line]
+        self.assertTrue(remove and install and remove[0] < install[0], desktop)
         # Omarchy is installed from its release ISO: one template of its own under packer/iso, no var file.
         self.assertEqual(build.IMAGES["omarchy"], {
             "url": "https://iso.omarchy.org/omarchy-4.5.0-x86.iso", "sums": "https://iso.omarchy.org/omarchy-4.5.0-x86.iso.sha256",

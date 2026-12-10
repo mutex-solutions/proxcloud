@@ -25,7 +25,7 @@ class GhSourceBuildTests(unittest.TestCase):
 
     def test_exact_policy_toolchain_and_artifact_only_stages(self):
         self.assertEqual(re.findall(r"^FROM (.+)$", self.commands, re.M), [
-            "golang:1.27.4-alpine AS builder", "scratch AS artifacts",
+            "golang:1.27.5-alpine AS builder", "scratch AS artifacts",
         ])
         self.assertIn("COPY --from=builder /out/ /", self.commands)
         self.assertIn("GOTOOLCHAIN=local", self.commands)
