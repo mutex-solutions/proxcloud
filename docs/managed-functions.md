@@ -109,10 +109,10 @@ This is the request path as it is built in `sandbox-proxy` (its function mode, o
   function's pods, for Cilium allows add up. So it is taken only when the portal reads that allow by name on that
   cluster and the API server answers `404`; otherwise it is refused with the reason: `400` where the allow is there
   and where the portal may not read it (`403`); `503` where the read fails, takes more than 10 seconds or answers
-  anything but that policy or a `404`. Nothing is taken from a chart version. No chart grants that read yet: the
-  portal's identity is to get it, and the function role the policy verbs, with sandbox chart 0.3.0. Until then
-  `denyOut` rules are taken only on a cluster of the provider's own, and an allow list nowhere; after it, an allow
-  list where the site runs it with the site-wide allow off. A rollback whose rules let the function reach more than
+  anything but that policy or a `404`. Nothing is taken from a chart version. An allow list is not offered yet: no
+  chart grants that read, so every allow list is refused. The portal's identity is to get it, and the function role
+  the policy verbs, with sandbox chart 0.3.0. Until then `denyOut` rules are taken only on a cluster of the
+  provider's own; after it, an allow list where the site runs it with the site-wide allow off. A rollback whose rules let the function reach more than
   its current ones says so in its answer (`warning`), and every change of the rules is audited as `SET_NETWORK` with
   the rules, and `widened: true` when they let out more than before. Whether they do is read from the CIDRs and names
   alone: a name may resolve anywhere, so where that cannot be shown the rules count as widened.
@@ -645,6 +645,9 @@ token and ends the functions before it deletes a cluster, and the operator's for
 - **Public endpoints**: not offered yet. The portal's side and the proxy's public mode are built and off by default
   ([Public endpoints](#public-endpoints)); the chart objects that run the public `sandbox-proxy`, the address, the
   zone, the certificate and the console's forms are not.
+- **An allow list of a function's outbound rules** (`allowInternet: false`): not offered yet. The portal's side is
+  built; no chart lets the portal read the site-wide internet allow for functions, so every allow list is refused
+  with the reason until sandbox chart 0.3.0 ([Who can call a function](#who-can-call-a-function-and-what-it-gets)).
 
 Known limits of what is built (the two stops below were measured on a lab, the others were not):
 
