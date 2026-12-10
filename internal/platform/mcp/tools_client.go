@@ -257,7 +257,7 @@ var clientManagedTools = []toolDef{
 			dataParam("Cluster spec: {\"name\": string (required, a display label: trimmed, at most 64 characters, no control characters, need not be unique), \"version\": string, \"ha\": boolean, \"networkId\": string, \"allowedCidrs\": [string], \"nodeGroups\": [{\"name\": string, \"flavorId\": string, \"count\": integer, \"autoscale\": boolean, \"min\": integer, \"max\": integer, \"imageVariant\": string, \"rootVolumeGiB\": integer, \"labels\": {string: string}, \"taints\": [\"key=value:Effect\"]}] (required)}.", true),
 		},
 	},
-	action("get_kubeconfig", "Get a cluster's admin kubeconfig. Returns {result: {kubeconfig}}, like every action's answer under result. It is a cluster-admin credential: it lands in this conversation, so handle it like a password.", "GET_KUBECONFIG",
+	action("get_kubeconfig", "Get a cluster's admin kubeconfig. Returns {data: {result: {kubeconfig}}}: like every action's answer, it sits under result in the data envelope. It is a cluster-admin credential: it lands in this conversation, so handle it like a password.", "GET_KUBECONFIG",
 		"Kubernetes cluster resource id."),
 	destructive(action("set_kubernetes_node_groups", "Replace a cluster's node groups (add, remove, resize). The list is the whole new set: a group left out is deleted with its nodes. Its workers are drained and deleted after the answer: until a worker's VM is gone it stays in list_servers and is billed.", "SET_NODE_GROUPS",
 		"Kubernetes cluster resource id.", dataParam("{\"nodeGroups\": [ ...same shape as create_kubernetes_cluster... ]}.", true))),
