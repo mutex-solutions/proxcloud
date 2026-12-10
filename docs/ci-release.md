@@ -699,14 +699,14 @@ pushes nothing: GHCR moves a tag on push, so a push after a misread would replac
 version. See the
 [chart overview](../deploy/charts/README.md).
 
-Two chart versions are published and not pinned yet (2026-12-10): `proxcloud-sandbox` `0.2.4` (the runtime whose
+Two chart versions were published on 2026-12-10 and are pinned by the platform BOM of `main`: `proxcloud-sandbox` `0.2.4` (the runtime whose
 `sandbox-init` kills a command at its exec timeout; tag `proxcloud-sandbox-v0.2.4` on `main` `0b7d1b2c`, `helm` run
 48527572734, digest `sha256:66e36fa6968c77a0be743b3b09a9674f3656417581434f2066945ee819d71f4b`) and
 `proxmox-kamaji-cluster` `0.1.21` (the Gateway API schema carriers synced with server-side apply, #824; tag
 `proxmox-kamaji-cluster-v0.1.21` on `main` `58ec323d`, `helm` run 48527573136, digest
 `sha256:0ff5d7e9efc2b84b5949d84397d2f8f75d5724ba561279532e3b7c77d550ebac`). Both runs succeeded on their first
-attempt. The platform BOM of `main` pins them in one pull request after the forward merge of `release/v0.14`, with
-the digests above and the sandbox chart's `upgradeFrom`, before `v0.15.0` is cut.
+attempt. The platform BOM of `main` pins both by the digests above, the sandbox chart with
+`upgradeFrom: ["0.1.0", "0.2.1", "0.2.2", "0.2.3"]`.
 
 `make image` / `make push` build/push **only the API**. `make deploy` sets only
 `api.image.tag`; it does not roll matching frontend/sandbox images automatically.
