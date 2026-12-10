@@ -17,13 +17,14 @@
 # (cluster-api publishes no source asset): if its bytes ever change, the build fails on the sha256 and the pin is
 # recomputed from the tag's commit.
 
-# golang:1.26.11-bookworm, multi-platform index digest. Upstream builds both releases with Go 1.26.10 (cluster-api
-# Makefile GO_VERSION, kubernetes .go-version); 1.26.11 is the patch release that fixes CVE-2026-97054 in the standard
-# library both binaries link. GOTOOLCHAIN=local keeps go from fetching another.
-FROM golang@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS go
+# golang:1.26.12-bookworm, multi-platform index digest. Upstream builds both releases with Go 1.26.10 (cluster-api
+# Makefile GO_VERSION, kubernetes .go-version); 1.26.11 fixes CVE-2026-97054 and 1.26.12 fixes CVE-2026-97044 and
+# CVE-2026-97047 (net/http, net/http/httputil) in the standard library both binaries link. GOTOOLCHAIN=local keeps go
+# from fetching another.
+FROM golang@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS go
 ENV CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOTOOLCHAIN=local GOWORK=off GOFLAGS="-mod=readonly -trimpath" \
     GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GONOSUMDB= GONOPROXY= GOPRIVATE= GOINSECURE= \
-    X_NET=v0.62.0 X_TEXT=v0.43.0
+    X_NET=v0.64.0 X_TEXT=v0.44.0
 
 # Version fields as upstream's hack/scripts/release/version.sh sets them, with the tag's commit and commit date, except
 # gitTreeState: "dirty", because go.mod and go.sum differ from that commit. The archive is `git archive` of that commit
