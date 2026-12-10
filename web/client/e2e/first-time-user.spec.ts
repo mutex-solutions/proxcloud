@@ -181,6 +181,37 @@ test("#822: the organization invitations leave the page when the list is refused
   await expect(page.getByText("list refused")).toHaveCount(0)
 })
 
+test("#822: an open Revoke confirmation closes when a background read of the list fails, and stays closed", async ({ page }) => {
+  await page.goto(`${SITE}/org/members`)
+  await inviteToOrg(page, "kate@example.com")
+  await page.getByRole("button", { name: "Revoke the organization invitation of kate@example.com" }).click()
+  const confirm = page.getByRole("dialog").filter({ hasText: "Revoke the organization invitation of kate@example.com?" })
+  await expect(confirm).toBeVisible()
+
+  // The network comes back once the list is stale: the list is read again behind the open dialog, and refused.
+  const reconnect = () =>
+    page.evaluate(() => {
+      window.dispatchEvent(new Event("offline"))
+      window.dispatchEvent(new Event("online"))
+    })
+  await page.evaluate(refuseOrgInvites, ORG_INVITES)
+  await page.clock.setFixedTime(Date.now() + 16_000)
+  await reconnect()
+  await expect.poll(() => orgInviteReads(page)).toBe(3)
+  await expect(page.getByTestId("pending-org-invites")).toHaveCount(0)
+  await expect(confirm).toHaveCount(0)
+
+  // The list is readable again: the section comes back, the confirmation does not.
+  await page.evaluate(() => {
+    ;(globalThis as { __mockLatency?: unknown }).__mockLatency = undefined
+  })
+  await page.clock.setFixedTime(Date.now() + 32_000)
+  await reconnect()
+  await expect.poll(() => orgInviteReads(page)).toBe(4)
+  await expect(page.getByTestId("pending-org-invites").getByRole("cell", { name: "kate@example.com", exact: true })).toBeVisible()
+  await expect(page.getByRole("dialog")).toHaveCount(0)
+})
+
 // The mock API itself, asked as the page asks it: what a person who tries the Members page in mock mode gets.
 const mockOrgInvites = (page: Page, addresses: string[]) =>
   page.evaluate(

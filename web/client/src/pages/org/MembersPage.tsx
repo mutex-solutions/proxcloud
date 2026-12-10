@@ -135,6 +135,9 @@ export default function MembersPage() {
   const [addRole, setAddRole] = useState("MEMBER")
   const [addProjects, setAddProjects] = useState<string[]>([])
   const [orgRevoking, setOrgRevoking] = useState<OrgInvite | null>(null)
+  // A failed read hides the section, and the confirmation of one of its rows goes with it: dropped, not only hidden,
+  // so the next good read does not bring it back.
+  if (orgRevoking && orgPending.isError) setOrgRevoking(null)
   // The organization invitation just made on a site without mail: the dialog stays open to hand over its link.
   const [orgCreated, setOrgCreated] = useState<PendingInvite | null>(null)
   const [removing, setRemoving] = useState<Member | null>(null)
