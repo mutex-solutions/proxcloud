@@ -41,6 +41,7 @@ type dbKube struct {
 	onList, onApply func()
 	ip              string // the address of every load balancer Service; "" = none has one yet
 	down            bool   // the cluster cannot be read
+	lbDown          string // the database whose load balancer Service cannot be read; "" = none
 	asked           int    // lists of the Applications since the last change
 }
 
@@ -84,9 +85,12 @@ func (k *dbKube) ListApplications(_ context.Context, _, selector string) ([]map[
 	}
 	return out, nil
 }
-func (k *dbKube) GetService(context.Context, string, string) (map[string]any, error) {
+func (k *dbKube) GetService(_ context.Context, _, name string) (map[string]any, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if k.lbDown != "" && strings.Contains(name, k.lbDown) {
+		return nil, errors.New("the Service " + name + " cannot be read")
+	}
 	if k.ip == "" {
 		return nil, nil
 	}

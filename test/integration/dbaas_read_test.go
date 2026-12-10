@@ -138,3 +138,43 @@ func TestDatabaseReadAsksItsOwnServiceOnly(t *testing.T) {
 			dbIDs(list), kubes["db"].askedNow(), kubes["db2"].askedNow())
 	}
 }
+
+// Project p1 has two databases on one service, and the writer Service of one of them cannot be read. That used to fail
+// the whole refresh, so the read of the other answered its old row. Now the other follows the cluster, and the row of
+// the one that cannot be read stays as it was: not refreshed and not archived, though it is old.
+func TestDatabaseReadIsNotHeldByAnotherDatabase(t *testing.T) {
+	call, kubes, rows := dbRig(t, "db")
+	kube := kubes["db"]
+	const readable, unreadable = "pc-d-00000011", "pc-d-00000012"
+	cfg := dbaas.Config{ArgoNamespace: "argocd"}
+	kube.change(func() {
+		for _, id := range []string{readable, unreadable} {
+			spec := dbaas.DatabaseSpec{ID: id, ProjectID: "p1", DisplayName: id, Engine: dbaas.EnginePostgreSQL, Version: "18",
+				Replicas: 1, CPU: 1, MemoryGiB: 2, StorageGiB: 10}
+			app := dbaas.BuildApplication(cfg, spec, "db", "0.1.0", dbaas.BuildValues(cfg, spec))
+			app["status"] = map[string]any{"health": map[string]any{"status": "Healthy"}, "sync": map[string]any{"status": "Synced"}}
+			kube.apps[id] = app
+		}
+		kube.ip, kube.lbDown = "192.0.2.10", unreadable
+	})
+	ok := dbSeed(t, rows, "db", "p1", readable, longAgo, map[string]any{"name": readable, "status": "PENDING", "endpoint": ""})
+	stuck := dbSeed(t, rows, "db", "p1", unreadable, longAgo, map[string]any{"name": unreadable, "status": "DEGRADED", "endpoint": "192.0.2.9"})
+
+	if code, got, body := dbRead(call, "p1", ok.ID); code != http.StatusOK || got["status"] != "READY" || got["endpoint"] != "192.0.2.10" {
+		t.Fatalf("the read of the database whose Service can be read: %d, status %v, endpoint %v, want 200 READY 192.0.2.10 (%s)",
+			code, got["status"], got["endpoint"], body)
+	}
+	if code, got, body := dbRead(call, "p1", stuck.ID); code != http.StatusOK || got["status"] != "DEGRADED" || got["endpoint"] != "192.0.2.9" {
+		t.Fatalf("the read of the database whose Service cannot be read: %d, status %v, endpoint %v, want 200 and its row as it was, DEGRADED 192.0.2.9 (%s)",
+			code, got["status"], got["endpoint"], body)
+	}
+	if list := dbList(t, call); len(list) != 2 {
+		t.Fatalf("the list: %s, want both databases", dbStatuses(list))
+	}
+
+	// The Service can be read again: the row follows the cluster.
+	kube.change(func() { kube.lbDown = "" })
+	if code, got, body := dbRead(call, "p1", stuck.ID); code != http.StatusOK || got["status"] != "READY" || got["endpoint"] != "192.0.2.10" {
+		t.Fatalf("the read once the Service can be read: %d, status %v, endpoint %v, want 200 READY 192.0.2.10 (%s)", code, got["status"], got["endpoint"], body)
+	}
+}

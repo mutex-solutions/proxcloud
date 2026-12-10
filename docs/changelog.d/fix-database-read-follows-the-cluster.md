@@ -55,3 +55,17 @@
   `docs/api.md` ("Reading one resource"), `docs/cloud-integration.md` and `docs/architecture.md` name the same four, and
   `docs/managed-dbaas.md` says what a read of one database does. A read of one sandbox is unchanged. Proven by tests
   with a fake database cluster (`test/integration/dbaas_read_test.go`). Not verified on a lab.
+- **Databases: a database whose load balancer Service cannot be read no longer holds up the refresh of the others**
+  (#801, refs #777, `internal/cloud/dbaas/syncprovider.go`). The refresh read the writer Service of every database of
+  the project on that service, and one failed read failed the whole refresh: a list and a read of one database then
+  answered the cached rows of all of them. The database whose Service cannot be read is now left out of that refresh
+  and its row is kept as it is, neither changed nor archived, whatever its age; the others follow the database cluster.
+  Proven by a test with a fake database cluster (`test/integration/dbaas_read_test.go`). Not verified on a lab.
+- **Resources: a delete archives a row and takes it away in one commit** (#801, refs #780, `internal/cloud/repo.go`).
+  `DeleteAndArchive` took the row away and wrote its history in two writes. A refresh whose list was taken before the
+  delete and that read between the two found neither the row nor the history its recreate guard reads, and wrote the
+  row back under a new id; with the two-minute grace above, a database or a Kubernetes cluster written back that way
+  stayed listed for two minutes after its delete. The two writes now commit together. Proven by tests on PostgreSQL: a
+  delete and a create made while a refresh is under way, through two more refreshes (the deleted row stays away, the
+  created one keeps its id), and a reader that watches each of a hundred deletes (`test/integration/
+  reconcile_delete_grace_test.go`). Not seen on a deployment.
