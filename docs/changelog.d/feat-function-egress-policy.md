@@ -10,4 +10,5 @@
   sandbox chart 0.2.x on a shared cluster), functions are created and updated without a policy as before, and the
   portal asks again after a minute. On a cluster of the provider's own the portal already holds the right, so
   policies are written there from this release on. `BuildEgressPolicy` takes the selector label and the owner; a
-  sandbox's policy renders byte for byte as before.
+  sandbox's policy renders byte for byte as before. Rules of a member's own for a function are not offered: the
+  policy allows what the site-wide allow does.

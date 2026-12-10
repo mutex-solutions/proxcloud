@@ -142,8 +142,10 @@ Five charts live here:
   DaemonSet `node-setup` one node at a time (`maxUnavailable: 1`): each node's setup and guard run again with the
   same script and the same containerd config, so containerd is not restarted (not run on a cluster). Sandboxes that already ran a command keep the answer of the old runtime until
   they end, and back to 0.2.3 each sandbox that had the mode answers its next command `503` once
-  ([managed-sandbox.md §3.1](../../docs/managed-sandbox.md#31-the-native-api)). Not published yet, and no platform BOM
-  pins it: the tag `proxcloud-sandbox-v0.2.4` comes first, then a pin with its digest and `upgradeFrom`.
+  ([managed-sandbox.md §3.1](../../docs/managed-sandbox.md#31-the-native-api)). Published on 2026-12-10 from the tag
+  `proxcloud-sandbox-v0.2.4` on `main` (`0b7d1b2c`, the `helm` run 48527572734; digest
+  `sha256:66e36fa6968c77a0be743b3b09a9674f3656417581434f2066945ee819d71f4b`). No platform BOM pins it yet: a BOM pull
+  request after the forward merge of `release/v0.14` pins it with that digest and `upgradeFrom`.
 
   0.1.18 of `proxmox-kamaji-cluster` reads three optional keys of a node group: `pool` (its Proxmox pool instead of
   `proxmox.pool`), `addresses` (its own ranges: an `InClusterIPPool` `<release>-<group>` with the network's prefix and
@@ -169,7 +171,10 @@ Five charts live here:
   instead of `stringData` (#824; [managed-k8s-gateway-api.md](../../docs/managed-k8s-gateway-api.md)). The HTTPRoute
   schema is larger than the 256 KiB a client-side apply can record in its annotation, so a tenant cluster with the
   controller on stayed OutOfSync. The decoded schema bytes are unchanged; a cluster without Gateway Fabric renders
-  what 0.1.20 gave. Not published yet and not pinned by the platform BOM.
+  what 0.1.20 gave. Published on 2026-12-10 from the tag `proxmox-kamaji-cluster-v0.1.21` on `main` (`58ec323d`, the
+  `helm` run 48527573136; digest `sha256:0ff5d7e9efc2b84b5949d84397d2f8f75d5724ba561279532e3b7c77d550ebac`). Not pinned
+  by the platform BOM yet: the same BOM pull request after the forward merge of `release/v0.14` pins it for new tenant
+  clusters.
 
 ## Publishing
 
@@ -194,7 +199,8 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
 the matching tag. The current source versions are database `0.5.2`, Kubernetes `0.1.21`, platform
-`0.1.4` and sandbox `0.2.4`. Kubernetes `0.1.21` and sandbox `0.2.4` are not published yet; database, platform,
+`0.1.4` and sandbox `0.2.4`. Kubernetes `0.1.21` and sandbox `0.2.4` are published (2026-12-10) and not pinned by the
+platform BOM yet (a BOM pull request after the forward merge of `release/v0.14`); database, platform,
 Kubernetes `0.1.20` and sandbox `0.2.2` are published and pinned by the platform BOM (sandbox: see above;
 database `0.5.2`: no disruption budget for a PostgreSQL of one instance;
 Kubernetes `0.1.20` for new tenant clusters and `pc-sandbox`: where Cilium's operator and MetalLB's controller may

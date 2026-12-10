@@ -10,7 +10,7 @@
 - No container, component or relation is added: the public Deployment comes with the sandbox chart later.
 
 **Why**
-- Public function endpoints need an internet-facing proxy that cannot start as the private one, refuses before it
-  costs anything, and holds no path to a private function.
+- Groundwork for public function endpoints, not offered in v0.15.0: they need an internet-facing proxy that cannot start
+  as the private one, refuses before it costs anything, and holds no path to a private function.
 
 **Diagrams updated:** none (c3-components.md, row "Sandbox proxy").
