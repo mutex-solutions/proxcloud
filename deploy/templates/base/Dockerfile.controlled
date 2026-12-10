@@ -7,7 +7,7 @@
 # Node donor was previously verified as 22.23.5; assertions below are build gates,
 # not a claim this unbuilt prototype has validated runtime versions.
 FROM docker.io/library/node:22-bookworm-slim@sha256:47725aca53d3295ec2d3be8f62726599b3033cc262edc2c7e429909b3ac599fc AS node-toolchain
-FROM golang:1.27.4-alpine AS gh-builder
+FROM golang:1.27.5-alpine AS gh-builder
 ENV GOTOOLCHAIN=local \
     CGO_ENABLED=0 \
     GOPROXY=https://proxy.golang.org \
