@@ -1362,8 +1362,9 @@ would change on the sites where it works.
 Under sandbox chart 0.2.2 and older a platform with placement `shared` has no such Role: the cluster refuses the list
 (`403`), the job logs `sandbox image adoption: read prepull pods` at every run and no template moves, whatever
 `imageAdoption` says. That is every `shared` platform up to v0.14.2. The chart reaches a platform with the BOM that
-pins it; from the apply that installs 0.2.3 a provider with `imageAdoption` `on` moves its templates at the job's next
-run, within five minutes, with nothing for the operator to do.
+pins it; from the apply that installs 0.2.3, with the scheduler on and `imageAdoption` `on`, the job can read the
+prepull pods. It checks every five minutes and adopts a new image only after the prepull pods on every Ready node have
+pulled it; the interval is not a deadline.
 
 ### 6.4 Network
 
