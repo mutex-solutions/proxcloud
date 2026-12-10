@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -170,11 +171,13 @@ func (k *KCAdmin) Realm(ctx context.Context) (map[string]any, error) {
 var errFlowListNotFound = errors.New("sso: Keycloak flow-list endpoint not found")
 
 // flowListFailure labels failures without sending the upstream response body or endpoint to logs.
+// A transport timeout (TLS handshake, dial) is a net.Error that does not wrap context.DeadlineExceeded.
 func flowListFailure(err error) string {
+	var ne net.Error
 	switch {
 	case errors.Is(err, errFlowListNotFound):
 		return "endpoint_not_found"
-	case errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &ne) && ne.Timeout():
 		return "timeout"
 	case errors.Is(err, context.Canceled):
 		return "canceled"
