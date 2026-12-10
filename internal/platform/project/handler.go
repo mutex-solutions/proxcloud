@@ -101,8 +101,10 @@ type Handler struct {
 	// publicIPs allocates Proxmox public-NIC addresses (SetPublicIPs; nil = public
 	// NICs cannot attach).
 	publicIPs *PublicIPRepo
-	// idempotency remembers creates that carried an Idempotency-Key (SetIdempotency; nil = the header is ignored).
-	idempotency *pgdoc.Store
+	// idempotency remembers creates that carried an Idempotency-Key (SetIdempotency; nil = the header is ignored);
+	// idempotencyMAC keys the HMAC of their bodies.
+	idempotency    *pgdoc.Store
+	idempotencyMAC []byte
 	// pveReservations holds what building Proxmox servers take of their project's quota (SetPVEReservations).
 	pveReservations *PVEReservationRepo
 	// serverJobs and serverBuilds run Proxmox server creates as durable jobs (SetServerJobs, cloud_server_job_pve.go).
@@ -141,10 +143,12 @@ type Handler struct {
 	fnKeys               *textcrypt.BlobKeys
 	// fnScheduler: the job scheduler runs (SetFunctionScheduler; false = no function usage starts). fnBillingExternal:
 	// billing is the external provider (SetFunctionBillingExternal; true = functions are offered nowhere). fnTokens are
-	// the providers' function wake tokens as last read (functionTokenServices).
+	// the providers' function wake tokens as last read (functionTokenServices). fnEgress is when each provider's
+	// cluster last refused a function's egress policy with 403 (egressMayWrite).
 	fnScheduler       bool
 	fnBillingExternal bool
 	fnTokens          fnTokens
+	fnEgress          fnEgress
 	// fnClock is the clock the reaper, the deploy sync, the proxy's activity route, the instance count's writer and
 	// the deletes decide on (fnNow): nil = the wall clock. Tests set it to run the jobs on a timeline of their own.
 	fnClock func() time.Time
@@ -346,8 +350,8 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Post("/project/{id}/certificates", h.lbCertCreate)
 	r.Get("/project/{id}/certificates/{certId}", h.lbCertGet)
 	r.Delete("/project/{id}/certificates/{certId}", h.lbCertDelete)
-	// Serverless functions (cloud_function.go). Nothing else of them is registered: no hostnames, no builds, no
-	// repository links.
+	// Serverless functions (cloud_function.go, cloud_function_public.go). Nothing else of them is registered: no
+	// hostnames, no builds, no repository links.
 	r.Get("/project/{id}/functions", h.functionList)
 	r.Post("/project/{id}/functions", h.functionCreate)
 	r.Get("/project/{id}/functions/{fn}", h.functionGet)
@@ -357,6 +361,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Post("/project/{id}/functions/{fn}/rollback", h.functionRollback)
 	r.Post("/project/{id}/functions/{fn}/action", h.functionAction)
 	r.Get("/project/{id}/functions/{fn}/logs", h.functionLogs)
+	r.Post("/project/{id}/functions/{fn}/token", h.functionToken)
 	// Sandbox API keys: the E2B_API_KEY of the E2B-compatible API (e2b_keys.go).
 	r.Get("/project/{id}/sandbox-paused", h.nativePausedList)
 	r.Post("/project/{id}/sandbox-paused/{sandboxID}/resume", h.nativePausedResume)
@@ -563,7 +568,7 @@ func (h *Handler) changeBillingProfile(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	httpx.OK(w, *proj)
+	answerProject(w, proj)
 }
 
 // holdForProfile disables the project when what it is moving to cannot pay: a profile not active yet, or none at all (nil).
@@ -728,7 +733,24 @@ func profileValidForChanging(ctx context.Context, bal *billing.BalanceService, b
 }
 
 func (h *Handler) fail(w http.ResponseWriter, err error) {
+	// Matched by its answer, not by identity: a wrapped error or a copy (WithCause) is still "being created".
+	var he *httpx.HTTPError
+	if errors.As(err, &he) && he.Status == errServerBuilding.Status && he.Msg == errServerBuilding.Msg {
+		w.Header().Set("Retry-After", "10") // when to ask again; a build can take longer than one wait
+	}
 	httpx.WriteError(w, err)
+}
+
+// answerProject writes the project as an API answer: the document, with `owner` as OwnerSub reads it, and no `owner` when
+// that is not a member (a creator who left a project with no OWNER member). It is set on a copy here and not in
+// MarshalJSON, which also encodes the project for the store, where `owner` has to stay the creator.
+func answerProject(w http.ResponseWriter, p *Project) {
+	out := *p
+	out.Owner = p.OwnerSub()
+	if !p.IsMember(out.Owner) {
+		out.Owner = ""
+	}
+	httpx.OK(w, out)
 }
 
 // principal loads the initialized User (400 if not).
@@ -780,7 +802,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.projectAudit(u, p, audit.ActionCreate)
-	httpx.OK(w, *p)
+	answerProject(w, p)
 }
 
 func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
@@ -793,7 +815,7 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	httpx.OK(w, *p)
+	answerProject(w, p)
 }
 
 // project loads a project the user is a member of and enforces a project-level
@@ -833,7 +855,7 @@ func (h *Handler) scheduleDeletion(w http.ResponseWriter, r *http.Request) {
 	}
 	h.projectAudit(u, p, audit.ActionDelete)
 	_, _ = h.users.DeleteCustomInfo(r.Context(), u.Sub, "lastProject")
-	httpx.OK(w, *p)
+	answerProject(w, p)
 }
 
 func (h *Handler) deleteNow(w http.ResponseWriter, r *http.Request) {
@@ -851,7 +873,7 @@ func (h *Handler) deleteNow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = h.users.DeleteCustomInfo(r.Context(), u.Sub, "lastProject")
-	httpx.OK(w, *p)
+	answerProject(w, p)
 }
 
 func (h *Handler) cancelDeletion(w http.ResponseWriter, r *http.Request) {
@@ -869,7 +891,7 @@ func (h *Handler) cancelDeletion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = h.users.DeleteCustomInfo(r.Context(), u.Sub, "lastProject")
-	httpx.OK(w, *p)
+	answerProject(w, p)
 }
 
 func (h *Handler) rename(w http.ResponseWriter, r *http.Request) {
@@ -891,7 +913,7 @@ func (h *Handler) rename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.projectAudit(u, p, audit.ActionUpdate)
-	httpx.OK(w, *p)
+	answerProject(w, p)
 }
 
 func (h *Handler) updateOrganization(w http.ResponseWriter, r *http.Request) {
@@ -977,7 +999,7 @@ func (h *Handler) updateOrganization(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	httpx.OK(w, *proj)
+	answerProject(w, proj)
 }
 
 func (h *Handler) getMembers(w http.ResponseWriter, r *http.Request) {
@@ -1025,7 +1047,7 @@ func (h *Handler) addUserToProject(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	httpx.OK(w, *p)
+	answerProject(w, p)
 }
 
 func (h *Handler) removeUserFromProject(w http.ResponseWriter, r *http.Request) {
@@ -1042,7 +1064,7 @@ func (h *Handler) removeUserFromProject(w http.ResponseWriter, r *http.Request) 
 		h.fail(w, err)
 		return
 	}
-	httpx.OK(w, *p)
+	answerProject(w, p)
 }
 
 func (h *Handler) updateProjectMemberRole(w http.ResponseWriter, r *http.Request) {
@@ -1063,5 +1085,5 @@ func (h *Handler) updateProjectMemberRole(w http.ResponseWriter, r *http.Request
 		h.fail(w, err)
 		return
 	}
-	httpx.OK(w, *p)
+	answerProject(w, p)
 }

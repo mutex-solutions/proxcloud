@@ -4,6 +4,9 @@ A deep guide to ProxCloud billing — the metering, rating, invoicing, payment, 
 dunning engine that turns Proxmox VE and object-storage usage into money owed and money
 collected. Audience: contributors working anywhere in the billing code.
 
+For a shorter operator guide to idle resources, failed starts and reconciliation, see
+[Billing accuracy](billing-accuracy.md).
+
 Everything here is grounded in the Go source. Money is **never** a float; all
 arithmetic is exact decimal.
 
@@ -276,9 +279,10 @@ Each cadence tick **accumulates** onto a per-resource `BillItem`:
 
 - Find-or-create the item (keyed by `resourceId` + `resourceType`).
 - Skip if the resource is `NotEligibleForBilling` (its watermark stays, so a `BUILD`
-  VM is back-billed when it comes up; `SkipInterval` advances it instead, see below), or if the item is already at
-  its cap (net ≥ `getTotalCap` = Σ `timeUnitLimit × ruleSum`) — the cap freezes a
-  runaway line.
+  VM is back-billed when it comes up; `SkipInterval` advances it instead, see below), or if this
+  time unit's share of the item is already at its cap (share ≥ `getTotalCap` = Σ `timeUnitLimit ×
+  ruleSum` over this pass's rules) — the cap freezes a runaway line. See *Each time unit has its own
+  cap* below for what the share is.
 - Advance the cadence counter by `getTimeUnitsDiff`: `month` is always `+1`;
   `minute`/`hour` add the units **started** since the last rate time (or `+1` on the
   first charge), clamped to `[0, remaining headroom to the cap]`. A started hour is a
@@ -291,18 +295,36 @@ Each cadence tick **accumulates** onto a per-resource `BillItem`:
   rated up to its `deletedAt`, and the watermark moves there, not to the cycle: otherwise the
   next charge rates the unit between the two again. `month` rules skip them, being paid up front when first rated.
 - Update per-rule/per-attribute applied amounts: `round16(perUnit) × diff` (a new
-  amount), accumulated for `ADD_TO_TOTAL`. `OVERWRITE_TOTAL` stores the amount as is, on
+  amount), accumulated for `ADD_TO_TOTAL`. Each applied rule carries the time unit of the pass
+  that charged it (`timeUnit`). `OVERWRITE_TOTAL` stores the amount as is, on
   the first charge too: it is a month-to-date total, not a per-unit price.
-- Re-derive `item.NetAmount = round16(min(Σ applied, cap))`.
+- Re-derive `item.NetAmount = round16(the other time units' share + min(Σ this time unit's
+  applied, cap))`.
 
 The result is a bill whose items track a running, capped, cadence-accurate cost.
 
-Known limit of the cap gate: the cap is this pass's cadence (limit × this pass's rules) and it is
-compared with the item's net across all cadences. An item priced by rules of two cadences at once
-(an hour rule and a month rule on the same resource type) can therefore skip the month rule once
-its hourly accrual has reached the month rule's amount, or freeze its hours early. No rule of the
-seed does this: every resource type there is priced on one cadence. Price a resource type on one
-cadence.
+**Each time unit has its own cap** (`ownApplied`, #596). A pass rates the rules of its own time unit
+only, so once another time unit has charged an item (its `minute`, `hour` or `month` counter is above
+0), this pass's share of the item is what its applied rules of this time unit hold, capped at this
+pass's cap; the rest of the net is the other time units' share, as their own passes capped it. A
+resource type priced on two time units therefore bills both in full: an hour rule of 0.064 and a
+month rule of 10 over a whole 30-day month bill 10 + 720 × 0.064 = 56.08. Before, the cap of one time
+unit was compared with the net of all of them: the hours stopped at 564 (46.08 billed), and with a
+month rule of 100 the hour rule never charged. The applied rules of this time unit are those tagged
+with it, a rule that no longer rates the resource (a plan change, a resize onto a rule with another
+filter) included, so a month rule replaced mid-month is not paid twice: a month rule of 10 replaced
+by another of 10 still bills 56.08 with the hours, and one replaced by a rule of 20 bills 66.08 (the
+highest month rule). Each pass tags the applied rules of its results before the gate, so an entry
+written by a build without tags is tagged while its rule still rates the resource; until then it
+counts when its rule is in the pass's results. An untagged entry whose rule no longer rates the
+resource (a month rule replaced before the upgrade, say) has no known time unit, so its item keeps
+the old cap (its whole net) until the month ends: it bills what the build before did, never a
+month rule on top of the one it replaced. An item no other time unit has charged is all this
+time unit's, as before; a resource type priced on one time unit (every one of the seed) bills as
+before. The share is re-derived at today's cap: a time unit that was
+clamped and whose cap then rose above its applied total in the same month (its rate down, then up)
+moves the difference into the other time units' share. The forecast (`ProjectedAccrual`) projects
+each time unit against its own share in the same way.
 
 ### What is rated, and what is not
 
@@ -338,7 +360,13 @@ nothing accrues. That is what the charge does (`billingjob/stopped.go`):
   pass that would have closed the unit the project stopped in, run for that one project under the
   profile lock, and it is safe to repeat. A failure keeps the project for the next sweep; a cycle
   whose bill is already issued (`ErrChargeReconciliation`) is logged with
-  `alert=project_final_charge_unbilled` and the deletion goes on.
+  `alert=project_final_charge_unbilled` and the deletion goes on. That is only when the issued bill
+  did not count what the project ran: when every item's watermark is at or past the end of the unit
+  it stopped in (or of its deletion, for a row deleted earlier), nothing is left to charge and the
+  final charge returns without an alert. A project stopped at 23:50 on the 31st whose cascade keeps
+  failing past the send at 00:30 is the case: the passes that held it billed the hour to 00:00
+  before the bill was sent. The same check spares the profile a project leaves
+  (`alert=project_move_unsettled`).
 - **A project moving to another profile is settled on both** (`MoveProject`, around the write of
   `POST /project/{id}/billing/{bp}`, of the organization change and of the operator's
   `PUT /admin/project/{id}`), in one transaction with the write and under both profiles' locks: the
@@ -486,7 +514,7 @@ billable resources exactly as a pass does (an `ACTIVE` profile, its `ENABLED` pr
 registry with its eligibility rules, the price-plan rules `ChargeRules` selects) and rates each one
 with the same `Engine`, read-only. `pricing.ProjectedAccrual` then follows the bill-item accrual
 from each item's watermark to the month end: the per-unit `round16` amount × the units left, stopping
-at the time-unit limit and the item cap.
+at the time-unit limit and the item's cap for that time unit.
 
 - **The month is the billing cycle**: UTC calendar months, the same for every profile (there is no
   per-profile time zone). The units left are `ceil((month end − watermark) / unit)`: right after the
@@ -953,6 +981,66 @@ refund it if it has been paid. Until then the charge keeps writing to the oldest
 pair. An item only on the newer bill is re-billed on the oldest at the next pass, so clear such a pair
 soon: waiting raises the amount to refund.
 
+### Volume rows that hold another project's disk, from older releases
+
+On the Proxmox provider a volume's id names its VM's number (`<storage>:vm-<vmid>-disk-<n>`), and
+Proxmox gives a freed number to the next VM of any project. Until v0.14.1 a write made for the new
+VM's project could land on the row the old VM's project still had under that id (#692): the old
+project then reads, and is billed for, a volume with the new project's server name and size, and the
+new project's disk has no row (not listed, not billed, not in its quota). The usual way there is a
+Kubernetes worker scaled away in one project and a server created in another within the same 15
+minutes.
+
+From v0.14.1 no such row is written. A row written before is not repaired by the sync: it carries
+the SMBIOS UUID of the other project's VM, so its own project's sync cannot prove the disk gone, logs
+`VM exists outside the expected pool` for `VOLUME` at every run, and stops there, before that
+project's networks, isolation and security group checks. It ends by itself only when the other
+project's server is deleted. Look for such rows on a site that ran an older release with more than
+one project on one Proxmox provider:
+
+<!-- foreign-volume-rows-list -->
+```sql
+SELECT v.id, v.doc->>'externalId' AS volume, v.doc->>'projectId' AS billed_project,
+       s.doc->>'projectId' AS server_project, s.doc->>'externalId' AS vmid
+FROM "cloudResource" v JOIN "cloudResource" s
+  ON s.doc->>'type' = 'SERVER' AND s.doc->>'serviceId' = v.doc->>'serviceId'
+ AND s.doc->>'externalId' = v.doc#>>'{data,volume,vmid}'
+ AND s.doc#>>'{data,pveUUID}' = v.doc#>>'{data,volume,pveUUID}'
+WHERE v.doc->>'type' = 'VOLUME' AND s.doc->>'projectId' <> v.doc->>'projectId'
+  AND v.doc#>>'{data,volume,pveUUID}' <> '';
+```
+
+Each line is a volume row of one project on the server of another: the disk is the server's
+project's. Removing the row is safe on a running site. The next sync of `server_project` gives the
+disk its row there, billed from then on, and the sync of `billed_project` runs to its end again:
+
+<!-- foreign-volume-rows-delete -->
+```sql
+DELETE FROM "cloudResource" v USING "cloudResource" s
+WHERE v.doc->>'type' = 'VOLUME' AND s.doc->>'type' = 'SERVER' AND s.doc->>'serviceId' = v.doc->>'serviceId'
+  AND s.doc->>'externalId' = v.doc#>>'{data,volume,vmid}'
+  AND s.doc#>>'{data,pveUUID}' = v.doc#>>'{data,volume,pveUUID}'
+  AND s.doc->>'projectId' <> v.doc->>'projectId'
+  AND v.doc#>>'{data,volume,pveUUID}' <> ''
+RETURNING v.id, v.doc->>'externalId' AS volume, v.doc->>'projectId' AS billed_project;
+```
+
+Keep what it returns: `billed_project` paid for that volume, at the other disk's size, from the day
+the server was created, and no history record says so; correct its bills by hand. The queries find a
+server's or a worker's disk. A detached volume (its disk is on a holder VM, which has no server row)
+that took a reused number is not found by them: there the sign is the sync's warning above for a
+volume no one moved between pools by hand, and the row to delete is that project's row under that
+volume id. A pair with no stored UUID (a row from before UUIDs were stored, or a row that holds an
+empty value) is not matched either: an unknown UUID does not prove whose disk it is, and
+[VM inventory safety](vm-inventory-safety.md) says how its owner is settled by hand.
+
+From v0.14.1 a write that finds another project's row under the id it was about to write changes
+nothing and logs `the id is held by a row of another project` with both projects, the id and the
+row. The stale row is retired by its own project's sync (every 15 minutes, when it can prove the VM
+gone), and the disk gets its row at the next sync of its project. A warning that comes back for the
+same id for longer than that names a row its project's sync cannot retire: the lines above, or
+[VM inventory safety](vm-inventory-safety.md).
+
 ---
 
 ## 8. Savings plans
@@ -1133,6 +1221,43 @@ would add usage with a 409: every create, an object upload, new or rotated S3 ke
 snapshots, backups and objects. S3 keys already issued keep working against the object store itself until the project is
 deleted.
 
+**A negative balance alone refuses no create.** No create reads the balance. Three requests do read it, and are refused below
+zero with the profile `ACTIVE` and nothing suspended: the owner's delete of the profile (409, the paragraph on the delete above),
+and the two that change who pays for a project, `POST /api/v1/project/{id}/billing/{billingProfileId}` and
+`PUT /api/v1/project/{id}/organization` (400 "The billing profile is not valid for changing." when the profile the project
+leaves or the one it would move to reads below zero; `profileValidForChanging`, `internal/platform/project/handler.go`). A
+project cannot leave a profile in debt this way. What refuses a create is the project's status
+(`refuseNewUsage`, on every cloud create: servers, Kubernetes clusters, managed databases, sandboxes and functions alike), and
+billing holds a project `DISABLED` only while the profile that pays for it is not `ACTIVE`: suspended, or not active yet (a
+project created under a `NEW` profile, or moved to one or to an organization with none, see below). Under an `ACTIVE` profile
+the only way there is a suspension. The payment mode changes nothing here: a `PREPAID` profile whose usage has run past its
+credit keeps creating, and keeps being charged, until the policy above suspends it. With automatic suspension off, which is
+how an installation starts (no seed sets `suspensionConfiguration`), that is never. With it on, it is the first
+`autoSuspensionJob` pass after the `suspendedAt` limit is crossed, so up to 30 minutes later, and it is a suspension: there is
+no state that only refuses creates. The walk disables each project, deletes its running sandboxes
+(`Handler.DeleteProjectSandboxes`) and pauses its running servers (`billingCloudSuspender.pauseProjectServers`, `cmd/api/main.go`);
+a resume brings back the servers the walk paused and no sandbox. Paused sandboxes and sandbox snapshots are kept, and none is
+resumed or woken while the project or the profile is held (`sandboxBillingGate`). The end of the suspension does not open that
+resume: the saved lifecycle is held everywhere today (`SavedLifecycleAvailable`, `internal/cloud/sandbox/runtime_saved.go`), so
+the resume of a paused sandbox is refused with or without a suspension. Functions are kept, and the reaper
+(`ReapFunctions`) takes them to zero instances while the project cannot be billed.
+To stop a profile at zero, give it a `BALANCE` policy with a `suspendedAt` balance of 0 (eligible at `balance ≤ 0`), in the
+operator console's billing configuration or on the profile itself with `overwriteSuspension`; a profile's own policy is read only while the global one is enabled.
+The comparison includes the limit. At 0 an `ACTIVE` profile with no credit and no bill is suspended at the first pass, and a
+suspended profile that pays every bill lands on exactly 0 and stays suspended: it resumes only with a balance above the limit
+(above the highest warning limit where the policy has warnings, `StartAtSuspensionLimit`). A `suspendedAt` just below zero
+(-0.01) stops only a profile that owes. The policy does not read the
+payment mode either: a global `BALANCE` limit also covers `POSTPAID` profiles, whose balance goes below zero as soon as their
+open bill holds more than their credit. Sandboxes and functions also read the paying profile's status on the request itself
+(`sandboxBillingGate`), so they are refused from the moment the profile is `SUSPENDED`, before the walk has disabled the project.
+
+**A negative balance is not by itself a debt past due.** The balance counts the running month's `OPEN` bill
+([Balance and due](#balance-and-due)), so a profile with no deposit, one that settles its bills by card or was activated by
+validation, reads below zero as soon as that bill holds a charge. A rule that refused creates below zero would refuse every such
+profile, which is why the limit is the operator's policy and not a fixed one. The customer page
+`web/client/src/docs/content/concepts/billing-and-metering.md` says the same in the customer's words, and
+[auth.md](auth.md#organization-roles-and-what-follows-them) says who in an organization reads the balance.
+
 **What lifts `DISABLED`** — an operator's enable, a resume of the profile that paid for it, its activation, or opening the
 project when nothing holds it any more: billing is unconfigured or the paying profile is `ACTIVE`. A project an operator disabled
 (`disabledByOperator`) comes back only through an operator, whatever billing does. Disabling a project billing already holds
@@ -1303,7 +1428,12 @@ runs each tick.
   accrue in.
 - **`billingConfiguration.settings.timeUnitLimits`** — the units of each cadence in a month: the
   charge's cap and the price display's multiplier (else the 30-day-month defaults; see *Time units
-  and their divisors*).
+  and their divisors*). The operator's create and update (`POST` / `PUT
+  /api/v1/admin/billing/configuration`) refuse with `400` any key but `minute`, `hour` and `month`, a
+  value that is not a whole number, `month` other than 1, `hour` above 744 and `minute` above 44640 (a
+  31-day month). Absent, `null` or 0 keeps the default. The charge reads the values as whole numbers:
+  a fraction would fail every charge pass and the forecast, and a `month` of 2 would charge a month rule
+  twice.
 - **`billingConfiguration.suspensionConfiguration`** — the global dunning policy.
 - **`billingConfiguration.provisioningSettings.promotionals`** — provisioning
   promotional credits minted on activation.

@@ -32,7 +32,10 @@ import (
 // Param is one tunable setting offered to customers.
 type Param struct {
 	Name string
-	// Kind drives client-side validation and the input widget: int | bytes | duration | enum | bool | string.
+	// Kind says how the value is read and checked: int | float | bytes | duration | enum | bool | string.
+	// A value is a string; SET_PARAMETERS also takes a JSON number for int, float and duration, read by its value.
+	// A number string is a plain decimal (no leading zero, exponent, sign "+", underscore or NaN), and an int or a
+	// duration a whole one.
 	Kind string
 	// Min/Max bound numeric kinds ("" = unbounded). Bytes accept a unit suffix.
 	Min, Max string
@@ -60,6 +63,19 @@ func ParamsFor(engine string) []Param { return engineParams[engine] }
 // paramValueRE rejects anything that could break out of a config file line: newlines, quotes,
 // backslashes and the comment characters of both INI and postgres conf.
 var paramValueRE = regexp.MustCompile(`^[A-Za-z0-9_.:,%/+-]{1,128}$`)
+
+// decimalRE is the one number form every engine reads alike. strconv.ParseFloat alone also takes
+// NaN, Inf, 1_0 (as 10), hex, exponents and 1e-400 (as 0), and a leading zero (postgres reads
+// 010 as octal 8 and refuses 0999): an operator refuses some of them and reads others as another
+// number.
+var decimalRE = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?$`)
+
+func parseDecimal(s string) (float64, error) {
+	if !decimalRE.MatchString(s) {
+		return 0, fmt.Errorf("%q is not a decimal number", s)
+	}
+	return strconv.ParseFloat(s, 64)
+}
 
 // ValidateParameters checks a whole desired parameter set against the engine's allowlist.
 // Fail here rather than at the operator: on CNPG a rejected Cluster blocks every later change
@@ -91,10 +107,13 @@ func ValidateParameters(engine string, params map[string]string) error {
 			if !contains([]string{"on", "off", "ON", "OFF", "true", "false", "0", "1"}, v) {
 				return fmt.Errorf("parameters: %q must be a boolean", name)
 			}
-		case "int", "duration":
-			n, err := strconv.ParseFloat(v, 64)
+		case "int", "float", "duration":
+			n, err := parseDecimal(v)
 			if err != nil {
 				return fmt.Errorf("parameters: %q must be a number", name)
+			}
+			if p.Kind != "float" && strings.Contains(v, ".") {
+				return fmt.Errorf("parameters: %q must be a whole number", name)
 			}
 			if err := inRange(name, n, p.Min, p.Max); err != nil {
 				return err
@@ -160,7 +179,7 @@ func parseBytes(v string) (float64, error) {
 			break
 		}
 	}
-	n, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	n, err := parseDecimal(strings.TrimSpace(s))
 	return n * mult, err
 }
 
@@ -177,9 +196,9 @@ var engineParams = map[string][]Param{
 		{Name: "statement_timeout", Kind: "duration", Min: "0", Max: "3600000", Help: "Abort a statement after this many milliseconds. 0 disables."},
 		{Name: "idle_in_transaction_session_timeout", Kind: "duration", Min: "0", Max: "86400000", Help: "Kill sessions idle inside a transaction (ms). The usual cause of bloat and blocked DDL."},
 		{Name: "log_min_duration_statement", Kind: "duration", Min: "-1", Max: "86400000", Help: "Log statements slower than this (ms). -1 off, 0 logs everything."},
-		{Name: "random_page_cost", Kind: "int", Min: "1", Max: "10", Help: "Planner's cost for random I/O. 1.1 suits SSD-backed storage."},
+		{Name: "random_page_cost", Kind: "float", Min: "1", Max: "10", Help: "Planner's cost for random I/O. 1.1 suits SSD-backed storage."},
 		{Name: "max_wal_size", Kind: "bytes", Min: "128MB", Max: "64GB", Help: "WAL allowed between checkpoints. Higher trades disk for fewer checkpoints."},
-		{Name: "autovacuum_vacuum_scale_factor", Kind: "int", Min: "0", Max: "1", Help: "Fraction of a table that must change before autovacuum runs."},
+		{Name: "autovacuum_vacuum_scale_factor", Kind: "float", Min: "0", Max: "1", Help: "Fraction of a table that must change before autovacuum runs."},
 		{Name: "autovacuum_max_workers", Kind: "int", Min: "1", Max: "16", Restart: true, Help: "Concurrent autovacuum workers."},
 	},
 	EngineMySQL: {
@@ -188,7 +207,7 @@ var engineParams = map[string][]Param{
 		{Name: "interactive_timeout", Kind: "int", Min: "10", Max: "31536000", Help: "Seconds an idle interactive connection is kept."},
 		{Name: "max_allowed_packet", Kind: "bytes", Min: "1MB", Max: "1GB", Help: "Largest single packet or row."},
 		{Name: "slow_query_log", Kind: "bool", Help: "Record queries slower than long_query_time."},
-		{Name: "long_query_time", Kind: "int", Min: "0", Max: "3600", Help: "Slow-query threshold in seconds."},
+		{Name: "long_query_time", Kind: "float", Min: "0", Max: "3600", Help: "Slow-query threshold in seconds."},
 		{Name: "sort_buffer_size", Kind: "bytes", Min: "32kB", Max: "64MB", Help: "Per-connection sort buffer."},
 		{Name: "join_buffer_size", Kind: "bytes", Min: "128kB", Max: "64MB", Help: "Per-connection buffer for joins without indexes."},
 		{Name: "tmp_table_size", Kind: "bytes", Min: "1MB", Max: "1GB", Help: "Largest in-memory temporary table before it spills to disk."},
@@ -201,9 +220,9 @@ var engineParams = map[string][]Param{
 		{Name: "max_connections", Kind: "int", Min: "10", Max: "5000", Help: "Connection slots."},
 		{Name: "wait_timeout", Kind: "int", Min: "10", Max: "31536000", Help: "Seconds an idle connection is kept."},
 		{Name: "max_allowed_packet", Kind: "bytes", Min: "1MB", Max: "1GB", Help: "Largest single packet or row."},
-		{Name: "max_statement_time", Kind: "int", Min: "0", Max: "86400", Help: "Abort a statement after this many seconds. 0 disables."},
+		{Name: "max_statement_time", Kind: "float", Min: "0", Max: "86400", Help: "Abort a statement after this many seconds. 0 disables."},
 		{Name: "slow_query_log", Kind: "bool", Help: "Record queries slower than long_query_time."},
-		{Name: "long_query_time", Kind: "int", Min: "0", Max: "3600", Help: "Slow-query threshold in seconds."},
+		{Name: "long_query_time", Kind: "float", Min: "0", Max: "3600", Help: "Slow-query threshold in seconds."},
 		{Name: "innodb_lock_wait_timeout", Kind: "int", Min: "1", Max: "3600", Help: "Seconds a transaction waits for a row lock."},
 		{Name: "innodb_io_capacity", Kind: "int", Min: "100", Max: "100000", Help: "Expected IOPS of the storage, used to pace background flushing."},
 		{Name: "tmp_table_size", Kind: "bytes", Min: "1MB", Max: "1GB", Help: "Largest in-memory temporary table."},

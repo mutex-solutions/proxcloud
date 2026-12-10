@@ -2,9 +2,6 @@ package pve
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"net"
 	"slices"
@@ -52,6 +49,10 @@ func observationTrust(err error) ObservationTrust {
 		}
 		return ObservationUntrusted
 	}
+	var mp *missingPrivilegeError
+	if errors.As(err, &mp) {
+		return ObservationUntrusted
+	}
 	var ne net.Error
 	if errors.As(err, &ne) || errors.Is(err, context.DeadlineExceeded) {
 		return ObservationUnreachable
@@ -60,44 +61,38 @@ func observationTrust(err error) ObservationTrust {
 }
 func observationID(s string) bool { return s != "" && !strings.ContainsAny(s, "/\\\x00") }
 
-// nodeAuthority is independent of VM.Audit: loss of VM visibility cannot suppress
-// a node fact whose SAME token still proves complete node membership visibility.
+// nodeAuthority proves, with the token's own effective rights only, that the same token sees every
+// cluster member: Sys.Audit on / for the /cluster/status census, then Sys.Audit on each member's
+// /nodes/<node>, which a NoAccess row on one node also fails. It needs nothing on /access, which the
+// documented grants never give (docs/proxmox-permissions.md). It is independent of VM.Audit: loss of
+// VM visibility cannot suppress a node fact. The result is the proved member set, compared around
+// the census.
 func (c *Client) nodeAuthority(ctx context.Context) (string, error) {
 	if err := c.vmInventoryPermission(ctx, "/", "Sys.Audit", false); err != nil {
 		return "", err
 	}
-	if err := c.vmInventoryPermission(ctx, "/access", "Sys.Audit", false); err != nil {
+	var members []struct{ Type, Name string }
+	if err := c.inventoryRead(ctx, "/cluster/status", nil, &members); err != nil {
 		return "", err
 	}
-	var acls []ACLEntry
-	if err := c.inventoryRead(ctx, "/access/acl", nil, &acls); err != nil {
-		return "", err
-	}
-	if acls == nil {
-		return "", errors.New("ACL unavailable")
-	}
-	paths := map[string]bool{"/nodes": true}
-	for _, a := range acls {
-		if a.Path == "" || a.RoleID == "" || a.Type == "" || a.UGID == "" || (a.Propagate != 0 && a.Propagate != 1) {
-			return "", errors.New("ACL malformed")
+	var names []string
+	for _, m := range members {
+		if m.Type != "node" {
+			continue
 		}
-		if strings.HasPrefix(a.Path, "/nodes/") {
-			paths[a.Path] = true
+		if !observationID(m.Name) {
+			return "", errors.New("membership malformed")
 		}
-	}
-	for path := range paths {
-		if err := c.vmInventoryPermission(ctx, path, "Sys.Audit", true); err != nil {
+		if err := c.vmInventoryPermission(ctx, "/nodes/"+m.Name, "Sys.Audit", false); err != nil {
 			return "", err
 		}
+		names = append(names, m.Name)
 	}
-	slices.SortFunc(acls, func(a, b ACLEntry) int {
-		aa, _ := json.Marshal(a)
-		bb, _ := json.Marshal(b)
-		return strings.Compare(string(aa), string(bb))
-	})
-	b, _ := json.Marshal(acls)
-	h := sha256.Sum256(b)
-	return hex.EncodeToString(h[:]), nil
+	if len(names) == 0 {
+		return "", errors.New("membership missing")
+	}
+	sort.Strings(names)
+	return strings.Join(names, ","), nil
 }
 func (c *Client) nodeCensus(ctx context.Context) ([]ObservedNode, error) {
 	var nodes []Node

@@ -11,6 +11,10 @@ metadata:
     (/api/v1/console/{token}/websockify). nginx-ingress defaults proxy read/send timeouts to 60s,
     which drops an idle console; raise them. Operator-supplied annotations win on conflict, and
     these keys are simply inert on non-nginx controllers.
+    No buffering annotation is set: the API marks its event streams (/mcp, /api/v1/events/...)
+    `X-Accel-Buffering: no` itself, which nginx obeys answer by answer, and an annotation would turn
+    buffering off for every route of the host. A controller that ignores the header needs its own
+    setting (values.yaml, api.ingress).
   */}}
   {{- $wsDefaults := dict "nginx.ingress.kubernetes.io/proxy-read-timeout" "3600" "nginx.ingress.kubernetes.io/proxy-send-timeout" "3600" }}
   {{- $annotations := merge (deepCopy (.Values.api.ingress.annotations | default dict)) $wsDefaults }}

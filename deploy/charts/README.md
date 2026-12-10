@@ -125,6 +125,28 @@ Five charts live here:
   replicas of 0.1.0 it stops do not drain yet; from 0.2.1 (a platform of 0.13.0-rc.1) it changes the proxy's image
   alone (`TestSandboxChartMoveFromTheCandidateChangesOnlyTheProxyImage`), and the replicas it stops drain.
 
+  0.2.3 lets image adoption read the prepull pods in mode shared: a Role `proxcloud-sandbox-prepull` in the release
+  namespace (`list` on `pods`, nothing else) and its RoleBinding to the portal's identity `proxcloud-sandbox`
+  ([managed-sandbox.md §6.3](../../docs/managed-sandbox.md#63-built-in-images-and-adoption)). Under 0.2.2 and older
+  that identity holds no pod read outside the `sb-*` and `fn-*` namespaces in mode shared, so the cluster refused the
+  job `sandboxTemplateAdopt` and no template followed a new image. Two documents more in mode shared and no document
+  changed, so the move from 0.2.2 restarts nothing; the render of mode separate, whose cluster-wide rules hold the pod
+  read, is that of 0.2.2 (`TestSandboxChartPrepullRead`, `TestAdoptionOnASharedCluster`). Published
+  (`proxcloud-sandbox-v0.2.3`, tagged on `release/v0.14`); the platform BOM of `main` still pins 0.2.2.
+
+  0.2.4 changes the runtime image and nothing else: the build of `main` `e039f984`, by digest
+  (`dev-e039f98@sha256:dc04231a…`), the first chart pin whose `sandbox-init` kills a command at its exec timeout (#674;
+  [managed-sandbox.md §3.1](../../docs/managed-sandbox.md#31-the-native-api)). 0.2.3 and older pin the build of
+  `d26edd2e`, which lacks that mode, so on their nodes a timed-out command goes on running. The render of every mode is
+  that of 0.2.3 but for the image line of node-setup's init container `sandbox-runtime`: the move from 0.2.3 rolls the
+  DaemonSet `node-setup` one node at a time (`maxUnavailable: 1`): each node's setup and guard run again with the
+  same script and the same containerd config, so containerd is not restarted (not run on a cluster). Sandboxes that already ran a command keep the answer of the old runtime until
+  they end, and back to 0.2.3 each sandbox that had the mode answers its next command `503` once
+  ([managed-sandbox.md §3.1](../../docs/managed-sandbox.md#31-the-native-api)). Published on 2026-12-10 from the tag
+  `proxcloud-sandbox-v0.2.4` on `main` (`0b7d1b2c`, the `helm` run 48527572734; digest
+  `sha256:66e36fa6968c77a0be743b3b09a9674f3656417581434f2066945ee819d71f4b`). No platform BOM pins it yet: a BOM pull
+  request after the forward merge of `release/v0.14` pins it with that digest and `upgradeFrom`.
+
   0.1.18 of `proxmox-kamaji-cluster` reads three optional keys of a node group: `pool` (its Proxmox pool instead of
   `proxmox.pool`), `addresses` (its own ranges: an `InClusterIPPool` `<release>-<group>` with the network's prefix and
   gateway, and `net0` on it with `defaultIPv4: false`) and `dnsServers` (on `net0`), each part of the group's machine
@@ -144,6 +166,16 @@ Five charts live here:
   whose render is then what 0.1.19 gave. Published; the platform BOM pins it for new tenant clusters
   (`tenantCharts.kubernetes`, which also builds `pc-sandbox`).
 
+  0.1.21 syncs the eleven Gateway API schema carrier Secrets (rendered only with NGINX Gateway Fabric) with
+  server-side apply, `Prune=false,ServerSideApply=true` on those Secrets alone, and stores the schema in `data`
+  instead of `stringData` (#824; [managed-k8s-gateway-api.md](../../docs/managed-k8s-gateway-api.md)). The HTTPRoute
+  schema is larger than the 256 KiB a client-side apply can record in its annotation, so a tenant cluster with the
+  controller on stayed OutOfSync. The decoded schema bytes are unchanged; a cluster without Gateway Fabric renders
+  what 0.1.20 gave. Published on 2026-12-10 from the tag `proxmox-kamaji-cluster-v0.1.21` on `main` (`58ec323d`, the
+  `helm` run 48527573136; digest `sha256:0ff5d7e9efc2b84b5949d84397d2f8f75d5724ba561279532e3b7c77d550ebac`). Not pinned
+  by the platform BOM yet: the same BOM pull request after the forward merge of `release/v0.14` pins it for new tenant
+  clusters.
+
 ## Publishing
 
 `.github/workflows/helm.yml` gives each chart its own tag-driven release, because their
@@ -158,7 +190,7 @@ own cadence). All five go to `oci://ghcr.io/mutex-solutions/charts`.
 | `proxcloud-platform` | `proxcloud-platform-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
 | `proxcloud-sandbox` | `proxcloud-sandbox-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
 
-The app chart/BOM selects the stable release `v0.13.0` (after the first stable
+The app chart/BOM selects the stable release `v0.14.2` (after the first stable
 `v0.4.0`); its tag publishes the app chart and images. Local
 rendering and a source pin are not proof that pull URLs exist. Use the
 source-build path until the required release images and chart are verified
@@ -166,18 +198,21 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
-the matching tag. The current source versions are database `0.5.2`, Kubernetes `0.1.20`, platform
-`0.1.3` and sandbox `0.2.2`. All four are published and pinned by the platform BOM (sandbox: see above;
+the matching tag. The current source versions are database `0.5.2`, Kubernetes `0.1.21`, platform
+`0.1.4` and sandbox `0.2.4`. Kubernetes `0.1.21` and sandbox `0.2.4` are published (2026-12-10) and not pinned by the
+platform BOM yet (a BOM pull request after the forward merge of `release/v0.14`); database, platform,
+Kubernetes `0.1.20` and sandbox `0.2.2` are published and pinned by the platform BOM (sandbox: see above;
 database `0.5.2`: no disruption budget for a PostgreSQL of one instance;
 Kubernetes `0.1.20` for new tenant clusters and `pc-sandbox`: where Cilium's operator and MetalLB's controller may
 run, on top of the load balancer controller's watch of `0.1.19`, and `0.1.19` for the platform cluster, on top of
 the node deletion timeout of `0.1.16`, the version and the delete-first rollout per node of a node group of
 `0.1.15`, and the node groups' MachineHealthCheck, the VLAN tag and the control plane count of the platform
-cluster of `0.1.14`; platform `0.1.3`: `delete` on Machines and read access to MachineHealthChecks for the
-provider's service account);
-they are independent of the app's `0.13.0`. Publishing is idempotent — an
-already-published version is skipped, so a reused version does not update an old
-artifact. These are release operations, not commands to run during normal setup.
+cluster of `0.1.14`; platform `0.1.4`: `delete` on MachineDeployments for the provider's service account (a removed
+node group), on top of `delete` on Machines and read access to MachineHealthChecks of `0.1.3`);
+they are independent of the app's `0.14.2`. A published version is never replaced: a
+tag whose version is published with the same content is skipped, one whose version is
+published with other content fails its job. These are release operations, not commands
+to run during normal setup.
 See [CI/release operations](../../docs/ci-release.md) for full verification.
 
 ProxCloud pins the version per provider (`config.argocd.chartVersion` on the database and the

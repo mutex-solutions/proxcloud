@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 )
+
+var donorName = regexp.MustCompile(`^pc-img-build-rebuild-[0-9]{9,12}-101$`)
 
 // rebuildCluster fakes VM 101 on pve1 (pool tp-p1) with the given snapshots, a donor clone that gets
 // vmid 200, and records every config write. moveFails makes the disk move fail.
@@ -65,7 +68,8 @@ func rebuildRoutes(t *testing.T, qmp, snapshots string, moveFails bool, writes *
 		"GET /api2/json/cluster/nextid": func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"data":"200"}`) },
 		"POST /api2/json/nodes/pve1/qemu/9000/clone": func(w http.ResponseWriter, r *http.Request) {
 			_ = r.ParseForm()
-			if !strings.HasPrefix(r.PostForm.Get("name"), imageBuildPrefix) || r.PostForm.Get("storage") != "local-zfs" {
+			// The donor's name says when its rebuild began, so the stale sweep can take one that is left.
+			if !donorName.MatchString(r.PostForm.Get("name")) || r.PostForm.Get("storage") != "local-zfs" {
 				t.Errorf("clone form %v", r.PostForm)
 			}
 			task(w, r)
@@ -163,6 +167,32 @@ func TestRebuildServer(t *testing.T) {
 }
 
 var rebuildReq = RebuildReq{ProjectID: "p1", ServerID: "101", TemplateVMID: 9000, TemplateNode: "pve1", ImageSlug: "new"}
+
+// The donor clone of a rebuild queues on the template's clone lock as a create does: five refusals, then the rebuild
+// goes on.
+func TestRebuildWaitsForTheCloneLock(t *testing.T) {
+	shortCloneBackoff(t)
+	var writes []url.Values
+	var stopped []string
+	routes := rebuildRoutes(t, "running", `{"name":"current"}`, false, &writes, &stopped)
+	const path = "POST /api2/json/nodes/pve1/qemu/9000/clone"
+	clone := routes[path]
+	var calls atomic.Int32
+	routes[path] = func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) <= 5 {
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"errors":{"lock":"can't lock file '/var/lock/qemu-server/lock-9000.conf' - got timeout"}}`)
+			return
+		}
+		clone(w, r)
+	}
+	_, c := fakePVE(t, routes)
+	s := &Service{C: c, PoolPrefix: "tp-"}
+	gone, err := s.RebuildServer(context.Background(), rebuildReq)
+	if err != nil || gone != "local-zfs:vm-101-disk-0" || calls.Load() != 6 {
+		t.Fatalf("destroyed %q, err %v after %d clone calls: want the rebuild done once the lock frees", gone, err, calls.Load())
+	}
+}
 
 // A delete of the server, then a create that PVE gives the freed vmid, land while the donor is cloned (minutes for a
 // large image). The new VM may be another project's: the rebuild must not stop it, write its config or move a disk in.
@@ -329,6 +359,15 @@ func TestSnapshotGuards(t *testing.T) {
 	if err := s.DeleteServerSnapshot(ctx, "p1", "101", "__replicate_x"); !errors.As(err, &ce) {
 		t.Fatalf("a replication snapshot must be refused, got %v", err)
 	}
+	// A snapshot the server does not have is not found, before PVE is asked: its delete task would fail, and that
+	// reads as a failing backend (no delete or rollback route in this fake).
+	var nf *NotFoundError
+	if err := s.DeleteServerSnapshot(ctx, "p1", "101", "gone"); !errors.As(err, &nf) {
+		t.Fatalf("deleting a missing snapshot: want not found, got %v", err)
+	}
+	if err := s.RollbackServerSnapshot(ctx, "p1", "101", "gone", func(string) bool { return false }, func(context.Context, VMConfig, VMConfig) error { return nil }); !errors.As(err, &nf) {
+		t.Fatalf("rolling back to a missing snapshot: want not found, got %v", err)
+	}
 	for _, bad := range []string{"", "1a", "a", "current", "__x", "vzdump", "has space"} {
 		if ValidSnapshotName(bad) {
 			t.Fatalf("%q must be invalid", bad)
@@ -336,6 +375,32 @@ func TestSnapshotGuards(t *testing.T) {
 	}
 	if !ValidSnapshotName("before-upgrade_1") {
 		t.Fatal("a plain name must be valid")
+	}
+}
+
+// A delete that names no snapshot of the server is not found, and no DELETE reaches PVE: the task PVE starts for it
+// fails, which the API answered as a failing backend (502). The empty name and ".." are not validated on this action
+// and went into the request's path.
+func TestDeleteServerSnapshotMissingIsNotFound(t *testing.T) {
+	var writes []url.Values
+	var stopped []string
+	routes := rebuildRoutes(t, "running", `{"name":"current","parent":"s1"},{"name":"s1","snaptime":1}`, false, &writes, &stopped)
+	deletes := 0
+	for _, name := range []string{"gone", "", ".."} {
+		routes["DELETE /api2/json/nodes/pve1/qemu/101/snapshot/"+name] = func(w http.ResponseWriter, _ *http.Request) {
+			deletes++
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"errors":{"snapname":"snapshot does not exist"}}`)
+		}
+	}
+	_, c := fakePVE(t, routes)
+	s := &Service{C: c, PoolPrefix: "tp-"}
+	for _, name := range []string{"gone", "", ".."} {
+		var nf *NotFoundError
+		deletes = 0
+		if err := s.DeleteServerSnapshot(context.Background(), "p1", "101", name); !errors.As(err, &nf) || deletes != 0 {
+			t.Errorf("deleting the missing snapshot %q: want not found and no DELETE at PVE, got %v after %d", name, err, deletes)
+		}
 	}
 }
 

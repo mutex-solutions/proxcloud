@@ -12,6 +12,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/sso"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -21,6 +22,8 @@ type Handler struct {
 	audit *audit.Service
 	pat   *pgdoc.Store // client_api_keys collection — self-service API tokens (see account_apikeys.go)
 	jit   Provisioner  // nil when per-organization SSO is off
+	kc    *sso.KCAdmin // nil when the customer realm's service account is not configured
+	seen  *pgdoc.Store // accountSignInMethods: the provider links last seen per account
 }
 
 // Provisioner adds a person who signed in through an organization's IdP to that organization.
@@ -55,6 +58,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Get("/account/details", h.accountDetails)
 	r.Post("/account/name", h.updateName)
 	r.Get("/account/audit", h.accountAudit)
+	r.Get("/account/sign-in-methods", h.listSignInMethods)
 	// Self-service API tokens (PATs) — auth the client API + client MCP toolset without SSO.
 	r.Get("/user/api-keys", h.listAPIKeys)
 	r.Post("/user/api-keys", h.createAPIKey)
@@ -105,21 +109,29 @@ func (h *Handler) requireUser(w http.ResponseWriter, r *http.Request) (*user.Use
 }
 
 // POST /api/v1/user -> CustomHttpResponse<User>.
-// With id_token (the FE posts it form-urlencoded in the BODY; query also accepted) → get-or-create
-// (remote get-or-create path). Without → resolve existing or 400 "User is
-// not initialized". r.FormValue reads both the POST form body and the URL query.
+// With the form field init in the BODY (or id_token, which a console page loaded before the
+// upgrade still posts) → get-or-create, refreshed from the access token's claims; the value is
+// never read. Without → resolve existing (created from the same claims on first sight). The query
+// string is not read: a token there would end up in access logs.
 func (h *Handler) getCustomer(w http.ResponseWriter, r *http.Request) {
 	rc := httpx.RC(r.Context())
-	if r.FormValue("id_token") != "" {
-		// TODO: the id_token param could be re-decoded here; instead we trust
-		// the already-validated access-token claims (same principal) to create.
+	if r.PostFormValue("init") != "" || r.PostFormValue("id_token") != "" {
 		u, err := h.users.FromClaims(r.Context(), user.Claims{
 			Sub: rc.Sub, Email: rc.Email, EmailVerified: rc.EmailVerified,
 			GivenName: rc.GivenName, FamilyName: rc.FamilyName, Issuer: rc.Issuer, IdP: rc.IdP,
 		})
+		if err == user.ErrNotCustomer {
+			httpx.WriteError(w, err)
+			return
+		}
 		if err != nil || u == nil {
 			httpx.Err(w, http.StatusInternalServerError, 500, "user.create.failed")
 			return
+		}
+		if h.kc != nil {
+			// A link is attached during a sign-in, so its audit line is written at the next one; a failed
+			// read is retried by the account page.
+			_, _ = h.signInMethods(r.Context(), u)
 		}
 		h.provision(w, r, u)
 		return

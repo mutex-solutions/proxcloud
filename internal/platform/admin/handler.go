@@ -108,7 +108,10 @@ type Handler struct {
 	functionGate FunctionGate
 	// lowerFunctionFloors stamps the moment a save lowers the floor of a provider's running functions
 	// (SetFunctionFloors; nil = not stamped: their idle stops are then dated by their last activity alone).
-	lowerFunctionFloors  func(ctx context.Context, providerID string, was, next sandbox.FunctionsConfig) error
+	lowerFunctionFloors func(ctx context.Context, providerID string, was, next sandbox.FunctionsConfig) error
+	// syncFunctionMarks brings the public marks of a provider's functions to what its saved document allows
+	// (SetFunctionMarks; nil = left to the deploy sync of the next minute).
+	syncFunctionMarks    func(ctx context.Context, providerID string) error
 	seedArtifacts        *pve.SeedArtifactRepo // secret-free operator cleanup status
 	pveIncidents         chi.Router            // operator-only DB observation reads; nil until explicitly wired
 	mailOutbox           mailOutboxReader
@@ -435,6 +438,7 @@ func (h *Handler) Routes(r chi.Router) {
 		// applied by deploy/seed, and the FE never calls it). Removing the routes closes the
 		// unauthenticated setup-tampering surface entirely. The status GET stays (registered above).
 		h.routeHmacKey(r)
+		h.routeMCPReach(r) // whether /mcp is usable from outside (mcpreach.go)
 		h.routeInstanceMetadata(r)
 
 		// ── Admin mutations — cloud/service/project ──

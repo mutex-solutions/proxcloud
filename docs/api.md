@@ -49,16 +49,20 @@ know whether the server exists. With the header:
 
 | The key was… | Answer |
 |---|---|
-| never seen in this project | the create runs |
+| never seen in this project from this caller | the create runs |
 | used by a request that still runs | `409`, `Retry-After: 10`; nothing is created |
 | used by a create that succeeded, same body | the status of the first answer and the resource it created **as it is now**, with the response header `Idempotency-Replayed: true`; nothing is created |
 | used with a different body | `422` |
 | used by a create that failed | the create runs again (a failure frees the key, and so does a server whose build failed after its `202`) |
 | used by a create whose resource was deleted since | `409` |
 
-A key is kept per project for 24 hours after a successful create, and for 30 minutes when its request never
-finished (the API pod was restarted): until then a retry is answered `409`. What is stored is a hash of the key, a
-hash of the body, the status and the resource's id, never the body or the answer. A replay therefore answers the
+A key is the caller's: it is kept per project and per signed-in user (the token's issuer and subject), so another
+member of the project who sends the same key and body gets a create of their own, never the first member's resource
+(a keypair, which has no project, included). It is kept for 24 hours after a successful create, and for 30 minutes
+when its request never finished (the API pod was restarted): until then a retry is answered `409`. What is stored is
+a hash of the key, an HMAC-SHA256 of the body under a key derived from the platform's encryption key
+(`proxcloud.encryption.default.key`, so a server's `adminPass` in the body cannot be tested against what is stored),
+the status and the resource's id, never the body or the answer. A replay therefore answers the
 resource's row: a secret that a create shows once (a generated private key) is not shown again. Without the header
 a create behaves as before. A create body is at most 1 MiB (`413`).
 
@@ -168,24 +172,151 @@ Security group rules on a Proxmox provider: actions on
 allow list for inbound traffic. Nothing here is lab-verified on PVE 9.2 in this
 form; the tests run against a fake Proxmox.
 
+A project is limited in what it writes into the cluster's firewall configuration, which every project's rules are
+read from: 10 security groups and 100 rules in them, unless the project's quota or the provider's default quota says
+otherwise (`securityGroups`, `securityGroupRules`; each key by itself: the project's, else the provider default's,
+else the built-in number; never unlimited). The count is read from Proxmox under a lock per project, held until the
+write is done. The project's `default` group and a Kubernetes cluster's group are the platform's and are not counted,
+nor are the rules the platform wrote into them; for a rule added to one of them, that group's rules count with the
+project's own. So the rule limit bounds the project's own groups, and each platform-made group by itself: with
+`default` alone a project can hold up to twice the limit (100 in its own groups and `default` filled to 100), and
+up to the limit more for each cluster's group. Creating a group or adding a rule beyond the limit answers `409`
+(`Quota exceeded for securityGroupRules: 100 in use, 1 requested, limit 100`) and nothing reaches Proxmox; `503`
+when the count cannot be read. A project that already holds more keeps everything and is refused the next add. A
+group's `name` (at most 64 characters) and a rule's `description` (at most 255) are one line without control
+characters, or the answer is `400`.
+
+Every write to that configuration goes to Proxmox one at a time per provider. When Proxmox answers that its own lock
+of the file timed out (`500 cfs-lock 'firewall-cluster' error: got lock request timeout`), nothing was written and
+the write is sent again, up to three times; after that a group create, `ADD_RULE`, `UPDATE_RULE`, `DELETE_RULE` and a
+group delete answer `409` with `The firewall is busy with other changes. Try again in a moment`. After a rule add,
+edit or delete the cache row of that group alone is read again.
+
+`GET /api/v1/admin/service/{id}/firewall-size` (`admin:service:read`, a Proxmox provider; `400` for another kind,
+`502` when Proxmox cannot be read) answers `{"lines": n, "warnAbove": 5000}`: the rules and IP set entries of the
+cluster's firewall file, the cluster's own rules, every group's and every set's, whoever made them, read live with
+one request per group and per set. The provider's Quota tab shows it, with a warning above `warnAbove`: the size at
+which the growth measured on the lab's three nodes reaches 10 s to enforce a change (measured up to about 2,700; to
+be measured again on a real cluster).
+
+A group is created with `POST /api/v1/project/{id}/cloud`, type `SECURITY_GROUP`, data `name` and, optionally,
+`description` (one line of at most 255 characters without control characters, or `400`). The description is kept on
+the portal's row (`data.securityGroup.description`) and is not sent to Proxmox, whose one comment per group holds
+the project and the name; every sync carries it over the fresh read. It is set at the create and there is no action
+that changes it. A group made in Proxmox itself, or before v0.14.0, has an empty description.
+
 - `LIST_RULES`: the rules, from the cache row. Each has `id`, `direction`
   (`ingress` or `egress`), `protocol`, `port_range` (`22` or `8000:8100`),
   `remote_ip_prefix` (the source of an ingress rule, the destination of an egress
-  rule), `description` and `pos`. The `id` is
+  rule), `description` and `pos`. A rule that allows one ICMP type also has
+  `icmp_type` (the number `ADD_RULE` took), `icmp_code` when the rule names a
+  code, and `icmp_type_name` (the name Proxmox stores, such as `echo-request`);
+  a rule without an ICMP type has none of the three. The `id` is
   `<group>-<position>-<fingerprint of the rule's content>`: it names that rule at
-  that position and stops matching when the rule moves or changes.
+  that position and stops matching when the rule moves or changes. The
+  fingerprint covers the ICMP type, so the `id` of a rule that has one (until
+  v0.14.0 only a rule made in Proxmox could) is not the one v0.13.0 listed; the
+  `id` of every other rule is unchanged.
+  A rule made with `ADD_RULE` is an enabled allow rule and has those keys alone.
+  A rule an operator made in Proxmox can be something else, and is listed with
+  what makes it so, each key present only when it applies: `action` (`DROP` or
+  `REJECT`; absent means allow), `enabled` (`false` for a rule switched off in
+  Proxmox,
+  which filters nothing; absent means in force), `macro` (a Proxmox macro such as
+  `SSH`, which stands for the protocol and ports), `source_port`,
+  `local_ip_prefix` (the address on the server's own side that the rule is
+  limited to), `icmp_type_name` without `icmp_type` (an ICMP type `ADD_RULE`
+  does not take: Proxmox's `any`, a name outside the six below, or a type on
+  another protocol), and a `direction` that is Proxmox's own word when it is neither
+  inbound nor outbound (`forward`). Such a rule can be deleted here and cannot be
+  edited (`UPDATE_RULE` below). One rule the platform writes itself is listed
+  this way too: in the group of a Kubernetes cluster, the rule for LoadBalancer
+  Services carries `local_ip_prefix` with the cluster's MetalLB addresses (it
+  admits traffic to those addresses alone). A client that shows rules must show
+  `action` and `enabled`: without them a DROP reads as an opening. The client
+  console shows them in an Action column and offers no edit for such a rule.
 - `ADD_RULE`, data `direction` (`ingress`, the default, or `egress`), `protocol`
-  (`tcp`, `udp`, `sctp`, `icmp`, `gre`, `esp`, `ah`; absent or empty for any),
+  (a string: `tcp`, `udp`, `sctp`, `icmp`, `gre`, `esp`, `ah`, `ipencap`, `ospf`
+  or `udplite`, or the number of one of them as text, `"6"`, `"17"`, `"132"`,
+  `"1"`, `"47"`, `"50"`, `"51"`, `"4"`, `"89"`, `"136"`; absent or empty for any;
+  the rule is stored and listed under the name),
   `portRangeMin` and `portRangeMax` (whole numbers from 1 to 65535, destination
-  ports; they need `tcp`, `udp` or `sctp`), `remoteIpPrefix` (a CIDR without host
-  bits, or one address; absent for anywhere), `description`. Every rule is an
-  allow rule. Any other key is a `400` that names it (`remoteGroupId`, `action`,
+  ports; they need `tcp`, `udp` or `sctp`), `icmpType` and `icmpCode` (whole
+  numbers; they need `icmp`; see below), `remoteIpPrefix` (an IPv4 CIDR without
+  host bits, or one IPv4 address; absent for anywhere; an IPv6 value is a `400`
+  that says so, because networks are IPv4 only), `remoteGroupId` (in place of
+  `remoteIpPrefix`: the remote is the servers of a security group of the
+  project; see "Rules by group" below), `description`. Every rule is an
+  allow rule. Any other key is a `400` that names it (`action`,
   `log`, `priority` and the rest: the provider cannot honour them, and dropping
   one would store a wider rule than asked), and so is a value that fails the
   checks above. What only Proxmox refuses comes back as a `400` with its text.
-  An egress rule is stored with the CIDR as its destination and **restricts
-  nothing**, because every server's outbound policy is ACCEPT: the answer then
-  carries `result.warning` saying so.
+  An egress rule is stored with the CIDR as its destination. It restricts a
+  server's traffic only on a server whose outbound policy is `deny`
+  (`SET_EGRESS_POLICY` below); on every other server outbound traffic is open.
+  The answer of an egress `ADD_RULE` or `UPDATE_RULE` carries `result.warning`,
+  which says on how many of the group's servers the rule is enforced ("Enforced
+  on 1 of 3 servers that use this group. ..."): a server counts when it is
+  `deny` and its last read found it filtered (`egressEnforced`).
+
+  **Protocols.** The ten above are the ones written into a group on the lab
+  (Proxmox VE 9.2) and read back as rules of the node firewall. Proxmox's own
+  API takes every name and number of a node's `/etc/protocols`; the others are
+  refused here with a `400` until a lab run shows what a node makes of them,
+  because the rule lands in the one firewall file every project shares. Three
+  refusals have a text of their own: `vrrp` and `112` (the adverts between a
+  load balancer's two appliances are admitted by the platform's own rule),
+  `icmpv6`, `ipv6-icmp` and `58` (networks are IPv4 only), and `ipip` (on
+  Proxmox that name is protocol 94; IP in IP, protocol 4, is `ipencap`). GRE:
+  the node firewall drops a protocol 47 packet whose header does not read as
+  GRE version 0, whatever the rule says.
+
+  **ICMP types.** With `protocol: "icmp"` and no `icmpType` the rule allows
+  every ICMP message, as before. `icmpType` narrows it to one type with every
+  code: `0` echo reply, `3` destination unreachable, `8` echo request, `11` time
+  exceeded, `13` timestamp request. `icmpCode` is taken in one pair only:
+  `icmpType: 3, icmpCode: 4` (fragmentation needed). So "allow ping and nothing
+  else of ICMP" is `{"protocol": "icmp", "icmpType": 8}`. Proxmox stores an ICMP
+  type by name, not by number, and has a name for a whole type or for one type
+  and code; the six are the names written on the lab and read back as rendered
+  rules (an echo-request rule let echo requests in and no other ICMP message).
+  Any other type or pair is a `400` and is not written under the nearest name,
+  which would allow more than was asked: `icmpType: 8, icmpCode: 0` is refused
+  (the name stands for every code of type 8), and so is `icmpType: 3,
+  icmpCode: 1`. `icmpType` or `icmpCode` with another protocol, or `icmpCode`
+  without `icmpType`, is a `400`.
+  **Rules by group.** `remoteGroupId` is the id of a security group of the same
+  project (the group's own id or the id of its row; `remoteIpPrefix` with it is
+  a `400`). An inbound rule then allows traffic from the servers that use that
+  group, an outbound rule names them as the destination, and the rule stays
+  right when a server joins or leaves the group or is replaced. A group of
+  another project, or one that does not exist, is a `404`. `LIST_RULES` shows
+  such a rule with `remote_group_id` and an empty `remote_ip_prefix`; send
+  `remoteGroupId` again in an `UPDATE_RULE`, which replaces the whole rule.
+
+  It works **only on networks whose addresses the platform assigns** (a network
+  without DHCP: an EVPN or VLAN zone). There a server is a member by the one
+  address the platform gave it, and its own filter keeps it from sending from
+  any other. On a network with DHCP, which is the kind a site makes by default,
+  Proxmox hands the address out and a neighbour on the network can send from
+  it (lab: 40 of 40 tries), so nothing there can be let in by membership:
+  - `ADD_RULE` and `UPDATE_RULE` with `remoteGroupId` answer `409` while a
+    server that uses the named group is on a network with DHCP; the message
+    names the server.
+  - `ADD_SECURITY_GROUP`, and a server create that names the group, answer
+    `409` for a server on a network with DHCP while a rule names that group.
+    For a server created without a choice of groups this is the project's
+    `default` group.
+  A server's public address is never a member: a rule by group matches its
+  private address alone. The group of a Kubernetes cluster can be named too;
+  its members are the addresses reserved for the cluster's workers. A group
+  cannot be deleted while a rule of another group names it (`409` that names
+  the rule and its group). How it is kept: `docs/cloud-integration.md`,
+  "Firewall". A new or removed member acts within one firewall cycle of the
+  node (the lab measured at most 6 seconds for a set's entry). A connection
+  that is already open is not expected to be cut when its member leaves: the
+  lab measured that for a deleted rule (10 of 10 stayed), not for a set's
+  entry.
 - `DELETE_RULE`, data `ruleId` (the `id` from `LIST_RULES`). Without `ruleId` the
   answer is `400`; `pos` is no longer taken, because a position names whatever
   rule sits there now. When no rule of the group has that id any more (a rule was
@@ -205,11 +336,102 @@ form; the tests run against a fake Proxmox.
   changes between the add and the delete the answer is a `409` whose message
   says that the new rule was added and the old one is still there; the cache row
   is refreshed, so the list shows both. An edit that changes nothing writes
-  nothing. A rule made in Proxmox that holds what `ADD_RULE` cannot express (an
-  action other than ACCEPT, a source port, a port list, a macro, an ICMP type,
-  a remote on the near side) is not edited: the answer is a `409` that says to
-  delete it and add a new one, because the edit would drop those settings. Not
-  verified on a lab.
+  nothing. The edit replaces the whole rule: a field that is left out is not
+  kept, so an edit of a rule with an ICMP type that sends no `icmpType` stores
+  a rule for every ICMP type. A rule with one of the six ICMP types above is
+  edited like any other. A rule made in Proxmox that holds what `ADD_RULE` cannot express (an
+  action other than ACCEPT, a source port, a port list, a macro, an ICMP type
+  outside the six or on another protocol,
+  a remote on the near side, or the rule switched off) is not edited: the answer
+  is a `409` that says to delete it and add a new one, because the edit would
+  drop those settings. Not
+  verified on a lab. An edit takes the project's lock and is allowed at the rule
+  limit (the group holds one rule more for a moment); above the limit it answers
+  `409`, as an add does.
+
+A group is put on a server and taken off it with the server actions
+`ADD_SECURITY_GROUP` and `REMOVE_SECURITY_GROUP` (the resource is the `SERVER`;
+data `securityGroup`: the group's id, cache id or name). Both answer `409` on a
+worker node of a Kubernetes cluster (its one group is the cluster's) and on a
+load balancer's server (its rules are the listeners'); the second refusal is
+also made inside `pve.Service.AttachSecurityGroup`, for every caller.
+`REMOVE_SECURITY_GROUP` deletes the server's rule that references the group, by
+position, and sends Proxmox the digest of the rule list that position was read
+from. When the server's rules changed in between (another group was attached)
+the answer is `409` (`The security groups of this server have changed. Refresh
+the list and try again`) and nothing is removed; before, the delete went to
+whatever rule had moved to that position.
+
+Deleting a group (`DELETE /project/{id}/cloud/{resourceId}` on its row) is
+refused with `409` while any VM of the project references it, naming every one
+(`This security group is in use by servers web, db. Detach it first`), and
+while a VM of the project cannot be read. Proxmox would delete it all the same,
+and the node of a server left naming it stops applying firewall changes. The
+check and the delete hold the lock that `ADD_SECURITY_GROUP` and a server's
+create take, so an attach and a delete at the same moment never both succeed.
+
+Deleting a server on a Proxmox provider (`DELETE /project/{id}/cloud/{resourceId}`
+on its row) destroys the VM, its boot disk and its backups, and **keeps its data
+volumes**, attached and detached alike: each stays in the project as a detached
+volume (`available`, with a new `externalId`), still billed and still counted in
+the disk quota until it is deleted itself. It keeps its resource id and the
+name it was given. It gets a new resource id, as it always did before, and is
+named after its disk (`vm-<vmid>-disk-N`, where `<vmid>` is the VM that holds
+the project's detached volumes on that node, not the deleted server), when its
+row cannot follow the disk: for example a type change or an attach of that
+volume is under way, or the project's disks cannot be listed after the delete.
+`?deleteVolumes=true` destroys the data volumes with the server. If a volume
+cannot be kept the server is not deleted.
+
+**Deleting a resource of one type (`?type=`).**
+`DELETE /api/v1/project/{id}/cloud/{resourceId}` deletes whatever resource the id
+names. With the optional query parameter `type` (a resource type, such as `SERVER`
+or `DNS_ZONE`) it deletes only a row of that type: a row of another type answers
+`409` (`This resource is a DATABASE_CLUSTER, not a SERVER. Nothing was deleted`)
+before anything is deleted. A `type` that is empty or not a type name in capitals
+answers `400`. Without the parameter the route is unchanged.
+
+**Outbound filter of a server (`egressPolicy`).** A server is `allow` (outbound
+traffic open, what every server is unless set otherwise) or `deny`: only what
+the outbound rules of its security groups name leaves it, plus DNS.
+
+- The server action `SET_EGRESS_POLICY`, data `egressPolicy`: `allow` or `deny`
+  (anything else is a `400`). A server create takes the same key (absent =
+  `allow`). The answer is the server's row.
+- `deny` writes, in this order: a record of what was asked (who, when, the VM's
+  uuid), the platform's DNS rules on the VM (comment `proxcloud:egress`), then
+  the VM firewall's `policy_out DROP`, with the firewall on and every NIC
+  filtered. A step that fails answers an error and keeps the record, and the next
+  sync finishes the tighter state. `allow` writes `policy_out ACCEPT` first (a
+  failure changes nothing), then removes the record and the platform's rules.
+- DNS: the platform opens UDP and TCP 53 to the resolver the server was given,
+  and nothing else: the vnet's gateway on a network with DHCP, the server's own
+  cloud-init `nameserver` or else the node's DNS on a network without DHCP.
+  Port 53 to any other address stays closed. **DNS answers every name**, so data
+  can still leave a filtered server inside DNS lookups: the switch is not proof
+  against that. IPv4 only: no IPv6 leaves a server the platform makes.
+- `409`: `deny` while the site's firewall is not enforcing
+  (`firewallEnforced.ok: false` on the service); either value on a worker node
+  of a Kubernetes cluster or on a load balancer's server. Opening a server is
+  never refused.
+- Server rows carry `server.egressPolicy` (`allow` or `deny`, what was asked)
+  and, on a `deny` server, `server.egressEnforced`: `false` when the last check
+  found the server not filtered. The provider sync checks every `deny` server on
+  each pass (firewall on, `policy_out DROP`, every NIC filtered, the DNS rule
+  against the resolver it has now), and one that does not read so (a restore of
+  a backup taken before the flip, a hand edit in Proxmox) is written back in the
+  same pass and shows `egressEnforced: false` until the next pass reads it
+  filtered. A snapshot rollback does not change the filter (a snapshot holds the
+  VM's config, not its firewall file). A server set to `allow` is never read or
+  written by the check. The check is skipped for a project whose server
+  inventory is not trusted in that pass, which is the case while one of its
+  servers holds a VM id with an unknown seed record
+  ([server-seed-safety.md](server-seed-safety.md#operator-status-and-recovery)):
+  its filtered servers are then neither read nor repaired, and keep the
+  `egressEnforced` of their last check.
+- A flip is an audit row `SERVER_EGRESS_POLICY` (verb `deny` or `allow`); the
+  sync's repair is `SERVER_EGRESS_NOT_ENFORCED`, a rewritten DNS rule
+  `SERVER_EGRESS_DNS_RULE_REWRITTEN`.
 
 Load balancer readiness: `POST /api/v1/project/{id}/cloud/action` with
 `{"action":"LIST_LOAD_BALANCER_WARNINGS"}` on a Proxmox service answers
@@ -328,11 +550,11 @@ Project invitations (`/api/v1/project-invites`, customer realm):
 
 | Call | Who | Answer |
 |---|---|---|
-| `POST /invite` `{email, projectId}` | `project:manage_members` on the project | `202` with the invitation: `id`, `email`, `projectId`, `expiresAt` (24 hours), `mailConfigured`, `inviteUrl` |
+| `POST /invite` `{email, projectId}` | `project:manage_members` on the project; in an organization that requires SSO, also `organization:manage_members` for an address outside its verified domains (`403` otherwise) | `202` with the invitation: `id`, `email` (trimmed, ASCII letters in lower case), `projectId`, `expiresAt` (24 hours), `mailConfigured`, `inviteUrl` |
 | `GET /project/{projectId}` | a project admin sees every pending invitation of the project; another member of the project sees the ones they sent | `{mailConfigured, invites: [...]}`, each invitation as above |
 | `DELETE /project/{projectId}/{inviteId}` | the same rule as the list | `200`; the link stops working and a queued mail is cancelled. An id the caller may not see is a `404`, as an id that does not exist |
 | `GET /mine` | the invitee | the pending invitations of the caller's verified email |
-| `GET /{token}`, `POST /accept/{token}`, `POST /decline/{token}` | the invitee | accept and decline need an account whose email the identity provider has verified as the invited one |
+| `GET /{token}`, `POST /accept/{token}`, `POST /decline/{token}` | the invitee | an account whose email the identity provider has verified as the invited one; otherwise `403` (the invited address masked, `k***@example.com`, when the account holds another one). No such pending invitation: `GET` `{}`, accept `404`, decline `202`. 30 lookups a minute per account, then `429`. Accept is `403` when the sender can no longer send it (the rule of `POST /invite`; not for an invitation of the operator console), and adds the organization and the project membership together or neither |
 
 A caller who is neither a project admin nor a member of the project gets the
 `404` of a project that does not exist on the list and the revoke.
@@ -348,10 +570,31 @@ does not let anyone join: accept matches the caller's verified email to the
 invited one. An invitee can also sign in with the invited address without the
 link; the console then shows the invitation on its start page (`GET /mine`). On
 a site without mail the identity provider cannot send a verification mail
-either, so the operator marks the address as verified in Keycloak
-(Users, the user, "Email verified") for an account that registered itself.
+either: the operator makes the account with the operator console's Create user,
+whose address counts as verified ([auth.md](auth.md), "Accounts made by an operator").
 An invitation made before v0.9.0 has no inviter stored: only a project admin
-sees it.
+sees it. Both kinds of invitation compare addresses in one form (trimmed, ASCII
+letters in lower case, every other byte as it is: no dot or plus rewriting, no
+Unicode case folding); [auth.md](auth.md), "Invitation binding".
+
+Organization invitations (customer realm):
+
+| Call | Who | Answer |
+|---|---|---|
+| `POST /organizations/{id}/member` `{email, role, projectIds}` | `organization:manage_members`; for a role other than `MEMBER` also `organization:manage_roles` and a role within the caller's own (`OWNER` from an `OWNER` only) | `202` with the invitation: `id`, `email`, `role`, `expiresAt` (7 days), `mailConfigured`, `inviteUrl`. The same answer whether or not an account has the address. `projectIds` omitted: every project of the organization; listed: those, each a project of the organization (`400` otherwise) |
+| `GET /organizations/{id}/invites` | `organization:manage_members` (`400` for a caller outside the organization) | the organization's pending invitations, oldest first: `id`, `email`, `role`, `projectIds` (`null`: every project), `invitedBy`, `expiresAt`, `mailConfigured`, `inviteUrl` |
+| `DELETE /organizations/{id}/invites/{inviteId}` | `organization:manage_members` and a role within the caller's own for the invitation's role (`OWNER` from an `OWNER` only), the rule of removing a member | `200 {}`; the token then admits nobody (accept `404`). `404` for an id that is not a pending invitation of this organization. Audit `REVOKE_INVITE` |
+| `GET /organization-invites/mine` | the invitee | the pending invitations of the caller's verified email: `token`, `organizationId`, `organizationName`, `role`, `expiresAt` |
+| `GET /organization-invites/{token}`, `POST /organization-invites/accept/{token}`, `POST /organization-invites/decline/{token}` | the invitee | an account whose email the identity provider has verified as the invited one; otherwise `403`, as for project invitations (masked address, `{}` / `404` / `202` when there is none, `429` past 30 lookups a minute). Accept is `403` when the sender can no longer give the role, and keeps the role of someone who is already a member |
+
+A new invitation to the same address replaces the organization's earlier one. Nobody is a
+member before they accept, so the member list shows only people who did. A member who came in
+by accepting an invitation of either kind carries `joined` in `GET /organizations/{id}/members`:
+`invitation` (`organization` or `project`), `method` (how the account signed in to accept: a
+provider's alias, `local` for its password, `token` for a personal access token), `invitedBy`
+(the sender's `sub`, absent for an invitation of the operator console) and `at`. The operator
+console (`POST /api/v1/admin/organizations/{id}/member`) and the Admin API still add an
+account directly.
 
 Server power actions: `START`, `STOP`, `REBOOT` (asks the guest to restart) and
 `HARDREBOOT` (resets the VM without the guest's help, for a guest that hangs;
@@ -414,6 +657,47 @@ several findings puts one on each line of `message`. Rows after `connect` or
 The rows from `version` down exist only in `checks`: they never turn the default
 call into a `400` and never add to `warnings`.
 
+**After the save, the same two reads run on every services sync.** A site passes `firewall-datacenter` and
+`firewall-nodes` once, at Test connection; the switch can be turned off, or a node added on the legacy firewall,
+later. Each sync cycle (15 minutes) reads both again for every enabled Proxmox provider and stores the answer on the
+provider as `config.firewallEnforced`:
+
+```json
+{"ok": false, "reason": "the datacenter firewall is switched off (Datacenter > Firewall > Options): no security group, address filter or tenant isolation rule is enforced", "at": "2026-11-30T10:00:00Z"}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `ok` | `false`: Proxmox enforces no rule on this site, or not on every online node |
+| `reason` | Why, for the operator; it names nodes, and VMs when a VM names a group that is gone. Absent when `ok` is `true` |
+| `warning` | The product's rules that Proxmox skips because they name an IP set the cluster does not hold, for the operator. Absent when there is none; it never makes `ok` false |
+| `at` | When the sync last read the site. A site that cannot be asked keeps its last state and its last `at`. With the switch read as off, a node that cannot be asked does not hold the answer back |
+
+The key is absent until a sync has read the site. The sync is its only writer. A change of `ok` or of `reason` is
+one `ERROR` log line with `alert=pve_firewall_not_enforced` and one audit event `FIREWALL_NOT_ENFORCED` on the provider
+(the reason is its error message); the pass that reads an enforcing site again writes one `FIREWALL_ENFORCED`. A pass
+that reads what the last one read writes only `at`.
+
+Besides the two options the check reads every VM's rule list (every VM the token can see, whoever made it) and the
+rules of the product's groups (tenant groups, comment `st:...`; sandbox generations, comment `proxcloud:...`):
+
+- A VM whose rule list names a security group the cluster does not hold makes `ok` false, with the node and the VM
+  in `reason`. Proxmox then applies no firewall change on that node at all, keeps the node's last rule set and still
+  answers every write with `200` (measured in the v0.14.0 firewall spike).
+- A rule of the product's groups that names an IP set the cluster does not hold is the `warning`: Proxmox skips that
+  rule alone, and as every such rule is an ACCEPT it allows nothing until the set is there again. A change of the
+  warning is one `WARN` log line; it writes no audit event.
+- A rule that is not the product's, also one that names an IP set that is gone, changes nothing.
+
+A group or set missing from the first list is looked up once more in a list read after the rules: one made while the
+check reads (a group made and then attached, a set made and then named) is not reported.
+
+A VM or group that cannot be read is an unanswered read, as a node is: without anything found the stored state
+stays. Nothing is refused and nothing is repaired: servers and groups can still be created on such a site.
+
+A project's console gets the flag without the reason: each Proxmox entry of `GET /api/v1/project/{id}/service`
+carries `firewallEnforced: {"ok": bool, "at": time}` once a sync has read the site, and no such key before.
+
 With `?checks=all` a caller with `admin:service:manage` also gets `bridges`,
 the bridges of every node as `{node, iface, type, cidr, management}`
 (`management`: the bridge carries the node's own address or a default gateway,
@@ -468,13 +752,17 @@ of the project.
 
 Functions: `/api/v1/project/{id}/functions` (list, create), `/functions/{fn}` (get, `PATCH`, `DELETE`),
 `/functions/{fn}/deployments`, `/functions/{fn}/rollback` (`{deploymentId, registryAuth?}`),
-`/functions/{fn}/action` (`{action: suspend|resume}`) and `/functions/{fn}/logs?tail=`; reads need
+`/functions/{fn}/action` (`{action: suspend|resume}`), `/functions/{fn}/logs?tail=` and `POST
+/functions/{fn}/token` (mints the caller token of a public endpoint, `{token, tokenSetAt}`, shown once); reads need
 `project:cloud_resource:read`, everything else `project:cloud_resource:manage`. **No sandbox provider can have
 functions switched on in this release** (the gate below cannot hold), so a read answers an empty list and every
 other route but `DELETE` answers `403 functions are not offered here` (`503 functions are not configured` in a
-portal without a function service; `503` for whatever starts usage while the job scheduler is off). The bodies, the statuses, what is refused as not offered (`gpu`, `source`, `exposure: public`,
-`publicRateLimit`, `domains`: `400`), the write-only `secrets` and `registryAuth` (`503` and nothing stored without
-the portal's encryption key), the quota (`429`) and the off states are in
+portal without a function service; `503` for whatever starts usage while the job scheduler is off). The bodies, the statuses, what is refused as not offered (`gpu`, `source`, `domains`: `400`; `exposure: public`
+and `publicRateLimit` where the provider's `config.sandbox.functions.public` block is off or does not name the
+project: `400`; public endpoints are not offered yet, and the block is off by default), the public endpoint (`exposure`,
+`auth`, `publicRateLimit`, the mark on the Deployment), a key the
+route does not take and a number written as `0` (`400` both), the
+write-only `secrets` and `registryAuth` (`503` and nothing stored without the portal's encryption key), the quota (`429`) and the off states are in
 [managed-functions.md](managed-functions.md). The operator sets a project's function quota with
 `PUT /api/v1/admin/project/{id}/function-quota` (`{functions, vcpus, ramMb}`, each a non-negative integer and
 optional, at most 10000, 100000 and 1073741824 (`400` above); an empty body removes it; `ADMIN_PROJECT_UPDATE`). It is a document of its own:
@@ -496,7 +784,12 @@ partial, load}`, `204`). They are not for tenants or operators
 ([managed-functions.md](managed-functions.md#the-two-routes-sandbox-proxy-calls)). Only a platform run stores that
 token: `POST /api/v1/admin/service` and `PUT /api/v1/admin/service/{id}` answer `400` to a body whose `secret`
 carries `functionWakeToken`, with any value, and store nothing; an apply started with `rotateFunctionWakeToken`
-replaces it.
+replaces it. The same holds for `functionPublicWakeToken`, the public `sandbox-proxy`'s bearer on both routes,
+which they take for functions served on the public address only (`403` "the function is not public" otherwise,
+also for a report that names another function). A provider save with a `config.sandbox.functions.public` block
+that names `*`, `all` or a blank project, or a negative rate limit or one above 100000 (0 is the default), answers
+`400`, with the block on or off; a save that takes a public endpoint away strips the mark of the functions concerned
+at once.
 
 Cloud service selection: the project cloud routes (`/project/{id}/cloud`, its
 actions and deletes, `quota-usage`, `gpu-capacity`, `public-networks`, the S3
@@ -506,7 +799,13 @@ to is refused with `400 Project is not attached to service <id>` before any
 provider is called. A provider registered after a project was created is not
 attached to it until an operator attaches it (admin project page → Cloud
 services → Attach provider). Without a named service the call goes to the
-project's Proxmox service, else its first attached one.
+project's Proxmox service, else its first attached one. A `serviceId` parameter
+that is sent without a value is not "no named service": it is refused with
+`400 serviceId must not be empty`, a DNS zone's create, delete and actions
+included. Two groups of routes pick their service themselves: the S3 key routes
+still take an empty `serviceId` for none and use the project's object store, and
+the `dns-ownership` routes, which always need a named service, answer
+`404 DNS service not found on this project`.
 
 Opening a project: `POST /api/v1/project/{id}/init` provisions an ENABLED
 project on its services, and enables a DISABLED one nothing holds any more.
@@ -549,9 +848,9 @@ bounded time or an error that is not retried; it clears by itself. `status` is u
 `cluster.attention` carries control-plane and provider codes only. A worker that stalls is reported on
 `node_groups[].progress.attention` and leaves `cluster.attention` absent, so a client that asks "does this cluster
 need attention" reads both: `cluster.attention` is present, or any `node_groups[].progress.attention` is true.
-Both are evaluated at a provider sync, not when the resource is read: with the default 15-minute sync a flag can
-show up to one interval after its bound has passed. The codes, their
-texts and the bounds: [managed-k8s.md](managed-k8s.md#provisioning-status-reason-and-needs-attention).
+Both are evaluated at a provider sync, which a list of the project's clusters and a read of one cluster also run:
+with neither, and the default 15-minute sync, a flag can show up to one interval after its bound has passed. The
+codes, their texts and the bounds: [managed-k8s.md](managed-k8s.md#provisioning-status-reason-and-needs-attention).
 
 Managed Kubernetes placement: on a cluster whose chart is 0.1.13 or later, `node_groups[i].placement` (`{"pve1": 2,
 "pve3": 1}`) says how many replicas of the group each Proxmox node runs. It is decided by the server at create,
@@ -564,6 +863,20 @@ A node group of `SET_NODE_GROUPS` has the shape of a node group at create: `root
 Kubernetes provider has a default root disk size (`config.cluster.rootVolumeGiB`), and a new group then gets the
 larger of that default and the flavor's disk. A group that already runs keeps the root disk size it has when the
 field is left out. Without a provider default a group without it answers `400`, at create too.
+A group that `SET_NODE_GROUPS` leaves out is removed: from v0.14.1 the portal deletes its MachineDeployments after
+the values change. The delete runs before the answer and does not change it: the answer is the same when the delete
+fails. The MachineDeployment of a node that an edit or an `UPGRADE` takes out of a kept group's image is deleted
+later, with no further request: at the next services sync or read of the cluster after the group has its `count` of
+ready workers on its other nodes. Until then the old workers stay and serve, with no time limit. A worker is a server
+of the project, and billed, until its VM is gone ([managed-k8s.md](managed-k8s.md#a-node-group-that-is-removed)).
+From v0.15.0 a `SET_NODE_GROUPS` under a quota also reads the cluster's MachineDeployments: the workers of a group
+that neither the cluster's row nor the request names count as the project's while the group's object stands, and
+the edit answers `503 Quota usage is temporarily unavailable` when the management cluster cannot be read
+([managed-k8s.md](managed-k8s.md#9-how-a-cluster-lands-on-proxmox), row Quota).
+From v0.15.0 the changes of one cluster (`UPGRADE`, `SET_NODE_GROUPS`, `SET_OIDC`, `SET_ADDONS`, `APPLY_PLATFORM_UPDATE`
+and the operator's) run one at a time: a change waits up to 30 s for another change of the same cluster, then answers
+`409 Another change of this cluster is running. Try again in a moment.` and changes nothing (the load balancer
+controller enable and the CSI gateway switch below take the lock before their first write).
 
 `/api/v1/admin/service/{id}/k8s-clusters/{clusterId}/worker-firewall` is the Proxmox VM firewall of one cluster's
 workers ([managed-k8s.md](managed-k8s.md#worker-firewall); not verified on a lab). `GET` (`admin:service:read`) reports
@@ -926,8 +1239,9 @@ are several, `errors.details.problems`.
   is taken from v0.12.0 on and refused while the installation's BOM names no sandbox chart: a platform that an
   earlier release installed, until its upgrade (`400 invalid_installation`, "has no sandbox chart", with the release
   to upgrade to); `placement: off` and no block are always taken.
-  `tls.mode: secret` (an operator's own certificate) is refused at the save too: no route stores one yet. On an
-  installed platform a PUT without the block keeps the stored one. `nodeRange` is one aligned IPv4 CIDR inside the
+  `tls.mode: secret` (an operator's own certificate) is refused at the save (`400 invalid_installation`) until a
+  certificate for `*.<domain>` is stored (`PUT …/certificates/sandbox` below), and while the stored one has expired or
+  names another domain. On an installed platform a PUT without the block keeps the stored one. `nodeRange` is one aligned IPv4 CIDR inside the
   platform network, apart from every other range, `cidrPool`, the blocked, management and public networks. Once a run
   built sandboxes (`status.sandbox {placement, nodeRange, proxyAddress, count, nodes, systemCount, systemNodes, chartVersion, certificate,
   builtAt}`), `placement` changes only to `off` and `nodeRange` and `proxyAddress` not at all (`409 fixed_fields`).
@@ -1004,6 +1318,18 @@ are several, `errors.details.problems`.
   enrollment_clock_ahead`; a line stored before, or
   printed no later than the one stored last, is a `409 enrollment_replayed` and
   changes nothing. No answer quotes the line.
+- `PUT /installations/{id}/certificates/sandbox`: `{certificate, privateKey}`, PEM text: the server's certificate
+  for `*.<spec.sandbox.domain>` first, then its intermediates, and its key without a passphrase. Checked as a load
+  balancer certificate is (size, chain order and signatures, an RSA 2048 to 8192 or ECDSA P-256 or P-384 key that
+  belongs to the first certificate), and refused too when it has expired or is not valid yet, when the first
+  certificate is a certificate authority's, or when it does not name the hosts under the domain: `400
+  invalid_certificate` with the reason, and the stored certificate stays. The installation must have saved sandbox
+  settings with a placement and a domain (`409 no_sandbox_domain`). Taken, it replaces the stored one, sealed with the
+  data key (`409 no_encryption_key` when `PROXCLOUD_ENCRYPTION_DEFAULT_KEY` is missing or shorter than 32
+  characters); the answer is the installation, whose `certificates.sandbox` says what it holds (`subject`, `issuer`,
+  `dnsNames`, `notBefore`, `notAfter`, `fingerprint`, `keyType`, `chainLength`). No route returns the key; the audit
+  entry holds the fingerprints. With `tls.mode: secret` the next apply writes it into sandbox-proxy's Secret; any
+  other use than `sandbox` is a `404`.
 - `POST /installations/{id}/preflight`: read-only, not audited; `{ok, checks}`
   with rows `flags`, `scheduler` (a `warn` that says what tenants miss and the command that turns the job scheduler
   on; `ok` while it runs), `spec`, `network`, `bridge`, `isolation`, `tenant-network`, `tenant-path`, `csi-vmid`, `sandbox` (present while `spec.sandbox` asks for sandboxes: whether the portal token can make pool `proxcloud-sbx` and open it for the sandbox machines, and whether the pool is free; a warning when the ACL row of a built shared group is gone), `functions-portal` (present while `spec.sandbox.functions` is enabled: `fail` while the certificate the portal serves at `portalURL` does not verify for the URL's host with the system's roots and `portalCA`, as sandbox-proxy would verify it, as on a compose portal in TLS mode `internal` that still serves Traefik's default certificate; `warn` when the API got no certificate from there; the route opens that one TLS connection), `credentials`, `machines`, `nodes`, `certificates`, `capacity`,
@@ -1447,7 +1773,7 @@ toolset:
 
 - **client tools** (`clients` realm, or a client personal access token) — read/act
   on the caller's own projects and billing: resources and costs, servers (create,
-  power actions, backups, snapshots, protection), volumes, Kubernetes clusters,
+  power actions, backups, snapshots, protection, delete), volumes, Kubernetes clusters,
   databases, DNS records, load balancers (list), floating IPs, sandboxes, invites.
   See `tools_client.go`.
 - **admin tools** (`master` realm or an Admin API `pk.sk` key) — the operator
@@ -1456,21 +1782,58 @@ toolset:
 Each tool maps to a real REST endpoint and is dispatched in-process through the
 full router, so authorization, DTO shapes, and audit are identical to a direct
 API call; `TestMCPToolRoutesExist` (`internal/server`) checks every tool's route
-against the router. The tool catalog is documented at `/docs/reference/mcp-server`
-in the admin console.
+against the router. The write rate limit counts that dispatched request and not the
+call of `/mcp`, so a tool call is limited as the same request sent to the API would
+be (`TestMCPToolCallsPassTheWriteLimit`). The tool catalog is documented at
+`/docs/reference/mcp-server` in the admin console.
+
+A request to `/mcp` is answered with one `application/json` body, which no proxy
+can hold back as it can an event stream; only `subscriptions/listen` answers
+`text/event-stream`. A client that sends `Accept-Encoding: gzip` gets each
+`application/json` answer to an accepted credential gzip-compressed (the tool list: about 60 KB, about 12 KB
+compressed); the event stream is never compressed, because a compressor would hold
+its events back (`TestMCPToolListIsCompressedNotTheStream`). Every answer of `/mcp`
+carries `X-Accel-Buffering: no`, `Cache-Control: no-cache, no-transform` and, once
+the credential is accepted, `Vary: Accept-Encoding`. A client of protocol version 2026-07-28
+may open a `subscriptions/listen` stream: it gets one event at once and then
+stays open and silent, so a proxy that buffered the answer would hold that event
+until the client gives up waiting (`TestMCPAnswersAreNotHeldByAProxy`). No
+keep-alive is sent on the stream, so an edge with an idle timeout ends it.
+
+`GET /api/v1/admin/mcp/reach` (`admin:hmac_key:manage`; the console's API keys
+page, "MCP endpoint") checks whether `/mcp` is usable from outside. The API asks
+its own public URL (`PROXCLOUD_SELF_API_BASE_URL`) as a client does, so every
+request passes the edge in front of it, and answers `{ok, checks}` with one row
+`{id, status, message}` (`ok`, `warn` or `fail`) per request: `resource-metadata`
+(the RFC 9728 document and the identity provider it names), one row per
+metadata URL of that identity provider (id = the URL; the four a discovering
+client tries; any answer passes, silence fails), `mcp-401` (`POST /mcp` without a
+credential answers `401` with the `resource_metadata` pointer) and `mcp-stream`
+(the time to the first byte of a `subscriptions/listen` stream, opened with the
+caller's own bearer token, which goes only to that URL; a hop that buffers the
+stream, or ends it before a byte, fails it). Each request waits at most 5 s; an answer slower than 1 s is a
+warning. A caller without a bearer token (a signed request) gets `mcp-stream` as
+a warning, not measured. No redirect is followed, and no key is tried. It runs
+from the API's network, not from the agent's machine (`TestMCPReach`,
+`TestMCPReachAnswers`, `TestMCPReachThroughTheAppRouter`).
+
+The tools `delete_server`, `delete_volume`, `delete_kubernetes_cluster`,
+`delete_database`, `delete_dns_zone` and `delete_sandbox` send `?type=` with their
+delete, so a wrong id cannot delete a resource of another type (see "Deleting a
+resource of one type" under [Route groups](#route-groups)).
 
 ## Error model
 
 | Status | Meaning |
 |--------|---------|
 | `400` | Bad request — malformed body, invalid query param, or a rejected argument. |
-| `401` | Not authenticated — missing/invalid token (empty body, `WWW-Authenticate: Bearer`). |
+| `401` | Not authenticated — missing/invalid token (empty body, `WWW-Authenticate: Bearer`). On `/mcp` a refused credential gets the reason in `errors.message`, and only a request without one gets the RFC 9728 challenge ([auth.md](auth.md#rfc-9728-discovery-mcp-oauth)). |
 | `403` | Authenticated but not authorized — e.g. wrong realm at the Admin API gate, or an MCP principal whose realm has no toolset. |
-| `404` | Resource not found. |
-| `409` | Conflict — e.g. creating a resource that already exists, or a project `/init` cannot bring up. |
+| `404` | Resource not found. Also the answer, with or without a credential, for a path no route serves under any method (`not_found`); a path a route serves answers `401` without a credential, whatever the method. |
+| `409` | Conflict — e.g. creating a resource that already exists, or a project `/init` cannot bring up. An operation on a server of the caller's project that is still being built answers `409` with the message `The server is still being created. Try again in a moment` and `Retry-After: 10`: send the same request again after that many seconds, and again while the answer stays this one (a build can take minutes). A server in another project, and an unknown resource id, answer `404` as before. |
 | `413` | The request body is larger than the route accepts (1 MiB unless the route has its own bound, see [configuration.md](configuration.md#server)). |
 | `422` | An `Idempotency-Key` was sent again with a different request body. |
-| `429` | Too many mutating requests from this principal; `Retry-After` says when to try again ([configuration.md](configuration.md#server)). |
+| `429` | Too many mutating requests from this principal; `Retry-After` and the message say how many seconds to wait. The resource list (`POST /api/v1/project/{id}/resource`) and a call of `/mcp` itself are not counted; an MCP tool call is counted as the request it runs, and its `429` is the tool's error text ([configuration.md](configuration.md#server)). |
 | `501` | The endpoint exists but the capability is **not enabled / not configured in this deployment** — the code path drives a subsystem (cloud orchestration, an external provider) that this deployment has not wired up. It is a deliberate "not implemented here" response, not a runtime error. |
 
 The customer API error envelope is `{"errors": {"code", "message"}}`; an error a

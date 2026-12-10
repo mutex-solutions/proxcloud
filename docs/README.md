@@ -10,6 +10,8 @@ selling, billing, and operating Proxmox VE private-cloud capacity (a Go backend,
 
 ## Current status and operations
 
+- [Security model](security-model.md) — project access, network isolation, quotas and sandbox placement.
+- [Billing accuracy](billing-accuracy.md) — how idle resources, failed starts and outages affect bills.
 - [release-readiness.md](release-readiness.md) — current preview/support boundaries,
   evidence versus unverified paths, and the checklist before first publication.
 - [ci-release.md](ci-release.md) — exact workflow triggers, runner/security model,
@@ -21,6 +23,10 @@ selling, billing, and operating Proxmox VE private-cloud capacity (a Go backend,
 
 - [quickstart.md](quickstart.md) — pick a path (laptop, one node, production, split, Helm),
   the keys to fill, the one command, first login and first-install fixes.
+- [onboarding.md](onboarding.md) — the onboarding video in writing: one Proxmox node to the
+  first customer workloads on v0.13.0, chapter by chapter, with the times of our site.
+- [onboarding-with-an-agent.md](onboarding-with-an-agent.md) — the same path driven by an
+  agent: who does what, secrets, the API calls and MCP tools, the checks, a starting prompt.
 - [install.md](install.md) — the one-shot installer: `make install`, its stages, options
   and day-2 commands.
 - [development.md](development.md) — prerequisites, build, run the full stack with

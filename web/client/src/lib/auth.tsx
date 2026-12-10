@@ -1,10 +1,11 @@
 // OIDC auth (Keycloak, authorization code + PKCE) via react-oidc-context.
 // After the first sign-in the platform user is initialized with
-// POST /user (form field id_token) — idempotent get-or-create.
+// POST /user (form field init, a marker) — idempotent get-or-create.
 import { useEffect, useRef, useState } from "react"
 import { AuthProvider, useAuth as useOidcAuth } from "react-oidc-context"
-import { ErrorResponse, UserManager, WebStorageStateStore } from "oidc-client-ts"
+import { ErrorResponse, UserManager, WebStorageStateStore, type User } from "oidc-client-ts"
 import { config } from "./config"
+import { setReturnPath } from "./signin"
 import { apiFetchEnvelope, setSessionRecovery, setSsoRefusalHandler, setTokenProvider } from "./api"
 import { Button } from "@/components/ui/button"
 import { MOCK_ENABLED, mockAuthState } from "@/mocks/enabled"
@@ -59,8 +60,12 @@ if (userManager) {
   })
 }
 
-// strip ?code&state from the URL after the redirect completes
-const onSigninCallback = () => window.history.replaceState({}, document.title, window.location.pathname)
+// strip ?code&state from the URL after the redirect completes; the page that asked for the sign-in is restored by
+// the router (App.tsx), and only as a path of this console (lib/signin.ts).
+const onSigninCallback = (user: User | undefined) => {
+  setReturnPath(user?.state)
+  window.history.replaceState({}, document.title, window.location.pathname)
+}
 
 function InsecureContextScreen() {
   return (
@@ -109,20 +114,27 @@ export const useAuth: typeof useOidcAuth = MOCK_ENABLED
   : useOidcAuth
 
 const SSO_REFUSALS: Record<string, string> = {
-  sso_required: "Your organization requires single sign-on. Sign out, then sign in with your work email.",
+  sso_required: "Your organization asks you to sign in with its own provider. Sign out, then enter your work email.",
   sso_domain_not_allowed: "Your identity provider cannot sign in this email address. Ask your administrator to verify the domain.",
   sso_idp_mismatch: "This account belongs to a different identity provider. Sign in through your organization's provider.",
-  sso_idp_disabled: "Your organization's single sign-on is turned off. Contact your administrator.",
+  sso_idp_disabled: "The identity provider you signed in with is turned off. Contact your administrator.",
+  sso_unavailable: "The sign-in rules could not be checked just now. Reload this page in a minute.",
   sso_operator_refused: "Single sign-on accounts cannot use this console.",
 }
 
-// Wires the bearer token into the API client + runs the one-time user init. The first render waits
+// The user init runs once per sign-in: the key holds the Keycloak session (sid, else auth_time), so a
+// new sign-in in the same tab posts /user again, while a reload or a token renewal does not.
+function userInitKey(profile?: { sub?: string; sid?: string; auth_time?: number }) {
+  return profile?.sub ? `${profile.sub}:${profile.sid ?? profile.auth_time ?? ""}` : undefined
+}
+
+// Wires the bearer token into the API client + runs the user init of each sign-in. The first render waits
 // for the init: on a first SSO sign-in it is what adds the person to their organization.
 export function AuthBridge({ children }: { children: React.ReactNode }) {
   const auth = useAuth()
   const started = useRef(false)
-  const sub = auth.user?.profile?.sub
-  const [initDone, setInitDone] = useState(() => MOCK_ENABLED || sessionStorage.getItem("proxcloud.userInit") === sub)
+  const initKey = userInitKey(auth.user?.profile)
+  const [initDone, setInitDone] = useState(() => MOCK_ENABLED || sessionStorage.getItem("proxcloud.userInit") === initKey)
   const [refusal, setRefusal] = useState("")
 
   setTokenProvider(() => auth.user?.access_token)
@@ -131,17 +143,17 @@ export function AuthBridge({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!auth.isAuthenticated || started.current) return
-    const idToken = auth.user?.id_token
-    if (!idToken || sessionStorage.getItem("proxcloud.userInit") === auth.user?.profile?.sub) {
+    if (!auth.user?.id_token || sessionStorage.getItem("proxcloud.userInit") === initKey) {
       setInitDone(true)
       return
     }
     started.current = true
-    apiFetchEnvelope("/user", { method: "POST", form: { id_token: idToken } })
-      .then(() => sessionStorage.setItem("proxcloud.userInit", auth.user?.profile?.sub ?? ""))
+    // A marker only: the API takes everything from the access token it already checked.
+    apiFetchEnvelope("/user", { method: "POST", form: { init: "1" } })
+      .then(() => sessionStorage.setItem("proxcloud.userInit", initKey ?? ""))
       .catch((e) => console.warn("user init failed", e))
       .finally(() => setInitDone(true))
-  }, [auth.isAuthenticated, auth.user])
+  }, [auth.isAuthenticated, auth.user, initKey])
 
   if (refusal) {
     return (

@@ -133,6 +133,24 @@ func (h *Handler) kamajiDelete(ctx context.Context, es *externalservice.External
 	return h.cloud.DeleteAndArchive(ctx, cr, time.Now().UTC())
 }
 
+// kamajiPruneMachineDeployments runs after the values patch of SET_NODE_GROUPS and of UPGRADE: the MachineDeployments
+// the new values no longer render are deleted here, because nothing else deletes them (kamaji.PruneMachineDeployments).
+// It never fails the action: the values are changed already, and the next node group change or upgrade of the cluster
+// deletes what this one could not. A management cluster whose ClusterRole is older than this delete answers 403.
+// The object of a group the values still hold is left until the group's workers on its other nodes are ready; the
+// services sync and a read of the project's clusters delete it then (kamaji.ClusterSyncProvider.List).
+func kamajiPruneMachineDeployments(ctx context.Context, ks *kamaji.Service, projectID, clusterID string) {
+	gone, err := ks.PruneMachineDeployments(context.WithoutCancel(ctx), projectID, clusterID)
+	if err != nil {
+		slog.Warn("kamaji: a MachineDeployment the cluster's values no longer render was not deleted, its workers stay until the next node group change or upgrade of the cluster; on a 403 apply deploy/mgmt-cluster/rbac.yaml again or move the managed-services platform to proxcloud-platform chart 0.1.4 or later",
+			"cluster", clusterID, "deleted", gone, "err", err)
+		return
+	}
+	if len(gone) > 0 {
+		slog.Info("kamaji: deleted the MachineDeployments the cluster's values no longer render", "cluster", clusterID, "deleted", gone)
+	}
+}
+
 // kamajiAction serves the per-cluster actions; reports whether it handled the request
 // (bucketSettingsAction precedent). Actions:
 //   - GET_KUBECONFIG          → {result:{kubeconfig}} — fetched on demand, never stored (plan D5)
@@ -192,6 +210,7 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.fail(w, err)
 			return true
 		}
+		kamajiPruneMachineDeployments(r.Context(), ks, proj.ID, cr.ExternalID)
 		httpx.OK(w, map[string]any{"result": "UPGRADING"})
 		return true
 
@@ -211,12 +230,14 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.fail(w, err)
 			return true
 		}
-		if err := h.KamajiCheckNodeGroups(r.Context(), proj, compute, d, cr, groups); err != nil {
+		if err := h.KamajiCheckNodeGroups(r.Context(), proj, compute, d, ks, cr, groups); err != nil {
 			h.fail(w, err)
 			return true
 		}
-		// GPU gate on the DELTA vs the cluster's current groups (their workers are already in
-		// the usage count once synced as servers).
+		// GPU gate on the DELTA vs the cluster's current groups. It asks for nothing today: KamajiCheckNodeGroups has
+		// just refused every GPU flavor (kamajiHydrateGroups).
+		// ponytail: the baseline is the row's replicas, which kamajiEnforceQuota no longer trusts alone. Take it from the
+		// worker rows as there when a node group can hold a GPU flavor.
 		if err := h.enforceGPUQuotaForNodeGroups(r.Context(), proj, es.ID, groups, nodeGroupsFromCache(cr)); err != nil {
 			h.fail(w, err)
 			return true
@@ -235,6 +256,7 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.fail(w, err)
 			return true
 		}
+		kamajiPruneMachineDeployments(r.Context(), ks, proj.ID, cr.ExternalID)
 		httpx.OK(w, map[string]any{"result": "UPDATING"})
 		return true
 
@@ -457,11 +479,25 @@ func digAnyStr(m map[string]any, keys ...string) string {
 }
 
 // nodeGroupsFromCache rebuilds the cluster's current node groups off the sync cache — the
-// baseline the GPU-quota delta subtracts. It deliberately reports each group at its LIVE
-// replica count when the sync has one (falling back to the declared count / autoscale min):
+// baseline the GPU-quota delta subtracts. It deliberately reports each group at the replica
+// count the sync last saw when it has one (falling back to the declared count / autoscale min).
+// That count is the Machines that existed then, up to 15 minutes ago, not the workers the usage
+// counts now, so kamajiEnforceQuota does not trust it alone:
 // gpuUsage counts actual worker VMs, so subtracting an autoscale group at max would credit
 // headroom the project never held and let an edit slip past the limit.
 func nodeGroupsFromCache(cr *cloud.CloudResource) []kamaji.NodeGroup {
+	return nodeGroupsOnRow(cr, true)
+}
+
+// nodeGroupsWanted is nodeGroupsFromCache with each group at the count its values hold, where the row has one: the
+// workers the group keeps. Its replicas are more than that for a time: the one more of a rolling replacement, the old
+// workers next to the new ones of a group that moves to another Proxmox node, the workers of a scale-down that are
+// not gone yet. kamajiEnforceQuota gives those no room.
+func nodeGroupsWanted(cr *cloud.CloudResource) []kamaji.NodeGroup {
+	return nodeGroupsOnRow(cr, false)
+}
+
+func nodeGroupsOnRow(cr *cloud.CloudResource, live bool) []kamaji.NodeGroup {
 	cl, _ := cr.Data["cluster"].(map[string]any)
 	raw, _ := cl["node_groups"].([]any)
 	out := make([]kamaji.NodeGroup, 0, len(raw))
@@ -473,7 +509,7 @@ func nodeGroupsFromCache(cr *cloud.CloudResource) []kamaji.NodeGroup {
 		ng := kamaji.NodeGroup{Name: strAny(g["name"]), FlavorID: strAny(g["flavor_id"]), RootVolumeGiB: intAny(g["root_volume_gib"])}
 		autoscale, _ := g["autoscale"].(bool)
 		switch {
-		case g["replicas"] != nil:
+		case g["replicas"] != nil && (live || autoscale || g["count"] == nil):
 			ng.Count = intAny(g["replicas"])
 		case autoscale:
 			ng.Count = intAny(g["min"])
@@ -514,11 +550,15 @@ func (h *Handler) refreshKamajiClusters(ctx context.Context, p *Project) {
 //	{name, version, ha, oidc:{issuerUrl,clientId,...}, allowedCidrs:[...],
 //	 nodeGroups:[{name, flavorId, count|min/max+autoscale, labels, taints}]}
 func kamajiSpecFromData(projectID string, d map[string]any) (kamaji.ClusterSpec, error) {
+	name, nerr := displayName(d["name"], "cluster")
 	spec := kamaji.ClusterSpec{
 		ID:          newClusterID(),
 		ProjectID:   projectID,
-		DisplayName: strAny(d["name"]),
+		DisplayName: name,
 		Version:     strAny(d["version"]),
+	}
+	if nerr != nil {
+		return spec, nerr
 	}
 	if spec.DisplayName == "" {
 		return spec, fmt.Errorf("name is required")

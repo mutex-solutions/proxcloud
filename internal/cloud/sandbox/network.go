@@ -1,9 +1,12 @@
 package sandbox
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -11,7 +14,10 @@ import (
 //
 //	allowOut   CIDRs, bare IPs or domains ("example.com", "*.example.com") always reachable
 //	denyOut    CIDRs or bare IPs blocked; "0.0.0.0/0" switches the sandbox to allow-list mode
-//	dnsServers resolvers reachable in allow-list mode when allowOut has a domain (default 8.8.8.8)
+//	dnsServers resolvers reachable on port 53 in allow-list mode when allowOut has a domain (default 8.8.8.8)
+//
+// allowInternet is the native API's switch (the console, the MCP tool): false is the allow-list mode, the same as
+// "0.0.0.0/0" in denyOut. It is never stored: stored() folds it into denyOut, the one form every reader sees.
 //
 // Private, CGNAT and link-local ranges stay unreachable whatever this says: the cluster-wide
 // policy denies them with an egressDeny, which no per-sandbox allow can override.
@@ -19,6 +25,102 @@ type Network struct {
 	AllowOut   []string  `json:"allowOut,omitempty"`
 	DenyOut    []string  `json:"denyOut,omitempty"`
 	DNSServers *[]string `json:"dnsServers,omitempty"`
+
+	AllowInternet *bool `json:"allowInternet,omitempty"`
+}
+
+// NetworkFromData decodes the `network` block of a native create or of SET_NETWORK. Absent or null is no policy
+// (open internet). A field it does not know is an error, never ignored: a misspelt "allowInternet" would otherwise
+// start a sandbox with the open internet behind a request that asked for none. A rule the policy cannot carry is an
+// error too (inexpressible), so the row never shows a rule that is not in force.
+func NetworkFromData(v any) (*Network, error) {
+	if v == nil {
+		return nil, nil
+	}
+	if _, ok := v.(map[string]any); !ok {
+		return nil, fmt.Errorf("network must be an object: {allowInternet, allowOut, denyOut}")
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	n := &Network{}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(n); err != nil {
+		return nil, fmt.Errorf("network: %s (fields: allowInternet, allowOut, denyOut, dnsServers)", strings.TrimPrefix(err.Error(), "json: "))
+	}
+	if err := n.inexpressible(); err != nil {
+		return nil, err
+	}
+	return n, nil
+}
+
+// inexpressible names a rule that BuildEgressPolicy would store and not render. The native path refuses it. The
+// SDK path does not ask: it keeps E2B's reading, and parse must go on accepting what a sandbox already stores, or
+// its resume would fail. A malformed policy is not this function's business (Validate reports it).
+//
+//   - a deny beside the allow-list mode: everything outside allowOut is dropped already, and an allowOut that
+//     contains the deny wins over it, so the deny would be shown and never in force;
+//   - a domain in allowOut beside a deny list on the open internet: a deny has exceptions by address only, so the
+//     name would be shown as allowed and dropped whenever it resolves into a denied range.
+func (n *Network) inexpressible() error {
+	p, err := n.parse()
+	switch {
+	case err != nil:
+		return nil
+	case p.allowList && len(p.denyCIDRs) > 0:
+		return fmt.Errorf("network: denyOut takes no entry while allowInternet is false: everything outside allowOut is blocked already")
+	case !p.allowList && len(p.allowDomains) > 0 && len(p.denyCIDRs) > 0:
+		return fmt.Errorf("network: a domain in allowOut cannot be an exception to denyOut; name its addresses, or set allowInternet false")
+	}
+	return nil
+}
+
+// folded is the stored form: allowInternet false becomes "0.0.0.0/0" in denyOut, as the SDK path writes it.
+func (n *Network) folded() *Network {
+	if n == nil || n.AllowInternet == nil {
+		return n
+	}
+	out := *n
+	out.AllowInternet = nil
+	if !*n.AllowInternet && !slices.Contains(n.DenyOut, allTraffic) {
+		out.DenyOut = append(slices.Clone(n.DenyOut), allTraffic)
+	}
+	return &out
+}
+
+// stored is the text of the sandbox's network annotation.
+func (n *Network) stored() string {
+	b, _ := json.Marshal(n.folded())
+	return string(b)
+}
+
+// View is the native API's read of a stored policy: allowInternet false in allow-list mode, and denyOut without the
+// "0.0.0.0/0" that stands for it. A native create or SET_NETWORK takes it back unchanged, unless an SDK caller
+// stored a rule the native path refuses (inexpressible).
+func (n *Network) View() map[string]any {
+	n = n.folded()
+	allow, deny, open := []any{}, []any{}, true
+	for _, s := range n.AllowOut {
+		allow = append(allow, s)
+	}
+	for _, s := range n.DenyOut {
+		if pr, err := parsePrefix(strings.TrimSpace(s)); err == nil && pr.Bits() == 0 {
+			open = false
+			continue
+		}
+		deny = append(deny, s)
+	}
+	v := map[string]any{"allowInternet": open, "allowOut": allow, "denyOut": deny}
+	if n.DNSServers != nil {
+		dns := []any{}
+		for _, s := range *n.DNSServers {
+			dns = append(dns, s)
+		}
+		v["dnsServers"] = dns
+	}
+	return v
 }
 
 const (
@@ -62,6 +164,9 @@ func (n *Network) parse() (parsedNetwork, error) {
 	if n == nil {
 		return p, nil
 	}
+	// The cap counts the stored form, so a policy that was accepted is read back whole on a resume.
+	open := n.AllowInternet != nil && *n.AllowInternet
+	n = n.folded()
 	if len(n.AllowOut)+len(n.DenyOut) > maxNetworkRules {
 		return p, fmt.Errorf("network: at most %d allowOut + denyOut rules", maxNetworkRules)
 	}
@@ -82,6 +187,9 @@ func (n *Network) parse() (parsedNetwork, error) {
 			return p, fmt.Errorf("network.denyOut: %w (domains are not supported for deny rules)", err)
 		}
 		if pr.Bits() == 0 {
+			if open {
+				return p, fmt.Errorf("network: allowInternet is true and denyOut holds %s; choose one", allTraffic)
+			}
 			p.allowList = true
 			continue
 		}
@@ -116,11 +224,19 @@ func (n *Network) AllowsInternet() bool {
 	return err != nil || !p.allowList || len(p.allowCIDRs)+len(p.allowDomains) > 0
 }
 
-// BuildEgressPolicy renders the per-sandbox CiliumNetworkPolicy. Every sandbox has one: the
-// cluster-wide policy only grants DNS and denies private ranges, so a sandbox whose policy is
-// missing has no internet at all (fail closed). ownerUID ties the policy to the Sandbox CR so
-// Kubernetes garbage-collects it with the sandbox.
-func BuildEgressPolicy(ns, id, ownerUID string, n *Network) (map[string]any, error) {
+// PolicyOwner is the object an egress policy is garbage-collected with: a sandbox's CR, or a function's Deployment.
+// It has the policy's id as its name. An empty UID is no owner (the object is not made yet).
+type PolicyOwner struct{ APIVersion, Kind, UID string }
+
+// SandboxOwner is the Sandbox CR with uid as the owner of its policy.
+func SandboxOwner(uid string) PolicyOwner {
+	return PolicyOwner{APIVersion: CRGroup + "/" + CRVersion, Kind: "Sandbox", UID: uid}
+}
+
+// BuildEgressPolicy renders the CiliumNetworkPolicy <id>-egress of a sandbox or a function: it selects the pods
+// labelled label=id and is owned by owner. Every sandbox has one: the cluster-wide policy only grants DNS and denies
+// private ranges, so a sandbox whose policy is missing has no internet at all (fail closed).
+func BuildEgressPolicy(ns, id, label string, owner PolicyOwner, n *Network) (map[string]any, error) {
 	p, err := n.parse()
 	if err != nil {
 		return nil, err
@@ -156,7 +272,15 @@ func BuildEgressPolicy(ns, id, ownerUID string, n *Network) (map[string]any, err
 				for _, a := range p.dnsServers {
 					dns = append(dns, netip.PrefixFrom(a, 32))
 				}
-				egress = append(egress, map[string]any{"toCIDRSet": cidrSet(dns, nil)})
+				// Port 53 alone: the resolvers are there for lookups. Without the ports an allow list that names
+				// one domain would also open 8.8.8.8:443.
+				egress = append(egress, map[string]any{
+					"toCIDRSet": cidrSet(dns, nil),
+					"toPorts": []any{map[string]any{"ports": []any{
+						map[string]any{"port": "53", "protocol": "UDP"},
+						map[string]any{"port": "53", "protocol": "TCP"},
+					}}},
+				})
 			}
 		}
 	} else {
@@ -174,7 +298,7 @@ func BuildEgressPolicy(ns, id, ownerUID string, n *Network) (map[string]any, err
 		}
 	}
 	spec := map[string]any{
-		"endpointSelector": map[string]any{"matchLabels": map[string]any{LabelSandboxID: id}},
+		"endpointSelector": map[string]any{"matchLabels": map[string]any{label: id}},
 		"egress":           egress,
 	}
 	if len(deny) > 0 {
@@ -183,11 +307,11 @@ func BuildEgressPolicy(ns, id, ownerUID string, n *Network) (map[string]any, err
 	meta := map[string]any{
 		"name":      id + "-egress",
 		"namespace": ns,
-		"labels":    map[string]any{LabelManagedBy: ManagedByValue, LabelSandboxID: id},
+		"labels":    map[string]any{LabelManagedBy: ManagedByValue, label: id},
 	}
-	if ownerUID != "" {
+	if owner.UID != "" {
 		meta["ownerReferences"] = []any{map[string]any{
-			"apiVersion": CRGroup + "/" + CRVersion, "kind": "Sandbox", "name": id, "uid": ownerUID,
+			"apiVersion": owner.APIVersion, "kind": owner.Kind, "name": id, "uid": owner.UID,
 			"blockOwnerDeletion": false,
 		}}
 	}

@@ -8,9 +8,13 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
+	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
 )
 
 func TestDbaasSpecFromData(t *testing.T) {
@@ -67,6 +71,88 @@ func TestDbaasSpecFromData(t *testing.T) {
 	d["beta"] = true
 	if spec, err := dbaasSpecFromData("p1", d); err != nil || !spec.BetaAck {
 		t.Error("bool beta must decode")
+	}
+}
+
+// TestDisplayNameBounded: the name of a database and of a cluster is a label, trimmed, at most 64 characters and
+// without control characters, as a volume's (#661, #667).
+func TestDisplayNameBounded(t *testing.T) {
+	db := func(name string) (string, error) {
+		spec, err := dbaasSpecFromData("p1", map[string]any{"name": name, "engine": "postgresql", "version": "17",
+			"replicas": float64(1), "cpu": float64(1), "memoryGiB": float64(1), "storageGiB": float64(1)})
+		return spec.DisplayName, err
+	}
+	cluster := func(name string) (string, error) {
+		spec, err := kamajiSpecFromData("p1", map[string]any{"name": name, "version": "1.35.4",
+			"nodeGroups": []any{map[string]any{"name": "w", "flavorId": "f", "count": 1}}})
+		return spec.DisplayName, err
+	}
+	for kind, create := range map[string]func(string) (string, error){"database": db, "cluster": cluster} {
+		bound := "The " + kind + " name must be at most 64 characters, without control characters"
+		for bad, want := range map[string]string{"  ": "name is required", strings.Repeat("x", 65): bound, "a\nb": bound} {
+			if _, err := create(bad); err == nil || err.Error() != want {
+				t.Errorf("%s: name %q = %v; want %q", kind, bad, err, want)
+			}
+		}
+		for in, want := range map[string]string{"MCP-Test-DB Bad Name": "MCP-Test-DB Bad Name", " orders ": "orders", strings.Repeat("é", 64): strings.Repeat("é", 64)} {
+			if got, err := create(in); err != nil || got != want {
+				t.Errorf("%s: name %q = %q, %v; want %q", kind, in, got, err, want)
+			}
+		}
+	}
+}
+
+// A provider without a backup object store has no backups: the list is empty, and taking one is still refused.
+func TestDbaasListBackupsWithoutStore(t *testing.T) {
+	h, a, p, es, cr := readInvariantFixture(dbaas.EnginePostgreSQL, 1, false)
+	w := callReadInvariantAction(t, h, p, es, cr, "LIST_BACKUPS", map[string]any{})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"result":[]`) {
+		t.Fatalf("LIST_BACKUPS: %d %s, want 200 with an empty list", w.Code, w.Body.String())
+	}
+	w = callReadInvariantAction(t, h, p, es, cr, "CREATE_BACKUP", map[string]any{})
+	if w.Code != http.StatusBadRequest || a.applies != 0 {
+		t.Fatalf("CREATE_BACKUP: %d %s, want 400 and nothing applied", w.Code, w.Body.String())
+	}
+}
+
+// SET_PARAMETERS takes a JSON number for an int, float or duration setting, and refuses a
+// request without a set: an absent key cleared every setting.
+func TestDbaasSetParametersData(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		data   map[string]any
+		stored map[string]any // nil: 400 and nothing applied
+	}{
+		{"no parameters key", map[string]any{}, nil},
+		{"null set", map[string]any{"parameters": nil}, nil},
+		{"a list", map[string]any{"parameters": []any{}}, nil},
+		{"empty set clears", map[string]any{"parameters": map[string]any{}}, map[string]any{}},
+		{"strings", map[string]any{"parameters": map[string]any{"max_connections": "200", "shared_buffers": "1GB"}}, map[string]any{"max_connections": "200", "shared_buffers": "1GB"}},
+		{"float as number", map[string]any{"parameters": map[string]any{"random_page_cost": 1.1}}, map[string]any{"random_page_cost": "1.1"}},
+		{"int as number", map[string]any{"parameters": map[string]any{"max_connections": float64(200)}}, map[string]any{"max_connections": "200"}},
+		{"duration as number", map[string]any{"parameters": map[string]any{"log_min_duration_statement": float64(-1)}}, map[string]any{"log_min_duration_statement": "-1"}},
+		{"fraction for an int", map[string]any{"parameters": map[string]any{"max_connections": 200.5}}, nil},
+		{"number for a size", map[string]any{"parameters": map[string]any{"shared_buffers": float64(17000000)}}, nil},
+		{"number not tunable", map[string]any{"parameters": map[string]any{"wal_level": float64(1)}}, nil},
+		{"boolean", map[string]any{"parameters": map[string]any{"max_connections": true}}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, a, p, es, cr := readInvariantFixture(dbaas.EnginePostgreSQL, 1, false)
+			w := callReadInvariantAction(t, h, p, es, cr, "SET_PARAMETERS", c.data)
+			if c.stored == nil {
+				if w.Code != http.StatusBadRequest || a.applies != 0 {
+					t.Fatalf("%d %s, want 400 and nothing applied", w.Code, w.Body.String())
+				}
+				return
+			}
+			if w.Code != http.StatusOK || a.applies != 1 {
+				t.Fatalf("%d %s, want 200 and one apply", w.Code, w.Body.String())
+			}
+			got := readInvariantValues(a.app)[dbaas.EnginePostgreSQL].(map[string]any)["parameters"]
+			if !reflect.DeepEqual(got, c.stored) {
+				t.Fatalf("stored %v, want %v", got, c.stored)
+			}
+		})
 	}
 }
 

@@ -43,9 +43,15 @@ import (
 // to: anything else is a 400 (errNotAttached), decided before any provider is touched. Falling back
 // to the default would run the call on another provider (#215: a BUCKET create for an S3 store the
 // project was never attached to went to Proxmox). Only when the request names no service does it
-// default: a Proxmox service, else the project's first attached one. ("", nil) = the project has
-// no cloud service (the callers' no-service guard).
+// default: a Proxmox service, else the project's first attached one. A `serviceId` parameter that
+// is there and empty is a 400 too. ("", nil) = the project has no cloud service (the callers'
+// no-service guard).
 func (h *Handler) resolveServiceID(r *http.Request, p *Project) (string, error) {
+	// `?serviceId=` with no value is a choice that went missing on the caller's side, not a request for the default:
+	// defaulting would run the call on Proxmox and answer for a provider the caller never meant.
+	if q := r.URL.Query(); q.Has("serviceId") && q.Get("serviceId") == "" {
+		return "", httpx.BadRequest("serviceId must not be empty")
+	}
 	explicit := ""
 	for _, id := range []string{r.Header.Get("x-service-id"), r.URL.Query().Get("serviceId")} {
 		if id == "" {
@@ -213,6 +219,7 @@ func (h *Handler) cloudResourceList(w http.ResponseWriter, r *http.Request) {
 			h.fail(w, err)
 			return
 		}
+		h.stampServerEgress(r.Context(), proj.ID, stampRows(out))
 		httpx.CursorList(w, out, pg.Limit, next, prev)
 		return
 	}
@@ -228,6 +235,7 @@ func (h *Handler) cloudResourceList(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, cr)
 	}
+	h.stampServerEgress(r.Context(), proj.ID, stampRows(out))
 	httpx.List(w, out)
 }
 
@@ -307,11 +315,24 @@ func (h *Handler) cloudGet(w http.ResponseWriter, r *http.Request) {
 			if cc, ok := h.tryTenantClient(r.Context(), proj, cr.ServiceID); ok {
 				h.refreshBucketCache(r.Context(), cc, cr)
 			}
+		case es.IsKamaji() && cr.Type == cloud.TypeKubernetesCluster:
+			// The list's read-through: without it the row is as old as the last services sync, and a node group
+			// change shows up to 15 minutes late.
+			h.refreshKamajiClusters(r.Context(), proj)
+			if fresh, ferr := h.cloud.FindByID(r.Context(), cr.ID); ferr == nil {
+				// No row: the refresh found the cluster gone and archived it. A failed re-read keeps the cached row.
+				if fresh == nil {
+					h.fail(w, httpx.NotFound("Resource not found"))
+					return
+				}
+				cr = fresh
+			}
 		}
 	}
 	// Attach the monthly price (the FE server-detail Pricing tab reads model.vps.pricePlan). Set
 	// AFTER the refresh/persist so the computed preview isn't written to the cache.
 	h.attachPricePlan(r.Context(), proj, cr)
+	h.stampServerEgress(r.Context(), proj.ID, []*cloud.CloudResource{cr})
 	httpx.OK(w, *cr)
 }
 
@@ -623,6 +644,20 @@ func detachedDelete(r *http.Request) (*http.Request, context.CancelFunc) {
 	return r.WithContext(ctx), cancel
 }
 
+// deleteType reads the optional ?type= of a cloud delete: the type the caller means to delete, "" when it names
+// none. The typed MCP delete tools send it, so that a wrong id of another type is refused (409) instead of destroying
+// that resource. A value that is not the name of a type is a 400, not a type that matches no row.
+func deleteType(q url.Values) (string, *httpx.HTTPError) {
+	if !q.Has("type") {
+		return "", nil
+	}
+	t := q.Get("type")
+	if !cloudTypeName.MatchString(t) {
+		return "", httpx.BadRequest("type must be a resource type in capitals, such as SERVER")
+	}
+	return t, nil
+}
+
 func (h *Handler) cloudDelete(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.principal(w, r)
 	if !ok {
@@ -641,6 +676,11 @@ func (h *Handler) cloudDelete(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, httpx.BadRequest("Project has no cloud service"))
 		return
 	}
+	wantType, herr := deleteType(r.URL.Query())
+	if herr != nil {
+		h.fail(w, herr)
+		return
+	}
 	// The FE passes the cloudResource CACHE id. §7: require an OWNED cache row and delete by ITS
 	// externalId — never fall back to the raw param, or a caller could delete another project's
 	// resource (WriteService.Delete resolves by {serviceId, externalId} with no project filter).
@@ -653,6 +693,10 @@ func (h *Handler) cloudDelete(w http.ResponseWriter, r *http.Request) {
 		cr, owned = h.ownedKeypair(r.Context(), resourceID, u)
 	}
 	if owned {
+		if wantType != "" && wantType != cr.Type {
+			h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "This resource is a "+cr.Type+", not a "+wantType+". Nothing was deleted"))
+			return
+		}
 		// A delete is not the client's to abandon half way: the backend destroys the resource whatever happens to
 		// the connection, and a row that is not archived after it goes on being billed for a VM that is gone. So
 		// the whole delete, the archive of the row included, runs on its own clock.
@@ -933,7 +977,7 @@ func (h *Handler) cloudAction(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// sandbox actions (EXEC, GET_LOGS, SET_TIMEOUT, REFRESH), against the sandbox's own service.
+	// sandbox actions (EXEC, GET_LOGS, SET_TIMEOUT, SET_NETWORK, REFRESH), against the sandbox's own service.
 	if cr.Type == cloud.TypeSandbox {
 		if es, err := h.esSvc.Get(r.Context(), svcID); err == nil && es != nil {
 			if audited(func(w http.ResponseWriter) bool { return h.sandboxAction(w, r, proj, es, cr, req.Action, req.Data) }) {

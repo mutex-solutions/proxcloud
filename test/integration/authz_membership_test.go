@@ -22,6 +22,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
+	"github.com/mutex-solutions/proxcloud/internal/platform/projectinvite"
 	"github.com/mutex-solutions/proxcloud/internal/platform/promotion"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
@@ -41,6 +42,7 @@ type authzFixture struct {
 	projSvc    *project.Service
 	projPolicy *project.Policy
 	billing    *billing.Repo
+	invites    *projectinvite.Handler
 	router     chi.Router
 }
 
@@ -65,10 +67,16 @@ func newAuthzFixture(t *testing.T) *authzFixture {
 	roleH := org.NewRoleHandler(org.NewRoleService(f.orgs), f.orgSvc, f.orgPolicy, users, as)
 	projH := project.NewHandler(f.projSvc, f.projPolicy, f.orgSvc, users, as, f.billing, cloud.NewRepo(db),
 		externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key")), nil, nil, "r1")
+	inviteRepo := projectinvite.NewRepo(db)
+	if err := inviteRepo.EnsureIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.invites = projectinvite.NewHandler(inviteRepo, users, f.projSvc, f.orgs, as, nil, "https://console.example.invalid")
 	f.router = chi.NewRouter()
 	orgH.Routes(f.router)
 	roleH.Routes(f.router)
 	projH.Routes(f.router)
+	f.invites.Routes(f.router)
 	return f
 }
 
@@ -102,8 +110,14 @@ func (f *authzFixture) org(name string, members map[string]string) string {
 
 func (f *authzFixture) do(sub, method, path, body string) (int, string) {
 	f.t.Helper()
+	return f.doRC(&httpx.RequestContext{Sub: sub}, method, path, body)
+}
+
+// doRC is do with the whole request context: how the caller signed in.
+func (f *authzFixture) doRC(rc *httpx.RequestContext, method, path, body string) (int, string) {
+	f.t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: sub}))
+	req = req.WithContext(httpx.WithRC(req.Context(), rc))
 	w := httptest.NewRecorder()
 	f.router.ServeHTTP(w, req)
 	return w.Code, w.Body.String()
@@ -248,13 +262,13 @@ func TestRemovedOrDemotedMemberLosesTheProjects(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		f.want("owner", http.MethodPost, "/organizations/"+o+"/member", `{"email":"back@example.invalid","role":"MEMBER","projectIds":[]}`, 200)
+		f.join("owner", o, "back", `{"email":"back@example.invalid","role":"MEMBER","projectIds":[]}`)
 		if f.project(old.ID).IsMember("back") {
 			t.Fatal("a member who was added again got an old project OWNER membership back")
 		}
 		// Asked for, the projects are given, as a member.
 		f.want("owner", http.MethodDelete, "/organizations/"+o+"/member/back", "", 200)
-		f.want("owner", http.MethodPost, "/organizations/"+o+"/member", fmt.Sprintf(`{"email":"back@example.invalid","role":"MEMBER","projectIds":[%q]}`, old.ID), 200)
+		f.join("owner", o, "back", fmt.Sprintf(`{"email":"back@example.invalid","role":"MEMBER","projectIds":[%q]}`, old.ID))
 		if got := projectRole(f.project(old.ID), "back"); got != project.RoleMember {
 			t.Fatalf("project role after being added again: %q", got)
 		}
@@ -303,14 +317,14 @@ func TestOnlyAnOwnerGrantsOrTakesTheOwnerRole(t *testing.T) {
 	t.Run("what an admin could do before still works", func(t *testing.T) {
 		f.want("admin", http.MethodPut, member+"/mia/role", `{"role":"ADMIN"}`, 200)
 		f.want("admin", http.MethodPut, member+"/mia/role", `{"role":"MEMBER"}`, 200)
-		f.want("admin", http.MethodPost, member, `{"email":"newbie@example.invalid","role":"ADMIN","projectIds":[]}`, 200)
+		f.join("admin", o, "newbie", `{"email":"newbie@example.invalid","role":"ADMIN","projectIds":[]}`)
 		f.want("admin", http.MethodDelete, member+"/newbie", "", 200)
 		f.want("admin", http.MethodDelete, member+"/ned", "", 200)
 		f.want("admin", http.MethodPut, member+"/nobody/role", `{"role":"MEMBER"}`, 404)
 	})
 
 	t.Run("an owner hands the role on", func(t *testing.T) {
-		f.want("owner", http.MethodPost, member, `{"email":"second@example.invalid","role":"OWNER","projectIds":[]}`, 200)
+		f.join("owner", o, "second", `{"email":"second@example.invalid","role":"OWNER","projectIds":[]}`)
 		f.want("second", http.MethodPut, member+"/owner/role", `{"role":"ADMIN"}`, 200) // two owners: one may step down
 		f.want("owner", http.MethodDelete, member+"/second", "", 403)                   // and is then an admin like any other
 		f.want("second", http.MethodDelete, member+"/second", "", 400)                  // the last owner again

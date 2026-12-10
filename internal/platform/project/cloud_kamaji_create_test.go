@@ -120,6 +120,11 @@ func TestNodeGroupsFromCache(t *testing.T) {
 	if len(got) != 2 || got[0].Name != "big" || got[0].Count != 3 || got[0].RootVolumeGiB != 100 || got[1].Count != 2 || got[1].RootVolumeGiB != 0 {
 		t.Fatalf("%+v", got)
 	}
+	// What the groups keep is the count of their values, not the Machines that exist: a group holds more of those
+	// while it replaces its workers.
+	if kept := nodeGroupsWanted(cr); len(kept) != 2 || kept[0].Count != 9 || kept[0].RootVolumeGiB != 100 || kept[1].Count != 2 {
+		t.Fatalf("%+v", kept)
+	}
 	flavor := func(string) (*pveflavor.Flavor, error) {
 		return &pveflavor.Flavor{VCPUs: 2, RAMMb: 2048, DiskGb: 20}, nil
 	}

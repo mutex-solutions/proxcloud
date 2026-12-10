@@ -700,19 +700,116 @@ On the project cloud routes (`/api/v1/project/{id}/...`), for a project attached
 
 | Call | What |
 |---|---|
-| `POST /cloud` `{type: SANDBOX, data: {template, name?, cpu?, memoryGiB?, timeoutSeconds?, gpu?, env?, metadata?, network?}}` | Create. A create that names no service goes to the project's first enabled sandbox provider. 200 with the row; the sandbox is `PENDING` until its pod is Ready |
+| `POST /cloud` `{type: SANDBOX, data: {template, name?, cpu?, memoryGiB?, timeoutSeconds?, gpu?, env?, metadata?, network?, allowPublicTraffic?}}` | Create. A create that names no service goes to the project's first enabled sandbox provider. The call waits until the sandbox is Ready and answers 200 with the row (`RUNNING`); one that does not become ready in time is a 503 (below). `cpu`, `memoryGiB` and `timeoutSeconds` left out take the template's size and the provider's default timeout; an explicit 0 is refused (400). `allowPublicTraffic` defaults to true: whoever knows the host name `<port>-<id>.<domain>` reaches the sandbox's ports (the id is 64 random bits); with `false` every application port asks for the traffic token of `GET_ACCESS` (section 4.1) |
 | `POST /resource?type=SANDBOX` | List, read through the cluster (a sandbox goes `RUNNING` in seconds and ends at its time limit) |
 | `DELETE /cloud/{id}` | Delete the Sandbox CR (its pod goes with it); the row ends now (`DELETED` with its end) and the next read archives it |
-| `POST /cloud/{id}/action` `EXEC {cmd \| command[], stdin?, timeoutSeconds?}` | Run one command and wait: `{stdout, stderr, exitCode, truncated}` |
-| `GET_LOGS {tailLines?}` | The newest lines of its output (default 200, at most 2000) |
+| `POST /cloud/{id}/action` `EXEC {cmd \| command[], stdin?, timeoutSeconds?}` | Run one command and wait: `{stdout, stderr, exitCode, truncated}`. At the timeout (default 60 s, at most 600) the call answers 504; on a sandbox runtime that has `sandbox-init -exec` the command and its process group are killed first; a process that left the group (`setsid`, `setpgid`, for example a command under `timeout` in a shell line) is not. `errors.details` holds what the command wrote until then (below) |
+| `GET_LOGS {tailLines?}` | The newest lines of its output (default 200; at most 2000, larger values are capped) |
 | `GET_ACCESS` | How to reach its ports (SB4): `{domain, host: "{port}-<id>.<domain>", trafficAccessToken?}`, read from the live sandbox; 409 when the provider publishes no ports (`config.sandbox.domain` unset) |
 | `SET_TIMEOUT {timeoutSeconds}` | The end moves to now plus that (keepalive or shorten), within the provider's maximum |
+| `SET_NETWORK {network: {allowInternet?, allowOut?, denyOut?}}` | Replaces the outbound rules of a running sandbox (below). `network` must be an object; `{}` is the open internet. 400 without it: a call that names no rules never opens anything |
 | `REFRESH` | The live state |
+
+**Outbound rules (`network`).** The create and `SET_NETWORK` take the same block, and the row carries it back as
+`data.network` (absent when no rules were set: the open internet). It is the engine of the E2B-compatible API
+([e2b-compat.md](e2b-compat.md)); for the same rules both creates render the same policy.
+
+| Field | Meaning |
+|---|---|
+| `allowInternet` | `false`: the sandbox reaches only `allowOut` (and the cluster DNS). Omitted or `true`: the open internet, minus `denyOut` |
+| `allowOut` | IPv4 addresses, CIDRs or domains (`example.com`, `*.example.com`). With `allowInternet: false`: the only destinations. On the open internet: an address or CIDR that lies inside a `denyOut` range stays reachable (a hole in that deny); any other entry changes nothing |
+| `denyOut` | IPv4 addresses or CIDRs that are blocked on the open internet. `0.0.0.0/0` is the SDK's spelling of `allowInternet: false`; the two together with `allowInternet: true` are refused |
+| `dnsServers` | Resolvers a sandbox with a domain in `allowOut` may ask directly, on port 53 (UDP and TCP) only. Default `8.8.8.8` |
+
+At most 64 `allowOut` and `denyOut` entries together, counting the one that `allowInternet: false` stands for. A field
+the block does not know is refused (400), on the create too: a misspelt `allowInternet` must not start a sandbox with
+the open internet. A rule the policy cannot carry is refused (400) and never stored, so the row shows only rules
+that are in force: a `denyOut` entry beside `allowInternet: false` (everything outside `allowOut` is blocked
+already, and an `allowOut` range that contains it would win), and a domain in `allowOut` beside a `denyOut` list on
+the open internet (a deny has exceptions by address only). The E2B-compatible API accepts both shapes as E2B does and
+enforces them the same way: there the deny has no effect, and the domain does not lift a deny. What the rules do
+not do:
+
+- A domain rule allows the **addresses** the name resolved to, not the name: another site on the same address is
+  reachable too. `*.example.com` matches one label (`a.example.com`), not `example.com` and not `a.b.example.com`.
+  Names are learned from lookups through the cluster DNS only.
+- The cluster DNS answers every name whatever the rules say, so neither an allow list nor "no internet" stops data
+  from leaving through DNS lookups.
+- IPv4 only. Private, CGNAT and link-local ranges stay unreachable whatever `allowOut` says (the guardrail).
+- `SET_NETWORK` changes the rules for new connections. Whether a connection that is already open is cut is not
+  promised either way.
+- A sandbox made before this change keeps the policy it was given (its resolvers on every port) until its rules
+  are set again, it is resumed from a pause (a resume writes the policy again from the stored rules), or it is
+  created anew.
+
+A DISABLED or deleting project cannot change rules (409): `SET_NETWORK` is not a read and lowers no usage.
 
 Errors: 409 for a DISABLED or deleting project, 403 for a SUSPENDED billing profile, 503 while the provider is
 `DISABLED` (what runs may finish: logs, delete), while a release gate does not hold or the cluster is unreachable, 429 over the project quota or the cluster ResourceQuota, 400 for a bad request,
 404 for a sandbox of another project (every action and delete needs a row the project owns, and the service checks
 the sandbox's project labels again).
+
+A create that does not become ready within the provider's startup budget (`config.sandbox.startup`: 120 s to find a
+node, 720 s to pull the image, 600 s to become ready, 900 s in all by default) answers 503 with the phase it stopped
+in and a fixed reason for it, for example `sandbox startup scheduling: waiting for a schedulable node; check size,
+GPU and pool capacity`. A start that cannot succeed (for example an image reference that is not valid, or a container
+that exits, also one that Kubernetes waits to start again: `CrashLoopBackOff`) gets the same 503 at once, without
+waiting for the budget. The reasons never carry a Kubernetes message and never point at the sandbox's logs: before it
+answers, the create deletes the sandbox and its row, and the 503 carries no id.
+
+The delete is tried up to three times (1 s, then 2 s apart, within 30 s). When none reaches the cluster, the sandbox
+stays in the list (`PENDING`) until it is deleted or ends, and it is billed like any other from the moment it becomes
+ready. Billing starts at Ready (section 3.2): a sandbox whose Ready the create did not store is not billed, also when
+it turns ready in the moment the create gives up, or when a check after Ready fails first (for example the runtime pin
+check of a template built in the project). One whose Ready the create stored before a later step failed (for example
+the read of its access on the SDK-compatible create) is billed one minute.
+
+A sandbox that is deleted while its create still waits answers 503 `sandbox startup control-plane: sandbox
+disappeared during startup`, on this route and on the SDK-compatible one.
+
+**`cpu` is a limit on CPU time, not a number of processors.** It is the CPU request and limit of the sandbox's
+container, and `node-setup` sets no CPU count for runsc (`runsc.toml` holds `platform` and `allow-suid` only), so what
+`nproc` shows in a sandbox is runsc's default and need not equal `cpu`: in the pinned release (`RUNSC_VERSION`
+20261116.0 in `node-setup.yaml`) that default (`cpu-num-from-quota`) is the limit rounded up, never fewer than 2 and
+never more than the node has, which makes 2 of `cpu: 1`. Read from runsc's source at that release (a sandbox created
+with `cpu: 1` showed 2 on a test site): check it again when the pin moves.
+
+**A command that reaches its timeout is killed, on a sandbox runtime that has `sandbox-init -exec`.** The exec API
+of Kubernetes ends a call without ending its process, so on such a runtime `EXEC` runs the command under
+`sandbox-init -exec <timeout>` (the helper every sandbox mounts at `/.proxcloud`): at the timeout it kills the
+command's process group, and the call answers 504 with `errors.details: {stdout, stderr, truncated}`. A process that
+left the group is not killed and goes on running: one started with `setsid`, one that called `setpgid`, and, with no
+intent of the caller, a command under `timeout` in a shell line (the `timeout` of GNU coreutils gives its command a
+process group of its own when the shell started it as a child). A process the command started in the background and
+that stayed in the group lives on only when the command itself ends in time. A command that itself exits 124 at the
+very limit reads as killed.
+
+Whether the runtime (`proxcloud-sandbox-runtime`, section 5.3) on the sandbox's node has the mode, the portal asks
+once per sandbox, before its first command, with `sandbox-init -ready -exec`: a question that carries nothing of the
+caller and that every runtime answers without side effects (an older one with its ready check or with "unknown
+arguments"). The answer is kept on the Sandbox (`proxcloud.io/exec-kill`). Where the runtime is older, the command
+runs as before this mode existed, once: the call answers 504 at the timeout without output and the command is not
+killed. A sandbox keeps its answer until it ends, so a node that gets the newer runtime kills for the sandboxes that
+start their first command after that. A question that gets no answer in 5 s is a 503 (nothing ran; retry); one that
+fails otherwise, or ends with an exit code that is no answer, is not kept: that command runs as on an older runtime
+and the next one asks again.
+
+A runtime put back to one without the mode under a running sandbox answers the wrapped command with "unknown
+arguments" and runs nothing. That `EXEC` is a 503 (retry), the kept answer is dropped, and the next one asks the
+runtime again and runs as on an older runtime. A command that itself writes that line and exits 2 gets the same 503
+once. A runtime from before 2026-11-08 has no such answer (it starts a second init for any mode it does not know):
+do not put one back under sandboxes that run.
+
+Where a node's runtime comes from: on a site the installer set up, `sandbox.runtime_image` of stage 55 (its default
+follows the release, so `make upgrade` to a release with the mode rolls it); on a managed platform, `images.runtime`
+of the sandbox chart, which node-setup copies to every sandbox node. Sandbox chart 0.2.3 and older pin the build of
+`d26edd2e` (2026-11-22), which lacks the mode and has the "unknown arguments" answer; 0.2.4 pins the build of
+`e039f984`, which has it. 0.2.4 is published (the tag `proxcloud-sandbox-v0.2.4` on `main`, 2026-12-10); no platform
+BOM pins it yet, and a BOM pull request after the forward merge of `release/v0.14` does. A platform gets the mode on
+its nodes from the apply of a BOM that pins 0.2.4: node-setup
+rolls one node at a time, and the kill starts with the sandboxes that run their first command after their node has
+the new runtime. Back to 0.2.3 is the rollback above (a 503 once per sandbox that had the mode), never to a runtime
+from before 2026-11-08.
 
 ### 3.2 Billing
 
@@ -1286,6 +1383,30 @@ digest-pinned in the same repository to the digest the prepull pods run, once ev
 pulled it, and records an audit event. The write lands only while the template still holds the image it read
 (`SetTemplateImage`), so an operator's edit in between wins. Rollback: revert the pin and upgrade again.
 
+**What the job needs on the cluster.** Two reads with the sandbox provider's kubeconfig, and no write: a list of the
+pods in `sandbox-system` (the prepull pods, by their `app` label: which digest each node has pulled) and a list of
+Nodes (a pod on a node that is not Ready does not count). Where the identity holds them:
+
+| The cluster | The identity | The pod list in `sandbox-system` |
+|---|---|---|
+| A site the installer set up | `proxcloud-system/proxcloud` (`deploy/sandbox-cluster/rbac.yaml`) | Part of its cluster-wide rules |
+| A platform, placement `separate` | `sandbox-system/proxcloud-sandbox` (sandbox chart, mode separate) | Part of its cluster-wide rules |
+| A platform, placement `shared` | `sandbox-system/proxcloud-sandbox` (sandbox chart, mode shared) | Role `proxcloud-sandbox-prepull` in `sandbox-system`, from chart 0.2.3 |
+
+With `shared` the identity reads pods only in the `sb-*` and `fn-*` namespaces it bound itself, so the chart gives it
+the one call in its own namespace: `list` on `pods`, in a Role of `sandbox-system`, and nothing else there (no `get`,
+no `watch`, no log, no exec, no write, no Secret). Kubernetes RBAC narrows a list neither by label nor by name, so the
+list is of every pod of that namespace (the prepull, node-setup, telemetry, sandbox-proxy); none of their specs holds
+a secret. The DaemonSet's status was weighed in place of the pods: it could be read by name, but it does not say which
+digest a node holds or which node a pod is on, so one node that is not Ready would stop every adoption, and the job
+would change on the sites where it works.
+
+Under sandbox chart 0.2.2 and older a platform with placement `shared` has no such Role: the cluster refuses the list
+(`403`), the job logs `sandbox image adoption: read prepull pods` at every run and no template moves, whatever
+`imageAdoption` says. That is every `shared` platform up to v0.14.2. The chart reaches a platform with the BOM that
+pins it; from the apply that installs 0.2.3 a provider with `imageAdoption` `on` moves its templates at the job's next
+run, within five minutes, with nothing for the operator to do.
+
 ### 6.4 Network
 
 The nodes reach the registry's address directly: it is on the services network (a MetalLB address), routed by the
@@ -1716,13 +1837,30 @@ SDK ──POST /e2b/sandboxes {templateID: mcp-gateway, mcp: {...}}──► por
   placeholders (`{apiKey}`, `{paths...}`) from the tenant's values, starts package servers as child processes and
   connects to remote ones (streamable HTTP or SSE, headers filled the same way), and offers every upstream tool as
   `<catalog name>-<tool>`. `/health` answers 503 while starting, 500 with the cause when a server failed, 200 once all
-  are up; `--config` waits up to 50 s for that (under the SDK's 60 s command limit). `github/<owner>/<repo>` keys clone
-  that repository and run its `run_cmd`, as on E2B.
+  are up; `--config` waits up to 50 s for that (under the SDK's 60 s command limit). A server that has not answered
+  `initialize` and `tools/list` 45 s after the start fails the start with its name, and the gateway stops it in the
+  background (since 0.15.0; before, the 45 s did not cover `initialize`, so a silent server kept `/health` at 503 and
+  `--config` ended at 50 s without naming it). `github/<owner>/<repo>` keys clone that repository and run its
+  `run_cmd`, as on E2B.
+- **Sessions**: a client's session that sees no request for an hour is closed (since 0.15.0; before, sessions stayed
+  for the sandbox's life); a request in progress holds it open. The client then gets 404 for that session id and
+  must start a new session, as the MCP specification says. An open listen stream (GET) alone does not count as a
+  request.
 - **The catalog** (`cmd/mcp-gateway/catalog.json`, regenerated by `gencatalog.py` from E2B's SDK spec and Docker's MCP
   catalog): 47 servers. Remote ones need nothing in the image; package ones (`fetch`, `time`, `git`, `filesystem`,
   `memory`, `sequentialthinking`, `duckduckgo`, `wikipedia`, `markitdown`, `desktopCommander`, `notion`, `brave`,
   `exa`, `firecrawl`, `tavily`, `mongodb`, `perplexityAsk`) are baked into the template, pinned. E2B servers that only
   exist as Docker images are not offered; an unknown name fails the create.
+- **Final URLs**: a remote server must be in the catalog at its final URL. Since 0.15.0 (MCP Go SDK 1.9.0) the
+  gateway follows a redirect only within the origin of the request (same scheme, host and port; http to https on the
+  same host is allowed) and only when it keeps the method; a redirect to another origin, or a 301/302/303 that turns
+  the POST into a GET, fails that server's start with `redirect not followed`. Before, the gateway followed every
+  redirect, with the request body (the server's key stayed on its own origin either way, `headerRT`). The SDK's
+  `MCPGODEBUG=followallredirects=1` would restore that until SDK 1.11; the gateway does not set it.
+  `TestRemoteServerThroughTheSDKTransport` covers both transports and both cases. Checked on 2026-12-10 without keys:
+  of the 30 remote servers only `mercadoLibre` answers with a redirect (301 to a documentation page on another host,
+  for `/` and `/mcp` alike), so it did not serve MCP before this change either. A change of the SDK reaches sandboxes
+  only with a rebuilt `mcp-gateway` template and its new pin in `deploy/templates/images.yaml`.
 - **The template** (`deploy/templates/mcp-gateway`, built by `build.sh` and the `sandbox-templates` workflow, which
   now also runs on changes under `cmd/mcp-gateway/`): the base template, the gateway binary, the npm servers under
   `/opt/mcp/npm` and the Python ones as uv tools under `/opt/mcp/bin`. The npm servers and all their dependencies are

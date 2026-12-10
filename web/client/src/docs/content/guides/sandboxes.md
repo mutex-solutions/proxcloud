@@ -2,13 +2,30 @@
 
 **Platform → Sandboxes** provides short-lived, isolated environments for running code. Your operator chooses the available templates, GPU models, runtime limits and network policy. If sandboxes are not enabled for the project, ask the operator to attach a sandbox location.
 
-A sandbox is not a persistent server: deleting it or reaching its time limit removes its files unless you separately saved them through an offered named filesystem snapshot/export. Managed pause/resume/fork and AutoPause/AutoResume are currently held before lifecycle effects; do not rely on them for persistence. Existing retained copies stay visible, but their original source can expire at its unchanged deadline.
+A sandbox is not a persistent server: deleting it or reaching its time limit removes its files unless you separately saved them through an offered named filesystem snapshot/export. Pause, resume, fork and AutoPause/AutoResume are not offered; do not rely on them for persistence.
 
 ## Start and use a sandbox
 
 Select **New sandbox**, choose an offered template, set runtime vCPU, memory and a time limit, and select **Start sandbox**. GPU templates retain their configured GPU; choose a CPU-only template for a CPU-only workload. The server checks current availability and project limits; an enabled control is not a reservation.
 
-On a running sandbox, **Run command** shows output and the exit code. **Logs** retrieves recent output. The row menu also offers timeout extension and deletion. These controls keep the location's existing E2B, GPU and egress restrictions; changing template build settings does not change those restrictions.
+### Outbound traffic
+
+**Outbound traffic** in the same dialog decides what the sandbox may reach:
+
+- **Open internet** (the default): everything public.
+- **Only the destinations I list**: one per line, an IPv4 address, a CIDR, or a domain (`example.com`, or `*.example.com` for one label below it). Up to 63 entries.
+- **No internet**: nothing outside.
+
+The list shows the choice in the **Outbound** column. On a running sandbox, **Outbound rules** in the row menu shows what is in force and replaces it. The replacement applies to new connections.
+
+Know the limits before you rely on these rules:
+
+- A domain entry opens the **addresses** its name resolved to, not the name. Another site served from the same address is reachable too.
+- Name lookups answer for every name in all three modes. The rules do not stop data from leaving through DNS.
+- IPv4 only. Private address ranges are never reachable, whatever the list says.
+- A deny list on the open internet (`denyOut`) is set through the API; the console shows it and keeps it while the mode stays **Open internet**.
+
+On a running sandbox, **Run command** shows output and the exit code. **Logs** retrieves recent output. The row menu also offers the outbound rules, timeout extension and deletion. These controls keep the location's existing E2B, GPU and egress restrictions; changing template build settings does not change those restrictions.
 
 ## Project templates
 
@@ -27,7 +44,7 @@ All template console operations use your signed-in session and require **project
 
 The operator's source policy is an exact origin/repository allow-list and can substitute the current project in approved repository names. It is not permission to import any image under a registry host or namespace. Anonymous access is not enabled by default; ask the operator which credential mode is allowed.
 
-Credentials exist only in the open form and the in-flight request. They are not saved in browser storage, React Query mutation variables, template records, notifications or logs. They are cleared on close, Cancel, success or project switch. Do not place secrets in image references or commands: commands and their output may be retained in history.
+Credentials exist only in the open form and the in-flight request. They are not saved in the browser, in template records, notifications or logs. They are cleared on close, Cancel, success or project switch. Do not place secrets in image references or commands: commands and their output may be retained in history.
 
 **Cancel** and the close button close the dialog; they do not stop an accepted import. If the response arrives later, the captured project's template list is refreshed even when you have closed the dialog or changed projects.
 

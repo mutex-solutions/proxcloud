@@ -15,6 +15,7 @@ type Repo struct {
 	members  *pgdoc.Store
 	projects *pgdoc.Store
 	roles    *pgdoc.Store
+	invites  *pgdoc.Store
 
 	tablesMu sync.Mutex
 	tablesOK bool
@@ -26,11 +27,12 @@ func NewRepo(db *pgdoc.DB) *Repo {
 		members:  db.C("organization_members"),
 		projects: db.C("project"),
 		roles:    db.C("roleDefinition"),
+		invites:  db.C("organizationInvite"),
 	}
 }
 
 func (r *Repo) EnsureIndexes(ctx context.Context) error {
-	for _, s := range []*pgdoc.Store{r.orgs, r.members, r.projects, r.roles} {
+	for _, s := range []*pgdoc.Store{r.orgs, r.members, r.projects, r.roles, r.invites} {
 		if err := s.Ensure(ctx); err != nil {
 			return err
 		}

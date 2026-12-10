@@ -21,6 +21,9 @@ type Handler struct {
 	audit          *audit.Service
 	projectMembers ProjectMemberAdder // nil-safe; set post-construction (avoids the org→project cycle)
 	onMemberRemove func(ctx context.Context, orgID, sub string)
+	notifier       Notifier // invitation mail; nil sends none (SetInviteMail)
+	uiBaseURL      string
+	tokens         *httpx.Limiter // invitation token lookups per account
 }
 
 // ProjectMemberAdder propagates a new organization member onto the org's projects.
@@ -31,7 +34,7 @@ type ProjectMemberAdder interface {
 }
 
 func NewHandler(svc *Service, policy *Policy, repo *Repo, users *user.Repo, a *audit.Service) *Handler {
-	return &Handler{svc: svc, policy: policy, repo: repo, users: users, audit: a}
+	return &Handler{svc: svc, policy: policy, repo: repo, users: users, audit: a, tokens: httpx.NewLimiter(InviteLookupsPerMinute)}
 }
 
 // SetProjectMemberAdder wires the project-membership propagation (called from main.go after the
@@ -56,6 +59,12 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Delete("/organizations/{id}/member/{sub}", h.removeMember)
 	r.Put("/organizations/{id}/member/{sub}/role", h.updateMemberRole)
 	r.Get("/organizations/{id}/members", h.getMembers)
+	r.Get("/organizations/{id}/invites", h.listInvites)
+	r.Delete("/organizations/{id}/invites/{inviteId}", h.revokeInvite)
+	r.Get("/organization-invites/mine", h.myInvites)
+	r.Get("/organization-invites/{token}", h.getInvite)
+	r.Post("/organization-invites/accept/{token}", h.acceptInvite)
+	r.Post("/organization-invites/decline/{token}", h.declineInvite)
 }
 
 // fail writes a typed *HTTPError envelope, else a 500.
@@ -213,6 +222,7 @@ func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, "Successful operation")
 }
 
+// addMember invites a person to the organization (invite.go): nobody becomes a member here.
 func (h *Handler) addMember(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.principal(w, r)
 	if !ok {
@@ -236,50 +246,7 @@ func (h *Handler) addMember(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, httpx.BadRequest("invalid request body"))
 		return
 	}
-	// Adding an ordinary MEMBER is membership management. Assigning any other role is role
-	// management, including custom roles whose permissions can change after assignment.
-	if roleRequiresManagement(req.Role) {
-		if err := h.policy.RequirePermission(r.Context(), u.Sub, id, rbac.OrganizationManageRoles); err != nil {
-			h.fail(w, err)
-			return
-		}
-	}
-	if err := h.requireKnownRole(r.Context(), id, req.Role); err != nil {
-		h.fail(w, err)
-		return
-	}
-	// organization:manage_roles is not enough for every role: OWNER is granted by an OWNER only,
-	// and no role is granted that holds more than the caller's own (Policy.RequireRoleWithinOwn).
-	if err := h.policy.RequireRoleWithinOwn(r.Context(), u.Sub, id, req.Role); err != nil {
-		h.fail(w, err)
-		return
-	}
-	// Only an IdP-verified email may resolve to a person: anyone can sign up with
-	// an address they do not own.
-	member, err := h.users.FindVerifiedByEmail(r.Context(), req.Email)
-	if err != nil {
-		h.fail(w, err)
-		return
-	}
-	if member == nil {
-		h.fail(w, httpx.BadRequest("User with email "+req.Email+" not found or the email is not verified"))
-		return
-	}
-	if _, err := h.repo.AddMember(r.Context(), id, member.Sub, req.Role); err != nil {
-		h.fail(w, err)
-		return
-	}
-	// Propagate the new member onto the org's projects (projectIds==null → all
-	// org projects, else the validated subset).
-	if h.projectMembers != nil {
-		if err := h.projectMembers.AddMemberToOrgProjects(r.Context(), id, member.Sub, req.ProjectIDs); err != nil {
-			h.fail(w, err)
-			return
-		}
-	}
-	o, _ := h.svc.GetOrganization(r.Context(), id)
-	h.memberAudit(u, o, id, audit.ActionAddMember, memberSnapshot(member, "role", req.Role))
-	httpx.OK(w, h.toDto(r.Context(), o, u.Sub))
+	h.invite(w, r, u, id, user.NormalEmail(req.Email), req.Role, req.ProjectIDs)
 }
 
 // memberAudit emits an ORGANIZATION member-management event.
@@ -447,7 +414,7 @@ func (h *Handler) getMembers(w http.ResponseWriter, r *http.Request) {
 	}
 	dtos := make([]MemberDto, 0, len(members))
 	for _, m := range members {
-		d := MemberDto{Sub: m.Sub, Role: m.Role()}
+		d := MemberDto{Sub: m.Sub, Role: m.Role(), Joined: m.Joined}
 		if mu, _ := h.users.FindBySub(r.Context(), m.Sub); mu != nil {
 			d.FirstName, d.LastName, d.Email = mu.FirstName, mu.LastName, mu.Email
 		}

@@ -9,9 +9,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/go-chi/chi/v5"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
@@ -25,20 +29,91 @@ import (
 
 const ssoIssuer = "https://id.test/realms/customers"
 
-// fakeKeycloak answers the small part of the Admin API the service uses and remembers instances.
+// fakeKeycloak answers the small part of the Admin API the service uses and remembers instances,
+// the realm's settings and flows, and the accounts with their links and credentials.
 type fakeKeycloak struct {
 	*httptest.Server
 	mu        sync.Mutex
 	instances map[string]map[string]any
+	realm     map[string]any // nil: Keycloak answers 404
+	flows     []string
+	flowsDeny bool // the flows answer 403 (no view-realm)
+	users     map[string]*fakeKCUser
+	puts      int // instance writes
+}
+
+type fakeKCUser struct {
+	email string
+	links []string // provider aliases
+	creds int
 }
 
 func newFakeKeycloak(t *testing.T) *fakeKeycloak {
-	f := &fakeKeycloak{instances: map[string]map[string]any{}}
+	f := &fakeKeycloak{instances: map[string]map[string]any{}, users: map[string]*fakeKCUser{}}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		const prefix = "/admin/realms/customers/identity-provider/instances"
+		const realm = "/admin/realms/customers"
+		const prefix = realm + "/identity-provider/instances"
 		switch {
+		case r.URL.Path == realm && r.Method == http.MethodGet:
+			if f.realm == nil {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(f.realm)
+		case r.URL.Path == realm+"/authentication/flows":
+			if f.flowsDeny {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			out := []map[string]any{}
+			for _, alias := range f.flows {
+				out = append(out, map[string]any{"alias": alias})
+			}
+			_ = json.NewEncoder(w).Encode(out)
+		case r.URL.Path == prefix && r.Method == http.MethodGet:
+			out := []map[string]any{}
+			for _, rep := range f.instances {
+				out = append(out, rep)
+			}
+			_ = json.NewEncoder(w).Encode(out)
+		case r.URL.Path == realm+"/users" && r.Method == http.MethodGet && r.URL.Query().Get("idpAlias") != "":
+			// Sorted (Keycloak sorts by username), the page first, max.
+			out := []map[string]any{}
+			for id, u := range f.users {
+				if slices.Contains(u.links, r.URL.Query().Get("idpAlias")) {
+					out = append(out, map[string]any{"id": id, "email": u.email})
+				}
+			}
+			slices.SortFunc(out, func(a, b map[string]any) int { return strings.Compare(a["email"].(string), b["email"].(string)) })
+			first, _ := strconv.Atoi(r.URL.Query().Get("first"))
+			out = out[min(first, len(out)):]
+			if n, err := strconv.Atoi(r.URL.Query().Get("max")); err == nil && n < len(out) {
+				out = out[:n]
+			}
+			_ = json.NewEncoder(w).Encode(out)
+		case strings.HasPrefix(r.URL.Path, realm+"/users/") && f.users[strings.Split(strings.TrimPrefix(r.URL.Path, realm+"/users/"), "/")[0]] != nil:
+			id, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, realm+"/users/"), "/")
+			u := f.users[id]
+			switch {
+			case r.Method == http.MethodDelete && rest == "":
+				delete(f.users, id)
+			case rest == "federated-identity":
+				out := []map[string]any{}
+				for _, l := range u.links {
+					out = append(out, map[string]any{"identityProvider": l})
+				}
+				_ = json.NewEncoder(w).Encode(out)
+			case rest == "credentials":
+				out := []map[string]any{}
+				for range u.creds {
+					out = append(out, map[string]any{"type": "password"})
+				}
+				_ = json.NewEncoder(w).Encode(out)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
 		case strings.HasSuffix(r.URL.Path, "/protocol/openid-connect/token"):
 			_, _ = w.Write([]byte(`{"access_token":"t","expires_in":300}`))
 		case strings.HasSuffix(r.URL.Path, "/.well-known/openid-configuration"):
@@ -52,6 +127,10 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 		case r.URL.Path == prefix && r.Method == http.MethodPost:
 			var rep map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&rep)
+			if !f.hasFlow(rep) {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
 			f.instances[rep["alias"].(string)] = rep
 		case strings.HasPrefix(r.URL.Path, prefix+"/"):
 			alias := strings.TrimPrefix(r.URL.Path, prefix+"/")
@@ -65,7 +144,12 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 			case http.MethodPut:
 				var rep map[string]any
 				_ = json.NewDecoder(r.Body).Decode(&rep)
+				if !f.hasFlow(rep) {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
 				f.instances[alias] = rep
+				f.puts++
 			case http.MethodDelete:
 				delete(f.instances, alias)
 			}
@@ -79,6 +163,13 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 	return f
 }
 
+// hasFlow: Keycloak refuses (500) an instance that names a first-login flow the realm does not have. The
+// stock flow is always there.
+func (f *fakeKeycloak) hasFlow(rep map[string]any) bool {
+	flow, _ := rep["firstBrokerLoginFlowAlias"].(string)
+	return flow == "" || flow == "first broker login" || slices.Contains(f.flows, flow)
+}
+
 type ssoEnv struct {
 	db    *pgdoc.DB
 	svc   *sso.Service
@@ -87,14 +178,23 @@ type ssoEnv struct {
 	repo  *sso.Repo
 	kc    *fakeKeycloak
 	txt   map[string][]string
+	added map[string][]string // the project ids Provision asked for, by sub
 	mu    sync.Mutex
+}
+
+// AddMemberToOrgProjects stands in for the project service: it records what Provision asks for.
+func (e *ssoEnv) AddMemberToOrgProjects(_ context.Context, _, sub string, ids []string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.added[sub] = ids
+	return nil
 }
 
 func newSSOEnv(t *testing.T) *ssoEnv {
 	t.Helper()
 	ctx := context.Background()
 	db := freshPG(t)
-	e := &ssoEnv{db: db, orgs: org.NewRepo(db), users: user.NewRepo(db), repo: sso.NewRepo(db), kc: newFakeKeycloak(t), txt: map[string][]string{}}
+	e := &ssoEnv{db: db, orgs: org.NewRepo(db), users: user.NewRepo(db), repo: sso.NewRepo(db), kc: newFakeKeycloak(t), txt: map[string][]string{}, added: map[string][]string{}}
 	for _, ensure := range []func(context.Context) error{e.orgs.EnsureIndexes, e.users.EnsureIndexes, e.repo.EnsureIndexes} {
 		if err := ensure(ctx); err != nil {
 			t.Fatal(err)
@@ -109,7 +209,7 @@ func newSSOEnv(t *testing.T) *ssoEnv {
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	e.svc = sso.NewService(e.repo, kc, textcrypt.New("test-key"), e.orgs, org.NewPolicy(e.orgs), e.users,
-		audit.NewService(audit.NewRepo(db), log), db.C("client_api_keys"), nil, log, sso.Options{
+		audit.NewService(audit.NewRepo(db), log), db.C("client_api_keys"), e, log, sso.Options{
 			MainIssuer:      ssoIssuer,
 			OperatorClients: []string{"proxcloud-admin"},
 			ReservedDomains: []string{"ops.test"},
@@ -627,5 +727,173 @@ func TestSSODiscoverReconcileDelete(t *testing.T) {
 	}
 	if u, _ := e.users.FindBySub(ctx, "bound"); u.SSOAlias != "" {
 		t.Fatalf("binding kept: %s", u.SSOAlias)
+	}
+}
+
+// An organization's provider goes through the realm job's first-login flow when the realm has it. Before the
+// realm job ran it gets Keycloak's stock flow (naming a missing flow would fail every save), and the reconcile
+// moves it once the flow exists, never back. Trust Email stays what the organization's form says.
+func TestSSOOrganizationProviderFirstLoginFlow(t *testing.T) {
+	e := newSSOEnv(t)
+	ctx := context.Background()
+	id := e.org(t, "Acme", "owner")
+	p := e.configure(t, id, nil) // the realm job has not run
+	instance := func() map[string]any {
+		e.kc.mu.Lock()
+		defer e.kc.mu.Unlock()
+		return e.kc.instances[p.Alias]
+	}
+	setFlows := func(flows ...string) {
+		e.kc.mu.Lock()
+		defer e.kc.mu.Unlock()
+		e.kc.flows = flows
+	}
+
+	if got := instance(); got["firstBrokerLoginFlowAlias"] != "first broker login" || got["trustEmail"] != true {
+		t.Fatalf("flow missing: %v %v", got["firstBrokerLoginFlowAlias"], got["trustEmail"])
+	}
+	if err := e.svc.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := instance()["firstBrokerLoginFlowAlias"]; got != "first broker login" {
+		t.Fatalf("named a missing flow: %v", got)
+	}
+
+	setFlows("first broker login", "proxcloud first login", "proxcloud post login")
+	if err := e.svc.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := instance(); got["firstBrokerLoginFlowAlias"] != "proxcloud first login" || got["trustEmail"] != true || got["postBrokerLoginFlowAlias"] != nil {
+		t.Fatalf("not moved: %v", got)
+	}
+
+	setFlows() // gone: never back to the stock flow
+	if err := e.svc.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := instance()["firstBrokerLoginFlowAlias"]; got != "proxcloud first login" {
+		t.Fatalf("moved back: %v", got)
+	}
+
+	setFlows("first broker login", "proxcloud first login")
+	e.kc.mu.Lock()
+	e.kc.flowsDeny = true // unreadable, then a save: never back to the stock flow
+	e.kc.mu.Unlock()
+	e.configure(t, id, nil)
+	if err := e.svc.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := instance()["firstBrokerLoginFlowAlias"]; got != "proxcloud first login" {
+		t.Fatalf("moved back by a save with the flows unreadable: %v", got)
+	}
+	e.kc.mu.Lock()
+	e.kc.flowsDeny = false
+	e.kc.mu.Unlock()
+
+	setFlows("first broker login", "proxcloud first login")
+	e.configure(t, id, func(r *sso.PutRequest) { r.TrustEmail = false })
+	if got := instance(); got["firstBrokerLoginFlowAlias"] != "proxcloud first login" || got["trustEmail"] != false {
+		t.Fatalf("a save: %v %v", got["firstBrokerLoginFlowAlias"], got["trustEmail"])
+	}
+}
+
+// The projects new SSO members join: a PUT that leaves defaultProjectIds out keeps the stored list
+// (a client that does not know the field must not wipe it), [] clears it, and only projects of the
+// organization are taken.
+func TestSSODefaultProjectsKeptClearedAndChecked(t *testing.T) {
+	e := newSSOEnv(t)
+	ctx := context.Background()
+	a, b := e.org(t, "A", "owner-a"), e.org(t, "B", "owner-b")
+	for id, orgID := range map[string]string{"pa1": a, "pa2": a, "pb1": b} {
+		if _, err := e.db.C("project").InsertOne(ctx, pgdoc.M{"_id": id, "organizationId": orgID, "name": id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := chi.NewRouter()
+	sso.NewHandler(e.svc, org.NewPolicy(e.orgs), e.users, ssoIssuer, nil).Routes(r)
+	put := func(extra string) (int, []string) {
+		t.Helper()
+		body := `{"protocol":"oidc","discoveryUrl":"` + e.kc.URL + `/x/.well-known/openid-configuration","clientId":"c","clientSecret":"s","enabled":true` + extra + `}`
+		req := httptest.NewRequest(http.MethodPut, "/organizations/"+a+"/sso", strings.NewReader(body))
+		req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: "owner-a", Email: "owner@a.test", EmailVerified: true}))
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		var out struct {
+			Data struct {
+				DefaultProjectIDs []string `json:"defaultProjectIds"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return w.Code, out.Data.DefaultProjectIDs
+	}
+	stored := func() []string {
+		t.Helper()
+		p, err := e.repo.ProviderForOrg(ctx, a)
+		if err != nil || p == nil {
+			t.Fatalf("provider: %v", err)
+		}
+		return p.DefaultProjectIDs
+	}
+
+	if code, got := put(`,"defaultProjectIds":["pa1","pa2"]`); code != http.StatusOK || len(got) != 2 {
+		t.Fatalf("set: %d %v", code, got)
+	}
+	if code, got := put(``); code != http.StatusOK || len(got) != 2 || len(stored()) != 2 {
+		t.Fatalf("a PUT without the field must keep the list: %d %v stored %v", code, got, stored())
+	}
+	if code, _ := put(`,"defaultProjectIds":["pa1","pb1"]`); code != http.StatusBadRequest {
+		t.Fatalf("another organization's project: want 400, got %d", code)
+	}
+	if code, _ := put(`,"defaultProjectIds":["nope"]`); code != http.StatusBadRequest {
+		t.Fatalf("unknown project: want 400, got %d", code)
+	}
+	if got := stored(); len(got) != 2 {
+		t.Fatalf("a refused PUT changed the list: %v", got)
+	}
+	if code, got := put(`,"defaultProjectIds":[]`); code != http.StatusOK || len(got) != 0 || len(stored()) != 0 {
+		t.Fatalf("[] must clear the list: %d %v stored %v", code, got, stored())
+	}
+}
+
+// First sign-in joins the default projects that are still the organization's: one moved or deleted
+// since is left out, and with none left the person joins no project (nil would mean every project).
+// Someone already in the organization is not added again.
+func TestSSOProvisionDefaultProjectsStillInOrg(t *testing.T) {
+	e := newSSOEnv(t)
+	ctx := context.Background()
+	a, b := e.org(t, "Acme", "owner"), e.org(t, "Other", "owner-b")
+	for _, id := range []string{"p1", "p2", "p3"} {
+		if _, err := e.db.C("project").InsertOne(ctx, pgdoc.M{"_id": id, "organizationId": a, "name": id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids := []string{"p1", "p2"}
+	p := e.configure(t, a, func(r *sso.PutRequest) { r.DefaultProjectIDs = &ids })
+	if _, err := e.db.C("project").SetFieldsOne(ctx, pgdoc.M{"_id": "p2"}, pgdoc.M{"organizationId": b}, nil); err != nil {
+		t.Fatal(err)
+	}
+	provision := func(sub string) ([]string, bool) {
+		t.Helper()
+		if err := e.svc.Provision(ctx, brokered(sub, p.Alias, sub+"@acme.test"), &user.User{Sub: sub, Email: sub + "@acme.test"}); err != nil {
+			t.Fatal(err)
+		}
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		got, ok := e.added[sub]
+		delete(e.added, sub)
+		return got, ok
+	}
+
+	if got, _ := provision("alice"); !slices.Equal(got, []string{"p1"}) {
+		t.Fatalf("moved project not left out: %v", got)
+	}
+	if got, ok := provision("alice"); ok {
+		t.Fatalf("an existing member joined projects again: %v", got)
+	}
+	if _, err := e.db.C("project").DeleteOne(ctx, pgdoc.M{"_id": "p1"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := provision("bob"); ok && (got == nil || len(got) > 0) {
+		t.Fatalf("no default project left, yet asked for %v (nil is every project)", got)
 	}
 }

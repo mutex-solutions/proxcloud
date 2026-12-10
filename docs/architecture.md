@@ -107,7 +107,7 @@ sequenceDiagram
     M->>PG: pgdoc.Connect (dial + ping, fatal on failure)
     M->>PG: ensure durable-job schema on writable primary
     M->>BG: start bounded durable workers (always, even scheduler off)
-    M->>BG: oidc.Discover → authn.SetRealms (per-realm verifiers)
+    M->>BG: oidc.DiscoverUntilFound → authn.SetRealms (per-realm verifiers)
     M->>Wire: build repos, services, handlers per domain
     Note over Wire: message.SeedSystemTemplates (idempotent)
     M->>Sched: registerJobs (crons + ShedLock)
@@ -128,7 +128,7 @@ Key properties of the boot, all visible in `run()`:
 - **Indexes are ensured in the background.** User/org/project/invite repos kick
   off `EnsureIndexes` on goroutines so a slow index build never blocks listen.
 - **The authenticator starts empty and fills in.** `auth.New` is wired into the
-  router immediately; realms arrive later from `oidc.Discover`. Until then,
+  router immediately; realms arrive later from `oidc.DiscoverUntilFound`. Until then,
   bearer tokens fail closed (401) — the service is always safe, never open.
 - **Cloud clients are built per provider.** The project handler receives
   factories: `projectH.SetProxmox` (`pve.NewService` from the provider's
@@ -176,7 +176,9 @@ flowchart LR
   anything reads it; it sits before auth because a signed request's body is read to verify it. 1 MiB by default,
   with the routes that take more listed in `bodyLimits` (uploads, the operator surfaces).
 - **Write rate limit** — after auth, a token bucket per principal for `POST`/`PUT`/`PATCH`/`DELETE`, per pod and in
-  memory; `429` with `Retry-After`. Reads and unidentified callers are not limited
+  memory; `429` with `Retry-After`. A `GET` and unidentified callers are not limited. Two requests are not counted:
+  the resource list (a `POST`), and a call of `/mcp`, whose tool call comes through this chain again as the REST
+  request it is and is counted there. Every other `POST` is counted, also one that only reads
   ([configuration.md](configuration.md#server)).
 - **auth.Enforce** — the gate. Public paths pass through (a valid token is still
   parsed if present, since some public DTOs vary by auth); every other request
@@ -224,7 +226,9 @@ A second signal ends the wait at once. Before this order the process gave everyt
 
 ### Management router (`:8081`)
 
-A plain `net/http.ServeMux`: `GET /actuator/health` (liveness),
+A plain `net/http.ServeMux`: `GET /actuator/health` (liveness: 503 `DOWN` when the API port does not answer a
+request for `/openapi.json` from inside the pod on a new connection; `UP` while the pod drains, when that port is
+closed on purpose),
 `GET /actuator/health/readiness` (PostgreSQL; no broker health dependency),
 `GET /actuator/info`, a build probe, the billing-service callbacks (when a shared
 token is configured), and — only when debug triggers are on
@@ -476,7 +480,7 @@ flowchart LR
   `KUBERNETES_CLUSTER` / `DATABASE_CLUSTER` (ArgoCD) and `SANDBOX` / `SANDBOX_SNAPSHOT` (the sandbox cluster).
 - **`syncjob`** — every 15 minutes walks every `ENABLED` project and, per attached
   provider and enabled service, reconciles the cache. Write paths update the cache
-  directly, and a server GET does a best-effort live refresh.
+  directly, and a GET of a server or a Kubernetes cluster does a best-effort live refresh.
 - **`client`** — the Ceph RGW (S3 and Admin Ops) client, built with
   `client.NewCephS3`; with `cephcred` it holds the per-project RGW user and keys.
 - **`metrics` / `metricsjob`** — opt-in traffic ingestion from a
@@ -503,7 +507,7 @@ flowchart LR
 ### Authentication & authorization (`pkg/auth`, `internal/oidc`)
 
 Three OIDC realms are configured (`Auth.Main`, `Auth.Admin`, `Auth.AdminAPI`);
-`oidc.Discover` builds a verifier per realm in the background. `auth.Enforce`
+`oidc.DiscoverUntilFound` builds a verifier per realm in the background. `auth.Enforce`
 validates the bearer JWT against each realm's verifier and populates a
 `RequestContext{sub, email, givenName, familyName, issuer, azp}`. The public
 `/admin-api/v1` surface additionally accepts **AWS SigV4** signatures verified

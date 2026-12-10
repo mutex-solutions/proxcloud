@@ -382,6 +382,9 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 			if b.Plan.Seed != nil {
 				h.pveReleaseSeed(ctx, ps, es.ID, strconv.Itoa(vmid))
 			}
+			if b.Plan.Req.EgressDeny {
+				h.forgetEgress(ctx, es.ID, strconv.Itoa(vmid))
+			}
 		case b.VMID != 0:
 			cr, err := ps.ResumedServer(ctx, b.Plan.Req, b.VMID)
 			if err != nil {
@@ -489,6 +492,9 @@ func (h *Handler) pveCloneSourceErr(ctx context.Context, ps *pve.Service, es *ex
 // day) writes none: the sync adopts the server if its project still has it.
 func (h *Handler) finishServerJob(ctx context.Context, jobs *durablejobs.Store, j *durablejobs.Job, b *pveServerBuild, row, cr *cloud.CloudResource, es *externalservice.ExternalService, proj *Project) error {
 	h.pveArchiveStaleRow(ctx, cr, b.Started)
+	if !b.Plan.Req.EgressDeny { // a deny create already replaced any older record with its own
+		h.forgetStaleEgress(ctx, es.ID, cr.ExternalID, b.Started)
+	}
 	if err := jobs.Checkpoint(ctx, j, func(tc context.Context) error {
 		if row != nil {
 			err := h.cloud.ChangeExternalID(tc, row, cr.ExternalID)

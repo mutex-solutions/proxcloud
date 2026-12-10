@@ -13,6 +13,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -112,8 +113,8 @@ func (h *Handler) userBySub(w http.ResponseWriter, r *http.Request) {
 }
 
 // userByProject loads the project by id (or 404 "The project with id %s was not found. "),
-// then loads the user by the project owner's sub — taken from the OWNER membership
-// (else the project's `owner` field). A missing user → empty {}.
+// then loads the user by the project owner's sub (projectOwnerSub: the creator while they hold
+// OWNER, else the first OWNER membership, else the project's `owner` field). A missing user → empty {}.
 func (h *Handler) userByProject(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, userReadPerm) {
 		return
@@ -338,24 +339,13 @@ func (h *Handler) userImpersonate(w http.ResponseWriter, r *http.Request) {
 		"impersonation token generation not implemented"))
 }
 
-// projectOwnerSub returns the project owner sub: the OWNER membership's sub, else the
-// project's `owner` field. memberships is an array of {sub, role} sub-docs.
+// projectOwnerSub returns the project owner sub of a raw project doc, by the rule the customer's answers start from
+// (project.OwnerSub): the `owner` field while that user holds OWNER, else the first OWNER membership's sub, else the
+// `owner` field, member or not.
 func projectOwnerSub(proj pgdoc.M) string {
-	if ms, ok := proj["memberships"].(pgdoc.A); ok {
-		for _, m := range ms {
-			mm, ok := m.(pgdoc.M)
-			if !ok {
-				continue
-			}
-			if role, _ := mm["role"].(string); role == "OWNER" {
-				if sub, _ := mm["sub"].(string); sub != "" {
-					return sub
-				}
-			}
-		}
+	var p project.Project
+	if raw, err := json.Marshal(pgdoc.M{"owner": proj["owner"], "memberships": proj["memberships"]}); err == nil {
+		_ = json.Unmarshal(raw, &p) // a value of the wrong type is skipped, the rest is read
 	}
-	if owner, _ := proj["owner"].(string); owner != "" {
-		return owner
-	}
-	return ""
+	return p.OwnerSub()
 }

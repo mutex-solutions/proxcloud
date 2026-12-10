@@ -2,9 +2,11 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -130,16 +132,34 @@ func TestDispatchStripsRouteContext(t *testing.T) {
 	}
 }
 
-// resource metadata document shape.
-func TestResourceMetadata(t *testing.T) {
-	h := testHandler()
-	rec := httptest.NewRecorder()
-	h.resourceMetadata(rec, httptest.NewRequest("GET", "/.well-known/oauth-protected-resource", nil))
-	body := rec.Body.String()
-	for _, want := range []string{`"resource":"https://api.example.com/mcp"`, "realms/clients", "realms/master"} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("metadata missing %q: %s", want, body)
-		}
+// The resource metadata names one authorization server: the customer realm, where agents sign in. A client offered two
+// takes the first, and an operator's sign-in reaches no admin tool (operators use a key), so the operator realm is
+// never offered: not beside the customer realm, and not alone when the customer realm is not set.
+func TestResourceMetadataNamesOneServerPerAudience(t *testing.T) {
+	const clients, master = "https://auth.example.com/realms/clients", "https://auth.example.com/realms/master"
+	for _, c := range []struct {
+		name, main, admin string
+		want              []string
+	}{
+		{"customer and operator realms", clients, master, []string{clients}},
+		{"one realm for both", clients, clients, []string{clients}},
+		{"no customer realm", "", master, []string{}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			New(slog.Default(), nil, c.main, c.admin, "https://api.example.com").
+				resourceMetadata(rec, httptest.NewRequest("GET", "/.well-known/oauth-protected-resource", nil))
+			var doc struct {
+				Resource             string   `json:"resource"`
+				AuthorizationServers []string `json:"authorization_servers"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+				t.Fatalf("%v: %s", err, rec.Body)
+			}
+			if doc.Resource != "https://api.example.com/mcp" || !slices.Equal(doc.AuthorizationServers, c.want) {
+				t.Fatalf("resource %q, authorization_servers %q; want %q", doc.Resource, doc.AuthorizationServers, c.want)
+			}
+		})
 	}
 }
 

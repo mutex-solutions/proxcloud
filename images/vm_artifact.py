@@ -89,7 +89,7 @@ def disk_hash(fd):
 def request_valid(q):
     keys(q, META, OPTIONAL)
     require(q["kind"] == "vm-template" and q["arch"] == "amd64")
-    require(q["os"] in ("ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13"))
+    require(q["os"] in ("ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13", "debian-13-desktop"))
     require(q["variant"] in ("os", "kubernetes") and match(r"[0-9a-f]{40}", q["source_commit"]))
     require(match(r"(?:[0-9a-f]{64}|[0-9a-f]{128})", q["upstream_checksum"]))
     require(match(r"[0-9]{14}", q["build_version"]))

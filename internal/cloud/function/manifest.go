@@ -39,6 +39,19 @@ type Function struct {
 	ProjectID string
 	Host      string // <name>-<6 hex>.<domain>
 	Suspended bool
+	// Public is the mark of a function served on the public address; nil: none.
+	Public *Exposure
+	// Egress asks Service.Apply for the function's own egress policy before its Deployment (EgressPolicy). False: the
+	// Deployment alone, as in v0.13.0, where the cluster does not let the portal write one.
+	Egress bool
+}
+
+// Exposure is the mark of a function served on the public address (LabelExposure and its two annotations).
+type Exposure struct {
+	RateLimit string // "<rps>/<burst>"
+	// AuthSHA256 is the hex SHA-256 of the caller token, AuthNone, or "" while a token function has none: then the
+	// annotation is absent and every request is refused.
+	AuthSHA256 string
 }
 
 // ownerLabels are on everything proxcloud creates for a project's functions.
@@ -104,6 +117,13 @@ func BuildDeployment(cfg sandbox.Config, serviceID string, f Function, snap Snap
 	annotations := map[string]any{AnnotationPort: strconv.Itoa(snap.Port)}
 	if f.Suspended {
 		annotations[AnnotationSuspended] = "true"
+	}
+	if p := f.Public; p != nil {
+		labels[LabelExposure], podLabels[LabelExposure] = ExposurePublic, ExposurePublic
+		annotations[AnnotationRateLimit] = p.RateLimit
+		if p.AuthSHA256 != "" {
+			annotations[AnnotationAuth] = p.AuthSHA256
+		}
 	}
 
 	// ponytail: user env goes inline in the pod spec like sandbox env does today; what must not
@@ -179,6 +199,16 @@ func BuildDeployment(cfg sandbox.Config, serviceID string, f Function, snap Snap
 			},
 		},
 	}
+}
+
+// BuildEgressPolicy renders the function's own egress policy, <id>-egress: DNS and the internet, what the site-wide
+// allow (function-tenant-egress-internet) gives it too, so the two add up and nothing is cut. The guardrail's denies
+// (private, CGNAT and link-local ranges, TCP 25) hold over both. It selects the function's pods and is owned by its
+// Deployment (ownerUID; "" before the Deployment exists).
+func BuildEgressPolicy(f Function, ownerUID string) map[string]any {
+	owner := sandbox.PolicyOwner{APIVersion: depGroup + "/" + depVersion, Kind: "Deployment", UID: ownerUID}
+	p, _ := sandbox.BuildEgressPolicy(NamespaceFor(f.ProjectID), f.ID, LabelID, owner, nil) // no rules: nothing to refuse
+	return p
 }
 
 // BuildSecret renders the Secret that carries a function's secret values to its instances: named

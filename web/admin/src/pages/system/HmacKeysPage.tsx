@@ -7,6 +7,7 @@ import { PageHeader } from "@/components/layout/PageHeader"
 import { DataTable, sortableHeader } from "@/components/data-table"
 import { EmptyState } from "@/components/empty-state"
 import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog"
@@ -18,6 +19,7 @@ import { Label } from "@/components/ui/label"
 import { apiFetch } from "@/lib/api"
 import { fmtDateTime } from "@/lib/format"
 import { useAdminList } from "@/lib/hooks"
+import { CheckRows, ErrorNote, type PVECheck } from "@/pages/setup/common"
 
 // The list strips secretKey server-side; the id IS the public key ("pk…").
 type HmacKey = {
@@ -54,6 +56,35 @@ function CopyField({ label, value }: { label: string; value: string }) {
         </Button>
       </div>
     </div>
+  )
+}
+
+// GET /admin/mcp/reach: the API asks its own public URL as an MCP client does (docs/api.md "MCP").
+function MCPReachCard() {
+  const check = useMutation({ mutationFn: () => apiFetch<{ ok: boolean; checks: PVECheck[] }>("/admin/mcp/reach") })
+  return (
+    <Card className="mt-6">
+      <CardHeader className="border-b">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle className="text-base">MCP endpoint</CardTitle>
+          <Button size="sm" variant="outline" onClick={() => check.mutate()} disabled={check.isPending}>
+            {check.isPending ? "Checking…" : check.data ? "Check again" : "Check"}
+          </Button>
+        </div>
+        <CardDescription>
+          Whether /mcp answers from outside: the API asks its own public URL, as a client does, for the sign-in
+          metadata, the identity provider, the 401 without a key and the first byte of the notification stream. It
+          tries no key, and it runs from the API's network, not from the agent's machine. Takes up to 10 s.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="grid gap-3">
+        <ErrorNote title="The check did not run" error={check.error} />
+        {check.data ? (
+          <p className="text-sm" role="status">{check.data.ok ? "No check failed." : "A check failed: read the rows below."}</p>
+        ) : null}
+        <CheckRows checks={check.data?.checks} />
+      </CardContent>
+    </Card>
   )
 }
 
@@ -167,6 +198,7 @@ export default function HmacKeysPage() {
           getRowId={(k) => k.id}
         />
       )}
+      <MCPReachCard />
 
       {/* Generate dialog */}
       <Dialog open={genOpen} onOpenChange={(o) => !o && setGenOpen(false)}>

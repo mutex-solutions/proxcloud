@@ -60,7 +60,12 @@ on("PUT /project/:pid/organization", () => ({ data: {} }))
 on("POST /project/:pid/billing/:bpId", () => ({ data: {} }))
 on("GET /project/:pid/service", ({ params }) => ({
   data: [
-    { id: "svc-proxmox-1", name: "ProxCloud Compute", type: "CLOUD", status: "ACTIVE" },
+    // firewallEnforced: what the services sync last read of the site's firewall (a spec turns it off with
+    // __mockFirewallNotEnforcing).
+    {
+      id: "svc-proxmox-1", name: "ProxCloud Compute", type: "CLOUD", status: "ACTIVE",
+      firewallEnforced: { ok: !(globalThis as { __mockFirewallNotEnforcing?: boolean }).__mockFirewallNotEnforcing, at: new Date(Date.now() - 4 * 60_000).toISOString() },
+    },
     { id: "svc-ceph-1", name: "ProxCloud S3", type: "CLOUD", status: "ACTIVE" },
     {
       id: "svc-k8s-1", name: "ProxCloud Kubernetes", type: "CLOUD", status: "ACTIVE",
@@ -96,6 +101,18 @@ on("GET /project/:pid/service", ({ params }) => ({
 }))
 
 on("GET /organizations", () => ({ data: pageFlag("no-org") ? [] : organizations }))
+// The portal's sign-in buttons; GitHub is there to show that an invitation sign-in offers Google only.
+on("GET /auth/providers", () => ({
+  data: pageFlag("no-providers")
+    ? []
+    : [
+        { alias: "google", name: "Google", kind: "google" },
+        { alias: "github", name: "GitHub", kind: "github" },
+      ],
+}))
+on("POST /auth/sso/discover", ({ opts }) => ({
+  data: (opts.body as { email?: string })?.email?.endsWith("@orgco.test") ? { found: true, alias: "org-orgco" } : { found: false },
+}))
 on("GET /organizations/self-service", () => ({ data: { canCreateOrganization: true } }))
 on("POST /organizations", ({ opts }) => ({
   data: { id: db.nextId("org"), name: (opts.body as { name?: string })?.name ?? "new-org" },
@@ -111,9 +128,17 @@ on("GET /project-invites/mine", () => ({
       ]
     : myInvites,
 }))
+// "other" previews the invitation of another address (the API's refusal, address masked); "unproven" an account
+// whose address is not confirmed.
+const inviteRefusal = (token: string) => {
+  if (token === "other") throw new ApiError(403, 403, "This invitation was sent to k***@example.com. Sign in with that address to accept it.")
+  if (token === "unproven") throw new ApiError(403, 403, "Verify your email address before accepting an invitation")
+}
 // Any token resolves to a valid invite except the literal "missing" (previews
 // the invite-not-found state on /join/missing).
-on("GET /project-invites/:token", ({ params }) => ({
+on("GET /project-invites/:token", ({ params }) => {
+  inviteRefusal(params.token)
+  return {
   data:
     params.token === "missing"
       ? {}
@@ -123,7 +148,25 @@ on("GET /project-invites/:token", ({ params }) => ({
           projectName: "aurora-production",
           expiresAt: new Date(Date.now() + 7 * 86400_000).toISOString(),
         },
+  }
+})
+// Organization invitations as the invitee sees them; "missing" previews the not-found state.
+on("GET /organization-invites/mine", () => ({
+  data: pageFlag("invited")
+    ? [{ token: "tok-org", organizationId: "org-partner", organizationName: "Partner Labs", role: "ADMIN", expiresAt: new Date(Date.now() + 6 * 86400_000).toISOString() }]
+    : [],
 }))
+on("GET /organization-invites/:token", ({ params }) => {
+  inviteRefusal(params.token)
+  return {
+  data:
+    params.token === "missing"
+      ? {}
+      : { email: mockProfile.email, organizationId: "org-partner", organizationName: "Partner Labs", role: "ADMIN", expiresAt: new Date(Date.now() + 6 * 86400_000).toISOString() },
+  }
+})
+on("POST /organization-invites/accept/:token", () => ({ data: {} }))
+on("POST /organization-invites/decline/:token", () => ({ data: {} }))
 on("POST /project-invites/accept/:token", () => ({ data: {} }))
 on("POST /project-invites/decline/:token", () => ({ data: {} }))
 // Pending invitations as their inviter sees them, each with its link. prj-staging is a site without mail.

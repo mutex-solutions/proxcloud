@@ -143,34 +143,11 @@ func (h *BillingHandler) callbackSeam(w http.ResponseWriter, r *http.Request) {
 	httpx.Err(w, http.StatusNotImplemented, http.StatusNotImplemented, "payment/KYC gateway not configured")
 }
 
-// requireBillingProfileRead resolves and read-gates a profile:
-// load the profile by id → 404 (interpolated) if absent → resolve its org, 404 "Billing Profile has
-// no organization associated" → BILLING_PROFILE_READ 403. Used by the bill/promotional-credit/
-// savings client list endpoints.
+// requireBillingProfileRead is requireBillingProfilePermission for BILLING_PROFILE_READ: the one gate
+// of a profile, used by the cost-info, promotional-credit, savings, card and bank-transfer reads.
 func (h *BillingHandler) requireBillingProfileRead(w http.ResponseWriter, r *http.Request, u *user.User, bpID string) (*billing.BillingProfile, bool) {
-	bp, err := h.billing.FindByID(r.Context(), bpID)
-	if err != nil {
-		fail(w, err)
-		return nil, false
-	}
-	if bp == nil {
-		fail(w, httpx.NotFound(fmt.Sprintf("Billing profile with id %s not found. ", bpID)))
-		return nil, false
-	}
-	o, err := h.svc.FindOrganization(r.Context(), bp.OrganizationID)
-	if err != nil {
-		fail(w, err)
-		return nil, false
-	}
-	if o == nil {
-		fail(w, httpx.NotFound("Billing Profile has no organization associated"))
-		return nil, false
-	}
-	if !h.policy.HasPermission(r.Context(), u.Sub, o.ID, rbac.BillingProfileRead) {
-		fail(w, httpx.Forbidden("You do not have permission to perform this action: "+rbac.Description(rbac.BillingProfileRead)))
-		return nil, false
-	}
-	return bp, true
+	bp, _, ok := h.requireBillingProfilePermission(w, r, u, bpID, rbac.BillingProfileRead)
+	return bp, ok
 }
 
 // CanReadBillingProfile reports whether sub holds BILLING_PROFILE_READ on the organization that
@@ -1314,8 +1291,9 @@ func (h *BillingHandler) validation(w http.ResponseWriter, r *http.Request) {
 // requireBillingProfilePermission resolves a profile with the correct
 // error-path precedence: (1) load the profile by the PATH id → 404
 // "Billing profile with id %s not found. " (id interpolated, trailing space) if absent;
-// (2) resolve a member-owned org → 404 "Billing Profile not found"; (3) enforce the
-// permission → 403. Returns the loaded profile + its org, or false after writing the error.
+// (2) the profile's own organization, with the caller a member of it → 404 "Billing Profile
+// not found" otherwise; (3) enforce the permission there → 403. Returns the loaded profile + its
+// org, or false after writing the error.
 func (h *BillingHandler) requireBillingProfilePermission(w http.ResponseWriter, r *http.Request, u *user.User, bpID, perm string) (*billing.BillingProfile, *Organization, bool) {
 	bp, err := h.billing.FindByID(r.Context(), bpID)
 	if err != nil {
@@ -1401,26 +1379,24 @@ func (h *BillingHandler) principal(w http.ResponseWriter, r *http.Request) (*use
 }
 
 // get returns one profile's summary; membership-gated only (no explicit
-// permission check beyond getOrganizationForBillingProfile).
+// permission check beyond GetOrganizationForBillingProfile: a member of the profile's own organization).
 func (h *BillingHandler) get(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.principal(w, r)
 	if !ok {
 		return
 	}
-	o, err := h.svc.GetOrganizationForBillingProfile(r.Context(), chi.URLParam(r, "billingProfileId"), u.Sub)
+	bpID := chi.URLParam(r, "billingProfileId")
+	if _, err := h.svc.GetOrganizationForBillingProfile(r.Context(), bpID, u.Sub); err != nil {
+		fail(w, err)
+		return
+	}
+	bp, err := h.billing.FindByID(r.Context(), bpID)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	bp, err := h.billing.FindByID(r.Context(), o.BillingProfileID)
-	if err != nil {
-		fail(w, err)
-		return
-	}
-	if bp == nil {
-		// Dangling org→profile ref: loading the profile by org.billingProfileId
-		// yields the interpolated 404. Edge only (shouldn't happen).
-		fail(w, httpx.NotFound(fmt.Sprintf("Billing profile with id %s not found. ", o.BillingProfileID)))
+	if bp == nil { // deleted between the two reads
+		fail(w, httpx.NotFound(fmt.Sprintf("Billing profile with id %s not found. ", bpID)))
 		return
 	}
 	httpx.OK(w, billing.ToSummary(bp).WithFinancials(r.Context(), h.billing, time.Now().UTC()))
@@ -1555,7 +1531,7 @@ func (h *BillingHandler) create(w http.ResponseWriter, r *http.Request) {
 }
 
 // list returns the summaries of every billing profile the user can read
-// (orgs with a profile + BILLING_PROFILE_READ, deduped).
+// (orgs with a profile + BILLING_PROFILE_READ on the profile's own organization, deduped).
 func (h *BillingHandler) list(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.principal(w, r)
 	if !ok {
@@ -1573,11 +1549,8 @@ func (h *BillingHandler) list(w http.ResponseWriter, r *http.Request) {
 		if o.BillingProfileID == "" || seen[o.BillingProfileID] {
 			continue
 		}
-		if !h.policy.HasPermission(r.Context(), u.Sub, o.ID, rbac.BillingProfileRead) {
-			continue
-		}
 		bp, _ := h.billing.FindByID(r.Context(), o.BillingProfileID)
-		if bp == nil {
+		if bp == nil || !h.policy.HasPermission(r.Context(), u.Sub, bp.OrganizationID, rbac.BillingProfileRead) {
 			continue
 		}
 		seen[o.BillingProfileID] = true

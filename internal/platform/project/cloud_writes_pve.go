@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/netip"
 	"path"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -98,7 +99,7 @@ func (h *Handler) pveCreate(w http.ResponseWriter, r *http.Request, u *user.User
 	case cloud.TypeLoadBalancer:
 		h.pveCreateLoadBalancer(w, r, u, proj, es, data)
 	default:
-		h.fail(w, httpx.BadRequest(fmt.Sprintf("resource type %q is not supported on a Proxmox provider", reqType)))
+		h.fail(w, httpx.BadRequest(fmt.Sprintf("resource type %q is not supported on a Proxmox provider: name the service that offers it with serviceId", reqType)))
 	}
 }
 
@@ -148,6 +149,9 @@ func (h *Handler) pveBuildServer(ctx context.Context, u *user.User, proj *Projec
 		return nil, err
 	}
 	h.pveArchiveStaleRow(ctx, cr, started)
+	if !plan.Req.EgressDeny { // a deny create already replaced any older record with its own
+		h.forgetStaleEgress(ctx, es.ID, cr.ExternalID, started)
+	}
 	saved, ierr := h.cloud.Insert(ctx, cr)
 	if ierr != nil {
 		// The VM exists cloud-side; a 500 would invite a duplicate-create retry.
@@ -170,12 +174,26 @@ type pveServerPlan struct {
 	StaticSeed bool          `json:"staticSeed,omitempty"`
 	// ReservationID is the create's hold on its project's quota ("" without a reservation store).
 	ReservationID string `json:"reservationId,omitempty"`
+	// By is who asked: the egress record of a create with Req.EgressDeny names them.
+	By string `json:"by,omitempty"`
 }
 
 // pvePlanServer checks a server create, places it and holds its quota: everything before the clone, a few reads of
 // the cluster. release gives the hold back (once the rows are written, or the create failed); it is held only when err
 // is nil.
 func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project, es *externalservice.ExternalService, data map[string]any, ap *pveAppliance) (_ *pveServerPlan, _ *pve.Service, release func(), err error) {
+	// The outbound policy: a tenant's server only (an appliance's rules are its listeners'). deny is refused where the
+	// site's firewall applies nothing (rule A14), before anything is read or made.
+	egress := egressAllow
+	if ap == nil {
+		var herr *httpx.HTTPError
+		if egress, herr = egressPolicyOf(data, false); herr != nil {
+			return nil, nil, nil, herr
+		}
+		if egress == egressDeny && egressRefused(es) {
+			return nil, nil, nil, errEgressNotEnforcing()
+		}
+	}
 	if h.pveFlavors == nil {
 		return nil, nil, nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "flavor catalog not configured")
 	}
@@ -361,7 +379,7 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 		return nil, nil, nil, upstreamErr(computeBackend, gerr)
 	}
 	// A vnet whose zone has no DHCP (EVPN, VLAN): the platform allocates net0's address.
-	plan := &pveServerPlan{ReservationID: reservation}
+	plan := &pveServerPlan{ReservationID: reservation, By: u.Sub}
 	cidr, gateway, first, last, static, serr := ps.VnetStaticPoolFor(ctx, bridge, pveWantedSubnet(data))
 	if serr != nil {
 		return nil, nil, nil, upstreamErr(computeBackend, serr)
@@ -432,6 +450,7 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 		Password:       passwordHash,
 		RootDiskGiB:    rootGiB,
 		SecurityGroups: groups,
+		EgressDeny:     egress == egressDeny,
 	}
 	return plan, ps, releaseQuota, nil
 }
@@ -440,7 +459,15 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 // is not made (its address, its seed) is given back; a VM that may still be there keeps them (VMLeftError).
 func (h *Handler) pveRunPlan(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, plan *pveServerPlan, ap *pveAppliance) (*cloud.CloudResource, error) {
 	req := plan.Req
-	allocatedVMID, seededVMID := "", 0
+	req.StillWanted = h.stillWanted(proj.ID)
+	allocatedVMID, seededVMID, egressVMID := "", 0, 0
+	if req.EgressDeny {
+		record := h.egressCreateStep(es, proj, &user.User{Sub: plan.By})
+		req.RecordEgress = func(ctx context.Context, vmid int, uuid string) error {
+			egressVMID = vmid
+			return record(ctx, vmid, uuid)
+		}
+	}
 	if plan.Pool != nil {
 		pool := *plan.Pool
 		req.AssignIP = func(ctx context.Context, vmid int) (string, int, string, error) {
@@ -481,6 +508,9 @@ func (h *Handler) pveRunPlan(ctx context.Context, ps *pve.Service, es *externals
 			if seededVMID != 0 {
 				h.pveReleaseSeed(ctx, ps, es.ID, strconv.Itoa(seededVMID))
 			}
+			if egressVMID != 0 {
+				h.forgetEgress(ctx, es.ID, strconv.Itoa(egressVMID))
+			}
 		}
 		var he *httpx.HTTPError
 		if errors.As(cerr, &he) { // the pool ran out
@@ -490,6 +520,22 @@ func (h *Handler) pveRunPlan(ctx context.Context, ps *pve.Service, es *externals
 	}
 	cr.ServiceID = es.ID
 	return cr, nil
+}
+
+// stillWanted asks the gate of a create once more, on the project as it is now: a create runs for minutes, and the
+// project's deletion or suspension may have started since the request passed the gate. A project that cannot be read
+// refuses too: a server left in a project on its way out runs with nothing to remove it.
+func (h *Handler) stillWanted(projectID string) func(context.Context) error {
+	if !h.hasRepo() {
+		return nil
+	}
+	return func(ctx context.Context) error {
+		cur, err := h.svc.GetProjectByID(ctx, projectID)
+		if err != nil {
+			return err
+		}
+		return refuseNewUsage(cur)
+	}
 }
 
 // pveImageCatalog is the provider's public images: tagged templates read live from the cluster plus
@@ -764,11 +810,20 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 		if err != nil {
 			return err
 		}
+		marked := map[string]*keptMark{}
+		defer h.pveUnmarkKept(ctx, proj, marked) // on every way out, a panic included
+		var kept []pve.KeptVolume
 		retire := func(ctx context.Context) error {
-			if err := ps.RetireServer(ctx, proj.ID, cr.ExternalID, es.PVEBackupStorage(), !deleteVolumes); err != nil {
+			// Marked here, with the seed lock held: a mark set before would hold the project's sync back for that wait too.
+			if !deleteVolumes {
+				h.pveMarkKept(ctx, es, proj, cr.ExternalID, marked)
+			}
+			var err error
+			if kept, err = ps.RetireServer(ctx, proj.ID, cr.ExternalID, es.PVEBackupStorage(), !deleteVolumes); err != nil {
 				return err
 			}
 			h.pveReleaseSeed(ctx, ps, es.ID, cr.ExternalID)
+			h.forgetEgress(ctx, es.ID, cr.ExternalID)
 			return nil
 		}
 		if h.seeds != nil {
@@ -776,6 +831,8 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 		} else {
 			err = retire(ctx)
 		}
+		h.pveFollowKept(ctx, ps, es, proj, cr.ExternalID, kept, marked) // also after a failure: what was moved is on the holder
+		h.pveUnmarkKept(ctx, proj, marked)                              // a mark protects nothing past the follow
 		if err != nil {
 			return err
 		}
@@ -788,7 +845,7 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 			}
 		}
 		h.pveArchiveServerVolumes(ctx, es, proj, cr.ExternalID)
-		h.pveSyncVolumes(ctx, es, proj) // kept volumes have new ids on the holder
+		h.pveSyncVolumes(ctx, es, proj) // a kept volume whose row could not follow it gets a new one
 		return nil
 	case cloud.TypeImage:
 		// A project template is a qemu template VM in the pool — same destroy path.
@@ -846,13 +903,8 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 		} else if held {
 			return httpx.NewError(http.StatusConflict, http.StatusConflict, "This security group belongs to a Kubernetes cluster and is deleted with it")
 		}
-		inUse, err := ps.SecurityGroupInUse(ctx, proj.ID, cr.ExternalID)
-		if err != nil {
-			return err
-		}
-		if inUse != "" {
-			return httpx.NewError(http.StatusConflict, http.StatusConflict, "Security group is in use by server "+inUse)
-		}
+		// The service refuses (409) while a VM references the group, naming every one, or a rule of another group
+		// allows its members, under the lock an attach takes (pve.DeleteSecurityGroup).
 		return ps.DeleteSecurityGroup(ctx, proj.ID, cr.ExternalID)
 	case cloud.TypeVolume:
 		if herr := csiVolumeGuard(cr); herr != nil {
@@ -885,8 +937,155 @@ func pendingServerErr(cr *cloud.CloudResource, deleting bool) *httpx.HTTPError {
 	return httpx.NewError(http.StatusConflict, http.StatusConflict, "The create of this server failed. Delete it and create it again")
 }
 
-// pveArchiveServerVolumes drops the VOLUME rows of a destroyed server: its disks either went with it or moved to a
-// holder under a new volid, and billing of the old rows must stop now rather than at the next sync.
+// keptMark is a volume row a server's delete wrote its mark on: row.MovingSince is that mark. set says the write is
+// known to be applied, and only then may the row follow its disk; a write that answered an error is only cleared.
+type keptMark struct {
+	row *cloud.CloudResource
+	set bool
+}
+
+// pveMarkKept marks the rows of a server's data volumes as moving, for a delete that keeps them, and puts the rows it
+// wrote a mark on into marked, by volid. The delete's own tasks have the task poller sync the project, and a sync
+// between a disk's move and pveFollowKept archived the unmarked row, whose volid was gone (see AttachVolumeRow).
+// A retype or an attach of the same volume holds no lock this delete holds: each marks in its handler, as here, and
+// takes the project's holder lease later, in the service. So the delete marks only a row that still has the mark it
+// read (MarkMovingIfUnchanged): none, or one past MoveKeepFor, which is a dead move's to a retype and an attach too.
+// A row a running move has marked is left out, and its volume gets a new row, as before. pveUnmarkKept clears only
+// the mark set here. Two things are not this delete's to prevent: a successful follow ends whatever mark the row has
+// then (ChangeExternalID), and a retype or an attach that read the row before this mark writes its own over it, without
+// a condition, and clears it when it ends. A sync can then archive the row before the follow, and the volume gets a
+// new row, as before; no mark is left.
+// ponytail: a process that dies between here and pveUnmarkKept leaves the marks, as a retype or an attach that dies
+// leaves its own. So does a clear that fails after the follow and again when the delete returns, with the process
+// alive: each failure is logged as "pve delete: clear the move mark". Nothing ends such a mark by itself, at any
+// age. While one VOLUME row of a project is marked the project is unproved at every sync (pve.vmInventory.verify):
+// its volume reconcile is refused, and with it what docs/vm-inventory-safety.md lists under "What an unproved
+// inventory holds back", the provider's seed sweep included. A retried delete ends the mark when it succeeds (the
+// row is archived with the server's), and past MoveKeepFor also when it fails after this marking (it took the mark
+// over). With no retry the mark stays until the repair in that document. Have the reconcile take a mark past
+// MoveKeepFor for none, as providers.Reconcile does, when that happens on a site.
+func (h *Handler) pveMarkKept(ctx context.Context, es *externalservice.ExternalService, proj *Project, serverExtID string, marked map[string]*keptMark) {
+	rows, err := h.cloud.FindByServiceProjectAndType(ctx, es.ID, proj.ID, cloud.TypeVolume)
+	if err != nil {
+		slog.Warn("pve delete: mark the kept volumes' rows", "project", proj.ID, "server", serverExtID, "err", err)
+		return
+	}
+	now := time.Now().UTC()
+	for i := range rows {
+		vol, _ := rows[i].Data["volume"].(map[string]any)
+		if strconv.Itoa(intAny(vol["vmid"])) != serverExtID || vol["bootable"] == true || rows[i].Moving(now) {
+			continue
+		}
+		ok, err := h.cloud.MarkMovingIfUnchanged(ctx, &rows[i], &now)
+		switch {
+		case err != nil:
+			// The write may be applied all the same. The clear is tried with this stamp, which only this delete wrote.
+			slog.Warn("pve delete: mark the kept volume's row", "project", proj.ID, "server", serverExtID, "volume", rows[i].ExternalID, "err", err)
+			rows[i].MovingSince = &now
+		case !ok:
+			slog.Warn("pve delete: another move marked the kept volume's row first", "project", proj.ID, "server", serverExtID, "volume", rows[i].ExternalID)
+			continue
+		}
+		marked[rows[i].ExternalID] = &keptMark{row: &rows[i], set: err == nil}
+	}
+}
+
+// pveUnmarkKept ends the marks in marked that are still on their rows, and takes out what it has dealt with: a
+// clear that failed is tried again by the next call. A mark another move has set over one since is that move's, and
+// stays.
+func (h *Handler) pveUnmarkKept(ctx context.Context, proj *Project, marked map[string]*keptMark) {
+	for volID, m := range marked {
+		if _, err := h.cloud.MarkMovingIfUnchanged(ctx, m.row, nil); err != nil {
+			slog.Error("pve delete: clear the move mark", "project", proj.ID, "volume", volID, "err", err)
+			continue
+		}
+		delete(marked, volID)
+	}
+}
+
+// pveFollowKept has the row of each volume a server's delete kept follow its disk onto the holder, and takes it out
+// of marked: the move ends its mark. A kept volume is still the tenant's volume: archiving its row and letting the
+// sync insert one for the new volid showed a new volume after the delete, under a new id, without the name it had
+// been given, with a new creation date and bill item (see AttachVolumeRow). Only a row this delete marked follows:
+// the mark kept a sync from archiving it once the disk had moved.
+// A volume that is not followed keeps its row where it was, and gets a new one as before.
+func (h *Handler) pveFollowKept(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, serverExtID string, kept []pve.KeptVolume, marked map[string]*keptMark) {
+	// How often a volume is not followed is read off this line.
+	skip := func(k pve.KeptVolume, reason string, err error) {
+		slog.Warn("pve delete: the kept volume's row does not follow it", "project", proj.ID, "server", serverExtID, "volume", k.VolID, "reason", reason, "err", err)
+	}
+	var follow []pve.KeptVolume
+	for _, k := range kept {
+		if m := marked[k.VolID]; m == nil || !m.set {
+			skip(k, "this delete has no mark on its row: it has none, another move's mark is on it, or the mark could not be written", nil)
+			continue
+		}
+		follow = append(follow, k)
+	}
+	if len(follow) == 0 {
+		return
+	}
+	prov := ps.VolumeSyncProvider(h.pveRegion(proj, es), proj.ID, es.PVEVolumeProfileFunc())
+	var rows []cloud.CloudResource
+	at := func(k pve.KeptVolume) int {
+		return slices.IndexFunc(rows, func(r cloud.CloudResource) bool {
+			vol, _ := r.Data["volume"].(map[string]any)
+			return intAny(vol["vmid"]) == k.Holder && strAny(vol["slot"]) == k.Slot
+		})
+	}
+	// The holder can be seconds old, and until /cluster/resources lists it the project's disks cannot be listed, or
+	// are listed without its own: asked again as often as for a volume just created (pveCreatedVolume). A mark does
+	// not have the holder listed sooner, so the wait stays, for the volumes that can follow only. The marks are held
+	// through it: up to 10 s more of the project unproved, after the whole retire.
+	var err error
+	for attempt := 0; attempt < 6; attempt++ {
+		if attempt > 0 {
+			time.Sleep(2 * time.Second)
+		}
+		if rows, err = prov.ListReadable(ctx); err == nil && !slices.ContainsFunc(follow, func(k pve.KeptVolume) bool { return at(k) < 0 }) {
+			break
+		}
+	}
+	for _, k := range follow {
+		if err != nil {
+			skip(k, "the project's disks cannot be listed", err)
+			continue
+		}
+		i := at(k)
+		if i < 0 {
+			skip(k, "no disk in its slot on the holder", nil)
+			continue
+		}
+		// The slot alone does not say the disk there is the one this delete moved: a reassign keeps storage and size.
+		cr := marked[k.VolID].row
+		was, _ := cr.Data["volume"].(map[string]any)
+		is, _ := rows[i].Data["volume"].(map[string]any)
+		if strAny(was["storage"]) != strAny(is["storage"]) || intAny(was["size"]) != intAny(is["size"]) {
+			skip(k, "the disk on the holder has another storage or size", nil)
+			continue
+		}
+		// ChangeExternalID removes any row of this project under the new volid, with no history entry (a row of another
+		// project it leaves: ExternalIDHeldError). Only the one a sync made of this disk while the delete ran may go: a
+		// VOLUME row of this project, not older than the mark. Any other (a stale row, another project's on a reused
+		// vmid) is not this delete's to remove.
+		taken, ferr := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, rows[i].ExternalID)
+		if ferr != nil || taken != nil && (taken.ProjectID != proj.ID || taken.Type != cloud.TypeVolume || taken.CreatedAt == nil || taken.CreatedAt.Before(*cr.MovingSince)) {
+			skip(k, "the new volid has a row that is not this project's volume row made since the delete marked", ferr)
+			continue
+		}
+		if cerr := h.cloud.ChangeExternalID(ctx, cr, rows[i].ExternalID); cerr != nil {
+			skip(k, "the row could not be moved", cerr)
+			continue
+		}
+		delete(marked, k.VolID)
+		// What the row says of the disk follows at once: a reconcile that found the server's identity on it would
+		// take the disk for a new one and replace the row (see pveFollowVolume).
+		h.pveUpsertRows(ctx, es, rows[i:i+1])
+	}
+}
+
+// pveArchiveServerVolumes drops the VOLUME rows of a destroyed server: its disks went with it, and billing of their
+// rows must stop now rather than at the next sync. The row of a kept volume has followed it to the holder by now.
 func (h *Handler) pveArchiveServerVolumes(ctx context.Context, es *externalservice.ExternalService, proj *Project, serverExtID string) {
 	rows, err := h.cloud.FindByServiceProjectAndType(ctx, es.ID, proj.ID, cloud.TypeVolume)
 	if err != nil {
@@ -1046,7 +1245,7 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 		}
 		vm, verr := ps.ResolveVM(ctx, proj.ID, cr.ExternalID)
 		if verr != nil || vm == nil {
-			h.fail(w, httpx.NotFound("Server not found"))
+			h.fail(w, serverLookupErr(verr))
 			return true
 		}
 		if tpl.MinDiskGb > 0 && int64(tpl.MinDiskGb) > vm.MaxDisk>>30 {
@@ -1093,6 +1292,10 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 		httpx.OK(w, map[string]any{"result": *cr})
 		return true
 
+	case "SET_EGRESS_POLICY":
+		h.pveSetEgressPolicy(ctx, w, u, proj, es, ps, cr, data)
+		return true
+
 	case "RENAME":
 		name := strAny(data["name"])
 		if herr := vmNameErr(name); herr != nil {
@@ -1136,6 +1339,10 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 		// status and uptime: a session opened before the VM was stopped or started again is dead, and on production the
 		// socket of such a session stayed open (D13 of the acceptance).
 		vm, verr := ps.ResolveVM(ctx, proj.ID, cr.ExternalID)
+		if errors.Is(verr, pve.ErrBuilding) {
+			h.fail(w, errServerBuilding)
+			return true
+		}
 		if verr != nil || vm == nil || vm.NodeDown || vm.StatusErr != nil {
 			h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "The server cannot be read right now"))
 			return true
@@ -1362,8 +1569,9 @@ func (h *Handler) emitPVEConsole(w http.ResponseWriter, r *http.Request, u *user
 var errPVENetworkDelete = fmt.Errorf("pve network delete needs the sdn lock")
 
 // pveCreateVolume adds a data disk to a server, or with no serverId a standalone volume (on a holder VM, see
-// pve/holder.go). Body: {serverId?, availabilityZone?, sizeGiB, type?} — serverId is the SERVER cache id or vmid;
-// availabilityZone the node for a standalone volume; type a storage-profile slug.
+// pve/holder.go). Body: {sizeGiB, serverId?, name?, type?, availabilityZone?} — serverId is the SERVER cache id or
+// vmid; availabilityZone the node for a standalone volume; type a storage-profile slug. The last four are strings: a
+// value of another JSON type is refused, not read as not sent (stringOf).
 func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, es *externalservice.ExternalService, data map[string]any) {
 	ctx := r.Context()
 	sizeGiB := intAny(data["sizeGiB"])
@@ -1371,7 +1579,12 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 		sizeGiB = intAny(data["size"])
 	}
 	if sizeGiB <= 0 {
-		h.fail(w, httpx.BadRequest("sizeGiB is required"))
+		h.fail(w, httpx.BadRequest("sizeGiB is required: a whole number of at least 1"))
+		return
+	}
+	serverRef, serr := serverIDOf(data)
+	if serr != nil {
+		h.fail(w, serr)
 		return
 	}
 	name, nerr := pveVolumeName(data)
@@ -1379,7 +1592,16 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 		h.fail(w, nerr)
 		return
 	}
-	serverRef := strAny(data["serverId"])
+	slug, terr := stringOf(data, "type")
+	if terr != nil {
+		h.fail(w, terr)
+		return
+	}
+	zone, zerr := stringOf(data, "availabilityZone")
+	if zerr != nil {
+		h.fail(w, zerr)
+		return
+	}
 	// Accept the cache id or the vmid.
 	serverExt := serverRef
 	if cr, err := h.cloud.FindByID(ctx, serverRef); err == nil && cr != nil && cr.Type == cloud.TypeServer && cr.ProjectID == proj.ID {
@@ -1390,7 +1612,6 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 		return
 	}
 	profiles := es.PVEStorageProfiles()
-	slug := strAny(data["type"])
 	if slug == "" {
 		slug = es.PVEDefaultStorageProfile()
 	}
@@ -1404,7 +1625,7 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 		return
 	}
 	if serverRef == "" {
-		node, storage, err := ps.PlaceVolume(ctx, profile.StorageFor, strAny(data["availabilityZone"]), int64(sizeGiB)<<30, es.PVEStorageHeadroomPct())
+		node, storage, err := ps.PlaceVolume(ctx, profile.StorageFor, zone, int64(sizeGiB)<<30, es.PVEStorageHeadroomPct())
 		volID := ""
 		if err == nil {
 			volID, err = ps.CreateDetachedVolume(ctx, proj.ID, node, storage, sizeGiB, es.PVEStorageHeadroomPct())
@@ -1427,7 +1648,7 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 	}
 	vm, verr := ps.ResolveVM(ctx, proj.ID, serverExt)
 	if verr != nil || vm == nil {
-		h.fail(w, httpx.NotFound("Server not found"))
+		h.fail(w, serverLookupErr(verr))
 		return
 	}
 	storage := profile.StorageFor(vm.Node)
@@ -1478,13 +1699,43 @@ func detachedVolumeName(volID string) string {
 	return strings.TrimSuffix(name, path.Ext(name))
 }
 
-// pveVolumeName reads the name a tenant gives a new volume; "" leaves the derived one (server name and slot).
+// pveVolumeName reads the name a tenant gives a new volume; "" leaves the derived one (server name and slot). A name
+// that is not a string is refused (stringOf).
 func pveVolumeName(data map[string]any) (string, *httpx.HTTPError) {
-	name := strings.TrimSpace(strAny(data["name"]))
+	name, err := stringOf(data, "name")
+	if err != nil {
+		return "", err
+	}
+	return displayName(name, "volume")
+}
+
+// displayName reads a name a tenant gives a resource for people (a volume, a database, a cluster): trimmed, at most 64
+// characters, no control characters (#661, #667). "" = none sent; what names the resource in the refusal.
+func displayName(v any, what string) (string, *httpx.HTTPError) {
+	name := strings.TrimSpace(strAny(v))
 	if utf8.RuneCountInString(name) > 64 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
-		return "", httpx.BadRequest("The volume name must be at most 64 characters, without control characters")
+		return "", httpx.BadRequest("The " + what + " name must be at most 64 characters, without control characters")
 	}
 	return name, nil
+}
+
+// serverIDOf reads the server a request names: "" when it has no serverId.
+func serverIDOf(data map[string]any) (string, *httpx.HTTPError) {
+	return stringOf(data, "serverId")
+}
+
+// stringOf reads a field of a request that holds a string: "" when it is not sent. A value that is not a string is
+// refused, null too: read as not sent, the request would go on with another target or a default nobody asked for.
+func stringOf(data map[string]any, field string) (string, *httpx.HTTPError) {
+	v, sent := data[field]
+	if !sent {
+		return "", nil
+	}
+	s, ok := v.(string)
+	if !ok {
+		return "", httpx.BadRequest(field + " must be a string")
+	}
+	return s, nil
 }
 
 // pveCreatedVolume reads back the new volume's row (is picks it), the answer to its create (#218: the create answered no
@@ -1624,7 +1875,15 @@ func (h *Handler) RetypeVolumeRow(ctx context.Context, ps *pve.Service, es *exte
 // holds a new volid on storage. A failure only costs what the move cost before: the sync finds a new disk, and the
 // bill shows two.
 func (h *Handler) pveFollowVolume(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, vmid int, slot, storage string) (moved bool) {
-	rows, err := ps.VolumeSyncProvider(h.pveRegion(proj, es), proj.ID, es.PVEVolumeProfileFunc()).ListReadable(ctx)
+	prov := ps.VolumeSyncProvider(h.pveRegion(proj, es), proj.ID, es.PVEVolumeProfileFunc())
+	rows, err := prov.ListReadable(ctx)
+	// The disks cannot be listed while /cluster/resources lags a VM's name, as it does for about 10 s after a
+	// server's create. A disk that moved loses its row if the follow gives up, so it waits for the list, and for
+	// nothing else: a lock or a node that is down can last.
+	for attempt := 0; attempt < 6 && errors.Is(err, pve.ErrListNameLags); attempt++ {
+		time.Sleep(2 * time.Second)
+		rows, err = prov.ListReadable(ctx)
+	}
 	if err == nil {
 		err = fmt.Errorf("no disk in slot %s of server %d", slot, vmid)
 		for i := range rows {
@@ -1647,7 +1906,14 @@ func (h *Handler) pveFollowVolume(ctx context.Context, ps *pve.Service, es *exte
 			break
 		}
 	}
-	if err != nil {
+	var held *cloud.ExternalIDHeldError
+	if errors.As(err, &held) {
+		// Expected on a reused VM number, and no failure of the move: the row stays on the old volid, the caller's
+		// reconcile archives it (pveVolumeAction runs one after an attach to another server and after a retype), and
+		// the volume gets a new row (no label, a new date) once the stale one is retired.
+		slog.Warn("volume move: the id is held by a row of another project, the volume's row does not follow", "service", es.ID,
+			"project", proj.ID, "volume", cr.ExternalID, "externalId", held.ExternalID, "heldBy", held.ProjectID, "row", held.RowID)
+	} else if err != nil {
 		slog.Error("volume move: keep the volume's row", "project", proj.ID, "volume", cr.ExternalID, "err", err)
 	}
 	if cerr := h.cloud.MarkMoving(ctx, cr, nil); cerr != nil {
@@ -1660,7 +1926,8 @@ func (h *Handler) pveFollowVolume(ctx context.Context, ps *pve.Service, es *exte
 const computeBackend = "compute backend"
 
 // pveVolumeErr maps a pve server or volume error: a refusal the caller can fix (pve.ConflictError) is
-// 409 with its message, a VM locked by a running task too, anything else is PVE failing (502, cause in the log: the raw
+// 409 with its message, a VM locked by a running task too, a snapshot or backup the server does not have
+// (pve.NotFoundError) is 404, anything else is PVE failing (502, cause in the log: the raw
 // text names the API's address, and a proxied call names the node's).
 // vmNameErr refuses a name PVE would refuse, with what to fix: PVE's own 400 would reach the tenant as a backend failure.
 func vmNameErr(name string) *httpx.HTTPError {
@@ -1670,17 +1937,26 @@ func vmNameErr(name string) *httpx.HTTPError {
 	if !pve.ValidVMName(name) {
 		return httpx.BadRequest("The name must be a DNS name: letters, digits and hyphens, with dots between parts. Each part starts and ends with a letter or digit")
 	}
-	// The name a server has while it is built: a server that kept one would be taken for a create that never finished.
-	if pve.IsBuildName(name) {
+	// A name the platform keeps for its own VMs: a server under one would be taken for a create that never finished or
+	// for a rebuild's donor, and destroyed by the stale build sweep.
+	if pve.ReservedName(name) {
 		return httpx.BadRequest("This name is reserved. Choose another one")
 	}
 	return nil
 }
 
 func pveVolumeErr(err error) *httpx.HTTPError {
+	// First: its message holds what the tenant sent (a server id that is not a number), which can read as a lock phrase.
+	if errors.Is(err, pve.ErrNotInProject) {
+		return upstreamErr(computeBackend, err)
+	}
 	var ce *pve.ConflictError
 	if errors.As(err, &ce) {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, ce.Msg)
+	}
+	var nf *pve.NotFoundError
+	if errors.As(err, &nf) {
+		return httpx.NotFound(nf.Msg)
 	}
 	if pve.IsNodeUnreachable(err) {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, "The host of this server does not answer. Try again when it is back")
@@ -1694,9 +1970,22 @@ func pveVolumeErr(err error) *httpx.HTTPError {
 	return upstreamErr(computeBackend, err)
 }
 
+// serverLookupErr answers a ResolveVM that gave no server: one still being built says so, any other is missing.
+func serverLookupErr(err error) *httpx.HTTPError {
+	if errors.Is(err, pve.ErrBuilding) {
+		return errServerBuilding
+	}
+	return httpx.NotFound("Server not found")
+}
+
 // sgRuleErr: the rule's fields come from the tenant; sgRuleFromPayload checks them first, and what only PVE refuses
 // comes back as its 400, which names what to fix and holds no address.
 func sgRuleErr(err error) *httpx.HTTPError {
+	// remoteGroupId names no group of this project: also the answer for a group of another project.
+	var notFound *pve.SecurityGroupNotFoundError
+	if errors.As(err, &notFound) {
+		return httpx.NewError(http.StatusNotFound, http.StatusNotFound, "Security group not found: "+notFound.Ref)
+	}
 	var ae *pve.APIError
 	if !errors.As(err, &ae) || ae.Status != http.StatusBadRequest || len(ae.Errors) == 0 {
 		return pveVolumeErr(err)
@@ -1751,12 +2040,16 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 	case "DETACH":
 		aerr = ps.DetachVolume(ctx, proj.ID, vmid, cr.ExternalID)
 	case "ATTACH":
+		target, terr := serverIDOf(data)
+		if terr != nil {
+			h.fail(w, terr)
+			return true
+		}
 		// Its failure path clears the move mark, which would be a running retype's.
 		if cr.Moving(time.Now().UTC()) {
 			h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "This volume is still moving. Try again when it is done"))
 			return true
 		}
-		target := strAny(data["serverId"])
 		if target != "" {
 			if scr, err := h.cloud.FindByID(ctx, target); err == nil && scr != nil && scr.Type == cloud.TypeServer && scr.ProjectID == proj.ID {
 				target = scr.ExternalID
@@ -1804,7 +2097,7 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 		}
 		vm, verr := ps.ResolveVM(ctx, proj.ID, strconv.Itoa(vmid))
 		if verr != nil || vm == nil {
-			h.fail(w, httpx.NotFound("Server not found"))
+			h.fail(w, serverLookupErr(verr))
 			return true
 		}
 		storage := profile.StorageFor(vm.Node)
@@ -1829,6 +2122,9 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 			return true
 		}
 		aerr = h.RetypeVolumeRow(ctx, ps, es, proj, cr, vmid, strAny(vol["slot"]), storage)
+		// A retype renames the disk too. A row that could not follow (its new id is held by a row of another project)
+		// stays on a volid the disk no longer has, which only the reconcile below archives.
+		renamed = aerr == nil
 	default:
 		return false
 	}
@@ -1860,6 +2156,25 @@ func (h *Handler) pveCreateSecurityGroup(w http.ResponseWriter, r *http.Request,
 		h.fail(w, httpx.BadRequest("name must not contain ':' or ';'"))
 		return
 	}
+	if herr := sgText("name", name, sgNameMax); herr != nil {
+		h.fail(w, herr)
+		return
+	}
+	// The description is the portal's alone (pve.SecurityGroupDescription): it never reaches Proxmox, and is held
+	// to the same form as the text that does.
+	description := ""
+	if v := data["description"]; v != nil {
+		s, ok := v.(string)
+		if !ok {
+			h.fail(w, httpx.BadRequest("description must be a string"))
+			return
+		}
+		description = strings.TrimSpace(s)
+	}
+	if herr := sgText("description", description, sgDescriptionMax); herr != nil {
+		h.fail(w, herr)
+		return
+	}
 	// A group of that name switches a cluster's worker firewall on (pve/workerfw.go): only the platform makes one.
 	if pve.IsWorkerGroupName(name) {
 		h.fail(w, httpx.BadRequest("Names starting with \"k8s-\" are reserved for the security groups of Kubernetes clusters"))
@@ -1870,9 +2185,17 @@ func (h *Handler) pveCreateSecurityGroup(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	ctx := r.Context()
-	id, err := ps.CreateSecurityGroup(ctx, proj.ID, name)
+	var id string
+	refused, err := h.securityGroupLimited(ctx, proj, es, ps, "securityGroups", "", 1, func() (err error) {
+		id, err = ps.CreateSecurityGroup(ctx, proj.ID, name)
+		return err
+	})
+	if refused != nil {
+		h.fail(w, refused)
+		return
+	}
 	if err != nil {
-		h.fail(w, upstreamErr(computeBackend, err))
+		h.fail(w, pveVolumeErr(err)) // a busy firewall is "try again" (pve.ErrFirewallBusy), not a broken backend
 		return
 	}
 	now := time.Now().UTC()
@@ -1880,7 +2203,7 @@ func (h *Handler) pveCreateSecurityGroup(w http.ResponseWriter, r *http.Request,
 		ServiceID: es.ID, Region: h.pveRegion(proj, es), ProjectID: proj.ID,
 		Type: cloud.TypeSecurityGroup, ExternalID: id,
 		Data: map[string]any{"securityGroup": map[string]any{
-			"id": id, "name": name, "description": "", "security_group_rules": []any{},
+			"id": id, "name": name, pve.SecurityGroupDescription: description, "security_group_rules": []any{},
 		}},
 		CreatedAt: &now, UpdatedAt: &now,
 		Info: &cloud.Info{CreatedAt: &now, UpdatedAt: &now},
@@ -1902,7 +2225,11 @@ func (h *Handler) pveCreateImage(w http.ResponseWriter, r *http.Request, u *user
 	}
 	ctx := r.Context()
 	name := strAny(data["name"])
-	serverRef := strAny(data["serverId"])
+	serverRef, serr := serverIDOf(data)
+	if serr != nil {
+		h.fail(w, serr)
+		return
+	}
 	if name == "" || serverRef == "" {
 		h.fail(w, httpx.BadRequest("name and serverId are required"))
 		return
@@ -1922,7 +2249,7 @@ func (h *Handler) pveCreateImage(w http.ResponseWriter, r *http.Request, u *user
 	}
 	vm, verr := ps.ResolveVM(ctx, proj.ID, serverExt)
 	if verr != nil || vm == nil {
-		h.fail(w, httpx.NotFound("Server not found"))
+		h.fail(w, serverLookupErr(verr))
 		return
 	}
 	cfg, gerr := ps.C.GetVMConfig(ctx, vm.Node, vm.VMID)
@@ -2054,15 +2381,23 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 			h.fail(w, herr)
 			return true
 		}
-		if err := ps.SGAddRule(ctx, proj.ID, cr.ExternalID, rule); err != nil {
+		h.sgRemoteGroupByRow(ctx, proj, &rule)
+		refused, err := h.securityGroupLimited(ctx, proj, es, ps, "securityGroupRules", cr.ExternalID, 1, func() error {
+			return ps.SGAddRule(ctx, proj.ID, cr.ExternalID, rule)
+		})
+		if refused != nil {
+			h.fail(w, refused)
+			return true
+		}
+		if err != nil {
 			h.fail(w, sgRuleErr(err))
 			return true
 		}
-		h.pveSyncSecurityGroups(ctx, es, proj)
+		h.pveSyncSecurityGroups(ctx, es, proj, cr.ExternalID)
 		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
 		result := map[string]any{}
 		if rule.Type == "out" {
-			result["warning"] = sgEgressWarning
+			result["warning"] = h.sgEgressNote(ctx, ps, es, proj, cr.ExternalID)
 		}
 		httpx.OK(w, map[string]any{"result": result})
 		return true
@@ -2081,16 +2416,24 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 			h.fail(w, herr)
 			return true
 		}
-		if err := ps.SGReplaceRule(ctx, proj.ID, cr.ExternalID, ruleID, rule); err != nil {
-			h.pveSyncSecurityGroups(ctx, es, proj) // the rule may have been added: the client's refresh shows what is there
+		h.sgRemoteGroupByRow(ctx, proj, &rule)
+		refused, err := h.securityGroupLimited(ctx, proj, es, ps, "securityGroupRules", cr.ExternalID, 0, func() error {
+			return ps.SGReplaceRule(ctx, proj.ID, cr.ExternalID, ruleID, rule)
+		})
+		if refused != nil {
+			h.fail(w, refused)
+			return true
+		}
+		if err != nil {
+			h.pveSyncSecurityGroups(ctx, es, proj, cr.ExternalID) // the rule may have been added: the client's refresh shows what is there
 			h.fail(w, sgRuleErr(err))
 			return true
 		}
-		h.pveSyncSecurityGroups(ctx, es, proj)
+		h.pveSyncSecurityGroups(ctx, es, proj, cr.ExternalID)
 		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
 		result := map[string]any{}
 		if rule.Type == "out" {
-			result["warning"] = sgEgressWarning
+			result["warning"] = h.sgEgressNote(ctx, ps, es, proj, cr.ExternalID)
 		}
 		httpx.OK(w, map[string]any{"result": result})
 		return true
@@ -2105,12 +2448,12 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 		if err := ps.SGDeleteRule(ctx, proj.ID, cr.ExternalID, ruleID); err != nil {
 			var changed *pve.ConflictError
 			if errors.As(err, &changed) {
-				h.pveSyncSecurityGroups(ctx, es, proj) // so the client's refresh lists the rules as they are
+				h.pveSyncSecurityGroups(ctx, es, proj, cr.ExternalID) // so the client's refresh lists the rules as they are
 			}
 			h.fail(w, pveVolumeErr(err))
 			return true
 		}
-		h.pveSyncSecurityGroups(ctx, es, proj)
+		h.pveSyncSecurityGroups(ctx, es, proj, cr.ExternalID)
 		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
 		httpx.OK(w, map[string]any{"result": map[string]any{}})
 		return true
@@ -2118,18 +2461,122 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 	return false
 }
 
-// sgEgressWarning rides the answer of an egress ADD_RULE: every server runs with policy_out=ACCEPT
-// (pve.vmFirewallOptions), so the rule is stored and filters nothing.
-const sgEgressWarning = "Outbound traffic is always allowed: an egress rule is stored but restricts nothing"
-
 // sgRuleFields are the ADD_RULE keys a Proxmox security group rule can honour.
-var sgRuleFields = []string{"direction", "protocol", "portRangeMin", "portRangeMax", "remoteIpPrefix", "description"}
+var sgRuleFields = []string{"direction", "protocol", "portRangeMin", "portRangeMax", "icmpType", "icmpCode", "remoteIpPrefix", "remoteGroupId", "description"}
 
-// sgProtocols are the accepted protocols; true = the protocol has ports.
-var sgProtocols = map[string]bool{"tcp": true, "udp": true, "sctp": true, "icmp": false, "gre": false, "esp": false, "ah": false}
+// sgGroupRef is what remoteGroupId may be: a group's id or the id of its row. Checked before the text is used for
+// anything, although no text of a request becomes a set name: the group is looked up, and the name derived from it.
+var sgGroupRef = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+
+// sgRemoteGroupByRow lets remoteGroupId be the id of the group's row, as ADD_SECURITY_GROUP takes it: the rule then
+// names the group that row stands for. Whether the group is the project's is decided against Proxmox when the rule
+// is written (pve.SGAddRule), not here.
+func (h *Handler) sgRemoteGroupByRow(ctx context.Context, proj *Project, rule *pve.FirewallRule) {
+	remote := &rule.Source
+	if rule.Type == "out" {
+		remote = &rule.Dest
+	}
+	ref := pve.RemoteGroupOf(*remote)
+	if ref == "" {
+		return
+	}
+	if g, err := h.cloud.FindByID(ctx, ref); err == nil && g != nil && g.Type == cloud.TypeSecurityGroup && g.ProjectID == proj.ID {
+		*remote = pve.RemoteGroupRef(g.ExternalID)
+	}
+}
+
+// sgProtocols are the protocols a rule takes, each with its number; a rule may give the name or the number (as
+// text), and the name is what is stored, so one protocol has one spelling in a group. They are the ones the lab
+// wrote into a group and read back as nftables rules (PVE 9.2, 2026-11-30). Proxmox's API takes every name and
+// number of a node's /etc/protocols; what a node's firewall makes of the others is not verified.
+var sgProtocols = map[string]int{"icmp": 1, "ipencap": 4, "tcp": 6, "udp": 17, "gre": 47, "esp": 50, "ah": 51, "ospf": 89, "sctp": 132, "udplite": 136}
+
+var sgProtocolByNumber = func() map[string]string {
+	out := map[string]string{}
+	for name, n := range sgProtocols {
+		out[strconv.Itoa(n)] = name
+	}
+	return out
+}()
+
+// sgPortProtocols are the protocols a port range goes with.
+var sgPortProtocols = []string{"tcp", "udp", "sctp"}
+
+const sgProtocolHelp = "protocol must be one of tcp, udp, sctp, icmp, gre, esp, ah, ipencap, ospf, udplite, or the number of one of them, or empty for any"
+
+// sgProtocol checks the protocol of a rule and returns the name Proxmox is given ("" for any).
+func sgProtocol(p string) (string, *httpx.HTTPError) {
+	p = strings.ToLower(p)
+	if name, ok := sgProtocolByNumber[p]; ok {
+		p = name
+	}
+	switch p {
+	case "":
+		return "", nil
+	// The adverts between a load balancer's two appliances are admitted by the platform's own rule (pve.LBVRRPRule).
+	case "vrrp", "112":
+		return "", httpx.BadRequest("protocol vrrp (112) is not available in a security group")
+	case "icmpv6", "ipv6-icmp", "58":
+		return "", httpx.BadRequest("protocol icmpv6 (58) is not available: networks are IPv4 only")
+	// On Proxmox the name ipip is protocol 94, not IP in IP: taken as written, the rule would open another protocol.
+	case "ipip":
+		return "", httpx.BadRequest("protocol ipip is not taken: on Proxmox that name is protocol 94. For IP in IP (protocol 4) use ipencap")
+	}
+	if _, ok := sgProtocols[p]; !ok {
+		return "", httpx.BadRequest(sgProtocolHelp)
+	}
+	return p, nil
+}
+
+// sgICMPNumber reads icmpType or icmpCode of ADD_RULE data: -1 when absent, 400 unless a whole number from 0 to 255.
+func sgICMPNumber(data map[string]any, key string) (int, *httpx.HTTPError) {
+	v := data[key]
+	if v == nil {
+		return -1, nil
+	}
+	f, ok := v.(float64)
+	if n := intAny(v); !ok || f != float64(n) || n < 0 || n > 255 {
+		return 0, httpx.BadRequest(key + " must be a whole number from 0 to 255")
+	}
+	return int(f), nil
+}
+
+// sgICMPType maps icmpType and icmpCode to the name Proxmox stores ("" when the rule names no type). A type or pair
+// pve.ICMPTypeName has no name for is refused: the nearest name would admit more than was asked.
+func sgICMPType(data map[string]any, proto string) (string, *httpx.HTTPError) {
+	typ, herr := sgICMPNumber(data, "icmpType")
+	if herr != nil {
+		return "", herr
+	}
+	code, herr := sgICMPNumber(data, "icmpCode")
+	if herr != nil {
+		return "", herr
+	}
+	switch {
+	case typ < 0 && code < 0:
+		return "", nil
+	case proto != "icmp":
+		return "", httpx.BadRequest("icmpType and icmpCode need protocol icmp")
+	case typ < 0:
+		return "", httpx.BadRequest("icmpCode needs icmpType")
+	}
+	if name, ok := pve.ICMPTypeName(typ, code); ok {
+		return name, nil
+	}
+	return "", httpx.BadRequest(sgICMPHelp)
+}
+
+// sgICMPHelp names what pve.ICMPTypeName takes. The table is pinned by TestICMPTypeNames (pve): a name that joins
+// it joins this text.
+const sgICMPHelp = "That ICMP type cannot be written. icmpType takes 0 (echo reply), 3 (destination unreachable), 8 (echo request), " +
+	"11 (time exceeded) or 13 (timestamp request), each for every code; icmpCode takes only 4 with icmpType 3 " +
+	"(fragmentation needed). Leave both out to allow every ICMP type"
 
 // sgRuleFromPayload validates ADD_RULE data and maps it to the PVE rule. Every key it cannot honour is refused:
-// dropping one (remoteGroupId, action, log, priority) stored a wider rule than asked, e.g. a DROP as an ALLOW.
+// dropping one (action, log, priority) stored a wider rule than asked, e.g. a DROP as an ALLOW.
+//
+// remoteGroupId makes the remote the members of a security group. The rule comes back with pve.RemoteGroupRef of
+// the text given, which is not yet a group: pve.SGAddRule resolves it to a group of the project or refuses.
 func sgRuleFromPayload(data map[string]any) (pve.FirewallRule, *httpx.HTTPError) {
 	var rule pve.FirewallRule
 	var unknown []string
@@ -2145,7 +2592,7 @@ func sgRuleFromPayload(data map[string]any) (pve.FirewallRule, *httpx.HTTPError)
 		return rule, httpx.BadRequest("Unsupported rule field: " + strings.Join(unknown, ", ") + ". A rule takes " + strings.Join(sgRuleFields, ", "))
 	}
 	text := map[string]string{}
-	for _, k := range []string{"direction", "protocol", "remoteIpPrefix", "description"} {
+	for _, k := range []string{"direction", "protocol", "remoteIpPrefix", "remoteGroupId", "description"} {
 		if v := data[k]; v != nil {
 			s, ok := v.(string)
 			if !ok {
@@ -2154,7 +2601,14 @@ func sgRuleFromPayload(data map[string]any) (pve.FirewallRule, *httpx.HTTPError)
 			text[k] = strings.TrimSpace(s)
 		}
 	}
-	rule = pve.FirewallRule{Type: "in", Action: "ACCEPT", Proto: strings.ToLower(text["protocol"]), Comment: text["description"]}
+	if herr := sgText("description", text["description"], sgDescriptionMax); herr != nil {
+		return rule, herr
+	}
+	proto, herr := sgProtocol(text["protocol"])
+	if herr != nil {
+		return rule, herr
+	}
+	rule = pve.FirewallRule{Type: "in", Action: "ACCEPT", Proto: proto, Comment: text["description"]}
 	switch text["direction"] {
 	case "", "ingress":
 	case "egress":
@@ -2162,9 +2616,9 @@ func sgRuleFromPayload(data map[string]any) (pve.FirewallRule, *httpx.HTTPError)
 	default:
 		return rule, httpx.BadRequest("direction must be ingress or egress")
 	}
-	hasPorts, known := sgProtocols[rule.Proto]
-	if rule.Proto != "" && !known {
-		return rule, httpx.BadRequest("protocol must be one of tcp, udp, sctp, icmp, gre, esp, ah, or empty for any")
+	hasPorts := slices.Contains(sgPortProtocols, rule.Proto)
+	if rule.ICMPType, herr = sgICMPType(data, rule.Proto); herr != nil {
+		return rule, herr
 	}
 	lo, herr := sgPort(data, "portRangeMin")
 	if herr != nil {
@@ -2186,13 +2640,33 @@ func sgRuleFromPayload(data map[string]any) (pve.FirewallRule, *httpx.HTTPError)
 	case lo != 0:
 		rule.DPort = fmt.Sprintf("%d:%d", lo, hi)
 	}
+	if group := text["remoteGroupId"]; group != "" {
+		if text["remoteIpPrefix"] != "" {
+			return rule, httpx.BadRequest("A rule takes remoteIpPrefix or remoteGroupId, not both")
+		}
+		if !sgGroupRef.MatchString(group) {
+			return rule, httpx.BadRequest("remoteGroupId must be the id of a security group of this project")
+		}
+		if rule.Type == "out" {
+			rule.Dest = pve.RemoteGroupRef(group)
+		} else {
+			rule.Source = pve.RemoteGroupRef(group)
+		}
+	}
 	if cidr := text["remoteIpPrefix"]; cidr != "" {
+		addr := netip.Addr{}
 		if p, err := netip.ParsePrefix(cidr); err == nil {
 			if p.Masked() != p {
 				return rule, httpx.BadRequest("remoteIpPrefix " + cidr + " has host bits set: use " + p.Masked().String())
 			}
-		} else if a, err := netip.ParseAddr(cidr); err != nil || a.Zone() != "" {
+			addr = p.Addr()
+		} else if addr, err = netip.ParseAddr(cidr); err != nil || addr.Zone() != "" {
 			return rule, httpx.BadRequest("remoteIpPrefix must be a CIDR such as 203.0.113.0/24 or a single address")
+		}
+		// Networks here are IPv4 only, and what an IPv6 rule does on them is not verified: refused by name, not
+		// stored and shown as if it filtered.
+		if !addr.Is4() {
+			return rule, httpx.BadRequest("remoteIpPrefix " + cidr + " is an IPv6 address. Networks are IPv4 only, so a rule takes an IPv4 CIDR or address")
 		}
 		// The remote of an inbound rule is its source, of an outbound rule its destination.
 		if rule.Type == "out" {
@@ -2221,31 +2695,46 @@ func sgPort(data map[string]any, key string) (int, *httpx.HTTPError) {
 	return n, nil
 }
 
-// pveSyncSecurityGroups reconciles the project's SG rows inline (best-effort).
-func (h *Handler) pveSyncSecurityGroups(ctx context.Context, es *externalservice.ExternalService, proj *Project) {
+// pveSyncSecurityGroups reconciles the project's SG rows inline (best-effort): every group, or with group set only
+// that one (after a rule write).
+func (h *Handler) pveSyncSecurityGroups(ctx context.Context, es *externalservice.ExternalService, proj *Project, group string) {
 	ps, err := h.pveFor(es)
 	if err != nil {
 		return
 	}
-	if rows, err := ps.SecurityGroupSyncProvider(h.pveRegion(proj, es), proj.ID).List(ctx); err == nil {
+	sync := ps.SecurityGroupSyncProvider(h.pveRegion(proj, es), proj.ID)
+	sync.Group = group
+	if rows, err := sync.List(ctx); err == nil {
 		h.pveUpsertRows(ctx, es, rows)
 	}
 }
 
+// pveCarryRowOnly keeps, over a fresh read from Proxmox, what only the row holds: a volume's label and a security
+// group's description. Each is a no-op on a row of another type.
+func pveCarryRowOnly(cached, fresh map[string]any) {
+	pve.CarryVolumeLabel(cached, fresh)
+	pve.CarrySecurityGroupDescription(cached, fresh)
+}
+
 // pveUpsertRows saves freshly listed rows: a new one is billed from now, an existing one only
-// gets its data refreshed.
+// gets its data refreshed. A row another project holds under the id is not this project's to refresh: a volid names
+// a VM number, a freed number goes to the next VM of any project, and the row of the destroyed disk can still be on
+// record (a cluster worker scaled away is retired by its project's sync, not at once). That row stays as it is and
+// the fresh one is not written: the disk gets its row from this project's sync once the other project's sync has
+// retired the stale one. Writing onto it gave the other project this disk to read and to pay for. The row is read,
+// compared and written in one transaction under the id lock (Repo.UpsertOwn): there is no earlier read to go stale.
 func (h *Handler) pveUpsertRows(ctx context.Context, es *externalservice.ExternalService, rows []cloud.CloudResource) {
 	now := time.Now().UTC()
 	for i := range rows {
 		rows[i].ServiceID = es.ID
-		if existing, _ := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, rows[i].ExternalID); existing == nil {
-			rows[i].CreatedAt, rows[i].UpdatedAt = &now, &now
-			_, _ = h.cloud.Upsert(ctx, &rows[i], pve.CarryVolumeLabel)
-		} else {
-			pve.CarryVolumeLabel(existing.Data, rows[i].Data)
-			existing.Data = rows[i].Data
-			existing.UpdatedAt = &now
-			_, _ = h.cloud.Insert(ctx, existing)
+		rows[i].CreatedAt, rows[i].UpdatedAt = &now, &now // the creation date is written on a new row only
+		_, err := h.cloud.UpsertOwn(ctx, &rows[i], pveCarryRowOnly)
+		var held *cloud.ExternalIDHeldError
+		if errors.As(err, &held) {
+			slog.Warn("cloud rows: the id is held by a row of another project, nothing is written", "service", es.ID, "type", rows[i].Type,
+				"externalId", rows[i].ExternalID, "project", rows[i].ProjectID, "heldBy", held.ProjectID, "row", held.RowID)
+		} else if err != nil {
+			slog.Error("cloud rows: save a row", "service", es.ID, "type", rows[i].Type, "externalId", rows[i].ExternalID, "project", rows[i].ProjectID, "err", err)
 		}
 	}
 }

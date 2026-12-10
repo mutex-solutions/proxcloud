@@ -46,6 +46,11 @@ const (
 	startWait = 50 * time.Second
 )
 
+// sessionIdle closes a client's session after that long without a request (a request in progress pauses it); the
+// client then gets 404 for that session id and must start a new one. Without it every session stayed for the sandbox's
+// life.
+var sessionIdle = time.Hour
+
 // binPath holds the servers baked into the template image (deploy/templates/mcp-gateway) and the Node they run on,
 // ahead of the sandbox's own PATH (its node is the base image's, too old for some servers).
 var binPath = "/opt/mcp/node/bin:/opt/mcp/bin:/opt/mcp/npm/bin"
@@ -380,7 +385,8 @@ func serve() error {
 }
 
 func handler(srv *mcp.Server, token string, st *state) http.Handler {
-	mcpH := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil)
+	mcpH := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv },
+		&mcp.StreamableHTTPOptions{SessionTimeout: sessionIdle})
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
 		st.mu.Lock()
@@ -535,15 +541,41 @@ func connect(ctx context.Context, srv *mcp.Server, u upstream) error {
 		return err
 	}
 	cl := mcp.NewClient(&mcp.Implementation{Name: "proxcloud-mcp-gateway", Version: "1"}, nil)
-	// Not ctx: an SSE transport ties its stream to the connect context, and the session must
-	// outlive the start. A hung initialize shows up as `--config` timing out.
-	cs, err := cl.Connect(context.Background(), t, nil)
-	if err != nil {
-		return err
+	// ctx bounds the handshake only: an SSE transport ties its stream to the connect context, and
+	// the session must outlive the start. When ctx ends first, the upstream is stopped in the
+	// background (a package server that ignores its closed stdin takes seconds to stop).
+	sctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	type result struct {
+		cs  *mcp.ClientSession
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		cs, err := cl.Connect(sctx, t, nil)
+		done <- result{cs, err}
+	}()
+	var cs *mcp.ClientSession
+	select {
+	case r := <-done:
+		if r.err != nil {
+			cancel()
+			return r.err
+		}
+		cs = r.cs
+		go func() { _ = cs.Wait(); cancel() }()
+	case <-ctx.Done():
+		cancel()
+		go func() {
+			if r := <-done; r.cs != nil {
+				_ = r.cs.Close()
+			}
+		}()
+		return fmt.Errorf("no answer to initialize in time: %w", ctx.Err())
 	}
 	n := 0
 	for tool, err := range cs.Tools(ctx, nil) {
 		if err != nil {
+			go func() { _ = cs.Close() }() // stopped in the background, as for initialize
 			return err
 		}
 		up := tool.Name

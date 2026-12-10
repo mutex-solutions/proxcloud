@@ -17,8 +17,9 @@ name: helm
 # The DBaaS chart is deliberately NOT released off the app tag: a customer database pins a
 # chart version and keeps it until something explicitly moves it, so that chart's lifecycle
 # is its own. For it the tag must MATCH Chart.yaml `version:` (the job fails on drift) —
-# bump Chart.yaml in the PR, then cut the matching tag to release. All publishes are
-# idempotent: an already-published version is skipped.
+# bump Chart.yaml in the PR, then cut the matching tag to release. A published version is never
+# replaced (.github/scripts/publish_chart.sh): a version published with the same content is skipped
+# (a job run again), one published with other content fails the job.
 #
 on:
   push:
@@ -31,6 +32,7 @@ on:
   pull_request:
     branches:
       - main
+      - "release/**"
     paths:
       - 'deploy/charts/**'
 
@@ -54,15 +56,14 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: read
     steps:
       - uses: actions/checkout@v7
       - uses: azure/setup-helm@v5
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-      - name: ghcr login (for OCI helm deps)
-        run: echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
 
+      # No registry login: the chart's dependencies come from Docker Hub and two https repositories, all read
+      # anonymously, so this job needs nothing a pull request from a fork does not have.
       - name: Lint + template
         run: |
           set -euo pipefail
@@ -124,23 +125,30 @@ jobs:
       issues: read           # issue comments
       pull-requests: read    # and pull request comments
     steps:
-      - uses: actions/checkout@v7
+      # Full history: the tag gate below asks whether the tagged commit is on origin/release/vX.Y.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - name: Validate app release tag and compute policy
         id: policy
         env:
           GITHUB_REF_NAME: ${{ github.ref_name }}
         run: python3 .github/scripts/release_policy.py >> "$GITHUB_OUTPUT"
+      # The same gate as docker.yml's bom-verify job: a release is tagged on the release line of its version, and
+      # the BOM of the tagged commit names the tag's version.
+      - name: Release gate - the tag is on its release line and names the BOM's release
+        run: python3 .github/scripts/release_policy.py line
       # The same gate as docker.yml's bom-verify job (docs/ci-release.md). A published chart version is never
       # replaced, so a tag whose BOM fails the gate must not publish one. Anonymous pulls, before any login.
       - name: Release gate - the BOM is pinned and every pin matches the registries
         run: python3 .github/scripts/bom_verify.py --release
-      # The same gate as docker.yml's bom-verify job: no chart while the newest nightly run of test.yml is red and no
-      # triage verdict names it (docs/ci-release.md, "The nightly run").
-      - name: Release gate - the newest nightly run is green or has a triage verdict
+      # The same gate as docker.yml's bom-verify job: no chart unless a nightly run of test.yml was started by hand on
+      # the release line at the tagged commit, and while one of them is red and no triage verdict names it.
+      - name: Release gate - the nightly runs of the release line at the tagged commit are green or have a triage verdict
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/release_policy.py nightly
-      - uses: azure/setup-helm@v5
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
       - name: ghcr login
@@ -153,10 +161,6 @@ jobs:
         run: |
           set -euo pipefail
           version="$RELEASE_VERSION"
-          if helm show chart "$OCI_REPO/$CHART_NAME" --version "$version" >/dev/null 2>&1; then
-            echo "chart $CHART_NAME $version already published — nothing to do."
-            exit 0
-          fi
           # dependency build resolves the classic (non-OCI) repos only if they are configured
           helm repo add codecentric https://codecentric.github.io/helm-charts
           helm repo add cnpg https://cloudnative-pg.github.io/charts
@@ -166,7 +170,7 @@ jobs:
           # app-version keeps the v prefix: it is the image tag the templates fall back to,
           # and the docker workflow tags images with the tag name verbatim (v0.1.0).
           helm package "$CHART_DIR" -d /tmp/pkg --version "$version" --app-version "$RELEASE_TAG"
-          helm push "/tmp/pkg/$CHART_NAME-$version.tgz" "$OCI_REPO"
+          bash .github/scripts/publish_chart.sh "$OCI_REPO" "/tmp/pkg/$CHART_NAME-$version.tgz"
 
   # ---- tag proxmox-kamaji-cluster-v*: the tenant cluster chart at its own version
   publish-k8s-chart:
@@ -176,8 +180,8 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: azure/setup-helm@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
       - name: ghcr login
@@ -191,13 +195,9 @@ jobs:
             echo "tag says $tag_version but $K8S_CHART_DIR/Chart.yaml says $version" >&2
             exit 1
           fi
-          if helm show chart "$OCI_REPO/$K8S_CHART_NAME" --version "$version" >/dev/null 2>&1; then
-            echo "chart $K8S_CHART_NAME $version already published — nothing to do."
-            exit 0
-          fi
           helm lint "$K8S_CHART_DIR"
           helm package "$K8S_CHART_DIR" -d /tmp/pkg
-          helm push "/tmp/pkg/$K8S_CHART_NAME-$version.tgz" "$OCI_REPO"
+          bash .github/scripts/publish_chart.sh "$OCI_REPO" "/tmp/pkg/$K8S_CHART_NAME-$version.tgz"
 
   # ---- tag database-cluster-v*: the DBaaS chart at its own version ------------
   publish-db-chart:
@@ -207,8 +207,8 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: azure/setup-helm@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
       - name: ghcr login
@@ -223,10 +223,6 @@ jobs:
             echo "tag says $tag_version but $DB_CHART_DIR/Chart.yaml says $version — bump Chart.yaml (or fix the tag) and re-tag." >&2
             exit 1
           fi
-          if helm show chart "$OCI_REPO/$DB_CHART_NAME" --version "$version" >/dev/null 2>&1; then
-            echo "chart $DB_CHART_NAME $version already published — nothing to do."
-            exit 0
-          fi
           # Bare defaults fail by design (engine required) — render every engine example.
           for f in "$DB_CHART_DIR"/examples/values-*.yaml; do
             echo "==> $f"
@@ -234,7 +230,7 @@ jobs:
             helm template test "$DB_CHART_DIR" -f "$f" >/dev/null
           done
           helm package "$DB_CHART_DIR" -d /tmp/pkg
-          helm push "/tmp/pkg/$DB_CHART_NAME-$version.tgz" "$OCI_REPO"
+          bash .github/scripts/publish_chart.sh "$OCI_REPO" "/tmp/pkg/$DB_CHART_NAME-$version.tgz"
 
   # ---- tag proxcloud-platform-v*: the managed-services platform chart ----------
   publish-platform-chart:
@@ -244,8 +240,8 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: azure/setup-helm@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
       - name: ghcr login
@@ -260,10 +256,6 @@ jobs:
             echo "tag says $tag_version but $PLATFORM_CHART_DIR/Chart.yaml says $version — bump Chart.yaml (or fix the tag) and re-tag." >&2
             exit 1
           fi
-          if helm show chart "$OCI_REPO/$PLATFORM_CHART_NAME" --version "$version" >/dev/null 2>&1; then
-            echo "chart $PLATFORM_CHART_NAME $version already published — nothing to do."
-            exit 0
-          fi
           # Bare defaults fail by design — render every component example.
           for f in "$PLATFORM_CHART_DIR"/examples/values-*.yaml; do
             echo "==> $f"
@@ -271,7 +263,7 @@ jobs:
             helm template test "$PLATFORM_CHART_DIR" -n proxcloud-system -f "$f" >/dev/null
           done
           helm package "$PLATFORM_CHART_DIR" -d /tmp/pkg
-          helm push "/tmp/pkg/$PLATFORM_CHART_NAME-$version.tgz" "$OCI_REPO"
+          bash .github/scripts/publish_chart.sh "$OCI_REPO" "/tmp/pkg/$PLATFORM_CHART_NAME-$version.tgz"
 
   # ---- tag proxcloud-sandbox-v*: the sandbox chart of the managed platform ---------
   publish-sandbox-chart:
@@ -281,8 +273,8 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: azure/setup-helm@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
       - name: ghcr login
@@ -297,14 +289,10 @@ jobs:
             echo "tag says $tag_version but $SANDBOX_CHART_DIR/Chart.yaml says $version — bump Chart.yaml (or fix the tag) and re-tag." >&2
             exit 1
           fi
-          if helm show chart "$OCI_REPO/$SANDBOX_CHART_NAME" --version "$version" >/dev/null 2>&1; then
-            echo "chart $SANDBOX_CHART_NAME $version already published — nothing to do."
-            exit 0
-          fi
           for f in "$SANDBOX_CHART_DIR"/examples/values-*.yaml; do
             echo "==> $f"
             helm lint "$SANDBOX_CHART_DIR" -f "$f"
             helm template test "$SANDBOX_CHART_DIR" -n sandbox-system -f "$f" >/dev/null
           done
           helm package "$SANDBOX_CHART_DIR" -d /tmp/pkg
-          helm push "/tmp/pkg/$SANDBOX_CHART_NAME-$version.tgz" "$OCI_REPO"
+          bash .github/scripts/publish_chart.sh "$OCI_REPO" "/tmp/pkg/$SANDBOX_CHART_NAME-$version.tgz"

@@ -9,6 +9,7 @@ export const mockProfile = {
   email: "dev@example.com",
   name: "Dev User",
   preferred_username: "dev",
+  sid: "mock-session",
 }
 
 // `?logged-out` in the URL previews the unauthenticated experience (login
@@ -30,7 +31,10 @@ export const mockAuthState = {
     profile: mockProfile,
     expired: false,
   },
-  signinRedirect: async () => {},
+  // The sign-in page's requests, for the specs (e2e/login.spec.ts): nothing leaves the page in mock mode.
+  signinRedirect: async (args?: unknown) => {
+    ;((globalThis as { __signinCalls?: unknown[] }).__signinCalls ??= []).push(args ?? {})
+  },
   signinSilent: async () => null,
   signoutRedirect: async () => {
     window.location.href = "/"

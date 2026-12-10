@@ -1,0 +1,135 @@
+/* The customer console's look (web/client/src/index.css) on Keycloak's login pages: its colours,
+   square corners, hard lines and an offset shadow. Loaded after keycloak.v2's styles.css; only
+   PatternFly variables and the page's own ids and classes, no template. */
+
+:root {
+    --pc-bg: #F1F0EA;
+    --pc-card: #FBFAF6;
+    --pc-fg: #141414;
+    --pc-muted: #5E5E57;
+    --pc-primary: #FF5C00;
+    --pc-primary-hover: #E65300;
+    --pc-on-primary: #141414;
+    --pc-primary-text: #A83B00;
+    --pc-line: #CFCCC0;
+    --pc-line-strong: #1A1A1A;
+    --pc-input: #807D72;
+    --pc-shadow: #141414;
+    --pc-sans: "IBM Plex Sans Variable", "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+    --pc-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", monospace;
+}
+
+:root.pf-v5-theme-dark {
+    --pc-bg: #0D0D0C;
+    --pc-card: #121211;
+    --pc-fg: #ECEBE4;
+    --pc-muted: #918F86;
+    --pc-primary: #FF6A1A;
+    --pc-primary-hover: #FF8F52;
+    --pc-on-primary: #0D0D0C;
+    --pc-primary-text: #FF8F52;
+    --pc-line: #2D2D2A;
+    --pc-line-strong: #D9D7CE;
+    --pc-input: #6B6963;
+    --pc-shadow: #FF6A1A;
+}
+
+:root,
+:root.pf-v5-theme-dark {
+    --keycloak-card-top-color: var(--pc-primary);
+    --pf-v5-global--primary-color--100: var(--pc-primary);
+    --pf-v5-global--primary-color--200: var(--pc-primary-hover);
+    /* The dark scheme paints primary buttons with --300; inputs and alerts read the -dark-
+       and -light- variants. */
+    --pf-v5-global--primary-color--300: var(--pc-primary);
+    --pf-v5-global--primary-color--dark-100: var(--pc-primary);
+    --pf-v5-global--primary-color--light-100: var(--pc-primary);
+    --pf-v5-global--active-color--100: var(--pc-primary);
+    --pf-v5-global--link--Color: var(--pc-primary-text);
+    --pf-v5-global--link--Color--hover: var(--pc-fg);
+    --pf-v5-global--link--Color--visited: var(--pc-primary-text);
+    --pf-v5-global--link--Color--dark: var(--pc-primary-text);
+    --pf-v5-global--link--Color--dark--hover: var(--pc-fg);
+    --pf-v5-global--link--Color--light: var(--pc-primary-text);
+    --pf-v5-global--link--Color--light--hover: var(--pc-fg);
+    --pf-v5-global--Color--100: var(--pc-fg);
+    --pf-v5-global--Color--200: var(--pc-muted);
+    --pf-v5-global--BorderColor--100: var(--pc-line);
+    --pf-v5-global--BackgroundColor--100: var(--pc-card);
+    --pf-v5-global--FontFamily--text: var(--pc-sans);
+    --pf-v5-global--FontFamily--heading: var(--pc-mono);
+    --pf-v5-global--BorderRadius--sm: 0;
+    --pf-v5-global--BorderRadius--lg: 0;
+}
+
+.login-pf body {
+    background: var(--pc-bg);
+    color: var(--pc-fg);
+    font-family: var(--pc-sans);
+}
+
+#kc-header-wrapper {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    font-family: var(--pc-mono);
+    font-size: 24px;
+    font-weight: 600;
+    text-transform: none;
+    letter-spacing: 0;
+    color: var(--pc-fg) !important;
+}
+
+#kc-header-wrapper::before {
+    content: "";
+    width: 32px;
+    height: 32px;
+    background: url("../img/logo.svg") center / contain no-repeat;
+}
+
+.pf-v5-c-login__main {
+    --pf-v5-c-login__main--BackgroundColor: var(--pc-card);
+    border: 1px solid var(--pc-line-strong);
+    box-shadow: 6px 6px 0 var(--pc-shadow);
+}
+
+.pf-v5-c-title {
+    font-family: var(--pc-mono);
+    font-weight: 500;
+}
+
+.pf-v5-c-button {
+    font-family: var(--pc-mono);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    border-radius: 0;
+}
+
+.pf-v5-c-button.pf-m-primary {
+    --pf-v5-c-button--m-primary--Color: var(--pc-on-primary);
+    --pf-v5-c-button--m-primary--hover--Color: var(--pc-on-primary);
+    --pf-v5-c-button--m-primary--focus--Color: var(--pc-on-primary);
+    --pf-v5-c-button--m-primary--active--Color: var(--pc-on-primary);
+    border: 1px solid var(--pc-line-strong);
+}
+
+/* Orange text is the darker --pc-primary-text, as in the console. */
+.pf-v5-c-button.pf-m-secondary {
+    --pf-v5-c-button--m-secondary--Color: var(--pc-primary-text);
+    --pf-v5-c-button--m-secondary--hover--Color: var(--pc-fg);
+    --pf-v5-c-button--m-secondary--focus--Color: var(--pc-fg);
+    --pf-v5-c-button--m-secondary--active--Color: var(--pc-fg);
+    --pf-v5-c-button--m-secondary--after--BorderColor: var(--pc-line-strong);
+    --pf-v5-c-button--m-secondary--hover--after--BorderColor: var(--pc-line-strong);
+}
+
+.pf-v5-c-form-control,
+.pf-v5-c-form-control::before,
+.pf-v5-c-form-control::after {
+    border-radius: 0;
+}
+
+.pf-v5-c-alert {
+    border-radius: 0;
+}

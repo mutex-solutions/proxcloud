@@ -3,12 +3,15 @@
 package integration
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -35,21 +38,48 @@ import (
 // (move_disk with target-vmid) takes the disk out of its slot and puts it into the target's under name moveTo (the
 // target's next free disk name when empty), unless moveFails. It also fakes what a rebuild and a rollback do to a
 // config: a clone (VM 200 with one 20G disk), config writes (a deleted disk slot parks its disk as unused0, a deleted
-// unusedN destroys it), a VM's delete, and a rollback to the config in snap.
+// unusedN destroys it, a slot set to "<storage>:<GiB>" gets a new disk of that size), a VM's delete, and a rollback
+// to the config in snap.
 type rowsPVE struct {
 	mu        sync.Mutex
 	vms       map[int]map[string]string
+	foreign   int               // a VM of another project's pool (pc-p2) in the cluster's list; 0: none
 	snap      map[string]string // the config a rollback of VM 101 brings back
 	moveTo    string
 	moveFails bool
 	taskFails bool   // a task that ran is reported as failed: what a wait that ran out looks like to the caller
 	afterMove func() // runs once a reassign is done, before its answer
+	keepVMs   bool   // a VM's delete is refused
+	// listName is the name /cluster/resources still shows for a VM while it lags the node's (PVE refreshes it with its
+	// status broadcast, about every 10 s); unset: srv<vmid>. With lagReads set, that many more reads of the VM list
+	// show it, and the list has caught up from the read after them.
+	listName  map[int]string
+	lagReads  int
+	listReads int      // how often the VM list was read
+	writes    []string // every request that is not a read, in order
 }
 
 func (f *rowsPVE) set(vms map[int]map[string]string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.vms = vms
+}
+
+// resize has the disk in slot of VM id read as value: what a disk another request put there looks like.
+func (f *rowsPVE) resize(id int, slot, value string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.vms[id][slot] = value
+}
+
+// freeDisk answers the next free disk name of VM id on storage. The caller holds mu.
+func (f *rowsPVE) freeDisk(storage string, id int) string {
+	for n := 0; ; n++ {
+		name := fmt.Sprintf("%s:vm-%d-disk-%d", storage, id, n)
+		if !slices.ContainsFunc(slices.Collect(maps.Values(f.vms[id])), func(v string) bool { return v == name || strings.HasPrefix(v, name+",") }) {
+			return name
+		}
+	}
 }
 
 func (f *rowsPVE) service(t *testing.T) *pve.Service {
@@ -64,16 +94,31 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 		}
 		sort.Ints(ids)
 		path := strings.TrimPrefix(r.URL.Path, "/api2/json")
+		if r.Method != http.MethodGet {
+			f.writes = append(f.writes, r.Method+" "+path)
+		}
 		parts := strings.Split(strings.Trim(path, "/"), "/")
 		data := func(v any) { _ = json.NewEncoder(w).Encode(map[string]any{"data": v}) }
 		switch {
 		case path == "/cluster/resources" && r.URL.Query().Get("type") == "storage":
-			data([]map[string]any{{"type": "storage", "storage": "local-zfs", "node": "pve1", "status": "available", "maxdisk": 1 << 40, "disk": 0}})
+			data([]map[string]any{{"type": "storage", "storage": "local-zfs", "node": "pve1", "status": "available", "maxdisk": 1 << 40, "disk": 0},
+				{"type": "storage", "storage": "nas", "node": "pve1", "status": "available", "maxdisk": 1 << 40, "disk": 0}})
 		case path == "/cluster/resources":
 			out := []map[string]any{}
+			if f.foreign != 0 {
+				out = append(out, map[string]any{"id": "qemu/" + strconv.Itoa(f.foreign), "type": "qemu", "vmid": f.foreign, "node": "pve1", "pool": "pc-p2", "status": "stopped"})
+			}
 			for _, id := range ids {
-				out = append(out, map[string]any{"id": "qemu/" + strconv.Itoa(id), "type": "qemu", "vmid": id, "name": "srv" + strconv.Itoa(id), "node": "pve1",
+				out = append(out, map[string]any{"id": "qemu/" + strconv.Itoa(id), "type": "qemu", "vmid": id, "name": cmp.Or(f.listName[id], "srv"+strconv.Itoa(id)), "node": "pve1",
 					"pool": "pc-p1", "status": "stopped", "maxcpu": 1, "maxmem": 1 << 30, "maxdisk": 10 << 30, "tags": f.vms[id]["tags"]})
+			}
+			if r.URL.Query().Get("type") == "vm" {
+				f.listReads++
+				if f.lagReads > 0 {
+					if f.lagReads--; f.lagReads == 0 {
+						f.listName = nil
+					}
+				}
 			}
 			data(out)
 		case path == "/cluster/status":
@@ -86,12 +131,14 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 				members = append(members, map[string]any{"id": "qemu/" + strconv.Itoa(id), "type": "qemu", "vmid": id, "node": "pve1"})
 			}
 			data(map[string]any{"poolid": "pc-p1", "members": members})
+		case len(parts) == 2 && parts[0] == "pools": // the pool of another project: no VM
+			data(map[string]any{"poolid": parts[1], "members": []any{}})
 		case path == "/access/permissions":
 			data(map[string]any{r.URL.Query().Get("path"): map[string]int{"VM.Audit": 1, "Sys.Audit": 1}})
 		case path == "/storage":
-			data([]map[string]any{{"storage": "local-zfs", "type": "zfspool", "content": "images"}})
+			data([]map[string]any{{"storage": "local-zfs", "type": "zfspool", "content": "images"}, {"storage": "nas", "type": "zfspool", "content": "images"}})
 		case r.Method == http.MethodGet && len(parts) == 6 && parts[2] == "qemu" && parts[4] == "status":
-			data(map[string]any{"status": "stopped"})
+			data(map[string]any{"status": "stopped", "name": "srv" + parts[3]})
 		case r.Method == http.MethodPost && len(parts) == 6 && parts[2] == "qemu" && parts[4] == "status":
 			data(upid)
 		case path == "/cluster/replication":
@@ -102,6 +149,10 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 			f.vms[200] = map[string]string{"scsi0": "local-zfs:vm-200-disk-0,size=20G"}
 			data(upid)
 		case r.Method == http.MethodDelete && len(parts) == 4 && parts[2] == "qemu":
+			if f.keepVMs {
+				http.Error(w, "VM is locked (backup)", http.StatusInternalServerError)
+				return
+			}
 			id, _ := strconv.Atoi(parts[3])
 			delete(f.vms, id)
 			data(upid)
@@ -117,8 +168,13 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 				delete(f.vms[id], slot)
 			}
 			for k, v := range r.PostForm {
-				if k != "delete" {
-					f.vms[id][k] = v[0]
+				if k == "delete" {
+					continue
+				}
+				f.vms[id][k] = v[0]
+				// "<storage>:<GiB>" asks for a new disk: PVE allocates it under the VM's next free disk name.
+				if storage, gib, _ := strings.Cut(v[0], ":"); gib != "" && strings.Trim(gib, "0123456789") == "" {
+					f.vms[id][k] = f.freeDisk(storage, id) + ",size=" + gib + "G"
 				}
 			}
 			data(upid)
@@ -157,15 +213,7 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 			target, _ := strconv.Atoi(r.Form.Get("target-vmid"))
 			_, size, _ := strings.Cut(f.vms[id][r.Form.Get("disk")], ",")
 			delete(f.vms[id], r.Form.Get("disk"))
-			to := f.moveTo
-			for n := 0; to == ""; n++ {
-				to = fmt.Sprintf("local-zfs:vm-%d-disk-%d", target, n)
-				for _, v := range f.vms[target] {
-					if strings.HasPrefix(v, to+",") || v == to {
-						to = ""
-					}
-				}
-			}
+			to := cmp.Or(f.moveTo, f.freeDisk("local-zfs", target))
 			f.vms[target][r.Form.Get("target-disk")] = to + "," + size
 			if f.afterMove != nil {
 				f.mu.Unlock()
@@ -190,6 +238,63 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 		t.Fatal(err)
 	}
 	return ps
+}
+
+// rowsSite is project p1 of one owner on the Proxmox provider svc, which f fakes with the VMs vms, behind the real
+// router: the VOLUME rows as a sync leaves them, and a SERVER row for each VM. ids answers a row's id by its VM
+// number or its volid. post sends a POST below /project/p1 as the owner and answers the status and the body.
+func rowsSite(t *testing.T, f *rowsPVE, vms map[int]map[string]string) (repo *cloud.Repo, ids map[string]string, post func(path, body string) (int, string)) {
+	t.Helper()
+	ctx := context.Background()
+	const sub = "owner-sub"
+	db := freshPG(t)
+	orgRepo, billingRepo, users := org.NewRepo(db), billing.NewRepo(db), user.NewRepo(db)
+	repo = cloud.NewRepo(db)
+	esSvc := externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key"))
+	h := project.NewHandler(project.NewService(project.NewRepo(db), orgRepo, billingRepo, users, nil), project.NewPolicy(org.NewPolicy(orgRepo)),
+		org.NewService(orgRepo, billingRepo, nil), users, audit.NewService(audit.NewRepo(db), slog.Default()), billingRepo, repo, esSvc, nil, nil, "r")
+	ps := f.service(t)
+	f.set(vms)
+	h.SetProxmox(func(*externalservice.ExternalService) (*pve.Service, error) { return ps, nil })
+	router := chi.NewRouter()
+	h.Routes(router)
+	for coll, doc := range map[string]pgdoc.M{
+		"users":                {"sub": sub, "email": "o@example.org"},
+		"organization":         {"_id": "o1", "name": "o"},
+		"organization_members": {"organizationId": "o1", "sub": sub, "roles": []string{"OWNER"}},
+		"externalService": {"_id": "svc", "name": "pve", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,
+			"config": pgdoc.M{"provider": "proxmox", "defaultStorageProfile": "standard", "storageProfiles": pgdoc.M{
+				"standard": pgdoc.M{"storages": pgdoc.M{"pve1": "local-zfs"}}, "bulk": pgdoc.M{"storages": pgdoc.M{"pve1": "nas"}}}}},
+		"project": {"_id": "p1", "name": "p", "status": project.StatusEnabled, "organizationId": "o1",
+			"memberships": []pgdoc.M{{"sub": sub, "role": project.RoleOwner}},
+			"services":    []any{pgdoc.M{"serviceId": "svc", "provider": "proxmox", "region": "r", "pool": "pc-p1"}}},
+	} {
+		mustInsert(t, db, coll, doc)
+	}
+	h.ReconcileVolumeRows(ctx, ps, &externalservice.ExternalService{ID: "svc"}, &project.Project{ID: "p1"})
+	ids = map[string]string{}
+	for id := range vms {
+		row, err := repo.Insert(ctx, &cloud.CloudResource{ServiceID: "svc", ProjectID: "p1", Region: "r", Type: cloud.TypeServer,
+			ExternalID: strconv.Itoa(id), Data: map[string]any{"server": map[string]any{"name": "srv" + strconv.Itoa(id)}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[row.ExternalID] = row.ID
+	}
+	rows, err := repo.FindByServiceProjectAndType(ctx, "svc", "p1", cloud.TypeVolume)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		ids[r.ExternalID] = r.ID
+	}
+	return repo, ids, func(path, body string) (int, string) {
+		req := httptest.NewRequest(http.MethodPost, "/project/p1"+path, strings.NewReader(body))
+		req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: sub}))
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w.Code, strings.TrimSpace(w.Body.String())
+	}
 }
 
 type volRow struct {
@@ -407,6 +512,22 @@ func TestAttachKeepsTheVolumeRow(t *testing.T) {
 		}
 	})
 
+	// The follow waits only for the cluster's list to catch up with a VM's name. Anything else that keeps the
+	// project's disks from being listed can last (here a backup that locks a server once the disk has moved), so the
+	// follow reads the list once and gives up, as it always did.
+	t.Run("the disks cannot be listed for another reason than the list's lag", func(t *testing.T) {
+		f := &rowsPVE{moveTo: newVol}
+		ps, row := seed(t, f)
+		f.afterMove = func() {
+			f.mu.Lock()
+			f.vms[102]["lock"], f.listReads = "backup", 0
+			f.mu.Unlock()
+		}
+		if err := h.AttachVolumeRow(ctx, ps, es, proj, row, 101, "102"); err != nil || f.listReads != 1 {
+			t.Fatalf("attach: %v after %d reads of the VM list since the move, want it done after one", err, f.listReads)
+		}
+	})
+
 	// A refused attach leaves the disk where it was: the row stays on its volid, and the mark is off.
 	t.Run("attach failed", func(t *testing.T) {
 		f := &rowsPVE{moveTo: newVol, moveFails: true}
@@ -429,7 +550,9 @@ func TestVolumeActionsKeepRowsEqualDisks(t *testing.T) {
 	const sub = "owner-sub"
 	const boot, vol = "local-zfs:vm-101-disk-0", "local-zfs:vm-101-disk-1"
 
-	setup := func(t *testing.T, f *rowsPVE, vms map[int]map[string]string) (*cloud.Repo, map[string]string, func(rowID, body string) *httptest.ResponseRecorder) {
+	// setup answers the rows' repo, row ids by external id, the request to an action (no body: the delete) and the
+	// reconcile a sync runs.
+	setup := func(t *testing.T, f *rowsPVE, vms map[int]map[string]string) (*cloud.Repo, map[string]string, func(rowID, body string) *httptest.ResponseRecorder, func()) {
 		t.Helper()
 		db := freshPG(t)
 		orgRepo, billingRepo, users, repo := org.NewRepo(db), billing.NewRepo(db), user.NewRepo(db), cloud.NewRepo(db)
@@ -454,7 +577,10 @@ func TestVolumeActionsKeepRowsEqualDisks(t *testing.T) {
 			mustInsert(t, db, coll, doc)
 		}
 		// The rows as a sync left them, plus the SERVER rows the actions run on.
-		h.ReconcileVolumeRows(ctx, ps, &externalservice.ExternalService{ID: "svc"}, &project.Project{ID: "p1"})
+		reconcile := func() {
+			h.ReconcileVolumeRows(ctx, ps, &externalservice.ExternalService{ID: "svc"}, &project.Project{ID: "p1"})
+		}
+		reconcile()
 		ids := map[string]string{}
 		for id := range vms {
 			row, err := repo.Insert(ctx, &cloud.CloudResource{ServiceID: "svc", ProjectID: "p1", Region: "r", Type: cloud.TypeServer,
@@ -473,11 +599,14 @@ func TestVolumeActionsKeepRowsEqualDisks(t *testing.T) {
 		}
 		return repo, ids, func(rowID, body string) *httptest.ResponseRecorder {
 			req := httptest.NewRequest(http.MethodPost, "/project/p1/cloud/"+rowID+"/action", strings.NewReader(body))
+			if body == "" { // no action: the resource's delete
+				req = httptest.NewRequest(http.MethodDelete, "/project/p1/cloud/"+rowID, nil)
+			}
 			req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: sub}))
 			w := httptest.NewRecorder()
 			router.ServeHTTP(w, req)
 			return w
-		}
+		}, reconcile
 	}
 	// volumes answers volid → row id.
 	volumes := func(t *testing.T, repo *cloud.Repo) map[string]string {
@@ -495,7 +624,7 @@ func TestVolumeActionsKeepRowsEqualDisks(t *testing.T) {
 
 	t.Run("ATTACH to another server keeps the row", func(t *testing.T) {
 		f := &rowsPVE{}
-		repo, ids, act := setup(t, f, map[int]map[string]string{
+		repo, ids, act, _ := setup(t, f, map[int]map[string]string{
 			101: {"scsi0": boot + ",size=10G", "unused0": vol + ",size=5G"},
 			102: {"scsi0": "local-zfs:vm-102-disk-0,size=10G"},
 		})
@@ -508,9 +637,233 @@ func TestVolumeActionsKeepRowsEqualDisks(t *testing.T) {
 		}
 	})
 
+	// For seconds after a server's create the cluster's list still shows its build name, and while the list and a
+	// VM's config disagree on the name the project's disks cannot be listed. The attach moved the disk all the same.
+	// Its follow gave up at the first list it could not read, so the row did not get the disk's new volid, and the
+	// next reconcile that could list the disks took the volume for gone: the row archived, a new one for the new
+	// volid, as in D4. The follow asks again. Here the list catches up after one more read once the disk has moved:
+	// without the retry that read is the follow's, and the action's own reconcile, which reads next, replaces the row.
+	t.Run("ATTACH to a server the list still shows under its build name keeps the row", func(t *testing.T) {
+		f := &rowsPVE{}
+		repo, ids, act, _ := setup(t, f, map[int]map[string]string{
+			101: {"scsi0": boot + ",size=10G", "unused0": vol + ",size=5G"},
+			102: {"scsi0": "local-zfs:vm-102-disk-0,size=10G"},
+		})
+		f.mu.Lock()
+		f.listName = map[int]string{102: "pc-build-1764554400-0123456789ab"}
+		f.mu.Unlock()
+		f.afterMove = func() {
+			f.mu.Lock()
+			f.lagReads = 1
+			f.mu.Unlock()
+		}
+		if w := act(ids[vol], `{"action":"ATTACH","data":{"serverId":"`+ids["102"]+`"}}`); w.Code != http.StatusOK {
+			t.Fatalf("attach: %d %s", w.Code, w.Body.String())
+		}
+		const moved = "local-zfs:vm-102-disk-1"
+		if got := volumes(t, repo); len(got) != 3 || got[moved] != ids[vol] {
+			t.Fatalf("rows %v: the disk is %s now, and the volume's row %s did not follow it there (another id on it: the row was replaced)", got, moved, ids[vol])
+		}
+	})
+
+	// A server's delete keeps its data volumes unless told otherwise: each moves to the project's holder and gets a
+	// new volid there. Its row was archived and the sync inserted one for the new volid, so the tenant found a new,
+	// unnamed volume under a new id after the delete (#663). The row follows the disk, as after an attach: the delete
+	// marks it as moving first, and no mark is left when the delete is over, however it ended.
+	const held = "local-zfs:vm-200-disk-0" // the volume's volid on the holder
+	// deleting is server 101 with the data volume, named by the tenant, and the project's holder. It answers the
+	// volume's row and the server's delete.
+	deleting := func(t *testing.T, f *rowsPVE, more map[string]string) (*cloud.Repo, map[string]string, *cloud.CloudResource, func() int, func()) {
+		t.Helper()
+		disks := map[string]string{"scsi0": boot + ",size=10G", "scsi1": vol + ",size=5G"}
+		maps.Copy(disks, more)
+		repo, ids, act, reconcile := setup(t, f, map[int]map[string]string{101: disks, 200: {"tags": "pc-holder;proxcloud"}})
+		row, err := repo.FindByID(ctx, ids[vol])
+		if err != nil || row == nil {
+			t.Fatalf("the volume's row: %+v, %v", row, err)
+		}
+		v, _ := row.Data["volume"].(map[string]any)
+		v[pve.VolumeLabel], v["name"] = "t-vol1", "t-vol1"
+		if row, err = repo.Insert(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+		return repo, ids, row, func() int { return act(ids["101"], "").Code }, reconcile
+	}
+	// mark answers the row's move mark, nil for none.
+	mark := func(t *testing.T, repo *cloud.Repo, id string) *time.Time {
+		t.Helper()
+		row, err := repo.FindByID(ctx, id)
+		if err != nil || row == nil {
+			t.Fatalf("row %s: %+v, %v", id, row, err)
+		}
+		return row.MovingSince
+	}
+	// followed: the volume's row is the project's only volume row, on the disk's new volid, with its id and its name.
+	followed := func(t *testing.T, repo *cloud.Repo, id string) {
+		t.Helper()
+		if got := volumes(t, repo); len(got) != 1 || got[held] != id {
+			t.Fatalf("rows %v: want only the data volume's row %s, on the disk's new volid", got, id)
+		}
+		row, err := repo.FindByID(ctx, id)
+		if err != nil || row == nil || row.MovingSince != nil {
+			t.Fatalf("the kept volume's row must be unmarked: %+v, %v", row, err)
+		}
+		if v, _ := row.Data["volume"].(map[string]any); v["name"] != "t-vol1" || v["status"] != "available" {
+			t.Fatalf("the kept volume must keep its name: %+v", v)
+		}
+	}
+	t.Run("DELETE of a server keeps its data volume's row", func(t *testing.T) {
+		repo, ids, _, del, _ := deleting(t, &rowsPVE{}, nil)
+		if code := del(); code != http.StatusAccepted {
+			t.Fatalf("delete: %d", code)
+		}
+		followed(t, repo, ids[vol])
+	})
+	// The task poller syncs the project after the tasks the delete itself makes. A sync between the disk's move and
+	// the follow sees the old volid gone: without the mark it archived the row there, and the volume got a new id.
+	t.Run("DELETE of a server keeps the row through a sync during the delete", func(t *testing.T) {
+		f := &rowsPVE{}
+		repo, ids, _, del, reconcile := deleting(t, f, nil)
+		f.afterMove = reconcile
+		if code := del(); code != http.StatusAccepted {
+			t.Fatalf("delete: %d", code)
+		}
+		followed(t, repo, ids[vol])
+	})
+	// A delete that died between its mark and its clear left the mark. Past MoveKeepFor it is a dead move's, as it is
+	// for a retype and an attach: the retried delete takes it over, and the row follows.
+	t.Run("DELETE of a server takes over the mark a dead move left", func(t *testing.T) {
+		repo, ids, row, del, _ := deleting(t, &rowsPVE{}, nil)
+		dead := time.Now().UTC().Add(-cloud.MoveKeepFor - time.Minute)
+		if err := repo.MarkMoving(ctx, row, &dead); err != nil {
+			t.Fatal(err)
+		}
+		if code := del(); code != http.StatusAccepted {
+			t.Fatalf("delete: %d", code)
+		}
+		followed(t, repo, ids[vol])
+	})
+	// What the follow cannot be sure of it leaves alone: the volume then gets a new row, as before the row followed.
+	for name, spoil := range map[string]func(t *testing.T, f *rowsPVE, repo *cloud.Repo, row *cloud.CloudResource){
+		"another move's mark is on the row": func(t *testing.T, _ *rowsPVE, repo *cloud.Repo, row *cloud.CloudResource) {
+			now := time.Now().UTC()
+			if err := repo.MarkMoving(ctx, row, &now); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"the disk in the holder's slot has another size": func(_ *testing.T, f *rowsPVE, _ *cloud.Repo, _ *cloud.CloudResource) {
+			f.afterMove = func() { f.resize(200, "unused0", held+",size=6G") }
+		},
+		"the row went during the delete": func(t *testing.T, f *rowsPVE, repo *cloud.Repo, row *cloud.CloudResource) {
+			f.afterMove = func() {
+				if err := repo.DeleteAndArchive(ctx, row, time.Now().UTC()); err != nil {
+					t.Error(err)
+				}
+			}
+		},
+	} {
+		t.Run("DELETE of a server leaves a volume a new row when "+name, func(t *testing.T) {
+			f := &rowsPVE{}
+			repo, ids, row, del, _ := deleting(t, f, nil)
+			spoil(t, f, repo, row)
+			if code := del(); code != http.StatusAccepted {
+				t.Fatalf("delete: %d", code)
+			}
+			got := volumes(t, repo)
+			if len(got) != 1 || got[held] == "" || got[held] == ids[vol] {
+				t.Fatalf("rows %v: want one new row on the disk's new volid", got)
+			}
+			if since := mark(t, repo, got[held]); since != nil {
+				t.Fatalf("the new row is marked: %s", since)
+			}
+		})
+	}
+	// The rename removes a row under the new volid, with no history entry. Only the row a sync made of this disk
+	// while the delete ran may go. Any other is somebody's volume row: it keeps its id and its project, and the kept
+	// volume's row does not follow.
+	for name, squat := range map[string]func(f *rowsPVE, insert func(project string, created time.Time)){
+		"another project's": func(f *rowsPVE, insert func(string, time.Time)) {
+			f.afterMove = func() { insert("p2", time.Now().UTC()) } // as new as a sync's: only its project tells
+		},
+		"an older one of the project": func(_ *rowsPVE, insert func(string, time.Time)) {
+			insert("p1", time.Now().UTC().Add(-time.Hour))
+		},
+	} {
+		t.Run("DELETE of a server leaves a row under the new volid that is "+name, func(t *testing.T) {
+			f := &rowsPVE{}
+			repo, ids, _, del, _ := deleting(t, f, nil)
+			var there *cloud.CloudResource
+			squat(f, func(project string, created time.Time) {
+				var err error
+				if there, err = repo.Insert(ctx, &cloud.CloudResource{ServiceID: "svc", ProjectID: project, Region: "r", Type: cloud.TypeVolume,
+					ExternalID: held, CreatedAt: &created, Data: map[string]any{"volume": map[string]any{"name": "theirs"}}}); err != nil {
+					t.Error(err)
+				}
+			})
+			if code := del(); code != http.StatusAccepted {
+				t.Fatalf("delete: %d", code)
+			}
+			got, err := repo.FindByServiceIDAndExternalID(ctx, "svc", held)
+			if err != nil || there == nil || got == nil || got.ID != there.ID || got.ProjectID != there.ProjectID {
+				t.Fatalf("the row under %s: %+v, %v, want the one that was there: %+v", held, got, err, there)
+			}
+			if old, err := repo.FindByID(ctx, ids[vol]); err != nil || old != nil {
+				t.Fatalf("the kept volume's row must go with the server's, as before: %+v, %v", old, err)
+			}
+		})
+	}
+	// The server could not be destroyed after its volume had moved: the volume is on the holder all the same, and
+	// its row follows.
+	t.Run("DELETE that fails after the move still has the row follow", func(t *testing.T) {
+		repo, ids, _, del, _ := deleting(t, &rowsPVE{keepVMs: true}, nil)
+		if code := del(); code == http.StatusAccepted {
+			t.Fatal("a failed delete answered 202")
+		}
+		got := volumes(t, repo)
+		if len(got) != 2 || got[held] != ids[vol] || got[boot] != ids[boot] || mark(t, repo, ids[vol]) != nil {
+			t.Fatalf("rows %v: want the volume's row %s on the holder, unmarked, and the boot disk's", got, ids[vol])
+		}
+	})
+	// A delete ends the marks it set and no other. A retype or an attach of the same volume takes no lock the delete
+	// holds, so a mark can be another request's: set before the delete, or over the delete's own while it runs.
+	t.Run("DELETE that fails clears its own marks only", func(t *testing.T) {
+		const vol2 = "local-zfs:vm-101-disk-2"
+		theirs := time.Now().UTC().Truncate(time.Millisecond)
+		repo, ids, _, del, _ := deleting(t, &rowsPVE{moveFails: true}, map[string]string{"scsi2": vol2 + ",size=6G"})
+		if err := repo.MarkMoving(ctx, &cloud.CloudResource{ID: ids[vol2]}, &theirs); err != nil {
+			t.Fatal(err)
+		}
+		if code := del(); code == http.StatusAccepted {
+			t.Fatal("a failed delete answered 202")
+		}
+		if since := mark(t, repo, ids[vol]); since != nil {
+			t.Fatalf("the delete left its mark: %s", since)
+		}
+		if since := mark(t, repo, ids[vol2]); since == nil || !since.Equal(theirs) {
+			t.Fatalf("the delete touched a mark set before it: %v, want %s", since, theirs)
+		}
+	})
+	t.Run("DELETE that fails leaves a mark set over its own", func(t *testing.T) {
+		theirs := time.Now().UTC().Add(time.Second).Truncate(time.Millisecond)
+		f := &rowsPVE{keepVMs: true}
+		repo, ids, row, del, _ := deleting(t, f, nil)
+		f.afterMove = func() {
+			f.resize(200, "unused0", held+",size=6G") // so the row is not followed, and its mark is the deferred clear's
+			if err := repo.MarkMoving(ctx, row, &theirs); err != nil {
+				t.Error(err)
+			}
+		}
+		if code := del(); code == http.StatusAccepted {
+			t.Fatal("a failed delete answered 202")
+		}
+		if since := mark(t, repo, ids[vol]); since == nil || !since.Equal(theirs) {
+			t.Fatalf("the delete cleared a mark it did not set: %v, want %s", since, theirs)
+		}
+	})
+
 	rebuild := func(t *testing.T, f *rowsPVE) (*cloud.Repo, map[string]string) {
 		t.Helper()
-		repo, ids, act := setup(t, f, map[int]map[string]string{
+		repo, ids, act, _ := setup(t, f, map[int]map[string]string{
 			101: {"scsi0": boot + ",size=20G", "scsi1": vol + ",size=30G"},
 			102: {"scsi0": "local-zfs:vm-102-disk-0,size=10G"},
 		})
@@ -545,7 +898,7 @@ func TestVolumeActionsKeepRowsEqualDisks(t *testing.T) {
 
 	t.Run("ROLLBACK_SNAPSHOT archives the row of a disk the snapshot does not have", func(t *testing.T) {
 		f := &rowsPVE{snap: map[string]string{"scsi0": boot + ",size=20G"}}
-		repo, ids, act := setup(t, f, map[int]map[string]string{101: {"scsi0": boot + ",size=20G", "scsi1": vol + ",size=30G"}})
+		repo, ids, act, _ := setup(t, f, map[int]map[string]string{101: {"scsi0": boot + ",size=20G", "scsi1": vol + ",size=30G"}})
 		if w := act(ids["101"], `{"action":"ROLLBACK_SNAPSHOT","data":{"name":"s1"}}`); w.Code != http.StatusOK {
 			t.Fatalf("rollback: %d %s", w.Code, w.Body.String())
 		}

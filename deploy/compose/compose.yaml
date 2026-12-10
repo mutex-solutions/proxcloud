@@ -96,6 +96,12 @@ services:
       - --certificatesresolvers.le.acme.caserver=${ACME_CA_SERVER:-https://acme-v02.api.letsencrypt.org/directory}
       - --certificatesresolvers.le.acme.dnschallenge.provider=cloudflare
       - --certificatesresolvers.le.acme.dnschallenge.resolvers=1.1.1.1:53,1.0.0.1:53
+      # true skips the look-up of the challenge record at the zone's authoritative name servers, which a LAN
+      # that answers port 53 itself refuses (README.md, "DNS and TLS modes"; install --acme-dns-disable-ans-checks).
+      - --certificatesresolvers.le.acme.dnschallenge.propagation.disableanschecks=${ACME_DNS_DISABLE_ANS_CHECKS:-false}
+      # Without that look-up lego asks Let's Encrypt at once, before Cloudflare serves the record (NXDOMAIN):
+      # the script writes 60s with the option on, 0s (Traefik's default, no wait) otherwise.
+      - --certificatesresolvers.le.acme.dnschallenge.propagation.delaybeforechecks=${ACME_DNS_DELAY_BEFORE_CHECKS:-0s}
       - --log.level=INFO
     environment:
       CF_DNS_API_TOKEN_FILE: /run/secrets/cf-token
@@ -142,6 +148,9 @@ services:
       KC_HEALTH_ENABLED: "true"
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_ADMIN_PASSWORD:?run ./proxcloud-up.sh}
+    volumes:
+      # The ProxCloud login theme, the chart's own copy; keycloak-config selects it on both realms.
+      - ../charts/proxcloud/files/keycloak-theme/proxcloud:/opt/keycloak/themes/proxcloud:ro
     healthcheck:
       # The image has no curl: bash asks the management port (KC_HEALTH_ENABLED) itself.
       test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '^HTTP/1.1 200' <&3"]
@@ -182,6 +191,7 @@ services:
       IMPORT_MANAGED_CLIENT: no-delete
       IMPORT_MANAGED_IDENTITY_PROVIDER: no-delete
       IMPORT_MANAGED_IDENTITY_PROVIDER_MAPPER: no-delete
+      IMPORT_MANAGED_AUTHENTICATION_FLOW: no-delete
       PROXCLOUD_SSO_KC_CLIENT_SECRET: ${SSO_CLIENT_SECRET:?run ./proxcloud-up.sh}
       PROXCLOUD_SELF_UI_BASE_URL: https://${APP_HOST:?run ./proxcloud-up.sh}${URL_PORT-}
       PROXCLOUD_SELF_ADMIN_BASE_URL: https://${ADMIN_HOST:?run ./proxcloud-up.sh}${URL_PORT-}
@@ -216,8 +226,11 @@ services:
     # 10 s would cut them half way.
     stop_grace_period: 17m
     logging: *logging
-    # The API reads the realms' OIDC metadata when it starts and retries every 30 seconds until
-    # it has them. proxcloud-up.sh applies the realms first, so the first attempt succeeds.
+    # The API reads the realms' OIDC metadata when it starts and, until it has them, asks again
+    # every few seconds for two minutes and every 30 seconds after that. proxcloud-up.sh applies the
+    # realms first, so the first attempt succeeds, and the retries cover a start that nothing orders
+    # (a reboot). Keycloak stays service_started: with service_healthy a plain "docker compose up -d"
+    # while Keycloak is unhealthy would leave every container it replaces not started.
     depends_on:
       postgres: {condition: service_healthy}
       keycloak: {condition: service_started}

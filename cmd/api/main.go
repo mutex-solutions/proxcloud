@@ -147,6 +147,7 @@ func run() error {
 
 	// Platform: User repo + the principal resolver (get-or-create by sub).
 	users := user.NewRepo(pg)
+	users.SetCustomerIssuer(cfg.Auth.Main.IssuerURI) // an operator's token makes no customer row
 	go func() {
 		if err := users.EnsureIndexes(ctx); err != nil {
 			log.Warn("ensure user indexes", "err", err)
@@ -378,6 +379,8 @@ func run() error {
 	if err := holderOps.Ensure(context.Background()); err != nil {
 		return fmt.Errorf("holder operation store: %w", err)
 	}
+	// Public-NIC IP allocations (pgdoc `pvePublicIp`).
+	publicIPRepo := project.NewPublicIPRepo(pg)
 	pveWithHolderLock := func(es *externalservice.ExternalService) (*pve.Service, error) {
 		s, err := pve.NewService(es.PVEConfig(), es.ID, es.PVEPoolPrefix())
 		if err != nil {
@@ -385,6 +388,9 @@ func run() error {
 		}
 		s.HolderOperations = holderOps
 		s.SeedArtifacts = pve.NewSeedArtifactRepo(pg)
+		// Security group writes: one writer per provider, and the addresses a group's members are known by.
+		s.FirewallLock = lock.New(pg).Hold
+		s.MemberAddrs = project.MemberAddrs(publicIPRepo, es.ID)
 		// A pool VM without the portal's tag gets a row only if it has one already (pve/building.go).
 		s.KnownServers = func(ctx context.Context, projectID string) (map[string]bool, error) {
 			rows, err := cloudRepo.FindByServiceProjectAndType(ctx, es.ID, projectID, cloud.TypeServer)
@@ -407,13 +413,12 @@ func run() error {
 	projectH.SetPVEFlavors(pveFlavorRepo)
 	// SDN applies are cluster-global on PVE and must be serialized platform-wide.
 	projectH.SetSDNLock(lock.New(pg))
-	// Public-NIC IP allocations (pgdoc `pvePublicIp`).
-	publicIPRepo := project.NewPublicIPRepo(pg)
 	projectH.SetPublicIPs(publicIPRepo)
 	// What a server that is still being built holds of its project's quota (pgdoc `pveQuotaReservation`).
 	projectH.SetPVEReservations(project.NewPVEReservationRepo(pg))
-	// Creates that carried an Idempotency-Key (pgdoc `cloudIdempotency`).
-	projectH.SetIdempotency(pg.C("cloudIdempotency"))
+	// Creates that carried an Idempotency-Key (pgdoc `cloudIdempotency`); their bodies' HMAC is keyed from the
+	// encryption key.
+	projectH.SetIdempotency(pg.C("cloudIdempotency"), cfg.Encryption.DefaultKey)
 	// Kamaji Managed Kubernetes — enables kamaji provisioning + the KUBERNETES_CLUSTER write
 	// surface (Application CRs on the provider's management cluster). The sync job's orphan sweep
 	// uses the same factory: it releases a deleted cluster's PVE tokens and addresses.
@@ -440,8 +445,13 @@ func run() error {
 	lbStore := lbgw.NewStore(pg)
 	projectH.SetLBGateway(lbStore)
 	kamajiFactory := project.KamajiFactory(esSvc, cloudRepo, func(es *externalservice.ExternalService) (*pve.Service, error) {
-		return pve.NewService(es.PVEConfig(), es.ID, es.PVEPoolPrefix())
-	}, publicIPRepo, csiGateway, projectH.LBReleaseCluster, cfg.CSIGateway.LBControllerImage)
+		s, err := pve.NewService(es.PVEConfig(), es.ID, es.PVEPoolPrefix())
+		if err != nil {
+			return nil, err
+		}
+		s.FirewallLock = lock.New(pg).Hold // a cluster's release deletes its security group
+		return s, nil
+	}, publicIPRepo, csiGateway, projectH.LBReleaseCluster, cfg.CSIGateway.LBControllerImage, lock.New(pg).Hold)
 	projectH.SetKamaji(kamajiFactory)
 	projectH.SetSeeds(project.NewSeedRepo(pg, enc))
 
@@ -459,6 +469,7 @@ func run() error {
 	}
 	inviteRepo.SetInviteCanceler(mailOutbox) // keyless and producer-independent
 	inviteH := projectinvite.NewHandler(inviteRepo, users, projectSvc, orgRepo, auditSvc, mailSvc, cfg.Self.UIBaseURL)
+	orgH.SetInviteMail(mailSvc, cfg.Self.UIBaseURL)
 	if cfg.Mail.ProjectInviteOutboxEnabled {
 		if blobErr != nil {
 			return fmt.Errorf("project invite payload key unavailable")
@@ -488,28 +499,13 @@ func run() error {
 	// boots, and a realm that failed discovery once would otherwise reject its
 	// tokens until a restart.
 	authn := auth.New(log)
-	go func() {
-		for {
-			realms := oidc.Discover(ctx, cfg, log)
-			ar := make([]auth.Realm, 0, len(realms))
-			missing := false
-			for _, r := range realms {
-				if r.Verifier == nil {
-					missing = true
-				}
-				ar = append(ar, auth.Realm{Name: r.Name, ClientID: r.ClientID, IssuerURI: r.IssuerURI, Verifier: r.Verifier})
-			}
-			authn.SetRealms(ar)
-			if !missing {
-				return
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(30 * time.Second):
-			}
+	go oidc.DiscoverUntilFound(ctx, cfg, log, func(realms []oidc.Realm) {
+		ar := make([]auth.Realm, 0, len(realms))
+		for _, r := range realms {
+			ar = append(ar, auth.Realm{Name: r.Name, ClientID: r.ClientID, IssuerURI: r.IssuerURI, Verifier: r.Verifier})
 		}
-	}()
+		authn.SetRealms(ar)
+	})
 	// Admin-API SigV4 verification: resolve access keys from hmac_keys. The hmac_keys
 	// collection also holds provider keys (erpCreate) that must NOT grant Admin-API / MCP access, so
 	// the lookup is a POSITIVE allowlist: purpose:"admin-api" only. Every admin-api key writer stamps
@@ -632,6 +628,11 @@ func run() error {
 		}
 		adminH.SetKeycloak(kc)
 		kcAccounts = kc
+		seenMethods := pg.C("accountSignInMethods")
+		if err := seenMethods.Ensure(ctx); err != nil {
+			return fmt.Errorf("sign-in methods table: %w", err)
+		}
+		acct.SetKeycloak(kc, seenMethods)
 		if cfg.Auth.Main.IssuerURI == cfg.Auth.Admin.IssuerURI {
 			log.Warn("per-organization SSO with operators in the customer realm: development only")
 		}
@@ -648,6 +649,7 @@ func run() error {
 			})
 		ssoH = sso.NewHandler(ssoSvc, orgPolicy, users, cfg.Auth.Main.IssuerURI, adminH.Require)
 		authn.SetGuard(ssoSvc.Guard)
+		inviteH.SetSSORule(ssoSvc.OutsideRequiredSSO)
 		acct.SetProvisioner(ssoSvc)
 		orgH.SetMemberRemovedHook(ssoSvc.OnMemberRemoved)
 		go ssoSvc.Run(ctx)
@@ -725,6 +727,8 @@ func run() error {
 		Proxies: projectH.FunctionProxiesReporting, ProxyWindow: project.FunctionProxyWindow})
 	// A save of the provider that lowers a function's floor dates the idle stop that follows from the save.
 	adminH.SetFunctionFloors(projectH.LowerFunctionFloors)
+	// A save of the provider that takes a public endpoint away strips its mark at once.
+	adminH.SetFunctionMarks(projectH.SyncFunctionMarks)
 	savingsSvc := billing.NewSavingsService(billingRepo)
 	savingsSvc.SetNotifier(mailSvc)
 	if cfg.Mail.SavingsExpiredOutboxEnabled {
@@ -1084,6 +1088,9 @@ func run() error {
 	// 409 platform_disabled.
 	if cfg.Jobs.PlatformEnabled {
 		platformStore := platformlife.NewStore(pg, enc)
+		// The operator's certificates (sandbox-proxy's with tls.mode secret), sealed with the portal's blob key; nil
+		// when the key is missing or short: an upload answers 409 no_encryption_key.
+		platformStore.Keys = blobKeys
 		if err := platformStore.Ensure(ctx); err != nil {
 			return fmt.Errorf("platform store: %w", err)
 		}
@@ -1106,7 +1113,7 @@ func run() error {
 		if cfg.Jobs.TemplateUpdatesVM {
 			adminH.SetPlatformRuns(jobStore)
 			prRunner := &platformlife.Runner{
-				Jobs: jobStore, State: platformStore, Log: log, Preflight: adminH.PlatformPreflight, SkipRolloutGate: cfg.Jobs.PlatformSkipRolloutGate,
+				Jobs: jobStore, State: platformStore, CertificateKeys: blobKeys, Log: log, Preflight: adminH.PlatformPreflight, SkipRolloutGate: cfg.Jobs.PlatformSkipRolloutGate,
 				Imports:  platformlife.TemplateUpdates{Service: tuSvc},
 				Register: adminH.PlatformRegister, Disable: adminH.PlatformDisable, Attach: adminH.PlatformAttach,
 				SandboxSite: adminH.PlatformSandboxSite,
@@ -1528,6 +1535,9 @@ func run() error {
 
 	h := health.New(health.Checker{Name: "postgres", Check: pg.Ping},
 		health.Checker{Name: "durableJobsPrimary", Check: func(ctx context.Context) error { return pgdoc.RequirePrimary(ctx, pg.Pool) }})
+	// The probes reach the management port; liveness asks the API port too, so an API that stopped answering is
+	// restarted. A static route: no database, no authentication.
+	h.Live(health.Checker{Name: "api", Check: health.Answers(fmt.Sprintf("http://127.0.0.1:%d/openapi.json", cfg.Server.Port))})
 
 	// CORS allowed origins for the browser FE → api cross-origin calls (the UI + admin SPAs run
 	// on different subdomains). Derived from the self UI/admin URLs (origin only — strip path) +

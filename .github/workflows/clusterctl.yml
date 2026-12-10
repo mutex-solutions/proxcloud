@@ -12,7 +12,7 @@ on:
   push:
     tags: ["proxcloud-clusterctl-v*"]
   pull_request:
-    branches: [main]
+    branches: [main, "release/**"]
     paths: ["deploy/clusterctl/**", ".github/workflows/clusterctl.yml"]
 
 permissions:

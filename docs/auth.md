@@ -14,7 +14,13 @@ that provider).
 At startup the API discovers each configured realm's OIDC metadata in the
 background, so the service never blocks on an unreachable issuer. Until discovery
 succeeds a realm's verifier is `nil` and tokens for that realm are rejected `401`.
-See `internal/oidc/oidc.go` (`Discover`) and `pkg/auth/auth.go` (`SetRealms`).
+A realm that did not answer is asked again after 1, 2 and 4 seconds, then every 4
+seconds for two minutes, then after 8 and 16 seconds and every 30 seconds from
+there on (each wait up to a fifth shorter, so that replicas do not ask together).
+A realm found starts the short waits again for the ones still missing, and is not
+asked again itself. The log has one `oidc issuer discovery failed` line per realm
+and cause, not one per try, and one `oidc realm discovered` line per realm.
+See `internal/oidc/oidc.go` (`DiscoverUntilFound`) and `pkg/auth/auth.go` (`SetRealms`).
 
 Token validation enforces **issuer + signature + expiry**. The client-ID check is
 intentionally relaxed (`SkipClientIDCheck`) because public-client tokens carry
@@ -80,7 +86,9 @@ flowchart TD
     pub -->|no| authz{Authorization header}
     authz -->|Bearer JWT| jwt[Verify against realm verifiers]
     authz -->|AWS4-HMAC-SHA256| sigv4[Verify SigV4 vs hmac_keys]
-    authz -->|none / invalid| unauth[401 empty body + WWW-Authenticate: Bearer]
+    authz -->|none / invalid| routed{Path served by a route?}
+    routed -->|yes| unauth[401 empty body + WWW-Authenticate: Bearer]
+    routed -->|no| notfound[404 not_found envelope]
     jwt -->|ok| rc[RequestContext: sub, email, issuer, azp]
     sigv4 -->|ok| rck[RequestContext: SigV4KeyID]
     rc --> handler[Handler]
@@ -94,7 +102,12 @@ flowchart TD
 validates wins. Claims `sub`, `email`, `given_name`, `family_name`, `azp`, plus the
 issuer, are copied into the `RequestContext` (`pkg/httpx/context.go`). A missing or
 invalid token on a protected path returns `401` with an **empty body** and headers
-`WWW-Authenticate: Bearer` and `X-Content-Type-Options: nosniff`.
+`WWW-Authenticate: Bearer` and `X-Content-Type-Options: nosniff`. A path that no route of the
+API serves, under any method, answers `404` with the `not_found` envelope instead, as it does
+with a valid credential: a client that probes for a document (`/.well-known/...`, `/register`)
+is told it is not here, not asked to sign in. No handler runs for it. A path a route serves
+under another method still answers `401` (`TestNoCredentialProtectedRoutesAnd404` walks every
+route of the router without a credential).
 
 ### 2. AWS SigV4 — `/admin-api/v1` (machine-to-machine)
 
@@ -140,6 +153,21 @@ never the secret.
 The store keeps only a SHA-256 of the secret half; tokens from before that are converted at boot. A token cannot
 mint another: `POST /user/api-keys` needs a signed-in session, so a token cannot outlive its own expiry.
 
+## Sign-in methods on the account page
+
+The account page lists the identity-provider links Keycloak holds for the account (`GET /api/v1/account/sign-in-methods`):
+provider alias, the account's name at that provider, and when it was added. The API reads them with the SSO service
+account (`proxcloud-idp-admin`, Admin API `federated-identity`); without that account configured the route answers
+`501`. A method is known by the provider and the provider's fixed id, never by the email address.
+
+The API keeps the links it last saw per account (table `accountSignInMethods`). The first read only records them. A link
+that was not there at the previous read is answered with `attachedAt` and writes a `CREATE` `SIGN_IN_METHOD` line in the
+person's security log, once; the line is written in the same transaction as the record, so a link is never taken as
+known without its line (if the line cannot be written, the read fails and the next one tries again). The page shows a
+notice for such a link for 30 days. The read runs on the account page and at each sign-in to the console (`POST /api/v1/user`, posted once per Keycloak session), so the line of a link attached
+during a sign-in is written at that sign-in. A removed link is forgotten, and attached again it counts as new. The page
+only shows the methods: removing one is not offered yet.
+
 ## Sandbox API keys (E2B)
 
 The E2B-compatible API under `/e2b/` (see [e2b-compat.md](e2b-compat.md)) is outside
@@ -164,12 +192,18 @@ organization role (`project.Policy`). These rules keep the two in step
   (`project.Service.CanAccess`) and every project permission (`project.Policy`) require
   a current membership of the project's organization, for an explicit project member
   and a project `OWNER` too. A project with no organization is reached by its members.
+  So a project membership is given to members of the organization only:
+  `POST /project/{id}/members`, the operator's `POST /admin/projects/manage` and the
+  `userIds` of the operator's project create (`POST /admin/project`) answer `400` for
+  anybody else.
 - **Leaving the organization leaves its projects.** Removing a member
   (`DELETE /organizations/{id}/member/{sub}`, and the operator and Admin API removals)
   deletes their memberships of the organization's projects in the same transaction.
   Removing someone who is no longer a member is allowed and clears what an earlier
   removal left. Adding a member starts from no project memberships: one left from an
-  earlier time in the organization is dropped before the projects asked for are given.
+  earlier time in the organization is dropped before the projects asked for are given,
+  on the customer console and on the operator's add (`POST /admin/organizations/{id}/member`,
+  which gives no project).
 - **A demotion resets project `OWNER`.** A role change that takes permissions away turns
   the member's project `OWNER` memberships in that organization into `MEMBER`, in the
   same transaction. The membership does not record whether `OWNER` came from the
@@ -204,9 +238,91 @@ read zero without it; in search, bills need `billing_profile:read_invoices`. The
 list of a project needs `project:cloud_resource:read` or `project:manage_members`.
 Redeeming a promotion code needs `billing_profile:update` on the profile's organization.
 
-Adding a member is still by email and without the person's consent (an invitation flow
-is a follow-up); what an organization can do to a person it added is bounded by the SSO
-rule below.
+**What a `MEMBER` reads of billing.** The built-in `MEMBER` role holds `billing_profile:read`,
+`read_invoices`, `download_invoices` and `read_transactions`, and none of the patterns that change
+something: `update`, `add_funds`, `manage_payment_methods`, `create`, `delete`
+(`internal/platform/rbac/roles.go`; `TestFinancialMutationPermsRestrictMember` holds `read` and the
+absence of `update`, `add_funds` and `manage_payment_methods`).
+The permission is the organization's, not a project's, and so is the billing profile: a `MEMBER`
+reads the organization's profile, its balance, its bills and its payment history, also where a
+bill covers a project they are not a member of, and changes none of it. That is one profile
+paying for one organization, the normal case. Where an operator has set a profile to pay for a
+second organization as well, or has moved the owner organization to another profile, every route
+of the profile still asks only the profile's own organization (its `organizationId`;
+`GetOrganizationForBillingProfile`): its bills and transactions, its `cost-info`, credits, cards,
+bank transfers, savings and every change of it answer a member of the owner organization under
+the role held there, the read of the profile answers any member of it (below), and a person who
+is a member only of another organization that pays with the profile gets the profile's `404`,
+whatever their role. The profile list (`GET /billing-profile`) shows the profiles that the
+caller's organizations pay with now, each where the caller holds `billing_profile:read` in its
+owner: a profile its owner no longer pays with is not listed to the owner's members, who still
+open it by its id. The bills cover the projects of both organizations. An organization that
+wants members without those reads gives them a custom role without the `billing_profile:*`
+patterns: the organization's billing routes that read a profile's bills, transactions, cards,
+credits or savings then refuse them (`403`), the profile list (`GET /billing-profile`) answers empty, `cost-info` reads zeros and search returns no
+bill. Four reads stay open under such a role. The read of one profile
+(`GET /billing-profile/{billingProfileId}`) asks only that the caller is a member of the
+organization that owns the profile, so it answers the profile's summary with its balance and
+credits to every member of the organization, whatever their role. The project's billing summary
+(`GET /project/{id}/billing`, the MCP tool `get_project_billing`) asks only that the caller can
+open the project, so it answers the paying profile and its balance to every member of the project,
+whatever their role. The project's resource statistics (`GET /project/{id}/resource/count`) ask
+only for `project:cloud_resource:read`, and their `unpaidBills` field is the number of `SENT`
+bills of the paying profile: such a member reads how many bills are unpaid, not the bills. And a
+project `OWNER` holds ADMIN-level permissions on that project, so `cost-info` and search there
+still show them the balance and the bills of the profile that pays for it.
+
+Joining an organization takes the person's consent (`internal/platform/org/invite.go`).
+`POST /organizations/{id}/member` stores an invitation bound to the email address, with the
+role and projects asked for, and answers the same whether or not an account has the address.
+It needs what giving the role needs (`organization:manage_members`, and for any role but
+`MEMBER` `organization:manage_roles` and a role within the caller's own), checked again for
+the sender when the invitation is accepted. Only an account whose address the identity
+provider has verified as the invited one sees and accepts it, within 7 days. Holders of
+`organization:manage_members` list the pending ones and revoke one (`GET` and `DELETE
+/organizations/{id}/invites`); revoking an invitation takes what removing a member with its
+role takes, and a revoked token admits nobody. The operator
+console's and the Admin API's member add still add an account directly. Members added
+without consent before this remain, so what an organization can do to a member is still
+bounded by the SSO rule below.
+
+**Invitation binding** (organization and project invitations alike, `user.MayTakeInvitation`):
+
+- The token in the link admits nobody by itself. It finds the invitation, and the account
+  that uses it must hold the invited address as its proven one (`emailConfirmedAt`, from the
+  identity provider's `email_verified`). Both addresses pass through one function,
+  `user.NormalEmail`: ASCII white space trimmed, ASCII letters in lower case, every other
+  byte as it is. No dot or plus rewriting and no Unicode case folding, so `Kate@Example.com`
+  reaches `kate@example.com` while a look-alike (a Kelvin sign for the `K`, a Cyrillic `а`, a
+  trailing no-break space) or another case of a non-ASCII letter does not.
+- An account that has not proven the invited address, or holds another one, gets `403`; the
+  second answer names the invited address masked (`k***@example.com`). An account looks up at
+  most 30 invitation tokens a minute (get, accept, decline, per kind and per API replica), then
+  `429`.
+- The membership is on the account's `sub`, so it holds for every sign-in method linked later.
+  The accept records how the account signed in, in the audit event (`signInMethod`,
+  `invitedBy`) and on the new organization membership (`joined`: kind, method, sender, time),
+  which the member list answers: the alias of the provider (`google`, `org-…`), `local` for the
+  account's own password, `token` for a personal access token.
+- A project invitation is checked again for its sender at accept, as an organization one is:
+  `project:manage_members` on the project, and in an organization that requires SSO
+  (`enforceSso`) `organization:manage_members` for an address outside its verified domains,
+  the rule that also applies when it is sent. Without that right a project owner cannot bring
+  an employee's private address into such an organization. An invitation from the operator
+  console (`invitedByOperator`) is the operator's: it records no sender (no `invitedBy` on the
+  invitation, the membership or the audit event) and is not checked again.
+- Accepting a project invitation adds the organization membership and the project membership
+  in one transaction: a project that refuses the join (suspended) leaves no organization
+  membership behind.
+- A first sign-in joins nothing: membership comes from an accepted invitation, the operator, or
+  the organization's own provider (JIT, below).
+
+**Customer rows only for the customer realm.** The API makes and reads a customer's user row
+(`user.Repo.Require`, `POST /user`) only for a token of `auth.main`'s issuer
+(`user.Repo.SetCustomerIssuer`). A token of the operator realm on a customer route is refused
+(`403`), so an operator's address never becomes a second proven row next to the customer's own
+(`FindVerifiedByEmail` takes the first). A row an earlier version made that way is no longer
+reached through the operator's token.
 
 ## Per-organization SSO guard
 
@@ -221,13 +337,100 @@ hmac keys are out of its scope.
 An organization's **enforcement** (`enforceSso`) applies to a person when the
 organization's IdP provisioned their account (`users.ssoAlias` is its alias) or their
 email is in one of the organization's verified domains (`covered` in `guard.go`). Being
-a member is not enough: members are added by email without consent, so enforcement by
+a member is not enough: members were added by email without consent before invitations, and
+an operator still adds directly, so enforcement by
 membership would let any organization lock a stranger out of every organization they
 belong to. The same test decides whose API tokens are deleted when enforcement turns on
 and when a member is removed from an enforcing organization. A member with an outside
 address who never signed in through the IdP therefore keeps password sign-in and their
 tokens; an organization that wants every member behind its IdP gives them addresses in
 a verified domain or has them sign in through the IdP once.
+
+**Providers of the realm** (`realmProvider` in `guard.go`). The `idp` claim names
+whatever provider the Keycloak session came through, and the operator may add
+providers to the customer realm for everybody (Google, Microsoft, GitHub). An alias
+that is no organization's is looked up in the realm itself, with the service account
+that manages the organizations' providers (`GET identity-provider/instances/{alias}`,
+one answer kept a minute), so the operator configures nothing in ProxCloud. The guard
+then decides, on every request:
+
+- the realm holds it and it is enabled (the answer names the alias asked about and
+  says `enabled: true`; any other answer reads as turned off): the session is judged
+  like a password session. No domain gate, the enforcement loop as above (`sso_required` for a
+  covered person, break-glass exempt), and `sso_idp_mismatch` when the account is
+  bound to an organization's provider, enforcing or not;
+- the realm holds it and it is turned off, or the realm does not hold it (the
+  operator deleted it): `sso_idp_disabled`, also when no organization has a provider.
+  Were "not there" accepted with none, deleting a turned-off provider would let its
+  sessions back in;
+- the lookup fails: `sso_unavailable`.
+
+This ends sessions whose `idp` claim names the provider, nothing else. An API token
+of such an account carries no `idp` and keeps working until its owner deletes it or
+it expires. While no organization has a provider, a `/mcp` token of a client without
+the `proxcloud-sso` scope has no `idp` claim either and passes the shortcut for as
+long as Keycloak renews it; next to an organization provider it is
+`sso_scope_missing`.
+
+An alias that starts with `org-` (`user.OrgIdPPrefix`, the prefix of every alias
+ProxCloud issues) is never looked up and never one of these: it is an organization's
+provider this replica's rules do not know yet, and must stay under the
+verified-domain rule (refused next to an organization provider, and as before
+accepted while there is none). Only an alias with that prefix is written to `users.ssoAlias`
+(`user.OrgAlias` in `FromClaims`) and read back as a binding, so a provider of the
+realm never binds an account and never counts in `covered`. A row where an older
+version stored such an alias reads as not bound. A provider the operator named in
+the `org-` prefix is the exception: with no organization provider its sessions pass
+the shortcut and bind their accounts to that alias, and under any other alias these
+accounts are then `sso_idp_mismatch` (the self-hosting page says what to do). First
+sign-in through a provider of the realm joins nothing: `Service.Provision` acts only
+on an organization's alias.
+Whether the address counts as verified comes from the token's `email_verified`
+alone, never from the provider's name. The realm job (`files/keycloak-sso.json`) adds
+two flows for these providers: `proxcloud first login` links an address that already
+has an account only after a sign-in to that account (no automatic link, no mail link,
+no profile page), and `proxcloud post login` asks for the account's one-time code.
+Organizations' providers get `proxcloud first login` too (`orgFirstLogin` in
+`service.go`): on every save, and in the reconcile for an instance made before the
+realm had it. Without the flow they get Keycloak's stock `first broker login`, logged;
+no save or reconcile moves one back, also when the flows cannot be read. Their Trust Email stays the organization's. It
+also keeps the address fixed (username editing off, **Update Email** disabled) and gives
+the service account `view-realm`, read only.
+
+**Pins** (`platform.go` in `internal/platform/sso`). At API start and in the 5-minute
+reconcile, every instance of the kinds `google`, `microsoft` and `github` outside `org-`
+gets the two flows (each only when the realm has it), sync mode `IMPORT`, Trust Email
+(Google on, Microsoft and GitHub off), the essential claim `email_verified=true` on
+Google, **Pass login_hint** on, link-only and stored tokens off. Each write is audited
+(`sso.platform_provider_pinned`, the replaced values in `changes`). The tenant, the
+client and other kinds are not touched. With the realm's `verifyEmail` on, Microsoft
+and GitHub instances are turned off, audited: Keycloak would prove their unchecked
+addresses by mail. In between, `realmState` answers "off" for such an instance whose
+Trust Email or sync mode is not the pinned value. The sweep (`SweepForeignUsers`) also
+deletes an account a provider of the realm made for an address in the verified domain
+of an organization that enforces SSO, when it has no ProxCloud user, no credential and
+no second link. `GET /api/v1/auth/providers` (public) lists the Google instances that
+are on, not hidden, with Trust Email and sync mode at the pinned values, one answer a
+minute; `GET /api/v1/admin/sso/platform`
+(`admin:sso:manage`) is the operator's read-only list with its warnings. The operator's
+steps are in the self-hosting
+page [Single Sign-On](../web/client/src/docs/content/self-hosting/sso.md#sign-in-providers-for-everybody).
+In the API log, `could not read the realm's flow list` means the list itself failed;
+its `reason` distinguishes a missing endpoint, timeout, cancellation, or another
+request failure. Only `flow list read successfully but expected flows are missing`
+means Keycloak returned a list without the expected aliases named in `missing`.
+These messages do not change how provider bindings are reconciled.
+
+**Provisioning** (`Service.Provision` in `internal/platform/sso/service.go`). With
+`autoProvision` on, the first sign-in through an organization's IdP of someone not yet in
+the organization adds them with the role the groups pick (never one that can manage
+members or roles), and adds them as project `MEMBER` to each of the provider's
+`defaultProjectIds` that is still a project of the organization (a project deleted or
+moved since is left out). This happens only at that first sign-in: someone already in the
+organization is never changed, and editing the list later neither adds members to
+projects nor removes anyone. `PUT /organizations/{id}/sso` checks the list when it is
+saved, `400` for an id that is not a project of the organization; a body without
+`defaultProjectIds` keeps the stored list and `[]` clears it.
 
 ## The Admin API gate
 
@@ -241,6 +444,13 @@ a verified domain or has them sign in through the IdP once.
 
 Everything else returns `403`. So a valid customer (`auth.main` realm) token
 authenticates at the platform level but is still refused at the Admin API gate.
+
+On the realms the chart (`keycloakConfigCli`) and the Compose install derive,
+`proxcloud-admin-api` has no flow at all: no redirect and no password grant, and
+`proxcloud-admin` takes the redirect only. A script or machine therefore uses an
+Admin API key (SigV4, see [HMAC keys](#hmac-keys)); `deploy/seed/seed-operator.py`
+and the installer do. On your own identity provider the bearer path works with
+whatever flow you give that client.
 
 ```mermaid
 flowchart TD
@@ -265,6 +475,7 @@ vary by auth), but no credential is required.
 | `/error` | Error rendering |
 | `/api/v1/platform-configuration/default` | Bootstrap config for the login page |
 | `/.well-known/oauth-protected-resource` | RFC 9728 resource metadata for MCP |
+| `/.well-known/oauth-protected-resource/mcp` | The same document, at the RFC 9728 form with the resource's path |
 | `/api/v1/admin/billing/configuration/countries` | Public reference data |
 | `/api/v1/admin/billing/configuration/currencies` | Public reference data |
 
@@ -272,7 +483,7 @@ vary by auth), but no credential is required.
 
 | Prefix | Why |
 |--------|-----|
-| `/openapi.json` | OpenAPI document |
+| `/openapi.json` | OpenAPI stub (no paths); liveness target |
 | `/mcp` | MCP endpoint (the MCP handler runs its own dual-scheme gate) |
 | `/api/v1/auth/` | Login / auth callbacks (owned by the IdP flow, not bearer-protected) |
 | `/api/v1/download/` | Signed download links (the token in the URL is the auth) |
@@ -323,32 +534,55 @@ start. A row that does not decrypt, because the key changed, fails authenticatio
 
 ## RFC 9728 discovery (MCP OAuth)
 
-An unauthenticated `/mcp` request returns:
+A `/mcp` request without a credential returns:
 
 ```
 401 Unauthorized
 WWW-Authenticate: Bearer resource_metadata="<api-base-url>/.well-known/oauth-protected-resource"
 ```
 
-That metadata document (served publicly) advertises the authorization servers a
-client should use:
+A request that sends a credential the server refuses gets `401` with
+`WWW-Authenticate: Bearer` and the reason in the error body
+(`{"errors":{"code":401,"message":"..."}}`), and no `resource_metadata`: a sign-in
+does not mend a wrong key, and a client that followed the pointer would open a
+browser instead of showing the reason. The gate sees only the credential's shape
+(`Enforce` makes a refused one anonymous), so there are three reasons: a key
+(a `Bearer` value that starts with `pk`, so a mistyped key counts) that is
+mistyped, deleted, expired, of another site, a read-scope personal access token,
+refused by an organization's sign-in rules, or not checkable yet (the main realm
+is not discovered in the first seconds after a restart); a token that has
+expired, is of another site or realm, is refused by an organization's sign-in
+rules or cannot be checked yet; a credential outside `Authorization: Bearer`
+(another scheme, or a key in another header). A refused credential never reaches
+a toolset.
+
+That metadata document (served publicly, also at
+`/.well-known/oauth-protected-resource/mcp`, where a client that builds the URL
+from the resource's path asks) advertises the one authorization server a client
+should use, the customer realm (none when `auth.main` is not set):
 
 ```json
 {
   "resource": "<api-base-url>/mcp",
-  "authorization_servers": ["<auth.main issuer>", "<auth.admin issuer>"],
+  "authorization_servers": ["<auth.main issuer>"],
   "bearer_methods_supported": ["header"]
 }
 ```
 
-Compliant MCP clients then run discovery + dynamic client registration + a PKCE
-localhost-redirect flow against the advertised Keycloak realm and return with a
-Bearer JWT. The chart creates no MCP client: dynamic registration must be allowed by
-the realm's client-registration policies, or an operator registers a public PKCE
-client with a localhost redirect URI. A client-realm token from such a client drives
-the client toolset. An admin-realm token from it does not drive the admin toolset:
-the admin routes still require `azp` = the admin console client (`adminContext`) and
-the Admin API `azp` = the admin-api client, so operators use an API key.
+Compliant MCP clients then run discovery and a PKCE loopback-redirect flow against
+that realm and return with a Bearer JWT. The realm job (chart `keycloakConfigCli`,
+the Docker Compose install, the development `docker-compose.yml`) creates the
+public client `proxcloud-mcp` there (`files/keycloak-sso.json`): PKCE S256
+required whatever `keycloakConfigCli.requirePkce` says, the standard flow only (no
+password grant, no implicit flow), redirect URIs `http://127.0.0.1/*` and
+`http://localhost/*` (Keycloak takes any port on these two, RFC 8252). The user
+gives that client id to the MCP client. A client that only registers itself needs
+the realm's client-registration policies to allow it; Keycloak's defaults refuse
+it. A client-realm token drives the client toolset. The admin realm is not
+advertised: an admin-realm token from an MCP client does not drive the admin
+toolset, because the admin routes still require `azp` = the admin console client
+(`adminContext`) and the Admin API `azp` = the admin-api client, so operators use
+an API key, and a client offered two realms takes the first.
 
 ### In-process tool dispatch
 

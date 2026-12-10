@@ -117,6 +117,36 @@ func TestBuildDeployment(t *testing.T) {
 // What the cluster's pod policy holds a tenant pod to, a function's pod is rendered with, whatever the snapshot:
 // gVisor, no token, no volume of any kind, no say in where it runs, nothing of the host. And the image is pulled on
 // every start, by tag or by digest: a machine's cache never stands in for the registry's answer.
+// The public mark: on the Deployment (label, rate limit, the token's hash) and the label on the pod template, which
+// the public ingress policy selects. A token function without a token has no auth annotation (the public proxy then
+// refuses every request); a private function carries no part of the mark.
+func TestBuildDeploymentPublicMark(t *testing.T) {
+	f := Function{ID: "fn-0123456789abcdef", ProjectID: "p1", Host: "api-a1b2c3.sbx.example.com"}
+	snap := Snapshot{Image: "nginx:1", Port: 8080, CPUMillis: 250, MemoryMi: 256}
+	private := BuildDeployment(testConfig(), "svc", f, snap)
+	for _, path := range [][]string{
+		{"metadata", "labels", LabelExposure}, {"metadata", "annotations", AnnotationRateLimit}, {"metadata", "annotations", AnnotationAuth},
+		{"spec", "template", "metadata", "labels", LabelExposure},
+	} {
+		if v := dig(private, path...); v != nil {
+			t.Errorf("a private function carries %v = %v", path, v)
+		}
+	}
+	f.Public = &Exposure{RateLimit: "5/10", AuthSHA256: strings.Repeat("ab", 32)}
+	dep := BuildDeployment(testConfig(), "svc", f, snap)
+	if digStr(dep, "metadata", "labels", LabelExposure) != ExposurePublic || digStr(dep, "spec", "template", "metadata", "labels", LabelExposure) != ExposurePublic ||
+		digStr(dep, "metadata", "annotations", AnnotationRateLimit) != "5/10" || digStr(dep, "metadata", "annotations", AnnotationAuth) != strings.Repeat("ab", 32) {
+		t.Errorf("the mark of a public function: %v", dep["metadata"])
+	}
+	if dig(dep, "spec", "template", "metadata", "annotations", AnnotationAuth) != nil {
+		t.Error("the token's hash is on the pod template, where every instance's own metadata would carry it")
+	}
+	f.Public.AuthSHA256 = ""
+	if dep := BuildDeployment(testConfig(), "svc", f, snap); dig(dep, "metadata", "annotations", AnnotationAuth) != nil {
+		t.Error("a token function without a token carries an auth annotation")
+	}
+}
+
 func TestPodHasNoVolumeNoTokenAndAlwaysPulls(t *testing.T) {
 	f := Function{ID: "fn-0123456789abcdef", ProjectID: "p1", Host: "api-a1b2c3.sbx.example.com"}
 	digest := "sha256:" + strings.Repeat("ab", 32)

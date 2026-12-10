@@ -11,10 +11,12 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // K8sAPI is the management-cluster surface Service consumes — implemented by *kamajik8s.Client,
@@ -57,6 +59,52 @@ type Service struct {
 	finalizeGrace time.Duration
 	onClusterGone func(ctx context.Context, computeServiceID, projectID, clusterID string) error
 	onClusterLive func(ctx context.Context, computeServiceID, projectID, clusterID string) error
+	// AppLock serializes the changes of one cluster's Application across API replicas (ShedLock.Hold), see lockApp.
+	// Nil = no lock: tools and tests.
+	AppLock func(ctx context.Context, name string, lease, wait time.Duration) (release func(), acquired bool, err error)
+}
+
+const (
+	// appLockLease is the lease of a cluster's Application lock; its holder extends it while it works.
+	appLockLease = 30 * time.Second
+	// appLockWait is how long a change waits for another change of the same cluster.
+	appLockWait = 30 * time.Second
+)
+
+// lockApp takes the lock of one cluster's Application: the read of the Application, what is decided from it, and the
+// write or the deletes that follow are one step. Without it two changes that cross each write back what they read,
+// and the later one undoes the other; and the later pass of the prune deletes a MachineDeployment that an edit between
+// its read and its delete renders again. wait 0 does not wait for a lock that is held. Under a context of HoldApp for
+// the same cluster it takes nothing: the lock is held already.
+func (s *Service) lockApp(ctx context.Context, clusterID string, wait time.Duration) (release func(), acquired bool, err error) {
+	name := "k8s-app-" + s.serviceID + "-" + clusterID
+	if s.AppLock == nil || ctx.Value(heldApp{}) == name {
+		return func() {}, true, nil
+	}
+	return s.AppLock(ctx, name, appLockLease, wait)
+}
+
+// heldApp is the context key of the cluster lock HoldApp holds (its name).
+type heldApp struct{}
+
+// HoldApp takes the cluster's lock as a change does (waits appLockWait, then 409) and returns a context under which
+// PatchClusterApp and the prune of that cluster do not take it again. For an action that writes before its change of
+// the Application (a credential, a Secret, registry rows): taken before the first write, a busy cluster refuses the
+// action with nothing written.
+func (s *Service) HoldApp(ctx context.Context, clusterID string) (context.Context, func(), error) {
+	release, acquired, err := s.lockApp(ctx, clusterID, appLockWait)
+	if err != nil {
+		return ctx, nil, err
+	}
+	if !acquired {
+		return ctx, nil, errAppBusy()
+	}
+	return context.WithValue(ctx, heldApp{}, "k8s-app-"+s.serviceID+"-"+clusterID), release, nil
+}
+
+// errAppBusy is the answer of a change that waited appLockWait for another change of the same cluster.
+func errAppBusy() error {
+	return httpx.NewError(http.StatusConflict, http.StatusConflict, "Another change of this cluster is running. Try again in a moment.")
 }
 
 // OnClusterLive registers what the sweep runs on every live cluster it passes: bringing a cluster made by an older
@@ -584,8 +632,14 @@ func adminKubeconfigSecret(tcp map[string]any, clusterID string) string {
 }
 
 // PatchClusterApp mutates the cluster's Application (read → guard ownership → mutate → full
-// re-apply). The one reconcile path every post-create change goes through (plan §9).
+// re-apply). The one reconcile path every post-create change goes through (plan §9). The read and the write are under
+// the cluster's lock (lockApp): a change that finds another one running waits for it, and answers 409 after appLockWait.
 func (s *Service) PatchClusterApp(ctx context.Context, clusterID string, mutate func(app map[string]any) error) error {
+	ctx, release, err := s.HoldApp(ctx, clusterID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, clusterID)
 	if err != nil {
 		return err
@@ -709,6 +763,191 @@ func (s *Service) UnreadyReplicas(ctx context.Context, projectID, clusterID stri
 		out[group][node] = max(want-ready, 0)
 	}
 	return out, nil
+}
+
+// MachineDeployment is one node group object of a cluster as the API server has it now: <cluster>-<group>-<node>.
+type MachineDeployment struct {
+	Name, NodeGroup string
+	Deleting        bool
+}
+
+// MachineDeployments lists the node group objects of a cluster: those that carry its name and a node group label.
+func (s *Service) MachineDeployments(ctx context.Context, projectID, clusterID string) ([]MachineDeployment, error) {
+	mds, err := s.api.ListMachineDeployments(ctx, NamespaceFor(projectID), labelClusterName+"="+clusterID)
+	if err != nil {
+		return nil, err
+	}
+	var out []MachineDeployment
+	for _, md := range mds {
+		o := MachineDeployment{Name: digStr(md, "metadata", "name"), NodeGroup: digStr(md, "metadata", "labels", labelNodeGroup),
+			Deleting: dig(md, "metadata", "deletionTimestamp") != nil}
+		if o.Name != "" && o.NodeGroup != "" && digStr(md, "metadata", "labels", labelClusterName) == clusterID {
+			out = append(out, o)
+		}
+	}
+	return out, nil
+}
+
+// PruneMachineDeployments deletes the MachineDeployments of a cluster that its values no longer render, and returns
+// their names. Cluster API puts an owner reference (the Cluster) on every MachineDeployment, and ArgoCD does not prune
+// an owned object that left the manifests: a node group taken out of the values kept its workers until the cluster
+// was deleted. The chart renders one MachineDeployment per group and per image pin, <cluster>-<group>-<node>, so the
+// pin that leaves a kept group goes as well. Cluster API drains and deletes the machines of a deleted one.
+//
+// An object of a group the values still hold is not deleted before the group has its workers elsewhere
+// (dueMachineDeployments): an upgrade that moves a group to an image on other nodes would otherwise drain every worker
+// of the group at once, before one replacement exists. It is deleted by a later sync or read of the cluster
+// (pruneReplaced), once the replacements are ready. Nothing bounds that wait.
+//
+// The ClusterRole lets the account delete any MachineDeployment; what this may delete is held here: the namespace of
+// the cluster's project, the cluster-name and node-group labels compared again on each object, and only a name that
+// the Application's values, as they are now, do not render. Values that render none, or a group whose names cannot be
+// told, delete nothing: the chart fails the whole render for an image entry that is not <node>=<vmid>, and makes no
+// replacement then.
+//
+// A delete that fails does not stop the others: the names that went are returned with the errors of the rest, joined.
+func (s *Service) PruneMachineDeployments(ctx context.Context, projectID, clusterID string) ([]string, error) {
+	return s.pruneMachineDeployments(ctx, projectID, clusterID, false)
+}
+
+// pruneMachineDeployments is PruneMachineDeployments; replacedOnly leaves the objects of a group that left the values
+// to the node group edits and upgrades, as before (the later pass, pruneReplaced).
+func (s *Service) pruneMachineDeployments(ctx context.Context, projectID, clusterID string, replacedOnly bool) ([]string, error) {
+	// Under the cluster's lock, so no change of the values falls between their read and the deletes. The later pass
+	// does not wait for a change that runs: the next pass tries again.
+	wait := appLockWait
+	if replacedOnly {
+		wait = 0
+	}
+	release, acquired, err := s.lockApp(ctx, clusterID, wait)
+	if err != nil || (!acquired && replacedOnly) {
+		return nil, err
+	}
+	if !acquired {
+		return nil, errAppBusy()
+	}
+	defer release()
+	ns := NamespaceFor(projectID)
+	// The objects are read before the values: with the values read first, an object the sync controller made for
+	// newer values in between is not in the old ones, and would be deleted. Read in this order, the values are never
+	// older than the objects.
+	mds, err := s.api.ListMachineDeployments(ctx, ns, labelClusterName+"="+clusterID)
+	if err != nil {
+		return nil, err
+	}
+	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, clusterID)
+	if err != nil {
+		return nil, err
+	}
+	if app == nil || !managedBy(app) || digStr(app, "metadata", "labels", LabelService) != s.serviceID ||
+		digStr(app, "metadata", "labels", LabelProject) != projectID || dig(app, "metadata", "deletionTimestamp") != nil {
+		return nil, nil
+	}
+	values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
+	var gone []string
+	var errs []error
+	for _, name := range dueMachineDeployments(clusterID, values, mds, replacedOnly) {
+		if err := s.api.DeleteCR(ctx, capiGroup, capiVersion, "machinedeployments", ns, name); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", name, err))
+			continue
+		}
+		gone = append(gone, name)
+	}
+	return gone, errors.Join(errs...)
+}
+
+// dueMachineDeployments names the MachineDeployments of mds that values no longer render and that may be deleted now.
+//
+// One of a group that left the values is due at once (not for replacedOnly). One of a group the values still hold is
+// due only when the group's rendered MachineDeployments have as many ready replicas as the group's machineCount: the
+// group then has its count without this object's workers. A rendered object counts its status.readyReplicas up to
+// its spec.replicas, so the one worker more of a rolling replacement does not stand in for a node that has none yet,
+// and up to what the values place on its node (GroupPlacement.Baseline): right after an edit the object's spec is
+// still the older render, and a ready worker that the same edit takes away does not stand in for one that is not
+// made yet. One that does not exist yet, has no status or is being deleted counts 0.
+func dueMachineDeployments(clusterID string, values map[string]any, mds []map[string]any, replacedOnly bool) []string {
+	rendered := map[string]bool{}
+	share := map[string]int{} // a rendered name: the replicas the values place on its node
+	want := map[string]int{}
+	for _, g := range GroupPlacements(values) {
+		nodes, ok := chartImageNodes(g.Image)
+		if g.Name == "" || !ok {
+			return nil
+		}
+		want[g.Name] = g.Count
+		placed := g.Baseline()
+		for _, node := range nodes {
+			rendered[clusterID+"-"+g.Name+"-"+node] = true
+			share[clusterID+"-"+g.Name+"-"+node] = placed[node]
+		}
+	}
+	if len(rendered) == 0 {
+		return nil
+	}
+	// The labels are compared again: the selector is the API server's word, the delete is ours.
+	ours := func(md map[string]any) (name, group string, ok bool) {
+		name, group = digStr(md, "metadata", "name"), digStr(md, "metadata", "labels", labelNodeGroup)
+		return name, group, name != "" && group != "" && digStr(md, "metadata", "labels", labelClusterName) == clusterID &&
+			dig(md, "metadata", "deletionTimestamp") == nil
+	}
+	ready := map[string]int{}
+	for _, md := range mds {
+		if name, group, ok := ours(md); ok && rendered[name] {
+			asked, _ := intAt(md, "spec", "replicas")
+			have, _ := intAt(md, "status", "readyReplicas")
+			ready[group] += min(have, asked, share[name])
+		}
+	}
+	var due []string
+	for _, md := range mds {
+		name, group, ok := ours(md)
+		if !ok || rendered[name] {
+			continue
+		}
+		count, kept := want[group]
+		if (kept && ready[group] < count) || (!kept && replacedOnly) {
+			continue
+		}
+		due = append(due, name)
+	}
+	return due
+}
+
+// pruneReplaced is the later pass of PruneMachineDeployments, run for each cluster by the services sync and by the
+// read of a project's clusters (ClusterSyncProvider.List), with no request of the tenant: it deletes the
+// MachineDeployments of a kept node group that the values no longer render, once the group's workers on its other
+// nodes are ready. Without it they would stay, and be billed, until the cluster's next node group edit or upgrade.
+// app and mds are the pass's own reads and only say whether there is something to do; the delete reads again, under
+// the cluster's lock, and leaves the cluster to the next pass while a change of it runs. Best effort: what fails is
+// logged and tried again by the next pass.
+func (s *Service) pruneReplaced(ctx context.Context, projectID, clusterID string, app map[string]any, mds []map[string]any) {
+	values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
+	if len(dueMachineDeployments(clusterID, values, mds, true)) == 0 {
+		return
+	}
+	gone, err := s.pruneMachineDeployments(ctx, projectID, clusterID, true)
+	if err != nil {
+		slog.Warn("kamaji: a MachineDeployment of a node group that has its workers on other nodes now was not deleted, its workers stay until the next sync or read of the cluster; on a 403 apply deploy/mgmt-cluster/rbac.yaml again or move the managed-services platform to proxcloud-platform chart 0.1.4 or later",
+			"cluster", clusterID, "deleted", gone, "err", err)
+	}
+	if len(gone) > 0 {
+		slog.Info("kamaji: deleted the MachineDeployments a node group no longer needs", "cluster", clusterID, "deleted", gone)
+	}
+}
+
+// chartImageNodes lists the nodes of an image string as the chart reads it, and reports whether the chart renders it:
+// every comma-separated entry must be <node>=<vmid> (node-groups.yaml fails the render otherwise). ImageNodes skips
+// an entry it cannot read, which is right for placing and wrong for telling what is rendered.
+func chartImageNodes(image string) ([]string, bool) {
+	var nodes []string
+	for _, pin := range strings.Split(image, ",") {
+		kv := strings.Split(pin, "=")
+		if len(kv) != 2 || kv[0] == "" || kv[1] == "" || strings.ContainsFunc(pin, unicode.IsSpace) {
+			return nil, false
+		}
+		nodes = append(nodes, kv[0])
+	}
+	return nodes, true
 }
 
 // SetChartVersion re-pins the cluster's Application onto a chart version (the "platform

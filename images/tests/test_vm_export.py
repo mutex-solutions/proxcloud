@@ -299,6 +299,10 @@ class ReviewTests(unittest.TestCase):
                      "runtime.containerd_config_sha256": lambda i: i["runtime"].update(containerd_config_sha256="f" * 64),
                      "package_status_word.snapd": lambda i: i["package_status_word"].update(snapd="install"),
                      "packages.snapd": lambda i: i["packages"].update(snapd="2.79+secret-value"),
+                     # The versions the baseline held until the December refresh: one revision off still refuses.
+                     "packages.cloud-init": lambda i: i["packages"].update({"cloud-init": "26.2-0ubuntu1~26.04.1"}),
+                     "packages.qemu-guest-agent": lambda i: i["packages"].update(
+                         {"qemu-guest-agent": "1:10.2.1+ds-1ubuntu3.3"}),
                      "sudoers.sudoers_sha256": lambda i: i["sudoers"].update(sudoers_sha256="a" * 64),
                      "facts.cloud_dropins": lambda i: i["facts"]["cloud_dropins"].pop(),
                      "extra": lambda i: i.update(extra=1)}

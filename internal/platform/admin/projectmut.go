@@ -102,7 +102,8 @@ func (h *Handler) findProjectOr404(w http.ResponseWriter, r *http.Request, id st
 // ── create ──────────────────────────────────────────────────────────────────────────────────────
 
 // projectCreate validates the request →
-// organization (404) + its billingProfileId (400) + userIds exist (404) → then:
+// organization (404) + its billingProfileId (400) + userIds exist (404) and are members of the
+// organization (400) → then:
 // resolve the effective billing profile (validated but NOT stored on the project — the builder
 // omits it), build the Project (ENABLED, org-OWNER membership), save, optionally bootstrap the
 // external service (create-or-reuse the provider tenant via projectCloud.Bootstrap), add the
@@ -147,7 +148,10 @@ func (h *Handler) projectCreate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("Organization does not have a billing profile configured"))
 		return
 	}
-	// Up-front userIds existence check (looped lookup, 404 before anything persists).
+	// Up-front userIds check, before anything persists: each user exists (404) and, as on
+	// POST /admin/projects/manage, is a member of the organization (400); a project membership of anybody
+	// else would be a row that opens nothing.
+	userSubs := make([]string, 0, len(req.UserIds))
 	for _, uid := range req.UserIds {
 		u, err := h.repo.FindDoc(ctx, "users", uid)
 		if httpx.WriteError(w, err) {
@@ -157,6 +161,19 @@ func (h *Handler) projectCreate(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, httpx.NotFound("User not found: "+uid))
 			return
 		}
+		sub := userSub(u)
+		if sub == "" {
+			sub, _ = u["_id"].(string)
+		}
+		om, err := h.repo.OrgMember(ctx, req.OrganizationId, sub)
+		if httpx.WriteError(w, err) {
+			return
+		}
+		if om == nil {
+			httpx.WriteError(w, httpx.BadRequest("User must be a member of the organization before being added to a project"))
+			return
+		}
+		userSubs = append(userSubs, sub)
 	}
 	// ── any failure below maps to 500 "Error creating project" ──
 	createFailed := func() {
@@ -187,16 +204,7 @@ func (h *Handler) projectCreate(w http.ResponseWriter, r *http.Request) {
 	ownerSub, _ := ownerDoc["sub"].(string)
 	memberships := pgdoc.A{pgdoc.M{"sub": ownerSub, "role": "OWNER"}}
 	// userIds join as MEMBER (skip anyone already a member, i.e. the owner).
-	for _, uid := range req.UserIds {
-		u, _ := h.repo.FindDoc(ctx, "users", uid)
-		sub := ""
-		if u != nil {
-			if s, ok := u["sub"].(string); ok && s != "" {
-				sub = s
-			} else if s, ok := u["_id"].(string); ok {
-				sub = s
-			}
-		}
+	for _, sub := range userSubs {
 		if sub == "" || sub == ownerSub {
 			continue
 		}

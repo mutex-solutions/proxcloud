@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
 """The required checks and the merge queue: each gate judges every job of its workflow, a merge queue run publishes
 nothing and opens no issue, the disarm workflow checks nothing out, and bom-verify.yml runs --release on
-a release pull request without becoming a check the queue could wait for.
+a release pull request without becoming a check the queue could wait for. A release line (release/vX.Y) is checked
+as main is, and writes no cache; release-base.yml judges the base of a pull request into a line, after a change of
+the base too. The daily scan of main starts the scan of the newest line, and a chart version that is published is
+never replaced (publish_chart.sh, run here with a fake helm).
 
 Uses the installer lane's Python/PyYAML; no network, no GitHub API.
 """
 import importlib.util
 from pathlib import Path
+import json
 import re
+import shutil
 import subprocess
+import tarfile
 import tempfile
 import unittest
 
@@ -31,18 +37,22 @@ def needs_of(job):
     return [needs] if isinstance(needs, str) else needs
 
 
-# workflow -> (its required check, the jobs that report on the gate after it and judge nothing of a change).
+# workflow -> (its required check, the jobs that come after the gate and judge nothing of a change: they report on
+# it, or on the release the tag published).
+# The branches whose red nightly run or failed full scan opens an issue: main and the release lines.
+ISSUE_BRANCHES = "(github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))"
+
 GATES = {
-    "test.yml": ("test-gate", {"nightly-issue"}),
-    "docker.yml": ("docker-gate", set()),
-    "security-scan.yml": ("security-gate", {"full-scan-issue", "render-comment", "comment"}),
+    "test.yml": ("test-gate", {"nightly-issue", "forward-notice"}),
+    "docker.yml": ("docker-gate", {"release-issues"}),
+    "security-scan.yml": ("security-gate", {"full-scan-issue", "render-comment", "comment", "scan-release-line"}),
 }
 
 
 class GateWiringTests(unittest.TestCase):
     def test_every_job_is_judged_by_its_gate(self):
         # ci_changes.gate judges only the jobs in `needs`: a job left out (a new shard, a new test job) would be
-        # outside the required check, and nobody would notice. A job may stay out only by reporting on the gate.
+        # outside the required check, and nobody would notice. A job may stay out only when it comes after the gate.
         for name, (gate, after) in GATES.items():
             with self.subTest(workflow=name):
                 jobs = workflow(name)["jobs"]
@@ -147,35 +157,196 @@ class MergeQueueTests(unittest.TestCase):
             if "cache-to" in step.get("with", {}):
                 self.assertTrue(step["with"]["cache-to"].startswith("${{ github.ref == 'refs/heads/main' && "))
         self.assertEqual(docker["changes"]["outputs"]["release"], "${{ github.event_name == 'push' && github.ref_type == 'tag' }}")
-        # security-scan.yml: the issue needs refs/heads/main (a queue run's ref is refs/heads/gh-readonly-queue/...),
-        # the comments a pull_request event.
+        # security-scan.yml: the issue needs main or a release line (a queue run's ref is
+        # refs/heads/gh-readonly-queue/...), the comments a pull_request event.
         scan = workflow("security-scan.yml")["jobs"]
-        self.assertIn("github.ref == 'refs/heads/main'", scan["full-scan-issue"]["if"])
+        self.assertEqual(scan["full-scan-issue"]["if"], "always() && github.event_name != 'pull_request' && "
+                         + ISSUE_BRANCHES + " && needs.security-gate.result == 'failure'")
         for job in ("render-comment", "comment"):
             self.assertIn("github.event_name == 'pull_request'", scan[job]["if"])
-        # test.yml: the only job with a write token is the nightly issue, on schedule only; the guest image cache is
-        # written on push only.
+        # The start of the release line's scan: on the schedule of main only.
+        self.assertEqual(scan["scan-release-line"]["if"], "${{ !cancelled() && github.event_name == 'schedule' && "
+                         "github.ref == 'refs/heads/main' }}")
+        # test.yml: the only job with a write token is the nightly issue, on a nightly run of main or of a release
+        # line only (schedule, or started by hand); the guest image cache is written on a push to main only.
         test = workflow("test.yml")["jobs"]
-        self.assertIn("github.event_name == 'schedule'", test["nightly-issue"]["if"])
+        self.assertEqual(test["nightly-issue"]["if"], "always() && (github.event_name == 'schedule' || "
+                         "github.event_name == 'workflow_dispatch') && " + ISSUE_BRANCHES + " && "
+                         "needs.test-gate.result != 'success'")
         writers = {name for name, job in test.items() if "write" in str(job.get("permissions", {}))}
         self.assertEqual(writers, {"nightly-issue"})
         self.assertEqual(workflow("test.yml")["permissions"], {"contents": "read"})
         for step in test["go-guest"]["steps"]:
             if "cache-to" in step.get("with", {}):
-                self.assertTrue(step["with"]["cache-to"].startswith("${{ github.event_name == 'push' && "))
+                self.assertTrue(step["with"]["cache-to"].startswith(
+                    "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && "))
         # Any other job with a write permission in the three workflows would need a look here.
         for name in GATES:
             for job_name, job in workflow(name)["jobs"].items():
                 if "write" in str(job.get("permissions", {})):
-                    self.assertIn(job_name, {"nightly-issue", "build", "release", "full-scan-issue", "comment"},
+                    self.assertIn(job_name, {"nightly-issue", "build", "release", "release-issues",
+                                             "full-scan-issue", "comment", "scan-release-line"},
                                   f"{name}: {job_name} writes; show here that a merge queue run cannot reach it")
 
     def test_the_nightly_issue_names_the_verdict_the_tag_gate_reads(self):
         step = workflow("test.yml")["jobs"]["nightly-issue"]["steps"][0]
         self.assertNotIn("uses", step)
         self.assertIn("triage-verdict: ${RUN_ID} <", step["run"])  # the line release_policy.py nightly reads
+        self.assertIn("A run started by hand never clears a red one", step["run"])
         self.assertIn('gh issue comment "$number"', step["run"])
         self.assertNotIn("${{", step["run"])
+
+
+class ReleaseIssuesTests(unittest.TestCase):
+    def test_the_issues_are_written_after_the_release_and_block_nothing(self):
+        jobs = workflow("docker.yml")["jobs"]
+        job = jobs["release-issues"]
+        # Only when this run published the Release (a tag push: `release` runs on nothing else, so a pull request
+        # and a merge queue run never reach it), and after the gate: no job waits for it.
+        self.assertEqual(job["if"], "${{ !cancelled() && needs.release.result == 'success' }}")
+        self.assertEqual(set(needs_of(job)), {"release", "docker-gate"})
+        self.assertEqual(jobs["release"]["if"], "needs.changes.outputs.release == 'true'")
+        for name, other in jobs.items():
+            self.assertNotIn("release-issues", needs_of(other), name)
+        # The one token of the workflow that writes issues, and it writes nothing else.
+        self.assertEqual(job["permissions"], {"contents": "read", "issues": "write"})
+        for name, other in jobs.items():
+            if name != "release-issues":
+                self.assertNotIn("issues", [key for key, value in other.get("permissions", {}).items()
+                                            if value == "write"], name)
+        checkout, comment = job["steps"]
+        self.assertEqual(checkout["with"], {"fetch-depth": 0, "persist-credentials": False})  # history and tags
+        self.assertEqual(comment["run"], "python3 .github/scripts/release_issue_comments.py")
+        self.assertEqual(comment["env"], {"GH_TOKEN": "${{ github.token }}"})
+        self.assertNotIn("continue-on-error", str(job))  # a failure is a red run
+        # The script's tests run where the other script tests run.
+        installer = next(step for step in workflow("test.yml")["jobs"]["installer"]["steps"]
+                         if step.get("name") == "Check the installer")
+        self.assertIn(".venv/bin/python ../.github/scripts/tests/test_release_issue_comments.py", installer["run"])
+
+
+class ReleaseLineTests(unittest.TestCase):
+    def test_every_workflow_that_checks_pull_requests_into_main_checks_them_into_a_release_line(self):
+        # A workflow whose pull_request filter names main only reports nothing on a pull request into release/vX.Y:
+        # it would merge unchecked, or wait for ever for a required check.
+        checked = []
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            on = workflow(path.name)["on"]
+            branches = (on.get("pull_request") or {}).get("branches") if isinstance(on, dict) else None
+            if branches and path.name != "release-base.yml":  # it judges pull requests into a line only (below)
+                self.assertEqual(branches, ["main", "release/**"], path.name)
+                checked.append(path.name)
+        self.assertEqual(len(checked), 11, checked)
+        self.assertLessEqual(set(GATES) | {"bom-verify.yml", "helm.yml"}, set(checked))
+
+    def test_a_merge_into_a_release_line_is_tested_built_and_scanned_and_writes_no_cache(self):
+        for name in GATES:
+            self.assertEqual(workflow(name)["on"]["push"]["branches"], ["main", "release/**"], name)
+        # The template and export images are built from main only; a line pins their digests.
+        for name in ("sandbox-templates.yml", "vm-templates.yml", "vm-export-tools.yml"):
+            self.assertEqual(workflow(name)["on"]["push"]["branches"], ["main"], name)
+        # A cache entry written by a line is read by that line only and counts against the 10 GB of main's.
+        seen = 0
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if "cache-to:" in line and not line.lstrip().startswith("#"):
+                    seen += 1
+                    self.assertIn("github.ref == 'refs/heads/main' && ", line, path.name)
+        self.assertEqual(seen, 5)
+
+    def test_the_issues_of_a_red_run_name_their_branch(self):
+        for name, job, title in (("test.yml", "nightly-issue", "test: the nightly run of ${{ github.ref_name }} fails"),
+                                 ("security-scan.yml", "full-scan-issue",
+                                  "security-scan: the full scan of ${{ github.ref_name }} fails")):
+            step = workflow(name)["jobs"][job]["steps"][0]
+            self.assertEqual(step["env"]["TITLE"], title)  # one open issue per branch; main's title is unchanged
+            self.assertIn("\\`${GITHUB_REF_NAME}\\` failed", step["run"])
+            self.assertNotIn("${{", step["run"])
+            self.assertNotIn("main", step["run"].replace("maintainer", ""))
+
+    def test_a_pull_request_into_a_line_is_refused_when_its_head_carries_commits_of_main(self):
+        # The job of test-gate's `needs` (GateWiringTests) that runs release_policy.py base on every event, with the
+        # full history; the script passes whatever is not a pull request into a line.
+        job = workflow("test.yml")["jobs"]["base-check"]
+        self.assertNotIn("if", job)
+        self.assertEqual(job["steps"][0]["with"], {"fetch-depth": 0, "persist-credentials": False})
+        self.assertEqual(job["steps"][1]["run"], "python3 .github/scripts/release_policy.py base")
+        self.assertEqual(job["steps"][1]["env"], {"BASE_REF": "${{ github.base_ref }}",
+                                                  "BASE_SHA": "${{ github.event.pull_request.base.sha }}",
+                                                  "HEAD_SHA": "${{ github.event.pull_request.head.sha }}"})
+
+
+    def test_a_new_line_is_judged_at_its_cut_and_the_notice_of_main_judges_nothing(self):
+        jobs = workflow("test.yml")["jobs"]
+        # The cut: one more step of base-check, so of test-gate, on the push that creates a release branch only.
+        # A pull request never runs it, so no required check of a pull request can turn red by it.
+        cut = jobs["base-check"]["steps"][2]
+        self.assertEqual(len(jobs["base-check"]["steps"]), 3)
+        self.assertEqual(cut["if"], "github.event_name == 'push' && github.event.created && "
+                                    "startsWith(github.ref, 'refs/heads/release/')")
+        self.assertEqual(cut["run"], "python3 .github/scripts/release_policy.py older")
+        self.assertNotIn("continue-on-error", cut)
+        # The notice: after the gate and in no `needs` (GateWiringTests), for main only, with the workflow's read
+        # token, and its failure fails nothing. The script exits 0 whatever it finds (test_release_policy.py).
+        notice = jobs["forward-notice"]
+        self.assertEqual(notice["if"], "${{ !cancelled() && ((github.event_name == 'pull_request' && "
+                                       "github.base_ref == 'main') || (github.event_name == 'push' && "
+                                       "github.ref == 'refs/heads/main')) }}")
+        self.assertIs(notice["continue-on-error"], True)
+        self.assertEqual(needs_of(notice), ["test-gate"])
+        self.assertNotIn("permissions", notice)
+        self.assertEqual(notice["steps"][0]["with"], {"fetch-depth": 0, "persist-credentials": False})
+        self.assertEqual([step.get("run") for step in notice["steps"][1:]],
+                         ["python3 .github/scripts/release_policy.py notice"])
+        for name, job in jobs.items():
+            self.assertNotIn("forward-notice", needs_of(job), name)
+
+
+class ReleaseBaseTests(unittest.TestCase):
+    """release-base.yml: the base check under a check name of its own, started by a change of the base too."""
+
+    def setUp(self):
+        self.flow = workflow("release-base.yml")
+        self.job = self.flow["jobs"]["release-base-check"]
+
+    def test_it_starts_on_a_change_of_the_base_and_only_for_a_pull_request_into_a_line(self):
+        # `edited` is the event of a base change. A run against main gives no result under this name, so the
+        # required check holds a pull request moved to a line until a run against a line reports. pull_request
+        # only: a read token, no secret, and no pull_request_target.
+        self.assertEqual(self.flow["on"], {"pull_request": {"branches": ["release/**"],
+                                                            "types": ["opened", "synchronize", "reopened", "edited"]}})
+        self.assertEqual(self.flow["permissions"], {"contents": "read"})
+        self.assertEqual(self.flow["concurrency"], {"group": "release-base-${{ github.event.pull_request.number }}",
+                                                    "cancel-in-progress": True})
+
+    def test_its_one_job_has_the_required_name_and_is_never_skipped(self):
+        # The ruleset of the release lines names the check `release-base-check`: a renamed job would leave every
+        # pull request into a line waiting. A skipped job passes a required check, so nothing may skip this one.
+        self.assertEqual(list(self.flow["jobs"]), ["release-base-check"])
+        self.assertEqual(self.job["name"], "release-base-check")
+        for key in ("if", "needs", "permissions", "continue-on-error", "strategy"):
+            self.assertNotIn(key, self.job)
+        for step in self.job["steps"]:
+            self.assertNotIn("if", step)
+            self.assertNotIn("continue-on-error", step)
+
+    def test_it_runs_the_check_of_test_yml_and_refuses_a_base_that_is_no_line(self):
+        ours, theirs = self.job["steps"], workflow("test.yml")["jobs"]["base-check"]["steps"]
+        self.assertEqual(len(ours), 2)
+        self.assertEqual(ours[0], theirs[0])  # the same checkout: full history, no credentials kept
+        self.assertEqual(ours[1]["env"], theirs[1]["env"])
+        self.assertNotIn("${{", ours[1]["run"], "event values go through env, never into the script")
+        lines = [line.strip() for line in ours[1]["run"].strip().splitlines()]
+        self.assertEqual(lines[-1], theirs[1]["run"])
+        # release_policy.py passes a base that is no release line; under this name that would read as judged.
+        self.assertEqual(lines[:2], ['case "$BASE_REF" in', "release/*) ;;"])
+        self.assertRegex(lines[2], r"^\*\) echo \"::error::.*\"; exit 1 ;;$")
+        self.assertEqual(lines[3], "esac")
+
+    def test_no_gate_workflow_starts_on_edited(self):
+        # With `edited` there, a title edit would start the whole run again, or put skipped jobs over a red gate.
+        for name in GATES:
+            self.assertNotIn("types", workflow(name)["on"]["pull_request"], name)
 
 
 class DisarmTests(unittest.TestCase):
@@ -221,6 +392,202 @@ class BomVerifyReleaseTests(unittest.TestCase):
                 self.assertEqual(matched, dev, line)  # only a plain -dev release skips --release
         self.assertEqual((ROOT / "deploy/platform/platform-bom.yaml").read_text(encoding="utf-8").count("\nrelease: "), 1)
         self.assertNotIn("if", step)
+
+
+def run_with_fakes(script, fakes, env, *args):
+    """Run a bash script with fake commands (name -> Python source) first on PATH."""
+    with tempfile.TemporaryDirectory() as bindir:
+        for name, source in fakes.items():
+            path = Path(bindir, name)
+            path.write_text("#!/usr/bin/env python3\n" + source, encoding="utf-8")
+            path.chmod(0o755)
+        return subprocess.run(["bash", "-c", script, "script", *args], capture_output=True, text=True,
+                              env={"PATH": bindir + ":/usr/bin:/bin", **env})
+
+
+# Prints the branch names the job's `gh api` query asks for, and logs a `gh workflow run`.
+FAKE_GH = """import os, sys
+if sys.argv[1] == "api":
+    print(os.environ["FAKE_BRANCHES"])
+elif sys.argv[1:3] == ["workflow", "run"]:
+    open(os.environ["FAKE_LOG"], "a").write(" ".join(sys.argv[1:]) + "\\n")
+else:
+    sys.exit("unexpected gh " + " ".join(sys.argv[1:]))
+"""
+
+
+class ReleaseLineScanTests(unittest.TestCase):
+    """The daily scan of main starts the full scan of the newest release line (GitHub schedules main only)."""
+
+    def setUp(self):
+        self.flow = workflow("security-scan.yml")
+        self.job = self.flow["jobs"]["scan-release-line"]
+
+    def test_it_runs_after_the_scan_of_main_with_a_token_that_starts_runs_and_no_checkout(self):
+        self.assertEqual(needs_of(self.job), ["security-gate"])
+        self.assertEqual(self.job["permissions"], {"contents": "read", "actions": "write"})
+        self.assertNotIn("continue-on-error", self.job)
+        (step,) = self.job["steps"]
+        self.assertNotIn("uses", step)
+        self.assertNotIn("${{", step["run"], "event values go through env, never into the script")
+        self.assertEqual(step["env"], {"GH_TOKEN": "${{ github.token }}", "GH_REPO": "${{ github.repository }}"})
+        # The started run is a manual run of the line: it scans everything there, and a failure opens the issue
+        # that names the line (full-scan-issue, MergeQueueTests and test_the_issues_of_a_red_run_name_their_branch).
+        self.assertIn("workflow_dispatch", self.flow["on"])
+
+    def start(self, branches):
+        with tempfile.TemporaryDirectory() as tmp:
+            log, summary = Path(tmp, "log"), Path(tmp, "summary")
+            log.write_text("")
+            result = run_with_fakes(self.job["steps"][0]["run"], {"gh": FAKE_GH},
+                                    {"FAKE_BRANCHES": "\n".join(branches), "FAKE_LOG": str(log),
+                                     "GH_REPO": "o/r", "GITHUB_STEP_SUMMARY": str(summary)})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return log.read_text().splitlines()
+
+    def test_it_starts_the_scan_of_the_newest_line_by_version(self):
+        self.assertEqual(self.start(["release/v0.9", "release/v0.14", "release/v0.15", "release/v0.15-try",
+                                     "release/next"]),
+                         ["workflow run security-scan.yml --ref release/v0.15"])
+        self.assertEqual(self.start(["release/v0.15", "release/v1.0"]),
+                         ["workflow run security-scan.yml --ref release/v1.0"])
+
+    def test_without_a_line_it_starts_nothing(self):
+        self.assertEqual(self.start([]), [])
+        self.assertEqual(self.start(["release/next"]), [])
+
+
+# helm: `show chart` of a .tgz or of a published version, `pull --untar`, `push` (logged). The registry is a folder
+# of .tgz files named <name>-<version>.tgz; FAKE_ANSWER, when set, is the answer of every read of the registry.
+# Helm's answer for a version that is not published, measured with Helm 3.21.4 and 4.3.2 (CI) against GHCR.
+ABSENT = 'Error: failed to perform "FetchReference" on source: %s:%s: not found'
+FAKE_HELM = """import os, sys, tarfile
+args, registry = sys.argv[1:], os.environ["FAKE_REGISTRY"]
+def published(ref):
+    return os.path.join(registry, ref.rsplit("/", 1)[1] + "-" + args[args.index("--version") + 1] + ".tgz")
+if args[:2] == ["show", "chart"]:
+    path = args[2] if args[2].endswith(".tgz") else published(args[2])
+    if not args[2].endswith(".tgz") and os.environ.get("FAKE_ANSWER"):
+        sys.exit("Pulling ...\\n" + os.environ["FAKE_ANSWER"])
+    if not os.path.exists(path):
+        sys.exit(""" + repr(ABSENT) + """ % (args[2].removeprefix("oci://"), args[args.index("--version") + 1]))
+    with tarfile.open(path) as tgz:
+        print(next(tgz.extractfile(m).read().decode() for m in tgz if m.name.endswith("/Chart.yaml")), end="")
+elif args[0] == "pull":
+    with tarfile.open(published(args[1])) as tgz:
+        tgz.extractall(args[args.index("--untardir") + 1])
+elif args[0] == "push":
+    open(os.path.join(registry, "pushed"), "a").write(" ".join(args[1:]) + "\\n")
+else:
+    sys.exit("unexpected helm " + " ".join(args))
+"""
+
+
+class ChartPublishTests(unittest.TestCase):
+    """A chart version that exists is never replaced: the same content is skipped, other content fails."""
+
+    JOBS = ("publish", "publish-k8s-chart", "publish-db-chart", "publish-platform-chart", "publish-sandbox-chart")
+
+    def test_every_publish_job_pushes_through_the_script_only(self):
+        jobs = workflow("helm.yml")["jobs"]
+        self.assertEqual({name for name in jobs if name.startswith("publish")}, set(self.JOBS))
+        for name in self.JOBS:
+            with self.subTest(job=name):
+                runs = [step["run"] for step in jobs[name]["steps"] if "run" in step]
+                last = runs[-1].strip().splitlines()[-1]
+                self.assertRegex(last, r'^bash \.github/scripts/publish_chart\.sh "\$OCI_REPO" "/tmp/pkg/\$\w+-\$version\.tgz"$')
+                for run in runs:
+                    self.assertNotIn("helm push", run)
+                    self.assertNotIn("exit 0", run)  # the old skip of any published version, whatever its content
+
+    @staticmethod
+    def package(folder, name, template):
+        chart = Path(folder, "src", name)
+        (chart / "templates").mkdir(parents=True, exist_ok=True)
+        (chart / "Chart.yaml").write_text(f"apiVersion: v2\nname: {name}\nversion: 1.2.3\n", encoding="utf-8")
+        (chart / "templates" / "a.yaml").write_text(template, encoding="utf-8")
+        path = Path(folder, f"{name}-1.2.3.tgz")
+        with tarfile.open(path, "w:gz") as tgz:
+            tgz.add(chart, arcname=name)
+        return path
+
+    def publish(self, published_template, answer=""):
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = Path(tmp, "registry")
+            registry.mkdir()
+            if published_template is not None:
+                self.package(registry, "demo", published_template)
+            built = self.package(Path(tmp, "built"), "demo", "kind: A\n")
+            result = run_with_fakes((ROOT / ".github/scripts/publish_chart.sh").read_text(encoding="utf-8"),
+                                    {"helm": FAKE_HELM}, {"FAKE_REGISTRY": str(registry), "FAKE_ANSWER": answer},
+                                    "oci://ghcr.io/o/charts", str(built))
+            pushed = Path(registry, "pushed")
+            return result, (pushed.read_text().split() if pushed.exists() else [])
+
+    def test_a_new_version_is_pushed(self):
+        result, pushed = self.publish(None)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(pushed[1:], ["oci://ghcr.io/o/charts"])
+        # GHCR answers "denied" for a package that does not exist yet: the first version of a new chart.
+        result, pushed = self.publish(None, "Error: ... response status code 403: denied: requested access to the "
+                                            "resource is denied")
+        self.assertEqual((result.returncode, pushed[1:]), (0, ["oci://ghcr.io/o/charts"]), result.stderr)
+
+    def test_a_read_that_cannot_tell_pushes_nothing(self):
+        # A push over a published version replaces it; so does a push after a read that failed for another reason.
+        for answer in ("Error: ... response status code 502: Bad Gateway",
+                       "Error: failed to perform \"FetchReference\" on source: ghcr.io/o/charts/demo:1.2.4: not found",
+                       "Error: ... dial tcp: i/o timeout"):
+            with self.subTest(answer=answer):
+                result, pushed = self.publish(None, answer)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("::error::cannot tell whether chart demo 1.2.3 is published", result.stderr)
+                self.assertEqual(pushed, [])
+
+    def test_the_same_content_is_skipped(self):
+        # A new archive of the same files: helm package writes the time into it, so only the files are compared.
+        result, pushed = self.publish("kind: A\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("already published with the same content", result.stdout)
+        self.assertEqual(pushed, [])
+
+    def test_other_content_fails_and_pushes_nothing(self):
+        result, pushed = self.publish("kind: B\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("::error::chart demo 1.2.3 is already published with other content", result.stderr)
+        self.assertIn("< kind: B", result.stdout)  # the diff, published first
+        self.assertEqual(pushed, [])
+
+
+@unittest.skipUnless(shutil.which("node"), "Node.js required")
+class SecuritySummaryArtifactTests(unittest.TestCase):
+    """The security summary picks one report artifact per name: after "Re-run failed jobs" the run lists the failed
+    attempt's artifact next to the rerun's, of the same name, and the newer one is the report."""
+    SHA = "a" * 40
+
+    def select(self, artifacts):
+        steps = workflow("security-scan.yml")["jobs"]["render-comment"]["steps"]
+        script = next(s for s in steps if s.get("id") == "artifacts")["with"]["script"]
+        harness = (
+            "const out = {}; const core = {setOutput: (k, v) => { out[k] = v; }};"
+            f"const context = {{payload: {{pull_request: {{head: {{sha: '{self.SHA}'}}}}}}, repo: {{}}, runId: 1}};"
+            f"const github = {{paginate: async () => {json.dumps(artifacts)}, rest: {{actions: {{}}}}}};"
+            "(async () => {" + script + "})().then(() => console.log(JSON.stringify(out)),"
+            " e => { console.error(e.message); process.exit(1); });")
+        done = subprocess.run(["node", "-e", harness], capture_output=True, text=True, check=True)
+        return json.loads(done.stdout)
+
+    def test_a_rerun_leg_replaces_the_report_of_its_failed_attempt(self):
+        name = f"security-sandbox-runtime-{self.SHA}"
+        out = self.select([
+            {"id": 7, "name": name, "created_at": "2026-12-10T09:03:34Z", "size_in_bytes": 1, "expired": False},
+            {"id": 9, "name": name, "created_at": "2026-12-10T08:50:02Z", "size_in_bytes": 1, "expired": False},
+            {"id": 5, "name": f"security-api-{self.SHA}", "created_at": "2026-12-10T08:35:13Z", "size_in_bytes": 1,
+             "expired": False},
+            {"id": 6, "name": "unrelated", "created_at": "2026-12-10T09:00:00Z", "size_in_bytes": 1, "expired": False},
+        ])
+        self.assertEqual(sorted(out["ids"].split(",")), ["5", "7"])
+        self.assertEqual(out["count"], "2")
 
 
 if __name__ == "__main__":

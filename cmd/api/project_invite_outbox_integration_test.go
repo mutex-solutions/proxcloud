@@ -128,7 +128,16 @@ func newInviteComposition(t *testing.T) *inviteComposition {
 		panic("second template read forbidden")
 	}, func(context.Context) (mail.Mailer, string) { panic("legacy SMTP forbidden") }, "Fixture", nil)
 	pr := project.NewRepo(db)
-	p, err := pr.Insert(ctx, &project.Project{Name: "Project Fixture", Status: project.StatusEnabled})
+	orgs := org.NewRepo(db)
+	if err := orgs.EnsureIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// An accepted invitation joins the project's organization too: a project without one is joined by nobody.
+	o, err := orgs.Insert(ctx, &org.Organization{Name: "Org Fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := pr.Insert(ctx, &project.Project{Name: "Project Fixture", Status: project.StatusEnabled, OrganizationID: o.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +145,6 @@ func newInviteComposition(t *testing.T) *inviteComposition {
 	if err := db.C("users").Ensure(ctx); err != nil {
 		t.Fatal(err)
 	}
-	orgs := org.NewRepo(db)
 	repo := projectinvite.NewRepo(db)
 	if err := repo.EnsureIndexes(ctx); err != nil {
 		t.Fatal(err)
@@ -400,6 +408,10 @@ func TestProjectInviteCompositionAcceptDeclineAllMatchingKeylessAndRollback(t *t
 				}
 			}
 			token, ids := invitePersisted(t, c)
+			var withSender int
+			if e := c.db.Pool.QueryRow(ctx, `SELECT count(*) FROM "projectInvite" WHERE doc ? 'invitedBy' OR doc->>'invitedByOperator' <> 'true'`).Scan(&withSender); e != nil || withSender != 0 {
+				t.Fatal("an operator invitation records a sender", withSender, e)
+			}
 			c.handler.SetInviteOutbox(nil)
 			c.repo.SetInviteCanceler(mailoutbox.New(c.db, nil))
 			now := time.Now().UTC()
@@ -535,7 +547,7 @@ func TestProjectInviteCompositionExpiryAndRepeatableReadQueuedWriter(t *testing.
 	}); e != nil {
 		t.Fatal(e)
 	}
-	if inv, e := c.repo.ByEmailAndToken(ctx, "expired@example.invalid", "EXPIRED_TOKEN"); e != nil || inv != nil {
+	if inv, e := c.repo.ByToken(ctx, "EXPIRED_TOKEN"); e != nil || inv != nil {
 		t.Fatal("expired durable token still usable", e)
 	}
 	var n int

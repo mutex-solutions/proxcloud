@@ -1,11 +1,12 @@
 import { useState } from "react"
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
-import { Copy, ExternalLink, KeyRound, Pencil, Plus, ScrollText, Terminal, Trash2 } from "lucide-react"
+import { Copy, ExternalLink, KeyRound, Pencil, Plus, ScrollText, ShieldAlert, Terminal, Trash2 } from "lucide-react"
 import { CopyButton } from "@/components/detail-list"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { EmptyState } from "@/components/empty-state"
 import { StatusBadge } from "@/components/status-badge"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import {
@@ -56,7 +57,15 @@ type ApiKey = {
   expiresAt?: string
 }
 
+// GET /account/sign-in-methods — the identity-provider links Keycloak holds for this account. attachedAt is
+// set on a link the API first saw after its first read of the account; the page names it in a notice.
+type SignInMethod = { provider: string; userId: string; userName?: string; attachedAt?: string }
+
 const AUDIT_LIMIT = 25
+const NOTICE_DAYS = 30
+
+// An organization's provider has a generated alias (org-…); the others are shown as Keycloak names them.
+const providerName = (alias: string) => (alias.startsWith("org-") ? "Your organization's sign-in" : alias)
 
 export default function AccountPage() {
   const qc = useQueryClient()
@@ -65,6 +74,15 @@ export default function AccountPage() {
     queryKey: ["account-details"],
     queryFn: () => apiFetchRaw<AccountDetails>("/account/details"),
   })
+
+  const methods = useQuery({
+    queryKey: ["sign-in-methods"],
+    queryFn: () => apiFetch<SignInMethod[]>("/account/sign-in-methods"),
+  })
+  const [openedAt] = useState(() => Date.now())
+  const attached = (methods.data ?? []).filter(
+    (m) => m.attachedAt && openedAt - Date.parse(m.attachedAt) < NOTICE_DAYS * 86_400_000,
+  )
 
   // Security log: GET /account/audit — cursor-paged CursorList envelope.
   // Same escape hatch as the org audit page: server-ordered cursor walk,
@@ -186,7 +204,7 @@ export default function AccountPage() {
       <PageHeader
         title="Account"
         eyebrow="Account"
-        description="Your profile, security log and custom info."
+        description="Your profile, sign-in methods, security log and custom info."
       />
 
       {isLoading ? (
@@ -201,6 +219,22 @@ export default function AccountPage() {
         </div>
       ) : (
         <div className="space-y-6">
+          {attached.length ? (
+            <Alert data-testid="sign-in-method-notice">
+              <ShieldAlert />
+              <AlertTitle>A sign-in method was added to your account</AlertTitle>
+              <AlertDescription>
+                {attached.map((m) => (
+                  <p key={`${m.provider}/${m.userId}`} className="text-foreground">
+                    {providerName(m.provider)}
+                    {m.userName ? ` (${m.userName})` : ""}, {fmtDateTime(m.attachedAt)}.
+                  </p>
+                ))}
+                <p>Whoever signs in with it reaches this account. If you did not add it, tell your operator.</p>
+              </AlertDescription>
+            </Alert>
+          ) : null}
+
           <Card className="gap-0 overflow-hidden py-0">
             <div className="flex items-center justify-between border-b px-5 py-2.5">
               <span className="text-eyebrow">Profile</span>
@@ -253,6 +287,38 @@ export default function AccountPage() {
                 </div>
               </dl>
             </div>
+          </Card>
+
+          <Card className="gap-0 overflow-hidden py-0">
+            <div className="text-eyebrow border-b px-5 py-3">Sign-in methods</div>
+            {methods.isLoading ? (
+              <Skeleton className="m-5 h-16" />
+            ) : methods.error ? (
+              <p className="p-5 text-sm text-muted-foreground">{(methods.error as Error).message}</p>
+            ) : !methods.data?.length ? (
+              <p className="p-5 text-sm text-muted-foreground">No identity provider is linked to your account.</p>
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow className="hover:bg-transparent">
+                    <TableHead>Provider</TableHead>
+                    <TableHead>Account at the provider</TableHead>
+                    <TableHead>Added</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {methods.data.map((m) => (
+                    <TableRow key={`${m.provider}/${m.userId}`}>
+                      <TableCell className="font-medium">{providerName(m.provider)}</TableCell>
+                      <TableCell className="text-sm text-muted-foreground">{m.userName || m.userId}</TableCell>
+                      <TableCell className="text-sm text-muted-foreground">
+                        {m.attachedAt ? fmtDate(m.attachedAt) : "—"}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
           </Card>
 
           <Card className="gap-0 overflow-hidden py-0">

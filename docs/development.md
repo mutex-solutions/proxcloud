@@ -63,7 +63,10 @@ Keycloak at `localhost:8090` (that URL becomes the token's `iss`); the API reach
 the same realm at `keycloak:8080` inside the compose network, hence the
 `*_DISCOVERY_URI` variables in `docker-compose.yml`. No SMTP is configured, so a
 self-registered dev user must be marked "Email verified" in the Keycloak admin
-console.
+console. The realm file is for this local stack only: fixed passwords, plain http,
+and sign-in returns only to the consoles' dev ports (8082, 8083, and Vite's 5173,
+5174) on `localhost` and on `PROXCLOUD_HOST`. Never import it into a Keycloak
+anyone else can reach.
 
 To use an external issuer instead, override the `PROXCLOUD_*OAUTH2_*` variables in
 a `.env` file next to `docker-compose.yml`; see
@@ -155,8 +158,11 @@ configuration, the public price plan with its compute, volume and public IP rule
 provider default quota. It goes through the admin API and can be re-run.
 
 ```sh
+PROXCLOUD_ADMIN_KEY="$(docker compose exec -T api proxcloud-api admin-key create -description seed)" \
 PROXCLOUD_HOST=<host> deploy/seed/seed-operator.py --provider "<provider name>"
 ```
+
+It signs every call with that Admin API key (SigV4); a key made under System → API keys works too.
 
 The documents come from `deploy/seed/` (`platform-configuration.json`, `flavors.json`,
 `billing-configuration.json`, `price-plan-seed.json`). Change them there or in the admin
@@ -185,6 +191,22 @@ realm (issuer, client id, PKCE) to point at your local API
 `PROXCLOUD_SELF_UI_BASE_URL` / `PROXCLOUD_SELF_ADMIN_BASE_URL` plus
 `PROXCLOUD_CORS_ALLOWED_ORIGINS`, so add your dev origin (`http://localhost:5173`)
 there when calling cross-origin.
+
+### Run the consoles with demo data
+
+Mock mode runs the console in the browser with sample resources. It needs Node.js and npm,
+not Docker, the API, Keycloak or Proxmox. From the repository root:
+
+```sh
+cd web/client
+npm ci
+npm run dev:mock
+```
+
+Open the customer console at `http://localhost:5273`. For the operator console, run the
+same commands in `web/admin` and open `http://localhost:5274`. Changes stay in memory
+and a reload resets them. See the [client mock guide](../web/client/src/mocks/README.md)
+and the [operator mock guide](../web/admin/src/mocks/README.md).
 
 ## The edit/run loop
 
@@ -226,4 +248,8 @@ there when calling cross-origin.
   management, DBaaS and sandbox clusters (`mgmt-cluster/`, `dbaas-cluster/`, `sandbox-cluster/`),
   the sandbox image Dockerfiles, and `seed/`.
 - `web/client`, `web/admin` — the two React SPAs.
+- `installer/` — the Ansible install and day-two operations (`make install` and related targets).
+- `images/` — the OS template build pipeline ([guide](../images/README.md)).
 - `test/integration` — the testcontainers suite (`-tags=integration`).
+
+For CI jobs, release builds and publication triggers, see [CI and releases](ci-release.md).

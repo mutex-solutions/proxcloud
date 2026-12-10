@@ -35,7 +35,7 @@ api:
       value: /etc/ssl/certs:/etc/ssl/extra-certs
 ```
 
-The mount surfaces each key in the secret (here `ca.crt`) as a file under `/etc/ssl/extra-certs`. `SSL_CERT_DIR` is the colon-separated list of directories the API's Go TLS stack scans for trusted certificates — keep the image's system directory `/etc/ssl/certs` first so the bundled public CAs still load, then your own directory. Every PEM found in either directory is trusted, so publicly-signed endpoints keep working right alongside your private ones. (No custom key is baked into the image; the runtime is `debian-slim` with `ca-certificates`, whose system trust store lives at `/etc/ssl/certs`.)
+The mount surfaces each key in the secret (here `ca.crt`) as a file under `/etc/ssl/extra-certs`. `SSL_CERT_DIR` is the colon-separated list of directories the API's Go TLS stack scans for trusted certificates — keep the image's system directory `/etc/ssl/certs` first so the bundled public CAs still load, then your own directory. Every PEM found in either directory is trusted, so publicly-signed endpoints keep working right alongside your private ones. (No custom key is baked into the image; the runtime is Alpine with `ca-certificates`, whose system trust store lives at `/etc/ssl/certs`.)
 
 Apply with `helm upgrade … -f values.yaml`. The pod restarts with the CA mounted.
 

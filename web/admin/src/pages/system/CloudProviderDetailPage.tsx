@@ -70,8 +70,19 @@ const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 // The console types the PVE console endpoint serves (VNC ticket + serial terminal).
 // Proxmox providers: the keys the PVE create paths enforce (externalservice.PVEQuotaKeys), seeded onto
-// each new project; "gpu" edits quota.gpu["*"] (any model).
-const PVE_QUOTA_KEYS = ["servers", "vcpus", "ramMb", "diskGb", "networks", "floatingIps", "gpu"]
+// each new project; "gpu" edits quota.gpu["*"] (any model). The two security group limits
+// (externalservice.SecurityGroupQuotaKeys) are never unlimited: blank means 10 groups and 100 rules.
+const PVE_QUOTA_KEYS = [
+  "servers",
+  "vcpus",
+  "ramMb",
+  "diskGb",
+  "networks",
+  "floatingIps",
+  "gpu",
+  "securityGroups",
+  "securityGroupRules",
+]
 
 // useEsSave — the shared PUT/DELETE mutation for every provider tab. On success it invalidates the
 // provider doc (so all tabs re-read the merged config) plus any per-tab live query for this provider.
@@ -1219,7 +1230,8 @@ function QuotaTab({ id, provider }: TabProps) {
       <CardContent className="space-y-4">
         <p className="text-sm text-muted-foreground">
           Copied onto each new project and enforced for projects without their own quota. Blank = unlimited;
-          ramMb in MiB, diskGb in GiB, gpu = devices of any model.
+          ramMb in MiB, diskGb in GiB, gpu = devices of any model. securityGroups and securityGroupRules limit the
+          groups a tenant makes and the rules in them: blank there means 10 and 100, never unlimited.
         </p>
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
           {keys.map((k) => (
@@ -1239,6 +1251,43 @@ function QuotaTab({ id, provider }: TabProps) {
         <Button onClick={submit} disabled={save.isPending}>
           {save.isPending ? "Saving…" : "Save quota"}
         </Button>
+      </CardContent>
+    </Card>
+  )
+}
+
+// GET /admin/service/{id}/firewall-size (pveadmin.go proxmoxFirewallSize): the rules and set entries of the site's
+// shared firewall file, read live. Every node renders the whole file on every firewall cycle, so its size, not one
+// project's, decides how fast a change is enforced.
+function FirewallFileCard({ id }: { id: string }) {
+  const q = useAdminGet<{ lines: number; warnAbove: number }>(`/admin/service/${id}/firewall-size`)
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-eyebrow">Firewall file</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-2 text-sm">
+        {q.isLoading ? (
+          <Skeleton className="h-5 w-72" />
+        ) : q.error || !q.data ? (
+          <p className="text-muted-foreground">The firewall file could not be read: {errMsg(q.error)}</p>
+        ) : (
+          <>
+            <p>
+              The shared firewall file of this site holds{" "}
+              <span className="font-medium tabular-nums">{q.data.lines.toLocaleString("en-US")}</span> rules and set
+              entries: every project's, the platform's and any made in Proxmox.
+            </p>
+            {q.data.lines > q.data.warnAbove ? (
+              <p role="alert" className="rounded-md border border-amber-500/50 bg-amber-500/5 p-2">
+                Above {q.data.warnAbove.toLocaleString("en-US")} a firewall change is expected to take more than 10
+                seconds to reach every node (the growth measured on a test cluster), and every write takes longer.
+                Lower the security group limits of the projects that hold the most, or move projects to another
+                provider.
+              </p>
+            ) : null}
+          </>
+        )}
       </CardContent>
     </Card>
   )
@@ -1816,6 +1865,20 @@ export default function CloudProviderDetailPage() {
           succeeds.
         </p>
       ) : null}
+      {p.config?.firewallEnforced?.ok === false ? (
+        <p role="alert" className="mb-4 rounded-md border border-destructive/40 p-3 text-sm text-destructive">
+          The firewall of this site is not enforcing: {p.config.firewallEnforced.reason ?? "no reason was recorded"}.
+          Tenants see a warning on their servers and security groups. Read by the services sync
+          {p.config.firewallEnforced.at ? ` at ${new Date(p.config.firewallEnforced.at).toLocaleString()}` : ""}; this
+          clears on the first sync after the site enforces again.
+        </p>
+      ) : null}
+      {p.config?.firewallEnforced?.warning ? (
+        <p role="status" className="mb-4 rounded-md border border-amber-500/50 bg-amber-500/5 p-3 text-sm break-words">
+          Proxmox skips a rule of this product: {p.config.firewallEnforced.warning}. Every such rule only allows
+          traffic, so it allows nothing until the set is there again; this clears on the first sync after that.
+        </p>
+      ) : null}
       {p.configNotes?.length ? (
         <ul aria-label="Notes on this provider's settings" className="mb-4 space-y-1 border border-warning/50 bg-warning/5 p-3 text-sm">
           {p.configNotes.map((n) => <li key={n} className="break-words">{n}</li>)}
@@ -1844,8 +1907,9 @@ export default function CloudProviderDetailPage() {
         <TabsContent value="configuration" className="mt-4">
           <ConfigurationTab id={id} provider={p} />
         </TabsContent>
-        <TabsContent value="quota" className="mt-4">
+        <TabsContent value="quota" className="mt-4 space-y-4">
           <QuotaTab id={id} provider={p} />
+          <FirewallFileCard id={id} />
         </TabsContent>
         <TabsContent value="gpu" className="mt-4">
           <GpuTab id={id} />

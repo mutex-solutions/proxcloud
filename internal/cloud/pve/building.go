@@ -10,13 +10,17 @@ package pve
 //
 // A clone is therefore made under a build name, "pc-build-<unix>-<nonce>", and gets the name the tenant chose in the
 // create's last config write before the start. The clone call itself sets the name, so no moment exists in which the
-// clone is in the pool without it, and /cluster/resources shows it: nothing has to read a config to know. (The
-// clone call takes no tags, and a clone copies its source's, so a tag could not say it for the first minutes.) While
-// a VM has a build name it is nobody's server: the sync lists no SERVER or VOLUME row for it, ResolveVM refuses it,
-// and RemoveStaleBuilds destroys it once it is older than any create can be. The name also says whose it is and how
-// old: the nonce tells this create's clone from a VM that took the same vmid, the time needs no clock of PVE's.
+// clone is in the pool without it, and /cluster/resources shows it: the sync and the sweep need no config read to
+// know. (The clone call takes no tags, and a clone copies its source's, so a tag could not say it for the first
+// minutes.) While a VM has a build name it is nobody's server: the sync lists no SERVER or VOLUME row for it,
+// ResolveVM refuses it, and RemoveStaleBuilds destroys it once it is older than any create can be. The name also says
+// whose it is and how old: the nonce tells this create's clone from a VM that took the same vmid, the time needs no
+// clock of PVE's. /cluster/resources keeps the build name for seconds after the rename (PVE refreshes it with its
+// status broadcast), so ResolveVM goes by the name the node reports, and by the list's only when the node cannot be
+// asked or gives no name.
 //
-// CreateImage and a rebuild's donor use the same idea under imageBuildPrefix.
+// CreateImage and a rebuild's donor use the same idea under imageBuildPrefix. A donor's name carries its time as well
+// ("pc-img-build-rebuild-<unix>-<server>"), so RemoveStaleBuilds also takes a donor a rebuild could not destroy.
 
 import (
 	"context"
@@ -27,6 +31,7 @@ import (
 	"log/slog"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
@@ -37,8 +42,15 @@ const buildNamePrefix = cloud.BuildNamePrefix
 
 var buildNameRe = regexp.MustCompile(`^pc-build-([0-9]{9,12})-[0-9a-f]{12}$`)
 
-// ErrBuilding is ResolveVM refusing a VM whose create has not finished. It wraps ErrNotInProject: to a tenant the
-// server does not exist yet.
+var rebuildDonorRe = regexp.MustCompile(`^pc-img-build-rebuild-([0-9]{9,12})-.`)
+
+// newRebuildDonorName names the disk donor of a rebuild of serverID that begins now.
+func newRebuildDonorName(now time.Time, serverID string) string {
+	return imageBuildPrefix + "rebuild-" + strconv.FormatInt(now.Unix(), 10) + "-" + serverID
+}
+
+// ErrBuilding is ResolveVM refusing a VM whose create has not finished. It wraps ErrNotInProject: it is nobody's
+// server yet. The API tells the two apart, and answers this one as "still being created, try again".
 var ErrBuilding = fmt.Errorf("%w: its create has not finished", ErrNotInProject)
 
 // buildingGrace is the age past which a VM with a build name is a leftover: no create runs longer than
@@ -100,9 +112,21 @@ func (s *Service) RemoveBuild(ctx context.Context, projectID, buildName string, 
 // platform refuses it at create and rename.
 func IsBuildName(name string) bool { return buildNameRe.MatchString(name) }
 
+// ReservedName reports a name no tenant may give a server or an image. A build name; a name under imageBuildPrefix,
+// which the sync and the sampler take for no server and RemoveStaleBuilds destroys when it looks like an old donor's;
+// and an image name that would make its VM (imageBuildPrefix + name, while it is made) look like a donor's.
+func ReservedName(name string) bool {
+	return IsBuildName(name) || strings.HasPrefix(name, imageBuildPrefix) || rebuildDonorRe.MatchString(imageBuildPrefix+name)
+}
+
 // buildingSince is when the create that made the build name began.
-func buildingSince(name string) (time.Time, bool) {
-	m := buildNameRe.FindStringSubmatch(name)
+func buildingSince(name string) (time.Time, bool) { return nameSince(buildNameRe, name) }
+
+// donorSince is when the rebuild that made the donor name began.
+func donorSince(name string) (time.Time, bool) { return nameSince(rebuildDonorRe, name) }
+
+func nameSince(re *regexp.Regexp, name string) (time.Time, bool) {
+	m := re.FindStringSubmatch(name)
 	if m == nil {
 		return time.Time{}, false
 	}
@@ -183,23 +207,35 @@ func (s *Service) undoClone(ctx context.Context, vmid int, up UPID, buildName st
 }
 
 // RemoveStaleBuilds destroys the VMs of the project's pool whose create never finished: under a build name,
-// unlocked, and older than buildingGrace. It answers the vmids it removed, so the caller can free what they held
-// (their address). Every doubt leaves the VM for the next sync: a lock, a node that is down, a config that cannot be
-// read or no longer has the name (a create that finished meanwhile).
-func (s *Service) RemoveStaleBuilds(ctx context.Context, projectID string) ([]int, error) {
+// unlocked, and older than buildingGrace. It calls removed right after each destroy it confirmed, with the vmid and
+// the time the destroy began, so the caller frees what that VM held (its address) before the sweep goes on: the vmid
+// is free from then on and a new create may take it, so only what was there before that time was the VM's. Every
+// doubt leaves the VM for the next sync: a lock, a node that is down, a config that cannot be read or no longer has
+// the name (a create that finished meanwhile). A rebuild's donor left as old goes the same way; it held no address,
+// so removed is not called for it. A lock that outlives the grace is logged (a task that died can leave one, and only
+// an operator can clear it).
+func (s *Service) RemoveStaleBuilds(ctx context.Context, projectID string, removed func(vmid int, destroyBegan time.Time)) error {
 	rows, err := s.C.ClusterResources(ctx, "vm")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	pool := s.PoolFor(projectID)
-	var removed []int
 	var problems []error
 	for _, r := range rows {
-		if r.Type != "qemu" || r.Pool != pool || r.Template == 1 || r.NodeDown || r.Lock != "" {
+		if r.Type != "qemu" || r.Pool != pool || r.Template == 1 || r.NodeDown {
 			continue
 		}
 		since, ok := buildingSince(r.Name)
+		donor := !ok
+		if donor {
+			since, ok = donorSince(r.Name)
+		}
 		if !ok || time.Since(since) < buildingGrace {
+			continue
+		}
+		if r.Lock != "" {
+			slog.Warn("pve: an unfinished build is still locked past its grace and is left; clear the lock (qm unlock) if no task is at work on it",
+				"vmid", r.VMID, "name", r.Name, "node", r.Node, "pool", pool, "lock", r.Lock, "since", since.UTC())
 			continue
 		}
 		cfg, err := s.C.GetVMConfig(ctx, r.Node, r.VMID)
@@ -207,12 +243,19 @@ func (s *Service) RemoveStaleBuilds(ctx context.Context, projectID string) ([]in
 			continue
 		}
 		var left *VMLeftError
+		began := time.Now()
 		if err := s.undoCreate(ctx, r.Node, r.VMID, nil); errors.As(err, &left) {
-			problems = append(problems, fmt.Errorf("pve: remove unfinished server %d: not confirmed destroyed", r.VMID))
+			problems = append(problems, fmt.Errorf("pve: remove unfinished build %d: not confirmed destroyed", r.VMID))
+			continue
+		}
+		if donor {
+			slog.Warn("pve: removed the disk donor of a rebuild that was left behind", "vmid", r.VMID, "name", r.Name, "node", r.Node, "pool", pool, "since", since.UTC())
 			continue
 		}
 		slog.Warn("pve: removed a server whose create never finished", "vmid", r.VMID, "name", r.Name, "node", r.Node, "pool", pool, "since", since.UTC())
-		removed = append(removed, r.VMID)
+		if removed != nil {
+			removed(r.VMID, began)
+		}
 	}
-	return removed, errors.Join(problems...)
+	return errors.Join(problems...)
 }

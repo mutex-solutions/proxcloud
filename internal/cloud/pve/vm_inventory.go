@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/google/uuid"
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
@@ -35,14 +36,67 @@ type vmInventory struct {
 	addressUnknown map[int]bool
 }
 
+// ErrListNameLags is the one reason a VM inventory cannot be proved that passes by itself within seconds: Proxmox
+// refreshes a VM's name in /cluster/resources only with its status broadcast, so after a rename (the last step of a
+// server create, building.go) the list and the config disagree until the next one.
+var ErrListNameLags = errors.New("VM name in the cluster list disagrees with its config")
+
 func vmInventoryError(typ, id, reason string, cause error) error {
 	return &cloud.InventoryUntrustedError{Type: typ, ExternalID: id, Reason: reason, Err: cause}
 }
 
+type passReadsKey struct{}
+
+// passReads holds the answers one pass has read once (see WithPassReads).
+type passReads struct {
+	mu   sync.Mutex
+	raws map[string]json.RawMessage
+}
+
+// WithPassReads lets one pass of the per-minute state sampler read each VM's config and pending list, and each
+// /access/permissions path, once. Its SERVER and IMAGE inventories and its incident observation prove the same VMs,
+// each before and after: six reads of every VM a pass (about 80 GETs a minute for three VMs on a site). Every proof
+// still reads the census itself (VM page, pool, nodes, cluster status, ACL tree, free VMIDs), so a VM that appears,
+// goes, moves, locks, changes name, tags, size or power, or that the token stops seeing, during the pass still fails
+// it. An edit of a config alone, or a role edited without an ACL change (a permission answer), during the pass is read
+// by the next pass: the node observation's second authority check then compares the ACL tree only. The 15-minute sync
+// runs without it, and the public IP release proof reads everything fresh (freshReads).
+func WithPassReads(ctx context.Context) context.Context {
+	return context.WithValue(ctx, passReadsKey{}, &passReads{raws: map[string]json.RawMessage{}})
+}
+
+// freshReads drops the pass's answers: a proof that frees something reads everything again.
+func freshReads(ctx context.Context) context.Context {
+	return context.WithValue(ctx, passReadsKey{}, (*passReads)(nil))
+}
+
+// passGet is c.get into a raw message, answered from the pass's reads for a VM's config or pending list and for a
+// permission path. Only answers are kept, never errors: a failed read is read again.
+func (c *Client) passGet(ctx context.Context, path string, q url.Values) (json.RawMessage, error) {
+	var raw json.RawMessage
+	pr, _ := ctx.Value(passReadsKey{}).(*passReads)
+	vm := strings.Contains(path, "/qemu/") && (strings.HasSuffix(path, "/config") || strings.HasSuffix(path, "/pending"))
+	if pr == nil || !vm && path != "/access/permissions" {
+		err := c.get(ctx, path, q, &raw)
+		return raw, err
+	}
+	key := fmt.Sprintf("%p %s?%s", c, path, q.Encode())
+	pr.mu.Lock()
+	defer pr.mu.Unlock()
+	if kept, ok := pr.raws[key]; ok {
+		return kept, nil
+	}
+	if err := c.get(ctx, path, q, &raw); err != nil {
+		return nil, err
+	}
+	pr.raws[key] = raw
+	return raw, nil
+}
+
 // inventoryRead rejects a missing/null data envelope as well as wrong JSON types.
 func (c *Client) inventoryRead(ctx context.Context, path string, q url.Values, out any) error {
-	var raw json.RawMessage
-	if err := c.get(ctx, path, q, &raw); err != nil {
+	raw, err := c.passGet(ctx, path, q)
+	if err != nil {
 		return err
 	}
 	if len(raw) == 0 || string(raw) == "null" {
@@ -173,8 +227,11 @@ func (s *Service) readVMInventory(ctx context.Context, project, typ string, samp
 			return bad(err)
 		}
 		id := vmConfigUUID(cfg)
-		if _, err := uuid.Parse(id); err != nil || id == uuid.Nil.String() || cfg.Str("name") != r.Name || cfg.Int("template") != r.Template || cfg.Str("tags") != r.Tags {
+		if _, err := uuid.Parse(id); err != nil || id == uuid.Nil.String() || cfg.Int("template") != r.Template || cfg.Str("tags") != r.Tags {
 			return bad(errors.New("VM config identity or shape disagrees with page"))
+		}
+		if cfg.Str("name") != r.Name {
+			return bad(fmt.Errorf("%w (vm %d)", ErrListNameLags, r.VMID))
 		}
 		if restoreCutDown(cfg) {
 			return bad(errors.New("restore/create configuration incomplete"))
@@ -573,12 +630,30 @@ func (c *Client) vmInventoryPermission(ctx context.Context, path, priv string, p
 	if err := c.inventoryRead(ctx, "/access/permissions", url.Values{"path": {path}}, &perms); err != nil {
 		return err
 	}
-	flag := string(perms[path][priv])
+	raw, ok := perms[path][priv]
+	if !ok && perms != nil {
+		return &missingPrivilegeError{path: path, priv: priv}
+	}
+	flag := string(raw)
 	if flag != "0" && flag != "1" && flag != "false" && flag != "true" {
 		return fmt.Errorf("configured token cannot prove %s on %s", priv, path)
 	}
 	if propagate && flag != "1" && flag != "true" {
-		return fmt.Errorf("configured token cannot prove propagated %s on %s", priv, path)
+		return &missingPrivilegeError{path: path, priv: priv, propagated: true}
 	}
 	return nil
+}
+
+// missingPrivilegeError is PVE answering the token's own permissions without priv on path: a grant
+// to repair (visibility untrusted), not malformed data.
+type missingPrivilegeError struct {
+	path, priv string
+	propagated bool
+}
+
+func (e *missingPrivilegeError) Error() string {
+	if e.propagated {
+		return fmt.Sprintf("configured token cannot prove propagated %s on %s", e.priv, e.path)
+	}
+	return fmt.Sprintf("configured token cannot prove %s on %s", e.priv, e.path)
 }

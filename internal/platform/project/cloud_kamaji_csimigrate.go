@@ -212,6 +212,16 @@ func planCSIAdoption(in csiAdoptInput) (adopt, refuse []CSIMigrationPV, orphans 
 // adoptDetached names the PersistentVolumes whose disk may be adopted although no worker holds it (planCSIAdoption).
 func (h *Handler) MigrateClusterCSI(ctx context.Context, es *externalservice.ExternalService, ks *kamaji.Service, clusterID string, dryRun, force bool, adoptDetached []string) (*CSIMigration, error) {
 	ctx = context.WithoutCancel(ctx)
+	if !dryRun {
+		// Under the cluster's lock from the start: a busy cluster refuses the migration (409) before its disk rows and
+		// Secrets are written.
+		var release func()
+		var err error
+		if ctx, release, err = ks.HoldApp(ctx, clusterID); err != nil {
+			return nil, err
+		}
+		defer release()
+	}
 	cfg := ks.Config()
 	rep := &CSIMigration{ClusterID: clusterID, DryRun: dryRun, ChartVersion: cfg.ChartVersion, Adopted: []CSIMigrationPV{},
 		Refused: []CSIMigrationPV{}, Orphans: []string{}}

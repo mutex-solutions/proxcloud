@@ -256,8 +256,8 @@ func TestSandboxRunRefusedOnABOMWithoutTheChart(t *testing.T) {
 }
 
 // The upgrade the offer arrives with, on the real pair: a platform that release 0.11.1, the last before the offer,
-// installed moves to this build's BOM with no sandbox block. The plan has the cluster chart's row, the sandbox chart as added and the tenant cluster
-// chart's record (0.1.19 to 0.1.20, which separate needs), and no machines row;
+// installed moves to this build's BOM with no sandbox block. The plan has the cluster chart's row, the sandbox chart as added, the tenant cluster
+// chart's record (0.1.19 to 0.1.20, which separate needs) and the three rows of the platform chart (0.1.3 to 0.1.4), and no machines row;
 // the run passes the rollout check, moves the cluster's Application to the new chart and writes nothing of sandboxes:
 // no pool, no ACL row, no token, no Application, no record, no third provider. The record lists every component but
 // the sandbox chart. Only then is the block taken at the save, and its plan names the machines an apply would build.
@@ -290,7 +290,8 @@ func TestUpgradeFromTheLastReleaseBuildsNoSandbox(t *testing.T) {
 		classes[c.Cluster+"/"+c.Name] = c.Class
 	}
 	if classes["seed/"+ClusterName] != ClassChart || classes["workload/sandbox"] != ClassAdded ||
-		classes["/tenantCharts.kubernetes"] != ClassRecordOnly || len(classes) != 4 {
+		classes["/tenantCharts.kubernetes"] != ClassRecordOnly || classes["seed/capi"] != ClassChart || classes["workload/capi-tenant"] != ClassChart ||
+		classes["workload/platform"] != ClassChart || len(classes) != 7 {
 		t.Fatalf("the rows of the move: %v", classes)
 	}
 

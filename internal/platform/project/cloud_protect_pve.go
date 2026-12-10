@@ -37,7 +37,7 @@ func (h *Handler) pveProtectionAction(w http.ResponseWriter, r *http.Request, u 
 	}
 	vm, verr := ps.ResolveVM(ctx, proj.ID, cr.ExternalID)
 	if verr != nil || vm == nil {
-		h.fail(w, httpx.NotFound("Server not found"))
+		h.fail(w, serverLookupErr(verr))
 		return true
 	}
 	out := map[string]any{"available": false}

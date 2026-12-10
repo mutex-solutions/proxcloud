@@ -1,5 +1,5 @@
 {
-  "accessTokenLifespan": 300,
+  "accessTokenLifespan": 60,
   "bruteForceProtected": true,
   "clients": [
     {
@@ -8,7 +8,7 @@
         "post.logout.redirect.uris": "$(env:PROXCLOUD_SELF_ADMIN_BASE_URL)/*"
       },
       "clientId": "proxcloud-admin",
-      "directAccessGrantsEnabled": true,
+      "directAccessGrantsEnabled": false,
       "enabled": true,
       "publicClient": true,
       "redirectUris": [
@@ -21,13 +21,14 @@
     },
     {
       "clientId": "proxcloud-admin-api",
-      "directAccessGrantsEnabled": true,
+      "directAccessGrantsEnabled": false,
       "enabled": true,
       "publicClient": true,
       "standardFlowEnabled": false
     }
   ],
   "enabled": true,
+  "loginTheme": "proxcloud",
   "realm": "master",
   "refreshTokenMaxReuse": 0,
   "revokeRefreshToken": true,

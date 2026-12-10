@@ -98,12 +98,12 @@ sync/refresh afterward. Unrelated projects with a single owner are not blocked.
 
 | Privilege | Why |
 |---|---|
-| `Sys.Audit` | cluster status, node PCI scan, datacenter firewall options (the preflight) |
+| `Sys.Audit` | cluster status, node PCI scan, datacenter firewall options (the preflight, and the services sync's read of whether the site still enforces: `config.firewallEnforced`) |
 | `Sys.Modify` | cluster firewall security groups and tenant isolation rules (`/cluster/firewall/groups` and `/rules` check `Sys.Modify` on `/`); with managed services also the one rule that lets an installation's seed and node range reach the Proxmox API (comment `proxcloud:pve-api:<installation id>`, written by the install and every apply, deleted by Remove). No privilege was added for it |
 | `Sys.Console` | HA resources and rules of protected servers (`/cluster/ha/*` checks it on `/`) |
 | `Pool.Allocate`, `Pool.Audit` | create, read, fill and delete project pools |
 | `VM.Allocate`, `VM.Clone` | clone templates into a project pool, delete VMs, convert snapshots to images |
-| `VM.Audit` | read VM config, status, snapshots and firewall |
+| `VM.Audit` | read VM config, status, snapshots and firewall (also the services sync's read of every VM's rule list for a group that is gone: `config.firewallEnforced`; a VM the token cannot see is not read) |
 | `VM.Config.CDROM`, `.CPU`, `.Cloudinit`, `.Disk`, `.HWType`, `.Memory`, `.Network`, `.Options` | flavor, cloud-init, disks, GPU `hostpciN`, NICs, VM firewall/ipset, tags |
 | `VM.Backup` | server backups: vzdump, restore and deleting an archive all check it on the VM, through its pool. The same check hides an archive of a VM that is gone from this token, which is why backups go with their server. On the backup store, `Datastore.AllocateSpace` (below) is the other half |
 | `VM.Console` | VNC and serial console |
@@ -126,7 +126,7 @@ ACLs:
 | Path | Role | Propagate | Note |
 |---|---|---|---|
 | `/` | `ProxCloudPlatform` | **0** | only `Sys.*` matter here. Without propagation they do not reach `/nodes` (no node network or power rights; `/nodes` gets read-only `PVEAuditor` below). |
-| `/nodes` | `PVEAuditor` | 1 | read-only `Sys.Audit` per node: node firewall options (the nftables preflight), node networks (the management-bridge guard), the task logs of all users (the metering task poller; without it only the token's own tasks are visible) |
+| `/nodes` | `PVEAuditor` | 1 | read-only `Sys.Audit` per node: node firewall options (the nftables preflight), node networks (the management-bridge guard), the task logs of all users (the metering task poller; without it only the token's own tasks are visible), the incident observer's proof that it sees every node (with `Sys.Audit` on `/` for `/cluster/status`; it needs nothing on `/access`) |
 | `/pool` | `ProxCloudPlatform` | 1 | covers every `pc-*` pool created later, and `pc-templates` |
 | `/pool/proxcloud-system` | `NoAccess` | 1 | the more specific path wins, and `NoAccess` cancels all other roles |
 | `/sdn` | `ProxCloudPlatform` | 1 | zones, vnets, controllers, apply |
@@ -294,6 +294,8 @@ Privileges: `Sys.Audit Sys.AccessNetwork Pool.Allocate Pool.Audit VM.Allocate VM
 | `/sdn/zones/localnetwork` | `ProxCloudImages` | 1 | `SDN.Use` on the node bridges |
 
 `VM.Console` is for image-builder: Packer types the Ubuntu installer's boot command over the VM's console.
+
+On Proxmox VE 8.x the image role needs `VM.Monitor` instead of `VM.GuestAgent.Audit`: 8.x checks `VM.Monitor` for the smoke test's guest-agent read, and `VM.GuestAgent.Audit` exists only from 9.0.
 
 There is no ACL on `/vms`, so the token holds `VM.Config.*` only on VMs already in the pool. `build.py` therefore creates a VM empty, with just `pool`, and configures it in a second call.
 

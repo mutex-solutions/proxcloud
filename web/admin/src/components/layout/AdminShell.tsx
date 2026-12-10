@@ -1,7 +1,7 @@
 import { NavLink, Outlet, useLocation } from "react-router-dom"
 import {
   Banknote, Blocks, BookOpen, Boxes, Building2, Check, CheckSquare, Cloud, CreditCard, FileClock, FileText,
-  FolderKanban, Gauge, KeyRound, LayoutDashboard, ListChecks, LogOut, Mail, Menu as MenuIcon,
+  FolderKanban, Gauge, KeyRound, LayoutDashboard, ListChecks, LogIn, LogOut, Mail, Menu as MenuIcon,
   Monitor, Moon, PackageCheck, Percent, PiggyBank, Receipt, Search as SearchIcon, Server, Settings2, Shield, Sun, Tag, Users, Wallet,
 } from "lucide-react"
 import { useEffect, useState } from "react"
@@ -79,6 +79,7 @@ const groups: Group[] = [
       { to: "/system/roles", label: "Admin permissions", icon: Shield, permission: "admin:permission:read" },
       { to: "/system/hmac-keys", label: "API keys", icon: KeyRound, permission: "admin:hmac_key:manage" },
       { to: "/system/sso", label: "Organization SSO", icon: Shield, permission: "admin:sso:manage" },
+      { to: "/system/sign-in-providers", label: "Sign-in providers", icon: LogIn, permission: "admin:sso:manage" },
       { to: "/audit", label: "Audit log", icon: FileClock, permission: "admin:audit:read" },
     ],
   },

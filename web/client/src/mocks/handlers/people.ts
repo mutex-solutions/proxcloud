@@ -2,7 +2,7 @@
 import type { Paging } from "@/lib/api"
 import { on } from "../router"
 import { db } from "../db"
-import { accountAuditEvents, accountDetails, orgAuditEvents, permissionMeta } from "../fixtures/people"
+import { accountAuditEvents, accountDetails, accountSignInMethods, orgAuditEvents, permissionMeta } from "../fixtures/people"
 
 // Cursor paging like the Go API: ?limit=&after=<last id> → paging.nextMarker.
 function pageByCursor<T extends { id?: string }>(items: T[], query: URLSearchParams) {
@@ -15,9 +15,24 @@ function pageByCursor<T extends { id?: string }>(items: T[], query: URLSearchPar
 }
 
 on("GET /organizations/:orgId/members", () => ({ data: db.orgMembers }))
+// An invitation, not a membership: the same answer for any address. This mock site sends no mail.
+type OrgInvite = { id: string; email: string; role: string; projectIds: string[] | null; expiresAt: string; mailConfigured: boolean; inviteUrl: string }
+let orgInvites: OrgInvite[] = []
 on("POST /organizations/:orgId/member", ({ opts }) => {
-  const body = opts.body as { email?: string; role?: string }
-  db.orgMembers.push({ sub: db.nextId("user"), firstName: "Invited", lastName: "User", email: body.email ?? "", role: body.role ?? "MEMBER" })
+  const body = opts.body as { email?: string; role?: string; projectIds?: string[] }
+  const id = db.nextId("orginv")
+  const inv = {
+    id, email: body.email ?? "", role: body.role ?? "MEMBER", projectIds: body.projectIds ?? null,
+    expiresAt: new Date(Date.now() + 7 * 86400_000).toISOString(),
+    mailConfigured: false, inviteUrl: `${window.location.origin}/join-organization?invite-token=tok-${id}`,
+  }
+  orgInvites.push(inv)
+  const { projectIds: _, ...answer } = inv
+  return { data: answer }
+})
+on("GET /organizations/:orgId/invites", () => ({ data: orgInvites }))
+on("DELETE /organizations/:orgId/invites/:inviteId", ({ params }) => {
+  orgInvites = orgInvites.filter((x) => x.id !== params.inviteId)
   return { data: {} }
 })
 on("PUT /organizations/:orgId/member/:sub/role", ({ params, opts }) => {
@@ -43,6 +58,25 @@ on("DELETE /organizations/:orgId/roles/:roleId", ({ params }) => {
   return { data: {} }
 })
 
+// Single sign-on before it is set up: the draft the API answers on the first read (providerView in
+// internal/platform/sso/handler.go), with one domain claimed and not yet verified.
+const ssoIssuer = "https://auth.example.com/realms/clients/broker/org-3f9a1c2b7d4e/endpoint"
+let sso: Record<string, unknown> = {
+  configured: false, alias: "org-3f9a1c2b7d4e", redirectUri: ssoIssuer, spMetadataUrl: `${ssoIssuer}/descriptor`,
+  hasSecret: false, groupRoleMap: {}, defaultProjectIds: [], autoProvision: false, trustEmail: false,
+  enabled: false, enforceSso: false, breakGlassSubs: [], operatorDisabled: false,
+  domains: [{ domain: "example.com", verified: false, recordName: "_proxcloud-challenge.example.com", recordValue: "c7e1d2f09a4b" }],
+}
+on("GET /organizations/:orgId/sso", () => ({ data: sso }))
+// A save keeps what the body leaves out, as the API does for defaultProjectIds. For e2e specs,
+// __mockSsoPuts lists the bodies sent.
+on("PUT /organizations/:orgId/sso", ({ opts }) => {
+  const body = opts.body as Record<string, unknown>
+  ;((globalThis as { __mockSsoPuts?: unknown[] }).__mockSsoPuts ??= []).push(body)
+  const { clientSecret, ...rest } = body
+  sso = { ...sso, ...rest, configured: true, hasSecret: Boolean(clientSecret) || Boolean(sso.hasSecret) }
+  return { data: sso }
+})
 on("GET /organizations/:orgId/audit", ({ query }) => pageByCursor(orgAuditEvents, query))
 on("GET /organizations/:orgId/audit/export", () => ({
   data: new Response(new Blob(["id,timestamp,action,outcome\nevt-1,2026-07-10T09:15:00Z,server.start,SUCCESS\n"], { type: "text/csv" })),
@@ -61,8 +95,12 @@ on("DELETE /project/:pid/members", ({ query }) => {
   return { data: {} }
 })
 
-on("GET /account/details", () => ({ data: accountDetails }))
+// "?unproven" previews an account whose address is not confirmed.
+on("GET /account/details", () => ({
+  data: new URLSearchParams(window.location.search).has("unproven") ? { ...accountDetails, emailConfirmedAt: undefined } : accountDetails,
+}))
 on("GET /account/audit", ({ query }) => pageByCursor(accountAuditEvents, query))
+on("GET /account/sign-in-methods", () => ({ data: accountSignInMethods }))
 on("POST /account/name", ({ opts }) => {
   const body = opts.body as { firstName?: string; lastName?: string }
   accountDetails.firstName = body.firstName ?? accountDetails.firstName

@@ -7,6 +7,7 @@ import { PageHeader } from "@/components/layout/PageHeader"
 import { DataTable, sortableHeader } from "@/components/data-table"
 import { EmptyState } from "@/components/empty-state"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog"
@@ -21,7 +22,7 @@ import {
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { apiFetch } from "@/lib/api"
 import { fmtDateTime, roleLabel } from "@/lib/format"
-import { useProject, useProjectId } from "@/lib/hooks"
+import { useProject, useProjectId, useProjects } from "@/lib/hooks"
 import type { Organization } from "@/lib/types"
 
 type Member = { sub: string; firstName?: string; lastName?: string; email?: string; role?: string }
@@ -36,6 +37,9 @@ type OrgRole = { id: string; name: string; builtIn: boolean }
 // gateway, not that it arrived.
 type PendingInvite = { id: string; email: string; expiresAt?: string; mailConfigured?: boolean; inviteUrl?: string }
 type PendingInvites = { mailConfigured: boolean; invites: PendingInvite[] }
+// GET /organizations/{id}/invites → the organization's pending invitations, for whoever may manage its members.
+// projectIds null: every project (an invitation made without a pick).
+type OrgInvite = PendingInvite & { role?: string; projectIds?: string[] | null }
 
 const NO_MAIL =
   "This site sends no email. Copy the invitation link and send it to your teammate yourself. They can also sign in with the invited address: the invitation is then waiting on their start page."
@@ -108,6 +112,18 @@ export default function MembersPage() {
     enabled: !!pid,
   })
 
+  // Pending invitations of the organization. Anyone without organization:manage_members gets 403: no section.
+  const orgPending = useQuery({
+    queryKey: ["org-invites", org?.id],
+    queryFn: () => apiFetch<OrgInvite[]>(`/organizations/${org?.id}/invites`),
+    enabled: !!org?.id,
+    retry: false,
+  })
+  const { data: allProjects } = useProjects()
+  const orgProjects = useMemo(() => (allProjects ?? []).filter((p) => p.organizationId === org?.id), [allProjects, org?.id])
+  const projectNames = (ids?: string[] | null) =>
+    ids == null ? "Every project" : ids.map((id) => orgProjects.find((p) => p.id === id)?.name ?? id).join(", ") || "None"
+
   const [inviteOpen, setInviteOpen] = useState(false)
   const [email, setEmail] = useState("")
   // The invitation just made on a site without mail: the dialog stays open to hand over its link.
@@ -116,6 +132,10 @@ export default function MembersPage() {
   const [addOpen, setAddOpen] = useState(false)
   const [addEmail, setAddEmail] = useState("")
   const [addRole, setAddRole] = useState("MEMBER")
+  const [addProjects, setAddProjects] = useState<string[]>([])
+  const [orgRevoking, setOrgRevoking] = useState<OrgInvite | null>(null)
+  // The organization invitation just made on a site without mail: the dialog stays open to hand over its link.
+  const [orgCreated, setOrgCreated] = useState<PendingInvite | null>(null)
   const [removing, setRemoving] = useState<Member | null>(null)
   const [pmAddOpen, setPmAddOpen] = useState(false)
   const [pmSub, setPmSub] = useState("")
@@ -161,19 +181,39 @@ export default function MembersPage() {
   }
 
   const addMember = useMutation({
-    // POST /organizations/{id}/member {email, role} — the user must already exist;
-    // omitted projectIds → the member is propagated onto all org projects.
+    // POST /organizations/{id}/member {email, role, projectIds} → 202 with an invitation, the same answer for
+    // any address. The person joins the organization and the picked projects when they accept.
     mutationFn: () =>
-      apiFetch(`/organizations/${org?.id}/member`, {
+      apiFetch<PendingInvite | undefined>(`/organizations/${org?.id}/member`, {
         method: "POST",
-        body: { email: addEmail.trim(), role: addRole },
+        body: { email: addEmail.trim(), role: addRole, projectIds: addProjects },
       }),
-    onSuccess: () => {
-      toast.success(`${addEmail.trim()} added to the organization`)
-      setAddOpen(false)
+    onSuccess: (inv) => {
+      void qc.invalidateQueries({ queryKey: ["org-invites", org?.id] })
+      if (inv?.inviteUrl && !inv.mailConfigured) {
+        setOrgCreated(inv)
+        return
+      }
+      toast.success(`Invitation sent to ${addEmail.trim()}`)
+      closeAdd(false)
+    },
+    onError: (e: Error) => toast.error(e.message),
+  })
+  const closeAdd = (open: boolean) => {
+    setAddOpen(open)
+    if (!open) {
+      setOrgCreated(null)
       setAddEmail("")
-      invalidateOrg()
-      invalidateProject()
+    }
+  }
+
+  const orgRevoke = useMutation({
+    // DELETE /organizations/{id}/invites/{inviteId}: the link stops working.
+    mutationFn: (id: string) => apiFetch(`/organizations/${org?.id}/invites/${id}`, { method: "DELETE" }),
+    onSuccess: () => {
+      toast.success("Invitation revoked")
+      setOrgRevoking(null)
+      void qc.invalidateQueries({ queryKey: ["org-invites", org?.id] })
     },
     onError: (e: Error) => toast.error(e.message),
   })
@@ -411,8 +451,15 @@ export default function MembersPage() {
             <Button size="sm" variant="outline" onClick={() => setInviteOpen(true)} disabled={!org}>
               <Mail className="size-4" /> Invite by email
             </Button>
-            <Button size="sm" onClick={() => setAddOpen(true)} disabled={!org}>
-              <UserPlus className="size-4" /> Add existing user
+            <Button
+              size="sm"
+              onClick={() => {
+                setAddProjects(pid ? [pid] : [])
+                setAddOpen(true)
+              }}
+              disabled={!org}
+            >
+              <UserPlus className="size-4" /> Invite to organization
             </Button>
           </>
         }
@@ -430,6 +477,58 @@ export default function MembersPage() {
           getRowId={(m) => m.sub}
         />
       )}
+
+      {/* Pending invitations of the organization: what "Invite to organization" made and nobody has accepted yet. */}
+      {orgPending.data ? (
+        <div className="mt-8" data-testid="pending-org-invites">
+          <div className="mb-3">
+            <h2 className="font-display text-lg font-semibold">Pending organization invitations</h2>
+            <p className="text-sm text-muted-foreground">
+              Invitations to the organization that are not accepted yet. An invitation expires 7 days after it is made.
+            </p>
+          </div>
+          {!orgPending.data.length ? (
+            <p className="border border-dashed p-6 text-center text-sm text-muted-foreground">No pending invitations.</p>
+          ) : (
+            <div className="overflow-hidden border bg-card">
+              <Table>
+                <TableHeader>
+                  <TableRow className="hover:bg-transparent">
+                    <TableHead>Email</TableHead>
+                    <TableHead>Role</TableHead>
+                    <TableHead>Projects</TableHead>
+                    <TableHead>Expires</TableHead>
+                    <TableHead className="text-right">Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {orgPending.data.map((inv) => (
+                    <TableRow key={inv.id}>
+                      <TableCell className="text-sm">{inv.email}</TableCell>
+                      <TableCell className="text-sm">{roleLabel(inv.role ?? "")}</TableCell>
+                      <TableCell className="text-sm">{projectNames(inv.projectIds)}</TableCell>
+                      <TableCell className="text-sm text-muted-foreground">{fmtDateTime(inv.expiresAt)}</TableCell>
+                      <TableCell>
+                        <div className="flex justify-end gap-2">
+                          {inv.inviteUrl ? <CopyLink url={inv.inviteUrl} /> : null}
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => setOrgRevoking(inv)}
+                            aria-label={`Revoke the organization invitation of ${inv.email}`}
+                          >
+                            <Trash2 className="size-4" /> Revoke
+                          </Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </div>
+      ) : null}
 
       {/* Project members — membership of THIS project only. */}
       <div className="mt-8">
@@ -585,49 +684,112 @@ export default function MembersPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Add existing user directly to the organization (no email round-trip). */}
-      <Dialog open={addOpen} onOpenChange={setAddOpen}>
+      {/* Invite to the organization with a role: the person joins it and its projects when they accept. */}
+      <Dialog open={addOpen} onOpenChange={closeAdd}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Add existing user</DialogTitle>
+            <DialogTitle>Invite to organization</DialogTitle>
             <DialogDescription>
-              Add a user who already has an account to this organization and its projects.
+              Invite someone to this organization with a role and the projects you tick. They join when they accept,
+              signed in with this email address, which their account must have verified. The invite expires in 7 days.
             </DialogDescription>
           </DialogHeader>
-          <div className="grid gap-4">
-            <div>
-              <Label className="mb-1.5 block" htmlFor="add-member-email">Email</Label>
-              <Input
-                id="add-member-email"
-                type="email"
-                autoComplete="email"
-                placeholder="teammate@example.com"
-                value={addEmail}
-                onChange={(e) => setAddEmail(e.target.value)}
-              />
+          {orgCreated ? (
+            <div className="grid gap-3" data-testid="org-invite-link">
+              <p className="text-sm">
+                The invitation for <span className="font-medium">{orgCreated.email}</span> is made, but no email was
+                sent. {NO_MAIL}
+              </p>
+              <div className="flex items-center gap-2 bg-muted p-2 font-mono text-xs break-all">
+                <span className="flex-1">{orgCreated.inviteUrl}</span>
+              </div>
             </div>
-            <div>
-              <Label className="mb-1.5 block" htmlFor="add-member-role">Role</Label>
-              <Select value={addRole} onValueChange={setAddRole}>
-                <SelectTrigger id="add-member-role" className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {roleNames.map((r) => (
-                    <SelectItem key={r} value={r}>
-                      {roleLabel(r)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+          ) : (
+            <div className="grid gap-4">
+              <div>
+                <Label className="mb-1.5 block" htmlFor="add-member-email">Email</Label>
+                <Input
+                  id="add-member-email"
+                  type="email"
+                  autoComplete="email"
+                  placeholder="teammate@example.com"
+                  value={addEmail}
+                  onChange={(e) => setAddEmail(e.target.value)}
+                />
+              </div>
+              <div>
+                <Label className="mb-1.5 block" htmlFor="add-member-role">Role</Label>
+                <Select value={addRole} onValueChange={setAddRole}>
+                  <SelectTrigger id="add-member-role" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {roleNames.map((r) => (
+                      <SelectItem key={r} value={r}>
+                        {roleLabel(r)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <fieldset>
+                <legend className="mb-1.5 text-sm font-medium">Projects</legend>
+                {orgProjects.map((p) => (
+                  <label key={p.id} className="flex items-center gap-2 py-1 text-sm">
+                    <Checkbox
+                      checked={addProjects.includes(p.id)}
+                      onCheckedChange={(on) =>
+                        setAddProjects((cur) => (on === true ? [...cur, p.id] : cur.filter((id) => id !== p.id)))
+                      }
+                    />
+                    {p.name}
+                  </label>
+                ))}
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {addProjects.length ? "They join the projects ticked." : "No project ticked: they join the organization only."}
+                </p>
+              </fieldset>
             </div>
-          </div>
+          )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setAddOpen(false)}>
+            {orgCreated ? (
+              <>
+                {orgCreated.inviteUrl ? <CopyLink url={orgCreated.inviteUrl} /> : null}
+                <Button onClick={() => closeAdd(false)}>Done</Button>
+              </>
+            ) : (
+              <>
+                <Button variant="outline" onClick={() => closeAdd(false)}>
+                  Cancel
+                </Button>
+                <Button onClick={() => addMember.mutate()} disabled={!addEmail.trim() || addMember.isPending}>
+                  {addMember.isPending ? "Inviting…" : "Send invite"}
+                </Button>
+              </>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!orgRevoking} onOpenChange={(o) => !o && setOrgRevoking(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Revoke invitation</DialogTitle>
+            <DialogDescription>
+              Revoke the organization invitation of {orgRevoking?.email}? Its link stops working. You can invite them
+              again.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setOrgRevoking(null)}>
               Cancel
             </Button>
-            <Button onClick={() => addMember.mutate()} disabled={!addEmail.trim() || addMember.isPending}>
-              {addMember.isPending ? "Adding…" : "Add member"}
+            <Button
+              variant="destructive"
+              onClick={() => orgRevoking && orgRevoke.mutate(orgRevoking.id)}
+              disabled={orgRevoke.isPending}
+            >
+              {orgRevoke.isPending ? "Revoking…" : "Revoke invitation"}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -3,7 +3,8 @@ package project
 // cloud_idempotency.go — the Idempotency-Key of POST /project/{id}/cloud.
 //
 // A create is not safe to repeat: a client whose connection dropped does not know whether its server exists, and a
-// retry made a second one. A request that carries an Idempotency-Key is remembered per project:
+// retry made a second one. A request that carries an Idempotency-Key is remembered per project and caller (the
+// token's issuer and subject: two members of a project never share a key, nor the keypair one of them made):
 //   - while the first request with the key still runs, a second one is answered 409, never a second create;
 //   - once it succeeded, a request with the same key and the same body is answered with the resource it made, as
 //     it is now, and the status of the first answer (header Idempotency-Replayed: true);
@@ -11,12 +12,15 @@ package project
 //   - a first request that failed frees the key: the retry runs. So does a server create that answered 202 and whose
 //     job then failed: the record keeps the job's id for that (cloud_server_job_pve.go).
 //
-// What is kept is the key's hash, a hash of the body, the status and the id of the row: never the body or the answer,
-// which may hold a secret. So a replay answers the row, and a secret that a create shows once is not shown again.
+// What is kept is the key's hash, an HMAC of the body, the status and the id of the row: never the body or the answer,
+// which may hold a secret. The body's HMAC is keyed from the platform's encryption key: a plain hash of a body that
+// carries a server's adminPass let whoever reads the table test guesses of that password. So a replay answers the
+// row, and a secret that a create shows once is not shown again.
 
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -47,8 +51,8 @@ const (
 	idempotencyStateDone    = "DONE"
 )
 
-// idempotencyDoc is one remembered create (collection cloudIdempotency). Its id is the hash of project and key, so
-// the primary key is the guard: of two requests with one key, one insert wins.
+// idempotencyDoc is one remembered create (collection cloudIdempotency). Its id is the hash of project, caller and
+// key, so the primary key is the guard: of two requests with one key, one insert wins.
 type idempotencyDoc struct {
 	ID          string    `json:"id"`
 	ProjectID   string    `json:"projectId"`
@@ -61,11 +65,17 @@ type idempotencyDoc struct {
 	ExpiresAt   time.Time `json:"expiresAt"`
 }
 
-// SetIdempotency wires the store of remembered creates (nil = the header is ignored).
-func (h *Handler) SetIdempotency(s *pgdoc.Store) { h.idempotency = s }
+// SetIdempotency wires the store of remembered creates (nil = the header is ignored) and the platform's encryption
+// key, from which the key of the bodies' HMAC is derived (its own label: the HMAC never equals another use's key).
+func (h *Handler) SetIdempotency(s *pgdoc.Store, platformKey string) {
+	h.idempotency = s
+	m := hmac.New(sha256.New, []byte(platformKey))
+	m.Write([]byte("proxcloud/cloud-idempotency/v1/request"))
+	h.idempotencyMAC = m.Sum(nil)
+}
 
-func idempotencyID(projectID, key string) string {
-	sum := sha256.Sum256([]byte(projectID + "\x00" + key))
+func idempotencyID(projectID string, caller *httpx.RequestContext, key string) string {
+	sum := sha256.Sum256([]byte(projectID + "\x00" + caller.Issuer + "\x00" + caller.Sub + "\x00" + key))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -86,7 +96,8 @@ func validIdempotencyKey(key string) bool {
 func (h *Handler) idempotentCreate(w http.ResponseWriter, r *http.Request, proj *Project, body []byte) (finish func(status int, answer []byte), handled bool) {
 	nothing := func(int, []byte) {}
 	key := r.Header.Get(IdempotencyKeyHeader)
-	if key == "" || h.idempotency == nil {
+	caller := httpx.RC(r.Context())
+	if key == "" || h.idempotency == nil || caller == nil {
 		return nothing, false
 	}
 	if !validIdempotencyKey(key) {
@@ -95,9 +106,10 @@ func (h *Handler) idempotentCreate(w http.ResponseWriter, r *http.Request, proj 
 	}
 	ctx := r.Context()
 	now := time.Now().UTC()
-	sum := sha256.Sum256(body)
+	mac := hmac.New(sha256.New, h.idempotencyMAC)
+	mac.Write(body)
 	doc := idempotencyDoc{
-		ID: idempotencyID(proj.ID, key), ProjectID: proj.ID, RequestHash: hex.EncodeToString(sum[:]),
+		ID: idempotencyID(proj.ID, caller, key), ProjectID: proj.ID, RequestHash: hex.EncodeToString(mac.Sum(nil)),
 		State: idempotencyStateRunning, CreatedAt: now, ExpiresAt: now.Add(idempotencyRunning),
 	}
 	// Keys that ran out are dropped as the project's next keyed create comes by.
@@ -192,7 +204,7 @@ func (h *Handler) replayCreate(w http.ResponseWriter, r *http.Request, proj *Pro
 		return
 	}
 	// A row of another project cannot be reached through this project's key; a user-scoped row (a keypair) has no
-	// project and was made by a request to this one.
+	// project and was made by this caller's request to this one (the key is the caller's).
 	if row == nil || (row.ProjectID != "" && row.ProjectID != proj.ID) {
 		h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "The request with this Idempotency-Key was completed and the resource it created no longer exists"))
 		return

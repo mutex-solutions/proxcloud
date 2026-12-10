@@ -450,7 +450,7 @@ func (s *Service) ownBackup(ctx context.Context, projectID, externalID, store, v
 	}
 	i := slices.IndexFunc(backups, func(b ServerBackup) bool { return b.ID == volid })
 	if i < 0 {
-		return ServerBackup{}, conflictf("This server has no backup %s", volid)
+		return ServerBackup{}, notFoundf("This server has no backup %s", volid)
 	}
 	return backups[i], nil
 }
@@ -535,48 +535,51 @@ func (s *Service) DeleteServerBackups(ctx context.Context, projectID, externalID
 // it refuses with nothing changed. Protection next, waiting for pvesr to remove the replica: HA would restart the VM, and a
 // replicated disk cannot leave it. Then the volumes that outlive it; if one cannot move the server stays, and its data with it. Then a hard stop, which must work: the
 // destroy refuses a running VM. Its backups next, since nothing brings one back, and they cannot wait for the destroy (see
-// DeleteServerBackups). backupStore "" = the provider keeps no backups.
+// DeleteServerBackups). backupStore "" = the provider keeps no backups. It answers the volumes it kept, and that list
+// counts with an error too: they are on the holder whether or not the server went (see KeepServerVolumes).
 // ponytail: a tenant's backup or snapshot that takes the VM's lock between DeleteServerBackups' check and the destroy still
 // leaves the server standing, stopped, with its backups gone, and a retried delete finishes it. A portal-side lock across
 // the server's actions would close it, add one if that ever happens.
-func (s *Service) RetireServer(ctx context.Context, projectID, externalID, backupStore string, keepVolumes bool) error {
+func (s *Service) RetireServer(ctx context.Context, projectID, externalID, backupStore string, keepVolumes bool) ([]KeptVolume, error) {
 	if s.HolderOperations != nil {
 		var release func()
 		var err error
 		ctx, release, err = s.beginHolders(ctx, projectID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		defer release()
 	}
 	if backupStore != "" {
 		vm, err := s.ResolveVM(ctx, projectID, externalID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if vm != nil { // a VM already gone has no archive the token could reach
 			if _, err := s.C.StorageContents(ctx, vm.Node, backupStore, "backup", vm.VMID); err != nil {
-				return fmt.Errorf("list the server's backups: %w", backupDenied(err, backupStore))
+				return nil, fmt.Errorf("list the server's backups: %w", backupDenied(err, backupStore))
 			}
 		}
 	}
 	if err := s.DisableProtectionAndWait(ctx, projectID, externalID); err != nil {
-		return fmt.Errorf("disable protection: %w", err)
+		return nil, fmt.Errorf("disable protection: %w", err)
 	}
+	var kept []KeptVolume
 	if keepVolumes {
-		if err := s.KeepServerVolumes(ctx, projectID, externalID); err != nil {
-			return fmt.Errorf("keep the server's volumes: %w", err)
+		var err error
+		if kept, err = s.KeepServerVolumes(ctx, projectID, externalID); err != nil {
+			return kept, fmt.Errorf("keep the server's volumes: %w", err)
 		}
 	}
 	if backupStore != "" {
 		if err := s.stopForDelete(ctx, projectID, externalID); err != nil {
-			return fmt.Errorf("stop the server: %w", err)
+			return kept, fmt.Errorf("stop the server: %w", err)
 		}
 		if err := s.DeleteServerBackups(ctx, projectID, externalID, backupStore); err != nil {
-			return fmt.Errorf("delete the server's backups: %w", err)
+			return kept, fmt.Errorf("delete the server's backups: %w", err)
 		}
 	}
-	return s.DeleteServer(ctx, projectID, externalID)
+	return kept, s.DeleteServer(ctx, projectID, externalID)
 }
 
 // stopForDelete hard-stops a VM and reports any failure. It reads the VM's own status: /cluster/resources lags a stop.

@@ -196,9 +196,11 @@ func (h *Handler) sandboxFail(w http.ResponseWriter, err error) {
 //   - ResourceQuota rejections ("exceeded quota", the backstop behind the create-time limits) → 429
 //   - Kubernetes validation (400/422) and exec start failures (e.g. executable not found) → 400
 //   - an unreachable cluster or any other Kubernetes error → 503 (operator problem, logged)
+//   - a sandbox that did not start in time → 503 naming the phase it stopped in (scheduling, image-pull, runtime)
 func sandboxHTTPError(err error) (status int, msg string, ok bool) {
 	var forbidden sandboxForbidden
 	var kerr *kamajik8s.APIError
+	var startup *sandbox.StartupError
 	switch {
 	case errors.Is(err, sandbox.ErrManagedSavedStartHeld):
 		return http.StatusForbidden, sandbox.ErrManagedSavedStartHeld.Error(), true
@@ -207,6 +209,10 @@ func sandboxHTTPError(err error) (status int, msg string, ok bool) {
 	case errors.As(err, &forbidden):
 		return http.StatusForbidden, "Cannot start a sandbox: " + err.Error(), true
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		// A startup that ran out of time says where it stood: its reasons are public ones (sandbox.StartupProgress).
+		if errors.As(err, &startup) {
+			return http.StatusServiceUnavailable, startup.Error(), true
+		}
 		return http.StatusServiceUnavailable, "sandbox operation did not finish before its deadline", true
 	case errors.Is(err, sandbox.ErrQuotaExceeded):
 		return http.StatusTooManyRequests, err.Error(), true
@@ -280,6 +286,13 @@ func (h *Handler) sandboxCreate(w http.ResponseWriter, r *http.Request, u *user.
 	c := &e2bCaller{user: u, proj: proj, es: es, ss: ss}
 	if err := h.waitRuntimeCreateReady(ctx, c, saved, &spec); err != nil {
 		h.cleanupFailedStartup(ctx, c, saved)
+		// Every start that did not succeed answers 503 with its phase, also one whose sandbox went while it started
+		// (sandboxHTTPError: 404): the answer of the SDK-compatible create.
+		if startup := (*sandbox.StartupError)(nil); errors.As(err, &startup) {
+			slog.Error("sandbox: cluster error", "err", err)
+			httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, startup.Error())
+			return
+		}
 		h.sandboxFail(w, err)
 		return
 	}
@@ -374,12 +387,13 @@ func (h *Handler) createSandboxResource(ctx context.Context, proj *Project, es *
 // sandbox that ran keeps its row as DELETED with its end, which the charge bills up to and the next read archives;
 // one that never ran is archived at once.
 func (h *Handler) sandboxDelete(ctx context.Context, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource) error {
-	return h.sandboxDeleteAt(ctx, es, proj, cr, time.Time{})
+	return h.sandboxEnd(ctx, es, proj, cr, true)
 }
 
-// latestEnd is only the original server-generated lifetime of a failed cold create.
-// Cleanup still happens now; only its financial end is capped, never its physical delete.
-func (h *Handler) sandboxDeleteAt(ctx context.Context, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, latestEnd time.Time) error {
+// sandboxEnd deletes the sandbox and ends its row. read: read the sandbox first (refreshSandboxRow), so the row ends
+// with what the cluster knows. The cleanup of a failed start does not read: a pod that turned Ready after the start gave
+// up must not make its row billable (cleanupFailedStartup).
+func (h *Handler) sandboxEnd(ctx context.Context, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, read bool) error {
 	if h.sandboxFor == nil {
 		return fmt.Errorf("sandboxes are not configured")
 	}
@@ -391,21 +405,19 @@ func (h *Handler) sandboxDeleteAt(ctx context.Context, es *externalservice.Exter
 		return err
 	}
 	now := time.Now().UTC()
-	refreshSandboxRow(ctx, ss, proj.ID, cr, now)
+	if read {
+		refreshSandboxRow(ctx, ss, proj.ID, cr, now)
+	}
 	if err := ss.DeleteSandbox(ctx, proj.ID, cr.ExternalID); err != nil {
 		return err
 	}
-	end := now
-	if !latestEnd.IsZero() && latestEnd.Before(end) {
-		end = latestEnd
-	}
 	if rs, _ := cr.Data["runningSince"].(string); rs != "" {
-		cr.Data = sandbox.MarkDeleted(cr.Data, end)
+		cr.Data = sandbox.MarkDeleted(cr.Data, now)
 		cr.UpdatedAt = &now
 		_, err := h.cloud.Update(ctx, cr)
 		return err
 	}
-	return h.cloud.DeleteAndArchive(ctx, cr, end)
+	return h.cloud.DeleteAndArchive(ctx, cr, now)
 }
 
 // refreshSandboxRow reads the sandbox before its row ends, so billing sees RUNNING + runningSince and not the PENDING
@@ -425,6 +437,8 @@ func refreshSandboxRow(ctx context.Context, ss *sandbox.Service, projectID strin
 // (the caller falls through to its generic handling).
 //
 //	SET_TIMEOUT {timeoutSeconds}: shutdown moves to now+timeoutSeconds (keepalive or shorten)
+//	SET_NETWORK {network: {allowInternet?, allowOut?, denyOut?}}: replaces the outbound rules of a running
+//	                              sandbox, the block a create takes; {} is the open internet
 //	REFRESH {}:                   the live state of this sandbox
 //	EXEC {command:[...] | cmd:"…", stdin?, timeoutSeconds?}: run one command, wait for it,
 //	                              → {result: {stdout, stderr, exitCode, truncated}}
@@ -446,8 +460,26 @@ func (h *Handler) sandboxAction(w http.ResponseWriter, r *http.Request, proj *Pr
 			return true
 		}
 	}
+	// The rules are read before anything is asked of the cluster. A SET_NETWORK that names no network is refused:
+	// "nothing given" must never be read as "open the internet".
+	var network *sandbox.Network
+	if action == "SET_NETWORK" {
+		if _, ok := data["network"].(map[string]any); !ok {
+			h.fail(w, httpx.BadRequest("SET_NETWORK needs data.network: {allowInternet, allowOut, denyOut}; an empty object is the open internet"))
+			return true
+		}
+		n, err := sandbox.NetworkFromData(data["network"])
+		if err == nil {
+			err = n.Validate()
+		}
+		if err != nil {
+			h.fail(w, httpx.BadRequest(err.Error()))
+			return true
+		}
+		network = n
+	}
 	switch action {
-	case "SET_TIMEOUT", "REFRESH":
+	case "SET_TIMEOUT", "REFRESH", "SET_NETWORK":
 	case "EXEC":
 		h.sandboxExec(w, r, proj, es, cr, data)
 		return true
@@ -469,9 +501,14 @@ func (h *Handler) sandboxAction(w http.ResponseWriter, r *http.Request, proj *Pr
 		live map[string]any
 		err  error
 	)
-	if action == "SET_TIMEOUT" {
+	switch action {
+	case "SET_TIMEOUT":
 		live, err = ss.SetTimeout(r.Context(), proj.ID, cr.ExternalID, intAny(data["timeoutSeconds"]))
-	} else {
+	case "SET_NETWORK":
+		if err = ss.SetNetwork(r.Context(), proj.ID, cr.ExternalID, network); err == nil {
+			live, err = ss.GetSandbox(r.Context(), proj.ID, cr.ExternalID)
+		}
+	default:
 		live, err = ss.GetSandbox(r.Context(), proj.ID, cr.ExternalID)
 	}
 	if errors.Is(err, sandbox.ErrBadTimeout) {
@@ -542,8 +579,14 @@ func (h *Handler) sandboxExec(w http.ResponseWriter, r *http.Request, proj *Proj
 		h.fail(w, httpx.BadRequest(err.Error()))
 	case errors.Is(err, sandbox.ErrNotRunning):
 		httpx.Err(w, http.StatusConflict, http.StatusConflict, err.Error())
+	case errors.Is(err, sandbox.ErrExecNotRun):
+		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, err.Error())
 	case errors.Is(err, context.DeadlineExceeded):
-		httpx.Err(w, http.StatusGatewayTimeout, http.StatusGatewayTimeout, "command did not finish within its timeout")
+		he := httpx.NewError(http.StatusGatewayTimeout, http.StatusGatewayTimeout, "command did not finish within its timeout")
+		if res != nil { // killed at its timeout: what it wrote until then
+			he = he.WithDetails(map[string]any{"stdout": res.Stdout, "stderr": res.Stderr, "truncated": res.Truncated})
+		}
+		h.fail(w, he)
 	case err != nil:
 		h.sandboxFail(w, err)
 	default:

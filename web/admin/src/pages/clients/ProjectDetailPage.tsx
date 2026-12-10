@@ -138,8 +138,9 @@ function normalizeGPUModel(value: string): string {
   return trimmed === "*" ? "*" : trimmed.toLowerCase().replaceAll("_", "-")
 }
 
-// The resource keys the Proxmox create paths enforce (externalservice.PVEQuotaKeys), then the sandbox keys
-// (externalservice.SandboxQuotaKeys): a blank sandbox key falls back to the sandbox provider's default, never unlimited.
+// The resource keys the Proxmox create paths enforce (externalservice.PVEQuotaKeys), the security group limits
+// (externalservice.SecurityGroupQuotaKeys), then the sandbox keys (externalservice.SandboxQuotaKeys). A blank security
+// group or sandbox key falls back to the provider's default, then the built-in number, never to unlimited.
 const RESOURCE_QUOTA_KEYS: Array<{ key: string; label: string; blank?: string }> = [
   { key: "servers", label: "Servers" },
   { key: "vcpus", label: "vCPUs" },
@@ -147,6 +148,8 @@ const RESOURCE_QUOTA_KEYS: Array<{ key: string; label: string; blank?: string }>
   { key: "diskGb", label: "Disk (GiB)" },
   { key: "networks", label: "Networks" },
   { key: "floatingIps", label: "Public IPs" },
+  { key: "securityGroups", label: "Security groups", blank: "Provider default (10)" },
+  { key: "securityGroupRules", label: "Security group rules", blank: "Provider default (100)" },
   { key: "sandboxes", label: "Sandboxes at once", blank: "Provider default (5)" },
   { key: "sandboxVcpus", label: "Sandbox vCPUs", blank: "Provider default (16)" },
   { key: "sandboxRamMb", label: "Sandbox RAM (MiB)", blank: "Provider default (32768)" },
@@ -1010,9 +1013,10 @@ export default function ProjectDetailPage() {
                 <h2 className="text-base font-semibold">Resource quota</h2>
                 <p className="mt-1 text-sm text-muted-foreground">
                   Enforced when servers, volumes, networks and public IPs are created or resized on Proxmox. Blank =
-                  unlimited. A project with no quota at all uses its provider&apos;s default quota. The sandbox keys are
-                  checked on every sandbox create against what is running; blank there means the sandbox
-                  provider&apos;s default.
+                  unlimited. A project with none of these set uses its provider&apos;s default quota. The two security
+                  group limits count the groups a tenant made and the rules in them, and are never unlimited: blank
+                  means the provider&apos;s default, then 10 groups and 100 rules. The sandbox keys are checked on
+                  every sandbox create against what is running; blank there means the sandbox provider&apos;s default.
                 </p>
               </CardHeader>
               <CardContent className="space-y-4">

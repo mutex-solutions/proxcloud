@@ -116,6 +116,13 @@ func serverIdentity(data map[string]any) string {
 	return id
 }
 
+// PortalCreated reports a SERVER row whose VM carries the creation stamp: one CreateServer made. A VM that something
+// else cloned has none, as long as its template has none: a tenant cluster's worker is told from a server that way,
+// and the node templates images/k8s-node-template.sh and the template updates make are tagged without one.
+func PortalCreated(data map[string]any) bool {
+	return strings.HasPrefix(serverIdentity(data), identityStamp)
+}
+
 // --- SERVER ---
 
 // GPUAliasFunc names a PCI mapping's GPU model ("" = not a GPU).

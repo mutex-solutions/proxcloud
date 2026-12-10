@@ -28,25 +28,54 @@ const proxyImage010 = "image: ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:v0
 
 var proxyImageLine = regexp.MustCompile(`image: ghcr\.io/mutex-solutions/proxcloud-sandbox-proxy:\S+`)
 
+// runtimeImage010 is the runtime image 0.1.0 to 0.2.3 pin, the init container of node-setup; 0.2.4 pins a newer build.
+const runtimeImage010 = "image: ghcr.io/mutex-solutions/proxcloud-sandbox-runtime:dev-d26edd2@sha256:cd4173bec686383ac25147f0851f7c1633b1ee8a2e68a3e061eea23f5d6873fb"
+
+var runtimeImageLine = regexp.MustCompile(`image: ghcr\.io/mutex-solutions/proxcloud-sandbox-runtime:\S+`)
+
 // proxyDrainLines are the three lines of the proxy's drain (chart 0.2.1), all in its Deployment.
 var proxyDrainLines = regexp.MustCompile(`(?m)^ *(terminationGracePeriodSeconds: 135|- \{name: DRAIN_TIMEOUT, value: "120s"\}|lifecycle: \{preStop: \{sleep: \{seconds: 5\}\}\})\n`)
 
-// With functions off the chart renders what 0.1.0 rendered, but for the proxy image and the proxy's drain (0.2.1): a
-// platform whose BOM moves the sandbox chart to this version rolls sandbox-proxy and nothing else. In particular node-setup's DaemonSet is the
-// same bytes, so no sandbox node restarts containerd, which would end every sandbox on it. A change that moves this
-// render moves every platform with sandboxes: the goldens show what, and this hash is then replaced on purpose.
+// withoutPrepullRead takes the Role and the RoleBinding proxcloud-sandbox-prepull (chart 0.2.3, mode shared) out of a
+// render, and says how many documents that was.
+func withoutPrepullRead(out string) (string, int) {
+	var kept []string
+	n := 0
+	for _, d := range strings.Split(out, "\n---\n") {
+		if strings.Contains(d, "\nmetadata: {name: proxcloud-sandbox-prepull, namespace: ") {
+			n++
+			continue
+		}
+		kept = append(kept, d)
+	}
+	return strings.Join(kept, "\n---\n"), n
+}
+
+// With functions off the chart renders what 0.1.0 rendered, but for the proxy image, the proxy's drain (0.2.1), in
+// mode shared the identity's Role and RoleBinding for the prepull pods (0.2.3, two documents more and no document
+// changed), and the runtime image of node-setup's init container (0.2.4). So a platform whose BOM moves the sandbox
+// chart to this version rolls sandbox-proxy and node-setup (the image line alone: the same script, the same host
+// mounts) and nothing else. A change that moves this render moves every platform with sandboxes: the goldens show
+// what, and this hash is then replaced on purpose.
 func TestSandboxChartWithoutFunctionsIsChart010(t *testing.T) {
 	for mode, want := range chart010 {
 		out := renderSandboxChart(t, mode)
 		if n := len(proxyImageLine.FindAllString(out, -1)); n != 1 {
 			t.Fatalf("%s: %d proxy image lines, want one", mode, n)
 		}
+		if n := len(runtimeImageLine.FindAllString(out, -1)); n != 1 {
+			t.Fatalf("%s: %d runtime image lines, want one", mode, n)
+		}
 		if n := len(proxyDrainLines.FindAllString(out, -1)); n != 3 {
 			t.Fatalf("%s: %d of the proxy's three drain lines", mode, n)
 		}
-		as010 := proxyImageLine.ReplaceAllString(proxyDrainLines.ReplaceAllString(elideVendored(out), ""), proxyImage010)
+		rest, added := withoutPrepullRead(elideVendored(out))
+		if want := map[string]int{"shared": 2, "separate": 0}[mode]; added != want {
+			t.Fatalf("%s: %d documents named proxcloud-sandbox-prepull, want %d", mode, added, want)
+		}
+		as010 := runtimeImageLine.ReplaceAllString(proxyImageLine.ReplaceAllString(proxyDrainLines.ReplaceAllString(rest, ""), proxyImage010), runtimeImage010)
 		if got := fmt.Sprintf("%x", sha256.Sum256([]byte(as010))); got != want {
-			t.Errorf("%s: with functions off the chart no longer renders what 0.1.0 rendered but for the proxy image and drain (sha256 %s, want %s); `git diff proxcloud-sandbox-v0.1.0 -- internal/cloud/sandbox/testdata/chart-%s.golden.yaml` shows what moved", mode, got, want, mode)
+			t.Errorf("%s: with functions off the chart no longer renders what 0.1.0 rendered but for the proxy and runtime images and the drain (sha256 %s, want %s); `git diff proxcloud-sandbox-v0.1.0 -- internal/cloud/sandbox/testdata/chart-%s.golden.yaml` shows what moved", mode, got, want, mode)
 		}
 		// Off is off whatever else the block holds: the settings of a platform that switched functions off again.
 		leftover := renderSandboxChart(t, mode, "--set", "functions.enabled=false", "--set", "functions.wakeURL=https://api.example.org/api/v1/internal/functions",

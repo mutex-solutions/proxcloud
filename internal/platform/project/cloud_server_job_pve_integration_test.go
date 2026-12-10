@@ -440,7 +440,7 @@ func TestServerCreateJobFailures(t *testing.T) {
 	srv := httptest.NewServer(fake)
 	defer srv.Close()
 	h := serverJobHandler(ctx, t, db, jobs, srv.URL)
-	h.SetIdempotency(db.C("cloudIdempotency"))
+	h.SetIdempotency(db.C("cloudIdempotency"), "k")
 	runner := &ServerJobRunner{Jobs: jobs, Handler: h, Workers: 1, Poll: 50 * time.Millisecond, Lease: time.Second, Log: slog.Default()}
 	es := &externalservice.ExternalService{ID: "svc"}
 	proj1, err := h.svc.GetProjectByID(ctx, "p1") // with its quota: one server

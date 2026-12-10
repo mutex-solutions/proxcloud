@@ -12,13 +12,18 @@ package project
 //	POST   /api/v1/project/{id}/functions/{fn}/rollback      {deploymentId, registryAuth?}
 //	POST   /api/v1/project/{id}/functions/{fn}/action        {action: suspend|resume}
 //	GET    /api/v1/project/{id}/functions/{fn}/logs?tail=
+//	POST   /api/v1/project/{id}/functions/{fn}/token         mint the caller token of a public endpoint (cloud_function_public.go)
 //
-// A function runs an image the customer names. Nothing else is offered: a request that names a GPU, a source to build
-// from, a public exposure, a rate limit or a hostname of its own is refused (400), never taken with the field ignored.
+// A function runs an image the customer names. A public endpoint (exposure, auth, publicRateLimit) is taken where the
+// location offers one to the project (cloud_function_public.go). Nothing else is offered: a request that names a GPU,
+// a source to build from or a hostname of its own is refused (400), never taken with the field ignored; so is a public
+// endpoint where none is offered. So is a key the route does not know, and a number written as 0 where 0 would be read
+// as "left out".
 //
 // Records: `functions` (one per function: config, host, scale, activity), `function_deployments` (one per rollout,
-// immutable but for its state and the digest it ran) and `function_hosts` (every host ever issued, never deleted: a
-// URL is not handed out twice). Every function also has a FUNCTION cloud resource row, a projection of its record:
+// immutable but for its state and the digest it ran) and `function_hosts` (the first label of every host ever issued
+// and its date, nothing else, never deleted: a URL is not handed out twice, under the sandbox domain or the public
+// zone). Every function also has a FUNCTION cloud resource row, a projection of its record:
 // what the generic resource list shows and what billing reads. The record and its row change in one transaction.
 //
 // Secrets are env the API takes and never gives back: sealed in the function record (functionDoc.Secrets) with the
@@ -34,6 +39,7 @@ package project
 // cloud_function_scale.go; what the portal knows of the proxy's replicas is in cloud_function_proxies.go.
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/base64"
@@ -44,6 +50,8 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -100,7 +108,35 @@ func (h *Handler) EnsureFunctionIndexes(ctx context.Context) error {
 	if err := h.fns.EnsureIndex(ctx, "host_unique", true, pgdoc.F("host")); err != nil {
 		return err
 	}
+	if err := h.tombstoneHosts(ctx); err != nil {
+		return err
+	}
 	return h.fnDeps.EnsureIndex(ctx, "functionId", false, pgdoc.F("functionId"))
+}
+
+// tombstoneHosts turns the host records of an earlier release (the whole host, with its function and project) into
+// what a host record is now: the host's first label and the date, nothing else. A label is the public host too
+// (<label>.<public zone>), so it is never issued again whatever the domain it was issued under. Idempotent.
+func (h *Handler) tombstoneHosts(ctx context.Context) error {
+	var old []struct {
+		ID        string     `json:"id"`
+		CreatedAt *time.Time `json:"createdAt"`
+	}
+	if err := h.fnHosts.Find(ctx, pgdoc.M{}, &old); err != nil {
+		return err
+	}
+	for _, o := range old {
+		if !strings.Contains(o.ID, ".") {
+			continue
+		}
+		if _, err := h.fnHosts.InsertOne(ctx, pgdoc.M{"_id": function.HostLabel(o.ID), "createdAt": o.CreatedAt}); err != nil && !pgdoc.IsDup(err) {
+			return err
+		}
+		if _, err := h.fnHosts.DeleteByID(ctx, o.ID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // functionDoc is a `functions` record. The embedded spec is what is serving: its snapshot part changes only when a
@@ -122,6 +158,14 @@ type functionDoc struct {
 	// PendingSecrets, and as little ever rendered.
 	RegistryPassword        *fnSecret `json:"registryPassword,omitempty"`
 	PendingRegistryPassword *fnSecret `json:"pendingRegistryPassword,omitempty"`
+	// TokenSHA256 is the hex SHA-256 of the caller token of the public endpoint (functionToken), TokenSetAt when it
+	// was minted. The token itself is kept nowhere; the hash is never rendered either.
+	TokenSHA256 string     `json:"tokenSha256,omitempty"`
+	TokenSetAt  *time.Time `json:"tokenSetAt,omitempty"`
+	// EgressPolicyAt is when the function's own egress policy was first written, after the write (recordEgress).
+	// Absent while the cluster does not let the portal write one: the function reaches the internet by the site-wide
+	// allow alone, and that allow must stay until every function of the provider has this.
+	EgressPolicyAt *time.Time `json:"egressPolicyAt,omitempty"`
 	// CurrentDeploymentID is the deployment that is serving ("" until the first one succeeds).
 	CurrentDeploymentID string     `json:"currentDeploymentId,omitempty"`
 	CurrentSeq          int        `json:"currentSeq,omitempty"`
@@ -426,6 +470,9 @@ type functionView struct {
 	// RegistryAuth takes the place of the spec's: it says when the password was set, and has no use for the version
 	// marker.
 	RegistryAuth *registryAuthView `json:"registryAuth,omitempty"`
+	// TokenSetAt says when the caller token of the public endpoint was minted; absent while it has none. Neither the
+	// token nor its hash is ever shown.
+	TokenSetAt *time.Time `json:"tokenSetAt,omitempty"`
 	// CurrentDeployment is the deployment that is serving; absent until the first one succeeds.
 	CurrentDeployment *functionDeploymentRef `json:"currentDeployment,omitempty"`
 	LastActiveAt      *time.Time             `json:"lastActiveAt,omitempty"`
@@ -462,6 +509,13 @@ func (c *fnCaller) env(env map[string]string) map[string]string {
 }
 
 func (c *fnCaller) view(fn *functionDoc, ready int) functionView {
+	if fn.Instances == 0 && (fn.Suspended || fn.DeployingID == "") {
+		// Stopped on record (a suspend, an idle stop): the cluster still counts its instances ready while they stop,
+		// for a stop takes the cluster down before the record and a start writes the record first. A stop that failed
+		// before the record keeps its count, and an instance that runs and is billed is shown. A rollout keeps the
+		// cluster's count: its instances are not the record's.
+		ready = 0
+	}
 	v := functionView{
 		ID: fn.ID, Spec: fn.Spec, Host: fn.Host, URL: "https://" + fn.Host,
 		Status: functionStatus(fn, ready), Instances: ready, Suspended: fn.Suspended, LastError: fn.LastError,
@@ -469,6 +523,10 @@ func (c *fnCaller) view(fn *functionDoc, ready int) functionView {
 	}
 	v.Env = c.env(fn.Env)
 	v.MaxInstances, v.Concurrency = max(v.MaxInstances, 1), cmp.Or(v.Concurrency, function.DefaultConcurrency)
+	if v.Exposure != function.ExposurePublic { // anything else is private
+		v.Exposure = function.ExposurePrivate
+	}
+	v.Auth, v.TokenSetAt = cmp.Or(v.Auth, function.AuthToken), fn.TokenSetAt
 	for name, s := range fn.Secrets {
 		if v.SecretsSetAt == nil {
 			v.SecretsSetAt = map[string]time.Time{}
@@ -681,15 +739,75 @@ func sameSnapshot(a, b function.Snapshot) bool {
 // and the body is where secrets and registry passwords are sent.
 var errBadFunctionBody = httpx.BadRequest("invalid request body")
 
+// badFunctionBody is errBadFunctionBody, or what can be said without quoting anything of the body: that it is empty,
+// or which of the route's own fields holds a value of the wrong type, in the route's spelling of it.
+func badFunctionBody(body []byte, err error) error {
+	var typ *json.UnmarshalTypeError
+	switch {
+	case len(bytes.TrimSpace(body)) == 0:
+		return httpx.BadRequest("the request body is empty: send a JSON object")
+	case errors.As(err, &typ):
+		for seg := range strings.SplitSeq(typ.Field, ".") {
+			if slices.Contains(pathEmbeds, seg) {
+				continue
+			}
+			// The key as the caller wrote it on Go 1.27, in any case. Past it the path is an env or secret name.
+			if i := slices.IndexFunc(bodyKeys, func(key string) bool { return strings.EqualFold(key, seg) }); i >= 0 {
+				return keyError(bodyKeys[i], "invalid value")
+			}
+			break
+		}
+	}
+	return errBadFunctionBody
+}
+
+// jsonKeys are the keys a struct type is decoded from, those of its embedded structs included.
+func jsonKeys(typ reflect.Type) (keys []string) {
+	for i := range typ.NumField() {
+		f := typ.Field(i)
+		if key, _, _ := strings.Cut(f.Tag.Get("json"), ","); f.Anonymous {
+			keys = append(keys, jsonKeys(f.Type)...)
+		} else if key != "-" {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+// embeddedNames are the names of the structs a struct type embeds, at any depth.
+func embeddedNames(typ reflect.Type) (names []string) {
+	for i := range typ.NumField() {
+		if f := typ.Field(i); f.Anonymous {
+			names = append(append(names, f.Name), embeddedNames(f.Type)...)
+		}
+	}
+	return names
+}
+
+// newFunctionHost mints a function's host (function.NewHost; tests draw from a source of their own).
+var newFunctionHost = function.NewHost
+
+// functionKeys are the keys a create and an update take: those of function.Spec (registryAuth among them) and
+// secrets. rollbackKeys are a rollback's, bodyKeys those of either, each once. pathEmbeds are the names of embedded
+// structs that Go 1.26's decoder puts at the start of a type error's path, before the key.
+//
+// ponytail: read off a stand-in struct{ function.Spec }, the handlers' request structs being anonymous: a struct one
+// of them embeds later is not followed and gets the fixed words on Go 1.26.
+var (
+	functionKeys = append(jsonKeys(reflect.TypeFor[function.Spec]()), "secrets")
+	rollbackKeys = []string{"deploymentId", "registryAuth"}
+	bodyKeys     = slices.Compact(slices.Sorted(slices.Values(slices.Concat(functionKeys, rollbackKeys))))
+	pathEmbeds   = embeddedNames(reflect.TypeFor[struct{ function.Spec }]())
+)
+
 // maxFunctionBody caps a function request: env and secrets (128 KiB each at most), a registry password, the rest.
 const maxFunctionBody = 1 << 20
 
 // laterPhaseKeys are the keys of a create or update that name what is not offered here and that function.Spec does
-// not read (it refuses gpu, source and a public exposure itself). The decoder is not strict, so without this they
-// would be taken and ignored.
+// not read (it refuses gpu and source itself): refused with the reason, where any other key the route does not take is
+// refused as unknown (checkKeys).
 var laterPhaseKeys = map[string]string{
-	"domains":         "custom hostnames are not offered here",
-	"publicRateLimit": "a public endpoint and its rate limit are not offered here",
+	"domains": "custom hostnames are not offered here",
 }
 
 // notOffered refuses a body that names a later-phase key with a value (null is no value).
@@ -697,6 +815,49 @@ func notOffered(given map[string]json.RawMessage) error {
 	for _, key := range slices.Sorted(maps.Keys(laterPhaseKeys)) {
 		if raw := given[key]; len(raw) > 0 && string(raw) != "null" {
 			return httpx.BadRequest(key + ": " + laterPhaseKeys[key])
+		}
+	}
+	return nil
+}
+
+// keyNameRe is a key that an answer may repeat: a short identifier, as every key of these routes is.
+var keyNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,39}$`)
+
+// keyError is a 400 about one key of the body. It names the key only when the key is a short identifier: a key is the
+// caller's text, and nothing else of a body is ever repeated (errBadFunctionBody).
+func keyError(key, what string) error {
+	if !keyNameRe.MatchString(key) {
+		return httpx.BadRequest(what)
+	}
+	return httpx.BadRequest(key + ": " + what)
+}
+
+// checkKeys refuses a body (one that decoded) with a top-level key the route does not take, or one written twice.
+// The decoder is not strict, and it matches a key whatever its case while the handlers look keys up as written:
+// without this a hostname or a repository would be taken and ignored, and a "Port" taken past the checks made on
+// "port". Of a key written twice the struct keeps a trace of both values and given holds the last: "port":0 followed
+// by "port":null would pass for a port that was left out.
+//
+// ponytail: top-level keys only, and secretNames and secretsVersion are taken and dropped (the platform sets them,
+// and they are fields of the spec). A key inside registryAuth that the route does not read is still ignored; decode
+// that object strictly when one is worth refusing.
+func checkKeys(body []byte, given map[string]json.RawMessage, known []string) error {
+	dec, seen := json.NewDecoder(bytes.NewReader(body)), map[string]bool{}
+	_, _ = dec.Token() // the opening brace
+	for dec.More() {
+		t, _ := dec.Token()
+		key, _ := t.(string)
+		if seen[key] {
+			return keyError(key, "field written twice")
+		}
+		seen[key] = true
+		if err := dec.Decode(new(json.RawMessage)); err != nil {
+			return errBadFunctionBody
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(given)) {
+		if _, later := laterPhaseKeys[key]; !later && !slices.Contains(known, key) {
+			return keyError(key, "unknown field")
 		}
 	}
 	return nil
@@ -787,10 +948,10 @@ func (h *Handler) functionCreate(w http.ResponseWriter, r *http.Request) {
 	var given map[string]json.RawMessage
 	body, _ := io.ReadAll(io.LimitReader(r.Body, maxFunctionBody))
 	if err := errors.Join(json.Unmarshal(body, &given), json.Unmarshal(body, &req)); err != nil {
-		h.fail(w, errBadFunctionBody)
+		h.fail(w, badFunctionBody(body, err))
 		return
 	}
-	if err := notOffered(given); err != nil {
+	if err := cmp.Or(notOffered(given), checkKeys(body, given, functionKeys)); err != nil {
 		h.fail(w, err)
 		return
 	}
@@ -802,10 +963,15 @@ func (h *Handler) functionCreate(w http.ResponseWriter, r *http.Request) {
 	fn := &functionDoc{ID: function.NewID(), ProjectID: c.proj.ID, ServiceID: c.es.ID, Region: region, CreatedAt: &now, UpdatedAt: &now}
 	spec := req.Spec
 	spec.ProjectID = c.proj.ID
+	spec.RefuseZeros(given)
 	secrets, _ := mergeSecrets(nil, req.Secrets)
 	describeSecrets(&spec.Snapshot, secrets) // never what the body says
 	spec.RegistryAuth = nil                  // nor of the credentials
 	fc := c.fs.Config()
+	if err := publicRefused(given, &spec, fc); err != nil {
+		h.fail(w, err)
+		return
+	}
 	// Validated before anything is sealed: with the password missing or the limits broken nothing is.
 	if req.RegistryAuth != nil {
 		ra, err := req.RegistryAuth.describe()
@@ -863,13 +1029,13 @@ func (h *Handler) functionCreate(w http.ResponseWriter, r *http.Request) {
 	// The quota check, the namespace, the host, the record and its row, or none of them: of two creates at the
 	// project's limit one is refused, and a refused create leaves no namespace. The namespace is made under the
 	// project's quota lock, with the record: the deploy sync deletes a namespace only under that lock and only when it
-	// holds no record (sweepNamespaces), so it cannot take the namespace between the two. Every host ever issued stays
-	// in function_hosts, also after its function is deleted: a URL is never handed out again (clients of the old
-	// function would reach the new one). A host that exists already (1 in 16M per name) fails the transaction, and the
-	// next try takes another.
+	// holds no record (sweepNamespaces), so it cannot take the namespace between the two. The first label of every host
+	// ever issued stays in function_hosts, also after its function is deleted: a URL is never handed out again, under
+	// the sandbox domain or the public zone (clients of the old function would reach the new one). A label that exists
+	// already (1 in 16M per name) fails the transaction, and the next try takes another.
 	var row *cloud.CloudResource
 	for try := 0; try < 3; try++ {
-		fn.Host = function.NewHost(spec.Name, c.fs.Domain())
+		fn.Host = newFunctionHost(spec.Name, c.fs.Domain())
 		err = h.fns.DB().WithTx(ctx, func(tc context.Context) error {
 			if err := fits(tc); err != nil {
 				return err
@@ -877,7 +1043,7 @@ func (h *Handler) functionCreate(w http.ResponseWriter, r *http.Request) {
 			if err := h.ensureFunctionNamespace(tc, c); err != nil {
 				return err
 			}
-			if _, err := h.fnHosts.InsertOne(tc, pgdoc.M{"_id": fn.Host, "functionId": fn.ID, "projectId": fn.ProjectID, "createdAt": now}); err != nil {
+			if _, err := h.fnHosts.InsertOne(tc, pgdoc.M{"_id": function.HostLabel(fn.Host), "createdAt": now}); err != nil {
 				return err
 			}
 			if _, err := h.fns.InsertOne(tc, fn); err != nil {
@@ -936,17 +1102,17 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(io.LimitReader(r.Body, maxFunctionBody))
 	var given map[string]json.RawMessage
 	if err := json.Unmarshal(body, &given); err != nil {
-		h.fail(w, errBadFunctionBody)
+		h.fail(w, badFunctionBody(body, err))
 		return
 	}
-	if err := notOffered(given); err != nil {
+	if err := cmp.Or(notOffered(given), checkKeys(body, given, functionKeys)); err != nil {
 		h.fail(w, err)
 		return
 	}
 	spec := fn.Spec
 	spec.ProjectID = c.proj.ID
-	// A given map or list replaces the stored one; decoding onto it would merge into (and write through to) the
-	// function's own.
+	// A given map, list or rate limit replaces the stored one; decoding onto it would merge into (and write through
+	// to) the function's own.
 	if _, ok := given["env"]; ok {
 		spec.Env = nil
 	}
@@ -956,15 +1122,19 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 	if _, ok := given["args"]; ok {
 		spec.Args = nil
 	}
+	if _, ok := given["publicRateLimit"]; ok {
+		spec.PublicRateLimit = nil
+	}
 	spec.SecretNames, spec.RegistryAuth = nil, nil // what the body says of them is dropped below: not into the function's own
 	var req struct {
 		Secrets      map[string]*string `json:"secrets"`
 		RegistryAuth *registryAuthReq   `json:"registryAuth"`
 	}
 	if err := errors.Join(json.Unmarshal(body, &spec), json.Unmarshal(body, &req)); err != nil {
-		h.fail(w, errBadFunctionBody)
+		h.fail(w, badFunctionBody(body, err))
 		return
 	}
+	spec.RefuseZeros(given)
 	spec.SecretNames, spec.SecretsVersion = fn.SecretNames, fn.SecretsVersion // never what the body says
 	spec.RegistryAuth = fn.RegistryAuth
 	if spec.Name != fn.Name {
@@ -997,6 +1167,10 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 	// Scale settings the platform has narrowed since they were stored are clamped at run time anyway: an update
 	// that does not touch them must not fail on them.
 	fc := c.fs.Config()
+	if err := publicRefused(given, &spec, fc); err != nil {
+		h.fail(w, err)
+		return
+	}
 	if _, given := given["minInstances"]; !given {
 		spec.MinInstances = min(spec.MinInstances, fc.MaxMinInstances)
 	}
@@ -1032,6 +1206,8 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	scale := spec.MinInstances != fn.MinInstances || spec.IdleSeconds != fn.IdleSeconds || spec.MaxInstances != fn.MaxInstances || spec.Concurrency != fn.Concurrency
+	// The public endpoint: the member's choice, recorded with the rest, and the mark written from the record after it.
+	public := spec.Exposure != fn.Exposure || spec.Auth != cmp.Or(fn.Auth, function.AuthToken) || !reflect.DeepEqual(spec.PublicRateLimit, fn.PublicRateLimit)
 	// What the function holds of the project's quota from now on: every instance it may run, and while the new
 	// snapshot rolls out the larger of the two sizes.
 	hold := fnHold{CPUMillis: fn.CPUMillis, MemoryMi: fn.MemoryMi, Instances: spec.MaxInstances}
@@ -1043,14 +1219,25 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 		if err := h.reserveFunction(tc, c, fn, hold); err != nil {
 			return err
 		}
-		if !scale {
+		if !scale && !public {
 			return nil
 		}
-		set := pgdoc.M{"minInstances": spec.MinInstances, "idleSeconds": spec.IdleSeconds, "maxInstances": spec.MaxInstances, "concurrency": spec.Concurrency, "updatedAt": now}
-		if functionFloor(fn, fc) > function.EffectiveFloor(fc, spec.MinInstances) { // the floor held it until now
-			set["floorLoweredAt"] = h.fnNow()
+		set, unset := pgdoc.M{"updatedAt": now}, []string(nil)
+		if scale {
+			set["minInstances"], set["idleSeconds"], set["maxInstances"], set["concurrency"] = spec.MinInstances, spec.IdleSeconds, spec.MaxInstances, spec.Concurrency
+			if functionFloor(fn, fc) > function.EffectiveFloor(fc, spec.MinInstances) { // the floor held it until now
+				set["floorLoweredAt"] = h.fnNow()
+			}
 		}
-		_, err := h.fns.SetByID(tc, fn.ID, set, nil)
+		if public {
+			set["exposure"], set["auth"] = spec.Exposure, spec.Auth
+			if l := spec.PublicRateLimit; l != nil {
+				set["publicRateLimit"] = pgdoc.M{"rps": l.RPS, "burst": l.Burst}
+			} else {
+				unset = append(unset, "publicRateLimit")
+			}
+		}
+		_, err := h.fns.SetByID(tc, fn.ID, set, unset)
 		return err
 	}
 	verb := "UPDATE"
@@ -1098,7 +1285,18 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 			slog.Warn("function: namespace quota after an update", "function", fn.ID, "err", err)
 		}
 	}
-	h.functionAudit(c, fn, nil, "CLOUD_RESOURCE_ACTION", verb)
+	if public {
+		fn.Exposure, fn.Auth, fn.PublicRateLimit, fn.UpdatedAt = spec.Exposure, spec.Auth, spec.PublicRateLimit, &now
+		// Recorded first: a mark that cannot be written now is written, or taken away, by the deploy sync.
+		if err := h.markFunction(ctx, c.fs, fn); err != nil {
+			h.functionFail(w, err)
+			return
+		}
+		h.functionAudit(c, fn, nil, "CLOUD_RESOURCE_ACTION", "SET_EXPOSURE")
+	}
+	if deploy || scale || !public {
+		h.functionAudit(c, fn, nil, "CLOUD_RESOURCE_ACTION", verb)
+	}
 	httpx.OK(w, h.functionLive(ctx, c, fn))
 }
 
@@ -1226,7 +1424,11 @@ func (h *Handler) functionRollback(w http.ResponseWriter, r *http.Request) {
 	var given map[string]json.RawMessage
 	// Not ignored: a registryAuth that cannot be read must not pass for null.
 	if err := errors.Join(json.Unmarshal(body, &given), json.Unmarshal(body, &req)); err != nil {
-		h.fail(w, errBadFunctionBody)
+		h.fail(w, badFunctionBody(body, err))
+		return
+	}
+	if err := checkKeys(body, given, rollbackKeys); err != nil {
+		h.fail(w, err)
 		return
 	}
 	var dep functionDeployment
@@ -1379,6 +1581,13 @@ func (h *Handler) functionAction(w http.ResponseWriter, r *http.Request) {
 		h.functionFail(w, err)
 		return
 	}
+	// A suspended function is served on no address: its mark goes with the suspend and comes back with the resume. One
+	// that cannot be written now is the deploy sync's.
+	if fn.Exposure == function.ExposurePublic {
+		if err := h.markFunction(ctx, c.fs, fn); err != nil {
+			slog.Warn("function: public mark after "+req.Action, "function", fn.ID, "err", err)
+		}
+	}
 	h.functionAudit(c, fn, row, "CLOUD_RESOURCE_ACTION", strings.ToUpper(req.Action))
 	httpx.OK(w, h.functionLive(ctx, c, fn))
 }
@@ -1444,6 +1653,9 @@ func (h *Handler) functionAudit(c *fnCaller, fn *functionDoc, row *cloud.CloudRe
 	}
 	if len(fn.SecretNames) > 0 {
 		ev.ResourceMetadata["secretNames"] = fn.SecretNames
+	}
+	if fn.Exposure == function.ExposurePublic { // the choice, never the token nor its hash
+		ev.ResourceMetadata["exposure"], ev.ResourceMetadata["auth"] = fn.Exposure, cmp.Or(fn.Auth, function.AuthToken)
 	}
 	h.audit.LogAsync(ev)
 }
