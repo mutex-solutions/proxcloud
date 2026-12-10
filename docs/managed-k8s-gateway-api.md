@@ -99,7 +99,8 @@ shell Job or runtime schema URL is introduced. The Gateway API carriers and CRS
 have `Prune=false`, so disabling the controller cannot remove shared CRDs/routes.
 The [carrier sync fix](https://github.com/mutex-solutions/proxcloud/issues/824)
 is separate from the initial Gateway Fabric support in chart `0.1.10`: it is in
-chart `0.1.21`, not in the published `0.1.20`. Only the carrier Secrets opt into server-side
+chart `0.1.21` (published 2026-12-10, not pinned by the platform BOM yet), not in `0.1.20`, which the BOM pins.
+Only the carrier Secrets opt into server-side
 apply: the HTTPRoute schema alone is larger than Kubernetes' 256 KiB annotation
 limit, so client-side apply cannot record it in `last-applied-configuration`.
 The carrier uses base64 `data` rather than `stringData` for stable field ownership;
