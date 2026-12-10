@@ -1067,7 +1067,9 @@ so `main` could not be tagged until the next release commit dropped `-dev`: the 
 `v0.14.0` sets the release to `0.14.0` (checked on 2026-12-04 on that commit: `--release` prints
 `all pins match`, on the BOM and on the thirty-one previous BOMs). The pull request after that tag
 set the BOM on `main` to `0.15.0-dev` and added `deploy/platform/previous/0.14.0.yaml`, so `main`
-cannot be tagged until the next release commit drops `-dev`. The release branch `release/v0.14`, cut at
+could not be tagged until the next release commit dropped `-dev`. `release/v0.15` was cut from `main` at `7fe8bebd`
+with that BOM, and the pull request after the cut set the BOM on `main` to `0.16.0-dev`, so `main` cannot be tagged
+until the next release commit drops `-dev`. The release branch `release/v0.14`, cut at
 the tag `v0.14.0`, was set to `0.14.1-dev` with the same kept BOM (#702), so it could not be tagged
 either: the commit of the candidate `v0.14.1-rc.1` sets its release to `0.14.1-rc.1` (checked on
 2026-12-05 on that commit: `--release` prints `all pins match`, on the BOM and on the thirty-two
