@@ -306,6 +306,7 @@ func (h *Handler) cloudGet(w http.ResponseWriter, r *http.Request) {
 	}
 	// Best-effort live refresh — never fail the read if the cloud is unreachable.
 	if es, eerr := h.esSvc.Get(r.Context(), cr.ServiceID); eerr == nil && es != nil {
+		reconciled := false // a list's read-through ran for the row: it is read again below
 		switch {
 		case es.IsProxmox() && cr.Type == cloud.TypeServer:
 			if ps, perr := h.pveFor(es); perr == nil {
@@ -319,8 +320,16 @@ func (h *Handler) cloudGet(w http.ResponseWriter, r *http.Request) {
 			// The list's read-through: without it the row is as old as the last services sync, and a node group
 			// change shows up to 15 minutes late.
 			h.refreshKamajiClusters(r.Context(), proj)
+			reconciled = true
+		case es.IsDbaas() && cr.Type == cloud.TypeDatabaseCluster:
+			// The list's read-through, for the row's own service: without it a new database reads PENDING until the
+			// next list or services sync (up to 15 minutes).
+			h.refreshDbaasService(r.Context(), proj, es)
+			reconciled = true
+		}
+		if reconciled {
 			if fresh, ferr := h.cloud.FindByID(r.Context(), cr.ID); ferr == nil {
-				// No row: the refresh found the cluster gone and archived it. A failed re-read keeps the cached row.
+				// No row: the refresh found the resource gone and archived it. A failed re-read keeps the cached row.
 				if fresh == nil {
 					h.fail(w, httpx.NotFound("Resource not found"))
 					return

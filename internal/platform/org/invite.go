@@ -266,6 +266,7 @@ func (h *Handler) listInvites(w http.ResponseWriter, r *http.Request) {
 		out = append(out, map[string]any{"id": inv.ID, "email": inv.Email, "role": inv.Role, "projectIds": inv.ProjectIDs,
 			"invitedBy": inv.InvitedBy, "expiresAt": inv.ExpiresAt, "mailConfigured": mail, "inviteUrl": h.inviteURL(inv)})
 	}
+	w.Header().Set("Cache-Control", "no-store") // each inviteUrl is a bearer link
 	httpx.List(w, out)
 }
 

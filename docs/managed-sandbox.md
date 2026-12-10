@@ -804,10 +804,9 @@ Where a node's runtime comes from: on a site the installer set up, `sandbox.runt
 follows the release, so `make upgrade` to a release with the mode rolls it); on a managed platform, `images.runtime`
 of the sandbox chart, which node-setup copies to every sandbox node. Sandbox chart 0.2.3 and older pin the build of
 `d26edd2e` (2026-11-22), which lacks the mode and has the "unknown arguments" answer; 0.2.4 pins the build of
-`e039f984`, which has it. 0.2.4 is published (the tag `proxcloud-sandbox-v0.2.4` on `main`, 2026-12-10); no platform
-BOM pins it yet, and a BOM pull request after the forward merge of `release/v0.14` does. A platform gets the mode on
-its nodes from the apply of a BOM that pins 0.2.4: node-setup
-rolls one node at a time, and the kill starts with the sandboxes that run their first command after their node has
+`e039f984`, which has it. 0.2.4 is published (the tag `proxcloud-sandbox-v0.2.4` on `main`, 2026-12-10) and pinned
+by the platform BOM of `main` (`upgradeFrom` 0.1.0, 0.2.1, 0.2.2 and 0.2.3). A platform gets the mode on its nodes
+from the apply of a BOM that pins 0.2.4: node-setup rolls one node at a time, and the kill starts with the sandboxes that run their first command after their node has
 the new runtime. Back to 0.2.3 is the rollback above (a 503 once per sandbox that had the mode), never to a runtime
 from before 2026-11-08.
 
@@ -1404,8 +1403,9 @@ would change on the sites where it works.
 Under sandbox chart 0.2.2 and older a platform with placement `shared` has no such Role: the cluster refuses the list
 (`403`), the job logs `sandbox image adoption: read prepull pods` at every run and no template moves, whatever
 `imageAdoption` says. That is every `shared` platform up to v0.14.2. The chart reaches a platform with the BOM that
-pins it; from the apply that installs 0.2.3 a provider with `imageAdoption` `on` moves its templates at the job's next
-run, within five minutes, with nothing for the operator to do.
+pins it; from the apply that installs 0.2.3, with the scheduler on and `imageAdoption` `on`, the job can read the
+prepull pods. It checks every five minutes and adopts a new image only after the prepull pods on every Ready node have
+pulled it; the interval is not a deadline.
 
 ### 6.4 Network
 

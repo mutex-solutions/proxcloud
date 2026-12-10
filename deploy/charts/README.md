@@ -94,7 +94,7 @@ Five charts live here:
   shared mode. Bare defaults do not render (`proxy.address`, `proxy.domain`); `examples/values-{shared,separate}.yaml`
   do. `internal/cloud/sandbox/chart_test.go` pins both renders and keeps what it shares with `deploy/sandbox-cluster`
   equal; `test/policy` runs its policies through the API server's CEL. The platform BOM pinned 0.1.0 up to 0.12.0,
-  0.2.1 in 0.13.0-rc.1, and pins 0.2.2 from 0.13.0.
+  0.2.1 in 0.13.0-rc.1, 0.2.2 from 0.13.0 to 0.14.2 and 0.2.3 in 0.14.3; the BOM of `main` pins 0.2.4.
 
   0.2.0 adds what serverless functions need on that cluster, behind `functions.enabled` (default `false`):
   ClusterRole `proxcloud-function-namespace` (Deployments, their scale, Secrets write-only, pod lists, logs, the
@@ -132,7 +132,11 @@ Five charts live here:
   job `sandboxTemplateAdopt` and no template followed a new image. Two documents more in mode shared and no document
   changed, so the move from 0.2.2 restarts nothing; the render of mode separate, whose cluster-wide rules hold the pod
   read, is that of 0.2.2 (`TestSandboxChartPrepullRead`, `TestAdoptionOnASharedCluster`). Published
-  (`proxcloud-sandbox-v0.2.3`, tagged on `release/v0.14`); the platform BOM of `main` still pins 0.2.2.
+  (`proxcloud-sandbox-v0.2.3`, tagged on `release/v0.14`) and pinned by the platform BOM of 0.14.3, with
+  `upgradeFrom: ["0.1.0", "0.2.1", "0.2.2"]`: from 0.2.2, the pin of every release from 0.13.0 to 0.14.2, the move adds
+  those two objects in mode shared and changes nothing in mode separate
+  (the two charts as published, `TestSandboxChartMoveFromTheReleaseAddsOnlyThePrepullRead` on `release/v0.14`); from 0.1.0 and 0.2.1 it
+  also replaces sandbox-proxy, as the move to 0.2.2 did.
 
   0.2.4 changes the runtime image and nothing else: the build of `main` `e039f984`, by digest
   (`dev-e039f98@sha256:dc04231a…`), the first chart pin whose `sandbox-init` kills a command at its exec timeout (#674;
@@ -144,8 +148,11 @@ Five charts live here:
   they end, and back to 0.2.3 each sandbox that had the mode answers its next command `503` once
   ([managed-sandbox.md §3.1](../../docs/managed-sandbox.md#31-the-native-api)). Published on 2026-12-10 from the tag
   `proxcloud-sandbox-v0.2.4` on `main` (`0b7d1b2c`, the `helm` run 48527572734; digest
-  `sha256:66e36fa6968c77a0be743b3b09a9674f3656417581434f2066945ee819d71f4b`). No platform BOM pins it yet: a BOM pull
-  request after the forward merge of `release/v0.14` pins it with that digest and `upgradeFrom`.
+  `sha256:66e36fa6968c77a0be743b3b09a9674f3656417581434f2066945ee819d71f4b`), and pinned by the platform BOM of `main`
+  with that digest and `upgradeFrom: ["0.1.0", "0.2.1", "0.2.2", "0.2.3"]`: from 0.2.3 the move changes node-setup's
+  runtime image alone, from 0.2.2 it also adds the prepull Role and RoleBinding of 0.2.3
+  (`TestSandboxChartMoveFrom022And023ChangesOnlyTheRuntime`); from 0.1.0 and 0.2.1 it also replaces sandbox-proxy as
+  0.2.2 did.
 
   0.1.18 of `proxmox-kamaji-cluster` reads three optional keys of a node group: `pool` (its Proxmox pool instead of
   `proxmox.pool`), `addresses` (its own ranges: an `InClusterIPPool` `<release>-<group>` with the network's prefix and
@@ -172,9 +179,9 @@ Five charts live here:
   schema is larger than the 256 KiB a client-side apply can record in its annotation, so a tenant cluster with the
   controller on stayed OutOfSync. The decoded schema bytes are unchanged; a cluster without Gateway Fabric renders
   what 0.1.20 gave. Published on 2026-12-10 from the tag `proxmox-kamaji-cluster-v0.1.21` on `main` (`58ec323d`, the
-  `helm` run 48527573136; digest `sha256:0ff5d7e9efc2b84b5949d84397d2f8f75d5724ba561279532e3b7c77d550ebac`). Not pinned
-  by the platform BOM yet: the same BOM pull request after the forward merge of `release/v0.14` pins it for new tenant
-  clusters.
+  `helm` run 48527573136; digest `sha256:0ff5d7e9efc2b84b5949d84397d2f8f75d5724ba561279532e3b7c77d550ebac`), and
+  pinned by the platform BOM of `main` for new tenant clusters and a new `pc-sandbox` (`tenantCharts.kubernetes`, a
+  record-only row of the upgrade plan: an existing cluster, `pc-sandbox` included, keeps the chart it was built with).
 
 ## Publishing
 
@@ -190,7 +197,7 @@ own cadence). All five go to `oci://ghcr.io/mutex-solutions/charts`.
 | `proxcloud-platform` | `proxcloud-platform-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
 | `proxcloud-sandbox` | `proxcloud-sandbox-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
 
-The app chart/BOM selects the stable release `v0.14.2` (after the first stable
+The app chart/BOM selects the stable release `v0.14.3` (after the first stable
 `v0.4.0`); its tag publishes the app chart and images. Local
 rendering and a source pin are not proof that pull URLs exist. Use the
 source-build path until the required release images and chart are verified
@@ -199,17 +206,16 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
 the matching tag. The current source versions are database `0.5.2`, Kubernetes `0.1.21`, platform
-`0.1.4` and sandbox `0.2.4`. Kubernetes `0.1.21` and sandbox `0.2.4` are published (2026-12-10) and not pinned by the
-platform BOM yet (a BOM pull request after the forward merge of `release/v0.14`); database, platform,
-Kubernetes `0.1.20` and sandbox `0.2.2` are published and pinned by the platform BOM (sandbox: see above;
+`0.1.4` and sandbox `0.2.4`. All four are published and pinned by the platform BOM of `main` (sandbox: see above;
 database `0.5.2`: no disruption budget for a PostgreSQL of one instance;
-Kubernetes `0.1.20` for new tenant clusters and `pc-sandbox`: where Cilium's operator and MetalLB's controller may
-run, on top of the load balancer controller's watch of `0.1.19`, and `0.1.19` for the platform cluster, on top of
+Kubernetes `0.1.21` for new tenant clusters and `pc-sandbox`: the Gateway API schema carriers synced with
+server-side apply, on top of where Cilium's operator and MetalLB's controller may run of `0.1.20` and the load
+balancer controller's watch of `0.1.19`, and `0.1.19` for the platform cluster, on top of
 the node deletion timeout of `0.1.16`, the version and the delete-first rollout per node of a node group of
 `0.1.15`, and the node groups' MachineHealthCheck, the VLAN tag and the control plane count of the platform
 cluster of `0.1.14`; platform `0.1.4`: `delete` on MachineDeployments for the provider's service account (a removed
 node group), on top of `delete` on Machines and read access to MachineHealthChecks of `0.1.3`);
-they are independent of the app's `0.14.2`. A published version is never replaced: a
+they are independent of the app's `0.14.3`. A published version is never replaced: a
 tag whose version is published with the same content is skipped, one whose version is
 published with other content fails its job. These are release operations, not commands
 to run during normal setup.

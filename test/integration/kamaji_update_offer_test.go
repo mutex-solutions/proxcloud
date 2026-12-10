@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -30,12 +31,15 @@ import (
 )
 
 // offerKube is a management cluster that holds the Applications of project p1's clusters and nothing else, and
-// counts who is applied.
+// counts who is applied. The tests of the refresh's grace build on it too (createKube).
 type offerKube struct {
 	kamaji.K8sAPI
 	mu      sync.Mutex
 	apps    map[string]map[string]any
 	applied []string
+	// onList runs once, when the next list has taken its answer and before it gives it: what happens while a refresh
+	// is under way.
+	onList func()
 }
 
 func (k *offerKube) GetApplication(_ context.Context, _, name string) (map[string]any, error) {
@@ -45,7 +49,6 @@ func (k *offerKube) GetApplication(_ context.Context, _, name string) (map[strin
 }
 func (k *offerKube) ListApplications(context.Context, string, string) ([]map[string]any, error) {
 	k.mu.Lock()
-	defer k.mu.Unlock()
 	var out []map[string]any
 	for _, name := range slices.Sorted(func(yield func(string) bool) {
 		for n := range k.apps {
@@ -55,6 +58,12 @@ func (k *offerKube) ListApplications(context.Context, string, string) ([]map[str
 		}
 	}) {
 		out = append(out, k.apps[name])
+	}
+	then := k.onList
+	k.onList = nil
+	k.mu.Unlock()
+	if then != nil {
+		then()
 	}
 	return out, nil
 }
@@ -302,7 +311,11 @@ func TestClusterUpdateOfferedForTheControllerImage(t *testing.T) {
 	}
 
 	// 4. A cluster gone from the management cluster: the read's refresh archives its row, and the read answers 404
-	// like a read of any missing resource. It used to answer 200 with the row it had just archived.
+	// like a read of any missing resource. It used to answer 200 with the row it had just archived. The row is the
+	// first list's, seconds old, and the refresh keeps a row that young (VanishGrace): it gets an old creation date.
+	if _, err := db.C("cloudResource").SetByID(context.Background(), rows["pc-c-plain"].id, pgdoc.M{"createdAt": time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}, nil); err != nil {
+		t.Fatal(err)
+	}
 	kube.mu.Lock()
 	delete(kube.apps, "pc-c-plain")
 	kube.mu.Unlock()

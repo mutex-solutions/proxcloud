@@ -828,6 +828,14 @@ func TestSyncProviderList(t *testing.T) {
 	}
 }
 
+// The figure is in the API reference, the guides and a tool description (what the grace does to the rows:
+// TestDatabaseRowGraceIsTwoMinutes, test/integration).
+func TestSyncProviderVanishGrace(t *testing.T) {
+	if (&DatabaseSyncProvider{}).VanishGrace() != 2*time.Minute {
+		t.Fatal("the DATABASE_CLUSTER reconcile must have the two-minute vanish grace")
+	}
+}
+
 // The drill of 0.10.1-rc.2: a database was created while the one database node had no CPU left, and stood at
 // PROGRESSING without a word for twelve minutes. The row now carries the scheduler's reason while a pod of the
 // database cannot be placed: of this database only, and not once it is ready.

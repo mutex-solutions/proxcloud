@@ -419,13 +419,20 @@ func (r *Repo) findAll(ctx context.Context, filter pgdoc.M) ([]CloudResource, er
 // DeleteAndArchive hard-deletes the resource from `cloudResource` then archives it into
 // `cloudResourceHistory`. The archive is idempotent per
 // cloudResourceId. `now` is the archive (deletedAt) timestamp — pass time.Now().UTC().
+// Both commit together: a sync that finds the row gone also finds the history its recreate guard
+// (WasUserDeletedAfter) reads, so a list taken before a delete cannot write the row back.
 func (r *Repo) DeleteAndArchive(ctx context.Context, res *CloudResource, now time.Time) error {
-	if res.ID != "" {
-		if _, err := r.resources.DeleteByID(ctx, res.ID); err != nil {
-			return err
-		}
+	if err := r.ensure(ctx); err != nil {
+		return err
 	}
-	return r.archive(ctx, res, now)
+	return r.db.WithTx(ctx, func(tc context.Context) error {
+		if res.ID != "" {
+			if _, err := r.resources.DeleteByID(tc, res.ID); err != nil {
+				return err
+			}
+		}
+		return r.archive(tc, res, now)
+	})
 }
 
 // archive writes a one-time history copy:

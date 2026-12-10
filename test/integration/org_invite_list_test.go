@@ -6,12 +6,14 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 type listedInvite struct {
@@ -69,6 +71,16 @@ func TestOrganizationInvitationsListAndRevoke(t *testing.T) {
 		}
 		if other := f.orgInvites("owner2", o2); len(other) != 1 || other["lee@example.invalid"].ID == "" {
 			t.Fatalf("invites of other: %+v", other)
+		}
+	})
+
+	t.Run("the list is not stored by a cache", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, list, nil)
+		req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: "owner"}))
+		w := httptest.NewRecorder()
+		f.router.ServeHTTP(w, req)
+		if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("list: %d Cache-Control %q", w.Code, w.Header().Get("Cache-Control"))
 		}
 	})
 
