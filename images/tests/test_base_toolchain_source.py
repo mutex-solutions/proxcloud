@@ -64,9 +64,10 @@ class BaseToolchainTests(unittest.TestCase):
         self.assertIn("\nnpm ci --prefix /opt/mcp/npm/lib --install-strategy=shallow --omit=dev ", self.mcp)
         self.assertNotIn("npm install --prefix", self.mcp)
         # The build's own check of the overrides names the same versions.
-        self.assertIn('const want = { "@modelcontextprotocol/sdk": "%s", "basic-ftp": "%s" };'
-                      % (manifest["overrides"]["@modelcontextprotocol/sdk"], manifest["overrides"]["basic-ftp"]),
-                      self.mcp)
+        self.assertIn("const want = { %s };" % ", ".join(
+            '"%s": "%s"' % item for item in manifest["overrides"].items()), self.mcp)
+        self.assertIn("-path '*/node_modules/unzipper/package.json'", self.mcp)
+        self.assertEqual(manifest["overrides"]["unzipper"], "0.12.5")
 
 
 if __name__ == "__main__":

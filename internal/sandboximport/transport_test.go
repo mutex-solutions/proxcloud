@@ -70,7 +70,11 @@ func TestStreamingPushRejectsMaliciousNested202UploadLocation(t *testing.T) {
 		c.URL = &u
 		c.URL.Scheme = "http"
 		c.URL.Host = strings.TrimPrefix(server.URL, "http://")
-		return http.DefaultTransport.RoundTrip(c)
+		resp, err := http.DefaultTransport.RoundTrip(c)
+		if resp != nil {
+			resp.Request = r // as a real transport answers: the client derives the scheme and Locations from the guarded request
+		}
+		return resp, err
 	})
 	g := GuardTransport{Repositories: map[string]bool{"registry.example.test/migration/app": true}, Base: base}
 	ref, _ := name.NewTag("registry.example.test/migration/app:test")

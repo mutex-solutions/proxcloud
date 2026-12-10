@@ -1486,8 +1486,9 @@ func (h *Handler) emitPVEConsole(w http.ResponseWriter, r *http.Request, u *user
 var errPVENetworkDelete = fmt.Errorf("pve network delete needs the sdn lock")
 
 // pveCreateVolume adds a data disk to a server, or with no serverId a standalone volume (on a holder VM, see
-// pve/holder.go). Body: {serverId?, availabilityZone?, sizeGiB, type?} — serverId is the SERVER cache id or vmid;
-// availabilityZone the node for a standalone volume; type a storage-profile slug.
+// pve/holder.go). Body: {sizeGiB, serverId?, name?, type?, availabilityZone?} — serverId is the SERVER cache id or
+// vmid; availabilityZone the node for a standalone volume; type a storage-profile slug. The last four are strings: a
+// value of another JSON type is refused, not read as not sent (stringOf).
 func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, es *externalservice.ExternalService, data map[string]any) {
 	ctx := r.Context()
 	sizeGiB := intAny(data["sizeGiB"])
@@ -1498,14 +1499,24 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 		h.fail(w, httpx.BadRequest("sizeGiB is required: a whole number of at least 1"))
 		return
 	}
+	serverRef, serr := serverIDOf(data)
+	if serr != nil {
+		h.fail(w, serr)
+		return
+	}
 	name, nerr := pveVolumeName(data)
 	if nerr != nil {
 		h.fail(w, nerr)
 		return
 	}
-	serverRef, serr := serverIDOf(data)
-	if serr != nil {
-		h.fail(w, serr)
+	slug, terr := stringOf(data, "type")
+	if terr != nil {
+		h.fail(w, terr)
+		return
+	}
+	zone, zerr := stringOf(data, "availabilityZone")
+	if zerr != nil {
+		h.fail(w, zerr)
 		return
 	}
 	// Accept the cache id or the vmid.
@@ -1518,7 +1529,6 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 		return
 	}
 	profiles := es.PVEStorageProfiles()
-	slug := strAny(data["type"])
 	if slug == "" {
 		slug = es.PVEDefaultStorageProfile()
 	}
@@ -1532,7 +1542,7 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 		return
 	}
 	if serverRef == "" {
-		node, storage, err := ps.PlaceVolume(ctx, profile.StorageFor, strAny(data["availabilityZone"]), int64(sizeGiB)<<30, es.PVEStorageHeadroomPct())
+		node, storage, err := ps.PlaceVolume(ctx, profile.StorageFor, zone, int64(sizeGiB)<<30, es.PVEStorageHeadroomPct())
 		volID := ""
 		if err == nil {
 			volID, err = ps.CreateDetachedVolume(ctx, proj.ID, node, storage, sizeGiB, es.PVEStorageHeadroomPct())
@@ -1606,9 +1616,14 @@ func detachedVolumeName(volID string) string {
 	return strings.TrimSuffix(name, path.Ext(name))
 }
 
-// pveVolumeName reads the name a tenant gives a new volume; "" leaves the derived one (server name and slot).
+// pveVolumeName reads the name a tenant gives a new volume; "" leaves the derived one (server name and slot). A name
+// that is not a string is refused (stringOf).
 func pveVolumeName(data map[string]any) (string, *httpx.HTTPError) {
-	return displayName(data["name"], "volume")
+	name, err := stringOf(data, "name")
+	if err != nil {
+		return "", err
+	}
+	return displayName(name, "volume")
 }
 
 // displayName reads a name a tenant gives a resource for people (a volume, a database, a cluster): trimmed, at most 64
@@ -1621,16 +1636,21 @@ func displayName(v any, what string) (string, *httpx.HTTPError) {
 	return name, nil
 }
 
-// serverIDOf reads the server a request names: "" when it has no serverId. A value that is not a string is refused,
-// null too: read as "no server", the request would go on with another target than the one written.
+// serverIDOf reads the server a request names: "" when it has no serverId.
 func serverIDOf(data map[string]any) (string, *httpx.HTTPError) {
-	v, sent := data["serverId"]
+	return stringOf(data, "serverId")
+}
+
+// stringOf reads a field of a request that holds a string: "" when it is not sent. A value that is not a string is
+// refused, null too: read as not sent, the request would go on with another target or a default nobody asked for.
+func stringOf(data map[string]any, field string) (string, *httpx.HTTPError) {
+	v, sent := data[field]
 	if !sent {
 		return "", nil
 	}
 	s, ok := v.(string)
 	if !ok {
-		return "", httpx.BadRequest("serverId must be a string")
+		return "", httpx.BadRequest(field + " must be a string")
 	}
 	return s, nil
 }

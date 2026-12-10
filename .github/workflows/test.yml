@@ -84,10 +84,15 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
+      # The cache key hashes both modules' go.sum: the job also builds test/policy (its own module, k8s.io/apiserver),
+      # and a key of its own keeps this job's module and build cache from being the one another Go job saved first.
       - uses: actions/setup-go@v7
         with:
           go-version: '1.27.4'
           cache: true
+          cache-dependency-path: |
+            go.sum
+            test/policy/go.sum
       # The Helm the chart goldens are made with (goldenHelm in internal/cloud/kamaji/chart_golden_test.go).
       - uses: azure/setup-helm@v5
         with:
@@ -127,47 +132,65 @@ jobs:
         run: go test -json -tags=integration -timeout 17m ./test/integration/... ./cmd/api/... 2>&1 | python3 .github/scripts/go_test_report.py
 
   # The nine real-guest load balancer tests (build tag `guest`): privileged systemd guests, one test at a time, in
-  # three shards on three runners. The -run / -skip patterns partition the names that start with TestLB by
-  # construction (a name with UDPStopStart; a name with UDP; every other one), so a new guest test always lands in
-  # exactly one shard; the plain TestLBCertificateRoutes runs in `other` too, and in go-test. `expect` is the shard's
-  # list: the shard fails unless every test on it passed with no subtest skipped, so a pattern that matches nothing,
-  # or a UDP test that skips (inside its per-distribution subtests), cannot turn it green.
+  # five shards on five runners. The -run / -skip patterns partition the names that start with TestLB by
+  # construction: a name with UDPStopStart (udp-stop-start); TestLBApplianceUDP itself (udp-a); every other name
+  # with UDP (udp-b); TestLBApplianceServesWhatIsRecorded itself (other-a); every other name (other-b). The two
+  # single-test shards are anchored at both ends and the shard of the rest skips them by the same anchored name, so
+  # a new guest test always lands in exactly one shard (udp-b or other-b); the plain TestLBCertificateRoutes runs in
+  # other-b too, and in go-test. `expect` is the shard's list: the shard fails unless every test on it passed with
+  # no subtest skipped, so a pattern that matches nothing, or a UDP test that skips (inside its per-distribution
+  # subtests), cannot turn it green.
   # .github/scripts/tests/test_go_test_split.py (job installer) fails when a guest file holds a test, fuzz test or
   # example whose name does not start with TestLB, when a guest test matches no shard or two, and when a list is not
   # exactly the guest tests its shard runs. TestLBApplianceUDPStopStart loops 120 stops and starts of the UDP
   # service in each of two guests (about 10 minutes): that count is the evidence of the fix of #477 and is not
   # lowered to fit the budget; a shard that cannot finish in 20 minutes is split.
-  # The nightly run (schedule or workflow_dispatch) runs every test of each shard 20 times in one go test
-  # (-count=20): about 3.5 to 4 hours for the longest shard today, so its limits are 320 minutes for the tests and 330
-  # for the job, under the 6 hours GitHub allows a job. A nightly shard that no longer fits fails, and is split like a
-  # daytime one.
+  # The nightly run (schedule or workflow_dispatch) runs each shard on four runners (`rep` 1 to 4), each running
+  # every test of the shard 5 times in one go test (-count=5): 20 runs of every guest test, as one go test of
+  # -count=20 did in about 3 to 4 hours for the longest shard. A replica takes about a quarter of that (the longest,
+  # udp-stop-start, about 45 minutes), so its limits are 90 minutes for the tests and 100 for the job. At most 10
+  # replicas run at once, so a night leaves half of the organisation's 20 concurrent jobs to pull requests. Each
+  # replica is a job of the matrix: test-gate (needs.go-guest) is green only when all of them are, so a tag's
+  # nightly evidence (release_policy.py nightly: the run green on its first attempt) still means 20 passes of every
+  # guest test. A nightly replica that no longer fits fails, and its shard is split like a daytime one.
   go-guest:
-    name: go-guest (${{ matrix.shard }})
+    name: go-guest (${{ matrix.shard }}${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && format(' {0}/4', matrix.rep) || '' }})
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go_guest == 'true') }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 330 || 20 }}
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 100 || 20 }}
     strategy:
       fail-fast: false
+      max-parallel: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 10 || 20 }}
       matrix:
+        shard: [udp-stop-start, udp-a, udp-b, other-a, other-b]
+        rep: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '[1, 2, 3, 4]' || '[1]') }}
         include:
           - shard: udp-stop-start
             run: '^TestLB.*UDPStopStart'
             skip: ''
             expect: TestLBApplianceUDPStopStart
-          - shard: udp
+          - shard: udp-a
+            run: '^TestLBApplianceUDP$'
+            skip: ''
+            expect: TestLBApplianceUDP
+          - shard: udp-b
             run: '^TestLB.*UDP'
-            skip: 'UDPStopStart'
-            expect: TestLBApplianceUDP TestLBApplianceUDPChanges TestLBApplianceUDPClientBeforeListener
-          - shard: other
+            skip: 'UDPStopStart|^TestLBApplianceUDP$'
+            expect: TestLBApplianceUDPChanges TestLBApplianceUDPClientBeforeListener
+          - shard: other-a
+            run: '^TestLBApplianceServesWhatIsRecorded$'
+            skip: ''
+            expect: TestLBApplianceServesWhatIsRecorded
+          - shard: other-b
             run: '^TestLB'
-            skip: 'UDP'
-            expect: TestLBApplianceServesWhatIsRecorded TestLBApplianceTLS TestLBFirstApplianceServesAlone TestLBPairConfigsPassTheirChecks TestLBSingleApplianceInstalls
+            skip: 'UDP|^TestLBApplianceServesWhatIsRecorded$'
+            expect: TestLBApplianceTLS TestLBFirstApplianceServesAlone TestLBPairConfigsPassTheirChecks TestLBSingleApplianceInstalls
     # The UDP tests fail instead of skipping when the guest has no IPVS.
     env:
       LB_UDP_REQUIRE_IPVS: "1"
-      COUNT: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 20 || 1 }}
-      GO_TIMEOUT: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '320m' || '17m' }}
+      COUNT: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 5 || 1 }}
+      GO_TIMEOUT: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '90m' || '17m' }}
     defaults:
       run:
         shell: bash
@@ -190,7 +213,7 @@ jobs:
       # Nothing is pushed: the images are loaded into this runner's Docker and the layers are kept in the Actions
       # cache. REFRESH is the ISO week and part of the package layer's cache key, so the first run of a week
       # installs the distribution's current packages again and a later run takes the layer from the cache.
-      # Only a push to main writes the cache, and of its three shards only `other`: every run reads that one entry,
+      # Only a push to main writes the cache, and of its shards only `other-b`: every run reads that one entry,
       # which keeps it in use, and a pull request adds nothing of its own to the repository's 10 GB, of which GitHub
       # evicts the least recently used first. A run that finds no layer (the cache evicted, the first days of a week
       # before main moved, a pull request that changes the Dockerfiles) installs from the mirror, about 70 seconds for
@@ -215,7 +238,7 @@ jobs:
           push: false
           provenance: false
           cache-from: type=gha,scope=lb-test-debian-trixie
-          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 'other' && 'type=gha,mode=max,scope=lb-test-debian-trixie' || '' }}
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 'other-b' && 'type=gha,mode=max,scope=lb-test-debian-trixie' || '' }}
       - name: Appliance test image (Ubuntu 26.04)
         id: lb-image-ubuntu
         uses: docker/build-push-action@v7
@@ -231,7 +254,7 @@ jobs:
           push: false
           provenance: false
           cache-from: type=gha,scope=lb-test-ubuntu-26.04
-          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 'other' && 'type=gha,mode=max,scope=lb-test-ubuntu-26.04' || '' }}
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 'other-b' && 'type=gha,mode=max,scope=lb-test-ubuntu-26.04' || '' }}
       - name: Install test image (Debian 13)
         id: lb-install-image-debian
         uses: docker/build-push-action@v7
@@ -248,7 +271,7 @@ jobs:
           push: false
           provenance: false
           cache-from: type=gha,scope=lb-test-install-debian-trixie
-          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 'other' && 'type=gha,mode=max,scope=lb-test-install-debian-trixie' || '' }}
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 'other-b' && 'type=gha,mode=max,scope=lb-test-install-debian-trixie' || '' }}
       - name: Install test image (Ubuntu 26.04)
         id: lb-install-image-ubuntu
         uses: docker/build-push-action@v7
@@ -265,7 +288,7 @@ jobs:
           push: false
           provenance: false
           cache-from: type=gha,scope=lb-test-install-ubuntu-26.04
-          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 'other' && 'type=gha,mode=max,scope=lb-test-install-ubuntu-26.04' || '' }}
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 'other-b' && 'type=gha,mode=max,scope=lb-test-install-ubuntu-26.04' || '' }}
       - name: Appliance test images not built
         if: ${{ failure() && (steps.lb-image-debian.outcome == 'failure' || steps.lb-image-ubuntu.outcome == 'failure' || steps.lb-install-image-debian.outcome == 'failure' || steps.lb-install-image-ubuntu.outcome == 'failure') }}
         run: echo "::error title=Appliance test images not built::The guest images of the load balancer tests did not build, and no integration test has run. A build log that says 'mirror' means the distribution's package mirror did not answer in three tries, which is the mirror and not a test. Run the job again."

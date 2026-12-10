@@ -90,14 +90,16 @@ functions:
   wakeTokenVersion: ""
 
 # -- By digest. runtime: envd, sandbox-init and sandbox-netguard (deploy/sandbox-runtime.Dockerfile), the CI build of
-# main d26edd2e, the first whose sandbox-netguard reads a node's CiliumNodeConfig (shared mode needs it: an older one
-# never lets node-setup become Ready there); proxy: cmd/sandbox-proxy, the CI build of main 72b8c7a8, the first build
+# main e039f984, whose sandbox-init kills a command at its exec timeout (#674; 0.2.4: the build of d26edd2e that 0.2.3
+# and older pin lacks it) and whose scan before push found no blocking HIGH or CRITICAL; its sandbox-netguard reads a
+# node's CiliumNodeConfig, as that of d26edd2e did (shared mode needs it: an older one never lets node-setup become
+# Ready there); proxy: cmd/sandbox-proxy, the CI build of main 72b8c7a8, the first build
 # that holds a request while a function's only instance restarts (0.2.2; the build of 6948c22a that 0.2.1 pins answers
 # 502 then). It holds the drain of 0.2.1 (DRAIN_TIMEOUT) and the function mode of 0.2.0 (FUNCTION_DOMAIN; without it
 # the binary serves sandboxes as before). busybox as deploy/sandbox-cluster/registry.yaml, pause as the installer's
 # versions.yml.
 images:
-  runtime: ghcr.io/mutex-solutions/proxcloud-sandbox-runtime:dev-d26edd2@sha256:cd4173bec686383ac25147f0851f7c1633b1ee8a2e68a3e061eea23f5d6873fb
+  runtime: ghcr.io/mutex-solutions/proxcloud-sandbox-runtime:dev-e039f98@sha256:dc04231a62021431cb36b2ab1ce86dfa4c85a199798ae90da1ab656b631bd82d
   proxy: ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:dev-72b8c7a@sha256:b4aef8a69b88394cb863746ddd0d92098694e347b6ae14831bacb97793549488
   busybox: docker.io/library/busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
   pause: registry.k8s.io/pause:3.10@sha256:ee6521f290b2168b6e0935a181d4cff9be1ac3f505666ef0e3c98fae8199917a

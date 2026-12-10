@@ -2,7 +2,7 @@
 
 This reference covers the project routes behind **Platform → Functions**, under the configured ProxCloud API prefix (normally `/api/v1`). The [Functions guide](/docs/guides/functions) describes the controls.
 
-Functions are offered only where the operator has enabled them. A function runs a container image that you name, behind an internal HTTPS URL. Builds from source, hostnames of your own and GPUs are not offered: a request that names one is refused with **400**, not ignored. So is `exposure: "public"` or `publicRateLimit` where the operator offers no public endpoint to the project; where one is offered, this release serves the function on no public address yet. A request with any other field these routes do not take, such as `hostname` or `repository`, is refused too. Field names are matched in their exact letter case: `Port` or `Image` is refused.
+Functions are offered only where the operator has enabled them. A function runs a container image that you name, behind an internal HTTPS URL. Builds from source, hostnames of your own and GPUs are not offered: a request that names one is refused with **400**, not ignored. Public endpoints are not offered yet, so `exposure: "public"` or `publicRateLimit` is refused with **400** as well. A request with any other field these routes do not take, such as `hostname` or `repository`, is refused too. Field names are matched in their exact letter case: `Port` or `Image` is refused.
 
 ## Basics
 
@@ -155,7 +155,7 @@ All functions of all projects share one parent domain. Do not set cookies with t
 | HTTP | When |
 |---|---|
 | 400 | An invalid field, a field the route does not take (`<field>: unknown field`), a field sent twice, a value of the wrong type (`<field>: invalid value`), a number sent as `0`, an empty body, a renamed function, a rollback target that is not `SUPERSEDED`, an unknown action, a name that is both an environment variable and a secret, registry credentials for another registry than the image |
-| 400 | `gpu`, a hostname of your own or a source to build from: not offered; so is `exposure: "public"` or `publicRateLimit` where the operator offers no public endpoint to the project |
+| 400 | `gpu`, a hostname of your own or a source to build from: not offered; so is `exposure: "public"` or `publicRateLimit`: public endpoints are not offered yet |
 | 403 | No permission on the project; functions are not offered here (create, update, rollback and the actions); the project or its billing profile cannot be billed |
 | 404 | An unknown function or deployment, or another project's |
 | 409 | The name is already used in the project; a deployment of the function is already in progress |

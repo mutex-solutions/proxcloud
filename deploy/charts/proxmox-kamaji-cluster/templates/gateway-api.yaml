@@ -18,12 +18,13 @@ kind: Secret
 metadata:
   name: {{ $name }}
   annotations:
-    # Schema lifecycle is independent of toggling the controller; never prune CRDs with live routes.
-    argocd.argoproj.io/sync-options: Prune=false
+    # Keep schemas when toggling the controller. Scope server-side apply to these Secrets:
+    # the HTTPRoute schema is too large for the client-side last-applied annotation.
+    argocd.argoproj.io/sync-options: Prune=false,ServerSideApply=true
 type: addons.cluster.x-k8s.io/resource-set
-stringData:
-  gateway-api.yaml: |
-{{ $root.Files.Get $path | indent 4 }}
+# Persisted data, not the write-only stringData alias, gives apply a stable field to own.
+data:
+  gateway-api.yaml: {{ $root.Files.Get $path | b64enc | quote }}
 {{- end }}
 ---
 apiVersion: addons.cluster.x-k8s.io/v1beta2

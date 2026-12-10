@@ -8,7 +8,8 @@
 - No new container or relation: the public `sandbox-proxy` is not built yet.
 
 **Why**
-- v0.15.0 public endpoints: a public function is served only while the operator's block and the member's choice
-  both hold, its callers need a token the server minted, and the internet-facing proxy cannot wake a private one.
+- Groundwork for public endpoints, not offered in v0.15.0 (the provider's block stays off): a public function is served
+  only while the operator's block and the member's choice both hold, its callers need a token the server minted, and the
+  internet-facing proxy cannot wake a private one.
 
 **Diagrams updated:** none (c2-containers.md and c3-components.md rows only)

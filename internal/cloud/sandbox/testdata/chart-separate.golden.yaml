@@ -311,7 +311,7 @@ spec:
       initContainers:
       # The copy is atomic (tmp + mv), so a rollout never hands a starting sandbox a half-written binary.
       - name: sandbox-runtime
-        image: ghcr.io/mutex-solutions/proxcloud-sandbox-runtime:dev-d26edd2@sha256:cd4173bec686383ac25147f0851f7c1633b1ee8a2e68a3e061eea23f5d6873fb
+        image: ghcr.io/mutex-solutions/proxcloud-sandbox-runtime:dev-e039f98@sha256:dc04231a62021431cb36b2ab1ce86dfa4c85a199798ae90da1ab656b631bd82d
         env: [{name: DEST, value: /host/opt/proxcloud-sandbox/bin}]
         resources:
           requests: {cpu: 10m, memory: 16Mi}

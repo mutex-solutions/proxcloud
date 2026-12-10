@@ -570,8 +570,20 @@ func TestSuspendedFunctionShowsNoInstance(t *testing.T) {
 	if v := c.view(&functionDoc{Suspended: true, Instances: 1, CurrentDeploymentID: "d1"}, 1); v.Instances != 1 || v.Status != fnSuspended {
 		t.Errorf("suspended, not stopped: %d instances, %s", v.Instances, v.Status)
 	}
-	if v := c.view(&functionDoc{CurrentDeploymentID: "d1"}, 1); v.Instances != 1 || v.Status != fnReady {
+	if v := c.view(&functionDoc{CurrentDeploymentID: "d1", Instances: 1}, 1); v.Instances != 1 || v.Status != fnReady {
 		t.Errorf("serving: %d instances, %s", v.Instances, v.Status)
+	}
+}
+
+// An idle-stopped function shows no instance either: its record is at zero while the cluster still counts the one
+// that stops. A rollout keeps the cluster's count, whatever the record holds.
+func TestIdleStoppedFunctionShowsNoInstance(t *testing.T) {
+	c := &fnCaller{}
+	if v := c.view(&functionDoc{CurrentDeploymentID: "d1"}, 1); v.Instances != 0 || v.Status != fnIdle {
+		t.Errorf("idle-stopped: %d instances, %s", v.Instances, v.Status)
+	}
+	if v := c.view(&functionDoc{CurrentDeploymentID: "d1", DeployingID: "d2"}, 1); v.Instances != 1 || v.Status != fnDeploying {
+		t.Errorf("rolling out: %d instances, %s", v.Instances, v.Status)
 	}
 }
 
