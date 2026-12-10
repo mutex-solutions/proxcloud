@@ -7,6 +7,77 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0-rc.2] - 2026-12-11
+
+The second release candidate of 0.15.0, published as a prerelease and never as `latest`. It is not the release:
+`v0.14.3` stays the current stable release, and the chart, the installer's ProxCloud pin and the Compose default still
+name it. It replaces `v0.15.0-rc.1` because the product changed after that tag: one pull request (#866) moves the Go
+toolchain to 1.27.5 and `golang.org/x/net` to 0.64.0 for two vulnerabilities govulncheck found reachable from the code
+(GO-2026-7051 / CVE-2026-97044 and GO-2026-7052 / CVE-2026-97047, both excessive CPU use). Nothing else of the product
+changed since the first candidate: the platform BOM has the same pins, and the release pull request adds the kept BOM
+of `0.15.0-rc.1`. The entries are still the fragments of `docs/changelog.d/` and `docs/architecture/c4/changelog.d/`
+(`fix-go-1275-xnet-064-v0-15.md` and `chore-bom-keep-0150-rc1.md` among them; a candidate keeps them, and the release
+pull request of 0.15.0 joins them). `docs/releases/v0.15.0-rc.2.md` lists what changed since the first candidate, the
+upgrade from `v0.14.3` and from `v0.15.0-rc.1`, and what the lab rounds of the first candidate showed. Not for a
+production site.
+
+### Security
+
+- **Go 1.27.5 and `golang.org/x/net` 0.64.0** (#866): GO-2026-7051 (CVE-2026-97044), excessive CPU in IDNA
+  processing of `net/http` and `x/net/idna` for a long invalid Unicode hostname, and GO-2026-7052 (CVE-2026-97047),
+  excessive CPU in `httputil.ReverseProxy` and the HTTP/2 server when a backend returns a very large number of
+  trailers. Of the five images the tag publishes, the three with Go code (`proxcloud-api`, `proxcloud-sandbox-proxy`,
+  `proxcloud-sandbox-runtime`) are built with Go 1.27.5; the two consoles have none. The fragment
+  `fix-go-1275-xnet-064-v0-15.md` names every file.
+
+### Changed
+
+- **The platform BOM's release is `0.15.0-rc.2`** (`deploy/platform/platform-bom.yaml`), with the pins of
+  `0.15.0-rc.1`: the two files differ in the release line alone. Against `0.14.3` the same two pins differ as in the
+  first candidate (sandbox chart 0.2.4, tenant cluster chart 0.1.21). No chart of the product differs from its newest
+  tag, so no chart tag is owed. It is a release BOM: `bom-verify.yml` compares it with `--release`. The two goldens
+  that carry the release label (`render-secrets`, `render-seed-argocd`) follow.
+- **The build carries the BOM of `0.15.0-rc.1`** under `deploy/platform/previous/`, the file of the tag byte for byte
+  (sha256 `c2a46c54f7717afd356a3137204f21dcc7090c0a60737946fc2fbc4ac5b370e8`), with its eight goldens. The plan from it
+  to `0.15.0-rc.2` is one row, the release, record only, with or without sandboxes built (phrase `upgrade <name> to
+  0.15.0-rc.2`). The plan from `0.14.3` and older is that of the first candidate.
+- **A candidate moves nothing a final moves.** The app chart, the installer's ProxCloud pin and `DEFAULT_VERSION`
+  stay on `v0.14.3`.
+
+### Verified on a lab
+
+The first candidate ran two lab rounds on 2026-12-10 (UTC), on a lab of three Proxmox VE nodes with the Docker Compose
+portal and a managed-services platform with one sandbox node: one on CI's images of its commit, one on the published
+`v0.15.0-rc.1` images. They found no defect of the product. This candidate has the same product code but the Go
+toolchain and `x/net`, so what they showed of the portal upgrade, the platform plan and run from `0.14.3`, the
+exec-timeout kill, function egress and a new tenant cluster still describes it; the figures are in
+`docs/releases/v0.15.0-rc.2.md`. Nothing of this candidate itself had run on a lab when this section was written: it
+is part of the commit the tag sits on. Before the tag, the hand-started nightly run of `test.yml` runs on that commit
+and a focused lab round runs on CI's images of it: the portal upgrade from `v0.15.0-rc.1`, the platform plan from
+`0.15.0-rc.1`, and the exec-timeout kill again. The tag is pushed only if both pass.
+
+### Not verified
+
+- This candidate on a lab or a site, at the time of writing (above).
+- What the rounds of the first candidate did not show: a running sandbox through the sandbox chart move, the
+  per-function egress policy on any cluster, `node-setup` on more than one node, the upgrade from the published
+  `v0.14.3` images, a portal rollback, the installer path, the `separate` sandbox placement, Google sign-in against
+  Google itself, and the fixes that rest on their tests alone.
+
+### Known issues
+
+- **The platform's `sandbox-proxy` and sandbox runtime are not rebuilt.** Sandbox chart 0.2.4, which the BOM pins,
+  runs CI builds of `main` made with Go 1.27.4 and `x/net` 0.63.0 (`proxcloud-sandbox-proxy:dev-72b8c7a`,
+  `proxcloud-sandbox-runtime:dev-e039f98`). The two advisories stay open there until a sandbox chart pins new builds;
+  the images of the same names that the tag publishes are not what the chart runs.
+- **On a managed platform no function has an egress policy of its own** (#860): the cluster refuses it (`403`), and
+  functions run under the site-wide allow and the guardrail.
+- **The sandbox chart move also replaces `template-prepull`**, which pulls the rebuilt template images; the run waits
+  for it (about 5 minutes on the lab).
+- #857 (`sandbox-warming-deny-all` refused by Cilium), #858 (a function update answers with the old `env`) and #859 (a
+  process that left the group holds an exec-timeout answer 5 s longer, with no output).
+- The known issues of `0.15.0-rc.1` that are still true; `docs/releases/v0.15.0-rc.2.md` lists them.
+
 ## [0.15.0-rc.1] - 2026-12-10
 
 The first release candidate of 0.15.0, published as a prerelease and never as `latest`. It is not the release:
