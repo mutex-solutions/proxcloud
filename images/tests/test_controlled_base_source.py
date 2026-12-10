@@ -68,7 +68,7 @@ class ControlledBaseSourceTests(unittest.TestCase):
             "FROM docker.io/library/python:", 1)[0].strip()
         self.assertEqual(controlled_stage, source_stage.replace(" AS builder\n", " AS gh-builder\n", 1))
         self.assertEqual(re.findall(r"^FROM (.+)$", self.docker, re.M)[1],
-                         "golang:1.27.4-alpine AS gh-builder")
+                         "golang:1.27.5-alpine AS gh-builder")
         self.assertTrue(re.findall(r"^FROM (.+)$", self.docker, re.M)[0].endswith(" AS node-toolchain"))
         for gate in ("GOTOOLCHAIN=local", "CGO_ENABLED=0",
                      "git clone --no-checkout https://github.com/cli/cli.git cli",

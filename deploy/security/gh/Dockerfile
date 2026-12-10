@@ -13,7 +13,7 @@
 # https://raw.githubusercontent.com/golang/net/v0.62.0/go.mod
 # CLI source already includes the v2.93.0 CVE-2026-48501 vendor fix.
 # This local dependency rebuild is NOT the official v2.103.3 release binary.
-FROM golang:1.27.4-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 ENV GOTOOLCHAIN=local \
     CGO_ENABLED=0 \
     GOPROXY=https://proxy.golang.org \

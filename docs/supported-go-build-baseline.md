@@ -2,17 +2,17 @@
 
 ## Decision and scope
 
-The selected build/test/release compiler target is **Go 1.27.4**. Parent-refreshed
-[official Go release metadata](https://go.dev/dl/?mode=json) dated **2026-11-11**
-identifies **Go 1.27.4** as the latest stable release and **1.26.11** as the
+The selected build/test/release compiler target is **Go 1.27.5**. Parent-refreshed
+[official Go release metadata](https://go.dev/dl/?mode=json) dated **2026-12-11**
+identifies **Go 1.27.5** as the latest stable release and **1.26.12** as the
 supported 1.26-line patch. This change intentionally selects the newer stable
-series rather than retaining 1.26.11. Support follows the
+series rather than retaining 1.26.12. Support follows the
 [Go release policy](https://go.dev/doc/devel/release#policy); this selection does
 not authorize automatically moving to a later release candidate or compiler.
 
 This compiler policy pins all six Go builder stages in five Dockerfiles to
-`1.27.4-alpine`, preserving existing registry prefixes. The
-[test workflow](../.github/workflows/test.yml) selects exact `go-version: '1.27.4'`.
+`1.27.5-alpine`, preserving existing registry prefixes. The
+[test workflow](../.github/workflows/test.yml) selects exact `go-version: '1.27.5'`.
 These are exact version tags, **not digest pins**: registry tag existence, image
 platforms, digests and OS package contents still require separate verification.
 No unverified digest is introduced. The pins select a validation target; they do
@@ -36,7 +36,7 @@ module-graph and checksum validation.
 
 Source builders and consumers of the Go module must account for the raised
 minimum; Go 1.25 is no longer an eligible source-build toolchain. The selected
-release/CI target is exact Go 1.27.4, not every compiler above the minimum. API and
+release/CI target is exact Go 1.27.5, not every compiler above the minimum. API and
 SPA clients do not acquire a Go toolchain requirement from this source change.
 Runtime behavior, published artifacts and deployed standard libraries change only
 after the relevant binaries/images are actually rebuilt, validated, published and
@@ -46,12 +46,12 @@ rolled out; none of those results is implied here.
 
 | Dockerfile / stage | Selected builder | Output / source |
 |---|---|---|
-| [API](../deploy/Dockerfile), `build` | `golang:1.27.4-alpine` | `proxcloud-api` / `./cmd/api` |
-| [Sandbox proxy](../deploy/sandbox-proxy.Dockerfile), `build` | `golang:1.27.4-alpine` | `sandbox-proxy` / `./cmd/sandbox-proxy` |
-| [Sandbox importer](../deploy/sandbox-import.Dockerfile), `build` | `golang:1.27.4-alpine` | `sandbox-import` / `./cmd/sandbox-import` |
-| [Sandbox runtime](../deploy/sandbox-runtime.Dockerfile), `init` | `golang:1.27.4-alpine` | `sandbox-init` **and** `sandbox-netguard` / their root-module command packages |
-| [MCP gateway](../deploy/templates/mcp-gateway/Dockerfile), `gateway` | `docker.io/library/golang:1.27.4-alpine` | `mcp-gateway` / `./cmd/mcp-gateway` |
-| [Sandbox runtime](../deploy/sandbox-runtime.Dockerfile), `envd` | `golang:1.27.4-alpine` | External `envd` / pinned upstream `packages/envd` |
+| [API](../deploy/Dockerfile), `build` | `golang:1.27.5-alpine` | `proxcloud-api` / `./cmd/api` |
+| [Sandbox proxy](../deploy/sandbox-proxy.Dockerfile), `build` | `golang:1.27.5-alpine` | `sandbox-proxy` / `./cmd/sandbox-proxy` |
+| [Sandbox importer](../deploy/sandbox-import.Dockerfile), `build` | `golang:1.27.5-alpine` | `sandbox-import` / `./cmd/sandbox-import` |
+| [Sandbox runtime](../deploy/sandbox-runtime.Dockerfile), `init` | `golang:1.27.5-alpine` | `sandbox-init` **and** `sandbox-netguard` / their root-module command packages |
+| [MCP gateway](../deploy/templates/mcp-gateway/Dockerfile), `gateway` | `docker.io/library/golang:1.27.5-alpine` | `mcp-gateway` / `./cmd/mcp-gateway` |
+| [Sandbox runtime](../deploy/sandbox-runtime.Dockerfile), `envd` | `golang:1.27.5-alpine` | External `envd` / pinned upstream `packages/envd` |
 
 There are **six root-module binaries** (API, proxy, importer, init, netguard and MCP
 gateway), plus **external envd**, for **seven outputs**. Stages, Dockerfiles and
@@ -63,8 +63,8 @@ dependency with sibling `packages/shared`; neither that source tree nor its
 complete module inputs are provided by the root module's cache. Previously
 recorded upstream minimum information is not a substitute for reading both
 manifests at that exact commit. Check their actual `go`/`toolchain` requirements
-and selected dependencies separately before claiming compatibility with 1.27.4.
-If an upstream module requires a future/newer compiler, record the Go 1.27.4 build
+and selected dependencies separately before claiming compatibility with 1.27.5.
+If an upstream module requires a future/newer compiler, record the Go 1.27.5 build
 as blocked by that requirement (or failed if attempted), not as a successful
 seventh output. Do not lower its directive, skip the stage, change the raw commit
 or silently obtain another toolchain to manufacture a passing baseline. External
@@ -79,7 +79,7 @@ policy change.
 ## What the static tests prove
 
 [The baseline unit tests](../internal/config/go_build_baseline_test.go) keep the
-exact compiler **1.27.4** and separate module minimum **1.26.0** explicit. The
+exact compiler **1.27.5** and separate module minimum **1.26.0** explicit. The
 version-policy test validates both with standard-library `go/version`, checks
 that the minimum does not exceed the compiler and rejects conflating the minimum
 with the exact compiler patch.
@@ -111,19 +111,19 @@ a tested-support or deployment claim.
 
 Before reporting compiler validation complete:
 
-1. Verify the exact Go 1.27.4 compiler/archive and candidate image identities. Keep
+1. Verify the exact Go 1.27.5 compiler/archive and candidate image identities. Keep
    target execution inside the approved isolated environment with read-only
    source and prepared inputs, no external network, no cloud credentials and no
    host Docker socket. Use `GOTOOLCHAIN=local`, `GOPROXY=off`, `GOSUMDB=off`,
    read-only module mode and isolated writable scratch/caches to prevent implicit
    substitutions or downloads. Confirm the complete dependency graph and
    checksums without rewriting the intentional `go 1.26.0` directive.
-2. Compile all six root outputs with the selected Go 1.27.4 compiler, preserving
+2. Compile all six root outputs with the selected Go 1.27.5 compiler, preserving
    each existing Linux/CGO/architecture choice. Record source identity, output
    hash, size, target platform and `go version -m` compiler stamp for each file.
 3. Separately prepare envd/shared sources, manifests, sums and selected modules at
    the unchanged commit. Check the actual upstream minimums, then compile envd
-   under Go 1.27.4 and collect the same output evidence. Missing inputs or a
+   under Go 1.27.5 and collect the same output evidence. Missing inputs or a
    newer/future compiler requirement leave this gate explicitly pending or failed
    as applicable; they do not justify reporting external envd as validated.
 4. Run the updated baseline tests, root unit suite and relevant integration
@@ -135,7 +135,7 @@ Before reporting compiler validation complete:
    preparing a Go archive alone does not make complete images buildable offline.
 
 Old Go 1.25 or 1.26.11 results, cached test passes and already-built artifacts
-cannot be credited to Go 1.27.4. This version selection alone does **not** establish
+cannot be credited to Go 1.27.5. This version selection alone does **not** establish
 that standard-library vulnerabilities are closed, that unrelated dependencies
 are remediated, that all components are latest, or that any release/deployment has
 changed. No registry push, importer enablement or cluster rollout is needed to
