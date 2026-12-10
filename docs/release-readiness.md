@@ -1,11 +1,11 @@
 # Current support boundaries and first-release readiness
 
-Status snapshot: **2026-12-07**, preparing the release `v0.14.3` on top of `v0.14.2` (tag 2026-12-07), on the release
-branch `release/v0.14`. This is an evidence summary, not a release announcement or a production SLA.
+Status snapshot: **2026-12-10**, preparing the release candidate `v0.15.0-rc.1` on top of `v0.14.3` (tag 2026-12-10), on
+the release branch `release/v0.15`. This is an evidence summary, not a release announcement or a production SLA.
 `v0.4.0-rc.1` (tag 2026-11-11) was published as a non-latest prerelease, `v0.4.0` (tag 2026-11-12)
 as the first stable release, `v0.5.0` (tag 2026-11-13) as the second, the patches `v0.5.1` and `v0.5.2` and the
-stable `v0.6.0` (tags 2026-11-14), and `v0.7.0-rc.1` as a non-latest prerelease and the stable `v0.7.0` (tags 2026-11-15), the stable `v0.8.0` (tag 2026-11-17), the patches `v0.8.1` and `v0.8.2` (tags 2026-11-18), and `v0.9.0-rc.1` and `v0.9.0-rc.2` as non-latest prereleases, the stable `v0.9.0` and the patch `v0.9.1` (tags 2026-11-19), and `v0.10.0-rc.1` as a non-latest prerelease, the stable `v0.10.0`, and `v0.10.1-rc.1` and `v0.10.1-rc.2` as non-latest prereleases (tags 2026-11-20), and the stable `v0.10.1`, `v0.10.2-rc.1` as a non-latest prerelease, the stable `v0.10.2` and `v0.11.0-rc.1` as a non-latest prerelease (tags 2026-11-21), and `v0.11.0-rc.2` as a non-latest prerelease and the stable `v0.11.0` (tags 2026-11-22), and `v0.11.1-rc.1` (tag 2026-11-23), `v0.11.1-rc.2` and `v0.11.1-rc.3` (tags 2026-11-24) and `v0.11.1-rc.4` and `v0.11.1-rc.5` (tags 2026-11-25) as non-latest prereleases, and the stable `v0.11.1` and `v0.12.0-rc.1` (tags 2026-11-26), `v0.12.0-rc.2` (tag 2026-11-27) and `v0.12.0-rc.3` (tag 2026-11-29) as non-latest prereleases, and the stable `v0.12.0` (tag 2026-11-29), and `v0.13.0-rc.1` (tag 2026-11-30) and `v0.13.0-rc.2` (tag 2026-12-02) as non-latest prereleases, and the stable `v0.13.0` (tag 2026-12-03), and `v0.14.0-rc.1` as a non-latest prerelease and the stable `v0.14.0` (tags 2026-12-04), and `v0.14.1-rc.1` (tag 2026-12-05) as a non-latest prerelease, and the stable `v0.14.1` (tag 2026-12-06), and the stable `v0.14.2` (tag 2026-12-07). Pushing the `v0.14.3` tag
-publishes the stable images, app chart and GitHub Release. `v0.5.1` to `v0.14.3` have no breaking API change against
+stable `v0.6.0` (tags 2026-11-14), and `v0.7.0-rc.1` as a non-latest prerelease and the stable `v0.7.0` (tags 2026-11-15), the stable `v0.8.0` (tag 2026-11-17), the patches `v0.8.1` and `v0.8.2` (tags 2026-11-18), and `v0.9.0-rc.1` and `v0.9.0-rc.2` as non-latest prereleases, the stable `v0.9.0` and the patch `v0.9.1` (tags 2026-11-19), and `v0.10.0-rc.1` as a non-latest prerelease, the stable `v0.10.0`, and `v0.10.1-rc.1` and `v0.10.1-rc.2` as non-latest prereleases (tags 2026-11-20), and the stable `v0.10.1`, `v0.10.2-rc.1` as a non-latest prerelease, the stable `v0.10.2` and `v0.11.0-rc.1` as a non-latest prerelease (tags 2026-11-21), and `v0.11.0-rc.2` as a non-latest prerelease and the stable `v0.11.0` (tags 2026-11-22), and `v0.11.1-rc.1` (tag 2026-11-23), `v0.11.1-rc.2` and `v0.11.1-rc.3` (tags 2026-11-24) and `v0.11.1-rc.4` and `v0.11.1-rc.5` (tags 2026-11-25) as non-latest prereleases, and the stable `v0.11.1` and `v0.12.0-rc.1` (tags 2026-11-26), `v0.12.0-rc.2` (tag 2026-11-27) and `v0.12.0-rc.3` (tag 2026-11-29) as non-latest prereleases, and the stable `v0.12.0` (tag 2026-11-29), and `v0.13.0-rc.1` (tag 2026-11-30) and `v0.13.0-rc.2` (tag 2026-12-02) as non-latest prereleases, and the stable `v0.13.0` (tag 2026-12-03), and `v0.14.0-rc.1` as a non-latest prerelease and the stable `v0.14.0` (tags 2026-12-04), and `v0.14.1-rc.1` (tag 2026-12-05) as a non-latest prerelease, and the stable `v0.14.1` (tag 2026-12-06), and the stable `v0.14.2` (tag 2026-12-07), and the stable `v0.14.3` (tag 2026-12-10). Pushing the `v0.15.0-rc.1` tag
+publishes the candidate's images, app chart and GitHub Release as a non-latest prerelease. `v0.5.1` to `v0.14.3` have no breaking API change against
 `v0.5.0` (`v0.6.0` changes the VM image size contract; `v0.7.0` stops serving the management port job triggers with
 only the scheduler on and refuses a new problem in a Proxmox provider's network block on save; `v0.8.0` ignores a
 node group's `imageId`, answers a VLAN-zone tenant network without DHCP and SNAT, and changes the Proxmox grant
@@ -17,14 +17,14 @@ settings of a Kubernetes provider on save; `v0.9.1` changes no answer of the API
 `v0.5.0` contains breaking API changes against `v0.4.0`; see the [changelog](../CHANGELOG.md). This source change publishes
 nothing and performs no live acceptance; the [lab acceptance of Platform setup](#platform-setup-lab-acceptance)
 was run on `v0.7.0-rc.1`, and the [managed services lab rounds](#managed-services-lab-rounds) on builds of
-`main` before `v0.8.0`, for `v0.8.1` and `v0.8.2` on the released `v0.8.0` followed by a build of `main`, and for `v0.9.0` on a build of `main` and on its two release candidates; the fixes of `v0.9.1` were not run on a lab; `v0.10.0` on its release candidate `v0.10.0-rc.1`; `v0.10.1` on its two release candidates, without the fixes merged after the second; `v0.10.2` on its release candidate `v0.10.2-rc.1`; `v0.11.0` on its two release candidates; `v0.11.1` on its five release candidates; `v0.12.0` on its three release candidates, `separate` up to `register` only; `v0.13.0` on its two release candidates, `shared` only; `v0.14.0` on its release candidate `v0.14.0-rc.1`; `v0.14.1` on its release candidate `v0.14.1-rc.1`; `v0.14.2`, which had no candidate, in a short round on CI's images of its release commit before the tag; `v0.14.3`, which had no candidate, is to have the same round before its tag. Check GitHub's Releases/Actions pages before choosing a deployment
+`main` before `v0.8.0`, for `v0.8.1` and `v0.8.2` on the released `v0.8.0` followed by a build of `main`, and for `v0.9.0` on a build of `main` and on its two release candidates; the fixes of `v0.9.1` were not run on a lab; `v0.10.0` on its release candidate `v0.10.0-rc.1`; `v0.10.1` on its two release candidates, without the fixes merged after the second; `v0.10.2` on its release candidate `v0.10.2-rc.1`; `v0.11.0` on its two release candidates; `v0.11.1` on its five release candidates; `v0.12.0` on its three release candidates, `separate` up to `register` only; `v0.13.0` on its two release candidates, `shared` only; `v0.14.0` on its release candidate `v0.14.0-rc.1`; `v0.14.1` on its release candidate `v0.14.1-rc.1`; `v0.14.2`, which had no candidate, in a short round on CI's images of its release commit before the tag; `v0.14.3`, which had no candidate, in a short round on CI's images of its tag's commit; `v0.15.0-rc.1` is to have its lab round on CI's images of its commit before its tag. Check GitHub's Releases/Actions pages before choosing a deployment
 commit.
 
 ## What is available now
 
 - Source on `main`, public development container images on GHCR, the
   `v0.4.0-rc.1`, `v0.7.0-rc.1`, `v0.9.0-rc.1`, `v0.9.0-rc.2`, `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2`, `v0.14.0-rc.1` and `v0.14.1-rc.1` prereleases and the stable releases `v0.4.0`, `v0.5.0`, `v0.5.1`, `v0.5.2`,
-  `v0.6.0`, `v0.7.0`, `v0.8.0`, `v0.8.1`, `v0.8.2`, `v0.9.0`, `v0.9.1`, `v0.10.0`, `v0.10.1`, `v0.10.2`, `v0.11.0`, `v0.11.1`, `v0.12.0`, `v0.13.0`, `v0.14.0`, `v0.14.1` and `v0.14.2` (images and app charts of the same versions). The
+  `v0.6.0`, `v0.7.0`, `v0.8.0`, `v0.8.1`, `v0.8.2`, `v0.9.0`, `v0.9.1`, `v0.10.0`, `v0.10.1`, `v0.10.2`, `v0.11.0`, `v0.11.1`, `v0.12.0`, `v0.13.0`, `v0.14.0`, `v0.14.1`, `v0.14.2` and `v0.14.3` (images and app charts of the same versions). The
   app chart `0.14.3`, appVersion and installer BOM `v0.14.3` and the platform BOM `0.14.3` name the current stable release; its tag publishes those artifacts.
   Verify they are pullable before using `images.build: false`; a source pin is not proof that a registry artifact exists.
 - The installer defaults to `images.build: true`, building the API and two
@@ -290,6 +290,14 @@ on its release commit runs every job and every real-guest test 20 times, and a s
 on a lab when its release commit was prepared. Not shown before the tag: live image adoption on a `shared` platform,
 the installer path, the separate sandbox placement on a lab, a portal rollback, and the published artifacts of
 `v0.14.3` itself. The lists are in the [release notes of v0.14.3](releases/v0.14.3.md).
+
+`v0.15.0-rc.1` is the first candidate of `v0.15.0`, cut on `release/v0.15` from `main`. Its platform BOM moves the
+sandbox chart to 0.2.4 (the runtime that kills a command at its exec timeout; `node-setup` rolls one node at a time and
+no sandbox ends) and the tenant cluster chart to 0.1.21 (new clusters only). The app chart, the installer's pin and the
+Compose default stay on `v0.14.3`. Managed public function endpoints are not offered in `v0.15.0`. Before its tag, the
+hand-started nightly run of `test.yml` runs on its commit and a lab round runs on CI's images of that commit, with the
+tag pushed only if both pass; nothing of it had run on a lab when its pull request was opened. The lists are in the
+[release notes of v0.15.0-rc.1](releases/v0.15.0-rc.1.md).
 
 ## Intentional safety holds and operational defaults
 
