@@ -92,6 +92,12 @@ func TestProjectDeleteAfterSandboxesWereSwitchedOff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A cluster that does not answer at all: nothing listens on port 1, and no test server can take it (the freed port
+	// of a closed server can be given to one in another test binary).
+	unreachable, err := kamajik8s.BuildKubeconfig("pc-platform", "https://127.0.0.1:1", ca, "token-of-an-identity-that-is-gone")
+	if err != nil {
+		t.Fatal(err)
+	}
 	docs := admin.NewRepo(f.db)
 	rewrite := func(collection, id string, change func(doc pgdoc.M)) {
 		t.Helper()
@@ -199,10 +205,10 @@ func TestProjectDeleteAfterSandboxesWereSwitchedOff(t *testing.T) {
 		t.Fatalf("the reason is not in the log:\n%s", out)
 	}
 	// A cluster that does not answer at all is no different.
-	dead.Close()
+	rewrite("externalService", "sbx", func(doc pgdoc.M) { doc["secret"] = map[string]any{"kubeconfig": enc.Encrypt(unreachable)} })
 	refused("unreachable", "")
 
-	// The API starts on this release. From here on any call to the cluster would fail: its server is closed.
+	// The API starts on this release. From here on any call to the cluster would fail: nothing answers at its address.
 	began := time.Now().UTC().Truncate(time.Second)
 	ids, err := adminH.PlatformSandboxOffRepair(ctx)
 	if err != nil || !slices.Equal(ids, []string{"sbx"}) {
@@ -302,8 +308,8 @@ func TestProjectDeleteAfterSandboxesWereSwitchedOff(t *testing.T) {
 	}
 
 	// A kubeconfig on the row again (the next build's adoption stores one): the provider has a placement, and its
-	// cluster is asked again. Here it is the dead one, so the read fails and the row stays.
-	rewrite("externalService", "sbx", func(doc pgdoc.M) { doc["secret"] = map[string]any{"kubeconfig": enc.Encrypt(kubeconfig)} })
+	// cluster is asked again. Here it is the unreachable one, so the read fails and the row stays.
+	rewrite("externalService", "sbx", func(doc pgdoc.M) { doc["secret"] = map[string]any{"kubeconfig": enc.Encrypt(unreachable)} })
 	kept := other("sbx-00000000000000b3", timeout)
 	logs.Reset()
 	if _, err := read.RunSandboxState(ctx); err != nil {
@@ -317,7 +323,7 @@ func TestProjectDeleteAfterSandboxesWereSwitchedOff(t *testing.T) {
 	if ids, err := adminH.PlatformSandboxOffRepair(ctx); err != nil || len(ids) != 0 {
 		t.Fatalf("the start-up pass took a kubeconfig set beside the mark: %v %v", ids, err)
 	}
-	if es, err := f.es.Get(ctx, "sbx"); err != nil || es.SandboxConfig().Kubeconfig != kubeconfig {
+	if es, err := f.es.Get(ctx, "sbx"); err != nil || es.SandboxConfig().Kubeconfig != unreachable {
 		t.Fatalf("the kubeconfig beside the mark after the pass: %v", err)
 	}
 }
