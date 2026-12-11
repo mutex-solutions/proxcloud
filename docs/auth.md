@@ -116,8 +116,10 @@ route of the router without a credential).
 
 The verifier (`pkg/auth/sigv4.go`) parses the `Credential`, resolves `<keyId>`
 against the `hmac_keys` table to its secret, checks `X-Amz-Date` is within a
-5-minute skew, rebuilds the canonical request, recomputes the signature through the
-standard SigV4 HMAC key-derivation chain, and compares it constant-time. Region and
+5-minute skew and on the day of the credential scope, refuses a `SignedHeaders`
+that leaves out `host` or `x-amz-date`, rebuilds the canonical request,
+recomputes the signature through the standard SigV4 HMAC key-derivation chain,
+and compares it constant-time. Region and
 service are **not** pinned — they are read from the credential scope. On success the
 `RequestContext` carries `SigV4KeyID`.
 
