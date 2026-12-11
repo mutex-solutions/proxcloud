@@ -1174,6 +1174,11 @@ min).
 `StartAtSuspensionLimit` picks the notification "entry" limit (BALANCE → max
 balance threshold; DUE_DATE → min days), falling back to `suspendedAt`.
 
+A profile's own policy replaces the global one for that profile, whether the global one is enabled or not. With the global
+one off, the pass loads only the `ACTIVE` profiles with `overwriteSuspension`, and the resume below reviews only a profile
+with a policy of its own: clearing the override of a profile its own policy suspended leaves the profile suspended, and an
+operator lifts it with **Resume**.
+
 **Per profile** (`executeBillingProfile`), for an `ACTIVE`, non-reseller profile
 that has crossed its start limit:
 
@@ -1232,7 +1237,8 @@ billing holds a project `DISABLED` only while the profile that pays for it is no
 project created under a `NEW` profile, or moved to one or to an organization with none, see below). Under an `ACTIVE` profile
 the only way there is a suspension. The payment mode changes nothing here: a `PREPAID` profile whose usage has run past its
 credit keeps creating, and keeps being charged, until the policy above suspends it. With automatic suspension off, which is
-how an installation starts (no seed sets `suspensionConfiguration`), that is never. With it on, it is the first
+how an installation starts (no seed sets `suspensionConfiguration`), that is never for a profile without a policy of its own.
+With it on, it is the first
 `autoSuspensionJob` pass after the `suspendedAt` limit is crossed, so up to 30 minutes later, and it is a suspension: there is
 no state that only refuses creates. The walk disables each project, deletes its running sandboxes
 (`Handler.DeleteProjectSandboxes`) and pauses its running servers (`billingCloudSuspender.pauseProjectServers`, `cmd/api/main.go`);
@@ -1242,7 +1248,7 @@ resume: the saved lifecycle is held everywhere today (`SavedLifecycleAvailable`,
 the resume of a paused sandbox is refused with or without a suspension. Functions are kept, and the reaper
 (`ReapFunctions`) takes them to zero instances while the project cannot be billed.
 To stop a profile at zero, give it a `BALANCE` policy with a `suspendedAt` balance of 0 (eligible at `balance ≤ 0`), in the
-operator console's billing configuration or on the profile itself with `overwriteSuspension`; a profile's own policy is read only while the global one is enabled.
+operator console's billing configuration or on the profile itself with `overwriteSuspension`.
 The comparison includes the limit. At 0 an `ACTIVE` profile with no credit and no bill is suspended at the first pass, and a
 suspended profile that pays every bill lands on exactly 0 and stays suspended: it resumes only with a balance above the limit
 (above the highest warning limit where the policy has warnings, `StartAtSuspensionLimit`). A `suspendedAt` just below zero

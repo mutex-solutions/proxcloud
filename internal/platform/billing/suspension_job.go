@@ -95,10 +95,10 @@ func suspensionConfigFor(global *pricing.BillingAutomaticSuspensionConfig, profi
 	return global
 }
 
-// ExecuteDunning is the autoSuspensionJob fan-out: gated on the global config being
-// enabled (isSuspensionEnabled), it evaluates every ACTIVE profile for suspension. Per-profile
+// ExecuteDunning is the autoSuspensionJob fan-out: it evaluates every ACTIVE profile for suspension, only those
+// with a policy of their own when the global config is off. Per-profile
 // errors are logged-and-skipped (per-profile failures are isolated). Returns the
-// number of profiles newly suspended. Before that gate it finishes what earlier suspensions and resumes left, an operator's
+// number of profiles newly suspended. First it finishes what earlier suspensions and resumes left, an operator's
 // included.
 func (j *SuspensionJob) ExecuteDunning(ctx context.Context) (int, error) {
 	j.finishSuspensions(ctx)
@@ -112,14 +112,15 @@ func (j *SuspensionJob) ExecuteDunning(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if global == nil || !global.Enabled {
-		return 0, nil
-	}
 	baseCurrency, err := j.repo.BaseCurrency(ctx)
 	if err != nil {
 		return 0, err
 	}
-	profiles, err := j.repo.FindByStatus(ctx, StatusActive)
+	load := j.repo.FindByStatus
+	if global == nil || !global.Enabled {
+		load = j.repo.FindByStatusOverridingSuspension // only a profile's own policy can apply
+	}
+	profiles, err := load(ctx, StatusActive)
 	if err != nil {
 		return 0, err
 	}
@@ -272,10 +273,10 @@ func (j *SuspensionJob) ReviewBillingProfile(ctx context.Context, profile *Billi
 	if err != nil {
 		return err
 	}
-	if global == nil || !global.Enabled { // BillingConfiguration.isSuspensionEnabled()
+	cfg := suspensionConfigFor(global, profile)
+	if cfg == global && (global == nil || !global.Enabled) { // the platform policy is off and the profile has none of its own
 		return nil
 	}
-	cfg := suspensionConfigFor(global, profile)
 	limit := cfg.StartAtSuspensionLimit()
 	if limit == nil {
 		return nil

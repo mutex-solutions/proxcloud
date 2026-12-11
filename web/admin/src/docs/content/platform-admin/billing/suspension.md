@@ -11,6 +11,8 @@ Open **System → Billing configuration**, go to the **Settings** tab, and enabl
 | `BALANCE` | The account balance. | The **Balance** fields (typically zero or negative amounts). |
 | `DUE_DATE` | Unpaid invoices. | The **Days** fields (days past the invoice due date). |
 
+A billing profile can also have a policy of its own: the **Automatic suspension override** card on its page under **Client area → Billing profiles**. It replaces the platform's policy for that profile only, whether the platform's is on or off. A profile without one follows the platform's policy, and is never suspended automatically while that is off.
+
 ## Warnings and the cut-off
 
 Two things are set in the same section:
