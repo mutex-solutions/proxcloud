@@ -119,6 +119,9 @@ class BuildTests(unittest.TestCase):
             "debian-13-desktop": ("https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2", "sha512", "debian"),
             "cachyos": (cachyos, "sha256", "cachyos"),
             "cachyos-desktop": (cachyos, "sha256", "cachyos"),
+            # Ubuntu with a desktop: the server cloud image of the same release.
+            "ubuntu-2404-desktop": expected["ubuntu-2404"],
+            "ubuntu-2604-desktop": expected["ubuntu-2604"],
         }
         self.assertEqual(set(build.IMAGES), set(expected) | set(added) | {"omarchy"})
         for os_slug, (url, algorithm, user) in (expected | added).items():
@@ -155,6 +158,22 @@ class BuildTests(unittest.TestCase):
         self.assertTrue(check and install[0] < steps[0] < steps[1] < steps[2] < check[0] < desktop.index("systemctl enable sddm"),
                         desktop)
         self.assertIn("exit 1; }", desktop[check[0] + 2])
+        # Ubuntu: the minimal desktop with its recommends. On 24.04 the display driver of vga std (bochs) is in
+        # linux-modules-extra, which linux-virtual lacks: linux-generic for later kernels and the running kernel's own
+        # copy, loaded, before the desktop install, so desktop-check.sh sees a connector. No swap at boot, as above.
+        desktop = (ROOT / "images/packer/scripts/desktop-ubuntu.sh").read_text().splitlines()
+        steps = [desktop.index(line) for line in (
+            "if ! modinfo bochs >/dev/null 2>&1; then",
+            '  apt-get -y -qq install linux-generic "linux-modules-extra-$(uname -r)"',
+            "  modprobe bochs",
+            "apt-get -y -qq install ubuntu-desktop-minimal",
+            "systemctl daemon-reload",
+            "systemctl set-default graphical.target")]
+        check = [i for i, line in enumerate(desktop) if "systemctl list-units --all --type=swap --plain --no-legend" in line
+                 and '"$(wc -l < /proc/swaps)" -eq 1' in line and line.endswith("|| {")]
+        self.assertTrue(check and steps == sorted(steps) and steps[4] < check[0] < steps[5], desktop)
+        self.assertIn("exit 1; }", desktop[check[0] + 2])
+        self.assertNotIn("--no-install-recommends", "\n".join(desktop))
         # Omarchy is installed from its release ISO: one template of its own under packer/iso, no var file.
         self.assertEqual(build.IMAGES["omarchy"], {
             "url": "https://iso.omarchy.org/omarchy-4.5.0-x86.iso", "sums": "https://iso.omarchy.org/omarchy-4.5.0-x86.iso.sha256",
@@ -186,7 +205,7 @@ class BuildTests(unittest.TestCase):
     def test_build_leaves_the_downloads_and_half_built_templates_of_a_longer_slug(self):
         """`pc-debian-13-` is also how the names of `debian-13-desktop` start: a build of the short slug removes its
         own superseded download and its own unpublished template, never those of the longer slug."""
-        for os_slug in ("debian-13", "cachyos"):
+        for os_slug in ("debian-13", "cachyos", "ubuntu-2404"):
             with self.subTest(os=os_slug):
                 pve, a = FakePVE(), arguments()
                 a.os = os_slug
@@ -552,7 +571,8 @@ class WorkflowTests(unittest.TestCase):
 
     def test_os_workflow_choice_defaults_and_bounded_serial_selection(self):
         workflow = (ROOT / ".github/workflows/vm-templates.yml").read_text()
-        self.assertIn("options: [debian-13, debian-12, ubuntu-2404, ubuntu-2604, debian-13-desktop, cachyos, cachyos-desktop, omarchy, all]", workflow)
+        self.assertIn("options: [debian-13, debian-12, ubuntu-2404, ubuntu-2604, debian-13-desktop, ubuntu-2404-desktop, ubuntu-2604-desktop, "
+                      "cachyos, cachyos-desktop, omarchy, all]", workflow)
         self.assertIn("default: debian-13", workflow)
         with tempfile.TemporaryDirectory() as tmp:
             stub = Path(tmp) / "python3"
@@ -562,6 +582,8 @@ class WorkflowTests(unittest.TestCase):
                                      # A desktop or CachyOS slug builds only when chosen by name: never with `all`, never on a schedule.
                                      ("debian-13-desktop", ["debian-13-desktop"]), ("cachyos", ["cachyos"]), ("cachyos-desktop", ["cachyos-desktop"]),
                                      ("cachyos cachyos-desktop", []),
+                                     ("ubuntu-2404-desktop", ["ubuntu-2404-desktop"]), ("ubuntu-2604-desktop", ["ubuntu-2604-desktop"]),
+                                     ("ubuntu-2404 ubuntu-2404-desktop", []),
                                      # Omarchy the same: by name only.
                                      ("omarchy", ["omarchy"]), ("omarchy cachyos", []), ("Omarchy", [])):
                 capture = Path(tmp) / "captured"
