@@ -16,4 +16,6 @@ type: application
 # 0.2.3: mode shared lets the portal's identity list the pods of the release namespace (templates/identities.yaml), which
 # image adoption reads; the render of mode separate is that of 0.2.2.
 # 0.2.4: the runtime image only (values.yaml images.runtime): sandbox-init kills a command at its exec timeout (#674).
-version: 0.2.4
+# 0.2.5: the proxy and runtime images only (values.yaml images.proxy, images.runtime): the builds of a87bff35, Go 1.27.5
+# and golang.org/x/net v0.64.0 (GO-2026-7051, GO-2026-7052).
+version: 0.2.5
