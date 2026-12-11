@@ -1,7 +1,8 @@
 import { Suspense, lazy, useEffect } from "react"
 import { BrowserRouter, Navigate, Route, Routes, useNavigate } from "react-router-dom"
-import { useAuth } from "@/lib/auth"
-import { takeReturnPath } from "@/lib/signin"
+import { ErrorResponse } from "oidc-client-ts"
+import { useAuth, useSigninWithoutInteraction } from "@/lib/auth"
+import { setReturnPath, takeReturnPath } from "@/lib/signin"
 import { AppShell } from "@/components/layout/AppShell"
 import { LoginPage } from "@/pages/Login"
 import { HomePage } from "@/pages/Home"
@@ -21,7 +22,8 @@ const lazyPage = (loader: () => Promise<{ default: React.ComponentType }>) => {
 
 function Protected({ children }: { children: React.ReactNode }) {
   const auth = useAuth()
-  if (auth.isLoading) {
+  const signingIn = useSigninWithoutInteraction()
+  if (auth.isLoading || signingIn) {
     return <div className="flex min-h-screen items-center justify-center text-muted-foreground">Checking session…</div>
   }
   if (!auth.isAuthenticated) return <LoginPage />
@@ -29,7 +31,9 @@ function Protected({ children }: { children: React.ReactNode }) {
 }
 
 // After a sign-in, back to the page that asked for it (an invitation link, a deep link). The sign-in callback keeps
-// it only when it is a path of this console (lib/signin.ts); the router navigates to it.
+// it only when it is a path of this console (lib/signin.ts); the router navigates to it. A callback that failed
+// (login_required after a sign-in without interaction, or an error) goes back there too, which also takes its
+// parameters out of the address bar: the login page shows on that page.
 function ReturnAfterSignIn() {
   const auth = useAuth()
   const navigate = useNavigate()
@@ -38,6 +42,12 @@ function ReturnAfterSignIn() {
     const to = takeReturnPath()
     if (to && to !== "/") navigate(to, { replace: true })
   }, [auth.isAuthenticated, navigate])
+  useEffect(() => {
+    if (auth.error?.source !== "signinCallback") return
+    const failed = auth.error.innerError
+    setReturnPath(failed instanceof ErrorResponse ? failed.state : undefined)
+    navigate(takeReturnPath(), { replace: true })
+  }, [auth.error, navigate])
   return null
 }
 
