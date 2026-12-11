@@ -1030,10 +1030,11 @@ failed on a node: the node's `message` says what to do. An advance never repeats
 
 Errors, each with a `code` in `details`: `409` `busy` (another advance of that provider runs), `digest_withdrawn`,
 `vm_updates_disabled`, `provider_missing`, `provider_disabled` or `provider_incomplete`; `400` `confirm_digest` (the
-POST without a package or with a `confirmDigest` that is not the digest; a malformed digest); `502` `pve_unreadable`
-(the provider's nodes, VMs or storage could not be read; nothing was changed); `503` `pve_unwired`. An advance that
-has to start an import can also answer what the import does, without a `code`: `429` (GitHub rate limit), `502`
-(GitHub), `409` (the integration is not configured) or `400` (the artifact is refused).
+POST without a `serviceId` or a package or with a `confirmDigest` that is not the digest; the GET without `serviceId`
+or `digest`, whose message names what is missing; a malformed digest); `502` `pve_unreadable` (the provider's nodes,
+VMs or storage could not be read; nothing was changed); `503` `pve_unwired`. An advance that has to start an import
+can also answer what the import does, without a `code`: `429` (GitHub rate limit), `502` (GitHub), `409` (the
+integration is not configured) or `400` (the artifact is refused).
 
 When an advance has already published a node and then cannot start its next job, it answers `200` with the report,
 `actions`, and `"error": {"code", "message"}` (`rate_limited`, a lifecycle code, or `next_step_failed`), so what it
