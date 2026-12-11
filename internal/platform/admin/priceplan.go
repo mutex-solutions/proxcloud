@@ -241,9 +241,18 @@ func (h *Handler) pricePlanResourceTypesAll(w http.ResponseWriter, r *http.Reque
 }
 
 // pricePlanResourceTypes returns the same catalog for a specific plan (scoped by the plan's external
-// services; there is one billing-resource catalog).
+// services; there is one billing-resource catalog), or 404 for a plan that does not exist.
 func (h *Handler) pricePlanResourceTypes(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, pricePlanReadPerm) {
+		return
+	}
+	id := chi.URLParam(r, "id")
+	plan, err := h.repo.PricePlanByID(r.Context(), id)
+	if httpx.WriteError(w, err) {
+		return
+	}
+	if plan == nil {
+		httpx.WriteError(w, pricePlanNotFound(id))
 		return
 	}
 	httpx.List(w, billingResourceTypeCatalog())
@@ -475,7 +484,16 @@ func (h *Handler) pricePlanListRules(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, pricePlanReadPerm) {
 		return
 	}
-	rules, err := h.repo.PricePlanRulesByPlanID(r.Context(), chi.URLParam(r, "id"))
+	id := chi.URLParam(r, "id")
+	plan, err := h.repo.PricePlanByID(r.Context(), id)
+	if httpx.WriteError(w, err) {
+		return
+	}
+	if plan == nil {
+		httpx.WriteError(w, pricePlanNotFound(id))
+		return
+	}
+	rules, err := h.repo.PricePlanRulesByPlanID(r.Context(), id)
 	if httpx.WriteError(w, err) {
 		return
 	}

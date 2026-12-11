@@ -116,6 +116,14 @@ func (h *Handler) priceAdjustmentRuleCreate(w http.ResponseWriter, r *http.Reque
 		httpx.WriteError(w, verr)
 		return
 	}
+	plan, err := h.repo.PricePlanByID(r.Context(), req.PricePlanID)
+	if httpx.WriteError(w, err) {
+		return
+	}
+	if plan == nil {
+		httpx.WriteError(w, pricePlanNotFound(req.PricePlanID))
+		return
+	}
 	saved, err := h.repo.InsertPriceAdjustmentRule(r.Context(), parCollection, req.toDomain())
 	if httpx.WriteError(w, err) {
 		return
@@ -201,7 +209,16 @@ func (h *Handler) priceAdjustmentRulesByPricePlan(w http.ResponseWriter, r *http
 	if !h.require(w, r, parReadPerm) {
 		return
 	}
-	rules, err := h.repo.PriceAdjustmentRulesByPricePlanID(r.Context(), parCollection, chi.URLParam(r, "pricePlanId"))
+	planID := chi.URLParam(r, "pricePlanId")
+	plan, err := h.repo.PricePlanByID(r.Context(), planID)
+	if httpx.WriteError(w, err) {
+		return
+	}
+	if plan == nil {
+		httpx.WriteError(w, pricePlanNotFound(planID))
+		return
+	}
+	rules, err := h.repo.PriceAdjustmentRulesByPricePlanID(r.Context(), parCollection, planID)
 	if httpx.WriteError(w, err) {
 		return
 	}
