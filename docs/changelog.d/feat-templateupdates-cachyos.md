@@ -1,6 +1,6 @@
 ### Added
 
-- **Template updates: the CachyOS lines** (`internal/templateupdates/`). The portal discovers
+- **Template updates: the CachyOS lines** (#880, `internal/templateupdates/`). The portal discovers
   `proxcloud-vm-cachyos` and `proxcloud-vm-cachyos-desktop`, accepts their tags and their artifact contract (a
   provenance URL only from CachyOS Server Edition's release downloads, no Kubernetes variant), and imports them like
   the Debian and Ubuntu lines. CachyOS is a rolling release whose os-release has `ID=cachyos` and `BUILD_ID=rolling`
