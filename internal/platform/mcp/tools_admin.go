@@ -13,7 +13,7 @@ var adminTools = []toolDef{
 		params: []param{
 			{name: "marker", typ: "string", desc: "Pagination marker from a previous page's next_marker.", in: "query"},
 			{name: "limit", typ: "integer", desc: "Page size (1-500, default 50).", in: "query"},
-			{name: "email", typ: "string", desc: "Filter by exact email.", in: "query"},
+			{name: "email", typ: "string", desc: "Filter by exact email, in any letter case.", in: "query"},
 			{name: "sub", typ: "string", desc: "Filter by subject (matches the user's sub or any identity sub).", in: "query"},
 		},
 	},

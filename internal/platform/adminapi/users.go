@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -52,14 +53,19 @@ func (h *Handler) usersList(w http.ResponseWriter, r *http.Request) {
 	}
 	f := pgdoc.M{}
 	if email := r.URL.Query().Get("email"); email != "" {
-		f["email"] = email
+		email = strings.TrimSpace(email)
+		if email == "" || len(email) > user.MaxAddress { // matches no address
+			writeList(w, []apiUser{}, "")
+			return
+		}
+		f["email"] = emailAnyCase(email)
 	}
 	if sub := r.URL.Query().Get("sub"); sub != "" {
 		f["$or"] = []pgdoc.M{{"sub": sub}, {"identities": pgdoc.M{"$contains": pgdoc.M{"sub": sub}}}}
 	}
 	users, err := findPage[user.User](r.Context(), h.db.C("users"), f, req)
 	if err != nil {
-		badRequest(w, err.Error())
+		failed(w, err, "The users could not be listed. Send the request again.")
 		return
 	}
 	page, next := pageOut(req, users, func(u user.User) string { return u.ID })
@@ -68,6 +74,12 @@ func (h *Handler) usersList(w http.ResponseWriter, r *http.Request) {
 		out = append(out, mapUser(&page[i]))
 	}
 	writeList(w, out, next)
+}
+
+// emailAnyCase matches an address in any letter case: the create stores it folded, a sign-in or the operator console's
+// user edit as it came. It is not the invitation binding's form (user.NormalEmail).
+func emailAnyCase(email string) pgdoc.M {
+	return pgdoc.M{"$regex": "^" + regexp.QuoteMeta(email) + "$", "$options": "i"}
 }
 
 func (h *Handler) userGet(w http.ResponseWriter, r *http.Request) {
@@ -84,7 +96,7 @@ func (h *Handler) userGet(w http.ResponseWriter, r *http.Request) {
 // first login under that sub lands on this row. Without one the account is made in Keycloak with a
 // temporary password returned once, as in the operator console, since a row whose sub no login can
 // ever match would be a user who cannot sign in. No service account and no sub → 400. An email that
-// is not an address (user.IsAddress) → 400. An existing email → 409.
+// is not an address (user.IsAddress) → 400. An existing email, in any letter case → 409, before any login.
 func (h *Handler) userCreate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Email     string `json:"email"`
@@ -104,7 +116,13 @@ func (h *Handler) userCreate(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "email is not a valid address")
 		return
 	}
-	if existing, _ := h.users.FindByEmail(r.Context(), req.Email); existing != nil {
+	var existing user.User
+	found, err := h.db.C("users").FindOne(r.Context(), pgdoc.M{"email": emailAnyCase(req.Email)}, &existing)
+	if err != nil {
+		failed(w, err, "The user could not be created. Send the request again.")
+		return
+	}
+	if found {
 		conflict(w, "A user with this email already exists.")
 		return
 	}
