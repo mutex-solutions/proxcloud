@@ -1,4 +1,4 @@
-## 2026-12-11: PR #PR VM catalog producer (`vm-catalog.yml`)
+## 2026-12-11: PR #899 VM catalog producer (`vm-catalog.yml`)
 
 **What changed**
 - New container in C2c "Build and delivery": `vm-catalog.yml`, a hosted-only workflow that rebuilds the VM catalog

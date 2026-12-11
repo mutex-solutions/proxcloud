@@ -1,6 +1,6 @@
 ### Added
 
-- **VM catalog: a signed list of the published VM images, produced on `main`** (#PR, `.github/workflows/vm-catalog.yml`,
+- **VM catalog: a signed list of the published VM images, produced on `main`** (#899, `.github/workflows/vm-catalog.yml`,
   `images/vm_catalog.py`, `images/vm_catalog/`, `docs/vm-catalog.md`). A new hosted-only workflow rebuilds
   `catalog.json` from `images/vm_catalog/entries.json` and `withdrawn.json` and from the registry, verifies each image's
   own attestation (exact signer identity, subject name and digest), its contract files and its tag, and publishes the
