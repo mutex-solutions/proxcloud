@@ -13,17 +13,24 @@ Go to **System → Taxes** and use **Create tax rate**.
 | Field | Meaning |
 |---|---|
 | Name | The label that appears on the invoice line, e.g. `VAT`. |
-| Rate | The percentage, e.g. `19`. |
+| Percentage | The percentage, a whole number, e.g. `19`. |
 | Country | The country this rate applies to. Leave it empty to apply the rate to **all countries**. |
+| Applies to | Required. `ALL`, `BUSINESS_ONLY` (billing profiles of a company) or `CONSUMERS_ONLY` (the others). |
+| Access mode | `PUBLIC` rates are selected automatically. A `SCOPED` rate is never selected when tax is calculated, so it taxes no one. |
+
+Two settings can be set only through the API (`/api/v1/admin/tax`): a start and end window (`startDate`/`startDateEnabled`, `endDate`/`endDateEnabled`) outside which the rate is not selected, and further `rateLevels`, which compound within the rate in ascending order: levels of 10% and 5% on 100 make 15.50 of tax. Saving such a rate in the console removes its window and its extra levels.
 
 ```
-Name:    VAT
-Rate:    19
-Country: DE        → 19% added for customers with a German billing address
+Name:       VAT
+Percentage: 19
+Country:    DE
+Applies to: ALL     → 19% added for customers with a German billing address
 ```
 
 ## How the rates combine
 
-At invoice time ProxCloud gathers every tax rule that matches the billing profile's country — the country-specific rules plus any all-countries rules — and applies the **sum** of their rates to the taxable amount. Rates add together rather than override: if you define an all-countries base rate *and* a country rate, a customer in that country pays both. Keep your rules non-overlapping unless you actually want compound totals.
+When ProxCloud charges a bill or a deposit, it selects the `PUBLIC` rates of the billing profile's country that apply to the customer and are within their window. An all-countries rate applies only to customers whose country has no such rate of its own; a country rate replaces it rather than adding to it. Rates of the same country add up, each on the net amount: 10% and 5% on 100 make 15 of tax.
 
-A customer whose country matches no rule is billed with no tax at all.
+A deposit is charged its amount plus the tax selected this way; the account is credited the amount without the tax.
+
+A customer with no rate of their country and no all-countries rate that applies to them is charged no tax at all.

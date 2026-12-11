@@ -684,11 +684,11 @@ downstream (collect, dunning) has anything to act on.
   statement-for block, an items table with subtotal + adjustments + total, and a
   payments table of applied credits). Filename `Bill-<dd.MM.yyyy>.pdf`.
 - **`CollectReceiptPDF`** — a payment receipt for a collect transaction (the
-  bill-history "Download" button), used when there is no external invoice gateway
-  to proxy. Filename `Receipt-<txnId>.pdf`.
+  bill-history "Download" button). Filename `Receipt-<txnId>.pdf`.
 
-Invoice-gateway resolution (`billing/gateway.go` `ListInvoiceGateways`) is
-configurable; under the default seed the receipt is generated locally.
+Every invoice and receipt is drawn locally: the `invoiceGatewayId` and `mailGatewayId` of the billing
+configuration are stored and read by no code (`billing/gateway.go` `ListInvoiceGateways` returns empty
+metadata, so the download falls to the local PDF).
 
 ---
 

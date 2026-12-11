@@ -7,7 +7,7 @@ Savings plans swap commitment for a discount: a customer promises a minimum mont
 - The customer commits to a monthly amount (say 500/month) for the plan's term.
 - Usage the plan covers is discounted at the tier rate that matches the committed amount.
 - Spend **over** the commitment is charged at ordinary price-plan rates.
-- Spend **under** the commitment doesn't lower the charge — the committed minimum is owed regardless. That's the deal.
+- In a month whose covered spend stays **under** the commitment, a no-upfront contract gives no discount and charges no minimum: that spend is billed at ordinary price-plan rates. An upfront contract covers the spend up to the commitment, since it was paid in advance.
 - Contracts paid **upfront** (the whole term in advance) can earn deeper discounts than pay-as-you-go ("no upfront") contracts.
 
 ## Defining a plan
