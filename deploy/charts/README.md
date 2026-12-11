@@ -94,7 +94,8 @@ Five charts live here:
   shared mode. Bare defaults do not render (`proxy.address`, `proxy.domain`); `examples/values-{shared,separate}.yaml`
   do. `internal/cloud/sandbox/chart_test.go` pins both renders and keeps what it shares with `deploy/sandbox-cluster`
   equal; `test/policy` runs its policies through the API server's CEL. The platform BOM pinned 0.1.0 up to 0.12.0,
-  0.2.1 in 0.13.0-rc.1, 0.2.2 from 0.13.0 to 0.14.2 and 0.2.3 in 0.14.3; the BOM of `main` pins 0.2.4.
+  0.2.1 in 0.13.0-rc.1, 0.2.2 from 0.13.0 to 0.14.2, 0.2.3 in 0.14.3 and 0.2.4 in 0.15.0-rc.1; the BOM of `main` pins
+  0.2.5.
 
   0.2.0 adds what serverless functions need on that cluster, behind `functions.enabled` (default `false`):
   ClusterRole `proxcloud-function-namespace` (Deployments, their scale, Secrets write-only, pod lists, logs, the
@@ -148,11 +149,10 @@ Five charts live here:
   they end, and back to 0.2.3 each sandbox that had the mode answers its next command `503` once
   ([managed-sandbox.md §3.1](../../docs/managed-sandbox.md#31-the-native-api)). Published on 2026-12-10 from the tag
   `proxcloud-sandbox-v0.2.4` on `main` (`0b7d1b2c`, the `helm` run 48527572734; digest
-  `sha256:66e36fa6968c77a0be743b3b09a9674f3656417581434f2066945ee819d71f4b`), and pinned by the platform BOM of `main`
-  with that digest and `upgradeFrom: ["0.1.0", "0.2.1", "0.2.2", "0.2.3"]`: from 0.2.3 the move changes node-setup's
-  runtime image alone, from 0.2.2 it also adds the prepull Role and RoleBinding of 0.2.3
-  (`TestSandboxChartMoveFrom022And023ChangesOnlyTheRuntime`); from 0.1.0 and 0.2.1 it also replaces sandbox-proxy as
-  0.2.2 did.
+  `sha256:66e36fa6968c77a0be743b3b09a9674f3656417581434f2066945ee819d71f4b`), and pinned by the platform BOM of
+  0.15.0-rc.1 (#848) with that digest and `upgradeFrom: ["0.1.0", "0.2.1", "0.2.2", "0.2.3"]`: from 0.2.3 the move
+  changes node-setup's runtime image alone, from 0.2.2 it also adds the prepull Role and RoleBinding of 0.2.3; from
+  0.1.0 and 0.2.1 it also replaces sandbox-proxy as 0.2.2 did.
 
   0.2.5 changes the proxy image and the runtime image and nothing else: the builds of `main` `a87bff35`, by digest
   (`proxcloud-sandbox-proxy:dev-a87bff3@sha256:d2d51b4d…`, `proxcloud-sandbox-runtime:dev-a87bff3@sha256:f6c63b30…`),
@@ -161,8 +161,13 @@ Five charts live here:
   digests were read back from GHCR. The render of every mode is that of 0.2.4 but for those two image lines, so the move
   from 0.2.4 replaces sandbox-proxy one replica at a time (with the drain of 0.2.1) and rolls node-setup one node at a
   time with the same script and containerd config
-  ([managed-sandbox.md §4.1](../../docs/managed-sandbox.md#41-sandbox-proxy)). Not published yet, and no platform BOM
-  pins it: the tag `proxcloud-sandbox-v0.2.5` comes first, then a pin with its digest and `upgradeFrom`.
+  ([managed-sandbox.md §4.1](../../docs/managed-sandbox.md#41-sandbox-proxy)). Published on 2026-12-11 from the tag
+  `proxcloud-sandbox-v0.2.5` on `main` (`32ad1ca5`, the `helm` run 48684892355; digest
+  `sha256:02e6d58d3941e71fc40050a81f0f810ec5292bbf6d4d0c5dc7d8a46471293b81`), and pinned by the platform BOM of `main`
+  with that digest and `upgradeFrom: ["0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4"]`: from 0.2.2, 0.2.3 and 0.2.4 the
+  move changes node-setup's runtime image and sandbox-proxy's image alone, and from 0.2.2 it also adds the prepull Role
+  and RoleBinding of 0.2.3 (`TestSandboxChartMoveFrom022To024ChangesOnlyTheImages`); from 0.1.0 it also gives the
+  proxy its drain, as 0.2.1 did.
 
   0.1.18 of `proxmox-kamaji-cluster` reads three optional keys of a node group: `pool` (its Proxmox pool instead of
   `proxmox.pool`), `addresses` (its own ranges: an `InClusterIPPool` `<release>-<group>` with the network's prefix and
@@ -216,8 +221,7 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
 the matching tag. The current source versions are database `0.5.2`, Kubernetes `0.1.21`, platform
-`0.1.4` and sandbox `0.2.5`. Sandbox `0.2.5` is not published yet; the other three, and sandbox `0.2.4`, are
-published and pinned by the platform BOM of `main` (sandbox: see above;
+`0.1.4` and sandbox `0.2.5`. All four are published and pinned by the platform BOM of `main` (sandbox: see above;
 database `0.5.2`: no disruption budget for a PostgreSQL of one instance;
 Kubernetes `0.1.21` for new tenant clusters and `pc-sandbox`: the Gateway API schema carriers synced with
 server-side apply, on top of where Cilium's operator and MetalLB's controller may run of `0.1.20` and the load

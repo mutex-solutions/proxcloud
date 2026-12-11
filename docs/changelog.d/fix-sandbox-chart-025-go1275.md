@@ -13,5 +13,5 @@
   push found no blocking HIGH or CRITICAL, and the tags and digests read back from GHCR match the builds' pushes. Every
   render is that of 0.2.4 but for those two image lines: the move from 0.2.4 replaces `sandbox-proxy` one replica at a
   time (with its drain) and rolls `node-setup` one node at a time with the same script and containerd config
-  ([managed-sandbox.md §4.1](docs/managed-sandbox.md#41-sandbox-proxy)). The chart is not published and no platform BOM
-  pins it here: its tag comes first, then a BOM pin with its digest and `upgradeFrom`. Not run on a cluster.
+  ([managed-sandbox.md §4.1](docs/managed-sandbox.md#41-sandbox-proxy)). Published from the tag
+  `proxcloud-sandbox-v0.2.5` and pinned by the platform BOM. Not run on a cluster.

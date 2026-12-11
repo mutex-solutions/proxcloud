@@ -58,7 +58,7 @@
       "cluster": "workload",
       "name": "sandbox",
       "from": "0.2.1",
-      "to": "0.2.4",
+      "to": "0.2.5",
       "class": "chart",
       "stage": "workload-platform",
       "impact": "The sandbox chart is an add-on of the cluster pc-sandbox: the run writes the new version into that cluster's Application on the seed (addonCharts.sandbox.version), and the add-on controller of the platform cluster upgrades the release inside pc-sandbox in place. Where the new chart changes sandbox-proxy (its image or its settings), its replicas are replaced one at a time, and a connection open through the replaced replica, to a sandbox or to a function, is cut once. Where it changes node-setup (the sandbox runtime), node-setup's pods are replaced one node at a time. Running sandboxes stay, and no machine is replaced."
