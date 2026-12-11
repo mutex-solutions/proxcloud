@@ -203,15 +203,39 @@ func (h *Handler) bpUpdate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// The mapped request REPLACES the profile, keeping id/status/createdAt.
-	now := nowUTC()
-	bp.ID, bp.Status, bp.CreatedAt, bp.UpdatedAt = existing.ID, existing.Status, existing.CreatedAt, &now
-	if _, err := h.db.C("billingProfile").Replace(r.Context(), existing.ID, bp); err != nil {
+	// The body replaces the contact and company fields as a set (one it leaves out is cleared); organization_id and
+	// currency are written only when sent, and every other stored field stays as it is.
+	set := pgdoc.M{"sub": bp.Sub, "company": bp.Company, "updatedAt": nowUTC()}
+	var unset []string
+	for k, v := range map[string]string{
+		"firstName": bp.FirstName, "lastName": bp.LastName, "email": bp.Email, "companyName": bp.CompanyName,
+		"vatCode": bp.VatCode, "address": bp.Address, "city": bp.City, "zipCode": bp.ZipCode, "county": bp.County,
+		"country": bp.Country, "phone": bp.Phone,
+	} {
+		if v == "" {
+			unset = append(unset, k)
+		} else {
+			set[k] = v
+		}
+	}
+	if bp.OrganizationID != "" {
+		set["organizationId"] = bp.OrganizationID
+	}
+	if bp.Currency != "" {
+		set["currency"] = bp.Currency
+	}
+	profiles := h.db.C("billingProfile")
+	if _, err := profiles.SetByID(r.Context(), existing.ID, set, unset); err != nil {
 		badRequest(w, err.Error())
 		return
 	}
-	h.logAdmin(r, audit.ActionUpdate, "BILLING_PROFILE", bp.ID, bp.Email)
-	writeEntity(w, mapBP(bp))
+	var saved billing.BillingProfile
+	if found, err := profiles.Get(r.Context(), existing.ID, &saved); err != nil || !found {
+		apiNotFound(w)
+		return
+	}
+	h.logAdmin(r, audit.ActionUpdate, "BILLING_PROFILE", saved.ID, saved.Email)
+	writeEntity(w, mapBP(&saved))
 }
 
 // bpLoad resolves the profile for the activate/suspend/resume transitions (404 envelope).

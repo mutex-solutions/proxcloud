@@ -117,11 +117,15 @@ With an `organization_id`, the organization's projects that have no billing prof
 
 ## PUT /admin-api/v1/billing_profiles/{id}
 
-Updates a billing profile. **Full replace:** the request body replaces the profile's contact/company fields; `id`, `status`, and `created_at` are preserved. The body uses the same fields (and the same member rule) as the create request.
+Updates a billing profile. The body uses the same fields (and the same member rule) as the create request.
+
+- **Contact and company fields, full replace:** `first_name`, `last_name`, `email`, `company`, `company_name`, `tax_number`, `address`, `city`, `zip_code`, `region`, `country` and `phone` are written as sent, and one the body leaves out is cleared. The member's `sub` is written too.
+- **Written only when sent:** `currency`, and `organization_id`, which is stored as the organization the profile belongs to (the organization's own billing profile is not changed).
+- **Preserved:** every other stored field, among them `id`, `status`, `created_at`, the payment mode, the tax and suspension settings and the activation record. A PUT does not change the profile's invoice recipients either: after an email change, an old address among them keeps getting billing mail until it is removed in the **Billing contacts** card of the profile's page in the console or, by the customer, under **Invoice recipients** on their organization's billing page.
 
 Response `200`: `{ "data": { ...profile } }`.
 
-Errors: `404 NOT_FOUND`, `400 BAD_REQUEST` (`Only 1 billing profile member is supported.`), `404 NOT_FOUND` (`User not found`).
+Errors: `404 NOT_FOUND` (profile, or `User not found`), `400 BAD_REQUEST` (`Only 1 billing profile member is supported.`).
 
 ## POST /admin-api/v1/billing_profiles/{id}/activate
 
