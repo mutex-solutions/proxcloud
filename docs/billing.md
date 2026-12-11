@@ -1370,7 +1370,10 @@ consume. Permissions are noted per area.
   approve/reject → settle via `ProcessBankTransfer`.
 - **Account credit** (`accountcredit.go`, perms `admin:account_credit:*`) — manual
   create/list/update/delete of spendable credits (cross-currency create is a
-  configurable integration).
+  configurable integration). A create refuses an amount of zero or below with
+  `400 Invalid amount`, as the Admin API's `POST /account_credits` does; an
+  update refuses an `amount` below zero with the same answer and accepts `0`,
+  what is left of a used-up credit.
 - **Promotional credit** (`promotionalcredit.go`) and **promotion code**
   (`promotioncode.go`, perm `admin:promotional_credit:manage`) — manual
   create/update/delete; code push to organizations.
