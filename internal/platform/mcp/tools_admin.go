@@ -87,7 +87,7 @@ var adminTools = []toolDef{
 			{name: "name", typ: "string", desc: "Organization name.", required: true, in: "body"},
 			{name: "description", typ: "string", desc: "Optional description.", in: "body"},
 			{name: "owner_sub", typ: "string", desc: "Subject of an existing user to add as OWNER (404 when unknown).", in: "body"},
-			{name: "billing_profile_id", typ: "string", desc: "Optional billing profile to attach.", in: "body"},
+			{name: "billing_profile_id", typ: "string", desc: "Optional billing profile to attach (404 when unknown).", in: "body"},
 		},
 	},
 

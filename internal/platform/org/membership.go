@@ -152,6 +152,22 @@ func (r *Repo) RolePatterns(ctx context.Context, orgID, role string) ([]string, 
 	return r.RolePermissions(ctx, orgID, role)
 }
 
+// RequireKnownRole refuses a role that is neither built in nor a custom role of the organization with a 400
+// httpx.HTTPError naming the role; any other error is the store's.
+func (r *Repo) RequireKnownRole(ctx context.Context, orgID, role string) error {
+	if rbac.IsStaticRole(role) {
+		return nil
+	}
+	def, err := r.FindRoleByOrgAndName(ctx, orgID, role)
+	if err != nil {
+		return err
+	}
+	if def == nil {
+		return httpx.BadRequest("No role named '" + role + "' in this organization")
+	}
+	return nil
+}
+
 // UpdateMemberRole changes a member's role with no authorization of its own (ChangeMemberRole).
 func (r *Repo) UpdateMemberRole(ctx context.Context, orgID, sub, role string) error {
 	_, err := r.ChangeMemberRole(ctx, orgID, sub, role, nil)
