@@ -30,3 +30,9 @@
   non-ASCII; an empty value; an unknown placeholder; the scheme and host left as written) runs in no CI job (the
   consoles' job runs `test:smoke` only): run it with `npx playwright test e2e/menu-placeholders.spec.ts` in
   `web/client`. Not verified on a lab.
+- **Admin console: the Custom menu page shows the URL placeholders as they are typed** (refs #892,
+  `web/admin/src/pages/system/MenuPage.tsx`, `web/admin/src/mocks/fixtures/system.ts`). The list under **URL
+  variables you can use** and the URL field's example showed `project.id`, which the portal leaves as plain text; they
+  show `{{project.id}}`. The mock app answers the API's list and has an item that uses `{{project.id}}`. The browser
+  test `web/admin/e2e/menu-placeholders.spec.ts` runs in no CI job: run it with `npx playwright test
+  e2e/menu-placeholders.spec.ts` in `web/admin`.
