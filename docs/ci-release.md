@@ -1955,8 +1955,8 @@ of the candidate had run on a lab when its pull request was opened: before the t
 `test.yml` runs on its commit and a lab round runs on CI's images of that commit (the portal upgrade from `v0.14.3`,
 the platform run from `0.14.3` with sandboxes, the exec-timeout kill on a chart-managed node, the function egress
 policy, a new tenant cluster on chart 0.1.21 with NGINX Gateway Fabric, one scenario per fix), and the tag is pushed
-only if both pass. The pull request after its tag adds `deploy/platform/previous/0.15.0-rc.1.yaml` and sets the BOM of
-the branch back to `0.15.0-dev`.
+only if both pass. No pull request after its tag set the branch back to `0.15.0-dev`: the release pull request of
+`0.15.0-rc.2` adds `deploy/platform/previous/0.15.0-rc.1.yaml` together with its own release line.
 
 The lab rounds of `v0.15.0-rc.1` ran on 2026-12-10 on a lab of three Proxmox VE nodes with the Docker Compose portal
 and a managed-services platform with one sandbox node, first on CI's images of the candidate's commit, then on the
