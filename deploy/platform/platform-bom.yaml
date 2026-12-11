@@ -61,6 +61,7 @@ tenantCharts:                      # what the providers pin for new tenant clust
 # 0.2.2 is the first whose sandbox-proxy holds a request while a function's only instance restarts; 0.2.3 is the first
 # that lets image adoption read the prepull pods with placement shared (a Role and its binding, no other object);
 # 0.2.4 is the first whose runtime kills a timed-out exec (sandbox-init -exec, the node-setup init image alone);
+# 0.2.5 is the first whose sandbox-proxy and runtime are built with Go 1.27.5 and x/net v0.64.0 (the two image lines);
 # values: Helm values the component always gets.
 components:
   - name: argocd
@@ -168,6 +169,6 @@ components:
     cluster: workload
     wave: 4
     namespace: sandbox-system
-    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-sandbox, version: 0.2.4, digest: "sha256:66e36fa6968c77a0be743b3b09a9674f3656417581434f2066945ee819d71f4b"}
-    upgradeFrom: ["0.1.0", "0.2.1", "0.2.2", "0.2.3"]
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-sandbox, version: 0.2.5, digest: "sha256:02e6d58d3941e71fc40050a81f0f810ec5292bbf6d4d0c5dc7d8a46471293b81"}
+    upgradeFrom: ["0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4"]
     feature: sandbox

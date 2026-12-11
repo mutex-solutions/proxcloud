@@ -688,8 +688,9 @@ Managed charts use their own metadata versions and reject a mismatching tag.
 `proxmox-kamaji-cluster` `0.1.21` for new tenant clusters and the sandbox cluster (the Gateway API schema carriers
 synced with server-side apply, #824, on top of where Cilium's operator and MetalLB's controller may run) and `0.1.19`
 for the platform cluster (the load balancer controller's watch),
-`proxcloud-platform` `0.1.4` (deleting the MachineDeployment of a removed node group) and `proxcloud-sandbox` `0.2.4`
-(the runtime whose `sandbox-init` kills a command at its exec timeout),
+`proxcloud-platform` `0.1.4` (deleting the MachineDeployment of a removed node group) and `proxcloud-sandbox` `0.2.5`
+(the proxy and the runtime built with Go 1.27.5, on top of the runtime of `0.2.4` whose `sandbox-init` kills a command
+at its exec timeout),
 all published from their own tags and pinned by digest in the platform BOM, need separate
 publication checks/tags; the app tag does not publish them or move existing
 provider pins or managed data. A published chart version is never replaced
@@ -701,12 +702,15 @@ pushes nothing: GHCR moves a tag on push, so a push after a misread would replac
 version. See the
 [chart overview](../deploy/charts/README.md).
 
-The two newest chart versions were published on 2026-12-10 and are pinned by the platform BOM of `main` for
-`v0.15.0`: `proxcloud-sandbox` `0.2.4` (tag `proxcloud-sandbox-v0.2.4` on `main` `0b7d1b2c`, `helm` run 48527572734,
+Two chart versions were published on 2026-12-10 and are pinned by the platform BOM of `v0.15.0-rc.1`:
+`proxcloud-sandbox` `0.2.4` (tag `proxcloud-sandbox-v0.2.4` on `main` `0b7d1b2c`, `helm` run 48527572734,
 digest `sha256:66e36fa6968c77a0be743b3b09a9674f3656417581434f2066945ee819d71f4b`, `upgradeFrom` `0.1.0`, `0.2.1`,
 `0.2.2` and `0.2.3`) and `proxmox-kamaji-cluster` `0.1.21` (tag `proxmox-kamaji-cluster-v0.1.21` on `main`
 `58ec323d`, `helm` run 48527573136, digest `sha256:0ff5d7e9efc2b84b5949d84397d2f8f75d5724ba561279532e3b7c77d550ebac`).
-Both runs succeeded on their first attempt.
+`proxcloud-sandbox` `0.2.5` (the Go 1.27.5 proxy and runtime) was published on 2026-12-11 (tag
+`proxcloud-sandbox-v0.2.5` on `main` `32ad1ca5`, `helm` run 48684892355, digest
+`sha256:02e6d58d3941e71fc40050a81f0f810ec5292bbf6d4d0c5dc7d8a46471293b81`, `upgradeFrom` `0.1.0`, `0.2.1`, `0.2.2`,
+`0.2.3` and `0.2.4`) and is pinned by the platform BOM of `main` and by that of `v0.15.0-rc.2`. All three runs succeeded on their first attempt.
 
 `make image` / `make push` build/push **only the API**. `make deploy` sets only
 `api.image.tag`; it does not roll matching frontend/sandbox images automatically.
@@ -1974,21 +1978,20 @@ succeeded on their first attempt.
 `v0.15.0-rc.2` is the second candidate of `v0.15.0`, on `release/v0.15`. A final is cut only from an unchanged
 candidate, and after the tag of the first the branch took one product change: Go 1.27.5 and `golang.org/x/net` 0.64.0
 (#866) for GO-2026-7051 (CVE-2026-97044) and GO-2026-7052 (CVE-2026-97047), which govulncheck in `go-test` found
-reachable. Its commit takes the BOM of the branch from `0.15.0-rc.1` to `0.15.0-rc.2`, with the same pins, so the two
-files differ in the release line alone, and keeps the first candidate's BOM (`deploy/platform/previous/0.15.0-rc.1.yaml`,
+reachable, and with it sandbox chart 0.2.5, whose `sandbox-proxy` and runtime images are built with that Go and
+`x/net`, pinned by the branch's BOM (#878). Its commit takes the BOM of the branch from `0.15.0-rc.1` to
+`0.15.0-rc.2`, so the two files differ in the release line and the sandbox chart (0.2.4 to 0.2.5), and keeps the first candidate's BOM (`deploy/platform/previous/0.15.0-rc.1.yaml`,
 the file of the tag byte for byte, sha256 `c2a46c54f7717afd356a3137204f21dcc7090c0a60737946fc2fbc4ac5b370e8`, with its
 eight goldens and the test lines that name it), the work of the pull request after a tag, which the first candidate did
-not get. No chart of the product differs from its newest tag (`git diff` against `proxmox-kamaji-cluster-v0.1.21`,
-`database-cluster-v0.5.2`, `proxcloud-platform-v0.1.4` and `proxcloud-sandbox-v0.2.4` prints nothing), so no chart tag
-is owed. The sandbox chart 0.2.4 the BOM pins keeps its `sandbox-proxy` and runtime images, CI builds of `main` made
-with Go 1.27.4 and `x/net` 0.63.0: the fix does not reach them until a sandbox chart pins new builds, and the notes
-say so. Its `## [0.15.0-rc.2]` section of `CHANGELOG.md` and `docs/releases/v0.15.0-rc.2.md` name the fix, the upgrade
+not get. The sandbox chart 0.2.5 is published from its own tag (`proxcloud-sandbox-v0.2.5`, above), so no chart tag
+is owed. Its `## [0.15.0-rc.2]` section of `CHANGELOG.md` and `docs/releases/v0.15.0-rc.2.md` name the fix, the sandbox chart 0.2.5, the upgrade
 from `v0.14.3` and from `v0.15.0-rc.1`, what the first candidate's rounds showed and the two corrections; the fragments
 stay for the release. The app chart, the installer's ProxCloud pin and `DEFAULT_VERSION` stay on `v0.14.3`. Nothing
 of the candidate itself had run on a lab when its pull request was opened: before the tag, the hand-started nightly
 run of `test.yml` runs on its commit and a focused lab round runs on CI's images of that commit (the portal upgrade
-from `v0.15.0-rc.1`, the platform plan and run from `0.15.0-rc.1`, the exec-timeout kill again), and the tag is pushed
-only if both pass. The pull request after its tag adds `deploy/platform/previous/0.15.0-rc.2.yaml`.
+from `v0.15.0-rc.1`, the platform plan and run from `0.15.0-rc.1` with the roll of `sandbox-proxy` and `node-setup`),
+and the tag is pushed only if both pass; the exec-timeout kill runs again on its published images, with the scheduler
+on. The pull request after its tag adds `deploy/platform/previous/0.15.0-rc.2.yaml`.
 
 Not verified on a lab: anything on the published images of `v0.9.0` or `v0.9.1`, the move
 of a platform from a candidate's BOM to that of `0.9.0`, and any move to that of `0.9.1`.
@@ -2014,7 +2017,8 @@ the BOM `0.14.2` when its pull request was opened; anything on the published ima
 `0.14.3`, and image adoption on a platform with placement `shared` under sandbox chart 0.2.3, when its release commit
 was prepared; anything of `v0.15.0-rc.1` and any move to the BOM `0.15.0-rc.1` when its pull request was opened;
 anything of `v0.15.0-rc.2` and any move to the BOM `0.15.0-rc.2` when its pull request was opened (the lab moved from
-`0.14.3` to `0.15.0-rc.1`, which has its pins), and a running sandbox through the move of the sandbox chart to 0.2.4.
+`0.14.3` to `0.15.0-rc.1`, which has its pins but the sandbox chart 0.2.4), a running sandbox through the move of the
+sandbox chart to 0.2.4, and sandbox chart 0.2.5 on a cluster.
 
 ## Previous BOMs
 
@@ -2697,11 +2701,11 @@ What a release must do when it changes a pin, before its tag:
    `PlanFor` in a test.
 
 The pairs of the BOM of the candidate `v0.15.0-rc.2`, on `release/v0.15` (the thirty-six below and 0.15.0-rc.1 to
-it). It has the pins of the first candidate, so the pair from 0.15.0-rc.1 differs in the release line alone:
-`Classify` gives one change, the release, record only, with no `workload/sandbox` row, no `/tenantCharts.kubernetes`
-row, no seed part and no machine replaced, whether or not a run built sandboxes, phrase `upgrade <name> to
-0.15.0-rc.2`. The thirty-six older pairs are the ones the first candidate had, below, with the release `0.15.0-rc.2`
-in place of the first candidate's. `TestPreviousBOMsMoveAsTheirPinsDiffer` and `TestPreviousBOMsMoveCertManager` hold
+it). It has the pins of the first candidate but the sandbox chart 0.2.5, so from 0.15.0-rc.1 `Classify` gives the
+release, record only, and `workload/sandbox` 0.2.4 to 0.2.5, class `chart`, a row an installation's plan keeps only
+where a run built sandboxes; no `/tenantCharts.kubernetes` row, no seed part and no machine replaced, phrase `upgrade
+<name> to 0.15.0-rc.2`. The thirty-six older pairs are the ones the first candidate had, below, with the release
+`0.15.0-rc.2` in place of the first candidate's and the sandbox row ending at 0.2.5. `TestPreviousBOMsMoveAsTheirPinsDiffer` and `TestPreviousBOMsMoveCertManager` hold
 each pair to its answer (2026-12-11, on the candidate's pull request). No move to 0.15.0-rc.2 had run on a lab when
 its pull request was opened.
 

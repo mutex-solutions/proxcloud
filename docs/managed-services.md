@@ -3212,17 +3212,20 @@ also has the three rows of the platform chart 0.1.3 to 0.1.4. No plan has a mach
 phrase is `upgrade <name> to 0.15.0-rc.1`. No move to 0.15.0-rc.1 had run on a lab when the candidate's pull request
 was opened ([ci-release.md](ci-release.md#release-candidates)).
 
-The BOM of the candidate `v0.15.0-rc.2` (`0.15.0-rc.2`) has the pins of `0.15.0-rc.1`, and the two files differ in the
-release line alone. From 0.15.0-rc.1 the plan has one row, the release, record only, with or without sandboxes built;
-from every other previous BOM it is the plan described for 0.15.0-rc.1 above, with the release `0.15.0-rc.2` in its
-place. The phrase is `upgrade <name> to 0.15.0-rc.2`. On a lab (2026-12-10, from 0.14.3 to 0.15.0-rc.1 with placement
+The BOM of the candidate `v0.15.0-rc.2` (`0.15.0-rc.2`) has the pins of `0.15.0-rc.1` but the sandbox chart 0.2.5,
+whose `sandbox-proxy` and runtime are built with Go 1.27.5 and `x/net` 0.64.0 ([managed-sandbox.md
+§4.1](managed-sandbox.md#41-sandbox-proxy)). From 0.15.0-rc.1 the plan is the release, record only, and, where a run
+built sandboxes, `workload/sandbox` 0.2.4 to 0.2.5, class `chart`: `sandbox-proxy` is replaced one replica at a time
+with its drain and `node-setup` rolls one node at a time without a containerd restart. From every other previous BOM
+it is the plan described for 0.15.0-rc.1 above, with the release `0.15.0-rc.2` in its place and the sandbox row
+ending at 0.2.5, which also replaces `sandbox-proxy` from 0.2.3 and 0.2.2. The phrase is `upgrade <name> to 0.15.0-rc.2`. On a lab (2026-12-10, from 0.14.3 to 0.15.0-rc.1 with placement
 `shared`) the plan had exactly the three rows above and no machines row; the run replaced `node-setup` once on the one
 sandbox node, containerd was not restarted (same main process, no restart, same config), and only the `sandbox-init`
 binary on the node changed. The run also replaced `template-prepull`, which pulls the template images the portal
 renders into the chart's `prepull` values: the new portal names the rebuilt built-in images, so the pod pulled them,
 and the run waited for it for about 5 minutes. No sandbox ran during that move, so a running sandbox going on through
 it was not shown. No move to 0.15.0-rc.2 had run on a lab when its pull request was opened. Later builds keep
-`0.15.0-rc.1` as a previous BOM: from it the plan to a BOM with its pins has one row, the release, record only, and a
+`0.15.0-rc.1` as a previous BOM, and a
 platform on it is taken `spec.sandbox` in both placements and `spec.sandbox.functions` with placement `shared`.
 
 "Moves" means that the Application's target is the new chart version and ArgoCD has compared the
