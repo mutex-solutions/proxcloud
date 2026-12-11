@@ -1117,6 +1117,11 @@ admin invalidating edits/delete atomically cancel pre-intent outbox work; no-op
 admin edits preserve future windows. Any durable history prevents direct SMTP
 fallback after disabling the producer. [Rollout/migration limits](mail-outbox-safety-limits.md).
 
+In both modes, while `savingsContractNotificationConfig.sendExpiryNotification` is
+stored `false`, both phases do nothing: no doc is created, and `IN_PROGRESS` docs are
+left as they are and neither sent nor queued until it is on again. Reminders already
+queued in the outbox stay queued. Absent or any value other than `false` counts as on.
+
 ---
 
 ## 9. Promotions & credits

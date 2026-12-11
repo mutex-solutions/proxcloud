@@ -13,6 +13,7 @@ import (
 //     contract's days-until-expiry, sends the single tightest due reminder (marking earlier missed
 //     windows as sent without emailing), stamps sentAt, and flips the doc to DONE when all details
 //     are sent.
+// While savingsContractNotificationConfig.sendExpiryNotification is stored false, both phases do nothing.
 // The generic ReminderNotification framework (a Map<ResourceType,Handler>) collapses here to the
 // only ResourceType that exists — SAVINGS_CONTRACT — but the doc shape, dedup semantics, detail
 // ordering, and send/skip logic are preserved. Collection name is `reminderNotification`.
@@ -98,8 +99,11 @@ func allDetailsSent(details []ReminderNotificationDetail) bool {
 // SendExpiryReminders is the DAILY scheduler half:
 // read the config's reminderDaysBeforeExpiry; for every ACTIVE contract ending before now +
 // (maxDays+1) days, schedule its reminders (idempotent). Returns the number of contracts newly
-// scheduled. A nil/empty config disables reminders (no-op).
+// scheduled. A nil/empty config or the expiry switch saved off disables reminders (no-op).
 func (s *SavingsService) SendExpiryReminders(ctx context.Context) (int, error) {
+	if on, err := s.repo.savingsExpiryNotificationsEnabled(ctx); !on || err != nil {
+		return 0, err
+	}
 	days, err := s.repo.SavingsContractReminderDays(ctx)
 	if err != nil {
 		return 0, err
@@ -143,8 +147,12 @@ func (s *SavingsService) SendExpiryReminders(ctx context.Context) (int, error) {
 // walk IN_PROGRESS docs, send each one's due
 // reminder. Best-effort + resilient — a per-doc error is logged and skipped (never aborts the
 // batch in legacy mode). Durable mode propagates errors and returns queued
-// decisions (including explicit non-delivery), NEVER an emailed/delivery count.
+// decisions (including explicit non-delivery), NEVER an emailed/delivery count. With the expiry
+// switch saved off nothing is sent and the docs are left as they are.
 func (s *SavingsService) ProcessReminderNotifications(ctx context.Context) (int, error) {
+	if on, err := s.repo.savingsExpiryNotificationsEnabled(ctx); !on || err != nil {
+		return 0, err
+	}
 	docs, err := s.repo.FindInProgressReminders(ctx)
 	if err != nil {
 		return 0, err
