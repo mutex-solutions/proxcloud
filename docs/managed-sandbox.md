@@ -808,7 +808,8 @@ of the sandbox chart, which node-setup copies to every sandbox node. Sandbox cha
 by the platform BOM of `main` (`upgradeFrom` 0.1.0, 0.2.1, 0.2.2 and 0.2.3). A platform gets the mode on its nodes
 from the apply of a BOM that pins 0.2.4: node-setup rolls one node at a time, and the kill starts with the sandboxes that run their first command after their node has
 the new runtime. Back to 0.2.3 is the rollback above (a 503 once per sandbox that had the mode), never to a runtime
-from before 2026-11-08.
+from before 2026-11-08. 0.2.5 pins the build of `a87bff35`, the same runtime built with Go 1.27.5; it has the mode as
+0.2.4 does (§4.1, the move to 0.2.5).
 
 ### 3.2 Billing
 
@@ -999,6 +1000,20 @@ for up to `DRAIN_TIMEOUT` (120 s; 20 s when unset); the grace period is 135 s. *
 cut**: a rollout of the proxy (a new image, a new function wake token) ends a stream through a replaced replica that is
 still running about 125 s after that pod's delete. Before, every open stream was cut 20 s after the SIGTERM and new
 connections were refused for up to a second (spike S1-a of v0.13.0: 40 of 40 streams in 10 rollouts).
+
+**The move to chart 0.2.5.** 0.2.5 changes the proxy image and the runtime image and nothing else: both are the CI
+builds of `main` `a87bff35` (`dev-a87bff3`, by digest), built with Go 1.27.5 and, for the proxy, `golang.org/x/net`
+v0.64.0, which fix GO-2026-7051 (excessive CPU in the IDNA conversion of a long, invalid hostname) and GO-2026-7052
+(excessive CPU in `httputil.ReverseProxy` when a backend sends very many trailers; the proxy's backends are tenant
+sandboxes and functions). 0.2.2 to 0.2.4 pin a proxy built with Go 1.27.4 and x/net v0.63.0, and 0.2.4 a runtime built
+with Go 1.27.4. Every render is that of 0.2.4 but for those two image lines. The apply of a BOM that pins it
+rolls two things. `sandbox-proxy` is replaced one replica at a time with the drain above, so a stream through a
+replaced replica that is still open about 125 s after its delete is cut once. The DaemonSet `node-setup` rolls one
+node at a time (`maxUnavailable: 1`) with the same script and containerd config: containerd is not restarted and
+running sandboxes stay; a new sandbox gets the new `envd` and `sandbox-init`, which keep the exec-timeout kill of
+0.2.4 (§3.1). The proxy build also carries `FUNCTION_INTERNAL_SOURCES` and the public mode (`FUNCTION_PUBLIC_DOMAIN`)
+of `main`; the chart sets neither, and without them the proxy serves as the build of 0.2.4 did. Back to 0.2.4 rolls
+the same two objects again. Not run on a cluster.
 
 ### 4.2 The entry appliance
 

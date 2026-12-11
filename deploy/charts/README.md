@@ -154,6 +154,16 @@ Five charts live here:
   (`TestSandboxChartMoveFrom022And023ChangesOnlyTheRuntime`); from 0.1.0 and 0.2.1 it also replaces sandbox-proxy as
   0.2.2 did.
 
+  0.2.5 changes the proxy image and the runtime image and nothing else: the builds of `main` `a87bff35`, by digest
+  (`proxcloud-sandbox-proxy:dev-a87bff3@sha256:d2d51b4d…`, `proxcloud-sandbox-runtime:dev-a87bff3@sha256:f6c63b30…`),
+  built with Go 1.27.5 and, for the proxy, `golang.org/x/net` v0.64.0 (GO-2026-7051, GO-2026-7052; 0.2.4 pins builds
+  of Go 1.27.4 and x/net v0.63.0). Each build's scan before push found no blocking HIGH or CRITICAL, and the tags and
+  digests were read back from GHCR. The render of every mode is that of 0.2.4 but for those two image lines, so the move
+  from 0.2.4 replaces sandbox-proxy one replica at a time (with the drain of 0.2.1) and rolls node-setup one node at a
+  time with the same script and containerd config
+  ([managed-sandbox.md §4.1](../../docs/managed-sandbox.md#41-sandbox-proxy)). Not published yet, and no platform BOM
+  pins it: the tag `proxcloud-sandbox-v0.2.5` comes first, then a pin with its digest and `upgradeFrom`.
+
   0.1.18 of `proxmox-kamaji-cluster` reads three optional keys of a node group: `pool` (its Proxmox pool instead of
   `proxmox.pool`), `addresses` (its own ranges: an `InClusterIPPool` `<release>-<group>` with the network's prefix and
   gateway, and `net0` on it with `defaultIPv4: false`) and `dnsServers` (on `net0`), each part of the group's machine
@@ -206,7 +216,8 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
 the matching tag. The current source versions are database `0.5.2`, Kubernetes `0.1.21`, platform
-`0.1.4` and sandbox `0.2.4`. All four are published and pinned by the platform BOM of `main` (sandbox: see above;
+`0.1.4` and sandbox `0.2.5`. Sandbox `0.2.5` is not published yet; the other three, and sandbox `0.2.4`, are
+published and pinned by the platform BOM of `main` (sandbox: see above;
 database `0.5.2`: no disruption budget for a PostgreSQL of one instance;
 Kubernetes `0.1.21` for new tenant clusters and `pc-sandbox`: the Gateway API schema carriers synced with
 server-side apply, on top of where Cilium's operator and MetalLB's controller may run of `0.1.20` and the load
