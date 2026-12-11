@@ -146,6 +146,10 @@ func (h *Handler) accountCreditCreate(w http.ResponseWriter, r *http.Request) {
 			"account credit exchange-rate lookup not implemented"))
 		return
 	}
+	if errors.Is(err, errAccountCreditAmount) {
+		httpx.WriteError(w, httpx.BadRequest("Invalid amount"))
+		return
+	}
 	if err != nil {
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
@@ -185,6 +189,10 @@ func (h *Handler) accountCreditUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	set, err := h.repo.AccountCreditUpdateFields(req)
+	if errors.Is(err, errAccountCreditAmount) {
+		httpx.WriteError(w, httpx.BadRequest("Invalid amount"))
+		return
+	}
 	if err != nil {
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
