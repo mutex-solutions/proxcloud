@@ -606,9 +606,15 @@ sequenceDiagram
     participant API as ProxCloud API
 
     U->>SPA: Open app
-    SPA->>KC: Authorization Code + PKCE (redirect)
-    U->>KC: Authenticate
-    KC-->>SPA: Authorization code (redirect back)
+    alt the tab has no session and has not asked yet
+        SPA->>KC: Authorization Code + PKCE, prompt=none (redirect, once per tab)
+        KC-->>SPA: Authorization code, or login_required (no session there)
+    end
+    opt login_required: the console's login page, then a click
+        SPA->>KC: Authorization Code + PKCE (redirect)
+        U->>KC: Authenticate
+        KC-->>SPA: Authorization code (redirect back)
+    end
     SPA->>KC: Exchange code + verifier
     KC-->>SPA: Access token (JWT)
     SPA->>API: GET /api/v1/... (Authorization: Bearer <jwt>)
@@ -616,6 +622,13 @@ sequenceDiagram
     API->>API: Build RequestContext (sub, email, issuer, azp)
     API-->>SPA: 200 + data envelope
 ```
+
+The admin console signs in the same way. A tab with no session of its own (a new tab, a bookmark) first
+sends the authorization request with `prompt=none`, once per tab (the mark is in `sessionStorage`): with
+an identity provider session it gets the code and no page is shown; without one the provider answers
+`login_required` and the console shows its login page, whose button sends the request above. The page
+asked for comes back in the OIDC state, as a path of the console only. An invitation link of the
+customer console skips the first request and shows its own sign-in page.
 
 ## Configuring the external IdP
 
@@ -636,5 +649,7 @@ In Helm, when bringing your own OIDC provider (`keycloakx.enabled: false`), set:
 The auth domain and admin domain are independent and may differ. On the external
 IdP you must create, per realm, a public OIDC client (standard flow + PKCE) with
 the matching client id, redirect URIs, and web origins; the chart provisions
-nothing on an external provider. See `deploy/charts/proxcloud/values.yaml` and the
+nothing on an external provider. The provider must answer a `prompt=none` request without a session
+with `login_required` (or `interaction_required`, `consent_required`, `account_selection_required`):
+any other error shows "The sign-in did not finish" on the login page of every new tab. See `deploy/charts/proxcloud/values.yaml` and the
 chart README for the full checklist.

@@ -351,8 +351,11 @@ the console then signs in **without PKCE**, so the realm's clients must not requ
 
 **The session lives in the tab.** Tokens are kept in `sessionStorage`: closing the tab ends the
 console's session, and a new tab signs in again through the identity provider's own session (a
-redirect, no password). When the API answers `401` the console renews the session once with its
-refresh token and repeats the request; when the renewal is refused, the login page shows.
+redirect with `prompt=none`, no click and no password, once per tab) and shows the page it was opened
+on; without such a session it shows the login page. An invitation link of the customer console opened
+in a new tab shows its own sign-in page instead. When the API answers `401` the console renews the
+session once with its refresh token and repeats the request; when the renewal is refused, the login
+page shows.
 On the realms the chart or the Compose install derives (`keycloakConfigCli`), a refresh token is
 good for one use and an access token for five minutes; on `master` for one minute, Keycloak's own
 default there, which covers the tokens of the Keycloak admin console and `admin-cli` too.

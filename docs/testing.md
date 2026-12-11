@@ -99,6 +99,11 @@ the entry, and a mock handler for any new endpoint, in the PR that adds the rout
 npx playwright test e2e/route-manifest.spec.ts   # in web/client and web/admin
 ```
 
+The consoles' sign-in against a real Keycloak (Docker, `web/client/e2e-keycloak/compose.yaml`; a new tab,
+the page a sign-in comes back to, sign-out) runs by hand, in no CI job: `npm run test:keycloak` in
+`web/admin`, `npm run test:keycloak-theme` in `web/client` (with the login theme's tests). The two
+suites share one Keycloak, which each script starts and stops: run them one after the other.
+
 The hosted installer job runs its unit checks and Ansible `--syntax-check`, not an
 installation against a real site. Image-network regressions are safe to run locally:
 
