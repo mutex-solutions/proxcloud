@@ -209,7 +209,7 @@ var adminTools = []toolDef{
 			{name: "marker", typ: "string", desc: "Pagination marker from a previous page's next_marker.", in: "query"},
 			{name: "limit", typ: "integer", desc: "Page size (1-500, default 50).", in: "query"},
 			{name: "billing_profile_id", typ: "string", desc: "Filter by billing profile id.", in: "query"},
-			{name: "status", typ: "string", desc: "Filter by bill status.", in: "query"},
+			{name: "status", typ: "string", desc: "Filter by bill status: OPEN, SENT or PAID (exact match; any other value matches no bill).", in: "query"},
 			{name: "start_date", typ: "string", desc: "RFC3339 timestamp; bills whose cycle starts at or after this.", in: "query"},
 			{name: "end_date", typ: "string", desc: "RFC3339 timestamp; bills whose cycle ends at or before this.", in: "query"},
 			{name: "include_items", typ: "boolean", desc: "Include line items (default false → items: []).", in: "query"},
