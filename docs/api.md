@@ -1786,6 +1786,15 @@ Registered in `Handler.Routes` (`adminapi.go`):
 | `account_credits` | list, create, get, delete |
 | `service_providers` | list, get |
 
+A user delete (`DELETE /admin-api/v1/users/{id}`, and the operator console's `DELETE /api/v1/admin/user/{id}`) removes
+the login first, outside any transaction, then the user's memberships of every organization and project and the row in
+one transaction, and refuses an organization's only owner (Admin API `409`, console `400` naming the organization). A
+refusal changes nothing, except when the user became an organization's only owner while the delete ran: then the login
+is already gone; give the organization another owner and send the delete again. How to get past a refusal, and what a
+retry after a `502` or a failed database part does:
+[reference/users.md](../web/admin/src/docs/content/reference/users.md#delete-admin-apiv1usersid). The console also keeps
+refusing a user still named a project's owner (`400 User is in use for projects`).
+
 ## MCP — `/mcp`
 
 A stateless streamable-HTTP Model Context Protocol endpoint

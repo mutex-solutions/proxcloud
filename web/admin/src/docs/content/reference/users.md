@@ -91,8 +91,19 @@ Errors:
 
 ## DELETE /admin-api/v1/users/{id}
 
-Deletes a user.
+Deletes a user: their login in the identity provider first, then, in one database transaction, their memberships of
+every organization and project and the user itself, so a user created later with the same `sub` starts in none. A
+refusal changes nothing, except when the user became an organization's only owner while the delete ran: then the login
+is already gone; give the organization another owner and send the delete again. The login cannot be put back, so after a
+`400` or a `502` it may already be gone while the rest stays: send the delete again, and it finishes.
 
 Response `200` with an empty body.
 
-Errors: `404 NOT_FOUND` when the id doesn't exist.
+Errors:
+
+| Status | Condition |
+|---|---|
+| `400 BAD_REQUEST` | `The user could not be deleted. Send the request again.`: the database part failed. |
+| `404 NOT_FOUND` | The id doesn't exist. |
+| `409 CONFLICT` | `Cannot remove the last owner`: the user is the only owner of an organization. `GET /admin-api/v1/organizations?member_sub=<sub>` lists the user's organizations, each with its `members` and their `role`: the one where the user is the only `OWNER` blocks the delete. Give it another owner (`POST /admin-api/v1/organizations/{id}/members`, or `PUT …/members/{sub}/role`), or delete it in the operator console once it has no projects, then delete the user. |
+| `502 BAD_GATEWAY` | The identity provider did not remove the login. |

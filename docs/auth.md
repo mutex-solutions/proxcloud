@@ -69,7 +69,8 @@ a platform user row keyed by the new account's id. The first login lands on that
 carries a temporary password once; it is not stored, and Keycloak asks for a new one at first login.
 The email counts as verified, because the operator vouches for it. An account that already holds
 the email is linked, with no password. **Delete user** removes the Keycloak account too, so the user
-cannot log back in.
+cannot log back in, and removes the user from every organization and project
+([Organization roles](#organization-roles-and-what-follows-them)).
 
 With no service account (`auth.sso.enabled: false`, or another OIDC provider) Create user answers
 501: a row alone can never log in, so those users appear at their first login instead. The machine
@@ -212,7 +213,16 @@ organization role (`project.Policy`). These rules keep the two in step
   an explicit grant is reset as well; an owner or admin grants it again where wanted.
 - **`OWNER` belongs to owners.** Only an `OWNER` grants the `OWNER` role, changes the
   role of an `OWNER`, or removes one. An organization keeps at least one `OWNER`: the
-  last one can be neither removed nor demoted (`400`), on every path.
+  last one can be neither removed nor demoted, on every path (`400`; the Admin API
+  answers `409`).
+- **Deleting a user leaves every organization and project.** The operator console's and
+  the Admin API's user delete remove the user's memberships through the write the customer
+  console's and the Admin API's member removal use, with the user row in one transaction,
+  and refuse an organization's only owner. A refusal changes nothing, except when the user
+  became an organization's only owner while the delete ran: then the login is already
+  gone; give the organization another owner and send the delete again. The ways past a
+  refusal:
+  [reference/users.md](../web/admin/src/docs/content/reference/users.md#delete-admin-apiv1usersid).
 - **Nobody hands out more than they hold.** Besides `organization:manage_roles`,
   granting a role other than `MEMBER`, changing or removing a member who holds one, and
   creating, editing or deleting a custom role require that the role's permissions are
