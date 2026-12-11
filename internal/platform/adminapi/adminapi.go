@@ -80,6 +80,18 @@ func NewHandler(db *pgdoc.DB, orgs *org.Repo, users *user.Repo, es *externalserv
 // Routes registers the /admin-api/v1 surface behind the gate.
 func (h *Handler) Routes(r chi.Router) {
 	r.Use(h.gate)
+	r.NotFound(func(w http.ResponseWriter, _ *http.Request) { apiNotFound(w) })
+	r.MethodNotAllowed(func(w http.ResponseWriter, req *http.Request) {
+		// chi gives a handler of our own no list of the methods the path has: ask the routes, for each method they use
+		// (TestMethodNotAllowedNamesTheRouteTablesMethods fails when a route uses another).
+		path := chi.RouteContext(req.Context()).RoutePath
+		for _, m := range []string{"GET", "POST", "PUT", "DELETE"} {
+			if r.Match(chi.NewRouteContext(), m, path) {
+				w.Header().Add("Allow", m)
+			}
+		}
+		methodNotAllowed(w)
+	})
 	h.routeUsers(r)
 	h.routeOrganizations(r)
 	h.routeBillingProfiles(r)
@@ -174,6 +186,9 @@ func apiNotFound(w http.ResponseWriter)              { writeErr(w, 404, "NOT_FOU
 func apiNotFoundMsg(w http.ResponseWriter, m string) { writeErr(w, 404, "NOT_FOUND", m) }
 func badRequest(w http.ResponseWriter, m string)     { writeErr(w, 400, "BAD_REQUEST", m) }
 func conflict(w http.ResponseWriter, m string)       { writeErr(w, 409, "CONFLICT", m) }
+func methodNotAllowed(w http.ResponseWriter) {
+	writeErr(w, 405, "METHOD_NOT_ALLOWED", "Method Not Allowed")
+}
 
 // failed answers an unexpected failure with the package's 400, logged and not echoed: the database's words are no
 // help to the caller.

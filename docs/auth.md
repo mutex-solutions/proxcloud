@@ -89,7 +89,7 @@ flowchart TD
     authz -->|AWS4-HMAC-SHA256| sigv4[Verify SigV4 vs hmac_keys]
     authz -->|none / invalid| routed{Path served by a route?}
     routed -->|yes| unauth[401 empty body + WWW-Authenticate: Bearer]
-    routed -->|no| notfound[404 not_found envelope]
+    routed -->|no| notfound[404 envelope of the router mounted there]
     jwt -->|ok| rc[RequestContext: sub, email, issuer, azp]
     sigv4 -->|ok| rck[RequestContext: SigV4KeyID]
     rc --> handler[Handler]
@@ -104,8 +104,8 @@ validates wins. Claims `sub`, `email`, `given_name`, `family_name`, `azp`, plus 
 issuer, are copied into the `RequestContext` (`pkg/httpx/context.go`). A missing or
 invalid token on a protected path returns `401` with an **empty body** and headers
 `WWW-Authenticate: Bearer` and `X-Content-Type-Options: nosniff`. A path that no route of the
-API serves, under any method, answers `404` with the `not_found` envelope instead, as it does
-with a valid credential: a client that probes for a document (`/.well-known/...`, `/register`)
+API serves, under any method, answers `404` in the envelope of the router mounted over it instead
+(`not_found`; the Admin API's `NOT_FOUND` under `/admin-api/v1`), as it does with a valid credential: a client that probes for a document (`/.well-known/...`, `/register`)
 is told it is not here, not asked to sign in. No handler runs for it. A path a route serves
 under another method still answers `401` (`TestNoCredentialProtectedRoutesAnd404` walks every
 route of the router without a credential).
