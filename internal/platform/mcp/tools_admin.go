@@ -127,12 +127,12 @@ var adminTools = []toolDef{
 	},
 	{
 		name:   "create_project",
-		desc:   "Create a project (status DISABLED, no members); billing_profile_id must exist when given. A non-empty provision array also provisions it onto the platform cloud right after the save.",
+		desc:   "Create a project (status DISABLED, no members). name must not be blank and organization_id must name an existing organization; billing_profile_id must exist when given. A non-empty provision array also provisions it onto the platform cloud right after the save.",
 		method: "POST",
 		path:   "/admin-api/v1/projects",
 		params: []param{
 			{name: "name", typ: "string", desc: "Project name.", required: true, in: "body"},
-			{name: "organization_id", typ: "string", desc: "Owning organization id.", required: true, in: "body"},
+			{name: "organization_id", typ: "string", desc: "Owning organization id (404 when unknown).", required: true, in: "body"},
 			{name: "billing_profile_id", typ: "string", desc: "Optional billing profile id (404 when unknown).", in: "body"},
 			// ponytail: handler only checks len(provision)>0 — entry contents are ignored.
 			{name: "provision", typ: "array", desc: "Optional array of provision spec objects; any non-empty array triggers provisioning (PVE pool / provider tenants + ENABLED). Pass e.g. [{}].", in: "body"},
