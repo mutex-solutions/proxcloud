@@ -1552,7 +1552,8 @@ Where an entry below says the BOM on `main` is `0.15.0-dev`, or that of `release
 ### Known issues
 
 The release notes (`docs/releases/v0.15.0.md`) hold this list, with what to do. It is the list of `v0.15.0-rc.2`,
-whose code this is, with what its lab rounds and the owner's site found.
+whose code this is, with what its lab rounds and the owner's site found, and the bugs a maintainer found on `v0.14.3`
+on 2026-12-11 that this code shares (#888 to #892).
 
 - **The first platform run can fail at the workload-platform deadline while the template images pull slowly.** The
   stage waits about 20 minutes for `pc-platform-sandbox`, and `template-prepull` pulls about 2 GB of rebuilt template
@@ -1577,6 +1578,22 @@ whose code this is, with what its lab rounds and the owner's site found.
   upgrade.
 - **Load balancer appliances made before this release keep `dhcp: 1`** until it is set by hand.
 - **Removing a sign-in method from the account page is not offered yet.**
+- **A console page opened in a new tab shows the login page** (#888, since 0.13.0). The click on **Sign in** needs
+  no password, but the admin console then lands on the dashboard and the customer console drops the part after `#`.
+  Fixed on `main` (#900).
+- **Deleting a user leaves their organization and project memberships** (#889), through the Admin API and the admin
+  console; a user created later with the same `sub` is a member again with that role. Removing the person from each
+  organization, before or after the delete, also drops their project memberships. Fixed on `main` (#901). The same
+  issue lists Admin API writes that store values they should refuse and two gaps of the SigV4 check.
+- **A `PUT /admin-api/v1/billing_profiles/{id}` resets every field its body does not carry** (#890), the organization
+  link among them; edit billing profiles in the admin console. An account credit of zero or below is accepted, and a
+  credit below zero raises what the customer owes. Both fixed on `main` (#896, #898).
+- **A bill's PDF shows no tax while the card is charged net plus tax** (#891), with tax rates set and **GST
+  registered** off (its default). Where you are registered for that tax, switch it on; where you are not, remove the
+  tax rates. The same issue lists further billing gaps.
+- **Five custom-menu URL placeholders are never filled in** (#892): `{{project.name}}`, `{{user.id}}`,
+  `{{user.firstName}}`, `{{user.lastName}}` and `{{billingProfile.name}}` reach the customer's browser as written. Fixed
+  on `main` (#919).
 - **The known issues of 0.14.1 to 0.14.3 still hold**, but for those this release fixes: the `mcp-gateway` image with
   unzipper 0.10.14, the pending organization invitations that could not be listed or revoked, and the node group
   issues of #715, #738 and #773.
