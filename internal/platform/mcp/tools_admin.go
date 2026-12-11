@@ -28,12 +28,12 @@ var adminTools = []toolDef{
 	},
 	{
 		name:   "create_user",
-		desc:   "Pre-create a user before first login; sub defaults to a generated 'user-<md5>' with issuer 'api'. An existing email returns 409.",
+		desc:   "Create a user. Without sub the login is made at the identity provider, its id becomes the sub, and a temporary password is returned once (400 when the platform has no identity service account); with sub, pre-create the row the first sign-in under that sub lands on. An email that is not an address (or over 255 bytes) returns 400; an existing email returns 409.",
 		method: "POST",
 		path:   "/admin-api/v1/users",
 		params: []param{
-			{name: "email", typ: "string", desc: "User email (must not already exist).", required: true, in: "body"},
-			{name: "sub", typ: "string", desc: "Optional explicit subject; generated when omitted.", in: "body"},
+			{name: "email", typ: "string", desc: "User email address (must not already exist).", required: true, in: "body"},
+			{name: "sub", typ: "string", desc: "Optional subject at your identity provider; without it the login is made at the identity provider.", in: "body"},
 		},
 	},
 	{

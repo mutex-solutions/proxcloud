@@ -83,8 +83,8 @@ func (h *Handler) userGet(w http.ResponseWriter, r *http.Request) {
 // userCreate makes a user. With a sub it is a pre-create for an integrator who manages the IdP: the
 // first login under that sub lands on this row. Without one the account is made in Keycloak with a
 // temporary password returned once, as in the operator console, since a row whose sub no login can
-// ever match would be a user who cannot sign in. No service account and no sub → 400. An existing
-// email → 409.
+// ever match would be a user who cannot sign in. No service account and no sub → 400. An email that
+// is not an address (user.IsAddress) → 400. An existing email → 409.
 func (h *Handler) userCreate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Email     string `json:"email"`
@@ -98,6 +98,10 @@ func (h *Handler) userCreate(w http.ResponseWriter, r *http.Request) {
 	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
 	if req.Email == "" {
 		badRequest(w, "email is required")
+		return
+	}
+	if !user.IsAddress(req.Email) {
+		badRequest(w, "email is not a valid address")
 		return
 	}
 	if existing, _ := h.users.FindByEmail(r.Context(), req.Email); existing != nil {
