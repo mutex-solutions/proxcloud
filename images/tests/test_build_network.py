@@ -160,20 +160,37 @@ class BuildTests(unittest.TestCase):
         self.assertIn("exit 1; }", desktop[check[0] + 2])
         # Ubuntu: the minimal desktop with its recommends. On 24.04 the display driver of vga std (bochs) is in
         # linux-modules-extra, which linux-virtual lacks: linux-generic for later kernels and the running kernel's own
-        # copy, loaded, before the desktop install, so desktop-check.sh sees a connector. No swap at boot, as above.
+        # copy, loaded, before the desktop install, so desktop-check.sh sees a connector. No snap (owner decision
+        # 2026-12-11): Firefox from Mozilla's repository, its key checked by fingerprint, Ubuntu's snap-backed
+        # firefox pinned away, and the build stops on any snap or snapd identity. No swap at boot, as above.
         desktop = (ROOT / "images/packer/scripts/desktop-ubuntu.sh").read_text().splitlines()
         steps = [desktop.index(line) for line in (
             "if ! modinfo bochs >/dev/null 2>&1; then",
             '  apt-get -y -qq install linux-generic "linux-modules-extra-$(uname -r)"',
             "  modprobe bochs",
-            "apt-get -y -qq install ubuntu-desktop-minimal",
+            '[ "$fingerprint" = 35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3 ] || {',
+            "cat > /etc/apt/sources.list.d/mozilla.sources <<'EOF'",
+            "cat > /etc/apt/preferences.d/mozilla <<'EOF'",
+            "apt-get update -qq",
+            "apt-get -y -qq install ubuntu-desktop-minimal firefox",
+            "snaps=$(snap list)",
             "systemctl daemon-reload",
             "systemctl set-default graphical.target")]
         check = [i for i, line in enumerate(desktop) if "systemctl list-units --all --type=swap --plain --no-legend" in line
                  and '"$(wc -l < /proc/swaps)" -eq 1' in line and line.endswith("|| {")]
-        self.assertTrue(check and steps == sorted(steps) and steps[4] < check[0] < steps[5], desktop)
+        self.assertTrue(check and steps == sorted(steps) and steps[9] < check[0] < steps[10], desktop)
         self.assertIn("exit 1; }", desktop[check[0] + 2])
-        self.assertNotIn("--no-install-recommends", "\n".join(desktop))
+        text = "\n".join(desktop)
+        self.assertNotIn("--no-install-recommends", text)
+        self.assertNotIn("snap install", text)
+        self.assertIn("URIs: https://packages.mozilla.org/apt\nSuites: mozilla\nComponents: main\n"
+                      "Signed-By: /etc/apt/keyrings/packages.mozilla.org.asc\nEOF", text)
+        self.assertIn("Package: firefox*\nPin: origin packages.mozilla.org\nPin-Priority: 1000\n\n"
+                      "Package: firefox*\nPin: release o=Ubuntu\nPin-Priority: -1\nEOF", text)
+        snap_guard = text[text.index("snaps=$(snap list)"):text.index("df -Pk /", text.index("snaps=$(snap list)"))]
+        for needle in ('[ -z "$snaps" ]', "dpkg-query -W -f '${Version}' firefox | grep -q snap", "/var/lib/snapd/state.json",
+                       '"serial"', '"session-macaroon"', '"users"', "exit 1; }"):
+            self.assertIn(needle, snap_guard)
         # Omarchy is installed from its release ISO: one template of its own under packer/iso, no var file.
         self.assertEqual(build.IMAGES["omarchy"], {
             "url": "https://iso.omarchy.org/omarchy-4.5.0-x86.iso", "sums": "https://iso.omarchy.org/omarchy-4.5.0-x86.iso.sha256",
