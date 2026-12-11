@@ -2,6 +2,7 @@ package org
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -252,4 +253,55 @@ func (r *Repo) RemoveMemberChecked(ctx context.Context, orgID, sub string, check
 		return nil, err
 	}
 	return was, nil
+}
+
+// OnlyOwnerOf returns an organization sub is the only owner of, nil when there is none: LeaveAll refuses such a sub
+// (ErrLastOwner). It reads under no lock, so a caller that must not start what LeaveAll would refuse asks it first,
+// and LeaveAll checks again.
+func (r *Repo) OnlyOwnerOf(ctx context.Context, sub string) (*Organization, error) {
+	ms, err := r.MembersForSub(ctx, sub)
+	if err != nil {
+		return nil, err
+	}
+	for i := range ms {
+		err := r.keepsAnOwner(ctx, ms[i].OrganizationID, &ms[i])
+		if err == ErrLastOwner {
+			o, err := r.FindByID(ctx, ms[i].OrganizationID)
+			if o == nil && err == nil {
+				o = &Organization{ID: ms[i].OrganizationID}
+			}
+			return o, err
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return nil, nil
+}
+
+// LeaveAll removes sub from every organization it is a member of (RemoveMemberChecked, which takes
+// its projects with it) and from every other project, in one transaction: on ErrLastOwner from any
+// of them nothing is removed. Called inside a caller's WithTx it joins that transaction.
+func (r *Repo) LeaveAll(ctx context.Context, sub string) error {
+	if sub == "" {
+		return nil
+	}
+	if err := r.ensureTables(ctx); err != nil {
+		return err
+	}
+	return r.members.DB().WithTx(ctx, func(ctx context.Context) error {
+		ids, err := r.OrgIDsForSub(ctx, sub)
+		if err != nil {
+			return err
+		}
+		slices.Sort(ids) // member locks in one order, so two concurrent calls cannot deadlock
+		for _, id := range ids {
+			if _, err := r.RemoveMemberChecked(ctx, id, sub, nil); err != nil {
+				return err
+			}
+		}
+		_, err = r.projects.PullFromArray(ctx, pgdoc.M{"memberships": pgdoc.M{"$contains": pgdoc.M{"sub": sub}}},
+			"memberships", pgdoc.M{"sub": sub})
+		return err
+	})
 }

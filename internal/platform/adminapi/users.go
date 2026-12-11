@@ -3,6 +3,8 @@ package adminapi
 // users.go serves /admin-api/v1/users.
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -10,6 +12,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 )
 
@@ -142,16 +145,40 @@ func (h *Handler) userDelete(w http.ResponseWriter, r *http.Request) {
 		apiNotFound(w)
 		return
 	}
-	// The login goes too, or the user signs back in and comes back as a new row. A sub Keycloak does
-	// not know (an integrator's IdP) is a no-op there.
+	// The only owner of an organization stays: it must keep one (org.ErrLastOwner).
+	o, err := h.orgs.OnlyOwnerOf(r.Context(), u.Sub)
+	if err != nil {
+		failed(w, err, "The user could not be deleted. Send the request again.")
+		return
+	}
+	if o != nil {
+		conflict(w, "Cannot remove the last owner")
+		return
+	}
+	// The login goes first, or the user signs back in and comes back as a new row; a sub Keycloak does not know (an
+	// integrator's IdP) is a no-op there. It is asked outside any transaction, so a slow answer holds no lock. Then the
+	// memberships and the row go in one transaction: memberships are keyed by sub, so a later user with this sub would
+	// inherit any left behind. A delete that stops after the login is finished by sending it again; one refused there
+	// (the user became an only owner meanwhile) once the organization has another owner.
 	if h.keycloak != nil {
 		if err := h.keycloak.DeleteUser(r.Context(), u.Sub); err != nil {
 			writeErr(w, http.StatusBadGateway, "BAD_GATEWAY", err.Error())
 			return
 		}
 	}
-	if _, err := h.db.C("users").DeleteByID(r.Context(), id); err != nil {
-		badRequest(w, err.Error())
+	err = h.db.WithTx(r.Context(), func(ctx context.Context) error {
+		if err := h.orgs.LeaveAll(ctx, u.Sub); err != nil {
+			return err
+		}
+		_, err := h.db.C("users").DeleteByID(ctx, id)
+		return err
+	})
+	if errors.Is(err, org.ErrLastOwner) { // became the last owner since the check
+		conflict(w, "Cannot remove the last owner")
+		return
+	}
+	if err != nil {
+		failed(w, err, "The user could not be deleted. Send the request again.")
 		return
 	}
 	h.logAdmin(r, audit.ActionDelete, "USER", id, "")

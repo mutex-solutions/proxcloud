@@ -38,7 +38,7 @@ var adminTools = []toolDef{
 	},
 	{
 		name:   "delete_user",
-		desc:   "Delete a user by id (200 with empty body on success).",
+		desc:   "Delete a user by id, with their login and their organization and project memberships (200 with empty body on success). 409 while the user is the only owner of an organization: give it another owner first.",
 		method: "DELETE",
 		path:   "/admin-api/v1/users/{id}",
 		params: []param{

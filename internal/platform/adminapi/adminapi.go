@@ -12,6 +12,7 @@ package adminapi
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
@@ -173,6 +174,13 @@ func apiNotFound(w http.ResponseWriter)              { writeErr(w, 404, "NOT_FOU
 func apiNotFoundMsg(w http.ResponseWriter, m string) { writeErr(w, 404, "NOT_FOUND", m) }
 func badRequest(w http.ResponseWriter, m string)     { writeErr(w, 400, "BAD_REQUEST", m) }
 func conflict(w http.ResponseWriter, m string)       { writeErr(w, 409, "CONFLICT", m) }
+
+// failed answers an unexpected failure with the package's 400, logged and not echoed: the database's words are no
+// help to the caller.
+func failed(w http.ResponseWriter, err error, m string) {
+	slog.Error("admin api: "+m, "err", err, "reqid", w.Header().Get(httpx.RequestIDHeader))
+	badRequest(w, m)
+}
 
 // seam marks paths whose side effect drives live cloud/orchestration subsystems that
 // are not wired here.
