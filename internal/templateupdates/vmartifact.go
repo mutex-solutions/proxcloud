@@ -30,8 +30,9 @@ const (
 	annotationTitle     = "org.opencontainers.image.title"
 )
 
-// VMOSes are the OSes the contract accepts.
-var VMOSes = []string{"ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13", "debian-13-desktop"}
+// VMOSes are the OSes the contract accepts. cachyos and cachyos-desktop are a rolling release: their os-release has
+// no VERSION_ID (expectedOS).
+var VMOSes = []string{"ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13", "debian-13-desktop", "cachyos", "cachyos-desktop"}
 
 var (
 	hex40RE       = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -43,8 +44,9 @@ var (
 	runRefRE      = regexp.MustCompile(`^https://github\.com/mutex-solutions/proxcloud/actions/runs/[1-9][0-9]{0,19}$`)
 	ubuntuURLRE   = regexp.MustCompile(`^https://(?:cloud-images\.ubuntu\.com|releases\.ubuntu\.com)/[A-Za-z0-9._/-]+$`)
 	debianURLRE   = regexp.MustCompile(`^https://cloud\.debian\.org/[A-Za-z0-9._/-]+$`)
+	cachyosURLRE  = regexp.MustCompile(`^https://github\.com/CachyOS/Server-Edition/releases/download/[A-Za-z0-9._/-]+$`)
 	// TagRE is the published tag shape: <os>-os-<UTC>-<12hex> | <os>-k8s-<ver>-<UTC>-<12hex>.
-	TagRE = regexp.MustCompile(`^(ubuntu-2404|ubuntu-2604|debian-12|debian-13|debian-13-desktop)-(os|k8s-([1-9][0-9]{0,2}\.(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]{0,2})))-([0-9]{14})-([0-9a-f]{12})$`)
+	TagRE = regexp.MustCompile(`^(ubuntu-2404|ubuntu-2604|debian-12|debian-13|debian-13-desktop|cachyos|cachyos-desktop)-(os|k8s-([1-9][0-9]{0,2}\.(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]{0,2})))-([0-9]{14})-([0-9a-f]{12})$`)
 )
 
 var vmChecks = []string{"cleaned_copy_only", "no_backing_file", "qemu_img_check", "offline_sanitization", "zero_free_space", "no_build_credentials_or_lab_network"}
@@ -322,6 +324,8 @@ func requestValid(q map[string]any) error {
 		re := debianURLRE
 		if strings.HasPrefix(osName, "ubuntu-") {
 			re = ubuntuURLRE
+		} else if strings.HasPrefix(osName, "cachyos") {
+			re = cachyosURLRE
 		}
 		if !re.MatchString(u) || strings.Contains(u, "..") || len(u) > 2048 {
 			return errContract

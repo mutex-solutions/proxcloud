@@ -1,0 +1,39 @@
+{
+  "arch": "amd64",
+  "build_version": "20261111000000",
+  "clean_export_receipt": {
+    "checks": {
+      "cleaned_copy_only": true,
+      "no_backing_file": true,
+      "no_build_credentials_or_lab_network": true,
+      "offline_sanitization": true,
+      "qemu_img_check": true,
+      "zero_free_space": true
+    },
+    "disk_bytes": 1024,
+    "disk_sha256": "3f94d55c5015eebb42212740d78cc847bf22f7be162074c4cf2a050412eada19",
+    "kind": "CleanExportReceipt",
+    "request_sha256": "0a8f49bd7347d53beb177ac1a8621469d42b941d1a25b055062433bb5d744280",
+    "run_ref": "https://github.com/mutex-solutions/proxcloud/actions/runs/123",
+    "source_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "source_identity": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "virtual_size_bytes": 21474836480
+  },
+  "disk": {
+    "bytes": 1024,
+    "filename": "disk.qcow2",
+    "format": "qcow2",
+    "sha256": "3f94d55c5015eebb42212740d78cc847bf22f7be162074c4cf2a050412eada19",
+    "virtual_size_bytes": 21474836480
+  },
+  "image_tag": "cachyos-os-20261111000000-aaaaaaaaaaaa",
+  "kind": "vm-template",
+  "os": "cachyos",
+  "provenance": {
+    "upstream_url": "https://github.com/CachyOS/Server-Edition/releases/download/2026.11.30/cachyos-server-x86-64.qcow2"
+  },
+  "schema_version": 1,
+  "source_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "upstream_checksum": "4209204896f9776d22c4e6828ac3dadb6676471b2b8ff8b08425f7e95f8c2e49",
+  "variant": "os"
+}
