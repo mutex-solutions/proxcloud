@@ -137,6 +137,19 @@ of the scheduler tears its cloud resources down and removes it. While the schedu
 is off (`PROXCLOUD_JOBS_SCHEDULER_ENABLED`, and no debug triggers) the call answers
 `409` and changes nothing, instead of leaving the project `DELETE_IN_PROGRESS`.
 
+Price-plan rule usage: `GET /api/v1/admin/price-plan/rule/{id}/usage` (`admin:price_plan:read`; `404` for a rule
+that does not exist) answers `{ruleId, ruleName, openBillsCount, totalAppliedAmount, currency}`. `openBillsCount` is
+the number of bills in status `OPEN` on which the rule's applied amounts (its `appliedPricePlanRules` entries on the
+bill's items) add up to more or less than zero; `SENT` and `PAID` bills do not count, nor a bill where the rule holds
+0 (a rule that rates to 0 is recorded on an item only when another rule charges that item). `totalAppliedAmount` is
+the sum of those entries' `appliedAmounts[].netAmount` over the open bills: what the rule's prices and modifiers
+rated, unrounded, before the item's monthly cap, price adjustment rules, savings discounts and tax. It can be higher
+than the bill's lines: an item stops at its monthly cap (a resource resized mid-month, say), while the rule's
+amounts keep what each charge rated. `currency` is the base currency (`billingConfiguration.baseCurrency`) the
+amounts are in, whatever a bill's invoice currency; it is empty when no billing configuration exists.
+`GET /api/v1/admin/price-adjustment-rules/{id}/usage` answers the same `currency`. A rule that has not charged an open
+bill answers `0` and `0`. Nothing else reads these numbers: deleting or changing a rule does not.
+
 Networks on a Proxmox provider: `POST /api/v1/project/{id}/cloud` with
 `{type: NETWORK, data: {name, cidr?, enableDhcp?, snat?}}`. `snat` defaults to
 `true`, except in a `vlan` zone, where Proxmox does no DHCP and no SNAT: both

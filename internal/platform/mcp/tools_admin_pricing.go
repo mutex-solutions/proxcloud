@@ -107,7 +107,7 @@ var adminPricingTools = []toolDef{
 	},
 	{
 		name:   "get_price_plan_rule_usage",
-		desc:   "Report how much a rule has charged (usage aggregation).",
+		desc:   "Count the OPEN bills a rule charged (openBillsCount) and sum what it applied on them (totalAppliedAmount, in the base currency named by currency, before monthly caps, adjustments, discounts and tax). Sent and paid bills are not included.",
 		method: "GET",
 		path:   "/api/v1/admin/price-plan/rule/{id}/usage",
 		params: []param{{name: "id", typ: "string", desc: "Rule id.", required: true, in: "path"}},

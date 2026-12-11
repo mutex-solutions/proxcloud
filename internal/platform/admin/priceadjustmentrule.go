@@ -230,8 +230,9 @@ func (h *Handler) priceAdjustmentRuleUsage(w http.ResponseWriter, r *http.Reques
 	if httpx.WriteError(w, err) {
 		return
 	}
+	baseCcy, _ := h.billing.BaseCurrency(r.Context())
 	httpx.OK(w, priceAdjustmentRuleUsageDto{
 		RuleID: id, RuleName: rule.Name, OpenBillsCount: count,
-		TotalAdjustmentsAmount: json.Number(total.String()),
+		TotalAdjustmentsAmount: json.Number(total.String()), Currency: baseCcy,
 	})
 }

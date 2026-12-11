@@ -60,6 +60,8 @@ Target: a 2-vCPU / 4 GB instance at ~30 €/month, priced hourly
 
 Rules can also carry filters — applying the price only when a resource attribute meets a condition — plus modifiers, both stored alongside the rule.
 
+The **Usage** action on a rule shows how many open bills it charged and the total it rated on them, in the base currency, before monthly caps, adjustments, discounts and tax: the total can be higher than the bills' lines.
+
 ## GPU pricing
 
 Instances expose two GPU attributes derived from the flavor's extra specs

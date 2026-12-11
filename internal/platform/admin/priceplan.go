@@ -17,12 +17,9 @@ package admin
 // Perms: read = admin:price_plan:read; mutate = admin:price_plan:manage. create/update/delete write
 // audit events — deferred this pass (// TODO(audit)); the persisted state + response are faithful.
 //
-// EXTERNAL/DEFERRED POINTS:
+// Notes:
 //   - GET /price-plan/resource-types and GET /price-plan/{id}/resource-types return the local
 //     billing-resource catalog (the resource types + attribute schemas the cloud provider bills).
-//   - GET /price-plan/rule/{id}/usage would sum applied money across OPEN bills (a decimal-money
-//     total) — per the money rule we do NOT recompute money here; the rule-404 pre-step is
-//     faithful, the sum is not wired (returns 0).
 
 import (
 	"encoding/json"
@@ -552,9 +549,7 @@ func (h *Handler) pricePlanRuleDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 // pricePlanRuleUsage loads the rule (404 if absent), then returns {ruleId, ruleName,
-// openBillsCount, totalAppliedAmount}. The Σ-applied money sum stays deferred (money rule) → 0 here,
-// and with no bills the count is 0 too — {…, openBillsCount:0, totalAppliedAmount:0}, which
-// un-blocks the rule page.
+// openBillsCount, totalAppliedAmount} as Repo.PricePlanRuleUsage counts them.
 func (h *Handler) pricePlanRuleUsage(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, pricePlanReadPerm) {
 		return
@@ -568,9 +563,15 @@ func (h *Handler) pricePlanRuleUsage(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.NotFound("PricePlanRule not found. "))
 		return
 	}
+	count, total, err := h.repo.PricePlanRuleUsage(r.Context(), id)
+	if httpx.WriteError(w, err) {
+		return
+	}
 	name, _ := existing["name"].(string)
+	baseCcy, _ := h.billing.BaseCurrency(r.Context())
 	httpx.OK(w, map[string]any{
-		"ruleId": id, "ruleName": name, "openBillsCount": 0, "totalAppliedAmount": 0,
+		"ruleId": id, "ruleName": name, "openBillsCount": count, "totalAppliedAmount": json.Number(total.String()),
+		"currency": baseCcy,
 	})
 }
 
