@@ -1,8 +1,9 @@
 # Template updates
 
-ProxCloud publishes its VM templates (Ubuntu, Debian and the Kubernetes node image) and its sandbox
-images on GitHub Packages. **System > Template updates** shows the newest published version of each,
-next to what your site runs, lets you import a newer VM template, and update a sandbox image.
+ProxCloud publishes its VM templates (images of Ubuntu, Debian and CachyOS, as server or desktop editions,
+and the Kubernetes node image) and its sandbox images on GitHub Packages. **System > Template updates** shows
+the newest published version of each, next to what your site runs, lets you import a newer VM template, and
+update a sandbox image. Which VM template lines it lists depends on your ProxCloud release.
 
 ## Connect GitHub first
 
