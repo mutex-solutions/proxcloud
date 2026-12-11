@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -179,5 +180,75 @@ func TestAdminAPIProfileCreateFailedLinkWritesNothing(t *testing.T) {
 	}
 	if after := bpCreateCounts(t, db); after != before {
 		t.Errorf("organizations, profiles, memberships after a failed create = %v, want %v", after, before)
+	}
+}
+
+// bpCreateWithCurrency creates a profile for a new organization on a platform whose base currency is USD and answers
+// the db, the answered id and currency, and the stored currency.
+func bpCreateWithCurrency(t *testing.T, currency string) (db *pgdoc.DB, id, answered, stored string) {
+	t.Helper()
+	db = bpCreateFixture(t)
+	mustInsert(t, db, "billingConfiguration", pgdoc.M{"baseCurrency": "USD"})
+	body := `{"members":[{"sub":"member-sub"}],"first_name":"No","last_name":"Currency","email":"a@example.test"`
+	if currency != "" {
+		body += `,"currency":"` + currency + `"`
+	}
+	code, out := bpCreateCall(t, db, nil, http.MethodPost, "/billing_profiles", body+"}")
+	if code != http.StatusOK {
+		t.Fatalf("create: %d %s", code, out)
+	}
+	var env struct {
+		Data struct {
+			ID       string `json:"id"`
+			Currency string `json:"currency"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Currency string `json:"currency"`
+	}
+	if _, err := db.C("billingProfile").Get(context.Background(), env.Data.ID, &doc); err != nil {
+		t.Fatal(err)
+	}
+	return db, env.Data.ID, env.Data.Currency, doc.Currency
+}
+
+// A profile created without a currency gets the platform's base currency.
+func TestAdminAPIProfileCreateWithoutCurrencyTakesBaseCurrency(t *testing.T) {
+	_, _, answered, stored := bpCreateWithCurrency(t, "")
+	if answered != "USD" || stored != "USD" {
+		t.Errorf("currency answered %q, stored %q, want USD", answered, stored)
+	}
+}
+
+// A currency sent with the create is stored as sent.
+func TestAdminAPIProfileCreateKeepsCurrencySent(t *testing.T) {
+	_, _, answered, stored := bpCreateWithCurrency(t, "EUR")
+	if answered != "EUR" || stored != "EUR" {
+		t.Errorf("currency answered %q, stored %q, want EUR", answered, stored)
+	}
+}
+
+// A profile created without a currency takes a credit in the base currency at once, before it is activated.
+func TestAdminAPIProfileCreateWithoutCurrencyTakesACredit(t *testing.T) {
+	db, id, _, _ := bpCreateWithCurrency(t, "")
+	code, out := bpCreateCall(t, db, nil, http.MethodPost, "/account_credits", `{"billing_profile_id":"`+id+`","amount":10}`)
+	if code != http.StatusOK {
+		t.Errorf("credit of 10 to that profile: %d %s, want 200", code, out)
+	}
+}
+
+// A currency of spaces is no currency (billing.Repo.getCurrency trims it): the profile gets the base currency and takes
+// a credit in it.
+func TestAdminAPIProfileCreateBlankCurrencyTakesBaseCurrency(t *testing.T) {
+	db, id, _, stored := bpCreateWithCurrency(t, "  ")
+	if stored != "USD" {
+		t.Errorf("stored currency %q, want USD", stored)
+	}
+	code, out := bpCreateCall(t, db, nil, http.MethodPost, "/account_credits", `{"billing_profile_id":"`+id+`","amount":10}`)
+	if code != http.StatusOK {
+		t.Errorf("credit of 10: %d %s, want 200", code, out)
 	}
 }

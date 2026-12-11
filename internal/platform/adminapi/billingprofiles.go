@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -170,6 +171,9 @@ func (h *Handler) bpCreate(w http.ResponseWriter, r *http.Request) {
 	bp, ok := h.mapBPRequest(w, r, &req)
 	if !ok {
 		return
+	}
+	if strings.TrimSpace(bp.Currency) == "" { // the base currency, as the profile an organization gets in the consoles ("" when unconfigured)
+		bp.Currency, _ = billing.NewRepo(h.db).BaseCurrency(r.Context())
 	}
 	now := nowUTC()
 	bp.ID, bp.Status, bp.CreatedAt, bp.UpdatedAt = newID(), billing.StatusNew, &now, &now

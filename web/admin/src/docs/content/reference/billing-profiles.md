@@ -100,7 +100,7 @@ Creates a billing profile. The new profile starts in status `NEW` and becomes th
 | `region` | string | no | Region / county. |
 | `country` | string | no | Country. |
 | `phone` | string | no | Phone number. |
-| `currency` | string | no | Invoice currency. |
+| `currency` | string | no | Invoice currency. Defaults to the platform base currency (blank while none is configured); a value of only spaces counts as none. |
 
 Response `200`: `{ "data": { ...profile } }`.
 
