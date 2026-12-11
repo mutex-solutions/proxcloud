@@ -46,7 +46,7 @@ TEMPLATES = r"deploy/templates/(?!images\.yaml$)"
 # on purpose.
 RULES = (
     # Documentation. Markdown under docs/ and at the root runs nothing by itself; the rows after this one
-    # name the files a test reads (test_docs_read_by_go_tests_run_go_test keeps the list honest).
+    # name the files a test reads (test_files_read_by_go_tests_run_go_test keeps the list honest).
     # Only Markdown: any other file under docs/ (a .go file is compiled by `go test ./...`, a lockfile is
     # read by the filesystem scan) is unknown and runs everything.
     # Markdown under web/*/src/docs/content is bundled into the consoles: it is web code, not this row.
@@ -88,6 +88,8 @@ RULES = (
     ("installer", r"installer/", TESTS),
     ("images", r"images/", ("installer", "filesystem")),
     ("web_client", r"web/client/", ("spa:client", "web-client", "filesystem")),
+    # Read by TestMenuURLPlaceholders (internal/platform/admin): the API offers what the client portal fills.
+    ("web_client", r"web/client/src/lib/menu-url-placeholders\.json$", ("go_test",)),
     ("web_admin", r"web/admin/", ("spa:admin", "web-admin", "filesystem")),
     # web/Dockerfile, nginx.conf, the entrypoint, web/tests: both console images, and the installer job
     # (web/tests/test_runtime_baseline.py).
