@@ -208,10 +208,13 @@ func listParams(w http.ResponseWriter, r *http.Request) (listReq, bool) {
 	return req, true
 }
 
-// markerFilter applies the keyset cursor (_id >= marker).
+// markerFilter applies the keyset cursor (_id >= marker), in addition to any _id condition f already has.
 func markerFilter(f pgdoc.M, marker string) pgdoc.M {
 	if marker == "" {
 		return f
+	}
+	if _, ok := f["_id"]; ok {
+		return pgdoc.M{"$and": []pgdoc.M{f, {"_id": pgdoc.M{"$gte": marker}}}}
 	}
 	f["_id"] = pgdoc.M{"$gte": marker}
 	return f
