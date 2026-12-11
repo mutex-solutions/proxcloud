@@ -1,6 +1,6 @@
 ### Upgrade notes
 
-- **The platform BOM pins sandbox chart 0.2.5** (#NNN, `deploy/platform/platform-bom.yaml`). Component `sandbox` moves
+- **The platform BOM pins sandbox chart 0.2.5** (#878, `deploy/platform/platform-bom.yaml`). Component `sandbox` moves
   to `proxcloud-sandbox` 0.2.5 by the digest its tag `proxcloud-sandbox-v0.2.5` published
   (`sha256:02e6d58d3941e71fc40050a81f0f810ec5292bbf6d4d0c5dc7d8a46471293b81`), with
   `upgradeFrom: ["0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4"]`. A chart reaches a platform only through the BOM that
