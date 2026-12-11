@@ -253,7 +253,7 @@ var adminTools = []toolDef{
 		path:   "/admin-api/v1/account_credits",
 		params: []param{
 			{name: "billing_profile_id", typ: "string", desc: "Billing profile id (404 when unknown).", required: true, in: "body"},
-			{name: "amount", typ: "string", desc: "Credit amount as a decimal string, e.g. \"10.00\".", required: true, in: "body"},
+			{name: "amount", typ: "string", desc: "Credit amount as a decimal string above zero, e.g. \"10.00\" (400 Invalid amount when zero or below).", required: true, in: "body"},
 		},
 	},
 	{
