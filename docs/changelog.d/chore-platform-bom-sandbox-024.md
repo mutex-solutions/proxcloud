@@ -17,7 +17,7 @@
     (`maxUnavailable: 1`) with the same script and containerd config; containerd is not restarted and running
     sandboxes stay. From 0.2.2 the Role and RoleBinding `proxcloud-sandbox-prepull` of 0.2.3 are added (mode `shared`).
     From 0.2.1 and 0.1.0 `sandbox-proxy` is replaced one replica at a time as well, and a connection open through a
-    replaced replica is cut once (`TestSandboxChartMoveFrom022And023ChangesOnlyTheRuntime` and the move tests before
+    replaced replica is cut once (`TestSandboxChartMoveFrom022To024ChangesOnlyTheImages` and the move tests before
     it, on the charts as published).
   - **After it.** A sandbox that already asked its runtime whether it kills a timed-out command keeps that answer
     (`proxcloud.io/exec-kill`) until it ends: the kill starts with sandboxes that run their first command after their

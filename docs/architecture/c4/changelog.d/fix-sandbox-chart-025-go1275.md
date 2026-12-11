@@ -2,8 +2,8 @@
 
 **What changed**
 - Helm chart `proxcloud-sandbox` 0.2.5: `images.proxy` and `images.runtime` are the builds of `main` `a87bff35`, built
-  with Go 1.27.5 and `golang.org/x/net` v0.64.0. No container or relation is added or removed; not published, pinned
-  by no BOM yet.
+  with Go 1.27.5 and `golang.org/x/net` v0.64.0. No container or relation is added or removed; published from
+  its tag and pinned by the platform BOM.
 
 **Why**
 - 0.2.4 pins a proxy and a runtime built with Go 1.27.4 and x/net v0.63.0, which lack the fixes of GO-2026-7051 and

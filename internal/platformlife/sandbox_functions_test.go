@@ -95,13 +95,14 @@ func (p *platform) newApply(id string) {
 	}
 }
 
-// The sandbox chart has functions from 0.2.0 on. This build's BOM pins 0.2.4, by the digest its tag published, and may
+// The sandbox chart has functions from 0.2.0 on. This build's BOM pins 0.2.5, by the digest its tag published, and may
 // move a platform there from 0.1.0, from 0.2.1 (the pin of the candidate 0.13.0-rc.1), from 0.2.2 (the pin of every
-// release from 0.13.0-rc.2 to 0.14.2) and from 0.2.3 (the pin of 0.14.3) and from nothing else: a new installation and
+// release from 0.13.0-rc.2 to 0.14.2), from 0.2.3 (the pin of 0.14.3) and from 0.2.4 (the pin of 0.15.0-rc.1) and from
+// nothing else: a new installation and
 // one this BOM installed are taken the block. Every BOM before 0.13.0-rc.1 pins 0.1.0 or no sandbox chart: under each
 // of them the save refuses the block, and under 0.12.0 it names the upgrade to this release. The kept BOM of
 // 0.13.0-rc.1 pins 0.2.1, which has functions too, those of 0.13.0-rc.2, 0.13.0, 0.14.0-rc.1, 0.14.0, 0.14.1-rc.1,
-// 0.14.1 and 0.14.2 pin 0.2.2, and that of 0.14.3 pins 0.2.3, which have them as this build's 0.2.4 does: all nine are
+// 0.14.1 and 0.14.2 pin 0.2.2, and that of 0.14.3 pins 0.2.3, which have them as this build's 0.2.5 does: all nine are
 // taken the block, the nine kept BOMs that are.
 // Without the tick the block changes nothing of what a BOM takes.
 func TestFunctionsNeedTheChartThisBuildPins(t *testing.T) {
@@ -114,8 +115,8 @@ func TestFunctionsNeedTheChartThisBuildPins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c := cur.Feature(FeatureSandbox); c == nil || c.Chart.Version != "0.2.4" || c.Chart.Digest != "sha256:66e36fa6968c77a0be743b3b09a9674f3656417581434f2066945ee819d71f4b" ||
-		!slices.Equal(c.UpgradeFrom, []string{"0.1.0", "0.2.1", "0.2.2", "0.2.3"}) {
+	if c := cur.Feature(FeatureSandbox); c == nil || c.Chart.Version != "0.2.5" || c.Chart.Digest != "sha256:02e6d58d3941e71fc40050a81f0f810ec5292bbf6d4d0c5dc7d8a46471293b81" ||
+		!slices.Equal(c.UpgradeFrom, []string{"0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4"}) {
 		t.Fatalf("the sandbox chart this build pins: %+v", c)
 	}
 	in := validInstallation(t)
@@ -921,7 +922,7 @@ func TestFunctionsPlanRows(t *testing.T) {
 
 // The upgrade a site makes to this release, on the real pairs: from the BOM of 0.12.0, from that of the candidate
 // 0.13.0-rc.1, from that of 0.14.2 and from that of 0.14.3 to this build's. Every pair differs in the release line, in
-// the tenant chart (0.1.20 to 0.1.21, record only) and in the sandbox chart, 0.1.0, 0.2.1, 0.2.2 or 0.2.3 to 0.2.4;
+// the tenant chart (0.1.20 to 0.1.21, record only) and in the sandbox chart, 0.1.0, 0.2.1, 0.2.2 or 0.2.3 to 0.2.5;
 // the pairs of 0.12.0 and 0.13.0-rc.1 also in the platform chart (0.1.3 to 0.1.4: three rows of class chart in every
 // plan). What the move does with the sandbox chart differs by installation, and the three plans of each pair are files
 // to review (testdata/upgrade/<release>-to-<target>-sandbox-*; the file names keep the target each pair was first
@@ -929,12 +930,12 @@ func TestFunctionsPlanRows(t *testing.T) {
 //
 //   - none: no sandboxes. The release row, the tenant chart's and, where the pair has them, the platform chart's
 //     rows: nothing of the sandbox chart runs there, so it has no row.
-//   - shared: the Application pc-platform-sandbox moves. Every pair changes node-setup's init image (the runtime that
-//     kills a timed-out exec, TestSandboxChartMoveFrom022And023ChangesOnlyTheRuntime), so node-setup is replaced one
-//     node at a time. From 0.1.0 and 0.2.1 the new chart also renders sandbox-proxy differently (from 0.1.0 its image
-//     and its drain, TestSandboxChartMoveReplacesOnlyTheProxy; from 0.2.1 its image alone,
-//     TestSandboxChartMoveFromTheCandidateChangesOnlyTheProxyImage), so the proxy's replicas are replaced once, one
-//     at a time; from every source but 0.2.3 it adds the Role and RoleBinding of the prepull read (RBAC alone).
+//   - shared: the Application pc-platform-sandbox moves. Every pair changes node-setup's init image (the Go 1.27.5
+//     runtime, which kills a timed-out exec, TestSandboxChartMoveFrom022To024ChangesOnlyTheImages), so node-setup is
+//     replaced one node at a time, and sandbox-proxy's image (the Go 1.27.5 build), so the proxy's replicas are
+//     replaced once, one at a time; from 0.1.0 the proxy also gets its drain (TestSandboxChartMoveReplacesOnlyTheProxy;
+//     from 0.2.1 its image alone, TestSandboxChartMoveFromTheCandidateChangesOnlyTheProxyImage). From every source but
+//     0.2.3 the move adds the Role and RoleBinding of the prepull read (RBAC alone).
 //   - separate: the add-on's version in the Application of pc-sandbox, upgraded in place inside that cluster.
 //
 // None of them has a machines row or a roll row, so the separate cluster does not refuse the move, and none has a row
@@ -1122,13 +1123,21 @@ func sandboxAppValues(t *testing.T, b *BOM, in RenderInput) map[string]any {
 	return nil
 }
 
-// killRuntime is the runtime build sandbox chart 0.2.4 pins (main e039f984), the first whose sandbox-init kills a
-// command at its exec timeout (#665); every chart up to 0.2.3 pins the build of d26edd2e.
-const killRuntime = "ghcr.io/mutex-solutions/proxcloud-sandbox-runtime:dev-e039f98@sha256:dc04231a62021431cb36b2ab1ce86dfa4c85a199798ae90da1ab656b631bd82d"
+// runtime025 and proxy025 are the builds sandbox chart 0.2.5 pins (main a87bff35, Go 1.27.5 and x/net v0.64.0). The
+// runtime's sandbox-init kills a command at its exec timeout (#665), as that of 0.2.4 (main e039f984, Go 1.27.4) does;
+// every chart up to 0.2.3 pins the runtime of d26edd2e, and 0.2.2 to 0.2.4 the proxy of 72b8c7a.
+const (
+	runtime025 = "ghcr.io/mutex-solutions/proxcloud-sandbox-runtime:dev-a87bff3@sha256:f6c63b30d7d0a164183b2811ca1b50812986b5753f3b5bbcba65acef34abd218"
+	proxy025   = "ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:dev-a87bff3@sha256:d2d51b4d928605c5150a3569767f028541dc0cbc61fd32b6e9365400b81ff05b"
+)
+
+// chart024 is sandbox chart 0.2.4 as its tag published it (proxcloud-sandbox-v0.2.4, main 0b7d1b2c), the pin of the
+// BOM of 0.15.0-rc.1, which this build does not embed.
+var chart024 = Chart{Repo: "ghcr.io/mutex-solutions/charts", Name: "proxcloud-sandbox", Version: "0.2.4", Digest: "sha256:66e36fa6968c77a0be743b3b09a9674f3656417581434f2066945ee819d71f4b"}
 
 // sameButRuntime says the DaemonSet node-setup of two renders differs in the image of its init container
-// sandbox-runtime alone, which is the kill runtime in the newer one: the same script and the same containerd config,
-// so a node gets the new runtime file and containerd is not restarted. It sets the image back in is.
+// sandbox-runtime alone, which is runtime025 in the newer one: the same script and the same containerd config, so a
+// node gets the new runtime file and containerd is not restarted. It sets the image back in is.
 func sameButRuntime(t *testing.T, name string, was, is map[string]map[string]any) {
 	t.Helper()
 	runtime := func(ds map[string]any) map[string]any {
@@ -1143,12 +1152,29 @@ func sameButRuntime(t *testing.T, name string, was, is map[string]map[string]any
 	}
 	oldDS, ds := was["DaemonSet/node-setup"], is["DaemonSet/node-setup"]
 	oldC, c := runtime(oldDS), runtime(ds)
-	if oldC["image"] == killRuntime || c["image"] != killRuntime {
-		t.Errorf("%s: the runtime: %v then %v, want the kill runtime in the new chart alone", name, oldC["image"], c["image"])
+	if oldC["image"] == runtime025 || c["image"] != runtime025 {
+		t.Errorf("%s: the runtime: %v then %v, want the runtime of 0.2.5 in the new chart alone", name, oldC["image"], c["image"])
 	}
 	c["image"] = oldC["image"]
 	if !sameJSON(oldDS, ds) {
 		t.Errorf("%s: node-setup changes in more than its runtime image:\n%v\n%v", name, oldDS, ds)
+	}
+}
+
+// sameButProxyImage says the Deployment sandbox-proxy of two renders differs in its image alone, which is proxy025 in
+// the newer one: its replicas are replaced one at a time, with the drain the old ones already have. It sets the image
+// back in is.
+func sameButProxyImage(t *testing.T, name string, was, is map[string]map[string]any) {
+	t.Helper()
+	oldDep, dep := was["Deployment/sandbox-proxy"], is["Deployment/sandbox-proxy"]
+	oldC := dig(oldDep, "spec", "template", "spec", "containers").([]any)[0].(map[string]any)
+	c := dig(dep, "spec", "template", "spec", "containers").([]any)[0].(map[string]any)
+	if oldC["image"] == proxy025 || c["image"] != proxy025 {
+		t.Errorf("%s: the proxy image: %v then %v, want the proxy of 0.2.5 in the new chart alone", name, oldC["image"], c["image"])
+	}
+	c["image"] = oldC["image"]
+	if !sameJSON(oldDep, dep) {
+		t.Errorf("%s: sandbox-proxy changes in more than its image:\n%v\n%v", name, oldDep, dep)
 	}
 }
 
@@ -1158,7 +1184,7 @@ func sameButRuntime(t *testing.T, name string, was, is map[string]map[string]any
 //
 // Shared: the Application's values are the same under both BOMs, and of everything the chart renders the Deployment
 // sandbox-proxy differs, in its image and its drain (5 s of preStop, DRAIN_TIMEOUT 120 s, a grace period of 135 s);
-// the DaemonSet node-setup differs in its runtime image alone (sameButRuntime, chart 0.2.4), so it rolls one node at a
+// the DaemonSet node-setup differs in its runtime image alone (sameButRuntime, charts 0.2.4 and 0.2.5), so it rolls one node at a
 // time with the same script and no sandbox machine restarts containerd; and the Role and RoleBinding
 // proxcloud-sandbox-prepull are new (chart 0.2.3, RBAC alone). The proxy's rollout keeps both replicas serving
 // (maxUnavailable 0 by the Deployment's default of 25% of two, and a disruption budget of one), so the proxy is
@@ -1298,7 +1324,7 @@ func TestSandboxChartMoveReplacesOnlyTheProxy(t *testing.T) {
 	}
 }
 
-// The move a site of the candidate makes: 0.13.0-rc.1 pins sandbox chart 0.2.1, this build's BOM 0.2.4 (upgradeFrom
+// The move a site of the candidate makes: 0.13.0-rc.1 pins sandbox chart 0.2.1, this build's BOM 0.2.5 (upgradeFrom
 // lists 0.2.1). The two charts as published, with the values a run writes under each BOM (with functions and without),
 // render every object the same but the Deployment sandbox-proxy, which differs in its image alone, the DaemonSet
 // node-setup, which differs in its runtime image alone, and the Role and RoleBinding proxcloud-sandbox-prepull, which
@@ -1332,16 +1358,7 @@ func TestSandboxChartMoveFromTheCandidateChangesOnlyTheProxyImage(t *testing.T) 
 			t.Fatalf("%s: sandbox chart %s to %s changes %v, want node-setup, the Deployment sandbox-proxy and the two new objects of the prepull read alone", name, oldChart.Version, newChart.Version, diff)
 		}
 		sameButRuntime(t, name, was, is)
-		oldDep, dep := was["Deployment/sandbox-proxy"], is["Deployment/sandbox-proxy"]
-		oldC := dig(oldDep, "spec", "template", "spec", "containers").([]any)[0].(map[string]any)
-		c := dig(dep, "spec", "template", "spec", "containers").([]any)[0].(map[string]any)
-		if oldC["image"] == c["image"] || !strings.Contains(c["image"].(string), "@sha256:") {
-			t.Errorf("%s: the proxy image: %v then %v", name, oldC["image"], c["image"])
-		}
-		c["image"] = oldC["image"]
-		if !sameJSON(oldDep, dep) {
-			t.Errorf("%s: sandbox-proxy changes in more than its image:\n%v\n%v", name, oldDep, dep)
-		}
+		sameButProxyImage(t, name, was, is)
 	}
 	oldV, err := SandboxClusterValues(old.BOM, sandboxRender(separateSandbox()))
 	if err != nil {
@@ -1360,20 +1377,23 @@ func TestSandboxChartMoveFromTheCandidateChangesOnlyTheProxyImage(t *testing.T) 
 	}
 }
 
-// The move a site of 0.14.2 (or of any release from 0.13.0-rc.2 on) makes, whose BOM pins sandbox chart 0.2.2, and
-// that of a site of 0.14.3, whose BOM pins 0.2.3 (release/v0.14), to this build's 0.2.4 (upgradeFrom lists both). The
-// charts as published, with the values a run writes under each BOM (the same under both, with functions and without).
+// The move a site of 0.14.2 (or of any release from 0.13.0-rc.2 on) makes, whose BOM pins sandbox chart 0.2.2, that
+// of a site of 0.14.3, whose BOM pins 0.2.3 (release/v0.14), and that of a site of 0.15.0-rc.1, whose BOM pins 0.2.4
+// (chart024, by its published digest), to this build's 0.2.5 (upgradeFrom lists all three). The charts as published,
+// with the values a run writes under each BOM (the same under all, with functions and without; the BOM of 0.2.4 is this
+// build's with that one pin).
 //
-// Shared: from 0.2.3 the DaemonSet node-setup differs in its runtime image alone (sameButRuntime) and every other object
-// is the same bytes, the Deployment sandbox-proxy among them; from 0.2.2 the Role proxcloud-sandbox-prepull (list on
-// the pods of the chart's namespace, and no other rule) and its RoleBinding to the portal's identity are new as well
-// (RBAC alone). node-setup rolls one node at a time; sandbox-proxy is not replaced, so no connection through it is cut,
-// and no sandbox ends.
+// Shared: the DaemonSet node-setup differs in its runtime image alone (sameButRuntime) and the Deployment
+// sandbox-proxy in its image alone (sameButProxyImage), the Go 1.27.5 builds; every other object is the same bytes.
+// From 0.2.2 the Role proxcloud-sandbox-prepull (list on the pods of the chart's namespace, and no other rule) and its
+// RoleBinding to the portal's identity are new as well (RBAC alone). node-setup rolls one node at a time and
+// sandbox-proxy one replica at a time, with the drain the old replicas have: a connection open through a replaced
+// replica is cut once, and no sandbox ends.
 //
 // Separate: the values of pc-sandbox differ in the add-on's version alone, and with the values the add-on gives the
-// chart inside pc-sandbox both moves change node-setup's runtime image alone (mode separate renders no prepull Role:
-// its cluster-wide rules hold the pod read already).
-func TestSandboxChartMoveFrom022And023ChangesOnlyTheRuntime(t *testing.T) {
+// chart inside pc-sandbox every move changes node-setup's runtime image and sandbox-proxy's image alone (mode separate
+// renders no prepull Role: its cluster-wide rules hold the pod read already).
+func TestSandboxChartMoveFrom022To024ChangesOnlyTheImages(t *testing.T) {
 	helm, err := exec.LookPath("helm")
 	if err != nil {
 		if os.Getenv("CI") != "" {
@@ -1383,8 +1403,8 @@ func TestSandboxChartMoveFrom022And023ChangesOnlyTheRuntime(t *testing.T) {
 	}
 	cur := functionsBOM(t)
 	newChart := cur.Feature(FeatureSandbox).Chart
-	if newChart.Version != "0.2.4" {
-		t.Fatalf("this build does not pin sandbox chart 0.2.4: %+v", cur.Feature(FeatureSandbox))
+	if newChart.Version != "0.2.5" {
+		t.Fatalf("this build does not pin sandbox chart 0.2.5: %+v", cur.Feature(FeatureSandbox))
 	}
 	fns := sandboxRender(sharedSandbox())
 	fns.Sandbox.Functions = &RenderFunctions{WakeURL: portalURL + "/api/v1/internal/functions", TokenVersion: "pr-0123456789abcdef"}
@@ -1396,11 +1416,19 @@ func TestSandboxChartMoveFrom022And023ChangesOnlyTheRuntime(t *testing.T) {
 	// (deploy/charts/proxmox-kamaji-cluster/templates/addons.yaml).
 	addon := maps.Clone(dig(newV, "addons", "sandbox", "values").(map[string]any))
 	addon["mode"] = SandboxSeparate
+	// The BOM of 0.15.0-rc.1: this build's with sandbox chart 0.2.4.
+	rc1 := *cur.BOM
+	rc1.Components = slices.Clone(cur.Components)
+	rc1.Feature(FeatureSandbox).Chart = chart024
+	images := []string{"DaemonSet/node-setup", "Deployment/sandbox-proxy"}
 	for release, want := range map[string]struct {
 		chart string
 		adds  []string
-	}{"0.14.2": {"0.2.2", prepullRead}, "0.14.3": {"0.2.3", nil}} {
+	}{"0.14.2": {"0.2.2", prepullRead}, "0.14.3": {"0.2.3", nil}, "0.15.0-rc.1": {"0.2.4", nil}} {
 		old, ok := Lookup(previousSHA256[release])
+		if release == "0.15.0-rc.1" {
+			old, ok = Embedded{BOM: &rc1}, true
+		}
 		if !ok || old.Feature(FeatureSandbox).Chart.Version != want.chart {
 			t.Fatalf("this build does not embed the %s BOM with sandbox chart %s", release, want.chart)
 		}
@@ -1416,10 +1444,11 @@ func TestSandboxChartMoveFrom022And023ChangesOnlyTheRuntime(t *testing.T) {
 			}
 			was := byKindName(t, helm, pinnedChart(t, oldChart), "sandbox", sandboxNamespace, before)
 			is := byKindName(t, helm, pinnedChart(t, newChart), "sandbox", sandboxNamespace, after)
-			if diff := differing(was, is); !slices.Equal(diff, append([]string{"DaemonSet/node-setup"}, want.adds...)) || len(is) != len(was)+len(want.adds) {
-				t.Fatalf("%s: sandbox chart %s to %s changes %v, want node-setup and %v alone (%d and %d objects)", name, oldChart.Version, newChart.Version, diff, want.adds, len(was), len(is))
+			if diff := differing(was, is); !slices.Equal(diff, append(slices.Clone(images), want.adds...)) || len(is) != len(was)+len(want.adds) {
+				t.Fatalf("%s: sandbox chart %s to %s changes %v, want node-setup, sandbox-proxy and %v alone (%d and %d objects)", name, oldChart.Version, newChart.Version, diff, want.adds, len(was), len(is))
 			}
 			sameButRuntime(t, name, was, is)
+			sameButProxyImage(t, name, was, is)
 			if want.adds == nil {
 				continue
 			}
@@ -1450,10 +1479,11 @@ func TestSandboxChartMoveFrom022And023ChangesOnlyTheRuntime(t *testing.T) {
 		}
 		wasSep := byKindName(t, helm, pinnedChart(t, oldChart), "sandbox", sandboxNamespace, addon)
 		isSep := byKindName(t, helm, pinnedChart(t, newChart), "sandbox", sandboxNamespace, addon)
-		if diff := differing(wasSep, isSep); !slices.Equal(diff, []string{"DaemonSet/node-setup"}) || isSep[prepullRead[0]] != nil || isSep["ClusterRole/proxcloud-sandbox"] == nil {
-			t.Fatalf("separate: sandbox chart %s to %s changes %v, want node-setup alone", oldChart.Version, newChart.Version, diff)
+		if diff := differing(wasSep, isSep); !slices.Equal(diff, images) || isSep[prepullRead[0]] != nil || isSep["ClusterRole/proxcloud-sandbox"] == nil {
+			t.Fatalf("separate: sandbox chart %s to %s changes %v, want node-setup and sandbox-proxy alone", oldChart.Version, newChart.Version, diff)
 		}
 		sameButRuntime(t, release+" separate", wasSep, isSep)
+		sameButProxyImage(t, release+" separate", wasSep, isSep)
 	}
 }
 
