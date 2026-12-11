@@ -615,6 +615,10 @@ func (s *AddFundsService) createAccountCredit(ctx context.Context, profile *bill
 	return nil
 }
 
+// ErrCreditAmount refuses a payment whose stored amount is not above zero (zero, below zero or missing): a credit of it
+// would lower the balance and raise the bill it settles. The words are the customer's own deposit and charge refusal.
+var ErrCreditAmount = httpx.BadRequest("Amount is required and must be positive.")
+
 // newAccountCredit builds a spendable AccountCredit from a (PENDING→SUCCESS) deposit amount,
 // converting the invoice-currency amount to the product (base) currency.
 // Shared by add-funds + collect-by-card.

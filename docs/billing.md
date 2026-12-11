@@ -895,6 +895,11 @@ stores the resulting card PaymentMethod as a `CreditCard` on success (empty
 `settleSuccess` (credit the account), `REJECTED` → txn `FAILED` with the transfer's
 comments, else no-op. The admin approve/reject endpoints
 (`admin/banktransfer.go`) flip the transfer doc and call through to this settle.
+Before the flip, the approve refuses a pending deposit whose amount is not above zero (zero, below zero or missing) with
+`400 Amount is required and must be positive.` and writes nothing. The record edit,
+`PUT /admin/account-credit-transactions/{id}` (an API route; the console has none), accepts any amount and clears every
+field it is not sent: correct the amount by sending the record's fields as stored with the amount changed, then approve
+again.
 
 ### The stuck-transaction scanner
 
@@ -1367,7 +1372,8 @@ consume. Permissions are noted per area.
   merged collect + account-credit transaction lists per profile and platform-wide;
   `.../download/{id}` streams a receipt PDF.
 - **Bank transfer** (`banktransfer.go`, perm `admin:transaction:manage`) —
-  approve/reject → settle via `ProcessBankTransfer`.
+  approve/reject → settle via `ProcessBankTransfer`, the approve checking the deposit's amount first
+  ([Bank transfers](#bank-transfers)).
 - **Account credit** (`accountcredit.go`, perms `admin:account_credit:*`) — manual
   create/list/update/delete of spendable credits (cross-currency create is a
   configurable integration). A create refuses an amount of zero or below with
