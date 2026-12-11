@@ -346,8 +346,9 @@ type pricePlanRuleReq struct {
 	Modifiers    *json.RawMessage `json:"modifiers"`
 }
 
-// validatePricePlanRule validates a rule: name/timeUnit/resourceType
-// must be non-null, and any tier with both from+to must have to >= from. The tier check runs against
+// validatePricePlanRule validates a rule: name/timeUnit/resourceType must be non-null, timeUnit exactly
+// one of the charge's time units, resourceType a catalog type in any letter case (rewritten to the
+// catalog's spelling), and any tier with both from+to must have to >= from. The tier check runs against
 // the decoded prices (when present). Exact messages.
 func validatePricePlanRule(req *pricePlanRuleReq) *httpx.HTTPError {
 	if req.Name == "" {
@@ -356,8 +357,24 @@ func validatePricePlanRule(req *pricePlanRuleReq) *httpx.HTTPError {
 	if req.TimeUnit == "" {
 		return httpx.BadRequest("Time unit must not be null")
 	}
+	switch req.TimeUnit {
+	case pricing.TimeUnitMinute, pricing.TimeUnitHour, pricing.TimeUnitMonth:
+	default:
+		return httpx.BadRequest(fmt.Sprintf("Time unit must be one of %s, %s, %s", pricing.TimeUnitMinute, pricing.TimeUnitHour, pricing.TimeUnitMonth))
+	}
 	if req.ResourceType == "" {
 		return httpx.BadRequest("Resource type must not be null")
+	}
+	known, types := false, []string{}
+	for _, t := range billingresource.Catalog() {
+		// The charge matches types ignoring case (pricing's equalsIgnoreCase); store the catalog's spelling.
+		if strings.EqualFold(t.ResourceType, req.ResourceType) {
+			known, req.ResourceType = true, t.ResourceType
+		}
+		types = append(types, t.ResourceType)
+	}
+	if !known {
+		return httpx.BadRequest("Resource type must be one of " + strings.Join(types, ", "))
 	}
 	if req.Prices != nil {
 		if err := validateTiers(*req.Prices); err != nil {
@@ -459,6 +476,14 @@ func (h *Handler) pricePlanRuleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if verr := validatePricePlanRule(&req); verr != nil {
 		httpx.WriteError(w, verr)
+		return
+	}
+	plan, err := h.repo.PricePlanByID(r.Context(), req.PricePlanID)
+	if httpx.WriteError(w, err) {
+		return
+	}
+	if plan == nil {
+		httpx.WriteError(w, pricePlanNotFound(req.PricePlanID))
 		return
 	}
 	saved, err := h.repo.InsertPricePlanRuleDoc(r.Context(), req.doc())

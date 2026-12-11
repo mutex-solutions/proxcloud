@@ -61,7 +61,7 @@ var adminPricingTools = []toolDef{
 	},
 	{
 		name:   "create_price_plan_rule",
-		desc:   "Create a pricing rule. prices = [{attributeName, tiers:[{from?,to?,value}]}] (decimal strings); filters = [{attributeName, operator (eq/neq/in/gt/...), value}]. Example GPU rule: filter gpu_model eq nvidia-a6000 + price gpu_count.",
+		desc:   "Create a pricing rule. prices = [{attributeName, tiers:[{from?,to?,value}]}] (decimal strings); filters = [{attributeName, operator (eq/neq/in/gt/...), value}]. Example GPU rule: filter gpu_model eq nvidia-a6000 + price gpu_count. 400 Time unit must be one of minute, hour, month; 400 Resource type must be one of ... (a type of list_billing_resource_types, any letter case, stored as listed); 404 Could not find price plan with id ...",
 		method: "POST",
 		path:   "/api/v1/admin/price-plan/rule",
 		params: []param{
@@ -77,7 +77,7 @@ var adminPricingTools = []toolDef{
 	},
 	{
 		name:   "update_price_plan_rule",
-		desc:   "Update a pricing rule (same fields as create; supplied fields overwrite).",
+		desc:   "Replace a pricing rule: send every field (same fields as create, pricePlanId is kept); an omitted price, filter, modifier or apply method is removed. 400 Time unit must be one of minute, hour, month; 400 Resource type must be one of ... (a type of list_billing_resource_types, any letter case, stored as listed).",
 		method: "PUT",
 		path:   "/api/v1/admin/price-plan/rule/{id}",
 		params: []param{

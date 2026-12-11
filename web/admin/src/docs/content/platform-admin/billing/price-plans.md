@@ -39,10 +39,10 @@ Each rule holds:
 | Field | Meaning |
 |---|---|
 | Name | e.g. `Instance vCPU hourly`. |
-| Resource type | The billable resource the rule targets (see [Resource Types](/docs/platform-admin/billing/resource-types)). |
+| Resource type | The billable resource the rule targets, one of [Resource Types](/docs/platform-admin/billing/resource-types) (letter case is ignored and the listed spelling is stored); any other value is refused. |
 | Priced attribute | A numeric or boolean attribute of that resource type. A boolean counts as 0 or 1 — pricing the `existence` attribute charges a flat rate simply for the resource being present. |
 | Price | The amount charged per attribute unit, per time unit. |
-| Time unit | `minute`, `hour`, or `month`. |
+| Time unit | `minute`, `hour`, or `month`, in lower case; any other value is refused. |
 
 The charge for a single billing tick is:
 

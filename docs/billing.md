@@ -86,6 +86,13 @@ and a **time unit**, and carries:
 - **`applyMethod`** — `ADD_TO_TOTAL` (default) or `OVERWRITE_TOTAL`. Effect is
   applied during the monthly bill rollup, not inside the per-rule engine.
 
+The rule create and update (`POST /price-plan/rule`, `PUT /price-plan/rule/{id}`)
+refuse with 400 a `timeUnit` other than exactly `minute`, `hour` or `month`, and
+a `resourceType` that is no type of `billingresource.Catalog()` (the list
+`GET /price-plan/resource-types` answers) in any letter case; the charge matches
+types ignoring case, and the type is stored in the catalog's spelling. The create
+answers 404 for a `pricePlanId` that names no plan.
+
 **Time units and their divisors.** Rules are cadenced. The cadence controls both
 how often a rule is charged and the per-cycle **cap** (`BillingContext.timeUnitLimit`,
 from `billingConfiguration.settings.timeUnitLimits`, else defaults):
