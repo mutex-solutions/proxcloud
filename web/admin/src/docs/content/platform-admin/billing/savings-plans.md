@@ -1,13 +1,13 @@
 # Savings Plans
 
-Savings plans swap commitment for a discount: a customer promises a minimum monthly spend over a fixed term and, in return, gets a percentage off. You define the plans and their discount tiers; customers — or you, acting for them — sign contracts against those plans.
+A savings plan uses a monthly commitment to set the customer's discount tier for a fixed term. On a no-upfront contract, the commitment is a threshold for a discount, not a minimum charge. You define the plans and their discount tiers; customers — or you, acting for them — sign contracts against those plans.
 
 ## How the model behaves
 
 - The customer commits to a monthly amount (say 500/month) for the plan's term.
-- Usage the plan covers is discounted at the tier rate that matches the committed amount.
-- Spend **over** the commitment is charged at ordinary price-plan rates.
-- Spend **under** the commitment doesn't lower the charge — the committed minimum is owed regardless. That's the deal.
+- **No upfront:** If covered spend reaches the commitment, the tier discount applies to the committed amount. If it falls short, the customer pays ordinary price-plan rates for actual usage, with no discount and no charge for the shortfall.
+- **Paid upfront:** Covered spend up to the commitment has already been paid for, even in a month when the customer uses less.
+- In either case, spend **over** the commitment is charged at ordinary price-plan rates.
 - Contracts paid **upfront** (the whole term in advance) can earn deeper discounts than pay-as-you-go ("no upfront") contracts.
 
 ## Defining a plan

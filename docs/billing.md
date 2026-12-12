@@ -691,11 +691,11 @@ downstream (collect, dunning) has anything to act on.
   statement-for block, an items table with subtotal + adjustments + total, and a
   payments table of applied credits). Filename `Bill-<dd.MM.yyyy>.pdf`.
 - **`CollectReceiptPDF`** — a payment receipt for a collect transaction (the
-  bill-history "Download" button), used when there is no external invoice gateway
-  to proxy. Filename `Receipt-<txnId>.pdf`.
+  bill-history "Download" button). Filename `Receipt-<txnId>.pdf`.
 
-Invoice-gateway resolution (`billing/gateway.go` `ListInvoiceGateways`) is
-configurable; under the default seed the receipt is generated locally.
+The console saves and displays `invoiceGatewayId` and `mailGatewayId` in the billing configuration, but
+neither selection routes invoices or billing email. ProxCloud generates invoices and receipts locally.
+`ListInvoiceGateways` in `billing/gateway.go` returns empty metadata, so the receipt download uses the local PDF.
 
 ---
 

@@ -47,10 +47,16 @@ Type: DUE_DATE
 
 ## What a suspension does
 
-Suspending a billing profile suspends the projects it pays for: those attached to it directly, and those in its organization with no profile of their own. Each project is set to `DISABLED`, its running sandboxes are deleted and its running VMs are suspended in Proxmox (`qm suspend`). Disks, volumes, buckets and snapshots are kept and the VMs come back on the resume. The deleted sandboxes do not: what was in a running sandbox and in no snapshot is lost. Suspended profiles show their status under **Client area → Billing profiles**.
+Suspending a billing profile suspends the projects it pays for: those attached to it directly, and those in its organization with no profile of their own. Each project is set to `DISABLED`, its running sandboxes are deleted and its running VMs are suspended in Proxmox (`qm suspend`). Disks, volumes, buckets and snapshots are kept and the VMs come back on the resume. The deleted sandboxes do not: what was in a running sandbox and in no snapshot is lost. A suspended profile is rated nothing, and that time is not billed later, except that a monthly price not yet charged for the month is charged in full when the profile comes back. A reseller profile is never suspended automatically. Suspended profiles show their status under **Client area → Billing profiles**.
 
 While a project is `DISABLED` its members can still read everything, stop VMs and delete resources. Creating anything, starting or rebooting a VM, opening its console, resizing, uploading objects and creating or rotating S3 keys all answer 409 with an explanation. S3 keys already issued keep working against the object store itself.
 
 ## Bringing an account back
 
-Once the customer settles up — tops up the balance or pays the overdue invoice — resume the profile from its page under **Client area → Billing profiles**. Its projects are set back to `ENABLED` and their suspended VMs are resumed. The sandboxes the suspension deleted are not brought back. A project you disabled yourself stays disabled, and disabling one a suspension already holds keeps it down past the resume. Chronic non-payers can be terminated by hand from that same page once your own grace policy has run its course.
+For a profile that follows the platform policy, payment can lift an automatic suspension only while **Automatic suspension** is on under **System → Billing configuration → Settings**. Turning it off does not resume the profile. To resume it manually, open the profile under **Client area → Billing profiles** and click **Resume**.
+
+For `BALANCE`, the payment must bring the balance above the first warning limit. For `DUE_DATE`, no unpaid invoice may be overdue by the first warning's day count or more. If there are no warnings, the **Suspend at** threshold applies instead.
+
+If you clicked **Suspend** with no automatic warning process open, payment alone does not lift the suspension. Use **Resume**. If a warning process was already open, a payment can still lift the suspension under the same conditions as an automatic one.
+
+Resuming the profile sets its projects back to `ENABLED` and resumes the VMs the suspension paused. Deleted sandboxes do not come back. A project you disabled yourself stays disabled, even if you disabled it during the suspension. There is no terminate action: the page offers **Activate**, **Suspend** and **Resume**, and a profile with a bill cannot be deleted.

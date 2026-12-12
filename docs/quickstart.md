@@ -608,7 +608,7 @@ keeps `object_store.mode: vm` and adds Ceph RGW for tenants in the console: Add 
 | Load balancers | Built into the Proxmox provider: an HAProxy VM per balancer. Needs `network.public` and a Debian-family image (`lbImage`, default `debian-13`) | [cloud-integration.md § Load balancers](cloud-integration.md#load-balancers-haproxy-appliance) |
 | Server backups | With a NAS: `nas.exports.backup`, then `make install` sets `backupStorage`. Otherwise set the provider's `backupStorage` to a shared store with `backup` content (NFS, CephFS, PBS) through `PUT /api/v1/admin/service/{id}/update` | [cloud-integration.md](cloud-integration.md#the-proxmox-provider-document) |
 | Per-organization SSO | On by default with the installer. Restrict Keycloak's egress before you let tenants use it. Helm: `auth.sso.enabled`, `auth.sso.clientSecret`, `keycloakConfigCli.enabled` | [install.md § Per-organization SSO](install.md#per-organization-sso-restrict-keycloaks-egress), [auth.md](auth.md) |
-| Payments | System → Integrations → Stripe (or bank transfer). Activation rules: System → Billing configuration → Activation. Mail: an SMTP integration, selected as Mail gateway in Billing configuration | Operator manual `/docs` → Account activation, Invoicing |
+| Payments | System → Integrations → Stripe (or bank transfer). Activation rules: System → Billing configuration → Activation. Mail: an SMTP integration (System → Integrations), else the `PROXCLOUD_MAIL_*` settings | Operator manual `/docs` → Account activation, Invoicing |
 
 ## 5. After any install
 
