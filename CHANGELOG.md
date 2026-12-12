@@ -101,9 +101,14 @@ of `v0.15.0-rc.2`. No round found a defect of the product.
 - **CI**: the nightly runs on both candidates' commits, with the real-guest tests 20 times over, succeeded on their
   first attempt; the candidates' tag runs succeeded and their artifacts were read back.
 
-Owner acceptance. On 2026-12-11 the owner tested on his site, on the published `v0.15.0-rc.2` images: sign-in with
-Google through the console's own sign-in page, on the provider he configured, and his checks of the customer realm's
-sign-in flows and account page. He reported that they work.
+Owner acceptance. On 2026-12-11 the owner signed in with Google through the console's own sign-in page, with the
+provider he configured, on the published `v0.15.0-rc.2` images at his site, and reported that it worked. The Keycloak
+sign-in checks ran on a lab on 2026-12-06 with a stand-in Google issuer, not the real Google: linking a provider to an
+existing account asks for a new sign-in to that account, no account links itself by its address, first and last name are
+optional, the realm import keeps the settings made by hand, and the one-time code after a provider sign-in is asked with
+the post-login fix this release carries. The owner accepted that lab result for the release; he did not test account
+linking with the real Google. He also accepted that Keycloak's account console still offers **Linked accounts** in this
+release (Known issues, #923).
 
 Not verified on a lab:
 
@@ -1553,12 +1558,12 @@ Where an entry below says the BOM on `main` is `0.15.0-dev`, or that of `release
 
 The release notes (`docs/releases/v0.15.0.md`) hold this list, with what to do. It is the list of `v0.15.0-rc.2`,
 whose code this is, with what its lab rounds and the owner's site found, and the bugs a maintainer found on `v0.14.3`
-on 2026-12-11 that this code shares (#888 to #892).
+on 2026-12-11 that this code shares (#888 to #892), and the **Linked accounts** page the owner accepted (#923).
 
-- **The first platform run can fail at the workload-platform deadline while the template images pull slowly.** The
-  stage waits about 20 minutes for `pc-platform-sandbox`, and `template-prepull` pulls about 2 GB of rebuilt template
-  images. Seen three times on 2026-12-11 (two first sandbox builds on the lab and the upgrade from `0.14.3` on the
-  owner's site) while GitHub's registry served blobs at 15 to 170 KB/s. The run ends `failed` while the cluster goes
+- **The first platform run can fail at the workload-platform deadline while the template images pull slowly** (#922).
+  The stage waits about 20 minutes for `pc-platform-sandbox`, and `template-prepull` pulls about 2 GB of rebuilt
+  template images. Seen three times on 2026-12-11 (two first sandbox builds on the lab and the upgrade from `0.14.3` on
+  the owner's site) while GitHub's registry served blobs at 15 to 170 KB/s. The run ends `failed` while the cluster goes
   on; once `template-prepull` is ready, a second apply finishes in seconds (5 to 51 s).
 - **Managed public function endpoints are not offered.** Every request for a public endpoint answers `400` while the
   provider's block is off, its default; no chart runs the public proxy. A function's endpoint is internal and has no
@@ -1578,6 +1583,12 @@ on 2026-12-11 that this code shares (#888 to #892).
   upgrade.
 - **Load balancer appliances made before this release keep `dhcp: 1`** until it is set by hand.
 - **Removing a sign-in method from the account page is not offered yet.**
+- **Keycloak's account console still offers Linked accounts** (#923). A signed-in customer can link an identity of
+  another sign-in provider, such as Google or Microsoft, to their own account there: in Keycloak 26.8 the role
+  `manage-account`, which every account holds, allows it, although the realm job takes out `manage-account-links`.
+  Affected: customer realms with a sign-in provider. With sync mode `Import` such a link changes neither the account's
+  address nor whether it counts as proven. Nothing to do: the owner accepted it for this release, and its removal is
+  planned.
 - **A console page opened in a new tab shows the login page** (#888, since 0.13.0). The click on **Sign in** needs
   no password, but the admin console then lands on the dashboard and the customer console drops the part after `#`.
   Fixed on `main` (#900).

@@ -313,21 +313,24 @@ hand-started nightly run of `test.yml` runs on its commit and a focused lab roun
 the scheduler on. The lists are in the [release notes of
 v0.15.0-rc.2](releases/v0.15.0-rc.2.md).
 
-`v0.15.0` is the release these two candidates prepared, with the product code of `v0.15.0-rc.2`. The candidate's
-rounds on 2026-12-11 ran on CI's images of its commit and on its published images: the portal upgrade from
-`v0.15.0-rc.1` (API, seed, web and admin recreated, Keycloak kept, the API away 7.2 s), the platform plan and run from
-`0.15.0-rc.1` with sandboxes built (two rows, `sandbox-proxy` replaced one replica at a time with its drain, `node-setup`
-once without a containerd restart, the running binaries on Go 1.27.5), the exec-timeout kill in 10 of 10 rounds, and
-streams held through a `sandbox-proxy` roll on the same BOM. The owner's site moved on the same day from the published
-`v0.14.3` to the published `v0.15.0-rc.2`, portal and platform (the three rows of the notes); the owner then tested
-Google sign-in through the console's own page and his checks of the realm's sign-in flows and account page there, and
-reported that they work. On both lab rounds and on the site the first platform run failed at the workload-platform
-deadline while the template images pulled slowly from GitHub's registry, and a second apply finished it in seconds
-(a known issue of the release). The rounds found no defect of the product. What they do not show: a running sandbox
-through `node-setup`'s roll, held requests through a `sandbox-proxy` roll made by a BOM move, the per-function egress
-policy on any cluster, `node-setup` on more than one node, several fixes that rest on their tests, the move from
-`0.15.0-rc.2` to `0.15.0`, a portal rollback, the installer path, the `separate` sandbox placement, and the published
-artifacts of `v0.15.0` itself. The full lists are in the [release notes of v0.15.0](releases/v0.15.0.md).
+`v0.15.0` is the release these two candidates prepared, with the product code of `v0.15.0-rc.2`. The candidate's rounds
+on 2026-12-11 ran on CI's images of its commit and on its published images: the portal upgrade from `v0.15.0-rc.1` (API,
+seed, web and admin recreated, Keycloak kept, the API away 7.2 s), the platform plan and run from `0.15.0-rc.1` with
+sandboxes built (two rows, `sandbox-proxy` replaced one replica at a time with its drain, `node-setup` once without a
+containerd restart, the running binaries on Go 1.27.5), the exec-timeout kill in 10 of 10 rounds, and streams held
+through a `sandbox-proxy` roll on the same BOM. The owner's site moved on the same day from the published `v0.14.3` to
+the published `v0.15.0-rc.2`, portal and platform (the three rows of the notes); the owner then signed in with Google
+through the console's own page there, with the provider he configured, and reported that it worked. The Keycloak sign-in
+checks (account linking, the one-time code after a provider sign-in, optional names, the realm import) ran on a lab on
+2026-12-06 with a stand-in Google issuer, not on the real Google; the owner accepted that lab result, and that
+Keycloak's account console still offers **Linked accounts** (a known issue of the release, #923). On both lab rounds and
+on the site the first platform run failed at the workload-platform deadline while the template images pulled slowly from
+GitHub's registry, and a second apply finished it in seconds (a known issue of the release, #922). The rounds found no
+defect of the product. What they do not show: a running sandbox through `node-setup`'s roll, held requests through a
+`sandbox-proxy` roll made by a BOM move, the per-function egress policy on any cluster, `node-setup` on more than one
+node, several fixes that rest on their tests, the move from `0.15.0-rc.2` to `0.15.0`, a portal rollback, the installer
+path, the `separate` sandbox placement, and the published artifacts of `v0.15.0` itself. The full lists are in the
+[release notes of v0.15.0](releases/v0.15.0.md).
 
 ## Intentional safety holds and operational defaults
 
