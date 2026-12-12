@@ -141,7 +141,7 @@ func (a *Authenticator) Enforce(next http.Handler) http.Handler {
 		rc, ok := a.authenticate(r)
 		if !ok {
 			if !routed(r) {
-				httpx.NotFoundHandler()(w, r) // the envelope of the router's 404; no handler runs
+				notFound(w, r) // the envelope of the router's 404; no handler runs
 				return
 			}
 			unauthorized(w)
@@ -168,19 +168,40 @@ func routed(r *http.Request) bool {
 	if rctx == nil || rctx.Routes == nil {
 		return true
 	}
-	path := r.URL.RawPath // the path chi routes on (Mux.routeHTTP)
-	if path == "" {
-		path = r.URL.Path
-	}
-	if path == "" {
-		path = "/"
-	}
+	path := routePath(r)
 	for _, m := range []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE", "QUERY"} {
 		if rctx.Routes.Match(chi.NewRouteContext(), m, path) {
 			return true
 		}
 	}
 	return false
+}
+
+// routePath is the path chi routes on (Mux.routeHTTP).
+func routePath(r *http.Request) string {
+	path := r.URL.RawPath
+	if path == "" {
+		path = r.URL.Path
+	}
+	if path == "" {
+		path = "/"
+	}
+	return path
+}
+
+// notFound answers with the 404 of the router mounted over the request's path (the Admin API answers in its own
+// shape), so a request without a credential is told what one with it is.
+func notFound(w http.ResponseWriter, r *http.Request) {
+	if rctx := chi.RouteContext(r.Context()); rctx != nil && rctx.Routes != nil {
+		path := routePath(r) + "/"
+		for _, rt := range rctx.Routes.Routes() {
+			if mx, ok := rt.SubRoutes.(*chi.Mux); ok && strings.HasPrefix(path, strings.TrimSuffix(rt.Pattern, "*")) {
+				mx.NotFoundHandler()(w, r)
+				return
+			}
+		}
+	}
+	httpx.NotFoundHandler()(w, r)
 }
 
 // isAdmin reports whether the credential is an admin one: a SigV4 hmac key (Admin API) or a bearer

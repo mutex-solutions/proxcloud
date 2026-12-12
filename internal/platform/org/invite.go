@@ -147,7 +147,7 @@ func (h *Handler) mayGrant(ctx context.Context, sub, orgID, role string) error {
 			return err
 		}
 	}
-	if err := h.requireKnownRole(ctx, orgID, role); err != nil {
+	if err := h.repo.RequireKnownRole(ctx, orgID, role); err != nil {
 		return err
 	}
 	// organization:manage_roles is not enough for every role: OWNER is granted by an OWNER only,

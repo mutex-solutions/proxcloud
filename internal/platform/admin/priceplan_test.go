@@ -98,7 +98,7 @@ func TestValidatePricePlanRule(t *testing.T) {
 		t.Errorf("missing resourceType want 'Resource type must not be null', got %v", e)
 	}
 	// valid, no prices
-	if e := validatePricePlanRule(&pricePlanRuleReq{Name: "n", TimeUnit: "month", ResourceType: "x"}); e != nil {
+	if e := validatePricePlanRule(&pricePlanRuleReq{Name: "n", TimeUnit: "month", ResourceType: "volume"}); e != nil {
 		t.Errorf("valid rule want nil, got %v", e)
 	}
 }
@@ -132,7 +132,7 @@ func TestValidateTiers(t *testing.T) {
 
 func TestValidatePricePlanRuleTierBubbles(t *testing.T) {
 	raw := json.RawMessage(`[{"tiers":[{"from":100,"to":1}]}]`)
-	req := pricePlanRuleReq{Name: "n", TimeUnit: "month", ResourceType: "x", Prices: &raw}
+	req := pricePlanRuleReq{Name: "n", TimeUnit: "month", ResourceType: "volume", Prices: &raw}
 	if e := validatePricePlanRule(&req); e == nil {
 		t.Error("a bad tier in prices must fail validation")
 	}

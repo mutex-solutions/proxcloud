@@ -1,7 +1,9 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -31,12 +34,13 @@ import (
 //	GET    /user/sub/{sub}        userBySub             ADMIN_USER_READ         (datastore load-by-sub; null → {})
 //	GET    /user/project/{pid}    userByProject         ADMIN_USER_READ         (project load-by-id-or-404 → owner sub → user; null → {})
 //	PUT    /user/{id}             userUpdate            ADMIN_USER_UPDATE       (datastore: sub/firstName/lastName/email overwrite)
-//	DELETE /user/{id}             userDelete            ADMIN_USER_DELETE       (not-in-use guard → delete the Keycloak account + the row)
+//	DELETE /user/{id}             userDelete            ADMIN_USER_DELETE       (in-use + last-owner guards → login, then memberships + row)
 //	POST   /user/{id}/impersonate userImpersonate       ADMIN_USER_IMPERSONATE  [not implemented: local OAuth2 token mint — divergent by design]
 //
 // Error strings are exact: "User with id %s not found ",
 // "The project with id %s was not found. ",
-// "User is in use for projects" — all verbatim incl.
+// "User is in use for projects",
+// "An organization must keep at least one owner: this user is the only owner of %q" — all verbatim incl.
 // trailing spaces. Datastore writes via the crud.go helpers + user_repo.go. Token ops return 501.
 // The surface also writes audit events (deferred, // TODO(audit)).
 
@@ -182,8 +186,9 @@ func (h *Handler) userUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 // userDelete loads the user by id (or 404); if the user still owns projects → 400 "User is in use
-// for projects"; else deletes the Keycloak account, so a deleted user cannot log back in, then the
-// row + audit.
+// for projects"; if they are the only owner of an organization → 400 "An organization must keep at
+// least one owner: …" naming it; else deletes the Keycloak account, so a deleted user cannot log back
+// in, then their organization and project memberships and the row + audit.
 func (h *Handler) userDelete(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, userDeletePerm) {
 		return
@@ -205,13 +210,36 @@ func (h *Handler) userDelete(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("User is in use for projects"))
 		return
 	}
+	// The only owner of an organization stays, as on the role change; the operator is told which one to hand over.
+	refuseOnlyOwner := func() bool {
+		o, err := h.repo.orgs.OnlyOwnerOf(r.Context(), u.Sub)
+		if err != nil || o == nil {
+			return httpx.WriteError(w, err)
+		}
+		return httpx.WriteError(w, httpx.BadRequest(fmt.Sprintf("%s: this user is the only owner of %q", org.ErrLastOwner.Msg, o.Name)))
+	}
+	if refuseOnlyOwner() {
+		return
+	}
+	// The login first, asked outside any transaction so a slow answer holds no lock; then the memberships and the row
+	// in one transaction. A delete that stops after the login is finished by sending it again; one refused there (the user
+	// became an only owner meanwhile) once the organization has another owner.
 	if h.keycloak != nil {
 		if err := h.keycloak.DeleteUser(r.Context(), u.Sub); err != nil {
 			httpx.WriteError(w, httpx.NewError(http.StatusBadGateway, http.StatusBadGateway, err.Error()))
 			return
 		}
 	}
-	if err := h.repo.deleteUserByID(r.Context(), id); httpx.WriteError(w, err) {
+	err = h.repo.db.WithTx(r.Context(), func(ctx context.Context) error {
+		if err := h.repo.orgs.LeaveAll(ctx, u.Sub); err != nil {
+			return err
+		}
+		return h.repo.deleteUserByID(ctx, id)
+	})
+	if errors.Is(err, org.ErrLastOwner) && refuseOnlyOwner() { // became the only owner while the provider was asked
+		return
+	}
+	if httpx.WriteError(w, err) {
 		return
 	}
 	// DELETE USER audit (PLATFORM scope — the middleware emits the admin event).

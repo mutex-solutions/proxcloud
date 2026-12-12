@@ -129,7 +129,7 @@ On top of those, the admin toolset exposes the platform's configuration surfaces
 | Catalog | `list/get/create/update/delete_flavor_category`, `list/get/create/update/delete_image_category`, `list_image_category_groups`, `get/create/update/delete_image_group`, `list_live_images`, `list/get/create/update/delete/reactivate_instance_metadata_option` |
 | Project ops | `set_project_quota`, `set_project_public_networks`, `sync_project`, `get_project_resource_counts`, `list_project_cloud_resources`, `update_project`, `set_project_status`, `list_project_members_admin` |
 | Transactions | `list_account_credit_transactions`, `list_collect_transactions`, `list_billing_profile_transactions`, `refund_transaction`, `approve/reject_bank_transfer`, `record_bill_payment` |
-| Campaigns and catalog | savings plans, promotion codes, price-adjustment rules, taxes, custom menu (list/create/update/delete each); message templates (list/get/update) |
+| Campaigns and catalog | savings plans, promotion codes, price-adjustment rules, taxes, custom menu (list/create/update/delete each), `get_menu_placeholders` (the custom menu's URL placeholders); message templates (list/get/update) |
 | Integrations | `list/create/update/delete_integration` (secrets are write-only, never returned) |
 | Observability | `get_admin_stats`, `search_audit_log` |
 

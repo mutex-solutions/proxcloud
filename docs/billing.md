@@ -86,6 +86,13 @@ and a **time unit**, and carries:
 - **`applyMethod`** — `ADD_TO_TOTAL` (default) or `OVERWRITE_TOTAL`. Effect is
   applied during the monthly bill rollup, not inside the per-rule engine.
 
+The rule create and update (`POST /price-plan/rule`, `PUT /price-plan/rule/{id}`)
+refuse with 400 a `timeUnit` other than exactly `minute`, `hour` or `month`, and
+a `resourceType` that is no type of `billingresource.Catalog()` (the list
+`GET /price-plan/resource-types` answers) in any letter case; the charge matches
+types ignoring case, and the type is stored in the catalog's spelling. The create
+answers 404 for a `pricePlanId` that names no plan.
+
 **Time units and their divisors.** Rules are cadenced. The cadence controls both
 how often a rule is charged and the per-cycle **cap** (`BillingContext.timeUnitLimit`,
 from `billingConfiguration.settings.timeUnitLimits`, else defaults):
@@ -831,6 +838,12 @@ transaction's, so a settle retried after a failure cannot mint a second one. The
 scanner re-drives a deposit left `PROCESSING` for 20 minutes), sends a thank-you email, and best-
 effort re-reviews suspension + settles the targeted bill.
 
+Whichever path settles a payment (a deposit, an order or contract that no longer takes it, a card charge for a bill or
+for credit), a stored amount that is not above zero (zero, below zero or missing) settles nothing: no credit, nothing
+paid on a bill, and the transaction stays `PENDING`. The bank transfer approval and a deposit's re-check answer
+`400 Amount is required and must be positive.`; a card charge's re-check answers `200` and records that message on the
+charge, as the scanner does ([The stuck-transaction scanner](#the-stuck-transaction-scanner)).
+
 `RefundFunds` (admin) full-refunds the `PaymentIntent`, voids the spendable credit and
 marks the txn `REFUNDED`. The gateway refunds a charge in full, so a deposit whose credit is
 partly spent is refused with the amount spent, and so is the deposit of a savings contract
@@ -895,6 +908,14 @@ stores the resulting card PaymentMethod as a `CreditCard` on success (empty
 `settleSuccess` (credit the account), `REJECTED` → txn `FAILED` with the transfer's
 comments, else no-op. The admin approve/reject endpoints
 (`admin/banktransfer.go`) flip the transfer doc and call through to this settle.
+Before the flip, the approve refuses a pending deposit whose amount is not above zero (zero, below zero or missing) with
+`400 Amount is required and must be positive.` and writes nothing. The record edit,
+`PUT /admin/account-credit-transactions/{id}` (an API route; the console has none), accepts any amount and clears every
+field it is not sent: correct the amount by sending the record's fields as stored with the amount changed, then approve
+again.
+A transfer already `APPROVED` whose deposit is still pending (a settle that failed after the flip) answers another
+approve with that `400` while the amount is not above zero, then with `409` once it is corrected: re-check the deposit
+instead (`GET /admin/account-credit-transactions/{id}/sync`).
 
 ### The stuck-transaction scanner
 
@@ -915,7 +936,12 @@ because the money may have moved. A late gateway callback or the operator's
 `GET /admin/collect-transactions/{id}/sync` (Re-check in the operator console) asks the gateway about a charge the same
 way a scan does. A bill charge stays in the in-flight guard for as long as it is `PENDING`, however old, so a long gateway
 outage cannot lead to a second charge for the bill; past the window a customer retry is told to contact support. The row's
-`errorMessage` says what the gateway answered. A gateway answer of cancelled ends the charge as `CANCELLED` by itself.
+`errorMessage` says why. A gateway answer of cancelled ends the charge as `CANCELLED` by itself.
+A deposit or charge the gateway says succeeded but whose stored amount is not above zero stays `PENDING` with
+`Amount is required and must be positive.` recorded and a warning logged, and each pass asks the gateway again until the
+window ends. To settle it, correct the amount with the record edit (`PUT /admin/collect-transactions/{id}` for a charge,
+`PUT /admin/account-credit-transactions/{id}` for a deposit, sending the record's fields as stored: see
+[Bank transfers](#bank-transfers)), then re-check it. Close refuses it, since the gateway says it succeeded.
 `POST /admin/collect-transactions/{id}/close` ends a charge by hand: one with a gateway reference only when the gateway,
 asked again at that moment, says it did not succeed (declined or never confirmed). A charge that may still capture
 (processing, waiting for authentication or capture) is refused: cancel it at the gateway, then re-check. A charge with no
@@ -1116,6 +1142,11 @@ means legacy processed/no-resend evidence only. Local cancel/extend/expire and
 admin invalidating edits/delete atomically cancel pre-intent outbox work; no-op
 admin edits preserve future windows. Any durable history prevents direct SMTP
 fallback after disabling the producer. [Rollout/migration limits](mail-outbox-safety-limits.md).
+
+In both modes, while `savingsContractNotificationConfig.sendExpiryNotification` is
+stored `false`, both phases do nothing: no doc is created, and `IN_PROGRESS` docs are
+left as they are and neither sent nor queued until it is on again. Reminders already
+queued in the outbox stay queued. Absent or any value other than `false` counts as on.
 
 ---
 
@@ -1367,10 +1398,14 @@ consume. Permissions are noted per area.
   merged collect + account-credit transaction lists per profile and platform-wide;
   `.../download/{id}` streams a receipt PDF.
 - **Bank transfer** (`banktransfer.go`, perm `admin:transaction:manage`) —
-  approve/reject → settle via `ProcessBankTransfer`.
+  approve/reject → settle via `ProcessBankTransfer`, the approve checking the deposit's amount first
+  ([Bank transfers](#bank-transfers)).
 - **Account credit** (`accountcredit.go`, perms `admin:account_credit:*`) — manual
   create/list/update/delete of spendable credits (cross-currency create is a
-  configurable integration).
+  configurable integration). A create refuses an amount of zero or below with
+  `400 Invalid amount`, as the Admin API's `POST /account_credits` does; an
+  update refuses an `amount` below zero with the same answer and accepts `0`,
+  what is left of a used-up credit.
 - **Promotional credit** (`promotionalcredit.go`) and **promotion code**
   (`promotioncode.go`, perm `admin:promotional_credit:manage`) — manual
   create/update/delete; code push to organizations.

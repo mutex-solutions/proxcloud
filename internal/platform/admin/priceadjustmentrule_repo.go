@@ -163,12 +163,13 @@ func (r *Repo) DeletePriceAdjustmentRule(ctx context.Context, collection, id str
 }
 
 // priceAdjustmentRuleUsageDto is the usage wire shape {ruleId, ruleName, openBillsCount,
-// totalAdjustmentsAmount} (money = json.Number so plain numbers survive).
+// totalAdjustmentsAmount, currency} (money = json.Number so plain numbers survive; currency = the base currency).
 type priceAdjustmentRuleUsageDto struct {
 	RuleID                 string      `json:"ruleId,omitempty"`
 	RuleName               string      `json:"ruleName,omitempty"`
 	OpenBillsCount         int         `json:"openBillsCount"`
 	TotalAdjustmentsAmount json.Number `json:"totalAdjustmentsAmount"`
+	Currency               string      `json:"currency"`
 }
 
 // PriceAdjustmentRuleUsage aggregates rule usage: the OPEN

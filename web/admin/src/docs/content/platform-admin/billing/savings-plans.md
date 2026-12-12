@@ -73,4 +73,4 @@ A deposit that paid a contract cannot be refunded while the contract is active. 
 
 ## Expiry reminders
 
-So a contract's end doesn't take customers by surprise, enable **Savings contract expiry notifications** under **System → Billing configuration → Settings**. Enter the reminder offsets as comma-separated days before expiry, e.g. `30, 14, 7` — the customer receives an email at each checkpoint. Renewal means a new contract; expired contracts do not renew on their own.
+So a contract's end doesn't take customers by surprise, enable **Savings contract expiry notifications** under **System → Billing configuration → Settings**. Enter the reminder offsets as comma-separated days before expiry, e.g. `30, 14, 7` — the customer receives an email at each checkpoint. With the switch off, no reminder is scheduled or sent, including reminders scheduled while it was on; turned on again, they resume, and checkpoints passed while it was off are covered by one email. Renewal means a new contract; expired contracts do not renew on their own.

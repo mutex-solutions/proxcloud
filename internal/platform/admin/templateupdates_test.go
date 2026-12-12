@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/templateupdates"
@@ -258,5 +259,52 @@ func TestTemplateUpdatesPublishAllGates(t *testing.T) {
 	}
 	if !rbac.Matches(rolePermissions("SUPPORT"), templateUpdatesReadPerm) || rbac.Matches(rolePermissions("SUPPORT"), templateUpdatesManagePerm) {
 		t.Fatal("SUPPORT must read the report but not advance it")
+	}
+}
+
+// Publish on all nodes: a read without serviceId or digest, and a POST without serviceId, are refused with 400 naming
+// what is missing, after the permission gate and before any provider lookup; with both, the read of an id the lookup
+// refuses still answers 409 provider_missing.
+func TestTemplateUpdatesPublishAllNeedsParameters(t *testing.T) {
+	h := &Handler{adminIssuer: "operator-realm", esSvc: externalservice.NewService(nil, nil),
+		pveFor: func(*externalservice.ExternalService) (*pve.Service, error) {
+			t.Fatal("a provider was opened")
+			return nil, nil
+		}}
+	h.SetTemplateUpdates(&templateupdates.Service{VMEnabled: true})
+	r := tuRouter(h)
+	op := &httpx.RequestContext{SigV4KeyID: "pk"}
+	d := "sha256:" + strings.Repeat("a", 64)
+	gone := "removed%2Fsvc" // not a well-formed id: refused by the id check, not by a lookup that finds nothing
+	for query, missing := range map[string]string{
+		"":                                      "Give the serviceId and the digest to read",
+		"?digest=" + d:                          "Give the serviceId to read",
+		"?serviceId=" + gone:                    "Give the digest to read",
+		"?serviceId=%20%20&digest=%20":          "Give the serviceId and the digest to read",
+		"?ServiceId=" + gone + "&Digest=" + d:   "Give the serviceId and the digest to read",
+		"?serviceId=" + gone + "&digest=%20%20": "Give the digest to read",
+	} {
+		w := tuDo(r, "GET", "/admin/template-updates/publish-all"+query, "", op)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `"code":"confirm_digest"`) || !strings.Contains(w.Body.String(), missing) {
+			t.Errorf("%q: %d %s (want 400 confirm_digest %q)", query, w.Code, w.Body.String(), missing)
+		}
+	}
+	for _, id := range []string{"", "  "} {
+		body := `{"serviceId":"` + id + `","package":"p","digest":"` + d + `","confirmDigest":"` + d + `"}`
+		w := tuDo(r, "POST", "/admin/template-updates/publish-all", body, op)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `"code":"confirm_digest"`) || !strings.Contains(w.Body.String(), "serviceId") {
+			t.Errorf("POST %s: %d %s (want 400 confirm_digest naming the serviceId)", body, w.Code, w.Body.String())
+		}
+	}
+	tenant := &httpx.RequestContext{Sub: "tenant", Issuer: "tenant-realm"}
+	if w := tuDo(r, "GET", "/admin/template-updates/publish-all", "", tenant); w.Code != http.StatusForbidden {
+		t.Errorf("without the permission: %d %s (want the 403 first)", w.Code, w.Body.String())
+	}
+	if w := tuDo(r, "POST", "/admin/template-updates/publish-all", `{"serviceId":""}`, tenant); w.Code != http.StatusForbidden {
+		t.Errorf("POST without the permission: %d %s (want the 403 first)", w.Code, w.Body.String())
+	}
+	w := tuDo(r, "GET", "/admin/template-updates/publish-all?serviceId="+gone+"&digest="+d, "", op)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"code":"provider_missing"`) {
+		t.Errorf("an id that is not well-formed: %d %s", w.Code, w.Body.String())
 	}
 }

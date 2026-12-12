@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -74,6 +76,80 @@ func TestGate(t *testing.T) {
 	// SigV4KeyID — it resolves to an empty credential, which must be denied (finding [3]).
 	if got := run(&httpx.RequestContext{}); got != 403 {
 		t.Errorf("empty/non-admin credential (filtered provider key): want 403, got %d", got)
+	}
+}
+
+// A path or method the Admin API does not serve answers in its own error shape, not in that of the router it is
+// mounted on; a path beside the mount keeps that router's answer.
+func TestUnknownRouteAnswersTheErrorEnvelope(t *testing.T) {
+	r := signedMountedRouter()
+	const notFound = `{"error":{"code":"NOT_FOUND","message":"Not Found"}}` + "\n"
+	const notAllowed = `{"error":{"code":"METHOD_NOT_ALLOWED","message":"Method Not Allowed"}}` + "\n"
+	for _, c := range []struct {
+		method, path string
+		status       int
+		body, allow  string
+	}{
+		{"GET", "/admin-api/v1/no-such-resource", 404, notFound, ""},
+		{"GET", "/admin-api/v1/users/", 404, notFound, ""},
+		{"GET", "/admin-api/v1/users/x/y", 404, notFound, ""},
+		{"GET", "/admin-api/v1", 404, notFound, ""},
+		{"PATCH", "/admin-api/v1/users", 405, notAllowed, "GET, POST"},
+		{"HEAD", "/admin-api/v1/users", 405, notAllowed, "GET, POST"},
+		{"DELETE", "/admin-api/v1/organizations/x", 405, notAllowed, "GET, PUT"},
+		{"GET", "/admin-api/users", 404, `{"errors":{"code":404,"message":"not_found"}}` + "\n", ""},
+	} {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(c.method, c.path, nil))
+		allow := strings.Join(rec.Header().Values("Allow"), ", ")
+		if rec.Code != c.status || rec.Body.String() != c.body || allow != c.allow {
+			t.Errorf("%s %s: %d %q Allow %q, want %d %q Allow %q", c.method, c.path, rec.Code, rec.Body, allow, c.status, c.body, c.allow)
+		}
+	}
+}
+
+// signedMountedRouter mounts the Admin API as the app router does, under its handlers, for a signed caller.
+func signedMountedRouter() chi.Router {
+	r := chi.NewRouter()
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			next.ServeHTTP(w, req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{SigV4KeyID: "pkX"})))
+		})
+	})
+	r.NotFound(httpx.NotFoundHandler())
+	r.MethodNotAllowed(httpx.MethodNotAllowedHandler())
+	r.Route("/admin-api/v1", (&Handler{}).Routes)
+	return r
+}
+
+// Every Admin API path answers a method it lacks with 405 and an Allow naming exactly the methods the route table has.
+func TestMethodNotAllowedNamesTheRouteTablesMethods(t *testing.T) {
+	r := signedMountedRouter()
+	table := map[string][]string{}
+	placeholder := regexp.MustCompile(`\{[^}]+\}`)
+	_ = chi.Walk(r, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		p := placeholder.ReplaceAllString(route, "x1")
+		table[p] = append(table[p], method)
+		return nil
+	})
+	if len(table) < 20 {
+		t.Fatalf("only %d paths", len(table))
+	}
+	all := []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT", "QUERY"}
+	for p, ms := range table {
+		slices.Sort(ms)
+		for _, m := range all {
+			if slices.Contains(ms, m) {
+				continue
+			}
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, httptest.NewRequest(m, p, nil))
+			got := slices.Clone(rec.Header().Values("Allow"))
+			slices.Sort(got)
+			if rec.Code != 405 || !strings.Contains(rec.Body.String(), "METHOD_NOT_ALLOWED") || !slices.Equal(got, ms) {
+				t.Errorf("%s %s: %d %q Allow %v, want 405 Allow %v", m, p, rec.Code, rec.Body, got, ms)
+			}
+		}
 	}
 }
 

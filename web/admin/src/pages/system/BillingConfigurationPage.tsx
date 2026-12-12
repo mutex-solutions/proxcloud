@@ -163,7 +163,7 @@ function formFromDoc(cfg: BillingConfig): Form {
     tuMinute: numStr(tu.minute),
     tuHour: numStr(tu.hour),
     tuMonth: numStr(tu.month),
-    sendExpiryNotification: savings.sendExpiryNotification === true,
+    sendExpiryNotification: savings.sendExpiryNotification !== false,
     reminderDays: (savings.reminderDaysBeforeExpiry ?? []).join(", "),
   }
 }

@@ -70,6 +70,7 @@ counts under both names and a deleted file under its own) and matches them again
 | `installer/**` | `go-test`, `installer` | none | filesystem |
 | `images/**` | `installer` | none | filesystem |
 | `web/client/**` (its bundled Markdown under `src/docs/content` included) | `spa-smoke (client)` | web | filesystem, web-client |
+| of which `web/client/src/lib/menu-url-placeholders.json` (a Go test reads it) | also `go-test` | as above | as above |
 | `web/admin/**` (the same) | `spa-smoke (admin)` | admin | filesystem, web-admin |
 | other `web/**` (`Dockerfile`, `nginx.conf`, entrypoint, `web/tests`) | `installer` | web, admin | filesystem, web-client, web-admin (`base-images` for the Dockerfile) |
 | `.github/**` (workflows, scripts, their tests) | everything | everything | everything |
@@ -92,9 +93,10 @@ Rules behind the table:
   does not select its image. It also fails on a tracked symbolic link, which would show a file
   under a path the diff does not list.
 - **Tests read across directories**, so the test jobs are wider than the image jobs: Go tests
-  render the charts under `deploy/`, read installer playbooks and three documents; the script
-  tests of the `installer` job read Go sources, Dockerfiles, workflows, `CHANGELOG.md` and
-  `docs/releases/`. A test that starts reading another document must add it to `RULES`:
+  render the charts under `deploy/`, read installer playbooks, three documents and one console
+  file (`web/client/src/lib/menu-url-placeholders.json`); the script tests of the `installer`
+  job read Go sources, Dockerfiles, workflows, `CHANGELOG.md` and `docs/releases/`. A Go test
+  that starts reading another document or file under `web/` must add it to `RULES`:
   `test_ci_changes.py` finds such a read in the Go tests and fails until the row exists.
   One exception: `TestEveryReleaseHasItsPreviousBOM` reads the release headings of
   `CHANGELOG.md`, yet the file alone does not run `go-test`. Only a release pull request
@@ -2057,10 +2059,10 @@ the BOM `0.14.2` when its pull request was opened; anything on the published ima
 was prepared; anything of `v0.15.0-rc.1` and any move to the BOM `0.15.0-rc.1` when its pull request was opened;
 anything of `v0.15.0-rc.2` and any move to the BOM `0.15.0-rc.2` when its pull request was opened (the lab moved from
 `0.14.3` to `0.15.0-rc.1`, which has its pins but the sandbox chart 0.2.4), a running sandbox through the move of the
-sandbox chart to 0.2.4, and sandbox chart 0.2.5 on a cluster; anything on the published images of `v0.15.0`, and any
-move to the BOM `0.15.0` (the lab moved from `0.15.0-rc.1` to `0.15.0-rc.2` and the owner's site from `0.14.3` to
-`0.15.0-rc.2`, which has its pins), a running sandbox through `node-setup`'s roll, and held requests through a
-`sandbox-proxy` roll made by a BOM move.
+sandbox chart to 0.2.4, and sandbox chart 0.2.5 on a cluster at that time; anything on the published images of
+`v0.15.0`, a running sandbox through `node-setup`'s roll, and held requests through a `sandbox-proxy` roll made by a
+BOM move. When the `v0.15.0` pull request opened, the move to BOM `0.15.0` had not run either. A lab later verified
+that move from `0.15.0-rc.2` on CI's images of `a781b1f7`, with sandboxes off.
 
 ## Previous BOMs
 

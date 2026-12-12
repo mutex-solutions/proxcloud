@@ -3,6 +3,8 @@ package admin
 import (
 	"context"
 
+	"github.com/shopspring/decimal"
+
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
@@ -80,6 +82,49 @@ func (r *Repo) ReplacePricePlanRuleDoc(ctx context.Context, id string, doc pgdoc
 // DeletePricePlanRuleDoc deletes a rule → deleted count.
 func (r *Repo) DeletePricePlanRuleDoc(ctx context.Context, id string) (int64, error) {
 	return r.DeleteDoc(ctx, pricePlanRuleCollection, id)
+}
+
+// PricePlanRuleUsage counts the OPEN bills on which the rule's applied amounts add up to a non-zero sum, and sums
+// what the rule applied on them: Σ appliedPricePlanRules[rule].appliedAmounts.netAmount over their items, in the
+// base currency every item accrues in, before the item's cap, adjustments and tax. A rule that rates to 0 is recorded
+// on an item only when another rule charges it, so a bill where it holds 0 is not counted.
+// ponytail: no index on bill; each read scans every bill row (one per profile and month), add one if that grows.
+func (r *Repo) PricePlanRuleUsage(ctx context.Context, ruleID string) (int, decimal.Decimal, error) {
+	var bills []struct {
+		Items []struct {
+			AppliedPricePlanRules []struct {
+				PricePlanRuleID string `json:"pricePlanRuleId"`
+				AppliedAmounts  []struct {
+					NetAmount decimal.Decimal `json:"netAmount"`
+				} `json:"appliedAmounts"`
+			} `json:"appliedPricePlanRules"`
+		} `json:"items"`
+	}
+	if err := r.c("bill").Find(ctx, pgdoc.M{
+		"status": "OPEN",
+		"items":  pgdoc.M{"$elemMatch": pgdoc.M{"appliedPricePlanRules": []pgdoc.M{{"pricePlanRuleId": ruleID}}}},
+	}, &bills); err != nil {
+		return 0, decimal.Zero, err
+	}
+	count, total := 0, decimal.Zero
+	for _, b := range bills {
+		sum := decimal.Zero
+		for _, it := range b.Items {
+			for _, ap := range it.AppliedPricePlanRules {
+				if ap.PricePlanRuleID != ruleID {
+					continue
+				}
+				for _, a := range ap.AppliedAmounts {
+					sum = sum.Add(a.NetAmount)
+				}
+			}
+		}
+		if !sum.IsZero() {
+			count++
+		}
+		total = total.Add(sum)
+	}
+	return count, total, nil
 }
 
 // PricePlanRulesByPlanID loads all rules for a plan: the raw rule docs

@@ -1,0 +1,11 @@
+{
+  "project.id": true,
+  "project.name": true,
+  "user.id": true,
+  "user.email": true,
+  "user.firstName": true,
+  "user.lastName": true,
+  "billingProfile.id": true,
+  "billingProfile.name": true,
+  "billingProfile.email": true
+}

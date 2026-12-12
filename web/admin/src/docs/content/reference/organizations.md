@@ -83,7 +83,7 @@ Creates an organization.
 | `name` | string | yes | Display name. |
 | `description` | string | no | Description. |
 | `owner_sub` | string | no | If set, must resolve to an existing user; that user is added as `OWNER`. |
-| `billing_profile_id` | string | no | Billing profile to attach. |
+| `billing_profile_id` | string | no | If set, must name an existing billing profile; that profile is attached. |
 
 Response `200`: `{ "data": { ...organization } }`.
 
@@ -91,8 +91,10 @@ Errors:
 
 | Status | Condition |
 |---|---|
-| `400 BAD_REQUEST` | Malformed body. |
-| `404 NOT_FOUND` | `User not found` — `owner_sub` doesn't resolve to a user. |
+| `400 BAD_REQUEST` | Malformed body; `name is required` — `name` missing, empty or only spaces; `The billing profile could not be read. Send the request again.`: the billing profile check failed. |
+| `404 NOT_FOUND` | `User not found` — `owner_sub` doesn't resolve to a user; `Billing profile not found` — `billing_profile_id` names no billing profile. |
+
+A refused create stores nothing.
 
 ## PUT /admin-api/v1/organizations/{id}
 
@@ -108,7 +110,7 @@ A new `billing_profile_id` moves every project of the organization that has no b
 
 Response `200`: `{ "data": { ...organization } }`.
 
-Errors: `404 NOT_FOUND`, `400 BAD_REQUEST`, `409 CONFLICT` (a project would go unbilled; the message names it), `503 SERVICE_UNAVAILABLE` (a provider of a project cannot say what the project runs there).
+Errors: `404 NOT_FOUND` (also `Billing profile not found` when `billing_profile_id` names no billing profile), `400 BAD_REQUEST` (also `name is required` when `name` is sent empty or only spaces, and `The billing profile could not be read. Send the request again.` when the billing profile check failed), `409 CONFLICT` (a project would go unbilled; the message names it), `503 SERVICE_UNAVAILABLE` (a provider of a project cannot say what the project runs there).
 
 ## GET /admin-api/v1/organizations/{id}/members
 
@@ -137,7 +139,7 @@ Adds a member.
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `sub` | string | yes | Must resolve to an existing user. |
-| `role` | string | yes | Role to grant, e.g. `OWNER` or `MEMBER`. |
+| `role` | string | yes | Role to grant: `OWNER`, `ADMIN`, `MEMBER`, or the name of a custom role of this organization. |
 
 Response `201`: `{ "data": { ...member } }`.
 
@@ -145,6 +147,7 @@ Errors:
 
 | Status | Condition |
 |---|---|
+| `400 BAD_REQUEST` | `role is required`; `No role named '<role>' in this organization`; `The role could not be checked. Send the request again.`: the role check failed. |
 | `404 NOT_FOUND` | Organization not found, or `User not found`. |
 | `409 CONFLICT` | `User is already a member of this organization` |
 
@@ -165,7 +168,7 @@ Changes a member's role.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `role` | string | yes | The new role. |
+| `role` | string | yes | The new role: `OWNER`, `ADMIN`, `MEMBER`, or the name of a custom role of this organization. |
 
 Response `200`: `{ "data": { ...member } }` with the updated `role`.
 
@@ -173,5 +176,6 @@ Errors:
 
 | Status | Condition |
 |---|---|
+| `400 BAD_REQUEST` | `role is required`; `No role named '<role>' in this organization`; `The role could not be checked. Send the request again.`: the role check failed. |
 | `404 NOT_FOUND` | Organization not found, or `Member not found`. |
 | `409 CONFLICT` | `Cannot change role of the last owner` — demoting the only `OWNER`. |

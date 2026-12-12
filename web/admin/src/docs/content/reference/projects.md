@@ -72,8 +72,8 @@ Creates a project. Without a `provision` block the project is stored as `DISABLE
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `name` | string | yes | Display name. |
-| `organization_id` | string | yes | Owning organization id. |
+| `name` | string | yes | Display name. Not empty and not only spaces; leading and trailing spaces are removed. |
+| `organization_id` | string | yes | Owning organization id. Must reference an existing organization. |
 | `billing_profile_id` | string | no | Must reference an existing billing profile. |
 | `provision` | array | no | Non-empty ⇒ provision onto the platform cloud immediately after creation: bootstrap onto the Proxmox provider (project pool, default security group, default quota), then set the project `ENABLED`. |
 
@@ -83,9 +83,11 @@ Errors:
 
 | Status | Condition |
 |---|---|
-| `400 BAD_REQUEST` | Malformed body, or provisioning failed. |
-| `404 NOT_FOUND` | `Billing profile not found` |
+| `400 BAD_REQUEST` | Malformed body; `name is required`: `name` is missing, empty or only spaces; `organization_id is required`: `organization_id` is missing or empty; `The project could not be created. Send the request again.`: the database part failed; or provisioning failed: the project is already stored, so provision it again with `POST /admin-api/v1/projects/{id}/provision`. |
+| `404 NOT_FOUND` | `Organization not found`, or `Billing profile not found`. |
 | `501 NOT_IMPLEMENTED` | `provision` was supplied but no platform cloud is configured on this deployment. |
+
+The checks run in this order, and each refusal before provisioning stores nothing: the body, `name`, `organization_id`, the `501`, the organization, the billing profile.
 
 ## POST /admin-api/v1/projects/{id}/provision
 

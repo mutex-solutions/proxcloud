@@ -15,6 +15,26 @@
       "directAccessGrantsEnabled": false,
       "redirectUris": ["http://localhost:8091/*"],
       "baseUrl": "http://localhost:8091/"
+    },
+    {
+      "clientId": "proxcloud-ui",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://localhost:5283/*"],
+      "webOrigins": ["+"],
+      "attributes": {"post.logout.redirect.uris": "+"}
+    },
+    {
+      "clientId": "proxcloud-admin",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://localhost:5284/*"],
+      "webOrigins": ["+"],
+      "attributes": {"post.logout.redirect.uris": "+"}
     }
   ],
   "identityProviders": [

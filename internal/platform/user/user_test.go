@@ -26,6 +26,50 @@ func TestNormalEmail(t *testing.T) {
 	}
 }
 
+func TestIsAddress(t *testing.T) {
+	for in, want := range map[string]bool{
+		"first.last+tag@example.com":   true,
+		"Upper.Case@Example.COM":       true,
+		"someone@example.photography":  true,
+		"someone@bücher.example":       true,
+		"jane@corp":                    true, // an internal mail domain has no dot
+		"":                             false,
+		"not-an-address":               false,
+		"a@":                           false,
+		"@b.c":                         false,
+		"a b@example.com":              false,
+		"a b@c.d":                      false,
+		"Name <a@example.com>":         false,
+		"Name <a@b.c>":                 false,
+		"<a@b.c>":                      false,
+		"a@b.c, d@e.f":                 false,
+		"a@example.com, d@example.com": false,
+		"a@exa\nmple.com":              false,
+		" a@b.c":                       false,
+		"a@b.c\n":                      false,
+		"a\u00a0@b.c":                  false, // a no-break space parses as part of the local part
+	} {
+		if got := IsAddress(in); got != want {
+			t.Errorf("IsAddress(%q) = %v, want %v", in, got, want)
+		}
+	}
+}
+
+// The limit is in bytes: an address of 255 bytes is one, of 256 is not, also when a character takes two bytes.
+func TestIsAddressLength(t *testing.T) {
+	domain := "@example.com"
+	for in, want := range map[string]bool{
+		strings.Repeat("a", 255-len(domain)) + domain:            true,
+		strings.Repeat("a", 256-len(domain)) + domain:            false,
+		"\u00e9" + strings.Repeat("a", 253-len(domain)) + domain: true,  // 254 characters, 255 bytes
+		"\u00e9" + strings.Repeat("a", 254-len(domain)) + domain: false, // 255 characters, 256 bytes
+	} {
+		if got := IsAddress(in); got != want {
+			t.Errorf("IsAddress(<%d bytes>) = %v, want %v", len(in), got, want)
+		}
+	}
+}
+
 // An account matches an invitation only through its proven address; the token alone never does.
 func TestMayTakeInvitation(t *testing.T) {
 	now := time.Now()

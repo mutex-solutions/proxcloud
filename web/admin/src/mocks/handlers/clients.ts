@@ -44,7 +44,13 @@ on("GET /admin/user/:id", ({ params }) => ({
 }))
 
 on("DELETE /admin/user/:id", ({ params }) => {
+  const sub = db.users.find((u) => u.id === params.id)?.sub
   db.users = db.users.filter((u) => u.id !== params.id)
+  // The memberships go, as on the API; the API's refusals (only owner, project owner) are not mocked.
+  for (const members of [...Object.values(db.orgMembers), ...Object.values(db.projectMembers)]) {
+    members.splice(0, members.length, ...members.filter((m) => m.sub !== sub))
+  }
+  for (const p of db.projects) p.memberships = (p.memberships ?? []).filter((m: Doc) => m.sub !== sub)
   return { data: { ok: true } }
 })
 

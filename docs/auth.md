@@ -69,7 +69,8 @@ a platform user row keyed by the new account's id. The first login lands on that
 carries a temporary password once; it is not stored, and Keycloak asks for a new one at first login.
 The email counts as verified, because the operator vouches for it. An account that already holds
 the email is linked, with no password. **Delete user** removes the Keycloak account too, so the user
-cannot log back in.
+cannot log back in, and removes the user from every organization and project
+([Organization roles](#organization-roles-and-what-follows-them)).
 
 With no service account (`auth.sso.enabled: false`, or another OIDC provider) Create user answers
 501: a row alone can never log in, so those users appear at their first login instead. The machine
@@ -88,7 +89,7 @@ flowchart TD
     authz -->|AWS4-HMAC-SHA256| sigv4[Verify SigV4 vs hmac_keys]
     authz -->|none / invalid| routed{Path served by a route?}
     routed -->|yes| unauth[401 empty body + WWW-Authenticate: Bearer]
-    routed -->|no| notfound[404 not_found envelope]
+    routed -->|no| notfound[404 envelope of the router mounted there]
     jwt -->|ok| rc[RequestContext: sub, email, issuer, azp]
     sigv4 -->|ok| rck[RequestContext: SigV4KeyID]
     rc --> handler[Handler]
@@ -103,8 +104,8 @@ validates wins. Claims `sub`, `email`, `given_name`, `family_name`, `azp`, plus 
 issuer, are copied into the `RequestContext` (`pkg/httpx/context.go`). A missing or
 invalid token on a protected path returns `401` with an **empty body** and headers
 `WWW-Authenticate: Bearer` and `X-Content-Type-Options: nosniff`. A path that no route of the
-API serves, under any method, answers `404` with the `not_found` envelope instead, as it does
-with a valid credential: a client that probes for a document (`/.well-known/...`, `/register`)
+API serves, under any method, answers `404` in the envelope of the router mounted over it instead
+(`not_found`; the Admin API's `NOT_FOUND` under `/admin-api/v1`), as it does with a valid credential: a client that probes for a document (`/.well-known/...`, `/register`)
 is told it is not here, not asked to sign in. No handler runs for it. A path a route serves
 under another method still answers `401` (`TestNoCredentialProtectedRoutesAnd404` walks every
 route of the router without a credential).
@@ -115,8 +116,10 @@ route of the router without a credential).
 
 The verifier (`pkg/auth/sigv4.go`) parses the `Credential`, resolves `<keyId>`
 against the `hmac_keys` table to its secret, checks `X-Amz-Date` is within a
-5-minute skew, rebuilds the canonical request, recomputes the signature through the
-standard SigV4 HMAC key-derivation chain, and compares it constant-time. Region and
+5-minute skew and on the day of the credential scope, refuses a `SignedHeaders`
+that leaves out `host` or `x-amz-date`, rebuilds the canonical request,
+recomputes the signature through the standard SigV4 HMAC key-derivation chain,
+and compares it constant-time. Region and
 service are **not** pinned — they are read from the credential scope. On success the
 `RequestContext` carries `SigV4KeyID`.
 
@@ -212,7 +215,16 @@ organization role (`project.Policy`). These rules keep the two in step
   an explicit grant is reset as well; an owner or admin grants it again where wanted.
 - **`OWNER` belongs to owners.** Only an `OWNER` grants the `OWNER` role, changes the
   role of an `OWNER`, or removes one. An organization keeps at least one `OWNER`: the
-  last one can be neither removed nor demoted (`400`), on every path.
+  last one can be neither removed nor demoted, on every path (`400`; the Admin API
+  answers `409`).
+- **Deleting a user leaves every organization and project.** The operator console's and
+  the Admin API's user delete remove the user's memberships through the write the customer
+  console's and the Admin API's member removal use, with the user row in one transaction,
+  and refuse an organization's only owner. A refusal changes nothing, except when the user
+  became an organization's only owner while the delete ran: then the login is already
+  gone; give the organization another owner and send the delete again. The ways past a
+  refusal:
+  [reference/users.md](../web/admin/src/docs/content/reference/users.md#delete-admin-apiv1usersid).
 - **Nobody hands out more than they hold.** Besides `organization:manage_roles`,
   granting a role other than `MEMBER`, changing or removing a member who holds one, and
   creating, editing or deleting a custom role require that the role's permissions are
@@ -606,9 +618,15 @@ sequenceDiagram
     participant API as ProxCloud API
 
     U->>SPA: Open app
-    SPA->>KC: Authorization Code + PKCE (redirect)
-    U->>KC: Authenticate
-    KC-->>SPA: Authorization code (redirect back)
+    alt the tab has no session and has not asked yet
+        SPA->>KC: Authorization Code + PKCE, prompt=none (redirect, once per tab)
+        KC-->>SPA: Authorization code, or login_required (no session there)
+    end
+    opt login_required: the console's login page, then a click
+        SPA->>KC: Authorization Code + PKCE (redirect)
+        U->>KC: Authenticate
+        KC-->>SPA: Authorization code (redirect back)
+    end
     SPA->>KC: Exchange code + verifier
     KC-->>SPA: Access token (JWT)
     SPA->>API: GET /api/v1/... (Authorization: Bearer <jwt>)
@@ -616,6 +634,13 @@ sequenceDiagram
     API->>API: Build RequestContext (sub, email, issuer, azp)
     API-->>SPA: 200 + data envelope
 ```
+
+The admin console signs in the same way. A tab with no session of its own (a new tab, a bookmark) first
+sends the authorization request with `prompt=none`, once per tab (the mark is in `sessionStorage`): with
+an identity provider session it gets the code and no page is shown; without one the provider answers
+`login_required` and the console shows its login page, whose button sends the request above. The page
+asked for comes back in the OIDC state, as a path of the console only. An invitation link of the
+customer console skips the first request and shows its own sign-in page.
 
 ## Configuring the external IdP
 
@@ -636,5 +661,7 @@ In Helm, when bringing your own OIDC provider (`keycloakx.enabled: false`), set:
 The auth domain and admin domain are independent and may differ. On the external
 IdP you must create, per realm, a public OIDC client (standard flow + PKCE) with
 the matching client id, redirect URIs, and web origins; the chart provisions
-nothing on an external provider. See `deploy/charts/proxcloud/values.yaml` and the
+nothing on an external provider. The provider must answer a `prompt=none` request without a session
+with `login_required` (or `interaction_required`, `consent_required`, `account_selection_required`):
+any other error shows "The sign-in did not finish" on the login page of every new tab. See `deploy/charts/proxcloud/values.yaml` and the
 chart README for the full checklist.

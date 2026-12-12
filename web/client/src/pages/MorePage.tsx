@@ -4,22 +4,34 @@ import { PageHeader } from "@/components/layout/PageHeader"
 import { EmptyState } from "@/components/empty-state"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
+import { useQuery } from "@tanstack/react-query"
+import { apiFetchRaw } from "@/lib/api"
 import { useAuth } from "@/lib/auth"
-import { useBillingSummary, useProjectId, useUIMenu } from "@/lib/hooks"
+import { useBillingSummary, useProject, useProjectId, useUIMenu } from "@/lib/hooks"
+import offered from "@/lib/menu-url-placeholders.json"
+
+// The placeholders the admin API offers: typed by the file, so a name without a value here fails the build.
+type MenuUrlPlaceholder = keyof typeof offered
+// The scheme, the user part, the host and the port of a URL: after "://" a browser skips further slashes,
+// backslashes, tabs and newlines, then reads the host up to the next / ? # or backslash (cut here at / ? #: a
+// placeholder after a backslash is not filled either).
+const originRe = /^[^/?#]*:\/\/[\t\n\r/\\]*[^/?#]*/
 
 // Renders an admin-configured Custom Menu item ("More" section). IFRAME
 // renderMode embeds the (variable-substituted) URL full-page; other modes get
-// a link. Substituted tokens match the old client exactly: {{project.id}},
-// {{billingProfile.id}}, {{billingProfile.email}}, {{user.email}}.
-export function substituteUrlVariables(
-  url: string,
-  vars: { projectId: string; billingProfileId?: string; billingProfileEmail?: string; userEmail?: string },
-): string {
-  return url
-    .replaceAll("{{project.id}}", encodeURIComponent(vars.projectId))
-    .replaceAll("{{billingProfile.id}}", encodeURIComponent(vars.billingProfileId ?? ""))
-    .replaceAll("{{billingProfile.email}}", encodeURIComponent(vars.billingProfileEmail ?? ""))
-    .replaceAll("{{user.email}}", encodeURIComponent(vars.userEmail ?? ""))
+// a link. Each placeholder the admin API offers (lib/menu-url-placeholders.json) is replaced by its
+// URL-encoded value, or by nothing when there is none; any other {{…}} stays as written. The scheme and the host
+// stay as written too: a value never chooses the site.
+export function substituteUrlVariables(url: string, vars: Record<MenuUrlPlaceholder, string | undefined>): string {
+  const origin = url.match(originRe)?.[0] ?? ""
+  return (
+    origin +
+    url
+      .slice(origin.length)
+      .replace(/\{\{([\w.]+)\}\}/g, (token, name: string) =>
+        Object.hasOwn(offered, name) ? encodeURIComponent(vars[name as MenuUrlPlaceholder] ?? "") : token,
+      )
+  )
 }
 
 function NotConfigured() {
@@ -40,13 +52,29 @@ export default function MorePage() {
   const { slug = "" } = useParams()
   const auth = useAuth()
   const { data: init, isLoading } = useUIMenu(pid)
-  const { data: summary } = useBillingSummary(pid)
 
   const item = init?.menu?.items?.[slug] as
     | { displayName?: string; url?: string; renderMode?: string }
     | undefined
+  const uses = (prefix: string) => (item?.url ?? "").replace(originRe, "").includes(`{{${prefix}`)
 
-  if (isLoading) {
+  const { data: summary, isPending: summaryPending } = useBillingSummary(pid)
+  const { project, isPending: projectPending } = useProject(pid)
+  // The person's own record (GET /account/details): user.id is the id the admin console shows.
+  const needsMe = uses("user.id}}") || uses("user.firstName}}") || uses("user.lastName}}")
+  const { data: me, isPending: mePending } = useQuery({
+    queryKey: ["account-details"],
+    queryFn: () => apiFetchRaw<{ id?: string; firstName?: string; lastName?: string }>("/account/details"),
+    enabled: needsMe,
+  })
+
+  // The frame opens once, when every read its URL uses has answered or failed (a failed read gives no value).
+  if (
+    isLoading ||
+    (uses("billingProfile.") && summaryPending) ||
+    (uses("project.name}}") && projectPending) ||
+    (needsMe && mePending)
+  ) {
     return (
       <div className="space-y-6">
         <div className="space-y-2">
@@ -61,14 +89,29 @@ export default function MorePage() {
   if (!item?.url) return <NotConfigured />
 
   const url = substituteUrlVariables(item.url, {
-    projectId: pid,
-    billingProfileId: summary?.id as string | undefined,
-    billingProfileEmail: summary?.email as string | undefined,
-    userEmail: auth.user?.profile.email,
+    "project.id": pid,
+    "project.name": project?.name,
+    "user.id": me?.id,
+    "user.email": auth.user?.profile.email,
+    "user.firstName": me?.firstName,
+    "user.lastName": me?.lastName,
+    "billingProfile.id": summary?.id,
+    // Mirrors web/admin/src/pages/clients/BillingProfilesPage.tsx profileName; the summary's fullName is
+    // "first last", a blank for a profile without names.
+    "billingProfile.name":
+      summary &&
+      (summary.fullName?.trim() ||
+        [summary.firstName, summary.lastName].filter(Boolean).join(" ") ||
+        summary.companyName ||
+        (summary.email as string | undefined) ||
+        summary.id),
+    "billingProfile.email": summary?.email as string | undefined,
   })
 
-  // The URL is operator-configured, but only ever render web URLs — never javascript: etc.
-  if (!url.startsWith("http://") && !url.startsWith("https://")) return <NotConfigured />
+  // The URL is operator-configured, but only ever render web URLs — never javascript: etc. The configured URL must
+  // start so too: else an empty value could join a scheme to a host that another value names.
+  const web = (u: string) => u.startsWith("http://") || u.startsWith("https://")
+  if (!web(item.url) || !web(url)) return <NotConfigured />
 
   const title = item.displayName ?? slug
 

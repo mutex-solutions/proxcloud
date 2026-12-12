@@ -47,6 +47,7 @@ type Service struct {
 	mu             sync.Mutex
 	cache          *discoveryCache
 	newRegistry    func(token string) (Registry, error)
+	now            func() time.Time // nil = time.Now (tests step it)
 }
 
 type discoveryCache struct {
@@ -169,11 +170,16 @@ func (s *Service) Discover(ctx context.Context, providers []ProviderView, sandbo
 	var vm []VMLine
 	var sb []SandboxRow
 	var rl *RateLimit
+	var checkedAt time.Time
+	now := time.Now
+	if s.now != nil {
+		now = s.now
+	}
 	s.mu.Lock()
 	c := s.cache
 	s.mu.Unlock()
-	if c != nil && !refresh && time.Since(c.at) < cacheTTL && c.names == key {
-		vm, sb = cloneVM(c.vm), cloneSB(c.sandbox)
+	if c != nil && !refresh && now().Sub(c.at) < cacheTTL && c.names == key {
+		vm, sb, checkedAt = cloneVM(c.vm), cloneSB(c.sandbox), c.at
 	} else {
 		reg, client, err := s.registry(ctx)
 		if err != nil {
@@ -188,11 +194,12 @@ func (s *Service) Discover(ctx context.Context, providers []ProviderView, sandbo
 		if client != nil {
 			rl = client.LastRateLimit()
 		}
+		checkedAt = now()
 		s.mu.Lock()
-		s.cache = &discoveryCache{at: time.Now(), vm: cloneVM(vm), sandbox: cloneSB(sb), names: key}
+		s.cache = &discoveryCache{at: checkedAt, vm: cloneVM(vm), sandbox: cloneSB(sb), names: key}
 		s.mu.Unlock()
 	}
-	out := &Discovery{VM: vm, Sandbox: sb, CheckedAt: time.Now().UTC(), RateLimit: rl, Providers: []ProviderStatus{}}
+	out := &Discovery{VM: vm, Sandbox: sb, CheckedAt: checkedAt.UTC(), RateLimit: rl, Providers: []ProviderStatus{}}
 	for _, p := range providers {
 		out.Providers = append(out.Providers, ProviderStatus{ID: p.ID, Name: p.Name, Error: p.Error})
 	}

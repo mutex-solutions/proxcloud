@@ -2,6 +2,9 @@ package admin
 
 import (
 	"encoding/json"
+	"maps"
+	"os"
+	"slices"
 	"testing"
 )
 
@@ -29,12 +32,32 @@ func TestMenuURLPlaceholders(t *testing.T) {
 	want := map[string][]string{
 		"project":        {"id", "name"},
 		"user":           {"id", "email", "firstName", "lastName"},
-		"billingProfile": {"id", "name"},
+		"billingProfile": {"id", "name", "email"},
 	}
 	b1, _ := json.Marshal(m)
 	b2, _ := json.Marshal(want)
 	if string(b1) != string(b2) {
 		t.Errorf("placeholders=%s want %s", b1, b2)
+	}
+	// The client portal's list (web/client/src/pages/MorePage.tsx reads it, and its build fails when a name of
+	// the file has no value there): the same names as the API's answer.
+	raw, err := os.ReadFile("../../../web/client/src/lib/menu-url-placeholders.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var portal map[string]bool
+	if err := json.Unmarshal(raw, &portal); err != nil {
+		t.Fatal(err)
+	}
+	var offered []string
+	for group, fields := range m {
+		for _, f := range fields {
+			offered = append(offered, group+"."+f)
+		}
+	}
+	slices.Sort(offered)
+	if fills := slices.Sorted(maps.Keys(portal)); !slices.Equal(offered, fills) {
+		t.Errorf("the API offers %v, the client portal fills %v", offered, fills)
 	}
 }
 

@@ -20,6 +20,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/adminapi"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -159,7 +160,7 @@ func (f *fakeAccounts) DeleteUser(_ context.Context, id string) error {
 // A user created with no sub has a login, or is refused: never a row no login can match.
 func TestAdminAPIUserCreateMakesALogin(t *testing.T) {
 	db := freshPG(t)
-	h := adminapi.NewHandler(db, nil, user.NewRepo(db), nil, audit.NewService(audit.NewRepo(db), slog.Default()), "", "")
+	h := adminapi.NewHandler(db, org.NewRepo(db), user.NewRepo(db), nil, audit.NewService(audit.NewRepo(db), slog.Default()), "", "")
 	r := chi.NewRouter()
 	h.Routes(r)
 	signed := func(req *http.Request) *http.Request {

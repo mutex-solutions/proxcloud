@@ -13,6 +13,7 @@
     "shots": "playwright test e2e/screens.spec.ts",
     "test:a11y": "playwright test e2e/a11y.spec.ts",
     "test:e2e": "playwright test",
+    "test:keycloak": "docker compose -f ../client/e2e-keycloak/compose.yaml up -d --wait && playwright test -c playwright.keycloak.config.ts; s=$?; docker compose -f ../client/e2e-keycloak/compose.yaml down; exit $s",
     "test:smoke": "playwright test -c playwright.smoke.config.ts"
   },
   "dependencies": {
