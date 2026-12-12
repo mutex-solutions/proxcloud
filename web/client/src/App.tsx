@@ -2,7 +2,7 @@ import { Suspense, lazy, useEffect } from "react"
 import { BrowserRouter, Navigate, Route, Routes, useNavigate } from "react-router-dom"
 import { ErrorResponse } from "oidc-client-ts"
 import { useAuth, useSigninWithoutInteraction } from "@/lib/auth"
-import { setReturnPath, takeReturnPath } from "@/lib/signin"
+import { hasPendingReturnPath, setReturnPath, takeReturnPath } from "@/lib/signin"
 import { AppShell } from "@/components/layout/AppShell"
 import { LoginPage } from "@/pages/Login"
 import { HomePage } from "@/pages/Home"
@@ -51,6 +51,12 @@ function ReturnAfterSignIn() {
   return null
 }
 
+// Don't mount HomePage at the callback URL while a deep link is pending.
+// A fast projects response can otherwise replace it with the first dashboard.
+function HomeAfterSignIn() {
+  return hasPendingReturnPath() ? null : <HomePage />
+}
+
 export default function App() {
   return (
     <BrowserRouter>
@@ -60,7 +66,7 @@ export default function App() {
           path="/"
           element={
             <Protected>
-              <HomePage />
+              <HomeAfterSignIn />
             </Protected>
           }
         />
