@@ -104,6 +104,19 @@ of the scheduler tears its cloud resources down and removes it. While the schedu
 is off (`PROXCLOUD_JOBS_SCHEDULER_ENABLED`, and no debug triggers) the call answers
 `409` and changes nothing, instead of leaving the project `DELETE_IN_PROGRESS`.
 
+Price-plan rule usage: `GET /api/v1/admin/price-plan/rule/{id}/usage` (`admin:price_plan:read`; `404` for a rule
+that does not exist) answers `{ruleId, ruleName, openBillsCount, totalAppliedAmount, currency}`. `openBillsCount` is
+the number of bills in status `OPEN` on which the rule's applied amounts (its `appliedPricePlanRules` entries on the
+bill's items) add up to more or less than zero; `SENT` and `PAID` bills do not count, nor a bill where the rule holds
+0 (a rule that rates to 0 is recorded on an item only when another rule charges that item). `totalAppliedAmount` is
+the sum of those entries' `appliedAmounts[].netAmount` over the open bills: what the rule's prices and modifiers
+rated, unrounded, before the item's monthly cap, price adjustment rules, savings discounts and tax. It can be higher
+than the bill's lines: an item stops at its monthly cap (a resource resized mid-month, say), while the rule's
+amounts keep what each charge rated. `currency` is the base currency (`billingConfiguration.baseCurrency`) the
+amounts are in, whatever a bill's invoice currency; it is empty when no billing configuration exists.
+`GET /api/v1/admin/price-adjustment-rules/{id}/usage` answers the same `currency`. A rule that has not charged an open
+bill answers `0` and `0`. Nothing else reads these numbers: deleting or changing a rule does not.
+
 Networks on a Proxmox provider: `POST /api/v1/project/{id}/cloud` with
 `{type: NETWORK, data: {name, cidr?, enableDhcp?, snat?}}`. `snat` defaults to
 `true`, except in a `vlan` zone, where Proxmox does no DHCP and no SNAT: both
@@ -993,10 +1006,11 @@ failed on a node: the node's `message` says what to do. An advance never repeats
 
 Errors, each with a `code` in `details`: `409` `busy` (another advance of that provider runs), `digest_withdrawn`,
 `vm_updates_disabled`, `provider_missing`, `provider_disabled` or `provider_incomplete`; `400` `confirm_digest` (the
-POST without a package or with a `confirmDigest` that is not the digest; a malformed digest); `502` `pve_unreadable`
-(the provider's nodes, VMs or storage could not be read; nothing was changed); `503` `pve_unwired`. An advance that
-has to start an import can also answer what the import does, without a `code`: `429` (GitHub rate limit), `502`
-(GitHub), `409` (the integration is not configured) or `400` (the artifact is refused).
+POST without a `serviceId` or a package or with a `confirmDigest` that is not the digest; the GET without `serviceId`
+or `digest`, whose message names what is missing; a malformed digest); `502` `pve_unreadable` (the provider's nodes,
+VMs or storage could not be read; nothing was changed); `503` `pve_unwired`. An advance that has to start an import
+can also answer what the import does, without a `code`: `429` (GitHub rate limit), `502` (GitHub), `409` (the
+integration is not configured) or `400` (the artifact is refused).
 
 When an advance has already published a node and then cannot start its next job, it answers `200` with the report,
 `actions`, and `"error": {"code", "message"}` (`rate_limited`, a lifecycle code, or `next_step_failed`), so what it
@@ -1749,6 +1763,15 @@ Registered in `Handler.Routes` (`adminapi.go`):
 | `account_credits` | list, create, get, delete |
 | `service_providers` | list, get |
 
+A user delete (`DELETE /admin-api/v1/users/{id}`, and the operator console's `DELETE /api/v1/admin/user/{id}`) removes
+the login first, outside any transaction, then the user's memberships of every organization and project and the row in
+one transaction, and refuses an organization's only owner (Admin API `409`, console `400` naming the organization). A
+refusal changes nothing, except when the user became an organization's only owner while the delete ran: then the login
+is already gone; give the organization another owner and send the delete again. How to get past a refusal, and what a
+retry after a `502` or a failed database part does:
+[reference/users.md](../web/admin/src/docs/content/reference/users.md#delete-admin-apiv1usersid). The console also keeps
+refusing a user still named a project's owner (`400 User is in use for projects`).
+
 ## MCP — `/mcp`
 
 A stateless streamable-HTTP Model Context Protocol endpoint
@@ -1813,7 +1836,7 @@ resource of one type" under [Route groups](#route-groups)).
 | `400` | Bad request — malformed body, invalid query param, or a rejected argument. |
 | `401` | Not authenticated — missing/invalid token (empty body, `WWW-Authenticate: Bearer`). On `/mcp` a refused credential gets the reason in `errors.message`, and only a request without one gets the RFC 9728 challenge ([auth.md](auth.md#rfc-9728-discovery-mcp-oauth)). |
 | `403` | Authenticated but not authorized — e.g. wrong realm at the Admin API gate, or an MCP principal whose realm has no toolset. |
-| `404` | Resource not found. Also the answer, with or without a credential, for a path no route serves under any method (`not_found`); a path a route serves answers `401` without a credential, whatever the method. |
+| `404` | Resource not found. Also the answer, with or without a credential, for a path no route serves under any method (`not_found`; `NOT_FOUND` under `/admin-api/v1`); a path a route serves answers `401` without a credential, whatever the method. |
 | `409` | Conflict — e.g. creating a resource that already exists, or a project `/init` cannot bring up. An operation on a server of the caller's project that is still being built answers `409` with the message `The server is still being created. Try again in a moment` and `Retry-After: 10`: send the same request again after that many seconds, and again while the answer stays this one (a build can take minutes). A server in another project, and an unknown resource id, answer `404` as before. |
 | `413` | The request body is larger than the route accepts (1 MiB unless the route has its own bound, see [configuration.md](configuration.md#server)). |
 | `422` | An `Idempotency-Key` was sent again with a different request body. |
@@ -1826,4 +1849,7 @@ client can act on may also carry `errors.details` (an object, e.g. the project
 
 Unmatched routes and disallowed methods on the customer API still return the
 `CustomHttpResponse` error envelope via `NotFoundHandler` / `MethodNotAllowedHandler`.
-On the Admin API, errors use the `{ "error": { code, message } }` shape.
+On the Admin API, errors use the `{ "error": { code, message } }` shape, an unmatched path
+(`404 NOT_FOUND`) and a method its path does not serve (`405 METHOD_NOT_ALLOWED`, with `Allow`) included; that
+holds for the methods the router knows (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `TRACE`, `CONNECT`,
+`QUERY`), while any other method (one in lower case, say) still gets the customer API's `405`.

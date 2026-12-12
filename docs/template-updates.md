@@ -56,8 +56,12 @@ Code: [`internal/templateupdates`](../internal/templateupdates), admin routes in
 
 ### VM templates
 
-Packages (source constant): `proxcloud-vm-{ubuntu-2404,ubuntu-2604,debian-12,debian-13,debian-13-desktop}` and
-`proxcloud-vm-ubuntu-2604-k8s`. For each, `GET /orgs/mutex-solutions/packages/container/<pkg>/versions`
+Packages (source constant):
+`proxcloud-vm-{ubuntu-2404,ubuntu-2604,debian-12,debian-13,debian-13-desktop,cachyos,cachyos-desktop}` and
+`proxcloud-vm-ubuntu-2604-k8s`. `cachyos` and `cachyos-desktop` are a rolling release (one line each, no OS
+version in the tag) that upstream still calls experimental; their provenance URL must be a CachyOS Server Edition
+release download (`https://github.com/CachyOS/Server-Edition/releases/download/…`).
+For each, `GET /orgs/mutex-solutions/packages/container/<pkg>/versions`
 (100 per page, following `Link: rel="next"` by page number — never a URL from the response — up to 20
 pages).
 
@@ -377,6 +381,9 @@ Steps (each PVE mutation right after a successful fence check; the template itse
 4. **Grow** `scsi0` by +8 GiB, then **start**.
 5. Guest agent **ping**, then **`guest-get-osinfo`** within 5 minutes; the reported `ID`/`VERSION_ID`
    must match the artifact (`debian-13` and `debian-13-desktop` → `debian`/`13`, `ubuntu-2604` → `ubuntu`/`26.04`).
+   `cachyos` and `cachyos-desktop` → `cachyos` with no `VERSION_ID` (a rolling release has none; a guest that reports
+   one fails), and then `/etc/os-release`, read through `guest-exec` because `guest-get-osinfo` does not report it,
+   must say `BUILD_ID=rolling`. No other OS passes without its `VERSION_ID`.
 6. **cloud-init done**: `guest-exec` of `/usr/bin/cloud-init status --format json` (output bounded to
    64 KiB, plain `cloud-init status` as fallback for older cloud-init), polled for up to 10 minutes:
    `done` passes (`degraded done` passes with a warning), `error`/`disabled` fail. On a failure the

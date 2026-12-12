@@ -21,7 +21,8 @@ import (
 //	approve(id) = approveBankTransfer(id) THEN processAddFunds(accId)
 //	reject(id)  = rejectBankTransfer(id, null) THEN processAddFunds(accId)
 //
-// approveBankTransfer = getBankTransfer(id)-or-404 → status=APPROVED → save.
+// approveBankTransfer = getBankTransfer(id)-or-404 → a pending deposit's amount above zero, else 400 → status=APPROVED
+// → save.
 // rejectBankTransfer  = getBankTransfer(id)-or-404 → status=REJECTED, comments=comments(null) → save.
 //
 // LIVE since dev230: after the persisted status flip, processAddFunds runs through
@@ -69,7 +70,8 @@ func bankTransferNotFound(id string) *httpx.HTTPError {
 }
 
 // bankTransferApprove approves a transfer:
-// getBankTransfer-or-404 → status=APPROVED → save → processAddFunds(accId).
+// getBankTransfer-or-404 → a pending deposit's amount above zero, else 400 → status=APPROVED → save →
+// processAddFunds(accId).
 func (h *Handler) bankTransferApprove(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, bankTransferManagePerm) {
 		return
@@ -82,6 +84,19 @@ func (h *Handler) bankTransferApprove(w http.ResponseWriter, r *http.Request) {
 	if existing == nil {
 		httpx.WriteError(w, bankTransferNotFound(id))
 		return
+	}
+	// A pending deposit whose amount is not above zero (zero, below zero or missing) is refused before the transfer
+	// leaves PENDING, so the operator can correct the amount and approve again.
+	if h.billing != nil {
+		txnID, _ := existing["accountCreditTransactionId"].(string)
+		txn, err := h.billing.AccountCreditTransactionByID(r.Context(), txnID)
+		if httpx.WriteError(w, err) {
+			return
+		}
+		if txn != nil && txn.Status == "PENDING" && (txn.Amount == nil || !txn.Amount.IsPositive()) {
+			httpx.WriteError(w, payment.ErrCreditAmount)
+			return
+		}
 	}
 	// PENDING→APPROVED, once: a transfer already rejected or cancelled must not mint a credit.
 	if !h.bankTransferResolve(w, r, id, pgdoc.M{"status": "APPROVED"}) {

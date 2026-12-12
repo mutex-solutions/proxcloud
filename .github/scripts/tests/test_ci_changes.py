@@ -320,10 +320,11 @@ class ClassifyTests(unittest.TestCase):
                          "a tracked path is in no row of RULES in ci_changes.py (or a listed one is gone). A pull request "
                          "that changes such a path runs every job. Give it a row in RULES, or add it to this list.")
 
-    def test_docs_read_by_go_tests_run_go_test(self):
-        # A Go test opens a document through a relative path literal ("../../docs/x.md"); prose comments never
-        # use one. A new such read must be added to RULES, or a pull request that edits the document skips the test.
-        literal = re.compile(r'"(?:\.\./)+((?:docs/[^"]+|[A-Z_]+\.md))"')
+    def test_files_read_by_go_tests_run_go_test(self):
+        # A Go test opens a document or a console file through a relative path literal ("../../docs/x.md",
+        # "../../../web/client/..."); prose comments never use one. A new such read must be added to RULES, or a pull
+        # request that edits the file skips the test.
+        literal = re.compile(r'"(?:\.\./)+((?:docs/[^"]+|web/[^"]+|[A-Z_]+\.md))"')
         found = set()
         for path in ROOT.glob("**/*_test.go"):
             if "node_modules" not in path.parts:

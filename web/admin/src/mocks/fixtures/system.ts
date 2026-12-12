@@ -285,11 +285,14 @@ export const metadataOptions: Doc[] = [
 
 export const menuItems: Doc[] = [
   { id: "menu-0001", displayName: "Status page", url: "https://status.example.com", icon: "activity", renderMode: "OPEN_NEW_WINDOW", order: 1 },
-  { id: "menu-0002", displayName: "Grafana", url: "https://grafana.example.com/d/project?var-project={projectId}", icon: "bar-chart", renderMode: "IFRAME", order: 2 },
+  { id: "menu-0002", displayName: "Grafana", url: "https://grafana.example.com/d/project?var-project={{project.id}}", icon: "bar-chart", renderMode: "IFRAME", order: 2 },
 ]
 
+// GET /admin/menu/placeholders (internal/platform/admin/custommenu.go menuURLPlaceholders).
 export const menuPlaceholders: Record<string, string[]> = {
-  url: ["{userEmail}", "{userSub}", "{projectId}", "{organizationId}"],
+  project: ["id", "name"],
+  user: ["id", "email", "firstName", "lastName"],
+  billingProfile: ["id", "name", "email"],
 }
 
 // ─── Templates ────────────────────────────────────────────────────────────────

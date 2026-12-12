@@ -5,7 +5,10 @@ package adminapi
 // wired, as with the /api/v1/admin billing-profile status transitions.
 
 import (
+	"context"
+	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -14,6 +17,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 type apiBPMember struct {
@@ -120,13 +124,20 @@ func (h *Handler) bpGet(w http.ResponseWriter, r *http.Request) {
 	writeEntity(w, mapBP(&bp))
 }
 
+// bpSaveFailed answers a billing profile write that failed in the database.
+const bpSaveFailed = "The billing profile could not be saved. Send the request again."
+
 // mapBPRequest maps the request body: exactly ONE member whose sub must resolve.
 func (h *Handler) mapBPRequest(w http.ResponseWriter, r *http.Request, req *bpRequest) (*billing.BillingProfile, bool) {
 	if len(req.Members) != 1 {
 		badRequest(w, "Only 1 billing profile member is supported.")
 		return nil, false
 	}
-	u, _ := h.users.FindBySub(r.Context(), req.Members[0].Sub)
+	u, err := h.users.FindBySub(r.Context(), req.Members[0].Sub)
+	if err != nil {
+		failed(w, err, bpSaveFailed)
+		return nil, false
+	}
 	if u == nil {
 		apiNotFoundMsg(w, "User not found")
 		return nil, false
@@ -146,8 +157,7 @@ func (h *Handler) bpCreate(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &req) {
 		return
 	}
-	// resolveOrCreateOrganization: an explicit organization_id must exist; otherwise a
-	// "<first> <last>" organization is created for the profile.
+	// An explicit organization_id must exist; without one, the create makes a "<first> <last>" organization below.
 	var o *org.Organization
 	if req.OrganizationID != "" {
 		var err error
@@ -156,33 +166,63 @@ func (h *Handler) bpCreate(w http.ResponseWriter, r *http.Request) {
 			apiNotFoundMsg(w, "Organization not found")
 			return
 		}
-	} else {
-		var err error
-		o, err = h.orgs.Insert(r.Context(), &org.Organization{Name: req.FirstName + " " + req.LastName, CustomInfo: map[string]any{}})
-		if err != nil {
-			badRequest(w, err.Error())
-			return
-		}
-		h.logAdmin(r, audit.ActionCreate, "ORGANIZATION", o.ID, o.Name)
 	}
-	req.OrganizationID = o.ID
+	// The members are checked before the organization is made: a refused create leaves nothing behind.
 	bp, ok := h.mapBPRequest(w, r, &req)
 	if !ok {
 		return
 	}
+	if strings.TrimSpace(bp.Currency) == "" { // the base currency, as the profile an organization gets in the consoles ("" when unconfigured)
+		bp.Currency, _ = billing.NewRepo(h.db).BaseCurrency(r.Context())
+	}
 	now := nowUTC()
 	bp.ID, bp.Status, bp.CreatedAt, bp.UpdatedAt = newID(), billing.StatusNew, &now, &now
-	if _, err := h.db.C("billingProfile").InsertOne(r.Context(), bp); err != nil {
-		badRequest(w, err.Error())
+	newOrg := o == nil
+	create := func(ctx context.Context) error {
+		if newOrg {
+			var err error
+			if o, err = h.orgs.Insert(ctx, &org.Organization{Name: req.FirstName + " " + req.LastName, CustomInfo: map[string]any{}}); err != nil {
+				return err
+			}
+		}
+		bp.OrganizationID = o.ID
+		if _, err := h.db.C("billingProfile").InsertOne(ctx, bp); err != nil {
+			return err
+		}
+		o.BillingProfileID = bp.ID
+		if err := h.saveOrganization(ctx, o, true); err != nil {
+			_, _ = h.db.C("billingProfile").DeleteByID(ctx, bp.ID)
+			return err
+		}
+		return nil
+	}
+	// A new organization has no projects, so its move asks no provider: the organization, the profile and the link go in
+	// one transaction. An organization that existed may pay with another profile: its projects move to this one as on an
+	// update, asked outside any transaction, and a refusal takes the new profile back out.
+	var err error
+	if newOrg {
+		// Inside a transaction a statement on a missing table fails it (a table is made on first use only outside one), so
+		// the tables the transaction reads and writes, the organization move's included, come first.
+		for _, c := range []string{"organization", "billingProfile", "project", "billingConfiguration"} {
+			if err := h.db.C(c).Ensure(r.Context()); err != nil {
+				failed(w, err, bpSaveFailed)
+				return
+			}
+		}
+		err = h.db.WithTx(r.Context(), create)
+	} else {
+		err = create(r.Context())
+	}
+	if he := (*httpx.HTTPError)(nil); errors.As(err, &he) {
+		saveOrganizationErr(w, err) // the move's refusals keep their status
 		return
 	}
-	// An organization that existed may pay with another profile: its projects move to this one as on an update, and a refusal
-	// takes the new profile back out.
-	o.BillingProfileID = bp.ID
-	if err := h.saveOrganization(r.Context(), o, true); err != nil {
-		_, _ = h.db.C("billingProfile").DeleteByID(r.Context(), bp.ID)
-		saveOrganizationErr(w, err)
+	if err != nil {
+		failed(w, err, bpSaveFailed)
 		return
+	}
+	if newOrg {
+		h.logAdmin(r, audit.ActionCreate, "ORGANIZATION", o.ID, o.Name)
 	}
 	h.logAdmin(r, audit.ActionCreate, "BILLING_PROFILE", bp.ID, bp.Email)
 	writeEntity(w, mapBP(bp))
@@ -203,15 +243,39 @@ func (h *Handler) bpUpdate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// The mapped request REPLACES the profile, keeping id/status/createdAt.
-	now := nowUTC()
-	bp.ID, bp.Status, bp.CreatedAt, bp.UpdatedAt = existing.ID, existing.Status, existing.CreatedAt, &now
-	if _, err := h.db.C("billingProfile").Replace(r.Context(), existing.ID, bp); err != nil {
+	// The body replaces the contact and company fields as a set (one it leaves out is cleared); organization_id and
+	// currency are written only when sent, and every other stored field stays as it is.
+	set := pgdoc.M{"sub": bp.Sub, "company": bp.Company, "updatedAt": nowUTC()}
+	var unset []string
+	for k, v := range map[string]string{
+		"firstName": bp.FirstName, "lastName": bp.LastName, "email": bp.Email, "companyName": bp.CompanyName,
+		"vatCode": bp.VatCode, "address": bp.Address, "city": bp.City, "zipCode": bp.ZipCode, "county": bp.County,
+		"country": bp.Country, "phone": bp.Phone,
+	} {
+		if v == "" {
+			unset = append(unset, k)
+		} else {
+			set[k] = v
+		}
+	}
+	if bp.OrganizationID != "" {
+		set["organizationId"] = bp.OrganizationID
+	}
+	if bp.Currency != "" {
+		set["currency"] = bp.Currency
+	}
+	profiles := h.db.C("billingProfile")
+	if _, err := profiles.SetByID(r.Context(), existing.ID, set, unset); err != nil {
 		badRequest(w, err.Error())
 		return
 	}
-	h.logAdmin(r, audit.ActionUpdate, "BILLING_PROFILE", bp.ID, bp.Email)
-	writeEntity(w, mapBP(bp))
+	var saved billing.BillingProfile
+	if found, err := profiles.Get(r.Context(), existing.ID, &saved); err != nil || !found {
+		apiNotFound(w)
+		return
+	}
+	h.logAdmin(r, audit.ActionUpdate, "BILLING_PROFILE", saved.ID, saved.Email)
+	writeEntity(w, mapBP(&saved))
 }
 
 // bpLoad resolves the profile for the activate/suspend/resume transitions (404 envelope).

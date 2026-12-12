@@ -256,7 +256,7 @@ func TestParseTagKeepsTheDebianDesktopLineApart(t *testing.T) {
 		}
 	}
 	for _, tag := range []string{"debian-13-desktop-k8s-1.35.10-20261207000000-aaaaaaaaaaaa",
-		"cachyos-os-20261207000000-aaaaaaaaaaaa", "debian-13-desktopx-os-20261207000000-aaaaaaaaaaaa"} {
+		"cachyos-k8s-1.35.10-20261207000000-aaaaaaaaaaaa", "debian-13-desktopx-os-20261207000000-aaaaaaaaaaaa"} {
 		if _, ok := ParseTag(tag); ok {
 			t.Fatalf("%s accepted", tag)
 		}
@@ -277,15 +277,96 @@ func TestParseTagKeepsTheDebianDesktopLineApart(t *testing.T) {
 
 // The portal's import smoke test compares the guest's os-release with the artifact's OS.
 func TestExpectedOSOfEveryContractOS(t *testing.T) {
-	want := map[string][2]string{"ubuntu-2404": {"ubuntu", "24.04"}, "ubuntu-2604": {"ubuntu", "26.04"},
-		"debian-12": {"debian", "12"}, "debian-13": {"debian", "13"}, "debian-13-desktop": {"debian", "13"}}
+	want := map[string][3]string{"ubuntu-2404": {"ubuntu", "24.04"}, "ubuntu-2604": {"ubuntu", "26.04"},
+		"debian-12": {"debian", "12"}, "debian-13": {"debian", "13"}, "debian-13-desktop": {"debian", "13"},
+		"cachyos": {"cachyos", "", "rolling"}, "cachyos-desktop": {"cachyos", "", "rolling"}}
 	for _, os := range VMOSes {
-		if id, version := expectedOS(os); [2]string{id, version} != want[os] {
-			t.Fatalf("%s: %q %q", os, id, version)
+		if id, version, build := expectedOS(os); [3]string{id, version, build} != want[os] {
+			t.Fatalf("%s: %q %q %q", os, id, version, build)
 		}
 	}
-	if id, _ := expectedOS("cachyos"); id != "" {
-		t.Fatal("an OS outside the contract has an expected os-release")
+	for _, os := range []string{"arch", "cachyos-server", "omarchy", "centos-9"} {
+		if id, _, _ := expectedOS(os); id != "" {
+			t.Fatalf("%s: an OS outside the contract has an expected os-release", os)
+		}
+	}
+}
+
+// The CachyOS lines: the golden files are images/vm_artifact.py prepare's output for os cachyos, so the portal
+// accepts what the exporter publishes; the provenance host is CachyOS's release downloads and no other OS's.
+func TestCachyOSLines(t *testing.T) {
+	raw, sums, disk := golden(t, "cachyos")
+	m, err := ParseVMManifest(raw)
+	if err != nil || CheckSHA256SUMS(m, raw, sums) != nil {
+		t.Fatalf("cachyos golden: %v", err)
+	}
+	if m.Package() != "proxcloud-vm-cachyos" || m.ImageTag != "cachyos-os-20261111000000-aaaaaaaaaaaa" {
+		t.Fatalf("cachyos manifest: %+v", m)
+	}
+	for tag, os := range map[string]string{
+		"cachyos-os-20261207000000-aaaaaaaaaaaa":         "cachyos",
+		"cachyos-desktop-os-20261207000000-aaaaaaaaaaaa": "cachyos-desktop",
+	} {
+		if info, ok := ParseTag(tag); !ok || info.OS != os || info.Line() != os+"/os" {
+			t.Fatalf("%s: %+v %v", tag, info, ok)
+		}
+	}
+	var q map[string]any
+	if err := json.Unmarshal(raw, &q); err != nil {
+		t.Fatal(err)
+	}
+	req := func(os, url string) map[string]any {
+		out := map[string]any{"os": os, "provenance": map[string]any{"upstream_url": url}}
+		for _, k := range []string{"kind", "arch", "variant", "source_commit", "upstream_checksum", "build_version"} {
+			out[k] = q[k]
+		}
+		return out
+	}
+	cachy := "https://github.com/CachyOS/Server-Edition/releases/download/2026.11.30/cachyos-server-x86-64.qcow2"
+	debian := "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2"
+	for _, os := range []string{"cachyos", "cachyos-desktop"} {
+		if err := requestValid(req(os, cachy)); err != nil {
+			t.Fatalf("%s refused: %v", os, err)
+		}
+		if requestValid(req(os, debian)) == nil {
+			t.Fatalf("%s with a Debian upstream accepted", os)
+		}
+		k8s := req(os, cachy)
+		k8s["variant"], k8s["kubernetes_version"] = "kubernetes", "1.35.10"
+		if requestValid(k8s) == nil {
+			t.Fatalf("%s Kubernetes accepted", os)
+		}
+	}
+	for _, os := range []string{"debian-13", "ubuntu-2604"} {
+		if requestValid(req(os, cachy)) == nil {
+			t.Fatalf("%s with a CachyOS upstream accepted", os)
+		}
+	}
+	if requestValid(req("cachyos", "https://github.com/CachyOS/other/releases/download/x.qcow2")) == nil {
+		t.Fatal("another CachyOS repository accepted")
+	}
+	// Discovery reads both packages and offers each line on its own.
+	reg := &fakeRegistry{}
+	reg.add("proxcloud-vm-cachyos", dg('1'), "2026-11-11T01:00:00Z", "cachyos-os-20261111000000-aaaaaaaaaaaa", artifactManifest(raw, sums, disk, false), raw, sums)
+	reg.add("proxcloud-vm-cachyos-desktop", dg('2'), "2026-11-11T01:00:00Z", "cachyos-desktop-os-20261111000000-aaaaaaaaaaaa", artifactManifest(raw, sums, disk, false))
+	rows, err := DiscoverVM(context.Background(), reg)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("rows %+v err %v", rows, err)
+	}
+	for _, r := range rows {
+		switch r.Package {
+		case "proxcloud-vm-cachyos":
+			if r.OS != "cachyos" || r.Line != "cachyos/os" || r.Latest == nil || r.Latest.Digest != dg('1') {
+				t.Fatalf("cachyos row %+v", r)
+			}
+		case "proxcloud-vm-cachyos-desktop":
+			// The cachyos manifest.json under the desktop's tag: refused, never offered as the desktop.
+			if r.OS != "cachyos-desktop" || r.Latest != nil || len(r.Skipped) != 1 {
+				t.Fatalf("cachyos-desktop row %+v", r)
+			}
+		default:
+			t.Fatalf("row %+v", r)
+		}
 	}
 }
 

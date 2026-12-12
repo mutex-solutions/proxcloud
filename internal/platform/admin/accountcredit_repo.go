@@ -18,6 +18,9 @@ import (
 // would otherwise call the external ExchangeClient). The handler maps it to 501.
 var errAccountCreditFXSeam = errors.New("account credit cross-currency exchange rate not implemented")
 
+// errAccountCreditAmount marks a credit amount of zero or below (the handler's 400 "Invalid amount").
+var errAccountCreditAmount = errors.New("account credit amount must be above zero")
+
 // AccountCreditsByBillingProfile returns all accountCredit
 // docs for the profile, sorted createdAt DESC. raw document (caller shapeDoc's). Never nil.
 func (r *Repo) AccountCreditsByBillingProfile(ctx context.Context, billingProfileID string) ([]pgdoc.M, error) {
@@ -63,12 +66,16 @@ func (r *Repo) AccountCreditBaseCurrency(ctx context.Context) (string, error) {
 //	invoiceExchangeRate    = getExchangeRate(baseCurrency, invoiceCurrency) = ONE when equal
 //	createdAt, updatedAt   = now
 //
-// Money is stored as a decimal string in jsonb (never float). Returns errAccountCreditFXSeam when the FX rate would
+// Money is stored as a decimal string in jsonb (never float). Returns errAccountCreditAmount for an amount of
+// zero or below, and errAccountCreditFXSeam when the FX rate would
 // require the external ExchangeClient (baseCurrency != invoiceCurrency).
 func (r *Repo) BuildAccountCreditDoc(amount numberString, baseCurrency, profileCurrency string) (pgdoc.M, error) {
 	amt, err := decimalFromNumber(amount)
 	if err != nil {
 		return nil, err
+	}
+	if !amt.IsPositive() {
+		return nil, errAccountCreditAmount
 	}
 	now := time.Now().UTC()
 	doc := pgdoc.M{
@@ -91,7 +98,7 @@ func (r *Repo) BuildAccountCreditDoc(amount numberString, baseCurrency, profileC
 // AccountCreditUpdateFields builds the $set map for an update: the 4
 // fields (invoiceCurrency, initialAmount, amount, currency). Blank optional
 // strings are omitted so a re-serialization drops them (a null field); money is
-// stored as a decimal string.
+// stored as a decimal string. An amount below zero is errAccountCreditAmount.
 func (r *Repo) AccountCreditUpdateFields(req updateAccountCreditReq) (pgdoc.M, error) {
 	set := pgdoc.M{}
 	if req.InvoiceCurrency != "" {
@@ -111,6 +118,9 @@ func (r *Repo) AccountCreditUpdateFields(req updateAccountCreditReq) (pgdoc.M, e
 		v, err := decimalFromNumber(req.Amount)
 		if err != nil {
 			return nil, err
+		}
+		if v.IsNegative() { // 0 is what is left of a used-up credit
+			return nil, errAccountCreditAmount
 		}
 		set["amount"] = v
 	}

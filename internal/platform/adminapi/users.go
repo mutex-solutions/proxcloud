@@ -3,13 +3,17 @@ package adminapi
 // users.go serves /admin-api/v1/users.
 
 import (
+	"context"
+	"errors"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 )
 
@@ -49,14 +53,19 @@ func (h *Handler) usersList(w http.ResponseWriter, r *http.Request) {
 	}
 	f := pgdoc.M{}
 	if email := r.URL.Query().Get("email"); email != "" {
-		f["email"] = email
+		email = strings.TrimSpace(email)
+		if email == "" || len(email) > user.MaxAddress { // matches no address
+			writeList(w, []apiUser{}, "")
+			return
+		}
+		f["email"] = emailAnyCase(email)
 	}
 	if sub := r.URL.Query().Get("sub"); sub != "" {
 		f["$or"] = []pgdoc.M{{"sub": sub}, {"identities": pgdoc.M{"$contains": pgdoc.M{"sub": sub}}}}
 	}
 	users, err := findPage[user.User](r.Context(), h.db.C("users"), f, req)
 	if err != nil {
-		badRequest(w, err.Error())
+		failed(w, err, "The users could not be listed. Send the request again.")
 		return
 	}
 	page, next := pageOut(req, users, func(u user.User) string { return u.ID })
@@ -65,6 +74,12 @@ func (h *Handler) usersList(w http.ResponseWriter, r *http.Request) {
 		out = append(out, mapUser(&page[i]))
 	}
 	writeList(w, out, next)
+}
+
+// emailAnyCase matches an address in any letter case: the create stores it folded, a sign-in or the operator console's
+// user edit as it came. It is not the invitation binding's form (user.NormalEmail).
+func emailAnyCase(email string) pgdoc.M {
+	return pgdoc.M{"$regex": "^" + regexp.QuoteMeta(email) + "$", "$options": "i"}
 }
 
 func (h *Handler) userGet(w http.ResponseWriter, r *http.Request) {
@@ -80,8 +95,8 @@ func (h *Handler) userGet(w http.ResponseWriter, r *http.Request) {
 // userCreate makes a user. With a sub it is a pre-create for an integrator who manages the IdP: the
 // first login under that sub lands on this row. Without one the account is made in Keycloak with a
 // temporary password returned once, as in the operator console, since a row whose sub no login can
-// ever match would be a user who cannot sign in. No service account and no sub → 400. An existing
-// email → 409.
+// ever match would be a user who cannot sign in. No service account and no sub → 400. An email that
+// is not an address (user.IsAddress) → 400. An existing email, in any letter case → 409, before any login.
 func (h *Handler) userCreate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Email     string `json:"email"`
@@ -97,7 +112,17 @@ func (h *Handler) userCreate(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "email is required")
 		return
 	}
-	if existing, _ := h.users.FindByEmail(r.Context(), req.Email); existing != nil {
+	if !user.IsAddress(req.Email) {
+		badRequest(w, "email is not a valid address")
+		return
+	}
+	var existing user.User
+	found, err := h.db.C("users").FindOne(r.Context(), pgdoc.M{"email": emailAnyCase(req.Email)}, &existing)
+	if err != nil {
+		failed(w, err, "The user could not be created. Send the request again.")
+		return
+	}
+	if found {
 		conflict(w, "A user with this email already exists.")
 		return
 	}
@@ -142,16 +167,40 @@ func (h *Handler) userDelete(w http.ResponseWriter, r *http.Request) {
 		apiNotFound(w)
 		return
 	}
-	// The login goes too, or the user signs back in and comes back as a new row. A sub Keycloak does
-	// not know (an integrator's IdP) is a no-op there.
+	// The only owner of an organization stays: it must keep one (org.ErrLastOwner).
+	o, err := h.orgs.OnlyOwnerOf(r.Context(), u.Sub)
+	if err != nil {
+		failed(w, err, "The user could not be deleted. Send the request again.")
+		return
+	}
+	if o != nil {
+		conflict(w, "Cannot remove the last owner")
+		return
+	}
+	// The login goes first, or the user signs back in and comes back as a new row; a sub Keycloak does not know (an
+	// integrator's IdP) is a no-op there. It is asked outside any transaction, so a slow answer holds no lock. Then the
+	// memberships and the row go in one transaction: memberships are keyed by sub, so a later user with this sub would
+	// inherit any left behind. A delete that stops after the login is finished by sending it again; one refused there
+	// (the user became an only owner meanwhile) once the organization has another owner.
 	if h.keycloak != nil {
 		if err := h.keycloak.DeleteUser(r.Context(), u.Sub); err != nil {
 			writeErr(w, http.StatusBadGateway, "BAD_GATEWAY", err.Error())
 			return
 		}
 	}
-	if _, err := h.db.C("users").DeleteByID(r.Context(), id); err != nil {
-		badRequest(w, err.Error())
+	err = h.db.WithTx(r.Context(), func(ctx context.Context) error {
+		if err := h.orgs.LeaveAll(ctx, u.Sub); err != nil {
+			return err
+		}
+		_, err := h.db.C("users").DeleteByID(ctx, id)
+		return err
+	})
+	if errors.Is(err, org.ErrLastOwner) { // became the last owner since the check
+		conflict(w, "Cannot remove the last owner")
+		return
+	}
+	if err != nil {
+		failed(w, err, "The user could not be deleted. Send the request again.")
 		return
 	}
 	h.logAdmin(r, audit.ActionDelete, "USER", id, "")

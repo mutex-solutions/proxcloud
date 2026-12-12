@@ -524,18 +524,31 @@ func (x *SmokeExecutor) finishCleanup(ctx context.Context, f Fence, jobID string
 	return x.checkpoint(ctx, f, r, SmokeFinished, func(n *SmokeReceipt) { n.CleanedAt, n.Cleaned = &now, true })
 }
 
-// expectedOS maps an artifact OS slug to the guest's os-release ID and VERSION_ID. An edition suffix is not
-// part of the version: debian-13-desktop is Debian 13.
-func expectedOS(slug string) (id, version string) {
+// expectedOS maps an artifact OS slug to the guest's os-release ID, VERSION_ID and BUILD_ID. An edition suffix is not
+// part of the version: debian-13-desktop is Debian 13. A versioned OS has no BUILD_ID to check (""). CachyOS is a
+// rolling release with no VERSION_ID: the guest must report none, and its os-release must say BUILD_ID=rolling.
+func expectedOS(slug string) (id, version, build string) {
 	switch {
 	case strings.HasPrefix(slug, "debian-"):
 		version, _, _ = strings.Cut(strings.TrimPrefix(slug, "debian-"), "-")
-		return "debian", version
+		return "debian", version, ""
 	case strings.HasPrefix(slug, "ubuntu-") && len(slug) == len("ubuntu-2404"):
 		v := strings.TrimPrefix(slug, "ubuntu-")
-		return "ubuntu", v[:2] + "." + v[2:]
+		return "ubuntu", v[:2] + "." + v[2:], ""
+	case slug == "cachyos", slug == "cachyos-desktop":
+		return "cachyos", "", "rolling"
 	}
-	return "", ""
+	return "", "", ""
+}
+
+// osReleaseValue is the value of key in os-release text (quotes removed), "" when it is not there.
+func osReleaseValue(text, key string) string {
+	for _, line := range strings.Split(text, "\n") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok && k == key {
+			return strings.Trim(v, `"'`)
+		}
+	}
+	return ""
 }
 
 // hasCloudInitDrive tells whether a VM config has a Proxmox cloud-init drive on any slot.
@@ -738,8 +751,25 @@ func (x *SmokeExecutor) test(ctx context.Context, f Fence, jobID string, p Smoke
 		}
 	}
 	checks.OSID, checks.OSVersionID, checks.OSPrettyName = clip(osi.ID, 32), clip(osi.VersionID, 32), clip(osi.PrettyName, 96)
-	if id, ver := expectedOS(p.OS); id == "" || osi.ID != id || osi.VersionID != ver {
+	id, ver, build := expectedOS(p.OS)
+	if id == "" || osi.ID != id || osi.VersionID != ver {
 		return checks, failed(SmokeOSInfoMismatch, fmt.Sprintf("the guest reports %q %q, the artifact is %s", checks.OSID, checks.OSVersionID, p.OS))
+	}
+	// A rolling release: guest-get-osinfo has no BUILD_ID, so the guest's own os-release is read.
+	if build != "" {
+		if err := x.guard(ctx, f); err != nil {
+			return checks, err
+		}
+		exit, out, _, err := x.PVE.GuestRun(ctx, p.Node, r.VMID, x.ExecTimeout, "/bin/cat", "/etc/os-release")
+		if pve.IsForbidden(err) {
+			return checks, permanent(SmokeExecForbidden, "the provider token may not run guest agent commands (VM.GuestAgent.Unrestricted on /pool/pc-templates)")
+		}
+		if err != nil {
+			return checks, err
+		}
+		if got := osReleaseValue(out, "BUILD_ID"); exit != 0 || len(out) > 64<<10 || got != build {
+			return checks, failed(SmokeOSInfoMismatch, fmt.Sprintf("the guest's os-release has BUILD_ID %q, the artifact is %s (BUILD_ID %s)", clip(got, 32), p.OS, build))
+		}
 	}
 	// 6. cloud-init finished (polled through guest-exec; bounded output).
 	ciBy := x.now().Add(x.CloudInitTimeout)

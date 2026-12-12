@@ -11,6 +11,7 @@ package admin
 import (
 	"context"
 	"net/http"
+	"strings"
 
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/templateupdates"
@@ -29,6 +30,16 @@ func (h *Handler) templateUpdatesPublishAllGet(w http.ResponseWriter, r *http.Re
 		return
 	}
 	q := r.URL.Query()
+	var missing []string
+	for _, k := range []string{"serviceId", "digest"} {
+		if strings.TrimSpace(q.Get(k)) == "" {
+			missing = append(missing, "the "+k)
+		}
+	}
+	if len(missing) > 0 {
+		templateUpdatesErr(w, &templateupdates.LifecycleError{Status: http.StatusBadRequest, Code: "confirm_digest", Message: "Give " + strings.Join(missing, " and ") + " to read"})
+		return
+	}
 	h.publishAll(w, r, publishAllRequest{ServiceID: q.Get("serviceId"), Digest: q.Get("digest")}, false)
 }
 
@@ -40,9 +51,9 @@ func (h *Handler) templateUpdatesPublishAll(w http.ResponseWriter, r *http.Reque
 	if !decodeStrictBody(w, r, &req) {
 		return
 	}
-	if req.Package == "" || req.Digest == "" || req.ConfirmDigest != req.Digest {
+	if strings.TrimSpace(req.ServiceID) == "" || req.Package == "" || req.Digest == "" || req.ConfirmDigest != req.Digest {
 		// Refused before any provider or GitHub call.
-		templateUpdatesErr(w, &templateupdates.LifecycleError{Status: http.StatusBadRequest, Code: "confirm_digest", Message: "Give the package and confirm the exact digest to publish"})
+		templateUpdatesErr(w, &templateupdates.LifecycleError{Status: http.StatusBadRequest, Code: "confirm_digest", Message: "Give the serviceId and the package, and confirm the exact digest to publish"})
 		return
 	}
 	h.publishAll(w, r, req, true)

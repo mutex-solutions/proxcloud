@@ -13,7 +13,7 @@ var adminTools = []toolDef{
 		params: []param{
 			{name: "marker", typ: "string", desc: "Pagination marker from a previous page's next_marker.", in: "query"},
 			{name: "limit", typ: "integer", desc: "Page size (1-500, default 50).", in: "query"},
-			{name: "email", typ: "string", desc: "Filter by exact email.", in: "query"},
+			{name: "email", typ: "string", desc: "Filter by exact email, in any letter case.", in: "query"},
 			{name: "sub", typ: "string", desc: "Filter by subject (matches the user's sub or any identity sub).", in: "query"},
 		},
 	},
@@ -28,17 +28,17 @@ var adminTools = []toolDef{
 	},
 	{
 		name:   "create_user",
-		desc:   "Pre-create a user before first login; sub defaults to a generated 'user-<md5>' with issuer 'api'. An existing email returns 409.",
+		desc:   "Create a user. Without sub the login is made at the identity provider, its id becomes the sub, and a temporary password is returned once (400 when the platform has no identity service account); with sub, pre-create the row the first sign-in under that sub lands on. An email that is not an address (or over 255 bytes) returns 400; an existing email returns 409.",
 		method: "POST",
 		path:   "/admin-api/v1/users",
 		params: []param{
-			{name: "email", typ: "string", desc: "User email (must not already exist).", required: true, in: "body"},
-			{name: "sub", typ: "string", desc: "Optional explicit subject; generated when omitted.", in: "body"},
+			{name: "email", typ: "string", desc: "User email address (must not already exist).", required: true, in: "body"},
+			{name: "sub", typ: "string", desc: "Optional subject at your identity provider; without it the login is made at the identity provider.", in: "body"},
 		},
 	},
 	{
 		name:   "delete_user",
-		desc:   "Delete a user by id (200 with empty body on success).",
+		desc:   "Delete a user by id, with their login and their organization and project memberships (200 with empty body on success). 409 while the user is the only owner of an organization: give it another owner first.",
 		method: "DELETE",
 		path:   "/admin-api/v1/users/{id}",
 		params: []param{
@@ -87,7 +87,7 @@ var adminTools = []toolDef{
 			{name: "name", typ: "string", desc: "Organization name.", required: true, in: "body"},
 			{name: "description", typ: "string", desc: "Optional description.", in: "body"},
 			{name: "owner_sub", typ: "string", desc: "Subject of an existing user to add as OWNER (404 when unknown).", in: "body"},
-			{name: "billing_profile_id", typ: "string", desc: "Optional billing profile to attach.", in: "body"},
+			{name: "billing_profile_id", typ: "string", desc: "Optional billing profile to attach (404 when unknown).", in: "body"},
 		},
 	},
 
@@ -127,12 +127,12 @@ var adminTools = []toolDef{
 	},
 	{
 		name:   "create_project",
-		desc:   "Create a project (status DISABLED, no members); billing_profile_id must exist when given. A non-empty provision array also provisions it onto the platform cloud right after the save.",
+		desc:   "Create a project (status DISABLED, no members). name must not be blank and organization_id must name an existing organization; billing_profile_id must exist when given. A non-empty provision array also provisions it onto the platform cloud right after the save.",
 		method: "POST",
 		path:   "/admin-api/v1/projects",
 		params: []param{
 			{name: "name", typ: "string", desc: "Project name.", required: true, in: "body"},
-			{name: "organization_id", typ: "string", desc: "Owning organization id.", required: true, in: "body"},
+			{name: "organization_id", typ: "string", desc: "Owning organization id (404 when unknown).", required: true, in: "body"},
 			{name: "billing_profile_id", typ: "string", desc: "Optional billing profile id (404 when unknown).", in: "body"},
 			// ponytail: handler only checks len(provision)>0 — entry contents are ignored.
 			{name: "provision", typ: "array", desc: "Optional array of provision spec objects; any non-empty array triggers provisioning (PVE pool / provider tenants + ENABLED). Pass e.g. [{}].", in: "body"},
@@ -209,7 +209,7 @@ var adminTools = []toolDef{
 			{name: "marker", typ: "string", desc: "Pagination marker from a previous page's next_marker.", in: "query"},
 			{name: "limit", typ: "integer", desc: "Page size (1-500, default 50).", in: "query"},
 			{name: "billing_profile_id", typ: "string", desc: "Filter by billing profile id.", in: "query"},
-			{name: "status", typ: "string", desc: "Filter by bill status.", in: "query"},
+			{name: "status", typ: "string", desc: "Filter by bill status: OPEN, SENT or PAID (exact match; any other value matches no bill).", in: "query"},
 			{name: "start_date", typ: "string", desc: "RFC3339 timestamp; bills whose cycle starts at or after this.", in: "query"},
 			{name: "end_date", typ: "string", desc: "RFC3339 timestamp; bills whose cycle ends at or before this.", in: "query"},
 			{name: "include_items", typ: "boolean", desc: "Include line items (default false → items: []).", in: "query"},
@@ -253,7 +253,7 @@ var adminTools = []toolDef{
 		path:   "/admin-api/v1/account_credits",
 		params: []param{
 			{name: "billing_profile_id", typ: "string", desc: "Billing profile id (404 when unknown).", required: true, in: "body"},
-			{name: "amount", typ: "string", desc: "Credit amount as a decimal string, e.g. \"10.00\".", required: true, in: "body"},
+			{name: "amount", typ: "string", desc: "Credit amount as a decimal string above zero, e.g. \"10.00\" (400 Invalid amount when zero or below).", required: true, in: "body"},
 		},
 	},
 	{

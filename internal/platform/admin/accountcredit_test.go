@@ -74,6 +74,16 @@ func TestBuildAccountCreditDocCrossCurrency(t *testing.T) {
 	}
 }
 
+// TestBuildAccountCreditDocAmountAboveZero: a credit is granted only for an amount above zero.
+func TestBuildAccountCreditDocAmountAboveZero(t *testing.T) {
+	r := &Repo{}
+	for _, amount := range []string{"0", "-0", "-1", ""} {
+		if _, err := r.BuildAccountCreditDoc(json.Number(amount), "USD", "USD"); !errors.Is(err, errAccountCreditAmount) {
+			t.Errorf("amount %q: err=%v want errAccountCreditAmount", amount, err)
+		}
+	}
+}
+
 // TestAccountCreditUpdateFields: blank optional strings omitted (null fields dropped), money → decimal.Decimal.
 func TestAccountCreditUpdateFields(t *testing.T) {
 	r := &Repo{}
@@ -104,6 +114,18 @@ func TestAccountCreditUpdateFields(t *testing.T) {
 		if _, ok := set[k]; ok {
 			t.Errorf("blank %q must be omitted, got %#v", k, set[k])
 		}
+	}
+}
+
+// TestAccountCreditUpdateFieldsAmountNotBelowZero: an update may set the amount to 0, not below.
+func TestAccountCreditUpdateFieldsAmountNotBelowZero(t *testing.T) {
+	r := &Repo{}
+	if _, err := r.AccountCreditUpdateFields(updateAccountCreditReq{Amount: "-0.01"}); !errors.Is(err, errAccountCreditAmount) {
+		t.Errorf("amount -0.01: err=%v want errAccountCreditAmount", err)
+	}
+	set, err := r.AccountCreditUpdateFields(updateAccountCreditReq{Amount: "0"})
+	if err != nil || set["amount"].(decimal.Decimal).String() != "0" {
+		t.Errorf("amount 0: set=%#v err=%v want amount 0", set, err)
 	}
 }
 

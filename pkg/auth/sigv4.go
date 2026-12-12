@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -50,7 +51,8 @@ func (a *Authenticator) verifySigV4(r *http.Request, authz string) (*httpx.Reque
 	signedHeaders := sigv4AuthParam(authz, "SignedHeaders")
 	gotSig := sigv4AuthParam(authz, "Signature")
 	parts := strings.Split(credential, "/")
-	if len(parts) != 5 || signedHeaders == "" || gotSig == "" {
+	signed := strings.Split(strings.ToLower(signedHeaders), ";")
+	if len(parts) != 5 || !slices.Contains(signed, "host") || !slices.Contains(signed, "x-amz-date") || gotSig == "" {
 		return nil, false
 	}
 	keyID, scopeDate, region, service := parts[0], parts[1], parts[2], parts[3]
@@ -60,7 +62,7 @@ func (a *Authenticator) verifySigV4(r *http.Request, authz string) (*httpx.Reque
 	}
 	amzDate := r.Header.Get("X-Amz-Date")
 	t, err := time.Parse("20060102T150405Z", amzDate)
-	if err != nil || absDuration(time.Since(t)) > maxSigV4Skew {
+	if err != nil || absDuration(time.Since(t)) > maxSigV4Skew || scopeDate != amzDate[:8] {
 		return nil, false
 	}
 	// Read + restore the body (the canonical request hashes the payload).

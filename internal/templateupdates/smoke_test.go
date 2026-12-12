@@ -65,6 +65,8 @@ type smokePVE struct {
 	freeHook         func()            // runs at each volume delete, before it
 	freeAt           []time.Time       // when each volume delete was asked
 	destroySlow      bool              // the destroy removes the VM and keeps its volumes; its task outlasts the wait
+	osRelease        string            // /etc/os-release of the guest
+	osReleaseReads   int
 }
 
 func (f *smokePVE) StorageContents(_ context.Context, node, storage, content string, vmid int) ([]pve.StorageContent, error) {
@@ -382,6 +384,10 @@ func (f *smokePVE) GuestRun(_ context.Context, node string, vmid int, _ time.Dur
 		b, _ := json.Marshal(map[string]any{"status": f.ciStatus, "extended_status": f.ciStatus})
 		return 0, string(b), "", nil
 	case "/bin/cat":
+		if args[1] == "/etc/os-release" {
+			f.osReleaseReads++
+			return 0, f.osRelease, "", nil
+		}
 		b, _ := json.Marshal(map[string]any{"v1": map[string]any{"datasource": "DataSourceNoCloud", "errors": f.ciErrors}})
 		return 0, string(b), "", nil
 	case "/usr/bin/df":
@@ -435,6 +441,9 @@ func smokePayloadFor(variant string) SmokePayload {
 			"ubuntu-2604", "kubernetes", "1.35.10", dg('8')
 		p.BuildVersion = "20261112010203"
 	}
+	if variant == "cachyos" {
+		p.Package, p.Tag, p.OS = "proxcloud-vm-cachyos", "cachyos-os-20261111000000-aaaaaaaaaaaa", "cachyos"
+	}
 	return p
 }
 
@@ -445,6 +454,10 @@ func smokeSetup(t *testing.T, variant string) (*SmokeExecutor, *smokePVE, *memSm
 	pv.osID, pv.osVersion = "debian", "13"
 	if variant == "kubernetes" {
 		pv.osID, pv.osVersion, pv.kubelet = "ubuntu", "26.04", "Kubernetes v1.35.10"
+	}
+	if variant == "cachyos" {
+		pv.osID, pv.osVersion = "cachyos", ""
+		pv.osRelease = "NAME=\"CachyOS Linux\"\nPRETTY_NAME=\"CachyOS\"\nID=cachyos\nID_LIKE=arch\nBUILD_ID=rolling\nANSI_COLOR=\"38;2;23;147;209\"\n"
 	}
 	// The staged template under test, a published pipeline template, a tenant VM, a CAPMOX worker
 	// that copied a smoke owner tag: only the test VM may ever be mutated.
@@ -520,6 +533,45 @@ func TestSmokePassRecordsAndCleansUp(t *testing.T) {
 			b, _ := json.Marshal(r)
 			if strings.Contains(string(b), "PRIVATE KEY") || strings.Contains(string(b), "ssh-ed25519") {
 				t.Fatal("key material in the receipt")
+			}
+		})
+	}
+}
+
+// CachyOS is a rolling release: no VERSION_ID, and BUILD_ID=rolling read from the guest's os-release (guest-get-osinfo
+// does not report it). A versioned OS is never read that way and an empty VERSION_ID does not pass for it.
+func TestSmokeRollingOS(t *testing.T) {
+	cases := map[string]struct {
+		variant string
+		knob    func(*smokePVE)
+		code    string
+	}{
+		"cachyos rolling":          {"cachyos", func(*smokePVE) {}, ""},
+		"cachyos quoted build id":  {"cachyos", func(f *smokePVE) { f.osRelease = "ID=cachyos\nBUILD_ID=\"rolling\"\n" }, ""},
+		"cachyos without build id": {"cachyos", func(f *smokePVE) { f.osRelease = "ID=cachyos\n" }, SmokeOSInfoMismatch},
+		"cachyos other build id":   {"cachyos", func(f *smokePVE) { f.osRelease = "ID=cachyos\nBUILD_ID=20261130\n" }, SmokeOSInfoMismatch},
+		"cachyos with a version":   {"cachyos", func(f *smokePVE) { f.osVersion = "2026.11" }, SmokeOSInfoMismatch},
+		"arch is not cachyos":      {"cachyos", func(f *smokePVE) { f.osID = "arch" }, SmokeOSInfoMismatch},
+		"debian without a version": {"os", func(f *smokePVE) { f.osVersion = "" }, SmokeOSInfoMismatch},
+		"cachyos guest as debian":  {"os", func(f *smokePVE) { f.osID, f.osVersion = "cachyos", "" }, SmokeOSInfoMismatch},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			x, pv, rec, p := smokeSetup(t, c.variant)
+			c.knob(pv)
+			if err := x.Run(context.Background(), smokeJob, p, &testFence{epoch: 1, budget: -1}); err != nil {
+				t.Fatal(err)
+			}
+			r, _ := rec.LoadSmoke(context.Background(), smokeJob)
+			want := SmokePass
+			if c.code != "" {
+				want = SmokeFail
+			}
+			if r.Result != want || r.Code != c.code || !r.Cleaned || len(testVMsLeft(pv)) != 0 {
+				t.Fatalf("receipt %+v left %v", r, testVMsLeft(pv))
+			}
+			if c.variant == "os" && pv.osReleaseReads != 0 {
+				t.Fatal("a versioned OS read its os-release")
 			}
 		})
 	}

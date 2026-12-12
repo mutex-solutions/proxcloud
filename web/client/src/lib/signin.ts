@@ -1,6 +1,7 @@
 // Where a sign-in comes back to. The page that asked for it is carried in the sign-in's own state and
 // restored only as a path of this console: anything else goes to "/". Provider aliases are never read
 // from the URL: the sign-in page takes them from GET /auth/providers and /auth/sso/discover only.
+// Mirrored in web/admin/src/lib/signin.ts, which has no invitation links and no remembered return path.
 
 // A sign-in callback's own parameters. Kept in a return path, a failed callback URL would come back after the
 // next sign-in, and a reload there would run that callback again with a used state.
@@ -64,4 +65,24 @@ export function takeReturnPath(): string {
   const p = pending
   pending = ""
   return p
+}
+
+// One sign-in without interaction per tab (lib/auth.tsx). Kept in the tab's own storage and set before the redirect,
+// so neither the provider's answer, nor a reload, nor a session that ends later in this tab starts another one.
+const TRIED = "proxcloud.signinTried"
+
+export function signinTried(): boolean {
+  try {
+    return sessionStorage.getItem(TRIED) !== null
+  } catch {
+    return true // storage blocked: no way to count the attempts, so none
+  }
+}
+
+export function markSigninTried() {
+  try {
+    sessionStorage.setItem(TRIED, "1")
+  } catch {
+    // storage blocked: signinTried() says true already
+  }
 }
