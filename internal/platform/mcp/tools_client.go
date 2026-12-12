@@ -242,8 +242,21 @@ var clientComputeTools = []toolDef{
 		"Server resource id.")),
 }
 
-// Managed services: Kubernetes clusters, databases, DNS zones.
+// Managed services: S3 buckets, Kubernetes clusters, databases, DNS zones.
 var clientManagedTools = []toolDef{
+	{
+		name:   "list_buckets",
+		desc:   "List the project's cached S3 buckets across attached stores (up to 50 per page). For another page, pass paging.nextMarker as after. This does not list objects, read their contents or retrieve access keys.",
+		method: "POST",
+		path:   "/api/v1/project/{id}/resource",
+		strict: true,
+		params: []param{
+			projectID,
+			{name: "type", in: "query", fixed: "BUCKET"},
+			{name: "limit", in: "query", fixed: 50},
+			{name: "after", typ: "string", desc: "Cursor from paging.nextMarker of the preceding page for the same project. Omit for the first page.", in: "query"},
+		},
+	},
 	listOf("list_kubernetes_clusters", "List the project's managed Kubernetes clusters with their status (refreshed on read).", "KUBERNETES_CLUSTER"),
 	{
 		name:   "create_kubernetes_cluster",
