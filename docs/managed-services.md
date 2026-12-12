@@ -3246,7 +3246,9 @@ first sandbox build failed at the same deadline twice for the same reason, and a
 On 2026-12-12 a lab on CI's images of `a781b1f7` moved from `0.15.0-rc.2` to `0.15.0` with sandboxes off. The plan
 had just the release row. The run took about 8 seconds without a retry and left all 46 platform pods in place.
 This was not an install of the published images of `v0.15.0`. The branch keeps `0.15.0` as a previous BOM. From it
-to `0.15.1-dev` the plan again changes only the release record, with or without sandboxes. The kept BOM accepts
+to `0.15.1` the plan again changes only the release record, with or without sandboxes. The confirmation is
+`upgrade <name> to 0.15.1`. The plan from `0.15.0-rc.2` also has just the release row. For older versions use the
+plan for `0.15.0` above with `0.15.1` as the release. The kept BOM accepts
 `spec.sandbox` in both placements and `spec.sandbox.functions` with placement `shared`.
 
 "Moves" means that the Application's target is the new chart version and ArgoCD has compared the
