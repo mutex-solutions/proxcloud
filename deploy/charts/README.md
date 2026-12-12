@@ -224,7 +224,8 @@ the matching tag. The current source versions are database `0.5.3`, Kubernetes `
 `0.1.4` and sandbox `0.2.5`. Database `0.5.3` passes the path-style flag to the Barman base restore command.
 Before adopting it on a backup-enabled site, verify the plugin and its ObjectStore CRD support
 `spec.configuration.data.restoreAdditionalCommandArgs` (present in plugin `v0.15.1`, absent in `v0.7.0`).
-This is a source change only. The platform BOM of `main` still pins the published versions (sandbox: see above;
+The split installer packages the checkout's chart and registers that version for a new provider. It skips
+existing providers. The platform BOM of `main` still pins the published versions (sandbox: see above;
 database `0.5.2`: no disruption budget for a PostgreSQL of one instance;
 Kubernetes `0.1.21` for new tenant clusters and `pc-sandbox`: the Gateway API schema carriers synced with
 server-side apply, on top of where Cilium's operator and MetalLB's controller may run of `0.1.20` and the load
