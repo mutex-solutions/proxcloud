@@ -3,10 +3,10 @@
 ## Decision and scope
 
 The selected build/test/release compiler target is **Go 1.27.5**. Parent-refreshed
-[official Go release metadata](https://go.dev/dl/?mode=json) dated **2026-12-11**
+[official Go release metadata](https://go.dev/dl/?mode=json) read on **2026-12-11**
 identifies **Go 1.27.5** as the latest stable release and **1.26.12** as the
-supported 1.26-line patch. This change intentionally selects the newer stable
-series rather than retaining 1.26.12. Support follows the
+supported 1.26-line patch (both released 2026-12-08 for GO-2026-7051 and
+GO-2026-7052). The project selects the newer stable series rather than 1.26.12. Support follows the
 [Go release policy](https://go.dev/doc/devel/release#policy); this selection does
 not authorize automatically moving to a later release candidate or compiler.
 

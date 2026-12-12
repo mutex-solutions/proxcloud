@@ -122,18 +122,18 @@ func TestPreviousBOMsMoveAsTheirPinsDiffer(t *testing.T) {
 // the platform's own cluster chart to 0.1.19 as class chart (from 0.1.16, and from 0.1.15 for 0.10.1-rc.1; no machine
 // is replaced, TestUpgradeRollsNoMachine), and workload/sandbox, the sandbox chart as class added, which no run
 // renders until the settings ask for sandboxes. Neither is a machines row. Every one from 0.12.0-rc.1 on has no
-// pc-platform row: each pins the cluster chart 0.1.19 for it already. They name the sandbox chart at 0.1.0 (0.12.0-rc.1
-// to 0.12.0), 0.2.1 (0.13.0-rc.1), 0.2.2 (0.13.0-rc.2 to 0.14.2) or 0.2.3 (0.14.3), which this build's BOM moves to 0.2.5 (the function
-// objects, the proxy's drain, its hold of a request while a function's only instance restarts, the read of the
-// prepull pods with placement shared, the runtime that kills a timed-out exec and a proxy and a runtime built with Go
-// 1.27.5; upgradeFrom 0.1.0, 0.2.1, 0.2.2, 0.2.3 and 0.2.4), so workload/sandbox is class chart from each of them, the row an installation's plan keeps only where
-// sandboxes are built (TestSandboxChartMovePlansByPlacement).
-// Every one of them but 0.14.1-rc.1, 0.14.1, 0.14.2 and 0.14.3, 0.14.0 included, also has the three rows of the platform
+// pc-platform row: each pins the cluster chart 0.1.19 for it already. From 0.12.0-rc.1 through 0.15.0-rc.1, the sandbox
+// chart moves from 0.1.0 (through 0.12.0), 0.2.1 (0.13.0-rc.1), 0.2.2 (0.13.0-rc.2 to 0.14.2), 0.2.3 (0.14.3) or
+// 0.2.4 (0.15.0-rc.1) to 0.2.5. The workload/sandbox row is class chart, kept only where sandboxes are built
+// (TestSandboxChartMovePlansByPlacement). The second candidate and the final already pin 0.2.5.
+// From 0.12.0-rc.1 through 0.14.0, the plan also has the three rows of the platform
 // chart, which this build's BOM moves from 0.1.3 to 0.1.4 (`delete` on MachineDeployments in the provider's
 // ClusterRole, the only difference of the chart): seed/capi, workload/capi-tenant and workload/platform, class chart.
 // From 0.12.0-rc.1 to 0.14.0 the plan is the release, the tenant chart, those three rows and the sandbox row.
 // 0.14.1-rc.1, 0.14.1, 0.14.2 and 0.14.3 have every other pin of this build's BOM, platform chart 0.1.4 among them: the
-// release, the tenant chart and the sandbox row.
+// release, the tenant chart and the sandbox row. 0.15.0-rc.1 has every other pin of this build's BOM, tenant chart 0.1.21
+// among them: the release and the sandbox row (0.2.4 to 0.2.5, the two images built with Go 1.27.5). Both 0.15.0-rc.2
+// and 0.15.0 have every pin of this build's BOM: the release alone.
 // Every BOM on Kubernetes 1.35.10 is refused by the pair gate on both cert-manager rows, because that
 // pair also moves k3s, Kubernetes and the node image. A newly kept BOM needs its line.
 func TestPreviousBOMsMoveCertManager(t *testing.T) {
@@ -154,6 +154,7 @@ func TestPreviousBOMsMoveCertManager(t *testing.T) {
 		"0.12.0-rc.1": candidate, "0.12.0-rc.2": candidate, "0.12.0-rc.3": candidate, "0.12.0": candidate,
 		"0.13.0-rc.1": candidate, "0.13.0-rc.2": candidate, "0.13.0": candidate, "0.14.0-rc.1": candidate,
 		"0.14.0": candidate, "0.14.1-rc.1": last, "0.14.1": last, "0.14.2": last, "0.14.3": last,
+		"0.15.0-rc.1": {"/release", "workload/sandbox"}, "0.15.0-rc.2": {"/release"}, "0.15.0": {"/release"},
 	}
 	gate := "not supported by this release: a third-party chart moves only in an upgrade that changes no k3s, Kubernetes " +
 		"version or node image, and this one also changes kubernetes.version, kubernetes.nodeImage, seed.k3s. First finish an " +
@@ -187,8 +188,8 @@ func TestPreviousBOMsMoveCertManager(t *testing.T) {
 			}
 			if had := b.Feature(FeatureSandbox); row == "workload/sandbox" && (c.To != "0.2.5" || c.Blocking != "" ||
 				(had == nil && (c.Class != ClassAdded || c.From != "" || !strings.Contains(c.Impact, "only when the settings ask for it"))) ||
-				(had != nil && (c.Class != ClassChart || c.From != had.Chart.Version || !slices.Contains([]string{"0.1.0", "0.2.1", "0.2.2", "0.2.3"}, c.From) || c.Stage != stageWorkloadPlatform))) {
-				t.Errorf("%s: %s is class %s, %s to %s (%q, %q), want added from a BOM without the chart and chart from 0.1.0, 0.2.1, 0.2.2 or 0.2.3, to 0.2.5, not refused", b.Release, row, c.Class, c.From, c.To, c.Blocking, c.Impact)
+				(had != nil && (c.Class != ClassChart || c.From != had.Chart.Version || !slices.Contains([]string{"0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4"}, c.From) || c.Stage != stageWorkloadPlatform))) {
+				t.Errorf("%s: %s is class %s, %s to %s (%q, %q), want added from a BOM without the chart and chart from 0.1.0, 0.2.1, 0.2.2, 0.2.3 or 0.2.4, to 0.2.5, not refused", b.Release, row, c.Class, c.From, c.To, c.Blocking, c.Impact)
 			}
 			if from := b.TenantCharts.Kubernetes.Version; c.Name == "tenantCharts.kubernetes" && (c.Class != ClassRecordOnly ||
 				!strings.Contains(c.From, "/proxmox-kamaji-cluster:"+from+"@") || !strings.Contains(c.To, "/proxmox-kamaji-cluster:0.1.21@")) {

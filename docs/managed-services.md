@@ -3199,6 +3199,56 @@ run on a lab when its release commit was prepared. Later builds keep it as a pre
 BOM with its pins has one row, the release, record only, with or without sandboxes built, and a platform on it is
 taken `spec.sandbox` in both placements and `spec.sandbox.functions` with placement `shared`.
 
+The BOM of the candidate `v0.15.0-rc.1` (`0.15.0-rc.1`) has the pins of `0.14.3` but two: the sandbox chart 0.2.4
+(`upgradeFrom` 0.1.0, 0.2.1, 0.2.2 and 0.2.3), whose `node-setup` copies a runtime that kills a command at its exec
+timeout, and `tenantCharts.kubernetes` 0.1.21. From 0.14.3 the plan has the release and the tenant chart, both record
+only (the run writes the chart on the Kubernetes provider: new clusters get it, an existing cluster keeps its own),
+and, where a run built sandboxes, `workload/sandbox` 0.2.3 to 0.2.4, class `chart`. The apply rolls `node-setup` one
+node at a time with the same script and containerd config, so containerd is not restarted and running sandboxes go on;
+a sandbox that already ran a command keeps its runtime's answer until it ends ([managed-sandbox.md
+§3.1](managed-sandbox.md#31-the-native-api)). From 0.14.2, 0.14.1 and 0.14.1-rc.1 the sandbox row starts at 0.2.2 and
+the apply also adds the Role `proxcloud-sandbox-prepull` with placement `shared`; from 0.12.0-rc.1 to 0.14.0 the plan
+also has the three rows of the platform chart 0.1.3 to 0.1.4. No plan has a machines row or a functions row. The
+phrase is `upgrade <name> to 0.15.0-rc.1`. No move to 0.15.0-rc.1 had run on a lab when the candidate's pull request
+was opened ([ci-release.md](ci-release.md#release-candidates)).
+
+The BOM of the candidate `v0.15.0-rc.2` (`0.15.0-rc.2`) has the pins of `0.15.0-rc.1` but the sandbox chart 0.2.5,
+whose `sandbox-proxy` and runtime are built with Go 1.27.5 and `x/net` 0.64.0 ([managed-sandbox.md
+§4.1](managed-sandbox.md#41-sandbox-proxy)). From 0.15.0-rc.1 the plan is the release, record only, and, where a run
+built sandboxes, `workload/sandbox` 0.2.4 to 0.2.5, class `chart`: `sandbox-proxy` is replaced one replica at a time
+with its drain and `node-setup` rolls one node at a time without a containerd restart. From every other previous BOM
+it is the plan described for 0.15.0-rc.1 above, with the release `0.15.0-rc.2` in its place and the sandbox row
+ending at 0.2.5, which also replaces `sandbox-proxy` from 0.2.3 and 0.2.2. The phrase is `upgrade <name> to 0.15.0-rc.2`. On a lab (2026-12-10, from 0.14.3 to 0.15.0-rc.1 with placement
+`shared`) the plan had exactly the three rows above and no machines row; the run replaced `node-setup` once on the one
+sandbox node, containerd was not restarted (same main process, no restart, same config), and only the `sandbox-init`
+binary on the node changed. The run also replaced `template-prepull`, which pulls the template images the portal
+renders into the chart's `prepull` values: the new portal names the rebuilt built-in images, so the pod pulled them,
+and the run waited for it for about 5 minutes. No sandbox ran during that move, so a running sandbox going on through
+it was not shown. No move to 0.15.0-rc.2 had run on a lab when its pull request was opened. Later builds keep
+`0.15.0-rc.1` as a previous BOM, and a
+platform on it is taken `spec.sandbox` in both placements and `spec.sandbox.functions` with placement `shared`.
+
+The BOM of the release `v0.15.0` (`0.15.0`) has the pins of `0.15.0-rc.2`, and the two files differ in the release
+line alone. From 0.15.0-rc.2 the plan has one row, the release, record only, with or without sandboxes built; from
+every other previous BOM it is the plan described for 0.15.0-rc.2 above, with the release `0.15.0` in its place. The
+phrase is `upgrade <name> to 0.15.0`. On a lab (2026-12-11, from 0.15.0-rc.1 to 0.15.0-rc.2 with placement `shared`)
+the plan had exactly the release and `workload/sandbox` 0.2.4 to 0.2.5 and no machines row; the run replaced
+`sandbox-proxy` one replica at a time with its drain (402 of 402 new connections answered, the ready replicas never
+below 2) and `node-setup` once on the one sandbox node, containerd was not restarted (same main process, no restart,
+same config), and `template-prepull` was not replaced. On one site (2026-12-11, from 0.14.3 to 0.15.0-rc.2 with
+placement `shared`) the plan had exactly its three rows; the first run failed at the workload-platform deadline while
+`template-prepull` pulled the rebuilt template images (87 minutes), and a second run succeeded in 5.2 s. On the lab a
+first sandbox build failed at the same deadline twice for the same reason, and a second apply succeeded in 51 s and
+12 s: where the run waits on template images that GitHub's registry serves slowly, run the apply again once
+`template-prepull` is ready. Later builds keep `0.15.0-rc.2` as a previous BOM, and a platform on it is taken
+`spec.sandbox` in both placements and `spec.sandbox.functions` with placement `shared`.
+
+On 2026-12-12 a lab on CI's images of `a781b1f7` moved from `0.15.0-rc.2` to `0.15.0` with sandboxes off. The plan
+had just the release row. The run took about 8 seconds without a retry and left all 46 platform pods in place.
+This was not an install of the published images of `v0.15.0`. The branch keeps `0.15.0` as a previous BOM. From it
+to `0.15.1-dev` the plan again changes only the release record, with or without sandboxes. The kept BOM accepts
+`spec.sandbox` in both placements and `spec.sandbox.functions` with placement `shared`.
+
 "Moves" means that the Application's target is the new chart version and ArgoCD has compared the
 cluster with it. ArgoCD starts a sync only for an Application that is out of sync, and a hook is
 not part of the comparison: a chart version that renders the same objects as the one before is
@@ -4064,7 +4114,7 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
 
 ## Not implemented yet
 
-- **No release before v0.8.0.** The BOM of v0.8.0 is `0.8.0`, that of v0.8.1 is `0.8.1`, that of v0.8.2 is `0.8.2`, that of v0.9.0 is `0.9.0`, that of v0.9.1 is `0.9.1`, that of v0.10.0 is `0.10.0`, that of v0.10.1 is `0.10.1`, that of v0.10.2 is `0.10.2`, that of v0.11.0 is `0.11.0`, that of v0.11.1 is `0.11.1`, that of v0.12.0 is `0.12.0`, that of v0.13.0 is `0.13.0`, that of v0.14.0 is `0.14.0`, that of v0.14.1 is `0.14.1`, that of v0.14.2 is `0.14.2`, that of v0.14.3 is `0.14.3` (`main` carries a `-dev` one between releases, now `0.16.0-dev`; the candidates `v0.9.0-rc.1` and `v0.9.0-rc.2` carry `0.9.0-rc.1` and `0.9.0-rc.2`, release BOMs for a lab, and the candidates `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2`, `v0.14.0-rc.1` and `v0.14.1-rc.1` carry `0.10.0-rc.1`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.2-rc.1`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.13.0-rc.1`, `0.13.0-rc.2`, `0.14.0-rc.1` and `0.14.1-rc.1`; v0.9.0 keeps both as previous BOMs, v0.9.1 keeps those and that of v0.9.0, v0.10.0 keeps that of v0.9.1 and that of the candidate `v0.10.0-rc.1` too, v0.10.1 keeps that of v0.10.0 and those of the candidates `v0.10.1-rc.1` and `v0.10.1-rc.2` as well, v0.10.2 keeps that of v0.10.1 and that of the candidate `v0.10.2-rc.1` too, v0.11.0 keeps that of v0.10.2 and those of the candidates `v0.11.0-rc.1` and `v0.11.0-rc.2` as well, v0.11.1 keeps that of v0.11.0 and those of the candidates `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4` and `v0.11.1-rc.5` too, v0.12.0 keeps that of v0.11.1 and those of the candidates `v0.12.0-rc.1`, `v0.12.0-rc.2` and `v0.12.0-rc.3` as well, v0.13.0 keeps that of v0.12.0 and those of the candidates `v0.13.0-rc.1` and `v0.13.0-rc.2` as well, v0.14.0 keeps that of v0.13.0 and that of the candidate `v0.14.0-rc.1` too, and v0.14.1, and `main` after the merge of `release/v0.14`, keep that of v0.14.0 and that of the candidate `v0.14.1-rc.1` as well, and `release/v0.14` after that tag, and `main` after its merge, keep that of v0.14.1 too, as does v0.14.2, and `release/v0.14` after the tag v0.14.2, and `main` after its merge, keep that of v0.14.2 as well, as does v0.14.3, and `release/v0.14` after the tag v0.14.3, and `main` after its merge, keep that of v0.14.3 as well). `--managed-services` needs v0.8.0 or later: no
+- **No release before v0.8.0.** The BOM of v0.8.0 is `0.8.0`, that of v0.8.1 is `0.8.1`, that of v0.8.2 is `0.8.2`, that of v0.9.0 is `0.9.0`, that of v0.9.1 is `0.9.1`, that of v0.10.0 is `0.10.0`, that of v0.10.1 is `0.10.1`, that of v0.10.2 is `0.10.2`, that of v0.11.0 is `0.11.0`, that of v0.11.1 is `0.11.1`, that of v0.12.0 is `0.12.0`, that of v0.13.0 is `0.13.0`, that of v0.14.0 is `0.14.0`, that of v0.14.1 is `0.14.1`, that of v0.14.2 is `0.14.2`, that of v0.14.3 is `0.14.3`, that of v0.15.0 is `0.15.0` (`main` carries a `-dev` one between releases, now `0.16.0-dev`; the candidates `v0.9.0-rc.1` and `v0.9.0-rc.2` carry `0.9.0-rc.1` and `0.9.0-rc.2`, release BOMs for a lab, and the candidates `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2`, `v0.14.0-rc.1`, `v0.14.1-rc.1`, `v0.15.0-rc.1` and `v0.15.0-rc.2` carry `0.10.0-rc.1`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.2-rc.1`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.13.0-rc.1`, `0.13.0-rc.2`, `0.14.0-rc.1`, `0.14.1-rc.1`, `0.15.0-rc.1` and `0.15.0-rc.2`; v0.9.0 keeps both as previous BOMs, v0.9.1 keeps those and that of v0.9.0, v0.10.0 keeps that of v0.9.1 and that of the candidate `v0.10.0-rc.1` too, v0.10.1 keeps that of v0.10.0 and those of the candidates `v0.10.1-rc.1` and `v0.10.1-rc.2` as well, v0.10.2 keeps that of v0.10.1 and that of the candidate `v0.10.2-rc.1` too, v0.11.0 keeps that of v0.10.2 and those of the candidates `v0.11.0-rc.1` and `v0.11.0-rc.2` as well, v0.11.1 keeps that of v0.11.0 and those of the candidates `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4` and `v0.11.1-rc.5` too, v0.12.0 keeps that of v0.11.1 and those of the candidates `v0.12.0-rc.1`, `v0.12.0-rc.2` and `v0.12.0-rc.3` as well, v0.13.0 keeps that of v0.12.0 and those of the candidates `v0.13.0-rc.1` and `v0.13.0-rc.2` as well, v0.14.0 keeps that of v0.13.0 and that of the candidate `v0.14.0-rc.1` too, and v0.14.1, and `main` after the merge of `release/v0.14`, keep that of v0.14.0 and that of the candidate `v0.14.1-rc.1` as well, and `release/v0.14` after that tag, and `main` after its merge, keep that of v0.14.1 too, as does v0.14.2, and `release/v0.14` after the tag v0.14.2, and `main` after its merge, keep that of v0.14.2 as well, as does v0.14.3, and `release/v0.14` after the tag v0.14.3, and `main` after its merge, keep that of v0.14.3 as well, and v0.15.0-rc.2 keeps that of the candidate `v0.15.0-rc.1`, and v0.15.0 keeps that of the candidate `v0.15.0-rc.2` too. After the v0.15.0 tag, `release/v0.15` keeps the BOM of v0.15.0 as well). `--managed-services` needs v0.8.0 or later: no
   earlier released image reads `PROXCLOUD_PLATFORM_ENABLED`, and the images of v0.8.0 exist once
   its tag's workflows have succeeded. For a test ahead of a release,
   `proxcloud-up.sh` takes a build of main as its version (`--version dev-<sha>`, `upgrade dev-<sha>`;
