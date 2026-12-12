@@ -78,25 +78,92 @@ test("turning the pair on asks for what the pair needs, and a complete form save
   })
 })
 
-test("each store takes 1 to 65536 GiB on its own, and only the failing side is called out", async ({ page }) => {
-  await mount(page, { stored: { enabled: true, tenantSizeGiB: 100, internalCapacityGiB: 50, gatewayIP: "192.0.2.40", tlsSecretRef: "s3-tls" } })
-  await expect(alerts(page)).toHaveCount(0)
-  await fill(page, "Size (GiB)", "65537")
-  await expect(alerts(page).filter({ hasText: "Tenant store size:" })).toBeVisible()
+test("new stores accept 1 to 65536 GiB independently", async ({ page }) => {
+  await mount(page, {}) // nothing is stored yet: both sizes are granted for the first time, so any of 1 to 65536 is allowed
+  await ui(page).getByRole("checkbox", { name: switchName }).check()
+  await fill(page, "Gateway address (IPv4)", "192.0.2.40")
+  await fill(page, "TLS Secret", "s3-tls")
+  // The empty internal capacity is asked for at once; the tenant store still holds its 100 GiB default.
+  await expect(alerts(page).filter({ hasText: "Internal store capacity:" })).toBeVisible()
+  await fill(page, "Capacity (GiB)", "65537")
   await expect(alerts(page)).toHaveCount(1)
-  await fill(page, "Size (GiB)", "65536")
-  await fill(page, "Capacity (GiB)", "0")
   await expect(alerts(page).filter({ hasText: "Internal store capacity:" })).toBeVisible()
   await fill(page, "Capacity (GiB)", "65536")
-  await expect(alerts(page)).toHaveCount(0)
-  await expect.poll(() => state(page)).toMatchObject({ spec: { enabled: true, tenantSizeGiB: 65536, internalCapacityGiB: 65536 } })
+  await fill(page, "Size (GiB)", "0")
+  await expect(alerts(page)).toHaveCount(1)
+  await expect(alerts(page).filter({ hasText: "Tenant store size:" })).toBeVisible()
   await fill(page, "Size (GiB)", "1")
   await fill(page, "Capacity (GiB)", "1")
   await expect(alerts(page)).toHaveCount(0)
+  await expect.poll(() => state(page)).toMatchObject({ spec: { enabled: true, tenantSizeGiB: 1, internalCapacityGiB: 1 } })
+  await fill(page, "Size (GiB)", "65536")
+  await fill(page, "Capacity (GiB)", "65536")
+  await expect(alerts(page)).toHaveCount(0)
+  await expect.poll(() => state(page)).toMatchObject({ spec: { enabled: true, tenantSizeGiB: 65536, internalCapacityGiB: 65536 } })
+})
+
+test("reactivating a pair preserves the minimum size of each store", async ({ page }) => {
+  const stored = { enabled: false, tenantSizeGiB: 100, internalCapacityGiB: 40, gatewayIP: "192.0.2.40", tlsSecretRef: "s3-tls", host: "s3.example.org" }
+  await mount(page, { stored })
+  await ui(page).getByRole("checkbox", { name: switchName }).check()
+  // Equal sizes are not a shrink: switching on again brings the stored pair back exactly as it was.
+  await expect(alerts(page)).toHaveCount(0)
+  await expect.poll(() => state(page)).toMatchObject({ spec: { enabled: true, tenantSizeGiB: 100, internalCapacityGiB: 40, host: "s3.example.org", pathStyle: true } })
+  const tenant = alerts(page).filter({ hasText: "Tenant store size:" })
+  const internal = alerts(page).filter({ hasText: "Internal store capacity:" })
+  await fill(page, "Size (GiB)", "99")
+  await expect(tenant).toHaveCount(1)
+  await expect(tenant).toContainText("shrinking")
+  await expect(internal).toHaveCount(0)
+  expect((await state(page))?.spec).toBeUndefined()
+  await fill(page, "Size (GiB)", "100")
+  await fill(page, "Capacity (GiB)", "39")
+  await expect(tenant).toHaveCount(0)
+  await expect(internal).toHaveCount(1)
+  await expect(internal).toContainText("shrinking")
+  expect((await state(page))?.spec).toBeUndefined()
+  await fill(page, "Capacity (GiB)", "40")
+  await expect(alerts(page)).toHaveCount(0)
+  await expect.poll(() => state(page)).toMatchObject({ spec: { enabled: true, tenantSizeGiB: 100, internalCapacityGiB: 40, host: "s3.example.org" } })
+  await fill(page, "Size (GiB)", "101")
+  await fill(page, "Capacity (GiB)", "41")
+  await expect(alerts(page)).toHaveCount(0)
+  await expect.poll(() => state(page)).toMatchObject({ spec: { enabled: true, tenantSizeGiB: 101, internalCapacityGiB: 41 } })
+})
+
+test("a stored pair that is on cannot be shrunk here either", async ({ page }) => {
+  await mount(page, { stored: { enabled: true, tenantSizeGiB: 100, internalCapacityGiB: 40, gatewayIP: "192.0.2.40", tlsSecretRef: "s3-tls" } })
+  await fill(page, "Size (GiB)", "1")
+  await expect(alerts(page).filter({ hasText: "Tenant store size:" })).toBeVisible()
+  expect((await state(page))?.spec).toBeUndefined()
+  await fill(page, "Capacity (GiB)", "1")
+  await expect(alerts(page)).toHaveCount(2)
+  await expect(alerts(page).filter({ hasText: "Internal store capacity:" })).toBeVisible()
+  await fill(page, "Size (GiB)", "100")
+  await fill(page, "Capacity (GiB)", "40")
+  await expect(alerts(page)).toHaveCount(0)
+  await expect.poll(() => state(page)).toMatchObject({ spec: { enabled: true, tenantSizeGiB: 100, internalCapacityGiB: 40 } })
+})
+
+test("the stores' own root Secret names are refused for the gateway's certificate", async ({ page }) => {
+  await mount(page, { stored: { enabled: true, tenantSizeGiB: 100, internalCapacityGiB: 50, gatewayIP: "192.0.2.40", tlsSecretRef: "s3-tls" } })
+  for (const name of ["objectstore-root", "objectstore-internal-root"]) {
+    await fill(page, "TLS Secret", name)
+    await expect(alerts(page).filter({ hasText: "reserved for the stores" })).toBeVisible()
+    expect((await state(page))?.spec).toBeUndefined()
+  }
+  await fill(page, "TLS Secret", "gateway-tls")
+  await expect(alerts(page)).toHaveCount(0)
+})
+
+test("only the std storage profile can be saved", async ({ page }) => {
+  await mount(page, { stored: { enabled: true, tenantSizeGiB: 100, internalCapacityGiB: 50, gatewayIP: "192.0.2.40", tlsSecretRef: "s3-tls" } })
   await fill(page, "Storage profile (both stores)", "fast")
   await expect(alerts(page).filter({ hasText: 'only "std" is supported' })).toBeVisible()
+  expect((await state(page)).spec).toBeUndefined()
   await fill(page, "Storage profile (both stores)", "std")
   await expect(alerts(page)).toHaveCount(0)
+  expect((await state(page)).spec?.storageProfile).toBe("std")
 })
 
 test("a pair that is stored on cannot be switched off here, by click or by anything else", async ({ page }) => {

@@ -32,6 +32,9 @@ export const NO_OFF_HOST_COPY = "Both stores are kept on this platform's own sto
 export const TENANT_STORE_NOTE = "The tenant store holds customers' buckets and objects. It is not a place for backups."
 export const INTERNAL_STORE_NOTE = "The internal store is for the platform's own backups. This form gives it no gateway address, DNS name or certificate."
 export const SWITCH_OFF_LOCKED = "The stores are already enabled and hold data. Switching them off is a separate, approved lifecycle step and cannot be done here."
+// The stores keep their root credentials in Secrets named after themselves (objectstore, objectstore-internal);
+// the gateway must present a certificate from a separate Secret, never from one of these.
+const RESERVED_TLS_SECRETS = new Set(["objectstore-root", "objectstore-internal-root"])
 
 export const emptyManagedS3Form = (): ManagedS3Form => ({
   enabled: false, tenantSizeGiB: DEFAULT_TENANT_GIB, internalCapacityGiB: "", storageProfile: SUPPORTED_PROFILE, gatewayIP: "", tlsSecret: "",
@@ -80,7 +83,8 @@ const siteOK = (site: string) => {
 const secretOK = (s: string) => s.length > 0 && s.length <= 253 && DNS1123.test(s)
 
 // Off is always valid, also for a site without a domain; only an enabled pair is checked. A pair stored as enabled
-// cannot be switched off here.
+// cannot be switched off here, and a pair with stored sizes cannot be shrunk, either store on its own — not even
+// when it is switched on again from a disabled block. While off, nothing here rewrites the stored settings.
 export function validateManagedS3(f: ManagedS3Form, site: string): S3Problem[] {
   const out: S3Problem[] = []
   const bad = (field: string, message: string) => out.push({ field, message })
@@ -90,11 +94,16 @@ export function validateManagedS3(f: ManagedS3Form, site: string): S3Problem[] {
   }
   if (!siteOK(site)) bad("s3-site", "Site domain: use at least two DNS labels, each up to 63 characters, with at most 250 characters in total, such as example.org.")
   else if (f.stored?.host && f.stored.host !== s3Host(site)) bad("s3-site", "The site domain no longer matches the stored S3 hostname. Check the gateway and certificate before changing it.")
-  if (Number.isNaN(gibNumber(f.tenantSizeGiB.trim()))) bad("s3-tenant-size", `Tenant store size: a whole number of GiB from ${MIN_GIB} to ${MAX_GIB}.`)
-  if (Number.isNaN(gibNumber(f.internalCapacityGiB.trim()))) bad("s3-internal-capacity", `Internal store capacity: a whole number of GiB from ${MIN_GIB} to ${MAX_GIB}. There is no default.`)
+  const tenant = gibNumber(f.tenantSizeGiB.trim())
+  const internal = gibNumber(f.internalCapacityGiB.trim())
+  if (Number.isNaN(tenant)) bad("s3-tenant-size", `Tenant store size: a whole number of GiB from ${MIN_GIB} to ${MAX_GIB}.`)
+  else if (f.stored?.tenantSizeGiB !== undefined && tenant < f.stored.tenantSizeGiB) bad("s3-tenant-size", `Tenant store size: shrinking below the stored ${f.stored.tenantSizeGiB} GiB is not supported.`)
+  if (Number.isNaN(internal)) bad("s3-internal-capacity", `Internal store capacity: a whole number of GiB from ${MIN_GIB} to ${MAX_GIB}. There is no default.`)
+  else if (f.stored?.internalCapacityGiB !== undefined && internal < f.stored.internalCapacityGiB) bad("s3-internal-capacity", `Internal store capacity: shrinking below the stored ${f.stored.internalCapacityGiB} GiB is not supported.`)
   if (f.storageProfile.trim() !== SUPPORTED_PROFILE) bad("s3-profile", `Storage profile: only "${SUPPORTED_PROFILE}" is supported.`)
   if (!gatewayIPv4(f.gatewayIP.trim())) bad("s3-gateway", "Gateway address: one IPv4 address such as 192.0.2.40, not 0.x, loopback or multicast.")
   if (!secretOK(f.tlsSecret.trim())) bad("s3-tls", "TLS Secret: the name of an existing Secret that holds the certificate for the s3 name. Paste no certificate or key here.")
+  else if (RESERVED_TLS_SECRETS.has(f.tlsSecret.trim())) bad("s3-tls", "TLS Secret: this name is reserved for the stores' own root credentials. Choose a separate Secret name.")
   return out
 }
 
