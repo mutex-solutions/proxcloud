@@ -2061,10 +2061,10 @@ the BOM `0.14.2` when its pull request was opened; anything on the published ima
 was prepared; anything of `v0.15.0-rc.1` and any move to the BOM `0.15.0-rc.1` when its pull request was opened;
 anything of `v0.15.0-rc.2` and any move to the BOM `0.15.0-rc.2` when its pull request was opened (the lab moved from
 `0.14.3` to `0.15.0-rc.1`, which has its pins but the sandbox chart 0.2.4), a running sandbox through the move of the
-sandbox chart to 0.2.4, and sandbox chart 0.2.5 on a cluster; anything on the published images of `v0.15.0`, and any
-move to the BOM `0.15.0` (the lab moved from `0.15.0-rc.1` to `0.15.0-rc.2` and the owner's site from `0.14.3` to
-`0.15.0-rc.2`, which has its pins), a running sandbox through `node-setup`'s roll, and held requests through a
-`sandbox-proxy` roll made by a BOM move.
+sandbox chart to 0.2.4, and sandbox chart 0.2.5 on a cluster at that time; anything on the published images of
+`v0.15.0`, a running sandbox through `node-setup`'s roll, and held requests through a `sandbox-proxy` roll made by a
+BOM move. When the `v0.15.0` pull request opened, the move to BOM `0.15.0` had not run either. A lab later verified
+that move from `0.15.0-rc.2` on CI's images of `a781b1f7`, with sandboxes off.
 
 ## Previous BOMs
 
