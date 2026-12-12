@@ -11,6 +11,14 @@ Open **System → Billing configuration**, go to the **Settings** tab, and enabl
 | `BALANCE` | The account balance. | The **Balance** fields (typically zero or negative amounts). |
 | `DUE_DATE` | Unpaid invoices. | The **Days** fields (days past the invoice due date). |
 
+## Override one profile
+
+Open **Client area → Billing profiles**, select a profile, then open **Suspend → Automatic suspension override**. With **Override the platform suspension configuration** on, this profile's policy replaces the platform policy even if the platform policy is off. Leave **Automatic suspension enabled** off to exempt the profile. **Clear override** restores the platform default instead.
+
+An enabled override requires a balance below zero (for example, `-0.01`) or at least one whole day overdue. Fill in every warning or remove the row. A warning can use zero; days must be whole and nonnegative. An override only applies when the net balance is negative, even for overdue bills. Payment can lift a suspension tied to an open suspension process when the profile recovers, including when credits cover the debt. If no policy applies or no process was open, use **Resume**.
+
+**Before upgrading**, check each profile's card. The first check can warn and suspend in the same pass. Older cards saved blanks as zero. A zero cut-off or incomplete policy is ignored, not replaced by the platform default. Correct, disable or clear it; check any zero warnings too. **Before downgrading**, correct or disable these overrides: older versions can enforce zero cut-offs with the platform policy on, and ignore profile overrides with it off.
+
 ## Warnings and the cut-off
 
 Two things are set in the same section:

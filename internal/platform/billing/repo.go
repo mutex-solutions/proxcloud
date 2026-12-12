@@ -567,6 +567,13 @@ func (r *Repo) FindByStatus(ctx context.Context, status string) ([]BillingProfil
 	return bps, err
 }
 
+// FindByStatusOverridingSuspension is FindByStatus narrowed to the profiles that carry their own suspension policy.
+func (r *Repo) FindByStatusOverridingSuspension(ctx context.Context, status string) ([]BillingProfile, error) {
+	bps, err := findTyped[BillingProfile](ctx, r.profiles, pgdoc.M{"status": status, "overwriteSuspension": true})
+	r.fillCurrency(ctx, bps)
+	return bps, err
+}
+
 // fillCurrency backfills an ACTIVE profile with no currency: an operator could activate a profile
 // before it had billing details (activation now sets it), and every bill read of such a profile
 // failed on the blank currency. It bills in the base currency, as saving its details would have
