@@ -32,7 +32,8 @@ const (
 
 // VMOSes are the OSes the contract accepts. cachyos and cachyos-desktop are a rolling release: their os-release has
 // no VERSION_ID (expectedOS).
-var VMOSes = []string{"ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13", "debian-13-desktop", "cachyos", "cachyos-desktop"}
+var VMOSes = []string{"ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13", "debian-13-desktop", "cachyos", "cachyos-desktop",
+	"ubuntu-2404-desktop", "ubuntu-2604-desktop"}
 
 var (
 	hex40RE       = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -46,7 +47,7 @@ var (
 	debianURLRE   = regexp.MustCompile(`^https://cloud\.debian\.org/[A-Za-z0-9._/-]+$`)
 	cachyosURLRE  = regexp.MustCompile(`^https://github\.com/CachyOS/Server-Edition/releases/download/[A-Za-z0-9._/-]+$`)
 	// TagRE is the published tag shape: <os>-os-<UTC>-<12hex> | <os>-k8s-<ver>-<UTC>-<12hex>.
-	TagRE = regexp.MustCompile(`^(ubuntu-2404|ubuntu-2604|debian-12|debian-13|debian-13-desktop|cachyos|cachyos-desktop)-(os|k8s-([1-9][0-9]{0,2}\.(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]{0,2})))-([0-9]{14})-([0-9a-f]{12})$`)
+	TagRE = regexp.MustCompile(`^(ubuntu-2404|ubuntu-2604|debian-12|debian-13|debian-13-desktop|cachyos|cachyos-desktop|ubuntu-2404-desktop|ubuntu-2604-desktop)-(os|k8s-([1-9][0-9]{0,2}\.(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]{0,2})))-([0-9]{14})-([0-9a-f]{12})$`)
 )
 
 var vmChecks = []string{"cleaned_copy_only", "no_backing_file", "qemu_img_check", "offline_sanitization", "zero_free_space", "no_build_credentials_or_lab_network"}
@@ -309,7 +310,7 @@ func requestValid(q map[string]any) error {
 		return errContract
 	}
 	if variant == "kubernetes" {
-		if !strings.HasPrefix(osName, "ubuntu-") || !match(k8sVersionRE, q["kubernetes_version"]) {
+		if !k8sOS(osName) || !match(k8sVersionRE, q["kubernetes_version"]) {
 			return errContract
 		}
 	} else if _, ok := q["kubernetes_version"]; ok {
@@ -412,6 +413,9 @@ func (t TagInfo) Line() string {
 
 // ParseTag parses a published tag; ok=false for anything not matching the contract (e.g. a
 // stray "latest", which is ignored).
+// k8sOS tells whether an OS has a Kubernetes line: the Ubuntu server releases, never a desktop.
+func k8sOS(os string) bool { return os == "ubuntu-2404" || os == "ubuntu-2604" }
+
 func ParseTag(tag string) (TagInfo, bool) {
 	m := TagRE.FindStringSubmatch(tag)
 	if m == nil {
@@ -422,7 +426,7 @@ func ParseTag(tag string) (TagInfo, bool) {
 	}
 	t := TagInfo{OS: m[1], Variant: "os", BuildVersion: m[4], SourcePrefix: m[5]}
 	if m[2] != "os" {
-		if !strings.HasPrefix(m[1], "ubuntu-") {
+		if !k8sOS(m[1]) {
 			return TagInfo{}, false
 		}
 		t.Variant, t.KubernetesVersion = "kubernetes", m[3]
