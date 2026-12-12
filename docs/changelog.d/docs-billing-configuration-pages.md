@@ -8,7 +8,9 @@
   them, and a deposit carries tax. Savings plans: below the commitment a no-upfront contract gives no discount and
   charges no minimum. Invoicing: the Invoice gateway and Mail gateway selections are stored and not used, every invoice
   is the built-in PDF, the seller block prints UEN and the GST number but not the VAT id, and "GST registered" decides
-  the title and the tax lines. Suspension: an automatic suspension is lifted by a payment that brings the account back
-  within its policy; a suspension an operator made is lifted with Resume. There is no terminate action, a suspended
-  profile is not billed for that time except a monthly price, and resellers are never suspended automatically. The two
-  developer docs no longer describe the gateway selections as used.
+  the title and the tax lines. The PDF shows percentages rather than tax names and uses current seller details on
+  download. A card charge can include tax even when the PDF shows the net amount. Suspension: a payment can lift a
+  suspension under the platform policy only while that policy is on. An operator suspension without an open warning
+  process requires Resume. There is no terminate action, a suspended profile is not billed for that time except a
+  monthly price, and resellers are never suspended automatically. The two developer docs no longer describe the
+  gateway selections as used.

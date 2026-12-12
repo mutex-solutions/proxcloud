@@ -18,13 +18,19 @@ The seller details printed on every invoice come from **System → Billing confi
 | GST registration no. | Printed only while **GST registered** is on. |
 | GST registered | On: an issued bill is titled **TAX INVOICE** and prints its tax lines and the total with tax. Off: it is titled **INVOICE**, prints no tax line, and its total is the net. |
 | Country / City / Address / Postal code | The seller address block. |
-| Base currency | The currency of all amounts (see [Currency](/docs/platform-admin/billing/currency)). |
+| Base currency | Used if the bill has no invoice currency (see [Currency](/docs/platform-admin/billing/currency)). |
 
-Fill these in before your first cycle closes — invoices that have already been issued are not regenerated.
+**GST registered** controls what the PDF shows, not what the card is charged. If a tax rate applies while this switch is off, the card charge can include tax even though the PDF shows only the net amount.
+
+Fill in the seller details before your first cycle closes. ProxCloud generates the PDF on each download using the current business details. Keep a copy of the original if you need a record of what the customer received.
 
 ## The Invoice gateway and Mail gateway selections
 
-**System → Billing configuration → Business details** has an **Invoice gateway** and a **Mail gateway** dropdown. Both selections are stored and not used: invoices are always the built-in PDF, and billing emails go out the same way as every other email.
+Under **System → Billing configuration → Business details**, ProxCloud saves the **Invoice gateway** and **Mail gateway** selections but does not use them to route invoices or email. It always generates invoices as PDFs and sends billing emails through the usual mail service.
+
+![Business details tab with Example invoice gateway and Example mail gateway selected](/docs-img/billing-configuration-invoice-gateway.png)
+
+*Local mock data. The example selections were not saved and do not indicate active integrations.*
 
 ## The billing cycle
 

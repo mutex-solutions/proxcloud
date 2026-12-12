@@ -686,9 +686,9 @@ downstream (collect, dunning) has anything to act on.
 - **`CollectReceiptPDF`** — a payment receipt for a collect transaction (the
   bill-history "Download" button). Filename `Receipt-<txnId>.pdf`.
 
-Every invoice and receipt is drawn locally: the `invoiceGatewayId` and `mailGatewayId` of the billing
-configuration are stored and read by no code (`billing/gateway.go` `ListInvoiceGateways` returns empty
-metadata, so the download falls to the local PDF).
+The console saves and displays `invoiceGatewayId` and `mailGatewayId` in the billing configuration, but
+neither selection routes invoices or billing email. ProxCloud generates invoices and receipts locally.
+`ListInvoiceGateways` in `billing/gateway.go` returns empty metadata, so the receipt download uses the local PDF.
 
 ---
 

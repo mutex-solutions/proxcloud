@@ -53,4 +53,10 @@ While a project is `DISABLED` its members can still read everything, stop VMs an
 
 ## Bringing an account back
 
-An automatic suspension is lifted by a payment that brings the account back within its policy: a balance above its first warning limit, or for `DUE_DATE` no invoice overdue as long as the first warning. A suspension you made is lifted with **Resume** on the profile's page under **Client area → Billing profiles**. Its projects are set back to `ENABLED` and their suspended VMs are resumed. The sandboxes the suspension deleted are not brought back. A project you disabled yourself stays disabled, and disabling one a suspension already holds keeps it down past the resume. There is no terminate action: the page offers **Activate**, **Suspend** and **Resume**, and a profile with a bill cannot be deleted.
+For a profile that follows the platform policy, payment can lift an automatic suspension only while **Automatic suspension** is on under **System → Billing configuration → Settings**. Turning it off does not resume the profile. To resume it manually, open the profile under **Client area → Billing profiles** and click **Resume**.
+
+For `BALANCE`, the payment must bring the balance above the first warning limit. For `DUE_DATE`, no unpaid invoice may be overdue by the first warning's day count or more. If there are no warnings, the **Suspend at** threshold applies instead.
+
+If you clicked **Suspend** with no automatic warning process open, payment alone does not lift the suspension. Use **Resume**. If a warning process was already open, a payment can still lift the suspension under the same conditions as an automatic one.
+
+Resuming the profile sets its projects back to `ENABLED` and resumes the VMs the suspension paused. Deleted sandboxes do not come back. A project you disabled yourself stays disabled, even if you disabled it during the suspension. There is no terminate action: the page offers **Activate**, **Suspend** and **Resume**, and a profile with a bill cannot be deleted.
