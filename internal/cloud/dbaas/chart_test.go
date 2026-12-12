@@ -273,6 +273,97 @@ func TestChartBackupAndRestore(t *testing.T) {
 	}
 }
 
+// The plugin reads separate argument lists for backup, base restore and WAL.
+// A valid ObjectStore alone does not prove that the restore command receives a flag.
+func TestChartBarmanPathStyle(t *testing.T) {
+	for _, engine := range []string{EnginePostgreSQL, EngineFerretDB} {
+		for _, pathStyle := range []bool{true, false} {
+			cfg := testConfig()
+			cfg.Backup = BackupConfig{Endpoint: "https://store.example", Bucket: "backups", PathStyle: pathStyle}
+			spec := chartSpec(engine, 1)
+			spec.RestoreFrom = &RestoreSource{SourceID: "pc-d-0abc1234"}
+			stores := map[string]map[string]any{}
+			for _, doc := range renderChart(t, BuildValues(cfg, spec)) {
+				if doc["kind"] == "ObjectStore" {
+					stores[digStr(doc, "metadata", "name")] = doc
+				}
+			}
+			for name, fields := range map[string][]string{
+				spec.ID + "-store":         {"data.additionalCommandArgs", "wal.archiveAdditionalCommandArgs", "wal.restoreAdditionalCommandArgs"},
+				spec.ID + "-restore-store": {"data.restoreAdditionalCommandArgs", "wal.restoreAdditionalCommandArgs"},
+			} {
+				store := stores[name]
+				if store == nil {
+					t.Fatalf("%s: missing %s", engine, name)
+				}
+				for _, field := range fields {
+					group, key, _ := strings.Cut(field, ".")
+					args := dig(store, "spec", "configuration", group, key)
+					if (pathStyle && asJSON(t, args) != `["--addressing-style=path"]`) || (!pathStyle && args != nil) {
+						t.Errorf("%s %s pathStyle=%t: %s = %v", engine, name, pathStyle, field, args)
+					}
+				}
+			}
+			if dig(stores[spec.ID+"-restore-store"], "spec", "configuration", "data", "additionalCommandArgs") != nil {
+				t.Errorf("%s: restore store has backup-only arguments", engine)
+			}
+		}
+	}
+}
+
+// Barman indexes backups by both the ObjectStore path and the source CNPG
+// cluster name. FerretDB's PostgreSQL backend has a different name from its ID.
+func TestChartBarmanRecoverySource(t *testing.T) {
+	for _, engine := range []string{EnginePostgreSQL, EngineFerretDB} {
+		t.Run(engine, func(t *testing.T) {
+			cfg := testConfig()
+			cfg.Backup = BackupConfig{Endpoint: "https://store.example", Bucket: "backups", Prefix: "db"}
+			render := func(spec DatabaseSpec) map[string]map[string]any {
+				t.Helper()
+				objects := map[string]map[string]any{}
+				for _, doc := range renderChart(t, BuildValues(cfg, spec)) {
+					switch doc["kind"] {
+					case "Cluster", "ScheduledBackup":
+						objects[doc["kind"].(string)] = doc
+					case "ObjectStore":
+						objects[digStr(doc, "metadata", "name")] = doc
+					}
+				}
+				return objects
+			}
+			src := chartSpec(engine, 1)
+			src.ID = "pc-d-0abc1234"
+			dst := chartSpec(engine, 1)
+			dst.ID = "pc-d-0abc5678"
+			dst.RestoreFrom = &RestoreSource{SourceID: src.ID}
+			backup, recovery := render(src), render(dst)
+			cluster := backup["Cluster"]
+			server := digStr(cluster, "metadata", "name")
+			if server == "" || digStr(backup["ScheduledBackup"], "spec", "cluster", "name") != server {
+				t.Fatalf("scheduled backup does not target the source cluster %q", server)
+			}
+			plugins, _ := dig(cluster, "spec", "plugins").([]any)
+			if len(plugins) != 1 || dig(plugins[0].(map[string]any), "parameters", "serverName") != nil {
+				t.Fatal("expected Barman to use the source cluster name by default")
+			}
+			origins, _ := dig(recovery["Cluster"], "spec", "externalClusters").([]any)
+			if len(origins) != 1 {
+				t.Fatalf("expected one restore origin, got %d", len(origins))
+			}
+			origin := origins[0].(map[string]any)
+			if got := digStr(origin, "plugin", "parameters", "serverName"); got != server {
+				t.Errorf("restore serverName = %q, source backs up as %q", got, server)
+			}
+			store := digStr(origin, "plugin", "parameters", "barmanObjectName")
+			path := digStr(backup[src.ID+"-store"], "spec", "configuration", "destinationPath")
+			if path != "s3://backups/db/"+src.ID || digStr(recovery[store], "spec", "configuration", "destinationPath") != path ||
+				digStr(recovery[dst.ID+"-store"], "spec", "configuration", "destinationPath") != "s3://backups/db/"+dst.ID {
+				t.Error("recovery must read the source folder and write to a separate destination")
+			}
+		})
+	}
+}
+
 // A CloudNativePG Cluster of one instance carries no disruption budget (chart 0.5.2): its budget allows no eviction,
 // so a drain of its node would wait without limit. With more instances the budget stays (the key is absent).
 func TestChartSingleInstanceHasNoPDB(t *testing.T) {
