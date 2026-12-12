@@ -64,10 +64,12 @@ func TestObjectStoreDeclarations(t *testing.T) {
 		})
 	}
 	for name, edit := range map[string]func(*BOM){
-		"missing internal": func(b *BOM) { b.Components = b.Components[:len(b.Components)-1] },
-		"missing tenant":   func(b *BOM) { b.Components = slices.Delete(b.Components, len(base.Components), len(base.Components)+1) },
-		"shared namespace": func(b *BOM) { comp(t, b, ClusterWorkload, "objectstore-internal").Namespace = "objectstore" },
-		"different pins":   func(b *BOM) { comp(t, b, ClusterWorkload, "objectstore").Chart.Digest = b.TenantCharts.Database.Digest },
+		"missing internal":          func(b *BOM) { b.Components = b.Components[:len(b.Components)-1] },
+		"missing tenant":            func(b *BOM) { b.Components = slices.Delete(b.Components, len(base.Components), len(base.Components)+1) },
+		"shared namespace":          func(b *BOM) { comp(t, b, ClusterWorkload, "objectstore-internal").Namespace = "objectstore" },
+		"tenant namespace in use":   func(b *BOM) { comp(t, b, ClusterWorkload, "objectstore").Namespace = "kamaji-system" },
+		"internal namespace in use": func(b *BOM) { comp(t, b, ClusterWorkload, "objectstore-internal").Namespace = "kamaji-system" },
+		"different pins":            func(b *BOM) { comp(t, b, ClusterWorkload, "objectstore").Chart.Digest = b.TenantCharts.Database.Digest },
 	} {
 		bad := withObjectStores(t, base)
 		edit(bad)

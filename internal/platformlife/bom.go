@@ -362,6 +362,13 @@ func (b *BOM) Validate() error {
 	if tenantStore != nil || internalStore != nil {
 		if tenantStore == nil || internalStore == nil || tenantStore.Namespace == internalStore.Namespace || tenantStore.Chart != internalStore.Chart {
 			bad("feature %q requires objectstore and objectstore-internal in distinct namespaces with the same chart pin", FeatureObjectStore)
+		} else {
+			for _, c := range b.Components {
+				if c.Cluster == ClusterWorkload && c.Stateful && c.Name != objectStoreTenant && c.Name != objectStoreInternal &&
+					(c.Namespace == tenantStore.Namespace || c.Namespace == internalStore.Namespace) {
+					bad("feature %q shares namespace %q with stateful component %q", FeatureObjectStore, c.Namespace, c.Name)
+				}
+			}
 		}
 	}
 	return errors.Join(errs...)
