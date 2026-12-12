@@ -1095,8 +1095,8 @@ No pull request after that tag set the branch back to `0.15.0-dev`: the release 
 (checked on 2026-12-11 on its head: `--release` prints `all pins match`, on the BOM and on the thirty-seven previous
 BOMs), and the release pull request of `v0.15.0` in the same way adds `deploy/platform/previous/0.15.0-rc.2.yaml` and
 sets the release to `0.15.0` (checked on 2026-12-11 on its head: `--release` prints `all pins match`, on the BOM and
-on the thirty-eight previous BOMs). The
-gate does not
+on the thirty-eight previous BOMs). After the `v0.15.0` tag, `release/v0.15` keeps the tag's BOM under
+`deploy/platform/previous/0.15.0.yaml` and moves to `0.15.1-dev` with no pin change. The gate does not
 compare the BOM's release with the tag
 (below): a commit whose BOM has no `-dev` passes this part for any tag.
 
@@ -2010,8 +2010,9 @@ the workload-platform deadline while `template-prepull` pulled the template imag
 `v0.14.3` to the published `v0.15.0-rc.2`: the portal (Keycloak away about 21 s, the API about 4 s), the realm and
 provider changes of the notes, and the platform plan from `0.14.3` with its three rows, whose first run failed at the
 same deadline (`template-prepull` ready after 87 minutes) and whose second run succeeded in 5.2 s. The owner then
-tested Google sign-in through the console's own page and his checks of the realm's sign-in flows and account page on
-his site, and reported that they work. The rounds found no defect of the product. The nightly run of `test.yml` on its
+signed in with Google through the console's own page on his site and reported that it worked. He accepted the lab's
+sign-in checks with a stand-in Google issuer, not a test of account linking with Google, and accepted **Linked accounts**
+as a known issue (#923). The rounds found no defect of the product. The nightly run of `test.yml` on its
 commit and its tag's runs succeeded on their first attempt.
 
 `v0.15.0` is the release these candidates prepared, cut from `release/v0.15`: its release commit takes the BOM of the
@@ -2025,9 +2026,11 @@ the join deleted, and nothing else of the product, and joins the change log frag
 from its newest tag (`git diff` against `proxmox-kamaji-cluster-v0.1.21`, `database-cluster-v0.5.2`,
 `proxcloud-platform-v0.1.4` and `proxcloud-sandbox-v0.2.5` prints nothing on the release commit), so the BOM needs no
 new chart version. The app chart, the installer's ProxCloud pin and `DEFAULT_VERSION` move to `0.15.0` / `v0.15.0`;
-the installer's k3s and Kubernetes pins stay at 1.35.10. Its tag goes on that commit, on `release/v0.15`, and takes
-`latest`: `v0.15.0` is the newest stable release, and `release/v0.14` ends with it. The pull request after its tag
-adds `deploy/platform/previous/0.15.0.yaml` and sets the branch to `0.15.1-dev`.
+the installer's k3s and Kubernetes pins stay at 1.35.10. The tag `v0.15.0` on `a781b1f7` on `release/v0.15` took
+Latest on 2026-12-12, ending `release/v0.14`. The nightly run (48923297555) and the tag's Docker (48932402056) and
+Helm (48932401973) runs succeeded on their first attempt. On that date the five image digests and the app chart
+digest matched the publisher logs, and the Release body began with the release notes at the tag. The pull request
+after the tag adds `deploy/platform/previous/0.15.0.yaml` and sets the branch to `0.15.1-dev`.
 
 Not verified on a lab: anything on the published images of `v0.9.0` or `v0.9.1`, the move
 of a platform from a candidate's BOM to that of `0.9.0`, and any move to that of `0.9.1`.
@@ -2112,7 +2115,7 @@ that no later build carries, so its platform is refused after an upgrade
 been removed yet; when one is, the platforms of that release are refused again,
 so it needs a release note.
 
-The previous BOMs are `0.8.0`, `0.8.1`, `0.8.2`, `0.9.0-rc.1`, `0.9.0-rc.2`, `0.9.0`, `0.9.1`, `0.10.0-rc.1`, `0.10.0`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.1`, `0.10.2-rc.1`, `0.10.2`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.0`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.11.1`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.12.0`, `0.13.0-rc.1`, `0.13.0-rc.2`, `0.13.0`, `0.14.0-rc.1`, `0.14.0`, `0.14.1-rc.1`, `0.14.1`, `0.14.2` and `0.14.3`. `0.8.0` was added by hand from its tag
+The previous BOMs are `0.8.0`, `0.8.1`, `0.8.2`, `0.9.0-rc.1`, `0.9.0-rc.2`, `0.9.0`, `0.9.1`, `0.10.0-rc.1`, `0.10.0`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.1`, `0.10.2-rc.1`, `0.10.2`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.0`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.11.1`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.12.0`, `0.13.0-rc.1`, `0.13.0-rc.2`, `0.13.0`, `0.14.0-rc.1`, `0.14.0`, `0.14.1-rc.1`, `0.14.1`, `0.14.2`, `0.14.3`, `0.15.0-rc.1`, `0.15.0-rc.2` and `0.15.0`. `0.8.0` was added by hand from its tag
 (sha256 `8eb874987d3bbaf55f309295ee241ec320c0cf9e0805b3bd1812ef908b6600c6`, the
 value a platform installed by v0.8.0 records). `0.8.1` is the first one the
 procedure above added (sha256
@@ -2594,6 +2597,13 @@ placements, as on `0.14.2` (`TestSandboxIsOffered`), and it, `0.14.2`, `0.14.1`,
 are the nine kept BOMs under which `spec.sandbox.functions` is taken (placement
 `shared`; `TestFunctionsNeedTheChartThisBuildPins`).
 
+The next three files are the BOMs of `v0.15.0-rc.1`, `v0.15.0-rc.2` and `v0.15.0`. The second candidate kept
+the first, the final kept the second, and the pull request after the final keeps `0.15.0` from `a781b1f7` on
+`release/v0.15` (sha256 `328cffdcdd2eeb76b277dacff80f01dad309f52b8a00a4cc474e7f43a13d06a1`). Its eight goldens
+equal the files at the tag. All three take `spec.sandbox` in both placements and `spec.sandbox.functions` with
+placement `shared`, bringing the number of kept BOMs that take functions to twelve. On 2026-12-12 the pre-tag
+`bom_verify.py --release` checks passed for the release BOM and the 38 then under `previous/`.
+
 Not verified: an apply on a platform that `v0.8.1` or `v0.8.2`
 installed, an install by `v0.8.1` or `v0.8.2`, and an apply on a platform that
 is on the BOM `0.9.0-rc.1`, `0.9.0-rc.2`, `0.9.0`, `0.9.1`, `0.10.0-rc.1`, `0.10.0`, `0.10.1-rc.2`, `0.10.1`, `0.10.2-rc.1`, `0.10.2`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.0`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.11.1`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.12.0`, `0.13.0-rc.1`, `0.13.0-rc.2`, `0.13.0`, `0.14.0-rc.1`, `0.14.0`, `0.14.1-rc.1`, `0.14.1`, `0.14.2` or `0.14.3`, installed by that build or moved to it, and a whole move to `0.10.1-rc.1` (its drill on one lab, 2026-11-20, did part "seed" and stopped in part "platform").
@@ -2738,6 +2748,11 @@ What a release must do when it changes a pin, before its tag:
 5. Read the plan the release gives a platform of each earlier release: on a
    build of the release commit, `GET …/plan` of such an installation, or
    `PlanFor` in a test.
+
+On `release/v0.15` after the `v0.15.0` tag, the `0.15.1-dev` BOM has 39 pairs. From `0.15.0` only the release
+record changes. The other 38 plans are the ones below, with `0.15.1-dev` in place of `0.15.0`. The lab move from
+`0.15.0-rc.2` to `0.15.0` on 2026-12-12 changed just that record, with sandboxes off. This was on CI's images of
+`a781b1f7`, not the published images.
 
 The pairs of the BOM of the release `v0.15.0`, on `release/v0.15` (the thirty-seven below and 0.15.0-rc.2 to it). It
 has the pins of its second candidate, so the pair from 0.15.0-rc.2 differs in the release line alone: `Classify` gives
