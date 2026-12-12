@@ -1174,10 +1174,23 @@ min).
 `StartAtSuspensionLimit` picks the notification "entry" limit (BALANCE → max
 balance threshold; DUE_DATE → min days), falling back to `suspendedAt`.
 
-A profile's own policy replaces the global one for that profile, whether the global one is enabled or not. With the global
-one off, the pass loads only the `ACTIVE` profiles with `overwriteSuspension`, and the resume below reviews only a profile
-with a policy of its own: clearing the override of a profile its own policy suspended leaves the profile suspended, and an
-operator lifts it with **Resume**.
+A profile's own policy replaces the global one whether the global one is enabled or not. With the global policy off,
+only `ACTIVE` profiles with `overwriteSuspension` are loaded for evaluation. A profile override requires a negative net
+balance (including for `DUE_DATE` when credits cover a late bill). An explicit `enabled: false` exempts the profile;
+clearing the override instead restores the platform default.
+
+`PUT /api/v1/admin/billing-profile/automatic-suspension/{id}` rejects an enabled override with an absent, invalid or
+ambiguous cut-off or incomplete warning row (400, no write). Use `suspendedAt.balance` below zero for `BALANCE` or
+`suspendedAt.days` of at least one whole day for `DUE_DATE`. Warnings require a balance or nonnegative whole days
+respectively; zero is valid for a warning. Older cards also sent zero for empty fields. A stored zero cut-off, even
+one entered deliberately, cannot be distinguished from an empty field. The job logs and skips the entire invalid
+override, including warnings and payment review, without falling back to the global policy or changing the stored
+record. Correct it, disable it or clear it on the profile's **Suspend** tab. Check existing zero warnings too.
+
+**Upgrade and rollback.** Review each override before upgrading: the first pass can warn and suspend in the same run.
+No migration rewrites these settings. Before rolling back, correct or disable invalid overrides, especially zero
+cut-offs: an older build can enforce them when the global policy is on and ignores overrides when it is off.
+Disabling or clearing an override does not itself resume a profile. If no policy applies, use **Resume**.
 
 **Per profile** (`executeBillingProfile`), for an `ACTIVE`, non-reseller profile
 that has crossed its start limit:
@@ -1186,14 +1199,14 @@ that has crossed its start limit:
    **`suspension`**) with a notification slot per configured limit.
 2. Mark + send each not-yet-sent notification whose limit is crossed
    (`MarkNotificationsToSend`) — a "before suspension" dunning email + audit.
-3. If the **`suspendedAt`** limit is also crossed, **suspend**: best-effort live
-   cloud suspend (PVE `suspend` on each project VM + disable the project) first, then
-   process → `SUSPENDED`, profile → `SUSPENDED`, a suspend email + audit.
+3. If the **`suspendedAt`** limit is also crossed, **suspend**: process → `SUSPENDED`,
+   profile → `SUSPENDED`, then best-effort cloud suspend, a suspend email and audit.
 
 **Resume** — `ReviewBillingProfile` (called on every balance-clearing event: a
 paid bill, a successful deposit/collect) re-evaluates a profile with an
 open/suspended process; when it is no longer eligible it flips the profile back to
-`ACTIVE` (best-effort cloud resume) and marks the process `RESOLVED`.
+`ACTIVE` (best-effort cloud resume) and marks the process `RESOLVED`. This can include a suspension made by an operator
+while a warning process was open (`SuspendProcessIfExists`). Without an open process an operator must use **Resume**.
 
 A suspend, resume or activation applies to the projects the profile pays for: attached to it directly, or in an organization
 that references it with no profile of their own. The project's status moves first, on a fresh read, with a retry when another
@@ -1247,8 +1260,8 @@ resumed or woken while the project or the profile is held (`sandboxBillingGate`)
 resume: the saved lifecycle is held everywhere today (`SavedLifecycleAvailable`, `internal/cloud/sandbox/runtime_saved.go`), so
 the resume of a paused sandbox is refused with or without a suspension. Functions are kept, and the reaper
 (`ReapFunctions`) takes them to zero instances while the project cannot be billed.
-To stop a profile at zero, give it a `BALANCE` policy with a `suspendedAt` balance of 0 (eligible at `balance ≤ 0`), in the
-operator console's billing configuration or on the profile itself with `overwriteSuspension`.
+A **platform** `BALANCE` policy can still have a `suspendedAt` balance of 0 (eligible at `balance ≤ 0`). This applies
+only to profiles that inherit it; per-profile overrides cannot use a zero cut-off.
 The comparison includes the limit. At 0 an `ACTIVE` profile with no credit and no bill is suspended at the first pass, and a
 suspended profile that pays every bill lands on exactly 0 and stays suspended: it resumes only with a balance above the limit
 (above the highest warning limit where the policy has warnings, `StartAtSuspensionLimit`). A `suspendedAt` just below zero

@@ -86,13 +86,26 @@ func (j *SuspensionJob) auditEvent(action, procID string, profile *BillingProfil
 	j.audit.LogAsync(ev)
 }
 
-// suspensionConfigFor resolves the suspension config for a profile: the
-// profile's own config when it overwrites, else the global one.
-func suspensionConfigFor(global *pricing.BillingAutomaticSuspensionConfig, profile *BillingProfile) *pricing.BillingAutomaticSuspensionConfig {
-	if profile.SuspensionConfiguration != nil && profile.OverwriteSuspension {
-		return profile.SuspensionConfiguration
+// An override, including an explicit exemption, replaces the platform rule.
+// A malformed override authorizes neither suspension nor automatic resume. Never
+// silently substitute a possibly stricter platform policy for it.
+func (j *SuspensionJob) suspensionConfigFor(global *pricing.BillingAutomaticSuspensionConfig, profile *BillingProfile) *pricing.BillingAutomaticSuspensionConfig {
+	if !profile.OverwriteSuspension {
+		return global
 	}
-	return global
+	cfg, err := ParseSuspensionOverride(profile.SuspensionConfiguration)
+	if err != nil {
+		j.log.Warn("invalid suspension override; correct or clear it on the billing profile", "id", profile.ID, "err", err)
+		return nil
+	}
+	return cfg
+}
+
+// A SENT invoice can remain overdue even when credits cover it. Do not start or
+// prolong a profile override's suspension without net debt. Global rules, which
+// can deliberately stop a profile at zero, retain their existing behaviour.
+func suspensionEligible(profile *BillingProfile, cfg *pricing.BillingAutomaticSuspensionConfig, limit pricing.SuspensionLimit, balance decimal.Decimal, dueAts []time.Time, now time.Time) bool {
+	return (!profile.OverwriteSuspension || balance.IsNegative()) && pricing.IsEligibleForSuspension(cfg, limit, balance, dueAts, now)
 }
 
 // ExecuteDunning is the autoSuspensionJob fan-out: it evaluates every ACTIVE profile for suspension, only those
@@ -203,7 +216,7 @@ func resumeClouds(ctx context.Context, clouds CloudSuspender, id string, log *sl
 
 // executeBillingProfile runs the suspension evaluation for one profile.
 func (j *SuspensionJob) executeBillingProfile(ctx context.Context, global *pricing.BillingAutomaticSuspensionConfig, profile *BillingProfile, baseCurrency string, now time.Time) (bool, error) {
-	cfg := suspensionConfigFor(global, profile)
+	cfg := j.suspensionConfigFor(global, profile)
 	if cfg == nil || !cfg.Enabled {
 		return false, nil
 	}
@@ -219,7 +232,7 @@ func (j *SuspensionJob) executeBillingProfile(ctx context.Context, global *prici
 	if err != nil {
 		return false, err
 	}
-	if profile.Status != StatusActive || !pricing.IsEligibleForSuspension(cfg, *limit, balance, dueAts, now) {
+	if profile.Status != StatusActive || !suspensionEligible(profile, cfg, *limit, balance, dueAts, now) {
 		return false, nil
 	}
 	// A process already SUSPENDED on this ACTIVE profile is a suspend whose profile save failed: it carries on from here.
@@ -255,7 +268,7 @@ func (j *SuspensionJob) executeBillingProfile(ctx context.Context, global *prici
 			"notificationsSent": n, "suspensionType": cfg.Type,
 		})
 	}
-	if cfg.SuspendedAt != nil && pricing.IsEligibleForSuspension(cfg, *cfg.SuspendedAt, balance, dueAts, now) {
+	if cfg.SuspendedAt != nil && suspensionEligible(profile, cfg, *cfg.SuspendedAt, balance, dueAts, now) {
 		if err := j.suspend(ctx, proc, profile, balance, baseCurrency); err != nil {
 			return false, err
 		}
@@ -273,8 +286,8 @@ func (j *SuspensionJob) ReviewBillingProfile(ctx context.Context, profile *Billi
 	if err != nil {
 		return err
 	}
-	cfg := suspensionConfigFor(global, profile)
-	if cfg == global && (global == nil || !global.Enabled) { // the platform policy is off and the profile has none of its own
+	cfg := j.suspensionConfigFor(global, profile)
+	if cfg == nil || !cfg.Enabled {
 		return nil
 	}
 	limit := cfg.StartAtSuspensionLimit()
@@ -293,7 +306,7 @@ func (j *SuspensionJob) ReviewBillingProfile(ctx context.Context, profile *Billi
 	if err != nil {
 		return err
 	}
-	if pricing.IsEligibleForSuspension(cfg, *limit, balance, dueAts, now) {
+	if suspensionEligible(profile, cfg, *limit, balance, dueAts, now) {
 		return nil // still eligible — leave suspended
 	}
 	proc, err := j.repo.FindFirstSuspensionByStatusIn(ctx, profile.ID, SuspensionInProgress, SuspensionSuspended)

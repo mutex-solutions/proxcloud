@@ -940,7 +940,7 @@ function SuspendTab({
       {rawLoading ? (
         <Skeleton className="h-64" />
       ) : (
-        <AutoSuspensionOverrideCard key={raw ? "raw" : "summary"} bpId={bpId} raw={raw} />
+        <AutoSuspensionOverrideCard key={`${bpId}-${raw ? "raw" : "summary"}`} bpId={bpId} raw={raw} />
       )}
 
       <section>
@@ -997,8 +997,8 @@ function SuspendTab({
 //     suspensionConfiguration: null | {                       // BillingAutomaticSuspensionConfig
 //       enabled: bool,
 //       type: "BALANCE" | "DUE_DATE",
-//       suspendedAt: { balance?: number, days: int },         // SuspensionLimit (balance for BALANCE, days for DUE_DATE)
-//       notifications: [ { balance?: number, days: int } ],   // warning thresholds before suspension
+//       suspendedAt?: { balance: number } | { days: int },    // required when enabled
+//       notifications?: [ { balance: number } | { days: int } ],
 //     } }
 // overwriteSuspension=false + suspensionConfiguration=null ⇒ clear the override (inherit the platform default).
 
@@ -1025,14 +1025,33 @@ function AutoSuspensionOverrideCard({ bpId, raw }: { bpId: string; raw: Doc | nu
 
   const isBalance = type === "BALANCE"
 
-  const buildConfig = () => ({
-    enabled,
-    type,
-    suspendedAt: isBalance ? { balance: Number(balance) || 0 } : { days: parseInt(days, 10) || 0 },
-    notifications: notifs.map((n) =>
-      isBalance ? { balance: Number(n.balance) || 0 } : { days: parseInt(n.days, 10) || 0 },
-    ),
-  })
+  // Older cards saved blanks as zero. A zero cut-off must be corrected, but a zero warning is valid.
+  const readLimit = (row: NotifRow, cutoff: boolean) => {
+    const value = (isBalance ? row.balance : row.days).trim()
+    if (!value) return null
+    const n = Number(value)
+    if (isBalance) return Number.isFinite(n) && (!cutoff || n < 0) ? { balance: n } : null
+    return Number.isSafeInteger(n) && n >= (cutoff ? 1 : 0) ? { days: n } : null
+  }
+  const suspendedAt = readLimit({ balance, days }, true)
+  const notifications = notifs.map((row) => readLimit(row, false))
+  const invalidWarning = notifications.indexOf(null)
+  const problem = !override || !enabled
+    ? null
+    : !suspendedAt
+      ? isBalance ? "Enter a suspend balance below zero." : "Enter a positive whole number of days overdue."
+      : invalidWarning >= 0
+        ? `Warning threshold ${invalidWarning + 1}: enter ${isBalance ? "a balance" : "a whole number of days, zero or more"} or remove the row.`
+        : null
+  const submit = () => {
+    if (problem) return
+    const config = {
+      enabled, type,
+      ...(suspendedAt && { suspendedAt }),
+      notifications: notifications.filter((row) => row !== null),
+    }
+    save.mutate({ overwriteSuspension: override, suspensionConfiguration: override ? config : null })
+  }
 
   const save = useMutation({
     mutationFn: (body: { overwriteSuspension: boolean; suspensionConfiguration: Doc | null }) =>
@@ -1063,7 +1082,8 @@ function AutoSuspensionOverrideCard({ bpId, raw }: { bpId: string; raw: Doc | nu
             <PauseCircle className="size-4" /> Automatic suspension override
           </h3>
           <p className="mt-1 text-sm text-muted-foreground">
-            Overrides the platform suspension configuration for <strong>this billing profile only</strong>.
+            Replaces the platform policy for <strong>this billing profile only</strong>, even when the platform policy is off.
+            An enabled override can suspend a profile in debt on the next check, without a waiting period.
           </p>
         </div>
 
@@ -1099,6 +1119,7 @@ function AutoSuspensionOverrideCard({ bpId, raw }: { bpId: string; raw: Doc | nu
               <Input
                 id="susp-threshold"
                 type="number"
+                aria-invalid={override && enabled && !suspendedAt}
                 step="0.01"
                 placeholder="-100.00"
                 value={balance}
@@ -1109,7 +1130,8 @@ function AutoSuspensionOverrideCard({ bpId, raw }: { bpId: string; raw: Doc | nu
               <Input
                 id="susp-threshold"
                 type="number"
-                min="0"
+                aria-invalid={override && enabled && !suspendedAt}
+                min="1"
                 step="1"
                 placeholder="7"
                 value={days}
@@ -1141,6 +1163,7 @@ function AutoSuspensionOverrideCard({ bpId, raw }: { bpId: string; raw: Doc | nu
                       className="max-w-xs"
                       placeholder={isBalance ? "Balance, e.g. -50.00" : "Days overdue, e.g. 3"}
                       aria-label={`Warning threshold ${i + 1}`}
+                      aria-invalid={override && enabled && notifications[i] === null}
                       value={isBalance ? n.balance : n.days}
                       disabled={!override}
                       onChange={(e) => setNotif(i, isBalance ? "balance" : "days", e.target.value)}
@@ -1162,6 +1185,12 @@ function AutoSuspensionOverrideCard({ bpId, raw }: { bpId: string; raw: Doc | nu
           </div>
         </fieldset>
 
+        {problem && <p role="alert" className="text-sm text-destructive-text">{problem}</p>}
+        {override && !enabled && (
+          <p className="text-sm text-muted-foreground">
+            Saving this override exempts the profile from automatic suspension. Incomplete thresholds will not be saved.
+          </p>
+        )}
         <div className="flex justify-end gap-2">
           <Button
             variant="outline"
@@ -1170,16 +1199,7 @@ function AutoSuspensionOverrideCard({ bpId, raw }: { bpId: string; raw: Doc | nu
           >
             Clear override (use platform default)
           </Button>
-          <Button
-            disabled={save.isPending}
-            onClick={() =>
-              save.mutate(
-                override
-                  ? { overwriteSuspension: true, suspensionConfiguration: buildConfig() }
-                  : { overwriteSuspension: false, suspensionConfiguration: null },
-              )
-            }
-          >
+          <Button disabled={save.isPending || !!problem} onClick={submit}>
             Save override
           </Button>
         </div>

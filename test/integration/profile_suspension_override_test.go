@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"sort"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // The console's per-profile card "Overrides the platform suspension configuration for this billing profile only": with the
@@ -135,9 +137,7 @@ func TestProfileSuspensionOverridePaymentLeavesAnOperatorSuspensionWithNoWarning
 	}
 }
 
-// The override card saves an empty threshold field as 0. The comparison includes the limit, so with the platform policy off
-// a balance threshold of 0 suspends a profile that owes nothing, and an overdue-days threshold of 0 suspends at the first
-// overdue bill. This pins the product as it behaves.
+// Older cards wrote zero even for a blank cut-off. Do not start dunning or suspend on those rows.
 func TestProfileSuspensionOverrideBlankCardFields(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -166,10 +166,166 @@ func TestProfileSuspensionOverrideBlankCardFields(t *testing.T) {
 			if _, err := billing.NewSuspensionJob(repo, nil).ExecuteDunning(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if p, _ := repo.FindByID(ctx, profileID); p.Status != billing.StatusSuspended {
-				t.Fatalf("status = %s, want SUSPENDED (a threshold of 0 is reached)", p.Status)
+			if p, err := repo.FindByID(ctx, profileID); err != nil || p == nil || p.Status != billing.StatusActive {
+				t.Fatalf("profile = %+v, %v; want ACTIVE", p, err)
+			}
+			if exists, err := repo.ExistsSuspensionByStatusIn(ctx, profileID, billing.SuspensionInProgress, billing.SuspensionSuspended); err != nil || exists {
+				t.Fatalf("unexpected suspension process: %v, %v", exists, err)
 			}
 		})
+	}
+}
+
+func TestProfileSuspensionOverrideInvalidStoredRowsAreIsolated(t *testing.T) {
+	ctx := context.Background()
+	db := freshPG(t)
+	// A global zero remains intentional for a profile that has no override. An invalid
+	// override must not silently inherit it, nor block the other profiles in this pass.
+	mustInsert(t, db, "billingConfiguration", pgdoc.M{"baseCurrency": "USD", "suspensionConfiguration": pgdoc.M{
+		"enabled": true, "type": "BALANCE", "suspendedAt": pgdoc.M{"balance": 0}}})
+	mustInsert(t, db, "billingProfile", pgdoc.M{"_id": "global", "currency": "USD", "status": billing.StatusActive})
+	invalid := map[string]any{
+		"absent":       nil,
+		"blank":        pgdoc.M{"enabled": true, "type": "BALANCE", "suspendedAt": pgdoc.M{"balance": ""}},
+		"zero":         pgdoc.M{"enabled": true, "type": "BALANCE", "suspendedAt": pgdoc.M{"balance": 0}},
+		"positive":     pgdoc.M{"enabled": true, "type": "BALANCE", "suspendedAt": pgdoc.M{"balance": 10}},
+		"days":         pgdoc.M{"enabled": true, "type": "DUE_DATE", "suspendedAt": pgdoc.M{"days": 0}},
+		"fraction":     pgdoc.M{"enabled": true, "type": "DUE_DATE", "suspendedAt": pgdoc.M{"days": 1.5}},
+		"missing":      pgdoc.M{"enabled": true, "type": "DUE_DATE", "suspendedAt": pgdoc.M{}},
+		"warning":      pgdoc.M{"enabled": true, "type": "BALANCE", "suspendedAt": pgdoc.M{"balance": -1}, "notifications": []any{pgdoc.M{}}},
+		"warning-days": pgdoc.M{"enabled": true, "type": "DUE_DATE", "suspendedAt": pgdoc.M{"days": 1}, "notifications": []any{pgdoc.M{"days": nil}}},
+	}
+	for id, cfg := range invalid {
+		mustInsert(t, db, "billingProfile", pgdoc.M{"_id": id, "currency": "USD", "status": billing.StatusActive, "overwriteSuspension": true, "suspensionConfiguration": cfg})
+		mustInsert(t, db, "bill", pgdoc.M{"billingProfileId": id, "status": "SENT", "invoiceCurrency": "USD", "dueAt": time.Now().UTC().Add(-72 * time.Hour),
+			"items": []any{pgdoc.M{"resourceType": "instance", "currency": "USD", "netAmount": decimalOf(t, "100")}}})
+	}
+	repo := billing.NewRepo(db)
+	if n, err := billing.NewSuspensionJob(repo, nil).ExecuteDunning(ctx); err != nil || n != 1 {
+		t.Fatalf("suspended %d, %v; want global alone", n, err)
+	}
+	if p, err := repo.FindByID(ctx, "global"); err != nil || p == nil || p.Status != billing.StatusSuspended {
+		t.Fatalf("global policy changed: %+v, %v", p, err)
+	}
+	for id := range invalid {
+		if p, err := repo.FindByID(ctx, id); err != nil || p == nil || p.Status != billing.StatusActive {
+			t.Errorf("%s should be active: %+v, %v", id, p, err)
+		}
+		if exists, err := repo.ExistsSuspensionByStatusIn(ctx, id, billing.SuspensionInProgress, billing.SuspensionSuspended); err != nil || exists {
+			t.Errorf("%s started dunning: %v, %v", id, exists, err)
+		}
+	}
+}
+
+func TestProfileSuspensionOverrideInvalidOrDisabledDoesNotResume(t *testing.T) {
+	ctx := context.Background()
+	db := freshPG(t)
+	mustInsert(t, db, "billingConfiguration", pgdoc.M{"baseCurrency": "USD", "suspensionConfiguration": pgdoc.M{
+		"enabled": true, "type": "BALANCE", "suspendedAt": pgdoc.M{"balance": -10}}})
+	repo := billing.NewRepo(db)
+	job := billing.NewSuspensionJob(repo, nil)
+	for _, cfg := range []any{
+		nil,
+		pgdoc.M{"enabled": true, "type": "BALANCE", "suspendedAt": pgdoc.M{"balance": 0}},
+		pgdoc.M{"enabled": true, "type": "DUE_DATE", "suspendedAt": pgdoc.M{}},
+		pgdoc.M{"enabled": false, "type": "BALANCE", "suspendedAt": pgdoc.M{"balance": -10}},
+	} {
+		id := mustInsertID(t, db, "billingProfile", pgdoc.M{"currency": "USD", "status": billing.StatusSuspended,
+			"overwriteSuspension": true, "suspensionConfiguration": cfg})
+		mustInsert(t, db, "accountCredit", pgdoc.M{"billingProfileId": id, "amount": decimalOf(t, "100")})
+		if err := repo.SaveSuspensionProcess(ctx, &billing.SuspensionProcess{BillingProfileID: id, Status: billing.SuspensionSuspended}); err != nil {
+			t.Fatal(err)
+		}
+		p, err := repo.FindByID(ctx, id)
+		if err != nil || p == nil {
+			t.Fatalf("load: %v", err)
+		}
+		if err := job.ReviewBillingProfile(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+		if p, err := repo.FindByID(ctx, id); err != nil || p == nil || p.Status != billing.StatusSuspended {
+			t.Fatalf("policy %v should not resume: %+v, %v", cfg, p, err)
+		}
+		if open, err := repo.ExistsSuspensionByStatusIn(ctx, id, billing.SuspensionSuspended); err != nil || !open {
+			t.Fatalf("process unexpectedly resolved: %v", err)
+		}
+	}
+}
+
+func TestProfileSuspensionOverridePaymentCoversOverdueBill(t *testing.T) {
+	ctx := context.Background()
+	db := freshPG(t)
+	mustInsert(t, db, "billingConfiguration", pgdoc.M{"baseCurrency": "USD"})
+	id := mustInsertID(t, db, "billingProfile", pgdoc.M{"currency": "USD", "status": billing.StatusActive, "overwriteSuspension": true,
+		"suspensionConfiguration": pgdoc.M{"enabled": true, "type": "DUE_DATE", "suspendedAt": pgdoc.M{"days": 2}, "notifications": []any{pgdoc.M{"days": 0}}}})
+	mustInsert(t, db, "bill", pgdoc.M{"billingProfileId": id, "status": "SENT", "invoiceCurrency": "USD", "dueAt": time.Now().UTC().Add(-72 * time.Hour),
+		"items": []any{pgdoc.M{"resourceType": "instance", "currency": "USD", "netAmount": decimalOf(t, "100")}}})
+	repo := billing.NewRepo(db)
+	job := billing.NewSuspensionJob(repo, nil)
+	if n, err := job.ExecuteDunning(ctx); err != nil || n != 1 {
+		t.Fatalf("initial suspension: %d, %v", n, err)
+	}
+	mustInsert(t, db, "accountCredit", pgdoc.M{"billingProfileId": id, "amount": decimalOf(t, "100")})
+	p, err := repo.FindByID(ctx, id)
+	if err != nil || p == nil {
+		t.Fatalf("load: %v", err)
+	}
+	if err := job.ReviewBillingProfile(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := job.ExecuteDunning(ctx); err != nil || n != 0 {
+		t.Fatalf("suspended at zero: %d, %v", n, err)
+	}
+	if p, err := repo.FindByID(ctx, id); err != nil || p == nil || p.Status != billing.StatusActive {
+		t.Fatalf("expected active: %+v, %v", p, err)
+	}
+}
+
+func TestProfileSuspensionOverrideAdminValidation(t *testing.T) {
+	ctx := context.Background()
+	db := freshPG(t)
+	id := mustInsertID(t, db, "billingProfile", pgdoc.M{"currency": "USD", "status": billing.StatusActive})
+	h := newAdminRouter(db, "test-iss", "test-cid", nil)
+	op := &httpx.RequestContext{Sub: "op-1", Issuer: "test-iss", Azp: "test-cid"}
+	put := func(config string, want int, detail string) {
+		t.Helper()
+		body := `{"overwriteSuspension":true,"suspensionConfiguration":` + config + `}`
+		w := doAdmin(h, op, http.MethodPut, "/admin/billing-profile/automatic-suspension/"+id, body)
+		if w.Code != want || !strings.Contains(w.Body.String(), detail) {
+			t.Fatalf("%s: %d %s, want %d and %q", config, w.Code, w.Body, want, detail)
+		}
+	}
+	repo := billing.NewRepo(db)
+	put(`{"enabled":true,"type":"BALANCE","suspendedAt":{"balance":-0.01},"notifications":[{"balance":0}]}`, 200, "")
+	for cfg, detail := range map[string]string{
+		`null`: "enabled", `{}`: "enabled",
+		`{"enabled":true,"type":"BALANCE"}`:                                                                "Suspend at",
+		`{"enabled":true,"type":"BALANCE","suspendedAt":{"balance":0}}`:                                    "below zero",
+		`{"enabled":true,"type":"DUE_DATE","suspendedAt":{"days":0}}`:                                      "positive whole",
+		`{"enabled":true,"type":"DUE_DATE","suspendedAt":{"days":null}}`:                                   "positive whole",
+		`{"enabled":true,"type":"DUE_DATE","suspendedAt":{"days":1.5}}`:                                    "positive whole",
+		`{"enabled":true,"type":"BALANCE","suspendedAt":{"balance":-10},"notifications":[{"balance":""}]}`: "Warning threshold 1",
+		`{"enabled":true,"type":"DUE_DATE","suspendedAt":{"days":7},"notifications":[{"days":1},{}]}`:      "Warning threshold 2",
+	} {
+		put(cfg, 400, detail)
+	}
+	p, err := repo.FindByID(ctx, id)
+	if err != nil || p == nil || !p.OverwriteSuspension {
+		t.Fatalf("load: %+v, %v", p, err)
+	}
+	cfg, err := billing.ParseSuspensionOverride(p.SuspensionConfiguration)
+	if err != nil || cfg.SuspendedAt.Balance.String() != "-0.01" || len(cfg.Notifications) != 1 || !cfg.Notifications[0].Balance.IsZero() {
+		t.Fatalf("refusal changed the saved policy: %+v, %v", cfg, err)
+	}
+	put(`{"enabled":true,"type":"DUE_DATE","suspendedAt":{"days":7},"notifications":[{"days":0}]}`, 200, "")
+	put(`{"enabled":false}`, 200, "")
+	w := doAdmin(h, op, http.MethodPut, "/admin/billing-profile/automatic-suspension/"+id, `{"overwriteSuspension":false,"suspensionConfiguration":null}`)
+	if w.Code != 200 {
+		t.Fatalf("clear: %d %s", w.Code, w.Body)
+	}
+	p, err = repo.FindByID(ctx, id)
+	if err != nil || p == nil || p.OverwriteSuspension || string(p.SuspensionConfiguration) != "null" {
+		t.Fatalf("clear: %+v, %v", p, err)
 	}
 }
 
