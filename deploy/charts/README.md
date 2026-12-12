@@ -1,6 +1,9 @@
 # deploy/charts — every Helm chart this repo ships
 
-Five charts live here:
+Five published charts live here. A sixth, [proxcloud-services-gateway](proxcloud-services-gateway/README.md),
+only renders an opt-in S3 gateway locally; it is off by default and not in the publishing workflow or platform BOM.
+
+Published charts:
 
 - **`proxcloud`** — the application chart: the ProxCloud API, the customer and operator
   consoles, a CloudNativePG `Cluster` and optionally Keycloak. No RabbitMQ is

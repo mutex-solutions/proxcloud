@@ -1,0 +1,12 @@
+## 2026-12-12: optional managed-services gateway chart for S3
+
+**What changed**
+- New `deploy/charts/proxcloud-services-gateway` chart: two HAProxy replicas on the system group terminate TLS from
+  an existing Secret on one MetalLB address. One tenant hostname leads to the same-namespace `objectstore` API only.
+  There is no route to the internal store, console or admin API. The chart is off, unpublished and outside the BOM.
+
+**Why**
+- Keep the path-style S3 endpoint and its request limits separate from private management and backup traffic, without
+  changing the signed host or request target.
+
+**Diagrams updated:** `c2-containers.md` (C2d, container table and trust boundaries).
