@@ -1098,8 +1098,8 @@ No pull request after that tag set the branch back to `0.15.0-dev`: the release 
 BOMs), and the release pull request of `v0.15.0` in the same way adds `deploy/platform/previous/0.15.0-rc.2.yaml` and
 sets the release to `0.15.0` (checked on 2026-12-11 on its head: `--release` prints `all pins match`, on the BOM and
 on the thirty-eight previous BOMs). After the `v0.15.0` tag, `release/v0.15` keeps the tag's BOM under
-`deploy/platform/previous/0.15.0.yaml` and moves to `0.15.1-dev` with no pin change. The gate does not
-compare the BOM's release with the tag
+`deploy/platform/previous/0.15.0.yaml` and moves to `0.15.1-dev` with no pin change. The `v0.15.1` release pull
+request drops `-dev` and keeps all 39 previous BOMs. The gate does not compare the BOM's release with the tag
 (below): a commit whose BOM has no `-dev` passes this part for any tag.
 
 Not verified:
@@ -2751,8 +2751,8 @@ What a release must do when it changes a pin, before its tag:
    build of the release commit, `GET …/plan` of such an installation, or
    `PlanFor` in a test.
 
-On `release/v0.15` after the `v0.15.0` tag, the `0.15.1-dev` BOM has 39 pairs. From `0.15.0` only the release
-record changes. The other 38 plans are the ones below, with `0.15.1-dev` in place of `0.15.0`. The lab move from
+On `release/v0.15` the `0.15.1` BOM has the same 39 pairs as `0.15.1-dev` after the `v0.15.0` tag. From `0.15.0`
+only the release record changes. The other 38 plans are the ones below, with `0.15.1` in place of `0.15.0`. The lab move from
 `0.15.0-rc.2` to `0.15.0` on 2026-12-12 changed just that record, with sandboxes off. This was on CI's images of
 `a781b1f7`, not the published images.
 
