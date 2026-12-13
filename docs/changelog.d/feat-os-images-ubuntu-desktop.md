@@ -13,8 +13,8 @@
   been built yet ([docs/template-os-baseline.md](docs/template-os-baseline.md)).
 - **VM image export: the two Ubuntu desktops, and desktop checks at the cold boot**
   (`.github/workflows/vm-artifact-export.yml`, `images/vm_export/`, `internal/templateupdates`). The export offers
-  both slugs and publishes them to `ghcr.io/mutex-solutions/proxcloud-vm-ubuntu-2404-desktop` and
-  `proxcloud-vm-ubuntu-2604-desktop`; template updates discover them and the import smoke test expects the Ubuntu
+  both slugs. Once published to `ghcr.io/mutex-solutions/proxcloud-vm-ubuntu-2404-desktop` and
+  `proxcloud-vm-ubuntu-2604-desktop`, the images can appear in Template updates. The import smoke test expects the Ubuntu
   release. A desktop has no Kubernetes line: the artifact contract and the tag parser refuse that variant for it. The
   cold boot of every desktop slug (also `debian-13-desktop` and `cachyos-desktop`) now also requires
   `graphical.target` as the default and active and `display-manager.service` active on both clones.

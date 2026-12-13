@@ -22,6 +22,8 @@ IMAGES = Path(__file__).resolve().parents[1]
 WORKFLOWS = IMAGES.parent / ".github" / "workflows"
 sys.path.insert(0, str(IMAGES))
 try:
+    import vm_sanitize
+
     SPEC = importlib.util.spec_from_file_location("vm_publish_stage", IMAGES / "vm_publish_stage.py")
     stage = importlib.util.module_from_spec(SPEC)
     SPEC.loader.exec_module(stage)
@@ -541,8 +543,6 @@ class WorkflowNameRegexTests(unittest.TestCase):
         self.assertIn("strptime(found[1], '%Y%m%d%H%M%S')", text)  # Timestamp group index.
 
     def test_inline_os_check_accepts_exactly_the_exported_oses(self):
-        import re
-        import vm_sanitize
         text = (WORKFLOWS / "vm-artifacts.yml").read_text()
         found = re.findall(r"match\(r'([^']+)', os\.environ\['EXPORT_OS'\]\)", text)
         self.assertEqual(len(found), 1)
