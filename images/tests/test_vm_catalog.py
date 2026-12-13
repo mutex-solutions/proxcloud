@@ -570,15 +570,54 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(cat.current(self.registry, self.verify)["doc"]["serial"], "20261211093000")
 
     def test_pushed_reads_the_digest_of_the_exported_manifest(self):
-        out = self.build()[3]
-        body = (out / "catalog.json").read_bytes()
-        raw, _ = oci(cat.ARTIFACT_TYPE, [("catalog.json", cat.CATALOG_MEDIA, body)])
+        # Synthetic one-entry catalog. The manifest digest below was measured with
+        # ORAS 1.3.0 --oci-layout, not computed with the producer under test.
+        out = Path(self.work.name)
+        entry = {"package": "proxcloud-vm-cachyos", "slug": "cachyos", "family": "cachyos", "variant": "server",
+                 "display_name": "CachyOS", "os_release": {"id": "cachyos", "version_id": None, "build_id": "rolling"},
+                 "rolling": True, "default_user": "cachyos", "min_resources": {"vcpu": 2, "memory_mib": 2048, "disk_gib": 5},
+                 "stability": "preview", "min_portal": "0.15.2", "deprecated": None, "images": []}
+        doc = {"schema": 1, "serial": "20280229040506", "generated_at": "2028-02-29T04:05:06Z",
+               "source": {"repository": cat.REPOSITORY, "commit": "a" * 40, "run_ref": cat.REMOTE + "/actions/runs/77"},
+               "entries": [entry], "withdrawn": []}
+        body = cat.encode(doc)
+        catalog = out / "catalog.json"
+        catalog.write_bytes(body)
+        raw = cat.catalog_manifest(body, doc["serial"])
         manifest = out / "manifest.json"
         manifest.write_bytes(raw)
-        self.assertEqual(cat.pushed(manifest, out / "catalog.json"), "sha256:" + hashlib.sha256(raw).hexdigest())
-        (out / "other.json").write_bytes(body + b" ")
+        expected = "sha256:8a5173e3089499ac5607d76d2f6c18f9d944fa91c54d03263c0f3c49769b270c"
+        self.assertEqual(cat.pushed(manifest, catalog, doc["serial"]), expected)
+        self.assertEqual("sha256:" + hashlib.sha256(raw).hexdigest(), expected)
         with self.assertRaises(ValueError):
-            cat.pushed(manifest, out / "other.json")
+            cat.pushed(manifest, catalog, "20280229040507")
+        # All these still describe the very same layer. None is the signed
+        # byte stream a disconnected reader can recover from the two files.
+        changed = json.loads(raw)
+        changed["annotations"]["org.opencontainers.image.created"] = "2028-02-29T04:05:07Z"
+        for label, other in {
+            "trailing newline": raw + b"\n",
+            "field order": json.dumps(json.loads(raw), sort_keys=True, separators=(",", ":")).encode(),
+            "push time": json.dumps(changed, separators=(",", ":")).encode(),
+            "config size": raw.replace(b'"size":2}', b'"size":3}'),
+            "over limit": raw + b" " * cat.MAX_SMALL,
+        }.items():
+            with self.subTest(change=label), self.assertRaises(ValueError):
+                manifest.write_bytes(other)
+                cat.pushed(manifest, catalog, doc["serial"])
+        manifest.write_bytes(raw)
+        catalog.write_bytes(body + b" ")
+        with self.assertRaises(ValueError):
+            cat.pushed(manifest, catalog, doc["serial"])
+
+    def test_manifest_requires_the_validated_catalog_time(self):
+        doc = self.doc(self.build()[3])
+        for bad in (dict(doc, generated_at="2026-12-11T09:30:01Z"), dict(doc, serial="20260230000000")):
+            with self.assertRaises(ValueError):
+                cat.catalog_manifest(cat.encode(bad), bad["serial"])
+        for body in (b"", b"{}", cat.encode(doc) + b" " * cat.MAX_CATALOG):
+            with self.assertRaises(ValueError):
+                cat.catalog_manifest(body, doc["serial"])
 
     def test_the_bundle_file_is_bounded_and_a_sigstore_bundle(self):
         path = Path(self.work.name) / "bundle.json"

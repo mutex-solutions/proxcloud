@@ -8,7 +8,7 @@ unchanged catalog, to refuse a tree older than the published one and to keep the
 
   guard        exit 1 on a re-run (GITHUB_RUN_ATTEMPT != 1) or when GITHUB_SHA is no longer the head of main
   build        rebuild the catalog into --out; prints the step outputs publish= and serial=
-  pushed       the digest of the catalog manifest ORAS pushed (--manifest, --catalog)
+  pushed       check the exact ORAS export against --catalog and --serial; print the digest of --manifest
   attested     the exact attestation check of a local manifest file (--manifest, --workflow, --subject, --bundle)
   bundle       check the attestation bundle file that is pushed as v1-<serial>-bundle (--file)
   pointer      exit 1 unless an anonymous read of v1 is the digest --digest
@@ -509,12 +509,31 @@ def build(env, out, registry, verify, now=None, root=IMAGES, repo_root=None):
     return True, serial, report
 
 
-def pushed(manifest_path, catalog_path):
-    """The digest of the manifest ORAS pushed: one layer, catalog.json, the bytes that were built."""
-    raw, body = Path(manifest_path).read_bytes(), Path(catalog_path).read_bytes()
+def catalog_manifest(body, serial):
+    """Reproduce the pinned ORAS 1.3.0 image-spec v1.0 encoding, including field order and no final newline."""
+    require(0 < len(body) <= MAX_CATALOG)
+    doc = decode(body)
+    check_catalog(doc)
+    require(doc["serial"] == serial)
+    # A disconnected portal receives the original layer and the detached bundle.
+    # Hash the layer as delivered, not a re-serialization of its parsed JSON.
+    layer = {"mediaType": CATALOG_MEDIA, "digest": "sha256:" + sha(body), "size": len(body),
+             "annotations": {TITLE: "catalog.json"}}
+    manifest = {"schemaVersion": 2, "mediaType": OCI_MANIFEST,
+                "config": {"mediaType": ARTIFACT_TYPE, "digest": "sha256:" + sha(b"{}"), "size": 2},
+                "layers": [layer], "annotations": {"org.opencontainers.image.created": doc["generated_at"]}}
+    return json.dumps(manifest, separators=(",", ":")).encode("ascii")
+
+
+def pushed(manifest_path, catalog_path, serial):
+    """Refuse an unreproducible push before signing. The subject is always the actual exported bytes."""
+    with Path(manifest_path).open("rb") as stream:
+        raw = stream.read(MAX_SMALL + 1)
     require(0 < len(raw) <= MAX_SMALL)
-    layer = layers(raw, ARTIFACT_TYPE, {"catalog.json": CATALOG_MEDIA})["catalog.json"]
-    require(layer["digest"] == "sha256:" + sha(body) and layer["size"] == len(body))
+    with Path(catalog_path).open("rb") as stream:
+        body = stream.read(MAX_CATALOG + 1)
+    if raw != catalog_manifest(body, serial):
+        raise ValueError("the exported catalog manifest cannot be reproduced from catalog.json")
     return "sha256:" + sha(raw)
 
 
@@ -541,6 +560,7 @@ def main(argv=None, env=None):
     parser.add_argument("--out")
     parser.add_argument("--manifest")
     parser.add_argument("--catalog")
+    parser.add_argument("--serial")
     parser.add_argument("--workflow", choices=(EXPORT_WORKFLOW, CATALOG_WORKFLOW))
     parser.add_argument("--subject")
     parser.add_argument("--bundle")
@@ -564,7 +584,7 @@ def main(argv=None, env=None):
                 print(line, file=sys.stderr)
             print("publish=%s\nserial=%s" % ("true" if publish else "false", serial))
         elif a.command == "pushed":
-            print("digest=" + pushed(a.manifest, a.catalog))
+            print("digest=" + pushed(a.manifest, a.catalog, a.serial))
         elif a.command == "attested":
             raw = Path(a.manifest).read_bytes()
             verify_manifest(raw, a.workflow, a.subject, "sha256:" + sha(raw), a.bundle)

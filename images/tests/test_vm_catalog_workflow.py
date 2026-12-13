@@ -124,6 +124,16 @@ class StepTests(unittest.TestCase):
         self.assertIn("--artifact-type " + vm_catalog.ARTIFACT_TYPE, push)
         self.assertIn("catalog.json:" + vm_catalog.CATALOG_MEDIA, push)
 
+    def test_offline_manifest_time_is_the_catalog_time_not_the_push_time(self):
+        push = dict(steps())["name: Push the catalog under its own new tag and record the digest of this push"]
+        self.assertIn("version: 1.3.0\n", dict(steps())["uses: " + ORAS])
+        self.assertIn('[[ "$SERIAL" =~ ^[0-9]{14}$ ]]', push)
+        self.assertIn('CREATED="${SERIAL:0:4}-${SERIAL:4:2}-${SERIAL:6:2}T${SERIAL:8:2}:${SERIAL:10:2}:${SERIAL:12:2}Z"', push)
+        self.assertIn('--annotation "org.opencontainers.image.created=$CREATED"', push)
+        self.assertIn('--serial "$SERIAL"', push)
+        self.assertEqual(push.count("--annotation"), 1)
+        self.assertLess(push.index("--export-manifest"), push.index('vm_catalog.py" pushed'))
+
     def test_the_signature_is_verified_with_the_exact_catalog_identity(self):
         check = dict(steps())["name: Verify the attestation and its bundle exactly as a portal does"]
         self.assertIn("--workflow vm-catalog.yml --subject ghcr.io/mutex-solutions/proxcloud-vm-catalog", check)

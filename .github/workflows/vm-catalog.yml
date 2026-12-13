@@ -92,13 +92,16 @@ jobs:
           set -euo pipefail
           [[ "$SERIAL" =~ ^[0-9]{14}$ ]]
           cd "$RUNNER_TEMP/catalog"
+          # Offline readers have the catalog generation time, not the time of this push.
+          CREATED="${SERIAL:0:4}-${SERIAL:4:2}-${SERIAL:6:2}T${SERIAL:8:2}:${SERIAL:10:2}:${SERIAL:12:2}Z"
           oras push --no-tty --image-spec v1.0 --artifact-type application/vnd.proxcloud.vm-catalog.v1+json \
+            --annotation "org.opencontainers.image.created=$CREATED" \
             --export-manifest "$RUNNER_TEMP/catalog-manifest.json" \
             "ghcr.io/mutex-solutions/proxcloud-vm-catalog:v1-$SERIAL" \
             catalog.json:application/vnd.proxcloud.vm-catalog.catalog.v1+json > /dev/null
           # The digest of the manifest this push sent, never what a tag resolves to.
           python3 "$GITHUB_WORKSPACE/images/vm_catalog.py" pushed --manifest "$RUNNER_TEMP/catalog-manifest.json" \
-            --catalog "$RUNNER_TEMP/catalog/catalog.json" >> "$GITHUB_OUTPUT"
+            --catalog "$RUNNER_TEMP/catalog/catalog.json" --serial "$SERIAL" >> "$GITHUB_OUTPUT"
       # The step right before the signature: main must still be at this commit.
       - name: Guard again before signing
         if: steps.build.outputs.publish == 'true'
