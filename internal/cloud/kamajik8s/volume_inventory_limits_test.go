@@ -123,6 +123,48 @@ func TestReadVolumeInventoryBoundReference(t *testing.T) {
 	}
 }
 
+func TestReadVolumeInventoryRejectsCompetingSourcesBeforeProjection(t *testing.T) {
+	class := inventoryReply{inventoryClassPath, "", 200, inventoryClass}
+	first := inventoryPage(inventoryFirstPath, "", "", "11")
+	other := inventoryPage(inventoryOtherPath, "", "", "22")
+	for name, field := range map[string]string{
+		"local":  `"local":{"path":"/fixture"}`,
+		"nfs":    `"nfs":{"server":"fixture.invalid","path":"/fixture"}`,
+		"legacy": `"awsElasticBlockStore":{"volumeID":"test-only"}`,
+		"future": `"newVolumeSource":{"volume":"test-only"}`,
+		"empty":  `"hostPath":{}`,
+		"null":   `"local":null`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			pv := strings.Replace(inventoryPV, `"csi":`, field+`,"csi":`, 1)
+			checkInventoryFailure(t, t.Context(), inventoryNamespaces, class, first, other,
+				inventoryPage(inventoryPVPath, "", "", "33", pv))
+		})
+	}
+}
+
+func TestReadVolumeInventoryAcceptsCSIVolumeOptions(t *testing.T) {
+	// These fields are not alternate volume sources. The reader can ignore
+	// options it does not need, but must retain the accounting fields.
+	options := `"accessModes":["ReadWriteOnce"],"capacity":{"storage":"100Gi"},` +
+		`"storageClassName":"std","volumeMode":"Filesystem","persistentVolumeReclaimPolicy":"Retain",` +
+		`"mountOptions":["noatime"],"nodeAffinity":{},"volumeAttributesClassName":"fixture",`
+	pv := strings.Replace(inventoryPV, `"csi":`, options+`"csi":`, 1)
+	c := inventoryServer(t, inventoryReply{inventoryClassPath, "", 200, inventoryClass},
+		inventoryPage(inventoryFirstPath, "", "", "11"), inventoryPage(inventoryOtherPath, "", "", "22"),
+		inventoryPage(inventoryPVPath, "", "", "33", pv))
+	got, err := c.ReadVolumeInventory(t.Context(), inventoryNamespaces)
+	if err != nil || got == nil || len(got.PVs) != 1 {
+		t.Fatal("expected a CSI volume with ordinary options", err)
+	}
+	spec := got.PVs[0]["spec"].(map[string]any)
+	csi := spec["csi"].(map[string]any)
+	if spec["capacity"].(map[string]any)["storage"] != "100Gi" || csi["volumeHandle"] != "one" || csi["driver"] != "driver.example.org" ||
+		spec["storageClassName"] != "std" || spec["volumeMode"] != "Filesystem" || spec["nodeAffinity"] == nil {
+		t.Fatal("lost capacity, placement or CSI identity")
+	}
+}
+
 func TestReadVolumeInventoryRejectsUnknownVolumeSource(t *testing.T) {
 	class := inventoryReply{inventoryClassPath, "", 200, inventoryClass}
 	first := inventoryPage(inventoryFirstPath, "", "", "11")

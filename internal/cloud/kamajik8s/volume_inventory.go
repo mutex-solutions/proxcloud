@@ -301,6 +301,18 @@ func (r *volumeReader) list(ctx context.Context, path, kind, ns string) ([]map[s
 // as evidence that no conflicting volume exists. An unbound PV may lack a ref.
 func inventoryPVSource(pv map[string]any) bool {
 	spec, _ := pv["spec"].(map[string]any)
+	// PersistentVolumeSource is inlined in spec. A CSI entry alone is not
+	// proof of a single source: projection would silently discard a second
+	// one. Accept only CSI and the non-source fields of PersistentVolumeSpec;
+	// review any new fields before using the inventory for accounting.
+	for field := range spec {
+		switch field {
+		case "csi", "capacity", "accessModes", "claimRef", "persistentVolumeReclaimPolicy",
+			"storageClassName", "mountOptions", "volumeMode", "nodeAffinity", "volumeAttributesClassName":
+		default:
+			return false
+		}
+	}
 	csi, _ := spec["csi"].(map[string]any)
 	if !volumeName(strValue(csi["driver"])) || !volumeIdentifier(csi["volumeHandle"]) {
 		return false
