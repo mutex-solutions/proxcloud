@@ -147,6 +147,28 @@ test("a signed-out server console link returns to the server after interactive s
   await expectServerConsole(page)
 })
 
+for (const suffix of ["?from=bookmark", "#section"]) {
+  test(`a root bookmark ${suffix} shows the default project after sign-in`, async ({ context }) => {
+    await serveServer(context)
+    const page = await context.newPage()
+    await page.goto(`${consoleURL}/${suffix}`)
+    await passwordButton(page).click()
+    await enterPassword(page)
+    await expect(page).toHaveURL(`${consoleURL}/p/p1/dashboard`, { timeout: 10_000 })
+    await expect(projectConsole(page)).toBeVisible()
+  })
+}
+
+test("a root bookmark without a project keeps its query and fragment in a new tab", async ({ context }) => {
+  await serveConsole(context)
+  await signIn(context)
+  const page = await context.newPage()
+  const bookmark = `${consoleURL}/?from=bookmark#section`
+  await page.goto(bookmark)
+  await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible({ timeout: 10_000 })
+  await expect(page).toHaveURL(bookmark)
+})
+
 test("two tabs opened at once both sign in by themselves", async ({ context }) => {
   await serveConsole(context)
   await signIn(context)

@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect } from "react"
-import { BrowserRouter, Navigate, Route, Routes, useNavigate } from "react-router-dom"
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom"
 import { ErrorResponse } from "oidc-client-ts"
 import { useAuth, useSigninWithoutInteraction } from "@/lib/auth"
 import { hasPendingReturnPath, setReturnPath, takeReturnPath } from "@/lib/signin"
@@ -54,6 +54,9 @@ function ReturnAfterSignIn() {
 // Don't mount HomePage at the callback URL while a deep link is pending.
 // A fast projects response can otherwise replace it with the first dashboard.
 function HomeAfterSignIn() {
+  // Returning to / with a query or fragment reuses this route. Recheck the
+  // pending path after the router navigates, even when the pathname is unchanged.
+  useLocation()
   return hasPendingReturnPath() ? null : <HomePage />
 }
 
