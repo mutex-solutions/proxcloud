@@ -28,7 +28,8 @@ type Props = { pid: string; resource: CloudResource; scope?: CloudScope; service
 export function DatabaseBackups({ pid, resource, scope, service }: Props) {
   const policy = scope ? backupPolicy(resource, service, pid) : null
   const identity = JSON.stringify([pid, resource.id, resource.externalId, resource.serviceId, resource.region,
-    scope?.serviceId, scope?.region, resource.data?.database?.engine, resource.data?.database?.version, policy])
+    scope?.serviceId, scope?.region, resource.data?.database?.engine, resource.data?.database?.version,
+    resource.data?.database?.created_at, policy])
   // A new resource or a changed policy must discard the draft, even when
   // the detail route reuses a warm list without another loading screen.
   return <BackupPanel key={identity} pid={pid} resource={resource} scope={scope} service={service} policy={policy} />
@@ -42,7 +43,10 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
   const closed = useRef(false)
   useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   const path = `/project/${pid}/cloud/${resource.id}`
-  const key = ["database-backups", pid, resource.id, scope?.serviceId, scope?.region, resource.externalId]
+  // Keep writes serialized for a reused ID, but never share backup history
+  // between the old and new databases while the replacement list is loading.
+  const mutationKey = ["database-backups", pid, resource.id, scope?.serviceId, scope?.region, resource.externalId]
+  const key = [...mutationKey, resource.data?.database?.created_at]
   const history = useQuery({
     queryKey: key, enabled: !!scope, retry: false, staleTime: 0, gcTime: 0,
     queryFn: async () => {
@@ -54,9 +58,9 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
       return data.result.slice(0, 10)
     },
   })
-  const pending = useIsMutating({ mutationKey: key }) > 0
+  const pending = useIsMutating({ mutationKey }) > 0
   const save = useMutation({
-    mutationKey: key, retry: false,
+    mutationKey, retry: false,
     mutationFn: async (edit: BackupEdit | null) => {
       if (!policy || !scope) throw new Error("Backup settings unavailable")
       // These reads can detect a changed projection, not lock an Application.
@@ -72,6 +76,7 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
         fresh?.id !== resource.id || fresh.projectId !== resource.projectId ||
         fresh.externalId !== resource.externalId || fresh.serviceId !== resource.serviceId || fresh.region !== resource.region ||
         fresh.data?.database?.engine !== resource.data?.database?.engine || fresh.data?.database?.version !== resource.data?.database?.version ||
+        fresh.data?.database?.created_at !== resource.data?.database?.created_at ||
         JSON.stringify(backupPolicy(fresh, matches[0], pid)) !== JSON.stringify(policy)) {
         throw new ApiError(409, 409, "Backup settings changed")
       }
@@ -110,7 +115,7 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
     },
   })
   function request(edit: BackupEdit | null) {
-    if (!policy || !scope || qc.isMutating({ mutationKey: key })) return
+    if (!policy || !scope || qc.isMutating({ mutationKey })) return
     closed.current = false
     save.mutate(edit)
   }

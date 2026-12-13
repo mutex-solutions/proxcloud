@@ -13,7 +13,7 @@ type Fixture = {
   refuse?: number
   change?: "retention" | "service" | "resource" | "read-error" | "hold-read" | "hold-post" | "server-update" | "bad-ack" | "no-history" | "no-scope"
     | "no-type" | "revoked-type" | "wrong-provider" | "bad-catalog" | "missing-project" | "malformed-history"
-    | "legacy-region" | "ambiguous" | "duplicate-service" | "hold-list"
+    | "legacy-region" | "ambiguous" | "duplicate-service" | "hold-list" | "recreated" | "lost-created" | "refresh-recreated"
 }
 
 type Trace = {
@@ -52,6 +52,7 @@ async function open(page: Page, fixture: Fixture) {
       data: { database: {
         id: `pc-d-${id}`, name: `database-${id}`, engine: fixture.engine ?? "postgresql", version: "17",
         status: "READY", sync_status: "Synced", backup: structuredClone(fixture.backup),
+        created_at: ["recreated", "lost-created", "refresh-recreated"].includes(fixture.change ?? "") ? "2026-12-01T01:00:00Z" : undefined,
       } },
     }))
     let services = 0
@@ -73,6 +74,7 @@ async function open(page: Page, fixture: Fixture) {
       }
       if (path === `${project}/resource?type=DATABASE_CLUSTER`) {
         trace.reads++
+        if (fixture.change === "refresh-recreated" && trace.reads > 1) rows[0].data.database.created_at = "2026-12-02T01:00:00Z"
         return { data: structuredClone(rows) }
       }
       const row = rows.find((r) => path === `${project}/cloud/${r.id}` || path === `${project}/cloud/${r.id}/action`)
@@ -83,11 +85,17 @@ async function open(page: Page, fixture: Fixture) {
         const fresh = structuredClone(row)
         if (fixture.change === "retention" && fresh.data.database.backup) fresh.data.database.backup.retentionDays = 25
         if (fixture.change === "resource") fresh.externalId = "replacement"
+        if (fixture.change === "recreated") fresh.data.database.created_at = "2026-12-02T01:00:00Z"
+        if (fixture.change === "lost-created") fresh.data.database.created_at = undefined
         if (fixture.change === "hold-read") trace.completed = true
         return { data: fresh }
       }
       if (opts.body?.action === "LIST_BACKUPS") {
         trace.lists++
+        if (fixture.change === "refresh-recreated" && trace.reads > 1) {
+          await new Promise<void>((resolve) => { trace.release = resolve })
+          return { data: { result: [{ name: "new-copy", phase: "completed" }] } }
+        }
         if (fixture.change === "hold-list") {
           if (trace.lists === 1) {
             await new Promise<void>((resolve) => { trace.release = resolve })
@@ -272,7 +280,7 @@ for (const [name, fixture] of Object.entries<Fixture>({
   })
 }
 
-for (const change of ["retention", "service", "resource", "read-error", "revoked-type"] as const) {
+for (const change of ["retention", "service", "resource", "read-error", "revoked-type", "recreated", "lost-created"] as const) {
   test(`preflight stops a stale submission: ${change}`, async ({ page }) => {
     await open(page, { ...platform, change })
     const dialog = await schedule(page)
@@ -283,6 +291,29 @@ for (const change of ["retention", "service", "resource", "read-error", "revoked
     expect(await writes(page)).toEqual([])
   })
 }
+
+test("a manual backup stops if the database was recreated under the same IDs", async ({ page }) => {
+  await open(page, { ...platform, change: "recreated" })
+  await page.getByRole("button", { name: "Back up now" }).click()
+  await expect(page.getByText(/before trying again\./)).toBeVisible()
+  expect(await writes(page)).toEqual([])
+})
+
+test("a refresh discards the schedule draft for a recreated database", async ({ page }) => {
+  await open(page, { ...platform, change: "refresh-recreated" })
+  const dialog = await schedule(page)
+  await dialog.getByLabel("Keep for (days)").fill("19")
+  await page.evaluate(() => document.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')?.click())
+  await expect.poll(() => page.evaluate(() => (window as unknown as { dbTest: Trace }).dbTest.reads)).toBeGreaterThan(1)
+  await expect(dialog).toHaveCount(0)
+  await expect.poll(() => page.evaluate(() => !!(window as unknown as { dbTest: Trace }).dbTest.release)).toBe(true)
+  await expect(page.getByText("copy-a", { exact: true })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Restore", exact: true })).toHaveCount(0)
+  await page.evaluate(() => (window as unknown as { dbTest: Trace }).dbTest.release?.())
+  await expect(page.getByText("new-copy", { exact: true })).toBeVisible()
+  await expect(page.getByText("copy-a", { exact: true })).toHaveCount(0)
+  expect(await writes(page)).toEqual([])
+})
 
 for (const change of ["bad-ack", "conflict"] as const) {
   test(`${change} never patches, retries or reports success`, async ({ page }) => {
