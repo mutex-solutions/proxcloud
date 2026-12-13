@@ -1,7 +1,7 @@
 // Tiny method+path matcher for the mock API. Handlers are registered as
 // "METHOD /path/:param" patterns and receive extracted params, the query
 // string, and the request opts (body etc.). Responses are API envelopes.
-import type { Envelope, ReqOpts } from "@/lib/api"
+import { ApiError, type Envelope, type ReqOpts } from "@/lib/api"
 
 export type MockRequest = {
   params: Record<string, string>
@@ -36,10 +36,20 @@ export async function dispatch(path: string, opts: ReqOpts): Promise<Envelope<un
   const segs = pathname.split("/").filter(Boolean)
   // For a spec that must show a page sent no request while another was still unanswered
   // (e2e/acceptance-defects.spec.ts): every call since the page loaded, and a latency the spec sets per call.
-  const hooks = globalThis as { __mockCalls?: string[]; __mockLatency?: (call: string) => number | undefined }
+  // __mockFail: the status a spec has a call fail with (e2e/menu-placeholders.spec.ts).
+  const hooks = globalThis as {
+    __mockCalls?: string[]
+    __mockLatency?: (call: string) => number | undefined
+    __mockFail?: (call: string) => number | undefined
+  }
   const call = `${method} ${path}`
   ;(hooks.__mockCalls ??= []).push(call)
   const latency = hooks.__mockLatency?.(call) ?? LATENCY_MS
+  const fail = hooks.__mockFail?.(call)
+  if (fail) {
+    await sleep(latency)
+    throw new ApiError(fail, fail, "Mock failure")
+  }
 
   for (const r of routes) {
     if (r.method !== method || r.segments.length !== segs.length) continue

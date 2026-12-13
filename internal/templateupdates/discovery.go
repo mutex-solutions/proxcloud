@@ -9,13 +9,9 @@ import (
 	"time"
 )
 
-// VMPackages are the published VM artifact packages: one per native OS plus the Kubernetes
-// node-image line (docs/vm-artifact-publishing.md). The list is a source constant.
-var VMPackages = []string{
-	"proxcloud-vm-ubuntu-2404", "proxcloud-vm-ubuntu-2604", "proxcloud-vm-debian-12", "proxcloud-vm-debian-13",
-	"proxcloud-vm-debian-13-desktop", "proxcloud-vm-cachyos", "proxcloud-vm-cachyos-desktop", "proxcloud-vm-ubuntu-2404-desktop",
-	"proxcloud-vm-ubuntu-2604-desktop", "proxcloud-vm-ubuntu-2604-k8s",
-}
+// VMPackages are the VM artifact packages to check: one per native OS plus the Kubernetes
+// node-image line (docs/vm-artifact-publishing.md), derived from the built-in lines of the family table (family.go).
+var _, VMPackages = builtinLines()
 
 // candidateDepth is how many newest tags per line are content-checked before giving up.
 const candidateDepth = 3

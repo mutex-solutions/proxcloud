@@ -1,5 +1,7 @@
-# Keycloak at the product's pin with the ProxCloud login theme, for theme.spec.ts
-# (npm run test:keycloak-theme). Realm "clients" uses the theme; realm "upstream" is an OIDC
+# Keycloak at the product's pin with the ProxCloud login theme, for theme.spec.ts and new-tab.spec.ts here
+# (npm run test:keycloak-theme) and web/admin/e2e-keycloak/new-tab.spec.ts (npm run test:keycloak there).
+# Each script stops it at the end: run them one after the other. Realm "clients" uses the theme and has a
+# client per console (proxcloud-ui on :5283, proxcloud-admin on :5284); realm "upstream" is an OIDC
 # provider of "clients" that knows the same address, which brings up the link-confirm page.
 name: proxcloud-keycloak-theme
 services:

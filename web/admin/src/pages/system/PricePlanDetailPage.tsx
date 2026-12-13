@@ -113,7 +113,7 @@ function UsageDialog({ ruleId, ruleName, onClose }: { ruleId: string; ruleName?:
   const { data, isLoading, error } = useQuery({
     queryKey: ["rule-usage", ruleId],
     queryFn: () =>
-      apiFetch<{ openBillsCount?: number; totalAppliedAmount?: number | string }>(
+      apiFetch<{ openBillsCount?: number; totalAppliedAmount?: number | string; currency?: string }>(
         `/admin/price-plan/rule/${ruleId}/usage`
       ),
   })
@@ -136,7 +136,10 @@ function UsageDialog({ ruleId, ruleName, onClose }: { ruleId: string; ruleName?:
             </div>
             <div>
               <p className="text-sm text-muted-foreground">Total applied</p>
-              <p className="font-display text-2xl font-semibold tabular-nums">{fmtMoney(data?.totalAppliedAmount)}</p>
+              <p className="font-display text-2xl font-semibold tabular-nums">
+                {fmtMoney(data?.totalAppliedAmount, data?.currency || undefined)}
+              </p>
+              <p className="text-xs text-muted-foreground">On open bills, before monthly caps, adjustments, discounts and tax.</p>
             </div>
           </div>
         )}
@@ -150,7 +153,7 @@ function AdjUsageDialog({ ruleId, ruleName, onClose }: { ruleId: string; ruleNam
   const { data, isLoading, error } = useQuery({
     queryKey: ["adj-rule-usage", ruleId],
     queryFn: () =>
-      apiFetch<{ openBillsCount?: number; totalAdjustmentsAmount?: number | string }>(
+      apiFetch<{ openBillsCount?: number; totalAdjustmentsAmount?: number | string; currency?: string }>(
         `/admin/price-adjustment-rules/${ruleId}/usage`
       ),
   })
@@ -173,7 +176,7 @@ function AdjUsageDialog({ ruleId, ruleName, onClose }: { ruleId: string; ruleNam
             </div>
             <div>
               <p className="text-sm text-muted-foreground">Total adjustments</p>
-              <p className="font-display text-2xl font-semibold tabular-nums">{fmtMoney(data?.totalAdjustmentsAmount)}</p>
+              <p className="font-display text-2xl font-semibold tabular-nums">{fmtMoney(data?.totalAdjustmentsAmount, data?.currency || undefined)}</p>
             </div>
           </div>
         )}

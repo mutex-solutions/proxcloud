@@ -17,12 +17,9 @@ package admin
 // Perms: read = admin:price_plan:read; mutate = admin:price_plan:manage. create/update/delete write
 // audit events — deferred this pass (// TODO(audit)); the persisted state + response are faithful.
 //
-// EXTERNAL/DEFERRED POINTS:
+// Notes:
 //   - GET /price-plan/resource-types and GET /price-plan/{id}/resource-types return the local
 //     billing-resource catalog (the resource types + attribute schemas the cloud provider bills).
-//   - GET /price-plan/rule/{id}/usage would sum applied money across OPEN bills (a decimal-money
-//     total) — per the money rule we do NOT recompute money here; the rule-404 pre-step is
-//     faithful, the sum is not wired (returns 0).
 
 import (
 	"encoding/json"
@@ -241,9 +238,18 @@ func (h *Handler) pricePlanResourceTypesAll(w http.ResponseWriter, r *http.Reque
 }
 
 // pricePlanResourceTypes returns the same catalog for a specific plan (scoped by the plan's external
-// services; there is one billing-resource catalog).
+// services; there is one billing-resource catalog), or 404 for a plan that does not exist.
 func (h *Handler) pricePlanResourceTypes(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, pricePlanReadPerm) {
+		return
+	}
+	id := chi.URLParam(r, "id")
+	plan, err := h.repo.PricePlanByID(r.Context(), id)
+	if httpx.WriteError(w, err) {
+		return
+	}
+	if plan == nil {
+		httpx.WriteError(w, pricePlanNotFound(id))
 		return
 	}
 	httpx.List(w, billingResourceTypeCatalog())
@@ -346,8 +352,9 @@ type pricePlanRuleReq struct {
 	Modifiers    *json.RawMessage `json:"modifiers"`
 }
 
-// validatePricePlanRule validates a rule: name/timeUnit/resourceType
-// must be non-null, and any tier with both from+to must have to >= from. The tier check runs against
+// validatePricePlanRule validates a rule: name/timeUnit/resourceType must be non-null, timeUnit exactly
+// one of the charge's time units, resourceType a catalog type in any letter case (rewritten to the
+// catalog's spelling), and any tier with both from+to must have to >= from. The tier check runs against
 // the decoded prices (when present). Exact messages.
 func validatePricePlanRule(req *pricePlanRuleReq) *httpx.HTTPError {
 	if req.Name == "" {
@@ -356,8 +363,24 @@ func validatePricePlanRule(req *pricePlanRuleReq) *httpx.HTTPError {
 	if req.TimeUnit == "" {
 		return httpx.BadRequest("Time unit must not be null")
 	}
+	switch req.TimeUnit {
+	case pricing.TimeUnitMinute, pricing.TimeUnitHour, pricing.TimeUnitMonth:
+	default:
+		return httpx.BadRequest(fmt.Sprintf("Time unit must be one of %s, %s, %s", pricing.TimeUnitMinute, pricing.TimeUnitHour, pricing.TimeUnitMonth))
+	}
 	if req.ResourceType == "" {
 		return httpx.BadRequest("Resource type must not be null")
+	}
+	known, types := false, []string{}
+	for _, t := range billingresource.Catalog() {
+		// The charge matches types ignoring case (pricing's equalsIgnoreCase); store the catalog's spelling.
+		if strings.EqualFold(t.ResourceType, req.ResourceType) {
+			known, req.ResourceType = true, t.ResourceType
+		}
+		types = append(types, t.ResourceType)
+	}
+	if !known {
+		return httpx.BadRequest("Resource type must be one of " + strings.Join(types, ", "))
 	}
 	if req.Prices != nil {
 		if err := validateTiers(*req.Prices); err != nil {
@@ -461,6 +484,14 @@ func (h *Handler) pricePlanRuleCreate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, verr)
 		return
 	}
+	plan, err := h.repo.PricePlanByID(r.Context(), req.PricePlanID)
+	if httpx.WriteError(w, err) {
+		return
+	}
+	if plan == nil {
+		httpx.WriteError(w, pricePlanNotFound(req.PricePlanID))
+		return
+	}
 	saved, err := h.repo.InsertPricePlanRuleDoc(r.Context(), req.doc())
 	if httpx.WriteError(w, err) {
 		return
@@ -475,7 +506,16 @@ func (h *Handler) pricePlanListRules(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, pricePlanReadPerm) {
 		return
 	}
-	rules, err := h.repo.PricePlanRulesByPlanID(r.Context(), chi.URLParam(r, "id"))
+	id := chi.URLParam(r, "id")
+	plan, err := h.repo.PricePlanByID(r.Context(), id)
+	if httpx.WriteError(w, err) {
+		return
+	}
+	if plan == nil {
+		httpx.WriteError(w, pricePlanNotFound(id))
+		return
+	}
+	rules, err := h.repo.PricePlanRulesByPlanID(r.Context(), id)
 	if httpx.WriteError(w, err) {
 		return
 	}
@@ -552,9 +592,7 @@ func (h *Handler) pricePlanRuleDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 // pricePlanRuleUsage loads the rule (404 if absent), then returns {ruleId, ruleName,
-// openBillsCount, totalAppliedAmount}. The Σ-applied money sum stays deferred (money rule) → 0 here,
-// and with no bills the count is 0 too — {…, openBillsCount:0, totalAppliedAmount:0}, which
-// un-blocks the rule page.
+// openBillsCount, totalAppliedAmount} as Repo.PricePlanRuleUsage counts them.
 func (h *Handler) pricePlanRuleUsage(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, pricePlanReadPerm) {
 		return
@@ -568,9 +606,15 @@ func (h *Handler) pricePlanRuleUsage(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.NotFound("PricePlanRule not found. "))
 		return
 	}
+	count, total, err := h.repo.PricePlanRuleUsage(r.Context(), id)
+	if httpx.WriteError(w, err) {
+		return
+	}
 	name, _ := existing["name"].(string)
+	baseCcy, _ := h.billing.BaseCurrency(r.Context())
 	httpx.OK(w, map[string]any{
-		"ruleId": id, "ruleName": name, "openBillsCount": 0, "totalAppliedAmount": 0,
+		"ruleId": id, "ruleName": name, "openBillsCount": count, "totalAppliedAmount": json.Number(total.String()),
+		"currency": baseCcy,
 	})
 }
 

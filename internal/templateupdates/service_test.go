@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 )
@@ -47,6 +48,42 @@ func TestPlacementOptionsAndAllowed(t *testing.T) {
 	} {
 		if PlacementAllowed(got, c.node, c.imp, c.disk) != c.ok {
 			t.Errorf("PlacementAllowed(%s, %s, %s) != %v", c.node, c.imp, c.disk, c.ok)
+		}
+	}
+}
+
+// A list served from the cache answers the time GitHub was asked, not the time of the read; Check now, other sandbox
+// names and an expired cache ask GitHub again and answer the time of that call.
+func TestDiscoverCachedListKeepsCheckedAt(t *testing.T) {
+	asked := 0
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	clock := t0
+	s := &Service{Token: func(context.Context) (string, string, error) { return "fake-token", "int-1", nil },
+		now: func() time.Time { return clock }}
+	s.SetRegistryFactory(func(string) (Registry, error) { asked++; return &fakeRegistry{}, nil })
+	ctx := context.Background()
+	for _, c := range []struct {
+		name      string
+		at        time.Duration
+		sandbox   string
+		refresh   bool
+		asked     int
+		checkedAt time.Duration
+	}{
+		{"first read", 0, "ubuntu", false, 1, 0},
+		{"cached read", time.Minute, "ubuntu", false, 1, 0},
+		{"check now", 90 * time.Second, "ubuntu", true, 2, 90 * time.Second},
+		{"other sandbox names", 100 * time.Second, "debian", false, 3, 100 * time.Second},
+		{"cache about to expire", 100*time.Second + cacheTTL - time.Second, "debian", false, 3, 100 * time.Second},
+		{"cache expired", 100*time.Second + cacheTTL, "debian", false, 4, 100*time.Second + cacheTTL},
+	} {
+		clock = t0.Add(c.at)
+		d, err := s.Discover(ctx, nil, []string{c.sandbox}, c.refresh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := t0.Add(c.checkedAt); asked != c.asked || !d.CheckedAt.Equal(want) {
+			t.Fatalf("%s: asked GitHub %d times, checkedAt %v, want %d and %v", c.name, asked, d.CheckedAt, c.asked, want)
 		}
 	}
 }

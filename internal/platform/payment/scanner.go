@@ -72,6 +72,10 @@ func intentGone(err error) bool {
 // retryNote is the reason kept on a transaction whose re-check failed, and logs the failure: an error
 // once the row is about to leave the window, since nothing retries it after that.
 func (s *TransactionScanner) retryNote(id string, createdAt *time.Time, err error) string {
+	if errors.Is(err, ErrCreditAmount) { // not a gateway failure: the stored amount makes no credit
+		s.log.Warn("txn-scan: stored amount not above zero", "txn", id, "err", err)
+		return err.Error()
+	}
 	if createdAt == nil {
 		s.log.Warn("txn-scan: re-check failed", "txn", id, "err", err)
 		return "Could not confirm with the payment gateway: " + err.Error()

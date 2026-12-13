@@ -62,6 +62,7 @@ The realms the Helm chart and the Docker Compose install create give the admin-a
 | `401` | Unknown access key id (`pk…` not present in the `hmac_keys` collection). |
 | `401` | Signature mismatch: wrong secret, the body/URL/headers changed after signing, or the signed headers differ from what was sent. |
 | `401` | `X-Amz-Date` missing, malformed, or more than 5 minutes off server time (clock skew). |
+| `401` | The signed headers leave out `host` or `x-amz-date`, or the date of the credential scope is not the day of `X-Amz-Date`. |
 | `401` | The region/service in the credential scope differs from what was used to compute the signature. |
 | `403` | A valid bearer token, but from the wrong realm or client (`issuer`/`azp` don't match the admin-api realm). |
 

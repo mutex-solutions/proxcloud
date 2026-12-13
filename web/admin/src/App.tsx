@@ -1,6 +1,8 @@
-import { Suspense, lazy } from "react"
-import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom"
-import { useAuth } from "@/lib/auth"
+import { Suspense, lazy, useEffect } from "react"
+import { BrowserRouter, Navigate, Route, Routes, useNavigate } from "react-router-dom"
+import { ErrorResponse } from "oidc-client-ts"
+import { useAuth, useSigninWithoutInteraction } from "@/lib/auth"
+import { pendingReturnPath, setReturnPath, takeReturnPath } from "@/lib/signin"
 import { AdminShell } from "@/components/layout/AdminShell"
 import { LoginPage } from "@/pages/Login"
 import { DashboardPage } from "@/pages/Dashboard"
@@ -16,11 +18,38 @@ const lazyPage = (loader: () => Promise<{ default: React.ComponentType }>) => {
 
 function Protected({ children }: { children: React.ReactNode }) {
   const auth = useAuth()
-  if (auth.isLoading) {
+  const signingIn = useSigninWithoutInteraction()
+  if (auth.isLoading || signingIn) {
     return <div className="flex min-h-screen items-center justify-center text-muted-foreground">Checking session…</div>
   }
   if (!auth.isAuthenticated) return <LoginPage />
   return <>{children}</>
+}
+
+// After a sign-in, back to the page that asked for it. The sign-in callback keeps it only when it is a path of this
+// console (lib/signin.ts). A callback that failed (login_required after a sign-in without interaction, or an error)
+// goes back there too, which also takes its parameters out of the address bar: the login page shows on that page.
+function ReturnAfterSignIn() {
+  const auth = useAuth()
+  const navigate = useNavigate()
+  useEffect(() => {
+    if (!auth.isAuthenticated) return
+    const to = takeReturnPath()
+    if (to && to !== "/") navigate(to, { replace: true })
+  }, [auth.isAuthenticated, navigate])
+  useEffect(() => {
+    if (auth.error?.source !== "signinCallback") return
+    const failed = auth.error.innerError
+    setReturnPath(failed instanceof ErrorResponse ? failed.state : undefined)
+    navigate(takeReturnPath(), { replace: true })
+  }, [auth.error, navigate])
+  return null
+}
+
+// "/" is where a sign-in comes back to: the page that asked for it, else the dashboard.
+function Index() {
+  const to = pendingReturnPath()
+  return <Navigate to={to && to !== "/" ? to : "dashboard"} replace />
 }
 
 export default function App() {
@@ -35,7 +64,7 @@ export default function App() {
             </Protected>
           }
         >
-          <Route index element={<Navigate to="dashboard" replace />} />
+          <Route index element={<Index />} />
           <Route path="dashboard" element={<DashboardPage />} />
 
           {/* Client area */}
@@ -88,6 +117,7 @@ export default function App() {
         <Route path="/docs/*" element={lazyPage(() => import("@/pages/docs/DocsPage"))} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
+      <ReturnAfterSignIn />
     </BrowserRouter>
   )
 }

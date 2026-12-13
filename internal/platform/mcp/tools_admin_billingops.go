@@ -62,7 +62,7 @@ var adminBillingOpsTools = []toolDef{
 	},
 	{
 		name:   "approve_bank_transfer",
-		desc:   "Approve a pending bank transfer — settles the deposit and mints the account credit.",
+		desc:   "Approve a pending bank transfer — settles the deposit and mints the account credit (400 when the pending deposit's amount is not above zero: nothing is written; correct it and approve again).",
 		method: "POST",
 		path:   "/api/v1/admin/bank-transfer/{id}/approve",
 		params: []param{{name: "id", typ: "string", desc: "Bank transfer id.", required: true, in: "path"}},

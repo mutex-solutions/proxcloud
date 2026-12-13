@@ -61,13 +61,13 @@ var adminPricingTools = []toolDef{
 	},
 	{
 		name:   "create_price_plan_rule",
-		desc:   "Create a pricing rule. prices = [{attributeName, tiers:[{from?,to?,value}]}] (decimal strings); filters = [{attributeName, operator (eq/neq/in/gt/...), value}]. Example GPU rule: filter gpu_model eq nvidia-a6000 + price gpu_count.",
+		desc:   "Create a pricing rule. prices = [{attributeName, tiers:[{from?,to?,value}]}] (decimal strings); filters = [{attributeName, operator (eq/neq/in/gt/...), value}]. Example GPU rule: filter gpu_model eq nvidia-a6000 + price gpu_count. 400 Time unit must be one of minute, hour, month; 400 Resource type must be one of ... (a type of list_billing_resource_types, any letter case, stored as listed); 404 Could not find price plan with id ...",
 		method: "POST",
 		path:   "/api/v1/admin/price-plan/rule",
 		params: []param{
 			{name: "name", typ: "string", desc: "Rule name.", required: true, in: "body"},
 			{name: "timeUnit", typ: "string", desc: "minute | hour | month.", required: true, in: "body"},
-			{name: "resourceType", typ: "string", desc: "A billing resource type (instance, instance_traffic, volume, k8s, database, bucket, sandbox, ...): list_billing_resource_types has them all with their attributes.", required: true, in: "body"},
+			{name: "resourceType", typ: "string", desc: "A billing resource type (instance, instance_traffic, volume, kubernetes_cluster, database_cluster, bucket, sandbox, ...): list_billing_resource_types has them all with their attributes.", required: true, in: "body"},
 			{name: "pricePlanId", typ: "string", desc: "Owning price plan id.", required: true, in: "body"},
 			{name: "applyMethod", typ: "string", desc: "ADD_TO_TOTAL (default) or OVERWRITE_TOTAL. A usage attribute (the instance_traffic ones) must overwrite, on an hour or minute cadence.", in: "body"},
 			{name: "prices", typ: "array", desc: "Priced attributes: [{attributeName, tiers:[{from?,to?,value}]}].", in: "body"},
@@ -77,7 +77,7 @@ var adminPricingTools = []toolDef{
 	},
 	{
 		name:   "update_price_plan_rule",
-		desc:   "Update a pricing rule (same fields as create; supplied fields overwrite).",
+		desc:   "Replace a pricing rule: send every field (same fields as create, pricePlanId is kept); an omitted price, filter, modifier or apply method is removed. 400 Time unit must be one of minute, hour, month; 400 Resource type must be one of ... (a type of list_billing_resource_types, any letter case, stored as listed).",
 		method: "PUT",
 		path:   "/api/v1/admin/price-plan/rule/{id}",
 		params: []param{
@@ -107,7 +107,7 @@ var adminPricingTools = []toolDef{
 	},
 	{
 		name:   "get_price_plan_rule_usage",
-		desc:   "Report how much a rule has charged (usage aggregation).",
+		desc:   "Count the OPEN bills a rule charged (openBillsCount) and sum what it applied on them (totalAppliedAmount, in the base currency named by currency, before monthly caps, adjustments, discounts and tax). Sent and paid bills are not included.",
 		method: "GET",
 		path:   "/api/v1/admin/price-plan/rule/{id}/usage",
 		params: []param{{name: "id", typ: "string", desc: "Rule id.", required: true, in: "path"}},

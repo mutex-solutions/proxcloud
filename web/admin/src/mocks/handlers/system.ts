@@ -491,7 +491,10 @@ on("DELETE /admin/price-plan/rule/:ruleId", ({ params }) => {
 })
 
 on("GET /admin/price-plan/rule/:ruleId/usage", ({ params }) => ({
-  data: db.ruleUsage[params.ruleId] ?? { openBillsCount: 0, totalAppliedAmount: 0 },
+  data: {
+    ...(db.ruleUsage[params.ruleId] ?? { openBillsCount: 0, totalAppliedAmount: 0 }),
+    currency: db.billingConfiguration?.baseCurrency ?? "",
+  },
 }))
 
 on("GET /admin/price-plan/:id", ({ params }) => ({
@@ -526,7 +529,10 @@ on("POST /admin/price-adjustment-rules", ({ opts }) => {
 })
 
 on("GET /admin/price-adjustment-rules/:id/usage", ({ params }) => ({
-  data: db.adjRuleUsage[params.id] ?? { openBillsCount: 0, totalAdjustmentsAmount: 0 },
+  data: {
+    ...(db.adjRuleUsage[params.id] ?? { openBillsCount: 0, totalAdjustmentsAmount: 0 }),
+    currency: db.billingConfiguration?.baseCurrency ?? "",
+  },
 }))
 
 on("PUT /admin/price-adjustment-rules/:id", ({ params, opts }) => {

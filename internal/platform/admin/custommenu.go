@@ -206,11 +206,12 @@ func (h *Handler) menuPlaceholders(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, menuURLPlaceholders())
 }
 
-// menuURLPlaceholders returns the URL placeholder map (static).
+// menuURLPlaceholders returns the URL placeholder map (static): the ones the client portal fills
+// (web/client/src/lib/menu-url-placeholders.json; the test holds the two together).
 func menuURLPlaceholders() map[string][]string {
 	return map[string][]string{
 		"project":        {"id", "name"},
 		"user":           {"id", "email", "firstName", "lastName"},
-		"billingProfile": {"id", "name"},
+		"billingProfile": {"id", "name", "email"},
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -143,8 +144,26 @@ func (h *Handler) projectCreate(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &req) {
 		return
 	}
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Name == "" {
+		badRequest(w, "name is required")
+		return
+	}
+	if req.OrganizationID == "" {
+		badRequest(w, "organization_id is required")
+		return
+	}
 	if len(req.Provision) > 0 && h.bootstrapProject == nil {
 		seam(w, "project provisioning not implemented")
+		return
+	}
+	o, err := h.orgs.FindByID(r.Context(), req.OrganizationID)
+	if err != nil {
+		failed(w, err, "The project could not be created. Send the request again.")
+		return
+	}
+	if o == nil {
+		apiNotFoundMsg(w, "Organization not found")
 		return
 	}
 	p := project.Project{

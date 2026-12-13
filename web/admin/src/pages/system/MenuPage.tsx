@@ -78,7 +78,7 @@ function MenuItemForm({ form, setForm }: { form: FormState; setForm: (f: FormSta
           id="mi-url"
           value={form.url}
           onChange={(e) => setForm({ ...form, url: e.target.value })}
-          placeholder="https://docs.example.com?project=project.id"
+          placeholder="https://docs.example.com?project={{project.id}}"
           className="font-mono"
         />
       </div>
@@ -341,7 +341,7 @@ export default function MenuPage() {
                   {Object.entries(placeholders).flatMap(([group, fields]) =>
                     (fields ?? []).map((f) => (
                       <code key={`${group}.${f}`} className="bg-muted px-2 py-1 font-mono text-xs">
-                        {group}.{f}
+                        {`{{${group}.${f}}}`}
                       </code>
                     )),
                   )}

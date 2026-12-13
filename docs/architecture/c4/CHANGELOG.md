@@ -4,6 +4,482 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-12-11: the platform BOM pins sandbox chart 0.2.5 (#878, no new element)
+
+**What changed:** no component, container, route or relation. `deploy/platform/platform-bom.yaml` pins
+`proxcloud-sandbox` 0.2.5 (`upgradeFrom` 0.1.0, 0.2.1, 0.2.2, 0.2.3, 0.2.4) by the digest its tag published.
+
+**Why:** the sandbox-proxy and runtime built with Go 1.27.5 and `golang.org/x/net` v0.64.0 are in the chart, and a
+chart reaches a platform only through the BOM that pins it.
+
+**Diagrams updated:** `c2-containers.md`: the chart label names 0.2.5, and the row of `proxcloud-sandbox` says 0.2.4 is
+pinned by the BOM of 0.15.0-rc.1 and 0.2.5 by the BOM of `main`.
+
+## 2026-12-11: sandbox chart 0.2.5 pins Go 1.27.5 builds of the proxy and the runtime (no new relation)
+
+**What changed**
+- Helm chart `proxcloud-sandbox` 0.2.5: `images.proxy` and `images.runtime` are the builds of `main` `a87bff35`, built
+  with Go 1.27.5 and `golang.org/x/net` v0.64.0. No container or relation is added or removed; published from
+  its tag and pinned by the platform BOM.
+
+**Why**
+- 0.2.4 pins a proxy and a runtime built with Go 1.27.4 and x/net v0.63.0, which lack the fixes of GO-2026-7051 and
+  GO-2026-7052; a release tag's images are not the ones the chart runs.
+
+**Diagrams updated:** c2-containers.md (the row "Helm chart `proxcloud-sandbox`").
+
+## 2026-12-10: the platform BOM pins sandbox chart 0.2.4 and tenant cluster chart 0.1.21 (#848, no new element)
+
+**What changed:** no component, container, route or relation. `deploy/platform/platform-bom.yaml` pins
+`proxcloud-sandbox` 0.2.4 (`upgradeFrom` 0.1.0, 0.2.1, 0.2.2, 0.2.3) and `tenantCharts.kubernetes`
+`proxmox-kamaji-cluster` 0.1.21, each by the digest its tag published.
+
+**Why:** the runtime that kills a timed-out exec (#665) and the Gateway API carrier sync (#824) are in the charts, and
+a chart reaches a platform only through the BOM that pins it.
+
+**Diagrams updated:** `c2-containers.md`: the chart label names 0.2.4, and the rows of `proxcloud-sandbox` and
+`proxmox-kamaji-cluster` say 0.2.4 and 0.1.21 are pinned by the BOM of `main`.
+
+## 2026-12-10: sandbox chart 0.2.4 pins a newer sandbox runtime (no new relation)
+
+**What changed**
+- Helm chart `proxcloud-sandbox` 0.2.4: `images.runtime` is the build of `main` `e039f984`, whose `sandbox-init` kills
+  a command at its exec timeout (#674). It carries 0.2.3's Role for the prepull pods in mode shared. No container or
+  relation is added or removed; published from `main` on 2026-12-10 and pinned by the platform BOM (chore-platform-bom-sandbox-024).
+
+**Why**
+- Chart-managed sandbox nodes got the runtime of `d26edd2e` from every chart up to 0.2.3, so a timed-out command went
+  on running there (#665).
+
+**Diagrams updated:** c2-containers.md (the row "Helm chart `proxcloud-sandbox`").
+
+## 2026-12-07: PR #789 sign in with Google on the portal's own page
+
+**What changed**
+- Client SPA (C4 code, sequence d): the sign-in page lists the providers of the public `GET /api/v1/auth/providers`
+  and sends `kc_idp_hint` with an alias of that answer only; the page that asked for the sign-in travels in the OIDC
+  state and is restored by the router only as a path of the console (`lib/signin.ts`).
+
+**Why**
+- v0.15.0 item P3 of the sign-in design: a person who uses Google signs in from the portal's page without a Keycloak
+  page, an invitation link survives the sign-in, and neither a URL alias nor a return path can send the browser
+  elsewhere.
+
+**Diagrams updated:** c4-code.md (sequence d, the paragraph on providers for everybody)
+
+## 2026-12-07: PR #787 organization providers on the product's first-login flow
+
+**What changed**
+- Per-org SSO (component, C3): an organization's Keycloak instance names `proxcloud first login` when the realm has
+  it, on save and moved by the reconcile loop, else Keycloak's stock flow; never moved back, also
+  when the flows cannot be read.
+- Trust boundary "Tenant IdP to customer realm" in C2 and the SSO login sequence in C4: the flow an organization's
+  first sign-in goes through.
+
+**Why**
+- v0.15.0 item P5 of the sign-in design (rule M7 point 7, finding F1 of its security review): the stock flow links an
+  existing account by a mail link once the realm has a mail server and shows a profile page.
+
+**Diagrams updated:** c2-containers.md (trust boundaries table), c3-components.md (Per-org SSO row), c4-code.md (SSO
+login sequence)
+
+## 2026-12-07: PR #769 sandbox-proxy gets a public mode for function hosts (no new element)
+
+**What changed**
+- Sandbox proxy (`internal/sandboxproxy/fn_public.go`, `fn.go`, `cmd/sandbox-proxy/main.go`): behaviour change.
+  With `FUNCTION_PUBLIC_DOMAIN` the same binary is the public proxy: it serves only functions whose Deployment
+  carries the public mark, under the public zone, and checks the host, the mark, the caller token and the rate limit
+  before it wakes or reports anything, with a bearer of its own. A body cap, a bound on the start of an answer, an
+  idle bound and a connection cap per replica; a served request ends within about 5 s of the mark going. A setting
+  of the private proxy, or no certificate or token, ends the process at start.
+- No container, component or relation is added: the public Deployment comes with the sandbox chart later.
+
+**Why**
+- Groundwork for public function endpoints, not offered in v0.15.0: they need an internet-facing proxy that cannot start
+  as the private one, refuses before it costs anything, and holds no path to a private function.
+
+**Diagrams updated:** none (c3-components.md, row "Sandbox proxy").
+
+## 2026-12-07: PR #774 an operator check asks the API's own public URL whether /mcp is usable (no new element)
+
+**What changed**
+- proxcloud-api (`internal/platform/admin/mcpreach.go`): new behaviour. `GET /api/v1/admin/mcp/reach` sends requests
+  from the API to its own public URL (`PROXCLOUD_SELF_API_BASE_URL`), through the edge: the resource metadata, the
+  identity provider's metadata URLs it names, `POST /mcp` without a credential and a `subscriptions/listen` stream
+  opened with the caller's own bearer token, which goes only to that URL. Row `/mcp` of c2-containers.md.
+- No container, component or relation is added or removed.
+
+**Why**
+- A slow MCP connect came from a hop in front of the API (a silent identity provider, a buffering proxy), which the
+  operator could only find with curl from outside.
+
+**Diagrams updated:** none (c2-containers.md, API surfaces, row `/mcp`).
+
+## 2026-12-07: PR #775 the API pins the safety fields of the realm's providers for everybody
+
+**What changed**
+- Per-org SSO (component, C3): `platform.go` pins the flows, sync mode, Trust Email, essential claim, login hint,
+  link-only and stored tokens of the customer realm's Google, Microsoft and GitHub instances in the reconcile loop,
+  audited; turns Microsoft and GitHub off while the realm verifies addresses by mail; the guard refuses such an
+  instance whose Trust Email or sync mode differs; the sweep also removes empty accounts these providers made in an
+  enforcing organization's domain.
+- API routes (C2): `GET /api/v1/auth/providers` (public, the portal's sign-in buttons) and
+  `GET /api/v1/admin/sso/platform` (operator, read only).
+- Trust boundary "Operator's realm-level IdP to customer realm" in C2: the pinned fields replace the operator's hand.
+
+**Why**
+- v0.15.0 item P2b of the sign-in design (rules M2, M4, M7 point 8, M9.1, M13 and finding F3 of its security review):
+  a provider for everybody must never vouch for an address it does not check, rewrite an address, or join an existing
+  account without a sign-in to it, whatever was set by hand in Keycloak.
+
+**Diagrams updated:** c2-containers.md (routes table, trust boundaries table), c3-components.md (Per-org SSO row)
+
+## 2026-12-07: PR #776 a public MCP client in the customer realm, one authorization server in the MCP metadata
+
+**What changed**
+- Keycloak (container): the realm import (chart Job, Compose `keycloak-config`, the development `docker-compose.yml`)
+  creates the public client `proxcloud-mcp` in the customer realm on every install: PKCE S256 required, the standard
+  flow only (no password grant, no implicit flow, no service account), redirect URIs `http://127.0.0.1/*` and
+  `http://localhost/*` only. The operator realm gets none.
+- proxcloud-api (container), route `/mcp`: the RFC 9728 metadata names one authorization server, the customer realm.
+  The operator realm is no longer listed beside it.
+
+**Why**
+- v0.15.0 item L4 of the MCP start-up study: the OAuth sign-in of an MCP client ended before the browser (3.1 s,
+  dynamic registration refused by the realm's default policies), and a client offered two realms took the first, so an
+  operator's sign-in landed in the customer realm. Operators use an Admin API key: the admin routes take no token of an
+  MCP client.
+
+**Diagrams updated:** c2-containers.md (route table row `/mcp`, Keycloak row)
+
+## 2026-12-07: PR #773 a node group edit reads the cluster's MachineDeployments for its quota (refs #721)
+
+**What changed:** no container or component. The quota of a node group edit (`kamajiEnforceQuota`,
+`internal/platform/project/cloud_kamaji_create.go`) lists the cluster's MachineDeployments on the management cluster
+(`kamaji.Service.MachineDeployments`, `internal/cloud/kamaji/service.go`) when the project has a limit: one more read on
+the existing relation of the API to the management cluster, under the `get` and `list` rule the account already has. No
+new write and no new right. The row Managed K8s create on Proxmox ([c3-components.md](c3-components.md)) says so.
+
+**Why:** the server rows of a cluster's workers do not say which node group a worker is of, nor whether it is leaving.
+The workers of a removed group whose MachineDeployment the portal could not delete stood in for workers of the cluster,
+and an edit could take the project over its limit. Their object says both: it stands, or it is being deleted or gone.
+
+**Files:** `internal/cloud/kamaji/service.go`, `internal/platform/project/cloud_kamaji_create.go`,
+`internal/platform/project/cloud_kamaji.go`, `test/integration/kamaji_node_groups_test.go`, `docs/managed-k8s.md`,
+`docs/api.md`.
+
+## 2026-12-07: PR #770 functions: an egress policy of each function's own
+
+**What changed**
+- Functions, cluster side: `Apply` writes the CiliumNetworkPolicy `<id>-egress` before the Deployment when asked,
+  owned by it after; `ApplyEgress` for a function that has its Deployment; `Delete` removes one without an owner.
+  `sandbox.BuildEgressPolicy` takes the selector label and the owner; a sandbox's policy is unchanged.
+- Functions, portal side: new `cloud_function_egress.go`; the record holds `egressPolicyAt`; the deploy sync writes
+  the policies of older functions. A 403 from the cluster means no policies there, remembered a minute per provider.
+- No new container or relation.
+
+**Why**
+- Groundwork for egress rules per function, not offered in v0.15.0: every function needs a policy of its own before the
+  site-wide allow can go, and the portal must keep working on clusters whose function role cannot write one yet.
+
+**Diagrams updated:** none (c3-components.md rows only)
+
+## 2026-12-07: PR #771 list and revoke pending organization invitations
+
+**What changed**
+- Organization (component): `GET /organizations/{id}/invites` lists the pending invitations and `DELETE
+  /organizations/{id}/invites/{inviteId}` revokes one, for holders of `organization:manage_members`; revoking takes
+  what removing a member with the invitation's role takes. A revoked token admits nobody.
+
+**Why**
+- v0.15.0 item T5 of the tenancy plan (gap 9, decision TD4): an organization had no way to see or take back an
+  invitation it sent, and the console invited to every project.
+
+**Diagrams updated:** c3-components.md (Organization row)
+
+## 2026-12-07: PR #768 the customer realm's sign-in flows in the realm job
+
+**What changed**
+- Keycloak (container): with per-org SSO the realm import (chart Job, Compose `keycloak-config`, the development
+  `docker-compose.yml`) adds the flows `proxcloud first login` and `proxcloud post login`, keeps the address fixed
+  (username editing off, Update Email disabled), makes names optional, takes `manage-account-links` out of
+  `manage-account`, and never deletes a flow (`IMPORT_MANAGED_AUTHENTICATION_FLOW=no-delete`). The
+  `proxcloud-idp-admin` service account also reads the realm (`view-realm`).
+- Trust boundary "Operator's realm-level IdP to customer realm" in C2: the flows offered to such a provider, the
+  address its holder cannot change.
+
+**Why**
+- v0.15.0 item P2a of the sign-in design (rules M3, M9.2, M10.5 and M12, findings F1, F5 and F11 of its security
+  review): a provider for everybody must never join an existing account without a sign-in to it, must not skip the
+  account's one-time code, and the address, now the lookup key, must stay fixed. The realm gets no mail server, so
+  Keycloak's mail link stays off.
+
+**Diagrams updated:** c2-containers.md (Keycloak row, trust boundaries table)
+
+## 2026-12-07: a failed sandbox start is deleted in up to three tries and not billed by its cleanup (#765, refs #721, no new element)
+
+**What changed:** no container, component or relation.
+
+- `cleanupFailedStartup` (`internal/platform/project/e2b_startup.go`): the delete of a sandbox whose create, resume
+  or fork failed is tried up to three times, 1 s and then 2 s apart, each try at most 10 s, within the 30 s it had.
+- `sandboxDeleteAt` is `sandboxEnd(..., read)` (`internal/platform/project/cloud_sandbox.go`): the cleanup ends the
+  row without reading the sandbox first, so a pod that turned Ready after the start gave up does not make the row
+  billable. Its `latestEnd`, which no caller set, is gone. A delete by the customer reads first, as before.
+- `sandboxCreate`: a `StartupError` answers 503 with its phase, also for the sandbox that went while it started (404
+  before), as `e2bCreate` does.
+- `startupProgress` (`internal/cloud/sandbox/startup.go`): `CrashLoopBackOff` is a terminal runtime reason; no reason
+  points at the sandbox's logs.
+- Tests: `TestFailedStartDeleteIsTriedAgain`, `TestBothCreatesAnswerOneWayWhenTheSandboxGoesWhileItStarts`,
+  `TestFailedCreateIsNotBilledWhenItsPodTurnsReadyAtTheCleanup` (`test/integration/sandbox_failed_start_test.go`),
+  `TestStartupProgressReasons`, `TestStartupReasonsDoNotPointAtLogs`.
+
+**Why:** the review of #683, collected in #721: one delete try left a sandbox behind on a short loss of the cluster,
+the cleanup's own read could bill a failed create one minute, the two creates answered the same event with 404 and
+503, and the reasons pointed at logs of a sandbox already deleted.
+
+**Diagrams updated:** none; the text of "Cold project-built template create readiness" in `c4-code.md` and of
+"Startup, cancellation and retention" in `sandbox-api-port.md`.
+
+## 2026-12-07: PR #751 a load balancer's appliance takes no DHCP (no new element)
+
+**What changed**
+- VM firewall (C4.2, `internal/cloud/pve/firewallsvc.go`, `SecureVM`): behaviour change. A VM with a tag
+  `pc-lb-<id>` gets the options `applianceFirewallOptions` (`dhcp=0`) and no `0.0.0.0` in its ip filter sets; every
+  other VM keeps `vmFirewallOptions` (`dhcp=1`). Rows `vmFirewallOptions` and the address paragraph of c4-code.md.
+- No container, component or relation is added or removed.
+
+**Why**
+- Both NICs of an appliance have fixed addresses (a tenant network with DHCP is refused for a load balancer), so the
+  DHCP option of the VM firewall had no use on it.
+
+**Diagrams updated:** none (c4-code.md, C4.2 table and address paragraph).
+
+## 2026-12-06: PR #736 the account reads its sign-in methods from Keycloak (new relation)
+
+**What changed**
+- Account (`internal/platform/account/signin_methods.go`): new route `GET /account/sign-in-methods` that answers the
+  account's identity-provider links, read through the Keycloak Admin API client (`FederatedIdentities`, the
+  `federated-identity` call the foreign-user sweep already made). The links last seen are kept per account in the new
+  table `accountSignInMethods`; a link not seen before is answered with its attach time and audited once
+  (`SIGN_IN_METHOD`), the audit line in the same transaction as the row. `POST /user` runs the same read at sign-in.
+- New relation: Account to the Keycloak Admin API client ("provider links"). No container is added or removed.
+
+**Why**
+- Keycloak's "Linked accounts" page leaves the account console, so the console is where a person sees their methods
+  and is told when one is attached.
+
+**Diagrams updated:** c3-components.md (the edge in the component diagram and the row "Account").
+
+## 2026-12-06: PR #744 the API answers 404 for a path no route serves, without a credential too (no new element)
+
+**What changed**
+- Authenticator (`pkg/auth/auth.go`, `Enforce`): behaviour change. Without a valid credential, a path the API router
+  has no route for under any method answers the router's `404` envelope instead of `401`. `Enforce` reads the route
+  table of the chi router it runs in (`routed`) and runs no handler for such a path. A path a route serves still
+  answers `401`. Row Authenticator of c3-components.md.
+- No container, component or relation is added or removed.
+
+**Why**
+- An MCP client that probes discovery paths on the API host (`/.well-known/oauth-authorization-server`,
+  `/register`) read the `401` as a sign-in request or a failure; with a credential the same paths answered `404`.
+
+**Diagrams updated:** none (c3-components.md, row Authenticator).
+
+## 2026-12-06: PR #738 one lock per cluster for the changes of its Application (refs #721)
+
+**What changed:** no container or component. `kamaji.Service` gets a field `AppLock` (`lock.ShedLock.Hold`, wired in
+`cmd/api` through `project.KamajiFactory`; nil in tools and tests: no lock). `PatchClusterApp`, the one path of every
+change of a cluster's Application, takes the lock `k8s-app-<provider id>-<cluster id>` before it reads the
+Application and releases it after the write; `pruneMachineDeployments` takes it before it lists the
+MachineDeployments and releases it after the deletes. `HoldApp` takes the same lock for an action that writes before
+its change of the Application: the operator's load balancer controller enable and switch to the CSI gateway hold it
+from their start, before the credential, the Secrets and the disk rows they write, and their own `PatchClusterApp`
+takes it no second time. A change waits 30 s and then answers 409; the later pass
+(`pruneReplaced`, run by the services sync and the read of a project's clusters) does not wait. The relation of the API
+to PostgreSQL gains one more lock row per cluster in `shedLock`. The row of Managed Kubernetes
+([c3-components.md](c3-components.md)) says so.
+
+**Why:** each change read the Application and wrote all of it back with no check, and only node group edits and
+upgrades waited for each other (the placement lock): two changes that crossed lost one of them, and the later pass
+could delete a MachineDeployment that an edit put back between its read and its delete.
+
+**Files:** `internal/cloud/kamaji/service.go`, `internal/platform/project/cloud_kamaji_create.go`,
+`internal/platform/project/cloud_lb_cluster_pve.go`, `internal/platform/project/cloud_kamaji_csimigrate.go`,
+`cmd/api/main.go`, `docs/managed-k8s.md`, `docs/api.md`.
+
+## 2026-12-06: PR #731 an invitation binds to the proven address that accepts it
+
+**What changed**
+- User (component): rows only for tokens of the customer realm's issuer (`SetCustomerIssuer`); an operator token
+  on a customer route is refused. One address form (`NormalEmail`) and the binding rule (`MayTakeInvitation`) for
+  both invitation kinds.
+- Organization and Project invites (components): the token finds the invitation, the proven address decides; the
+  wrong-address answer masks the address; token lookups limited per account. A project invitation's sender is
+  checked again at accept, with the require-SSO rule for outside addresses (Project invites calls the SSO component,
+  new relation `sso.Service.OutsideRequiredSSO`); the organization and project memberships are added in one
+  transaction. A membership made by an invitation records how the member signed in (`joined`).
+- Trust boundary "Identity matching by email" in C2: behaviour change, as above.
+
+**Why**
+- v0.15.0 item P1 of the sign-in design (rules M6, M8, M9.3 and finding F15 of its security review; TD3 of the
+  tenancy plan): the token alone must never admit or prove anything, one person must have one proven row, and a
+  project owner must not bring an outside address into an organization that requires SSO.
+
+**Diagrams updated:** c2-containers.md (trust boundaries table), c3-components.md (C3a: the edges to `user.Repo`,
+new edge `projectinvite` to Per-org SSO; Account, User, Organization, Project invites rows)
+
+## 2026-12-06: PR #733 functions: the portal's side of public endpoints
+
+**What changed**
+- Functions, portal side: new `cloud_function_public.go` (the mark, the caller token route, the strip at the
+  provider's save and in the deploy sync); the proxy routes take the public proxy's own token for public functions
+  only; `function_hosts` holds labels and dates.
+- Functions, cluster side: `SetExposure` and `Deployed.Marked`; `BuildDeployment` renders the mark.
+- No new container or relation: the public `sandbox-proxy` is not built yet.
+
+**Why**
+- Groundwork for public endpoints, not offered in v0.15.0 (the provider's block stays off): a public function is served
+  only while the operator's block and the member's choice both hold, its callers need a token the server minted, and the
+  internet-facing proxy cannot wake a private one.
+
+**Diagrams updated:** none (c2-containers.md and c3-components.md rows only)
+
+## 2026-12-06: PR #734 the operator's certificate for sandbox-proxy (behaviour change, no new element)
+
+**What changed**
+- Platform runs (`internal/platformlife/sandbox_run.go`): with `spec.sandbox.tls.mode: secret` stage `workload-platform`
+  writes the operator's stored certificate into `sandbox-system/sandbox-proxy-tls` in place of a self-signed one, after
+  checking it again; one that no longer holds stops the run and the Secret keeps what it serves. Only the Secret
+  changes, never a pod template.
+- Platform settings (`internal/platformlife/certificate.go`, `internal/platform/admin/platform_cert.go`): new route
+  `PUT …/installations/{id}/certificates/{use}` (use `sandbox` only). The check is `pve.CheckLBCertificate` plus three
+  refusals (expired or not yet valid, an authority's certificate first, no name under the domain); the certificate is
+  sealed with the portal's blob key in `platformSecret`, bound to the installation, the use and the fingerprint. The
+  check, the seal and the open are callable for another use.
+
+**Why**
+- An operator with a wildcard from an issuer the clients already trust had no way to serve it: the save refused
+  `tls.mode: secret`. It is also what the public function proxy of this release needs for its zone.
+
+**Diagrams updated:** none (c3-components.md Platform runs row)
+
+## 2026-12-06: PR #730 sandbox-proxy keeps function hosts to a source list (no new element)
+
+**What changed**
+- Sandbox proxy (`internal/sandboxproxy/fn.go`, `cmd/sandbox-proxy/main.go`): behaviour change.
+  `FUNCTION_INTERNAL_SOURCES` (CIDR ranges, read at start, empty by default) serves a function host only to a peer
+  address inside them; any other caller gets the unknown-host `404` before a lookup or a wake. The peer address alone
+  counts, never a forwarded header. Empty keeps every caller served; sandbox hosts are not affected.
+- No container, component or relation is added or removed.
+
+**Why**
+- A function host is internal, but whoever reaches the proxy's address could call it. The list is the proxy's part of
+  keeping private functions private once a public path exists; the chart value that sets it comes later.
+
+**Diagrams updated:** none (c3-components.md, row "Sandbox proxy").
+
+## 2026-12-05: the E2B compatibility suite checks outbound allow lists (#565, tests and docs, no new element)
+
+**What changed:** no component, container, route or relation, and no product code.
+
+- `test/e2b-compat/compat.py` gains `egress_allow_lists`: three sandboxes in allow-list mode (by address, by domain,
+  by wildcard), each blocked target with a control in the suite's open sandbox. The file now runs `main()` only as a
+  script, so `test/e2b-compat/test_egress_checks.py` can load it and run the checks against a model of the policy: a
+  self-test of the checker, which reads no product code. The `installer` job of `test.yml` runs it.
+- `docs/e2b-compat.md`: the limits of a domain in `allowOut` (item 9 of "What does not work"), and what the new
+  checks need from a location.
+
+**Why:** plan v0.14.0, FW9. The relation "sandbox pod to the internet, filtered by its own Cilium policy" promised
+allow lists by domain that the suite did not check, and the guide's one sentence on them was wider than what a domain
+rule does: it allows addresses, one label deep, only after a lookup through the cluster DNS (any such lookup on the
+sandbox's machine), and DNS itself stays open for every name.
+
+**Diagrams updated:** none; no element of C1 to C3 moves.
+
+## 2026-12-04: the VM template pipeline can install an OS from its release ISO (#676, Omarchy, no new element)
+
+**What changed:** no container or relation. The container "VM template pipeline" (`images/build.py`) gained a
+second way to make the template VM, selected by one key of a catalog entry (`"iso": True`):
+
+- Clone mode, as before: vendor cloud image, base template, `images/packer/template.pkr.hcl` (`proxmox-clone`).
+- ISO mode, new: Proxmox downloads the pinned release ISO to a store with `iso` content,
+  `images/packer/iso/omarchy.pkr.hcl` (`proxmox-iso`, the same pinned plugin) creates the VM, the ISO installs
+  itself from a `cidata` drive that Packer makes for the build, and `images/packer/scripts/base-omarchy.sh` adds
+  the guest agent and cloud-init. `build.py` makes the login of the build (an SSH key and a random password) and
+  deletes the installer ISO after the template is published. The same `cidata` drive also seeds the live ISO's
+  own cloud-init, which gives the installed system a static address for the build (no DHCP needed).
+- Shared by both, unchanged: pool `pc-templates`, the removal of the build identity, the smoke test, the removal
+  of the build NIC, the tags, the prune, the manifest, `.github/workflows/vm-templates.yml` (one more choice,
+  `omarchy`, by name only).
+- `internal/cloud/pve/write.go`: `DefaultUserOf("omarchy")` is `omarchy`.
+
+**Why:** Omarchy has no cloud image and no server edition; its supported install is the ISO. Like the clone
+mode, the ISO mode needs only the static build address, gateway and nameserver. Nothing was built: the first
+build is owed (`docs/template-os-baseline.md`).
+
+**Diagrams updated:** none; the description of the VM template pipeline in the C2 container table names both
+modes.
+
+## 2026-12-04: sandbox-init runs the portal's EXEC and kills it at its timeout (#674, refs #665, no new element)
+
+**What changed:** no container, component or relation. The helper every sandbox pod mounts gets one mode more, and
+the existing relation "Portal API to the sandbox cluster" (exec over the API server's WebSocket) uses it.
+
+- `cmd/sandbox-init`: `sandbox-init -exec <limit> <argv...>` (`exec.go`) runs argv in a process group of its own on
+  the exec's stdin, stdout and stderr, and at the limit kills the group and exits 124; a command it cannot start is
+  exit 127 with one line on stderr. `sandbox-init -ready -exec` exits 3: the answer to "has this runtime -exec".
+  `internal/sandboxenv/exec.go` holds these codes for both sides.
+- `sandbox.Service.Exec` (`internal/cloud/sandbox/service.go`) asks that question once per sandbox, before its first
+  command, and keeps the answer on the Sandbox CR (`proxcloud.io/exec-kill`, dropped by `armStartup` when a sandbox
+  is started from a saved CR). With `-exec` the command runs under it and the call gets 5 s more than the command,
+  so the answer of a killed command arrives: `context.DeadlineExceeded` with the result. Without it the command runs
+  as it is, as before. Only the exits 3 and 0 to 2 are kept; a question that timed out, and a wrapped command that
+  a replaced runtime answers with "unknown arguments", are `ErrExecNotRun` (503), and the second drops the kept
+  answer.
+- `sandboxExec` (`internal/platform/project/cloud_sandbox.go`) writes the 504 with `errors.details: {stdout, stderr,
+  truncated}`. In the same change, with no part in the model: an explicit 0 for `cpu`, `memoryGiB` and
+  `timeoutSeconds` is refused.
+- Tests: `TestRunExecKillsTheCommandsProcessGroupAtTheLimit`, `TestExecModeNeedsALimitAndACommandAndIsNeverPID1`,
+  `TestExecAsksTheRuntimeOncePerSandbox`, `TestExecKeepsOnlyAnAnswerOfTheRuntime`,
+  `TestExecDropsAnAnswerTheRuntimeNoLongerGives`, `TestExecReadsSandboxInitsAnswers`,
+  `TestSavedStartupForgetsTheRuntimesAnswer`, `TestSandboxExecTimeoutCarriesTheOutputSoFar`.
+- `docs/managed-sandbox.md` section 3.1.
+
+**Why:** #665. `EXEC` answered 504 at the timeout while the command went on running in the sandbox: the exec API of
+Kubernetes ends a call without ending its process, and nothing in the sandbox knew the deadline. The question to
+the runtime is `-ready -exec` and not `-exec` alone because of the entry of 2026-11-08 ("sandbox-init runs the init
+only as PID 1 without arguments"): a runtime older than that entry runs a second init on any argument but `-ready`,
+and every later one answers `-ready -exec` with its ready check or with "unknown arguments". No command runs
+twice: whether the runtime has the mode is never read from what a command wrote, and the one answer that is read
+from a wrapped command's stderr ("unknown arguments", exit 2) only refuses that call and makes the next one ask.
+The sandbox chart's runtime pin does not move here, so the kill starts on a node when its runtime image does.
+
+**Diagrams updated:** none; in `c3-components.md` the helper node of the sandbox diagram now reads "read-only
+snapshot and exec helper in every pod".
+
+## 2026-12-04: a server's delete marks the rows of the volumes it keeps (#675, refs #663, no new element)
+
+**What changed:** no container, component or relation. In the project handlers
+(`internal/platform/project/cloud_writes_pve.go`) the delete of a Proxmox server that keeps its data volumes marks
+their `VOLUME` rows as moving (`pveMarkKept`, with the provider's seed lock held, just before
+`pve.Service.RetireServer`), has each row follow its disk onto the holder (`pveFollowKept`: `ChangeExternalID`, then
+the disk's fresh data) and clears the marks it set (`pveUnmarkKept`, after the follow, and deferred).
+`pve.Service.RetireServer` and `KeepServerVolumes` answer the volumes they moved (`pve.KeptVolume`: the old volid,
+the holder, the slot). `cloud.Repo.MarkMovingIfUnchanged` is `MarkMoving` on a condition: one statement that writes
+only while the row has the mark its caller read. The follow removes a row the new volid already has only when it is
+this project's `VOLUME` row made since the delete marked. Also in this pull request, with no element either: a
+rollback to a snapshot or a backup the server does not have answers 404 (`pve.NotFoundError`).
+
+**Why:** a volume a server's delete kept got a new row (a new id, the derived name, a new bill item, #663): the
+delete archived its row and the sync inserted one for the new volid. A follow without a mark lost to the sync the
+task poller runs after the delete's own tasks. A retype and an attach take no lock the delete holds, hence the
+condition on the delete's mark and on its clear.
+
+**Diagrams updated:** none. `c2-containers.md`: the volume paragraph names the delete next to the retype and the
+attach.
+
+**Not verified:** on a lab.
+
 ## 2026-12-07: the platform BOM pins sandbox chart 0.2.3 (#792, no new element)
 
 **What changed:** no component, container, route or relation. `deploy/platform/platform-bom.yaml` pins

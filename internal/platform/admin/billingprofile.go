@@ -440,8 +440,8 @@ func (h *Handler) billingProfileUpdate(w http.ResponseWriter, r *http.Request) {
 // overwriteSuspension (primitive bool) + suspensionConfiguration (BillingAutomaticSuspensionConfig,
 // passed through as raw JSON — admin-configured sub-doc with enabled/type/suspendedAt/notifications).
 type automaticSuspensionConfigReq struct {
-	OverwriteSuspension     bool             `json:"overwriteSuspension"`
-	SuspensionConfiguration *json.RawMessage `json:"suspensionConfiguration"`
+	OverwriteSuspension     bool            `json:"overwriteSuspension"`
+	SuspensionConfiguration json.RawMessage `json:"suspensionConfiguration"`
 }
 
 // billingProfileAutomaticSuspension loads the profile or 404s →
@@ -465,12 +465,14 @@ func (h *Handler) billingProfileAutomaticSuspension(w http.ResponseWriter, r *ht
 	if !ok {
 		return
 	}
-	set := pgdoc.M{"overwriteSuspension": req.OverwriteSuspension}
-	if req.SuspensionConfiguration != nil {
-		set["suspensionConfiguration"] = rawJSON(*req.SuspensionConfiguration)
-	} else {
-		set["suspensionConfiguration"] = nil
+	if req.OverwriteSuspension {
+		if _, err := billing.ParseSuspensionOverride(req.SuspensionConfiguration); err != nil {
+			httpx.WriteError(w, httpx.BadRequest(err.Error()))
+			return
+		}
 	}
+	// Preserve exact numeric values and omitted fields. Do not round-trip through float64.
+	set := pgdoc.M{"overwriteSuspension": req.OverwriteSuspension, "suspensionConfiguration": req.SuspensionConfiguration}
 	for k, v := range set {
 		existing[k] = v
 	}

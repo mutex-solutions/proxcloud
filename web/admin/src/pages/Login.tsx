@@ -1,6 +1,8 @@
 import { useEffect } from "react"
+import { useLocation } from "react-router-dom"
 import { BookOpen } from "lucide-react"
-import { useAuth } from "@/lib/auth"
+import { signinFailed, useAuth } from "@/lib/auth"
+import { safeReturnPath } from "@/lib/signin"
 import { Button } from "@/components/ui/button"
 
 // Public landing: one job — sign in. Same split layout as the customer
@@ -11,6 +13,9 @@ import { Button } from "@/components/ui/button"
 // so its tokens re-resolve).
 export function LoginPage() {
   const auth = useAuth()
+  const location = useLocation()
+  // Where the sign-in comes back to: the page that asked for it.
+  const returnTo = safeReturnPath(location.pathname + location.search + location.hash)
 
   useEffect(() => {
     document.title = "ProxCloud Admin"
@@ -45,12 +50,18 @@ export function LoginPage() {
             </p>
           </div>
 
+          {signinFailed(auth.error) ? (
+            <p role="alert" className="w-full border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+              The sign-in did not finish. Try again.
+            </p>
+          ) : null}
+
           <div className="flex w-full flex-col gap-3">
             <Button
               size="lg"
               className="w-full"
               disabled={auth.isLoading}
-              onClick={() => void auth.signinRedirect()}
+              onClick={() => void auth.signinRedirect({ state: { returnTo } })}
             >
               {auth.isLoading ? "Checking session…" : "Sign in"}
             </Button>

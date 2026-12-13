@@ -17,14 +17,24 @@ import (
 // The live cross-check is `curl --aws-sigv4` (a third implementation); this keeps the
 // verifier's parsing/canonicalization honest in-unit.
 func signV4(method, path, query, host, amzDate, keyID, secret, region, service string, body []byte) string {
+	return signV4Scoped(method, path, query, host, amzDate, amzDate[:8], "host;x-amz-date", keyID, secret, region, service, body)
+}
+
+// signV4Scoped signs with the given scope date and signed headers (any of host, x-amz-date, in order).
+func signV4Scoped(method, path, query, host, amzDate, scopeDate, signedHeaders, keyID, secret, region, service string, body []byte) string {
 	payload := sha256.Sum256(body)
+	values := map[string]string{"host": host, "x-amz-date": amzDate}
+	var hdrs strings.Builder
+	for _, n := range strings.Split(signedHeaders, ";") {
+		hdrs.WriteString(n + ":" + values[n] + "\n")
+	}
 	canonical := strings.Join([]string{
 		method, path, query,
-		"host:" + host + "\n" + "x-amz-date:" + amzDate + "\n",
-		"host;x-amz-date",
+		hdrs.String(),
+		signedHeaders,
 		hex.EncodeToString(payload[:]),
 	}, "\n")
-	scope := strings.Join([]string{amzDate[:8], region, service, "aws4_request"}, "/")
+	scope := strings.Join([]string{scopeDate, region, service, "aws4_request"}, "/")
 	ch := sha256.Sum256([]byte(canonical))
 	sts := strings.Join([]string{"AWS4-HMAC-SHA256", amzDate, scope, hex.EncodeToString(ch[:])}, "\n")
 	mac := func(key []byte, s string) []byte {
@@ -32,13 +42,13 @@ func signV4(method, path, query, host, amzDate, keyID, secret, region, service s
 		m.Write([]byte(s))
 		return m.Sum(nil)
 	}
-	k := mac([]byte("AWS4"+secret), amzDate[:8])
+	k := mac([]byte("AWS4"+secret), scopeDate)
 	k = mac(k, region)
 	k = mac(k, service)
 	k = mac(k, "aws4_request")
 	sig := hex.EncodeToString(mac(k, sts))
-	return fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s/%s/%s/aws4_request, SignedHeaders=host;x-amz-date, Signature=%s",
-		keyID, amzDate[:8], region, service, sig)
+	return fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s/%s/%s/aws4_request, SignedHeaders=%s, Signature=%s",
+		keyID, scopeDate, region, service, signedHeaders, sig)
 }
 
 func TestVerifySigV4(t *testing.T) {
@@ -98,5 +108,40 @@ func TestVerifySigV4(t *testing.T) {
 	pr2.Header.Set("X-Amz-Date", amzDate)
 	if _, ok := a.verifySigV4(pr2, bodyAuthz); ok {
 		t.Fatal("tampered body accepted")
+	}
+}
+
+// The SigV4 rules the authentication page states: the scope date is the day of X-Amz-Date, and the
+// signature covers host and x-amz-date. A request signed with the right secret that breaks one is refused.
+func TestVerifySigV4ScopeDateAndSignedHeaders(t *testing.T) {
+	a := New(slog.Default())
+	a.SetHmacLookup(func(_ context.Context, id string) (string, bool) { return "skSECRET", id == "pkTEST" })
+	now := time.Now().UTC()
+	amzDate := now.Format("20060102T150405Z")
+	otherDay := now.AddDate(0, 0, -1).Format("20060102")
+	verify := func(authz string) bool {
+		r := httptest.NewRequest("GET", "http://api.test/admin-api/v1/users?limit=2", nil)
+		r.Host = "api.test"
+		r.Header.Set("X-Amz-Date", amzDate)
+		r.Header.Set("Authorization", authz)
+		_, ok := a.verifySigV4(r, authz)
+		return ok
+	}
+	for _, c := range []struct {
+		name, scopeDate, signedHeaders string
+		want                           bool
+	}{
+		{"scope date of the request's day", amzDate[:8], "host;x-amz-date", true},
+		{"scope date of another day", otherDay, "host;x-amz-date", false},
+		{"host not signed", amzDate[:8], "x-amz-date", false},
+		{"x-amz-date not signed", amzDate[:8], "host", false},
+		{"x-forwarded-host signed, host not", amzDate[:8], "x-amz-date;x-forwarded-host", false},
+		{"x-amz-date-x signed, x-amz-date not", amzDate[:8], "host;x-amz-date-x", false},
+	} {
+		authz := signV4Scoped("GET", "/admin-api/v1/users", "limit=2", "api.test", amzDate, c.scopeDate, c.signedHeaders,
+			"pkTEST", "skSECRET", "us-east-1", "execute-api", nil)
+		if got := verify(authz); got != c.want {
+			t.Errorf("%s: accepted=%v, want %v", c.name, got, c.want)
+		}
 	}
 }
