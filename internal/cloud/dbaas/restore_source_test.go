@@ -58,6 +58,35 @@ func TestPostgresRestoreSourceRead(t *testing.T) {
 	}
 }
 
+func TestPostgresRestoreSourcePolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		managed bool
+		marker  string
+		want    bool
+	}{
+		{"legacy", false, "", true},
+		{"missing marker", true, "", false},
+		{"unrecognized marker", true, "another-policy", false},
+		{"matching marker", true, platformBackupPolicy, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, target, app := postgresSourceFixture("pc-d-00000001", "17")
+			cfg.Backup.PlatformManaged = tc.managed
+			if tc.marker != "" {
+				dig(app, "metadata", "annotations").(map[string]any)[backupPolicyAnnotation] = tc.marker
+			}
+			// A changed recovery window is not a change of store identity.
+			dig(app, "spec", "source", "helm", "valuesObject", "backup").(map[string]any)["retentionDays"] = 0
+			api := &restoreReadAPI{app: app}
+			ok, err := NewWithAPI(api, cfg, "svc").CheckPostgresRestoreSource(t.Context(), "svc", target, "2026-10-12T05:37:57Z")
+			if err != nil || ok != tc.want || len(api.reads) != 1 {
+				t.Fatalf("restore permitted: %t, want %t; reads: %d, err: %v", ok, tc.want, len(api.reads), err)
+			}
+		})
+	}
+}
+
 func TestPostgresRestoreSourceDrift(t *testing.T) {
 	for _, fault := range []string{"missing", "deleting", "label", "project", "service", "name", "namespace", "uid", "rv", "zero revision", "kind", "api version", "argo project", "destination", "server", "chart", "repository", "no pin", "values owner", "folder", "engine", "major", "version type", "missing backup", "disabled", "enabled type", "timestamp", "multi source", "parameters", "file parameters", "unsynced", "missing sync", "bucket", "prefix", "endpoint", "region", "pathStyle", "caCertSecret", "credsSecret"} {
 		t.Run(fault, func(t *testing.T) {

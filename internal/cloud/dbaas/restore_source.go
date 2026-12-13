@@ -44,6 +44,11 @@ func (s *Service) CheckPostgresRestoreSource(ctx context.Context, serviceID stri
 	if createdAt != "" && meta["creationTimestamp"] != createdAt {
 		return false, nil
 	}
+	// Matching S3 settings do not turn an operator-created source into a
+	// platform-managed one. Retention and schedule changes are independent.
+	if s.cfg.Backup.PlatformManaged && digStr(meta, "annotations", backupPolicyAnnotation) != platformBackupPolicy {
+		return false, nil
+	}
 	project := s.cfg.ArgoProject
 	if project == "" {
 		project = "proxcloud-dbaas"
