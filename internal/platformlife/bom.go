@@ -342,6 +342,10 @@ func (b *BOM) Validate() error {
 			if c.Feature != FeatureObjectStore || !workloadApp || c.Group != GroupSystem || !c.Stateful {
 				bad("%s: requires feature %q, a stateful workload application in group system", field, FeatureObjectStore)
 			}
+			// Match the namespace restrictions of the dedicated claim client.
+			if len(c.Namespace) > 63 || c.Namespace == "default" || c.Namespace == "openshift" || strings.HasPrefix(c.Namespace, "kube-") {
+				bad("%s: feature %q requires a dedicated workload namespace", field, FeatureObjectStore)
+			}
 			if c.Chart.Repo != mirrorRepo || c.Chart.Name != "rustfs" || movingZero.MatchString(c.Chart.Version) {
 				bad("%s: feature %q requires a pinned rustfs chart from the chart mirror", field, FeatureObjectStore)
 			}
@@ -357,16 +361,16 @@ func (b *BOM) Validate() error {
 			version(field+".upgradeFrom", v)
 		}
 	}
-	// platformVolumes attributes claims by namespace. The two stores must have separate owners, even though
-	// their Applications install the same chart.
+	// The stores must not share namespace ownership with any other workload
+	// component, including one selected only for a different feature.
 	if tenantStore != nil || internalStore != nil {
 		if tenantStore == nil || internalStore == nil || tenantStore.Namespace == internalStore.Namespace || tenantStore.Chart != internalStore.Chart {
 			bad("feature %q requires objectstore and objectstore-internal in distinct namespaces with the same chart pin", FeatureObjectStore)
 		} else {
 			for _, c := range b.Components {
-				if c.Cluster == ClusterWorkload && c.Stateful && c.Name != objectStoreTenant && c.Name != objectStoreInternal &&
+				if c.Cluster == ClusterWorkload && c.Name != objectStoreTenant && c.Name != objectStoreInternal &&
 					(c.Namespace == tenantStore.Namespace || c.Namespace == internalStore.Namespace) {
-					bad("feature %q shares namespace %q with stateful component %q", FeatureObjectStore, c.Namespace, c.Name)
+					bad("feature %q shares namespace %q with workload component %q", FeatureObjectStore, c.Namespace, c.Name)
 				}
 			}
 		}

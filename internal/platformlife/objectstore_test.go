@@ -79,6 +79,29 @@ func TestObjectStoreDeclarations(t *testing.T) {
 	}
 }
 
+func TestObjectStoreDedicatedNamespaces(t *testing.T) {
+	base := embedded(t)
+	for _, name := range []string{objectStoreTenant, objectStoreInternal} {
+		for _, ns := range []string{"default", "kube-public", "openshift", "cert-manager", "sandbox-system", strings.Repeat("x", 64)} {
+			t.Run(name+"/"+ns, func(t *testing.T) {
+				b := withObjectStores(t, base)
+				comp(t, b, ClusterWorkload, name).Namespace = ns
+				if err := b.Validate(); err == nil || !strings.Contains(err.Error(), `feature "objectstore"`) {
+					t.Fatal("expected a dedicated workload namespace refusal", err)
+				}
+			})
+		}
+	}
+	// A namespace name is local to a cluster. The seed-only name does not
+	// collide with a workload Application, and a 63-byte label is valid.
+	b := withObjectStores(t, base)
+	comp(t, b, ClusterWorkload, objectStoreTenant).Namespace = "pc-platform"
+	comp(t, b, ClusterWorkload, objectStoreInternal).Namespace = strings.Repeat("x", 63)
+	if err := b.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestObjectStoreSelection(t *testing.T) {
 	for _, base := range []*BOM{plain(t), embedded(t)} {
 		b := withObjectStores(t, base)
