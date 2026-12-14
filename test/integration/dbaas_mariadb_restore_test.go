@@ -5,6 +5,8 @@ package integration
 import (
 	"encoding/json"
 	"net/http"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
@@ -12,6 +14,32 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 )
+
+func mariaRestoreRig(t *testing.T) (func(string, string, string) (int, string), *dbKube, *cloud.Repo) {
+	t.Helper()
+	call, kubes, rows := dbRig(t, "db")
+	cfg := pgdoc.M{
+		"engines": pgdoc.M{"mariadb": pgdoc.M{"versions": []any{"11.8"}, "replicas": []any{1, 3}}},
+		"backup":  pgdoc.M{"bucket": "fixture-backups", "endpoint": "https://s3.example.org", "prefix": "project"},
+	}
+	if ok, err := rows.DB().C("externalService").SetByID(t.Context(), "db", pgdoc.M{"config.database": cfg}, nil); err != nil || !ok {
+		t.Fatalf("set provider fixture: %v", err)
+	}
+	return call, kubes["db"], rows
+}
+
+func mariaRequest(t *testing.T, name string, replicas int, restore map[string]any) string {
+	t.Helper()
+	data := map[string]any{"name": name, "engine": "mariadb", "version": "11.8", "replicas": replicas, "cpu": 2, "memoryGiB": 4, "storageGiB": 20}
+	if restore != nil {
+		data["restoreFrom"] = restore
+	}
+	request, err := json.Marshal(map[string]any{"type": cloud.TypeDatabaseCluster, "data": data})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(request)
+}
 
 // Exercise both creates through the project routes. The restore must use the
 // source as recorded by the first create in PostgreSQL, not the new database's
@@ -26,31 +54,19 @@ func TestDatabaseMariaDBRestoreTopology(t *testing.T) {
 		wantPITR       bool
 	}{
 		{"physical source to replicated", 1, 3, instant, false},
+		{"physical source to single", 1, 1, instant, false},
 		{"replicated source to single", 3, 1, instant, true},
 		{"replicated source to replicated", 3, 3, instant, true},
 		{"latest from replicated", 3, 1, "", false},
 		{"latest from single", 1, 1, "", false},
+		{"latest from replicated to replicated", 3, 3, "", false},
+		{"latest from single to replicated", 1, 3, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			call, kubes, rows := dbRig(t, "db")
-			cfg := pgdoc.M{
-				"engines": pgdoc.M{"mariadb": pgdoc.M{"versions": []any{"11.8"}, "replicas": []any{1, 3}}},
-				"backup":  pgdoc.M{"bucket": "fixture-backups", "endpoint": "https://s3.example.org", "prefix": "project"},
-			}
-			if ok, err := rows.DB().C("externalService").SetByID(t.Context(), "db", pgdoc.M{"config.database": cfg}, nil); err != nil || !ok {
-				t.Fatalf("set provider fixture: %v", err)
-			}
+			call, k, rows := mariaRestoreRig(t)
 			create := func(name string, n int, restore map[string]any) dbResource {
 				t.Helper()
-				data := map[string]any{"name": name, "engine": "mariadb", "version": "11.8", "replicas": n, "cpu": 2, "memoryGiB": 4, "storageGiB": 20}
-				if restore != nil {
-					data["restoreFrom"] = restore
-				}
-				request, err := json.Marshal(map[string]any{"type": cloud.TypeDatabaseCluster, "data": data})
-				if err != nil {
-					t.Fatal(err)
-				}
-				code, raw := call(http.MethodPost, "/project/p1/cloud?serviceId=db", string(request))
+				code, raw := call(http.MethodPost, "/project/p1/cloud?serviceId=db", mariaRequest(t, name, n, restore))
 				var got struct {
 					Data dbResource `json:"data"`
 				}
@@ -82,7 +98,6 @@ func TestDatabaseMariaDBRestoreTopology(t *testing.T) {
 			if dest.ID == source.ID || dest.ExternalID == source.ExternalID {
 				t.Fatal("restore must create a separate database")
 			}
-			k := kubes["db"]
 			k.mu.Lock()
 			defer k.mu.Unlock()
 			if len(k.apps) != 2 {
@@ -113,6 +128,65 @@ func TestDatabaseMariaDBRestoreTopology(t *testing.T) {
 				if v, ok := from["pitr"]; ok && v != tc.wantPITR || !ok && tc.wantPITR {
 					t.Errorf("PITR flag does not match source=%d target=%d", tc.source, tc.target)
 				}
+			}
+		})
+	}
+}
+
+// A refused request must not create a destination Application or change the
+// source record. Use an actual cached row but no running operator or archive.
+func TestDatabaseMariaDBRestoreRefusals(t *testing.T) {
+	const instant = "2026-11-01T09:30:00Z"
+	const source = "pc-d-0abc1234"
+	for _, tc := range []struct {
+		name, project, engine string
+		backup                bool
+		at, reason            string
+	}{
+		{"no source", "", "mariadb", true, instant, "not in this project"},
+		{"other project", "p2", "mariadb", true, instant, "not in this project"},
+		{"different engine", "p1", "postgresql", true, instant, "not mariadb"},
+		{"disabled backups", "p1", "mariadb", false, instant, "no backups"},
+		{"invalid time", "p1", "mariadb", true, "not-a-time", "RFC3339"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call, k, rows := mariaRestoreRig(t)
+			if tc.project != "" {
+				dbSeed(t, rows, "db", tc.project, source, longAgo, map[string]any{
+					"engine": tc.engine, "replicas": 3, "backup": map[string]any{"enabled": tc.backup},
+				})
+			}
+			snapshot := func() []cloud.CloudResource {
+				t.Helper()
+				got, err := rows.FindByServiceAndType(t.Context(), "db", cloud.TypeDatabaseCluster)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return got
+			}
+			before := snapshot()
+			body := mariaRequest(t, "restored", 3, map[string]any{"sourceDatabaseId": source, "targetTime": tc.at, "pitr": true})
+			code, raw := call(http.MethodPost, "/project/p1/cloud?serviceId=db", body)
+			if code != http.StatusBadRequest || !strings.Contains(raw, tc.reason) {
+				t.Fatalf("restore returned %d; expected 400 for %q", code, tc.reason)
+			}
+			waitAudit(t, rows.DB(), func(events []pgdoc.M) bool {
+				for _, e := range events {
+					if e["projectId"] == "p1" && e["action"] == "CLOUD_RESOURCE_CREATE" && e["resourceType"] == cloud.TypeDatabaseCluster {
+						meta, _ := e["resourceMetadata"].(map[string]any)
+						message, _ := e["errorMessage"].(string)
+						return e["outcome"] == audit.OutcomeFailure && meta["httpStatus"] == float64(code) && strings.Contains(message, tc.reason)
+					}
+				}
+				return false
+			})
+			if !reflect.DeepEqual(before, snapshot()) {
+				t.Fatal("refused restore changed database rows")
+			}
+			k.mu.Lock()
+			defer k.mu.Unlock()
+			if len(k.apps) != 0 {
+				t.Fatal("refused restore submitted an Application")
 			}
 		})
 	}
