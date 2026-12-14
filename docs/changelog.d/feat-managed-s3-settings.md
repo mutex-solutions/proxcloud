@@ -1,5 +1,6 @@
 ### Added
 
-- **Managed S3 settings form.** The operator console now has a form component for a paired tenant store and
-  internal backup store. It starts off, keeps their capacities separate and cannot switch off a stored pair.
-  This component is not yet connected to the installation page or API and does not provision storage.
+- **Managed S3 records.** Managed services shows saved tenant and internal store capacities without filling in
+  defaults. The page flags recorded resources even after a partial installation and disables Apply and Remove
+  when the API must preserve storage. Saving other settings leaves the pair alone. The editor remains a test
+  fixture only; this release does not provision storage.
