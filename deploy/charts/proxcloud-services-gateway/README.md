@@ -5,7 +5,9 @@ Chart 0.1.0 is **off by default**. There is no installer, publishing workflow, i
 
 ## Inputs and integration boundary
 
-With `enabled: true`, supply all four inputs. Helm validates their shape, not their provenance or availability:
+With `enabled: true`, use a single DNS label as the Helm release name. Dotted names are rejected rather than
+mapped to a name that might already exist. Supply the following inputs. Helm validates their shape, not their
+provenance or availability:
 
 - `image`: a reviewed HAProxy image by `registry/repository@sha256:<64 lowercase hex digits>`, no tag. No image is
   included or recommended. The eventual pin needs licence, advisory and build review. It must provide `haproxy` on
@@ -15,15 +17,21 @@ With `enabled: true`, supply all four inputs. Helm validates their shape, not th
   policy and no data NodePorts. The two replicas prefer distinct `system` nodes, but may share a node on a small site.
 - `s3.hostname`: a single lower-case `s3.<site domain>` with DNS pointing at **that** address. No wildcard or bucket
   subdomain. Both TLS SNI and Host must match (Host may include `:443`). There is no default backend.
+- `s3.tenantNamespace` and `s3.internalNamespace`: the namespaces of `objectstore` and `objectstore-internal`,
+  respectively. Use the component names, not their order in the validated platform BOM. The gateway's release
+  namespace and both store namespaces must be distinct DNS labels, excluding `default`, `openshift` and `kube-*`.
+  The internal name is only compared, never rendered. The chart cannot verify ownership or detect swapped inputs;
+  the platform must derive these values from the BOM, not an installation form.
 - `tlsSecretName`: an existing `kubernetes.io/tls` Secret in the release namespace, with `tls.crt` covering the name
   and `tls.key`. HAProxy reads the mounted pair at startup. Rotate by changing the Secret name or replacing the pods;
   updating a Secret in place does not reload HAProxy. Clients must trust the issuer.
 
-The only upstream is HTTP `objectstore.<release namespace>.svc.cluster.local:9000`, a **tenant-only** ClusterIP
-Service. A later platform change must supply it, disable the RustFS console, restrict direct backend access and keep
-that network trusted. The gateway does not provision or verify those controls. It has no API token, S3 credentials,
-admin exception or route to `objectstore-internal`. Use a separate private `adminApiUrl` for the portal. Do not put
-backup buckets on this instance. The gateway's TCP readiness probe checks its listener, not S3 availability.
+The only upstream is HTTP `objectstore.<tenant namespace>.svc.cluster.local:9000`, a **tenant-only** ClusterIP
+Service. A later platform change must supply it, disable the RustFS console and permit traffic from the gateway
+namespace to that service while restricting direct backend access. The gateway does not provision or verify those
+controls. It has no API token, S3 credentials, admin exception or route to `objectstore-internal`. Use a separate
+private `adminApiUrl` for the portal. Do not put backup buckets on this instance. The gateway's TCP readiness probe
+checks its listener, not S3 availability.
 
 ## Request contract
 
@@ -54,6 +62,7 @@ From the repository root, with Helm 3, Python 3 and PyYAML:
 helm lint --strict deploy/charts/proxcloud-services-gateway
 helm template review deploy/charts/proxcloud-services-gateway  # no manifests
 python3 -B deploy/charts/proxcloud-services-gateway/tests/test_render.py -v
+go test ./internal/platformlife -run '^TestServicesGatewayNamespaces$'
 ```
 
 The tests lint and render the enabled chart with a synthetic digest and reserved `.invalid` name, check rejected

@@ -2,7 +2,8 @@
 
 **What changed**
 - New `deploy/charts/proxcloud-services-gateway` chart: two HAProxy replicas on the system group terminate TLS from
-  an existing Secret on one MetalLB address. One tenant hostname leads to the same-namespace `objectstore` API only.
+  an existing Secret on one MetalLB address. One tenant hostname leads only to the `objectstore` API in the tenant
+  store's namespace. The gateway and both stores must occupy three distinct namespaces.
   There is no route to the internal store, console or admin API. The chart is off, unpublished and outside the BOM.
 
 **Why**

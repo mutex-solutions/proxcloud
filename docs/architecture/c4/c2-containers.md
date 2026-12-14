@@ -360,6 +360,7 @@ separate controlled canary.
 
 The [gateway chart](../../../deploy/charts/proxcloud-services-gateway/README.md) renders nothing by default.
 No platform run installs it or provisions its tenant backend yet. No path here leads to the internal object store.
+The gateway runs in its own namespace, separate from both store namespaces. Its TLS Secret stays with the gateway.
 
 ```mermaid
 flowchart LR
@@ -369,7 +370,7 @@ flowchart LR
   client["Tenant S3 client"]:::planned
   tls["Operator TLS Secret"]:::impl
   gateway["Chart proxcloud-services-gateway<br/>MetalLB, two HAProxy pods<br/>disabled by default"]:::impl
-  store["Tenant objectstore Service<br/>RustFS, console off"]:::planned
+  store["Tenant objectstore Service<br/>Dedicated tenant-store namespace<br/>RustFS, console off"]:::planned
   tls -->|"read-only certificate and key"| gateway
   client -.->|"HTTPS 443, path-style S3"| gateway
   gateway -.->|"HTTP 9000, original Host and request target"| store

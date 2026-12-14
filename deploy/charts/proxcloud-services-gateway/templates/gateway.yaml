@@ -1,8 +1,18 @@
 {{- if .Values.enabled }}
-{{- if not (regexMatch `^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$` .Release.Namespace) }}
-{{- fail "the gateway requires a DNS label as its release namespace" }}
+{{- /* Match the dedicated workload namespaces required by platformlife.BOM.Validate. */}}
+{{- $namespaces := list .Release.Namespace .Values.s3.tenantNamespace .Values.s3.internalNamespace }}
+{{- range $ns := $namespaces }}
+{{- if or (not (regexMatch `^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$` $ns)) (eq $ns "default" "openshift") (hasPrefix "kube-" $ns) }}
+{{- fail "the gateway and both stores require non-system DNS label namespaces" }}
 {{- end }}
-{{- $name := printf "gateway-%s" .Release.Name | replace "." "-" }}
+{{- end }}
+{{- if ne (len (uniq $namespaces)) 3 }}
+{{- fail "the gateway, tenant store and internal store must use three distinct namespaces" }}
+{{- end }}
+{{- if contains "." .Release.Name }}
+{{- fail "the gateway requires a single DNS label as its release name" }}
+{{- end }}
+{{- $name := printf "gateway-%s" .Release.Name }}
 {{- $labels := dict "app.kubernetes.io/name" .Chart.Name "app.kubernetes.io/instance" .Release.Name | toJson }}
 {{- $config := include "servicesGateway.config" . }}
 apiVersion: v1

@@ -64,5 +64,5 @@ frontend tenant_https
 backend tenant_s3
   filter bwlim-out downloads default-limit 10m default-period 1s
   http-response set-bandwidth-limit downloads
-  server objectstore objectstore.{{ .Release.Namespace }}.svc.cluster.local:9000 check
+  server objectstore objectstore.{{ $s3.tenantNamespace }}.svc.cluster.local:9000 check
 {{- end -}}

@@ -16,19 +16,20 @@ VALUES = {
     "address": "192.0.2.10",
     "image": "registry.invalid/library/haproxy@sha256:" + "a" * 64,
     "tlsSecretName": "gateway-tls",
-    "s3": {"hostname": "s3.example.invalid"},
+    "s3": {"hostname": "s3.example.invalid", "tenantNamespace": "tenant-store",
+           "internalNamespace": "private-store"},
 }
 
 
-def helm(*args, values=None):
+def helm(*args, values=None, namespace="services"):
     return subprocess.run(
-        ["helm", *args, str(CHART), "--namespace", "services", "-f", "-"],
+        ["helm", *args, str(CHART), "--namespace", namespace, "-f", "-"],
         input=json.dumps(values or {}), text=True, capture_output=True,
     )
 
 
-def render(values):
-    result = helm("template", "sample", values=values)
+def render(values, namespace="services"):
+    result = helm("template", "sample", values=values, namespace=namespace)
     if result.returncode:
         raise AssertionError(result.stderr)
     return list(yaml.safe_load_all(result.stdout))
@@ -47,6 +48,64 @@ class GatewayTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(render({}), [])
         self.assertEqual(render(dict(VALUES, enabled=False)), [])
+        self.assertEqual(render({}, namespace="default"), [])
+        disabled = dict(VALUES, enabled=False, s3=dict(VALUES["s3"], tenantNamespace="kube-system"))
+        self.assertEqual(render(disabled), [])
+
+    def test_release_names_do_not_alias(self):
+        result = helm("template", "edge.qa", values=VALUES)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("release name", result.stderr.lower())
+        for release in ("edge-qa", "a" * 53):
+            result = helm("template", release, values=VALUES)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            names = [doc["metadata"]["name"] for doc in yaml.safe_load_all(result.stdout)]
+            self.assertEqual(names, ["gateway-" + release] * 4)
+
+    def test_requires_separate_namespaces(self):
+        for which in ("tenantNamespace", "internalNamespace"):
+            invalid = ("", "tenant.example", "Bad", "-name", "name-", "a" * 64,
+                       "default", "openshift", "kube-system", "kube-public", "services")
+            for name in (*invalid, None):
+                with self.subTest(which=which, name=name):
+                    s3 = dict(VALUES["s3"])
+                    if name is None:
+                        del s3[which]
+                    else:
+                        s3[which] = name
+                    result = helm("template", "sample", values=dict(VALUES, s3=s3))
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("namespace", result.stderr.lower())
+        for name in ("default", "openshift", "kube-system", "tenant-store", "private-store"):
+            with self.subTest(release_namespace=name):
+                result = helm("template", "sample", values=VALUES, namespace=name)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("namespace", result.stderr.lower())
+        shared = dict(VALUES, s3=dict(VALUES["s3"], internalNamespace="tenant-store"))
+        result = helm("template", "sample", values=shared)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("namespace", result.stderr.lower())
+
+    def test_only_tenant_namespace_controls_the_upstream(self):
+        # Only the tenant name belongs in the backend. The private name is
+        # supplied for comparison, never as a second endpoint or fallback.
+        for tenant in ("objectstore", "a", "store-" + "x" * 57):
+            values = dict(VALUES, s3=dict(VALUES["s3"], tenantNamespace=tenant))
+            docs = render(values, namespace="edge")
+            self.assertEqual(len(docs), 4)
+            self.assertTrue(all(d["metadata"]["namespace"] == "edge" for d in docs))
+            self.assertNotIn("private-store", json.dumps(docs))
+            cfg = next(d["data"]["haproxy.cfg"] for d in docs if d["kind"] == "ConfigMap")
+            self.assertEqual(re.findall(r"^ *server (.+)$", cfg, re.M),
+                             [f"objectstore objectstore.{tenant}.svc.cluster.local:9000 check"])
+            self.assertNotIn("objectstore.edge.", cfg)
+            moved = dict(values, s3=dict(values["s3"], internalNamespace="other-private"))
+            self.assertEqual(docs, render(moved, namespace="edge"))
+        # Changing the tenant target must also replace the HAProxy pods.
+        moved = dict(VALUES, s3=dict(VALUES["s3"], tenantNamespace="new-tenant"))
+        old = self.objects["Deployment"]["spec"]["template"]["metadata"]["annotations"]
+        new = next(d for d in render(moved) if d["kind"] == "Deployment")
+        self.assertNotEqual(old["checksum/config"], new["spec"]["template"]["metadata"]["annotations"]["checksum/config"])
 
     def test_invalid_values_fail_render(self):
         for key, invalid in {
@@ -97,7 +156,7 @@ class GatewayTest(unittest.TestCase):
         self.assertIn("deny unless tenant_sni tenant_host { req.fhdr_cnt(host) -m int eq 1 }", self.cfg)
         self.assertNotIn("default_backend", self.cfg)
         self.assertEqual(re.findall(r"^ *use_backend (.+)$", self.cfg, re.M), ["tenant_s3 if tenant_sni tenant_host"])
-        self.assertEqual(re.findall(r"^ *server (.+)$", self.cfg, re.M), ["objectstore objectstore.services.svc.cluster.local:9000 check"])
+        self.assertEqual(re.findall(r"^ *server (.+)$", self.cfg, re.M), ["objectstore objectstore.tenant-store.svc.cluster.local:9000 check"])
         self.assertNotRegex(self.cfg, r"(?i)normalize-uri|set-(uri|query|path|method)|replace-|redirect|forwardfor")
         self.assertCountEqual(re.findall(r"http-request \S+-header (\S+)", self.cfg),
                               ["X-Forwarded-For", "X-Real-IP", "Forwarded", "X-Forwarded-Proto", "X-Forwarded-Host"])
