@@ -277,13 +277,21 @@ func TestChartBackupAndRestore(t *testing.T) {
 // A valid ObjectStore alone does not prove that the restore command receives a flag.
 func TestChartBarmanPathStyle(t *testing.T) {
 	for _, engine := range []string{EnginePostgreSQL, EngineFerretDB} {
-		for _, pathStyle := range []bool{true, false} {
+		for _, modes := range []struct{ backup, restore bool }{{true, true}, {false, false}, {true, false}, {false, true}} {
 			cfg := testConfig()
-			cfg.Backup = BackupConfig{Endpoint: "https://store.example", Bucket: "backups", PathStyle: pathStyle}
+			cfg.Backup = BackupConfig{Endpoint: "https://store.example", Bucket: "backups", PathStyle: modes.backup}
 			spec := chartSpec(engine, 1)
 			spec.RestoreFrom = &RestoreSource{SourceID: "pc-d-0abc1234"}
+			values := BuildValues(cfg, spec)
+			// Keep both provider-generated cases intact. Also render different
+			// input settings to catch a template reading the wrong block.
+			if modes.backup != modes.restore {
+				source := values["restore"].(map[string]any)["s3"].(map[string]any)
+				source["pathStyle"] = modes.restore
+				source["caCertSecret"] = "source-ca"
+			}
 			stores := map[string]map[string]any{}
-			for _, doc := range renderChart(t, BuildValues(cfg, spec)) {
+			for _, doc := range renderChart(t, values) {
 				if doc["kind"] == "ObjectStore" {
 					stores[digStr(doc, "metadata", "name")] = doc
 				}
@@ -296,15 +304,29 @@ func TestChartBarmanPathStyle(t *testing.T) {
 				if store == nil {
 					t.Fatalf("%s: missing %s", engine, name)
 				}
+				wantPath := modes.backup
+				if name == spec.ID+"-restore-store" {
+					wantPath = modes.restore
+				}
+				ca := dig(store, "spec", "configuration", "endpointCA")
+				if name == spec.ID+"-restore-store" && modes.backup != modes.restore {
+					if asJSON(t, ca) != `{"key":"ca.crt","name":"source-ca"}` {
+						t.Errorf("%s: wrong source CA: %v", engine, ca)
+					}
+				} else if ca != nil {
+					t.Errorf("%s %s: unexpected CA reference", engine, name)
+				}
 				for _, field := range fields {
 					group, key, _ := strings.Cut(field, ".")
 					args := dig(store, "spec", "configuration", group, key)
-					if (pathStyle && asJSON(t, args) != `["--addressing-style=path"]`) || (!pathStyle && args != nil) {
-						t.Errorf("%s %s pathStyle=%t: %s = %v", engine, name, pathStyle, field, args)
+					if (wantPath && asJSON(t, args) != `["--addressing-style=path"]`) || (!wantPath && args != nil) {
+						t.Errorf("%s %s pathStyle=%t: %s = %v", engine, name, wantPath, field, args)
 					}
 				}
 			}
-			if dig(stores[spec.ID+"-restore-store"], "spec", "configuration", "data", "additionalCommandArgs") != nil {
+			read := stores[spec.ID+"-restore-store"]
+			if dig(read, "spec", "configuration", "data", "additionalCommandArgs") != nil ||
+				dig(read, "spec", "configuration", "wal", "archiveAdditionalCommandArgs") != nil || dig(read, "spec", "retentionPolicy") != nil {
 				t.Errorf("%s: restore store has backup-only arguments", engine)
 			}
 		}
@@ -353,6 +375,15 @@ func TestChartBarmanRecoverySource(t *testing.T) {
 			origin := origins[0].(map[string]any)
 			if got := digStr(origin, "plugin", "parameters", "serverName"); got != server {
 				t.Errorf("restore serverName = %q, source backs up as %q", got, server)
+			}
+			restored := digStr(recovery["Cluster"], "metadata", "name")
+			if restored == "" || restored == server || digStr(recovery["ScheduledBackup"], "spec", "cluster", "name") != restored {
+				t.Error("the restored database must schedule its own backups")
+			}
+			writers, _ := dig(recovery["Cluster"], "spec", "plugins").([]any)
+			if len(writers) != 1 || dig(writers[0].(map[string]any), "isWALArchiver") != true ||
+				digStr(writers[0].(map[string]any), "parameters", "barmanObjectName") != dst.ID+"-store" {
+				t.Error("the restored cluster must archive its WAL to the destination store")
 			}
 			store := digStr(origin, "plugin", "parameters", "barmanObjectName")
 			path := digStr(backup[src.ID+"-store"], "spec", "configuration", "destinationPath")
