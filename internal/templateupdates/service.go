@@ -48,7 +48,8 @@ type Service struct {
 	Sandbox        PGSandbox
 	mu             sync.Mutex
 	cache          *discoveryCache
-	lookup         uint64 // latest cache miss; an older lookup must not replace its result
+	lookup         uint64 // sequence assigned before reading the integration
+	writer         uint64 // newest miss or invalidation; cache hits never supersede a refresh
 	newRegistry    func(token string) (Registry, error)
 	now            func() time.Time // nil = time.Now (tests step it)
 }
@@ -181,16 +182,28 @@ type ProviderStatus struct {
 // cacheTTL keeps repeated page loads from spending the rate limit.
 const cacheTTL = 2 * time.Minute
 
+// A slow settings read may finish after a newer request has already filled the cache.
+// Only a miss or invalidation claims the right to replace that entry.
+func (s *Service) beginDiscoveryWrite(lookup uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if lookup > s.writer {
+		s.writer = lookup
+		s.cache = nil
+	}
+}
+
 // Discover lists the newest artifacts and merges the installed/pinned state of providers.
 func (s *Service) Discover(ctx context.Context, providers []ProviderView, sandboxNames []string, refresh bool) (*Discovery, error) {
+	s.mu.Lock()
+	s.lookup++
+	lookup := s.lookup
+	s.mu.Unlock()
+
 	// The same configuration snapshot must select both the cache entry and the registry.
 	tok, id, err := s.integration(ctx)
 	if err != nil {
-		// A removed or unreadable integration also invalidates a lookup still in flight.
-		s.mu.Lock()
-		s.lookup++
-		s.cache = nil
-		s.mu.Unlock()
+		s.beginDiscoveryWrite(lookup)
 		return nil, err
 	}
 	sandboxNames = slices.Clone(sandboxNames)
@@ -206,15 +219,12 @@ func (s *Service) Discover(ctx context.Context, providers []ProviderView, sandbo
 	}
 	s.mu.Lock()
 	c := s.cache
+	s.mu.Unlock()
 	if c != nil && !refresh && c.key == key && now().Sub(c.at) < cacheTTL {
-		s.mu.Unlock()
 		vm, sb, checkedAt = cloneVM(c.vm), cloneSB(c.sandbox), c.at
 	} else {
 		// A failed explicit refresh must not silently restore the previous list.
-		s.cache = nil
-		s.lookup++
-		lookup := s.lookup
-		s.mu.Unlock()
+		s.beginDiscoveryWrite(lookup)
 		reg, client, err := s.registryFor(tok)
 		if err != nil {
 			return nil, err
@@ -231,7 +241,7 @@ func (s *Service) Discover(ctx context.Context, providers []ProviderView, sandbo
 		checkedAt = now()
 		entry := &discoveryCache{at: checkedAt, vm: cloneVM(vm), sandbox: cloneSB(sb), key: key}
 		s.mu.Lock()
-		if lookup == s.lookup {
+		if lookup == s.writer {
 			s.cache = entry
 		}
 		s.mu.Unlock()

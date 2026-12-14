@@ -221,6 +221,75 @@ func TestDiscoverSlowLookupDoesNotDisplaceReplacement(t *testing.T) {
 	}
 }
 
+// A slow first configuration read must not evict or overwrite a newer result.
+func TestDiscoverDelayedConfiguration(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		ctx := t.Context()
+		started, release := make(chan struct{}), make(chan struct{})
+		var reads, calls atomic.Int32
+		s := &Service{Token: func(context.Context) (string, string, error) {
+			if reads.Add(1) == 1 {
+				close(started)
+				<-release
+				if missing {
+					return "", "", nil
+				}
+				return "older", "one", nil
+			}
+			return "newer", "one", nil
+		}}
+		s.SetRegistryFactory(func(string) (Registry, error) { calls.Add(1); return &fakeRegistry{}, nil })
+		done := make(chan error, 1)
+		go func() { _, err := s.Discover(ctx, nil, nil, false); done <- err }()
+		<-started
+		newer, err := s.Discover(ctx, nil, nil, false)
+		close(release)
+		oldErr := <-done
+		if err != nil || (missing && !errors.Is(oldErr, ErrNotConfigured)) || (!missing && oldErr != nil) {
+			t.Fatal("unexpected lookup result")
+		}
+		before := calls.Load()
+		next, err := s.Discover(ctx, nil, nil, false)
+		if err != nil || !next.CheckedAt.Equal(newer.CheckedAt) || calls.Load() != before {
+			t.Errorf("delayed settings displaced the newer writer: missing=%v", missing)
+		}
+	}
+}
+
+// A read-only hit during Check now must not prevent the refresh from updating the cache.
+func TestDiscoverRefreshOverlappingHit(t *testing.T) {
+	ctx := t.Context()
+	first := time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)
+	clock := first
+	started, release := make(chan struct{}), make(chan struct{})
+	var reads, calls atomic.Int32
+	s := &Service{Token: func(context.Context) (string, string, error) {
+		if reads.Add(1) == 2 {
+			close(started)
+			<-release
+		}
+		return "fixture", "test", nil
+	}, now: func() time.Time { return clock }}
+	s.SetRegistryFactory(func(string) (Registry, error) { calls.Add(1); return &fakeRegistry{}, nil })
+	if _, err := s.Discover(ctx, nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	clock = first.Add(time.Second)
+	done := make(chan error, 1)
+	go func() { _, err := s.Discover(ctx, nil, nil, true); done <- err }()
+	<-started
+	hit, err := s.Discover(ctx, nil, nil, false)
+	close(release)
+	if refreshErr := <-done; refreshErr != nil || err != nil || !hit.CheckedAt.Equal(first) || calls.Load() != 2 {
+		t.Fatal("expected a cache hit while the refresh was reading settings")
+	}
+	refreshed := clock
+	clock = clock.Add(time.Second)
+	if next, err := s.Discover(ctx, nil, nil, false); err != nil || !next.CheckedAt.Equal(refreshed) || calls.Load() != 2 {
+		t.Fatal("a cache hit superseded Check now")
+	}
+}
+
 // What EnqueueVM refuses for the request itself is ErrRefused, so a caller that retries knows not to.
 func TestEnqueueVMRefusalIsErrRefused(t *testing.T) {
 	s := &Service{VMEnabled: true}
