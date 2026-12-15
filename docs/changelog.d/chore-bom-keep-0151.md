@@ -1,6 +1,6 @@
 ### Changed
 
-- **The build carries the BOM of `0.15.1`** (#TODO-PR, `deploy/platform/previous/0.15.1.yaml`, sha256
+- **The build carries the BOM of `0.15.1`** (#965, `deploy/platform/previous/0.15.1.yaml`, sha256
   `a862301ba59aab15cb10851c23635e74a54ac30537226311b51dabde4f1be7c1`, the file of the tag byte for byte): a platform
   that `0.15.1` installed, or one moved to its BOM, is not refused (`bom_unsupported`) by a later build while the file
   is carried. Its pins are those of the branch, so from it the plan to a BOM with those pins has one change, the

@@ -1099,7 +1099,7 @@ BOMs), and the release pull request of `v0.15.0` in the same way adds `deploy/pl
 sets the release to `0.15.0` (checked on 2026-12-11 on its head: `--release` prints `all pins match`, on the BOM and
 on the thirty-eight previous BOMs). After the `v0.15.0` tag, `release/v0.15` keeps the tag's BOM under
 `deploy/platform/previous/0.15.0.yaml` and moves to `0.15.1-dev` with no pin change. The `v0.15.1` release pull
-request drops `-dev` and keeps all 39 previous BOMs. The pull request after the `v0.15.1` tag (#TODO-PR) sets the branch
+request drops `-dev` and keeps all 39 previous BOMs. The pull request after the `v0.15.1` tag (#965) sets the branch
 to `0.15.2-dev` and adds `deploy/platform/previous/0.15.1.yaml`, so the branch cannot be tagged until the next release
 commit drops `-dev`. The gate does not compare the BOM's release with the tag
 (below): a commit whose BOM has no `-dev` passes this part for any tag.
@@ -2044,7 +2044,7 @@ branch itself, which reach `main` by the forward merge (#929, the LB appliance f
 server console after sign-in). The tag `v0.15.1` on `fb4498aa` on `release/v0.15` took Latest on 2026-12-15,
 ending `v0.15.0` as the newest stable release. The nightly run at the tagged commit (49130997854) and the tag's Docker (49458169999) and Helm (49458169968) runs succeeded on
 their first attempt. Its `## [0.15.1]` section of `CHANGELOG.md` and `docs/releases/v0.15.1.md` name the changes and
-the upgrade notes. The pull request after the tag (#TODO-PR) adds `deploy/platform/previous/0.15.1.yaml` and sets the
+the upgrade notes. The pull request after the tag (#965) adds `deploy/platform/previous/0.15.1.yaml` and sets the
 branch to `0.15.2-dev`.
 
 Not verified on a lab: anything on the published images of `v0.9.0` or `v0.9.1`, the move
