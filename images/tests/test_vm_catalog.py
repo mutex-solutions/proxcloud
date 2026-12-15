@@ -45,7 +45,8 @@ class SourceTests(unittest.TestCase):
             "proxcloud-vm-debian-13": "stable",
             # D7: preview until their canaries in docs/template-os-baseline.md pass.
             "proxcloud-vm-debian-13-desktop": "preview", "proxcloud-vm-cachyos": "preview",
-            "proxcloud-vm-cachyos-desktop": "preview"})
+            "proxcloud-vm-cachyos-desktop": "preview", "proxcloud-vm-ubuntu-2404-desktop": "preview",
+            "proxcloud-vm-ubuntu-2604-desktop": "preview"})
         # Every exportable OS has its line; nothing that cannot be exported is listed.
         self.assertEqual({entry["slug"] for entry in entries}, set(vm_sanitize.OS))
         for entry in entries:

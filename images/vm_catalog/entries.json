@@ -132,6 +132,28 @@
     "deprecated": null
   },
   {
+    "package": "proxcloud-vm-ubuntu-2404-desktop",
+    "slug": "ubuntu-2404-desktop",
+    "family": "ubuntu",
+    "variant": "desktop",
+    "display_name": "Ubuntu 24.04 desktop",
+    "os_release": {
+      "id": "ubuntu",
+      "version_id": "24.04",
+      "build_id": null
+    },
+    "rolling": false,
+    "default_user": "ubuntu",
+    "min_resources": {
+      "vcpu": 2,
+      "memory_mib": 2048,
+      "disk_gib": 5
+    },
+    "stability": "preview",
+    "min_portal": "0.15.2",
+    "deprecated": null
+  },
+  {
     "package": "proxcloud-vm-ubuntu-2604",
     "slug": "ubuntu-2604",
     "family": "ubuntu",
@@ -150,6 +172,28 @@
       "disk_gib": 5
     },
     "stability": "stable",
+    "min_portal": "0.15.2",
+    "deprecated": null
+  },
+  {
+    "package": "proxcloud-vm-ubuntu-2604-desktop",
+    "slug": "ubuntu-2604-desktop",
+    "family": "ubuntu",
+    "variant": "desktop",
+    "display_name": "Ubuntu 26.04 desktop",
+    "os_release": {
+      "id": "ubuntu",
+      "version_id": "26.04",
+      "build_id": null
+    },
+    "rolling": false,
+    "default_user": "ubuntu",
+    "min_resources": {
+      "vcpu": 2,
+      "memory_mib": 2048,
+      "disk_gib": 5
+    },
+    "stability": "preview",
     "min_portal": "0.15.2",
     "deprecated": null
   },
