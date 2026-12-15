@@ -28,9 +28,9 @@ func newCatalogPolicy(mode, digest, floor string) (catalogPolicy, error) {
 		mode = string(catalogFollow)
 	}
 	p := catalogPolicy{mode: catalogMode(mode), pin: digest, floor: floor}
-	// The release placeholder is exempt from the stamp check: `off` reads no
-	// catalog, and the fetching modes are refused by checkFloorReady (and by
-	// nextMark, which refuses every candidate below the placeholder).
+	// The release placeholder is exempt from the stamp check: newCatalogReader
+	// turns a reader built on it into one that fetches nothing and reports
+	// catalog_floor_not_set, and release_policy.py refuses a tag that still holds it.
 	if _, ok := catalogStamp(floor); !ok && floor != catalogSerialFloorPlaceholder {
 		return catalogPolicy{}, errors.New("catalog_invalid_floor")
 	}
