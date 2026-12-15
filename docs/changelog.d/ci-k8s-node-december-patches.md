@@ -1,6 +1,6 @@
 ### Changed
 
-- **VM image export: the three December Kubernetes node versions** (#TODO-PR,
+- **VM image export: the three December Kubernetes node versions** (#968,
   `.github/workflows/vm-artifact-export.yml`, `images/vm_sanitize.py`, `images/vm_publish_stage.py`,
   `images/k8s_copy_policy.py`, [docs/vm-artifact-publishing.md](docs/vm-artifact-publishing.md)). The export workflow's
   `kubernetes_version` choice and the three allowlists that must stay equal (the copy policy's, the sanitizer's and the
