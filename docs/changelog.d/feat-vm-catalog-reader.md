@@ -11,7 +11,9 @@
   `..._CATALOG_DIGEST`, `off` = exactly v0.15.1); unreachable falls back to the last accepted catalog and then to
   the built-in list. `GET /admin/template-updates/catalog` (`admin:service:read`) and a read-only *Catalog* panel
   on **System → Template updates** show mode, source, serial, signed time, commit and run, the verification
-  result or the refusal, and the entries. Discovery of the built-in lines now takes its offered digests from the
+  result or the refusal, and the entries. Equivocation and downgrade refusals are audited with a distinct
+  `alert` field and shown as their own badge, so the tamper/rollback alarms filter apart from ordinary
+  refresh failures; a failed daily trusted-root refresh shows as `trustedRoot: "trusted_root_outdated"`. Discovery of the built-in lines now takes its offered digests from the
   verified catalog; a catalog-only entry is shown (*new*) but **not importable** — the approval flow, the
   serial-reset action and the air-gapped upload are later releases.
 

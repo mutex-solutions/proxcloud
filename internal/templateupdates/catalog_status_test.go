@@ -2,8 +2,11 @@ package templateupdates
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -129,7 +132,7 @@ func TestCatalogStatusSurface(t *testing.T) {
 		t.Fatal(err)
 	}
 	var refusals []string
-	r := &catalogReader{store: store, now: time.Now,
+	r := &CatalogReader{store: store, now: time.Now,
 		registry: catalogSourceFunc(func(context.Context, string) (catalogBytes, error) {
 			return catalogBytes{}, errors.New("catalog_unreachable")
 		}),
@@ -152,10 +155,13 @@ func TestCatalogStatusSurface(t *testing.T) {
 		t.Fatal("no entries")
 	}
 	for _, e := range st.Entries {
-		if e.State != "builtin" || e.TrustHash == "" || seen[e.Package] {
+		if e.State != "builtin" || seen[e.Package] {
 			t.Fatalf("%+v (duplicate %v)", e, seen[e.Package])
 		}
 		seen[e.Package] = true
+	}
+	if st.Entries[0].TrustHash == "" { // proxcloud-vm-cachyos: listed by the document
+		t.Fatal("no trust hash on a document entry")
 	}
 	// A signed candidate that fails verification keeps the last-good and is
 	// audited with the verification reason, not the unreachable one.
@@ -170,5 +176,101 @@ func TestCatalogStatusSurface(t *testing.T) {
 	}
 	if len(refusals) != 1 || refusals[0] != "fixture verification failed" {
 		t.Fatalf("audited: %v", refusals)
+	}
+}
+
+// A follow-mode reader built through NewCatalogReader reads and runs without
+// a nil-clock panic: read() and run() call r.now() unguarded, and the
+// constructor used to leave it nil. The trusted-root failure the worker
+// reports reaches the status, and the equivocation refusal is audited and
+// surfaced as a distinct alert field (finding 2, 3 and 4).
+func TestNewCatalogReaderNowRunAndAlerts(t *testing.T) {
+	db, _ := pgFixture(t)
+	ctx := t.Context()
+	const floor = "20261212090000"
+	raw, _ := catalogExample(t, floor)
+	store := catalogStore{db: db, policy: catalogPolicy{mode: catalogFollow, floor: floor}, verifier: catalogTestVerifier{}}
+	if err := store.ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.acceptWithTimes(ctx, raw); err != nil {
+		t.Fatal(err)
+	}
+	// Built the way the release gate builds it, with the test's store swapped
+	// in (the constructor's holds the compiled floor and a real verifier the
+	// fixture does not satisfy); the registry and clock are test doubles.
+	// On a branch the compiled floor is still the placeholder and a fetching
+	// mode refuses to start, so this test skips there.
+	if catalogSerialFloor == catalogSerialFloorPlaceholder {
+		t.Skip("the compiled floor still carries the release placeholder")
+	}
+	var audited []CatalogStatus
+	r, err := NewCatalogReader(CatalogConfig{Mode: "follow", DB: db, Audit: func(st CatalogStatus) { audited = append(audited, st) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.store.policy, r.registry = catalogPolicy{mode: catalogFollow, floor: floor}, catalogSourceFunc(func(context.Context, string) (catalogBytes, error) {
+		return catalogBytes{}, errors.New("catalog_unreachable")
+	})
+	// Run gives the worker its own goroutine and returns at once even when the
+	// worker's first act (the startup trusted-root refresh) hangs: an inline
+	// run() would keep the API from ever starting (finding 1). Run reaches the
+	// real verifier's refresh; the point is only that Run returns.
+	runCtx, stopRun := context.WithCancel(ctx)
+	runReturned := make(chan struct{})
+	go func() { r.Run(runCtx); close(runReturned) }()
+	select {
+	case <-runReturned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run blocked: the catalog worker would keep the API from starting")
+	}
+	stopRun()
+	// The fixture does not satisfy the real verifier's Sigstore checks.
+	r.store.verifier = catalogTestVerifier{}
+	if r.now == nil {
+		t.Fatal("NewCatalogReader left now nil: read() would panic")
+	}
+	stamp, _ := catalogStamp(floor)
+	r.now = func() time.Time { return stamp.Add(time.Hour) }
+	st, err := r.CatalogStatus(ctx, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Source != "last_good" || st.Serial != floor || st.Refusal != "catalog_unreachable" || st.Alert != "" || st.TrustedRoot != "" {
+		t.Fatalf("%+v", st)
+	}
+	// The trusted-root failure the worker reports reaches the status. run()
+	// blocks for the worker's whole life; a cancelled context ends it.
+	driftCtx, stopDrift := context.WithCancel(ctx)
+	go r.run(driftCtx, func(context.Context) error { return errors.New("tuf down") }, func(error) {})
+	for !r.rootFailed.Load() {
+		time.Sleep(time.Millisecond)
+	}
+	stopDrift()
+	st, err = r.CatalogStatus(ctx, false)
+	if err != nil || st.TrustedRoot != "trusted_root_outdated" {
+		t.Fatalf("root failure not surfaced: %+v %v", st, err)
+	}
+	// A candidate at the stored serial whose document bytes differ (another
+	// publisher's document with the same serial) hashes to another digest:
+	// refused as equivocation, audited and surfaced as a distinct alert.
+	twin := mutate(t, raw.Document, func(m map[string]any) {
+		m["source"] = map[string]any{"repository": "mutex-solutions/proxcloud", "commit": strings.Repeat("e", 40),
+			"run_ref": "https://github.com/mutex-solutions/proxcloud/actions/runs/789"}
+	})
+	r.registry = catalogSourceFunc(func(context.Context, string) (catalogBytes, error) {
+		return catalogBytes{Document: twin, Manifest: []byte("fixture:" + fmt.Sprintf("%x", sha256.Sum256(twin))),
+			Bundle: raw.Bundle}, nil
+	})
+	audited = nil
+	st, err = r.CatalogStatus(ctx, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Refusal != "catalog_equivocation" || st.Alert != "catalog_equivocation" {
+		t.Fatalf("%+v", st)
+	}
+	if len(audited) != 1 || audited[0].Refusal != "catalog_equivocation" || audited[0].Alert != "catalog_equivocation" {
+		t.Fatalf("audited: %+v", audited)
 	}
 }

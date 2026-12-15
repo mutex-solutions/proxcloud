@@ -48,6 +48,12 @@ export function TemplateCatalogPanel({ data, loading, error }: { data?: CatalogS
           ) : (
             <Badge variant="secondary">{data.verification}</Badge>
           )}
+          {data.alert ? <Badge variant="destructive">{data.alert}</Badge> : null}
+          {data.trustedRoot ? (
+            <Badge variant="destructive" title="The trusted-root refresh has failed; the embedded Sigstore snapshot is in use and a key rotation may make new catalogs unverifiable.">
+              {data.trustedRoot}
+            </Badge>
+          ) : null}
           {data.mode === "follow" && (data.catalogAgeDays ?? 0) > 30 ? (
             <Badge variant="destructive">Catalog is {Math.round(data.catalogAgeDays ?? 0)} days old</Badge>
           ) : null}

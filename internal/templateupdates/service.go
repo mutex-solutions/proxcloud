@@ -48,7 +48,7 @@ type Service struct {
 	// "Catalog reader"): discovery offers the built-in lines' images from it
 	// when a verified catalog exists, and falls back to the v0.15.1 path
 	// otherwise. Nil = mode "off" with no reader (the panel answers "off").
-	Catalog     *catalogReader
+	Catalog     *CatalogReader
 	mu          sync.Mutex
 	cache       *discoveryCache
 	newRegistry func(token string) (Registry, error)

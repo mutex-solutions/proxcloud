@@ -143,7 +143,9 @@ than the verified signing time + 5 min (`catalog_serial_future`) or earlier than
 NotBefore − 60 min (`catalog_serial_stale`); in `follow`, a lower serial than the stored one is
 refused (`catalog_downgrade`) and the same serial with another digest is refused
 (`catalog_equivocation`) and audited. **Every refusal of a candidate is audited** as a system audit
-event (`TEMPLATE_CATALOG`) and is shown on the page. A refused catalog never replaces the last good
+event (`TEMPLATE_CATALOG`) and is shown on the page; equivocation and downgrade are audited with a
+distinct `alert` field (and shown as their own badge) so operators can filter the tamper/rollback
+alarms apart from the ordinary refresh failures. A refused catalog never replaces the last good
 one.
 
 ### Fallbacks and the egress hosts
@@ -155,7 +157,10 @@ fetches anonymously (no PAT, no GitHub integration) with a 2-minute discovery ca
 involved, both public: **`ghcr.io`** (already used for the images and already reachable on sites
 that use Template updates) and the new **`tuf-repo-cdn.sigstore.dev`** (the Sigstore TUF CDN the
 portal refreshes its embedded trusted root from, daily; with `off` it is never contacted, a failed
-refresh only keeps the embedded root, and an air-gapped site that keeps `off` never needs it). Blob
+refresh only keeps the embedded root, and an air-gapped site that keeps `off` never needs it). While a
+refresh has failed since the last good one, the page and the endpoint carry `trustedRoot:
+"trusted_root_outdated"`: the embedded snapshot is in use, and a later key rotation may make new
+catalogs unverifiable. Blob
 downloads follow one redirect to `pkg-containers.githubusercontent.com` (the signed CDN URL GHCR
 serves); the anonymous pull token is never passed there.
 

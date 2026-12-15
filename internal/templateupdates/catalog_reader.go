@@ -36,15 +36,19 @@ type catalogSelection struct {
 
 // One reader per site/configuration. A successful fetch is not itself a
 // cache of authority: cached reads pass through offline verification again.
-type catalogReader struct {
+type CatalogReader struct {
 	store    catalogStore
 	registry catalogSource
 	now      func() time.Time
 	// audit receives one event per refusal (design 6.3): downgrade,
 	// equivocation, below-floor, re-run and every other refusal of a
 	// candidate. Nil disables the audit trail.
-	audit        func(CatalogStatus)
-	rootState    func() (refreshed time.Time, failed bool)
+	audit func(CatalogStatus)
+	// rootFailed is set while a trusted-root refresh has failed since the
+	// last successful one: the embedded snapshot is in use (design 6.2), and
+	// a later key rotation may then make a new catalog unverifiable
+	// (trusted_root_outdated). The status surfaces it to the operators.
+	rootFailed   atomic.Bool
 	mu           sync.Mutex
 	checked      time.Time
 	failure      error
@@ -52,7 +56,7 @@ type catalogReader struct {
 	fetchTimeout time.Duration // zero uses the default
 }
 
-func (r *catalogReader) read(ctx context.Context, force bool) (catalogSelection, error) {
+func (r *CatalogReader) read(ctx context.Context, force bool) (catalogSelection, error) {
 	ref, enabled := r.store.policy.reference()
 	if !enabled {
 		return catalogSelection{source: "builtin"}, nil
@@ -121,7 +125,7 @@ func (r *catalogReader) read(ctx context.Context, force bool) (catalogSelection,
 	}
 }
 
-func (r *catalogReader) fallback(ctx context.Context, checked time.Time, failure error) (catalogSelection, error) {
+func (r *CatalogReader) fallback(ctx context.Context, checked time.Time, failure error) (catalogSelection, error) {
 	doc, times, err := r.store.lastGood(ctx)
 	if err == nil {
 		return catalogSelection{document: doc, source: "last_good", checkedAt: checked, failure: failure, signing: times}, nil
@@ -140,23 +144,31 @@ func (r *catalogReader) fallback(ctx context.Context, checked time.Time, failure
 // age, source commit and run, verification result, refusal reason and the
 // entries (read-only; the approval flow of a later release decides import).
 type CatalogStatus struct {
-	Mode             string              `json:"mode"`
-	Source           string              `json:"source"`
-	Serial           string              `json:"serial,omitempty"`
-	SignedAt         string              `json:"signedAt,omitempty"`
-	AgeSeconds       int64               `json:"ageSeconds,omitempty"`
-	GeneratedAt      string              `json:"generatedAt,omitempty"`
-	SourceCommit     string              `json:"sourceCommit,omitempty"`
-	RunRef           string              `json:"runRef,omitempty"`
-	Digest           string              `json:"digest,omitempty"`
-	Verification     string              `json:"verification"`
-	VerificationNote string              `json:"verificationNote,omitempty"`
-	Refusal          string              `json:"refusal,omitempty"`
-	CheckedAt        string              `json:"checkedAt,omitempty"`
-	CatalogAgeDays   float64             `json:"catalogAgeDays,omitempty"`
-	Floor            string              `json:"floor"`
-	Entries          []CatalogEntry      `json:"entries"`
-	Withdrawn        []catalogWithdrawal `json:"withdrawn"`
+	Mode             string `json:"mode"`
+	Source           string `json:"source"`
+	Serial           string `json:"serial,omitempty"`
+	SignedAt         string `json:"signedAt,omitempty"`
+	AgeSeconds       int64  `json:"ageSeconds,omitempty"`
+	GeneratedAt      string `json:"generatedAt,omitempty"`
+	SourceCommit     string `json:"sourceCommit,omitempty"`
+	RunRef           string `json:"runRef,omitempty"`
+	Digest           string `json:"digest,omitempty"`
+	Verification     string `json:"verification"`
+	VerificationNote string `json:"verificationNote,omitempty"`
+	Refusal          string `json:"refusal,omitempty"`
+	// Alert names a refusal that is a tamper/rollback alarm rather than an
+	// ordinary refresh failure ("catalog_equivocation", "catalog_downgrade"):
+	// operators filter these apart from the ordinary refusals.
+	Alert string `json:"alert,omitempty"`
+	// TrustedRoot reports that the daily trusted-root refresh has failed and
+	// the embedded snapshot is in use (design 6.2): the catalog still verifies,
+	// but a later key rotation may make new ones unverifiable.
+	TrustedRoot    string              `json:"trustedRoot,omitempty"`
+	CheckedAt      string              `json:"checkedAt,omitempty"`
+	CatalogAgeDays float64             `json:"catalogAgeDays,omitempty"`
+	Floor          string              `json:"floor"`
+	Entries        []CatalogEntry      `json:"entries"`
+	Withdrawn      []catalogWithdrawal `json:"withdrawn"`
 }
 
 // CatalogEntry is one read-only line of the panel.
@@ -176,19 +188,36 @@ type CatalogEntry struct {
 	Images      int    `json:"images"`
 }
 
+// catalogAlert names a refusal that is a tamper/rollback alarm rather than an
+// ordinary refresh failure, so the audit event lets operators filter
+// catalog_equivocation (a published serial with another digest) and
+// catalog_downgrade apart.
+func catalogAlert(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, errCatalogEquivocation):
+		return "catalog_equivocation"
+	case errors.Is(err, errCatalogDowngrade):
+		return "catalog_downgrade"
+	default:
+		return ""
+	}
+}
+
 // note records the outcome of one refresh attempt and audits refusals: one
 // event with the refusal reason (downgrade, equivocation, below-floor,
 // re-run, wrong identity, unreachable, ...).
-func (r *catalogReader) note(err error) {
+func (r *CatalogReader) note(err error) {
 	if err == nil || r.audit == nil {
 		return
 	}
-	r.audit(CatalogStatus{Refusal: err.Error()})
+	r.audit(CatalogStatus{Refusal: err.Error(), Alert: catalogAlert(err)})
 }
 
 // CatalogStatus reports the current read-only state. force is the page's
 // "Check now": it bypasses the 2-minute cache for the registry pointer.
-func (r *catalogReader) CatalogStatus(ctx context.Context, force bool) (CatalogStatus, error) {
+func (r *CatalogReader) CatalogStatus(ctx context.Context, force bool) (CatalogStatus, error) {
 	out := CatalogStatus{Mode: string(r.store.policy.mode), Floor: r.store.policy.floor}
 	sel, err := r.read(ctx, force)
 	if err != nil {
@@ -204,6 +233,10 @@ func (r *catalogReader) CatalogStatus(ctx context.Context, force bool) (CatalogS
 	}
 	if sel.failure != nil {
 		out.Refusal = sel.failure.Error()
+		out.Alert = catalogAlert(sel.failure)
+	}
+	if r.rootFailed.Load() {
+		out.TrustedRoot = "trusted_root_outdated"
 	}
 	if sel.document != nil {
 		doc := sel.document
@@ -251,11 +284,12 @@ func (r *catalogReader) CatalogStatus(ctx context.Context, force bool) (CatalogS
 
 // CatalogConfig is what cmd/api builds the reader from. Mode "" is "follow";
 // a mode "off" needs no database. Audit (may be nil) receives one event per
-// refusal of a candidate.
+// refusal of a candidate; the event names the alarm refusals (equivocation,
+// downgrade) through its Alert field.
 type CatalogConfig struct {
 	Mode, Digest string
 	DB           *pgdoc.DB
-	Audit        func(reason string)
+	Audit        func(st CatalogStatus)
 }
 
 // NewCatalogReader builds the reader, its store and the verifier. It returns
@@ -263,7 +297,7 @@ type CatalogConfig struct {
 // A fetching mode with the release floor still on its placeholder (or an
 // invalid pin/mode) is a configuration error at start, not a silent refusal
 // of every catalog later.
-func NewCatalogReader(cfg CatalogConfig) (*catalogReader, error) {
+func NewCatalogReader(cfg CatalogConfig) (*CatalogReader, error) {
 	policy, err := newCatalogPolicy(cfg.Mode, cfg.Digest, catalogSerialFloor)
 	if err != nil {
 		return nil, err
@@ -280,20 +314,19 @@ func NewCatalogReader(cfg CatalogConfig) (*catalogReader, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &catalogReader{
+	return &CatalogReader{
 		store:    catalogStore{db: cfg.DB, policy: policy, verifier: verifier},
-		registry: catalogRegistry{rootFailed: new(atomic.Bool)},
-		audit: func(st CatalogStatus) {
-			if cfg.Audit != nil {
-				cfg.Audit(st.Refusal)
-			}
-		},
+		registry: catalogRegistry{},
+		// The clock: read() and run() call r.now() unguarded. Tests that need
+		// a fixed clock set the field after construction.
+		now:   time.Now,
+		audit: cfg.Audit,
 	}, nil
 }
 
 // Ensure creates the catalog state table (like the other template-update
 // stores). "off" has nothing to create.
-func (r *catalogReader) Ensure(ctx context.Context) error {
+func (r *CatalogReader) Ensure(ctx context.Context) error {
 	if r == nil {
 		return nil
 	}
@@ -303,17 +336,22 @@ func (r *catalogReader) Ensure(ctx context.Context) error {
 // Run is the online worker: it refreshes the embedded trusted root at start
 // and daily (a failed refresh logs once and keeps the embedded root) and
 // re-reads the catalog pointer at most every 15 minutes. It returns at once
-// in "off" mode. The caller owns the context and the worker's lifetime.
-func (r *catalogReader) Run(ctx context.Context) {
+// in "off" mode and BLOCKS otherwise (its startup root refresh alone can take
+// 90 s): callers must run it in their own goroutine (cmd/api does). The
+// caller owns the context and the worker's lifetime.
+func (r *CatalogReader) Run(ctx context.Context) {
 	if r == nil {
 		return
 	}
-	r.run(ctx, r.store.verifier.(*signedCatalogVerifier).refresh, func(err error) { slog.Info("catalog refresh", "err", err) })
+	// The startup trusted-root refresh is the long part (up to 90 s) and would
+	// block an inline caller for its whole duration: Run itself gives the
+	// worker its own goroutine, so every caller (cmd/api included) boots on.
+	go r.run(ctx, r.store.verifier.(*signedCatalogVerifier).refresh, func(err error) { slog.Info("catalog refresh", "err", err) })
 }
 
 // run is the loop behind Run: the trusted-root refresh and the periodic
 // catalog re-read. The caller owns the context and the worker's lifetime.
-func (r *catalogReader) run(ctx context.Context, refreshRoot func(context.Context) error, report func(error)) {
+func (r *CatalogReader) run(ctx context.Context, refreshRoot func(context.Context) error, report func(error)) {
 	if _, enabled := r.store.policy.reference(); !enabled {
 		return
 	}
@@ -321,13 +359,14 @@ func (r *catalogReader) run(ctx context.Context, refreshRoot func(context.Contex
 	roots := time.NewTicker(catalogRootInterval)
 	defer refresh.Stop()
 	defer roots.Stop()
-	rootFailed := false
+	wasFailed := false
 	updateRoot := func() {
 		err := refreshRoot(ctx)
-		if err != nil && !rootFailed && ctx.Err() == nil {
+		r.rootFailed.Store(err != nil)
+		if err != nil && !wasFailed && ctx.Err() == nil {
 			report(errors.New("catalog_trust_refresh_failed"))
 		}
-		rootFailed = err != nil
+		wasFailed = err != nil
 	}
 	if ctx.Err() != nil {
 		return

@@ -16,7 +16,7 @@ func (f catalogSourceFunc) fetch(ctx context.Context, ref string) (catalogBytes,
 
 func TestCatalogOffSkipsAllIO(t *testing.T) {
 	unexpected := func() { t.Fatal("unexpected IO in off mode") }
-	r := catalogReader{store: catalogStore{policy: catalogPolicy{mode: catalogOff}}, registry: catalogSourceFunc(func(context.Context, string) (catalogBytes, error) { unexpected(); return catalogBytes{}, nil })}
+	r := CatalogReader{store: catalogStore{policy: catalogPolicy{mode: catalogOff}}, registry: catalogSourceFunc(func(context.Context, string) (catalogBytes, error) { unexpected(); return catalogBytes{}, nil })}
 	for _, force := range []bool{true, false} {
 		got, err := r.read(t.Context(), force)
 		if err != nil || got.source != "builtin" || got.document != nil || got.failure != nil {
@@ -39,7 +39,7 @@ func TestPGCatalogReaderFallbackAndCache(t *testing.T) {
 	second, _ := catalogExample(t, "20261212100000")
 	var calls atomic.Int32
 	unreachable := errors.New("catalog_unreachable")
-	r := catalogReader{store: st, now: func() time.Time { return clock }, registry: catalogSourceFunc(func(_ context.Context, ref string) (catalogBytes, error) {
+	r := CatalogReader{store: st, now: func() time.Time { return clock }, registry: catalogSourceFunc(func(_ context.Context, ref string) (catalogBytes, error) {
 		if ref != "v1" {
 			return catalogBytes{}, errors.New("wrong reference")
 		}
@@ -102,7 +102,7 @@ func TestPGCatalogReaderCoalescesRefresh(t *testing.T) {
 	started := make(chan struct{})
 	finish := make(chan struct{})
 	var calls atomic.Int32
-	r := catalogReader{store: st, now: time.Now, registry: catalogSourceFunc(func(ctx context.Context, _ string) (catalogBytes, error) {
+	r := CatalogReader{store: st, now: time.Now, registry: catalogSourceFunc(func(ctx context.Context, _ string) (catalogBytes, error) {
 		if calls.Add(1) == 1 {
 			close(started)
 		}
@@ -149,7 +149,7 @@ func TestPGCatalogTimeoutFallback(t *testing.T) {
 	if err := st.ensure(ctx); err != nil {
 		t.Fatal(err)
 	}
-	r := catalogReader{store: st, now: time.Now, fetchTimeout: 10 * time.Millisecond, registry: catalogSourceFunc(func(ctx context.Context, _ string) (catalogBytes, error) {
+	r := CatalogReader{store: st, now: time.Now, fetchTimeout: 10 * time.Millisecond, registry: catalogSourceFunc(func(ctx context.Context, _ string) (catalogBytes, error) {
 		<-ctx.Done()
 		return catalogBytes{}, ctx.Err()
 	})}

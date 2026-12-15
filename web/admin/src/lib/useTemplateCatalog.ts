@@ -39,6 +39,10 @@ export type CatalogStatus = {
   verification: string
   verificationNote?: string
   refusal?: string
+  /** A tamper/rollback alarm refusal (catalog_equivocation / catalog_downgrade), distinct from ordinary refusals. */
+  alert?: string
+  /** Set while the daily trusted-root refresh has failed: the embedded snapshot is in use. */
+  trustedRoot?: string
   checkedAt?: string
   catalogAgeDays?: number
   floor: string

@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync/atomic"
 )
 
 const catalogRepository = "mutex-solutions/proxcloud-vm-catalog"
@@ -18,14 +17,8 @@ const catalogRepository = "mutex-solutions/proxcloud-vm-catalog"
 // The catalog is public. This client has no dependency on the product GitHub
 // integration or its credentials. The anonymous pull token lives for one fetch.
 type catalogRegistry struct {
-	transport  http.RoundTripper
-	rootFailed *atomic.Bool
+	transport http.RoundTripper
 }
-
-// RootFailed reports that a trusted-root refresh has failed since the last
-// successful one: the embedded snapshot is in use, and a later Sigstore key
-// rotation may then make a new catalog unverifiable (trusted_root_outdated).
-func (r catalogRegistry) RootFailed() bool { return r.rootFailed != nil && r.rootFailed.Load() }
 
 func (r catalogRegistry) read(ctx context.Context, path, token, accept string, limit int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://ghcr.io"+path, nil)

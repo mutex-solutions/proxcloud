@@ -1054,12 +1054,15 @@ func run() error {
 	// read once at start; "off" builds no reader and issues no catalog request at all.
 	if reader, err := templateupdates.NewCatalogReader(templateupdates.CatalogConfig{
 		Mode: cfg.Jobs.TemplateUpdatesCatalogMode, Digest: cfg.Jobs.TemplateUpdatesCatalogDigest, DB: pg,
-		Audit: func(reason string) {
+		Audit: func(st templateupdates.CatalogStatus) {
 			ev := audit.SystemEvent()
 			ev.Action, ev.ResourceType, ev.ResourceID = audit.ActionCreate, "TEMPLATE_CATALOG", "v1"
 			ev.ResourceDisplayName = "VM catalog refused"
 			ev.Outcome = audit.OutcomeFailure
-			ev.Changes = []audit.PropertyChange{{Field: "refusal", NewValue: reason}}
+			ev.Changes = []audit.PropertyChange{{Field: "refusal", NewValue: st.Refusal}}
+			if st.Alert != "" { // equivocation/downgrade: a tamper/rollback alarm, filterable apart
+				ev.Changes = append(ev.Changes, audit.PropertyChange{Field: "alert", NewValue: st.Alert})
+			}
 			auditSvc.LogAsync(ev)
 		},
 	}); err != nil {
@@ -1069,6 +1072,8 @@ func run() error {
 		if err = reader.Ensure(ctx); err != nil {
 			return fmt.Errorf("template update catalog store: %w", err)
 		}
+		// Run gives its worker (a startup trusted-root refresh can take 90 s) its own goroutine, so
+		// boot goes on in follow/pinned mode; the context ties the worker to the API's lifetime.
 		readerCtx, stopCatalog := context.WithCancel(ctx)
 		reader.Run(readerCtx)
 		defer stopCatalog()

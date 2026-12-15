@@ -143,13 +143,21 @@ func (p catalogPolicy) nextMark(highest, candidate catalogMark, times catalogSig
 	}
 	switch {
 	case candidate.Serial == highest.Serial && candidate.Digest != highest.Digest:
-		return highest, errors.New("catalog_equivocation")
+		return highest, errCatalogEquivocation
 	case candidate.Serial < highest.Serial:
 		if p.mode == catalogPinned {
 			return highest, nil
 		}
-		return highest, errors.New("catalog_downgrade")
+		return highest, errCatalogDowngrade
 	default:
 		return candidate, nil
 	}
 }
+
+// The tamper/rollback alarms, distinct from the ordinary refresh failures:
+// the reader's audit trail names them (see catalogAlert) so operators can
+// filter them apart from an unreachable registry.
+var (
+	errCatalogEquivocation = errors.New("catalog_equivocation")
+	errCatalogDowngrade    = errors.New("catalog_downgrade")
+)

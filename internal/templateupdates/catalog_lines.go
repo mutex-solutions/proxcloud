@@ -62,6 +62,9 @@ func catalogLinePlans(doc *catalogDocument, portal string) []catalogLinePlan {
 			builtin.Stability = entry.Stability
 			builtin.Deprecated = entry.Deprecated
 			builtin.MinPortal = entry.MinPortal
+			// Display only: the verified line's own trust hash, like the
+			// other presentation fields carried from the document.
+			builtin.TrustHash = entry.TrustHash
 			plan.entry = builtin
 		}
 		if reason := plan.entry.unsupportedReason(portal); reason != "" {
@@ -84,7 +87,7 @@ func catalogImageMatches(e catalogEntry, img catalogImage, v *VerifiedVM) bool {
 		m.BuildVersion == img.BuildVersion && m.SourceCommit == img.SourceCommit && m.exportRunRef == img.RunRef && m.KubernetesVersion == img.KubernetesVersion
 }
 
-// Consume only a verified selection from catalogReader. The registry still
+// Consume only a verified selection from CatalogReader. The registry still
 // validates each manifest and its small layers by digest. Do not list tags
 // when a catalog exists, even if none of its images passes verification.
 func (s catalogSelection) discoverVM(ctx context.Context, reg Registry, portal string) ([]VMLine, error) {
