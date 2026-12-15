@@ -2040,7 +2040,7 @@ after the tag adds `deploy/platform/previous/0.15.0.yaml` and sets the branch to
 BOM of the branch from `0.15.1-dev` to `0.15.1` and nothing else of the BOM. Since the tag `v0.15.0` the branch took
 the pull request that kept the `0.15.0` BOM (#924), the backport pull request of 24 changes from `main` (#926, the
 CachyOS discovery and console fixes, billing and Admin API), the release commit (#928) and two fixes merged on the
-branch itself, which reach `main` by the forward merge (#929, the LB appliance filtering chains; #931, the selected
+branch itself, which reach `main` by the next forward merge (#929, the LB appliance filtering chains; #931, the selected
 server console after sign-in). The tag `v0.15.1` on `fb4498aa` on `release/v0.15` took Latest on 2026-12-15,
 ending `v0.15.0` as the newest stable release. The nightly run at the tagged commit (49130997854) and the tag's Docker (49458169999) and Helm (49458169968) runs succeeded on
 their first attempt. Its `## [0.15.1]` section of `CHANGELOG.md` and `docs/releases/v0.15.1.md` name the changes and
