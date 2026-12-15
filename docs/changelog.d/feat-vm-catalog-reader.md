@@ -22,6 +22,6 @@
 - The signed catalog is **read-only in v0.15.2**: nothing becomes importable from it, and the existing
   discovery, import, smoke and publish flows are unchanged (`off` mode restores the v0.15.1 behaviour exactly).
   New public egress host: `tuf-repo-cdn.sigstore.dev` (the Sigstore TUF CDN; only in `follow`/`pinned`, once a
-  day, `ghcr.io` was already contacted). The release prep sets the compiled serial floor
-  (`catalogSerialFloor`); a site whose release still carries the placeholder floor refuses to start in a
-  fetching mode and stays on `off`.
+  day, `ghcr.io` was already contacted). The release prep sets the compiled serial floor (`catalogSerialFloor`); a
+  build that still carries the placeholder floor fetches nothing and reports `catalog_floor_not_set`, and the API
+  starts. A reader built without its database refuses with `catalog_store_unavailable` (#PRNUM) instead of failing.
