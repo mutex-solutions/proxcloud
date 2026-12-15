@@ -385,6 +385,10 @@ release now `0.15.1`. The app chart, installer and Compose image defaults move t
   of the admin console by `web/admin/e2e/signin.spec.ts` (`npm run test:e2e`, mock mode). No CI job runs any of these
   tests: they are run by hand, and CI runs only the consoles' build and `test:smoke`. Not verified on a lab.
 
+- **Servers → Console opens the selected server in the new tab** (refs #930). When a sign-in has a destination,
+  the customer console waits for it instead of also opening the first project's dashboard. A normal sign-in at
+  `/` still opens the default dashboard. The browser test uses a real Keycloak and simulated server APIs.
+
 - **Admin API: a billing profile PUT changes only the contact and company fields** (#896, refs #890,
   `internal/platform/adminapi/billingprofiles.go`, `web/admin/src/docs/content/reference/billing-profiles.md`). The PUT
   replaced the whole stored profile with one built from its body. A PUT that carried only contact fields cleared the
@@ -517,6 +521,10 @@ release now `0.15.1`. The app chart, installer and Compose image defaults move t
 
 ### Security
 
+- **UDP load balancers keep their filtering chains in place during reloads.** Appliances replace the rules of the
+  ProxCloud table in one transaction without deleting the table or its base chains. On the next reconciliation of
+  a pair with UDP listeners the portal updates the filtering file and reloads the UDP service. The service does
+  not need a restart. Check that both appliances report the listeners healthy after the upgrade.
 - **Admin API: the SigV4 check enforces the rules of its authentication page** (#902, refs #889, `pkg/auth/sigv4.go`,
   `docs/auth.md`, `web/admin/src/docs/content/reference/authentication.md`). The date of the credential scope has to be
   the day of `X-Amz-Date`, and `SignedHeaders` has to include `host` and `x-amz-date`. Before, a request signed with the
