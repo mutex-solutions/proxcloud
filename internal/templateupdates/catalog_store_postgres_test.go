@@ -9,7 +9,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
 )
 
 // Synthetic offline verifier for storage tests only. The manifest and bundle
@@ -46,7 +45,7 @@ func TestPGCatalogFloorUpgrade(t *testing.T) {
 	if err := s.ensure(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.lastGood(ctx); err == nil || err.Error() != "catalog_unavailable" {
+	if _, _, err := s.lastGood(ctx); err == nil || err.Error() != "catalog_unavailable" {
 		t.Fatalf("empty: %v", err)
 	}
 	s.policy.floor = floor
@@ -69,7 +68,7 @@ func TestPGCatalogFloorUpgrade(t *testing.T) {
 	if err != nil || state.Highest != mark || state.LastGood == nil || !bytes.Equal(state.LastGood.Document, first.Document) {
 		t.Fatal("populated row was overwritten")
 	}
-	if _, err = s.lastGood(ctx); err == nil || err.Error() != "catalog_below_floor" {
+	if _, _, err = s.lastGood(ctx); err == nil || err.Error() != "catalog_below_floor" {
 		t.Fatalf("old cached bytes: %v", err)
 	}
 	newer, _ := catalogExample(t, s.policy.floor)
@@ -99,7 +98,7 @@ func TestPGCatalogPinAndRevocation(t *testing.T) {
 	if _, err := s.accept(ctx, bad); err == nil || err.Error() != "fixture verification failed" {
 		t.Fatalf("verification: %v", err)
 	}
-	if doc, err := s.lastGood(ctx); err != nil || doc.Serial != high.Serial {
+	if doc, _, err := s.lastGood(ctx); err != nil || doc.Serial != high.Serial {
 		t.Fatalf("last-good changed on failure: %v", err)
 	}
 	pin := s
@@ -107,14 +106,14 @@ func TestPGCatalogPinAndRevocation(t *testing.T) {
 	if _, err := pin.accept(ctx, first); err != nil {
 		t.Fatal(err)
 	}
-	if doc, err := pin.lastGood(ctx); err != nil || doc.Serial != old.Serial {
+	if doc, _, err := pin.lastGood(ctx); err != nil || doc.Serial != old.Serial {
 		t.Fatalf("pin: %v", err)
 	}
 	state, err := s.read(ctx)
 	if err != nil || state.Highest != high || !bytes.Equal(state.LastGood.Manifest, first.Manifest) {
 		t.Fatal("older pin overwrote high water or stored wrong bytes")
 	}
-	if _, err := s.lastGood(ctx); err == nil || err.Error() != "catalog_downgrade" {
+	if _, _, err := s.lastGood(ctx); err == nil || err.Error() != "catalog_downgrade" {
 		t.Fatalf("old pin on follow: %v", err)
 	}
 	if _, err := s.accept(ctx, latest); err != nil {
@@ -128,7 +127,7 @@ func TestPGCatalogPinAndRevocation(t *testing.T) {
 	if err = db.C(catalogCollection).Upsert(ctx, catalogRow, state); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.lastGood(ctx); err == nil || err.Error() != "fixture verification failed" {
+	if _, _, err = s.lastGood(ctx); err == nil || err.Error() != "fixture verification failed" {
 		t.Fatalf("last-good not checked: %v", err)
 	}
 }
@@ -151,7 +150,7 @@ func TestPGCatalogConcurrentRefresh(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	doc, err := s.lastGood(ctx)
+	doc, _, err := s.lastGood(ctx)
 	if err != nil || doc.Serial != "20261212090011" {
 		t.Fatalf("newest not retained: %v", err)
 	}
@@ -160,7 +159,7 @@ func TestPGCatalogConcurrentRefresh(t *testing.T) {
 func TestCatalogNoUnverifiedFallback(t *testing.T) {
 	raw, _ := catalogExample(t, "20261212090000")
 	var off catalogStore
-	if _, err := off.lastGood(t.Context()); err == nil || err.Error() != "catalog_disabled" {
+	if _, _, err := off.lastGood(t.Context()); err == nil || err.Error() != "catalog_disabled" {
 		t.Fatal(err)
 	}
 	if _, err := off.accept(t.Context(), raw); err == nil || err.Error() != "catalog_disabled" {

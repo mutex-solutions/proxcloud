@@ -25,14 +25,22 @@ type catalogSelection struct {
 	source    string
 	checkedAt time.Time
 	failure   error
+	// signing reports the verified signing time T the accepted document's
+	// serial was bound to (design 6.3), for the panel's signed-time column.
+	signing *catalogSigningTimes
 }
 
 // One reader per site/configuration. A successful fetch is not itself a
 // cache of authority: cached reads pass through offline verification again.
 type catalogReader struct {
-	store        catalogStore
-	registry     catalogSource
-	now          func() time.Time
+	store    catalogStore
+	registry catalogSource
+	now      func() time.Time
+	// audit receives one event per refusal (design 6.3): downgrade,
+	// equivocation, below-floor, re-run and every other refusal of a
+	// candidate. Nil disables the audit trail.
+	audit        func(CatalogStatus)
+	rootState    func() (refreshed time.Time, failed bool)
 	mu           sync.Mutex
 	checked      time.Time
 	failure      error
@@ -76,17 +84,23 @@ func (r *catalogReader) read(ctx context.Context, force bool) (catalogSelection,
 		raw, err := r.registry.fetch(fetchCtx, ref)
 		cancel()
 		var doc *catalogDocument
+		var times *catalogSigningTimes
 		if err == nil {
 			acceptCtx, finish := context.WithTimeout(context.Background(), 10*time.Second)
-			doc, err = r.store.accept(acceptCtx, raw)
+			var got catalogSigningTimes
+			doc, got, err = r.store.acceptWithTimes(acceptCtx, raw)
+			if err == nil {
+				times = &got
+			}
 			finish()
 		}
+		r.note(err)
 		r.mu.Lock()
 		r.checked, r.failure = started, err
 		r.mu.Unlock()
 		// A timed-out fetch must not cancel the last-good lookup. Each
 		// remaining waiter uses its own live context for that read.
-		return catalogSelection{document: doc, source: "registry", checkedAt: started, failure: err}, nil
+		return catalogSelection{document: doc, source: "registry", checkedAt: started, failure: err, signing: times}, nil
 	})
 	select {
 	case <-ctx.Done():
@@ -104,11 +118,9 @@ func (r *catalogReader) read(ctx context.Context, force bool) (catalogSelection,
 }
 
 func (r *catalogReader) fallback(ctx context.Context, checked time.Time, failure error) (catalogSelection, error) {
-	lookup, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	doc, err := r.store.lastGood(lookup)
+	doc, times, err := r.store.lastGood(ctx)
 	if err == nil {
-		return catalogSelection{document: doc, source: "last_good", checkedAt: checked, failure: failure}, nil
+		return catalogSelection{document: doc, source: "last_good", checkedAt: checked, failure: failure, signing: times}, nil
 	}
 	if ctx.Err() != nil {
 		return catalogSelection{}, ctx.Err()
@@ -117,6 +129,109 @@ func (r *catalogReader) fallback(ctx context.Context, checked time.Time, failure
 		failure = err
 	}
 	return catalogSelection{source: "builtin", checkedAt: checked, failure: failure}, nil
+}
+
+// CatalogStatus is the read-only state of the catalog for the admin page and
+// GET /admin/template-updates/catalog: mode, source, serial, signed time,
+// age, source commit and run, verification result, refusal reason and the
+// entries (read-only; the approval flow of a later release decides import).
+type CatalogStatus struct {
+	Mode             string              `json:"mode"`
+	Source           string              `json:"source"`
+	Serial           string              `json:"serial,omitempty"`
+	SignedAt         string              `json:"signedAt,omitempty"`
+	AgeSeconds       int64               `json:"ageSeconds,omitempty"`
+	GeneratedAt      string              `json:"generatedAt,omitempty"`
+	SourceCommit     string              `json:"sourceCommit,omitempty"`
+	RunRef           string              `json:"runRef,omitempty"`
+	Digest           string              `json:"digest,omitempty"`
+	Verification     string              `json:"verification"`
+	VerificationNote string              `json:"verificationNote,omitempty"`
+	Refusal          string              `json:"refusal,omitempty"`
+	CheckedAt        string              `json:"checkedAt,omitempty"`
+	CatalogAgeDays   float64             `json:"catalogAgeDays,omitempty"`
+	Floor            string              `json:"floor"`
+	Entries          []CatalogEntry      `json:"entries"`
+	Withdrawn        []catalogWithdrawal `json:"withdrawn"`
+}
+
+// CatalogEntry is one read-only line of the panel.
+type CatalogEntry struct {
+	Package     string `json:"package"`
+	DisplayName string `json:"displayName"`
+	Family      string `json:"family"`
+	Slug        string `json:"slug"`
+	Variant     string `json:"variant"`
+	Stability   string `json:"stability"`
+	MinPortal   string `json:"minPortal"`
+	Deprecated  bool   `json:"deprecated"`
+	State       string `json:"state"`
+	Reason      string `json:"reason,omitempty"`
+	TrustHash   string `json:"trustHash"`
+	Newest      string `json:"newest,omitempty"`
+	Images      int    `json:"images"`
+}
+
+// note records the outcome of one refresh attempt and audits refusals: one
+// event with the refusal reason (downgrade, equivocation, below-floor,
+// re-run, wrong identity, unreachable, ...).
+func (r *catalogReader) note(err error) {
+	if err == nil || r.audit == nil {
+		return
+	}
+	r.audit(CatalogStatus{Refusal: err.Error()})
+}
+
+// CatalogStatus reports the current read-only state. force is the page's
+// "Check now": it bypasses the 2-minute cache for the registry pointer.
+func (r *catalogReader) CatalogStatus(ctx context.Context, force bool) (CatalogStatus, error) {
+	out := CatalogStatus{Mode: string(r.store.policy.mode), Floor: r.store.policy.floor}
+	sel, err := r.read(ctx, force)
+	if err != nil {
+		return out, err
+	}
+	now := time.Now
+	if r.now != nil {
+		now = r.now
+	}
+	out.Source = sel.source
+	if !sel.checkedAt.IsZero() {
+		out.CheckedAt = sel.checkedAt.UTC().Format(time.RFC3339)
+	}
+	if sel.failure != nil {
+		out.Refusal = sel.failure.Error()
+	}
+	if sel.document != nil {
+		doc := sel.document
+		out.Serial, out.GeneratedAt = doc.Serial, doc.GeneratedAt.UTC().Format(time.RFC3339)
+		out.SourceCommit, out.RunRef = doc.Commit, doc.RunRef
+		out.Withdrawn = doc.Withdrawn
+		out.Verification = "verified"
+		out.VerificationNote = "Signed by vm-catalog.yml on main"
+		if t, err := time.Parse(time.RFC3339, out.GeneratedAt); err == nil && now().After(t) {
+			out.AgeSeconds = int64(now().Sub(t).Seconds())
+			out.CatalogAgeDays = now().Sub(t).Hours() / 24
+		}
+		if state, err := r.store.read(ctx); err == nil {
+			out.Digest = state.Highest.Digest
+		}
+		for _, plan := range catalogLinePlans(doc, PortalVersion) {
+			e := CatalogEntry{
+				Package: plan.entry.Package, DisplayName: plan.entry.DisplayName, Family: plan.entry.Family,
+				Slug: plan.entry.Slug, Variant: plan.entry.Variant, Stability: plan.entry.Stability,
+				MinPortal: plan.entry.MinPortal, Deprecated: plan.entry.Deprecated != nil,
+				State: plan.state, Reason: plan.reason, TrustHash: plan.entry.TrustHash,
+				Images: len(plan.entry.Images),
+			}
+			if len(plan.entry.Images) > 0 {
+				e.Newest = plan.entry.Images[0].Tag
+			}
+			out.Entries = append(out.Entries, e)
+		}
+	} else {
+		out.Verification = sel.source
+	}
+	return out, nil
 }
 
 // run is for online mode only. Upload and cache reads never call refreshRoot.

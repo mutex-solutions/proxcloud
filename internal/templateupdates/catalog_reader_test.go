@@ -200,7 +200,7 @@ func TestPGCatalogConcurrentLastGood(t *testing.T) {
 			t.Fatal(err)
 		}
 	}}
-	got, err := reader.lastGood(ctx)
+	got, _, err := reader.lastGood(ctx)
 	if err != nil || got == nil || got.Serial != mark.Serial {
 		t.Fatalf("stale cache after concurrent refresh: %+v %v", got, err)
 	}

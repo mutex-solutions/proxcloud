@@ -102,22 +102,19 @@ var errCatalogChanged = errors.New("catalog_state_changed")
 // verifyAndCheck is shared by refresh and last-good reload. Verification is
 // local and happens before taking the DB lock. A reload rechecks the exact
 // stored bytes and cannot promote an old pin to a newer serial.
-func (s catalogStore) verifyAndCheck(ctx context.Context, raw catalogBytes, store bool) (*catalogDocument, error) {
+func (s catalogStore) verifyAndCheck(ctx context.Context, raw catalogBytes, store bool) (*catalogDocument, catalogSigningTimes, error) {
 	if _, enabled := s.policy.reference(); !enabled {
-		return nil, errors.New("catalog_disabled")
+		return nil, catalogSigningTimes{}, errors.New("catalog_disabled")
 	}
 	if len(raw.Manifest) == 0 || len(raw.Manifest) > catalogManifestLimit || len(raw.Document) == 0 || len(raw.Document) > maxCatalogBytes || len(raw.Bundle) == 0 || len(raw.Bundle) > catalogBundleLimit {
-		return nil, errors.New("catalog_invalid_size")
+		return nil, catalogSigningTimes{}, errors.New("catalog_invalid_size")
 	}
 	if s.verifier == nil {
-		return nil, errors.New("catalog_verifier_unavailable")
+		return nil, catalogSigningTimes{}, errors.New("catalog_verifier_unavailable")
 	}
 	doc, times, err := s.verifier.verifyCatalog(ctx, raw)
-	if err != nil {
-		return nil, err
-	}
-	if doc == nil {
-		return nil, errors.New("catalog_invalid_candidate")
+	if err != nil || doc == nil {
+		return nil, catalogSigningTimes{}, err
 	}
 	candidate := catalogMark{Serial: doc.Serial, Digest: fmt.Sprintf("sha256:%x", sha256.Sum256(raw.Manifest))}
 	err = s.db.WithTx(ctx, func(tc context.Context) error {
@@ -150,31 +147,41 @@ func (s catalogStore) verifyAndCheck(ctx context.Context, raw catalogBytes, stor
 		return s.db.C(catalogCollection).Upsert(tc, catalogRow, state)
 	})
 	if err != nil {
-		return nil, err
+		return nil, catalogSigningTimes{}, err
 	}
-	return doc, nil
+	return doc, times, nil
 }
 
 func (s catalogStore) accept(ctx context.Context, raw catalogBytes) (*catalogDocument, error) {
+	doc, _, err := s.verifyAndCheck(ctx, raw, true)
+	return doc, err
+}
+
+// acceptWithTimes is accept plus the verified signing times of the accepted
+// candidate, for the panel's signed-time column.
+func (s catalogStore) acceptWithTimes(ctx context.Context, raw catalogBytes) (*catalogDocument, catalogSigningTimes, error) {
 	return s.verifyAndCheck(ctx, raw, true)
 }
 
-func (s catalogStore) lastGood(ctx context.Context) (*catalogDocument, error) {
+func (s catalogStore) lastGood(ctx context.Context) (*catalogDocument, *catalogSigningTimes, error) {
 	if _, enabled := s.policy.reference(); !enabled {
-		return nil, errors.New("catalog_disabled")
+		return nil, nil, errors.New("catalog_disabled")
 	}
 	for attempt := 0; attempt < 2; attempt++ {
 		state, err := s.read(ctx)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if state.LastGood == nil {
-			return nil, errors.New("catalog_unavailable")
+			return nil, nil, errors.New("catalog_unavailable")
 		}
-		doc, err := s.verifyAndCheck(ctx, *state.LastGood, false)
+		doc, times, err := s.verifyAndCheck(ctx, *state.LastGood, false)
 		if !errors.Is(err, errCatalogChanged) {
-			return doc, err
+			if err != nil {
+				return nil, nil, err
+			}
+			return doc, &times, nil
 		}
 	}
-	return nil, errCatalogChanged
+	return nil, nil, errCatalogChanged
 }

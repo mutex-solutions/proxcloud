@@ -43,6 +43,12 @@ func newCatalogPolicy(mode, digest, floor string) (catalogPolicy, error) {
 	default:
 		return catalogPolicy{}, errors.New("catalog_invalid_mode")
 	}
+	if p.mode != catalogOff && floor == catalogSerialFloorPlaceholder {
+		// The compiled floor still carries the release placeholder (design
+		// 6.3): no catalog can ever pass it, so refuse to start in a mode
+		// that fetches instead of refusing every candidate silently.
+		return catalogPolicy{}, errors.New("catalog_invalid_floor")
+	}
 	return p, nil
 }
 

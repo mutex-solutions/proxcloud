@@ -37,6 +37,10 @@ var embeddedCatalogRoot []byte
 
 type signedCatalogVerifier struct {
 	current atomic.Pointer[verify.Verifier]
+	// LastRefresh reports when the embedded root was last successfully
+	// refreshed from the Sigstore TUF CDN; zero when it never was (offline,
+	// `off` mode, or only a failed refresh so far).
+	LastRefresh atomic.Int64
 }
 
 func newCatalogVerifier() (*signedCatalogVerifier, error) {
@@ -72,7 +76,11 @@ func (v *signedCatalogVerifier) refresh(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return v.install(tr)
+	if err = v.install(tr); err != nil {
+		return err
+	}
+	v.LastRefresh.Store(time.Now().Unix())
+	return nil
 }
 
 // Both artifacts have a single titled layer. The producer writes OCI 1.0
