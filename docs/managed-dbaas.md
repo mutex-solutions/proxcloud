@@ -263,6 +263,12 @@ on the database service of `GET /api/v1/project/{id}/service`: `databaseBackupCo
 that is `false`, `SET_BACKUP` and `CREATE_BACKUP` answer `400 this location has no backup object
 store configured`, and `LIST_BACKUPS` answers an empty list: a database there has no backups.
 
+Operator-configured stores do not advertise a managed policy. For a future platform-managed
+PostgreSQL store, the console expects `databaseBackupPolicy` on the service and `backup.policy`
+on the database to agree. An `unavailable` policy makes the settings read-only and excludes
+that database from the restore picker. These fields describe configuration, not a completed
+backup. No current provider opts in, and setting a field in the provider JSON cannot enable it.
+
 At create, every backup-capable engine (postgresql, mysql, mariadb, ferretdb) is wired to the
 store with a weekly schedule (`0 2 * * 0`) and 30 days of retention, because a WAL/binlog archive
 without a base backup underneath it restores nothing. ProxCloud writes a per-database Secret
@@ -293,6 +299,14 @@ POST /api/v1/project/{projectId}/cloud
 `backupName` (the `PerconaServerMySQLBackup` to restore, from `LIST_BACKUPS`) instead of a
 search. Use the same major version as the source. mariadb replays binlogs to `targetTime` only
 when the source ran replication, otherwise it lands on the nearest physical backup.
+
+For PostgreSQL, select the source database's **service and region** and the same PostgreSQL major.
+The source ID must identify one database in the project. A duplicate ID across locations is ambiguous.
+Before creating anything, the portal also reads the source Application on that service. Its chart values must
+be synced and point to the configured backup store; the database itself can be degraded. A conflict (`409`)
+means the source could not be confirmed. Refresh the database and check its backup settings. If the cluster
+cannot be read (`503`), wait until it is available. Neither check verifies that a base backup and enough WAL
+exist to reach the requested time. PostgreSQL recovery uses the archive and optional time, not a named backup.
 
 ## Pricing (DigitalOcean parity)
 
