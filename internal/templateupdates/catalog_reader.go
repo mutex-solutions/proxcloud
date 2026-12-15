@@ -3,10 +3,14 @@ package templateupdates
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/singleflight"
+
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
 const (
@@ -208,6 +212,17 @@ func (r *catalogReader) CatalogStatus(ctx context.Context, force bool) (CatalogS
 		out.Withdrawn = doc.Withdrawn
 		out.Verification = "verified"
 		out.VerificationNote = "Signed by vm-catalog.yml on main"
+		// The signed time T the serial was bound to, not the document's own
+		// generated_at (the same job's clock, but unsigned).
+		if sel.signing != nil && len(sel.signing.Verified) > 0 {
+			earliest := sel.signing.Verified[0]
+			for _, stamp := range sel.signing.Verified {
+				if stamp.Before(earliest) {
+					earliest = stamp
+				}
+			}
+			out.SignedAt = earliest.UTC().Format(time.RFC3339)
+		}
 		if t, err := time.Parse(time.RFC3339, out.GeneratedAt); err == nil && now().After(t) {
 			out.AgeSeconds = int64(now().Sub(t).Seconds())
 			out.CatalogAgeDays = now().Sub(t).Hours() / 24
@@ -234,8 +249,65 @@ func (r *catalogReader) CatalogStatus(ctx context.Context, force bool) (CatalogS
 	return out, nil
 }
 
-// run is for online mode only. Upload and cache reads never call refreshRoot.
-// The caller owns the context and the worker's lifetime.
+// CatalogConfig is what cmd/api builds the reader from. Mode "" is "follow";
+// a mode "off" needs no database. Audit (may be nil) receives one event per
+// refusal of a candidate.
+type CatalogConfig struct {
+	Mode, Digest string
+	DB           *pgdoc.DB
+	Audit        func(reason string)
+}
+
+// NewCatalogReader builds the reader, its store and the verifier. It returns
+// (nil, nil) for mode "off": the caller keeps the v0.15.1 behaviour exactly.
+// A fetching mode with the release floor still on its placeholder (or an
+// invalid pin/mode) is a configuration error at start, not a silent refusal
+// of every catalog later.
+func NewCatalogReader(cfg CatalogConfig) (*catalogReader, error) {
+	policy, err := newCatalogPolicy(cfg.Mode, cfg.Digest, catalogSerialFloor)
+	if err != nil {
+		return nil, err
+	}
+	if policy.mode == catalogOff {
+		return nil, nil
+	}
+	verifier, err := newCatalogVerifier()
+	if err != nil {
+		return nil, err
+	}
+	return &catalogReader{
+		store:    catalogStore{db: cfg.DB, policy: policy, verifier: verifier},
+		registry: catalogRegistry{rootFailed: new(atomic.Bool)},
+		audit: func(st CatalogStatus) {
+			if cfg.Audit != nil {
+				cfg.Audit(st.Refusal)
+			}
+		},
+	}, nil
+}
+
+// Ensure creates the catalog state table (like the other template-update
+// stores). "off" has nothing to create.
+func (r *catalogReader) Ensure(ctx context.Context) error {
+	if r == nil {
+		return nil
+	}
+	return r.store.ensure(ctx)
+}
+
+// Run is the online worker: it refreshes the embedded trusted root at start
+// and daily (a failed refresh logs once and keeps the embedded root) and
+// re-reads the catalog pointer at most every 15 minutes. It returns at once
+// in "off" mode. The caller owns the context and the worker's lifetime.
+func (r *catalogReader) Run(ctx context.Context) {
+	if r == nil {
+		return
+	}
+	r.run(ctx, r.store.verifier.(*signedCatalogVerifier).refresh, func(err error) { slog.Info("catalog refresh", "err", err) })
+}
+
+// run is the loop behind Run: the trusted-root refresh and the periodic
+// catalog re-read. The caller owns the context and the worker's lifetime.
 func (r *catalogReader) run(ctx context.Context, refreshRoot func(context.Context) error, report func(error)) {
 	if _, enabled := r.store.policy.reference(); !enabled {
 		return

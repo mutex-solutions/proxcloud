@@ -1050,6 +1050,29 @@ func run() error {
 		Jobs: jobStore, DB: pg, Receipts: templateupdates.PGReceipts{DB: pg}, Smokes: templateupdates.PGSmokes{DB: pg}, VMEnabled: cfg.Jobs.TemplateUpdatesVM,
 		SandboxEnabled: cfg.Jobs.TemplateUpdatesSandbox, Sandbox: templateupdates.PGSandbox{DB: pg},
 	}
+	// The signed VM catalog reader (docs/template-updates.md): read-only in v0.15.2. The mode is
+	// read once at start; "off" builds no reader and issues no catalog request at all.
+	if reader, err := templateupdates.NewCatalogReader(templateupdates.CatalogConfig{
+		Mode: cfg.Jobs.TemplateUpdatesCatalogMode, Digest: cfg.Jobs.TemplateUpdatesCatalogDigest, DB: pg,
+		Audit: func(reason string) {
+			ev := audit.SystemEvent()
+			ev.Action, ev.ResourceType, ev.ResourceID = audit.ActionCreate, "TEMPLATE_CATALOG", "v1"
+			ev.ResourceDisplayName = "VM catalog refused"
+			ev.Outcome = audit.OutcomeFailure
+			ev.Changes = []audit.PropertyChange{{Field: "refusal", NewValue: reason}}
+			auditSvc.LogAsync(ev)
+		},
+	}); err != nil {
+		return fmt.Errorf("template update catalog: %w", err)
+	} else if reader != nil {
+		tuSvc.Catalog = reader
+		if err = reader.Ensure(ctx); err != nil {
+			return fmt.Errorf("template update catalog store: %w", err)
+		}
+		readerCtx, stopCatalog := context.WithCancel(ctx)
+		reader.Run(readerCtx)
+		defer stopCatalog()
+	}
 	// Create the receipt, smoke, blocklist and sandbox receipt tables up front: the enqueues read them
 	// inside their transaction (no auto-create there).
 	if err := tuSvc.Receipts.Ensure(ctx); err != nil {
