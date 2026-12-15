@@ -26,6 +26,45 @@ func TestCatalogOffSkipsAllIO(t *testing.T) {
 	r.run(t.Context(), func(context.Context) error { unexpected(); return nil }, func(error) { unexpected() })
 }
 
+// The wiring contract cmd/api relies on (its start test builds no fetching
+// reader on a branch, the placeholder floor refusing it): a follow-mode
+// reader with a fake registry and root refresh, Run returns at once even
+// while the worker's startup trusted-root refresh hangs.
+func TestCatalogRunFollowModeReturnsAtOnce(t *testing.T) {
+	r := CatalogReader{store: catalogStore{policy: catalogPolicy{mode: catalogFollow, floor: "20261210000000"}},
+		now: time.Now,
+		registry: catalogSourceFunc(func(context.Context, string) (catalogBytes, error) {
+			t.Error("the worker must not fetch before the startup root refresh returns")
+			return catalogBytes{}, nil
+		})}
+	entered := make(chan struct{})
+	r.refreshRoot = func(ctx context.Context) error {
+		close(entered)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { r.Run(ctx); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run blocked: the catalog worker would keep the API from starting")
+	}
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the worker never reached the root refresh")
+	}
+	cancel() // join it: Done is closed when the worker returns
+	select {
+	case <-r.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("Done never closed after cancel")
+	}
+}
+
 func TestPGCatalogReaderFallbackAndCache(t *testing.T) {
 	db, _ := pgFixture(t)
 	ctx := t.Context()

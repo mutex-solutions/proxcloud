@@ -344,7 +344,9 @@ class TagOnItsLineTests(LineRepository):
         git(self.root, "commit", "--quiet", "-m", "real floor")
         self.publish()
         self.assertIsNone(policy.check_line("v0.14.1-rc.1", self.root))
-        self.assertTrue(policy.catalog_floor_placeholder(ROOT))  # this checkout is pre-release: placeholder still in
+        # The gate itself is tested only on these fixtures: the real checkout
+        # holds the placeholder until release prep fills it in, and asserting
+        # that here would turn that one-line commit red.
 
     def test_main_refuses_and_fails_closed(self):
         for result, error, code in ((None, None, 0), ("not on its line", None, 1), (None, OSError("git"), 1)):

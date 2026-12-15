@@ -44,6 +44,9 @@ type CatalogReader struct {
 	// equivocation, below-floor, re-run and every other refusal of a
 	// candidate. Nil disables the audit trail.
 	audit func(CatalogStatus)
+	// refreshRoot is the trusted-root refresh the worker runs at start and
+	// daily; nil uses the store verifier's. Tests inject a double.
+	refreshRoot func(context.Context) error
 	// rootFailed is set while a trusted-root refresh has failed since the
 	// last successful one: the embedded snapshot is in use (design 6.2), and
 	// a later key rotation may then make a new catalog unverifiable
@@ -54,6 +57,10 @@ type CatalogReader struct {
 	failure      error
 	flight       singleflight.Group
 	fetchTimeout time.Duration // zero uses the default
+	// done is closed once Run's worker goroutine has returned, so a shutdown
+	// can join it (cancel the context, then wait on Done) before touching the
+	// reader's fields. A reader that never ran has no worker and is done.
+	done chan struct{}
 }
 
 func (r *CatalogReader) read(ctx context.Context, force bool) (catalogSelection, error) {
@@ -333,20 +340,39 @@ func (r *CatalogReader) Ensure(ctx context.Context) error {
 	return r.store.ensure(ctx)
 }
 
-// Run is the online worker: it refreshes the embedded trusted root at start
-// and daily (a failed refresh logs once and keeps the embedded root) and
-// re-reads the catalog pointer at most every 15 minutes. It returns at once
-// in "off" mode and BLOCKS otherwise (its startup root refresh alone can take
-// 90 s): callers must run it in their own goroutine (cmd/api does). The
-// caller owns the context and the worker's lifetime.
+// Run starts the online worker and returns at once: the worker is a
+// goroutine that refreshes the embedded trusted root at start and daily (a
+// failed refresh logs once and keeps the embedded root) and re-reads the
+// catalog pointer at most every 15 minutes. Its startup root refresh alone can
+// take 90 s, which must not hold up the caller (cmd/api boots on it). A nil
+// reader ("off") does nothing. To stop the worker, cancel the context and
+// wait on Done.
 func (r *CatalogReader) Run(ctx context.Context) {
 	if r == nil {
 		return
 	}
-	// The startup trusted-root refresh is the long part (up to 90 s) and would
-	// block an inline caller for its whole duration: Run itself gives the
-	// worker its own goroutine, so every caller (cmd/api included) boots on.
-	go r.run(ctx, r.store.verifier.(*signedCatalogVerifier).refresh, func(err error) { slog.Info("catalog refresh", "err", err) })
+	r.done = make(chan struct{})
+	refreshRoot := r.refreshRoot
+	if refreshRoot == nil {
+		refreshRoot = r.store.verifier.(*signedCatalogVerifier).refresh
+	}
+	go func() {
+		defer close(r.done)
+		r.run(ctx, refreshRoot, func(err error) { slog.Info("catalog refresh", "err", err) })
+	}()
+}
+
+// Done is closed when Run's worker goroutine returns (or at once for a
+// reader that never ran, which has no worker): cancel the context Run was
+// given and wait on this to join the worker before touching the reader's
+// fields.
+func (r *CatalogReader) Done() <-chan struct{} {
+	if r == nil || r.done == nil {
+		ch := make(chan struct{})
+		close(ch)
+		return ch
+	}
+	return r.done
 }
 
 // run is the loop behind Run: the trusted-root refresh and the periodic

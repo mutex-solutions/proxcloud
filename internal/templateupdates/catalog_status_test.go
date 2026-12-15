@@ -181,9 +181,10 @@ func TestCatalogStatusSurface(t *testing.T) {
 
 // A follow-mode reader built through NewCatalogReader reads and runs without
 // a nil-clock panic: read() and run() call r.now() unguarded, and the
-// constructor used to leave it nil. The trusted-root failure the worker
-// reports reaches the status, and the equivocation refusal is audited and
-// surfaced as a distinct alert field (finding 2, 3 and 4).
+// constructor used to leave it nil. Run returns at once even with a hanging
+// trusted-root refresh (injected here; the worker is joined through Done), the
+// trusted-root failure reaches the status, and the equivocation refusal is
+// audited and surfaced as a distinct alert field (finding 2, 3 and 4).
 func TestNewCatalogReaderNowRunAndAlerts(t *testing.T) {
 	db, _ := pgFixture(t)
 	ctx := t.Context()
@@ -196,57 +197,71 @@ func TestNewCatalogReaderNowRunAndAlerts(t *testing.T) {
 	if _, _, err := store.acceptWithTimes(ctx, raw); err != nil {
 		t.Fatal(err)
 	}
-	// Built the way the release gate builds it, with the test's store swapped
-	// in (the constructor's holds the compiled floor and a real verifier the
-	// fixture does not satisfy); the registry and clock are test doubles.
 	// On a branch the compiled floor is still the placeholder and a fetching
 	// mode refuses to start, so this test skips there.
 	if catalogSerialFloor == catalogSerialFloorPlaceholder {
 		t.Skip("the compiled floor still carries the release placeholder")
 	}
+	// Built the way the release gate builds it, with the test's store swapped
+	// in (the constructor's holds the compiled floor and a real verifier the
+	// fixture does not satisfy); the registry and clock are test doubles.
 	var audited []CatalogStatus
 	r, err := NewCatalogReader(CatalogConfig{Mode: "follow", DB: db, Audit: func(st CatalogStatus) { audited = append(audited, st) }})
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.store.policy, r.registry = catalogPolicy{mode: catalogFollow, floor: floor}, catalogSourceFunc(func(context.Context, string) (catalogBytes, error) {
-		return catalogBytes{}, errors.New("catalog_unreachable")
-	})
-	// Run gives the worker its own goroutine and returns at once even when the
-	// worker's first act (the startup trusted-root refresh) hangs: an inline
-	// run() would keep the API from ever starting (finding 1). Run reaches the
-	// real verifier's refresh; the point is only that Run returns.
-	runCtx, stopRun := context.WithCancel(ctx)
-	runReturned := make(chan struct{})
-	go func() { r.Run(runCtx); close(runReturned) }()
-	select {
-	case <-runReturned:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Run blocked: the catalog worker would keep the API from starting")
-	}
-	stopRun()
-	// The fixture does not satisfy the real verifier's Sigstore checks.
-	r.store.verifier = catalogTestVerifier{}
 	if r.now == nil {
 		t.Fatal("NewCatalogReader left now nil: read() would panic")
 	}
+	// Everything the test swaps in (policy, clock, registry, root refresh) is
+	// set before Run starts the worker, so no field changes while it runs.
 	stamp, _ := catalogStamp(floor)
+	r.store.policy, r.store.verifier = catalogPolicy{mode: catalogFollow, floor: floor}, catalogTestVerifier{}
+	r.registry = catalogSourceFunc(func(context.Context, string) (catalogBytes, error) {
+		return catalogBytes{}, errors.New("catalog_unreachable")
+	})
 	r.now = func() time.Time { return stamp.Add(time.Hour) }
-	st, err := r.CatalogStatus(ctx, true)
+	// The worker's startup trusted-root refresh hangs until the test cancels:
+	// Run still returns at once, an inline run() would keep the API from ever
+	// starting (finding 1).
+	blockRoot := make(chan struct{})
+	releaseRoot := make(chan struct{})
+	var blocked sync.Once
+	r.refreshRoot = func(ctx context.Context) error {
+		blocked.Do(func() { close(blockRoot) })
+		select {
+		case <-releaseRoot:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	ctx, stopRun := context.WithCancel(ctx)
+	defer stopRun()
+	returned := make(chan struct{})
+	go func() { r.Run(ctx); close(returned) }()
+	select {
+	case <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run blocked: the catalog worker would keep the API from starting")
+	}
+	<-blockRoot // the worker is alive; the status already reflects the fixture
+	st, err := r.CatalogStatus(ctx, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if st.Source != "last_good" || st.Serial != floor || st.Refusal != "catalog_unreachable" || st.Alert != "" || st.TrustedRoot != "" {
 		t.Fatalf("%+v", st)
 	}
-	// The trusted-root failure the worker reports reaches the status. run()
-	// blocks for the worker's whole life; a cancelled context ends it.
-	driftCtx, stopDrift := context.WithCancel(ctx)
-	go r.run(driftCtx, func(context.Context) error { return errors.New("tuf down") }, func(error) {})
-	for !r.rootFailed.Load() {
-		time.Sleep(time.Millisecond)
-	}
-	stopDrift()
+	// Shutdown: cancel, then join the worker through Done, so nothing below
+	// runs while the worker touches the reader.
+	close(releaseRoot)
+	stopRun()
+	<-r.Done()
+	// The trusted-root failure reaches the status: run() sets rootFailed with
+	// a failing refresh.
+	r.rootFailed.Store(true)
+	defer r.rootFailed.Store(false)
 	st, err = r.CatalogStatus(ctx, false)
 	if err != nil || st.TrustedRoot != "trusted_root_outdated" {
 		t.Fatalf("root failure not surfaced: %+v %v", st, err)

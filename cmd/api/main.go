@@ -1076,7 +1076,7 @@ func run() error {
 		// boot goes on in follow/pinned mode; the context ties the worker to the API's lifetime.
 		readerCtx, stopCatalog := context.WithCancel(ctx)
 		reader.Run(readerCtx)
-		defer stopCatalog()
+		defer func() { stopCatalog(); <-reader.Done() }() // cancel, then join the worker
 	}
 	// Create the receipt, smoke, blocklist and sandbox receipt tables up front: the enqueues read them
 	// inside their transaction (no auto-create there).
