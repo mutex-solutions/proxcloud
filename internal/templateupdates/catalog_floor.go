@@ -1,10 +1,12 @@
 package templateupdates
 
 // catalogSerialFloorPlaceholder is the value of catalogSerialFloor until the
-// release prep replaces it. A fetching mode (follow, pinned) refuses to start
-// while it is set (catalogPolicy.checkFloorReady: catalog_invalid_floor), so
-// the placeholder can never silently pass a catalog; `off` mode keeps working
-// because it reads no catalog at all.
+// release prep replaces it. A fetching mode (follow, pinned) built while it
+// is set fetches nothing (NewCatalogReader polarizes the reader; the status
+// reports refusal "catalog_floor_not_set") so the API still boots on any
+// build of the branch, but the release gate (release_policy.py,
+// TestCatalogSerialFloorPlaceholder) refuses a tag until it is gone. `off`
+// mode reads no catalog at all and is unaffected.
 const catalogSerialFloorPlaceholder = "99999999999999"
 
 // The compiled serial floor (design 6.3): the serial of the current verified

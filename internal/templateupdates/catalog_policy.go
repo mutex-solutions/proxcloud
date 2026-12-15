@@ -49,14 +49,21 @@ func newCatalogPolicy(mode, digest, floor string) (catalogPolicy, error) {
 	return p, nil
 }
 
-// checkFloorReady fails closed for the fetching modes while the compiled
-// floor still carries the release placeholder (design 6.3): no catalog can
-// ever pass it, so the site must not start fetching and refuse every
-// candidate silently. `off` reads no catalog and stays exempt.
-// NewCatalogReader applies it at start.
+// checkFloorReady fails closed for a fetching mode with a floor that is
+// neither a serial stamp nor the release placeholder (design 6.3). The
+// placeholder is not a refusal (the stamp check exempts it, as in
+// newCatalogPolicy): a fetching mode built while the floor is still the
+// placeholder fetches nothing (newCatalogReader polarizes it: read() serves
+// the built-in list, CatalogStatus reports refusal
+// "catalog_floor_not_set", and the worker never runs) so the API boots on
+// any build of the branch; the release gate (release_policy.py,
+// TestCatalogSerialFloorPlaceholder) keeps refusing a tag until the
+// placeholder is gone.
 func (p catalogPolicy) checkFloorReady() error {
-	if p.mode != catalogOff && p.floor == catalogSerialFloorPlaceholder {
-		return errors.New("catalog_invalid_floor")
+	if p.mode != catalogOff && p.floor != catalogSerialFloorPlaceholder {
+		if _, ok := catalogStamp(p.floor); !ok {
+			return errors.New("catalog_invalid_floor")
+		}
 	}
 	return nil
 }

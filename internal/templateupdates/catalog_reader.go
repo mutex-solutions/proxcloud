@@ -65,7 +65,7 @@ type CatalogReader struct {
 
 func (r *CatalogReader) read(ctx context.Context, force bool) (catalogSelection, error) {
 	ref, enabled := r.store.policy.reference()
-	if !enabled {
+	if !enabled || r.store.policy.floor == catalogSerialFloorPlaceholder {
 		return catalogSelection{source: "builtin"}, nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -226,6 +226,10 @@ func (r *CatalogReader) note(err error) {
 // "Check now": it bypasses the 2-minute cache for the registry pointer.
 func (r *CatalogReader) CatalogStatus(ctx context.Context, force bool) (CatalogStatus, error) {
 	out := CatalogStatus{Mode: string(r.store.policy.mode), Floor: r.store.policy.floor}
+	if r.store.policy.floor == catalogSerialFloorPlaceholder {
+		out.Source, out.Verification, out.Refusal = "builtin", "not_set", "catalog_floor_not_set"
+		return out, nil
+	}
 	sel, err := r.read(ctx, force)
 	if err != nil {
 		return out, err
@@ -301,17 +305,25 @@ type CatalogConfig struct {
 
 // NewCatalogReader builds the reader, its store and the verifier. It returns
 // (nil, nil) for mode "off": the caller keeps the v0.15.1 behaviour exactly.
-// A fetching mode with the release floor still on its placeholder (or an
-// invalid pin/mode) is a configuration error at start, not a silent refusal
-// of every catalog later.
+// A fetching mode while the release floor is still its placeholder builds a
+// reader that fetches nothing (behaves like off for fetching; the status
+// reports refusal "catalog_floor_not_set") so the API boots on any build of
+// the branch. A bad mode, pin or floor is a configuration error at start.
 func NewCatalogReader(cfg CatalogConfig) (*CatalogReader, error) {
-	return newCatalogReader(cfg, catalogSerialFloor)
+	r, err := newCatalogReader(cfg, catalogSerialFloor)
+	if err != nil {
+		return nil, err
+	}
+	if r != nil && r.store.policy.floor == catalogSerialFloorPlaceholder {
+		slog.Warn("vm catalog fetching is off: the release floor is the placeholder; set the real catalog serial before release")
+	}
+	return r, nil
 }
 
 // newCatalogReader is NewCatalogReader with the floor injected: the floor is
-// a per-test seam (the placeholder for the refuse path, a real serial for
-// the accept paths) so no test outcome depends on the compiled
-// catalogSerialFloor, which the release prep replaces.
+// a per-test seam (the placeholder for the polarized fetches-nothing path, a
+// real serial for the accept paths) so no test outcome depends on the
+// compiled catalogSerialFloor, which the release prep replaces.
 func newCatalogReader(cfg CatalogConfig, floor string) (*CatalogReader, error) {
 	policy, err := newCatalogPolicy(cfg.Mode, cfg.Digest, floor)
 	if err != nil {
@@ -320,14 +332,23 @@ func newCatalogReader(cfg CatalogConfig, floor string) (*CatalogReader, error) {
 	if policy.mode == catalogOff {
 		return nil, nil
 	}
-	// A fetching mode with the release floor still on its placeholder refuses
-	// to start: every catalog would be refused below it, silently.
+	// A real configuration error (not a serial stamp) fails start; the
+	// placeholder is not an error, it polarizes the reader below.
 	if err = policy.checkFloorReady(); err != nil {
 		return nil, err
 	}
-	verifier, err := newCatalogVerifier()
-	if err != nil {
-		return nil, err
+	// The release placeholder floor: the reader exists for its status (the
+	// panel shows refusal "catalog_floor_not_set") but fetches nothing —
+	// no registry or TUF request, and no DB state either (Ensure is a
+	// no-op), because no catalog can ever pass the placeholder.
+	polarized := floor == catalogSerialFloorPlaceholder
+	var verifier catalogVerifier
+	if !polarized {
+		var sv *signedCatalogVerifier
+		if sv, err = newCatalogVerifier(); err != nil {
+			return nil, err
+		}
+		verifier = sv
 	}
 	return &CatalogReader{
 		store:    catalogStore{db: cfg.DB, policy: policy, verifier: verifier},
@@ -340,9 +361,10 @@ func newCatalogReader(cfg CatalogConfig, floor string) (*CatalogReader, error) {
 }
 
 // Ensure creates the catalog state table (like the other template-update
-// stores). "off" has nothing to create.
+// stores). "off" and a reader polarized on the placeholder floor have
+// nothing to create (no catalog can pass the placeholder).
 func (r *CatalogReader) Ensure(ctx context.Context) error {
-	if r == nil {
+	if r == nil || r.store.policy.floor == catalogSerialFloorPlaceholder {
 		return nil
 	}
 	return r.store.ensure(ctx)
@@ -356,7 +378,7 @@ func (r *CatalogReader) Ensure(ctx context.Context) error {
 // reader ("off") does nothing. To stop the worker, cancel the context and
 // wait on Done.
 func (r *CatalogReader) Run(ctx context.Context) {
-	if r == nil {
+	if r == nil || r.store.policy.floor == catalogSerialFloorPlaceholder {
 		return
 	}
 	r.done = make(chan struct{})

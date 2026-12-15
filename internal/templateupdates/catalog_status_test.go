@@ -85,27 +85,46 @@ func TestCatalogRootRefreshFailureKeepsEmbeddedRoot(t *testing.T) {
 	}
 }
 
-// Modes: only follow and pinned build a reader; the fetching modes refuse to
-// start while the release floor still carries the placeholder (an invalid
-// floor fails closed instead of refusing every catalog silently), and an
-// unexpected pin or unknown mode is a configuration error. The floor goes
-// through the test seam (newCatalogReader), so the outcome never depends on
-// what the compiled catalogSerialFloor holds on a branch or after release.
+// Modes: follow and pinned build a reader; a fetching mode on the
+// placeholder floor builds a reader that fetches nothing (the test below),
+// while a real configuration error — an invalid floor, an unexpected pin or
+// an unknown mode — still refuses to start. The floor goes through the test
+// seam (newCatalogReader), so the outcome never depends on what the compiled
+// catalogSerialFloor holds on a branch or after release.
 func TestNewCatalogReaderModes(t *testing.T) {
 	const real = "20261210000000"
 	if r, err := newCatalogReader(CatalogConfig{Mode: "off"}, real); err != nil || r != nil {
 		t.Fatalf("off: %v %v", r, err)
 	}
-	for name, cfg := range map[string]CatalogConfig{
-		"follow with the placeholder floor": {Mode: ""},
-		"pinned with the placeholder floor": {Mode: "pinned", Digest: dg('a')},
-		"pinned without a digest":           {Mode: "pinned"},
-		"a pin in follow mode":              {Mode: "follow", Digest: dg('a')},
-		"an unknown mode":                   {Mode: "whatever"},
+	// The placeholder floor builds a reader, it does not fail the API.
+	if r, err := newCatalogReader(CatalogConfig{Mode: ""}, catalogSerialFloorPlaceholder); err != nil || r == nil {
+		t.Fatalf("follow with the placeholder floor: %v %v", r, err)
+	}
+	if r, err := newCatalogReader(CatalogConfig{Mode: "pinned", Digest: dg('a')}, catalogSerialFloorPlaceholder); err != nil || r == nil {
+		t.Fatalf("pinned with the placeholder floor: %v %v", r, err)
+	}
+	for name, tc := range map[string]struct {
+		cfg    CatalogConfig
+		floor  string
+		wantOk bool
+	}{
+		"pinned without a digest":        {CatalogConfig{Mode: "pinned"}, real, false},
+		"a pin in follow mode":           {CatalogConfig{Mode: "follow", Digest: dg('a')}, real, false},
+		"an unknown mode":                {CatalogConfig{Mode: "whatever"}, real, false},
+		"follow with an invalid floor":   {CatalogConfig{Mode: ""}, "not-a-stamp", false},
+		"pinned with an invalid floor":   {CatalogConfig{Mode: "pinned", Digest: dg('a')}, "not-a-stamp", false},
+		"off with an invalid floor":      {CatalogConfig{Mode: "off"}, "not-a-stamp", false},
+		"an unexpected pin in off mode":  {CatalogConfig{Mode: "off", Digest: dg('a')}, real, false},
+		"off with the placeholder floor": {CatalogConfig{Mode: "off"}, catalogSerialFloorPlaceholder, true},
 	} {
-		// The fetching modes refuse with the placeholder, with an invalid
-		// floor and with a valid pin alike — whatever the compiled floor is.
-		if r, err := newCatalogReader(cfg, catalogSerialFloorPlaceholder); err == nil || r != nil {
+		// A real configuration error refuses start; off with the placeholder
+		// is the plain off reader (no floor is ever checked in off mode).
+		r, err := newCatalogReader(tc.cfg, tc.floor)
+		if tc.wantOk {
+			if err != nil || r != nil {
+				t.Fatalf("%s: %v %v", name, r, err)
+			}
+		} else if err == nil || r != nil {
 			t.Fatalf("%s accepted: %v", name, err)
 		}
 	}
@@ -113,6 +132,59 @@ func TestNewCatalogReaderModes(t *testing.T) {
 	// until Ensure; off mode never does.
 	if r, err := newCatalogReader(CatalogConfig{Mode: ""}, real); err != nil || r == nil || r.store.policy.mode != catalogFollow {
 		t.Fatalf("default mode: %v %v", r, err)
+	}
+}
+
+// The blocking path of the branch build (found by the release lead): every
+// build of this branch carries the placeholder floor, so the API must boot
+// on it in the default (follow) mode and in pinned. The reader exists so the
+// panel can show it, but it must fetch nothing — no registry request, no
+// TUF refresh, no DB state — and its status reports the configured mode
+// with refusal "catalog_floor_not_set". The counting source fails the test
+// on any call, so the assertion holds without network access.
+func TestNewCatalogReaderPlaceholderFloorFetchesNothing(t *testing.T) {
+	count := func() catalogSourceFunc {
+		return func(context.Context, string) (catalogBytes, error) {
+			t.Fatal("the placeholder floor must fetch nothing from the registry")
+			return catalogBytes{}, nil
+		}
+	}
+	for _, tc := range []struct {
+		name, mode, modeWant string
+		cfg                  CatalogConfig
+	}{
+		{"follow", "", "follow", CatalogConfig{Mode: ""}},
+		{"pinned", "pinned", "pinned", CatalogConfig{Mode: "pinned", Digest: dg('a')}},
+	} {
+		r, err := newCatalogReader(tc.cfg, catalogSerialFloorPlaceholder)
+		if err != nil || r == nil {
+			t.Fatalf("%s: the placeholder floor must not fail the API: %v %v", tc.name, r, err)
+		}
+		r.registry, r.store.db = count(), nil // no DB: any state read would error
+		if r.rootFailed.Load() {
+			t.Fatalf("%s: the worker recorded a failed root refresh", tc.name)
+		}
+		// The worker never runs, so there is no trusted-root refresh and no
+		// periodic fetch; cancel-and-join has nothing to wait for.
+		ctx, cancel := context.WithCancel(t.Context())
+		r.Run(ctx)
+		cancel()
+		select {
+		case <-r.Done():
+		default:
+			t.Fatalf("%s: a polarized reader started a worker: it would fetch the root and the catalog", tc.name)
+		}
+		if err = r.Ensure(t.Context()); err != nil { // nil DB would error if not a no-op
+			t.Fatalf("%s: Ensure: %v", tc.name, err)
+		}
+		st, err := r.CatalogStatus(t.Context(), true)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if st.Mode != tc.modeWant || st.Refusal != "catalog_floor_not_set" || st.Source != "builtin" ||
+			st.Floor != catalogSerialFloorPlaceholder || st.Verification != "not_set" || len(st.Entries) != 0 {
+			t.Fatalf("%s: %+v", tc.name, st)
+		}
 	}
 }
 
