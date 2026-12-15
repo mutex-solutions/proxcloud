@@ -1102,7 +1102,7 @@ on the thirty-eight previous BOMs). After the `v0.15.0` tag, `release/v0.15` kee
 request drops `-dev` and keeps all 39 previous BOMs. The pull request after the `v0.15.1` tag (#965) sets the branch
 to `0.15.2-dev` and adds `deploy/platform/previous/0.15.1.yaml`, so the branch cannot be tagged until the next release
 commit drops `-dev`. The release pull request of the candidate `v0.15.2-rc.1` sets it to `0.15.2-rc.1` with the pins
-of the branch (`bom-verify.yml` compares it with `--release` on its pull request, and the thirty-nine previous
+of the branch (`bom-verify.yml` compares it with `--release` on its pull request, and the forty previous
 BOMs; on its commit, before the tag, `--release` prints `all pins match`), and its commit also replaces the release placeholder of the compiled catalog serial floor
 (`internal/templateupdates/catalog_floor.go`) with the serial of the published, attestation-verified catalog v1:
 `release_policy.py line` refuses a tag whose floor is still the placeholder. The gate does not compare the BOM's release with the tag
