@@ -604,7 +604,7 @@ func depositPaysContract(txn *billing.AccountCreditTransaction, c *billing.Savin
 // the (product-currency) transaction amount and link it (with its id) on the transaction — the
 // id lets refundFunds find + void the credit later.
 func (s *AddFundsService) createAccountCredit(ctx context.Context, profile *billing.BillingProfile, txn *billing.AccountCreditTransaction) error {
-	ac, err := newAccountCredit(ctx, s.billing, txn.BillingProfileID, txn.Currency, *txn.Amount)
+	ac, err := newAccountCredit(ctx, s.billing, txn.BillingProfileID, txn.Currency, txn.Amount)
 	if err != nil {
 		return err
 	}
@@ -615,17 +615,24 @@ func (s *AddFundsService) createAccountCredit(ctx context.Context, profile *bill
 	return nil
 }
 
+// ErrCreditAmount refuses a payment whose stored amount is not above zero (zero, below zero or missing): a credit of it
+// would lower the balance and raise the bill it settles. The words are the customer's own deposit and charge refusal.
+var ErrCreditAmount = httpx.BadRequest("Amount is required and must be positive.")
+
 // newAccountCredit builds a spendable AccountCredit from a (PENDING→SUCCESS) deposit amount,
 // converting the invoice-currency amount to the product (base) currency.
 // Shared by add-funds + collect-by-card.
-func newAccountCredit(ctx context.Context, b *billing.Repo, billingProfileID, currency string, amount decimal.Decimal) (*pricing.AccountCredit, error) {
+func newAccountCredit(ctx context.Context, b *billing.Repo, billingProfileID, currency string, amount *decimal.Decimal) (*pricing.AccountCredit, error) {
+	if amount == nil || !amount.IsPositive() {
+		return nil, ErrCreditAmount
+	}
 	now := time.Now().UTC()
 	baseCcy, _ := b.BaseCurrency(ctx)
-	amt := amount
+	amt := *amount
 	rate := decimal.NewFromInt(1)
 	if currency != baseCcy {
 		x := pricing.NewExchanger(nil)
-		a, err := x.ExchangeToProductCurrency(amount, currency, baseCcy, now)
+		a, err := x.ExchangeToProductCurrency(*amount, currency, baseCcy, now)
 		if err != nil {
 			return nil, err
 		}

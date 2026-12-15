@@ -16,7 +16,7 @@ Activation is a state change on the **billing profile**: it moves to `ACTIVE`. A
 
 ## Creating a user yourself
 
-Customers normally register on their own. **Client area → Users → Create user** makes the account for them: you get a temporary password, shown once, to pass on, and the user sets their own at first login. **Delete user** also removes the login. Create user needs the bundled Keycloak with SSO enabled, which the installer sets up; with another identity provider it refuses and users appear here at their first login.
+Customers normally register on their own. **Client area → Users → Create user** makes the account for them: you get a temporary password, shown once, to pass on, and the user sets their own at first login. **Delete user** also removes the login and takes the user out of every organization and project. It refuses the only owner of an organization and names it ([how to get past it](/docs/reference/users)). A refusal changes nothing, except when the user became an organization's only owner while the delete ran: then the login is already gone; give the organization another owner and send the delete again. Create user needs the bundled Keycloak with SSO enabled, which the installer sets up; with another identity provider it refuses and users appear here at their first login.
 
 ## Letting ProxCloud activate automatically
 

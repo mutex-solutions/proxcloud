@@ -472,8 +472,9 @@ export default function UserDetailPage() {
           <DialogHeader>
             <DialogTitle>Delete user</DialogTitle>
             <DialogDescription>
-              This permanently deletes {user?.email ?? "this user"}. Users still attached to projects cannot be
-              deleted.
+              This permanently deletes {user?.email ?? "this user"} and removes them from every
+              organization and project. The only owner of an organization, or the user who created a project, cannot
+              be deleted.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

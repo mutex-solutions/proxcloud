@@ -126,12 +126,19 @@ func (h *Handler) orgCreate(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &req) {
 		return
 	}
+	if strings.TrimSpace(req.Name) == "" {
+		badRequest(w, "name is required")
+		return
+	}
 	// owner_sub must resolve to an existing user BEFORE anything persists.
 	if req.OwnerSub != "" {
 		if u, _ := h.users.FindBySub(r.Context(), req.OwnerSub); u == nil {
 			apiNotFoundMsg(w, "User not found")
 			return
 		}
+	}
+	if req.BillingProfileID != "" && !h.billingProfileKnown(w, r, req.BillingProfileID) {
+		return
 	}
 	o := &org.Organization{Name: req.Name, Description: req.Description, CustomInfo: map[string]any{}}
 	saved, err := h.orgs.Insert(r.Context(), o)
@@ -169,12 +176,19 @@ func (h *Handler) orgUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Name != nil {
+		if strings.TrimSpace(*req.Name) == "" {
+			badRequest(w, "name is required")
+			return
+		}
 		o.Name = *req.Name
 	}
 	if req.Description != nil {
 		o.Description = *req.Description
 	}
 	if req.BillingProfileID != nil {
+		if *req.BillingProfileID != "" && !h.billingProfileKnown(w, r, *req.BillingProfileID) {
+			return
+		}
 		o.BillingProfileID = *req.BillingProfileID
 	}
 	if err := h.saveOrganization(r.Context(), o, req.BillingProfileID != nil); err != nil {
@@ -220,6 +234,9 @@ func (h *Handler) orgMemberAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	if m, _ := h.orgs.FindMember(r.Context(), id, req.Sub); m != nil {
 		conflict(w, "User is already a member of this organization")
+		return
+	}
+	if !h.orgRoleKnown(w, r, id, req.Role) {
 		return
 	}
 	m, err := h.orgs.AddMember(r.Context(), id, req.Sub, req.Role)
@@ -277,6 +294,9 @@ func (h *Handler) orgMemberRole(w http.ResponseWriter, r *http.Request) {
 		conflict(w, "Cannot change role of the last owner")
 		return
 	}
+	if !h.orgRoleKnown(w, r, id, req.Role) {
+		return
+	}
 	if err := h.orgs.UpdateMemberRole(r.Context(), id, sub, req.Role); err != nil {
 		badRequest(w, err.Error())
 		return
@@ -284,6 +304,32 @@ func (h *Handler) orgMemberRole(w http.ResponseWriter, r *http.Request) {
 	m.Roles = []string{req.Role}
 	h.logAdmin(r, audit.ActionChangeRole, "ORGANIZATION", o.ID, o.Name)
 	writeEntity(w, h.mapMember(r, m))
+}
+
+// orgRoleKnown answers 400 unless role is a built-in role or a custom role of the organization.
+func (h *Handler) orgRoleKnown(w http.ResponseWriter, r *http.Request, orgID, role string) bool {
+	if role == "" {
+		badRequest(w, "role is required")
+		return false
+	}
+	err := h.orgs.RequireKnownRole(r.Context(), orgID, role)
+	if he := (*httpx.HTTPError)(nil); errors.As(err, &he) {
+		writeErr(w, he.Status, strings.ToUpper(strings.ReplaceAll(http.StatusText(he.Status), " ", "_")), he.Msg)
+	} else if err != nil {
+		failed(w, err, "The role could not be checked. Send the request again.")
+	}
+	return err == nil
+}
+
+// billingProfileKnown answers 404 unless id names a billing profile.
+func (h *Handler) billingProfileKnown(w http.ResponseWriter, r *http.Request, id string) bool {
+	ok, err := h.db.C("billingProfile").Exists(r.Context(), pgdoc.M{"_id": id})
+	if err != nil {
+		failed(w, err, "The billing profile could not be read. Send the request again.")
+	} else if !ok {
+		apiNotFoundMsg(w, "Billing profile not found")
+	}
+	return err == nil && ok
 }
 
 func (h *Handler) ownerCount(r *http.Request, orgID string) int {

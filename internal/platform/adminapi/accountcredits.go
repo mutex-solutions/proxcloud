@@ -112,7 +112,7 @@ func (h *Handler) creditCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	amt, err := decimal.NewFromString(req.Amount.String())
-	if err != nil {
+	if err != nil || !amt.IsPositive() {
 		badRequest(w, "Invalid amount")
 		return
 	}

@@ -1,13 +1,13 @@
 # Savings Plans
 
-Savings plans swap commitment for a discount: a customer promises a minimum monthly spend over a fixed term and, in return, gets a percentage off. You define the plans and their discount tiers; customers — or you, acting for them — sign contracts against those plans.
+A savings plan uses a monthly commitment to set the customer's discount tier for a fixed term. On a no-upfront contract, the commitment is a threshold for a discount, not a minimum charge. You define the plans and their discount tiers; customers — or you, acting for them — sign contracts against those plans.
 
 ## How the model behaves
 
 - The customer commits to a monthly amount (say 500/month) for the plan's term.
-- Usage the plan covers is discounted at the tier rate that matches the committed amount.
-- Spend **over** the commitment is charged at ordinary price-plan rates.
-- Spend **under** the commitment doesn't lower the charge — the committed minimum is owed regardless. That's the deal.
+- **No upfront:** If covered spend reaches the commitment, the tier discount applies to the committed amount. If it falls short, the customer pays ordinary price-plan rates for actual usage, with no discount and no charge for the shortfall.
+- **Paid upfront:** Covered spend up to the commitment has already been paid for, even in a month when the customer uses less.
+- In either case, spend **over** the commitment is charged at ordinary price-plan rates.
 - Contracts paid **upfront** (the whole term in advance) can earn deeper discounts than pay-as-you-go ("no upfront") contracts.
 
 ## Defining a plan
@@ -73,4 +73,4 @@ A deposit that paid a contract cannot be refunded while the contract is active. 
 
 ## Expiry reminders
 
-So a contract's end doesn't take customers by surprise, enable **Savings contract expiry notifications** under **System → Billing configuration → Settings**. Enter the reminder offsets as comma-separated days before expiry, e.g. `30, 14, 7` — the customer receives an email at each checkpoint. Renewal means a new contract; expired contracts do not renew on their own.
+So a contract's end doesn't take customers by surprise, enable **Savings contract expiry notifications** under **System → Billing configuration → Settings**. Enter the reminder offsets as comma-separated days before expiry, e.g. `30, 14, 7` — the customer receives an email at each checkpoint. With the switch off, no reminder is scheduled or sent, including reminders scheduled while it was on; turned on again, they resume, and checkpoints passed while it was off are covered by one email. Renewal means a new contract; expired contracts do not renew on their own.

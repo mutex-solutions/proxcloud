@@ -112,9 +112,9 @@ type Component struct {
 	Group       string   `yaml:"group" json:"group"`       // workload node group: "" (system), all, system, kamaji, dbaas
 	Stateful    bool     `yaml:"stateful" json:"stateful"` // prune off, never deleted by a run
 	UpgradeFrom []string `yaml:"upgradeFrom,omitempty" json:"upgradeFrom,omitempty"`
-	// Feature marks a component that is rendered only for an installation whose settings ask for it: FeatureSandbox,
-	// for spec.sandbox. "" is every component there was before the field: always rendered. A marked component of our
-	// own chart is also the one addition an upgrade makes to an installed platform (Classify).
+	// Feature groups optional components under one setting. An empty feature is always rendered
+	// except for the services gateway, which follows the services it fronts.
+	// Declaring a feature does not by itself enable it for any installation (For) or upgrade (Classify).
 	Feature string         `yaml:"feature,omitempty" json:"feature,omitempty"`
 	Values  map[string]any `yaml:"values,omitempty" json:"values,omitempty"` // Helm values the component always gets
 }
@@ -130,9 +130,15 @@ const (
 	schemaVersion      = 1
 	// FeatureSandbox is the feature of the sandbox chart's component (Component.Feature).
 	FeatureSandbox = "sandbox"
+	// FeatureObjectStore covers both the tenant and the internal store, never one without the other.
+	FeatureObjectStore   = "objectstore"
+	objectStoreTenant    = "objectstore"
+	objectStoreInternal  = "objectstore-internal"
+	servicesGateway      = "services-gateway"
+	servicesGatewayChart = "proxcloud-services-gateway"
 )
 
-// Feature is b's component marked with feature name, nil when it has none.
+// Feature returns the first component marked with name, or nil. Only sandbox is a single-component feature.
 func (b *BOM) Feature(name string) *Component {
 	for i := range b.Components {
 		if b.Components[i].Feature == name {
@@ -142,16 +148,30 @@ func (b *BOM) Feature(name string) *Component {
 	return nil
 }
 
-// For is b as one installation renders it: without the components of a feature its settings do not ask for. The
-// sandbox component is an Application of the platform cluster only with spec.sandbox shared; with separate the sandbox
-// cluster's own chart installs that chart inside it (SandboxClusterValues), and without sandboxes nothing does. A BOM
-// with no marked component, which is every BOM before the field, is returned as it is.
+// For is b as one installation renders it. Only shared sandboxes need a platform Application; separate ones use
+// SandboxClusterValues. No settings select object storage until its values and data removal checks are in place.
 func (b *BOM) For(s Spec) *BOM {
-	if b.Feature(FeatureSandbox) == nil || s.sandboxMode() == SandboxShared {
+	if s.sandboxMode() == SandboxShared {
+		return b.forFeatures(FeatureSandbox)
+	}
+	return b.forFeatures()
+}
+
+// forFeatures keeps all components of each requested feature, in BOM order, without editing the embedded BOM.
+func (b *BOM) forFeatures(enabled ...string) *BOM {
+	skip := func(c Component) bool {
+		// The gateway is not a feature itself. S3 is its only declared route
+		// so far, and no installation setting selects it in this build.
+		if c.Name == servicesGateway {
+			return !slices.Contains(enabled, FeatureObjectStore)
+		}
+		return c.Feature != "" && !slices.Contains(enabled, c.Feature)
+	}
+	if !slices.ContainsFunc(b.Components, skip) {
 		return b
 	}
 	out := *b
-	out.Components = slices.DeleteFunc(slices.Clone(b.Components), func(c Component) bool { return c.Feature != "" })
+	out.Components = slices.DeleteFunc(slices.Clone(b.Components), skip)
 	return &out
 }
 
@@ -294,6 +314,7 @@ func (b *BOM) Validate() error {
 
 	seen := map[string]bool{}
 	lastWave := map[string]int{}
+	var tenantStore, internalStore, gateway *Component
 	for i, c := range b.Components {
 		field := fmt.Sprintf("components[%d] %s/%s", i, c.Cluster, c.Name)
 		if c.Cluster != ClusterSeed && c.Cluster != ClusterWorkload {
@@ -319,17 +340,81 @@ func (b *BOM) Validate() error {
 		if (c.Cluster == ClusterSeed && c.Group != "") || !slices.Contains(workloadGrps, c.Group) {
 			bad("%s: group %q", field, c.Group)
 		}
-		// A marked component is skipped for most installations: nothing may depend on it being there, so it is a
-		// stateless chart of our own on the workload cluster, placed by its own values (group "").
-		if c.Feature != "" && (c.Feature != FeatureSandbox || !ownPackage(c.Chart.Repo) || c.Cluster != ClusterWorkload || c.Group != "" || c.Stateful || c.Install != InstallApplication) {
-			bad("%s: feature %q: only %s, on an application of our own chart for the workload cluster, without a group and not stateful", field, c.Feature, FeatureSandbox)
+		// Check names as well as feature keys: omitting the key must not make a store unconditional.
+		workloadApp := c.Cluster == ClusterWorkload && c.Install == InstallApplication
+		switch {
+		case c.Name == servicesGateway || c.Chart.Name == servicesGatewayChart:
+			gateway = &b.Components[i]
+			if c.Name != servicesGateway || c.Chart.Name != servicesGatewayChart || c.Chart.Repo != ownRepo+"charts" ||
+				movingZero.MatchString(c.Chart.Version) || !sha256Digest.MatchString(c.Chart.Digest) {
+				bad("%s: requires the pinned %s chart from our chart repository", field, servicesGatewayChart)
+			}
+			if !workloadApp || c.Group != GroupSystem || c.Stateful || c.Feature != "" || len(c.Values) != 0 {
+				bad("%s: the gateway must be a stateless system workload application without a feature or static values", field)
+			}
+			if !dedicatedNamespace(c.Namespace) {
+				bad("%s: gateway requires a dedicated workload namespace", field)
+			}
+		case c.Name == objectStoreTenant || c.Name == objectStoreInternal:
+			if c.Name == objectStoreTenant {
+				tenantStore = &b.Components[i]
+			} else {
+				internalStore = &b.Components[i]
+			}
+			if c.Feature != FeatureObjectStore || !workloadApp || c.Group != GroupSystem || !c.Stateful {
+				bad("%s: requires feature %q, a stateful workload application in group system", field, FeatureObjectStore)
+			}
+			// Match the namespace restrictions of the dedicated claim client.
+			if !dedicatedNamespace(c.Namespace) {
+				bad("%s: feature %q requires a dedicated workload namespace", field, FeatureObjectStore)
+			}
+			if c.Chart.Repo != mirrorRepo || c.Chart.Name != "rustfs" || movingZero.MatchString(c.Chart.Version) {
+				bad("%s: feature %q requires a pinned rustfs chart from the chart mirror", field, FeatureObjectStore)
+			}
+		case c.Feature == FeatureSandbox:
+			if !ownPackage(c.Chart.Repo) || !workloadApp || c.Group != "" || c.Stateful {
+				bad("%s: feature %q requires a workload application of our own chart, without a group and not stateful", field, c.Feature)
+			}
+		case c.Feature != "":
+			bad("%s: unsupported feature %q for this component", field, c.Feature)
 		}
 		chart(field, c.Chart)
 		for _, v := range c.UpgradeFrom {
 			version(field+".upgradeFrom", v)
 		}
 	}
+	if gateway != nil {
+		if tenantStore == nil || internalStore == nil {
+			bad("%s requires both object store components", servicesGateway)
+		} else if gateway.Wave <= max(tenantStore.Wave, internalStore.Wave) {
+			bad("%s must follow both object stores in a later wave", servicesGateway)
+		}
+		for _, c := range b.Components {
+			if c.Cluster == ClusterWorkload && c.Name != servicesGateway && c.Namespace == gateway.Namespace {
+				bad("%s shares namespace %q with workload component %q", servicesGateway, gateway.Namespace, c.Name)
+			}
+		}
+	}
+	// The stores must not share namespace ownership with any other workload
+	// component, including one selected only for a different feature.
+	if tenantStore != nil || internalStore != nil {
+		if tenantStore == nil || internalStore == nil || tenantStore.Namespace == internalStore.Namespace || tenantStore.Chart != internalStore.Chart {
+			bad("feature %q requires objectstore and objectstore-internal in distinct namespaces with the same chart pin", FeatureObjectStore)
+		} else {
+			for _, c := range b.Components {
+				if c.Cluster == ClusterWorkload && c.Name != objectStoreTenant && c.Name != objectStoreInternal &&
+					(c.Namespace == tenantStore.Namespace || c.Namespace == internalStore.Namespace) {
+					bad("feature %q shares namespace %q with workload component %q", FeatureObjectStore, c.Namespace, c.Name)
+				}
+			}
+		}
+	}
 	return errors.Join(errs...)
+}
+
+// Validate already checks the DNS label syntax for every component.
+func dedicatedNamespace(name string) bool {
+	return len(name) <= 63 && name != "default" && name != "openshift" && !strings.HasPrefix(name, "kube-")
 }
 
 // Embedded is a BOM with the sha256 of the file it was parsed from, the key a run records it by.

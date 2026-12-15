@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
 import { useLocation } from "react-router-dom"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { BookOpen } from "lucide-react"
-import { useAuth } from "@/lib/auth"
+import { signinFailed, useAuth } from "@/lib/auth"
 import { apiFetch } from "@/lib/api"
 import { forgetReturnPath, isInvitationPath, rememberedReturnPath, safeReturnPath } from "@/lib/signin"
 import { Button } from "@/components/ui/button"
@@ -33,7 +33,7 @@ export function LoginPage() {
   }, [])
 
   // Where the sign-in comes back to: the page that asked for it, or the invitation a "Switch account" left.
-  const returnTo = rememberedReturnPath() ?? safeReturnPath(location.pathname + location.search)
+  const returnTo = rememberedReturnPath() ?? safeReturnPath(location.pathname + location.search + location.hash)
   const invitation = isInvitationPath(returnTo)
 
   // Aliases come from the API only, never from this page's URL. No answer (SSO off: 404) = no buttons.
@@ -116,7 +116,7 @@ export function LoginPage() {
             </p>
           </div>
 
-          {auth.error ? (
+          {signinFailed(auth.error) ? (
             <p role="alert" className="w-full border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
               The sign-in did not finish. Try again, or choose another way to sign in.
             </p>

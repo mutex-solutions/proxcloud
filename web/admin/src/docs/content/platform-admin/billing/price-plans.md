@@ -39,10 +39,10 @@ Each rule holds:
 | Field | Meaning |
 |---|---|
 | Name | e.g. `Instance vCPU hourly`. |
-| Resource type | The billable resource the rule targets (see [Resource Types](/docs/platform-admin/billing/resource-types)). |
+| Resource type | The billable resource the rule targets, one of [Resource Types](/docs/platform-admin/billing/resource-types) (letter case is ignored and the listed spelling is stored); any other value is refused. |
 | Priced attribute | A numeric or boolean attribute of that resource type. A boolean counts as 0 or 1 — pricing the `existence` attribute charges a flat rate simply for the resource being present. |
 | Price | The amount charged per attribute unit, per time unit. |
-| Time unit | `minute`, `hour`, or `month`. |
+| Time unit | `minute`, `hour`, or `month`, in lower case; any other value is refused. |
 
 The charge for a single billing tick is:
 
@@ -59,6 +59,8 @@ Target: a 2-vCPU / 4 GB instance at ~30 €/month, priced hourly
 ```
 
 Rules can also carry filters — applying the price only when a resource attribute meets a condition — plus modifiers, both stored alongside the rule.
+
+The **Usage** action on a rule shows how many open bills it charged and the total it rated on them, in the base currency, before monthly caps, adjustments, discounts and tax: the total can be higher than the bills' lines.
 
 ## GPU pricing
 

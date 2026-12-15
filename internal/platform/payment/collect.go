@@ -426,6 +426,9 @@ func (s *CollectService) processCollect(ctx context.Context, txn *pricing.Collec
 		var paidBill *pricing.Bill
 		switch {
 		case txn.BillID != "":
+			if txn.Amount == nil || !txn.Amount.IsPositive() {
+				return nil, ErrCreditAmount
+			}
 			var closed bool
 			if paidBill, closed, err = s.applyPaidCollectOnBill(ctx, txn); err != nil {
 				return nil, err
@@ -443,7 +446,7 @@ func (s *CollectService) processCollect(ctx context.Context, txn *pricing.Collec
 				return nil, err
 			}
 			if !bound {
-				ac, err := newAccountCredit(ctx, s.billing, txn.BillingProfileID, txn.Currency, *txn.Amount)
+				ac, err := newAccountCredit(ctx, s.billing, txn.BillingProfileID, txn.Currency, txn.Amount)
 				if err != nil {
 					return nil, err
 				}
@@ -459,7 +462,7 @@ func (s *CollectService) processCollect(ctx context.Context, txn *pricing.Collec
 				logOrderNotBound("collect", txn.ID, txn.OrderID, txn.BillingProfileID, ac.ID)
 			}
 		default:
-			ac, err := newAccountCredit(ctx, s.billing, txn.BillingProfileID, txn.Currency, *txn.Amount)
+			ac, err := newAccountCredit(ctx, s.billing, txn.BillingProfileID, txn.Currency, txn.Amount)
 			if err != nil {
 				return nil, err
 			}
@@ -529,7 +532,7 @@ func (s *CollectService) settleSurplus(ctx context.Context, txn *pricing.Collect
 // transfer, another charge): the money the customer paid twice must not vanish from the books, so it
 // becomes a spendable account credit (SUCCESS txn, no bill settlement) the operator can also refund.
 func (s *CollectService) creditSurplus(ctx context.Context, txn *pricing.CollectTransaction) (*pricing.CollectTransaction, error) {
-	ac, err := newAccountCredit(ctx, s.billing, txn.BillingProfileID, txn.Currency, *txn.Amount)
+	ac, err := newAccountCredit(ctx, s.billing, txn.BillingProfileID, txn.Currency, txn.Amount)
 	if err != nil {
 		return nil, err
 	}

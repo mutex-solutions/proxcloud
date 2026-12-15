@@ -5,6 +5,7 @@ package adminapi
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -68,7 +69,8 @@ func (h *Handler) serviceProvidersList(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err.Error())
 		return
 	}
-	// The externalService collection is tiny — apply the keyset cursor in memory.
+	// The externalService collection is tiny — apply the keyset cursor in memory, in id order.
+	slices.SortFunc(all, func(a, b externalservice.ExternalService) int { return strings.Compare(a.ID, b.ID) })
 	items := make([]apiServiceProvider, 0, len(all))
 	started := req.Marker == ""
 	for i := range all {

@@ -219,7 +219,8 @@ on("GET /init/:pid", ({ params }) => ({
           displayName: "Status page",
           order: 1,
           renderMode: "IFRAME",
-          url: `${window.location.origin}/docs?project={{project.id}}`,
+          // e2e/menu-placeholders.spec.ts sets __mockMenuUrl to a URL of its own.
+          url: (globalThis as { __mockMenuUrl?: string }).__mockMenuUrl ?? `${window.location.origin}/docs?project={{project.id}}`,
         },
       },
     },

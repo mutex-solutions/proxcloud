@@ -1,6 +1,6 @@
 # Quick start
 
-**Release prerequisite:** broker-free deployment targets the stable **v0.14.3**
+**Release prerequisite:** broker-free deployment targets the stable **v0.15.1**
 release, not the older Rabbit-dependent API. Its tag publishes the images and app
 chart; until you have verified them pullable, use the source installer's default
 `images.build: true` or build/load known compatible images for Helm. The image/chart
@@ -608,7 +608,7 @@ keeps `object_store.mode: vm` and adds Ceph RGW for tenants in the console: Add 
 | Load balancers | Built into the Proxmox provider: an HAProxy VM per balancer. Needs `network.public` and a Debian-family image (`lbImage`, default `debian-13`) | [cloud-integration.md § Load balancers](cloud-integration.md#load-balancers-haproxy-appliance) |
 | Server backups | With a NAS: `nas.exports.backup`, then `make install` sets `backupStorage`. Otherwise set the provider's `backupStorage` to a shared store with `backup` content (NFS, CephFS, PBS) through `PUT /api/v1/admin/service/{id}/update` | [cloud-integration.md](cloud-integration.md#the-proxmox-provider-document) |
 | Per-organization SSO | On by default with the installer. Restrict Keycloak's egress before you let tenants use it. Helm: `auth.sso.enabled`, `auth.sso.clientSecret`, `keycloakConfigCli.enabled` | [install.md § Per-organization SSO](install.md#per-organization-sso-restrict-keycloaks-egress), [auth.md](auth.md) |
-| Payments | System → Integrations → Stripe (or bank transfer). Activation rules: System → Billing configuration → Activation. Mail: an SMTP integration, selected as Mail gateway in Billing configuration | Operator manual `/docs` → Account activation, Invoicing |
+| Payments | System → Integrations → Stripe (or bank transfer). Activation rules: System → Billing configuration → Activation. Mail: an SMTP integration (System → Integrations), else the `PROXCLOUD_MAIL_*` settings | Operator manual `/docs` → Account activation, Invoicing |
 
 ## 5. After any install
 
@@ -663,7 +663,7 @@ Versions are pinned in `installer/playbooks/group_vars/all/versions.yml`; every 
 | Network create answers 403, or Test connection lists missing `SDN.*` privileges, after an ACL was added by hand | A role on a child path (for example `/sdn/zones`) replaces what the parent grants that user or token | Grant `ProxCloudPlatform` on that same path too, then read the effective rights: `pveum user token permissions proxcloud@pve platform --path /sdn/zones` |
 | Stage 05 fails adding `nas-*`, or a node cannot mount it | The TrueNAS NFS share does not allow the PVE nodes, or squashes root | Allow the nodes' management subnet on each export in `nas.exports` and map root to root (PVE writes as root). Tenant shares are separate: [NAT and exports](cloud-integration.md#truenas-file-shares) |
 | Stage 55 stops on `sandbox.network.snat is required` or on the exit node | The sandbox needs its own egress address, placed on exactly one exit node over root SSH | Set `sandbox.network.snat` (or `node`), give the zone one exit node, put it in the inventory group `pve` |
-| Sandbox stages cannot pull `proxcloud-sandbox-proxy` or `proxcloud-sandbox-runtime` on an `images.build` site | Stage 35 builds only API/web/admin; sandbox stages default to the BOM release tag (`v0.14.3`), which exists only after its tag's image workflow succeeds. Public development images do not create release tags | Pin `sandbox.proxy.image` and `sandbox.runtime_image` to exact compatible images/digests your nodes can pull; verify the BOM tag is pullable before relying on it |
+| Sandbox stages cannot pull `proxcloud-sandbox-proxy` or `proxcloud-sandbox-runtime` on an `images.build` site | Stage 35 builds only API/web/admin; sandbox stages default to the BOM release tag (`v0.15.1`), which exists only after its tag's image workflow succeeds. Public development images do not create release tags | Pin `sandbox.proxy.image` and `sandbox.runtime_image` to exact compatible images/digests your nodes can pull; verify the BOM tag is pullable before relying on it |
 | Template build fails downloading the vendor image | No store with `import` content | Add `import` to a store's content, or set `templates.import_storage` |
 
 Still stuck: review the failed stage and migration gates before a verbose re-run, `make install INVENTORY=inventory/mysite ARGS=-v` (this can reconcile resources, not just read them),

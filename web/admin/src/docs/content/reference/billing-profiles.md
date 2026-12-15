@@ -100,28 +100,32 @@ Creates a billing profile. The new profile starts in status `NEW` and becomes th
 | `region` | string | no | Region / county. |
 | `country` | string | no | Country. |
 | `phone` | string | no | Phone number. |
-| `currency` | string | no | Invoice currency. |
+| `currency` | string | no | Invoice currency. Defaults to the platform base currency (blank while none is configured); a value of only spaces counts as none. |
 
 Response `200`: `{ "data": { ...profile } }`.
 
-Errors:
+Errors (a refused create writes nothing, the organization it would make included):
 
 | Status | Condition |
 |---|---|
-| `400 BAD_REQUEST` | Malformed body, or `Only 1 billing profile member is supported.` |
+| `400 BAD_REQUEST` | Malformed body, `Only 1 billing profile member is supported.`, or `The billing profile could not be saved. Send the request again.` (a database failure). |
 | `404 NOT_FOUND` | `Organization not found`, or `User not found` (member `sub`). |
-| `409 CONFLICT` | With an `organization_id`: a project of that organization with no billing profile of its own holds something billable, which would go unbilled on a `NEW` profile. The message names the project. No profile is created. |
-| `503 SERVICE_UNAVAILABLE` | With an `organization_id`: a provider of such a project cannot say what the project runs there. No profile is created. |
+| `409 CONFLICT` | With an `organization_id`: a project of that organization with no billing profile of its own holds something billable, which would go unbilled on a `NEW` profile. The message names the project. |
+| `503 SERVICE_UNAVAILABLE` | With an `organization_id`: a provider of such a project cannot say what the project runs there. |
 
 With an `organization_id`, the organization's projects that have no billing profile of their own move to the new profile, as on `PUT /admin-api/v1/organizations/{id}`: the profile they leave is charged up to the change, and an `ENABLED` project that holds nothing billable is disabled until the new profile is activated.
 
 ## PUT /admin-api/v1/billing_profiles/{id}
 
-Updates a billing profile. **Full replace:** the request body replaces the profile's contact/company fields; `id`, `status`, and `created_at` are preserved. The body uses the same fields (and the same member rule) as the create request.
+Updates a billing profile. The body uses the same fields (and the same member rule) as the create request.
+
+- **Contact and company fields, full replace:** `first_name`, `last_name`, `email`, `company`, `company_name`, `tax_number`, `address`, `city`, `zip_code`, `region`, `country` and `phone` are written as sent, and one the body leaves out is cleared. The member's `sub` is written too.
+- **Written only when sent:** `currency`, and `organization_id`, which is stored as the organization the profile belongs to (the organization's own billing profile is not changed).
+- **Preserved:** every other stored field, among them `id`, `status`, `created_at`, the payment mode, the tax and suspension settings and the activation record. A PUT does not change the profile's invoice recipients either: after an email change, an old address among them keeps getting billing mail until it is removed in the **Billing contacts** card of the profile's page in the console or, by the customer, under **Invoice recipients** on their organization's billing page.
 
 Response `200`: `{ "data": { ...profile } }`.
 
-Errors: `404 NOT_FOUND`, `400 BAD_REQUEST` (`Only 1 billing profile member is supported.`), `404 NOT_FOUND` (`User not found`).
+Errors: `404 NOT_FOUND` (profile, or `User not found`), `400 BAD_REQUEST` (`Only 1 billing profile member is supported.`, or `The billing profile could not be saved. Send the request again.` when reading the member fails).
 
 ## POST /admin-api/v1/billing_profiles/{id}/activate
 

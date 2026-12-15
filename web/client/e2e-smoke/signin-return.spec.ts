@@ -58,10 +58,17 @@ async function fakeProviderAndApi(page: Page) {
   })
 }
 
+// The sign-in has finished when the console posts the user init of the new session. The address and the absent
+// button do not say so: both already hold while the browser is still on its way to the provider and back.
+const signedIn = (page: Page) =>
+  page.waitForResponse((r) => r.url() === `${API}/user` && r.request().method() === "POST")
+
 test("a sign-in from an invitation link comes back to the link", async ({ page }) => {
   await fakeProviderAndApi(page)
   await page.goto("/join-organization?invite-token=tok-org")
+  const done = signedIn(page)
   await page.getByRole("button", { name: "Continue with Google" }).click()
+  await done
   await expect(page).toHaveURL("/join-organization?invite-token=tok-org")
   await expect(page.getByRole("button", { name: "Continue with Google" })).toHaveCount(0)
 })
@@ -70,7 +77,9 @@ test("a failed callback does not become the page to come back to", async ({ page
   await fakeProviderAndApi(page)
   await page.goto("/?error=access_denied&state=used-state")
   await expect(page.getByRole("alert")).toContainText("The sign-in did not finish.")
+  const done = signedIn(page)
   await page.getByRole("button", { name: "Continue with Google" }).click()
+  await done
   await expect(page).toHaveURL("/")
   await expect(page.getByRole("button", { name: "Continue with Google" })).toHaveCount(0)
   // A reload keeps the session: no callback runs again.

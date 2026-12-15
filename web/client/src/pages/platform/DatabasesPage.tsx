@@ -8,8 +8,12 @@
 // UPGRADE / SET_AUTOSCALE / SET_SSO / SET_CUSTOM_DOMAIN / MANAGE_ACCESS / RESET_USER_PASSWORD /
 // GET_LOGS / SET_PARAMETERS / SET_READ_ENDPOINT / SET_BACKUP / CREATE_BACKUP / LIST_BACKUPS /
 // SET_INDEX_POLICIES.
-import { useCallback, useEffect, useMemo, useState } from "react"
-import { useNavigate, useParams, useSearchParams } from "react-router-dom"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom"
+import {
+  completedMySQLBackups, confirmRestoreSource, restoreIdentity, restoreSourcesFor,
+  sameRestoreSource, type RestoreSource,
+} from "./databaseRestore"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
@@ -39,8 +43,10 @@ import {
 import { Switch } from "@/components/ui/switch"
 import { apiFetch, type CloudScope } from "@/lib/api"
 import { timeAgo } from "@/lib/format"
+import { DatabaseBackups } from "./DatabaseBackups"
+import { backupLocation } from "./backupPolicy"
 import { useLocations, useProjectId, useProjectServices } from "@/lib/hooks"
-import type { CloudResource, DatabaseEngineOffer, DatabaseLimits, Location } from "@/lib/types"
+import type { CloudResource, DatabaseEngineOffer, DatabaseLimits, Location, ProjectService } from "@/lib/types"
 
 type Db = Record<string, any>
 
@@ -162,7 +168,9 @@ async function copyText(value: string) {
 // engine catalog lookups, and the optimistic cache patch.
 function useDatabasesData(pid: string) {
   const qc = useQueryClient()
-  const locations = useLocations(pid)
+  // AppShell already loads this query and unmounts the route while it is
+  // pending. Restarting a failed query on each remount loses the draft.
+  const locations = useLocations(pid, { retryOnMount: false })
   const services = useProjectServices(pid)
 
   const dLocs = useMemo(
@@ -229,59 +237,68 @@ function useDatabasesData(pid: string) {
     [qc, pid],
   )
 
-  return { dLocs, dScope, clusters, serviceFor, enginesFor, platformVersionFor, rowServiceId, rowScope, invalidate, patchDatabase }
+  return { dLocs, dScope, clusters, locations, services, serviceFor, enginesFor, platformVersionFor, rowServiceId, rowScope, invalidate, patchDatabase }
 }
 
 export default function DatabasesPage() {
   const pid = useProjectId()
+  return <ProjectDatabases key={pid} pid={pid} />
+}
+
+function ProjectDatabases({ pid }: { pid: string }) {
   const navigate = useNavigate()
-  const { dLocs, dScope, clusters, serviceFor, enginesFor, invalidate } = useDatabasesData(pid)
+  const { dLocs, dScope, clusters, locations, services, serviceFor, enginesFor, invalidate } = useDatabasesData(pid)
   const { data, isLoading, isError, error, refetch, isFetching } = clusters
 
+  const [create, setCreate] = useState<{ restore?: InitialRestore; key?: string } | null>(null)
+  const initialRestore = create?.restore
   const [createLocKey, setCreateLocKey] = useState("")
-  const createLoc = dLocs.find((l) => locKeyOf(l) === createLocKey) ?? dLocs[0]
+  const serviceRows = services.data
+  const locationRows = locations.data
+  const restoreReadError = locations.isError || services.isError || isError
+  const restoreSources = useMemo(() => !restoreReadError && data && locationRows && serviceRows
+    ? restoreSourcesFor(pid, data, locationRows, serviceRows) : [], [pid, data, restoreReadError, locationRows, serviceRows])
+  const checkingRestore = locations.isFetching || services.isFetching || isFetching
+
+  // History may open the wizard before any query has resolved. Only ordinary
+  // creates can default to the first location; an unresolved restore has no scope.
+  const createLoc = initialRestore
+    ? restoreSources.find((s) => s.id === initialRestore.sourceId && (initialRestore.snapshot === undefined ||
+      (initialRestore.snapshot && sameRestoreSource(s, initialRestore.snapshot))))?.location
+    : dLocs.find((l) => locKeyOf(l) === createLocKey) ?? dLocs[0]
   const createScope: CloudScope | undefined =
     createLoc?.serviceId && createLoc?.region ? { serviceId: createLoc.serviceId, region: createLoc.region } : undefined
   const createEngines = useMemo(() => enginesFor(createLoc?.serviceId), [enginesFor, createLoc?.serviceId])
-  // Restore sources: this project's databases that actually have backups to read. Filtered by
-  // engine inside the dialog, since the engine is picked there.
-  const restoreSources = useMemo(
-    () =>
-      (data ?? [])
-        .map((r: CloudResource) => ({ r, d: database(r) }))
-        .filter(({ d }: { d: Db }) => (d.backup as { enabled?: boolean } | undefined)?.enabled === true)
-        .map(({ r, d }: { r: CloudResource; d: Db }) => ({
-          id: (r.externalId ?? r.id) as string,
-          // The action route keys on the RESOURCE id while restoreFrom names the database id.
-          resourceId: r.id,
-          name: (d.name as string) || r.externalId || r.id,
-          engine: String(d.engine ?? ""),
-          // Recovery lays a physical copy on a fresh data directory, so the new database has to
-          // be the SAME major version — the form seeds it from here when restoring.
-          version: String(d.version ?? ""),
-        })),
-    [data],
-  )
   const createSvc = serviceFor(createLoc?.serviceId)
 
-  const [createOpen, setCreateOpen] = useState(false)
   const [toDelete, setToDelete] = useState<CloudResource | null>(null)
   // Restore is a CREATE: the engines recover into a fresh instance, never in place. The detail
   // page's per-backup Restore button therefore links here with the source pinned, and the form
   // opens on the same path a customer would have taken by hand. Params are consumed once so a
   // reload does not reopen a half-filled form.
   const [listParams, setListParams] = useSearchParams()
-  const restoreParam = listParams.get("restore") ?? ""
-  const [initialRestore, setInitialRestore] = useState<InitialRestore | null>(null)
+  const link = useLocation()
+  const [handled, setHandled] = useState<typeof link>()
+  const fromHistory = listParams.has("restore") || listParams.has("backup")
+  if (fromHistory && handled !== link) {
+    setHandled(link)
+    const ids = listParams.getAll("restore")
+    const names = listParams.getAll("backup")
+    const sourceId = ids.length === 1 && names.length <= 1 ? ids[0] : ""
+    // A detail click and this page share the project list. Capture its
+    // original identity even when a background read is still in flight.
+    const expected = link.state?.restoreIdentity
+    const matchesClick = expected === undefined || data?.some((r) => r.externalId === sourceId && restoreIdentity(r) === expected)
+    const ready = data && locationRows && serviceRows
+    const snapshot = !matchesClick || restoreReadError ? null : ready ? restoreSources.find((r) => r.id === sourceId) ?? null : undefined
+    setCreate({ key: link.key, restore: { sourceId, backupName: names[0] ?? "", snapshot } })
+  }
   useEffect(() => {
-    if (!restoreParam) return
-    setInitialRestore({ sourceId: restoreParam, backupName: listParams.get("backup") ?? "" })
-    setCreateOpen(true)
+    if (!fromHistory) return
     const next = new URLSearchParams(listParams)
     for (const k of ["restore", "backup"]) next.delete(k)
     setListParams(next, { replace: true })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [restoreParam])
+  }, [fromHistory, listParams, setListParams])
 
   const del = useMutation({
     mutationFn: (r: CloudResource) => apiFetch(`/project/${pid}/cloud/${r.id}`, { method: "DELETE", cloud: dScope }),
@@ -396,10 +413,14 @@ export default function DatabasesPage() {
         description="Managed databases — provisioned and operated for you, reachable over a private endpoint."
         actions={
           <>
-            <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isFetching} aria-label="Refresh">
+            <Button variant="outline" size="sm" onClick={() => {
+              if (locations.isError) void locations.refetch()
+              if (services.isError) void services.refetch()
+              if (dScope) void refetch()
+            }} disabled={isFetching} aria-label="Refresh">
               <RefreshCw className={isFetching ? "size-4 animate-spin" : "size-4"} />
             </Button>
-            <Button size="sm" onClick={() => setCreateOpen(true)} disabled={!dScope}>
+            <Button size="sm" onClick={() => setCreate({})} disabled={!dScope}>
               <Plus className="size-4" /> Create database
             </Button>
           </>
@@ -412,7 +433,7 @@ export default function DatabasesPage() {
           title="No databases yet"
           hint="Create a managed database — pick an engine and a size; the platform runs it for you."
           action={
-            <Button onClick={() => setCreateOpen(true)} disabled={!dScope}>
+            <Button onClick={() => setCreate({})} disabled={!dScope}>
               <Plus className="size-4" /> Create database
             </Button>
           }
@@ -428,11 +449,13 @@ export default function DatabasesPage() {
         />
       )}
 
-      {createOpen && (
+      {create && (
         <DatabaseFormDialog
+          key={JSON.stringify([create.key, initialRestore])}
           pid={pid}
           scope={createScope}
-          restoreSources={restoreSources}
+          restoreSources={restoreSources.filter((s) => s.location.serviceId === createLoc?.serviceId && s.location.region === createLoc.region)}
+          checkingRestore={checkingRestore}
           initialRestore={initialRestore}
           engines={createEngines}
           limits={createSvc?.databaseLimits}
@@ -440,19 +463,17 @@ export default function DatabasesPage() {
           locations={dLocs}
           locKey={createLoc ? locKeyOf(createLoc) : ""}
           onLocKey={setCreateLocKey}
-          onClose={() => {
-            setCreateOpen(false)
-            setInitialRestore(null)
-          }}
+          onClose={() => setCreate(null)}
           onSubmit={async (body) => {
             if (!createScope) throw new Error("Select a location first")
-            await apiFetch(`/project/${pid}/cloud`, {
+            const saved = await apiFetch<CloudResource>(`/project/${pid}/cloud`, {
               method: "POST",
               body: { type: "DATABASE_CLUSTER", data: body },
               cloud: createScope,
             })
+            if (!saved?.id) throw new Error("Creation could not be confirmed. Refresh the list before trying again.")
             toast.success(`Database "${body.name}" is being created`)
-            setCreateOpen(false)
+            setCreate((current) => current === create ? null : current)
             invalidate()
           }}
         />
@@ -484,9 +505,14 @@ export function DatabaseClusterDetailPage() {
   const pid = useProjectId()
   const navigate = useNavigate()
   const { resourceId = "" } = useParams()
-  const { clusters, serviceFor, enginesFor, platformVersionFor, rowServiceId, rowScope, invalidate, patchDatabase } =
+  const { clusters, services, locations, serviceFor, enginesFor, platformVersionFor, rowServiceId, rowScope, invalidate, patchDatabase } =
     useDatabasesData(pid)
   const resource = (clusters.data ?? []).find((r) => r.id === resourceId)
+  const rowLocation = resource && rowScope(resource)
+  const location = resource && backupLocation(resource, locations.data ?? [])
+  const backupService = resource && serviceFor(location?.serviceId ?? rowServiceId(resource))
+  const backupScope = !clusters.isError && !services.isError && !locations.isError && location?.serviceId === backupService?.id &&
+    services.data?.filter((s) => s.id === location?.serviceId).length === 1 ? location : undefined
   const [deleteOpen, setDeleteOpen] = useState(false)
 
   const del = useMutation({
@@ -516,8 +542,8 @@ export function DatabaseClusterDetailPage() {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => void clusters.refetch()}
-              disabled={clusters.isFetching}
+              onClick={() => { void clusters.refetch(); void services.refetch(); void locations.refetch() }}
+              disabled={clusters.isFetching || services.isFetching || locations.isFetching}
               aria-label="Refresh"
             >
               <RefreshCw className={clusters.isFetching ? "size-4 animate-spin" : "size-4"} />
@@ -541,13 +567,15 @@ export function DatabaseClusterDetailPage() {
         />
       ) : (
         <DatabaseDetail
+          key={JSON.stringify([pid, restoreIdentity(resource), rowLocation?.serviceId, rowLocation?.region])}
           pid={pid}
-          scope={rowScope(resource)}
+          scope={rowLocation}
           resource={resource}
           engines={enginesFor(rowServiceId(resource))}
           limits={serviceFor(rowServiceId(resource))?.databaseLimits}
           platformVersion={platformVersionFor(rowServiceId(resource))}
-          backupConfigured={!!serviceFor(rowServiceId(resource))?.databaseBackupConfigured}
+          backupService={backupService}
+          backupScope={backupScope}
           paramCatalog={serviceFor(rowServiceId(resource))?.databaseParameters}
           onDeleted={() => setDeleteOpen(true)}
           onPatch={(patch) => patchDatabase(resource.id, patch)}
@@ -580,14 +608,14 @@ export function DatabaseClusterDetailPage() {
 const CLUSTER_DEFAULT_STORAGE = "__cluster-default__"
 
 function DatabaseFormDialog({
-  engines, limits, storageClasses, restoreSources, initialRestore, pid, scope, locations, locKey, onLocKey, onClose, onSubmit,
+  engines, limits, storageClasses, restoreSources, checkingRestore, initialRestore, pid, scope, locations, locKey, onLocKey, onClose, onSubmit,
 }: {
   engines: Record<string, DatabaseEngineOffer>
   limits?: DatabaseLimits
   storageClasses?: string[]
-  // Databases already in this project that a new one could be recovered from — same engine,
-  // backups on. The page owns the list, so the dialog never re-fetches it.
-  restoreSources: { id: string; name: string; engine: string; resourceId: string; version?: string }[]
+  // The page supplies only unambiguous sources at the selected location.
+  restoreSources: RestoreSource[]
+  checkingRestore: boolean
   // Set when the form was opened from a specific backup (detail page → Restore).
   initialRestore?: InitialRestore | null
   // Needed only to list a source's backups when the engine restores by name (mysql).
@@ -599,59 +627,55 @@ function DatabaseFormDialog({
   onClose: () => void
   onSubmit: (body: Record<string, any>) => Promise<void>
 }) {
-  const engineKeys = Object.keys(engines).filter((e) => (engines[e]?.versions ?? []).length > 0)
+  const engineKeys = Object.keys(engines).filter((e) => {
+    const versions = engines[e]?.versions
+    return Array.isArray(versions) && versions.length > 0
+  })
   const [name, setName] = useState("")
-  // Derived, not effect-reset: switching location swaps the catalog, and a stale pick that is
-  // no longer offered falls back to the first offered engine/version.
-  // Opened from a backup row: the engine and version are the SOURCE's, not the catalog's first
-  // entry. Without this the form came up on whatever engine sorts first, the source did not match
-  // it, and the whole restore block stayed hidden — a Restore button that silently restored
-  // nothing. Version matters just as much: a physical copy only replays on the same major.
-  const restoreSource = restoreSources.find((c) => c.id === initialRestore?.sourceId)
-  // Derived, not a useState seed: the source list is loaded by the page and can arrive AFTER this
-  // dialog mounts, and a state initialiser only ever runs once — the restore would then open on
-  // the wrong engine with no way back to the right one.
+  // Keep the intent even if the query fails or a refetch drops the row. A later
+  // row with the same external id must not silently redirect an existing draft.
+  // undefined = not resolved yet (or explicitly starting empty); null =
+  // ambiguous or lost source, never auto-pick a later replacement.
+  const [picked, setPicked] = useState<RestoreSource | null | undefined>(initialRestore?.snapshot)
+  const restoring = !!initialRestore || picked !== undefined
+  if (initialRestore && picked === undefined && !checkingRestore) {
+    setPicked(restoreSources.find((s) => s.id === initialRestore.sourceId) ?? null)
+  }
+  const restoreSource = picked && restoreSources.find((s) => sameRestoreSource(s, picked))
+  if (picked && !checkingRestore && !restoreSource) setPicked(null)
+
   const [engineSel, setEngineSel] = useState("")
-  const engine = engineKeys.includes(engineSel)
-    ? engineSel
-    : restoreSource?.engine && engineKeys.includes(restoreSource.engine)
-      ? restoreSource.engine
-      : engineKeys[0] ?? ""
+  const engine = restoring ? restoreSource?.engine ?? "" : engineKeys.includes(engineSel) ? engineSel : engineKeys[0] ?? ""
   const offer = engines[engine] ?? {}
-  const versions = (offer.versions ?? []).filter(Boolean)
+  const versions = Array.isArray(offer.versions) ? offer.versions.filter(Boolean) : []
   const [versionSel, setVersionSel] = useState("")
-  const version = versions.includes(versionSel)
-    ? versionSel
-    : restoreSource?.version && versions.includes(restoreSource.version)
-      ? restoreSource.version
-      : offer.default && versions.includes(offer.default)
-        ? offer.default
-        : versions[0] ?? ""
+  const preferredVersion = restoring ? restoreSource?.version : versionSel
+  const version = preferredVersion && versions.includes(preferredVersion)
+    ? preferredVersion
+    : offer.default && versions.includes(offer.default) ? offer.default : versions[0] ?? ""
   const allowedReplicas = offer.replicas?.length ? offer.replicas : [1, 3]
   const [replicasSel, setReplicasSel] = useState("")
   const replicas = allowedReplicas.includes(Number(replicasSel)) ? Number(replicasSel) : allowedReplicas[0]
-  // Databases in this project that could be recovered from: same engine, backups on.
-  // Computed by the page, which already has the list — the dialog must not re-fetch it.
   // OpenSearch only: deploy Dashboards (own private endpoint). Ignored for other engines.
   const [dashboards, setDashboards] = useState(false)
   // Restore-from-backup. A recovered database is a NEW one: these engines take physical
   // backups, which can only be laid on a fresh data directory, so the damaged database stays
   // untouched until the customer is satisfied with the replacement.
-  const [restoreFrom, setRestoreFrom] = useState(initialRestore?.sourceId ?? "")
   const [restoreTime, setRestoreTime] = useState("")
   const restoreCandidates = restoreSources.filter((c) => c.engine === engine)
   // mysql restores by NAMING a backup object; the other engines find their own base backup.
-  const needsBackupPick = engine === "mysql"
+  const needsBackupPick = !!restoreSource && engine === "mysql"
   const [restoreBackup, setRestoreBackup] = useState(initialRestore?.backupName ?? "")
-  const sourceBackups = useMutation({
-    mutationFn: (sourceResourceId: string) =>
-      apiFetch<{ result?: { name: string; phase?: string; finishedAt?: string }[] }>(
-        `/project/${pid}/cloud/${sourceResourceId}/action`,
-        { method: "POST", body: { action: "LIST_BACKUPS", data: {} }, cloud: scope },
-      ),
-    onError: (e: Error) => toast.error(e.message),
+  const sourceBackups = useQuery({
+    queryKey: ["restore-backups", pid, restoreSource],
+    enabled: needsBackupPick && !checkingRestore, retry: false, gcTime: 0, staleTime: 0,
+    queryFn: async () => {
+      if (!restoreSource) throw new Error("No restore source")
+      return completedMySQLBackups(pid, restoreSource)
+    },
   })
-  const backupChoices = sourceBackups.data?.result ?? []
+  const backupChoices = sourceBackups.data ?? []
+  const namedBackupOK = sourceBackups.isSuccess && !sourceBackups.isFetching && backupChoices.some((b) => b.name === restoreBackup)
   // Dashboards OIDC, offered up front so SSO does not need a second trip through the actions
   // menu. Same fields (and same server-side rule) as the post-create SSO dialog.
   const [ssoConnectUrl, setSsoConnectUrl] = useState("")
@@ -665,6 +689,8 @@ function DatabaseFormDialog({
   const [storageClass, setStorageClass] = useState("") // "" = cluster default (no key sent)
   const [allowedCidrs, setAllowedCidrs] = useState("")
   const [pending, setPending] = useState(false)
+  const activeRead = useRef<symbol | null>(null)
+  const [interrupted, setInterrupted] = useState(false)
 
   const pickPreset = (key: string) => {
     setPreset(key)
@@ -682,12 +708,33 @@ function DatabaseFormDialog({
   const cpuOk = Number(cpu) >= 1 && (!maxCpu || Number(cpu) <= maxCpu)
   const memoryOk = Number(memory) >= 1 && (!maxMemory || Number(memory) <= maxMemory)
   const storageOk = Number(storage) >= 1 && (!maxStorage || Number(storage) <= maxStorage)
-  const restoreOk = !restoreFrom || !needsBackupPick || !!restoreBackup
-  const valid = !!name.trim() && !!engine && !!version && cpuOk && memoryOk && storageOk && restoreOk
+  const restoreOk = !restoring || (!checkingRestore && !!restoreSource && !!scope &&
+    scope.serviceId === restoreSource.location.serviceId && scope.region === restoreSource.location.region &&
+    version === restoreSource.version && (!needsBackupPick || namedBackupOK))
+  const valid = !!scope && !!name.trim() && !!engine && !!version && cpuOk && memoryOk && storageOk && restoreOk
+  // A closed or invalidated form cannot dispatch after its reads finish.
+  useLayoutEffect(() => () => { activeRead.current = null }, [picked, checkingRestore])
 
   const submit = async () => {
+    if (!valid || pending) return
+    setInterrupted(false)
     setPending(true)
     try {
+      if (restoreSource) {
+        const read = Symbol()
+        activeRead.current = read
+        const fresh = await confirmRestoreSource(pid, restoreSource)
+        if (activeRead.current !== read) return setInterrupted(true)
+        if (!fresh) {
+          setPicked(null)
+          return
+        }
+        if (needsBackupPick) {
+          const answer = await sourceBackups.refetch({ throwOnError: true })
+          if (activeRead.current !== read) return setInterrupted(true)
+          if (!answer.data?.some((b) => b.name === restoreBackup)) throw new Error("Backup no longer available")
+        }
+      }
       await onSubmit({
         name: name.trim(),
         engine,
@@ -702,10 +749,10 @@ function DatabaseFormDialog({
           : {}),
         // The server refuses a beta engine without the explicit acknowledgement.
         ...(offer.beta ? { beta: true } : {}),
-        ...(restoreFrom
+        ...(restoreSource
           ? {
               restoreFrom: {
-                sourceDatabaseId: restoreFrom,
+                sourceDatabaseId: restoreSource.id,
                 ...(restoreTime ? { targetTime: new Date(restoreTime).toISOString() } : {}),
                 ...(restoreBackup ? { backupName: restoreBackup } : {}),
               },
@@ -739,14 +786,24 @@ function DatabaseFormDialog({
             private endpoint.
           </DialogDescription>
         </DialogHeader>
-        <div className="grid gap-4 py-2">
+        <fieldset className="grid min-w-0 gap-4 py-2" disabled={pending}>
+          {restoring && checkingRestore ? (
+            <p role="status" className="text-sm text-muted-foreground">Checking restore source…</p>
+          ) : restoring && !restoreSource ? (
+            <p role="alert" className="text-sm text-destructive">
+              Restore unavailable. Close this form and check the source database, location and engine version before trying again.
+            </p>
+          ) : restoreSource && interrupted ? (
+            <p role="alert" className="text-sm text-destructive">Database information refreshed. Review the source and try again. No create request was sent.</p>
+          ) : null}
           {locations.length > 1 && (
             <div className="grid gap-2">
-              <Label>Location</Label>
+              <Label htmlFor="db-location">Location</Label>
               <Select
                 value={locKey}
+                disabled={restoring}
                 onValueChange={(k) => {
-                  if (k === locKey) return
+                  if (restoring || k === locKey) return
                   onLocKey(k)
                   // Offered engines/versions/storage classes can differ per location — clear
                   // stale picks.
@@ -755,7 +812,7 @@ function DatabaseFormDialog({
                   setStorageClass("")
                 }}
               >
-                <SelectTrigger>
+                <SelectTrigger id="db-location">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -785,7 +842,9 @@ function DatabaseFormDialog({
                   <button
                     key={e}
                     type="button"
-                    className={`rounded-lg border p-3 text-left text-sm transition-colors ${
+                    disabled={restoring}
+                    aria-pressed={e === engine}
+                    className={`rounded-lg border p-3 text-left text-sm transition-colors disabled:cursor-not-allowed ${
                       e === engine ? "border-primary bg-primary/5" : "hover:bg-muted/50"
                     }`}
                     onClick={() => {
@@ -813,34 +872,41 @@ function DatabaseFormDialog({
 
           {supports(engine, "RESTORE") && restoreCandidates.length > 0 && (
             <div className="grid gap-2 border p-3">
-              <Label>Restore from a backup (optional)</Label>
+              <Label htmlFor="db-restore">Restore from a backup{initialRestore ? "" : " (optional)"}</Label>
               <p className="text-xs text-muted-foreground">
                 Recovers another {engineLabel(engine)} database into this new one. The source is
                 left running and untouched.
               </p>
               <Select
-                value={restoreFrom || "none"}
+                value={restoreSource?.id ?? "none"}
+                disabled={!!initialRestore || checkingRestore || pending}
                 onValueChange={(v) => {
-                  const id = v === "none" ? "" : v
-                  setRestoreFrom(id)
+                  if (initialRestore) return
+                  const source = restoreCandidates.find((c) => c.id === v)
+                  if (!source && v !== "none") return
+                  if (source) onLocKey(locKey)
+                  setInterrupted(false)
+                  setPicked(source)
                   setRestoreBackup("")
-                  const picked = restoreCandidates.find((c) => c.id === id)
-                  if (id && needsBackupPick && picked) sourceBackups.mutate(picked.resourceId)
+                  setRestoreTime("")
                 }}
               >
-                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectTrigger id="db-restore"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="none">Start empty</SelectItem>
+                  {!initialRestore && <SelectItem value="none">Start empty</SelectItem>}
                   {restoreCandidates.map((c) => (
                     <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>
-              {restoreFrom && needsBackupPick ? (
+              {needsBackupPick && initialRestore?.backupName && (
+                <p className="text-xs text-muted-foreground">Backup to restore: {initialRestore.backupName}</p>
+              )}
+              {restoreSource && needsBackupPick && !initialRestore?.backupName ? (
                 <div className="grid gap-1">
-                  <Label className="text-xs">Backup to restore</Label>
-                  <Select value={restoreBackup} onValueChange={setRestoreBackup}>
-                    <SelectTrigger>
+                  <Label className="text-xs" htmlFor="db-backup">Backup to restore</Label>
+                  <Select value={restoreBackup} onValueChange={setRestoreBackup} disabled={!sourceBackups.isSuccess || sourceBackups.isFetching || pending}>
+                    <SelectTrigger id="db-backup">
                       <SelectValue placeholder={sourceBackups.isPending ? "Loading…" : "Pick a backup"} />
                     </SelectTrigger>
                     <SelectContent>
@@ -851,14 +917,17 @@ function DatabaseFormDialog({
                       ))}
                     </SelectContent>
                   </Select>
-                  {backupChoices.length === 0 && !sourceBackups.isPending ? (
+                  {backupChoices.length === 0 && sourceBackups.isSuccess ? (
                     <p className="text-xs text-muted-foreground">
                       This database has no completed backups yet.
                     </p>
                   ) : null}
                 </div>
               ) : null}
-              {restoreFrom ? (
+              {needsBackupPick && (sourceBackups.isError || (initialRestore?.backupName && sourceBackups.isSuccess && !namedBackupOK && !sourceBackups.isFetching)) && (
+                <p role="alert" className="text-sm text-destructive">Could not confirm a completed backup for this database.</p>
+              )}
+              {restoreSource ? (
                 <div className="grid gap-1">
                   <Label htmlFor="rs-time" className="text-xs">Recover to (optional)</Label>
                   <Input id="rs-time" type="datetime-local" value={restoreTime} onChange={(e) => setRestoreTime(e.target.value)} />
@@ -873,9 +942,9 @@ function DatabaseFormDialog({
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="grid gap-2">
-              <Label>Version</Label>
-              <Select value={version} onValueChange={setVersionSel}>
-                <SelectTrigger>
+              <Label htmlFor="db-version">Version</Label>
+              <Select value={version} onValueChange={setVersionSel} disabled={restoring}>
+                <SelectTrigger id="db-version">
                   <SelectValue placeholder={versions.length ? "Pick a version" : "No versions offered"} />
                 </SelectTrigger>
                 <SelectContent>
@@ -1025,7 +1094,7 @@ function DatabaseFormDialog({
               which addresses to allow. Such an address is shared with other customers, so keep the password secret.
             </p>
           </div>
-        </div>
+        </fieldset>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
           <Button onClick={() => void submit()} disabled={!valid || pending}>
@@ -1049,7 +1118,7 @@ type ConnectionInfo = {
 }
 
 function DatabaseDetail({
-  pid, scope, resource, engines, limits, platformVersion, backupConfigured, paramCatalog, onDeleted, onPatch,
+  pid, scope, resource, engines, limits, platformVersion, backupService, backupScope, paramCatalog, onDeleted, onPatch,
 }: {
   pid: string
   scope: CloudScope | undefined
@@ -1057,9 +1126,8 @@ function DatabaseDetail({
   engines: Record<string, DatabaseEngineOffer>
   limits?: DatabaseLimits
   platformVersion: string
-  // False when the location has no backup object store — the backup surface stays hidden
-  // rather than offering a toggle that would write nowhere.
-  backupConfigured: boolean
+  backupService?: ProjectService
+  backupScope?: CloudScope
   // Per-engine tunable catalog from the service DTO — the configuration form renders from
   // this, so it can never offer a setting the server allowlist would reject.
   paramCatalog?: Record<string, unknown[]>
@@ -1086,22 +1154,9 @@ function DatabaseDetail({
   const [domainOpen, setDomainOpen] = useState(false)
   const [autoscaleOpen, setAutoscaleOpen] = useState(false)
   const [accessOpen, setAccessOpen] = useState(false)
-  const [backupOpen, setBackupOpen] = useState(false)
-  const navigate = useNavigate()
-  // Read live off the DB cluster, never from the cache: this list is what a customer picks a
-  // recovery point from, and a stale answer there is worse than a slow one.
-  const backupRuns = useMutation({
-    mutationFn: () =>
-      apiFetch<{ result?: BackupRun[] }>(`/project/${pid}/cloud/${resource.id}/action`, {
-        method: "POST",
-        body: { action: "LIST_BACKUPS", data: {} },
-        cloud: scope,
-      }),
-    onError: (e: Error) => toast.error(e.message),
-  })
-  const runs = (backupRuns.data?.result ?? []).slice(0, 10) as BackupRun[]
+  const backupConfigured = backupService?.databaseBackupConfigured === true
   const [paramsOpen, setParamsOpen] = useState(false)
-  const backupsOn = (d.backup as BackupState | undefined)?.enabled === true
+  const backupsOn = d.backup?.enabled === true
   const readEndpointOn = d.read_endpoint === true
   const [readOpen, setReadOpen] = useState(false)
   // The tunable catalog comes from the SERVER so the form can never offer a setting the
@@ -1200,12 +1255,7 @@ function DatabaseDetail({
         {/* One tab per concern, each carrying BOTH the current state and the controls that
             change it. The flat button row this replaces made every action look equally likely
             and told the customer nothing about what was already configured. */}
-        <Tabs
-          defaultValue="overview"
-          onValueChange={(v) => {
-            if (v === "backups" && !backupRuns.data && !backupRuns.isPending) backupRuns.mutate()
-          }}
-        >
+        <Tabs defaultValue="overview">
           <div className="-mx-1 overflow-x-auto px-1 pb-1">
             <TabsList className="w-max">
               <TabsTrigger value="overview">Overview</TabsTrigger>
@@ -1382,87 +1432,7 @@ function DatabaseDetail({
 
           {supports(engine, "BACKUP") && backupConfigured && (
             <TabsContent value="backups" className="mt-4">
-              <Card>
-                <CardHeader><CardTitle className="text-base">Backups</CardTitle></CardHeader>
-                <CardContent className="grid gap-3">
-                  <dl className="grid gap-x-8 gap-y-3 text-sm sm:grid-cols-2">
-                    <DbRow k="Scheduled backups" v={backupScheduleLabel((d.backup as BackupState) ?? {})} />
-                    <DbRow k="Retention" v={(d.backup as BackupState)?.retentionDays ? `${(d.backup as BackupState).retentionDays} days` : "kept forever"} />
-                  </dl>
-                  <p className="text-xs text-muted-foreground">
-                    This database archives continuously to the platform object store, so you can
-                    back up at any time and recover to a point in time. The schedule only adds
-                    unattended full backups on top.
-                  </p>
-                  <div className="flex flex-wrap gap-2">
-                    <Button
-                      size="sm"
-                      onClick={() =>
-                        act("CREATE_BACKUP")
-                          .then(() => toast.success("Backup started"))
-                          .then(() => backupRuns.mutate())
-                          .catch((e: Error) => toast.error(e.message))
-                      }
-                    >
-                      Back up now
-                    </Button>
-                    <Button size="sm" variant="outline" onClick={() => backupRuns.mutate()} disabled={backupRuns.isPending}>
-                      {backupRuns.isPending ? "Loading…" : "Refresh"}
-                    </Button>
-                    <Button size="sm" variant="outline" onClick={() => setBackupOpen(true)}>
-                      Schedule
-                    </Button>
-                  </div>
-                  {/* The history lives HERE rather than behind a dialog: the reason to look at a
-                      backup list is almost always to pick one to recover from, so the list and the
-                      Restore action belong on the same surface. */}
-                  <div className="grid gap-1">
-                    <div className="text-xs text-muted-foreground">Backups</div>
-                    {runs.length === 0 ? (
-                      <p className="text-sm text-muted-foreground">
-                        {backupRuns.isPending
-                          ? "Loading…"
-                          : "No backups yet — the first one runs on the next schedule, or start one now."}
-                      </p>
-                    ) : (
-                      runs.map((b) => (
-                        <div key={b.name} className="flex items-center justify-between gap-3 border p-2 text-xs">
-                          <span className="truncate font-mono">{b.name}</span>
-                          <span className="flex shrink-0 items-center gap-3">
-                            <span className="text-muted-foreground">
-                              {timeAgo(b.finishedAt || b.startedAt || b.createdAt)}
-                            </span>
-                            <StatusBadge status={b.phase} />
-                            {supports(engine, "RESTORE") ? (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                // Only a finished copy can be recovered from; a running or failed
-                                // one would send the customer into a create that cannot succeed.
-                                disabled={String(b.phase ?? "").toLowerCase() !== "completed"}
-                                onClick={() => {
-                                  const q = new URLSearchParams({ restore: String(resource.externalId ?? resource.id), backup: b.name })
-                                  navigate(`/p/${pid}/databases?${q.toString()}`)
-                                }}
-                              >
-                                Restore
-                              </Button>
-                            ) : null}
-                          </span>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                  {supports(engine, "RESTORE") ? (
-                    <p className="text-xs text-muted-foreground">
-                      Restoring recovers into a NEW database — this one keeps running and is never
-                      written to. The recovery replays the archive to its end, so it includes
-                      changes made after the backup you pick; the form lets you stop at an earlier
-                      point in time instead.
-                    </p>
-                  ) : null}
-                </CardContent>
-              </Card>
+              <DatabaseBackups pid={pid} resource={resource} scope={backupScope} service={backupService} />
             </TabsContent>
           )}
 
@@ -1595,27 +1565,6 @@ function DatabaseDetail({
             const r = res as { username?: string; password?: string }
             if (r.password) setNewCredentials({ [r.username ?? username]: r.password })
             toast.success(`Password rotated for ${username}`)
-          }}
-        />
-      )}
-
-      {backupOpen && (
-        <BackupDialog
-          pid={pid}
-          scope={scope}
-          resourceId={resource.id}
-          backup={(d.backup as BackupState) ?? {}}
-          onClose={() => setBackupOpen(false)}
-          onSubmit={async (body) => {
-            await act("SET_BACKUP", body)
-            onPatch({ backup: { ...(d.backup as BackupState), ...body }, sync_status: "OutOfSync" })
-            toast.success(body.enabled ? "Backups updated" : "Backups disabled")
-            setBackupOpen(false)
-          }}
-          onRunNow={async () => {
-            await act("CREATE_BACKUP")
-            onPatch({ sync_status: "OutOfSync" })
-            toast.success("Backup started")
           }}
         />
       )}
@@ -2550,8 +2499,6 @@ type ParamDef = {
 }
 type LogEntry = { pod: string; container?: string; log?: string; error?: string }
 
-type BackupState = { enabled?: boolean; schedule?: string; retentionDays?: number }
-
 // The opt-in safety backup offered before the two actions that can lose data. Deliberately NOT
 // a promise that the change waits for the backup: gating on completion would let one stuck
 // backup block every later change to the database. Continuous archiving is the real guarantee —
@@ -2577,16 +2524,6 @@ function BackupFirstToggle({
     </div>
   )
 }
-// One row of backup history, as ListBackups normalises it across the three operators.
-type BackupRun = {
-  name: string
-  phase?: string
-  createdAt?: string
-  startedAt?: string
-  finishedAt?: string
-  error?: string
-}
-
 // What a "Restore this backup" click carries into the create form.
 //
 // Deliberately NOT a recovery time. Prefilling the backup's finish time looks right and loses
@@ -2598,166 +2535,7 @@ type BackupRun = {
 // available as an explicit choice in the form.
 //
 // backupName is for mysql, the one engine that recovers by naming a backup object.
-type InitialRestore = { sourceId: string; backupName?: string }
-
-// Common schedules, so nobody has to know cron. The value is the 5-FIELD form the server
-// stores; CNPG's six-field arity is the chart's problem, never the customer's.
-//
-// Weekly is the DEFAULT and it is listed first for that reason. Each run is a full copy of the
-// database, so a daily schedule at the same retention is seven times the object store; the log
-// ships continuously either way, so recovery still reaches any second in the window.
-const BACKUP_SCHEDULES = [
-  { value: "0 2 * * 0", label: "Weekly (Sunday 02:00)" },
-  { value: "0 2 * * *", label: "Daily at 02:00" },
-  { value: "0 * * * *", label: "Hourly" },
-  { value: "", label: "On demand only" },
-]
-
-// Backups: posture + history. The object store is operator config — nothing here names a
-// bucket, and the customer cannot point backups anywhere else.
-function BackupDialog({
-  pid, scope, resourceId, backup, onClose, onSubmit, onRunNow,
-}: {
-  pid: string
-  scope: CloudScope | undefined
-  resourceId: string
-  backup: BackupState
-  onClose: () => void
-  onSubmit: (body: { enabled: boolean; schedule: string; retentionDays: number }) => Promise<void>
-  onRunNow: () => Promise<void>
-}) {
-  // The store is always wired; this switch is the SCHEDULE, so it starts from whether one exists.
-  const [enabled, setEnabled] = useState(!!backup.schedule)
-  const [schedule, setSchedule] = useState(backup.schedule || "0 2 * * 0")
-  const [retention, setRetention] = useState(String(backup.retentionDays ?? 30))
-  const [pending, setPending] = useState(false)
-
-  // The list is read live off the database cluster, not from the cache: someone reading it is
-  // usually deciding what to restore, and a stale answer there is worse than a slow one.
-  const list = useMutation({
-    mutationFn: () =>
-      apiFetch<{ result?: BackupRun[] }>(`/project/${pid}/cloud/${resourceId}/action`, {
-        method: "POST",
-        body: { action: "LIST_BACKUPS", data: {} },
-        cloud: scope,
-      }),
-    onError: (e: Error) => toast.error(e.message),
-  })
-  const runs = (list.data?.result ?? []) as BackupRun[]
-  useEffect(() => {
-    list.mutate()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-
-  return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>Backups</DialogTitle>
-          <DialogDescription>
-            This database already archives continuously to the platform object store — on-demand
-            backups and point-in-time recovery work without any of this. What you set here is the
-            unattended schedule and how long backups are kept.
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className="grid gap-4 py-2">
-          <div className="flex items-center justify-between border p-3">
-            <div>
-              <Label htmlFor="bk-enabled" className="text-sm font-medium">Scheduled backups</Label>
-              <div className="text-xs text-muted-foreground">
-                Turning this off only stops the unattended runs. Continuous archiving keeps going,
-                so you can still back up on demand and recover to a point in time.
-              </div>
-            </div>
-            <Switch id="bk-enabled" checked={enabled} onCheckedChange={setEnabled} />
-          </div>
-
-          {enabled && (
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="grid gap-2">
-                <Label>Schedule</Label>
-                <Select value={schedule} onValueChange={setSchedule}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    {BACKUP_SCHEDULES.map((s) => (
-                      <SelectItem key={s.value || "ondemand"} value={s.value}>{s.label}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                <p className="text-xs text-muted-foreground">
-                  Each run is a full copy, so a more frequent schedule costs proportionally more
-                  storage. Recovery reaches any point in time either way.
-                </p>
-              </div>
-              <div className="grid gap-2">
-                <Label htmlFor="bk-ret">Keep for (days)</Label>
-                <Input id="bk-ret" value={retention} onChange={(e) => setRetention(e.target.value)} inputMode="numeric" placeholder="30" />
-                <p className="text-xs text-muted-foreground">0 keeps backups forever.</p>
-              </div>
-            </div>
-          )}
-
-          {(
-            <div className="grid gap-2">
-              <div className="flex items-center justify-between">
-                <Label>Recent backups</Label>
-                <div className="flex gap-2">
-                  <Button size="sm" variant="outline" onClick={() => list.mutate()} disabled={list.isPending}>
-                    {list.isPending ? "Loading…" : "Refresh"}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => onRunNow().then(() => list.mutate()).catch((e: Error) => toast.error(e.message))}
-                  >
-                    Back up now
-                  </Button>
-                </div>
-              </div>
-              {runs.length === 0 ? (
-                <p className="text-xs text-muted-foreground">
-                  {list.isPending ? "Loading…" : "No backups yet — the first one runs on the next schedule, or start one now."}
-                </p>
-              ) : (
-                <div className="grid gap-1">
-                  {runs.slice(0, 10).map((b) => (
-                    <div key={b.name} className="flex items-center justify-between border p-2 text-xs">
-                      <span className="font-mono">{b.name}</span>
-                      <span className="flex items-center gap-3">
-                        <span className="text-muted-foreground">{timeAgo(b.finishedAt || b.startedAt || b.createdAt)}</span>
-                        <StatusBadge status={b.phase} />
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button
-            disabled={pending}
-            onClick={() => {
-              const days = Number(retention)
-              if (!Number.isInteger(days) || days < 0 || days > 3650) {
-                return toast.error("Keep for must be 0–3650 days")
-              }
-              setPending(true)
-              onSubmit({ enabled: true, schedule: enabled ? schedule : "", retentionDays: days })
-                .catch((e: Error) => toast.error(e.message))
-                .finally(() => setPending(false))
-            }}
-          >
-            {pending ? "Applying…" : "Apply"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  )
-}
+type InitialRestore = { sourceId: string; backupName?: string; snapshot?: RestoreSource | null }
 
 // One definition row, matching the server detail page's layout.
 function DbRow({ k, v, mono }: { k: string; v: string; mono?: boolean }) {
@@ -2767,14 +2545,6 @@ function DbRow({ k, v, mono }: { k: string; v: string; mono?: boolean }) {
       <dd className={mono ? "font-mono text-xs break-all" : "text-sm"}>{v}</dd>
     </div>
   )
-}
-
-// Human wording for the stored 5-field cron, so the summary does not make the customer read
-// cron to find out when their backups run.
-function backupScheduleLabel(b: BackupState): string {
-  if (!b.schedule) return "On demand only"
-  const found = BACKUP_SCHEDULES.find((s) => s.value === b.schedule)
-  return found ? found.label : b.schedule
 }
 
 // The database's own log, read on demand from the engine pods' stdout and stored nowhere —

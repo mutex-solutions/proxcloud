@@ -409,8 +409,11 @@ class LoginThemeTests(unittest.TestCase):
         self.assertEqual(re.findall(r"mountPath: (\S+)", mounts), re.findall(r"mountPath: (\S+)", chart))
         self.assertEqual(re.findall(r"mountPath: (\S+)", chart), ["/opt/keycloak/themes/proxcloud"])
         # "Keep the theme's entries" beside your own theme was two mounts on one path.
+        # The fragment is read until the release pull request joins it into the change log and deletes it.
         for doc in ("deploy/charts/proxcloud/values.yaml", "deploy/charts/proxcloud/README.md",
                     "web/client/src/docs/content/self-hosting/sso.md", "docs/changelog.d/feat-sso-login-theme.md"):
+            if not (ROOT / doc).exists() and "changelog.d" in doc:
+                continue
             with self.subTest(doc=doc):
                 self.assertNotRegex((ROOT / doc).read_text(), r"(?i)\bkeeps?\s+(these|its|the theme's)\s+entries")
 
@@ -420,15 +423,22 @@ class LoginThemeTests(unittest.TestCase):
         # chart's mount without its volume: Kubernetes refuses the StatefulSet, Keycloak does not fall back.
         fragment = "docs/changelog.d/feat-sso-login-theme.md"
         sso = "web/client/src/docs/content/self-hosting/sso.md"
+        # The fragment is read until the release pull request joins it into the change log and deletes it.
+        joined = not (ROOT / fragment).exists()
         for doc in (fragment, sso, "web/admin/src/docs/content/platform-admin/settings/login-branding.md"):
+            if joined and doc == fragment:
+                continue
             with self.subTest(doc=doc):
                 text = (ROOT / doc).read_text()
                 self.assertRegex(text, r"imported\s+unchanged")
                 self.assertNotRegex(text, r"(?i)\b(selects?|sets?|re-applies|reset)\b[^.]*\b(every|the next)\s+(install|upgrade)")
         for doc in (fragment, sso, "deploy/charts/proxcloud/README.md", "deploy/charts/proxcloud/values.yaml"):
+            if joined and doc == fragment:
+                continue
             with self.subTest(doc=doc):
                 self.assertRegex((ROOT / doc).read_text(), r"\btwo(\s+values)?\s+(#\s+)?go\s+together")
-        self.assertIn('Not found: "proxcloud-theme"', (ROOT / fragment).read_text())
+        if not joined:
+            self.assertIn('Not found: "proxcloud-theme"', (ROOT / fragment).read_text())
 
     def test_compose_mounts_the_charts_copy_read_only(self):
         compose = (COMPOSE / "compose.yaml").read_text()

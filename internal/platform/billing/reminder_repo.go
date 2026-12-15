@@ -11,8 +11,8 @@ import (
 
 // reminder_repo.go = the DB access for the savings-contract expiry-reminder pipeline (the
 // reminder-notification repository + the config/contract queries). Collection
-// `reminderNotification`, config path billingConfiguration.savingsContractNotificationConfig.
-// reminderDaysBeforeExpiry.
+// `reminderNotification`, config paths billingConfiguration.savingsContractNotificationConfig.
+// reminderDaysBeforeExpiry and .sendExpiryNotification (the switch; stored false stops both phases).
 
 // SavingsContractReminderDays reads the global config's reminderDaysBeforeExpiry
 // (savingsContractNotificationConfig.reminderDaysBeforeExpiry); nil
@@ -31,6 +31,18 @@ func (r *Repo) SavingsContractReminderDays(ctx context.Context) ([]int, error) {
 		return nil, nil
 	}
 	return cfg.Notif.ReminderDaysBeforeExpiry, nil
+}
+
+// savingsExpiryNotificationsEnabled reads savingsContractNotificationConfig.sendExpiryNotification: only a stored
+// boolean false is off; absent or any other value (the block is stored as given) is on.
+func (r *Repo) savingsExpiryNotificationsEnabled(ctx context.Context) (bool, error) {
+	var cfg struct {
+		Notif struct {
+			Send any `json:"sendExpiryNotification"`
+		} `json:"savingsContractNotificationConfig"`
+	}
+	_, err := r.configs.FindOne(ctx, pgdoc.M{}, &cfg)
+	return cfg.Notif.Send != false, err
 }
 
 // ActiveSavingsContractsEndingBefore returns the ACTIVE contracts whose endDate is strictly before

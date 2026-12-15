@@ -593,7 +593,7 @@ Monetary values are handled as `decimal.Decimal` (stored as a JSONB decimal
 string, `"12.34"`) via `pkg/money` (no float
 drift). `pkg/httpx` owns the response envelope, the `RequestContext` carried in
 `context.Context`, and the shared 401/404/405 handlers — giving every surface a
-consistent NON_NULL JSON shape.
+consistent NON_NULL JSON shape (the Admin API sets its own 404/405, in its error shape).
 
 ---
 

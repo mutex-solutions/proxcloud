@@ -6,9 +6,8 @@
 package billing
 
 import (
+	"encoding/json"
 	"time"
-
-	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 )
 
 // Status values for a billing profile.
@@ -111,19 +110,21 @@ type BillingProfile struct {
 	PaymentMode string `json:"paymentMode,omitempty"`
 	// PaymentGatewayID is the customer's preferred payment-gateway integration (a console default
 	// for deposits / new cards); a charge always runs on the gateway the card was registered with.
-	PaymentGatewayID         string                                    `json:"paymentGatewayId,omitempty"`
-	ProjectProvisioningQuota *ProjectProvisioningQuota                 `json:"projectProvisioningQuota,omitempty"`
-	OverwriteSuspension      bool                                      `json:"overwriteSuspension"`
-	SuspensionConfiguration  *pricing.BillingAutomaticSuspensionConfig `json:"suspensionConfiguration,omitempty"`
-	Reseller                 *ResellerConfig                           `json:"reseller,omitempty"`
-	Contacts                 []Contact                                 `json:"contacts,omitempty"`
-	PricePlanConfig          *PricePlanConfiguration                   `json:"pricePlanConfig,omitempty"`
-	CustomInfo               map[string]any                            `json:"customInfo,omitempty"`
-	Verifications            []any                                     `json:"verifications,omitempty"`
-	ActivationConstraints    []ActivationConstraintPassed              `json:"activationConstraints,omitempty"`
-	CreatedAt                *time.Time                                `json:"createdAt,omitempty"`
-	UpdatedAt                *time.Time                                `json:"updatedAt,omitempty"`
-	ActivatedAt              *time.Time                                `json:"activatedAt,omitempty"`
+	PaymentGatewayID         string                    `json:"paymentGatewayId,omitempty"`
+	ProjectProvisioningQuota *ProjectProvisioningQuota `json:"projectProvisioningQuota,omitempty"`
+	OverwriteSuspension      bool                      `json:"overwriteSuspension"`
+	// Decode separately: one malformed legacy override must not break loading every profile,
+	// nor turn a missing days field into zero when an unrelated profile update replaces the document.
+	SuspensionConfiguration json.RawMessage              `json:"suspensionConfiguration,omitempty"`
+	Reseller                *ResellerConfig              `json:"reseller,omitempty"`
+	Contacts                []Contact                    `json:"contacts,omitempty"`
+	PricePlanConfig         *PricePlanConfiguration      `json:"pricePlanConfig,omitempty"`
+	CustomInfo              map[string]any               `json:"customInfo,omitempty"`
+	Verifications           []any                        `json:"verifications,omitempty"`
+	ActivationConstraints   []ActivationConstraintPassed `json:"activationConstraints,omitempty"`
+	CreatedAt               *time.Time                   `json:"createdAt,omitempty"`
+	UpdatedAt               *time.Time                   `json:"updatedAt,omitempty"`
+	ActivatedAt             *time.Time                   `json:"activatedAt,omitempty"`
 }
 
 // IsPostpaid reports whether the profile pays as it goes (bills are charged to the card on issue).

@@ -271,20 +271,6 @@ func roleRequiresManagement(role string) bool {
 	return role != rbac.RoleMember
 }
 
-func (h *Handler) requireKnownRole(ctx context.Context, orgID, role string) error {
-	if rbac.IsStaticRole(role) {
-		return nil
-	}
-	def, err := h.repo.FindRoleByOrgAndName(ctx, orgID, role)
-	if err != nil {
-		return err
-	}
-	if def == nil {
-		return httpx.BadRequest("No role named '" + role + "' in this organization")
-	}
-	return nil
-}
-
 // memberSnapshot builds an audit metadata snapshot for a member ("member", user, extra...).
 func memberSnapshot(m *user.User, extra ...string) map[string]any {
 	md := map[string]any{}
@@ -360,7 +346,7 @@ func (h *Handler) updateMemberRole(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, httpx.BadRequest("invalid request body"))
 		return
 	}
-	if err := h.requireKnownRole(r.Context(), id, req.Role); err != nil {
+	if err := h.repo.RequireKnownRole(r.Context(), id, req.Role); err != nil {
 		h.fail(w, err)
 		return
 	}

@@ -6,8 +6,10 @@ package user
 import (
 	"context"
 	"encoding/json"
+	"net/mail"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -114,6 +116,21 @@ func NormalEmail(s string) string {
 		}
 	}
 	return string(b)
+}
+
+// MaxAddress is the longest address, in bytes: the shipped identity provider's limit on a user's email
+// (deploy/compose/keycloak-config/clients.json, the "email" attribute's "length" validation).
+const MaxAddress = 255
+
+// IsAddress reports whether s is one bare address: it parses as one (a local part and a domain, neither empty), with no
+// display name, no text around it and no white space, in at most MaxAddress bytes. A domain without a dot, as an
+// internal mail domain has, is one.
+func IsAddress(s string) bool {
+	if len(s) > MaxAddress {
+		return false
+	}
+	a, err := mail.ParseAddress(s)
+	return err == nil && a.Name == "" && a.Address == s && strings.IndexFunc(s, unicode.IsSpace) < 0
 }
 
 // ProvenEmail is the address the account's invitations are matched on: blank, which matches

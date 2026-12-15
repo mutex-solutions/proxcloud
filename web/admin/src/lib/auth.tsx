@@ -1,11 +1,13 @@
 // OIDC auth for the admin console — Keycloak master realm, client
 // `proxcloud-admin`. Any master-realm user is auto-provisioned SUPER_ADMIN by
 // the API; /admin/me returns role + granted permissions.
+// The sign-in itself mirrors web/client/src/lib/auth.tsx (useSigninWithoutInteraction, signinFailed, the callback).
 import { AuthProvider, useAuth as useOidcAuth } from "react-oidc-context"
-import { ErrorResponse, UserManager, WebStorageStateStore } from "oidc-client-ts"
+import { ErrorResponse, UserManager, WebStorageStateStore, type User } from "oidc-client-ts"
 import { useEffect } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { config } from "./config"
+import { markSigninTried, safeReturnPath, setReturnPath, signinTried } from "./signin"
 import { apiFetch, setSessionRecovery, setTokenProvider } from "./api"
 import { MOCK_ENABLED, mockAuthState } from "@/mocks/enabled"
 
@@ -59,8 +61,12 @@ if (userManager) {
   })
 }
 
-// strip ?code&state from the URL after the redirect completes
-const onSigninCallback = () => window.history.replaceState({}, document.title, window.location.pathname)
+// strip ?code&state from the URL after the redirect completes; the page that asked for the sign-in is restored by
+// the router (App.tsx), and only as a path of this console (lib/signin.ts).
+const onSigninCallback = (user: User | undefined) => {
+  setReturnPath(user?.state)
+  window.history.replaceState({}, document.title, window.location.pathname)
+}
 
 function InsecureContextScreen() {
   return (
@@ -107,6 +113,34 @@ function useEndSessionOnRefusedRenewal() {
 export const useAuth: typeof useOidcAuth = MOCK_ENABLED
   ? (() => mockAuthState as unknown as ReturnType<typeof useOidcAuth>)
   : useOidcAuth
+
+// A tab without a session of its own (a new tab, a bookmark) signs in once through the identity provider's session,
+// with no page shown there (prompt=none): the provider answers with the user, or with login_required and the login
+// page shows. True while that sign-in starts.
+export function useSigninWithoutInteraction(): boolean {
+  const auth = useAuth()
+  const start = !!userManager && !auth.isLoading && !auth.isAuthenticated && !auth.error && !signinTried()
+  useEffect(() => {
+    if (!start || signinTried()) return
+    markSigninTried()
+    const { pathname, search, hash } = window.location
+    void auth.signinRedirect({
+      prompt: "none",
+      redirectMethod: "replace",
+      state: { returnTo: safeReturnPath(pathname + search + hash) },
+    })
+  }, [start, auth])
+  return start
+}
+
+// What a provider answers to prompt=none when it has no session to use: not a failure, the login page shows alone.
+const NO_SESSION = ["login_required", "interaction_required", "consent_required", "account_selection_required"]
+
+// A refused token renewal is a session the provider ended (a sign-out elsewhere, a timeout), not a failed sign-in.
+export function signinFailed(error: ReturnType<typeof useOidcAuth>["error"]): boolean {
+  if (!error || error.source === "renewSilent") return false
+  return !(error.innerError instanceof ErrorResponse && NO_SESSION.includes(error.innerError.error ?? ""))
+}
 
 export function AuthBridge({ children }: { children: React.ReactNode }) {
   const auth = useAuth()
