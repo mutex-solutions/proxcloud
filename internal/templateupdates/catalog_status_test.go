@@ -88,9 +88,12 @@ func TestCatalogRootRefreshFailureKeepsEmbeddedRoot(t *testing.T) {
 // Modes: only follow and pinned build a reader; the fetching modes refuse to
 // start while the release floor still carries the placeholder (an invalid
 // floor fails closed instead of refusing every catalog silently), and an
-// unexpected pin or unknown mode is a configuration error.
+// unexpected pin or unknown mode is a configuration error. The floor goes
+// through the test seam (newCatalogReader), so the outcome never depends on
+// what the compiled catalogSerialFloor holds on a branch or after release.
 func TestNewCatalogReaderModes(t *testing.T) {
-	if r, err := NewCatalogReader(CatalogConfig{Mode: "off"}); err != nil || r != nil {
+	const real = "20261210000000"
+	if r, err := newCatalogReader(CatalogConfig{Mode: "off"}, real); err != nil || r != nil {
 		t.Fatalf("off: %v %v", r, err)
 	}
 	for name, cfg := range map[string]CatalogConfig{
@@ -100,14 +103,15 @@ func TestNewCatalogReaderModes(t *testing.T) {
 		"a pin in follow mode":              {Mode: "follow", Digest: dg('a')},
 		"an unknown mode":                   {Mode: "whatever"},
 	} {
-		if r, err := NewCatalogReader(cfg); err == nil || r != nil {
+		// The fetching modes refuse with the placeholder, with an invalid
+		// floor and with a valid pin alike — whatever the compiled floor is.
+		if r, err := newCatalogReader(cfg, catalogSerialFloorPlaceholder); err == nil || r != nil {
 			t.Fatalf("%s accepted: %v", name, err)
 		}
 	}
 	// With a real floor the default mode builds a reader with no database
 	// until Ensure; off mode never does.
-	t.Setenv("X", "")
-	if r, err := newCatalogPolicy("", "", "20261210000000"); err != nil || r.mode != catalogFollow {
+	if r, err := newCatalogReader(CatalogConfig{Mode: ""}, real); err != nil || r == nil || r.store.policy.mode != catalogFollow {
 		t.Fatalf("default mode: %v %v", r, err)
 	}
 }
@@ -187,26 +191,24 @@ func TestCatalogStatusSurface(t *testing.T) {
 // audited and surfaced as a distinct alert field (finding 2, 3 and 4).
 func TestNewCatalogReaderNowRunAndAlerts(t *testing.T) {
 	db, _ := pgFixture(t)
-	ctx := t.Context()
+	base := t.Context()
 	const floor = "20261212090000"
 	raw, _ := catalogExample(t, floor)
 	store := catalogStore{db: db, policy: catalogPolicy{mode: catalogFollow, floor: floor}, verifier: catalogTestVerifier{}}
-	if err := store.ensure(ctx); err != nil {
+	if err := store.ensure(base); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := store.acceptWithTimes(ctx, raw); err != nil {
+	if _, _, err := store.acceptWithTimes(base, raw); err != nil {
 		t.Fatal(err)
 	}
-	// On a branch the compiled floor is still the placeholder and a fetching
-	// mode refuses to start, so this test skips there.
-	if catalogSerialFloor == catalogSerialFloorPlaceholder {
-		t.Skip("the compiled floor still carries the release placeholder")
-	}
-	// Built the way the release gate builds it, with the test's store swapped
-	// in (the constructor's holds the compiled floor and a real verifier the
-	// fixture does not satisfy); the registry and clock are test doubles.
+	// Built through the floor seam the way the release gate builds it, with
+	// the test's store swapped in (the constructor's holds the injected floor
+	// and a real verifier the fixture does not satisfy); the registry and
+	// clock are test doubles. A real floor keeps this test identical whether
+	// the compiled catalogSerialFloor still carries the placeholder or the
+	// release prep replaced it.
 	var audited []CatalogStatus
-	r, err := NewCatalogReader(CatalogConfig{Mode: "follow", DB: db, Audit: func(st CatalogStatus) { audited = append(audited, st) }})
+	r, err := newCatalogReader(CatalogConfig{Mode: "follow", DB: db, Audit: func(st CatalogStatus) { audited = append(audited, st) }}, floor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +238,7 @@ func TestNewCatalogReaderNowRunAndAlerts(t *testing.T) {
 			return ctx.Err()
 		}
 	}
-	ctx, stopRun := context.WithCancel(ctx)
+	ctx, stopRun := context.WithCancel(base) // the worker's context, cancelled to join it
 	defer stopRun()
 	returned := make(chan struct{})
 	go func() { r.Run(ctx); close(returned) }()
@@ -259,10 +261,11 @@ func TestNewCatalogReaderNowRunAndAlerts(t *testing.T) {
 	stopRun()
 	<-r.Done()
 	// The trusted-root failure reaches the status: run() sets rootFailed with
-	// a failing refresh.
+	// a failing refresh. The reads below use the test's own context (base),
+	// not the cancelled worker context, so they do the IO they assert on.
 	r.rootFailed.Store(true)
 	defer r.rootFailed.Store(false)
-	st, err = r.CatalogStatus(ctx, false)
+	st, err = r.CatalogStatus(base, false)
 	if err != nil || st.TrustedRoot != "trusted_root_outdated" {
 		t.Fatalf("root failure not surfaced: %+v %v", st, err)
 	}
@@ -278,7 +281,7 @@ func TestNewCatalogReaderNowRunAndAlerts(t *testing.T) {
 			Bundle: raw.Bundle}, nil
 	})
 	audited = nil
-	st, err = r.CatalogStatus(ctx, true)
+	st, err = r.CatalogStatus(base, true)
 	if err != nil {
 		t.Fatal(err)
 	}

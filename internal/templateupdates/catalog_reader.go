@@ -305,7 +305,15 @@ type CatalogConfig struct {
 // invalid pin/mode) is a configuration error at start, not a silent refusal
 // of every catalog later.
 func NewCatalogReader(cfg CatalogConfig) (*CatalogReader, error) {
-	policy, err := newCatalogPolicy(cfg.Mode, cfg.Digest, catalogSerialFloor)
+	return newCatalogReader(cfg, catalogSerialFloor)
+}
+
+// newCatalogReader is NewCatalogReader with the floor injected: the floor is
+// a per-test seam (the placeholder for the refuse path, a real serial for
+// the accept paths) so no test outcome depends on the compiled
+// catalogSerialFloor, which the release prep replaces.
+func newCatalogReader(cfg CatalogConfig, floor string) (*CatalogReader, error) {
+	policy, err := newCatalogPolicy(cfg.Mode, cfg.Digest, floor)
 	if err != nil {
 		return nil, err
 	}
