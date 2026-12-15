@@ -24,4 +24,4 @@
   New public egress host: `tuf-repo-cdn.sigstore.dev` (the Sigstore TUF CDN; only in `follow`/`pinned`, once a
   day, `ghcr.io` was already contacted). The release prep sets the compiled serial floor (`catalogSerialFloor`); a
   build that still carries the placeholder floor fetches nothing and reports `catalog_floor_not_set`, and the API
-  starts. A reader built without its database refuses with `catalog_store_unavailable` (#PRNUM) instead of failing.
+  starts. A reader built without its database refuses with `catalog_store_unavailable` (#980) instead of failing.
