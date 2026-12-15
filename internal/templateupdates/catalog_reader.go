@@ -271,6 +271,11 @@ func NewCatalogReader(cfg CatalogConfig) (*catalogReader, error) {
 	if policy.mode == catalogOff {
 		return nil, nil
 	}
+	// A fetching mode with the release floor still on its placeholder refuses
+	// to start: every catalog would be refused below it, silently.
+	if err = policy.checkFloorReady(); err != nil {
+		return nil, err
+	}
 	verifier, err := newCatalogVerifier()
 	if err != nil {
 		return nil, err

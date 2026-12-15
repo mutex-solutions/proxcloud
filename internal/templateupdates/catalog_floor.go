@@ -1,9 +1,9 @@
 package templateupdates
 
 // catalogSerialFloorPlaceholder is the value of catalogSerialFloor until the
-// release prep replaces it. A site in a fetching mode (follow, pinned) refuses
-// to start while it is set (newCatalogPolicy: catalog_invalid_floor), so the
-// placeholder can never silently pass a catalog; `off` mode keeps working
+// release prep replaces it. A fetching mode (follow, pinned) refuses to start
+// while it is set (catalogPolicy.checkFloorReady: catalog_invalid_floor), so
+// the placeholder can never silently pass a catalog; `off` mode keeps working
 // because it reads no catalog at all.
 const catalogSerialFloorPlaceholder = "99999999999999"
 

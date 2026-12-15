@@ -28,7 +28,10 @@ func newCatalogPolicy(mode, digest, floor string) (catalogPolicy, error) {
 		mode = string(catalogFollow)
 	}
 	p := catalogPolicy{mode: catalogMode(mode), pin: digest, floor: floor}
-	if _, ok := catalogStamp(floor); !ok {
+	// The release placeholder is exempt from the stamp check: `off` reads no
+	// catalog, and the fetching modes are refused by checkFloorReady (and by
+	// nextMark, which refuses every candidate below the placeholder).
+	if _, ok := catalogStamp(floor); !ok && floor != catalogSerialFloorPlaceholder {
 		return catalogPolicy{}, errors.New("catalog_invalid_floor")
 	}
 	switch p.mode {
@@ -43,13 +46,19 @@ func newCatalogPolicy(mode, digest, floor string) (catalogPolicy, error) {
 	default:
 		return catalogPolicy{}, errors.New("catalog_invalid_mode")
 	}
-	if p.mode != catalogOff && floor == catalogSerialFloorPlaceholder {
-		// The compiled floor still carries the release placeholder (design
-		// 6.3): no catalog can ever pass it, so refuse to start in a mode
-		// that fetches instead of refusing every candidate silently.
-		return catalogPolicy{}, errors.New("catalog_invalid_floor")
-	}
 	return p, nil
+}
+
+// checkFloorReady fails closed for the fetching modes while the compiled
+// floor still carries the release placeholder (design 6.3): no catalog can
+// ever pass it, so the site must not start fetching and refuse every
+// candidate silently. `off` reads no catalog and stays exempt.
+// NewCatalogReader applies it at start.
+func (p catalogPolicy) checkFloorReady() error {
+	if p.mode != catalogOff && p.floor == catalogSerialFloorPlaceholder {
+		return errors.New("catalog_invalid_floor")
+	}
+	return nil
 }
 
 // Off (including the zero value) does not query the pointer or any registry.
