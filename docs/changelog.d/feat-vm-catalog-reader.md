@@ -1,6 +1,6 @@
 ### Added
 
-- **Template updates: a signed VM catalog, read-only** (#TODO-PR, `internal/templateupdates/catalog_*.go`,
+- **Template updates: a signed VM catalog, read-only** (#974, `internal/templateupdates/catalog_*.go`,
   [docs/template-updates.md](template-updates.md#2a-the-signed-vm-catalog-read-only-v0152)). The portal reads the
   catalog `vm-catalog.yml` publishes on `ghcr.io/mutex-solutions/proxcloud-vm-catalog` and verifies it against the
   Sigstore public-good trusted root embedded at build time, accepting exactly one signer identity

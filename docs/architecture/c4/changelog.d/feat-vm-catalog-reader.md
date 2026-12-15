@@ -1,4 +1,4 @@
-## 2026-12-15: PR #TODO-PR VM catalog reader (read-only)
+## 2026-12-15: PR #974 VM catalog reader (read-only)
 
 **What changed**
 - The API container gained the signed-catalog reader (`internal/templateupdates/catalog_*.go`): an anonymous
