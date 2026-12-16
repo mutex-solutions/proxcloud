@@ -359,7 +359,7 @@ TEMPLATE_UPDATES_CATALOG=pinned         # exactly one catalog, never the v1 poin
 TEMPLATE_UPDATES_CATALOG_DIGEST=sha256:<64 hex>
 ```
 
-An exported shell variable of the same name does not reach Compose: only `.env` decides.
+With `proxcloud-up.sh`, an exported shell variable of the same name does not reach Compose: only `.env` decides.
 
 ## Operate
 
@@ -524,6 +524,7 @@ Written by the script; change them by re-running `install` with flags.
 | `TEMPLATE_UPDATES_VM_ENABLED` | `true` or `false`: VM template updates (`--template-updates`, `--no-template-updates`) |
 | `JOBS_SCHEDULER_ENABLED` | `true` or `false`: the job scheduler (`--scheduler`, `--no-scheduler`) |
 | `PLATFORM_ENABLED` | `true` or `false`: managed services (`--managed-services`, `--no-managed-services`) |
+| `TEMPLATE_UPDATES_CATALOG`, `TEMPLATE_UPDATES_CATALOG_DIGEST` | Optional, written by hand: the [VM catalog mode](#vm-catalog-mode) (`follow` when absent) and the pin of `pinned` |
 | `CLUSTER_GATEWAY_ADDRESS` | The address of the gateway listener (`--cluster-gateway`); absent when it is off |
 | `COMPOSE_FILE` | `compose.yaml`, plus `compose.cluster-gateway.yaml` with the gateway listener |
 | `PORTAL_CERT_SHA256` | TLS mode `internal`: the fingerprint of Traefik's certificate. Derived; a new value recreates Traefik |
