@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
@@ -18,21 +19,28 @@ const catalogRepository = "mutex-solutions/proxcloud-vm-catalog"
 // catalogRegistryHostRE is a registry host[:port]: DNS labels with hyphens
 // inside, no scheme, path, credentials, wildcard or trailing dot, and
 // lowercase (Go's URL parser keeps the host's case otherwise). The port is
-// 1..65535.
+// 1..65535. The IP literals below are shape-checked by these patterns; their
+// contents are parsed with net/netip (validateRegistryIP).
 var catalogRegistryHostRE = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]([a-z0-9-]*[a-z0-9])?(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$`)
 
+var (
+	// Air-gapped mirrors are often addressed by IP: a dotted-quad IPv4 or a
+	// bracketed IPv6 literal, each with an optional port. Still no scheme,
+	// path, userinfo, empty host or whitespace — those never reach these
+	// patterns. The character classes only delimit the literal; net/netip
+	// does the value checks (validateRegistryIP).
+	catalogRegistryIPv4RE = regexp.MustCompile(`^([0-9]{1,3}\.){3}[0-9]{1,3}` + catalogRegistryPortRE + `$`)
+	catalogRegistryIPv6RE = regexp.MustCompile(`^\[[^\[\]%:]+\](?:%[A-Za-z0-9._-]+)?` + catalogRegistryPortRE + `$`)
+)
+
 // catalogRegistryPortRE matches ":port", 1..65535, shared by the IP literal
-// patterns below.
+// patterns above (the v6 pattern appends it; validateRegistryIP checks the
+// port of a bracketed literal with it anchored as a full match).
 const catalogRegistryPortRE = `(?::(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?`
 
-var (
-	// Air-gapped mirrors are often addressed by IP: dotted-quad IPv4 with
-	// every octet 0..255, or a bracketed IPv6 literal, each with an optional
-	// port. Still no scheme, path, userinfo, empty host or whitespace — those
-	// never reach this pattern.
-	catalogRegistryIPv4RE = regexp.MustCompile(`^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])` + catalogRegistryPortRE + `$`)
-	catalogRegistryIPv6RE = regexp.MustCompile(`^\[[0-9a-fA-F:.]+(?:%[A-Za-z0-9]+)?\]` + catalogRegistryPortRE + `$`)
-)
+// catalogRegistryPortFullRE is the same port check anchored as a full match,
+// for the bracketed form validateRegistryIP splits apart by hand.
+var catalogRegistryPortFullRE = regexp.MustCompile(`^` + catalogRegistryPortRE + `$`)
 
 // ValidateCatalogRegistryHost checks a PROXCLOUD_TEMPLATE_UPDATES_CATALOG_REGISTRY
 // value: a host[:port] (a DNS name or an IP literal, v4 or bracketed v6), no
@@ -42,10 +50,53 @@ func ValidateCatalogRegistryHost(host string) error {
 	if host == "" {
 		return nil
 	}
-	if catalogRegistryHostRE.MatchString(host) || catalogRegistryIPv4RE.MatchString(host) || catalogRegistryIPv6RE.MatchString(host) {
+	if catalogRegistryHostRE.MatchString(host) || validateRegistryIP(host) == nil {
 		return nil
 	}
 	return errors.New("catalog_invalid_registry_host")
+}
+
+// validateRegistryIP checks an IP-literal host with net/netip: the bare form
+// is the dotted-quad IPv4 literal (no octet over 255, no zone, not an
+// IPv4-mapped v6 like "::ffff:1.2.3.4"), the bracketed form an IPv6 address —
+// a zone is refused in either spelling ("[fd00::1%eth0]" and "[fe80::1%25eth0]":
+// a zone cannot be addressed across a URL).
+func validateRegistryIP(host string) error {
+	invalid := errors.New("catalog_invalid_registry_host")
+	if strings.HasPrefix(host, "[") {
+		end := strings.IndexByte(host, ']')
+		if end < 0 {
+			return invalid
+		}
+		if strings.Contains(host[:end], "%") {
+			return invalid // a zone cannot be addressed across a URL
+		}
+		// The brackets demand a real IPv6 literal: netip reports an
+		// IPv4-mapped "::ffff:1.2.3.4" as a 4-byte address (Is6 false,
+		// Is4In6 true), which is not one.
+		addr, err := netip.ParseAddr(host[1:end])
+		if err != nil || !addr.Is6() || addr.Is4In6() {
+			return invalid
+		}
+		port := host[end+1:]
+		if port != "" && !catalogRegistryPortFullRE.MatchString(port) {
+			return invalid
+		}
+		return nil
+	}
+	// The bare form is the dotted-quad IPv4 literal and nothing else: split
+	// the port off (netip never sees the colon) and validate both halves. An
+	// IPv4-mapped "::ffff:1.2.3.4" is reported as a 4-byte address by netip
+	// but carries colons, so the Cut below leaves it unparsable as a v4 host.
+	lit, port, _ := strings.Cut(host, ":")
+	addr, err := netip.ParseAddr(lit)
+	if err != nil || !addr.Is4() || addr.Zone() != "" {
+		return invalid
+	}
+	if strings.Contains(host, ":") && !catalogRegistryPortFullRE.MatchString(":"+port) {
+		return invalid
+	}
+	return nil
 }
 
 const defaultCatalogRegistry = "ghcr.io"

@@ -147,4 +147,10 @@ func TestTemplateUpdatesCatalogRegistry(t *testing.T) {
 	if c.Jobs.TemplateUpdatesCatalogRegistry != "mirror.internal:5000" {
 		t.Fatalf("registry: %q", c.Jobs.TemplateUpdatesCatalogRegistry)
 	}
+	// The value cmd/api hands to templateupdates.NewCatalogReader is exactly
+	// this one field (main.go: CatalogConfig{Registry: cfg.Jobs...}). The
+	// wiring itself — the constructor validating and carrying it — cannot be
+	// exercised from here: templateupdates imports this package, so the
+	// dependency runs the other way (it is covered by
+	// TestNewCatalogReaderMirror in internal/templateupdates).
 }

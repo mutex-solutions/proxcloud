@@ -127,6 +127,19 @@ func checkCatalogManifest(raw []byte, reference string) error {
 	return nil
 }
 
+// catalogLayerShape is the fetch path's manifest read for an upload whose
+// manifest IS the reference: the bytes must be the bounded catalog manifest
+// shape (the checkCatalogManifest bounds, then the manifest's own shape via
+// catalogLayer) so a malformed upload keeps the shared checks' own refusal
+// code instead of the binding's generic one.
+func catalogLayerShape(manifest []byte) error {
+	if len(manifest) == 0 || len(manifest) > catalogManifestLimit {
+		return errors.New("catalog_invalid_size")
+	}
+	_, err := catalogLayer(manifest, catalogArtifactType, "catalog.json", catalogLayerType, maxCatalogBytes)
+	return err
+}
+
 // checkCatalogLayer binds one of the two artifacts to its blob: the single
 // titled layer of the given artifact type, with the blob's digest and size
 // equal to the bytes the path actually holds (a registry blob response or an

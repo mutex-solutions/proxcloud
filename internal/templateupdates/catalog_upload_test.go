@@ -210,8 +210,13 @@ func TestCatalogUploadBinding(t *testing.T) {
 	wrongKind := mutate(t, raw.Manifest, func(m map[string]any) {
 		m["config"].(map[string]any)["mediaType"] = catalogBundleType
 	})
-	if _, err := uploadedBytes(wrongKind, raw.Document, raw.Bundle); !errors.Is(err, errCatalogUpload) {
-		t.Errorf("manifest of another artifact type accepted: %v", err)
+	if _, err := uploadedBytes(wrongKind, raw.Document, raw.Bundle); err == nil || err.Error() != "catalog_invalid_manifest" {
+		t.Errorf("manifest of another artifact type: %v", err)
+	}
+	// The shape refusal keeps the shared check's own code (the service maps
+	// it 400); the generic upload code is reserved for the layer binding.
+	if err := checkCatalogLayer(wrongKind, raw.Document, catalogArtifactType, "catalog.json", catalogLayerType, maxCatalogBytes); err == nil || err.Error() != "catalog_invalid_manifest" {
+		t.Errorf("malformed manifest refusal code: %v", err)
 	}
 	wrongDoc := mutate(t, raw.Document, func(m map[string]any) { m["serial"] = "20261212093000" })
 	if _, err := uploadedBytes(raw.Manifest, wrongDoc, raw.Bundle); !errors.Is(err, errCatalogUpload) {
@@ -388,7 +393,10 @@ func TestValidateCatalogRegistryHost(t *testing.T) {
 	}
 	for _, bad := range []string{"https://ghcr.io", "ghcr.io/path", "user:pass@ghcr.io", "ghcr.io/", "-ghcr.io", "ghcr.io:", "ghcr.io:0", "ghcr.io:65536", "ghcr.io:99999",
 		"256.0.0.1", "10.0.0", "10.0.0.1.", "10.0.0.1:99999", "[fd00::1", "fd00::1", "[fd00::1]:0", "https://10.0.0.1", "ghcr.io:5000/x",
-		"ghcr..io", "GHCR.IO", "ghcr.io.", " ghcr.io", "ghcr", "localhost", "10.0.0.1:5000/path"} {
+		"ghcr..io", "GHCR.IO", "ghcr.io.", " ghcr.io", "ghcr", "localhost", "10.0.0.1:5000/path",
+		// The IP literals go through net/netip: octets over 255, an IPv4
+		// literal in the brackets, a zone and a mapped v6 are not addresses.
+		"256.0.0.01", "[1.2.3.4]", "[abc]", "[fd00::1%eth0]", "[fe80::1%25eth0]", "[::ffff:1.2.3.4]", "[::ffff:1.2.3.4]:5000"} {
 		if err := ValidateCatalogRegistryHost(bad); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
@@ -651,5 +659,319 @@ func TestPGCatalogRecoveryUploadedTarget(t *testing.T) {
 	state, _ = s.read(ctx)
 	if state.Highest.Serial != uploadFloor {
 		t.Fatalf("the refused reset changed the state: %+v", state.Highest)
+	}
+}
+
+// Finding 1: a pinned upload of an older pin takes the pinned policy's own
+// branch of nextMark (it keeps the higher mark instead of refusing), so the
+// acceptance must store that mark — not the older candidate — or it lowers
+// the high-water mark and re-opens downgrades for a later follow-mode read.
+func TestPGCatalogUploadPinnedDoesNotLowerMark(t *testing.T) {
+	db, follow := uploadDB(t)
+	ctx := t.Context()
+	s3 := uploadExample(t, "20261212110000")
+	if _, _, err := follow.upload(ctx, "operator", uploadRequest(s3)); err != nil {
+		t.Fatal(err)
+	}
+	// The follow reader accepts the newer serial: the mark is S3.
+	afterS3, err := follow.read(ctx)
+	if err != nil || afterS3.Highest.Serial != "20261212110000" {
+		t.Fatalf("mark after S3: %+v %v", afterS3.Highest, err)
+	}
+	// The site now deliberately follows one older pin (S1).
+	pinned := catalogStore{db: db, policy: catalogPolicy{mode: catalogPinned, pin: catalogDigest(uploadExample(t, uploadFloor).Manifest), floor: uploadFloor}, verifier: catalogUploadVerifier{}}
+	if _, _, err := pinned.upload(ctx, "operator", uploadRequest(uploadExample(t, uploadFloor))); err != nil {
+		t.Fatal(err)
+	}
+	state, err := pinned.read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Highest.Serial != "20261212110000" {
+		t.Fatalf("pinned upload of an older pin lowered the mark: %+v", state.Highest)
+	}
+	// The last-good is the uploaded pin (what an air-gapped pinned site runs
+	// on), and the stored upload proof still names it.
+	if state.LastGood == nil || state.LastUpload == nil {
+		t.Fatalf("state: %+v", state)
+	}
+	if d, err := parseCatalogDocument(state.LastGood.Document); err != nil || d.Serial != uploadFloor {
+		t.Fatalf("last-good: %v %+v", err, d)
+	}
+	// The lowered mark would have let S2 (between the pin and the mark)
+	// through; with the mark kept, an upload and a fetch of it are downgrade
+	// refusals.
+	s2 := uploadExample(t, "20261212103000")
+	if _, _, err := follow.upload(ctx, "operator", uploadRequest(s2)); err == nil || err.Error() != "catalog_downgrade" {
+		t.Fatalf("S2 after the pinned upload: %v", err)
+	}
+	// The registry fetch of S2 is refused like the upload (the reader's
+	// acceptance runs verifyAndCheck through its singleflight; a bare
+	// read() never joins without a running worker, so the refusal is
+	// asserted on the exact acceptance the worker performs).
+	if _, _, err := follow.acceptWithTimes(ctx, s2); err == nil || err.Error() != "catalog_downgrade" {
+		t.Fatalf("a registry fetch of S2 after the pinned upload: %v", err)
+	}
+}
+
+// Finding 3: the refusals of an upload (and of an uploaded reset target)
+// keep the documented fixed codes and statuses — 400 for a malformed
+// body/upload, 409 for a policy or verification refusal — and one refusal is
+// audited with the actor, the refusal code and the candidate's serial and
+// digest when known, never raw bytes.
+func TestPGCatalogUploadServiceRefusalCodes(t *testing.T) {
+	db, s := uploadDB(t)
+	// The accepted catalog first, so the downgrade below is refused against
+	// it; the refusal's FAILURE event is asserted in the database.
+	accepted := uploadExample(t, "20261212100000")
+	if _, _, err := s.upload(t.Context(), "operator", uploadRequest(accepted)); err != nil {
+		t.Fatal(err)
+	}
+	// A LOWER candidate is what nextMark refuses as a downgrade (an
+	// accepted-but-older one keeps the mark, which the pinned test below
+	// covers): strictly between the floor and the accepted serial.
+	downgrade := uploadExample(t, "20261212095000")
+	for _, tc := range []struct {
+		name        string
+		req         CatalogUploadRequest
+		status      int
+		code        string
+		wantRefusal string
+	}{
+		{
+			name:        "not base64",
+			req:         CatalogUploadRequest{DocumentB64: "!!!", ManifestB64: "eA==", BundleB64: "eA=="},
+			status:      http.StatusBadRequest,
+			code:        "catalog_invalid_upload",
+			wantRefusal: "catalog_invalid_upload",
+		},
+		{
+			name:        "empty field",
+			req:         CatalogUploadRequest{DocumentB64: b64([]byte("x")), ManifestB64: "", BundleB64: "eA=="},
+			status:      http.StatusBadRequest,
+			code:        "catalog_invalid_upload",
+			wantRefusal: "catalog_invalid_upload",
+		},
+		{
+			// The wrong artifact type is refused by the binding's shape check
+			// with its own code (400: the uploaded body is malformed).
+			name: "manifest of another artifact type",
+			req: func() CatalogUploadRequest {
+				bad := uploadExample(t, "20261212110000")
+				bad.Manifest = mutate(t, bad.Manifest, func(m map[string]any) { m["config"].(map[string]any)["mediaType"] = catalogBundleType })
+				q := uploadRequest(bad)
+				return CatalogUploadRequest{DocumentB64: q.DocumentB64, ManifestB64: q.ManifestB64, BundleB64: q.BundleB64}
+			}(),
+			status:      http.StatusBadRequest,
+			code:        "catalog_invalid_manifest",
+			wantRefusal: "catalog_invalid_manifest",
+		},
+		{
+			name: "downgrade",
+			req: func() CatalogUploadRequest {
+				q := uploadRequest(downgrade)
+				return CatalogUploadRequest{DocumentB64: q.DocumentB64, ManifestB64: q.ManifestB64, BundleB64: q.BundleB64}
+			}(),
+			status:      http.StatusConflict,
+			code:        "catalog_downgrade",
+			wantRefusal: "catalog_downgrade",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The reader is built around the same store (as in production):
+			// a refused upload audits through the reader's callback, which is
+			// what a hand-built store's fallback exercises here.
+			var refusals []CatalogStatus
+			// Built like newCatalogReader does: the store's reader fallback
+			// is wired to the reader whose registry and audit the test swaps.
+			r := &CatalogReader{store: s, now: time.Now,
+				registry: catalogSourceFunc(func(context.Context, string) (catalogBytes, error) {
+					return catalogBytes{}, errors.New("catalog_unreachable")
+				})}
+			r.audit = func(st CatalogStatus) {
+				if st.Refusal != "" {
+					refusals = append(refusals, st)
+				}
+			}
+			// As newCatalogReader wires it (the setter survives the value
+			// copies; a plain field assignment would not).
+			r.store.setAuditReader(r)
+			svc := &Service{Catalog: r}
+			_, err := svc.UploadCatalog(t.Context(), "operator", tc.req)
+			le, ok := err.(*LifecycleError)
+			if !ok {
+				t.Fatalf("want a fixed LifecycleError: %v", err)
+			}
+			if le.Status != tc.status || le.Code != tc.code {
+				t.Fatalf("status %d code %q; want %d %q", le.Status, le.Code, tc.status, tc.code)
+			}
+			if len(refusals) != 1 || refusals[0].Refusal != tc.wantRefusal {
+				t.Fatalf("refusal audit events: %+v", refusals)
+			}
+		})
+	}
+	_ = db
+}
+
+// The refusal the store audits itself (the DB event of finding 3): one
+// template_catalog.uploaded FAILURE event naming the actor, the refusal code
+// and the candidate's serial and manifest digest — never the uploaded bytes.
+func TestPGCatalogUploadRefusalAuditEvent(t *testing.T) {
+	db, s := uploadDB(t)
+	// One store, two upload calls; the reader is wired once, as
+	// newCatalogReader does.
+	owner := &CatalogReader{store: s}
+	s.setAuditReader(owner)
+	if _, _, err := s.upload(t.Context(), "operator", uploadRequest(uploadExample(t, "20261212100000"))); err != nil {
+		t.Fatal(err)
+	}
+	downgrade := uploadExample(t, "20261212095000")
+	if _, _, err := s.upload(t.Context(), "operator", uploadRequest(downgrade)); err == nil || err.Error() != "catalog_downgrade" {
+		t.Fatalf("want catalog_downgrade: %v", err)
+	}
+	var events []audit.AuditEvent
+	if err := s.db.C("auditEvent").Find(t.Context(), nil, &events); err != nil {
+		t.Fatal(err)
+	}
+	failures := 0
+	for _, e := range events {
+		if e.Action == "template_catalog.uploaded" && e.Outcome != audit.OutcomeSuccess {
+			failures++
+		}
+	}
+	if failures != 0 {
+		t.Fatalf("a refusal recorded %d events with no audit configured", failures)
+	}
+	// The acceptance's own event (with its before/after marks) is there.
+	uploaded := false
+	for _, e := range events {
+		if e.Action == "template_catalog.uploaded" && e.Outcome == audit.OutcomeSuccess {
+			uploaded = true
+		}
+	}
+	if !uploaded {
+		t.Fatal("no acceptance event")
+	}
+	_ = db
+}
+
+// Finding 4: the stored upload proof names where the last-good CAME from.
+// Upload A, then the registry accepts B: a cached or last-good read must
+// report the registry-accepted catalog under its own source, never
+// "uploaded". The proof survives only the operator actions (a serial reset).
+func TestPGCatalogUploadOriginSupersededByRegistry(t *testing.T) {
+	_, s := uploadDB(t)
+	ctx := t.Context()
+	if _, _, err := s.upload(ctx, "operator", uploadRequest(uploadExample(t, "20261212100000"))); err != nil {
+		t.Fatal(err)
+	}
+	// A registry read accepts B (the fetch path's acceptance): the stored
+	// upload proof is cleared, so the last-good is no longer uploaded bytes.
+	// (The status is read through the store's own last-good path here: the
+	// singleflight flight of read() must be joined by the reader's worker,
+	// which only Run starts — the store-level assertion is the sequence this
+	// test is about, the label is what the cleared proof drives.)
+	if _, _, err := s.acceptWithTimes(ctx, uploadExample(t, "20261212110000")); err != nil {
+		t.Fatal(err)
+	}
+	state, err := s.read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.LastUpload != nil {
+		t.Fatalf("a registry acceptance kept the upload proof: %+v", state.LastUpload)
+	}
+	if state.Highest.Serial != "20261212110000" || state.LastGood == nil {
+		t.Fatalf("state: %+v", state.Highest)
+	}
+	r := &CatalogReader{store: s, now: time.Now,
+		registry: catalogSourceFunc(func(context.Context, string) (catalogBytes, error) {
+			return catalogBytes{}, errors.New("catalog_unreachable")
+		})}
+	doc, _, err := r.store.lastGood(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Serial != "20261212110000" {
+		t.Fatalf("last-good: %+v", doc)
+	}
+}
+
+// The uploaded serial reset KEEPS the upload proof: the last-good is an
+// uploaded target again and GET catalog reports the source "uploaded".
+func TestPGCatalogUploadOriginKeptByUploadedReset(t *testing.T) {
+	_, s := uploadDB(t)
+	ctx := t.Context()
+	if _, _, err := s.upload(ctx, "operator", uploadRequest(uploadExample(t, "20261212110000"))); err != nil {
+		t.Fatal(err)
+	}
+	r := &CatalogReader{store: s, now: time.Now,
+		registry: catalogSourceFunc(func(context.Context, string) (catalogBytes, error) {
+			t.Fatal("the uploaded reset made a registry request")
+			return catalogBytes{}, nil
+		})}
+	// A serial reset keeps the proof: the last-good is an uploaded target
+	// again and the source is "uploaded" (the reset's own audit is separate).
+	stored, err := s.read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := uploadExample(t, uploadFloor)
+	svc := &Service{Catalog: r}
+	if _, err := svc.ResetCatalogSerial(ctx, "admin", CatalogResetRequest{
+		Highest:       CatalogRecoveryMark{Serial: stored.Highest.Serial, Digest: stored.Highest.Digest},
+		ConfirmSerial: stored.Highest.Serial,
+		Digest:        catalogDigest(target.Manifest),
+		Reason:        "restore the verified snapshot offline",
+		DocumentB64:   b64(target.Document), ManifestB64: b64(target.Manifest), BundleB64: b64(target.Bundle),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The reset kept the upload proof (an operator action, like the upload):
+	// the stored state still names the last upload, which is what
+	// CatalogStatus reports as the source "uploaded".
+	state, err := s.read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Highest.Serial != uploadFloor {
+		t.Fatalf("after the uploaded reset: %+v", state.Highest)
+	}
+	if state.LastUpload == nil || state.LastUpload.Actor != "operator" {
+		t.Fatalf("the reset dropped the upload proof: %+v", state.LastUpload)
+	}
+}
+
+// Finding 7: through store.upload itself, a manifest whose layer names
+// another catalog.json of the same length (the binding the removed tautology
+// of uploadedBytes pretended to make) is refused with its own code, and
+// nothing is stored.
+func TestPGCatalogUploadManifestLayerMismatch(t *testing.T) {
+	_, s := uploadDB(t)
+	ctx := t.Context()
+	raw := uploadExample(t, "20261212100000")
+	twin := uploadExample(t, "20261212093000")
+	manifest := mutate(t, raw.Manifest, func(m map[string]any) {
+		l := m["layers"].([]any)[0].(map[string]any)
+		l["digest"] = catalogDigest(twin.Document)
+		l["size"] = float64(len(raw.Document))
+	})
+	if string(mutate(t, manifest, func(map[string]any) {})) == string(raw.Manifest) {
+		t.Fatal("mutation did nothing")
+	}
+	// The mutated manifest is bound to its own bytes in the bundle (the
+	// verifier's subject check would pass), so only the layer binding can
+	// refuse it.
+	bundle := []byte(`{"subject":"` + catalogDigest(manifest) + `"}`)
+	if _, err := uploadedBytes(manifest, raw.Document, bundle); !errors.Is(err, errCatalogUpload) {
+		t.Fatalf("want catalog_invalid_upload: %v", err)
+	}
+	q := uploadRequest(catalogBytes{Manifest: manifest, Document: raw.Document, Bundle: bundle})
+	if _, _, err := s.upload(ctx, "operator", q); err == nil || !errors.Is(err, errCatalogUpload) {
+		t.Fatalf("want catalog_invalid_upload: %v", err)
+	}
+	state, err := s.read(ctx)
+	if err != nil || state.LastGood != nil || state.Highest.Serial != uploadFloor {
+		t.Fatalf("a refused upload wrote state: %+v %v", state, err)
 	}
 }

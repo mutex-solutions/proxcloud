@@ -7,7 +7,8 @@
     three exact files — `catalog`, the `catalog.json` bytes, `manifest`, the signed `manifest.json`
     bytes (what `oras manifest fetch ghcr.io/mutex-solutions/proxcloud-vm-catalog@<digest>` prints),
     and `bundle`, the `bundle.json` bytes — base64, bounded after decoding (256 KiB / 64 KiB /
-    64 KiB). They are bound together before verification exactly as the registry fetch path binds
+    64 KiB; the JSON body, and the serial reset carrying the same fields, is bounded to the three
+    fields as base64 plus the envelope). They are bound together before verification exactly as the registry fetch path binds
     its responses (the manifest's sha256 is the accepted digest, its single `catalog.json` layer
     must name the uploaded document by digest and size, and the bundle's statement subject must be
     that same manifest digest — nothing is recomputed from the `catalog.json`, whose real manifest
@@ -18,12 +19,19 @@
     one transaction under the catalog lock: approvals, withdrawals and the display audit behave
     exactly as for a fetch. Audited `template_catalog.uploaded` with the actor and the before/after
     marks; `GET catalog` reports the source as `uploaded` (`lastUpload` carries the actor and time)
-    until a newer automatic read supersedes it. In `pinned` mode the pin rule still applies (an
+    while that upload is the origin of the stored last-good — an accepted registry read supersedes
+    it (never mislabelling a cached or last-good read), an uploaded serial reset keeps it. Refusals
+    keep the documented fixed codes (`400` `catalog_invalid_upload` for a malformed body/upload,
+    `409` for a policy or verification refusal, `503` `catalog_check_failed` only when the site
+    cannot answer) and one refusal audit event with the actor, the code and the candidate's serial
+    and digest when known, never raw bytes. A pinned upload of an older pin never lowers the stored
+    high-water mark. In `pinned` mode the pin rule still applies (an
     upload must be the pin; moving a pinned site is the serial reset's job); in `off` mode the
     endpoint stays inert (409 `catalog_disabled`).
   - `PROXCLOUD_TEMPLATE_UPDATES_CATALOG_REGISTRY`: a mirror host (`host[:port]` — a DNS name or an
-    IP literal, dotted-quad IPv4 or bracketed IPv6; no scheme, path, credentials, bare IPv6, empty
-    host or whitespace; a bad value refuses the API start) serving the same repository path. The catalog
+    IP literal — dotted-quad IPv4 or bracketed IPv6, both parsed with net/netip: no octet over
+    255, no IPv4 in the brackets, no zone, no mapped v6; no scheme, path, credentials, bare IPv6,
+    empty host or whitespace; a bad value refuses the API start) serving the same repository path. The catalog
     and bundle fetches go to it instead of `ghcr.io`, the pull-token service is the mirror itself,
     and a mirror that needs no token is served anonymously. `GET catalog` reports it as `registry`.
     Compose: the `.env` key `TEMPLATE_UPDATES_CATALOG_REGISTRY` (like the other catalog keys, read

@@ -48,8 +48,10 @@ type catalogState struct {
 	Highest  catalogMark   `json:"highest"`
 	LastGood *catalogBytes `json:"lastGood,omitempty"`
 	// LastUpload names the actor and time of the most recent accepted upload
-	// (air-gapped sites, design 6.5); GET catalog reports it as the source
-	// "uploaded" until a newer automatic read supersedes it.
+	// (air-gapped sites, design 6.5); it names where the stored last-good came
+	// from and is cleared when a registry read is accepted (kept by a serial
+	// reset, an operator action like the upload), so GET catalog reports the
+	// source "uploaded" only while that is still true.
 	LastUpload *catalogUploadMarkDoc `json:"lastUpload,omitempty"`
 }
 
@@ -64,7 +66,17 @@ type catalogStore struct {
 	db       *pgdoc.DB
 	policy   catalogPolicy
 	verifier catalogVerifier
+	// reader is the reader that owns this store; a refused upload records
+	// its refusal through the reader's audit callback exactly like the fetch
+	// path's note (design 6.3). The store is copied by value everywhere, so
+	// only a setter survives the copy. Nil records nothing (a store with no
+	// reader, as in the unit tests).
+	reader *CatalogReader
 }
+
+// setAuditReader wires the refusal audit to the reader that owns this store
+// (newCatalogReader does it at construction).
+func (s *catalogStore) setAuditReader(r *CatalogReader) { s.reader = r }
 
 // errCatalogStoreUnavailable: a reader built without a database (only a test or a
 // misconfigured caller does that) refuses instead of dereferencing a nil store.
@@ -127,8 +139,17 @@ func uploadedBytes(manifest, document, bundle []byte) (catalogBytes, error) {
 	if len(manifest) == 0 || int64(len(manifest)) > catalogManifestLimit {
 		return catalogBytes{}, errCatalogUpload
 	}
-	if err := checkCatalogManifest(manifest, catalogDigest(manifest)); err != nil {
-		return catalogBytes{}, errCatalogUpload
+	// No digest-vs-reference check here: the manifest is its own reference, so
+	// such a check would be a tautology. The bundle must attest exactly these
+	// manifest bytes (the verifier's statement-subject comparison, like the
+	// fetch path's blob digest binding).
+	// A manifest that is not the bounded catalog manifest shape keeps the
+	// shared check's own code (catalogLayerShape: catalog_invalid_manifest /
+	// catalog_invalid_size — a malformed upload is a 400 the operator can act
+	// on); the binding of the uploaded catalog.json to the manifest's layer
+	// stays the generic upload refusal.
+	if err := catalogLayerShape(manifest); err != nil {
+		return catalogBytes{}, err
 	}
 	if err := checkCatalogLayer(manifest, document, catalogArtifactType, "catalog.json", catalogLayerType, maxCatalogBytes); err != nil {
 		return catalogBytes{}, errCatalogUpload
@@ -157,10 +178,12 @@ func (s catalogStore) upload(ctx context.Context, actor string, q catalogUploadR
 	}
 	raw, err := q.bytes()
 	if err != nil {
+		s.noteUpload(err)
 		return catalogMark{}, nil, err
 	}
 	doc, times, candidate, err := s.verifyCandidate(ctx, raw)
 	if err != nil {
+		s.noteUpload(err)
 		return catalogMark{}, nil, err
 	}
 	var mark catalogMark
@@ -175,11 +198,16 @@ func (s catalogStore) upload(ctx context.Context, actor string, q catalogUploadR
 		if err := s.checkNotRevoked(tc, candidate.Digest); err != nil {
 			return err
 		}
-		if _, err := s.policy.nextMark(state.Highest, candidate, times); err != nil {
+		// The exact high-water write of verifyAndCheck: the mark only ever
+		// moves FORWARD. A pinned upload of an older pin (nextMark keeps the
+		// higher mark there) must not lower state.Highest and re-open
+		// downgrades for a later follow-mode read.
+		next, err := s.policy.nextMark(state.Highest, candidate, times)
+		if err != nil {
 			return err
 		}
 		before := state.Highest
-		state.Highest, state.LastGood = candidate, &raw
+		state.Highest, state.LastGood = next, &raw
 		state.LastUpload = &catalogUploadMarkDoc{Actor: actor, At: time.Now().UTC().Format(time.RFC3339)}
 		// The acceptance writes exactly what a fetch writes: the display
 		// baselines and their audit events, then the state row, in this
@@ -190,10 +218,31 @@ func (s catalogStore) upload(ctx context.Context, actor string, q catalogUploadR
 		return s.auditUpload(tc, actor, before, candidate)
 	})
 	if err != nil {
+		// A policy refusal is recorded like the fetch path's (outside any
+		// transaction — a refused upload commits nothing, and an event inside
+		// the rollback would be dropped with it); a driver failure keeps the
+		// fixed 503 and no event.
+		switch err.Error() {
+		case "catalog_revoked_locally", "catalog_below_floor", "catalog_serial_future", "catalog_serial_stale",
+			"catalog_missing_signing_time", "catalog_invalid_signing_time", "catalog_pin_mismatch",
+			"catalog_equivocation", "catalog_downgrade":
+			s.noteUpload(err)
+		}
 		return catalogMark{}, nil, err
 	}
 	mark = candidate
 	return mark, doc, nil
+}
+
+// noteUpload records one refused upload through the reader's audit callback,
+// exactly the fetch path's note: the refusal code and the tamper alarm
+// (equivocation, downgrade) it names. A candidate serial and digest belong
+// to the bytes, which a refusal must never record; the operator's response
+// is the refusal's own fixed code (catalogUploadError).
+func (s catalogStore) noteUpload(err error) {
+	if s.reader != nil && s.reader.audit != nil {
+		s.reader.audit(CatalogStatus{Refusal: err.Error(), Alert: catalogAlert(err)})
+	}
 }
 
 func (s catalogStore) ensure(ctx context.Context) error {
@@ -308,6 +357,9 @@ func (s catalogStore) verifyAndCheck(ctx context.Context, raw catalogBytes, stor
 		}
 		state.Highest = next
 		state.LastGood = &raw
+		// A registry acceptance supersedes any earlier upload: the last-good
+		// is no longer uploaded bytes.
+		state.LastUpload = nil
 		return s.saveCatalog(tc, state, raw, doc)
 	})
 	if err != nil {

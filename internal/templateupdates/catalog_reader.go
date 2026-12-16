@@ -46,7 +46,8 @@ type CatalogReader struct {
 	now    func() time.Time
 	// audit receives one event per refusal (design 6.3): downgrade,
 	// equivocation, below-floor, re-run and every other refusal of a
-	// candidate. Nil disables the audit trail.
+	// candidate — from the reader's refreshes and from a refused upload
+	// (catalogStore.auditor). Nil disables the audit trail.
 	audit func(CatalogStatus)
 	// refreshRoot is the trusted-root refresh the worker runs at start and
 	// daily; nil uses the store verifier's. Tests inject a double.
@@ -274,11 +275,13 @@ func (r *CatalogReader) CatalogStatus(ctx context.Context, force bool) (CatalogS
 		out.Recovery = &CatalogRecoveryMark{Serial: st.Highest.Serial, Digest: st.Highest.Digest}
 		if st.LastUpload != nil {
 			out.LastUpload = &CatalogUploadMark{Actor: st.LastUpload.Actor, At: st.LastUpload.At}
-			// An air-gapped site's current last-good came from the upload
-			// endpoint: report the source as "uploaded" until a newer
-			// automatic read supersedes it (a serial reset keeps the mark and
-			// the upload proof — both are operator actions).
-			if sel.document != nil && sel.source != "registry" {
+			// The stored last-good came from the upload endpoint: report the
+			// source as "uploaded" while that is still true. An accepted
+			// registry read clears the stored proof (verifyAndCheck), so a
+			// later cached or last-good read of a registry-accepted catalog
+			// can never be mislabelled; a serial reset keeps it (an operator
+			// action, like the upload).
+			if sel.document != nil {
 				out.Source = "uploaded"
 			}
 		}
@@ -410,7 +413,7 @@ func newCatalogReader(cfg CatalogConfig, floor string) (*CatalogReader, error) {
 	if err = ValidateCatalogRegistryHost(cfg.Registry); err != nil {
 		return nil, err
 	}
-	return &CatalogReader{
+	r := &CatalogReader{
 		store:    catalogStore{db: cfg.DB, policy: policy, verifier: verifier},
 		registry: catalogRegistry{host: cfg.Registry},
 		mirror:   cfg.Registry,
@@ -418,7 +421,11 @@ func newCatalogReader(cfg CatalogConfig, floor string) (*CatalogReader, error) {
 		// a fixed clock set the field after construction.
 		now:   time.Now,
 		audit: cfg.Audit,
-	}, nil
+	}
+	// A refused upload audits through the same callback (catalogStore's
+	// reader fallback), named so a store that swaps the registry keeps it.
+	r.store.setAuditReader(r)
+	return r, nil
 }
 
 // Ensure creates the catalog state table (like the other template-update

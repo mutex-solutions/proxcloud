@@ -37,12 +37,21 @@ func (h *Handler) templateUpdatesCatalogDecision(action string) http.HandlerFunc
 	}
 }
 
+// templateUpdatesCatalogUploadMaxBody bounds one air-gapped artifact-body
+// JSON (the upload and the serial reset's uploaded target share it): room for
+// the three bounded fields (256 KiB catalog, 64 KiB manifest, 64 KiB bundle)
+// as base64, plus the JSON envelope.
+const templateUpdatesCatalogUploadMaxBody = 2 * ((256<<10 + 128<<10) * 4 / 3)
+
 func (h *Handler) templateUpdatesCatalogSerialReset(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, templateUpdatesManagePerm) || !h.templateUpdatesReady(w) {
 		return
 	}
+	// The request can carry the uploaded target (catalog/manifest/bundle,
+	// base64) for an air-gapped site, like the upload body: the strict 8 KiB
+	// body would refuse exactly the sites this exists for.
 	var req templateupdates.CatalogResetRequest
-	if !decodeStrictBody(w, r, &req) {
+	if !decodeStrictLimited(w, r, &req, templateUpdatesCatalogUploadMaxBody) {
 		return
 	}
 	result, err := h.templateUpdates.ResetCatalogSerial(r.Context(), h.actor(r), req)
@@ -65,9 +74,8 @@ func (h *Handler) templateUpdatesCatalogUpload(w http.ResponseWriter, r *http.Re
 	}
 	// Room for the three bounded fields (256 KiB catalog, 64 KiB manifest,
 	// 64 KiB bundle) as base64, plus the JSON envelope.
-	const maxBody = 2 * ((256<<10 + 128<<10) * 4 / 3)
 	var req templateupdates.CatalogUploadRequest
-	if !decodeStrictLimited(w, r, &req, maxBody) {
+	if !decodeStrictLimited(w, r, &req, templateUpdatesCatalogUploadMaxBody) {
 		return
 	}
 	result, err := h.templateUpdates.UploadCatalog(r.Context(), h.actor(r), req)
