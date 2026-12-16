@@ -9,20 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.15.2-rc.1] - 2026-12-16
 
-The first release candidate of 0.15.2, published as a prerelease and never as `latest`. It is not the release:
-`v0.15.1` stays the current stable release, and the chart, the installer's ProxCloud pin and the Compose default still
-name it. The candidate holds the five pull requests of the 0.15.2 development on `release/v0.15` (#949, #974, #976,
-#985, #987), all of them in template updates (#987: its Compose setting), plus the release prep: the platform BOM's release line `0.15.2-dev` to
-`0.15.2-rc.1` with the pins of the branch, and the compiled catalog serial floor set to the serial of the published,
-attestation-verified catalog v1. Its entries are the fragments of `docs/changelog.d/` and
+The first release candidate of 0.15.2, published as a prerelease and never as `latest`. It is not the release: `v0.15.1`
+stays the current stable release, and the chart, the installer's ProxCloud pin and the Compose default still name it.
+The candidate holds the five pull requests of the 0.15.2 development on `release/v0.15` (#949, #974, #976, #985, #987),
+all of them in template updates (#987: its Compose setting), plus the release prep: the platform BOM's release line
+`0.15.2-dev` to `0.15.2-rc.1` with the pins of the branch, and the compiled catalog serial floor set to the serial of
+the published, attestation-verified catalog v1. Its entries are the fragments of `docs/changelog.d/` and
 `docs/architecture/c4/changelog.d/` (a candidate keeps them, and the release pull request of 0.15.2 joins them). In
-short: the VM lines come from a table of OS families (Ubuntu, Debian, CachyOS), the portal reads the signed VM
-catalog published on `ghcr.io/mutex-solutions/proxcloud-vm-catalog` read-only (verified against the Sigstore
-public-good trusted root, one accepted signer identity, the serial floor and no downgrade; the modes
-`PROXCLOUD_TEMPLATE_UPDATES_CATALOG` `follow` (default), `pinned` and `off`), and the portal checks the two new
-Ubuntu desktop lines `proxcloud-vm-ubuntu-2404-desktop` and `proxcloud-vm-ubuntu-2604-desktop` beside the server
-lines. One new public egress host: `tuf-repo-cdn.sigstore.dev` (the fetching modes; `ghcr.io` was already contacted).
-`docs/releases/v0.15.2-rc.1.md` lists the upgrade steps and the candidate's limits. Not for a production site.
+short: the VM lines come from a table of OS families (Ubuntu, Debian, CachyOS), the portal reads the signed VM catalog
+published on `ghcr.io/mutex-solutions/proxcloud-vm-catalog` read-only (verified against the Sigstore public-good trusted
+root, one accepted signer identity, the serial floor and no downgrade; the modes `PROXCLOUD_TEMPLATE_UPDATES_CATALOG`
+`follow` (default), `pinned` and `off`), and the portal checks the two new Ubuntu desktop lines
+`proxcloud-vm-ubuntu-2404-desktop` and `proxcloud-vm-ubuntu-2604-desktop` beside the server lines. One new public egress
+host: `tuf-repo-cdn.sigstore.dev` (the fetching modes; `ghcr.io` was already contacted). `docs/releases/v0.15.2-rc.1.md`
+lists the upgrade steps and the candidate's limits. Not for a production site.
 
 ### Added
 
