@@ -90,8 +90,8 @@ steps and the candidate's limits. Not for a production site.
   and a refusal toasts the backend's message and code and closes the dialog so it is reopened from
   the refreshed row), and **Reset serial…**
   (only while the status carries `recovery`) confirms the stored high-water mark, names the older
-  verified digest and a reason for `POST …/catalog/serial/reset`. The success or a refusal refreshes
-  the catalog query.
+  verified digest and a reason for `POST …/catalog/serial/reset`. A decision or an upload refreshes the catalog query on success and on a refusal;
+  the serial reset refreshes it on success.
 - **The preview acknowledgement at Publish** (#1001): the Publish dialog and Publish on all nodes
   offer the acknowledgement checkbox when the current catalog lists the package as `preview`; a
   409 `preview_not_acknowledged` (a stale cached catalog, or the entry flipped to `preview`)
@@ -167,8 +167,10 @@ steps and the candidate's limits. Not for a production site.
 - Nothing to migrate for the air-gapped paths: a site that does not set
   `TEMPLATE_UPDATES_CATALOG_REGISTRY` behaves exactly as before, on `ghcr.io`. An air-gapped site either
   `oras copy`s the `v1-<serial>` and `v1-<serial>-bundle` tags into a mirror and points the env key at it, or
-  uploads each catalog's three files on the Template updates page; the Sigstore TUF CDN is not contacted in
-  either case (the bundle carries the Rekor proof and the signed timestamp, and the trusted root is embedded).
+  uploads each catalog's three files on the Template updates page. Verifying an upload or an uploaded reset
+  target makes no network call (the bundle carries the Rekor proof and the signed timestamp, and the trusted
+  root is embedded); the reader's daily refresh of that root from the Sigstore TUF CDN is still attempted in
+  `follow` and `pinned`, and a failed refresh only keeps the embedded root.
 - The floor rose from `20261215154507` to `20261216020216` (above): on a site pinned to the floor catalog
   `20261215154507`, the pin is now refused `catalog_below_floor` — `follow` falls back to a fresh fetch and
   `pinned` falls back to the built-in list until a newer digest is pinned.

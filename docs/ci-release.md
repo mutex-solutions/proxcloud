@@ -2869,10 +2869,10 @@ only the release record changes. The other 38 plans are the ones below, with `0.
 `0.15.0-rc.2` to `0.15.0` on 2026-12-12 changed just that record, with sandboxes off. This was on CI's images of
 `a781b1f7`, not the published images.
 
-The pairs of the BOM of the candidate `v0.15.3-rc.1`, on `release/v0.15` (the forty-two below and 0.15.2 to it).
+The pairs of the BOM of the candidate `v0.15.3-rc.1`, on `release/v0.15` (the forty-one below and 0.15.2 to it).
 It has the pins of `0.15.2` but for the release line, so from 0.15.2 `Classify` gives one change, the release,
 record only, with no `workload/sandbox` row, no `/tenantCharts.kubernetes` row, no seed part and no machine replaced,
-whether or not a run built sandboxes, phrase `upgrade <name> to 0.15.3-rc.1`. The forty-two older pairs are the
+whether or not a run built sandboxes, phrase `upgrade <name> to 0.15.3-rc.1`. The forty-one older pairs are the
 ones the release `v0.15.2` had, below, with `0.15.3-rc.1` in place of `0.15.2`. `TestUpgradeRollsNoMachine`,
 `TestPreviousBOMsMoveAsTheirPinsDiffer` and `TestPreviousBOMsMoveCertManager` hold each pair to its answer (2026-12-17,
 on the candidate's pull request). No move to 0.15.3-rc.1 had run on a lab when its pull request was opened.
