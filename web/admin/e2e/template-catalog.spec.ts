@@ -124,8 +124,8 @@ test("a gone entry (approved earlier, no longer in the catalog) is reset", async
   await btn.click()
   const posted = await calls(page, "POST", `/admin/template-updates/catalog/entries/proxcloud-vm-ubuntu-2404-minimal/reset`)
   expect(posted).toHaveLength(1)
-  // A reset posts no trust hash and no acknowledgement; a gone entry carries no revision.
-  expect(posted[0].body).toEqual({ serial: "20261212093000", digest: catalogDigest })
+  // A reset posts no trust hash and no acknowledgement, but the stored row's revision.
+  expect(posted[0].body).toEqual({ serial: "20261212093000", digest: catalogDigest, revision: "r-gone-1" })
   await expect(page.locator("[data-sonner-toast]")).toContainText("Decision reset")
 })
 

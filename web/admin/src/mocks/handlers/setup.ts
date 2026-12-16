@@ -241,7 +241,7 @@ const catalogEntries: Doc[] = [
   { package: "proxcloud-vm-ubuntu-2404", displayName: "Ubuntu 24.04", family: "ubuntu", slug: "ubuntu-2404", variant: "server", stability: "stable", minPortal: "0.15.2", deprecated: false, state: "builtin", trustHash: "aa", newest: "ubuntu-2404-os-20261110-aabbccddeeff", images: 2 },
   { package: "proxcloud-vm-cachyos-desktop", displayName: "CachyOS Desktop", family: "cachyos", slug: "cachyos-desktop", variant: "desktop", stability: "preview", minPortal: "0.15.2", deprecated: false, state: "builtin", trustHash: "bb", newest: "cachyos-desktop-os-rolling-ccddeeffaabb", images: 1 },
   { package: "proxcloud-vm-ubuntu-2404-desktop", displayName: "Ubuntu 24.04 Desktop", family: "ubuntu", slug: "ubuntu-2404-desktop", variant: "desktop", stability: "preview", minPortal: "0.15.2", deprecated: false, state: "new", trustHash: "cc", newest: "ubuntu-2404-desktop-os-20261110-ddeeffaabbcc", images: 1 },
-  { package: "proxcloud-vm-ubuntu-2404-minimal", displayName: "Ubuntu 24.04 Minimal", family: "ubuntu", slug: "ubuntu-2404-minimal", variant: "server", stability: "stable", minPortal: "0.15.2", deprecated: false, state: "gone", trustHash: "dd", images: 0, approvedBy: "admin@example.com", approvedAt: "2026-11-20T10:00:00Z" },
+  { package: "proxcloud-vm-ubuntu-2404-minimal", displayName: "Ubuntu 24.04 Minimal", family: "ubuntu", slug: "ubuntu-2404-minimal", variant: "server", stability: "stable", minPortal: "0.15.2", deprecated: false, state: "gone", trustHash: "dd", revision: "r-gone-1", images: 0, approvedBy: "admin@example.com", approvedAt: "2026-11-20T10:00:00Z" },
 ]
 const catalogWithdrawn: Doc[] = [{ package: "proxcloud-vm-ubuntu-2604", digest: "sha256:1234", since: "2026-12-01", reason: "orphan files (known issue)" }]
 // The stored high-water mark the serial reset confirms (the shown catalog may differ from it).
@@ -293,9 +293,9 @@ for (const action of ["approve", "reject", "reset"]) {
       throw new ApiError(409, 409, "The catalog or decision has changed. Reload the catalog and review the entry again.", { code: "catalog_entry_changed" })
     }
     if (action === "reset") {
-      // A gone entry has no current row, but the stored decision is reset.
+      // A gone entry keeps its stored decision row (and its revision) until it is reset.
       if (e.state === "new") throw new ApiError(409, 409, "The catalog or decision has changed. Reload the catalog and review the entry again.", { code: "catalog_no_decision" })
-      if (!e.revision && e.state !== "gone") throw new ApiError(409, 409, "The catalog or decision has changed. Reload the catalog and review the entry again.", { code: "catalog_no_decision" })
+      if (!e.revision || b.revision !== e.revision) throw new ApiError(409, 409, "The catalog or decision has changed. Reload the catalog and review the entry again.", { code: "catalog_no_decision" })
       e.revision = undefined
       delete e.approvedBy
       delete e.approvedAt

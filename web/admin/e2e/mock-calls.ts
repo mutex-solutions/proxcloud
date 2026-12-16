@@ -16,8 +16,11 @@ export async function recordCalls(page: Page, overrides: Record<string, unknown>
     // mock's own handlers read (src/mocks/oneshot.ts, plain data — a closure would not
     // survive page.evaluate; the specifier is runtime-only so tsc does not resolve it).
     const oneShot: { n: number; flip: boolean } | undefined = await import(/* @vite-ignore */ ("/src/mocks/" + "oneshot.ts")).then((m) => m.oneShot).catch(() => undefined)
-    if (oneShot && typeof ov["__oneShot"] === "number") oneShot.n = ov["__oneShot"] as number
-    if (oneShot && typeof ov["__flip"] === "boolean") oneShot.flip = ov["__flip"] as boolean
+    // Every recordCalls replaces the previous one's state, like its override map.
+    if (oneShot) {
+      oneShot.n = typeof ov["__oneShot"] === "number" ? (ov["__oneShot"] as number) : 0
+      oneShot.flip = ov["__flip"] === true
+    }
     delete ov["__oneShot"]
     delete ov["__flip"]
     // The signed-catalog mock keeps mutable state (the decisions, the serial reset); a spec
@@ -39,14 +42,14 @@ export async function recordCalls(page: Page, overrides: Record<string, unknown>
       const bare = k.split("?")[0]
       if (!(bare in patches)) patches[bare] = ov[k]
     }
-    if (Object.keys(patches).length) {
+    {
       const mods: { mockCatalog?: { override?: unknown } }[] = []
       try { mods.push(await import(/* @vite-ignore */ setupPath)) } catch { /* */ }
       for (const url of performance.getEntriesByType("resource").map((e) => e.name)) {
         if (!url.includes("/src/mocks/handlers/setup.ts")) continue
         try { mods.push((await import(/* @vite-ignore */ url)) as never) } catch { /* not a module of this app */ }
       }
-      for (const m of mods) if (m.mockCatalog) Object.assign(m.mockCatalog.override as object, patches)
+      for (const m of mods) if (m.mockCatalog) m.mockCatalog.override = { ...patches }
     }
     const w = window as unknown as { __calls: unknown[] }
     w.__calls = []
