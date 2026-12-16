@@ -1001,7 +1001,8 @@ refused serial reset as one FAILURE `template_catalog.serial_reset` operator eve
 (`resourceMetadata.source` `uploaded` or `registry` by where the target came from): the real actor,
 the fixed refusal code, the candidate's manifest digest once the manifest was read and its serial
 once the document verified — never the uploaded bytes; a refusal of a malformed body records no
-candidate. Only a site whose database cannot be reached writes no event. The same `catalog`/`manifest`/`bundle` fields
+candidate. The request checks before any candidate is read (a malformed HTTP body, the
+confirmation, a stale state, the pin) and a site whose database cannot be reached write no event. The same `catalog`/`manifest`/`bundle` fields
 on `POST …/catalog/serial/reset` supply an uploaded serial-reset target for a site that cannot reach
 the registry. [template-updates.md](template-updates.md#air-gapped-upload-and-the-mirror-v0153).
 

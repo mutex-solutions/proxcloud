@@ -30,7 +30,8 @@
     unavailable) — and a refused upload is one FAILURE `template_catalog.uploaded` operator event, a
     refused serial reset one FAILURE `template_catalog.serial_reset` event (source `uploaded` or
     `registry`), with the real actor, the fixed code, the candidate's manifest digest once read and
-    its serial once verified, never raw bytes. A pinned upload of an older pin never lowers the stored
+    its serial once verified, never raw bytes (request checks before any candidate is read are
+    not audited). A pinned upload of an older pin never lowers the stored
     high-water mark. In `pinned` mode the pin rule still applies (an
     upload must be the pin; moving a pinned site is the serial reset's job); in `off` mode the
     endpoint stays inert (409 `catalog_disabled`).

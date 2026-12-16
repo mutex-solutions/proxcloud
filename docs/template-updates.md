@@ -251,7 +251,8 @@ refused serial reset as one FAILURE `template_catalog.serial_reset` operator eve
 (`resourceMetadata.source` `uploaded` or `registry` by where the target came from): the real actor,
 the fixed refusal code, the candidate's manifest digest once the manifest was read and its serial
 once the document verified — never the uploaded bytes; a refusal of a malformed body records no
-candidate. Only a site whose database cannot be reached writes no event.
+candidate. The request checks before any candidate is read (a malformed HTTP body, the
+confirmation, a stale state, the pin) and a site whose database cannot be reached write no event.
 A pinned upload of an older pin never lowers the stored high-water mark: the mark only moves
 forward, and a later fetch of a serial between the pin and the mark stays a `catalog_downgrade`
 refusal.
