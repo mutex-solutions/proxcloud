@@ -66,17 +66,7 @@ type catalogStore struct {
 	db       *pgdoc.DB
 	policy   catalogPolicy
 	verifier catalogVerifier
-	// reader is the reader that owns this store; a refused upload records
-	// its refusal through the reader's audit callback exactly like the fetch
-	// path's note (design 6.3). The store is copied by value everywhere, so
-	// only a setter survives the copy. Nil records nothing (a store with no
-	// reader, as in the unit tests).
-	reader *CatalogReader
 }
-
-// setAuditReader wires the refusal audit to the reader that owns this store
-// (newCatalogReader does it at construction).
-func (s *catalogStore) setAuditReader(r *CatalogReader) { s.reader = r }
 
 // errCatalogStoreUnavailable: a reader built without a database (only a test or a
 // misconfigured caller does that) refuses instead of dereferencing a nil store.
@@ -178,12 +168,12 @@ func (s catalogStore) upload(ctx context.Context, actor string, q catalogUploadR
 	}
 	raw, err := q.bytes()
 	if err != nil {
-		s.noteUpload(err)
+		s.auditUploadRefusal(ctx, actor, err.Error(), nil)
 		return catalogMark{}, nil, err
 	}
 	doc, times, candidate, err := s.verifyCandidate(ctx, raw)
 	if err != nil {
-		s.noteUpload(err)
+		s.auditUploadRefusal(ctx, actor, err.Error(), nil)
 		return catalogMark{}, nil, err
 	}
 	var mark catalogMark
@@ -218,31 +208,21 @@ func (s catalogStore) upload(ctx context.Context, actor string, q catalogUploadR
 		return s.auditUpload(tc, actor, before, candidate)
 	})
 	if err != nil {
-		// A policy refusal is recorded like the fetch path's (outside any
-		// transaction — a refused upload commits nothing, and an event inside
-		// the rollback would be dropped with it); a driver failure keeps the
-		// fixed 503 and no event.
-		switch err.Error() {
-		case "catalog_revoked_locally", "catalog_below_floor", "catalog_serial_future", "catalog_serial_stale",
-			"catalog_missing_signing_time", "catalog_invalid_signing_time", "catalog_pin_mismatch",
-			"catalog_equivocation", "catalog_downgrade":
-			s.noteUpload(err)
+		if err == errCatalogStoreUnavailable {
+			// A database that cannot be reached cannot be audited either.
+			return catalogMark{}, nil, err
 		}
+		// A refusal of the candidate is audited as one FAILURE operator event
+		// with the real actor, the fixed code and the candidate's serial and
+		// digest (parsed and verified by here); never the uploaded bytes. It
+		// is written outside the rolled-back transaction so it survives, and
+		// the reader's own callback (note) still raises the tamper alarm for
+		// an equivocation or downgrade on the status trail.
+		s.auditUploadRefusal(ctx, actor, err.Error(), &candidate)
 		return catalogMark{}, nil, err
 	}
 	mark = candidate
 	return mark, doc, nil
-}
-
-// noteUpload records one refused upload through the reader's audit callback,
-// exactly the fetch path's note: the refusal code and the tamper alarm
-// (equivocation, downgrade) it names. A candidate serial and digest belong
-// to the bytes, which a refusal must never record; the operator's response
-// is the refusal's own fixed code (catalogUploadError).
-func (s catalogStore) noteUpload(err error) {
-	if s.reader != nil && s.reader.audit != nil {
-		s.reader.audit(CatalogStatus{Refusal: err.Error(), Alert: catalogAlert(err)})
-	}
 }
 
 func (s catalogStore) ensure(ctx context.Context) error {
@@ -319,10 +299,10 @@ var errCatalogChanged = errors.New("catalog_state_changed")
 // newer serial. When the stored bytes match, visit runs under the same lock
 // on the re-verified document and the active mark (the inventory and the
 // decisions read together with it).
-func (s catalogStore) verifyAndCheck(ctx context.Context, raw catalogBytes, store bool, visit catalogVisitor) (*catalogDocument, catalogSigningTimes, error) {
+func (s catalogStore) verifyAndCheck(ctx context.Context, raw catalogBytes, store bool, visit catalogVisitor) (*catalogDocument, catalogSigningTimes, catalogMark, error) {
 	doc, times, candidate, err := s.verifyCandidate(ctx, raw)
 	if err != nil {
-		return nil, catalogSigningTimes{}, err
+		return nil, catalogSigningTimes{}, catalogMark{}, err
 	}
 	err = s.db.WithTx(ctx, func(tc context.Context) error {
 		if err := s.db.LockXact(tc, catalogLock); err != nil {
@@ -363,15 +343,19 @@ func (s catalogStore) verifyAndCheck(ctx context.Context, raw catalogBytes, stor
 		return s.saveCatalog(tc, state, raw, doc)
 	})
 	if err != nil {
-		return nil, catalogSigningTimes{}, err
+		return nil, catalogSigningTimes{}, catalogMark{}, err
 	}
 	doc.Digest = candidate.Digest
-	return doc, times, nil
+	return doc, times, candidate, nil
 }
 
 // verifyCandidate is the offline half of verification (bounds, the signer
 // policy, the serial policy's inputs). Every write path — a refresh, a last-good
 // reload and a serial reset — verifies the same way before taking the lock.
+// The candidate's serial and digest are computed from the verified document
+// and the manifest's sha256, so every caller of verifyAndCheck knows them
+// even when verification later refuses (a serial reset audits a refused
+// target with them).
 func (s catalogStore) verifyCandidate(ctx context.Context, raw catalogBytes) (*catalogDocument, catalogSigningTimes, catalogMark, error) {
 	if _, enabled := s.policy.reference(); !enabled {
 		return nil, catalogSigningTimes{}, catalogMark{}, errors.New("catalog_disabled")
@@ -385,6 +369,7 @@ func (s catalogStore) verifyCandidate(ctx context.Context, raw catalogBytes) (*c
 	if s.db == nil {
 		return nil, catalogSigningTimes{}, catalogMark{}, errCatalogStoreUnavailable
 	}
+	manifestMark := catalogMark{Digest: fmt.Sprintf("sha256:%x", sha256.Sum256(raw.Manifest))}
 	doc, times, err := s.verifier.verifyCatalog(ctx, raw)
 	if err != nil {
 		return nil, catalogSigningTimes{}, catalogMark{}, err
@@ -392,7 +377,7 @@ func (s catalogStore) verifyCandidate(ctx context.Context, raw catalogBytes) (*c
 	if doc == nil {
 		return nil, catalogSigningTimes{}, catalogMark{}, errors.New("catalog_invalid_candidate")
 	}
-	return doc, times, catalogMark{Serial: doc.Serial, Digest: fmt.Sprintf("sha256:%x", sha256.Sum256(raw.Manifest))}, nil
+	return doc, times, catalogMark{Serial: doc.Serial, Digest: manifestMark.Digest}, nil
 }
 
 // A serial reset retires a digest here (design 6.3). The record is the
@@ -414,7 +399,7 @@ type catalogVisitor func(ctx context.Context, doc *catalogDocument, active, high
 
 // accept stores a verified candidate (the reader's refresh path).
 func (s catalogStore) accept(ctx context.Context, raw catalogBytes) (*catalogDocument, error) {
-	doc, _, err := s.verifyAndCheck(ctx, raw, true, nil)
+	doc, _, _, err := s.verifyAndCheck(ctx, raw, true, nil)
 	return doc, err
 }
 
@@ -434,7 +419,7 @@ func (s catalogStore) withLastGood(ctx context.Context, visit catalogVisitor) (*
 		if state.LastGood == nil {
 			return nil, catalogSigningTimes{}, errors.New("catalog_unavailable")
 		}
-		doc, times, err := s.verifyAndCheck(ctx, *state.LastGood, false, visit)
+		doc, times, _, err := s.verifyAndCheck(ctx, *state.LastGood, false, visit)
 		if !errors.Is(err, errCatalogChanged) {
 			if err != nil {
 				return nil, catalogSigningTimes{}, err
@@ -448,7 +433,8 @@ func (s catalogStore) withLastGood(ctx context.Context, visit catalogVisitor) (*
 // acceptWithTimes is accept plus the verified signing times of the accepted
 // candidate, for the panel's signed-time column.
 func (s catalogStore) acceptWithTimes(ctx context.Context, raw catalogBytes) (*catalogDocument, catalogSigningTimes, error) {
-	return s.verifyAndCheck(ctx, raw, true, nil)
+	doc, times, _, err := s.verifyAndCheck(ctx, raw, true, nil)
+	return doc, times, err
 }
 
 func (s catalogStore) lastGood(ctx context.Context) (*catalogDocument, *catalogSigningTimes, error) {

@@ -985,15 +985,21 @@ subject must be that manifest digest) and the bytes are verified offline with th
 trusted root — no TUF refresh, no registry request — with the same identity policy, serial rules and
 acceptance path as a fetched catalog, in one transaction under the catalog lock. `200`
 `{"serial": "20261212100000", "digest": "sha256:…"}`. `GET /api/v1/admin/template-updates/catalog`
-then reports the source as `uploaded` (with `lastUpload`) while that upload is the origin of the
-stored last-good — an accepted registry read clears it — and `registry` when a mirror host is
-configured. A refusal carries the same fixed codes as a fetched candidate in `errors.details.code`
+then reports the source as `uploaded` (with `lastUpload`, naming the actor of the acceptance
+that produced the stored last-good) while that upload is its origin — an accepted registry read
+clears it — and `registry` when a mirror host is configured; an uploaded serial reset re-marks
+the proof on its own actor and a fetched one clears it. A refusal carries the same fixed codes as a fetched candidate in `errors.details.code`
 (`catalog_wrong_identity`, `catalog_downgrade`, `catalog_below_floor`, `catalog_serial_future`,
-`catalog_serial_stale`, `catalog_revoked_locally`, `catalog_equivocation`), `400`
-`catalog_invalid_upload` for a malformed or unbounded body or upload, `409` for a policy or
-verification refusal, `503` `catalog_check_failed` only when the site cannot answer, and
-`409` `catalog_disabled` when the catalog mode is `off`. One refusal is audited with the actor, the
-code and the candidate's serial and digest when known (never the uploaded bytes). The same `catalog`/`manifest`/`bundle` fields
+`catalog_serial_stale`, `catalog_revoked_locally`, `catalog_equivocation`), `400` for a malformed
+or unbounded body/upload field (`catalog_invalid_upload`, `catalog_invalid_size`,
+`catalog_invalid_manifest`), `409` for any policy or verification refusal of the candidate (the
+serial reset's own `catalog_state_changed` and `catalog_invalid_recovery_target` layer on top at
+`409`), `503` `catalog_check_failed` only when the site cannot answer (database, registry or
+verifier unavailable) — one mapping both routes share — and `409` `catalog_disabled` when the
+catalog mode is `off`. A refusal of an upload or of an uploaded reset target is audited as one
+FAILURE `template_catalog.uploaded` operator event with the real actor, the fixed refusal code
+and the candidate's serial and manifest digest when the document parsed (never the uploaded
+bytes); a refusal before anything parses records no candidate. The same `catalog`/`manifest`/`bundle` fields
 on `POST …/catalog/serial/reset` supply an uploaded serial-reset target for a site that cannot reach
 the registry. [template-updates.md](template-updates.md#air-gapped-upload-and-the-mirror-v0153).
 

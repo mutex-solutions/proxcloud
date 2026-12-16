@@ -45,17 +45,20 @@ func TestPGCatalogUploadServiceOffline(t *testing.T) {
 	if err := s.db.C("auditEvent").Find(t.Context(), nil, &events); err != nil {
 		t.Fatal(err)
 	}
-	uploaded := 0
+	// The accepted upload: one SUCCESS event of the action. (The empty-body
+	// refusal above adds one FAILURE event of the same action — finding 1 —
+	// so the success count is what this asserts.)
+	success := 0
 	for _, e := range events {
-		if e.Action == "template_catalog.uploaded" {
-			uploaded++
+		if e.Action == "template_catalog.uploaded" && e.Outcome == audit.OutcomeSuccess {
+			success++
 		}
 		if e.Action == audit.ActionCreate && e.ResourceID == catalogRow && e.Outcome == audit.OutcomeFailure {
-			t.Fatalf("the accepted upload audited a refusal: %+v", e)
+			t.Fatalf("the accepted upload audited a system refusal: %+v", e)
 		}
 	}
-	if uploaded != 1 {
-		t.Fatalf("template_catalog.uploaded events: %d", uploaded)
+	if success != 1 {
+		t.Fatalf("template_catalog.uploaded success events: %d", success)
 	}
 	_ = db
 }

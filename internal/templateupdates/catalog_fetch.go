@@ -19,23 +19,14 @@ const catalogRepository = "mutex-solutions/proxcloud-vm-catalog"
 // catalogRegistryHostRE is a registry host[:port]: DNS labels with hyphens
 // inside, no scheme, path, credentials, wildcard or trailing dot, and
 // lowercase (Go's URL parser keeps the host's case otherwise). The port is
-// 1..65535. The IP literals below are shape-checked by these patterns; their
-// contents are parsed with net/netip (validateRegistryIP).
+// 1..65535. IP literals are not shape-checked by this pattern: they are
+// parsed with net/netip in validateRegistryIP (a dotted-quad IPv4 or a
+// bracketed IPv6 literal, each with an optional port).
 var catalogRegistryHostRE = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]([a-z0-9-]*[a-z0-9])?(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$`)
 
-var (
-	// Air-gapped mirrors are often addressed by IP: a dotted-quad IPv4 or a
-	// bracketed IPv6 literal, each with an optional port. Still no scheme,
-	// path, userinfo, empty host or whitespace — those never reach these
-	// patterns. The character classes only delimit the literal; net/netip
-	// does the value checks (validateRegistryIP).
-	catalogRegistryIPv4RE = regexp.MustCompile(`^([0-9]{1,3}\.){3}[0-9]{1,3}` + catalogRegistryPortRE + `$`)
-	catalogRegistryIPv6RE = regexp.MustCompile(`^\[[^\[\]%:]+\](?:%[A-Za-z0-9._-]+)?` + catalogRegistryPortRE + `$`)
-)
-
-// catalogRegistryPortRE matches ":port", 1..65535, shared by the IP literal
-// patterns above (the v6 pattern appends it; validateRegistryIP checks the
-// port of a bracketed literal with it anchored as a full match).
+// catalogRegistryPortRE matches ":port", 1..65535 (validateRegistryIP checks
+// the port of a bare IPv4 literal and of a bracketed IPv6 literal with it
+// anchored as a full match).
 const catalogRegistryPortRE = `(?::(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?`
 
 // catalogRegistryPortFullRE is the same port check anchored as a full match,

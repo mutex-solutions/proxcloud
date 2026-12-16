@@ -18,13 +18,19 @@
     equivocation, the local revocation list) and the same acceptance path as a fetched catalog, in
     one transaction under the catalog lock: approvals, withdrawals and the display audit behave
     exactly as for a fetch. Audited `template_catalog.uploaded` with the actor and the before/after
-    marks; `GET catalog` reports the source as `uploaded` (`lastUpload` carries the actor and time)
-    while that upload is the origin of the stored last-good — an accepted registry read supersedes
-    it (never mislabelling a cached or last-good read), an uploaded serial reset keeps it. Refusals
-    keep the documented fixed codes (`400` `catalog_invalid_upload` for a malformed body/upload,
-    `409` for a policy or verification refusal, `503` `catalog_check_failed` only when the site
-    cannot answer) and one refusal audit event with the actor, the code and the candidate's serial
-    and digest when known, never raw bytes. A pinned upload of an older pin never lowers the stored
+    marks; `GET catalog` reports the source as `uploaded` (`lastUpload` carries the actor and time
+    of the acceptance that produced the stored last-good) while that upload is its origin — an
+    accepted registry read supersedes it (never mislabelling a cached or last-good read); an
+    uploaded serial reset re-marks the proof on its own actor, a fetched one clears it. Refusals
+    keep the documented fixed codes — one mapping both routes share: `400`
+    `catalog_invalid_upload`/`catalog_invalid_size`/`catalog_invalid_manifest` for a malformed
+    body/upload field, `409` for any policy or verification refusal of the candidate (the reset's
+    own `catalog_state_changed` and `catalog_invalid_recovery_target` layer on top at `409`),
+    `503` `catalog_check_failed` only when the site cannot answer (database, registry or verifier
+    unavailable) — and a refusal of an upload or of an uploaded reset target is audited as one
+    FAILURE `template_catalog.uploaded` operator event with the real actor, the fixed code and the
+    candidate's serial and manifest digest when the document parsed, never raw bytes (a refusal
+    before anything parses records no candidate). A pinned upload of an older pin never lowers the stored
     high-water mark. In `pinned` mode the pin rule still applies (an
     upload must be the pin; moving a pinned site is the serial reset's job); in `off` mode the
     endpoint stays inert (409 `catalog_disabled`).

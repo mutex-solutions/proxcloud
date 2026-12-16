@@ -8,10 +8,12 @@ package templateupdates
 // whose registry or root refresh would be touched fails the test).
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -732,25 +734,22 @@ func TestPGCatalogUploadServiceRefusalCodes(t *testing.T) {
 	// covers): strictly between the floor and the accepted serial.
 	downgrade := uploadExample(t, "20261212095000")
 	for _, tc := range []struct {
-		name        string
-		req         CatalogUploadRequest
-		status      int
-		code        string
-		wantRefusal string
+		name   string
+		req    CatalogUploadRequest
+		status int
+		code   string
 	}{
 		{
-			name:        "not base64",
-			req:         CatalogUploadRequest{DocumentB64: "!!!", ManifestB64: "eA==", BundleB64: "eA=="},
-			status:      http.StatusBadRequest,
-			code:        "catalog_invalid_upload",
-			wantRefusal: "catalog_invalid_upload",
+			name:   "not base64",
+			req:    CatalogUploadRequest{DocumentB64: "!!!", ManifestB64: "eA==", BundleB64: "eA=="},
+			status: http.StatusBadRequest,
+			code:   "catalog_invalid_upload",
 		},
 		{
-			name:        "empty field",
-			req:         CatalogUploadRequest{DocumentB64: b64([]byte("x")), ManifestB64: "", BundleB64: "eA=="},
-			status:      http.StatusBadRequest,
-			code:        "catalog_invalid_upload",
-			wantRefusal: "catalog_invalid_upload",
+			name:   "empty field",
+			req:    CatalogUploadRequest{DocumentB64: b64([]byte("x")), ManifestB64: "", BundleB64: "eA=="},
+			status: http.StatusBadRequest,
+			code:   "catalog_invalid_upload",
 		},
 		{
 			// The wrong artifact type is refused by the binding's shape check
@@ -762,9 +761,8 @@ func TestPGCatalogUploadServiceRefusalCodes(t *testing.T) {
 				q := uploadRequest(bad)
 				return CatalogUploadRequest{DocumentB64: q.DocumentB64, ManifestB64: q.ManifestB64, BundleB64: q.BundleB64}
 			}(),
-			status:      http.StatusBadRequest,
-			code:        "catalog_invalid_manifest",
-			wantRefusal: "catalog_invalid_manifest",
+			status: http.StatusBadRequest,
+			code:   "catalog_invalid_manifest",
 		},
 		{
 			name: "downgrade",
@@ -772,30 +770,25 @@ func TestPGCatalogUploadServiceRefusalCodes(t *testing.T) {
 				q := uploadRequest(downgrade)
 				return CatalogUploadRequest{DocumentB64: q.DocumentB64, ManifestB64: q.ManifestB64, BundleB64: q.BundleB64}
 			}(),
-			status:      http.StatusConflict,
-			code:        "catalog_downgrade",
-			wantRefusal: "catalog_downgrade",
+			status: http.StatusConflict,
+			code:   "catalog_downgrade",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// The reader is built around the same store (as in production):
-			// a refused upload audits through the reader's callback, which is
-			// what a hand-built store's fallback exercises here.
-			var refusals []CatalogStatus
-			// Built like newCatalogReader does: the store's reader fallback
-			// is wired to the reader whose registry and audit the test swaps.
+			// The reader is built around the same store, as in production;
+			// its refresh callback must NOT fire for an upload refusal (the
+			// refusal is the store's own operator event, asserted in the
+			// database in the test below).
 			r := &CatalogReader{store: s, now: time.Now,
 				registry: catalogSourceFunc(func(context.Context, string) (catalogBytes, error) {
 					return catalogBytes{}, errors.New("catalog_unreachable")
 				})}
+			var refusals []CatalogStatus
 			r.audit = func(st CatalogStatus) {
 				if st.Refusal != "" {
 					refusals = append(refusals, st)
 				}
 			}
-			// As newCatalogReader wires it (the setter survives the value
-			// copies; a plain field assignment would not).
-			r.store.setAuditReader(r)
 			svc := &Service{Catalog: r}
 			_, err := svc.UploadCatalog(t.Context(), "operator", tc.req)
 			le, ok := err.(*LifecycleError)
@@ -805,23 +798,22 @@ func TestPGCatalogUploadServiceRefusalCodes(t *testing.T) {
 			if le.Status != tc.status || le.Code != tc.code {
 				t.Fatalf("status %d code %q; want %d %q", le.Status, le.Code, tc.status, tc.code)
 			}
-			if len(refusals) != 1 || refusals[0].Refusal != tc.wantRefusal {
-				t.Fatalf("refusal audit events: %+v", refusals)
+			if len(refusals) != 0 {
+				t.Fatalf("an upload refusal went through the refresh callback: %+v", refusals)
 			}
 		})
 	}
 	_ = db
 }
 
-// The refusal the store audits itself (the DB event of finding 3): one
-// template_catalog.uploaded FAILURE event naming the actor, the refusal code
-// and the candidate's serial and manifest digest — never the uploaded bytes.
+// Finding 1: the refusal of an upload is audited as one operator FAILURE
+// event of the SAME action (template_catalog.uploaded) — the real actor, the
+// fixed refusal code and the candidate's serial and manifest digest when the
+// document parsed — never a system event and never raw bytes.
 func TestPGCatalogUploadRefusalAuditEvent(t *testing.T) {
 	db, s := uploadDB(t)
-	// One store, two upload calls; the reader is wired once, as
-	// newCatalogReader does.
-	owner := &CatalogReader{store: s}
-	s.setAuditReader(owner)
+	// One accepted upload, then a refusal of a candidate (catalog_downgrade:
+	// parsed and verified, so its serial and digest are known).
 	if _, _, err := s.upload(t.Context(), "operator", uploadRequest(uploadExample(t, "20261212100000"))); err != nil {
 		t.Fatal(err)
 	}
@@ -829,18 +821,53 @@ func TestPGCatalogUploadRefusalAuditEvent(t *testing.T) {
 	if _, _, err := s.upload(t.Context(), "operator", uploadRequest(downgrade)); err == nil || err.Error() != "catalog_downgrade" {
 		t.Fatalf("want catalog_downgrade: %v", err)
 	}
+	// A refusal before anything parses (a malformed field): no candidate.
+	if _, _, err := s.upload(t.Context(), "operator", catalogUploadRequest{DocumentB64: "!!!", ManifestB64: "eA==", BundleB64: "eA=="}); err == nil || err.Error() != "catalog_invalid_upload" {
+		t.Fatalf("want catalog_invalid_upload: %v", err)
+	}
 	var events []audit.AuditEvent
 	if err := s.db.C("auditEvent").Find(t.Context(), nil, &events); err != nil {
 		t.Fatal(err)
 	}
 	failures := 0
 	for _, e := range events {
-		if e.Action == "template_catalog.uploaded" && e.Outcome != audit.OutcomeSuccess {
-			failures++
+		if e.Action != "template_catalog.uploaded" || e.Outcome == audit.OutcomeSuccess {
+			continue
+		}
+		failures++
+		if e.Outcome != audit.OutcomeFailure {
+			t.Fatalf("failure outcome: %q", e.Outcome)
+		}
+		if e.Actor == nil || e.Actor.Type != audit.ActorAdmin || e.Actor.ID != "operator" {
+			t.Fatalf("not an operator event with the real actor: %+v", e.Actor)
+		}
+		if e.ResourceType != "TEMPLATE_CATALOG" || e.ResourceID != catalogRow || e.ResourceMetadata == nil || e.ResourceMetadata["source"] != "uploaded" {
+			t.Fatalf("event: %+v", e)
+		}
+		got := map[string]string{}
+		for _, c := range e.Changes {
+			got[c.Field] = fmt.Sprint(c.NewValue)
+		}
+		switch e.ErrorMessage {
+		case "catalog_downgrade":
+			if got["serial"] != "20261212095000" || got["digest"] != catalogDigest(downgrade.Manifest) {
+				t.Fatalf("candidate marks: %+v", e.Changes)
+			}
+		case "catalog_invalid_upload":
+			if got["serial"] != "" || got["digest"] != "" {
+				t.Fatalf("an unparsed refusal carried a candidate: %+v", e.Changes)
+			}
+		default:
+			t.Fatalf("unexpected refusal event: %+v", e)
+		}
+		// Never raw bytes: the serialized event carries no uploaded content.
+		blob, err := json.Marshal(e)
+		if err != nil || bytes.Contains(blob, []byte("org.opencontainers")) {
+			t.Fatalf("event carries raw bytes: %v", err)
 		}
 	}
-	if failures != 0 {
-		t.Fatalf("a refusal recorded %d events with no audit configured", failures)
+	if failures != 2 {
+		t.Fatalf("refusal events: %d, want 2", failures)
 	}
 	// The acceptance's own event (with its before/after marks) is there.
 	uploaded := false
@@ -855,97 +882,120 @@ func TestPGCatalogUploadRefusalAuditEvent(t *testing.T) {
 	_ = db
 }
 
-// Finding 4: the stored upload proof names where the last-good CAME from.
-// Upload A, then the registry accepts B: a cached or last-good read must
-// report the registry-accepted catalog under its own source, never
-// "uploaded". The proof survives only the operator actions (a serial reset).
-func TestPGCatalogUploadOriginSupersededByRegistry(t *testing.T) {
-	_, s := uploadDB(t)
-	ctx := t.Context()
-	if _, _, err := s.upload(ctx, "operator", uploadRequest(uploadExample(t, "20261212100000"))); err != nil {
-		t.Fatal(err)
-	}
-	// A registry read accepts B (the fetch path's acceptance): the stored
-	// upload proof is cleared, so the last-good is no longer uploaded bytes.
-	// (The status is read through the store's own last-good path here: the
-	// singleflight flight of read() must be joined by the reader's worker,
-	// which only Run starts — the store-level assertion is the sequence this
-	// test is about, the label is what the cleared proof drives.)
-	if _, _, err := s.acceptWithTimes(ctx, uploadExample(t, "20261212110000")); err != nil {
-		t.Fatal(err)
-	}
-	state, err := s.read(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if state.LastUpload != nil {
-		t.Fatalf("a registry acceptance kept the upload proof: %+v", state.LastUpload)
-	}
-	if state.Highest.Serial != "20261212110000" || state.LastGood == nil {
-		t.Fatalf("state: %+v", state.Highest)
-	}
-	r := &CatalogReader{store: s, now: time.Now,
-		registry: catalogSourceFunc(func(context.Context, string) (catalogBytes, error) {
-			return catalogBytes{}, errors.New("catalog_unreachable")
+// Finding 4: the stored upload proof names where the last-good CAME from,
+// asserted at the CatalogStatus level (source and lastUpload), with the
+// registry unreachable so the fallback path runs: upload then registry
+// acceptance reports "registry"; registry then an uploaded reset reports
+// "uploaded" with the RESET's actor; upload then a fetched reset reports
+// "last_good" (the proof was cleared, the read just failed).
+func TestPGCatalogOriginAtStatus(t *testing.T) {
+	unreachable := catalogSourceFunc(func(context.Context, string) (catalogBytes, error) {
+		return catalogBytes{}, errors.New("catalog_unreachable")
+	})
+	t.Run("upload then registry acceptance reports registry", func(t *testing.T) {
+		_, s := uploadDB(t)
+		ctx := t.Context()
+		if _, _, err := s.upload(ctx, "operator", uploadRequest(uploadExample(t, "20261212100000"))); err != nil {
+			t.Fatal(err)
+		}
+		served := uploadExample(t, "20261212110000")
+		r := &CatalogReader{store: s, now: time.Now, registry: catalogSourceFunc(func(context.Context, string) (catalogBytes, error) {
+			return served, nil
 		})}
-	doc, _, err := r.store.lastGood(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if doc.Serial != "20261212110000" {
-		t.Fatalf("last-good: %+v", doc)
-	}
+		st, err := r.CatalogStatus(ctx, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Source != "registry" || st.Serial != "20261212110000" || st.LastUpload != nil {
+			t.Fatalf("status: %+v", st)
+		}
+		if state, _ := s.read(ctx); state.LastUpload != nil {
+			t.Fatalf("a registry acceptance kept the upload proof: %+v", state.LastUpload)
+		}
+		// The registry is unreachable now: the last-good of a
+		// registry-accepted catalog reports "last_good", never "uploaded".
+		r.registry = unreachable
+		if st, err = r.CatalogStatus(ctx, true); err != nil || st.Source != "last_good" || st.Serial != "20261212110000" || st.LastUpload != nil {
+			t.Fatalf("last-good status: %+v %v", st, err)
+		}
+	})
+	t.Run("registry then uploaded reset reports uploaded", func(t *testing.T) {
+		_, s := uploadDB(t)
+		ctx := t.Context()
+		bad := uploadExample(t, "20261212093000")
+		if _, _, err := s.acceptWithTimes(ctx, bad); err != nil {
+			t.Fatal(err)
+		}
+		stored, err := s.read(ctx)
+		if err != nil || stored.Highest.Serial != "20261212093000" {
+			t.Fatalf("state: %+v %v", stored.Highest, err)
+		}
+		target := uploadExample(t, uploadFloor)
+		r := &CatalogReader{store: s, now: time.Now, registry: unreachable}
+		svc := &Service{Catalog: r}
+		if _, err := svc.ResetCatalogSerial(ctx, "admin", CatalogResetRequest{
+			Highest:       CatalogRecoveryMark{Serial: stored.Highest.Serial, Digest: stored.Highest.Digest},
+			ConfirmSerial: stored.Highest.Serial,
+			Digest:        catalogDigest(target.Manifest),
+			Reason:        "restore the verified snapshot offline",
+			DocumentB64:   b64(target.Document), ManifestB64: b64(target.Manifest), BundleB64: b64(target.Bundle),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// The fetched origin is gone and the reset named the uploaded target:
+		// the proof is the reset itself, "uploaded" with its actor.
+		st, err := r.CatalogStatus(ctx, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Source != "uploaded" || st.Serial != uploadFloor {
+			t.Fatalf("status: %+v", st)
+		}
+		if st.LastUpload == nil || st.LastUpload.Actor != "admin" {
+			t.Fatalf("upload proof: %+v", st.LastUpload)
+		}
+	})
+	t.Run("upload then fetched reset reports last_good", func(t *testing.T) {
+		_, s := uploadDB(t)
+		ctx := t.Context()
+		if _, _, err := s.upload(ctx, "operator", uploadRequest(uploadExample(t, "20261212100000"))); err != nil {
+			t.Fatal(err)
+		}
+		stored, err := s.read(ctx)
+		if err != nil || stored.LastUpload == nil {
+			t.Fatalf("state: %+v %v", stored.Highest, err)
+		}
+		// The fetched reset (no uploaded bytes): the registry supplies the
+		// floor catalog's exact bytes back.
+		floorRaw := uploadExample(t, uploadFloor)
+		r := &CatalogReader{store: s, now: time.Now, registry: catalogSourceFunc(func(context.Context, string) (catalogBytes, error) {
+			return floorRaw, nil
+		})}
+		svc := &Service{Catalog: r}
+		if _, err := svc.ResetCatalogSerial(ctx, "admin", CatalogResetRequest{
+			Highest:       CatalogRecoveryMark{Serial: stored.Highest.Serial, Digest: stored.Highest.Digest},
+			ConfirmSerial: stored.Highest.Serial,
+			Digest:        catalogDigest(floorRaw.Manifest),
+			Reason:        "restore",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// The reset came from the registry: no proof, and with the registry
+		// unreachable the last-good read reports "last_good".
+		r.registry = unreachable
+		st, err := r.CatalogStatus(ctx, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Source != "last_good" || st.Serial != uploadFloor {
+			t.Fatalf("status: %+v", st)
+		}
+		if st.LastUpload != nil {
+			t.Fatalf("a fetched reset kept the upload proof: %+v", st.LastUpload)
+		}
+	})
 }
 
-// The uploaded serial reset KEEPS the upload proof: the last-good is an
-// uploaded target again and GET catalog reports the source "uploaded".
-func TestPGCatalogUploadOriginKeptByUploadedReset(t *testing.T) {
-	_, s := uploadDB(t)
-	ctx := t.Context()
-	if _, _, err := s.upload(ctx, "operator", uploadRequest(uploadExample(t, "20261212110000"))); err != nil {
-		t.Fatal(err)
-	}
-	r := &CatalogReader{store: s, now: time.Now,
-		registry: catalogSourceFunc(func(context.Context, string) (catalogBytes, error) {
-			t.Fatal("the uploaded reset made a registry request")
-			return catalogBytes{}, nil
-		})}
-	// A serial reset keeps the proof: the last-good is an uploaded target
-	// again and the source is "uploaded" (the reset's own audit is separate).
-	stored, err := s.read(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	target := uploadExample(t, uploadFloor)
-	svc := &Service{Catalog: r}
-	if _, err := svc.ResetCatalogSerial(ctx, "admin", CatalogResetRequest{
-		Highest:       CatalogRecoveryMark{Serial: stored.Highest.Serial, Digest: stored.Highest.Digest},
-		ConfirmSerial: stored.Highest.Serial,
-		Digest:        catalogDigest(target.Manifest),
-		Reason:        "restore the verified snapshot offline",
-		DocumentB64:   b64(target.Document), ManifestB64: b64(target.Manifest), BundleB64: b64(target.Bundle),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	// The reset kept the upload proof (an operator action, like the upload):
-	// the stored state still names the last upload, which is what
-	// CatalogStatus reports as the source "uploaded".
-	state, err := s.read(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if state.Highest.Serial != uploadFloor {
-		t.Fatalf("after the uploaded reset: %+v", state.Highest)
-	}
-	if state.LastUpload == nil || state.LastUpload.Actor != "operator" {
-		t.Fatalf("the reset dropped the upload proof: %+v", state.LastUpload)
-	}
-}
-
-// Finding 7: through store.upload itself, a manifest whose layer names
-// another catalog.json of the same length (the binding the removed tautology
-// of uploadedBytes pretended to make) is refused with its own code, and
-// nothing is stored.
 func TestPGCatalogUploadManifestLayerMismatch(t *testing.T) {
 	_, s := uploadDB(t)
 	ctx := t.Context()
@@ -973,5 +1023,133 @@ func TestPGCatalogUploadManifestLayerMismatch(t *testing.T) {
 	state, err := s.read(ctx)
 	if err != nil || state.LastGood != nil || state.Highest.Serial != uploadFloor {
 		t.Fatalf("a refused upload wrote state: %+v %v", state, err)
+	}
+}
+
+// Finding 2: a refused uploaded serial-reset target is audited like a
+// refused upload — one FAILURE template_catalog.uploaded event with the
+// reset's actor, the fixed refusal code and the candidate's serial and
+// digest — and the accepted reset itself stays silent (its own success event
+// is template_catalog.serial_reset).
+func TestPGCatalogResetRefusalAuditEvent(t *testing.T) {
+	db, s := uploadDB(t)
+	ctx := t.Context()
+	if err := db.C("auditEvent").Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// A stored mark ABOVE the target (a reset retires the stored digest, so
+	// the target must be strictly older).
+	if _, _, err := s.upload(ctx, "operator", uploadRequest(uploadExample(t, "20261212110000"))); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := s.read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	floor := uploadExample(t, uploadFloor)
+	svc := &Service{Catalog: &CatalogReader{store: s, now: time.Now,
+		registry: catalogSourceFunc(func(context.Context, string) (catalogBytes, error) {
+			t.Fatal("the uploaded reset made a registry request")
+			return catalogBytes{}, nil
+		})}}
+	if _, err = svc.ResetCatalogSerial(ctx, "admin", CatalogResetRequest{
+		Highest: CatalogRecoveryMark{Serial: stored.Highest.Serial, Digest: stored.Highest.Digest}, ConfirmSerial: stored.Highest.Serial,
+		Digest: catalogDigest(floor.Manifest), Reason: "restore the verified snapshot", DocumentB64: b64(floor.Document), ManifestB64: b64(floor.Manifest), BundleB64: b64(floor.Bundle),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A target that verifies (the document parses) but is not older: the
+	// reset refuses it catalog_invalid_recovery_target AFTER verification.
+	notOlder := uploadExample(t, "20261212120000")
+	_, err = svc.ResetCatalogSerial(ctx, "admin", CatalogResetRequest{
+		Highest: CatalogRecoveryMark{Serial: uploadFloor, Digest: catalogDigest(floor.Manifest)}, ConfirmSerial: uploadFloor,
+		Digest: catalogDigest(notOlder.Manifest), Reason: "not a reset", DocumentB64: b64(notOlder.Document), ManifestB64: b64(notOlder.Manifest), BundleB64: b64(notOlder.Bundle),
+	})
+	if le, ok := err.(*LifecycleError); !ok || le.Code != "catalog_invalid_recovery_target" {
+		t.Fatalf("want catalog_invalid_recovery_target: %v", err)
+	}
+	var events []audit.AuditEvent
+	if err := s.db.C("auditEvent").Find(ctx, nil, &events); err != nil {
+		t.Fatal(err)
+	}
+	failures := 0
+	for _, e := range events {
+		if e.Action != "template_catalog.uploaded" || e.Outcome == audit.OutcomeSuccess {
+			continue
+		}
+		failures++
+		if e.Actor == nil || e.Actor.ID != "admin" || e.ErrorMessage != "catalog_invalid_recovery_target" ||
+			e.ResourceMetadata == nil || e.ResourceMetadata["code"] != "catalog_invalid_recovery_target" {
+			t.Fatalf("event: %+v", e)
+		}
+		for _, c := range e.Changes {
+			if c.Field == "serial" && fmt.Sprint(c.NewValue) != "20261212120000" {
+				t.Fatalf("candidate serial: %+v", e.Changes)
+			}
+			if c.Field == "digest" && fmt.Sprint(c.NewValue) != catalogDigest(notOlder.Manifest) {
+				t.Fatalf("candidate digest: %+v", e.Changes)
+			}
+		}
+	}
+	if failures != 1 {
+		t.Fatalf("refusal events: %d, want 1", failures)
+	}
+	resets := 0
+	for _, e := range events {
+		if e.Action == "template_catalog.serial_reset" && e.Outcome == audit.OutcomeSuccess {
+			resets++
+		}
+	}
+	if resets != 1 {
+		t.Fatalf("serial_reset events: %d, want 1", resets)
+	}
+}
+
+// Finding 3: ONE mapping from a refusal code to its status serves the upload
+// and the serial-reset routes. Every code the verifier, the policy, the
+// binding and the reset itself can return is answered 400 for a malformed
+// body/upload field, 409 for a policy or verification refusal of the
+// candidate and 503 catalog_check_failed only when the site cannot answer —
+// identically from both routes.
+func TestCatalogRefusalStatusMapping(t *testing.T) {
+	for code, want := range map[string]int{
+		// malformed body/upload field
+		"catalog_invalid_upload":   http.StatusBadRequest,
+		"catalog_invalid_size":     http.StatusBadRequest,
+		"catalog_invalid_manifest": http.StatusBadRequest,
+		// policy or verification refusal of the candidate
+		"catalog_revoked_locally": http.StatusConflict, "catalog_below_floor": http.StatusConflict,
+		"catalog_serial_future": http.StatusConflict, "catalog_serial_stale": http.StatusConflict,
+		"catalog_missing_signing_time": http.StatusConflict, "catalog_invalid_signing_time": http.StatusConflict,
+		"catalog_pin_mismatch": http.StatusConflict, "catalog_equivocation": http.StatusConflict,
+		"catalog_downgrade": http.StatusConflict, "catalog_invalid_bundle": http.StatusConflict,
+		"catalog_signature_invalid": http.StatusConflict, "catalog_wrong_identity": http.StatusConflict,
+		"catalog_document_mismatch": http.StatusConflict, "catalog_invalid_statement": http.StatusConflict,
+		"catalog_subject_mismatch": http.StatusConflict, "catalog_source_mismatch": http.StatusConflict,
+		"catalog_rerun": http.StatusConflict, "catalog_wrong_workflow": http.StatusConflict,
+		"catalog_digest_mismatch": http.StatusConflict, "catalog_invalid_candidate": http.StatusConflict,
+		// the site cannot answer
+		"catalog_verifier_unavailable": http.StatusServiceUnavailable,
+		"catalog_store_unavailable":    http.StatusServiceUnavailable,
+		"catalog_unavailable":          http.StatusServiceUnavailable,
+		"catalog_unreachable":          http.StatusServiceUnavailable,
+		"catalog_check_failed":         http.StatusServiceUnavailable,
+		"some driver detail":           http.StatusServiceUnavailable,
+	} {
+		if got, ok := catalogRefusalError(errors.New(code)).(*LifecycleError); !ok || got.Status != want {
+			t.Errorf("%s: upload route %d, want %d", code, got.Status, want)
+		}
+		if got, ok := resetError(errors.New(code)).(*LifecycleError); !ok || got.Status != want {
+			t.Errorf("%s: reset route %d, want %d", code, got.Status, want)
+		}
+	}
+	// The reset-only codes layer on top of the shared mapping.
+	got, _ := resetError(errCatalogChanged).(*LifecycleError)
+	if got.Status != http.StatusConflict || got.Code != "catalog_state_changed" {
+		t.Errorf("state changed: %+v", got)
+	}
+	got, _ = resetError(errors.New("catalog_invalid_recovery_target")).(*LifecycleError)
+	if got.Status != http.StatusConflict || got.Code != "catalog_invalid_recovery_target" {
+		t.Errorf("recovery target: %+v", got)
 	}
 }
