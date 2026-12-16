@@ -42,6 +42,7 @@ function decisionsFor(e: CatalogEntry): ("approve" | "reject" | "reset")[] {
       return ["approve", "reject"]
     case "approved":
     case "rejected":
+    case "gone": // an entry the catalog no longer lists keeps its stored decision: reset undoes it
       return ["reset"]
     default:
       return []
@@ -236,11 +237,13 @@ function CatalogDecisionDialog({ entry, action, status, onClose }: { entry: Cata
       onClose()
       void qc.invalidateQueries({ queryKey: ["tu-catalog"] })
     },
-    // A stale snapshot or a changed decision (409) is read by refreshing, not
-    // by repeating the same body: reload the catalog so the operator sees why.
+    // A refusal closes the dialog: the row it was opened from is stale now (the
+    // refresh below re-reads the catalog), and reopening it shows and posts one
+    // consistent snapshot. The toast keeps the server's message and code.
     onError: (e) => {
       toast.error(errText(e))
       void qc.invalidateQueries({ queryKey: ["tu-catalog"] })
+      onClose()
     },
   })
   const title = isReset ? "Reset the decision" : action === "approve" ? "Approve catalog entry" : "Reject catalog entry"
@@ -276,12 +279,6 @@ function CatalogDecisionDialog({ entry, action, status, onClose }: { entry: Cata
                 This entry is <b>preview</b>: runtime acceptance of its image is owed. I will smoke-test it before publishing.
               </Label>
             </div>
-          )}
-          {run.error && (
-            <Alert variant="destructive">
-              <AlertTitle>The decision was refused</AlertTitle>
-              <AlertDescription>{errText(run.error)}</AlertDescription>
-            </Alert>
           )}
         </div>
         <DialogFooter>

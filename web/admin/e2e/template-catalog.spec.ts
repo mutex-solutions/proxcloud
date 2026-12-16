@@ -11,6 +11,7 @@ const NEW_PKG = "proxcloud-vm-ubuntu-2404-desktop" // stability preview, state n
 const DECIDE = `/admin/template-updates/catalog/entries/${NEW_PKG}`
 const SERIAL_RESET = "/admin/template-updates/catalog/serial/reset"
 const PUBLISH = "/admin/template-updates/templates/tpl-ubuntu/publish"
+const PUBLISH_ALL = "/admin/template-updates/publish-all"
 const PROVIDERS = [{ id: "svc-proxmox-01", name: "Helium Proxmox", type: "CLOUD", status: "ACTIVE", config: { provider: "proxmox" } }]
 
 // The first catalog read of the page carries ?refresh=1; recordCalls prefers the
@@ -87,18 +88,45 @@ test("a rejected entry is reset (undone) and the decision is offered again", asy
   await expect(entryRow(page)).toContainText("New (not importable yet)")
 })
 
-test("a refused decision keeps the dialog and shows the server's code", async ({ page }) => {
-  await open(page, {
-    [`POST ${DECIDE}/approve`]: { apiError: { status: 409, message: "The catalog or decision has changed. Reload the catalog and review the entry again.", details: { code: "catalog_snapshot_changed" } } },
-  })
+test("a refused decision closes the dialog and the toast keeps the code; the refreshed row is decided again", async ({ page }) => {
+  // A refusal invalidates the catalog query: the dialog it was opened from shows a mixed
+  // snapshot (old trustHash/revision with the refreshed serial), so it closes and the
+  // operator reopens it from the refreshed row. __oneShot arms the mock's own decision
+  // handler to refuse the first approve (catalog_snapshot_changed) and pass the second.
+  await open(page, { __oneShot: 1 })
   await entryRow(page).getByRole("button", { name: "Approve…" }).click()
   const dialog = page.getByRole("dialog")
   await dialog.getByRole("checkbox").check()
-  const btn = dialog.getByRole("button", { name: "Approve catalog entry" })
+  await dialog.getByRole("button", { name: "Approve catalog entry" }).click()
+  // The toast carries the server's message and code…
+  await expect(page.locator("[data-sonner-toast]")).toContainText("catalog_snapshot_changed")
+  // …and the dialog closed instead of offering a stale retry.
+  await expect(dialog).toBeHidden()
+  // The refreshed row decides again, and the retry posts.
+  await entryRow(page).getByRole("button", { name: "Approve…" }).click()
+  const dialog2 = page.getByRole("dialog")
+  await dialog2.getByRole("checkbox").check()
+  await dialog2.getByRole("button", { name: "Approve catalog entry" }).click()
+  await expect(entryRow(page)).toContainText("Approved")
+  expect(await calls(page, "POST", `${DECIDE}/approve`)).toHaveLength(2)
+})
+
+test("a gone entry (approved earlier, no longer in the catalog) is reset", async ({ page }) => {
+  await open(page)
+  const row = page.locator("[data-slot=card]").filter({ hasText: "VM catalog (follow)" }).getByRole("row").filter({ hasText: "proxcloud-vm-ubuntu-2404-minimal" })
+  await expect(row).toContainText("No longer in the catalog")
+  const reset = row.getByRole("button", { name: "Reset decision…" })
+  await expect(reset).toBeVisible()
+  await reset.click()
+  const dialog = page.getByRole("dialog")
+  const btn = dialog.getByRole("button", { name: "Reset the decision" })
   await expect(btn).toBeEnabled()
   await btn.click()
-  await expect(dialog.getByRole("alert")).toContainText("catalog_snapshot_changed")
-  await expect(dialog).toBeVisible()
+  const posted = await calls(page, "POST", `/admin/template-updates/catalog/entries/proxcloud-vm-ubuntu-2404-minimal/reset`)
+  expect(posted).toHaveLength(1)
+  // A reset posts no trust hash and no acknowledgement; a gone entry carries no revision.
+  expect(posted[0].body).toEqual({ serial: "20261212093000", digest: catalogDigest })
+  await expect(page.locator("[data-sonner-toast]")).toContainText("Decision reset")
 })
 
 test("the serial reset confirms the stored mark, names the target and the reason", async ({ page }) => {
@@ -197,4 +225,134 @@ test("an upstream withdrawal is flagged on the template row and publish-all refu
   await dialog.getByRole("button", { name: "Start" }).click()
   await expect(dialog.getByRole("alert")).toContainText("withdrawn upstream since 2026-12-01: orphan files (known issue)")
   await expect(dialog.getByRole("alert")).toContainText("(digest_withdrawn_upstream)")
+})
+test("a preview catalog entry swallows no publish refusal: the withdrawal reads and the retry goes on", async ({ page }) => {
+  // The cached catalog lists the package as preview: a digest_withdrawn_upstream refusal
+  // is still shown (code, reason, since), the preview checkbox stays the way round and the
+  // publish can be retried with the same body.
+  const message = "The publisher withdrew this digest upstream (orphan files); choose another image"
+  await open(page, {
+    [CATALOG]: {
+      mode: "follow", source: "last_good", serial: "20261212093000", digest: catalogDigest, verification: "verified", floor: "20261210000000",
+      entries: [
+        { package: "proxcloud-vm-ubuntu-2404", displayName: "Ubuntu 24.04", family: "ubuntu", slug: "ubuntu-2404", variant: "server", stability: "preview", minPortal: "0.15.2", deprecated: false, state: "builtin", trustHash: "aa", images: 2 },
+      ],
+    },
+    "GET /admin/template-updates/templates": {
+      items: [{
+        id: "tpl-ubuntu", package: "proxcloud-vm-ubuntu-2404", tag: "ubuntu-2404-os-20261110-aabbccddeeff", digest, os: "ubuntu-2404", variant: "os",
+        buildVersion: "20261110", slug: "ubuntu-2404", serviceId: "svc-proxmox-01", node: "pve1", vmid: 9210, state: "ready_to_publish",
+        importedAt: "2026-11-14T10:00:00Z", requestedBy: "admin@example.com", publishedOnLine: 0,
+        smoke: { jobId: "smoke-1", step: "done", result: "PASS" },
+        actions: { smoke: false, publish: true, withdraw: false, lastPublished: false },
+      }], smokes: [], vmUpdatesEnabled: true,
+    },
+    [`POST ${PUBLISH}`]: { apiError: { status: 409, message, details: { code: "digest_withdrawn_upstream", reason: "orphan files", since: "2026-12-01" } } },
+  })
+  await page.getByRole("tab", { name: "Imported templates" }).click()
+  await page.getByRole("row").filter({ hasText: "aabbccddeeff" }).getByRole("button", { name: "Publish", exact: true }).click()
+  const dialog = page.getByRole("dialog")
+  // The cached catalog said preview: the acknowledgement checkbox is there from the start.
+  await dialog.getByRole("checkbox").check()
+  await dialog.getByLabel("Type or paste the exact digest to confirm").fill(digest)
+  await dialog.getByRole("button", { name: "Publish", exact: true }).click()
+  // The refusal reads with its code, the reason and the date — not swallowed.
+  await expect(page.locator("[data-sonner-toast]")).toContainText("(digest_withdrawn_upstream)")
+  await expect(page.locator("[data-sonner-toast]")).toContainText("withdrawn upstream since 2026-12-01: orphan files")
+  // The dialog stays usable for a retry.
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole("button", { name: "Publish", exact: true }).click()
+  const posts = await calls(page, "POST", PUBLISH)
+  expect(posts).toHaveLength(2)
+  expect(posts[1].body).toEqual({ confirmDigest: digest, acknowledgePreview: true })
+})
+
+test("a preview flip after Start halts Publish on all nodes with the acknowledgement, and Try again carries it", async ({ page }) => {
+  // The cached catalog does not list the package as preview (it flipped after the read);
+  // the first advance is refused 409 preview_not_acknowledged. The halted state offers the
+  // checkbox and Try again stays disabled until the operator ticked it.
+  const message = "This entry is preview: runtime acceptance of the image is owed; smoke-test it, then acknowledge to publish"
+  await open(page, {
+    "GET /admin/template-updates?refresh=1": {
+      vm: [{
+        line: "proxcloud-vm-ubuntu-2404/os", package: "proxcloud-vm-ubuntu-2404", os: "Ubuntu 24.04", variant: "os", installed: [], updateAvailable: true,
+        latest: { package: "proxcloud-vm-ubuntu-2404", tag: "ubuntu-2404-os-20261110-aabbccddeeff", digest, createdAt: "2026-11-10T09:00:00Z", diskDigest: digest, diskBytes: 1_200_000_000, manifestSha256: "f".repeat(64), manifest: { build_version: "20261110", source_commit: "3593f6f", disk: { virtual_size_bytes: 5_368_709_120 } } },
+      }],
+      sandbox: [], checkedAt: "2026-12-12T08:00:00Z", providers: [{ id: "svc-proxmox-01", name: "Helium Proxmox" }],
+    },
+    "POST /admin/template-updates/publish-all": { apiError: { status: 409, message, details: { code: "preview_not_acknowledged" } } },
+  })
+  await page.getByRole("row").filter({ hasText: "proxcloud-vm-ubuntu-2404" }).getByRole("button", { name: "Publish on all nodes…" }).click()
+  const dialog = page.getByRole("dialog")
+  await dialog.getByRole("combobox", { name: "Proxmox provider" }).click()
+  await page.getByRole("option", { name: "Helium Proxmox" }).click()
+  await dialog.getByLabel("Type or paste the exact digest to confirm").fill(digest)
+  // The cached catalog said stable: no checkbox before Start.
+  await expect(dialog.getByRole("checkbox")).toHaveCount(0)
+  await dialog.getByRole("button", { name: "Start" }).click()
+  await expect(dialog.getByRole("alert")).toContainText("(preview_not_acknowledged)")
+  // The halted state offers the acknowledgement; Try again stays disabled until it is ticked.
+  const ack = dialog.getByRole("checkbox")
+  await expect(ack).toBeVisible()
+  const tryAgain = dialog.getByRole("button", { name: "Try again" })
+  await expect(tryAgain).toBeDisabled()
+  await ack.check()
+  await expect(tryAgain).toBeEnabled()
+  await tryAgain.click()
+  const posts = await calls(page, "POST", PUBLISH_ALL)
+  expect(posts.length).toBeGreaterThanOrEqual(2)
+  expect(posts[posts.length - 1].body).toMatchObject({ confirmDigest: digest, acknowledgePreview: true })
+  // The first advance carried no acknowledgement the operator never gave.
+  expect(posts[0].body).toEqual({ serviceId: "svc-proxmox-01", package: "proxcloud-vm-ubuntu-2404", digest, confirmDigest: digest })
+})
+
+test("a preview flip the cached catalog missed refreshes the catalog and offers the checkbox at Publish", async ({ page }) => {
+  // The cached catalog says stable; the mock's catalog "flips" to preview after the page
+  // read it (the shared __flip counter), like a stable→preview change after a reload. The
+  // refusal's toast keeps the message, and the 409 refreshes the catalog query: the
+  // refreshed entry is preview and the dialog offers the acknowledgement.
+  const message = "This entry is preview: runtime acceptance of the image is owed; smoke-test it, then acknowledge to publish"
+  await open(page, {
+    "GET /admin/template-updates/templates": {
+      items: [{
+        id: "tpl-ubuntu", package: "proxcloud-vm-ubuntu-2404", tag: "ubuntu-2404-os-20261110-aabbccddeeff", digest, os: "ubuntu-2404", variant: "os",
+        buildVersion: "20261110", slug: "ubuntu-2404", serviceId: "svc-proxmox-01", node: "pve1", vmid: 9210, state: "ready_to_publish",
+        importedAt: "2026-11-14T10:00:00Z", requestedBy: "admin@example.com", publishedOnLine: 0,
+        smoke: { jobId: "smoke-1", step: "done", result: "PASS" },
+        actions: { smoke: false, publish: true, withdraw: false, lastPublished: false },
+      }], smokes: [], vmUpdatesEnabled: true,
+    },
+    [`POST ${PUBLISH}`]: { apiError: { status: 409, message, details: { code: "preview_not_acknowledged" } } },
+  })
+  // The page has read the (stable) catalog; arming the flip makes the next read of the
+  // mock's own handler say preview. Armed through the shared counter module directly —
+  // a second recordCalls would replace the override map above (and restart the recording).
+  await page.evaluate(async () => {
+    const m = (await import(/* @vite-ignore */ ("/src/mocks/" + "oneshot.ts"))) as unknown as { oneShot: { flip: boolean } }
+    m.oneShot.flip = true
+  })
+  await page.getByRole("tab", { name: "Imported templates" }).click()
+  await page.getByRole("row").filter({ hasText: "aabbccddeeff" }).getByRole("button", { name: "Publish", exact: true }).click()
+  const dialog = page.getByRole("dialog")
+  // The cached catalog said stable: no checkbox before the publish.
+  await expect(dialog.getByRole("checkbox")).toHaveCount(0)
+  await dialog.getByLabel("Type or paste the exact digest to confirm").fill(digest)
+  await dialog.getByRole("button", { name: "Publish", exact: true }).click()
+  // The refusal reads (code + message) — not swallowed while the cached catalog said stable.
+  await expect(page.locator("[data-sonner-toast]")).toContainText("(preview_not_acknowledged)")
+  await expect(page.locator("[data-sonner-toast]")).toContainText("runtime acceptance of the image is owed")
+  // The 409 refreshed the catalog query (the mock now says preview) and the dialog
+  // offers the acknowledgement from the refreshed state.
+  await expect(dialog.getByText("This entry is preview in the current catalog")).toBeVisible()
+  // The refusal re-read the catalog, and that read answered preview (the page's cached
+  // one said stable).
+  await expect.poll(async () => {
+    const reads = (await calls(page, "GET", /catalog/)).filter((c) => c.response)
+    return reads.at(-1)?.response?.entries?.some((e: { package: string; stability: string }) => e.package === "proxcloud-vm-ubuntu-2404" && e.stability === "preview") ?? false
+  }).toBe(true)
+  await dialog.getByRole("checkbox").check()
+  await dialog.getByRole("button", { name: "Publish", exact: true }).click()
+  const posts = await calls(page, "POST", PUBLISH)
+  expect(posts).toHaveLength(2)
+  expect(posts[1].body).toEqual({ confirmDigest: digest, acknowledgePreview: true })
 })

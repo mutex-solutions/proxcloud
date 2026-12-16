@@ -5,13 +5,21 @@
 // that ApiError. Install it after the first page load (main.tsx installs the mock then); earlier calls are not recorded.
 import type { Page } from "@playwright/test"
 
-export type MockCall = { method: string; path: string; body?: any }
+export type MockCall = { method: string; path: string; body?: any; response?: any }
 
 export async function recordCalls(page: Page, overrides: Record<string, unknown> = {}) {
   await page.evaluate(async (ov) => {
     const apiPath = "/src/lib/api.ts", routerPath = "/src/mocks/router.ts", setupPath = "/src/mocks/handlers/setup.ts"
     const { ApiError, setMockHandler } = await import(/* @vite-ignore */ apiPath)
     const { dispatch } = await import(/* @vite-ignore */ routerPath)
+    // One-shot refusals and catalog flips: __oneShot / __flip set the shared counters the
+    // mock's own handlers read (src/mocks/oneshot.ts, plain data — a closure would not
+    // survive page.evaluate; the specifier is runtime-only so tsc does not resolve it).
+    const oneShot: { n: number; flip: boolean } | undefined = await import(/* @vite-ignore */ ("/src/mocks/" + "oneshot.ts")).then((m) => m.oneShot).catch(() => undefined)
+    if (oneShot && typeof ov["__oneShot"] === "number") oneShot.n = ov["__oneShot"] as number
+    if (oneShot && typeof ov["__flip"] === "boolean") oneShot.flip = ov["__flip"] as boolean
+    delete ov["__oneShot"]
+    delete ov["__flip"]
     // The signed-catalog mock keeps mutable state (the decisions, the serial reset); a spec
     // that overrides GET catalog needs its own data on the refetch after a decision too, so
     // the override object is handed to the mock's own handler, which serves it verbatim.
@@ -44,11 +52,19 @@ export async function recordCalls(page: Page, overrides: Record<string, unknown>
     w.__calls = []
     setMockHandler((path: string, opts: { method?: string; body?: unknown }) => {
       const method = (opts.method ?? (opts.body !== undefined ? "POST" : "GET")).toUpperCase()
-      w.__calls.push({ method, path, body: opts.body })
+      const rec: MockCall = { method, path, body: opts.body }
+      w.__calls.push(rec)
       const key = `${method} ${path}` in ov ? `${method} ${path}` : `${method} ${path.split("?")[0]}`
-      if (!(key in ov)) return dispatch(path, opts)
+      if (!(key in ov)) {
+        // Keep the answered envelope: a spec can assert on what a GET returned.
+        const p = dispatch(path, opts)
+        p.then((env: any) => { rec.response = env?.data }).catch(() => undefined)
+        return p
+      }
       const fail = (ov[key] as { apiError?: { status: number; message: string; details?: Record<string, unknown> } } | null)?.apiError
-      return fail ? Promise.reject(new ApiError(fail.status, fail.status, fail.message, fail.details)) : Promise.resolve({ data: ov[key] })
+      if (fail) return Promise.reject(new ApiError(fail.status, fail.status, fail.message, fail.details))
+      rec.response = ov[key]
+      return Promise.resolve({ data: ov[key] })
     })
   }, overrides)
 }

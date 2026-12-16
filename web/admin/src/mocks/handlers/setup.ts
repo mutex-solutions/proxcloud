@@ -6,6 +6,7 @@ import { ApiError } from "@/lib/api"
 import { on } from "../router"
 import { db } from "../db"
 import { mockPlatform, publishAllState } from "./platform"
+import { oneShot } from "../oneshot"
 import {
   detectedStorages, importedTemplates, proposedProfiles, seedFlavors, seedPricePlan, seedQuota, setupChecks, templateDiscovery, templatePlacement,
 } from "../fixtures/setup"
@@ -240,6 +241,7 @@ const catalogEntries: Doc[] = [
   { package: "proxcloud-vm-ubuntu-2404", displayName: "Ubuntu 24.04", family: "ubuntu", slug: "ubuntu-2404", variant: "server", stability: "stable", minPortal: "0.15.2", deprecated: false, state: "builtin", trustHash: "aa", newest: "ubuntu-2404-os-20261110-aabbccddeeff", images: 2 },
   { package: "proxcloud-vm-cachyos-desktop", displayName: "CachyOS Desktop", family: "cachyos", slug: "cachyos-desktop", variant: "desktop", stability: "preview", minPortal: "0.15.2", deprecated: false, state: "builtin", trustHash: "bb", newest: "cachyos-desktop-os-rolling-ccddeeffaabb", images: 1 },
   { package: "proxcloud-vm-ubuntu-2404-desktop", displayName: "Ubuntu 24.04 Desktop", family: "ubuntu", slug: "ubuntu-2404-desktop", variant: "desktop", stability: "preview", minPortal: "0.15.2", deprecated: false, state: "new", trustHash: "cc", newest: "ubuntu-2404-desktop-os-20261110-ddeeffaabbcc", images: 1 },
+  { package: "proxcloud-vm-ubuntu-2404-minimal", displayName: "Ubuntu 24.04 Minimal", family: "ubuntu", slug: "ubuntu-2404-minimal", variant: "server", stability: "stable", minPortal: "0.15.2", deprecated: false, state: "gone", trustHash: "dd", images: 0, approvedBy: "admin@example.com", approvedAt: "2026-11-20T10:00:00Z" },
 ]
 const catalogWithdrawn: Doc[] = [{ package: "proxcloud-vm-ubuntu-2604", digest: "sha256:1234", since: "2026-12-01", reason: "orphan files (known issue)" }]
 // The stored high-water mark the serial reset confirms (the shown catalog may differ from it).
@@ -247,13 +249,16 @@ const catalogRecovery: Doc = { serial: "20261212093000", digest: "sha256:9999999
 // The one immutable digest the mock accepts as reset target (the "verified" catalog).
 const catalogTargetDigest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
 function catalogStatus() {
+  // oneShot.flip: the catalog "flipped" after the page read it — this read says preview
+  // where the cached one said stable (docs §2a: the preview gate reads the current catalog).
+  const u = catalogEntries.find((e) => e.package === "proxcloud-vm-ubuntu-2404")
   return {
     mode: "follow", source: "last_good", serial: catalogSnapshot.serial, signedAt: "2026-12-12T09:32:10Z", generatedAt: "2026-12-12T09:30:00Z",
     ageSeconds: 86400, sourceCommit: "0123456789abcdef0123456789abcdef01234567", runRef: "https://github.com/mutex-solutions/proxcloud/actions/runs/123456",
     digest: catalogSnapshot.digest, verification: "verified",
     verificationNote: "Signed by vm-catalog.yml on main", floor: "20261210000000", catalogAgeDays: 1,
     recovery: catalogRecovery,
-    entries: catalogEntries.map((e) => ({ ...e, revision: e.revision ?? undefined })),
+    entries: catalogEntries.map((e) => ({ ...e, stability: oneShot.flip && e === u ? "preview" : e.stability, revision: e.revision ?? undefined })),
     withdrawn: catalogWithdrawn,
   }
 }
@@ -266,6 +271,11 @@ const mocked = <T>(key: string, make: () => T): T => (key in mockCatalog.overrid
 on("GET /admin/template-updates/catalog", () => ({ data: mocked("GET /admin/template-updates/catalog", catalogStatus) }))
 for (const action of ["approve", "reject", "reset"]) {
   on(`POST /admin/template-updates/catalog/entries/:pkg/${action}`, ({ params, opts }) => {
+    // One-shot refusals: a spec sets the shared counter (mocks/oneshot) through recordCalls.
+    if (oneShot.n > 0) {
+      oneShot.n--
+      throw new ApiError(409, 409, "The catalog or decision has changed. Reload the catalog and review the entry again.", { code: "catalog_snapshot_changed" })
+    }
     const e = catalogEntries.find((x) => x.package === params.pkg)
     if (!e) throw new ApiError(409, 409, "The catalog or decision has changed. Reload the catalog and review the entry again.", { code: "catalog_entry_missing" })
     const b = (opts.body ?? {}) as Doc
@@ -283,7 +293,9 @@ for (const action of ["approve", "reject", "reset"]) {
       throw new ApiError(409, 409, "The catalog or decision has changed. Reload the catalog and review the entry again.", { code: "catalog_entry_changed" })
     }
     if (action === "reset") {
-      if (e.state === "new" || !e.revision) throw new ApiError(409, 409, "The catalog or decision has changed. Reload the catalog and review the entry again.", { code: "catalog_no_decision" })
+      // A gone entry has no current row, but the stored decision is reset.
+      if (e.state === "new") throw new ApiError(409, 409, "The catalog or decision has changed. Reload the catalog and review the entry again.", { code: "catalog_no_decision" })
+      if (!e.revision && e.state !== "gone") throw new ApiError(409, 409, "The catalog or decision has changed. Reload the catalog and review the entry again.", { code: "catalog_no_decision" })
       e.revision = undefined
       delete e.approvedBy
       delete e.approvedAt
