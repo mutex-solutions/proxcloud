@@ -53,3 +53,28 @@ func (h *Handler) templateUpdatesCatalogSerialReset(w http.ResponseWriter, r *ht
 	audit.NoEvent(r.Context()) // the serial_reset event already committed with the reset
 	httpx.OK(w, result)
 }
+
+// templateUpdatesCatalogUpload is the air-gapped upload (design 6.5, v0.15.3):
+// the catalog.json, manifest.json and bundle.json bytes, base64, in one JSON
+// body bounded to the three byte limits after decoding (plus the base64
+// overhead). Verification is offline; the service commits its own operator
+// audit event with the acceptance, so the generic row is suppressed.
+func (h *Handler) templateUpdatesCatalogUpload(w http.ResponseWriter, r *http.Request) {
+	if !h.require(w, r, templateUpdatesManagePerm) || !h.templateUpdatesReady(w) {
+		return
+	}
+	// Room for the three bounded fields (256 KiB catalog, 64 KiB manifest,
+	// 64 KiB bundle) as base64, plus the JSON envelope.
+	const maxBody = 2 * ((256<<10 + 128<<10) * 4 / 3)
+	var req templateupdates.CatalogUploadRequest
+	if !decodeStrictLimited(w, r, &req, maxBody) {
+		return
+	}
+	result, err := h.templateUpdates.UploadCatalog(r.Context(), h.actor(r), req)
+	if err != nil {
+		templateUpdatesErr(w, err)
+		return
+	}
+	audit.NoEvent(r.Context()) // the uploaded event already committed with the acceptance
+	httpx.OK(w, result)
+}

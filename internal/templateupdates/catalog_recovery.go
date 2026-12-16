@@ -61,7 +61,9 @@ func (q catalogRecovery) validate(p catalogPolicy, actor string) error {
 
 // The admin adapter authorizes the caller before fetching. This operation
 // never resolves the mutable pointer and never joins an ordinary refresh: it
-// fetches exactly the immutable digest the operator named.
+// fetches exactly the immutable digest the operator named. An air-gapped site
+// that cannot reach the registry supplies the target's bytes instead
+// (recoverUploaded): the same full policy except the downgrade rule.
 func (r *CatalogReader) recoverSerial(ctx context.Context, actor string, q catalogRecovery) (*catalogRecoveryEvent, error) {
 	if err := q.validate(r.store.policy, actor); err != nil {
 		return nil, err
@@ -153,11 +155,21 @@ type CatalogResetRequest struct {
 	ConfirmSerial string              `json:"confirmSerial"`
 	Digest        string              `json:"digest"`
 	Reason        string              `json:"reason"`
+	// DocumentB64, ManifestB64 and BundleB64 (base64, standard alphabet)
+	// supply the target catalog.json, its exact signed manifest.json bytes and
+	// its sigstore bundle for an air-gapped site that cannot reach the
+	// registry (design 6.3, v0.15.3). When present, the reset verifies exactly
+	// these bytes — never a fetch — and Digest must be the digest of the
+	// uploaded manifest; when absent, the reset behaves as before.
+	DocumentB64 string `json:"catalog,omitempty"`
+	ManifestB64 string `json:"manifest,omitempty"`
+	BundleB64   string `json:"bundle,omitempty"`
 }
 
 // ResetCatalogSerial fetches only the explicitly selected immutable digest.
 // A stale dialog is refused before the fetch and again at commit under the
 // transaction lock, so an intervening refresh cannot retire the wrong digest.
+// With an uploaded target (catalog/manifest/bundle) nothing is fetched.
 func (s *Service) ResetCatalogSerial(ctx context.Context, actor string, req CatalogResetRequest) (CatalogRecoveryMark, error) {
 	var empty CatalogRecoveryMark
 	r := s.Catalog
@@ -184,8 +196,22 @@ func (s *Service) ResetCatalogSerial(ctx context.Context, actor string, req Cata
 	if state.LastGood == nil || state.Highest != q.Highest {
 		return empty, resetError(errCatalogChanged)
 	}
-	event, err := r.recoverSerial(ctx, actor, q)
-	if err != nil {
+	var event *catalogRecoveryEvent
+	if req.DocumentB64 != "" || req.ManifestB64 != "" || req.BundleB64 != "" {
+		if req.DocumentB64 == "" || req.ManifestB64 == "" || req.BundleB64 == "" {
+			return empty, lcErr(http.StatusBadRequest, "catalog_invalid_upload", "An uploaded target needs the catalog.json, the manifest.json and the bundle.")
+		}
+		raw, err := catalogUploadRequest{DocumentB64: req.DocumentB64, ManifestB64: req.ManifestB64, BundleB64: req.BundleB64}.bytes()
+		if err != nil {
+			return empty, lcErr(http.StatusBadRequest, "catalog_invalid_upload", "The uploaded target is not bounded catalog.json, manifest.json and bundle bytes.")
+		}
+		if catalogDigest(raw.Manifest) != q.TargetDigest {
+			return empty, lcErr(http.StatusBadRequest, "catalog_digest_mismatch", "The uploaded target does not hash to the named digest.")
+		}
+		if event, err = r.store.resetSerial(ctx, actor, q, raw); err != nil {
+			return empty, resetError(err)
+		}
+	} else if event, err = r.recoverSerial(ctx, actor, q); err != nil {
 		return empty, resetError(err)
 	}
 	s.mu.Lock()
@@ -205,10 +231,13 @@ func resetError(err error) error {
 	}
 	code := err.Error()
 	switch code {
+	case "catalog_invalid_upload":
+		return lcErr(http.StatusBadRequest, code, "The uploaded target is not bounded catalog.json, manifest.json and bundle bytes.")
 	case "fixture verification failed": // never true in production; the test verifier's refusal
 		return lcErr(http.StatusConflict, "catalog_check_failed", "The selected catalog did not pass verification.")
 	case "catalog_revoked_locally", "catalog_below_floor", "catalog_serial_future", "catalog_serial_stale", "catalog_missing_signing_time",
-		"catalog_invalid_signing_time", "catalog_pin_mismatch", "catalog_equivocation", "catalog_digest_mismatch":
+		"catalog_invalid_signing_time", "catalog_pin_mismatch", "catalog_equivocation", "catalog_digest_mismatch", "catalog_wrong_identity",
+		"catalog_invalid_manifest", "catalog_document_mismatch":
 		return lcErr(http.StatusConflict, code, "The selected catalog did not pass verification or the site's catalog policy.")
 	}
 	// A fetch failure, a verification failure or anything unexpected: the

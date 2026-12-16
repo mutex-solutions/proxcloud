@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
@@ -30,9 +32,25 @@ type catalogBytes struct {
 	Bundle   []byte `json:"bundle"`
 }
 
+// CatalogUploadMark is the stored proof of the last accepted upload.
+type CatalogUploadMark struct {
+	Actor string `json:"actor"`
+	At    string `json:"at"`
+}
+
+// catalogUploadMarkDoc is the stored form (the time is RFC 3339 UTC).
+type catalogUploadMarkDoc struct {
+	Actor string `json:"actor"`
+	At    string `json:"at"`
+}
+
 type catalogState struct {
 	Highest  catalogMark   `json:"highest"`
 	LastGood *catalogBytes `json:"lastGood,omitempty"`
+	// LastUpload names the actor and time of the most recent accepted upload
+	// (air-gapped sites, design 6.5); GET catalog reports it as the source
+	// "uploaded" until a newer automatic read supersedes it.
+	LastUpload *catalogUploadMarkDoc `json:"lastUpload,omitempty"`
 }
 
 // The offline verifier authenticates the manifest with the catalog workflow
@@ -51,6 +69,132 @@ type catalogStore struct {
 // errCatalogStoreUnavailable: a reader built without a database (only a test or a
 // misconfigured caller does that) refuses instead of dereferencing a nil store.
 var errCatalogStoreUnavailable = errors.New("catalog_store_unavailable")
+
+// errCatalogUpload: the upload body's fields failed the basic shape (an empty
+// or over-bounded base64 field). The admin adapter answers this 400; anything
+// the verification or the serial policy refuses keeps its own code
+// (catalogDecisionError).
+var errCatalogUpload = errors.New("catalog_invalid_upload")
+
+// catalogUploadRequest is POST /admin/template-updates/catalog/upload (design
+// 6.5, v0.15.3): the exact three artifact files — catalog.json, the signed
+// manifest.json bytes (what `oras manifest fetch` of the same digest prints)
+// and the sigstore bundle.json bytes — each base64 (standard alphabet,
+// padding). Nothing is derived from the other fields; uploadedBytes binds
+// them together exactly like the fetch path does.
+type catalogUploadRequest struct {
+	DocumentB64 string `json:"catalog"`
+	ManifestB64 string `json:"manifest"`
+	BundleB64   string `json:"bundle"`
+}
+
+func (q catalogUploadRequest) bytes() (catalogBytes, error) {
+	decode := func(s string, limit int64) ([]byte, error) {
+		b, err := base64.StdEncoding.DecodeString(s)
+		if err != nil {
+			return nil, errCatalogUpload
+		}
+		if len(b) == 0 || int64(len(b)) > limit {
+			return nil, errCatalogUpload
+		}
+		return b, nil
+	}
+	document, err := decode(q.DocumentB64, maxCatalogBytes)
+	if err != nil {
+		return catalogBytes{}, err
+	}
+	manifest, err := decode(q.ManifestB64, catalogManifestLimit)
+	if err != nil {
+		return catalogBytes{}, err
+	}
+	bundle, err := decode(q.BundleB64, catalogBundleLimit)
+	if err != nil {
+		return catalogBytes{}, err
+	}
+	return uploadedBytes(manifest, document, bundle)
+}
+
+// uploadedBytes binds the three uploaded files exactly as the registry fetch
+// path binds its responses, with the fetch path's own checks: the manifest is
+// bounded like any manifest read and IS the attested artifact (its sha256 is
+// the accepted digest — the signature's attested digest comes next, from the
+// bundle's statement subject, which must equal the hash of these exact
+// manifest bytes), its single catalog.json layer names the uploaded catalog
+// bytes by digest and size, and the bounds match the fetch path's. The
+// document itself is not parsed here; the verifier and the fetch path do that
+// after the signature check.
+func uploadedBytes(manifest, document, bundle []byte) (catalogBytes, error) {
+	if len(manifest) == 0 || int64(len(manifest)) > catalogManifestLimit {
+		return catalogBytes{}, errCatalogUpload
+	}
+	if err := checkCatalogManifest(manifest, catalogDigest(manifest)); err != nil {
+		return catalogBytes{}, errCatalogUpload
+	}
+	if err := checkCatalogLayer(manifest, document, catalogArtifactType, "catalog.json", catalogLayerType, maxCatalogBytes); err != nil {
+		return catalogBytes{}, errCatalogUpload
+	}
+	return catalogBytes{Manifest: manifest, Document: document, Bundle: bundle}, nil
+}
+
+// upload accepts an uploaded candidate through the exact fetch path
+// (verifyCandidate, then the same lock → revocation → nextMark → save →
+// audit sequence in ONE transaction under catalogLock), so approvals,
+// withdrawals, the display audit and the refusal audit behave exactly as for
+// a fetched catalog. The whole policy applies, including the pin rule: in
+// "pinned" mode an upload must be the configured pin (a pinned site
+// deliberately follows one digest; moving is the serial reset's job), and in
+// "off" mode there is no reader at all, so the endpoint stays inert
+// (catalog_disabled before anything is read or written).
+//
+// A reader on the release-placeholder floor has no verifier and refuses with
+// catalog_verifier_unavailable.
+func (s catalogStore) upload(ctx context.Context, actor string, q catalogUploadRequest) (catalogMark, *catalogDocument, error) {
+	if s.db == nil || s.verifier == nil {
+		return catalogMark{}, nil, errCatalogStoreUnavailable
+	}
+	if _, enabled := s.policy.reference(); !enabled {
+		return catalogMark{}, nil, errors.New("catalog_disabled")
+	}
+	raw, err := q.bytes()
+	if err != nil {
+		return catalogMark{}, nil, err
+	}
+	doc, times, candidate, err := s.verifyCandidate(ctx, raw)
+	if err != nil {
+		return catalogMark{}, nil, err
+	}
+	var mark catalogMark
+	err = s.db.WithTx(ctx, func(tc context.Context) error {
+		if err := s.db.LockXact(tc, catalogLock); err != nil {
+			return err
+		}
+		state, err := s.read(tc)
+		if err != nil {
+			return err
+		}
+		if err := s.checkNotRevoked(tc, candidate.Digest); err != nil {
+			return err
+		}
+		if _, err := s.policy.nextMark(state.Highest, candidate, times); err != nil {
+			return err
+		}
+		before := state.Highest
+		state.Highest, state.LastGood = candidate, &raw
+		state.LastUpload = &catalogUploadMarkDoc{Actor: actor, At: time.Now().UTC().Format(time.RFC3339)}
+		// The acceptance writes exactly what a fetch writes: the display
+		// baselines and their audit events, then the state row, in this
+		// transaction under catalogLock.
+		if err := s.saveCatalog(tc, state, raw, doc); err != nil {
+			return err
+		}
+		return s.auditUpload(tc, actor, before, candidate)
+	})
+	if err != nil {
+		return catalogMark{}, nil, err
+	}
+	mark = candidate
+	return mark, doc, nil
+}
 
 func (s catalogStore) ensure(ctx context.Context) error {
 	if s.db == nil {

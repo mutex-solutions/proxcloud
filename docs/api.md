@@ -973,6 +973,25 @@ name is the name of its server in the project, and `node_groups[].progress.machi
 machines that need attention. [managed-k8s.md](managed-k8s.md#a-worker-that-does-not-join) has the
 limits.
 
+Uploading a catalog on an air-gapped site: `POST /api/v1/admin/template-updates/catalog/upload`
+(`admin:service:manage`, audited `template_catalog.uploaded` with the actor and the before/after marks)
+with `{"catalog": "<base64 catalog.json>", "manifest": "<base64 manifest.json>", "bundle": "<base64 bundle.json>"}`
+— the artifact's three exact files, `manifest.json` being what `oras manifest fetch …@<digest>` prints —
+each field bounded after decoding (256 KiB, 64 KiB, 64 KiB). The three files are bound together before
+verification exactly as the registry fetch path binds its responses (the manifest's sha256 is the
+accepted digest, its `catalog.json` layer must name the uploaded document, the bundle's statement
+subject must be that manifest digest) and the bytes are verified offline with the embedded Sigstore
+trusted root — no TUF refresh, no registry request — with the same identity policy, serial rules and
+acceptance path as a fetched catalog, in one transaction under the catalog lock. `200`
+`{"serial": "20261212100000", "digest": "sha256:…"}`. `GET /api/v1/admin/template-updates/catalog`
+then reports the source as `uploaded` (with `lastUpload`) and `registry` when a mirror host is
+configured. A refusal carries the same fixed codes as a fetched candidate in `errors.details.code`
+(`catalog_wrong_identity`, `catalog_downgrade`, `catalog_below_floor`, `catalog_serial_future`,
+`catalog_serial_stale`, `catalog_revoked_locally`, `catalog_equivocation`, `catalog_invalid_upload`),
+`409` `catalog_disabled` when the catalog mode is `off`. The same `catalog`/`manifest`/`bundle` fields
+on `POST …/catalog/serial/reset` supply an uploaded serial-reset target for a site that cannot reach
+the registry. [template-updates.md](template-updates.md#air-gapped-upload-and-the-mirror-v0153).
+
 Deleting a withdrawn template: `DELETE /api/v1/admin/template-updates/templates/{importId}` (`admin:service:manage`,
 no body) destroys the template VM of that import with the disks its config names and frees the import receipt. It
 answers `{"action":"delete","changed":[<vmid>],"complete":true}`, or `"unchanged": true` when the template was already

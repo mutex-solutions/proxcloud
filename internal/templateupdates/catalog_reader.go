@@ -40,7 +40,10 @@ type catalogSelection struct {
 type CatalogReader struct {
 	store    catalogStore
 	registry catalogSource
-	now      func() time.Time
+	// mirror is the validated PROXCLOUD_TEMPLATE_UPDATES_CATALOG_REGISTRY
+	// ("" = the default ghcr.io); shown on the status as the fetch source.
+	mirror string
+	now    func() time.Time
 	// audit receives one event per refusal (design 6.3): downgrade,
 	// equivocation, below-floor, re-run and every other refusal of a
 	// candidate. Nil disables the audit trail.
@@ -178,9 +181,17 @@ type CatalogStatus struct {
 	Recovery       *CatalogRecoveryMark `json:"recovery,omitempty"`
 	CheckedAt      string               `json:"checkedAt,omitempty"`
 	CatalogAgeDays float64              `json:"catalogAgeDays,omitempty"`
-	Floor          string               `json:"floor"`
-	Entries        []CatalogEntry       `json:"entries"`
-	Withdrawn      []catalogWithdrawal  `json:"withdrawn"`
+	// Registry is the host catalog fetches go to: a mirror
+	// (PROXCLOUD_TEMPLATE_UPDATES_CATALOG_REGISTRY) when set, else ghcr.io.
+	// Empty with no reader ("off") or on the release-placeholder floor.
+	Registry string `json:"registry,omitempty"`
+	// LastUpload names the actor and time of the most recent accepted
+	// catalog upload (air-gapped sites, design 6.5): while it is set and
+	// newer than the last automatic read, the source is "uploaded".
+	LastUpload *CatalogUploadMark  `json:"lastUpload,omitempty"`
+	Floor      string              `json:"floor"`
+	Entries    []CatalogEntry      `json:"entries"`
+	Withdrawn  []catalogWithdrawal `json:"withdrawn"`
 }
 
 // CatalogEntry is one line of the panel. State carries the decision
@@ -253,11 +264,24 @@ func (r *CatalogReader) CatalogStatus(ctx context.Context, force bool) (CatalogS
 		now = r.now
 	}
 	out.Source = sel.source
+	if r.mirror != "" {
+		out.Registry = r.mirror
+	}
 	// The recovery mark: the stored high-water mark the serial reset confirms
 	// (design 6.3). Read even when the shown catalog failed to verify — the
 	// mark may be exactly what needs resetting.
 	if st, err := r.store.read(ctx); err == nil && st.Highest.Digest != "" {
 		out.Recovery = &CatalogRecoveryMark{Serial: st.Highest.Serial, Digest: st.Highest.Digest}
+		if st.LastUpload != nil {
+			out.LastUpload = &CatalogUploadMark{Actor: st.LastUpload.Actor, At: st.LastUpload.At}
+			// An air-gapped site's current last-good came from the upload
+			// endpoint: report the source as "uploaded" until a newer
+			// automatic read supersedes it (a serial reset keeps the mark and
+			// the upload proof — both are operator actions).
+			if sel.document != nil && sel.source != "registry" {
+				out.Source = "uploaded"
+			}
+		}
 	}
 	if !sel.checkedAt.IsZero() {
 		out.CheckedAt = sel.checkedAt.UTC().Format(time.RFC3339)
@@ -324,11 +348,14 @@ func (r *CatalogReader) CatalogStatus(ctx context.Context, force bool) (CatalogS
 // CatalogConfig is what cmd/api builds the reader from. Mode "" is "follow";
 // a mode "off" needs no database. Audit (may be nil) receives one event per
 // refusal of a candidate; the event names the alarm refusals (equivocation,
-// downgrade) through its Alert field.
+// downgrade) through its Alert field. Registry is the optional catalog mirror
+// host (PROXCLOUD_TEMPLATE_UPDATES_CATALOG_REGISTRY; validated by
+// ValidateCatalogRegistryHost, "" = the default ghcr.io) and serves the
+// catalog and bundle fetches only.
 type CatalogConfig struct {
-	Mode, Digest string
-	DB           *pgdoc.DB
-	Audit        func(st CatalogStatus)
+	Mode, Digest, Registry string
+	DB                     *pgdoc.DB
+	Audit                  func(st CatalogStatus)
 }
 
 // NewCatalogReader builds the reader, its store and the verifier. It returns
@@ -378,9 +405,15 @@ func newCatalogReader(cfg CatalogConfig, floor string) (*CatalogReader, error) {
 		}
 		verifier = sv
 	}
+	// The catalog mirror host ("" = ghcr.io): a bad value is a start error,
+	// like the mode, the pin or the floor.
+	if err = ValidateCatalogRegistryHost(cfg.Registry); err != nil {
+		return nil, err
+	}
 	return &CatalogReader{
 		store:    catalogStore{db: cfg.DB, policy: policy, verifier: verifier},
-		registry: catalogRegistry{},
+		registry: catalogRegistry{host: cfg.Registry},
+		mirror:   cfg.Registry,
 		// The clock: read() and run() call r.now() unguarded. Tests that need
 		// a fixed clock set the field after construction.
 		now:   time.Now,

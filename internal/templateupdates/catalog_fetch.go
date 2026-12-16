@@ -9,19 +9,66 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 )
 
 const catalogRepository = "mutex-solutions/proxcloud-vm-catalog"
 
+// catalogRegistryHostRE is a registry host[:port]: DNS labels with hyphens
+// inside, no scheme, path, credentials, wildcard or trailing dot, and
+// lowercase (Go's URL parser keeps the host's case otherwise). The port is
+// 1..65535.
+var catalogRegistryHostRE = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]([a-z0-9-]*[a-z0-9])?(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$`)
+
+// catalogRegistryPortRE matches ":port", 1..65535, shared by the IP literal
+// patterns below.
+const catalogRegistryPortRE = `(?::(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?`
+
+var (
+	// Air-gapped mirrors are often addressed by IP: dotted-quad IPv4 with
+	// every octet 0..255, or a bracketed IPv6 literal, each with an optional
+	// port. Still no scheme, path, userinfo, empty host or whitespace — those
+	// never reach this pattern.
+	catalogRegistryIPv4RE = regexp.MustCompile(`^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])` + catalogRegistryPortRE + `$`)
+	catalogRegistryIPv6RE = regexp.MustCompile(`^\[[0-9a-fA-F:.]+(?:%[A-Za-z0-9]+)?\]` + catalogRegistryPortRE + `$`)
+)
+
+// ValidateCatalogRegistryHost checks a PROXCLOUD_TEMPLATE_UPDATES_CATALOG_REGISTRY
+// value: a host[:port] (a DNS name or an IP literal, v4 or bracketed v6), no
+// scheme/path/credentials. "" is accepted (the default ghcr.io); anything
+// else is a configuration error.
+func ValidateCatalogRegistryHost(host string) error {
+	if host == "" {
+		return nil
+	}
+	if catalogRegistryHostRE.MatchString(host) || catalogRegistryIPv4RE.MatchString(host) || catalogRegistryIPv6RE.MatchString(host) {
+		return nil
+	}
+	return errors.New("catalog_invalid_registry_host")
+}
+
+const defaultCatalogRegistry = "ghcr.io"
+
 // The catalog is public. This client has no dependency on the product GitHub
 // integration or its credentials. The anonymous pull token lives for one fetch.
 type catalogRegistry struct {
 	transport http.RoundTripper
+	// host overrides the registry host (PROXCLOUD_TEMPLATE_UPDATES_CATALOG_REGISTRY,
+	// a mirror serving the same repository path, validated by
+	// ValidateCatalogRegistryHost); "" is the default ghcr.io.
+	host string
+}
+
+func (r catalogRegistry) base() string {
+	if r.host != "" {
+		return "https://" + r.host
+	}
+	return "https://" + defaultCatalogRegistry
 }
 
 func (r catalogRegistry) read(ctx context.Context, path, token, accept string, limit int64) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://ghcr.io"+path, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.base()+path, nil)
 	if err != nil {
 		return nil, errors.New("catalog_invalid_request")
 	}
@@ -42,11 +89,11 @@ func (r catalogRegistry) read(ctx context.Context, path, token, accept string, l
 	}
 	res, err := client.Do(req)
 	if err != nil {
-		return nil, errors.New("catalog_unreachable")
+		return nil, errCatalogUnreachable
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return nil, errors.New("catalog_unreachable")
+		return nil, errCatalogUnreachable
 	}
 	if res.ContentLength > limit {
 		return nil, errors.New("catalog_invalid_size")
@@ -63,37 +110,64 @@ func (r catalogRegistry) read(ctx context.Context, path, token, accept string, l
 
 func catalogDigest(b []byte) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(b)) }
 
+// errCatalogUnreachable: a registry request that failed, answered non-200 or
+// hung up. Named so the mirror's no-token retry (fetch) can tell it apart
+// from a content refusal; its text stays "catalog_unreachable".
+var errCatalogUnreachable = errors.New("catalog_unreachable")
+
 func (r catalogRegistry) fetch(ctx context.Context, ref string) (catalogBytes, error) {
-	var raw catalogBytes
 	if ref != "v1" && !digestRE.MatchString(ref) {
-		return raw, errors.New("catalog_invalid_reference")
+		return catalogBytes{}, errors.New("catalog_invalid_reference")
 	}
-	q := url.Values{"scope": {"repository:" + catalogRepository + ":pull"}, "service": {"ghcr.io"}}
+	q := url.Values{"scope": {"repository:" + catalogRepository + ":pull"}, "service": {r.hostOr("ghcr.io")}}
 	auth, err := r.read(ctx, "/token?"+q.Encode(), "", "application/json", 16<<10)
 	if err != nil {
-		return raw, err
+		// A mirror that needs no token serves the API anonymously: retry the
+		// fetches without a bearer instead of refusing the whole site.
+		if errors.Is(err, errCatalogUnreachable) {
+			return r.fetchWithToken(ctx, ref, "")
+		}
+		return catalogBytes{}, err
 	}
 	var response struct {
 		Token string `json:"token"`
 	}
 	if json.Unmarshal(auth, &response) != nil || response.Token == "" || len(response.Token) > maxPullTokenBytes || strings.ContainsAny(response.Token, " \t\r\n") {
-		return raw, errors.New("catalog_invalid_token_response")
+		return catalogBytes{}, errors.New("catalog_invalid_token_response")
+	}
+	return r.fetchWithToken(ctx, ref, response.Token)
+}
+
+func (r catalogRegistry) hostOr(fallback string) string {
+	if r.host != "" {
+		return r.host
+	}
+	return fallback
+}
+
+func (r catalogRegistry) fetchWithToken(ctx context.Context, ref, token string) (catalogBytes, error) {
+	var (
+		raw catalogBytes
+		err error
+	)
+	if ref != "v1" && !digestRE.MatchString(ref) {
+		return raw, errors.New("catalog_invalid_reference")
 	}
 	manifest := func(reference string) ([]byte, error) {
 		path := "/v2/" + catalogRepository + "/manifests/"
 		if !digestRE.MatchString(reference) {
-			pointer, err := r.read(ctx, path+reference, response.Token, MediaOCIManifest, catalogManifestLimit)
+			pointer, err := r.read(ctx, path+reference, token, MediaOCIManifest, catalogManifestLimit)
 			if err != nil {
 				return nil, err
 			}
 			reference = catalogDigest(pointer)
 		}
-		b, err := r.read(ctx, path+reference, response.Token, MediaOCIManifest, catalogManifestLimit)
+		b, err := r.read(ctx, path+reference, token, MediaOCIManifest, catalogManifestLimit)
 		if err != nil {
 			return nil, err
 		}
-		if catalogDigest(b) != reference {
-			return nil, errors.New("catalog_digest_mismatch")
+		if err := checkCatalogManifest(b, reference); err != nil {
+			return nil, err
 		}
 		return b, nil
 	}
@@ -102,7 +176,7 @@ func (r catalogRegistry) fetch(ctx context.Context, ref string) (catalogBytes, e
 		if err != nil {
 			return nil, err
 		}
-		b, err := r.read(ctx, "/v2/"+catalogRepository+"/blobs/"+d.Digest, response.Token, "application/octet-stream", d.Size)
+		b, err := r.read(ctx, "/v2/"+catalogRepository+"/blobs/"+d.Digest, token, "application/octet-stream", d.Size)
 		if err != nil {
 			return nil, err
 		}
