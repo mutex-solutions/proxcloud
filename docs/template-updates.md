@@ -568,7 +568,7 @@ Steps (each PVE mutation right after a successful fence check; the template itse
    token `Datastore.Allocate` on the template disk storage (in Proxmox that right opens every volume
    on the store). Without `Datastore.Audit` nothing is checked unless the task itself warned.
 
-FAIL codes: `template_mismatch`, `digest_withdrawn`, `clone_failed`, `configure_failed`,
+FAIL codes: `template_mismatch`, `digest_withdrawn`, `digest_withdrawn_upstream`, `clone_failed`, `configure_failed`,
 `resize_failed`, `start_failed`, `agent_timeout`, `osinfo_failed`, `osinfo_mismatch`,
 `cloudinit_timeout`, `cloudinit_failed`, `cloudinit_unreadable`, `disk_not_grown`,
 `disk_unverifiable`, `k8s_components_missing`, `k8s_version_mismatch`; terminal infrastructure codes
