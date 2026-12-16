@@ -2088,7 +2088,7 @@ The tag `v0.15.2` is on `dbba52fe` (2026-12-16) and took Latest. Its push checks
 (49725713188) succeeded on their first attempt; of the tag's runs, Docker (49738941895) succeeded on its first attempt
 and Helm (49738941988) on its second, after its first stopped on a registry error while tagging the chart (`failed to
 perform "Tag" on destination: ... not found`; the chart's manifest was there, its tag was not). The pull request after
-the tag adds `deploy/platform/previous/0.15.2.yaml` and sets the branch and `PortalVersion` to `0.15.3-dev` (#PRNUM).
+the tag adds `deploy/platform/previous/0.15.2.yaml` and sets the branch and `PortalVersion` to `0.15.3-dev` (#993).
 
 Not verified on a lab: anything on the published images of `v0.9.0` or `v0.9.1`, the move
 of a platform from a candidate's BOM to that of `0.9.0`, and any move to that of `0.9.1`.
@@ -2693,7 +2693,7 @@ hash. Its goldens equal the files at the tag and differ from the 0.15.2-rc.1 one
 `spec.sandbox` in both placements and `spec.sandbox.functions` with placement `shared`, as on `0.15.2-rc.1`, bringing
 the number of kept BOMs that take functions to fifteen. `bom_verify.py --release` printed `all pins match` on it before
 the tag, and on the forty-one previous BOMs, on 2026-12-16. A platform installed by `v0.15.2` or moved to its BOM
-records it, so a later build needs this file to go on with that platform (#PRNUM).
+records it, so a later build needs this file to go on with that platform (#993).
 
 Not verified: an apply on a platform that `v0.8.1` or `v0.8.2`
 installed, an install by `v0.8.1` or `v0.8.2`, and an apply on a platform that
@@ -2850,7 +2850,7 @@ has the pins of the release, so the pair from 0.15.2 differs in the release line
 release, record only, with no `workload/sandbox` row, no `/tenantCharts.kubernetes` row, no seed part and no machine
 replaced, whether or not a run built sandboxes, phrase `upgrade <name> to 0.15.3-dev`. The forty-one older pairs are the
 ones of the next paragraphs and below, with `0.15.3-dev` in place of the release. `TestUpgradeRollsNoMachine`,
-`TestPreviousBOMsMoveAsTheirPinsDiffer` and `TestPreviousBOMsMoveCertManager` pass with it (2026-12-16, #PRNUM).
+`TestPreviousBOMsMoveAsTheirPinsDiffer` and `TestPreviousBOMsMoveCertManager` pass with it (2026-12-16, #993).
 
 The pairs of the BOM on `release/v0.15` after the candidate `v0.15.2-rc.1` (the forty below and 0.15.2-rc.1 to it). The
 branch has the pins of the candidate, so the pair from 0.15.2-rc.1 differs in the release line alone: `Classify` gives
