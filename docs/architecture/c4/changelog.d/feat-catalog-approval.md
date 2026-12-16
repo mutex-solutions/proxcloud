@@ -1,4 +1,4 @@
-## 2026-12-16: PR #E1PR VM catalog operator approval
+## 2026-12-16: PR #995 VM catalog operator approval
 
 **What changed**
 - The template-update component gained the operator approval of signed-catalog entries

@@ -1,6 +1,6 @@
 ### Added
 
-- **Operator approval of the signed VM catalog** (#E1PR, `internal/templateupdates/catalog_decisions.go`,
+- **Operator approval of the signed VM catalog** (#995, `internal/templateupdates/catalog_decisions.go`,
   `catalog_action.go`, `catalog_recovery.go`, `internal/platform/admin/templatecatalog.go`): one new
   collection `templateCatalogEntry` (the decision per package, created at startup like the other
   template-update tables) plus its insert-only history. The states are `builtin`, `new`,
@@ -13,7 +13,7 @@
   `POST /admin/template-updates/catalog/serial/reset` — a confirmed return to a verified, older
   catalog that retires the bad digest on the new local revocation list `templateCatalogRevoked`
   (refused afterwards as `catalog_revoked_locally`); the serial cannot be raised by hand.
-- **The import gate and the preview acknowledgement** (#E1PR, `internal/templateupdates/service.go`,
+- **The import gate and the preview acknowledgement** (#995, `internal/templateupdates/service.go`,
   `lifecycle.go`, `publishall.go`, `internal/platform/admin/templatelifecycle.go`,
   `templatepublishall.go`): importing a package that is neither built-in nor approved in the current
   verified catalog answers 409 `catalog_entry_not_approved` before any registry read, and a digest
