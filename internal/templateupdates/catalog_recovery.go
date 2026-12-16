@@ -84,7 +84,7 @@ func (s catalogStore) resetSerial(ctx context.Context, actor string, q catalogRe
 	if err := q.validate(s.policy, actor); err != nil {
 		return nil, err
 	}
-	_, times, target, err := s.verifyCandidate(ctx, raw)
+	doc, times, target, err := s.verifyCandidate(ctx, raw)
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +127,10 @@ func (s catalogStore) resetSerial(ctx context.Context, actor string, q catalogRe
 			return err
 		}
 		state.Highest, state.LastGood = target, &raw
-		if err := s.db.C(catalogCollection).Upsert(tc, catalogRow, state); err != nil {
+		// The display baselines and their audit follow the reset like every
+		// other acceptance (a rollback target can rename an approved entry
+		// back; the (package, serial) key keeps it written once).
+		if err := s.saveCatalog(tc, state, raw, doc); err != nil {
 			return err
 		}
 		return s.auditRecovery(tc, event)
