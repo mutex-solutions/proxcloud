@@ -2082,6 +2082,8 @@ push run of `docker.yml` built no image; the images of the lab round came from a
 the branch at that commit (49703437964, tag `dev-64db9ed`). Its push checks, the nightly run at the commit (49702946721)
 and the tag's Docker (49714298613) and Helm (49714298636) runs succeeded on their first attempt, and the lab round
 passed on two labs. The pull request after the tag is #990.
+The `v0.15.2` release pull request, cut from that unchanged candidate, joins the fragments, moves the version lines and
+the BOM's release from `0.15.2-dev` to `0.15.2`, and keeps all 41 previous BOMs; its code is the candidate's.
 
 Not verified on a lab: anything on the published images of `v0.9.0` or `v0.9.1`, the move
 of a platform from a candidate's BOM to that of `0.9.0`, and any move to that of `0.9.1`.
