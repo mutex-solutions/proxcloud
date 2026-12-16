@@ -8,6 +8,7 @@ package templateupdates
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -174,6 +175,14 @@ func TestPGCatalogDecisionLifecycle(t *testing.T) {
 	}
 	if rows := decisionAudit(t, s, "reset"); len(rows) != 1 {
 		t.Fatal(rows)
+	}
+	// The reset kept the row with no decision while the entry is still gone:
+	// every inventory-derived read (the status, the discovery, the gate) must
+	// read it without panicking on the empty decision; a decision-less row of
+	// a gone entry simply stays unlisted. The reset is decision 3; the final
+	// reject makes 4.
+	if _, _, err := s.inventory(ctx, decisionPortal); err != nil {
+		t.Fatal(err)
 	}
 	// Back in the catalog: new again, and a reject needs the current revision.
 	accept("20261212130000", nil)
@@ -384,6 +393,119 @@ func TestPGCatalogGateAndPreviewPublish(t *testing.T) {
 	}
 	if err := (&Service{}).previewGate(ctx, decisionPkg, false); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// An approved catalog-only entry is offered as a VM line in discovery (the
+// store-backed branch of catalogSelection.discoverVM) and its listed digest
+// enqueues with the entry's minimum resources on the payload; a package in
+// state new is refused 409 catalog_entry_not_approved and is not offered.
+func TestPGCatalogApprovedEntryDiscoveryAndImport(t *testing.T) {
+	db, jobs := pgFixture(t)
+	ctx := t.Context()
+	svc, _ := pgService(t, db, jobs) // the fake registry is replaced below
+	const slug = "debian-14-desktop"
+	raw, sums, disk := golden14Desktop(t)
+	diskSHA := fmt.Sprintf("%x", sha256.Sum256(disk))
+	manifestSHA := fmt.Sprintf("%x", sha256.Sum256(raw))
+	tag := ImageTagFor(slug, "os", "", "20261111000000", strings.Repeat("a", 40))
+	outer := artifactManifest(raw, sums, disk, false)
+	oci, err := json.Marshal(outer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := catalogDigest(oci)
+	reg := &catalogLineRegistry{}
+	reg.add("proxcloud-vm-"+slug, digest, "2026-11-11T01:00:00Z", tag, outer, raw, sums)
+	svc.SetRegistryFactory(func(string) (Registry, error) { return reg, nil })
+	s := catalogStore{db: db, policy: catalogPolicy{mode: catalogFollow, floor: "20261212090000"}, verifier: catalogTestVerifier{}}
+	if err := s.ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.C("auditEvent").Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	catalogRaw := decisionExample(t, "20261212090000", func(e map[string]any) {
+		e["min_resources"] = map[string]any{"vcpu": 4, "memory_mib": 4096, "disk_gib": 20}
+		e["images"] = []any{map[string]any{
+			"tag": tag, "build_version": "20261111000000", "digest": digest,
+			"source_commit": strings.Repeat("a", 40), "run_ref": catalogRepoURL + "/actions/runs/123",
+			"disk_bytes": len(disk), "virtual_size_bytes": 20 << 30, "disk_sha256": diskSHA, "manifest_sha256": manifestSHA,
+		}}
+	})
+	doc, err := s.accept(ctx, catalogRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Catalog = &CatalogReader{store: s, now: time.Now,
+		registry: catalogSourceFunc(func(context.Context, string) (catalogBytes, error) {
+			return catalogBytes{}, errors.New("no fetch in this test")
+		})}
+	// The mark decisions bind to: the document's own serial + digest.
+	seen := catalogMark{Serial: "20261212090000", Digest: fmt.Sprintf("sha256:%x", sha256.Sum256(catalogRaw.Manifest))}
+	sel, err := svc.Catalog.read(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Not approved yet: no line of the catalog-only entry is offered (the
+	// fixture's built-in entries are still offered, their digests are not in
+	// this registry).
+	lines, err := sel.discoverVM(ctx, reg, decisionPortal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ln := range lines {
+		if ln.Package == decisionPkg {
+			t.Fatalf("unapproved entry offered: %+v", ln)
+		}
+	}
+	offered := VMRequest{Package: decisionPkg, Digest: digest, ConfirmDigest: digest, ServiceID: strings.Repeat("svc", 40),
+		Node: "pve1", ImportStorage: "nas-import", DiskStorage: "local-zfs"}
+	var le *LifecycleError
+	if _, err := svc.EnqueueVM(ctx, offered, "admin"); !errors.As(err, &le) || le.Code != "catalog_entry_not_approved" {
+		t.Fatalf("unapproved enqueue: %v", err)
+	}
+	// Approve.
+	if _, err := s.decide(ctx, decisionPortal, "operator", catalogChoice{Seen: seen, Package: decisionPkg,
+		Action: "approve", TrustHash: doc.Entries[1].TrustHash, AcknowledgePreview: true}); err != nil {
+		t.Fatal(err)
+	}
+	// The store-backed branch offers the approved entry as a VM line.
+	lines, err = sel.discoverVM(ctx, reg, decisionPortal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found *VMLine
+	for i := range lines {
+		if lines[i].Package == decisionPkg {
+			found = &lines[i]
+		}
+	}
+	if found == nil || found.Line != slug+"/os" || found.OS != slug ||
+		found.CatalogFamily != "debian" || found.CatalogDisplayName != "Debian 14 desktop" || found.Latest == nil || found.Latest.Digest != digest {
+		t.Fatalf("approved entry not offered: %+v", found)
+	}
+	// Enqueue accepts the validly labelled artifact and carries the entry's
+	// minimum resources onto the job payload.
+	rec, err := svc.EnqueueVM(ctx, offered, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Payload.OS != slug || rec.Payload.Package != decisionPkg || rec.Payload.MinVCPU != 4 || rec.Payload.MinMemoryMiB != 4096 {
+		t.Fatalf("payload: %+v", rec.Payload)
+	}
+	// The built-in import keeps the family default (no minimum on the payload):
+	// serve the pgService golden under its own package too.
+	raw13, sums13, disk13 := golden(t, "os")
+	outer13 := artifactManifest(raw13, sums13, disk13, false)
+	reg.add("proxcloud-vm-debian-13", dg('1'), "2026-11-11T01:00:00Z", "debian-13-os-20261111000000-aaaaaaaaaaaa", outer13, raw13, sums13)
+	builtin, err := svc.EnqueueVM(ctx, VMRequest{Package: "proxcloud-vm-debian-13", Digest: dg('1'), ConfirmDigest: dg('1'),
+		ServiceID: strings.Repeat("svc", 40), Node: "pve1", ImportStorage: "nas-import", DiskStorage: "local-zfs"}, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if builtin.Payload.MinVCPU != 0 || builtin.Payload.MinMemoryMiB != 0 {
+		t.Fatalf("builtin payload carries a minimum: %+v", builtin.Payload)
 	}
 }
 

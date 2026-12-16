@@ -165,6 +165,15 @@ reset (undone) and decided again. The admin UI for these actions ships separatel
 `GET catalog` (which now reports the states, the approval's who/when and the `recovery` mark) are the
 contract.
 
+**Not in this release — ships in the next pull request (E2).** The refusal of digests the catalog
+lists as **withdrawn upstream** — import, smoke and publish answering 409
+`digest_withdrawn_upstream`, and a template already published from such a digest kept with a banner
+and the existing Withdraw action — and the audit event `template_catalog.entry_display_changed` (an
+approved entry's `display_name`, `deprecated` or `stability` moving without re-approval) are **not**
+implemented yet; nothing in this release enforces or audits them. Discovery already skips a
+withdrawn digest with the reason `digest_withdrawn_upstream` (it never offers the bytes), but the
+import, smoke and publish gates do not refuse it yet.
+
 ### Modes (environment, read at start, shown on the page)
 
 | Variable | Values | Meaning |

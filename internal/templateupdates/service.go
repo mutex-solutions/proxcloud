@@ -539,9 +539,12 @@ func (s *Service) EnqueueVM(ctx context.Context, req VMRequest, actor string) (*
 	}
 	// The catalog gate first (design 7): a non-approved, non-built-in package
 	// is refused before any registry read.
-	if _, _, entry, err := s.catalogGate(ctx, req.Package); err != nil {
+	_, _, entry, err := s.catalogGate(ctx, req.Package)
+	if err != nil {
 		return nil, err
-	} else if entry != nil {
+	}
+	var minimum *catalogEntry
+	if entry != nil {
 		found := false
 		for _, img := range entry.Images {
 			if img.Digest == req.Digest {
@@ -552,6 +555,7 @@ func (s *Service) EnqueueVM(ctx context.Context, req VMRequest, actor string) (*
 			return nil, lcErr(http.StatusConflict, "catalog_image_missing",
 				"This digest is not offered by the current catalog for this package; refresh the template list")
 		}
+		minimum = entry
 	}
 	reg, _, err := s.registry(ctx)
 	if err != nil {
@@ -580,6 +584,11 @@ func (s *Service) EnqueueVM(ctx context.Context, req VMRequest, actor string) (*
 	p := VMPayload{Version: 1, Package: v.Package, Tag: v.Tag, Digest: v.Digest, DiskDigest: v.DiskDigest, DiskBytes: v.DiskBytes,
 		VirtualSizeBytes: v.Manifest.Disk.VirtualSizeBytes, OS: v.Manifest.OS, Variant: v.Manifest.Variant, KubernetesVersion: v.Manifest.KubernetesVersion,
 		BuildVersion: v.Manifest.BuildVersion, ServiceID: req.ServiceID, Node: req.Node, ImportStorage: req.ImportStorage, DiskStorage: req.DiskStorage}
+	// An approved catalog entry's minimum resources reach the template (design
+	// 7); a built-in import keeps the family default 2/2048.
+	if minimum != nil {
+		p.MinVCPU, p.MinMemoryMiB = minimum.MinVCPU, minimum.MinMemoryMiB
+	}
 	if err := p.Validate(); err != nil {
 		return nil, refusal(err.Error())
 	}

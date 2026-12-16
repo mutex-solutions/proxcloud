@@ -146,8 +146,12 @@ func (s catalogStore) inventory(ctx context.Context, portal string) ([]catalogIn
 		// An approved entry the catalog no longer lists is gone (no new
 		// imports; existing templates untouched). Only approvals stay listed:
 		// a rejected or never-decided package that leaves the catalog leaves
-		// no row a reader could show.
+		// no row a reader could show. A decision-less row (a reset of a gone
+		// entry) shows no state and stays unlisted.
 		for pkg, row := range byPackage {
+			if row.Decision == nil {
+				continue
+			}
 			if row.Decision.Status == stateApproved {
 				result = append(result, catalogInventoryItem{seen: active, decision: row.Decision, revision: row.Revision,
 					catalogLinePlan: catalogLinePlan{entry: catalogEntry{Package: pkg, Family: row.Decision.Family, DisplayName: row.Decision.DisplayName,
