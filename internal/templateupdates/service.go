@@ -235,16 +235,29 @@ func (s *Service) Discover(ctx context.Context, providers []ProviderView, sandbo
 	return out, nil
 }
 
+// refuseNonBuiltin answers 409 catalog_entry_not_approved for a package that
+// is not compiled in, nil for a built-in one.
+func refuseNonBuiltin(pkg string) error {
+	if _, builtin := builtinCatalogEntries()[pkg]; !builtin {
+		return lcErr(http.StatusConflict, "catalog_entry_not_approved", "Review and approve this package in the VM catalog before importing it")
+	}
+	return nil
+}
+
 // catalogGate is the import gate of design 7: a catalog in a fetching mode
 // decides which packages may be imported. It resolves the current verified
 // snapshot (its own read coalesces the refresh) and the stored decisions
 // together, so an approval and a rejection cannot mix with an old document.
 func (s *Service) catalogGate(ctx context.Context, pkg string) (catalogMark, bool, *catalogEntry, error) {
+	// No reader (mode off) or no reference (off, placeholder floor): there is
+	// no catalog and so no approval. Only a compiled-in package may import,
+	// exactly as in v0.15.1; the artifact contract accepts any slug of a known
+	// family, so this gate is what keeps a catalog-only package out.
 	if s.Catalog == nil {
-		return catalogMark{}, false, nil, nil
+		return catalogMark{}, false, nil, refuseNonBuiltin(pkg)
 	}
 	if _, enabled := s.Catalog.store.policy.reference(); !enabled {
-		return catalogMark{}, false, nil, nil
+		return catalogMark{}, false, nil, refuseNonBuiltin(pkg)
 	}
 	sel, err := s.Catalog.read(ctx, false)
 	if err != nil {

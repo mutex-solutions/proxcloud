@@ -618,3 +618,45 @@ func TestPGCatalogRecoveryRollbackAndRace(t *testing.T) {
 		t.Fatal("the raced reset changed the mark")
 	}
 }
+
+// With no catalog (no reader, or mode off) there is no approval: a validly
+// labelled artifact of a catalog-only package is refused at enqueue even though
+// the artifact contract accepts any slug of a known family, while a built-in
+// package imports exactly as in v0.15.1.
+func TestPGCatalogOffRefusesNonBuiltin(t *testing.T) {
+	db, jobs := pgFixture(t)
+	ctx := t.Context()
+	svc, _ := pgService(t, db, jobs)
+	const slug = "debian-14-desktop"
+	raw, sums, disk := golden14Desktop(t)
+	tag := ImageTagFor(slug, "os", "", "20261111000000", strings.Repeat("a", 40))
+	outer := artifactManifest(raw, sums, disk, false)
+	oci, err := json.Marshal(outer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := catalogDigest(oci)
+	reg := &catalogLineRegistry{}
+	reg.add("proxcloud-vm-"+slug, digest, "2026-11-11T01:00:00Z", tag, outer, raw, sums)
+	raw13, sums13, disk13 := golden(t, "os")
+	reg.add("proxcloud-vm-debian-13", dg('1'), "2026-11-11T01:00:00Z", "debian-13-os-20261111000000-aaaaaaaaaaaa",
+		artifactManifest(raw13, sums13, disk13, false), raw13, sums13)
+	svc.SetRegistryFactory(func(string) (Registry, error) { return reg, nil })
+	foreign := VMRequest{Package: "proxcloud-vm-" + slug, Digest: digest, ConfirmDigest: digest, ServiceID: strings.Repeat("svc", 40),
+		Node: "pve1", ImportStorage: "nas-import", DiskStorage: "local-zfs"}
+	for name, reader := range map[string]*CatalogReader{
+		"no reader": nil,
+		"mode off":  {store: catalogStore{db: db, policy: catalogPolicy{mode: catalogOff, floor: "20261212090000"}}, now: time.Now},
+	} {
+		svc.Catalog = reader
+		var le *LifecycleError
+		if _, err := svc.EnqueueVM(ctx, foreign, "admin"); !errors.As(err, &le) || le.Code != "catalog_entry_not_approved" {
+			t.Fatalf("%s: catalog-only package enqueued without a catalog: %v", name, err)
+		}
+	}
+	svc.Catalog = nil
+	if _, err := svc.EnqueueVM(ctx, VMRequest{Package: "proxcloud-vm-debian-13", Digest: dg('1'), ConfirmDigest: dg('1'),
+		ServiceID: strings.Repeat("svc", 40), Node: "pve1", ImportStorage: "nas-import", DiskStorage: "local-zfs"}, "admin"); err != nil {
+		t.Fatalf("built-in import without a catalog: %v", err)
+	}
+}
