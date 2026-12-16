@@ -5,16 +5,13 @@ package templateupdates
 // audit. When a newly accepted catalog moves the display_name or the
 // deprecated of an entry that is approved, one system audit event per entry
 // records the old and new values and the catalog serials. The event is
-// written in the same transaction as the acceptance (under catalogLock), and
-// keyed by (package, serial): a re-accept of the same catalog writes nothing
-// again, and neither does a read.
+// written in the same transaction as the acceptance (under catalogLock)
+// together with the new baseline: a re-accept of the same catalog writes
+// nothing again, and neither does a read.
 
 import (
 	"context"
-	"errors"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 )
 
@@ -47,9 +44,13 @@ func (d catalogDisplayBaseline) fields() map[string]any {
 
 // saveCatalog writes an accepted catalog: the display-change audit events,
 // the display baselines and the state row in ONE transaction (the caller
-// holds catalogLock). The events are keyed by (package, serial): the insert
-// is the record, so an unchanged re-accept writes nothing and a re-accept
-// after a rollback that lost its events writes them exactly once.
+// holds catalogLock), so an event and the baseline it moves commit or roll
+// back together: a re-accept of the same serial finds its baseline and writes
+// nothing, and a rolled-back acceptance leaves nothing to skip. The audit
+// follows the derived state (inventoryItem): only an entry that stays
+// approved under this catalog is audited. An approved entry without a
+// baseline (the first acceptance after an upgrade) starts from the values
+// its approval recorded.
 func (s catalogStore) saveCatalog(tc context.Context, state catalogState, raw catalogBytes, doc *catalogDocument) error {
 	var prior []catalogDisplayBaseline
 	if err := s.db.C(catalogDisplayCollection).Find(tc, nil, &prior); err != nil {
@@ -59,31 +60,42 @@ func (s catalogStore) saveCatalog(tc context.Context, state catalogState, raw ca
 	for _, d := range prior {
 		byPackage[d.Package] = d
 	}
-	var approved []catalogEntryRow
-	if err := s.db.C(catalogEntryCollection).Find(tc, nil, &approved); err != nil {
+	var rows []catalogEntryRow
+	if err := s.db.C(catalogEntryCollection).Find(tc, nil, &rows); err != nil {
 		return err
 	}
-	status := make(map[string]string, len(approved))
-	for _, row := range approved {
-		if row.Decision != nil {
-			status[row.Package] = row.Decision.Status
-		}
+	decisions := make(map[string]catalogEntryRow, len(rows))
+	for _, row := range rows {
+		decisions[row.Package] = row
 	}
+	listed := make(map[string]bool, len(doc.Entries))
 	for _, entry := range doc.Entries {
+		listed[entry.Package] = true
+	}
+	repo := audit.NewRepo(s.db)
+	for _, plan := range catalogLinePlans(doc, PortalVersion) {
+		entry := plan.entry
+		if !listed[entry.Package] {
+			continue // a builtin line the catalog does not list
+		}
 		new := catalogDisplayBaseline{Package: entry.Package, Name: entry.DisplayName, Deprecated: entry.Deprecated,
 			Serial: doc.Serial, Family: entry.Family}
 		old, seen := byPackage[entry.Package]
 		if seen && old.Serial == doc.Serial {
 			continue // this catalog was audited already
 		}
-		changes := audit.DiffSnapshots(old.fields(), new.fields())
-		if status[entry.Package] != stateApproved {
-			// Not approved: nothing to audit, but the baseline still follows
-			// (a rename while the entry waits for its approval is not an
-			// approved-entry change; the approval records its own values).
-			byPackage[entry.Package] = new
+		byPackage[entry.Package] = new
+		row := decisions[entry.Package]
+		if inventoryItem(plan, row).state != stateApproved {
+			// Not approved under this catalog (waiting, rejected, changed,
+			// unsupported): nothing to audit, the baseline still follows.
 			continue
 		}
+		if !seen {
+			d := row.Decision
+			old = catalogDisplayBaseline{Package: entry.Package, Name: d.DisplayName, Deprecated: d.Deprecated, Serial: d.Serial, Family: d.Family}
+		}
+		changes := audit.DiffSnapshots(old.fields(), new.fields())
 		if len(changes) == 0 {
 			continue
 		}
@@ -96,20 +108,9 @@ func (s catalogStore) saveCatalog(tc context.Context, state catalogState, raw ca
 		ev.ResourceMetadata = map[string]any{"package": entry.Package, "family": entry.Family, "previousSerial": old.Serial, "serial": doc.Serial}
 		ev.Changes = changes
 		ev.Outcome = audit.OutcomeSuccess
-		if _, err := s.db.C("auditEvent").InsertOne(tc, struct {
-			ID string `json:"id"`
-			audit.AuditEvent
-		}{catalogDisplayAction + ":" + entry.Package + ":" + doc.Serial, ev}); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) || pgdoc.IsDup(err) {
-				continue
-			}
+		if err := repo.Insert(tc, ev); err != nil {
 			return err
 		}
-		byPackage[entry.Package] = new
-	}
-	listed := make(map[string]bool, len(doc.Entries))
-	for _, entry := range doc.Entries {
-		listed[entry.Package] = true
 	}
 	for pkg, d := range byPackage {
 		if !listed[pkg] {

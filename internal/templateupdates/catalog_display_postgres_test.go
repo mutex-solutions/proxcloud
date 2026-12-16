@@ -4,7 +4,7 @@ package templateupdates
 // event template_catalog.entry_display_changed (design 7). One system event
 // per entry whose display_name or deprecated moved in a newly accepted
 // catalog while the entry is approved, with the old and new values and the
-// catalog serials; written once per change (the (package, serial) key and the
+// catalog serials; written once per change (the event and its baseline in the
 // acceptance transaction), never on a read.
 
 import (
@@ -76,6 +76,9 @@ func TestPGCatalogDisplayChangeAudit(t *testing.T) {
 		t.Fatalf("want 1 event, got %d", len(events))
 	}
 	ev := events[0]
+	if ev.Timestamp == nil {
+		t.Fatal("the event has no timestamp")
+	}
 	if ev.Actor == nil || ev.Actor.Type != audit.ActorSystem || ev.Outcome != audit.OutcomeSuccess ||
 		ev.ResourceID != decisionPkg || ev.ResourceDisplayName != "Debian 14 (retired)" {
 		t.Fatalf("event shape: %+v", ev)
@@ -137,7 +140,7 @@ func TestPGCatalogDisplayChangeAudit(t *testing.T) {
 // TestPGCatalogDisplayRollbackRewritesOnce: a serial reset that re-accepts an
 // earlier catalog writes the reverse event; a rollback whose transaction died
 // (like the recovery test's) and a re-accept of the same serial never write
-// twice — the (package, serial) key is the record.
+// twice — the baseline committed with the event is the record.
 func TestPGCatalogDisplayRollbackRewritesOnce(t *testing.T) {
 	ctx := t.Context()
 	s := decisionFixture(t)
@@ -191,5 +194,87 @@ func TestPGCatalogDisplayRollbackRewritesOnce(t *testing.T) {
 	if back == nil || len(back.Changes) != 1 || back.Changes[0].Field != "display_name" ||
 		back.Changes[0].OldValue != "Debian 14 (retired)" || back.Changes[0].NewValue != "Debian 14 desktop" {
 		t.Fatalf("reverse event: %+v", back)
+	}
+}
+
+func displayAccept(t *testing.T, s catalogStore, serial string, mutate func(map[string]any)) {
+	t.Helper()
+	if _, err := s.accept(t.Context(), decisionExample(t, serial, mutate)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func displayName(name string) func(map[string]any) {
+	return func(e map[string]any) { e["display_name"] = name }
+}
+
+// TestPGCatalogDisplayResetToAuditedSerial: a serial reset back to a catalog
+// that already produced an event commits (no duplicate-key abort of the
+// transaction) and records the move back as its own event.
+func TestPGCatalogDisplayResetToAuditedSerial(t *testing.T) {
+	ctx := t.Context()
+	s := decisionFixture(t)
+	approveDecision(t, s, decisionExample(t, "20261212090000", nil))
+	target := decisionExample(t, "20261212100000", displayName("Debian 14 B"))
+	if _, err := s.accept(ctx, target); err != nil {
+		t.Fatal(err)
+	}
+	displayAccept(t, s, "20261212110000", displayName("Debian 14 C"))
+	if events := displayEvents(t, s); len(events) != 2 {
+		t.Fatalf("before reset: %d", len(events))
+	}
+	state, err := s.read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := catalogRecovery{Highest: state.Highest, ConfirmSerial: state.Highest.Serial,
+		TargetDigest: catalogDigest(target.Manifest), Reason: "restore"}
+	if _, err := s.resetSerial(ctx, "admin2", q, target); err != nil {
+		t.Fatalf("reset to an audited serial: %v", err)
+	}
+	events := displayEvents(t, s)
+	if len(events) != 3 {
+		t.Fatalf("after reset: %d", len(events))
+	}
+	found := false
+	for _, ev := range events {
+		if ev.ResourceMetadata["serial"] == "20261212100000" && ev.ResourceMetadata["previousSerial"] == "20261212110000" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("no event for the move back")
+	}
+}
+
+// TestPGCatalogDisplayBaselineEdges: no baseline after an upgrade starts from
+// the approval's own values; previousSerial is the last accepted catalog even
+// when it changed nothing; an approved entry the new catalog turns changed is
+// not audited.
+func TestPGCatalogDisplayBaselineEdges(t *testing.T) {
+	ctx := t.Context()
+	s := decisionFixture(t)
+	approveDecision(t, s, decisionExample(t, "20261212090000", nil))
+	// The upgrade shape: the baseline table is empty, the approval exists.
+	if _, err := s.db.C(catalogDisplayCollection).DeleteMany(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	displayAccept(t, s, "20261212100000", nil)
+	if events := displayEvents(t, s); len(events) != 0 {
+		t.Fatalf("an empty baseline wrote a spurious event: %+v", events)
+	}
+	displayAccept(t, s, "20261212110000", displayName("Debian 14 B"))
+	events := displayEvents(t, s)
+	if len(events) != 1 || events[0].ResourceMetadata["previousSerial"] != "20261212100000" {
+		t.Fatalf("previousSerial must be the last accepted catalog: %+v", events)
+	}
+	// A trust-hash move (vcpu) together with a rename: the entry is changed,
+	// not approved, under this catalog.
+	displayAccept(t, s, "20261212120000", func(e map[string]any) {
+		e["display_name"] = "Debian 14 C"
+		e["min_resources"].(map[string]any)["vcpu"] = 4
+	})
+	if events := displayEvents(t, s); len(events) != 1 {
+		t.Fatalf("a changed entry was audited: %d", len(events))
 	}
 }

@@ -129,7 +129,7 @@ func (s catalogStore) resetSerial(ctx context.Context, actor string, q catalogRe
 		state.Highest, state.LastGood = target, &raw
 		// The display baselines and their audit follow the reset like every
 		// other acceptance (a rollback target can rename an approved entry
-		// back; the (package, serial) key keeps it written once).
+		// back: that is a new display change and gets its own event).
 		if err := s.saveCatalog(tc, state, raw, doc); err != nil {
 			return err
 		}

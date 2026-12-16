@@ -190,8 +190,12 @@ the existing **Withdraw** action. `GET .../templates` stays a pure listing and n
 `template_catalog.entry_display_changed` per entry records the package, the old and new values
 (`display_name`, `deprecated.since/reason/replacement`) and the catalog serials
 (`resourceMetadata.serial` and `previousSerial`). It is written in the same transaction as the
-acceptance (and of a serial reset) and keyed by `(package, serial)`: written once per change, never
-on a read, and never for an entry that is not approved. `stability` moves stay outside the event
+acceptance (and of a serial reset) together with the entry's new baseline: written once per change,
+never on a read, and never for an entry that is not approved under the accepted catalog (an entry the
+catalog turns `changed` or `unsupported` is not audited). An approved entry with no baseline yet (the
+first acceptance after the upgrade) is compared with the values its approval recorded, and
+`previousSerial` is the last accepted catalog even when that one changed nothing. A serial reset back
+to a renamed catalog is a change of its own and gets its own event. `stability` moves stay outside the event
 (the preview acknowledgement is the gate, §2a above).
 
 ### Modes (environment, read at start, shown on the page)
@@ -769,7 +773,10 @@ full clones and are never touched.
 **Blocklisted digests** are shown as *withdrawn* in discovery (the newest artifact row) and refused
 by import (409), smoke (409, and FAIL `digest_withdrawn` if already queued) and publish (409). A
 digest the signed catalog lists as withdrawn **upstream** is refused the same way but with its own
-code, `digest_withdrawn_upstream` (§2a); the two lists stay distinct.
+code, `digest_withdrawn_upstream` (§2a); the two lists stay distinct. A smoke test queued before the
+upstream withdrawal fails with `digest_withdrawn_upstream`, and an import job still at `queued` when
+it starts (also after a retry or a replay) fails with `digest_withdrawn` or `digest_withdrawn_upstream`
+before any upload.
 
 ### Delete a withdrawn template
 

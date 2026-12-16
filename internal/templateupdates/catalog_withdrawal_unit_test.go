@@ -7,6 +7,7 @@ package templateupdates
 // catalog_display_postgres_test.go.
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 )
@@ -59,5 +60,13 @@ func TestCatalogDisplayBaselineFields(t *testing.T) {
 	d.Deprecated.Replacement = "proxcloud-vm-debian-15-desktop"
 	if fields = d.fields(); len(fields) != 4 || fields["deprecated.replacement"] != "proxcloud-vm-debian-15-desktop" {
 		t.Fatalf("fields: %v", fields)
+	}
+}
+
+// The catalog report's withdrawn[] uses the documented lowercase keys.
+func TestCatalogWithdrawalJSONKeys(t *testing.T) {
+	b, err := json.Marshal(catalogWithdrawal{Package: "p", Digest: "d", Since: "s", Reason: "r", Advisory: "a"})
+	if err != nil || string(b) != `{"package":"p","digest":"d","since":"s","reason":"r","advisory":"a"}` {
+		t.Fatalf("%s %v", b, err)
 	}
 }

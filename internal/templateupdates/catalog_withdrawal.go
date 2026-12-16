@@ -67,3 +67,15 @@ func (s *Service) withdrawalGate(ctx context.Context, digest string) error {
 	}
 	return nil
 }
+
+// UpstreamWithdrawn reports whether the current verified catalog lists the
+// digest in withdrawn: the executors check it again when a queued, retried
+// or replayed job starts, since the enqueue gate ran before the withdrawal.
+func (s *Service) UpstreamWithdrawn(ctx context.Context, digest string) (bool, error) {
+	doc, err := s.currentDocument(ctx)
+	if err != nil {
+		return false, err
+	}
+	_, ok := docWithdrawn(doc, digest)
+	return ok, nil
+}
