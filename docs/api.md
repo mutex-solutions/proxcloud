@@ -994,12 +994,14 @@ the proof on its own actor and a fetched one clears it. A refusal carries the sa
 or unbounded body/upload field (`catalog_invalid_upload`, `catalog_invalid_size`,
 `catalog_invalid_manifest`), `409` for any policy or verification refusal of the candidate (the
 serial reset's own `catalog_state_changed` and `catalog_invalid_recovery_target` layer on top at
-`409`), `503` `catalog_check_failed` only when the site cannot answer (database, registry or
-verifier unavailable) — one mapping both routes share — and `409` `catalog_disabled` when the
-catalog mode is `off`. A refusal of an upload or of an uploaded reset target is audited as one
-FAILURE `template_catalog.uploaded` operator event with the real actor, the fixed refusal code
-and the candidate's serial and manifest digest when the document parsed (never the uploaded
-bytes); a refusal before anything parses records no candidate. The same `catalog`/`manifest`/`bundle` fields
+`409`; its request checks before anything is fetched answer `400`), `503` `catalog_check_failed`
+only when the site cannot answer (database, registry or verifier unavailable) — one mapping both
+routes share — and `409` `catalog_disabled` when the catalog mode is `off`. A refused upload is audited as one FAILURE `template_catalog.uploaded` operator event, and a
+refused serial reset as one FAILURE `template_catalog.serial_reset` operator event
+(`resourceMetadata.source` `uploaded` or `registry` by where the target came from): the real actor,
+the fixed refusal code, the candidate's manifest digest once the manifest was read and its serial
+once the document verified — never the uploaded bytes; a refusal of a malformed body records no
+candidate. Only a site whose database cannot be reached writes no event. The same `catalog`/`manifest`/`bundle` fields
 on `POST …/catalog/serial/reset` supply an uploaded serial-reset target for a site that cannot reach
 the registry. [template-updates.md](template-updates.md#air-gapped-upload-and-the-mirror-v0153).
 

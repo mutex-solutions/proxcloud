@@ -825,6 +825,13 @@ func TestPGCatalogUploadRefusalAuditEvent(t *testing.T) {
 	if _, _, err := s.upload(t.Context(), "operator", catalogUploadRequest{DocumentB64: "!!!", ManifestB64: "eA==", BundleB64: "eA=="}); err == nil || err.Error() != "catalog_invalid_upload" {
 		t.Fatalf("want catalog_invalid_upload: %v", err)
 	}
+	// A refusal at verification (another manifest's bundle): the manifest
+	// digest is recorded, never the unverified serial.
+	unsigned := uploadExample(t, "20261212110000")
+	unsigned.Bundle = uploadExample(t, "20261212120000").Bundle
+	if _, _, err := s.upload(t.Context(), "operator", uploadRequest(unsigned)); err == nil {
+		t.Fatal("an upload with another manifest's bundle was accepted")
+	}
 	var events []audit.AuditEvent
 	if err := s.db.C("auditEvent").Find(t.Context(), nil, &events); err != nil {
 		t.Fatal(err)
@@ -857,8 +864,10 @@ func TestPGCatalogUploadRefusalAuditEvent(t *testing.T) {
 			if got["serial"] != "" || got["digest"] != "" {
 				t.Fatalf("an unparsed refusal carried a candidate: %+v", e.Changes)
 			}
-		default:
-			t.Fatalf("unexpected refusal event: %+v", e)
+		default: // the verification refusal
+			if got["serial"] != "" || got["digest"] != catalogDigest(unsigned.Manifest) {
+				t.Fatalf("verification refusal %s: %+v", e.ErrorMessage, e.Changes)
+			}
 		}
 		// Never raw bytes: the serialized event carries no uploaded content.
 		blob, err := json.Marshal(e)
@@ -866,8 +875,8 @@ func TestPGCatalogUploadRefusalAuditEvent(t *testing.T) {
 			t.Fatalf("event carries raw bytes: %v", err)
 		}
 	}
-	if failures != 2 {
-		t.Fatalf("refusal events: %d, want 2", failures)
+	if failures != 3 {
+		t.Fatalf("refusal events: %d, want 3", failures)
 	}
 	// The acceptance's own event (with its before/after marks) is there.
 	uploaded := false
@@ -1068,31 +1077,68 @@ func TestPGCatalogResetRefusalAuditEvent(t *testing.T) {
 	if le, ok := err.(*LifecycleError); !ok || le.Code != "catalog_invalid_recovery_target" {
 		t.Fatalf("want catalog_invalid_recovery_target: %v", err)
 	}
+	// A target whose bundle does not verify: refused at verification, the
+	// manifest digest is still recorded (never a serial).
+	older := uploadExample(t, "20261212100000")
+	other := uploadExample(t, "20261212080000")
+	highest := CatalogRecoveryMark{Serial: uploadFloor, Digest: catalogDigest(floor.Manifest)}
+	if _, err := svc.ResetCatalogSerial(ctx, "admin", CatalogResetRequest{Highest: highest, ConfirmSerial: uploadFloor,
+		Digest: catalogDigest(older.Manifest), Reason: "restore with a bad bundle", DocumentB64: b64(older.Document), ManifestB64: b64(older.Manifest), BundleB64: b64(other.Bundle),
+	}); err == nil {
+		t.Fatal("a target with another manifest's bundle was accepted")
+	}
+	// A refusal before the store (the bytes do not hash to the named digest).
+	if _, err := svc.ResetCatalogSerial(ctx, "admin", CatalogResetRequest{Highest: highest, ConfirmSerial: uploadFloor,
+		Digest: catalogDigest(other.Manifest), Reason: "restore with a wrong digest", DocumentB64: b64(older.Document), ManifestB64: b64(older.Manifest), BundleB64: b64(older.Bundle),
+	}); err == nil {
+		t.Fatal("a target that does not hash to the named digest was accepted")
+	}
 	var events []audit.AuditEvent
 	if err := s.db.C("auditEvent").Find(ctx, nil, &events); err != nil {
 		t.Fatal(err)
 	}
-	failures := 0
+	type seen struct{ serial, digest string }
+	got := map[string]seen{}
 	for _, e := range events {
-		if e.Action != "template_catalog.uploaded" || e.Outcome == audit.OutcomeSuccess {
+		if e.Action == "template_catalog.uploaded" && e.Outcome != audit.OutcomeSuccess {
+			t.Fatalf("a reset refusal was recorded as an upload: %+v", e)
+		}
+		if e.Action != "template_catalog.serial_reset" || e.Outcome == audit.OutcomeSuccess {
 			continue
 		}
-		failures++
-		if e.Actor == nil || e.Actor.ID != "admin" || e.ErrorMessage != "catalog_invalid_recovery_target" ||
-			e.ResourceMetadata == nil || e.ResourceMetadata["code"] != "catalog_invalid_recovery_target" {
+		if e.Actor == nil || e.Actor.ID != "admin" || e.ResourceMetadata == nil || e.ResourceMetadata["source"] != "uploaded" ||
+			e.ResourceMetadata["code"] != e.ErrorMessage {
 			t.Fatalf("event: %+v", e)
 		}
+		var v seen
 		for _, c := range e.Changes {
-			if c.Field == "serial" && fmt.Sprint(c.NewValue) != "20261212120000" {
-				t.Fatalf("candidate serial: %+v", e.Changes)
-			}
-			if c.Field == "digest" && fmt.Sprint(c.NewValue) != catalogDigest(notOlder.Manifest) {
-				t.Fatalf("candidate digest: %+v", e.Changes)
+			switch c.Field {
+			case "serial":
+				v.serial = fmt.Sprint(c.NewValue)
+			case "digest":
+				v.digest = fmt.Sprint(c.NewValue)
 			}
 		}
+		if _, dup := got[e.ErrorMessage]; dup {
+			t.Fatalf("two refusal events for %s", e.ErrorMessage)
+		}
+		got[e.ErrorMessage] = v
 	}
-	if failures != 1 {
-		t.Fatalf("refusal events: %d, want 1", failures)
+	if len(got) != 3 {
+		t.Fatalf("refusal events: %+v, want 3", got)
+	}
+	if v := got["catalog_invalid_recovery_target"]; v.serial != "20261212120000" || v.digest != catalogDigest(notOlder.Manifest) {
+		t.Fatalf("after verification: %+v", v)
+	}
+	if v := got["catalog_digest_mismatch"]; v.serial != "" || v.digest != catalogDigest(older.Manifest) {
+		t.Fatalf("before the store: %+v", v)
+	}
+	delete(got, "catalog_invalid_recovery_target")
+	delete(got, "catalog_digest_mismatch")
+	for code, v := range got { // the verification refusal
+		if v.serial != "" || v.digest != catalogDigest(older.Manifest) {
+			t.Fatalf("verification refusal %s: %+v", code, v)
+		}
 	}
 	resets := 0
 	for _, e := range events {

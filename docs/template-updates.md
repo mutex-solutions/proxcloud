@@ -125,7 +125,7 @@ catalog-only entry (state *new*) was shown but not importable. Since v0.15.3 the
 offered in discovery and become importable, the serial can be reset back to a verified catalog, and a
 digest the catalog lists as withdrawn **upstream** is refused everywhere new work would start
 ([below](#upstream-withdrawals-and-the-display-fields-7-decision-d5)). v0.15.3 also adds the
-air-gapped paths: an **upload** of `catalog.json` + `bundle.json` (verified offline) and a
+air-gapped paths: an **upload** of `catalog.json` + `manifest.json` + `bundle.json` (verified offline) and a
 **registry mirror** host for the catalog fetches ([below](#air-gapped-upload-and-the-mirror-v0153)).
 
 ### Approval (§7 of the catalog design)
@@ -241,13 +241,18 @@ same fixed codes as a fetched candidate (`catalog_wrong_identity`, `catalog_down
 `catalog_equivocation`, …) with the documented status — `400` `catalog_invalid_upload`,
 `catalog_invalid_size` or `catalog_invalid_manifest` for a malformed or unbounded body/upload
 field, `409` for any policy or verification refusal of the candidate (the reset's own codes
-`catalog_state_changed` and `catalog_invalid_recovery_target` layer on top at `409`), `503`
+`catalog_state_changed` and `catalog_invalid_recovery_target` layer on top at `409`; the reset's
+request checks before anything is fetched — confirmation, a target equal to the stored digest, an
+uploaded target missing a file or not hashing to the named digest — answer `400`), `503`
 `catalog_check_failed` only when the site cannot answer (database, registry or verifier
-unavailable) — one mapping both routes share. A refusal of an upload or of an uploaded reset
-target is audited as one FAILURE `template_catalog.uploaded` operator event with the real actor,
-the fixed refusal code and the candidate's serial and manifest digest when the document parsed
-(never the uploaded bytes); a refusal before anything parses records no candidate.
-pinned upload of an older pin never lowers the stored high-water mark: the mark only moves
+unavailable, or a stored state that no longer validates) — one mapping both routes share.
+A refused upload is audited as one FAILURE `template_catalog.uploaded` operator event, and a
+refused serial reset as one FAILURE `template_catalog.serial_reset` operator event
+(`resourceMetadata.source` `uploaded` or `registry` by where the target came from): the real actor,
+the fixed refusal code, the candidate's manifest digest once the manifest was read and its serial
+once the document verified — never the uploaded bytes; a refusal of a malformed body records no
+candidate. Only a site whose database cannot be reached writes no event.
+A pinned upload of an older pin never lowers the stored high-water mark: the mark only moves
 forward, and a later fetch of a serial between the pin and the mark stays a `catalog_downgrade`
 refusal.
 
@@ -269,8 +274,9 @@ portal fetched. Serial rules: never below the compiled floor (`catalog_below_flo
 than the verified signing time + 5 min (`catalog_serial_future`) or earlier than the certificate's
 NotBefore − 60 min (`catalog_serial_stale`); in `follow`, a lower serial than the stored one is
 refused (`catalog_downgrade`) and the same serial with another digest is refused
-(`catalog_equivocation`) and audited. **Every refusal of a candidate is audited** as a system audit
-event (`TEMPLATE_CATALOG`) and is shown on the page; equivocation and downgrade are audited with a
+(`catalog_equivocation`) and audited. **Every refusal of a fetched candidate is audited** as a system
+audit event (`TEMPLATE_CATALOG`) and is shown on the page (an operator's upload or serial reset is
+audited as that operator's own event, see the air-gapped section); equivocation and downgrade are audited with a
 distinct `alert` field (and shown as their own badge) so operators can filter the tamper/rollback
 alarms apart from the ordinary refresh failures. A refused catalog never replaces the last good
 one.

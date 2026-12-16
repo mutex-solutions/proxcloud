@@ -168,12 +168,12 @@ func (s catalogStore) upload(ctx context.Context, actor string, q catalogUploadR
 	}
 	raw, err := q.bytes()
 	if err != nil {
-		s.auditUploadRefusal(ctx, actor, err.Error(), nil)
+		s.auditRefusal(ctx, catalogUploadAction, "uploaded", actor, err, catalogMark{})
 		return catalogMark{}, nil, err
 	}
 	doc, times, candidate, err := s.verifyCandidate(ctx, raw)
 	if err != nil {
-		s.auditUploadRefusal(ctx, actor, err.Error(), nil)
+		s.auditRefusal(ctx, catalogUploadAction, "uploaded", actor, err, candidate)
 		return catalogMark{}, nil, err
 	}
 	var mark catalogMark
@@ -208,17 +208,13 @@ func (s catalogStore) upload(ctx context.Context, actor string, q catalogUploadR
 		return s.auditUpload(tc, actor, before, candidate)
 	})
 	if err != nil {
-		if err == errCatalogStoreUnavailable {
-			// A database that cannot be reached cannot be audited either.
-			return catalogMark{}, nil, err
-		}
 		// A refusal of the candidate is audited as one FAILURE operator event
 		// with the real actor, the fixed code and the candidate's serial and
 		// digest (parsed and verified by here); never the uploaded bytes. It
-		// is written outside the rolled-back transaction so it survives, and
-		// the reader's own callback (note) still raises the tamper alarm for
-		// an equivocation or downgrade on the status trail.
-		s.auditUploadRefusal(ctx, actor, err.Error(), &candidate)
+		// is written outside the rolled-back transaction so it survives. The
+		// operator sees the refusal in the answer; the reader's system tamper
+		// alarm is raised by a refresh only.
+		s.auditRefusal(ctx, catalogUploadAction, "uploaded", actor, err, candidate)
 		return catalogMark{}, nil, err
 	}
 	mark = candidate
@@ -369,13 +365,15 @@ func (s catalogStore) verifyCandidate(ctx context.Context, raw catalogBytes) (*c
 	if s.db == nil {
 		return nil, catalogSigningTimes{}, catalogMark{}, errCatalogStoreUnavailable
 	}
+	// On a refusal the mark still carries the manifest digest (never the
+	// serial of an unverified document): the refusal audit names it.
 	manifestMark := catalogMark{Digest: fmt.Sprintf("sha256:%x", sha256.Sum256(raw.Manifest))}
 	doc, times, err := s.verifier.verifyCatalog(ctx, raw)
 	if err != nil {
-		return nil, catalogSigningTimes{}, catalogMark{}, err
+		return nil, catalogSigningTimes{}, manifestMark, err
 	}
 	if doc == nil {
-		return nil, catalogSigningTimes{}, catalogMark{}, errors.New("catalog_invalid_candidate")
+		return nil, catalogSigningTimes{}, manifestMark, errors.New("catalog_invalid_candidate")
 	}
 	return doc, times, catalogMark{Serial: doc.Serial, Digest: manifestMark.Digest}, nil
 }

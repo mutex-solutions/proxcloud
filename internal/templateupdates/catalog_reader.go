@@ -425,7 +425,7 @@ func newCatalogReader(cfg CatalogConfig, floor string) (*CatalogReader, error) {
 	}
 	// A refused upload audits itself: catalogStore.upload writes its own
 	// FAILURE operator event with the real actor and the candidate's
-	// serial/digest when parsed (auditUploadRefusal).
+	// serial/digest when parsed (auditRefusal).
 	return r, nil
 }
 

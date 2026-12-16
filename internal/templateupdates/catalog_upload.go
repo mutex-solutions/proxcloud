@@ -12,6 +12,7 @@ package templateupdates
 import (
 	"context"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -93,7 +94,7 @@ func catalogRefusalError(err error) error {
 		"catalog_invalid_signing_time", "catalog_pin_mismatch", "catalog_equivocation", "catalog_downgrade", "catalog_invalid_bundle",
 		"catalog_signature_invalid", "catalog_wrong_identity", "catalog_document_mismatch", "catalog_invalid_statement",
 		"catalog_subject_mismatch", "catalog_source_mismatch", "catalog_rerun", "catalog_wrong_workflow", "catalog_digest_mismatch",
-		"catalog_invalid_candidate":
+		"catalog_invalid_candidate", "catalog_invalid_serial", "catalog_invalid_reference":
 		return lcErr(http.StatusConflict, err.Error(), "The catalog did not pass verification or the site's catalog policy.")
 	}
 	return lcErr(http.StatusServiceUnavailable, "catalog_check_failed", "Could not verify the catalog. Reload the catalog status before trying again.")
@@ -104,34 +105,55 @@ func catalogRefusalError(err error) error {
 // template_catalog.uploaded, resource TEMPLATE_CATALOG, with the actor, the
 // before/after marks and the manifest digest of the accepted bytes.
 func (s catalogStore) auditUpload(ctx context.Context, actor string, before, after catalogMark) error {
-	return s.writeCatalogAudit(ctx, actor, catalogMark{}, audit.OutcomeSuccess, "", map[string]any{"source": "uploaded"},
+	return s.writeCatalogAudit(ctx, catalogUploadAction, actor, audit.OutcomeSuccess, "", map[string]any{"source": "uploaded"},
 		map[string]any{"serial": before.Serial, "digest": before.Digest},
 		map[string]any{"serial": after.Serial, "digest": after.Digest})
 }
 
-// auditUploadRefusal writes the refusal of an upload as one FAILURE operator
-// event of the SAME action (template_catalog.uploaded), so the audit names
-// the real actor and the fixed refusal code — not a system event — with the
-// candidate's serial and digest when the refusal happened after the document
-// was parsed ("" otherwise). Only fixed values are recorded: never the
+// Operator actions whose refusal is audited by auditRefusal.
+const (
+	catalogUploadAction = "template_catalog.uploaded"
+	catalogResetAction  = "template_catalog.serial_reset"
+)
+
+// auditRefusal writes the refusal of an upload (action
+// template_catalog.uploaded) or of a serial reset (template_catalog.
+// serial_reset, source "uploaded" or "registry" by where the target came
+// from) as one FAILURE operator event, so the audit names the real actor and
+// the fixed refusal code — not a system event — with the candidate's manifest
+// digest once the manifest was read and its serial once the document was
+// parsed (empty otherwise). Only fixed values are recorded: never the
 // uploaded bytes, never internal error text. Best effort like every other
 // audit write; its error is never returned to the caller.
-func (s catalogStore) auditUploadRefusal(ctx context.Context, actor, code string, candidate *catalogMark) {
-	after := map[string]any{}
-	if candidate != nil {
-		after = map[string]any{"serial": candidate.Serial, "digest": candidate.Digest}
+func (s catalogStore) auditRefusal(ctx context.Context, action, source, actor string, err error, candidate catalogMark) {
+	if err == nil || err == errCatalogStoreUnavailable {
+		return // a site that cannot be reached cannot be audited either
 	}
-	_ = s.writeCatalogAudit(ctx, actor, catalogMark{}, audit.OutcomeFailure, code,
-		map[string]any{"source": "uploaded", "code": code}, nil, after)
+	code := err.Error()
+	if !catalogRefusalCode.MatchString(code) {
+		code = "catalog_check_failed"
+	}
+	after := map[string]any{}
+	if candidate.Serial != "" {
+		after["serial"] = candidate.Serial
+	}
+	if candidate.Digest != "" {
+		after["digest"] = candidate.Digest
+	}
+	_ = s.writeCatalogAudit(ctx, action, actor, audit.OutcomeFailure, code,
+		map[string]any{"source": source, "code": code}, nil, after)
 }
 
+// A fixed refusal code; anything else (a driver detail) is never recorded.
+var catalogRefusalCode = regexp.MustCompile(`^catalog_[a-z_]{1,60}$`)
+
 // writeCatalogAudit is the one shape both acceptance events of this action
-// (auditUpload) and refusal events (auditUploadRefusal, the reset's refusal
-// audit) share: an admin event, platform context, TEMPLATE_CATALOG/v1.
-func (s catalogStore) writeCatalogAudit(ctx context.Context, actor string, before catalogMark, outcome, code string, meta map[string]any, beforeSnap, afterSnap map[string]any) error {
+// (auditUpload) and refusal events (auditRefusal) share: an admin event,
+// platform context, TEMPLATE_CATALOG/v1.
+func (s catalogStore) writeCatalogAudit(ctx context.Context, action, actor, outcome, code string, meta map[string]any, beforeSnap, afterSnap map[string]any) error {
 	ev := audit.AdminEvent(actor, actor)
 	ev.EventContext = audit.ContextPlatform
-	ev.Action = "template_catalog.uploaded"
+	ev.Action = action
 	ev.ResourceType = "TEMPLATE_CATALOG"
 	ev.ResourceID = catalogRow
 	ev.Outcome = outcome

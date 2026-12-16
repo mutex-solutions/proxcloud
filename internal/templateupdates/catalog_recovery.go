@@ -62,8 +62,9 @@ func (q catalogRecovery) validate(p catalogPolicy, actor string) error {
 // The admin adapter authorizes the caller before fetching. This operation
 // never resolves the mutable pointer and never joins an ordinary refresh: it
 // fetches exactly the immutable digest the operator named. An air-gapped site
-// that cannot reach the registry supplies the target's bytes instead
-// (recoverUploaded): the same full policy except the downgrade rule.
+// that cannot reach the registry supplies the target's bytes instead (the
+// uploaded branch of ResetCatalogSerial): the same full policy except the
+// downgrade rule.
 func (r *CatalogReader) recoverSerial(ctx context.Context, actor string, q catalogRecovery) (*catalogRecoveryEvent, error) {
 	if err := q.validate(r.store.policy, actor); err != nil {
 		return nil, err
@@ -93,20 +94,21 @@ func (s catalogStore) resetSerial(ctx context.Context, actor string, q catalogRe
 	if err := q.validate(s.policy, actor); err != nil {
 		return nil, err
 	}
+	// The audit of a refusal of the target: one FAILURE
+	// template_catalog.serial_reset event with the actor, the code, where the
+	// target came from and the candidate's manifest digest (serial once
+	// verified). A site that cannot be reached cannot be audited.
+	source := "registry"
+	if upload {
+		source = "uploaded"
+	}
 	doc, times, candidate, err := s.verifyCandidate(ctx, raw)
-	if err != nil {
+	refuse := func(err error) (*catalogRecoveryEvent, error) {
+		s.auditRefusal(ctx, catalogResetAction, source, actor, err, candidate)
 		return nil, err
 	}
-	// The audit of a refusal of the target (finding 2): the same shape as
-	// the upload's — one FAILURE event with the actor, the code and the
-	// candidate's serial and digest when parsed (the manifest digest always,
-	// the serial when the verifier returned the document). A site that
-	// cannot be reached cannot be audited.
-	refuse := func(err error) (*catalogRecoveryEvent, error) {
-		if err != errCatalogStoreUnavailable {
-			s.auditUploadRefusal(ctx, actor, err.Error(), &candidate)
-		}
-		return nil, err
+	if err != nil {
+		return refuse(err)
 	}
 	if candidate.Digest != q.TargetDigest {
 		return refuse(errors.New("catalog_digest_mismatch"))
@@ -228,15 +230,20 @@ func (s *Service) ResetCatalogSerial(ctx context.Context, actor string, req Cata
 	}
 	var event *catalogRecoveryEvent
 	if req.DocumentB64 != "" || req.ManifestB64 != "" || req.BundleB64 != "" {
+		// These refusals come before the store: audited here, the same event.
+		refused := func(code, msg string, m catalogMark) (CatalogRecoveryMark, error) {
+			r.store.auditRefusal(ctx, catalogResetAction, "uploaded", actor, errors.New(code), m)
+			return empty, lcErr(http.StatusBadRequest, code, msg)
+		}
 		if req.DocumentB64 == "" || req.ManifestB64 == "" || req.BundleB64 == "" {
-			return empty, lcErr(http.StatusBadRequest, "catalog_invalid_upload", "An uploaded target needs the catalog.json, the manifest.json and the bundle.")
+			return refused("catalog_invalid_upload", "An uploaded target needs the catalog.json, the manifest.json and the bundle.", catalogMark{})
 		}
 		raw, err := catalogUploadRequest{DocumentB64: req.DocumentB64, ManifestB64: req.ManifestB64, BundleB64: req.BundleB64}.bytes()
 		if err != nil {
-			return empty, lcErr(http.StatusBadRequest, "catalog_invalid_upload", "The uploaded target is not bounded catalog.json, manifest.json and bundle bytes.")
+			return refused("catalog_invalid_upload", "The uploaded target is not bounded catalog.json, manifest.json and bundle bytes.", catalogMark{})
 		}
-		if catalogDigest(raw.Manifest) != q.TargetDigest {
-			return empty, lcErr(http.StatusBadRequest, "catalog_digest_mismatch", "The uploaded target does not hash to the named digest.")
+		if d := catalogDigest(raw.Manifest); d != q.TargetDigest {
+			return refused("catalog_digest_mismatch", "The uploaded target does not hash to the named digest.", catalogMark{Digest: d})
 		}
 		if event, err = r.store.resetSerial(ctx, actor, q, raw, true); err != nil {
 			return empty, resetError(err)
