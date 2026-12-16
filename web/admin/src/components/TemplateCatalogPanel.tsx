@@ -68,7 +68,7 @@ function UploadFileInputs({ id, files, onFiles, idPrefix }: {
 }) {
   return (
     <div className="grid gap-2" role="group" aria-labelledby={id}>
-      <p className="text-xs text-muted-foreground">
+      <p id={id} className="text-xs text-muted-foreground">
         On a connected machine, export the catalog the registry names <code>v1-&lt;serial&gt;</code>:
       </p>
       <ul className="space-y-1 text-xs text-muted-foreground">
@@ -81,12 +81,12 @@ function UploadFileInputs({ id, files, onFiles, idPrefix }: {
       {UPLOAD_FIELDS.map((f) => (
         <div key={f.key} className="space-y-1">
           {/* The label alone does not name the input (its "Choose file" button does);
-              the aria-label keeps a programmatic handle and announces the file. */}
+              the aria-label carries the visible label text (WCAG 2.5.3) and the bound. */}
           <Label htmlFor={`${idPrefix}-${f.key}`}>{f.label} (max {f.limit / 1024} KiB)</Label>
           <Input
             id={`${idPrefix}-${f.key}`}
             type="file"
-            aria-label={`${f.label} file`}
+            aria-label={`${f.label} (max ${f.limit / 1024} KiB) file`}
             className="h-auto py-1 text-xs"
             onChange={(e) => onFiles(f.key, e.target.files?.[0])}
           />
@@ -153,7 +153,7 @@ export function TemplateCatalogPanel({ data, loading, error, canManage }: { data
             {data.serial ? <> · serial {data.serial}</> : null}
             {data.generatedAt ? <> · signed {fmtDateTime(data.signedAt ?? data.generatedAt)} ({timeAgo(data.generatedAt)})</> : null}
             {data.digest ? <span className="text-muted-foreground"> · {data.digest.replace("sha256:", "").slice(0, 12)}</span> : null}
-            {data.lastUpload ? (
+            {data.source === "uploaded" && data.lastUpload ? (
               <span className="text-muted-foreground">
                 {" "}· uploaded {fmtDateTime(data.lastUpload.at)} by {data.lastUpload.actor}
               </span>
@@ -421,10 +421,10 @@ function CatalogUploadDialog({ onClose }: { onClose: () => void }) {
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3 text-sm">
-          <UploadFileInputs id="tu-upload-files" idPrefix="tu-upload" files={files} onFiles={(k, f) => setFiles((s) => ({ ...s, [k]: f }))} />
+          <UploadFileInputs id="tu-upload-files" idPrefix="tu-upload" files={files} onFiles={(k, f) => { setLocal(null); setFiles((s) => ({ ...s, [k]: f })) }} />
           {(local ?? (run.error ? errText(run.error) : null)) && (
             <Alert variant="destructive">
-              <AlertTitle>The upload was refused</AlertTitle>
+              <AlertTitle>The upload was not sent</AlertTitle>
               <AlertDescription>{local ?? errText(run.error)}</AlertDescription>
             </Alert>
           )}

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test"
+import { AxeBuilder } from "@axe-core/playwright"
 import { calls, navigate, recordCalls } from "./mock-calls.ts"
 
 // The air-gapped catalog upload and the uploaded serial reset (docs/template-updates.md §2a,
@@ -28,7 +29,7 @@ async function open(page: Page, overrides: Record<string, unknown> = {}) {
 
 async function choose(page: Page, files: Partial<Record<"catalog" | "manifest" | "bundle", string>>) {
   for (const [k, text] of Object.entries(files)) {
-    await page.getByLabel(`${k}.json file`, { exact: true }).setInputFiles(file(`${k}.json`, text))
+    await page.getByLabel(new RegExp(`^${k}\\.json \\(max \\d+ KiB\\) file$`)).setInputFiles(file(`${k}.json`, text))
   }
 }
 
@@ -49,6 +50,7 @@ test("the upload posts exactly the three files base64; the refreshed header repo
   await choose(page, ARTIFACTS)
   await expect(btn).toBeEnabled()
   await btn.click()
+  await expect.poll(async () => (await calls(page, "POST", UPLOAD)).length).toBe(1)
   const posted = await calls(page, "POST", UPLOAD)
   expect(posted).toHaveLength(1)
   expect(posted[0].body).toEqual({ catalog: b64(ARTIFACTS.catalog), manifest: b64(ARTIFACTS.manifest), bundle: b64(ARTIFACTS.bundle) })
@@ -97,6 +99,7 @@ test("the serial reset with uploaded files posts the extra fields", async ({ pag
   await choose(page, ARTIFACTS)
   await expect(btn).toBeEnabled()
   await btn.click()
+  await expect.poll(async () => (await calls(page, "POST", SERIAL_RESET)).length).toBe(1)
   const posted = await calls(page, "POST", SERIAL_RESET)
   expect(posted).toHaveLength(1)
   expect(posted[0].body).toEqual({
@@ -117,9 +120,25 @@ test("the fetched serial reset posts no file fields", async ({ page }) => {
   await dialog.getByLabel(/Target catalog digest/).fill(TARGET)
   await dialog.getByLabel(/Reason/).fill("the accepted catalog dropped a supported package")
   await dialog.getByRole("button", { name: "Reset the serial" }).click()
+  await expect.poll(async () => (await calls(page, "POST", SERIAL_RESET)).length).toBe(1)
   const posted = await calls(page, "POST", SERIAL_RESET)
   expect(posted).toHaveLength(1)
   expect(posted[0].body).not.toHaveProperty("catalog")
   expect(posted[0].body).not.toHaveProperty("manifest")
   expect(posted[0].body).not.toHaveProperty("bundle")
+})
+
+test("the upload dialog and the reset's uploaded files pass axe", async ({ page }) => {
+  await open(page)
+  await page.getByRole("button", { name: "Upload catalog…" }).click()
+  const scan = async () => {
+    const r = await new AxeBuilder({ page }).include("[role=dialog]").withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze()
+    expect(r.violations.map((v) => v.id)).toEqual([])
+    expect(r.incomplete.filter((v) => v.id === "aria-valid-attr-value").map((v) => v.id)).toEqual([])
+  }
+  await scan()
+  await page.keyboard.press("Escape")
+  await page.getByRole("button", { name: "Reset serial…" }).click()
+  await page.getByRole("dialog").getByLabel(/Use uploaded files/).click()
+  await scan()
 })
