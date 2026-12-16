@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The first release candidate of 0.15.2, published as a prerelease and never as `latest`. It is not the release:
 `v0.15.1` stays the current stable release, and the chart, the installer's ProxCloud pin and the Compose default still
 name it. The candidate holds the five pull requests of the 0.15.2 development on `release/v0.15` (#949, #974, #976,
-#985, #987), all of them in template updates, plus the release prep: the platform BOM's release line `0.15.2-dev` to
+#985, #987), all of them in template updates (#987: its Compose setting), plus the release prep: the platform BOM's release line `0.15.2-dev` to
 `0.15.2-rc.1` with the pins of the branch, and the compiled catalog serial floor set to the serial of the published,
 attestation-verified catalog v1. Its entries are the fragments of `docs/changelog.d/` and
 `docs/architecture/c4/changelog.d/` (a candidate keeps them, and the release pull request of 0.15.2 joins them). In
