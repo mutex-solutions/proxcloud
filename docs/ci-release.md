@@ -2731,7 +2731,7 @@ records it, so a later build needs this file to go on with that platform (#993).
 sha256sum` gives that hash. Its goldens equal the files at the tag and differ from the 0.15.2 ones in the release
 label alone. It takes `spec.sandbox` in both placements and `spec.sandbox.functions` with placement `shared`, as on
 `0.15.2`, bringing the number of kept BOMs that take functions to sixteen. `bom_verify.py --release` printed
-`all pins match` on it before the tag, and on the forty-three previous BOMs, on 2026-12-17. A platform installed by
+`all pins match` on it before the tag, and on the forty-two previous BOMs, on 2026-12-17. A platform installed by
 `v0.15.3-rc.1` or moved to its BOM records it, so a later build needs this file to go on with that platform (#1008).
 
 Not verified: an apply on a platform that `v0.8.1` or `v0.8.2`
@@ -2892,11 +2892,11 @@ ones the release `v0.15.2` had, below, with `0.15.3-rc.1` in place of `0.15.2`. 
 `TestPreviousBOMsMoveAsTheirPinsDiffer` and `TestPreviousBOMsMoveCertManager` hold each pair to its answer (2026-12-17,
 on the candidate's pull request). No move to 0.15.3-rc.1 had run on a lab when its pull request was opened.
 
-The pairs of the BOM on `release/v0.15` after the candidate `v0.15.3-rc.1` (the forty-three below and 0.15.3-rc.1 to
+The pairs of the BOM on `release/v0.15` after the candidate `v0.15.3-rc.1` (the forty-two below and 0.15.3-rc.1 to
 it). The branch has the pins of the candidate, so the pair from 0.15.3-rc.1 differs in the release line alone:
 `Classify` gives one change, the release, record only, with no `workload/sandbox` row, no `/tenantCharts.kubernetes`
 row, no seed part and no machine replaced, whether or not a run built sandboxes, phrase
-`upgrade <name> to 0.15.3-dev`. The forty-three older pairs are the ones of the next paragraph and below, with
+`upgrade <name> to 0.15.3-dev`. The forty-two older pairs are the ones of the next paragraph and below, with
 `0.15.3-dev` in place of the candidate's release. `TestUpgradeRollsNoMachine`,
 `TestPreviousBOMsMoveAsTheirPinsDiffer` and `TestPreviousBOMsMoveCertManager` pass with it (2026-12-17, #1008).
 
