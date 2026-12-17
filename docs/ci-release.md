@@ -2118,7 +2118,7 @@ The lab round of 2026-12-17 upgraded two QA portals from the v0.15.2-rc.1 commit
 the catalog `follow`, `pinned` and `off` modes, the refusal of a pin below the new floor `20261216020216`, and the
 decision refusals on a built-in entry and on the air-gapped upload (below-floor 409, foreign bundle 409, current 200,
 each audited); it ran no template import or smoke and had no managed-services platform. The pull request after the tag
-is #NNNN.
+is #1008.
 
 Not verified on a lab: anything on the published images of `v0.9.0` or `v0.9.1`, the move
 of a platform from a candidate's BOM to that of `0.9.0`, and any move to that of `0.9.1`.
@@ -2732,7 +2732,7 @@ sha256sum` gives that hash. Its goldens equal the files at the tag and differ fr
 label alone. It takes `spec.sandbox` in both placements and `spec.sandbox.functions` with placement `shared`, as on
 `0.15.2`, bringing the number of kept BOMs that take functions to sixteen. `bom_verify.py --release` printed
 `all pins match` on it before the tag, and on the forty-three previous BOMs, on 2026-12-17. A platform installed by
-`v0.15.3-rc.1` or moved to its BOM records it, so a later build needs this file to go on with that platform (#NNNN).
+`v0.15.3-rc.1` or moved to its BOM records it, so a later build needs this file to go on with that platform (#1008).
 
 Not verified: an apply on a platform that `v0.8.1` or `v0.8.2`
 installed, an install by `v0.8.1` or `v0.8.2`, and an apply on a platform that
@@ -2898,7 +2898,7 @@ it). The branch has the pins of the candidate, so the pair from 0.15.3-rc.1 diff
 row, no seed part and no machine replaced, whether or not a run built sandboxes, phrase
 `upgrade <name> to 0.15.3-dev`. The forty-three older pairs are the ones of the next paragraph and below, with
 `0.15.3-dev` in place of the candidate's release. `TestUpgradeRollsNoMachine`,
-`TestPreviousBOMsMoveAsTheirPinsDiffer` and `TestPreviousBOMsMoveCertManager` pass with it (2026-12-17, #NNNN).
+`TestPreviousBOMsMoveAsTheirPinsDiffer` and `TestPreviousBOMsMoveCertManager` pass with it (2026-12-17, #1008).
 
 The pairs of the BOM on `release/v0.15` after the release `v0.15.2` (the forty-one below and 0.15.2 to it). The branch
 has the pins of the release, so the pair from 0.15.2 differs in the release line alone: `Classify` gives one change, the
