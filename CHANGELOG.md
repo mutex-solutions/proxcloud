@@ -19,7 +19,7 @@ lists as withdrawn upstream is refused everywhere new work would start and the d
 are audited (#998), the admin console carries the decisions and the preview acknowledgement at Publish (#1001), and an
 air-gapped site can upload the catalog's three artifact files or fetch them from a mirror registry (#1002, #1004).
 The compiled catalog serial floor rose to `20261216020216`, the serial of the current published, attestation-verified
-catalog v1 (set in the candidate): every catalog below it is refused in every mode, and a site pinned below it finds
+catalog v1 (set in the candidate): every catalog below it is refused in both fetching modes, and a site pinned below it finds
 its pin refused `catalog_below_floor` (`follow` falls back to a fresh fetch, `pinned` to the built-in list). The
 source-built gh and the policy test module build with golang.org/x/net v0.64.0 (#996, #999). The platform BOM changes
 only its `release` line: from `0.15.2` and `0.15.3-rc.1` the plan has one record-only row, with or without sandboxes.
