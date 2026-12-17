@@ -2126,7 +2126,7 @@ The tag `v0.15.3` is on `1509d295` (2026-12-18) and took Latest. Its push checks
 and Helm (50139664511) on its second, after its first stopped on a registry error while tagging the chart (`failed to
 perform "Tag" on destination: ... not found`; the chart's manifest was there, its tag was not), as on `v0.15.2`. The
 pull request after the tag adds `deploy/platform/previous/0.15.3.yaml` and sets the branch and `PortalVersion` to
-`0.15.4-dev` (#NNNN).
+`0.15.4-dev` (#1010).
 
 Not verified on a lab: anything on the published images of `v0.9.0` or `v0.9.1`, the move
 of a platform from a candidate's BOM to that of `0.9.0`, and any move to that of `0.9.1`.
@@ -2749,7 +2749,7 @@ hash. Its goldens equal the files at the tag and differ from the 0.15.3-rc.1 one
 `spec.sandbox` in both placements and `spec.sandbox.functions` with placement `shared`, as on `0.15.3-rc.1`, bringing
 the number of kept BOMs that take functions to seventeen. `bom_verify.py --release` printed `all pins match` on it before
 the tag, and on the forty-three previous BOMs, on 2026-12-18. A platform installed by `v0.15.3` or moved to its BOM
-records it, so a later build needs this file to go on with that platform (#NNNN).
+records it, so a later build needs this file to go on with that platform (#1010).
 
 Not verified: an apply on a platform that `v0.8.1` or `v0.8.2`
 installed, an install by `v0.8.1` or `v0.8.2`, and an apply on a platform that
@@ -2907,7 +2907,7 @@ change, the release, record only, with no `workload/sandbox` row, no `/tenantCha
 machine replaced, whether or not a run built sandboxes, phrase `upgrade <name> to 0.15.4-dev`. The forty-three older
 pairs are the ones of the next paragraphs and below, with `0.15.4-dev` in place of the release.
 `TestUpgradeRollsNoMachine`, `TestPreviousBOMsMoveAsTheirPinsDiffer` and `TestPreviousBOMsMoveCertManager` pass with it
-(2026-12-18, #NNNN).
+(2026-12-18, #1010).
 
 The pairs of the BOM of the candidate `v0.15.3-rc.1`, on `release/v0.15` (the forty-one below and 0.15.2 to it).
 It has the pins of `0.15.2` but for the release line, so from 0.15.2 `Classify` gives one change, the release,
