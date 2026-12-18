@@ -103,11 +103,14 @@ Servers page and server page refresh every 5 s while a server builds. A restart 
 lose it: another process resumes the job within about a minute (`PROXCLOUD_JOBS_LEASE_DURATION`). An install wired
 without the job store (tools, tests) still builds in the request and answers `200`.
 
-**Login user `root`.** `adminUser` accepts `root`, and the server logs in the way the request chose: with a password,
-the seed writes `/etc/ssh/sshd_config.d/00-proxcloud-root-login.conf` (`PermitRootLogin yes`) so sshd offers root's
-password; with a key, the seed sets `disable_root: false` so root's `authorized_keys` is not wrapped in cloud-init's
-forced command. Root password login over SSH is exposed to brute force: prefer a normal user (it gets `sudo`) or an
-SSH key. The console shows this warning when the username is `root`.
+**Login user `root` (password create only).** `adminUser` is sent only with `adminPass`; there is no key-only create
+with a login user. When `adminUser` is `root`, the seed sets `disable_root: false` and delivers
+`/etc/ssh/sshd_config.d/00-proxcloud-root-login.conf` (`PermitRootLogin yes`) plus an sshd reload as a vendor-data
+script part, so sshd offers root's password even when the tenant's `userData` has its own `write_files` or `runcmd`
+(cloud-init merges those lists from user-data first). The `users` entry for `root` stays in vendor-data cloud-config: a
+tenant `userData` with its own `users` list wins, as for every other login user. Root password login over SSH is
+exposed to brute force: prefer a normal user (it gets `sudo`). The console shows a warning when the username is
+`root`.
 
 ### Pagination
 
