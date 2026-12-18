@@ -33,8 +33,9 @@ COPY --from=node /usr/local/bin/node /opt/mcp/node/bin/node
 # which the check below enforces: remove the override once every server's own range admits it. Two exceptions:
 # desktop-commander keeps zod 3.25.76 (its zod-to-json-schema 3.25 turns a zod 4 schema into one without a type, and
 # the gateway refuses such a tool; zod 3 has no fixed release, see docs/changelog.d/security-deps-golang-npm.md), and
-# minimatch is lifted only from 7 up, the versions the advisories name. The pinned node:22 donor meets the engines of
-# glob 14 and minimatch 11; a server declaring a narrower range would fail `npm ci`.
+# minimatch is lifted only from 7 up, the versions the advisories name. chromium-bidi under desktop-commander keeps
+# zod 4.6.7. The pinned node:22 donor meets the engines of glob 14 and minimatch 11 (a server declaring a narrower range
+# only gets an EBADENGINE warning from npm).
 # --install-strategy=shallow is the layout `-g` uses: each server at lib/node_modules/<name> with its own dependency
 # tree, and only the servers' own bins in lib/node_modules/.bin, which /opt/mcp/npm/bin links to (the gateway's PATH).
 # package.json and package-lock.json are committed next to this file and installed with `npm ci`, so every build gets
@@ -60,7 +61,7 @@ const want = { "@modelcontextprotocol/sdk": "1.32.2", "basic-ftp": "6.2.6", "unz
 // The two exceptions package.json makes: desktop-commander keeps zod 3 (its zod-to-json-schema reads no zod 4
 // schema), and minimatch below 7 is outside every advisory, so only minimatch >= 7 is lifted.
 const allowed = (f, n, v) => v === want[n]
-  || (n === "zod" && v === "3.25.76" && f.includes("/@wonderwhy-er/desktop-commander/node_modules/zod/"))
+  || (n === "zod" && v === "3.25.76" && f.endsWith("/@wonderwhy-er/desktop-commander/node_modules/zod/package.json"))
   || (n === "minimatch" && Number(v.split(".")[0]) < 7);
 const seen = {};
 for (const f of fs.readFileSync(0, "utf8").split("\n").filter(Boolean)) {

@@ -13,12 +13,13 @@
   glob 14.0.9 (GHSA-c6wh-w8c3-cv3g, GHSA-3g3m-2fjr-6pw4) and uuid 14.0.3 (GHSA-w5hq-g745-h8pq), through `overrides`
   in package.json with the lock regenerated. The Dockerfile's version check fails the build when a copy differs.
   Two exceptions:
-  - minimatch is lifted only from 7 up, the versions the advisories name; serve-handler keeps minimatch 3.1.5 and
-    readdir-glob 5.1.9, which a forced 11 would break.
+  - minimatch is lifted only from 7 up, the versions the advisories name: serve-handler keeps minimatch 3.1.5, whose
+    callable default export minimatch 11 no longer has, and readdir-glob keeps 5.1.9.
   - desktop-commander keeps zod 3.25.76. Its zod-to-json-schema 3.25 turns a zod 4 schema into one without a type,
-    which emptied the input schema of all 25 of its tools. No zod 3 release fixes GHSA-mrhx-c7xc-m3w5, so `npm audit`
-    still reports that one copy until desktop-commander moves to zod 4; the inputs it validates come from the tenant's
-    own agent in the tenant's own sandbox.
+    which emptied the input schema of all 25 of its tools. chromium-bidi below it keeps zod 4.6.7, its declared range.
+    No zod 3 release fixes GHSA-mrhx-c7xc-m3w5, so `npm audit` still reports that one copy (and the packages that
+    depend on it inside desktop-commander) until desktop-commander moves to zod 4; the inputs it validates come from
+    the tenant's own agent in the tenant's own sandbox.
 - **mcp-gateway refuses a tool whose input schema is not an object.** The MCP SDK panics on such a tool, which ended
   `mcp-gateway serve`; now that server fails to connect with the tool named, and the build-time `pull` check fails on
   it (`cmd/mcp-gateway/main.go`).
