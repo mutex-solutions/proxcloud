@@ -2948,13 +2948,23 @@ release, record only. From every BOM on Kubernetes 1.35.10 (0.8.0 to 0.10.0 and 
 the upgrade is refused: it would move k3s and Kubernetes too, and both cert-manager rows carry the
 sentence of [A cert-manager move](#a-cert-manager-move). Such a platform upgrades to 0.10.1 with the
 `v0.10.1` build first, both parts, then with this one. The plans are `PlanFor`'s and
-`TestPreviousBOMsMoveCertManager`'s. The candidate `v0.10.2-rc.1` carried these pins first, as
+`TestPreviousBOMsMoveWithTheKubernetesBump`'s. The candidate `v0.10.2-rc.1` carried these pins first, as
 `0.10.2-rc.1`; its drill on one lab (2026-11-21) ran the move from 0.10.1
 ([A cert-manager move](#a-cert-manager-move) has its figures); the moves from 0.10.1-rc.1 and
 0.10.1-rc.2 were read, not run ([ci-release.md](ci-release.md#release-candidates)). Neither carries
 an unfinished replacement of the machines: an installation that stands in one toward 0.10.1 or a
 candidate of it goes on to that BOM with a Retry, and the move to this one is refused until the
 replacement is finished.
+
+The BOM of this release (main, `0.16.0-dev`) moves Kubernetes: `kubernetes.version` 1.36.6 to
+1.36.8, `kubernetes.nodeImage` to the image built for it (`ubuntu-2604-k8s-1.36.8-20261216002352-6d27c72c6094`),
+`seed.k3s` `v1.36.6+k3s1` to `v1.36.8+k3s1`, and `images.kubeVip` to v1.3.2, which moves only
+together with the node image. Every kept BOM names 1.36.6 or 1.35.10, so every upgrade to it has the
+`machines` rows and the `seed.k3s` rows, with the rows of the starting BOM beside them
+([Upgrade to Kubernetes 1.36.8](#upgrade-to-kubernetes-1368)). Because the pair gate lets a
+move that replaces machines plan no third-party chart, cert-manager stays where it is on every pair:
+its move to v1.21.3, held since the BOM move above, waits for the BOM after this one. A newly kept
+BOM needs its line; `TestPreviousBOMsMoveWithTheKubernetesBump` holds them.
 
 The BOM of the candidate `v0.11.0-rc.1` (`0.11.0-rc.1`) has the pins of 0.10.2 but
 `tenantCharts.kubernetes`: cluster chart `proxmox-kamaji-cluster` 0.1.17, which brings the load
@@ -2990,7 +3000,7 @@ v0.11.1"); the platform cluster stays on 0.1.16, and no component of the sandbox
 0.1.17 to 0.1.19, both record only, with no part and no seed, machines or site row; from 0.10.2 and
 0.10.2-rc.1 the same two rows (the chart from 0.1.16); from 0.10.1 and 0.10.1-rc.2 also the two
 cert-manager rows (four), from 0.10.1-rc.1 `pc-platform` 0.1.15 to 0.1.16 as well (five); from every
-BOM on Kubernetes 1.35.10 it is refused as above (`TestPreviousBOMsMoveCertManager`). The run writes
+BOM on Kubernetes 1.35.10 it is refused as above (`TestPreviousBOMsMoveWithTheKubernetesBump`). The run writes
 chart 0.1.19 on the Kubernetes provider and changes no existing cluster: a cluster made earlier gets UDP
 and TLS from its Services when it is moved to the provider's chart. The phrase is `upgrade <name> to 0.11.1`,
 and from each of its five candidates the plan has one row, the release, record only. No move to 0.11.1
@@ -3431,6 +3441,50 @@ So a release whose cluster chart changes a machine or bootstrap template by itse
 on the machines, a kubelet argument) still reaches new installs only: the roll replaces machines
 for a new Kubernetes version or node image, and its check refuses any other template change next
 to it. The release notes of such a release must say so.
+
+### Upgrade to Kubernetes 1.36.8
+
+**Pinned, not drilled yet.** The BOM of this release names Kubernetes 1.36.8, k3s `v1.36.8+k3s1`,
+the node image built for it (`ubuntu-2604-k8s-1.36.8-20261216002352-6d27c72c6094`, exported,
+published and attested by run
+[49682933500](https://github.com/mutex-solutions/proxcloud/actions/runs/49682933500), see
+[vm-artifact-publishing.md](vm-artifact-publishing.md)) and kube-vip v1.3.2. Every figure and every
+behaviour of the roll below is the 1.36.6 move's until a lab has run this one: the drill of the
+control-plane roll with VIP failover measured is a gate of the release
+([The platform cluster's machines](#the-platform-clusters-machines)). 1.36.8 is one patch up from
+1.36.6, within the `k8sStep` rule; the k3s move is a patch (`v1.36.6+k3s1` to `v1.36.8+k3s1`).
+
+**What the BOM changes.** Four pins: `kubernetes.version` 1.36.6 to 1.36.8, `kubernetes.nodeImage`
+to the 1.36.8 image, `seed.k3s` to `v1.36.8+k3s1` (its binary's sha256 and the install script's,
+the last byte-identical to the 1.36.6 tag's) and `images.kubeVip` v0.8.9 to v1.3.2. Nothing else:
+no chart, no Cluster API provider, no clusterctl image, no seed image. kube-vip is a multi-major
+jump with no upstream upgrade guide, and one upstream change (#1724) reworked how it reads its
+environment variables; the static pod's nine settings (`cp_enable`, `vip_interface`, `address`,
+`port`, `vip_arp`, `vip_leaderelection`, `vip_leaseduration`, `vip_renewdeadline`,
+`vip_retryperiod`) all still exist in v1.3.2 and its defaults match v0.8.9's, but this is the part
+of the move the lab drill must measure: the API gap while the VIP holder restarts.
+
+**The plan, from every kept BOM.** Every kept BOM names 1.36.6 (0.10.1-rc.1 to 0.15.3) or 1.35.10
+(0.8.0 to 0.10.0 and their candidates), so every move has the `roll` row, the two `machines` rows,
+the `seed.k3s` row with its four `site` rows and `images.kubeVip` among the machines rows, and the
+chart and tenant rows of the starting BOM ([What this release moves](#what-this-release-moves-and-what-it-refuses)
+holds the rows per BOM). Because the move replaces machines, the pair gate lets no third-party chart
+move with it: cert-manager stays at v1.20.2 on every pair, and the upgrade that moves it to v1.21.3
+is the one after this BOM. The plan refuses a BOM whose k3s or Kubernetes is ahead of this one
+(installer pins stay one minor behind, as ever).
+
+**Tenants keep their version.** No tenant cluster and no database is upgraded. Stage 10 offers 1.36.8
+to the Kubernetes provider next to the versions it has, **only once the 1.36.8 node image is
+published on every node the provider uses**, as it did for 1.36.6
+([What a tenant can use after the install](#what-a-tenant-can-use-after-the-install)).
+
+**The installer path stays on 1.35.10 and v0.8.9.** `installer/playbooks/group_vars/all/versions.yml`
+keeps k3s `v1.35.10+k3s1`, `services.k8s_version` 1.35.10 as [Upgrade to Kubernetes 1.36.6](#upgrade-to-kubernetes-1366)
+explains, and `kube_vip` v0.8.9: that pin is the services cluster's static pod image, which the chart's
+default renders and `TestChartKubeadmControlPlaneMatchesTheInstaller` compares with the chart. The
+platform's own kube-vip v1.3.2 moves only with the console's upgrade, whose render passes the BOM's
+image to the chart explicitly, so no chart bump is needed. `TestBOMMatchesInstallerVersions` no longer
+compares `kube_vip` with the BOM's `images.kubeVip` for that reason; every other pin it compares stands.
 
 ### Upgrade to Kubernetes 1.36.6
 

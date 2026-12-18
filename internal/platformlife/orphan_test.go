@@ -177,7 +177,7 @@ func laterBuild(t *testing.T, edit func(*BOM)) (mid Embedded) {
 	*mid.BOM = *cur.BOM
 	mid.Release, mid.Components = "0.9.0-rc.1", slices.Clone(cur.Components)
 	cur.Components = slices.Clone(cur.Components)
-	edit(cur.BOM)
+	edit(cur.BOM) // through Current, as the tests and the run itself edit it: the copy is restored after the test
 	return mid
 }
 
@@ -237,9 +237,10 @@ func TestMoveCarriesARollUnderALaterBOM(t *testing.T) {
 		}
 	}
 
-	// A later build that names another Kubernetes version again.
-	cur.Kubernetes.Version = "1.35.12"
-	cur.Kubernetes.NodeImage.Tag, cur.Kubernetes.NodeImage.Digest = strings.Replace(newTag, "1.35.11", "1.35.12", 1), "sha256:"+strings.Repeat("a", 64)
+	// A later build that names another Kubernetes version again (through Current, as the tests and the run do).
+	c, _ := Current()
+	c.Kubernetes.Version = "1.35.12"
+	c.Kubernetes.NodeImage.Tag, c.Kubernetes.NodeImage.Digest = strings.Replace(newTag, "1.35.11", "1.35.12", 1), "sha256:"+strings.Repeat("a", 64)
 	if to, up, err := move(rollingAt(2), ""); err != nil || to.SHA256 != mid.SHA256 || !up.Allowed || !up.InProgress || up.Carried != nil {
 		t.Fatalf("Retry under a build that replaces machines again: to %s, %+v %v", to.Release, up, err)
 	}
@@ -252,19 +253,11 @@ func TestMoveCarriesARollUnderALaterBOM(t *testing.T) {
 }
 
 // The same with the files this build carries: an installation on 0.10.0 that stands after the first unit of the
-// replacement toward a kept BOM with this build's Kubernetes pins (0.10.1-rc.1, the lab's state after the first
-// drill, 0.10.1-rc.2 after a Retry on that candidate, or 0.10.1 after a Retry on the release). A Retry is never
-// refused. Under a release BOM that moves no third-party chart against 0.10.0 the kept one is carried to it; under the
-// development BOM of main, which carries nothing, and under a release BOM that moves cert-manager against 0.10.0 (the
-// move from 0.10.0 also replaces machines, so the pair gate refuses cert-manager's rows), the Retry goes on to the kept
-// one itself, which it can only do while its file is kept. 0.10.2-rc.1 has these pins too and is taken the same way,
-// although no build records it as the target of such a replacement: the move from 0.10.0 to it is refused by the pair
-// gate. Under 0.10.2 it is not carried either, although the two BOMs differ in the release line alone: the move from
-// 0.10.0 to 0.10.2 is refused by the same gate. 0.10.2 itself has these pins too and is taken the same way, for the
-// same reason, and so are 0.11.0-rc.1, 0.11.0-rc.2, 0.11.0, 0.11.1-rc.1, 0.11.1-rc.2, 0.11.1-rc.3, 0.11.1-rc.4,
-// 0.11.1-rc.5, 0.11.1, 0.12.0-rc.1, 0.12.0-rc.2, 0.12.0-rc.3, 0.12.0, 0.13.0-rc.1, 0.13.0-rc.2, 0.13.0,
-// 0.14.0-rc.1, 0.14.0, 0.14.1-rc.1, 0.14.1, 0.14.2, 0.14.3, 0.15.0-rc.1, 0.15.0-rc.2, 0.15.0, 0.15.1, 0.15.2-rc.1,
-// 0.15.2, 0.15.3-rc.1 and 0.15.3.
+// replacement toward a kept BOM with this build's Kubernetes pins. Today no kept BOM has them (the last one on
+// 1.36.6 is 0.15.3, and 0.16.0 is the first on 1.36.8), so nothing is carried and the Retry goes on to the kept one
+// itself, which it can only do while its file is kept; under a release BOM that moves cert-manager against 0.10.0 (the
+// move from 0.10.0 also replaces machines, so the pair gate refuses cert-manager's rows) it goes on the same way. The
+// loop keeps its meaning once a later BOM keeps these pins again. A Retry is never refused.
 func TestRollTowardAKeptCandidateGoesOn(t *testing.T) {
 	cur, err := Current()
 	if err != nil {
@@ -304,8 +297,8 @@ func TestRollTowardAKeptCandidateGoesOn(t *testing.T) {
 			t.Errorf("0.10.0 in a roll toward %s under %s: to %s, carried %v, want carried to this build's", mid.Release, cur.Release, to.Release, up.Carried)
 		}
 	}
-	if cur.Kubernetes.Version == "1.36.6" && seen < 3 {
-		t.Errorf("%d kept BOMs with this build's Kubernetes pins, want 0.10.1-rc.1, 0.10.1-rc.2 and 0.10.1", seen)
+	if cur.Kubernetes.Version == "1.36.8" && seen != 0 {
+		t.Errorf("%d kept BOMs with this build's Kubernetes pins, want none until a release keeps 1.36.8", seen)
 	}
 }
 

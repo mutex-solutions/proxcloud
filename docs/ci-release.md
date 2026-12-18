@@ -2903,6 +2903,14 @@ only the release record changes. The other 38 plans are the ones below, with `0.
 `0.15.0-rc.2` to `0.15.0` on 2026-12-12 changed just that record, with sandboxes off. This was on CI's images of
 `a781b1f7`, not the published images.
 
+The pairs of the BOM of `main` (`0.16.0-dev`) after the Kubernetes bump (k3s `v1.36.8+k3s1`, Kubernetes 1.36.8 with
+its node image, kube-vip v1.3.2; the release `v0.15.3` is the last on 1.36.6). Every kept BOM names 1.36.6 or
+1.35.10, so every pair has the `machines` and `seed.k3s` rows, and the pair gate lets no third-party chart move
+with a pair that replaces machines: cert-manager stays at v1.20.2 on every pair, its move to v1.21.3 waits for the
+BOM after this one, and `TestPreviousBOMsMoveWithTheKubernetesBump` holds each pair's rows. No move to it had run
+on a lab when this paragraph was written; the drill of the control-plane roll with kube-vip v1.3.2 is a gate of
+the release ([managed-services.md](managed-services.md#upgrade-to-kubernetes-1368)).
+
 The pairs of the BOM on `release/v0.15` after the release `v0.15.3` (the forty-three below and 0.15.3 to it). The
 branch has the pins of the release, so the pair from 0.15.3 differs in the release line alone: `Classify` gives one
 change, the release, record only, with no `workload/sandbox` row, no `/tenantCharts.kubernetes` row, no seed part and no

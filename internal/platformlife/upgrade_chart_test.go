@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+
+	"github.com/mutex-solutions/proxcloud/deploy"
 )
 
 // machineFacts renders the cluster chart with a values golden and answers what decides whether Cluster API replaces
@@ -86,6 +88,19 @@ func TestUpgradeRollsNoMachine(t *testing.T) {
 	prev, err := Previous()
 	if err != nil {
 		t.Fatal(err)
+	}
+	// The embedded previous BOMs are shared (Previous holds one parsed slice for the binary): a test that adjusts a
+	// pin through an embedded BOM reaches this comparison, so take the pins from the files again.
+	for i := range prev {
+		raw, err := deploy.PreviousBOMs.ReadFile("platform/previous/" + prev[i].Release + ".yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prev[i].BOM = b
 	}
 	chart := clusterChart(t, helm, comp(t, cur, ClusterSeed, ClusterName).Chart)
 	plain := machineFacts(t, helm, chart, "testdata/render-cluster-values.golden.yaml")

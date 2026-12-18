@@ -28,6 +28,15 @@ func embedded(t *testing.T) *BOM {
 	return b
 }
 
+// copyBOM is b with its own components, for a test that edits a pin through Current() or Lookup(): Current and
+// Previous hold one parsed BOM each for the whole binary, and an edit left in them reaches every later test (which
+// ran green one release ago because no kept BOM's pins moved then).
+func copyBOM(b *BOM) *BOM {
+	own := *b
+	own.Components = slices.Clone(b.Components)
+	return &own
+}
+
 // plain is this build's BOM as an installation without sandboxes renders it (BOM.For): every component but the sandbox
 // chart's, which the fixtures of the render tests do not ask for.
 func plain(t *testing.T) *BOM {
@@ -257,10 +266,6 @@ func TestBOMMatchesInstallerVersions(t *testing.T) {
 
 	chart := func(cluster, name string) string { return comp(t, b, cluster, name).Chart.Version }
 	ver := func(provider string) string { _, v, _ := strings.Cut(provider, ":"); return v }
-	tag := func(ref string) string {
-		name, _, _ := strings.Cut(ref, "@")
-		return name[strings.LastIndex(name, ":")+1:]
-	}
 	// The mirrored kamaji charts are packaged with version = appVersion = the image tag, and the chart's image falls
 	// back to appVersion, so the BOM sets no image.tag and the chart version is the image pin.
 	if tag := dig(comp(t, b, ClusterWorkload, "kamaji").Values, "image", "tag"); tag != nil {
@@ -284,7 +289,10 @@ func TestBOMMatchesInstallerVersions(t *testing.T) {
 		{"capi_ipam", "capi.workload.ipam", ver(b.CAPI.Workload.IPAM)},
 		{"capi_kamaji", "capi.workload.controlPlane", ver(b.CAPI.Workload.ControlPlane)},
 		{"caaph", "capi.workload.addon", ver(b.CAPI.Workload.Addon)},
-		{"kube_vip", "images.kubeVip", tag(b.Images.KubeVip)},
+		// kube_vip is not compared: versions.yml names the services cluster's static pod image (kept equal to the
+		// chart default, TestChartKubeadmControlPlaneMatchesTheInstaller), and the platform's images.kubeVip moves
+		// only with the console's upgrade, whose render passes the BOM's image to the chart (v1.3.2 since the
+		// Kubernetes 1.36.8 BOM move, the installer at v0.8.9).
 		{"cilium_chart", "workload cilium", chart(ClusterWorkload, "cilium")},
 		{"metallb_chart", "workload metallb", chart(ClusterWorkload, "metallb")},
 		{"proxmox_csi_chart", "workload proxmox-csi", chart(ClusterWorkload, "proxmox-csi")},
@@ -303,9 +311,9 @@ func TestBOMMatchesInstallerVersions(t *testing.T) {
 		t.Errorf("pc_defaults.services.k8s_version = %s, BOM kubernetes.version = %s: %s", df.D.Services.K8sVersion, b.Kubernetes.Version, why)
 	}
 	for _, c := range []struct{ installer, bom, want string }{
-		{"1.36.6", "1.36.6", ""}, {"1.35.10", "1.36.6", ""}, {"v1.35.10+k3s1", "v1.36.6+k3s1", ""}, {"1.36.5", "1.36.6", ""},
-		{"1.36.7", "1.36.6", "newer than the BOM"}, {"v1.36.6+k3s2", "v1.36.6+k3s1", "newer than the BOM"}, {"1.37.0", "1.36.6", "newer than the BOM"},
-		{"1.34.9", "1.36.6", "more than one minor behind the BOM"}, {"0.36.6", "1.36.6", "more than one minor behind the BOM"}, {"", "1.36.6", "not a version"},
+		{"1.36.8", "1.36.8", ""}, {"1.35.10", "1.36.8", ""}, {"v1.35.10+k3s1", "v1.36.8+k3s1", ""}, {"1.36.5", "1.36.8", ""},
+		{"1.36.9", "1.36.8", "newer than the BOM"}, {"v1.36.8+k3s2", "v1.36.8+k3s1", "newer than the BOM"}, {"1.37.0", "1.36.8", "newer than the BOM"},
+		{"1.34.9", "1.36.8", "more than one minor behind the BOM"}, {"0.36.8", "1.36.8", "more than one minor behind the BOM"}, {"", "1.36.8", "not a version"},
 	} {
 		if got := installerBehind(c.installer, c.bom); (got == "") != (c.want == "") || !strings.Contains(got, c.want) {
 			t.Errorf("installer %q against BOM %q: %q, want %q", c.installer, c.bom, got, c.want)
