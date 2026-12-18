@@ -2,6 +2,7 @@ package platformlife
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -28,13 +29,143 @@ func embedded(t *testing.T) *BOM {
 	return b
 }
 
-// copyBOM is b with its own components, for a test that edits a pin through Current() or Lookup(): Current and
-// Previous hold one parsed BOM each for the whole binary, and an edit left in them reaches every later test (which
-// ran green one release ago because no kept BOM's pins moved then).
+// copyBOM is b with its own components and the slices and maps of each component, for a test that edits a pin:
+// Current and Previous hold one parsed BOM each for the whole binary, shared by every test, so an edit must go to a
+// copy and never to the embedded BOM.
 func copyBOM(b *BOM) *BOM {
 	own := *b
-	own.Components = slices.Clone(b.Components)
+	own.Components = make([]Component, len(b.Components))
+	for i, c := range b.Components {
+		c.UpgradeFrom = slices.Clone(c.UpgradeFrom)
+		c.Values = cloneValues(c.Values)
+		own.Components[i] = c
+	}
 	return &own
+}
+
+// cloneValues is v with its own maps and slices at every level: the nested Helm values of a component are shared
+// otherwise.
+func cloneValues(v map[string]any) map[string]any {
+	if v == nil {
+		return nil
+	}
+	out := make(map[string]any, len(v))
+	for k, x := range v {
+		out[k] = cloneValue(x)
+	}
+	return out
+}
+
+func cloneValue(x any) any {
+	switch t := x.(type) {
+	case map[string]any:
+		return cloneValues(t)
+	case []any:
+		out := make([]any, len(t))
+		for i, e := range t {
+			out[i] = cloneValue(e)
+		}
+		return out
+	default:
+		return x
+	}
+}
+
+// overrideCurrent makes Current() answer b for the rest of the test, restoring the embedded BOM afterwards.
+func overrideCurrent(t *testing.T, b Embedded) Embedded {
+	t.Helper()
+	saved := Current
+	Current = func() (Embedded, error) { return b, nil }
+	t.Cleanup(func() { Current = saved })
+	return b
+}
+
+// withCurrentBOM makes Current() answer a copy of this build's BOM edited by edit for the rest of the test. The
+// returned Embedded shares that copy: an edit through it reaches what Current() answers for this test alone.
+func withCurrentBOM(t *testing.T, edit func(*BOM)) Embedded {
+	t.Helper()
+	cur, err := Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := Embedded{SHA256: cur.SHA256, BOM: copyBOM(cur.BOM)}
+	if edit != nil {
+		edit(out.BOM)
+	}
+	return overrideCurrent(t, out)
+}
+
+// overridePrevious replaces the embedded previous BOM of release with b in what Previous() and Lookup() answer for the
+// rest of the test, restoring the shared list afterwards.
+func overridePrevious(t *testing.T, release string, b Embedded) Embedded {
+	t.Helper()
+	saved := Previous
+	prev, err := Previous()
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := slices.Clone(prev)
+	found := false
+	for i := range list {
+		if list[i].Release == release {
+			list[i] = b
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("this build does not embed the %s BOM", release)
+	}
+	Previous = func() ([]Embedded, error) { return list, nil }
+	t.Cleanup(func() { Previous = saved })
+	return b
+}
+
+// TestMain checks after every test that no test left an embedded BOM changed: the BOMs Current() and Previous() return
+// are parsed once for the whole binary, so a test edits them through the helpers above and never the shared state.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if code == 0 {
+		if err := embeddedBOMsPristine(); err != nil {
+			fmt.Fprintln(os.Stderr, "embedded BOM changed during the tests:", err)
+			code = 1
+		}
+	}
+	os.Exit(code)
+}
+
+func embeddedBOMsPristine() error {
+	cur, err := Current()
+	if err != nil {
+		return err
+	}
+	fresh, err := Parse(deploy.PlatformBOM)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(cur.BOM, fresh) {
+		return errors.New("Current() no longer holds the BOM file")
+	}
+	prev, err := Previous()
+	if err != nil {
+		return err
+	}
+	if len(prev) != len(previousSHA256) {
+		return fmt.Errorf("Previous() holds %d BOMs, want %d", len(prev), len(previousSHA256))
+	}
+	for _, b := range prev {
+		raw, err := deploy.PreviousBOMs.ReadFile("platform/previous/" + b.Release + ".yaml")
+		if err != nil {
+			return err
+		}
+		fresh, err := Parse(raw)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(b.BOM, fresh) {
+			return fmt.Errorf("Previous() %s no longer holds its BOM file", b.Release)
+		}
+	}
+	return nil
 }
 
 // plain is this build's BOM as an installation without sandboxes renders it (BOM.For): every component but the sandbox
@@ -65,6 +196,33 @@ func TestCurrentIsValid(t *testing.T) {
 	}
 	if c := comp(t, cur.BOM, ClusterWorkload, "cilium"); c.Install != InstallApplication {
 		t.Errorf("an entry without install is %q, want application", c.Install)
+	}
+}
+
+// A copyBOM of an embedded BOM owns its components and their slices and maps: editing the copy, through Feature or a
+// component lookup, leaves Current() untouched.
+func TestCopyBOMLeavesTheEmbeddedBOMAlone(t *testing.T) {
+	cur, err := Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := json.Marshal(cur.BOM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := copyBOM(cur.BOM)
+	comp(t, own, ClusterWorkload, "cilium").Chart.Version = "9.9.9"
+	comp(t, own, ClusterWorkload, "cilium").UpgradeFrom = []string{"9.9.9"}
+	if c := own.Feature(FeatureSandbox); c != nil {
+		c.Chart.Version = "9.9.9"
+	}
+	comp(t, own, ClusterSeed, "argocd").Values["dex"].(map[string]any)["enabled"] = true
+	after, err := json.Marshal(cur.BOM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatalf("editing a copyBOM changed Current():\n%s\n%s", before, after)
 	}
 }
 
@@ -544,26 +702,21 @@ func TestEveryReleaseHasItsPreviousBOM(t *testing.T) {
 // BOM on main may differ by its release line only), and answers the embedded 0.8.0 BOM.
 func newerBuild(t *testing.T) Embedded {
 	t.Helper()
-	cur, err := Current()
-	if err != nil {
-		t.Fatal(err)
-	}
-	saved := *cur.BOM
-	t.Cleanup(func() { *cur.BOM = saved })
-	cur.Release = "9.9.9-dev"
-	cur.Seed.Image.Digest = "sha256:" + strings.Repeat("a", 64)
-	cur.Kubernetes.NodeImage.Digest = "sha256:" + strings.Repeat("b", 64)
-	cur.TenantCharts.Kubernetes.Version, cur.TenantCharts.Database.Version = "9.9.9", "9.9.9"
-	cur.Components = slices.Clone(saved.Components)
-	for i := range cur.Components {
-		cur.Components[i].Chart.Version = "9.9.9"
-		if cur.Components[i].Cluster == ClusterWorkload {
-			cur.Components[i].Namespace = "moved"
-		}
-	}
 	old, ok := Lookup(previousSHA256["0.8.0"])
 	if !ok {
 		t.Fatal("this build does not embed the 0.8.0 BOM")
 	}
+	withCurrentBOM(t, func(cur *BOM) {
+		cur.Release = "9.9.9-dev"
+		cur.Seed.Image.Digest = "sha256:" + strings.Repeat("a", 64)
+		cur.Kubernetes.NodeImage.Digest = "sha256:" + strings.Repeat("b", 64)
+		cur.TenantCharts.Kubernetes.Version, cur.TenantCharts.Database.Version = "9.9.9", "9.9.9"
+		for i := range cur.Components {
+			cur.Components[i].Chart.Version = "9.9.9"
+			if cur.Components[i].Cluster == ClusterWorkload {
+				cur.Components[i].Namespace = "moved"
+			}
+		}
+	})
 	return old
 }

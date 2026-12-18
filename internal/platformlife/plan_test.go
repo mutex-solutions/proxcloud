@@ -242,13 +242,12 @@ func nextRelease(t *testing.T, edit func(*BOM)) Embedded {
 	if !ok {
 		t.Fatal("this build does not embed the 0.8.1 BOM")
 	}
-	saved := *cur.BOM
-	t.Cleanup(func() { *cur.BOM = saved })
-	*cur.BOM = *copyBOM(old.BOM)
-	cur.Release, cur.Components = "0.9.0", slices.Clone(old.Components)
+	b := copyBOM(old.BOM)
+	b.Release = "0.9.0"
 	if edit != nil {
-		edit(cur.BOM)
+		edit(b)
 	}
+	overrideCurrent(t, Embedded{SHA256: cur.SHA256, BOM: b})
 	return old
 }
 
@@ -402,10 +401,8 @@ func TestOnlyCertManagerMoves(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			old := nextRelease(t, newerCertManager)
 			cur, _ := Current()
-			from := *old.BOM
-			from.Components = slices.Clone(old.Components)
-			curBOM := *cur.BOM // a copy: the renames below must not reach the BOM this build embeds
-			for _, b := range []*BOM{&from, &curBOM} {
+			from, curBOM := copyBOM(old.BOM), copyBOM(cur.BOM)
+			for _, b := range []*BOM{from, curBOM} {
 				for i := range b.Components {
 					if c := &b.Components[i]; c.Cluster == ClusterWorkload && c.Name == "cert-manager" {
 						rename(c)
@@ -413,7 +410,7 @@ func TestOnlyCertManagerMoves(t *testing.T) {
 				}
 			}
 			classes := map[string]string{}
-			for _, c := range Classify(&from, &curBOM) {
+			for _, c := range Classify(from, curBOM) {
 				classes[c.Cluster+"/"+c.Name] = c.Class + " " + c.Blocking
 			}
 			if classes["seed/cert-manager"] != ClassChart+" " {

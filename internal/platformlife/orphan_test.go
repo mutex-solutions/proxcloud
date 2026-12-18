@@ -170,14 +170,22 @@ func TestNodesCheck(t *testing.T) {
 // unfinished target (the BOM this build had until now), and this build's BOM gets edit on top of it.
 func laterBuild(t *testing.T, edit func(*BOM)) (mid Embedded) {
 	t.Helper()
-	cur, _ := Current()
-	mid, _ = Lookup(previousSHA256["0.8.0"])
-	saved := *mid.BOM
-	t.Cleanup(func() { *mid.BOM = saved })
-	*mid.BOM = *cur.BOM
-	mid.Release, mid.Components = "0.9.0-rc.1", slices.Clone(cur.Components)
-	cur.Components = slices.Clone(cur.Components)
-	edit(cur.BOM) // through Current, as the tests and the run itself edit it: the copy is restored after the test
+	cur, err := Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old080, ok := Lookup(previousSHA256["0.8.0"])
+	if !ok {
+		t.Fatal("this build does not embed the 0.8.0 BOM")
+	}
+	mid = Embedded{SHA256: old080.SHA256, BOM: copyBOM(cur.BOM)}
+	mid.Release = "0.9.0-rc.1"
+	overridePrevious(t, "0.8.0", mid)
+	build := Embedded{SHA256: cur.SHA256, BOM: copyBOM(cur.BOM)}
+	if edit != nil {
+		edit(build.BOM)
+	}
+	overrideCurrent(t, build)
 	return mid
 }
 
@@ -237,7 +245,7 @@ func TestMoveCarriesARollUnderALaterBOM(t *testing.T) {
 		}
 	}
 
-	// A later build that names another Kubernetes version again (through Current, as the tests and the run do).
+	// A later build that names another Kubernetes version again.
 	c, _ := Current()
 	c.Kubernetes.Version = "1.35.12"
 	c.Kubernetes.NodeImage.Tag, c.Kubernetes.NodeImage.Digest = strings.Replace(newTag, "1.35.11", "1.35.12", 1), "sha256:"+strings.Repeat("a", 64)

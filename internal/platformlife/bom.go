@@ -138,10 +138,8 @@ const (
 	servicesGatewayChart = "proxcloud-services-gateway"
 )
 
-// Feature returns the first component marked with name, or nil. Only sandbox is a single-component feature. The
-// receiver is a value and the answer points into a copy: the embedded BOMs (Current, Previous, Lookup) are shared by
-// every test and by the API, and a test that adjusts a pin must not write through it.
-func (b BOM) Feature(name string) *Component {
+// Feature returns the first component marked with name, or nil. Only sandbox is a single-component feature.
+func (b *BOM) Feature(name string) *Component {
 	for i := range b.Components {
 		if b.Components[i].Feature == name {
 			return &b.Components[i]

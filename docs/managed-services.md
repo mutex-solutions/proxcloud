@@ -2948,7 +2948,7 @@ release, record only. From every BOM on Kubernetes 1.35.10 (0.8.0 to 0.10.0 and 
 the upgrade is refused: it would move k3s and Kubernetes too, and both cert-manager rows carry the
 sentence of [A cert-manager move](#a-cert-manager-move). Such a platform upgrades to 0.10.1 with the
 `v0.10.1` build first, both parts, then with this one. The plans are `PlanFor`'s and
-`TestPreviousBOMsMoveWithTheKubernetesBump`'s. The candidate `v0.10.2-rc.1` carried these pins first, as
+`TestPreviousBOMsMoveCertManager`'s. The candidate `v0.10.2-rc.1` carried these pins first, as
 `0.10.2-rc.1`; its drill on one lab (2026-11-21) ran the move from 0.10.1
 ([A cert-manager move](#a-cert-manager-move) has its figures); the moves from 0.10.1-rc.1 and
 0.10.1-rc.2 were read, not run ([ci-release.md](ci-release.md#release-candidates)). Neither carries
@@ -2963,8 +2963,8 @@ together with the node image. Every kept BOM names 1.36.6 or 1.35.10, so every u
 `machines` rows and the `seed.k3s` rows, with the rows of the starting BOM beside them
 ([Upgrade to Kubernetes 1.36.8](#upgrade-to-kubernetes-1368)). Because the pair gate lets a
 move that replaces machines plan no third-party chart, cert-manager stays where it is on every pair:
-its move to v1.21.3, held since the BOM move above, waits for the BOM after this one. A newly kept
-BOM needs its line; `TestPreviousBOMsMoveWithTheKubernetesBump` holds them.
+the 12 kept BOMs up to 0.10.1 pin v1.20.2 and the other 32, from 0.10.2-rc.1 to 0.15.3, already
+pin v1.21.3. A newly kept BOM needs its line; `TestPreviousBOMsMoveWithTheKubernetesBump` holds them.
 
 The BOM of the candidate `v0.11.0-rc.1` (`0.11.0-rc.1`) has the pins of 0.10.2 but
 `tenantCharts.kubernetes`: cluster chart `proxmox-kamaji-cluster` 0.1.17, which brings the load
@@ -3000,7 +3000,7 @@ v0.11.1"); the platform cluster stays on 0.1.16, and no component of the sandbox
 0.1.17 to 0.1.19, both record only, with no part and no seed, machines or site row; from 0.10.2 and
 0.10.2-rc.1 the same two rows (the chart from 0.1.16); from 0.10.1 and 0.10.1-rc.2 also the two
 cert-manager rows (four), from 0.10.1-rc.1 `pc-platform` 0.1.15 to 0.1.16 as well (five); from every
-BOM on Kubernetes 1.35.10 it is refused as above (`TestPreviousBOMsMoveWithTheKubernetesBump`). The run writes
+BOM on Kubernetes 1.35.10 it is refused as above (`TestPreviousBOMsMoveCertManager`). The run writes
 chart 0.1.19 on the Kubernetes provider and changes no existing cluster: a cluster made earlier gets UDP
 and TLS from its Services when it is moved to the provider's chart. The phrase is `upgrade <name> to 0.11.1`,
 and from each of its five candidates the plan has one row, the release, record only. No move to 0.11.1
@@ -3461,7 +3461,10 @@ no chart, no Cluster API provider, no clusterctl image, no seed image. kube-vip 
 jump with no upstream upgrade guide, and one upstream change (#1724) reworked how it reads its
 environment variables; the static pod's nine settings (`cp_enable`, `vip_interface`, `address`,
 `port`, `vip_arp`, `vip_leaderelection`, `vip_leaseduration`, `vip_renewdeadline`,
-`vip_retryperiod`) all still exist in v1.3.2 and its defaults match v0.8.9's, but this is the part
+`vip_retryperiod`) all still exist in v1.3.2, and the chart's control plane template
+(`deploy/charts/proxmox-kamaji-cluster/templates/control-plane-kubeadm.yaml`) sets every one of them
+explicitly (the lease 60/40/5 seconds through `vipLease`, `vip_interface` empty for auto-detection),
+so kube-vip's own changed defaults do not apply to the render; but this is the part
 of the move the lab drill must measure: the API gap while the VIP holder restarts.
 
 **The plan, from every kept BOM.** Every kept BOM names 1.36.6 (0.10.1-rc.1 to 0.15.3) or 1.35.10
@@ -3469,9 +3472,9 @@ of the move the lab drill must measure: the API gap while the VIP holder restart
 the `seed.k3s` row with its four `site` rows and `images.kubeVip` among the machines rows, and the
 chart and tenant rows of the starting BOM ([What this release moves](#what-this-release-moves-and-what-it-refuses)
 holds the rows per BOM). Because the move replaces machines, the pair gate lets no third-party chart
-move with it: cert-manager stays at v1.20.2 on every pair, and the upgrade that moves it to v1.21.3
-is the one after this BOM. The plan refuses a BOM whose k3s or Kubernetes is ahead of this one
-(installer pins stay one minor behind, as ever).
+move with it: cert-manager stays where it is on every pair, at v1.20.2 on the 12 kept BOMs up to
+0.10.1 and already at v1.21.3 on the other 32, from 0.10.2-rc.1 to 0.15.3. The plan refuses a BOM whose
+k3s or Kubernetes is ahead of this one (installer pins stay one minor behind, as ever).
 
 **Tenants keep their version.** No tenant cluster and no database is upgraded. Stage 10 offers 1.36.8
 to the Kubernetes provider next to the versions it has, **only once the 1.36.8 node image is
