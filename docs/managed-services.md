@@ -4249,9 +4249,10 @@ changed (`deploy/capmox`, built, scanned, published and attested by `.github/wor
   names it.
 - **An installed platform** gets it with the upgrade to this release. The plan has the row `images.capmox`, kind
   `provider image`; the run sets the image on the Deployment `capmox-system/capmox-controller-manager` of the seed
-  at the start of stage 7, before it replaces or deletes any machine, and on the platform cluster's in stage 9, and
-  waits each time until the new pod is available. A provider that does not come up ends the stage with
-  `capmox_swap_failed` and nothing after it has run.
+  at the start of stage 7, before it replaces or deletes any machine, and on the platform cluster's in stage 9 (at
+  its start when the Deployment is there, and again once the stage's waves have synced), and waits each time until
+  the new pod is available. A provider that does not come up ends the stage with `capmox_swap_failed`; at the start
+  of stage 7 nothing of the stage has run then.
 - **The installer path** (`mode: split`) sets the same image on the mgmt cluster and on the services cluster in
   stage 50, at every run.
 
