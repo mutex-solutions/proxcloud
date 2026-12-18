@@ -51,6 +51,8 @@ RULES = (
     # read by the filesystem scan) is unknown and runs everything.
     # Markdown under web/*/src/docs/content is bundled into the consoles: it is web code, not this row.
     ("docs", r"(docs/.*|[^/]+)\.md$|LICENSE$", ()),
+    # The README's logo, icon and social preview: images no build or test reads.
+    ("docs", r"docs/assets/brand/[^/]+\.(svg|png)$", ()),
     # CHANGELOG.md is read by a Go test too (TestEveryReleaseHasItsPreviousBOM), but only a release pull request
     # edits it (change log fragments, assemble_changelog.py check), and a release sets the BOM's release line,
     # which runs go-test: the file alone selects only the script tests that read it.
