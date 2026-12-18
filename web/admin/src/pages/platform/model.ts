@@ -386,7 +386,8 @@ export function formToSpec(f: Form, prev?: Spec, site = ""): Spec {
     access: f.argoAddress.trim() || words(f.argoSources).length ? { argocd: { address: f.argoAddress.trim(), sources: words(f.argoSources) } } : undefined,
     sandbox: sandboxSpec(f.sandbox),
     // Only a changed S3 form is sent: an untouched one leaves the stored pair to the server (and unknown fields too).
-    ...(s3Changed(f, prev) ? { objectStore: managedS3FormToSpec(f.s3, site) } : {}),
+    // An invalid form gives undefined: send no key rather than a null the server reads as "keep".
+    ...(s3Changed(f, prev) && managedS3FormToSpec(f.s3, site) ? { objectStore: managedS3FormToSpec(f.s3, site) } : {}),
   }
 }
 
