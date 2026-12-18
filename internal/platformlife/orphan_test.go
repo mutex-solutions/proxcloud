@@ -310,6 +310,57 @@ func TestRollTowardAKeptCandidateGoesOn(t *testing.T) {
 	}
 }
 
+// The carry branch of TestRollTowardAKeptCandidateGoesOn, which no kept BOM exercises while none has this build's
+// Kubernetes pins (the last kept one on 1.36.6 is 0.15.3): a kept later BOM (0.16.0-rc.1, this build's pins kept in
+// place of 0.15.3-rc.1) and a release of this BOM (0.16.0) whose move from 0.10.0 moves no cert-manager row (0.10.0
+// here pins v1.21.3 already). An installation of 0.10.0 in a roll toward the kept later BOM is carried to this build.
+func TestRollTowardALaterKeptBOMCarriesToThisBuild(t *testing.T) {
+	cur, err := Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev, err := Previous()
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(prev, func(b Embedded) bool { return b.Release == "0.10.0" })
+	if i < 0 {
+		t.Fatal("no previous BOM 0.10.0")
+	}
+	fromB := copyBOM(prev[i].BOM)
+	curCM := comp(t, cur.BOM, ClusterSeed, "cert-manager").Chart
+	for k := range fromB.Components {
+		if fromB.Components[k].Name == "cert-manager" {
+			fromB.Components[k].Chart = curCM
+			fromB.Components[k].UpgradeFrom = []string{"v1.20.2"}
+		}
+	}
+	from := Embedded{SHA256: prev[i].SHA256, BOM: fromB}
+	overridePrevious(t, "0.10.0", from)
+	midB := copyBOM(cur.BOM)
+	midB.Release = "0.16.0-rc.1"
+	mid := Embedded{SHA256: "later-kept-bom", BOM: midB}
+	overridePrevious(t, "0.15.3-rc.1", mid)
+	release := Embedded{SHA256: "this-release", BOM: copyBOM(cur.BOM)}
+	release.Release = "0.16.0"
+	overrideCurrent(t, release)
+	if slices.ContainsFunc(Classify(from.BOM, release.BOM), func(c PlanChange) bool { return c.Name == "cert-manager" && c.Blocking != "" }) {
+		t.Fatal("the pair from 0.10.0 to this release blocks cert-manager; it is meant to move no cert-manager row")
+	}
+	_, site, _ := newPlatform(t, RunApply).state.snapshot()
+	fromRef, midRef := refOf(from), refOf(mid)
+	in := installed(&fromRef)
+	in.Spec = site.Spec
+	in.Spec.NodeImage.Mode = ImageBOM
+	in.Status.TargetBOM = &midRef
+	in.Status.Clusters = []ClusterStatus{{Name: ClusterName, Roll: &RollStatus{Step: 1}}}
+	to, up, err := move(in, "")
+	if err != nil || !up.Allowed || !up.InProgress || up.Confirm != "" || len(up.Blocking) != 0 || to.SHA256 != release.SHA256 || up.Carried == nil || *up.Carried != midRef {
+		t.Fatalf("0.10.0 in a roll toward %s under %s: to %s, carried %v, allowed %v, in progress %v, blocking %v, %v",
+			mid.Release, release.Release, to.Release, up != nil && up.Carried != nil, up != nil && up.Allowed, up != nil && up.InProgress, up, err)
+	}
+}
+
 // The same on a run: the roll stands after its first unit when the corrected build arrives. The Retry keeps the step,
 // renders the units it has not reached with the new chart and the unit it has passed as it is, lets ArgoCD compare
 // without the node deletion timeout the live Application does not have yet, applies with it, and ends on this

@@ -229,6 +229,104 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	}
 }
 
+// The route the docs give the 12 kept BOMs the pair gate refuses on both cert-manager rows (those that pin v1.20.2):
+// they upgrade to a release that pins v1.21.3 first, then to this BOM. From the three on Kubernetes 1.36.6 they move
+// straight to 0.15.3; from the nine on 1.35.10 they move to 0.10.1 first, because a move to 0.15.3 would also change
+// Kubernetes, k3s and the node image next to cert-manager and is refused like this one. This build is read as a
+// release (0.16.0), so the development-BOM block does not mix in: the plan is refused on the two cert-manager rows.
+func TestRefusedPreviousBOMsReachThisBOMThroughAReleaseThatPinsCertManager1213(t *testing.T) {
+	cur := embedded(t)
+	release := Embedded{SHA256: "this-release", BOM: copyBOM(cur)}
+	release.Release = "0.16.0"
+	overrideCurrent(t, release)
+	allowed := func(from, to *BOM) (bool, []string) {
+		var refused []string
+		for _, c := range Classify(from, to) {
+			if c.Blocking != "" {
+				refused = append(refused, strings.TrimPrefix(c.Cluster+"/", "/")+c.Name)
+			}
+		}
+		return len(refused) == 0, refused
+	}
+	prev, err := Previous()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var on13510, on1366 []string
+	for _, b := range prev {
+		ok, refused := allowed(b.BOM, release.BOM)
+		if ok {
+			continue
+		}
+		if !slices.Equal(refused, []string{"seed/cert-manager", "workload/cert-manager"}) {
+			t.Errorf("%s to this BOM is refused on %v, want the two cert-manager rows", b.Release, refused)
+		}
+		switch b.Kubernetes.Version {
+		case "1.35.10":
+			on13510 = append(on13510, b.Release)
+		case "1.36.6":
+			on1366 = append(on1366, b.Release)
+		default:
+			t.Errorf("%s (Kubernetes %s) refused: a new refused BOM needs its line in the route", b.Release, b.Kubernetes.Version)
+		}
+	}
+	if len(on13510) != 9 || len(on1366) != 3 {
+		t.Fatalf("refused BOMs: %d on 1.35.10 and %d on 1.36.6, want 9 and 3", len(on13510), len(on1366))
+	}
+	bom := func(release string) *BOM {
+		b, ok := Lookup(previousSHA256[release])
+		if !ok {
+			t.Fatalf("this build does not embed the %s BOM", release)
+		}
+		return b.BOM
+	}
+	step := func(from, to *BOM) {
+		t.Helper()
+		if ok, refused := allowed(from, to); !ok {
+			t.Fatalf("step refused on %v", refused)
+		}
+	}
+	for _, r := range on13510 {
+		step(bom(r), bom("0.10.1"))
+		if ok, refused := allowed(bom(r), bom("0.10.2")); ok || len(refused) != 2 {
+			t.Errorf("%s to 0.10.2 straight: allowed %v, refused %v; the route goes through 0.10.1", r, ok, refused)
+		}
+		if ok, refused := allowed(bom(r), bom("0.15.3")); ok || len(refused) != 2 {
+			t.Errorf("%s to 0.15.3 straight: allowed %v, refused %v; the route goes through 0.10.1", r, ok, refused)
+		}
+		step(bom(r), bom("0.10.1"))
+		step(bom("0.10.1"), bom("0.10.2"))
+		step(bom("0.10.1"), bom("0.15.3"))
+		step(bom("0.10.2"), bom("0.15.3"))
+		step(bom("0.10.2"), release.BOM)
+		step(bom("0.15.3"), release.BOM)
+	}
+	for _, r := range on1366 {
+		step(bom(r), bom("0.15.3"))
+		step(bom(r), bom("0.10.2"))
+		step(bom("0.15.3"), release.BOM)
+		step(bom("0.10.2"), release.BOM)
+	}
+	// PlanFor reports the refusal the operator sees: allowed false, the two cert-manager rows in Blocking.
+	in := installed(&BOMRef{Release: "0.8.0", SHA256: previousSHA256["0.8.0"]})
+	in.Spec.NodeImage.Mode = ImageBOM
+	p, err := PlanFor(in, "")
+	if err != nil || p.Upgrade == nil || p.Upgrade.Allowed || len(p.Upgrade.Blocking) != 2 ||
+		!strings.HasPrefix(p.Upgrade.Blocking[0], "seed/cert-manager: "+later) || !strings.HasPrefix(p.Upgrade.Blocking[1], "workload/cert-manager: "+later) {
+		t.Fatalf("PlanFor from 0.8.0 to a release: %+v, %v", p.Upgrade, err)
+	}
+	run := &Run{ID: "r"}
+	err = startApply(run, in, release.SHA256, "upgrade lab to 0.16.0", "", SeedBackup{Seen: true}, RollRead{Read: true})
+	var refused *UpgradeRefused
+	if !errors.As(err, &refused) || len(refused.Reasons) != 2 ||
+		!strings.HasPrefix(refused.Reasons[0], "seed/cert-manager: "+later) || !strings.HasPrefix(refused.Reasons[1], "workload/cert-manager: "+later) {
+		t.Fatalf("starting the move from 0.8.0: %v, want UpgradeRefused on the two cert-manager rows", err)
+	}
+	if in.Status.TargetBOM != nil || run.BOM.Release != "" {
+		t.Fatalf("a refused start records nothing: target %+v, run %+v", in.Status.TargetBOM, run)
+	}
+}
+
 // nextRelease makes the build under test a release 0.9.0 whose BOM is the 0.8.1 BOM with edit applied, and answers the
 // embedded 0.8.1 BOM: the pair an upgrade moves between. It starts from 0.8.1's file, not from the BOM on main, so
 // the pair stays the same when main's pins move.
