@@ -1,7 +1,8 @@
 # Managed-services gateway: S3
 
-Chart 0.1.0 is **off by default**. There is no installer, publishing workflow, image pin or platform BOM entry for it.
-`enabled: false` renders no objects. This is an offline chart contract, not an instruction to expose a store.
+Chart 0.1.0 is **off by default**. `enabled: false` renders no objects. A tag `proxcloud-services-gateway-v0.1.0`
+publishes it via `.github/workflows/helm.yml` to the same OCI repository as the other charts; no platform BOM entry,
+run or installer selects it yet. This is an offline chart contract, not an instruction to expose a store.
 
 ## Inputs and integration boundary
 
@@ -9,10 +10,12 @@ With `enabled: true`, use a single DNS label as the Helm release name. Dotted na
 mapped to a name that might already exist. Supply the following inputs. Helm validates their shape, not their
 provenance or availability:
 
-- `image`: a reviewed HAProxy image by `registry/repository@sha256:<64 lowercase hex digits>`, no tag. No image is
-  included or recommended. The eventual pin needs licence, advisory and build review. It must provide `haproxy` on
-  `PATH`, TLS with separate key loading, the bandwidth filter and support for non-root UID 10001. Validate the config
-  with that build before use; Helm does not parse HAProxy syntax.
+- `image`: a reviewed HAProxy image by `registry/repository@sha256:<64 lowercase hex digits>`, no tag. The default is
+  `docker.io/library/haproxy@sha256:64361e5b22f7cac2b38e991484233e8c25f38fa45075b660c1b0dba8af55df69` (HAProxy
+  3.2.29, the Docker Hub official image's multi-arch index digest). The image must provide `haproxy` on `PATH`, TLS
+  with separate key loading, the bandwidth filter and support for non-root UID 10001 (the chart runs it as UID
+  10001, not the image's `haproxy` user). Validate the config with that build before use; Helm does not parse
+  HAProxy syntax.
 - `address`: one IPv4 address reserved in the MetalLB pool. The only Service port is 443, with local external traffic
   policy and no data NodePorts. The two replicas prefer distinct `system` nodes, but may share a node on a small site.
 - `s3.hostname`: a single lower-case `s3.<site domain>` with DNS pointing at **that** address. No wildcard or bucket
@@ -66,5 +69,21 @@ go test ./internal/platformlife -run '^TestServicesGatewayNamespaces$'
 ```
 
 The tests lint and render the enabled chart with a synthetic digest and reserved `.invalid` name, check rejected
-values and inspect the resulting manifests and ACLs. They do not pull an image, start HAProxy, send requests or
+values and inspect the resulting manifests and ACLs, including a render from exactly the overrides the platform's
+preview (`platformlife.storeGatewayValues`) sends. They do not pull an image, start HAProxy, send requests or
 verify runtime interoperability, including multipart transfers or signatures.
+
+## Image pin
+
+The default image is the Docker Hub official `library/haproxy` 3.2.29 (the long-term 3.2 branch, the same branch the
+product's balancer appliance runs on Ubuntu 26.04), pinned by its multi-arch index digest. Checked on 2026-12-19:
+
+- **Licence**: HAProxy is GPL-2.0 with the OpenSSL linking exception (upstream `LICENSE`); the image ships it
+  unmodified, as the product's balancer appliances do.
+- **Advisories**: the two HAProxy CVEs of December 2026 (CVE-2026-155439, QUIC `mux-quic`; CVE-2026-155440, HTTP/2
+  `mux-h2`) affect 3.2 before 3.2.29 and 3.4/3.5 before 3.4.10/3.5.1 respectively; 3.2.29 carries the fix. The
+  chart enables neither QUIC (TLS over TCP only) nor HTTP/2 (`alpn http/1.1`), so neither path is reachable from
+  the gateway. `haproxy -c` accepts the rendered config with that build.
+- **Non-root**: the image's own user is `haproxy` (UID 99); the chart's `securityContext` runs the container as
+  UID 10001 with `readOnlyRootFilesystem`, no capabilities, and no filesystem writes (the config sets no chroot,
+  stats socket or chroot directory).

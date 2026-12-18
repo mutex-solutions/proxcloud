@@ -1,7 +1,8 @@
 # deploy/charts — every Helm chart this repo ships
 
-Five published charts live here. A sixth, [proxcloud-services-gateway](proxcloud-services-gateway/README.md),
-only renders an opt-in S3 gateway locally; it is off by default and not in the publishing workflow or platform BOM.
+Six charts live here, each published from its own tag. The sixth,
+[proxcloud-services-gateway](proxcloud-services-gateway/README.md), is an opt-in S3 gateway: off by default and not
+in the platform BOM yet.
 
 Published charts:
 
@@ -205,7 +206,7 @@ Published charts:
 
 `.github/workflows/helm.yml` gives each chart its own tag-driven release, because their
 lifecycles are independent (a customer database pins a chart version; the app releases on its
-own cadence). All five go to `oci://ghcr.io/mutex-solutions/charts`.
+own cadence). All six go to `oci://ghcr.io/mutex-solutions/charts`.
 
 | chart | release tag | version source |
 |---|---|---|
@@ -214,6 +215,7 @@ own cadence). All five go to `oci://ghcr.io/mutex-solutions/charts`.
 | `proxmox-kamaji-cluster` | `proxmox-kamaji-cluster-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
 | `proxcloud-platform` | `proxcloud-platform-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
 | `proxcloud-sandbox` | `proxcloud-sandbox-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
+| `proxcloud-services-gateway` | `proxcloud-services-gateway-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
 
 The app chart/BOM selects the stable release `v0.15.3` (after the first stable
 `v0.4.0`); its tag publishes the app chart and images. Local

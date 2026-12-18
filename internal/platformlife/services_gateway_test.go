@@ -1,12 +1,15 @@
 package platformlife
 
 import (
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
-// Exercise the unpublished chart in the regular Go chart-render suite as well
+// Exercise the gateway chart in the regular Go chart-render suite as well
 // as its standalone Python tests. No BOM pin, cluster or registry is needed.
 func TestServicesGatewayNamespaces(t *testing.T) {
 	helm := helmBin(t)
@@ -51,5 +54,58 @@ func TestServicesGatewayNamespaces(t *testing.T) {
 	}
 	if len(objects) != 4 || len(servers) != 1 || servers[0] != "server objectstore objectstore.tenant-store.svc.cluster.local:9000 check" {
 		t.Fatalf("unexpected gateway resources or upstream: %d, %v", len(objects), servers)
+	}
+}
+
+// The chart's schema and defaults accept exactly what storeGatewayValues
+// returns (image, address, tlsSecretName, s3 without limits or enabled) and
+// the default image is a valid pinned reference. An activation adds enabled.
+func TestServicesGatewayPreviewValues(t *testing.T) {
+	helm := helmBin(t)
+	const chart = "../../deploy/charts/proxcloud-services-gateway"
+	raw, err := os.ReadFile(chart + "/values.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values struct {
+		Enabled bool   `yaml:"enabled"`
+		Image   string `yaml:"image"`
+		S3      struct {
+			MaxBodyBytes      int `yaml:"maxBodyBytes"`
+			RequestsPerSecond int `yaml:"requestsPerSecond"`
+		} `yaml:"s3"`
+	}
+	if err := yaml.Unmarshal(raw, &values); err != nil {
+		t.Fatal(err)
+	}
+	if values.Enabled || !gatewayImagePinned(values.Image) || values.S3.MaxBodyBytes != 64<<20 || values.S3.RequestsPerSecond != 100 {
+		t.Fatalf("gateway defaults %+v do not pin a digest image with the preview limits", values)
+	}
+	image := "registry.invalid/platform/gateway@sha256:" + strings.Repeat("a", 64)
+	preview := []string{"--set-string", "image=" + image + ",address=192.0.2.10,tlsSecretName=edge.tls," +
+		"s3.hostname=s3.example.invalid,s3.tenantNamespace=store-green,s3.internalNamespace=store-blue"}
+	// What the preview returns renders nothing until activation sets enabled.
+	if out, err := exec.Command(helm, append([]string{"template", "platform-edge", chart, "--namespace", "platform-edge"}, preview...)...).CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "" {
+		t.Fatalf("preview values alone rendered resources: %v\n%s", err, out)
+	}
+	out, err := exec.Command(helm, append([]string{"template", "platform-edge", chart, "--namespace", "platform-edge",
+		"--set", "enabled=true"}, preview...)...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("preview values with enabled refused: %v\n%s", err, out)
+	}
+	cfg := ""
+	for _, o := range yamlObjects(t, out) {
+		if str(o, "kind") == "ConfigMap" {
+			cfg = str(o, "data", "haproxy.cfg")
+		}
+	}
+	if !strings.Contains(cfg, "req.hdr_val(content-length) gt 67108864") || !strings.Contains(cfg, "sc_http_req_rate(0) gt 100") {
+		t.Fatalf("chart defaults did not fill the preview's request limits:\n%s", cfg)
+	}
+	// The pinned default image is used when the preview's image is not overridden.
+	out, err = exec.Command(helm, "template", "platform-edge", chart, "--namespace", "platform-edge", "--set", "enabled=true",
+		"--set-string", "address=192.0.2.10,tlsSecretName=edge.tls,s3.hostname=s3.example.invalid,s3.tenantNamespace=store-green,s3.internalNamespace=store-blue").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), values.Image) {
+		t.Fatalf("pinned default image not rendered: %v\n%s", err, out)
 	}
 }

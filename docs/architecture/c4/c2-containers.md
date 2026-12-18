@@ -380,7 +380,7 @@ flowchart LR
 
 | Container | Technology | Runs where | Status |
 |---|---|---|---|
-| Helm chart `proxcloud-services-gateway` | HAProxy on one HTTPS LoadBalancer, two replicas; `deploy/charts/proxcloud-services-gateway` 0.1.0 | Platform system nodes | Implemented (chart only, disabled, unpublished, no BOM or image pin) |
+| Helm chart `proxcloud-services-gateway` | HAProxy (image pinned by digest, `docker.io/library/haproxy` 3.2.29) on one HTTPS LoadBalancer, two replicas; `deploy/charts/proxcloud-services-gateway` 0.1.0, tag `proxcloud-services-gateway-v0.1.0` | Platform system nodes | Implemented (chart only, disabled, publishes on its own tag; image pin set; not in the BOM and no run wired yet) |
 | `web/client` | React, Vite, TypeScript, OIDC PKCE; served by nginx (`web/Dockerfile`) | Management cluster | Implemented |
 | `web/admin` | React, Vite, TypeScript; served by nginx | Management cluster | Implemented |
 | `proxcloud-api` | Go, chi router, one binary (`cmd/api`) | Management cluster | Implemented |

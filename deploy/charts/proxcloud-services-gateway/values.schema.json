@@ -9,7 +9,7 @@
       "not": {"pattern": "^(default$|openshift$|kube-)"}
     }
   },
-  "required": ["enabled", "image", "address", "tlsSecretName", "s3"],
+  "required": ["image", "address", "tlsSecretName", "s3"],
   "properties": {
     "enabled": {"type": "boolean"},
     "image": {"type": "string"},
@@ -18,7 +18,7 @@
     "s3": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["hostname", "maxBodyBytes", "requestsPerSecond"],
+      "required": ["hostname"],
       "properties": {
         "hostname": {"type": "string", "maxLength": 253},
         "tenantNamespace": {"type": "string"},

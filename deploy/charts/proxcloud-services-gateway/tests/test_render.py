@@ -21,14 +21,14 @@ VALUES = {
 }
 
 
-def helm(*args, values=None, namespace="services"):
+def helm(*args, values=None, namespace="services-gateway"):
     return subprocess.run(
         ["helm", *args, str(CHART), "--namespace", namespace, "-f", "-"],
         input=json.dumps(values or {}), text=True, capture_output=True,
     )
 
 
-def render(values, namespace="services"):
+def render(values, namespace="services-gateway"):
     result = helm("template", "sample", values=values, namespace=namespace)
     if result.returncode:
         raise AssertionError(result.stderr)
@@ -52,6 +52,49 @@ class GatewayTest(unittest.TestCase):
         disabled = dict(VALUES, enabled=False, s3=dict(VALUES["s3"], tenantNamespace="kube-system"))
         self.assertEqual(render(disabled), [])
 
+    def test_default_image_and_limits_match_the_preview(self):
+        # values.yaml pins the HAProxy image by digest and supplies the request limits: the
+        # platform's preview (storeGatewayValues) sends no image, enabled or limits, and the
+        # chart's defaults must stand in for them, also under strict lint.
+        values_yaml = yaml.safe_load((CHART / "values.yaml").read_text())
+        self.assertEqual(values_yaml["enabled"], False)
+        self.assertRegex(values_yaml["image"],
+                         r"^[a-z0-9][a-z0-9.-]*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)+@sha256:[a-f0-9]{64}$")
+        self.assertEqual(values_yaml["s3"]["maxBodyBytes"], 67108864)
+        self.assertEqual(values_yaml["s3"]["requestsPerSecond"], 100)
+        # Exactly the overrides platformlife.storeGatewayValues returns: the image, address, TLS Secret and s3.
+        # It sends no enabled or limits: Helm's disabled default applies until activation sets enabled, and the
+        # request limits come from values.yaml. Enabled with the preview renders without adding any limit.
+        preview = {"image": VALUES["image"], "address": VALUES["address"],
+                   "tlsSecretName": VALUES["tlsSecretName"], "s3": VALUES["s3"]}
+        self.assertEqual(render(preview), [])
+        result = helm("lint", "--strict", values=preview)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        docs = render(dict(preview, enabled=True))
+        self.assertEqual([d["kind"] for d in docs], [d["kind"] for d in self.docs])
+        objects = {d["kind"]: d for d in docs}
+        self.assertEqual(objects["Deployment"]["spec"]["template"]["spec"]["containers"][0]["image"],
+                         VALUES["image"])
+        self.assertIn("req.hdr_val(content-length) gt 67108864", objects["ConfigMap"]["data"]["haproxy.cfg"])
+        self.assertIn("sc_http_req_rate(0) gt 100", objects["ConfigMap"]["data"]["haproxy.cfg"])
+        # With the pinned default image, enabled needs only address, tlsSecretName and s3.
+        minimal = {"enabled": True, "address": VALUES["address"], "tlsSecretName": VALUES["tlsSecretName"],
+                   "s3": VALUES["s3"]}
+        pinned = render(minimal)
+        pinned_objects = {d["kind"]: d for d in pinned}
+        self.assertEqual(pinned_objects["Deployment"]["spec"]["template"]["spec"]["containers"][0]["image"],
+                         values_yaml["image"])
+        self.assertEqual(pinned_objects["ConfigMap"]["data"]["haproxy.cfg"], self.cfg)
+        # The example file renders and lints as it stands.
+        example = CHART / "examples" / "values-enabled.yaml"
+        result = subprocess.run(["helm", "lint", "--strict", str(CHART), "-f", str(example),
+                                 "--namespace", "services-gateway"], text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        rendered = subprocess.run(["helm", "template", "sample", str(CHART), "-f", str(example),
+                                   "--namespace", "services-gateway"], text=True, capture_output=True)
+        self.assertEqual(rendered.returncode, 0, rendered.stderr)
+        self.assertEqual(len(list(yaml.safe_load_all(rendered.stdout))), 4)
+
     def test_release_names_do_not_alias(self):
         result = helm("template", "edge.qa", values=VALUES)
         self.assertNotEqual(result.returncode, 0)
@@ -65,7 +108,7 @@ class GatewayTest(unittest.TestCase):
     def test_requires_separate_namespaces(self):
         for which in ("tenantNamespace", "internalNamespace"):
             invalid = ("", "tenant.example", "Bad", "-name", "name-", "a" * 64,
-                       "default", "openshift", "kube-system", "kube-public", "services")
+                       "default", "openshift", "kube-system", "kube-public", "services-gateway")
             for name in (*invalid, None):
                 with self.subTest(which=which, name=name):
                     s3 = dict(VALUES["s3"])
