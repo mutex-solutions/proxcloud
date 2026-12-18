@@ -103,6 +103,7 @@ The installer (paths B to D) runs from a site inventory. On paths C and D, encry
 cd installer
 cp -r inventory/example inventory/mysite
 $EDITOR inventory/mysite/hosts.yml inventory/mysite/group_vars/all/proxcloud.yml inventory/mysite/group_vars/all/vault.yml
+# path B as shown; on paths C and D add ARGS=--ask-vault-pass to both make calls
 make preflight INVENTORY=inventory/mysite
 make install INVENTORY=inventory/mysite
 ```
