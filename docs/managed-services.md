@@ -3473,15 +3473,15 @@ up from 1.36.6 (1.36.6 to 1.36.8), within the `k8sStep` rule; the k3s move is a 
 **What the BOM changes.** Four pins: `kubernetes.version` 1.36.6 to 1.36.8, `kubernetes.nodeImage`
 to the 1.36.8 image, `seed.k3s` to `v1.36.8+k3s1` (its binary's sha256 and the install script's,
 the last byte-identical to the 1.36.6 tag's) and `images.kubeVip` v0.8.9 to v1.3.2. Nothing else:
-no chart, no Cluster API provider, no clusterctl image, no seed image. kube-vip is a multi-major
+no chart, no Cluster API provider, no clusterctl image, no seed image. kube-vip is a major-version
 jump with no upstream upgrade guide, and one upstream change (#1724) reworked how it reads its
 environment variables; the static pod's nine settings (`cp_enable`, `vip_interface`, `address`,
 `port`, `vip_arp`, `vip_leaderelection`, `vip_leaseduration`, `vip_renewdeadline`,
 `vip_retryperiod`) all still exist in v1.3.2, and the chart's control plane template
 (`deploy/charts/proxmox-kamaji-cluster/templates/control-plane-kubeadm.yaml`) sets every one of them
 explicitly (the lease 60/40/5 seconds through `vipLease`, `vip_interface` empty for auto-detection),
-so kube-vip's own changed defaults do not apply to the render; but this is the part
-of the move the lab drill must measure: the API gap while the VIP holder restarts.
+so kube-vip's own changed defaults do not apply to the render. The lab drill measured the API gap while the
+VIP holder was replaced (the table above).
 
 **The plan, from every kept BOM.** Every kept BOM names 1.36.6 (0.10.1-rc.1 to 0.15.3) or 1.35.10
 (0.8.0 to 0.10.0 and their candidates). From the 32 kept BOMs that pin cert-manager v1.21.3
@@ -4218,17 +4218,19 @@ drill build must carry the BOM of the build before it
 
 ## Known issue: old machines are not deleted on pve-manager 9.2.30 and later
 
-**What happens.** A run that replaces machines (an upgrade that moves Kubernetes, a size change) stops at
-**cluster** with `rollout_stalled`: the new machine joins, and the old one stays `Deleting` with
-`WaitingForInfrastructureDeletion`. Cluster API Provider Proxmox (CAPMOX) v0.9.2, which this BOM ships, asks
+**What happens.** A run that replaces machines stops at **cluster**: the new machine joins, and the old one
+stays `Deleting` with `WaitingForInfrastructureDeletion`. An upgrade that moves Kubernetes fails with
+`rollout_stalled` once no machine has moved for 30 minutes; an apply that changes a machine size fails with
+`control_plane_timeout` at the stage's 60-minute deadline. Cluster API Provider Proxmox (CAPMOX) v0.9.2, which this BOM ships, asks
 `GET /cluster/nextid?vmid=<id>` whether the VM is gone before it stops and destroys it, and its client reads only
 the old answer for a held id (`VM <id> already exists`). pve-manager 9.2.30 answers `guest ID <id> is already in
-use`, so the delete fails and is retried forever; the VM is never stopped. Seen on pve-manager 9.3.1. The fix is in
-the go-proxmox client v0.12.0, which no CAPMOX release carries yet.
+use`, so the delete fails and is retried forever; the VM is never stopped. Seen on pve-manager 9.3.1. The portal's own
+check reads both answers (since this release); what fails is the copy inside the CAPMOX v0.9.2 controller. The
+fix is in the go-proxmox client v0.12.0, which no CAPMOX release carries yet.
 
 **What to do until a release ships a fixed provider.** For each old machine that stays `Deleting`: check in
-Proxmox that its VM is the old machine (the name the run names, pool `proxcloud-system`, tag
-`pc-k8sver-<old version>`) and that it holds no disk of another VM (a `vm-9999-pvc-…` volume of a database must
+Proxmox that its VM is the old machine (the name the run names, pool `proxcloud-system` or `proxcloud-sbx` for a
+shared sandbox group, the tag of the old Kubernetes version in dashed form, for example `pc-k8sver-1-36-6`) and that it holds no disk of another VM (a `vm-9999-pvc-…` volume of a database must
 have moved to the new machine first), then stop and destroy that VM. The provider's next try finds the id free
 and finishes the delete. Then **Retry** the run. Never remove the machine's finalizer instead: that leaves the VM
 running.

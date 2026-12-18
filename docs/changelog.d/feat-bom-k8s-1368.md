@@ -9,8 +9,8 @@
   Every upgrade to it replaces the platform cluster's machines and the seed's k3s, from every kept BOM (all on
   1.36.6 or 1.35.10). Because a move replaces machines, the pair gate lets no third-party chart move with it:
   the 12 kept BOMs that pin cert-manager v1.20.2 (0.8.0 to 0.10.1 and their candidates) are refused outright
-  (`409 upgrade_refused` on both cert-manager rows: upgrade to a release that pins v1.21.3 first, e.g. 0.15.3,
-  then to this one); the other 32, from 0.10.2-rc.1 to 0.15.3, already pin v1.21.3 and cert-manager stays where
+  (`409 upgrade_refused` on both cert-manager rows: the three on Kubernetes 1.36.6 upgrade to 0.10.2 or 0.15.3
+  first, the nine on 1.35.10 to 0.10.1 and then to 0.15.3, then to this one); the other 32, from 0.10.2-rc.1 to 0.15.3, already pin v1.21.3 and cert-manager stays where
   it is. The installer stays on v0.8.9 for its services cluster's static pod (its
   pin the chart default renders and its own test compares) and on 1.35.10 for k3s and `services.k8s_version`;
   the chart `proxmox-kamaji-cluster` is not bumped, the platform render passes the BOM's kube-vip image, and
@@ -21,8 +21,8 @@
 
 ### Upgrade notes
 
-- **On pve-manager 9.2.30 and later a run that replaces machines stalls at each old machine** (`rollout_stalled`,
-  the old machine `Deleting`): Cluster API Provider Proxmox v0.9.2 does not read pve-manager 9.2.30's answer for a
-  held VM id and never destroys the VM. Destroy each old VM by hand after the checks in
+- **On pve-manager 9.2.30 and later a run that replaces machines stalls at each old machine** (the old machine
+  `Deleting`; an upgrade fails with `rollout_stalled`, a size change with `control_plane_timeout`): Cluster API
+  Provider Proxmox v0.9.2 does not read pve-manager 9.2.30's answer for a held VM id and never destroys the VM. Destroy each old VM by hand after the checks in
   [docs/managed-services.md](docs/managed-services.md#known-issue-old-machines-are-not-deleted-on-pve-manager-9230-and-later),
   then Retry. Seen on a lab drill on pve-manager 9.3.1.

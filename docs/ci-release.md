@@ -2912,9 +2912,9 @@ candidates) are refused by the pair gate on both cert-manager rows (`seed/cert-m
 `PlanFor` gives `allowed` false and an apply answers `409 upgrade_refused`; they upgrade to a release that pins
 v1.21.3 first, then to this one ([managed-services.md](managed-services.md#upgrade-to-kubernetes-1368) gives the
 steps). `TestPreviousBOMsMoveWithTheKubernetesBump` (named `TestPreviousBOMsMoveCertManager` in the dated paragraphs
-below, that describe the pins of their own BOM) holds each pair's rows. No move to it had run
-on a lab when this paragraph was written; the drill of the control-plane roll with kube-vip v1.3.2 is a gate of
-the release ([managed-services.md](managed-services.md#upgrade-to-kubernetes-1368)).
+below, that describe the pins of their own BOM) holds each pair's rows. A lab drill of 2026-12-18
+moved a platform from the 0.15.3-rc.1 BOM to it; its gaps are in
+[managed-services.md](managed-services.md#upgrade-to-kubernetes-1368).
 
 The pairs of the BOM on `release/v0.15` after the release `v0.15.3` (the forty-three below and 0.15.3 to it). The
 branch has the pins of the release, so the pair from 0.15.3 differs in the release line alone: `Classify` gives one
