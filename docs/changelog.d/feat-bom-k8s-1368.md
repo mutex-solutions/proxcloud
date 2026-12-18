@@ -14,6 +14,15 @@
   it is. The installer stays on v0.8.9 for its services cluster's static pod (its
   pin the chart default renders and its own test compares) and on 1.35.10 for k3s and `services.k8s_version`;
   the chart `proxmox-kamaji-cluster` is not bumped, the platform render passes the BOM's kube-vip image, and
-  `TestBOMMatchesInstallerVersions` no longer compares `kube_vip` with the BOM's tag. The drill of the
-  control-plane roll with kube-vip v1.3.2 and the VIP failover measured gates the release
+  `TestBOMMatchesInstallerVersions` no longer compares `kube_vip` with the BOM's tag. A lab drill
+  upgraded a platform from the 0.15.3-rc.1 BOM: the seed API missed 2 s, the platform API VIP 57 s while its one
+  control plane machine was replaced, and no other unit had a gap
   ([docs/managed-services.md](docs/managed-services.md#upgrade-to-kubernetes-1368)).
+
+### Upgrade notes
+
+- **On pve-manager 9.2.30 and later a run that replaces machines stalls at each old machine** (`rollout_stalled`,
+  the old machine `Deleting`): Cluster API Provider Proxmox v0.9.2 does not read pve-manager 9.2.30's answer for a
+  held VM id and never destroys the VM. Destroy each old VM by hand after the checks in
+  [docs/managed-services.md](docs/managed-services.md#known-issue-old-machines-are-not-deleted-on-pve-manager-9230-and-later),
+  then Retry. Seen on a lab drill on pve-manager 9.3.1.

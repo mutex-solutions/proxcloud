@@ -3449,14 +3449,24 @@ to it. The release notes of such a release must say so.
 
 ### Upgrade to Kubernetes 1.36.8
 
-**Pinned, not drilled yet.** The BOM of this release names Kubernetes 1.36.8, k3s `v1.36.8+k3s1`,
-the node image built for it (`ubuntu-2604-k8s-1.36.8-20261216002352-6d27c72c6094`, exported,
+**Drilled on a three-node lab (2026-12-18).** The BOM of this release names Kubernetes 1.36.8, k3s
+`v1.36.8+k3s1`, the node image built for it (`ubuntu-2604-k8s-1.36.8-20261216002352-6d27c72c6094`, exported,
 published and attested by run
 [49682933500](https://github.com/mutex-solutions/proxcloud/actions/runs/49682933500), see
-[vm-artifact-publishing.md](vm-artifact-publishing.md)) and kube-vip v1.3.2. Every figure and every
-behaviour of the roll below is the 1.36.6 move's until a lab has run this one: the drill of the
-control-plane roll with VIP failover measured is a gate of the release
-([The platform cluster's machines](#the-platform-clusters-machines)). 1.36.8 is two patch levels
+[vm-artifact-publishing.md](vm-artifact-publishing.md)) and kube-vip v1.3.2. A lab drill build carrying this BOM
+upgraded a platform installed at the 0.15.3-rc.1 BOM (one control plane machine, one machine per group, three
+nodes), probed once a second from the portal host:
+
+| Unit | Gap measured |
+|---|---|
+| Seed's k3s `v1.36.6+k3s1` to `v1.36.8+k3s1` (part **Seed and node image**) | Seed API: 2 s. Platform API VIP: none |
+| Control plane machine, kube-vip v0.8.9 to v1.3.2 | Platform API VIP: 57 s in four stretches over about a minute, while the one control plane machine was replaced (no second one holds the VIP meanwhile), then one 1 s miss |
+| system, kamaji and dbaas machines | Platform API VIP: none |
+
+Every node ended Ready at v1.36.8 and the kube-vip static pod ran v1.3.2 at the pinned digest with no restart.
+The roll stalled at each old machine on that lab's Proxmox VE (pve-manager 9.3.1): see
+[Known issue: old machines are not deleted on pve-manager 9.2.30 and later](#known-issue-old-machines-are-not-deleted-on-pve-manager-9230-and-later).
+1.36.8 is two patch levels
 up from 1.36.6 (1.36.6 to 1.36.8), within the `k8sStep` rule; the k3s move is a patch
 (`v1.36.6+k3s1` to `v1.36.8+k3s1`).
 
@@ -4205,6 +4215,23 @@ drill build must carry the BOM of the build before it
 | U15 Three control plane machines | No API gap; that the kube-vip hand-over needs no change of the lease values |
 | U16 A minor step: the BOM with k3s `v1.36.6+k3s1` and Kubernetes 1.36.6 is the first that carries one, so the drill of its candidate from the BOM of 0.10.0 is U7, U10 and U16 in one ([Upgrade to Kubernetes 1.36.6](#upgrade-to-kubernetes-1366)) | Whether the seed's k3s and the roll hold across a minor; every gap of that section's table, to replace "not measured"; the seed's pods across the containerd step; cert-manager v1.20.2 and Cilium 1.18.16 on 1.36; the Proxmox, IPAM, addon and Kamaji providers reconciling on 1.36; a new tenant cluster at 1.35.10 and one at 1.36.6, and a new database, on the 1.36 platform; a CIDR with host bits in `allowedCidrs` refused by the API server; the version skew during a pause; the way back of stage 5a with the snapshot restore, tried once on purpose with the command of the message (on a clone of the seed, or after the round): that the seed answers again on 1.35.10, what the upgrade Job's object does after the restore, and that **Retry** then moves the seed again |
 | U9 The seed backup: start U7 without ticking the box, then with it; a backup on the import store or on the platform's ISO store | The `409 seed_backup_missing`, its sentence and the box in step 4; the `seed-backup` row saying "cannot see" for an archive on the site's own backup store (a directory store, a Proxmox Backup Server) and turning `ok` for one on the import or the ISO store; an old archive of an earlier VM with the seed's VMID not counting |
+
+## Known issue: old machines are not deleted on pve-manager 9.2.30 and later
+
+**What happens.** A run that replaces machines (an upgrade that moves Kubernetes, a size change) stops at
+**cluster** with `rollout_stalled`: the new machine joins, and the old one stays `Deleting` with
+`WaitingForInfrastructureDeletion`. Cluster API Provider Proxmox (CAPMOX) v0.9.2, which this BOM ships, asks
+`GET /cluster/nextid?vmid=<id>` whether the VM is gone before it stops and destroys it, and its client reads only
+the old answer for a held id (`VM <id> already exists`). pve-manager 9.2.30 answers `guest ID <id> is already in
+use`, so the delete fails and is retried forever; the VM is never stopped. Seen on pve-manager 9.3.1. The fix is in
+the go-proxmox client v0.12.0, which no CAPMOX release carries yet.
+
+**What to do until a release ships a fixed provider.** For each old machine that stays `Deleting`: check in
+Proxmox that its VM is the old machine (the name the run names, pool `proxcloud-system`, tag
+`pc-k8sver-<old version>`) and that it holds no disk of another VM (a `vm-9999-pvc-…` volume of a database must
+have moved to the new machine first), then stop and destroy that VM. The provider's next try finds the id free
+and finishes the delete. Then **Retry** the run. Never remove the machine's finalizer instead: that leaves the VM
+running.
 
 ## Known issue: no PostgreSQL database on a node image built before 2026-11-16
 
