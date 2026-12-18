@@ -1357,7 +1357,8 @@ are several, `errors.details.problems`.
   else; on `POST …/runs` it lets a Remove, or an apply whose settings no longer enable the pair, go past the
   refusal, and that run deletes the recorded store volumes, the store Applications (with ArgoCD's resources
   finalizer) and the store records at stage `cluster` ([managed-services.md](managed-services.md#optional-stateful-components-feature-selection-and-the-delete-data-approval)).
-  A run with the pair still enabled is refused whatever `deleteData` says; `part: "seed"` does not take it. A
+  An apply whose settings keep the pair enabled is refused whatever `deleteData` says; a Remove with the
+  approval deletes the data. `part: "seed"` does not take it. A
   queued run resumed by this build without the approval stops before provisioning or deleting resources. Use a
   build that supports the full lifecycle; do not clear the stored settings or volume inventory to retry.
 - `GET|PUT /installations/{id}`: the PUT replaces `name` and `spec`, names
@@ -1667,8 +1668,8 @@ are several, `errors.details.problems`.
   (`rotateFunctionWakeToken`) and as a change line in the audit entry.
   `deleteData: "delete the data"` is the operator's approval to delete the data of a stateful feature this run
   removes or switches off (`object_store_preserved` is answered without it whenever a store block is recorded);
-  recorded on the run (`deleteData`) and as a change line in the audit entry. It never accepts a run whose
-  settings keep the store pair enabled.
+  recorded on the run (`deleteData`) and as a change line in the audit entry. It never accepts an apply whose
+  settings keep the store pair enabled; a Remove with the approval deletes the data.
   `part: "seed"` makes the apply the first of the two actions of an upgrade that replaces machines (the plan's
   `parts`): its run has the stages `validate` to `seed-platform` only, ends succeeded with `status.targetBom` still
   set, and has `part: "seed"`. Any other value, and `seed` on an apply that is no such upgrade, is `400 bad_part`.

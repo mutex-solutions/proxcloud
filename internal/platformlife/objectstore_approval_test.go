@@ -1,10 +1,15 @@
 package platformlife
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 )
 
 // The delete-data approval: only the exact phrase confirms a stateful feature's data may be deleted.
@@ -266,5 +271,33 @@ func TestDeleteDataApprovalGatesRuns(t *testing.T) {
 	})
 	if end := p.until(3); end != "fail:object_store_preserved" || len(p.pve.writes) != 0 {
 		t.Fatalf("unapproved switch-off apply: %s", end)
+	}
+}
+
+// An approved deleteData run drops only the object_store_preserved row of the preflight: with another check failing
+// (here every Proxmox read fails), stage validate still fails preflight_failed.
+func TestApprovedDeleteDataKeepsOtherPreflightChecks(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		w.Write([]byte(`{"errors":{"fake":"nothing here"}}`))
+	}))
+	defer srv.Close()
+	f := &preflightPVE{}
+	pf := Preflight{Installation: validInstallation(t), Site: Site{CIDRPool: "10.100.0.0/16"},
+		Portal: &pve.Service{C: f.client(t, srv.URL, pve.DefaultPlatformTokenID), ServiceID: "svc-pve"}}
+	e := newEnv(t, RunApply)
+	e.r.Preflight = func(ctx context.Context, in *Installation) ([]Check, error) { return pf.Run(ctx), nil }
+	e.mutate(func(r *Run, in *Installation, _ *Secrets) {
+		in.Status.Volumes = []Volume{{Component: objectStoreTenant, PVC: "private/claim"}}
+		r.DeleteData = true
+	})
+	// The store row is still one of the preflight rows, and the others are read and kept.
+	pf.Installation.Status.Volumes = []Volume{{Component: objectStoreTenant, PVC: "private/claim"}}
+	rows := checkMap(pf.Run(t.Context()))
+	if rows[CodeObjectStorePreserved].Status != CheckFail || len(rows) < 3 {
+		t.Fatalf("preflight rows: %+v", rows)
+	}
+	if end := e.once(); end != "fail:"+CodePreflightFailed {
+		t.Fatalf("approved run with a failing check: %s", end)
 	}
 }

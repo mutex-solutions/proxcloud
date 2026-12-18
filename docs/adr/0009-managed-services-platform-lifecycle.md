@@ -576,7 +576,8 @@ Remove, or an apply whose settings no longer enable the store pair, pass the blo
 that run deletes the recorded store volumes, the store Applications (with ArgoCD's
 resources finalizer) and the store records — its component rows, volumes and claim
 journal (`dropStoreRecords`) — at stage `cluster`. The approval never enables, resizes
-or manages a store: a run with the pair enabled is still refused. This build deletes no
+or manages a store: an apply whose settings keep the pair enabled is still refused; a Remove with the approval
+deletes the data. This build deletes no
 store volume on a save and provisions no store; it only disposes of records a build with
 the store provisioned left. The BOM still offers no way to select object storage
 without a store declaration, and the shipped BOM declares none.

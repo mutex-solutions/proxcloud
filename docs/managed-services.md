@@ -1801,8 +1801,8 @@ Three pieces are in this build:
     `pc-platform-objectstore-internal`, `pc-platform-services-gateway`) with ArgoCD's resources finalizer, deletes
     the recorded store volumes with the CSI token, and drops the store records (its component rows, volumes and
     claim journal) at stage `cluster`, before the rest of the reconcile;
-  - a run with the store pair still enabled is still refused whatever `deleteData` says, and `part: "seed"` does
-    not take the approval.
+  - an apply whose settings keep the store pair enabled is still refused whatever `deleteData` says; a Remove
+    with the approval deletes the data. `part: "seed"` does not take the approval.
   This build provisions no store and deletes no store volume at a save: the approval only disposes of records a
   build with the store provisioned left. Neither the admin page nor the settings form sends `deleteData`; it is
   the API field.

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/admin"
@@ -29,9 +31,16 @@ func TestPlatformObjectStorePreservation(t *testing.T) {
 	ctx := t.Context()
 	db := freshPG(t)
 	enc := textcrypt.New("test-key")
+	// Preflight now runs every check beside the store row: a fake Proxmox that refuses every read makes them fail.
+	fakePVE := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		w.Write([]byte(`{"errors":{"fake":"nothing here"}}`))
+	}))
+	t.Cleanup(fakePVE.Close)
 	mustInsert(t, db, "externalService", pgdoc.M{"_id": "svc-pve", "name": "lab", "type": "CLOUD", "status": "PUBLIC", "config": pgdoc.M{
-		"provider": "proxmox", "region": "lab", "apiUrl": "https://127.0.0.1:1", "importStorage": "nas-templates",
-		"network": pgdoc.M{"cidrPool": "10.100.0.0/16"}}})
+		"provider": "proxmox", "region": "lab", "apiUrl": fakePVE.URL, "tokenId": "proxcloud@pve!platform", "importStorage": "nas-templates",
+		"network": pgdoc.M{"cidrPool": "10.100.0.0/16"}},
+		"secret": pgdoc.M{"tokenSecret": enc.Encrypt("00000000-0000-4000-8000-000000000001")}})
 	mustInsert(t, db, "adminPermission", pgdoc.M{"_id": "admin-sub", "role": "ADMIN"})
 	mustInsert(t, db, "adminPermission", pgdoc.M{"_id": "support-sub", "role": "SUPPORT"})
 	store := platformlife.NewStore(db, enc)
@@ -46,6 +55,10 @@ func TestPlatformObjectStorePreservation(t *testing.T) {
 		externalservice.NewService(externalservice.NewRepo(db), enc), "", "", "")
 	h.SetPlatform(store)
 	h.SetPlatformRuns(jobs)
+	h.SetProxmox(func(es *externalservice.ExternalService) (*pve.Service, error) {
+		c, err := pve.New(es.PVEConfig())
+		return &pve.Service{C: c, ServiceID: es.ID}, err
+	})
 	router := chi.NewRouter()
 	h.Routes(router)
 	const base = "/admin/platform/installations"
@@ -499,14 +512,27 @@ func TestPlatformDeleteDataApproval(t *testing.T) {
 	}(), "status.components": []any{pgdoc.M{"name": "objectstore", "cluster": "workload"}}}, nil); err != nil || !ok {
 		t.Fatal("seed", err)
 	}
-	// Without the approval the edit is refused; with it only the bare disabled block is accepted.
+	// Without the approval the edit is refused; from the approval only the bare disabled block is accepted (the
+	// unchanged pair is passed through: PreserveObjectStore deliberately accepts identical pairs).
 	rev := get().Rev
-	call("PUT", one, withDelete(rev, pair, ""), 409, blocked)
+	call("PUT", one, withDelete(rev, `{"enabled":false}`, ""), 409, blocked)
 	call("PUT", one, withDelete(rev, `{"enabled":false,"tenantSizeGiB":100}`, platformlife.DeleteDataApproval), 409, blocked)
-	call("PUT", one, withDelete(rev, pair, platformlife.DeleteDataApproval), 409, blocked)
+	call("PUT", one, withDelete(rev, strings.Replace(pair, "100,", "99,", 1), platformlife.DeleteDataApproval), 409, blocked)
 	call("PUT", one, withDelete(rev, pair, "nope"), 400, "invalid_delete_data")
 	if after := get(); after.Spec.ObjectStore == nil || !after.Spec.ObjectStore.Enabled {
 		t.Fatal("a refused save changed the pair")
+	}
+	// With the approval a real change (the bare disabled block) is accepted, and the next save uses the fresh rev.
+	call("PUT", one, withDelete(get().Rev, `{"enabled":false}`, platformlife.DeleteDataApproval), 200, "")
+	if got := get(); got.Spec.ObjectStore == nil || got.Spec.ObjectStore.Enabled {
+		t.Fatalf("the approved save did not disable the pair: %+v", got.Spec.ObjectStore)
+	}
+	if ok, err := db.C(platformlife.InstallationCollection).SetByID(ctx, id, pgdoc.M{"spec.objectStore": func() pgdoc.M {
+		var v pgdoc.M
+		_ = json.Unmarshal([]byte(pair), &v)
+		return v
+	}()}, nil); err != nil || !ok {
+		t.Fatal("seed on again", err)
 	}
 	// A run start without the approval is refused (components recorded); with the approval it is accepted and recorded.
 	call("POST", one+"/runs", `{"kind":"remove","confirm":"remove lab"}`, 409, blocked)

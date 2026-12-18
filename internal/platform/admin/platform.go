@@ -397,10 +397,15 @@ func (h *Handler) platformCreate(w http.ResponseWriter, r *http.Request) {
 	if !decodeStrictLimited(w, r, &req, 64<<10) || !h.installationGate(w, r, req.Spec) {
 		return
 	}
+	if _, err := platformlife.ConfirmDeleteData(req.DeleteData); err != nil {
+		platformErr(w, http.StatusBadRequest, "invalid_delete_data", err.Error(), nil)
+		return
+	}
 	if h.esSvc == nil {
 		httpx.WriteError(w, serviceNotFoundErr(req.ServiceID))
 		return
 	}
+	// A create never approves a delete: it passes false, so a pair it enables or changes is refused.
 	in := &platformlife.Installation{Name: req.Name, ServiceID: req.ServiceID, ProvisionedBy: req.ProvisionedBy, Layout: req.Layout,
 		Spec: req.Spec, CreatedBy: adminActor(r)}
 	if platformStoreErr(w, h.checked(r, in, req.Preset, nil, false)) || platformStoreErr(w, h.platform.Create(r.Context(), in)) {
@@ -691,9 +696,6 @@ func (h *Handler) importedTemplates(ctx context.Context, serviceID string) (func
 
 // PlatformPreflight runs the read-only checks of an installation against its provider; a run's first stage calls it.
 func (h *Handler) PlatformPreflight(ctx context.Context, in *platformlife.Installation) ([]platformlife.Check, error) {
-	if in.ObjectStoreBlocked() {
-		return (platformlife.Preflight{Installation: in}).Run(ctx), nil
-	}
 	if h.esSvc == nil {
 		return nil, serviceNotFoundErr(in.ServiceID)
 	}
@@ -738,7 +740,14 @@ func (h *Handler) PlatformPreflight(ctx context.Context, in *platformlife.Instal
 			return b != nil, err
 		}
 	}
-	return pf.Run(ctx), nil
+	checks := pf.Run(ctx)
+	if in.ObjectStoreBlocked() {
+		// With no Proxmox connection, Run returns the store row alone; here it is appended to the rest.
+		if !slices.ContainsFunc(checks, func(c platformlife.Check) bool { return c.ID == platformlife.CodeObjectStorePreserved }) {
+			checks = append(checks, platformlife.Check{ID: platformlife.CodeObjectStorePreserved, Status: platformlife.CheckFail, Message: platformlife.ErrObjectStorePreserved.Error()})
+		}
+	}
+	return checks, nil
 }
 
 func (h *Handler) platformPlan(w http.ResponseWriter, r *http.Request) {

@@ -9,7 +9,7 @@
   confirms `deleteData: "delete the data"` (`400 invalid_delete_data` for any other value). On a save it turns an
   enabled store block off to a bare disabled block; on a run it lets a Remove, or an apply whose settings no
   longer enable the pair, delete the store Applications (with ArgoCD's resources finalizer), the recorded store
-  volumes and the store records (components, volumes, claim journal); a run with the pair still enabled is still
-  refused. **Capacity**: the Check row `capacity` counts each selected optional stateful component of the
+  volumes and the store records (components, volumes, claim journal); an apply whose settings keep the pair
+  enabled is still refused. **Capacity**: the Check row `capacity` counts each selected optional stateful component of the
   `system` group (`512` MiB, `statefulComponentMiB`) on every node of that group. The shipped BOM is unchanged
   (no store components), no store is provisioned and the admin page sends no approval yet.
