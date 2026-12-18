@@ -30,8 +30,11 @@ COPY --from=node /usr/local/bin/node /opt/mcp/node/bin/node
 # exceljs declares: remove that override once a released exceljs accepts unzipper ^0.12.4. zod, minimatch, glob and
 # uuid are lifted for open Dependabot advisories (GHSA-mrhx-c7xc-m3w5, GHSA-3924-r96c-gp9w, GHSA-c859-jr93-m5j4,
 # GHSA-g3hv-75wg-m249, GHSA-c6wh-w8c3-cv3g, GHSA-3g3m-2fjr-6pw4, GHSA-w5hq-g745-h8pq) and all land on one version each,
-# which the check below enforces: remove the override once every server's own range admits it. glob 14 and minimatch 11
-# want Node >= 20 or 22, which the pinned node:22 donor gives; a server declaring a narrower range would fail `npm ci`.
+# which the check below enforces: remove the override once every server's own range admits it. Two exceptions:
+# desktop-commander keeps zod 3.25.76 (its zod-to-json-schema 3.25 turns a zod 4 schema into one without a type, and
+# the gateway refuses such a tool; zod 3 has no fixed release, see docs/changelog.d/security-deps-golang-npm.md), and
+# minimatch is lifted only from 7 up, the versions the advisories name. The pinned node:22 donor meets the engines of
+# glob 14 and minimatch 11; a server declaring a narrower range would fail `npm ci`.
 # --install-strategy=shallow is the layout `-g` uses: each server at lib/node_modules/<name> with its own dependency
 # tree, and only the servers' own bins in lib/node_modules/.bin, which /opt/mcp/npm/bin links to (the gateway's PATH).
 # package.json and package-lock.json are committed next to this file and installed with `npm ci`, so every build gets
@@ -54,10 +57,15 @@ find /opt/mcp/npm/lib/node_modules -path '*/node_modules/@modelcontextprotocol/s
   | /opt/mcp/node/bin/node -e '
 const fs = require("fs");
 const want = { "@modelcontextprotocol/sdk": "1.32.2", "basic-ftp": "6.2.6", "unzipper": "0.12.5", "zod": "4.6.7", "minimatch": "11.0.10", "glob": "14.0.9", "uuid": "14.0.3" };
+// The two exceptions package.json makes: desktop-commander keeps zod 3 (its zod-to-json-schema reads no zod 4
+// schema), and minimatch below 7 is outside every advisory, so only minimatch >= 7 is lifted.
+const allowed = (f, n, v) => v === want[n]
+  || (n === "zod" && v === "3.25.76" && f.includes("/@wonderwhy-er/desktop-commander/node_modules/zod/"))
+  || (n === "minimatch" && Number(v.split(".")[0]) < 7);
 const seen = {};
 for (const f of fs.readFileSync(0, "utf8").split("\n").filter(Boolean)) {
   const p = JSON.parse(fs.readFileSync(f, "utf8"));
-  if (p.version !== want[p.name]) { console.error(`${f}: ${p.name}@${p.version}, want ${want[p.name]}`); process.exit(1); }
+  if (!allowed(f, p.name, p.version)) { console.error(`${f}: ${p.name}@${p.version}, want ${want[p.name]}`); process.exit(1); }
   seen[p.name] = (seen[p.name] || 0) + 1;
 }
 for (const n of Object.keys(want)) if (!seen[n]) { console.error(`no ${n} under /opt/mcp/npm/lib`); process.exit(1); }
