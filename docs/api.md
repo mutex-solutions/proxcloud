@@ -103,6 +103,12 @@ Servers page and server page refresh every 5 s while a server builds. A restart 
 lose it: another process resumes the job within about a minute (`PROXCLOUD_JOBS_LEASE_DURATION`). An install wired
 without the job store (tools, tests) still builds in the request and answers `200`.
 
+**Login user `root`.** `adminUser` accepts `root`, and the server logs in the way the request chose: with a password,
+the seed writes `/etc/ssh/sshd_config.d/00-proxcloud-root-login.conf` (`PermitRootLogin yes`) so sshd offers root's
+password; with a key, the seed sets `disable_root: false` so root's `authorized_keys` is not wrapped in cloud-init's
+forced command. Root password login over SSH is exposed to brute force: prefer a normal user (it gets `sudo`) or an
+SSH key. The console shows this warning when the username is `root`.
+
 ### Pagination
 
 Two paging shapes coexist under the `paging` field:

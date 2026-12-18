@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestBuildSeedISOReadableByXorriso(t *testing.T) {
@@ -89,6 +91,81 @@ func TestRenderSeed(t *testing.T) {
 	}
 	if !strings.HasPrefix(s.UserData, "#cloud-config") {
 		t.Fatalf("missing user-data must render a no-op cloud-config: %q", s.UserData)
+	}
+}
+
+// TestRenderSeedRootLogin: #969. A server whose login user is root logs in the way the user chose it: a password
+// needs sshd's PermitRootLogin yes drop-in (OpenSSH's default is prohibit-password on every published image), and a
+// key needs cloud-init's disable_root off so its authorized_keys entry is not wrapped in a forced command.
+func TestRenderSeedRootLogin(t *testing.T) {
+	vendorCF := func(t *testing.T, s Seed) map[string]any {
+		t.Helper()
+		if !strings.HasPrefix(s.VendorData, "#cloud-config\n") {
+			t.Fatalf("vendor-data is not a cloud-config: %q", s.VendorData)
+		}
+		var cc map[string]any
+		if err := yaml.Unmarshal([]byte(strings.TrimPrefix(s.VendorData, "#cloud-config\n")), &cc); err != nil {
+			t.Fatalf("vendor-data YAML: %v: %q", err, s.VendorData)
+		}
+		return cc
+	}
+	// root + password: the drop-in, disable_root off, and sshd reloaded after cloud-init writes it.
+	s, err := RenderSeed(SeedSpec{InstanceID: "i", Hostname: "h", PasswordHash: "$2a$10$x", LoginUser: "root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cc := vendorCF(t, s)
+	if cc["disable_root"] != false || cc["ssh_pwauth"] != true {
+		t.Fatalf("root + password must disable_root: false and ssh_pwauth: true: %v", cc)
+	}
+	files, _ := cc["write_files"].([]any)
+	if len(files) != 1 {
+		t.Fatalf("root + password needs one write_files entry: %v", cc)
+	}
+	f, _ := files[0].(map[string]any)
+	if f["path"] != "/etc/ssh/sshd_config.d/00-proxcloud-root-login.conf" || f["content"] != "PermitRootLogin yes\n" || f["permissions"] != "0644" {
+		t.Fatalf("write_files entry: %v", f)
+	}
+	// The drop-in must sort before cloud-init's own 50-cloud-init.conf in sshd_config.d (first value wins).
+	if !strings.HasPrefix(f["path"].(string), "/etc/ssh/sshd_config.d/00-") {
+		t.Fatalf("drop-in name: %v", f["path"])
+	}
+	run, _ := cc["runcmd"].([]any)
+	if len(run) != 1 || !strings.Contains(run[0].(string), "systemctl try-reload-or-restart ssh") {
+		t.Fatalf("runcmd must reload sshd: %v", cc["runcmd"])
+	}
+	users, _ := cc["users"].([]any)
+	if len(users) != 2 {
+		t.Fatalf("root login user missing: %v", cc["users"])
+	}
+	u, _ := users[1].(map[string]any)
+	if u["name"] != "root" || u["hashed_passwd"] != "$2a$10$x" || u["lock_passwd"] != false {
+		t.Fatalf("root user entry: %v", u)
+	}
+
+	// root + key only: disable_root off is enough; OpenSSH's prohibit-password still accepts keys.
+	s, err = RenderSeed(SeedSpec{InstanceID: "i", Hostname: "h", LoginUser: "root", SSHKeys: "ssh-ed25519 AAA a\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cc = vendorCF(t, s)
+	if cc["disable_root"] != false || cc["write_files"] != nil || cc["runcmd"] != nil || cc["ssh_pwauth"] != nil {
+		t.Fatalf("root + key must only set disable_root: false: %v", cc)
+	}
+	if keys, _ := cc["ssh_authorized_keys"].([]any); len(keys) != 1 || keys[0] != "ssh-ed25519 AAA a" {
+		t.Fatalf("root key: %v", cc["ssh_authorized_keys"])
+	}
+
+	// Another user (even one whose name starts with root) is not the root case.
+	for _, user := range []string{"dev", "rooty"} {
+		s, err = RenderSeed(SeedSpec{InstanceID: "i", Hostname: "h", PasswordHash: "$2a$10$x", LoginUser: user})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cc = vendorCF(t, s)
+		if _, set := cc["disable_root"]; set || cc["write_files"] != nil || cc["runcmd"] != nil {
+			t.Fatalf("login user %q must not change root login: %v", user, cc)
+		}
 	}
 }
 

@@ -32,6 +32,14 @@ import (
 // SeedISOPrefix names a platform-written seed CD on storage.
 const SeedISOPrefix = "pcseed-"
 
+// RootLoginSSHDDropIn and RootLoginSSHDConfig let root log in over SSH with the password or key of a create whose
+// login user is root. The drop-in sorts before every other in sshd_config.d (cloud-init writes 50-cloud-init.conf),
+// and sshd uses the first value of an option it reads.
+const (
+	RootLoginSSHDDropIn = "/etc/ssh/sshd_config.d/00-proxcloud-root-login.conf"
+	RootLoginSSHDConfig = "PermitRootLogin yes\n"
+)
+
 // SeedSpec is what a seed says about one server.
 type SeedSpec struct {
 	InstanceID string
@@ -101,6 +109,19 @@ func RenderSeed(spec SeedSpec) (Seed, error) {
 		} else {
 			cc["password"] = spec.PasswordHash
 			cc["chpasswd"] = map[string]any{"expire": false}
+		}
+	}
+	// root login, the way the user chose it: every published image (Ubuntu, Debian, Arch) includes
+	// /etc/ssh/sshd_config.d/*.conf before its defaults, and OpenSSH's first value wins. The drop-in's name
+	// sorts before cloud-init's own 50-cloud-init.conf, so it beats PermitRootLogin prohibit-password.
+	// disable_root: false keeps cloud-init's cc_ssh from wrapping root's authorized_keys in a forced command.
+	if spec.LoginUser == "root" {
+		cc["disable_root"] = false
+		if spec.PasswordHash != "" {
+			cc["write_files"] = []any{map[string]any{
+				"path": RootLoginSSHDDropIn, "permissions": "0644", "content": RootLoginSSHDConfig,
+			}}
+			cc["runcmd"] = []any{"systemctl try-reload-or-restart ssh 2>/dev/null || systemctl try-reload-or-restart sshd 2>/dev/null || true"}
 		}
 	}
 	if keys := splitKeys(spec.SSHKeys); len(keys) > 0 {
