@@ -90,6 +90,8 @@ Published charts:
   its tag; the platform BOM pins it for new tenant clusters (`tenantCharts.kubernetes`), while the platform
   cluster (`pc-platform`) stays on 0.1.16.
 
+- **`proxcloud-services-gateway`**: the opt-in S3 gateway of the managed platform, 0.1.0, off by default and not
+  in the platform BOM yet. See [its README](proxcloud-services-gateway/README.md).
 - **`proxcloud-sandbox`**: the sandbox runtime of the managed platform, 0.1.0. `mode: shared` runs it on a
   node group `sandbox` of the platform cluster, `mode: separate` on the platform-owned sandbox cluster, where cluster
   chart 0.1.18's `addons.sandbox` installs it. It carries `deploy/sandbox-cluster`'s node-setup, telemetry, guardrail,
@@ -226,7 +228,7 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
 the matching tag. The current source versions are database `0.5.3`, Kubernetes `0.1.21`, platform
-`0.1.4` and sandbox `0.2.6`. Database `0.5.3` passes the path-style flag to the Barman base restore command. Sandbox `0.2.6` gives
+`0.1.4`, sandbox `0.2.6` and services gateway `0.1.0`. Database `0.5.3` passes the path-style flag to the Barman base restore command. Sandbox `0.2.6` gives
 the warming deny-all policy a rule Cilium accepts.
 Before adopting it on a backup-enabled site, verify the plugin and its ObjectStore CRD support
 `spec.configuration.data.restoreAdditionalCommandArgs` (present in plugin `v0.15.1`, absent in `v0.7.0`).

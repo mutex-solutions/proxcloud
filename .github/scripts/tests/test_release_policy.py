@@ -1247,7 +1247,8 @@ class ReleaseContractTests(unittest.TestCase):
         readme = re.sub(r"\s+", " ", (ROOT / "deploy/charts/README.md").read_text(encoding="utf-8"))
         sentence = readme[readme.index("The current source versions are"):][:200]
         for name, chart in [("database", "database-cluster"), ("Kubernetes", "proxmox-kamaji-cluster"),
-                            ("platform", "proxcloud-platform"), ("sandbox", "proxcloud-sandbox")]:
+                            ("platform", "proxcloud-platform"), ("sandbox", "proxcloud-sandbox"),
+                            ("services gateway", "proxcloud-services-gateway")]:
             version = read_yaml(f"deploy/charts/{chart}/Chart.yaml")["version"]
             self.assertIn(f"{name} `{version}`", sentence)
 
