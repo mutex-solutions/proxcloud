@@ -128,6 +128,11 @@ COPY clusterctl-init.sh /out/usr/local/bin/clusterctl-init
 RUN chmod -R u=rwX,go=rX /out && chmod 755 /out/usr/local/bin/*
 
 FROM alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+# busybox 1.38.0-r12 fixes CVE-2026-124747 (HIGH, busybox, busybox-binsh, ssl_client); no alpine 3.25 image carries it
+# yet (3.25.1 still has r9), so the final stage takes these three from the 3.25 repository and fails unless r12 or
+# later lands. Drop it once a pinned alpine image has the fix.
+RUN apk upgrade --no-cache busybox busybox-binsh ssl_client \
+ && apk info -v | grep -Eq '^busybox-1\.38\.0-r(1[2-9]|[2-9][0-9])$'
 COPY --from=fetch /out/ /
 
 # Any non-root uid works: clusterctl and kubectl write only below HOME, and the version check would call GitHub.
