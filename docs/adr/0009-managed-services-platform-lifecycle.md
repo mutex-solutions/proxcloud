@@ -455,8 +455,8 @@ the first release that changes the BOM.
 
 ## Amendments (2026-12-18)
 
-The owner decided A11 on 2026-12-04, with the roadmap that ships object storage first, as the lifecycle rule behind optional stateful
-platform components (roadmap row 36). The rules below
+The owner decided A11 on 2026-12-04, with the roadmap that ships object storage first,
+as the lifecycle rule behind optional stateful platform components (roadmap row 36). The rules below
 describe what `internal/platformlife/bom.go` already enforces on `main`, checked there
 when this amendment was written. Each amendment says
 what changes in the Decision and why. Everything else above stands.
@@ -476,8 +476,9 @@ stateful feature carries:
   (`ghcr.io/mutex-solutions/charts-mirror`), pinned like every chart
   ([A6](#a6-chart-digests-verified-by-ci-until-a-mirror-exists));
   a component of our own stays under our own registry organisation and never in the mirror.
-  The exception the shipped BOM carries: the services gateway is our own chart,
-  `proxcloud-services-gateway` from our chart repository, pinned.
+  The one exception the rules allow: the services gateway is our own chart,
+  `proxcloud-services-gateway` from our chart repository, pinned. The shipped BOM carries
+  neither the gateway nor a store yet.
 - **Paired components.** `objectstore` is both of its components together,
   `objectstore` and `objectstore-internal` (the tenant store and the internal one the
   database backups write to, never published), with the same chart pin and a dedicated
@@ -490,9 +491,10 @@ stateful feature carries:
   pruned automatically; the flag is how a component says so), and no run deletes one.
 
 Removing or disabling a stateful feature is refused while its service holds data — Remove,
-an apply and a save that turns the feature off — unless the operator approves the loss
-explicitly: confirms "delete the data" after a backup of their own. This extends the
-refusals a store block already earns.
+an apply and a save that turns the feature off. Today that refusal is unconditional (the
+refusals a store block already earns). The object-storage release adds the one way past it:
+the operator approves the loss explicitly, confirming "delete the data" after a backup of
+their own.
 
 **Why.** Optional stateful services (the object store first, a registry and a secrets store
 later) add data that no upgrade, prune or Remove may lose silently, and each one needs the
