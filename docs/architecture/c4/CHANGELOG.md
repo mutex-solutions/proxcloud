@@ -4,6 +4,53 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-12-16: PR #995 VM catalog operator approval
+
+**What changed**
+- The template-update component gained the operator approval of signed-catalog entries
+  (`internal/templateupdates/catalog_decisions.go`, `catalog_action.go`, `catalog_recovery.go`): two
+  new tables, `templateCatalogEntry` (the decision per package) and its insert-only history, plus the
+  local revocation list `templateCatalogRevoked` written by the audited serial reset. The states
+  (`builtin`, `new`, `approved`, `changed`, `rejected`, `unsupported`, `gone`) derive from the current
+  verified catalog against the stored decision; the trust hash covers the trust fields only.
+- New admin routes under `/admin/template-updates/catalog` (`admin:service:manage`, audited):
+  approve / reject / reset of one entry and the serial reset. Discovery offers approved entries;
+  importing an unapproved catalog-only package answers 409 `catalog_entry_not_approved`; Publish of
+  an image whose entry is `preview` needs `acknowledgePreview` (409 `preview_not_acknowledged`).
+
+**Why**
+- v0.15.2 shipped the catalog read-only; a new image of a known family should become importable only
+  after an explicit operator decision bound to the entry's trust facts (package, slug, family,
+  variant, os-release, default user, rolling, minimum resources), with the preview acknowledgement
+  where tenants start to see a template (Publish), and with a recovery path for a catalog accepted
+  with a too-high serial.
+
+**Diagrams updated:** none; the approval is an API-container component over the existing PostgreSQL
+edge (c2-containers.md, c3-components.md unchanged). No new external system or trust boundary: the
+same `admin:service:manage` gate as the other Template updates mutations.
+
+## 2026-12-15: PR #974 VM catalog reader (read-only)
+
+**What changed**
+- The API container gained the signed-catalog reader (`internal/templateupdates/catalog_*.go`): an anonymous
+  GHCR fetcher, a sigstore-go verifier on the embedded public-good trusted root (new dependency
+  `github.com/sigstore/sigstore-go`, with its transitive tree), the serial policy and a state store.
+- One new table `templateCatalog` (the high-water mark and the last accepted bytes), created at startup like
+  the other template-update tables. No other table.
+- New egress host `tuf-repo-cdn.sigstore.dev` (daily trusted-root refresh in `follow`/`pinned`); `ghcr.io`
+  was already contacted for the images. Blob redirects stay on `pkg-containers.githubusercontent.com`.
+- New admin route `GET /admin/template-updates/catalog` (`admin:service:read`) and a read-only panel on
+  **System → Template updates**.
+
+**Why**
+- A new image of a family the portal already supports should reach sites without a portal release, with the
+  trust bound to the `vm-catalog.yml` workflow on `main` and not to tags or the registry. v0.15.2 reads it
+  read-only: it selects the offered digests of the built-in lines; the approval flow of a later release
+  decides what a catalog-only entry may import.
+
+**Diagrams updated:** none; the reader is an API-container component over the existing PostgreSQL and
+GitHub Packages edges (c2-containers.md, c3-components.md unchanged).
+
 ## 2026-12-12: PR #926 Backport user deletion and Admin API routing to the 0.15 line
 
 **What changed**

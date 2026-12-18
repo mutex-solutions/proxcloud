@@ -24,12 +24,12 @@ on:
       os:
         description: "OS of the template (kubernetes: ubuntu-2604 only)"
         type: choice
-        options: [ubuntu-2404, ubuntu-2604, debian-12, debian-13, debian-13-desktop, cachyos, cachyos-desktop]
+        options: [ubuntu-2404, ubuntu-2604, debian-12, debian-13, debian-13-desktop, cachyos, cachyos-desktop, ubuntu-2404-desktop, ubuntu-2604-desktop]
         required: true
       kubernetes_version:
         description: "Required for kubernetes; keep none for os"
         type: choice
-        options: [none, "1.35.10", "1.35.11", "1.36.6", "1.36.7", "1.37.2", "1.37.3"]
+        options: [none, "1.35.10", "1.35.11", "1.35.12", "1.36.6", "1.36.7", "1.36.8", "1.37.2", "1.37.3", "1.37.4"]
         required: false
         default: none
       template_vmid:
@@ -240,7 +240,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$PACKAGE" =~ ^ghcr\.io/mutex-solutions/proxcloud-vm-(ubuntu-2[46]04(-k8s)?|debian-1[23]|debian-13-desktop|cachyos(-desktop)?)$ ]]
+          [[ "$PACKAGE" =~ ^ghcr\.io/mutex-solutions/proxcloud-vm-(ubuntu-2[46]04(-k8s|-desktop)?|debian-1[23]|debian-13-desktop|cachyos(-desktop)?)$ ]]
           [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
           [[ "$EVIDENCE_SHA256" =~ ^[0-9a-f]{64}$ ]]
       - name: Authenticate for the attestation only
@@ -332,3 +332,20 @@ jobs:
           # Exactly the three files, of exactly this artifact name, in exactly the package it stands for.
           python3 images/vm_publish_stage.py pulled --staging-dir "$anonymous/pull" \
             --evidence "$RUNNER_TEMP/evidence/vm-export-evidence.json" >> "$GITHUB_STEP_SUMMARY"
+
+  # Wakes vm-catalog.yml after a successful publication, so the catalog lists the new image without waiting for its
+  # schedule. It passes nothing: no checkout, no job output, no input. The catalog run rebuilds everything from main
+  # and the registry and verifies each image's own attestation; a dispatch from a compromised run gains nothing.
+  catalog-refresh:
+    needs: verify
+    if: success()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch the catalog workflow on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: gh workflow run vm-catalog.yml --repo mutex-solutions/proxcloud --ref main

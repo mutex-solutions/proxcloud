@@ -1062,6 +1062,36 @@ func run() error {
 		Jobs: jobStore, DB: pg, Receipts: templateupdates.PGReceipts{DB: pg}, Smokes: templateupdates.PGSmokes{DB: pg}, VMEnabled: cfg.Jobs.TemplateUpdatesVM,
 		SandboxEnabled: cfg.Jobs.TemplateUpdatesSandbox, Sandbox: templateupdates.PGSandbox{DB: pg},
 	}
+	// The signed VM catalog reader (docs/template-updates.md): read-only in v0.15.2. The mode is
+	// read once at start; "off" builds no reader and issues no catalog request at all. A bad mirror
+	// host (PROXCLOUD_TEMPLATE_UPDATES_CATALOG_REGISTRY) is a start error, like the mode or the pin.
+	if reader, err := templateupdates.NewCatalogReader(templateupdates.CatalogConfig{
+		Mode: cfg.Jobs.TemplateUpdatesCatalogMode, Digest: cfg.Jobs.TemplateUpdatesCatalogDigest,
+		Registry: cfg.Jobs.TemplateUpdatesCatalogRegistry, DB: pg,
+		Audit: func(st templateupdates.CatalogStatus) {
+			ev := audit.SystemEvent()
+			ev.Action, ev.ResourceType, ev.ResourceID = audit.ActionCreate, "TEMPLATE_CATALOG", "v1"
+			ev.ResourceDisplayName = "VM catalog refused"
+			ev.Outcome = audit.OutcomeFailure
+			ev.Changes = []audit.PropertyChange{{Field: "refusal", NewValue: st.Refusal}}
+			if st.Alert != "" { // equivocation/downgrade: a tamper/rollback alarm, filterable apart
+				ev.Changes = append(ev.Changes, audit.PropertyChange{Field: "alert", NewValue: st.Alert})
+			}
+			auditSvc.LogAsync(ev)
+		},
+	}); err != nil {
+		return fmt.Errorf("template update catalog: %w", err)
+	} else if reader != nil {
+		tuSvc.Catalog = reader
+		if err = reader.Ensure(ctx); err != nil {
+			return fmt.Errorf("template update catalog store: %w", err)
+		}
+		// Run gives its worker (a startup trusted-root refresh can take 90 s) its own goroutine, so
+		// boot goes on in follow/pinned mode; the context ties the worker to the API's lifetime.
+		readerCtx, stopCatalog := context.WithCancel(ctx)
+		reader.Run(readerCtx)
+		defer func() { stopCatalog(); <-reader.Done() }() // cancel, then join the worker
+	}
 	// Create the receipt, smoke, blocklist and sandbox receipt tables up front: the enqueues read them
 	// inside their transaction (no auto-create there).
 	if err := tuSvc.Receipts.Ensure(ctx); err != nil {
@@ -1292,7 +1322,16 @@ func run() error {
 				if err != nil {
 					return nil, err
 				}
-				return &templateupdates.Executor{PVE: ps.C, Blobs: gh, Receipts: templateupdates.PGReceipts{DB: pg}, HeadroomPct: es.PVEStorageHeadroomPct(), UploadLock: ps.LockImportUpload}, nil
+				return &templateupdates.Executor{PVE: ps.C, Blobs: gh, Receipts: templateupdates.PGReceipts{DB: pg}, HeadroomPct: es.PVEStorageHeadroomPct(), UploadLock: ps.LockImportUpload,
+					Refused: func(ctx context.Context, d string) (string, error) {
+						if b, err := tuSvc.Receipts.Blocked(ctx, d); err != nil || b != nil {
+							return "digest_withdrawn", err
+						}
+						if up, err := tuSvc.UpstreamWithdrawn(ctx, d); err != nil || up {
+							return templateupdates.SmokeDigestUpstream, err
+						}
+						return "", nil
+					}}, nil
 			},
 			// Smoke tests (docs/template-updates.md, Lifecycle): PVE only, one per provider at a time.
 			Smokes: tuSvc.Smokes, DeadSmoke: tuSvc.Smokes.DeadUncleaned,
@@ -1311,7 +1350,7 @@ func run() error {
 				return &templateupdates.SmokeExecutor{PVE: ps.C, Receipts: tuSvc.Smokes, Blocked: func(ctx context.Context, d string) (bool, error) {
 					b, err := tuSvc.Receipts.Blocked(ctx, d)
 					return b != nil, err
-				}}, nil
+				}, Upstream: tuSvc.UpstreamWithdrawn}, nil
 			},
 			// Every finished import gets its automatic smoke test, except a platform run's (AutoSmoke).
 			OnImported: func(ctx context.Context, id string) {

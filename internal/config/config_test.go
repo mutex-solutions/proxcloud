@@ -106,3 +106,51 @@ func TestCSIGatewaySelfSigned(t *testing.T) {
 		t.Fatalf("off by default: %+v", c.CSIGateway)
 	}
 }
+
+func TestTemplateUpdatesCatalogModes(t *testing.T) {
+	t.Setenv("PROXCLOUD_CONFIG_FILE", t.TempDir()+"/absent")
+	t.Setenv("PROXCLOUD_TEMPLATE_UPDATES_CATALOG", "")
+	t.Setenv("PROXCLOUD_TEMPLATE_UPDATES_CATALOG_DIGEST", "")
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Jobs.TemplateUpdatesCatalogMode != "follow" || c.Jobs.TemplateUpdatesCatalogDigest != "" {
+		t.Fatalf("default: %q %q", c.Jobs.TemplateUpdatesCatalogMode, c.Jobs.TemplateUpdatesCatalogDigest)
+	}
+	t.Setenv("PROXCLOUD_TEMPLATE_UPDATES_CATALOG", "pinned")
+	t.Setenv("PROXCLOUD_TEMPLATE_UPDATES_CATALOG_DIGEST", "sha256:"+strings.Repeat("a", 64))
+	c, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Jobs.TemplateUpdatesCatalogMode != "pinned" || !strings.HasPrefix(c.Jobs.TemplateUpdatesCatalogDigest, "sha256:") {
+		t.Fatalf("pinned: %q %q", c.Jobs.TemplateUpdatesCatalogMode, c.Jobs.TemplateUpdatesCatalogDigest)
+	}
+}
+
+func TestTemplateUpdatesCatalogRegistry(t *testing.T) {
+	t.Setenv("PROXCLOUD_CONFIG_FILE", t.TempDir()+"/absent")
+	t.Setenv("PROXCLOUD_TEMPLATE_UPDATES_CATALOG_REGISTRY", "")
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Jobs.TemplateUpdatesCatalogRegistry != "" {
+		t.Fatalf("default: %q", c.Jobs.TemplateUpdatesCatalogRegistry)
+	}
+	t.Setenv("PROXCLOUD_TEMPLATE_UPDATES_CATALOG_REGISTRY", "mirror.internal:5000")
+	c, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Jobs.TemplateUpdatesCatalogRegistry != "mirror.internal:5000" {
+		t.Fatalf("registry: %q", c.Jobs.TemplateUpdatesCatalogRegistry)
+	}
+	// The value cmd/api hands to templateupdates.NewCatalogReader is exactly
+	// this one field (main.go: CatalogConfig{Registry: cfg.Jobs...}). The
+	// wiring itself — the constructor validating and carrying it — cannot be
+	// exercised from here: templateupdates imports this package, so the
+	// dependency runs the other way (it is covered by
+	// TestNewCatalogReaderMirror in internal/templateupdates).
+}

@@ -28,6 +28,46 @@ func golden(t *testing.T, name string) (manifest, sums, disk []byte) {
 	return read("manifest.json"), read("SHA256SUMS"), read("disk.qcow2")
 }
 
+// golden14Desktop is the golden "os" artifact re-labelled to the catalog-only slug
+// debian-14-desktop: the same contract-conformant manifest.json (image_tag and the
+// receipt's request hash rebuilt over the new os, exactly as vm_artifact.py prepare
+// computes them) and the matching SHA256SUMS. Any slug of a family passes the
+// contract (catalog design 5); only the approval gate decides whether it imports.
+func golden14Desktop(t *testing.T) (manifest, sums, disk []byte) {
+	t.Helper()
+	base, _, disk := golden(t, "os")
+	var m map[string]any
+	dec := json.NewDecoder(bytes.NewReader(base))
+	dec.UseNumber()
+	if err := dec.Decode(&m); err != nil {
+		t.Fatal(err)
+	}
+	const slug = "debian-14-desktop"
+	q := map[string]any{}
+	for _, k := range []string{"kind", "os", "arch", "variant", "source_commit", "upstream_checksum", "build_version", "provenance"} {
+		if v, ok := m[k]; ok {
+			q[k] = v
+		}
+	}
+	q["os"] = slug
+	m["os"] = slug
+	build, _ := strOf(m["build_version"])
+	m["image_tag"] = ImageTagFor(slug, "os", "", build, m["source_commit"].(string))
+	canon, err := canonicalRequest(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(canon)
+	m["clean_export_receipt"].(map[string]any)["request_sha256"] = hex.EncodeToString(sum[:])
+	out, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out = append(out, '\n')
+	ms := sha256.Sum256(out)
+	return out, []byte(m["clean_export_receipt"].(map[string]any)["disk_sha256"].(string) + "  disk.qcow2\n" + hex.EncodeToString(ms[:]) + "  manifest.json\n"), disk
+}
+
 func TestParseVMManifestAcceptsReferenceOutput(t *testing.T) {
 	for _, name := range []string{"os", "k8s"} {
 		raw, sums, disk := golden(t, name)
@@ -243,12 +283,15 @@ func TestParseTagRefusesK8sOnDebian(t *testing.T) {
 	}
 }
 
-// The Debian desktop line is its own update line beside debian-13: the export workflow publishes it as
-// proxcloud-vm-debian-13-desktop, and discovery reads every native OS of the contract.
+// A desktop line is its own update line beside its server OS: the export workflow publishes it as
+// proxcloud-vm-<os>-desktop, and discovery reads every native OS of the contract.
 func TestParseTagKeepsTheDebianDesktopLineApart(t *testing.T) {
 	for tag, os := range map[string]string{
-		"debian-13-desktop-os-20261207000000-aaaaaaaaaaaa": "debian-13-desktop",
-		"debian-13-os-20261207000000-aaaaaaaaaaaa":         "debian-13",
+		"debian-13-desktop-os-20261207000000-aaaaaaaaaaaa":   "debian-13-desktop",
+		"debian-13-os-20261207000000-aaaaaaaaaaaa":           "debian-13",
+		"ubuntu-2404-desktop-os-20261211000000-aaaaaaaaaaaa": "ubuntu-2404-desktop",
+		"ubuntu-2604-desktop-os-20261211000000-aaaaaaaaaaaa": "ubuntu-2604-desktop",
+		"ubuntu-2404-os-20261211000000-aaaaaaaaaaaa":         "ubuntu-2404",
 	} {
 		info, ok := ParseTag(tag)
 		if !ok || info.OS != os || info.Line() != os+"/os" {
@@ -256,7 +299,8 @@ func TestParseTagKeepsTheDebianDesktopLineApart(t *testing.T) {
 		}
 	}
 	for _, tag := range []string{"debian-13-desktop-k8s-1.35.10-20261207000000-aaaaaaaaaaaa",
-		"cachyos-k8s-1.35.10-20261207000000-aaaaaaaaaaaa", "debian-13-desktopx-os-20261207000000-aaaaaaaaaaaa"} {
+		"cachyos-k8s-1.35.10-20261207000000-aaaaaaaaaaaa", "debian-13-desktopx-os-20261207000000-aaaaaaaaaaaa",
+		"ubuntu-2404-desktop-k8s-1.35.10-20261211000000-aaaaaaaaaaaa", "ubuntu-2404-desktopx-os-20261211000000-aaaaaaaaaaaa"} {
 		if _, ok := ParseTag(tag); ok {
 			t.Fatalf("%s accepted", tag)
 		}
@@ -279,13 +323,14 @@ func TestParseTagKeepsTheDebianDesktopLineApart(t *testing.T) {
 func TestExpectedOSOfEveryContractOS(t *testing.T) {
 	want := map[string][3]string{"ubuntu-2404": {"ubuntu", "24.04"}, "ubuntu-2604": {"ubuntu", "26.04"},
 		"debian-12": {"debian", "12"}, "debian-13": {"debian", "13"}, "debian-13-desktop": {"debian", "13"},
-		"cachyos": {"cachyos", "", "rolling"}, "cachyos-desktop": {"cachyos", "", "rolling"}}
+		"cachyos": {"cachyos", "", "rolling"}, "cachyos-desktop": {"cachyos", "", "rolling"},
+		"ubuntu-2404-desktop": {"ubuntu", "24.04"}, "ubuntu-2604-desktop": {"ubuntu", "26.04"}}
 	for _, os := range VMOSes {
 		if id, version, build := expectedOS(os); [3]string{id, version, build} != want[os] {
 			t.Fatalf("%s: %q %q %q", os, id, version, build)
 		}
 	}
-	for _, os := range []string{"arch", "cachyos-server", "omarchy", "centos-9"} {
+	for _, os := range []string{"arch", "cachyos-server", "omarchy", "centos-9", "ubuntu-2604-k8s", "ubuntu-2404-desktopx"} {
 		if id, _, _ := expectedOS(os); id != "" {
 			t.Fatalf("%s: an OS outside the contract has an expected os-release", os)
 		}
@@ -514,5 +559,29 @@ func TestDiscoverVMSurfacesRateLimit(t *testing.T) {
 	reg := &fakeRegistry{listErr: &RateLimitError{Remaining: 0}}
 	if _, err := DiscoverVM(context.Background(), reg); err == nil {
 		t.Fatal("rate limit hidden as an empty result")
+	}
+}
+
+// The Ubuntu desktops are native OS lines with Ubuntu provenance and no Kubernetes line.
+func TestUbuntuDesktopLinesHaveNoKubernetesVariant(t *testing.T) {
+	raw, _, _ := golden(t, "os")
+	var q map[string]any
+	if err := json.Unmarshal(raw, &q); err != nil {
+		t.Fatal(err)
+	}
+	for _, os := range []string{"ubuntu-2404-desktop", "ubuntu-2604-desktop"} {
+		req := map[string]any{"os": os, "provenance": map[string]any{
+			"upstream_url": "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img"}}
+		for _, k := range []string{"kind", "arch", "variant", "source_commit", "upstream_checksum", "build_version"} {
+			req[k] = q[k]
+		}
+		req["variant"] = "os"
+		if err := requestValid(req); err != nil {
+			t.Fatalf("%s refused: %v", os, err)
+		}
+		req["variant"], req["kubernetes_version"] = "kubernetes", "1.35.10"
+		if requestValid(req) == nil {
+			t.Fatalf("%s Kubernetes accepted", os)
+		}
 	}
 }

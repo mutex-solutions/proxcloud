@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -31,7 +30,8 @@ const (
 	annotationTitle     = "org.opencontainers.image.title"
 )
 
-// VMOSes are the OSes the contract accepts: the built-in slugs of the family table (family.go). cachyos and
+// VMOSes are the built-in slugs of the family table (family.go): the packages discovery checks on
+// the v0.15.1 path. The contract itself accepts any slug of a family (requestValid); cachyos and
 // cachyos-desktop are a rolling release: their os-release has no VERSION_ID (expectedOS).
 var VMOSes, _ = builtinLines()
 
@@ -72,6 +72,8 @@ type VMManifest struct {
 	SchemaVersion     int    `json:"schema_version"`
 	ImageTag          string `json:"image_tag"`
 	Disk              VMDisk `json:"disk"`
+	// For cross-checking a catalog entry, not a new API response field.
+	exportRunRef string
 }
 
 // Package returns the GHCR package of the manifest (proxcloud-vm-<os>[-k8s]).
@@ -284,6 +286,7 @@ func ParseVMManifest(raw []byte) (*VMManifest, error) {
 	}
 	out := &VMManifest{Kind: "vm-template", OS: osName, Arch: "amd64", Variant: variant, KubernetesVersion: k8s, SourceCommit: commit,
 		BuildVersion: build, SchemaVersion: 1, ImageTag: tag}
+	out.exportRunRef, _ = strOf(r["run_ref"])
 	out.UpstreamChecksum, _ = strOf(q["upstream_checksum"])
 	out.Disk = VMDisk{Filename: "disk.qcow2", Format: "qcow2", Bytes: dBytes, VirtualSizeBytes: dVirt}
 	out.Disk.SHA256, _ = strOf(d["sha256"])
@@ -297,7 +300,10 @@ func requestValid(q map[string]any) error {
 	osName, _ := strOf(q["os"])
 	fam := familyOf(osName)
 	variant, _ := strOf(q["variant"])
-	if fam == nil || !slices.Contains(VMOSes, osName) || (variant != "os" && variant != "kubernetes") || !match(hex40RE, q["source_commit"]) || !match(upstreamSumRE, q["upstream_checksum"]) || !match(buildRE, q["build_version"]) {
+	// Any slug of a family passes the contract (catalog design 5: a new member of a known family is
+	// a catalog change only). Whether a non-built-in package may be imported is decided solely by
+	// the approval gate at enqueue (catalogGate), not here.
+	if fam == nil || (variant != "os" && variant != "kubernetes") || !match(hex40RE, q["source_commit"]) || !match(upstreamSumRE, q["upstream_checksum"]) || !match(buildRE, q["build_version"]) {
 		return errContract
 	}
 	build, _ := strOf(q["build_version"])

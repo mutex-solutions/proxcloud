@@ -9,10 +9,12 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 )
 
-// The built-in lines are the list of v0.15.1, now derived from the family table.
+// Each desktop has its own package. Only the Ubuntu server has a Kubernetes line.
 func TestBuiltinLinesAreTheFixedList(t *testing.T) {
-	oses := []string{"ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13", "debian-13-desktop", "cachyos", "cachyos-desktop"}
-	packages := []string{"proxcloud-vm-ubuntu-2404", "proxcloud-vm-ubuntu-2604", "proxcloud-vm-debian-12", "proxcloud-vm-debian-13",
+	oses := []string{"ubuntu-2404", "ubuntu-2604", "ubuntu-2404-desktop", "ubuntu-2604-desktop",
+		"debian-12", "debian-13", "debian-13-desktop", "cachyos", "cachyos-desktop"}
+	packages := []string{"proxcloud-vm-ubuntu-2404", "proxcloud-vm-ubuntu-2604", "proxcloud-vm-ubuntu-2404-desktop",
+		"proxcloud-vm-ubuntu-2604-desktop", "proxcloud-vm-debian-12", "proxcloud-vm-debian-13",
 		"proxcloud-vm-debian-13-desktop", "proxcloud-vm-cachyos", "proxcloud-vm-cachyos-desktop", "proxcloud-vm-ubuntu-2604-k8s"}
 	if !slices.Equal(VMOSes, oses) || !slices.Equal(VMPackages, packages) {
 		t.Fatalf("oses %v packages %v", VMOSes, VMPackages)
@@ -162,9 +164,10 @@ func TestParseTagIsFamilyDriven(t *testing.T) {
 	}
 }
 
-// The contract still accepts the built-in OSes only: a new member of a family is not importable until the catalog
-// work makes it so.
-func TestContractKeepsTheBuiltinOSes(t *testing.T) {
+// The artifact contract accepts any slug of a family, built in or not (catalog design 5): a new
+// member of a known family is a catalog change only, and the approval gate at enqueue is the sole
+// authority on whether it may be imported.
+func TestContractAcceptsSlugsOfKnownFamilies(t *testing.T) {
 	raw, _, _ := golden(t, "os")
 	var q map[string]any
 	if err := json.Unmarshal(raw, &q); err != nil {
@@ -175,7 +178,8 @@ func TestContractKeepsTheBuiltinOSes(t *testing.T) {
 		req[k] = q[k]
 	}
 	for os, want := range map[string]bool{"debian-13": true, "ubuntu-2404": true, "cachyos": true,
-		"debian-14": false, "ubuntu-2804": false, "ubuntu-2404-desktop": false, "fedora-41": false} {
+		"ubuntu-2404-desktop": true, "ubuntu-2604-desktop": true, "ubuntu-2804-desktop": true,
+		"debian-14": true, "ubuntu-2804": true, "fedora-41": false} {
 		req["os"] = os
 		if got := requestValid(req) == nil; got != want {
 			t.Errorf("%s: accepted %v, want %v", os, got, want)
