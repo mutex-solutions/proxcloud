@@ -3,13 +3,17 @@
 ## Status
 
 Accepted, as amended on 2026-11-15 (owner decisions of 2026-11-14 and 2026-11-15) and
-2026-12-18 (the owner decision of 2026-12-04 behind [A11](#a11-optional-stateful-platform-components)). The
-review that merges the amendments is the owner's sign-off. Not implemented yet.
+2026-12-18 (the owner decision of 2026-12-04 behind
+[A11](#a11-optional-stateful-platform-components)).
+The review that merges the amendments is the owner's sign-off. The platform ships since
+v0.8.0 (`docs/managed-services.md`); not every rule in the Decision is implemented yet,
+and [A11](#a11-optional-stateful-platform-components) states which of its rules are
+enforced in this build.
 
 The Decision below is the proposal of 2026-11-14, kept as written. Where an amendment
 changes a section, the section ends with a note, and
 [Amendments (2026-11-15)](#amendments-2026-11-15) holds the decision in force, with the
-later [Amendment (2026-12-18)](#amendments-2026-12-18) on top of it.
+later [Amendments (2026-12-18)](#amendments-2026-12-18) on top of it.
 
 ## Context
 
@@ -104,8 +108,9 @@ A component version changes only through a ProxCloud release. The release is tes
 end on a lab before its tag is pushed.
 
 *Amended: digests of charts in HTTP repositories, verification by CI, development BOMs
-([A6](#a6-chart-digests-verified-by-ci-until-a-mirror-exists)); the component list is now a closed
-set of feature names, each carrying its own chart, node group and stateful flag
+([A6](#a6-chart-digests-verified-by-ci-until-a-mirror-exists)); a `feature` names one of a
+closed list (`sandbox`, `objectstore`), and `BOM.Validate` checks the placement, chart source
+and `stateful` flag of each feature's components
 ([A11](#a11-optional-stateful-platform-components)).*
 
 ### Delivery: Helm through ArgoCD
@@ -120,9 +125,9 @@ repository is needed.
 
 *Amended: values inline ([A1](#a1-helm-values-inline)), the Cluster API providers
 ([A3](#a3-cluster-api-providers-by-a-clusterctl-job)), the seed's ArgoCD
-([A4](#a4-seed-argocd-and-cert-manager)). The list of what counts as a stateful component now
-follows the component's `stateful` flag, and every stateful component is applied with prune
-off ([A11](#a11-optional-stateful-platform-components)).*
+([A4](#a4-seed-argocd-and-cert-manager)). A component with `stateful: true` is applied with
+prune off; the flag is how a component says so
+([A11](#a11-optional-stateful-platform-components)).*
 
 ### Upgrade
 
@@ -453,62 +458,6 @@ later component is synced by the ArgoCD version its BOM was tested with. The BOM
 numbers are then the only place the order is written. The upgrade run itself comes with
 the first release that changes the BOM.
 
-## Amendments (2026-12-18)
-
-The owner decided A11 on 2026-12-04, with the roadmap that ships object storage first,
-as the lifecycle rule behind optional stateful platform components (roadmap row 36). The rules below
-describe what `internal/platformlife/bom.go` already enforces on `main`, checked there
-when this amendment was written. Each amendment says
-what changes in the Decision and why. Everything else above stands.
-
-### A11. Optional stateful platform components
-
-**Change.** A component with a `feature` is optional: its components are kept in the BOM and
-`BOM.Validate` checks the rule of the feature, but declaring a feature enables nothing for
-an installation (`BOM.For`) or an upgrade (`Classify`) by itself. Today's closed feature list
-is `sandbox` and `objectstore`; the later list (`registry`, `vault`, `db-<engine>`) extends
-it only through a release, never through a BOM.
-
-`Validate` refuses any component with a feature outside the closed list, and every rule a
-stateful feature carries:
-
-- **Charts.** A stateful component runs a third-party chart from the chart mirror
-  (`ghcr.io/mutex-solutions/charts-mirror`), pinned like every chart
-  ([A6](#a6-chart-digests-verified-by-ci-until-a-mirror-exists));
-  a component of our own stays under our own registry organisation and never in the mirror.
-  The one exception the rules allow: the services gateway is our own chart,
-  `proxcloud-services-gateway` from our chart repository, pinned. The shipped BOM carries
-  neither the gateway nor a store yet.
-- **Paired components.** `objectstore` is both of its components together,
-  `objectstore` and `objectstore-internal` (the tenant store and the internal one the
-  database backups write to, never published), with the same chart pin and a dedicated
-  namespace each; one without the other is refused.
-- **Groups.** A stateful feature runs in the workload `system` node group. No new node group
-  comes with a feature; a component of our own chart (the sandbox's) carries no group at
-  all. A dedicated `storage` group comes with distributed stores in a later release.
-- **Prune off.** A component with `stateful: true` is applied with prune off
-  ([Delivery](#delivery-helm-through-argocd) already says a stateful component is never
-  pruned automatically; the flag is how a component says so), and no run deletes one.
-
-Removing or disabling a stateful feature is refused while its service holds data — Remove,
-an apply and a save that turns the feature off. Today that refusal is unconditional (the
-refusals a store block already earns). The object-storage release adds the one way past it:
-the operator approves the loss explicitly, confirming "delete the data" after a backup of
-their own.
-
-**Why.** Optional stateful services (the object store first, a registry and a secrets store
-later) add data that no upgrade, prune or Remove may lose silently, and each one needs the
-same rules. Written once and enforced in one place, the BOM validation, a feature outside
-the list, a stateless or wrongly placed data store and a silent data loss are all refused
-at review and at run time instead. The services gateway fronts the feature's published
-endpoints, so it follows the stores: rendered whenever the stores are, in a wave after
-them, and never a feature of its own.
-
-**What ships.** The rules above are enforced since the stateful BOM work (#934 and its
-follow-ups). No installation selects a stateful feature yet: the shipped BOM declares none,
-and selection from the install settings, the run path and the "delete the data" approval
-ship with the release that offers object storage.
-
 ### Scope of the first milestone
 
 These owner decisions set the scope. Apart from the sandbox, they do not change a decision
@@ -540,6 +489,104 @@ above.
   [A8](#a8-risks-accepted-for-the-first-milestone).)*
 - The CSI token can reach the seed's disk through the shared boot store in the first
   milestone, documented.
+
+## Amendments (2026-12-18)
+
+The owner decided A11 on 2026-12-04 as the lifecycle rule behind optional stateful
+platform components, with object storage as the first. The checks below are what
+`internal/platformlife` does in this build; a rule that needs a later release, or has no
+caller yet, says so. Each amendment says what changes in the Decision and why. Everything
+else above stands.
+
+### A11. Optional stateful platform components
+
+**Change.** A component marked with a `feature` is optional: it stays in the BOM, and
+`BOM.Validate` checks the rule of its feature. Declaring a feature in the BOM does not by
+itself enable it for any installation or upgrade: `BOM.For` keeps a feature's components
+only when the settings ask (shared sandboxes select `sandbox`; no setting selects
+`objectstore`), and in an upgrade `Classify` records a new component of our own chart
+marked with a feature as an added row, rendered only when the settings ask, while
+refusing any other added component. The closed feature list is `sandbox` and
+`objectstore`, and `Validate` refuses any component with a feature outside it. A later
+feature extends the list only through a release, never through a BOM.
+
+What `Validate` enforces, per feature rather than per `stateful` flag:
+
+- **Charts.** The chart-source checks apply to the two `objectstore` components and to
+  the `sandbox` feature, not to `stateful: true`. Both stores must use the chart `rustfs`
+  from the chart mirror (`ghcr.io/mutex-solutions/charts-mirror`), pinned like every
+  chart ([A6](#a6-chart-digests-verified-by-ci-until-a-mirror-exists)). The `sandbox`
+  component must be a chart of our own package under `ghcr.io/mutex-solutions/`, never
+  from the mirror. There is no chart rule keyed on `stateful`: in the shipped BOM
+  `pc-platform` is `stateful: true` on our own chart `proxmox-kamaji-cluster`, and
+  `proxmox-csi` and `kamaji-etcd` are `stateful: true` on mirror charts. The services
+  gateway is checked where it is declared, not by a feature: it must be named
+  `services-gateway` with the pinned chart `proxcloud-services-gateway` from our chart
+  repository (`ghcr.io/mutex-solutions/charts`), a stateless workload application in the
+  `system` group without a feature or static values, in a dedicated namespace no other
+  workload component uses, and in a wave after both stores. The shipped BOM carries
+  neither a store nor the gateway yet.
+- **Paired components.** `objectstore` is both of its components or neither:
+  `objectstore` and `objectstore-internal`, each a stateful workload application in the
+  `system` group and in a dedicated namespace, with distinct namespaces and the same
+  chart pin. A store named by that name without the feature, or only one of the pair, is
+  refused, and no other workload component may share either namespace. The design intent
+  is that the internal store holds the platform's own backups and is not published; in
+  this build no database backup writes to it, and the gateway values name both store
+  namespaces, so nothing in code marks the internal store as private.
+- **Groups.** The stateful feature of this build, `objectstore`, requires the workload
+  `system` node group. The `sandbox` component leaves `group` empty, which is the
+  `system` group; its chart places its pods itself. Today no stateful feature adds a node
+  group; the `sandbox` feature does add groups (`sandbox` in the platform cluster when
+  shared; `sandbox` and `sandbox-system` in the `pc-sandbox` cluster it builds when
+  separate). The workload groups the BOM accepts are `""` (system), `all`, `system`,
+  `kamaji` and `dbaas`.
+- **Prune off.** A component with `stateful: true` is applied with ArgoCD prune off
+  ([Delivery](#delivery-helm-through-argocd) says the same; `render.go` renders
+  `automated.prune` from `!c.Stateful`). `stateful: true` is set today on `pc-platform`,
+  `proxmox-csi` and `kamaji-etcd`, and required on both stores. An upgrade never removes
+  a component, stateful or not: `Classify` refuses every component removal. A Remove
+  deletes the platform cluster's Application and Cluster API objects on the seed, the
+  seed VM, and the recorded volumes of the platform's own components, stateful ones
+  included (`remove.go` `deleteVolumes`, `stages.go` `removeSeed`). Applications that
+  `Applications()` builds from BOM components carry no ArgoCD resources finalizer, so a
+  plain delete does not cascade; the separate sandbox cluster's Application carries it
+  from render, and the sandbox's off run adds it to the sandbox Application before
+  deleting it (`sandbox_run.go`).
+
+**Removing or disabling.** The decision for when object storage ships: removing or
+disabling a stateful feature is refused while its service holds data — a Remove, an apply
+and a save that turns the feature off — unless the operator approves the loss explicitly,
+confirming "delete the data" after a backup of their own. In this build that refusal
+already exists for any installation with a store block (`spec.objectStore` enabled, or a
+recorded store component, volume or claim journal): a save or a run start answers
+`409 object_store_preserved`, the plan blocks with that code, the preflight returns a
+failing row with it, and a run checkpoint or a running step stops with it. A typed
+Remove confirmation does not override it. The approval is not implemented: no code reads
+"delete the data" yet.
+
+**Why.** Optional stateful features (the object store first, later features after it) add
+data that no upgrade, prune or Remove may lose silently, and each needs the same rules.
+One validation, `BOM.Validate` (run when the BOM is loaded), refuses a feature outside
+the list, a stateless or wrongly placed data store and a chart from the wrong source
+before any run applies the BOM; the store-block refusals stop a save, a plan or a run
+that would touch recorded storage. The services gateway fronts the feature's published
+endpoints, so it is not a feature itself: `Validate` requires it alongside both stores,
+in a later wave and in its own dedicated namespace, and `BOM.For` renders it only when
+the stores are selected and it is declared. No setting selects object storage in this
+build.
+
+**What ships.** The declaration rules of `Validate` (`bom.go`) are on `main` since #934
+and #951, and the refusals on an installation with a store block
+(`objectstore_preserve.go`, `job.go`, `store.go`, `plan.go`, `preflight.go`,
+`runner.go`) since #940 and #961. Prune off for `stateful: true` is older, in the
+renderer. The checks those PRs added for a live site have no caller in this build yet —
+gateway chart values (#952), store capacity (#953), pending and bound store claims
+(#955, #956) and the claim-journal match (#961) — and are exercised by unit tests only.
+The shipped BOM (`deploy/platform/platform-bom.yaml`) declares no stateful feature: its
+only `feature` is `sandbox`. No installation selects `objectstore`, and the install
+settings, the run path and the "delete the data" approval ship with the release that
+offers object storage.
 
 ## Open points for the implementation
 
