@@ -17,6 +17,10 @@
   "overrides": {
     "@modelcontextprotocol/sdk": "1.32.2",
     "basic-ftp": "6.2.6",
-    "unzipper": "0.12.5"
+    "unzipper": "0.12.5",
+    "zod": "4.6.7",
+    "minimatch": "11.0.10",
+    "glob": "14.0.9",
+    "uuid": "14.0.3"
   }
 }
