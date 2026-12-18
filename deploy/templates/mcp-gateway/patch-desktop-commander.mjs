@@ -48,16 +48,19 @@ const dir = process.argv[2];
 const fail = (m) => { console.error(`patch-desktop-commander: ${m}`); process.exit(1); };
 const sha = (s) => createHash('sha256').update(s).digest('hex');
 if (!dir) fail('usage: patch-desktop-commander.mjs <package dir>');
-const version = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).version;
+const read = (f) => { try { return fs.readFileSync(path.join(dir, f), 'utf8'); } catch (err) { fail(`${f}: ${err.code || err.message}`); } };
+const version = JSON.parse(read('package.json')).version;
 if (version !== VERSION) fail(`desktop-commander is ${version}, this patch is for ${VERSION}: check the new dist and redo the patch`);
 const out = [];
 for (const e of EDITS) {
-  const src = fs.readFileSync(path.join(dir, e.file), 'utf8');
+  const src = read(e.file);
   if (sha(src) !== e.before) fail(`${e.file}: sha256 ${sha(src)}, want ${e.before}`);
   if (src.split(e.find).length !== 2) fail(`${e.file}: the text to replace is not there exactly once`);
   const dst = src.replace(e.find, () => e.replace);
   if (sha(dst) !== e.after) fail(`${e.file}: patched sha256 ${sha(dst)}, want ${e.after}`);
   out.push([path.join(dir, e.file), dst]);
 }
-for (const [f, dst] of out) fs.writeFileSync(f, dst);
+// Both files are written beside their targets first and then renamed, so a failure leaves no file half patched.
+for (const [f, dst] of out) fs.writeFileSync(f + '.patching', dst);
+for (const [f] of out) fs.renameSync(f + '.patching', f);
 if (out.length) console.log(`patch-desktop-commander: ${out.length} files patched`);
