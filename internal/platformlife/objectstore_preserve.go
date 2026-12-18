@@ -111,8 +111,8 @@ func (saved storeInventory) matches(st *Status) bool {
 }
 
 // dropStoreRecords removes the recorded ownership of the store components: their component rows, volumes and the
-// claim journal. Only an approved deletion of the data (DeleteDataApproval) calls it; this build deletes no store
-// volume itself.
+// claim journal. Only an approved deletion of the data (DeleteDataApproval) calls it, after deleteRecordedVolumes has
+// deleted the volumes; it drops records only.
 func (st *Status) dropStoreRecords() {
 	st.Components = slices.DeleteFunc(st.Components, func(c ComponentStatus) bool { return isStoreComponent(c.Name) })
 	st.Volumes = slices.DeleteFunc(st.Volumes, func(v Volume) bool { return isStoreComponent(v.Component) })

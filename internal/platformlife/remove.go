@@ -349,7 +349,7 @@ func (x *acq) deleteRecordedVolumes(ctx context.Context, vols []Volume) error {
 	}
 	csi, err := TokenClient(x.es, x.sec.CSI)
 	if err != nil || csi == nil {
-		return permanent(CodeCredentialsMissing, "The token %s is not stored or not usable, so the platform's %d volumes cannot be deleted: paste it, then Remove again.",
+		return permanent(CodeCredentialsMissing, "The token %s is not stored or not usable, so the platform's %d volumes cannot be deleted: paste it, then run the same Remove or apply again.",
 			pve.CSITokenID, len(vols))
 	}
 	deleted := 0
