@@ -5,4 +5,4 @@ contact_links:
     about: Install paths, configuration and operator guides.
   - name: Report a security vulnerability
     url: https://github.com/mutex-solutions/proxcloud/security/policy
-    about: Please report vulnerabilities privately as described in SECURITY.md, not in a public issue.
+    about: Read SECURITY.md first. Until a private channel exists, open only a minimal issue that asks for a private contact, with no details of the vulnerability.

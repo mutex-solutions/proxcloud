@@ -28,27 +28,27 @@ Your users create VMs, networks, Kubernetes clusters and databases themselves. Y
 ## Why ProxCloud
 
 - **Nobody needs a Proxmox login.** The portal talks to Proxmox VE with one token you configure. Each project gets its own Proxmox pool, private subnets and cluster firewall rules, and the API checks organization and project membership on every call.
-- **Usage turns into invoices.** Metering, price plans, bills, credits and suspension are built in. Payments go through Stripe or bank transfer. Money is exact decimal, never a float.
+- **Usage turns into invoices.** Metering, price plans, bills, credits and suspension are built in. Customers pay by card through Stripe or Airwallex, or by bank transfer. Money is exact decimal, never a float.
 - **More than VMs, on the same hardware.** Managed Kubernetes, managed databases, sandboxes and functions run on VMs the platform builds on your cluster. Each one is optional.
 - **Works with agents.** The API has an MCP endpoint, and sandboxes speak the E2B API, so the stock E2B SDKs work after you set two environment variables.
-- **Yours to run.** Apache-2.0 and self-hosted. Release images, charts and the published VM images are built by the GitHub Actions workflows in this repository.
+- **Yours to run.** Apache-2.0 and self-hosted. Release images, charts and newly published VM images are built by the GitHub Actions workflows in this repository.
 
 ## What you get
 
 | Area | What is there today |
 |---|---|
-| Compute | VMs from Debian and Ubuntu templates, flavors, project quotas, GPU flavors through Proxmox PCI resource mappings, server backups |
-| Networking | Private networks per project, security groups, public IPs, load balancers (an HAProxy VM per balancer, TCP, HTTP and UDP listeners), DNS zones through PowerDNS |
+| Compute | VMs from Debian and Ubuntu templates (CachyOS builds too, without runtime acceptance yet), flavors, project quotas, GPU flavors through Proxmox PCI resource mappings, server backups |
+| Networking | Private networks per project, security groups, public IPs, load balancers (a high-availability pair of HAProxy appliances by default, or one VM with `ha: false`; TCP, HTTP, TLS and HTTPS listeners, and UDP on a pair only), DNS zones through PowerDNS |
 | Storage | Volumes on local ZFS, TrueNAS or Ceph; S3 buckets on RustFS or Ceph RGW; NFS and SMB file shares on TrueNAS |
 | [Managed Kubernetes](docs/managed-k8s.md) | Control planes on Kamaji, workers as Proxmox VMs through Cluster API, Cilium and MetalLB, block volumes through a CSI gateway that keeps Proxmox credentials out of the tenant cluster. No autoscaling or GPU node groups yet |
-| [Managed databases](docs/managed-dbaas.md) | PostgreSQL, MySQL, MariaDB, FerretDB, OpenSearch and Kafka, each run by its Kubernetes operator. Valkey is beta |
+| [Managed databases](docs/managed-dbaas.md) | PostgreSQL 17 and 18 through CloudNativePG on the managed-services platform. MySQL, MariaDB, OpenSearch, Kafka and Valkey (beta) need a [database cluster](deploy/dbaas-cluster/README.md) where you install their operators yourself; FerretDB runs there over a CloudNativePG backend, with no operator of its own |
 | [Sandboxes](docs/managed-sandbox.md) | Short-lived containers for untrusted code under gVisor, with an [E2B-compatible API](docs/e2b-compat.md) and custom templates. Off by default |
 | [Functions](docs/managed-functions.md) | Your container image behind a stable internal HTTPS URL, run under gVisor. Off by default; read the limits [below](#before-you-go-live) |
-| Billing | Usage metering, price plans, invoices, credits, promo codes, Stripe and bank transfer, [accuracy checks](docs/billing-accuracy.md) |
-| Identity | Bundled Keycloak or any OIDC provider, per-organization SSO, sign-in with Google, Microsoft and GitHub |
+| Billing | Usage metering, price plans, invoices, credits, promo codes, Stripe and Airwallex card payments, bank transfer, [accuracy checks](docs/billing-accuracy.md) |
+| Identity | Bundled Keycloak or any OIDC provider, per-organization SSO, Google, Microsoft and GitHub sign-in through Keycloak providers the operator adds (Google also gets a button on the portal's sign-in page) |
 | Interfaces | Customer console, operator console, REST API, admin API, MCP endpoint ([API overview](docs/api.md)) |
 
-Managed Kubernetes, databases, sandboxes and functions are optional. Each page above lists what ran on a lab and what did not; read it and your release notes before you offer a service to customers.
+Managed Kubernetes, databases, sandboxes and functions are optional. The managed-service pages and the release notes say what ran on a lab; read them before you offer a service to customers.
 
 ## Try it in two minutes
 
@@ -97,7 +97,7 @@ and follow `docs/quickstart.md` from that release's tag, not the mock or develop
 | The portal on a Kubernetes cluster you run | [Path E](docs/quickstart.md#e-install-on-kubernetes-with-helm) | `helm install` |
 | The portal on one Docker host, with TLS | [Path F](docs/quickstart.md#f-production-on-one-host-with-docker-compose) | `deploy/compose/proxcloud-up.sh` |
 
-The installer (paths B to D) runs from a site inventory:
+The installer (paths B to D) runs from a site inventory. On paths C and D, encrypt `vault.yml` and add `ARGS=--ask-vault-pass` to each `make` call, as [path C](docs/quickstart.md#c-production-one-management-host-allinone) shows:
 
 ```sh
 cd installer
@@ -107,7 +107,7 @@ make preflight INVENTORY=inventory/mysite
 make install INVENTORY=inventory/mysite
 ```
 
-Every stage and option is in [install.md](docs/install.md). On the portal-only paths, register your cluster in the
+The stages, options and day-2 commands are in [install.md](docs/install.md). On the portal-only paths, register your cluster in the
 operator console under **System → Platform setup**, which walks through the Proxmox token, network, storage,
 templates and prices one step at a time ([guide](docs/quickstart.md#a2-connect-an-existing-proxmox-cluster)).
 
@@ -148,21 +148,22 @@ sign-in. The managed services run on Kubernetes clusters that the platform build
 | [Installer](docs/install.md) | `make install`, its stages, options and day-2 commands |
 | [Onboarding](docs/onboarding.md) | One Proxmox node to the first customer workloads, chapter by chapter |
 | [Onboarding with an agent](docs/onboarding-with-an-agent.md) | The same path driven by an agent through the API and MCP tools |
-| [Configuration](docs/configuration.md) | Every `application.yml` key and environment variable |
+| [Configuration](docs/configuration.md) | The main configuration reference: `application.yml` keys and the environment variables that override them |
 | [Development](docs/development.md) | Building, running the stack locally and the edit/run loop |
 | [All docs](docs/README.md) | The full index |
 
-## Roadmap and releases
+## Releases and roadmap
 
-Each release has notes in [docs/releases](docs/releases) with what changed, what ran on a lab and the known issues.
-The [CHANGELOG](CHANGELOG.md) lists merged work under Unreleased before it ships, and the
-[C4 diagrams](docs/architecture/c4/README.md) mark the components that are planned but not built yet.
+The [C4 diagrams](docs/architecture/c4/README.md) mark the components that are planned but not built yet.
+Every release since v0.8.0 has notes in [docs/releases](docs/releases) with what changed, what ran on a lab and the known issues,
+and the [CHANGELOG](CHANGELOG.md) collects each release. Merged work waits for the next release as fragments in
+[docs/changelog.d](docs/changelog.d).
 
 ## Community
 
 - **Contribute.** Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md). Issues and pull requests are welcome.
 - **Report a bug or ask for a feature.** [Open an issue](https://github.com/mutex-solutions/proxcloud/issues/new/choose).
-- **Report a vulnerability.** Follow [SECURITY.md](SECURITY.md) instead of opening a public issue.
+- **Report a vulnerability.** Follow [SECURITY.md](SECURITY.md): open only a minimal public issue asking for a private contact, with no details of the vulnerability.
 
 ProxCloud builds on [Proxmox VE](https://www.proxmox.com/en/products/proxmox-virtual-environment/overview),
 [Kamaji (CLASTIX)](https://github.com/clastix/kamaji), [Cluster API](https://cluster-api.sigs.k8s.io/),
