@@ -6,9 +6,9 @@ package platformlife
 //     Secret and records it in status.objectStore.tlsCa/tlsCaSum for the portal's admin path trust and download.
 //   - acme-dns-cloudflare: the chart renders the ACME Issuer and the serving Certificate; a run writes the solver's
 //     Cloudflare token Secret (s3-acme-cloudflare) from the sealed copy first, and deletes it on leaving acme.
-//   - upload: the chart renders no cert-manager objects; after the component sync the run writes the operator's stored
-//     CertStore certificate as the gateway's kubernetes.io/tls Secret on every apply (cert-manager deletes its managed
-//     Secret when its Certificate is pruned, so the post-sync write is load-bearing across a mode change).
+//   - upload: the chart renders no cert-manager objects; the run writes the operator's stored CertStore certificate as
+//     the gateway's kubernetes.io/tls Secret before the gateway wave (a fresh gateway needs it to start) and again after
+//     the component sync, which replaces whatever a cert-manager mode left in that Secret on a mode switch.
 
 import (
 	"context"
@@ -38,7 +38,9 @@ func (x *acq) gatewayNamespace() (string, error) {
 
 // storeTLSPreSync runs before the workload waves: in acme-dns-cloudflare mode it writes the Cloudflare solver token
 // Secret into the gateway namespace (from the sealed copy, never logged; the chart's ACME Issuer reads it by name),
-// and deletes it in every other mode (leaving acme removes the solver's credential).
+// and deletes it in every other mode (leaving acme removes the solver's credential). In upload mode it writes the
+// operator's stored certificate as the gateway's TLS Secret: the gateway Deployment mounts it, so on a fresh install
+// its Application cannot be Healthy (and the waves cannot reach the post-sync rewrite) without it.
 func (x *acq) storeTLSPreSync(ctx context.Context, wl *kamajik8s.Client) error {
 	if !x.in.Spec.ObjectStore.enabled() || x.bom.Feature(FeatureObjectStore) == nil {
 		return nil
@@ -51,6 +53,9 @@ func (x *acq) storeTLSPreSync(ctx context.Context, wl *kamajik8s.Client) error {
 	if s.storeTLSMode() != StoreTLSACMEDnsCF {
 		if err := wl.DeleteSecret(ctx, ns, storeACMESecret); err != nil && !kamajik8s.NotFound(err) {
 			return classify(CodeWorkloadUnreachable, err)
+		}
+		if s.storeTLSMode() == StoreTLSUpload {
+			return x.writeUploadTLS(ctx, wl, ns, "Nothing was written to the gateway's TLS Secret.")
 		}
 		return nil
 	}
@@ -88,23 +93,8 @@ func (x *acq) storeTLSPostSync(ctx context.Context, wl *kamajik8s.Client) error 
 	s := x.in.Spec.ObjectStore
 	switch s.storeTLSMode() {
 	case StoreTLSUpload:
-		if why := x.in.ObjectStoreTLSProblems(x.sec, time.Now()); len(why) > 0 {
-			return permanent(CodeComponentUnhealthy, "%s. Nothing was written to the gateway's TLS Secret.", why[0])
-		}
-		cert, key, err := x.sec.Certificates[CertStore].Open(x.r.CertificateKeys, x.in.ID, CertStore)
-		if err != nil {
-			return permanent(CodeComponentUnhealthy, "The stored gateway certificate does not open with the portal's encryption key (was the key changed?). Upload it again, then Retry.")
-		}
-		x.hide(key)
-		if err := wl.EnsureNamespace(ctx, ns, map[string]string{"app.kubernetes.io/managed-by": ManagedBy}, nil); err != nil {
-			return classify(CodeWorkloadUnreachable, err)
-		}
-		sec := object("v1", "Secret", ns, s.storeTLSSecretName())
-		sec["metadata"].(map[string]any)["labels"] = gatewaySecretLabels(x.bom, x.in)
-		sec["type"] = "kubernetes.io/tls"
-		sec["stringData"] = map[string]any{"tls.crt": cert, "tls.key": key}
-		if err := wl.ApplyCore(ctx, "secrets", sec); err != nil {
-			return classify(CodeWorkloadUnreachable, err)
+		if err := x.writeUploadTLS(ctx, wl, ns, "Nothing was written to the gateway's TLS Secret."); err != nil {
+			return err
 		}
 		// The internal CA is no longer the authority; clear the recorded CA.
 		return x.saveStoreCA(ctx, "", "", StoreTLSUpload)
@@ -117,6 +107,31 @@ func (x *acq) storeTLSPostSync(ctx context.Context, wl *kamajik8s.Client) error 
 			return x.saveStoreCA(ctx, "", "", StoreTLSInternal)
 		}
 		return x.saveStoreCA(ctx, ca, portalCASum(ca), StoreTLSInternal)
+	}
+	return nil
+}
+
+// writeUploadTLS writes the operator's stored CertStore certificate as the gateway's kubernetes.io/tls Secret: before
+// the waves so the gateway can become Healthy, and again after them (a switch from a cert-manager mode prunes what
+// was there). refusal ends the sentence when no certificate can be written.
+func (x *acq) writeUploadTLS(ctx context.Context, wl *kamajik8s.Client, ns, refusal string) error {
+	if why := x.in.ObjectStoreTLSProblems(x.sec, time.Now()); len(why) > 0 {
+		return permanent(CodeComponentUnhealthy, "%s %s", why[0], refusal)
+	}
+	cert, key, err := x.sec.Certificates[CertStore].Open(x.r.CertificateKeys, x.in.ID, CertStore)
+	if err != nil {
+		return permanent(CodeComponentUnhealthy, "The stored gateway certificate does not open with the portal's encryption key (was the key changed?). Upload it again, then Retry.")
+	}
+	x.hide(key)
+	if err := wl.EnsureNamespace(ctx, ns, map[string]string{"app.kubernetes.io/managed-by": ManagedBy}, nil); err != nil {
+		return classify(CodeWorkloadUnreachable, err)
+	}
+	sec := object("v1", "Secret", ns, x.in.Spec.ObjectStore.storeTLSSecretName())
+	sec["metadata"].(map[string]any)["labels"] = gatewaySecretLabels(x.bom, x.in)
+	sec["type"] = "kubernetes.io/tls"
+	sec["stringData"] = map[string]any{"tls.crt": cert, "tls.key": key}
+	if err := wl.ApplyCore(ctx, "secrets", sec); err != nil {
+		return classify(CodeWorkloadUnreachable, err)
 	}
 	return nil
 }

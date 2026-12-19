@@ -83,9 +83,16 @@ spec:
                 sleep 30
                 now="$(sum)"
                 if [ "$now" != "$last" ]; then
-                  pid="$(pidof -s haproxy 2>/dev/null || true)"
-                  if [ -n "$pid" ]; then
-                    kill -USR2 "$pid" 2>/dev/null || true
+                  # The master is the haproxy whose parent is not an haproxy; a worker ignores USR2.
+                  all=" $(pidof haproxy 2>/dev/null || true) "
+                  master=""
+                  for p in $all; do
+                    pp=""
+                    while read -r k v; do [ "$k" = "PPid:" ] && pp="$v"; done < "/proc/$p/status"
+                    case "$all" in *" $pp "*) ;; *) master="$p" ;; esac
+                  done
+                  if [ -n "$master" ]; then
+                    kill -USR2 "$master" 2>/dev/null || true
                     last="$now"
                   fi
                 fi

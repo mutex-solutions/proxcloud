@@ -350,11 +350,38 @@ func TestStoreTLSRunWrites(t *testing.T) {
 			}
 		})
 		p.upTo(stageWorkloadPlatform)
-		p.wl.put("/apis/storage.k8s.io/v1/storageclasses/std", map[string]any{
-			"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
-			"metadata":    map[string]any{"name": "std", "uid": "33333333-3333-4333-8333-333333333333", "resourceVersion": "rv-1"},
-			"provisioner": csiDriver, "volumeBindingMode": "WaitForFirstConsumer", "reclaimPolicy": "Delete", "allowVolumeExpansion": true,
-			"parameters": map[string]any{"storage": "local-lvm", "csi.storage.k8s.io/fstype": "ext4"}})
+		// A fresh cluster, as TestStoreRunStages: the CiliumNetworkPolicy CRD and the std StorageClass exist only once
+		// Cilium's and proxmox-csi's Application synced, and the gateway's Application is Healthy only while its TLS
+		// Secret is on the cluster (the Deployment mounts it): in upload mode that Secret must be written before the
+		// gateway's wave, not by the post-sync rewrite.
+		mode := ""
+		if tls != nil {
+			mode = tls.Mode
+		}
+		p.seed.argo = func(app map[string]any) map[string]map[string]any {
+			switch str(app, "spec", "source", "chart") {
+			case "cilium":
+				p.wl.put("/apis/apiextensions.k8s.io/v1/customresourcedefinitions/ciliumnetworkpolicies.cilium.io", map[string]any{
+					"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition", "metadata": map[string]any{"name": "ciliumnetworkpolicies.cilium.io"}})
+			case "proxmox-csi-plugin":
+				p.wl.put("/apis/storage.k8s.io/v1/storageclasses/std", map[string]any{
+					"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
+					"metadata":    map[string]any{"name": "std", "uid": "33333333-3333-4333-8333-333333333333", "resourceVersion": "rv-1"},
+					"provisioner": csiDriver, "volumeBindingMode": "WaitForFirstConsumer", "reclaimPolicy": "Delete", "allowVolumeExpansion": true,
+					"parameters": map[string]any{"storage": "local-lvm", "csi.storage.k8s.io/fstype": "ext4"}})
+			case servicesGatewayChart:
+				switch {
+				case mode == StoreTLSUpload:
+					if p.wl.obj("/api/v1/namespaces/platform-edge/secrets/edge.tls") == nil {
+						app["status"].(map[string]any)["health"] = map[string]any{"status": "Progressing"}
+					}
+				default: // cert-manager issues the serving Certificate's Secret
+					p.wl.put("/api/v1/namespaces/platform-edge/secrets/edge.tls", map[string]any{"type": "kubernetes.io/tls", "data": map[string]any{
+						"tls.crt": b64("-----BEGIN CERTIFICATE-----\nGATEWAY\n-----END CERTIFICATE-----\n"), "tls.key": b64("-----BEGIN PRIVATE KEY-----\nKEY\n-----END PRIVATE KEY-----\n")}})
+				}
+			}
+			return nil
+		}
 		for _, path := range []string{"/api/v1/namespaces/store-green/persistentvolumeclaims", "/api/v1/namespaces/store-blue/persistentvolumeclaims", "/api/v1/persistentvolumes"} {
 			kind := "PersistentVolumeClaimList"
 			if strings.HasSuffix(path, "persistentvolumes") {
@@ -368,7 +395,7 @@ func TestStoreTLSRunWrites(t *testing.T) {
 		p.wl.put("/api/v1/namespaces/platform-edge/secrets/s3-ca", map[string]any{"data": map[string]any{
 			"tls.crt": b64("-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----\n")}})
 		end := ""
-		for range 15 {
+		for range 30 {
 			end = p.once()
 			if !strings.HasPrefix(end, "defer:") {
 				break

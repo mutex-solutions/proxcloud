@@ -321,7 +321,7 @@ func (s *Store) SaveCertificate(ctx context.Context, id, use, domain, chainPEM, 
 	})
 }
 
-// MinCloudflareToken is the shortest token SaveStoreACMEToken stores: a Cloudflare API token is at least 40 characters.
+// MinCloudflareToken is the shortest token SaveStoreACMEToken stores: anything shorter is not a Cloudflare API token (today's are 40 characters).
 const MinCloudflareToken = 20
 
 // SaveStoreACMEToken stores the Cloudflare API token of the gateway's ACME DNS-01 solver, sealed, in place of the one

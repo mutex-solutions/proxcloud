@@ -1441,8 +1441,20 @@ are several, `errors.details.problems`.
   data key (`409 no_encryption_key` when `PROXCLOUD_ENCRYPTION_DEFAULT_KEY` is missing or shorter than 32
   characters); the answer is the installation, whose `certificates.sandbox` says what it holds (`subject`, `issuer`,
   `dnsNames`, `notBefore`, `notAfter`, `fingerprint`, `keyType`, `chainLength`). No route returns the key; the audit
-  entry holds the fingerprints. With `tls.mode: secret` the next apply writes it into sandbox-proxy's Secret; any
-  other use than `sandbox` is a `404`.
+  entry holds the fingerprints. With `tls.mode: secret` the next apply writes it into sandbox-proxy's Secret. The
+  other use is `s3-gateway` below; any other use is a `404`.
+- `PUT /installations/{id}/certificates/s3-gateway`: the same body and checks, for the services gateway's host: the
+  first certificate must name exactly `spec.objectStore.host` (`400 invalid_certificate` otherwise), and the
+  installation must have an object store block with a host (`409 no_store_host`). With `spec.objectStore.tls.mode:
+  upload` the next apply writes it into the gateway's TLS Secret; the answer's `certificates.s3-gateway` says what it
+  holds. No route returns the key.
+- `PUT /installations/{id}/store-acme-token`: `{provider: "cloudflare", token}`, write-only: the Cloudflare API token
+  the `acme-dns-cloudflare` mode's DNS-01 solver uses, sealed with the data key and never returned (the installation
+  answers `storeAcme.stored`); `400 invalid_token` for a missing or too short token, `404` for another provider,
+  `409 no_encryption_key` as above.
+- `GET /installations/{id}/object-store-ca`: `{ca, sum}`, the public certificate of the gateway's internal CA
+  (`status.objectStore.tlsCa`) and its sha256, for the clients of `https://s3.<site>` to trust in `internal` mode;
+  `404` until a run recorded it.
 - `POST /installations/{id}/preflight`: read-only, not audited; `{ok, checks}`
   with rows `flags`, `scheduler` (a `warn` that says what tenants miss and the command that turns the job scheduler
   on; `ok` while it runs), `spec`, `network`, `bridge`, `isolation`, `tenant-network`, `tenant-path`, `csi-vmid`, `sandbox` (present while `spec.sandbox` asks for sandboxes: whether the portal token can make pool `proxcloud-sbx` and open it for the sandbox machines, and whether the pool is free; a warning when the ACL row of a built shared group is gone), `functions-portal` (present while `spec.sandbox.functions` is enabled: `fail` while the certificate the portal serves at `portalURL` does not verify for the URL's host with the system's roots and `portalCA`, as sandbox-proxy would verify it, as on a compose portal in TLS mode `internal` that still serves Traefik's default certificate; `warn` when the API got no certificate from there; the route opens that one TLS connection), `credentials`, `machines`, `nodes`, `certificates`, `capacity`,

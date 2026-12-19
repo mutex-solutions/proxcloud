@@ -237,7 +237,8 @@ class GatewayTest(unittest.TestCase):
         self.assertRegex(side["image"], r"@sha256:[a-f0-9]{64}$")
         self.assertEqual(side["command"], ["/bin/sh", "-c"])
         arg = " ".join(side["args"])
-        for tool in ("sha256sum", "pidof", "kill -USR2", "sleep 30"):
+        self.assertNotIn("pidof -s", arg)  # -s picks a worker; only the master reloads
+        for tool in ("sha256sum", "pidof", "PPid:", "kill -USR2 \"$master\"", "sleep 30"):
             self.assertIn(tool, arg)
         self.assertEqual({m["name"] for m in side["volumeMounts"]}, {"config", "tls"})
         self.assertTrue(all(m["readOnly"] for m in side["volumeMounts"]))

@@ -345,13 +345,25 @@ export function SettingsStep({ installation, serviceId, canManage, locked, confl
   // settings save, and refreshes the platform query so the stored certificate / token presence refreshes.
   const storeAcmeToken = async (token: string): Promise<void> => {
     if (!installation) return
-    await apiFetch(`${base(installation.id)}/store-acme-token`, { method: "PUT", body: { provider: "cloudflare", token } })
+    try {
+      await apiFetch(`${base(installation.id)}/store-acme-token`, { method: "PUT", body: { provider: "cloudflare", token } })
+    } catch (e) {
+      // Shown here; rethrown so the field keeps what the operator typed.
+      toast.error(errMsg(e))
+      throw e
+    }
     toast.success("Cloudflare token stored. The next apply writes the ACME solver.")
     await qc.invalidateQueries({ queryKey: PLATFORM_KEY })
   }
   const uploadGatewayCert = async (certificate: string, privateKey: string): Promise<void> => {
     if (!installation) return
-    await apiFetch(`${base(installation.id)}/certificates/s3-gateway`, { method: "PUT", body: { certificate, privateKey } })
+    try {
+      await apiFetch(`${base(installation.id)}/certificates/s3-gateway`, { method: "PUT", body: { certificate, privateKey } })
+    } catch (e) {
+      // Shown here; rethrown so the field keeps what the operator typed.
+      toast.error(errMsg(e))
+      throw e
+    }
     toast.success("Gateway certificate stored. The next apply serves it.")
     await qc.invalidateQueries({ queryKey: PLATFORM_KEY })
   }

@@ -179,6 +179,8 @@ function WriteOnlyToken({ stored, readOnly, onToken }: { stored?: boolean; readO
     try {
       await onToken(token.trim())
       setToken("")
+    } catch {
+      // The caller reported the refusal; keep the input for a correction.
     } finally {
       setSending(false)
     }
@@ -211,6 +213,8 @@ function CertificateUpload({ readOnly, onCert }: { readOnly: boolean; onCert?: (
       await onCert(certificate, privateKey)
       setCertificate("")
       setPrivateKey("")
+    } catch {
+      // The caller reported the refusal; keep the input for a correction.
     } finally {
       setSending(false)
     }
