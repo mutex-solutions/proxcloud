@@ -260,10 +260,13 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(admin_service["spec"]["ports"], [
             {"name": "admin-tenant", "port": 9443, "targetPort": "admin-tenant"},
             {"name": "admin-internal", "port": 9444, "targetPort": "admin-internal"}])
-        for frontend, port, backend, upstream in (
-                ("tenant_admin_https", 8444, "tenant_admin", "objectstore.tenant-store.svc.cluster.local:9000"),
-                ("internal_admin_https", 8445, "internal_admin", "objectstore-internal.private-store.svc.cluster.local:9000")):
+        for frontend, port, backend, upstream, public in (
+                ("tenant_admin_https", 8444, "tenant_admin", "objectstore.tenant-store.svc.cluster.local:9000", 9443),
+                ("internal_admin_https", 8445, "internal_admin", "objectstore-internal.private-store.svc.cluster.local:9000", 9444)):
             block = self.cfg.split("frontend " + frontend)[1].split("frontend ")[0]
+            # A client on a non-default port sends Host with the port (RFC 9110), and SigV4 signs that Host.
+            host = VALUES["s3"]["hostname"]
+            self.assertIn(f"acl tenant_host req.fhdr(host) -m str -i {host}:{public}\n", block)
             self.assertIn(f"bind 0.0.0.0:{port} ssl crt /etc/gateway/tls/server.pem", block)
             self.assertIn("acl admin_src src 192.168.33.0/24", block)
             self.assertIn("http-request deny unless admin_src", block)

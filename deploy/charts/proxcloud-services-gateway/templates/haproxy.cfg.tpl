@@ -73,7 +73,7 @@ frontend tenant_admin_https
   bind 0.0.0.0:8444 ssl crt /etc/gateway/tls/server.pem ssl-min-ver TLSv1.2 strict-sni alpn http/1.1
   log-format '{"host":"%[var(txn.host)]","port":"tenant-admin","method":"%[var(txn.method)]","status":%ST,"bytes_sent":%B}'
   acl tenant_sni ssl_fc_sni -m str -i {{ $s3.hostname }}
-  acl tenant_host req.fhdr(host) -m str -i {{ $s3.hostname }}
+  acl tenant_host req.fhdr(host) -m str -i {{ $s3.hostname }}:9443
   acl admin_src src {{ $adminSrc }}
   http-request deny unless admin_src
   http-request deny unless tenant_sni tenant_host { req.fhdr_cnt(host) -m int eq 1 }
@@ -97,7 +97,7 @@ frontend internal_admin_https
   bind 0.0.0.0:8445 ssl crt /etc/gateway/tls/server.pem ssl-min-ver TLSv1.2 strict-sni alpn http/1.1
   log-format '{"host":"%[var(txn.host)]","port":"internal-admin","method":"%[var(txn.method)]","status":%ST,"bytes_sent":%B}'
   acl tenant_sni ssl_fc_sni -m str -i {{ $s3.hostname }}
-  acl tenant_host req.fhdr(host) -m str -i {{ $s3.hostname }}
+  acl tenant_host req.fhdr(host) -m str -i {{ $s3.hostname }}:9444
   acl admin_src src {{ $adminSrc }}
   http-request deny unless admin_src
   http-request deny unless tenant_sni tenant_host { req.fhdr_cnt(host) -m int eq 1 }
